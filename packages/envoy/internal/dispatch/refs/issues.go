@@ -264,24 +264,20 @@ func issueChainTermStepping(chain, from, parent string, seen func(alias string) 
 	)`
 }
 
-func IssueComponentOwnerTerms(chain string, byteOrder bool) string {
-	return issueComponentOwnerTermsReading(chain, byteOrder, `join issue_components ic on ic.issue_key = c.key`)
+func IssueComponentOwnerTerms(chain string) string {
+	return issueComponentOwnerTermsReading(chain, `c.start`, `join issue_components ic on ic.issue_key = c.key`)
 }
 
 // IssueComponentOwnerTermsByKey is IssueComponentOwnerTerms that reads each issue's row of
 // issue_components by the issue's key, as IssueChainTermByKey reads each parent. At a cut that
 // table is built from events, and a join could build it for every issue of the deployment.
-func IssueComponentOwnerTermsByKey(chain string, byteOrder bool) string {
-	return issueComponentOwnerTermsReading(chain, byteOrder, `cross join lateral (
+func IssueComponentOwnerTermsByKey(chain string) string {
+	return issueComponentOwnerTermsReading(chain, `c.start collate "C"`, `cross join lateral (
 			select one.mode, one.reason from issue_components one where one.issue_key = c.key offset 0
 		) ic`)
 }
 
-func issueComponentOwnerTermsReading(chain string, byteOrder bool, components string) string {
-	start := `c.start`
-	if byteOrder {
-		start = `c.start collate "C"`
-	}
+func issueComponentOwnerTermsReading(chain, start, components string) string {
 	return chain + `, comp_owner as (
 		select distinct on (` + start + `) c.start as key, c.key as owner_key, ic.mode, ic.reason
 		from comp_chain c ` + components + `
@@ -379,12 +375,24 @@ func errIssueRepoTooDeep(key string) error {
 var IssuePriorityTerms = IssuePriorityTermsOver("subjects", "priority_resolved")
 
 func IssuePriorityTermsOver(subjects, resolved string) string {
+	return issuePriorityTermsReading(resolved, `i.key, i.parent_key, i.priority`,
+		subjects+` s join issues i on i.key = s.key`, `join issues p on p.key = c.parent_key`)
+}
+
+// IssuePriorityTermsOverRows is IssuePriorityTermsOver for subjects that hold the parent_key and the
+// priority of each issue beside its key, and that takes each parent from parents, the join clauses that
+// add the issue c.parent_key under the name p.
+func IssuePriorityTermsOverRows(subjects, resolved, parents string) string {
+	return issuePriorityTermsReading(resolved, `s.key, s.parent_key, s.priority`, subjects+` s`, parents)
+}
+
+func issuePriorityTermsReading(resolved, own, subjects, parents string) string {
 	return resolved + `_chain as (
-		select s.key as start, i.key, i.parent_key, i.priority, 0 as depth
-		from ` + subjects + ` s join issues i on i.key = s.key
+		select s.key as start, ` + own + `, 0 as depth
+		from ` + subjects + `
 		union all
 		select c.start, p.key, p.parent_key, p.priority, c.depth + 1
-		from ` + resolved + `_chain c join issues p on p.key = c.parent_key
+		from ` + resolved + `_chain c ` + parents + `
 		where ` + issueRowNoPriority + ` and c.depth < ` + issueDepthCapSQL + `
 	), ` + issuePriorityAnswer(resolved)
 }

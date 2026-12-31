@@ -652,9 +652,10 @@ test("Agents cards copy the session ID and title", async () => {
 
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
-    await user.click(
-      within(planner).getByRole("button", { name: "Copy session ID planner-session" })
-    );
+    const copyId = within(planner).getByRole("button", { name: "Copy session ID planner-session" });
+    expect(copyId.textContent).toBe("ID");
+    expect(copyId.querySelector("svg")?.getAttribute("data-icon")).toBe("copy");
+    await user.click(copyId);
     await waitFor(() => expect(writeText).toHaveBeenCalledWith("planner-session"));
     expect(await within(planner).findByText("Copied", { exact: true })).toBeTruthy();
     await user.click(within(planner).getByRole("button", { name: "Copy session title Planner" }));
@@ -1075,9 +1076,9 @@ test("an Agents row shows ten roles and a +N for the rest, and the composer ten 
     const recipients = within(screen.getByRole("region", { name: "Broadcast" })).getByRole("list", {
       name: "Selected agents",
     });
-    expect(within(recipients).getAllByRole("button", { name: /^Crowd \d+ ✕$/ })).toHaveLength(10);
+    expect(within(recipients).getAllByRole("button", { name: /^Crowd \d+$/ })).toHaveLength(10);
     await user.click(within(recipients).getByRole("button", { name: "+2, show all 12 agents" }));
-    expect(within(recipients).getAllByRole("button", { name: /^Crowd \d+ ✕$/ })).toHaveLength(12);
+    expect(within(recipients).getAllByRole("button", { name: /^Crowd \d+$/ })).toHaveLength(12);
   } finally {
     page.view.unmount();
     page.restore();
@@ -1102,7 +1103,7 @@ test("the composer's opened recipients are still open after an empty agent list 
     const region = await screen.findByRole("region", { name: "Agents" });
     await user.click(within(region).getByRole("checkbox", { name: "Select all matching agents" }));
     await user.click(within(recipients()).getByRole("button", { name: "+2, show all 12 agents" }));
-    expect(within(recipients()).getAllByRole("button", { name: /^Crowd \d+ ✕$/ })).toHaveLength(12);
+    expect(within(recipients()).getAllByRole("button", { name: /^Crowd \d+$/ })).toHaveLength(12);
 
     page.listen([]);
     await refetchAgents(page.queryClient);
@@ -1111,7 +1112,7 @@ test("the composer's opened recipients are still open after an empty agent list 
     page.listen(crowd);
     await refetchAgents(page.queryClient);
     await screen.findByRole("region", { name: "Broadcast" });
-    expect(within(recipients()).getAllByRole("button", { name: /^Crowd \d+ ✕$/ })).toHaveLength(12);
+    expect(within(recipients()).getAllByRole("button", { name: /^Crowd \d+$/ })).toHaveLength(12);
     expect(within(recipients()).getByRole("button", { name: "Show fewer agents" })).toBeTruthy();
   } finally {
     page.view.unmount();
@@ -1600,6 +1601,28 @@ test("the composer's Issue list holds a text box that narrows the issues, and En
     await user.keyboard("{Enter}");
     expect(toggle).toHaveTextContent("Issue: CORE-2");
     expect(within(planner).getByRole("textbox", { name: "Comment" })).toHaveFocus();
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
+test("the composer's Issue list takes the focus into its text box each time it opens", async () => {
+  const user = userEvent.setup();
+  const page = renderAgents({ issues: [coreIssue] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const planner = card(region, "Planner");
+    await expand(user, planner, "Planner");
+    const toggle = within(planner).getByRole("button", { name: pickNamed("Choose issue") });
+    for (const time of ["first", "second"]) {
+      await user.click(toggle);
+      const box = within(issueList(planner)).getByRole("combobox", { name: "Issue" });
+      await waitFor(() => expect(box, `the ${time} time`).toHaveFocus());
+      await user.keyboard("{Escape}");
+      expect(toggle).toHaveAttribute("aria-expanded", "false");
+    }
   } finally {
     page.view.unmount();
     page.restore();
@@ -2147,7 +2170,7 @@ test("Agents shows only the newest exchange and folds the rest behind Show N old
   }
 });
 
-test("an agent's unread reply shows on its row and in the navigation until its conversation is opened", async () => {
+test("an agent's unread reply shows on its row until its conversation is opened, and in no second count of the navigation", async () => {
   const user = userEvent.setup();
   const page = renderAgents({
     agentState: { "planner-session": { unread_replies: 1 } },
@@ -2161,10 +2184,11 @@ test("an agent's unread reply shows on its row and in the navigation until its c
 
   try {
     const planner = card(await screen.findByRole("region", { name: "Agents" }), "Planner");
-    await expect(screen.findByRole("link", { name: "New reply 1" })).resolves.toBeTruthy();
     expect(within(planner).queryByText("At /dash.")).not.toBeInTheDocument();
 
     const opener = await within(planner).findByRole("button", { name: "New reply 1 from Planner" });
+    expect(screen.getByRole("link", { name: /^Inbox/ })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: /^New repl/ })).not.toBeInTheDocument();
     const releaseReads = page.holdAgentStateReads();
     await user.click(opener);
     await expect(within(planner).findByText("At /dash.")).resolves.toBeTruthy();
@@ -2243,7 +2267,6 @@ test("a reply from a session that has ended keeps a row that opens its conversat
   });
 
   try {
-    await expect(screen.findByRole("link", { name: "New reply 1" })).resolves.toBeTruthy();
     const region = await screen.findByRole("region", { name: "Replied, no longer connected" });
     const open = within(region).getByRole("link", { name: "session:01a0e52e…" });
     expect(open).toHaveAttribute("href", `/agents/${ended}/live`);
@@ -3438,7 +3461,7 @@ test("a selected agent that went away does not change what Restore draft re-send
       "Broadcast to 2 of 2 selected"
     );
     const chip = within(composer()).getByTitle("Remove session:reviewer… from this broadcast");
-    expect(chip.textContent).toBe("session:reviewer… ✕");
+    expect(chip.textContent).toBe("session:reviewer…");
     const chipAgent = chip.closest("[data-agent-name]");
     expect(chipAgent?.getAttribute("data-agent-state")).toBe("not-running");
     const chipLive = within(chipAgent as HTMLElement).getByRole("link", {
@@ -3744,8 +3767,8 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
 
     page.listen([reviewer]);
     await refetchAgents(page.queryClient);
-    await waitFor(() => expect(chips()[0]).toBe("session:planner-… ✕"));
-    expect(chips()[1]).toBe("Reviewer ✕");
+    await waitFor(() => expect(chips()[0]).toBe("session:planner-…"));
+    expect(chips()[1]).toBe("Reviewer");
     expect(within(composer()).getByRole("heading", { level: 2 }).textContent).toBe(
       "Broadcast to 2 of 2 selected"
     );
@@ -3754,10 +3777,10 @@ test("the broadcast composer shows a selected agent missing from a refilling lis
     await refetchAgents(page.queryClient);
     await screen.findByTestId("agent-list-refilling");
     expect(chips()[0]).toEndWith(
-      ` · couldn't check whether it is running. ${AGENT_LIST_REFILLING} ✕`
+      ` · couldn't check whether it is running. ${AGENT_LIST_REFILLING}`
     );
     expect(chips()[0]).not.toContain(NO_LIVE_SESSION);
-    expect(chips()[1]).toBe("Reviewer ✕");
+    expect(chips()[1]).toBe("Reviewer");
     const heading = within(composer()).getByRole("heading", { level: 2 });
     expect(heading.textContent).toBe("Broadcast to 2 of 2 selected");
     expect(heading).toHaveAttribute("title", "Broadcast to 2 of 2 selected");
@@ -4191,7 +4214,7 @@ test("the header checkbox follows the filters and its count never hides a select
       within(chips)
         .getAllByRole("button")
         .map((chip) => chip.textContent)
-    ).toEqual(["Reviewer · does not advertise BTW ✕"]);
+    ).toEqual(["Reviewer · does not advertise BTW"]);
 
     await user.clear(search);
     await waitFor(() => expect(within(region).getByText("1 of 2 matching selected")).toBeTruthy());
@@ -4282,7 +4305,7 @@ test("the header checkbox selects a row a collapsed group hides, and the group s
       within(chips)
         .getAllByRole("button")
         .map((chip) => chip.textContent)
-    ).toEqual(["Planner ✕", "Silent ✕"]);
+    ).toEqual(["Planner", "Silent"]);
   } finally {
     page.view.unmount();
     page.restore();
@@ -4368,7 +4391,9 @@ test("an open row a collapsed group hides marks nothing read, and opening the gr
     await within(staleCard).findByText("Yes, still here.");
     await tick(20);
     expect(page.putAgentState).not.toHaveBeenCalled();
-    expect(screen.getByRole("link", { name: "New reply 1" })).toBeTruthy();
+    expect(
+      within(staleCard).getByRole("button", { hidden: true, name: "New reply 1 from Stale" })
+    ).toBeTruthy();
 
     await user.click(fold);
     await waitFor(() =>
@@ -5218,6 +5243,14 @@ async function renderPlannerLiveView(listedAgents: Agent[] = agents) {
   return page;
 }
 
+async function pickLiveViewMode(user: UserEvent, label: string): Promise<void> {
+  const mode = screen.getByRole("combobox", { name: "Delivery mode" });
+  await user.click(mode);
+  const modes = await screen.findByRole("listbox", { name: "Delivery modes" });
+  await user.click(within(modes).getByRole("option", { name: label }));
+  await waitFor(() => expect(mode.textContent).toBe(label));
+}
+
 async function sendFromLiveView(user: UserEvent, body: string): Promise<void> {
   await type(user, within(screen.getByTestId("agent-composer")).getByRole("textbox"), body);
   await user.click(
@@ -5338,10 +5371,10 @@ test("the session's Agents row shows a live-view send as its own turn and can st
 test("the Agents row's Retry of a live-view send re-sends it as it was", async () => {
   const both: Agent = { ...agents[0], capabilities: ["aside", "steer"] };
   const page = await renderPlannerLiveView([both, agents[1]]);
-  const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
-  await waitFor(() => expect(mode.value).toBe("steer"));
-  await userEvent.setup().selectOptions(mode, "aside");
-  await waitFor(() => expect(mode.value).toBe("aside"));
+  await waitFor(() =>
+    expect(screen.getByRole("combobox", { name: "Delivery mode" }).textContent).toBe("Send")
+  );
+  await pickLiveViewMode(userEvent.setup(), "Aside");
   jest.useFakeTimers();
   const user = userOnFakeClock();
 
@@ -5414,9 +5447,7 @@ test("the Agents row's composer warns about its own message, not a live-view sen
   const page = await renderPlannerLiveView();
   const plainNotice = /does not advertise Send/;
   try {
-    const mode = screen.getByRole("combobox", { name: "Delivery mode" }) as HTMLSelectElement;
-    await user.selectOptions(mode, "btw");
-    await waitFor(() => expect(mode.value).toBe("btw"));
+    await pickLiveViewMode(user, "BTW");
     page.createAgentMessage.mockRejectedValueOnce(
       new ApiError(400, { code: "MESSAGE_INPUT", error: "Dispatch refused the message" })
     );

@@ -916,7 +916,13 @@ export class Writes {
       }
       const detail = kind.restore === undefined ? kept.detail : kind.restore(kept.detail);
       if (kept.request !== null && "form" in kept.request) {
-        void this.#files.get(kept.key).then((file) => this.#resume(kept, kind, detail, now, file));
+        void this.#files.get(kept.key).then((file) => {
+          if (this.#login === undefined || this.#login === login) {
+            this.#resume(kept, kind, detail, now, file);
+          } else {
+            this.#kept.forget(kept.key);
+          }
+        });
       } else {
         this.#resume(kept, kind, detail, now, undefined);
       }

@@ -77,6 +77,7 @@ func checkBootWithSlowPostgres(t *testing.T, delayEveryDial bool) {
 			"%s dial inside store.HealthProbeTimeout's two seconds:\n%s",
 			status, health.DB, bootProbeDialDelay, process.Output.String())
 	}
+	process.awaitLinesQueuedSoFar(t)
 	if failed := process.linesMatching(logLine("dispatch: health probe failed")); len(failed) > 0 {
 		t.Fatalf("a probe of the health pool failed, so the 200 above came after a cold read rather than from a "+
 			"warm pool:\n%s", rawLines(failed))
@@ -110,6 +111,7 @@ func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *
 	query.Del("connect_timeout")
 	dsn.RawQuery = query.Encode()
 	env["DATABASE_URL"] = dsn.String()
+	env["DISPATCH_TEST_BOOT_PROBE_TIMEOUT"] = "2s"
 	p := stepProcess(t, db, env)
 	waitReadyz(t, p, "registry")
 	p.awaitLoggedLine(t, registrationRetryLine.with("error", "probe the database: context deadline exceeded"))

@@ -8,11 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-type agentsTestOptions struct {
+type AgentsTestOptions struct {
 	AgentStream agentstream.Source
 	PodView     core.PodReader
 }
 
-func agentsTestInput(options agentsTestOptions) api.AgentsDepsInput {
+func agentsTestInput(options AgentsTestOptions) api.AgentsDepsInput {
 	return api.AgentsDepsInput{AgentStream: options.AgentStream, PodView: options.PodView}
 }

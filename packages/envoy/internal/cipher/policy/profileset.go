@@ -516,13 +516,9 @@ type ProfileFault struct {
 	Detail string
 }
 
-// ProfileKind is the name of the kind profile p is served behind, where its source's proxy tag
-// names sourceTag ("" for none): that tag's kind, or else the kind p's own proxy string names, or
-// else, in a file that declares no kinds, the kind of its own its proxy block is served behind
-// (readsBlocks), or "" for none. The tag wins because the store, not the file, says where a
-// credential may go; a string that names another kind is a fault (ReasonProxyKindConflict). In a
-// file that declares no kinds no tag names a kind (proxyTags) and no string does (checkProxy), so
-// the block's kind is the one there.
+// ProfileKind resolves a profile's kind, with the source's proxy tag first, then the profile's
+// proxy string, then its derived legacy kind. ProxyFaults checks that these settings agree
+// before the policy serves the profile.
 func ProfileKind(p *Profile, sourceTag string) string {
 	return cmp.Or(sourceTag, p.ProxyKind, p.blockKind)
 }
@@ -539,8 +535,8 @@ func ProfileKind(p *Profile, sourceTag string) string {
 //   - its github or google block does not fit its source's type, or its github block has the
 //     value app on a source that is not a github-app (ReasonProfileBlockMismatch), which the load
 //     checks before its rules at the proxy (blockMismatch);
-//   - its proxy string names another kind than its source's proxy tag (ReasonProxyKindConflict);
-//     the rest are weighed under the tag's kind, which the load serves it behind when the two agree;
+//   - its source has a proxy tag and the profile has a legacy proxy block or a proxy string
+//     naming a different kind (ReasonProxyKindConflict);
 //   - it is behind no kind (ProfileKind), and its source's credential is one only the proxy scopes
 //     (a stored token, a google-login, an azure-login or an anthropic-federation secret), it is
 //     the App's own JSON Web Token (github.value app), which only the proxy puts into a call, or it
@@ -566,8 +562,7 @@ func ProfileKind(p *Profile, sourceTag string) string {
 //   - its name is dotted, and its first label is not the kind its source's proxy tag names, or
 //     else its own proxy string (ReasonNameKindMismatch). With source nil it is weighed against
 //     the string alone, since a tag that was not read decides nothing, and it is never weighed
-//     against the kind of its own that a file of no kinds serves its proxy block behind
-//     (blockKind), so a dotted profile with such a block takes no kind rule.
+//     against a derived legacy kind (blockKind).
 //
 // It reads nothing but p and its arguments, and answers nil for a profile the load serves.
 func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
@@ -587,7 +582,9 @@ func (p Profiles) ProxyFaults(profile *Profile, source *Secret) []ProfileFault {
 			fault(ReasonProfileBlockMismatch, why)
 		}
 	}
-	if tag != "" && profile.ProxyKind != "" && tag != profile.ProxyKind {
+	if tag != "" && profile.block != nil {
+		fault(ReasonProxyKindConflict, fmt.Sprintf("the profile has a legacy proxy block, and its source %s's %s tag names %s", profile.Source, TagProxy, tag))
+	} else if tag != "" && profile.ProxyKind != "" && tag != profile.ProxyKind {
 		fault(ReasonProxyKindConflict, fmt.Sprintf("the profile's proxy string names the kind %s, and its source %s's %s tag names %s", profile.ProxyKind, profile.Source, TagProxy, tag))
 	}
 	name := ProfileKind(profile, tag)

@@ -6,22 +6,14 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestATokensTieAndListedReachAnnounceThemselves(t *testing.T) {
+func TestATokensTieAnnouncesItself(t *testing.T) {
 	ctx := context.Background()
 	database := storetest.Open(t)
-	for _, statement := range []string{
-		`insert into projects (key, name, default_assignee) values ('PRIV', 'Private', 'alice'), ('PUB', 'Public', 'alice')`,
-		`update projects set visibility = 'private' where key = 'PRIV'`,
-	} {
-		if _, err := database.Pool.Exec(ctx, statement); err != nil {
-			t.Fatalf("%s: %v", statement, err)
-		}
-	}
 	conn, err := database.Pool.Listener(ctx)
 	if err != nil {
 		t.Fatalf("open the LISTEN connection: %v", err)
@@ -65,19 +57,6 @@ func TestATokensTieAndListedReachAnnounceThemselves(t *testing.T) {
 		t.Fatalf("tie the session again: %v", err)
 	}
 	silent("a tie a row already holds")
-
-	if err := RecordListedReach(ctx, database.Pool, "ses_token", []string{"PUB"}); err != nil {
-		t.Fatalf("record a public project's reach: %v", err)
-	}
-	silent("a list naming only a public project")
-	if err := RecordListedReach(ctx, database.Pool, "ses_token", []string{"PRIV", "PUB"}); err != nil {
-		t.Fatalf("record a private project's reach: %v", err)
-	}
-	announced("the session's first reach of PRIV")
-	if err := RecordListedReach(ctx, database.Pool, "ses_token", []string{"PRIV"}); err != nil {
-		t.Fatalf("record PRIV's reach again: %v", err)
-	}
-	silent("a reach a row already holds")
 }
 
 func TestABrokerProofSupersedesConflictingTiesAtTheSameTime(t *testing.T) {
@@ -118,7 +97,7 @@ func TestConcurrentProofsOfTheSamePersonWriteOneTie(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer hold.Rollback(ctx)
-	if _, err := hold.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1), hashtext($2))`, accessrule.SessionOwnerLock, login); err != nil {
+	if _, err := hold.Exec(ctx, `select pg_advisory_xact_lock(hashtext($1), hashtext($2))`, store.SessionOwnerLock, login); err != nil {
 		t.Fatalf("hold the person's session-owner lock: %v", err)
 	}
 	finished := make(chan error, 2)

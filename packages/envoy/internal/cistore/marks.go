@@ -11,7 +11,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvwatch"
 )
@@ -101,8 +100,7 @@ func (w *Writer) ReadMarks(ctx context.Context, now, since time.Time, cursor Mar
 	ctx, cancel := context.WithTimeout(ctx, MarksWait)
 	defer cancel()
 	kv := w.store.kv()
-	stream, err := kv.ReadStreamState(ctx)
-	eventline.APIError("Writer.ReadMarks", "STREAM.INFO", err)
+	stream, err := kv.ReadLeadersState(ctx)
 	if err != nil {
 		return Marks{}, err
 	}

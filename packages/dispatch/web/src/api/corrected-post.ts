@@ -3,6 +3,7 @@ import type {
   AskThreadRow,
   CommentThreadPage,
   MessageThreadPage,
+  ReferencedByRowsV2,
 } from "@legion/contracts";
 import {
   type InfiniteData,
@@ -140,6 +141,10 @@ const CORRECTED_POST_FAMILIES: Readonly<Record<string, FamilyWrite>> = {
     post.names === undefined
       ? undefined
       : markedNamesRead(answer as ReferenceTargetsAnswer | undefined, post.names, post.mark),
+  "referenced-by": (answer, post) =>
+    isPages<ReferencedByRowsV2>(answer)
+      ? markedPages(answer, (page) => markedReferencedByPage(page, post))
+      : undefined,
   "references to": (answer, post) => markedGraphRead(answer as GraphReferences, post),
   search: (answer, post) => markedSearch(answer as SearchResponse, post),
 };
@@ -229,6 +234,8 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   "me asks":
     "the reader's counts of asks: numbers, session ids and issue keys, no ask row and no text",
   "project-access": "a project's owner, visibility and access list",
+  "me-inbox":
+    "the counts of the reader's one Inbox read (GET /api/v2/me/inbox?shape=counts): numbers alone, no row and no text",
   "new-issue-settings": "the label and session a new issue from the bar takes",
   priorities: "the priorities and the work under them",
   "priorities full": "the priorities and the work under them",
@@ -237,6 +244,8 @@ const NO_POST_FAMILIES: Readonly<Record<string, string>> = {
   project: "a project's documents by name, as `artifacts` lists an issue's",
   "project-default-assignees": "each project's default assignee",
   projects: "the projects",
+  "referenced-by-count":
+    "how many rows an issue's Referenced by list holds (`referencedByCountQuery`): a number",
   "references questions": "which asks a source cites, by id (census C.15)",
   related: "issues related by their words, printed by owner label alone (census C.15)",
   signins: "the reader's sign-ins",
@@ -961,6 +970,14 @@ function markedGraphRead(read: GraphReferences, post: CorrectedPost): GraphRefer
   return node === undefined && edges === undefined
     ? undefined
     : { ...read, edges: edges ?? read.edges, node: node ?? read.node };
+}
+
+function markedReferencedByPage(
+  page: ReferencedByRowsV2,
+  post: CorrectedPost
+): ReferencedByRowsV2 | undefined {
+  const items = markEach(page.items, (edge) => markedEdge(edge, post));
+  return items === undefined ? undefined : { ...page, items };
 }
 
 function markedEdge(edge: GraphEdge, post: CorrectedPost): GraphEdge | undefined {

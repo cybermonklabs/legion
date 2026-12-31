@@ -94,12 +94,12 @@ const ReviewColumns = `id::text, artifact_id::text, version, state, kind, carrie
 // rollout or a rollback. A row without one was committed before that migration, so every row that
 // carries a sequence is newer than every row without one, which `nulls last` says. created_at is
 // the review's transaction start, so it places two reviews only when neither carries a sequence.
-// This holds only while QueueReview is the one writer of the table: the code-rule analyzer
-// reviewwrite (internal/lint/reviewwrite) refuses an insert into or update of artifact_reviews
-// anywhere else in the module. Its id is the table's column, artifact_reviews.id: a bare `id` in
-// an order by names the output column ReviewColumns selects, `id::text`, which orders the same
-// and which no index holds, so artifact_reviews_by_artifact_event_seq could not give the order
-// whole. Every read that orders by it selects from artifact_reviews under that name.
+// This holds only while QueueReview is the one writer of the table: an insert into or update of
+// artifact_reviews anywhere else in the module could leave a review with no sequence. Its id is
+// the table's column, artifact_reviews.id: a bare `id` in an order by names the output column
+// ReviewColumns selects, `id::text`, which orders the same and which no index holds, so
+// artifact_reviews_by_artifact_event_seq could not give the order whole. Every read that orders by
+// it selects from artifact_reviews under that name.
 const ReviewOrder = reviewbasis.ReviewOrder
 
 // ScanReview decodes one ReviewColumns row.
@@ -168,9 +168,9 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 	if err != nil {
 		return fmt.Errorf("encode review actor: %w", err)
 	}
-	eventType := "artifact.approved"
+	verdict := model.ArtifactApproved
 	if state == "changes_requested" {
-		eventType = "artifact.changes_requested"
+		verdict = model.ArtifactChangesRequested
 	}
 	id := uuid.NewString()
 	var review model.ArtifactReview
@@ -191,7 +191,7 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 		return nil
 	})
 	if err := broker.QueueAppend(b, documentOwnerEvent(
-		artifactOwner{IssueKey: artifact.IssueKey}, artifact.ID, eventType, actor,
+		verdict, artifactOwner{IssueKey: artifact.IssueKey}, artifact.ID, actor,
 		model.ArtifactReviewEventPayload{
 			ArtifactID:     artifact.ID,
 			Name:           artifact.Name,
@@ -204,9 +204,9 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 			ParentIssueKey: parentIssueKey,
 		},
 	), func(appended model.Event) { event = appended }); err != nil {
-		return fmt.Errorf("append %s: %w", eventType, err)
+		return fmt.Errorf("append %s: %w", verdict.Type(), err)
 	}
-	b.Queue("record the approved bytes' digest on "+eventType, `
+	b.Queue("record the approved bytes' digest on "+verdict.Type(), `
 		update events set payload = payload || jsonb_build_object(
 			'content_sha256', review.content_sha256,
 			'content_sha256_source', review.content_sha256_source)
@@ -216,17 +216,17 @@ func queueReview(logger *slog.Logger, b *store.WriteBatch, broker *events.Broker
 	`, id).QueryRow(func(row pgx.Row) error {
 		var digest, source *string
 		if err := row.Scan(&digest, &source); err != nil {
-			return fmt.Errorf("record the approved bytes' digest on %s: %w", eventType, err)
+			return fmt.Errorf("record the approved bytes' digest on %s: %w", verdict.Type(), err)
 		}
 		payload, ok := event.Payload.(model.ArtifactReviewEventPayload)
 		if !ok {
-			return fmt.Errorf("%s payload must be model.ArtifactReviewEventPayload", eventType)
+			return fmt.Errorf("%s payload must be model.ArtifactReviewEventPayload", verdict.Type())
 		}
-		payload.ContentSHA256, payload.ContentSHA256Source = digest, source
+		payload.ContentSHA256, payload.ContentSHA256Source = model.ReviewHashOf(digest), model.ReviewHashOf(source)
 		event.Payload = payload
 		return nil
 	})
-	b.Queue("record the sequence of "+eventType, `
+	b.Queue("record the sequence of "+verdict.Type(), `
 		update artifact_reviews
 		set event_seq = (select seq from events where id = `+store.LatestEventID+`),
 		    recorded_at = clock_timestamp()

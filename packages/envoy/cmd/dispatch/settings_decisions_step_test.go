@@ -61,7 +61,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 		key := "FAST"
 		if _, err := events.NewBroker().Append(ctx, tx, model.Event{
-			ProjectKey: &key, Type: "project.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]string{"key": key},
+			ProjectKey: &key, Type: "project.created", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.ProjectCreatedPayload{Project: model.Project{Key: key}},
 		}); err != nil {
 			t.Fatal(err)
 		}

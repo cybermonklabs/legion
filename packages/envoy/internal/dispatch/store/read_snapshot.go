@@ -96,7 +96,7 @@ func (s *ReadSnapshot) Query(ctx context.Context, sql string, args ...any) (pgx.
 
 func (s *ReadSnapshot) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
 	if s.tx == nil {
-		return errRow{err: pgx.ErrTxClosed}
+		return pgx.FailedBatchResults(&pgx.Batch{}, pgx.ErrTxClosed).QueryRow()
 	}
 	return s.tx.QueryRow(ctx, sql, args...)
 }
@@ -119,7 +119,7 @@ func (s *ReadSnapshot) Commit(ctx context.Context, last *pgx.Batch) error {
 			return err
 		}
 	}
-	return s.tx.Commit(ctx)
+	return Commit(ctx, s.tx)
 }
 
 // Cancellation must not return an open transaction to the pool. pgx closes a connection

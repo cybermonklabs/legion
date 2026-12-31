@@ -40,6 +40,33 @@ func registerPoolMetrics(registry *metrics.Registry, pool *store.Pool, registrat
 		"Configured maximum connections of each open Postgres pool.",
 		sample((*pgxpool.Stat).MaxConns),
 	)
+	registry.NewGaugeGroupFunc([]metrics.GaugeFamily{
+		{
+			Name:    "dispatch_db_dropped_statements_total",
+			Help:    "Statements whose client left while they ran, by pool and by what became of their connection: kept is the only outcome that keeps it.",
+			Counter: true,
+		},
+		{
+			Name:    "dispatch_db_foreign_cancels_total",
+			Help:    "Statements that a cancel request ended while this process had sent none for their connection, by pool.",
+			Counter: true,
+		},
+	}, func() [][]metrics.GaugeSample {
+		dropped, foreign := []metrics.GaugeSample{}, []metrics.GaugeSample{}
+		for _, ps := range pool.Stats() {
+			if ps.Cancels == nil {
+				continue
+			}
+			for outcome, n := range ps.Cancels.Dropped {
+				dropped = append(dropped, metrics.GaugeSample{
+					Labels: [][2]string{{"pool", ps.Name}, {"outcome", store.DroppedStatementOutcome(outcome).String()}},
+					Value:  n,
+				})
+			}
+			foreign = append(foreign, metrics.GaugeSample{Labels: [][2]string{{"pool", ps.Name}}, Value: ps.Cancels.Foreign})
+		}
+		return [][]metrics.GaugeSample{dropped, foreign}
+	})
 }
 
 func registerIdleSessionMetric(registry *metrics.Registry, logger *slog.Logger) (ended func(store.EndedSession)) {

@@ -3,7 +3,7 @@
 import type { Frame } from "@playwright/test";
 
 import { answerAsk, createAsk, createIssue, createProject, getAsk, listMyReplies } from "./api";
-import { designFindings, NOTHING_READ } from "./design-audits";
+import { coveredPresses } from "./design-audits";
 import {
   answerEvents,
   type DoneItems,
@@ -16,6 +16,7 @@ import {
   seedDoneItems,
   seedDoneMembers,
 } from "./done-seed";
+import { blankPlaces, withFontlessPage } from "./fontless";
 import {
   closeAssigneeFilter,
   hidePhoneOptions,
@@ -519,6 +520,10 @@ async function doneItems(browser: Browser, size: Size): Promise<void> {
       [],
       `${at}: the browser answer: the route holds no mark once it is off`
     );
+    await expect(
+      agreeOf(row(page, seed.browser)),
+      `${at}: the browser answer: Agree takes a press again`
+    ).not.toHaveAttribute("aria-disabled");
     await takeInHand(page, seed.browser);
     await page.keyboard.press("a");
     await expect(
@@ -803,17 +808,66 @@ test("no press square of an answered row's Agree and Change answer covers the ro
     for (const id of answered) {
       await expect(agreeOf(row(page, id))).toBeVisible();
       await expect(changeOf(row(page, id))).toBeInViewport({ ratio: 1 });
-      const findings = await designFindings(page, `[data-inbox-row="${id}"]`, "presses");
-      expect(
-        findings.filter(
-          (finding) => finding.startsWith(NOTHING_READ) || finding.endsWith("'s press square")
-        ),
-        `the row of ${id}`
-      ).toEqual([]);
+      expect(await coveredPresses(page, `[data-inbox-row="${id}"]`), `the row of ${id}`).toEqual(
+        []
+      );
     }
   } finally {
     await context.close();
   }
+});
+
+// SLOW(>=2s): one question asked and answered through the server, in a second Chromium launched with no font, where text has no size, so its clicks are dispatched.
+test("Done, Agreed, New message and the More menu's Done draw their signs in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Release train" });
+  const ask = await createAsk(issue.key, {
+    options: [{ label: SHIP }, { label: HOLD }],
+    question: "Which release path?",
+  });
+  await answerAsk(ask.id, { expected_edited_at: null, selected: [SHIP] });
+  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
+  await withFontlessPage(launch, testInfo, WIDE, async (page) => {
+    await page.goto("/?show=done");
+    const agree = agreeOf(row(page, ask.id));
+    await expect(agree).not.toHaveAttribute("aria-disabled", "true");
+    await agree.dispatchEvent("click");
+    await expect(agree).toHaveAttribute("aria-pressed", "true");
+    await expect(agree).not.toHaveAttribute("aria-disabled", "true");
+    const wide = await blankPlaces([
+      ["Done at 1440 px", page.locator("[data-inbox-head] [data-done-control]")],
+      ["Agreed at 1440 px", agree],
+      [
+        "New message at 1440 px",
+        page.locator("[data-inbox-head]").getByRole("button", { exact: true, name: "New message" }),
+      ],
+    ]);
+    await page.setViewportSize(SPLIT);
+    await setExpanded(
+      "the Inbox's More menu",
+      page.locator("[data-inbox-head]").getByRole("button", { exact: true, name: "More" }),
+      "open"
+    );
+    const narrow = await blankPlaces([
+      [
+        "Done in the More menu at 1024 px",
+        page
+          .getByRole("menu", { name: "More" })
+          .getByRole("menuitemcheckbox", { exact: true, name: "Done" }),
+      ],
+    ]);
+    expect(
+      [...wide, ...narrow],
+      "the controls whose sign draws nothing without a system font"
+    ).toEqual([]);
+  });
 });
 
 // If this test fails because it is brittle, delete it.

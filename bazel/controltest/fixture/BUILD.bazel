@@ -6,7 +6,7 @@ go_library(
     name = "fixture",
     srcs = ["fixture.go"],
     importpath = "github.com/sjawhar/legion/bazel/controltest/fixture",
-    visibility = ["//visibility:private"],
+    visibility = ["//bazel/controltest/fixture/cmd/answer:__pkg__"],
 )
 
 go_test(

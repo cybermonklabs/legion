@@ -82,7 +82,7 @@ case "$identity" in
       echo "run-server.sh: DISPATCH_E2E_IDENTITY=iap is a pair behind its IAP fixture proxy: it needs DISPATCH_E2E_PROCESSES=2 and no DISPATCH_E2E_SIGNIN" >&2
       exit 2
     fi
-    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or go test -c -tags testhooks ./cmd/dispatch)}"
+    : "${DISPATCH_E2E_IAP_SERVER_BIN:?DISPATCH_E2E_IAP_SERVER_BIN must name the test-only IAP process entry (the cmd/dispatch test binary: the Bazel-built dispatch-iap-e2e, or, in packages/envoy, go test -c -tags testhooks ./cmd/dispatch with the flags scripts/nats-server-stamp.sh prints)}"
     : "${DISPATCH_E2E_IAP_AUDIENCE:?DISPATCH_E2E_IAP_AUDIENCE must name the audience the IAP fixture proxy signs for}"
     : "${DISPATCH_E2E_SIGNING_KEY:?DISPATCH_E2E_SIGNING_KEY must give both processes of the IAP pair one signing key}"
     iap_env=(
@@ -267,7 +267,7 @@ listener_takeover_window="${DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW:-500ms}"
 
 pool_idle="${DISPATCH_TEST_POOL_IDLE-15s}"
 
-pool_budget="${DISPATCH_TEST_POOL_BUDGET-30}"
+pool_budget="${DISPATCH_TEST_POOL_BUDGET-36}"
 
 delivery_reconcile_env=()
 if [ -n "${DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL:-}" ]; then

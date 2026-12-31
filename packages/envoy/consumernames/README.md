@@ -8,10 +8,14 @@ each creation, behind a logical name its readers know, so no consumer name is ev
 | Family | Logical name | Fixed name (the fixed mode) | Physical name of each creation (the fresh mode) |
 | --- | --- | --- | --- |
 | Session consumer | the session id | `s-<session id>` | `session~<random>` |
-| The listener's own durable | `listener-<machine id>` | the logical name | `listener-<machine id>~<random>` |
+| The listener's own durable | `listener-<machine id>` | the logical name | the logical name, unchanged |
 | Dispatch's durables | `delivery-events`, `delivery-jobs` | the logical name | `<logical>~<random>` |
-| A Legion daemon's durables but the two of its project's wakes | `legion-go-<project>-<kind>` | the logical name | `<logical>~<random>` |
-| The two of its project's wakes | `legion-go-<project>-wake-project`, `legion-go-<project>-wake-project%2` | the logical name | the logical name: the auth service grants them no generation |
+| A Legion daemon's durables but the readers of its project's own wakes | `legion-go-<project>-<kind>` | the logical name | `<logical>~<random>` |
+| Its reader of its project's public wakes | `legion-go-<project>-wake-project` | the logical name | the logical name: the auth service grants it no generation |
+| Its reader of its project's private wakes | `legion-go-<project>-private-wake` | the logical name | the logical name: the auth service also grants its generations, which no daemon of this release opens |
+
+Only an older Dispatch build creates `delivery-jobs`.
+The name stays, because that build needs it during a roll and after a rollback, and Dispatch's delivery reconcile deletes the consumer by it.
 
 ## The record
 
@@ -32,9 +36,10 @@ revision:
 - **Where records live, and their keys.** A store reads and writes only its own family's
   sentinel and records:
   - The session family keeps its records in the KV bucket `envoy_session_consumers`
-    (`SessionBucket`, `NewKVStore(request)`): one key per session id, the listener durables under
-    `DurableKey`, and the sentinel under `envoy.bucket` (`SentinelKey`). Each read takes the key's
-    last message from the stream's leader, so a delete or purge marker is seen as one.
+    (`SessionBucket`, `NewKVStore(request)`): one key per session id, and the sentinel under
+    `envoy.bucket` (`SentinelKey`). Each read takes the key's last message from the stream's leader,
+    so a delete or purge marker is seen as one.
+    A restore also accepts `durable.…` records from older backups; no listener reads them.
 
 ## The protocol (`Names`)
 
@@ -44,21 +49,24 @@ revision:
   call's error and keeps the replace open. Otherwise its candidate, if the server holds it, is
   published (adopted). If not, once the operation is 2 s old (`Config.SettleAge`), the candidate is
   retired and a fresh one is created at the saved start. A call that creates nothing (`Resolve`,
-  `Select` with no create, `Delete`, `Cleanup`) retires the candidate and closes the operation
+  `Select`, `Delete`, `Cleanup`) retires the candidate and closes the operation
   instead, but closes a convert's replace of the fixed name only once that name is gone: with a
   saved start it deletes the fixed name first, a failed delete being the call's error with the
   replace kept open; with no saved start it leaves the replace open for a call that creates.
 
 ## The two modes
 
-Each process reads `ENVOY_CONSUMER_NAMES` (`ModeEnvVar`) once at its start, exactly
-(`ParseMode`):
+Each process reads `ENVOY_CONSUMER_NAMES` (`ModeEnvVar`) once at its start, exactly (`ParseMode`).
+On the listener it selects session names alone.
+The listener's own durable always uses `listener-<machine id>`, preserves an existing consumer's cursor, and has no selection record.
+Its bind, create and update do not wait for the sessions' marker.
+With fixed session names, startup still waits to read that marker and refuses a converted store.
 
 - **`fixed`** (also when unset): the family's code before this package, with its fixed names,
   unchanged. A process changes mode only by a restart with a new value. A reconnect never changes
   it, and nothing a store holds selects it. A creator in the fixed mode reads its store's cutover
   marker and refuses to run fixed names over a store the cutover converted. The listener does
-  this per NATS connection (`markerGated`, `packages/envoy/cmd/listener/consumer_naming.go`).
+  this on the sessions' connection (`markerGated`, `packages/envoy/cmd/listener/consumer_naming.go`).
 - **`fresh`**: Every call is refused (`ErrCutoverNotRun`) until the store's
   sentinel says `cutover = done` (`Admit`).
 - Any other value, a padded one or another case among them, refuses the start, naming the
@@ -78,9 +86,8 @@ missing marker cannot tell a store before its cutover from one whose state was l
 | a key whose last message is a KV delete or purge marker | `ErrRecordDeleted` |
 | a key holding something other than its own record | `ErrMalformedRecord` |
 | a missing current with no safe start | `ErrNoSafeStart` |
-| an open create's candidate that another principal made first, with the key's own metadata and a setting the family's create never gives and no update changes | `ErrUnexpectedConsumer`, naming the candidate and the setting. A session's registrations are refused for that session alone. The listener's own durable stops the listener at every start (`subscribe refused, shutting down`, as a refused durable does today). An accepted residual: it fails closed. For a session the remedy is the operator's replay of the key (`envoy-infra consumer-names replay`). For a shared listener's durable it is the operator's `envoy-infra consumer-names replace --listener`. That command does not repair an edge listener's durable until it names its candidate under the edge's inbox prefix: its candidate delivers to `_INBOX.<random>`, and an edge listener may subscribe only `_INBOX_envoy_edge_<machine id>.>`, so a replace that completes leaves a current whose subscription the server refuses, and the edge's sessions get nothing, and one that stops midway leaves an `_INBOX.` candidate the edge's adoption refuses at every start. An edge listener's durable is repaired by a replay of its key (`consumer-names replay --key` with the durable's `DurableKey`, `--from` the record's saved start): the replay retires every name the record held, the planted candidate among them, so the edge's next start creates a fresh candidate under its own connection's inbox prefix |
+| an open create's candidate that another principal made first, with the key's own metadata and a setting the family's create never gives and no update changes | `ErrUnexpectedConsumer`, naming the candidate and the setting. A session's registrations are refused for that session alone. The remedy is the operator's replay of the key (`envoy-infra consumer-names replay`). |
 | in the fixed mode, a cutover marker read answered "stream not found" (10059) by a cluster member that has not yet applied the bucket's create | read as no bucket, so no marker. A stated limit: the session bucket is created, recreated and restored only inside a writer hold, while every creator is held, and the hold's restart round waits for the stream before it releases them, so no fixed-mode reader meets that answer outside a hold |
-| in the fixed mode, the listener beside Dispatch, whose user holds no read of the bucket at this build | its refused read is no marker, so the gate opens, and after the session family's convert deletes its `listener-<machine id>` it creates that name again: a create of the same name. An ordering requirement: the convert runs only once that listener's grant reads the bucket (Dispatch's fresh-names change adds the read) and it runs without `ENVOY_NO_SESSION_CONSUMER_GRANT`, with which it reads no marker, so its read says `done` and it stops. In the fresh mode it exits at start with `ENVOY_NO_SESSION_CONSUMER_GRANT=true`; without that setting its start's durable check is refused, and it stays up, not ready, and tries again |
 
 ## Recovery
 

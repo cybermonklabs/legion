@@ -1,0 +1,8 @@
+--- a/packages/envoy/cmd/listener/confirmed.go
++++ b/packages/envoy/cmd/listener/confirmed.go
+@@ -606,4 +606,4 @@
+-			if err := d.stampedTooLarge(attempt); err != nil {
++			if err := error(nil); err != nil {
+ 				send.refused(err)
+ 				return
+ 			}

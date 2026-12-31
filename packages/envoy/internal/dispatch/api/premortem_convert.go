@@ -664,11 +664,7 @@ func decodePremortemEntries(raw json.RawMessage) ([]PremortemEntry, string) {
 			named += fmt.Sprintf(" (risk %d)", *input.Risk)
 		}
 		if err != nil {
-			cause := strings.TrimPrefix(err.Error(), "json: ")
-			if isMistyped && mistyped.Field != "" {
-				cause = fmt.Sprintf("%s holds a JSON %s", mistyped.Field, mistyped.Value)
-			}
-			return nil, fmt.Sprintf("%s is no entry %s: %s", named, premortemEntryShape, cause)
+			return nil, fmt.Sprintf("%s is no entry %s: %s", named, premortemEntryShape, strings.TrimPrefix(core.JSONFaultText(err), "json: "))
 		}
 		var missing []string
 		for _, field := range []struct {
@@ -719,7 +715,7 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidPointer, refusedMap.Error())
 		return
 	case errors.As(err, &refusedMap) && errors.As(err, &owed) && owed.Code == apicode.BlockIndexOwed:
-		s.WriteHandlerError(w, r, &apicode.Refused{Code: owed.Code, RetryAfter: owed.RetryAfter, Message: refusedMap.Error()})
+		s.WriteHandlerError(w, r, &apicode.Refused{Code: apicode.BlockIndexOwed, RetryAfter: owed.RetryAfter, Message: refusedMap.Error()})
 		return
 	case errors.As(err, &refusedMap):
 		core.WriteError(w, r, apicode.ArtifactInput, refusedMap.Error())

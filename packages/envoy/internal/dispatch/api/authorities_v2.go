@@ -41,11 +41,7 @@ func (s *server) gateV2Authorities(route core.ApiRoute, handler http.HandlerFunc
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		var q core.Queryer
-		if s.Deps.Store != nil {
-			q = s.Deps.Store.Pool
-		}
-		admission, err := s.authorityRefusal(r.Context(), q, caller, proved, &mounted, r, decoded)
+		admission, err := s.authorityRefusal(r.Context(), s.Database(), caller, proved, &mounted, r, decoded)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return

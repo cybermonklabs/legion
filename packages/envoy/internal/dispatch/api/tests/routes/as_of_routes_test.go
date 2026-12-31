@@ -19,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -123,6 +125,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	broker, daemon := ciphertokentest.NewStubBroker(t), testserver.NewBrokerCaller(t)
 	broker.Says(daemonToken, testserver.LiveDaemonTokenOf(daemon.Jkt, "TEST"))
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Register:  apptest.RegisterModules,
 		TestHooks: true, Oidc: issuer.Verifier(t), ProjectRepositoryReaders: []core.ServiceSubject{{Subject: apitest.ProjectRepositoryReader}},
 		ExclusionRosterReaders: map[string]string{"x": apitest.ExclusionRosterService},
 		BrokerTokens:           apitest.StubBrokerTokens(t, broker),
@@ -146,7 +149,7 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 	malformed := []string{core.AsOfParameterForTest + "=" + asOf + "%", core.AsOfParameterForTest + "=%zz", core.AsOfParameterForTest + "=" + asOf + ";x"}
 
 	walked, refused, undeclared, answered := 0, 0, 0, 0
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.ReadOnlyTable() {
 		name := route.Method + " " + route.Pattern
 		recorder := &apitest.CutRecorder{}
 		route.Handler = recorder.Handler
@@ -155,8 +158,8 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 		response := httptest.NewRecorder()
 		chain.ServeHTTP(response, probeOf(route, query))
 		if core.ApiRouteDecodedForTest(route) && !testserver.RowAnswersAsOf(route) {
-			unknownKey, _ := core.RenderCodeForTest(route.Version, apicode.QueryKeyUnknown, 0)
-			invalidQuery, _ := core.RenderCodeForTest(route.Version, apicode.InvalidQuery, 0)
+			unknownKey, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.QueryKeyUnknown, 0)
+			invalidQuery, _, _, _ := apirefusal.RenderCode(core.ApiRouteRefusalFormForTest(route), apicode.InvalidQuery, 0)
 			if refusal := apitest.GateRefusalOf(response); len(recorder.Runs) != 0 || response.Code != http.StatusBadRequest || refusal.Code != unknownKey {
 				t.Errorf("%s declares no as_of, and a request with as_of answered %d %s with %d handler runs, want 400 %s and none",
 					name, response.Code, strings.TrimSpace(response.Body.String()), len(recorder.Runs), unknownKey)
@@ -226,10 +229,10 @@ func TestEveryRowThatDoesNotAnswerAsOfRefusesIt(t *testing.T) {
 // up into the next second, and the handler runs under that cut.
 func TestAnAnswersRowRefusesAMalformedOrFutureAsOf(t *testing.T) {
 	t.Parallel()
-	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	_, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	const name = "GET /api/v1/issues/{key}"
 	var route core.ApiRouteForTest
-	for _, row := range testserver.ReadOnlyTable() {
+	for _, row := range apptest.ReadOnlyTable() {
 		if row.Method+" "+row.Pattern == name {
 			route = row
 		}

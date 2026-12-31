@@ -523,3 +523,153 @@ func appendEvent(t *testing.T, w *botWindow, issue, kind string) {
 		t.Fatalf("append %s to %s: %v", kind, issue, err)
 	}
 }
+
+func TestMergeBotWouldTakeAnswersAgainWhereTheRulesRepinACheck(t *testing.T) {
+	t.Parallel()
+	const repinned int64 = 4242
+	bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModeStage}, Stagings: designGateReads{open: new(true)},
+		Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+			return mergebot.IssueResults{Read: true}, nil
+		}}
+	pr := readyPull(1, 1)
+	pr.ReviewDecision = mergewindow.ReviewDecisionApproved
+	pr.CheckRuns = append(pr.CheckRuns, mergewindow.CheckRun{Name: mergebot.CIOKCheck, App: repinned, Running: true})
+	s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, BaseSHA: botBaseSHA, RequiredChecks: botRequired,
+		Rules:        mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{mergebot.CIOKCheck: {actionsApp}}},
+		PullRequests: []mergewindow.PullRequest{pr}, Bot: &mergewindow.BotFacts{Revisions: map[int]string{1: "revision-1"}}}
+	view := mergebot.View{Bot: bot, Takes: new(mergebot.TakeCache)}
+	if take := view.WouldTake(t.Context(), s, pr); !take.Take || take.Unread != "" {
+		t.Fatalf("WouldTake of #1 with ci-ok taken from GitHub Actions answers %+v; want it taken", take)
+	}
+	s.Rules.CheckApps = map[string][]int64{mergebot.CIOKCheck: {repinned}}
+	if take := view.WouldTake(t.Context(), s, pr); take.Take || !take.Running || take.Unread != "" {
+		t.Fatalf("WouldTake of #1 with ci-ok taken from App %d, whose run is queued, answers %+v; want it taken once that CI passes", repinned, take)
+	}
+}
+
+func TestWouldTakeRequiresEveryNonWaitingFactOfARunningHolder(t *testing.T) {
+	t.Parallel()
+	pr := readyPull(1, 1)
+	pr.ReviewDecision = mergewindow.ReviewDecisionApproved
+	pr.CheckRuns = []mergewindow.CheckRun{{Name: mergebot.CIOKCheck, App: actionsApp, Running: true}}
+	pr.SuccessfulChecks = nil
+	s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, RequiredChecks: []string{mergebot.CIOKCheck},
+		Rules: mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{mergebot.CIOKCheck: {actionsApp}}}}
+	for _, row := range []struct {
+		name                      string
+		fork, gateWaiting, passed bool
+		ownCI                     mergebot.OwnCI
+		wantRunning, wantUnread   bool
+	}{
+		{name: "running", ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "unfinished"}, wantRunning: true},
+		{name: "no waiting required check or issue result", passed: true, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "unfinished"}},
+		{name: "standing failure", ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "failure"}},
+		{name: "standing failure beside waiting result", gateWaiting: true, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "failure"}},
+		{name: "unread own CI", ownCI: mergebot.OwnCI{State: mergebot.OwnCIUnread}, wantUnread: true},
+		{name: "fork", fork: true, ownCI: mergebot.OwnCI{State: mergebot.OwnCIPassed}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			candidate := pr
+			candidate.CrossRepository = row.fork
+			if row.passed {
+				candidate.CheckRuns = []mergewindow.CheckRun{{Name: mergebot.CIOKCheck, App: actionsApp, Conclusion: "success"}}
+				candidate.SuccessfulChecks = []string{mergebot.CIOKCheck}
+			}
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint},
+				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+					if row.gateWaiting {
+						return mergebot.IssueResults{Read: true, Failing: []string{"c1"}, NotCompleted: []string{"c1"}}, nil
+					}
+					return mergebot.IssueResults{Read: true}, nil
+				},
+				OwnCI: func(context.Context, string, int, string, string) mergebot.OwnCI { return row.ownCI },
+			}
+			take := (mergebot.View{Bot: bot}).WouldTake(t.Context(), s, candidate)
+			if take.Take || take.Running != row.wantRunning || (take.Unread != "") != row.wantUnread {
+				t.Fatalf("WouldTake = %+v, want running=%t and unread=%t", take, row.wantRunning, row.wantUnread)
+			}
+		})
+	}
+}
+
+func TestWouldTakeCountsOwnCIForRunningHoldersAfterCutover(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                  string
+		check                 mergewindow.CheckRun
+		ownCI                 mergebot.OwnCI
+		required, take, holds bool
+	}{
+		{name: "queued ci", check: mergewindow.CheckRun{Name: "ci", App: actionsApp, Running: true}, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "unfinished"}, holds: true},
+		{name: "eligible substitute", check: mergewindow.CheckRun{Name: "other-workflow", App: actionsApp, Running: true}, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "no_run"}, holds: true},
+		{name: "other App", check: mergewindow.CheckRun{Name: "ci", App: actionsApp + 1, Running: true}, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "unfinished"}},
+		{name: "timeout before cutover", check: mergewindow.CheckRun{Name: "ci", App: actionsApp, Conclusion: "failure"}, ownCI: mergebot.OwnCI{State: mergebot.OwnCIStoppedAtLimit}, required: true},
+		{name: "timeout after cutover", check: mergewindow.CheckRun{Name: "ci", App: actionsApp, Conclusion: "failure"}, ownCI: mergebot.OwnCI{State: mergebot.OwnCIStoppedAtLimit}, take: true},
+		{name: "standing failure", check: mergewindow.CheckRun{Name: "ci", App: actionsApp, Conclusion: "failure"}, ownCI: mergebot.OwnCI{State: mergebot.OwnCINotPassed, Why: "failure"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pr := readyPull(1, 1)
+			pr.ReviewDecision = mergewindow.ReviewDecisionApproved
+			pr.CheckRuns = append(pr.CheckRuns, row.check)
+			s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch, RequiredChecks: []string{"ci-ok"},
+				Rules: mergewindow.BranchRules{Read: true, CheckApps: map[string][]int64{"ci-ok": {actionsApp}, "ci": {actionsApp}}}}
+			pr.CheckRuns = append(pr.CheckRuns, mergewindow.CheckRun{Name: "ci-ok", App: actionsApp, Conclusion: "success"})
+			if row.required {
+				s.RequiredChecks = append(s.RequiredChecks, "ci")
+			}
+			bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint},
+				Results: func(context.Context, string, string, string, string, int) (mergebot.IssueResults, error) {
+					return mergebot.IssueResults{Read: true}, nil
+				},
+				OwnCI: func(context.Context, string, int, string, string) mergebot.OwnCI { return row.ownCI },
+			}
+			got := (mergebot.View{Bot: bot}).WouldTake(t.Context(), s, pr)
+			if got.Take != row.take || got.Running != row.holds || got.Unread != "" {
+				t.Fatalf("WouldTake = %+v, want take=%t and running=%t", got, row.take, row.holds)
+			}
+		})
+	}
+}
+
+func TestWouldTakeRefusesStandingGateFailureInBothCIModes(t *testing.T) {
+	t.Parallel()
+	for _, mode := range []struct {
+		name  string
+		event bool
+	}{{"listener", false}, {"event", true}} {
+		t.Run(mode.name, func(t *testing.T) {
+			t.Parallel()
+			for _, row := range []struct {
+				name   string
+				failed bool
+			}{{"unfinished", false}, {"failure beside unfinished", true}} {
+				t.Run(row.name, func(t *testing.T) {
+					t.Parallel()
+					const check = "go-checks"
+					pr := readyPull(1, 1)
+					pr.ReviewDecision = mergewindow.ReviewDecisionApproved
+					if row.failed {
+						pr.FailedChecks = []string{check}
+					}
+					s := mergewindow.Snapshot{Repo: botRepo, DefaultBranch: botBranch,
+						RequiredChecks: []string{mergebot.CIOKCheck}, EventCIEvidence: mode.event}
+					bot := &mergebot.Bot{Modes: mergebot.Modes{botRepo: mergebot.ModePrint},
+						Results: func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+							result := mergebot.IssueResults{Read: true, Failing: []string{"c1"}}
+							if !slices.Contains(mergebot.WindowCheckFailuresAt(ctx, repo, head), check) {
+								result.NotCompleted = []string{"c1"}
+							}
+							return result, nil
+						},
+					}
+					take := (mergebot.View{Bot: bot}).WouldTake(t.Context(), s, pr)
+					if take.Take || take.Running != !row.failed || take.Unread != "" {
+						t.Fatalf("WouldTake = %+v, want only Running=%t", take, !row.failed)
+					}
+				})
+			}
+		})
+	}
+}

@@ -90,6 +90,8 @@ type Kind string
 const (
 	// KindWork is a turn that the launcher started with a prompt.
 	KindWork Kind = "work"
+	// KindCompact is a compaction of the conversation. The launcher does not try it again.
+	KindCompact Kind = "compact"
 	// KindProgram is a turn that the agent program started itself.
 	KindProgram Kind = "program"
 )
@@ -183,7 +185,8 @@ type End struct {
 // Retry is what the launcher knows of its new tries after a model error. Failures is how many turns
 // failed since one completed or was stopped. Due is when the next try is due, and is zero when the
 // launcher does not try again. A turn that the program started itself and that completed counts only
-// while the launcher owes nothing.
+// while the launcher owes nothing. So does a compaction that completed, and any other compaction
+// counts for nothing.
 type Retry struct {
 	Failures int       `json:"failures"`
 	Due      time.Time `json:"due,omitzero"`
@@ -237,6 +240,7 @@ type Journal struct {
 	state  state
 	data   []byte
 	saved  bool
+	asked  bool
 }
 
 // Open opens the journal in the directory dir, and makes the directory when it is absent. Its parent
@@ -310,17 +314,44 @@ func (j *Journal) Launch() (Launch, bool) {
 	return j.state.Launch, j.state.Launch != Launch{}
 }
 
-// SetLaunch records the launch of the agent's last may-start.
+// SetLaunch records the launch of the agent's last may-start. The agent then wants no task any more.
 func (j *Journal) SetLaunch(launch Launch) error {
 	return j.change(func(s *state, _ time.Time) error {
-		s.Launch = launch
+		s.Launch, s.WantsTask = launch, false
 		return nil
 	})
 }
 
+// WantsTask says whether the agent's last question that went to the daemon has no may-start.
+func (j *Journal) WantsTask() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.state.WantsTask
+}
+
+// SetWantsTask records that the agent asks for a task and has no may-start. It lasts over each new
+// run, until SetLaunch. When the disk does not take it, the next change that the disk takes has it too,
+// so no end of a turn is recorded without the question that the agent asked before it.
+func (j *Journal) SetWantsTask() error {
+	return j.change(func(s *state, _ time.Time) error {
+		j.asked, s.WantsTask = true, true
+		return nil
+	})
+}
+
+// Save writes what the disk did not take yet. It does nothing when the last save succeeded.
+func (j *Journal) Save() error {
+	return j.change(func(*state, time.Time) error { return nil })
+}
+
 // ClearLaunch records that the agent has no launch. NewRun does not do this: the caller knows
 // whether the program starts again for the launch that the agent has.
-func (j *Journal) ClearLaunch() error { return j.SetLaunch(Launch{}) }
+func (j *Journal) ClearLaunch() error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Launch = Launch{}
+		return nil
+	})
+}
 
 // NewRun records, before the agent program starts, that a new run of it begins. run is the caller's
 // key for the run, and the key of the present run changes nothing. The confirmed ends of the earlier
@@ -340,7 +371,7 @@ func (j *Journal) NewRun(run string) error {
 			}
 			return end.Conversation != s.Conversation.ID || end.Number != newest
 		})
-		maps.DeleteFunc(s.Messages, func(_ string, m entry) bool { return m.old(now) })
+		maps.DeleteFunc(s.Messages, func(_ string, m entry) bool { return !m.Own && m.old(now) })
 		return nil
 	})
 }
@@ -386,7 +417,7 @@ func (j *Journal) BeginTurn(kind Kind, message string) (Turn, error) {
 		}
 		if message != "" {
 			m := s.Messages[message]
-			s.Messages[message] = entry{Turn: begun.ID, Deferred: m.Deferred, Since: cmp.Or(m.Since, now), Window: s.window(now), At: now}
+			s.Messages[message] = entry{Turn: begun.ID, Deferred: m.Deferred, Own: m.Own, Since: cmp.Or(m.Since, now), Window: s.window(now), At: now}
 		}
 		return nil
 	})
@@ -455,6 +486,17 @@ func (j *Journal) Busy(message string) (string, error) {
 	return open, err
 }
 
+// Owe records a message of the launcher's own, which waits for a turn however long that takes. A message
+// that the journal knows stays as it is.
+func (j *Journal) Owe(message string) error {
+	return j.change(func(s *state, now time.Time) error {
+		if _, known := s.Messages[message]; !known {
+			s.Messages[message] = entry{Deferred: true, Own: true, Since: now, At: now}
+		}
+		return nil
+	})
+}
+
 // Stop records that a person stopped the open turn, before the launcher sends the stop to the
 // program. It holds back the message that the turn was started for, and each one that the launcher
 // answered busy for or that an earlier stop held back, also when a turn of its own was interrupted
@@ -488,6 +530,10 @@ func (j *Journal) Stop(turn string) error {
 // completes or fails, when any turn is stopped, and with an end that has the key of a report or a wait.
 // A turn that the program started itself settles nothing otherwise: the debt outlasts its end, and
 // when it fails too, only the time of the new try changes.
+//
+// None of this holds for a compaction, which has no work of the agent in it. It is never owed, and it
+// settles a debt only with the key of a report or a wait. It clears the count when it completed and
+// nothing is owed, and otherwise leaves the count and the time of the new try as they were.
 //
 // Only an end that failed carries the error and the new try: EndTurn drops both from each other end,
 // because the line to the daemon refuses them there.

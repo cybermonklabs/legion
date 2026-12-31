@@ -11,7 +11,6 @@ import (
 
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -334,7 +333,7 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 	acquisition := r.bindings.acquire()
 	defer acquisition.discard()
 	var info *nats.ConsumerInfo
-	var name, subject string
+	var subject string
 	take := &durableTake{start: start}
 	r.mu.Lock()
 	r.taking = take
@@ -352,11 +351,7 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 		}
 		if info.PushBound {
 			take.bound()
-			foreign, err := anotherBuildsDurable(r.client, r.consumer, info)
-			if err != nil {
-				return false, r.abandon(fmt.Errorf("%w: %w", errListenerDurableRefused, err), status)
-			}
-			if foreign {
+			if anotherBuildsDurable(info) {
 				beside = false
 				if l != nil {
 					l.SetStaleBinding(status.Term, false)
@@ -385,11 +380,7 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 		}
 		if info.PushBound {
 			take.bound()
-			foreign, err := anotherBuildsDurable(r.client, r.consumer, info)
-			if err != nil {
-				return false, r.abandon(fmt.Errorf("%w: %w", errListenerDurableRefused, err), status)
-			}
-			if foreign {
+			if anotherBuildsDurable(info) {
 				beside = false
 				if l != nil {
 					l.SetStaleBinding(status.Term, false)
@@ -405,7 +396,7 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 		if info.PushBound && !beside {
 			continue
 		}
-		if name, subject, err = r.takeSubject(termCtx, take, info); err != nil {
+		if subject, err = r.takeSubject(termCtx, take, info); err != nil {
 			return false, r.abandon(err, status)
 		}
 		if subject == "" {
@@ -426,7 +417,7 @@ func (r *durableReceiver) serveOnce(ctx, termCtx context.Context, status leaseSt
 		}
 		attempt := time.Now()
 		r.undecided.begin(info.NumAckPending, info.Delivered.Stream, attempt)
-		err = r.begin(termCtx, name, subject, hold, status.Term, acquisition)
+		err = r.begin(termCtx, subject, hold, status.Term, acquisition)
 		if err == nil {
 			r.succeeded()
 			break
@@ -540,26 +531,9 @@ const settleHoldLine = "listener lease term must settle; receiving at once and h
 func (r *durableReceiver) prepare(ctx context.Context, reach durableReach, acquisition *bindAcquisition) (*nats.ConsumerInfo, error) {
 	failing := false
 	refused := newRefusedBackoff(r.timing.durablePoll)
-	var sentinel string
-	sentinelChanged := func(err error) {
-		reason, _ := sentinelRefusal(err)
-		if reason == sentinel {
-			return
-		}
-		if reason == "" {
-			r.logger.Info("the selection bucket's sentinel no longer refuses the listener's durable",
-				slog.String("bucket", consumernames.SessionBucket), slog.String("key", consumernames.SentinelKey), slog.String("was", sentinel))
-		} else {
-			r.logger.Error("the listener's durable waits on the selection bucket's sentinel",
-				slog.String("bucket", consumernames.SessionBucket), slog.String("key", consumernames.SentinelKey),
-				slog.String("reason", reason), slog.String("error", err.Error()))
-		}
-		sentinel = reason
-	}
 	for {
 		attempt := time.Now()
 		info, step, err := attemptListenerDurable(ctx, r.client, r.consumer, reach, acquisition, "")
-		sentinelChanged(err)
 		if err == nil {
 			if failing {
 				r.logger.Info("durable consumer read recovered", slog.String("consumer", r.consumer))
@@ -624,7 +598,7 @@ func (r *durableReceiver) awaitUnbound(ctx context.Context, acquisition *bindAcq
 	}
 }
 
-func (r *durableReceiver) begin(termCtx context.Context, name, subject string, hold time.Duration, term uint64, acquisition *bindAcquisition) error {
+func (r *durableReceiver) begin(termCtx context.Context, subject string, hold time.Duration, term uint64, acquisition *bindAcquisition) error {
 	t := &receiveTerm{
 		receiver:  r,
 		subject:   subject,
@@ -646,7 +620,7 @@ func (r *durableReceiver) begin(termCtx context.Context, name, subject string, h
 	if r.observeSessionConsumerEnds != nil {
 		t.stopObserving = r.observeSessionConsumerEnds(termCtx)
 	}
-	if err := r.subscribe(termCtx, t, name, subject, acquisition); err != nil {
+	if err := r.subscribe(termCtx, t, subject, acquisition); err != nil {
 		t.stopObserving()
 		t.cancel(nil)
 		return err
@@ -699,10 +673,6 @@ func (r *durableReceiver) repair(ctx context.Context, refused *refusedBackoff) t
 			slog.String("subject", refusedSubject(err)), slog.String("error", err.Error()), slog.String("retry_in", wait.String()))
 		r.failed(attempt, err)
 		return wait
-	case errors.Is(err, bus.ErrMarkerUnread):
-		r.logger.Warn("durable resubscribe waits for the cutover marker; retrying", slog.String("consumer", r.consumer), slog.String("error", err.Error()))
-		r.failed(attempt, err)
-		return r.timing.durablePoll
 	}
 	r.logger.Warn("durable resubscribe failed; retrying", slog.String("consumer", r.consumer), slog.String("error", err.Error()))
 	r.failed(attempt, err)
@@ -725,9 +695,6 @@ func (r *durableReceiver) resubscribe(ctx context.Context) error {
 	defer stop()
 	defer cancel()
 	observeBeforeBind(bindCtx)
-	if err := openDurableMarker(bindCtx, r.client); err != nil {
-		return fmt.Errorf("subscribe to the durable consumer: %w", err)
-	}
 	r.mu.Lock()
 	if r.term != t || t.bindCtx.Err() != nil || bindCtx.Err() != nil {
 		r.mu.Unlock()
@@ -746,11 +713,7 @@ func (r *durableReceiver) resubscribe(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("%s the durable consumer: %w", step, err)
 	}
-	keep, err := r.keepsDurable(t, conn, reconnects, info)
-	if err != nil {
-		return err
-	}
-	if !keep {
+	if !r.keepsDurable(t, conn, reconnects, info) {
 		r.leaveDurable(t)
 		return nil
 	}
@@ -759,9 +722,6 @@ func (r *durableReceiver) resubscribe(ctx context.Context) error {
 			return nil
 		}
 		return fmt.Errorf("correct the policy of the durable consumer: %w", err)
-	}
-	if err := r.client.MarkerUnread(); err != nil {
-		return fmt.Errorf("subscribe to the durable consumer: %w", err)
 	}
 	subject := info.Config.DeliverSubject
 	r.mu.Lock()
@@ -776,7 +736,7 @@ func (r *durableReceiver) resubscribe(ctx context.Context) error {
 	if old != nil {
 		_ = old.Unsubscribe()
 	}
-	if err := r.subscribe(bindCtx, t, info.Name, subject, acquisition); err != nil {
+	if err := r.subscribe(bindCtx, t, subject, acquisition); err != nil {
 		if errors.Is(err, errDurableHeld) {
 			r.leaveDurable(t)
 			return nil
@@ -795,11 +755,8 @@ func (r *durableReceiver) resubscribe(ctx context.Context) error {
 	return nil
 }
 
-func (r *durableReceiver) subscribe(ctx context.Context, t *receiveTerm, name, subject string, acquisition *bindAcquisition) error {
+func (r *durableReceiver) subscribe(ctx context.Context, t *receiveTerm, subject string, acquisition *bindAcquisition) error {
 	conn := r.clientConn.Load()
-	if err := openDurableMarker(ctx, r.client); err != nil {
-		return err
-	}
 	r.mu.Lock()
 	current := r.term
 	r.mu.Unlock()
@@ -813,12 +770,12 @@ func (r *durableReceiver) subscribe(ctx context.Context, t *receiveTerm, name, s
 		}
 	}
 	sub, err := r.client.SubscribeAccepted(ctx, func() *nats.Conn { return conn }, subject, func() (*nats.Subscription, error) {
-		return conn.Subscribe(subject, r.client.OwnMessages(conn, bus.Stream, name, intake))
+		return conn.Subscribe(subject, r.client.OwnMessages(conn, bus.Stream, r.consumer, intake))
 	})
 	var reconnects uint64
 	if err == nil {
 		if reconnects, err = receiveReconnects(ctx, conn); err == nil {
-			err = r.claimDurable(ctx, name, subject)
+			err = r.claimDurable(ctx, subject)
 		}
 	}
 	if err != nil {
@@ -889,11 +846,6 @@ func (r *durableReceiver) probe(ctx context.Context) error {
 		}
 		if report.SubscriptionValid && report.deliversHere(info) {
 			err = r.correctReceived(ctx, t, conn, reconnects, info)
-			if read == 0 && errors.Is(err, bus.ErrMarkerUnread) {
-				if err = openDurableMarker(ctx, r.client); err == nil {
-					continue
-				}
-			}
 			return err
 		}
 	}

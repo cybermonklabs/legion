@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -933,6 +934,39 @@ func TestOneLiveTokenRefusesApprovalOfABundleAfterRetagging(t *testing.T) {
 	}
 }
 
+// secondItemStore is a memory store that, while held, lists GCP_FIRST as the 1Password store lists a
+// title two active items have: from the first, with the source and the tags of each.
+type secondItemStore struct {
+	*memory.Store
+	held, tagged bool // whether there is a second item, and whether it carries one-live-token
+}
+
+func (s *secondItemStore) mark(ls secretstore.Listing) secretstore.Listing {
+	if !s.held || ls.ID != policytest.ID("GCP_FIRST") {
+		return ls
+	}
+	second, tags := ls.Source+"-second", maps.Clone(ls.Tags)
+	if s.tagged {
+		tags[policy.TagOneLiveToken] = "true"
+	}
+	ls.Duplicates = []string{ls.Source, second}
+	ls.DuplicateTags = map[string]map[string]string{ls.Source: ls.Tags, second: tags}
+	return ls
+}
+
+func (s *secondItemStore) List(ctx context.Context, prefix string, opts secretstore.ReadOptions) ([]secretstore.Listing, error) {
+	listings, err := s.Store.List(ctx, prefix, opts)
+	for i, ls := range listings {
+		listings[i] = s.mark(ls)
+	}
+	return listings, err
+}
+
+func (s *secondItemStore) Describe(ctx context.Context, id string, opts secretstore.ReadOptions) (secretstore.Listing, error) {
+	ls, err := s.Store.Describe(ctx, id, opts)
+	return s.mark(ls), err
+}
+
 // TestOneLiveTokenTagChangedAndChangedBackEndsEarlierGrants: two committed changes of a secret's
 // one-live-token tag, the second restoring the first, leave the policy a grant was decided under,
 // so only a record of the change can end the grant. Nothing reads the grant between the two
@@ -942,8 +976,8 @@ func TestOneLiveTokenRefusesApprovalOfABundleAfterRetagging(t *testing.T) {
 // deleted and restored with its tag.
 func TestOneLiveTokenTagChangedAndChangedBackEndsEarlierGrants(t *testing.T) {
 	t.Parallel()
-	setTag := func(tagged bool, names ...string) func(*testing.T, *memory.Store) {
-		return func(t *testing.T, local *memory.Store) {
+	setTag := func(tagged bool, names ...string) func(*testing.T, *secondItemStore) {
+		return func(t *testing.T, local *secondItemStore) {
 			for _, name := range names {
 				secret, ok := local.Get(policytest.ID(name))
 				if !ok {
@@ -958,12 +992,15 @@ func TestOneLiveTokenTagChangedAndChangedBackEndsEarlierGrants(t *testing.T) {
 		}
 	}
 	var deleted memory.Secret
-	remove := func(_ *testing.T, local *memory.Store) {
+	remove := func(_ *testing.T, local *secondItemStore) {
 		deleted, _ = local.Get(policytest.ID("GCP_FIRST"))
 		local.Delete(policytest.ID("GCP_FIRST"))
 	}
-	restore := func(_ *testing.T, local *memory.Store) { local.Put(deleted) }
-	type changes []func(*testing.T, *memory.Store)
+	restore := func(_ *testing.T, local *secondItemStore) { local.Put(deleted) }
+	secondItem := func(held, tagged bool) func(*testing.T, *secondItemStore) {
+		return func(_ *testing.T, local *secondItemStore) { local.held, local.tagged = held, tagged }
+	}
+	type changes []func(*testing.T, *secondItemStore)
 	both := []string{"GCP_FIRST", "GCP_SECOND"}
 	for _, c := range []struct {
 		name, asked  string
@@ -974,11 +1011,14 @@ func TestOneLiveTokenTagChangedAndChangedBackEndsEarlierGrants(t *testing.T) {
 		{"added and removed", "GCP_FIRST", false, false, changes{setTag(true, both...), setTag(false, both...)}},
 		{"removed from one alias alone and restored", "GCP_FIRST", true, false, changes{setTag(false, "GCP_FIRST"), setTag(true, "GCP_FIRST")}},
 		{"a profile's source removed and restored", "GCP_PROFILE", true, false, changes{setTag(false, both...), setTag(true, both...)}},
+		{"added to and removed from a second item of its title", "GCP_FIRST", false, false, changes{secondItem(true, false), secondItem(true, true), secondItem(true, false), secondItem(false, false)}},
 		{"another secret's removed and restored", "GCP_FIRST", true, true, changes{setTag(false, "GCP_SECOND"), setTag(true, "GCP_SECOND")}},
 		{"deleted and restored with its tag", "GCP_FIRST", true, true, changes{remove, restore}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := newSingleTokenFixture(t, c.tagged, false, nil)
+			local := &secondItemStore{Store: f.loader.Store.(*memory.Store)}
+			f.loader.Store = local
 			if c.asked == "GCP_PROFILE" {
 				f.loader.Profiles = policytest.Profiles(t, policytest.ProfilesFile(`{"name":"GCP_PROFILE","source":"GCP_FIRST","google":{"scopes":["bigquery"]}}`))
 				f.loader.Configuration.ServiceAccounts["GCP_PROFILE"] = singleTokenAccount
@@ -990,13 +1030,13 @@ func TestOneLiveTokenTagChangedAndChangedBackEndsEarlierGrants(t *testing.T) {
 			reusedGrant := approvedSingleTokenGrant(t, m, c.asked, reused, fixtureOperator, reusedKey)
 			decided := m.Policy.Get().Head.Revision
 			for _, change := range c.changes {
-				change(t, f.loader.Store.(*memory.Store))
+				change(t, local)
 				if err := m.Policy.Refresh(t.Context()); err != nil {
 					t.Fatal(err)
 				}
 			}
-			if revision := m.Policy.Get().Head.Revision; revision < decided+2 {
-				t.Fatalf("the head is at revision %d after two changes to revision %d; want each change committed", revision, decided)
+			if revision := m.Policy.Get().Head.Revision; revision < decided+int64(len(c.changes)) {
+				t.Fatalf("the head is at revision %d after %d changes to revision %d; want each change committed", revision, len(c.changes), decided)
 			}
 
 			release, err := m.Values(t.Context(), releasedGrant, released, ReleaseCall{})
@@ -1372,7 +1412,7 @@ func TestOneLiveTokenFreesTheAccountWhenItsLastCommitNeverArrives(t *testing.T) 
 // TestOneLiveTokenSweepPassesOverTheRecordAStalledReleaseLocks: the COMMIT that records a
 // release's token does not reach PostgreSQL, so its transaction still locks the account's lapsed
 // record while a sweep runs. The tick leaves that record to a later one and ends before the
-// transaction does, and its next sweep runs: the session of a request that expired is woken.
+// transaction does.
 func TestOneLiveTokenSweepPassesOverTheRecordAStalledReleaseLocks(t *testing.T) {
 	t.Parallel()
 	f, m := newLapsingTokenFixture(t)
@@ -1381,13 +1421,6 @@ func TestOneLiveTokenSweepPassesOverTheRecordAStalledReleaseLocks(t *testing.T) 
 	t.Cleanup(func() { close(loss.send) })
 	enrollment, key := newEnrollment(t, m.Store, "session", "first", new(fixtureOperator), nil)
 	grant := approvedSingleTokenGrant(t, m, "GCP_FIRST", enrollment, fixtureOperator, key)
-	second, secondKey := newEnrollment(t, m.Store, "session", "second", new(fixtureOperator), nil)
-	m.PendingTTL = -time.Hour
-	overdue, err := m.Create(t.Context(), fixturePrincipal(t, m, second), signRequest(t, m, secondKey, "read the project", "GCP_FIRST"), "")
-	if err != nil || overdue.State != "pending" {
-		t.Fatalf("Create(overdue) = %+v, %v; want it pending", overdue, err)
-	}
-	woken := wakesOf(t, m)
 	loss.armed.Store(true)
 	if release, err := cut.Values(t.Context(), grant, enrollment, ReleaseCall{}); err == nil || len(release.Values) != 0 || f.calls.Load() != 1 {
 		t.Fatalf("Values with its last COMMIT held back = %v, %v with %d IAM calls; want an error and no token handed out", release.Values, err, f.calls.Load())
@@ -1409,8 +1442,5 @@ func TestOneLiveTokenSweepPassesOverTheRecordAStalledReleaseLocks(t *testing.T) 
 	}
 	if records != 1 || unlocked != 0 {
 		t.Errorf("after the tick the account has %d records, %d of them unlocked; want 1 that the stalled release still locks, or the tick waited for its end", records, unlocked)
-	}
-	if calls := woken(); len(calls) != 1 || calls[0].requestID != overdue.ID {
-		t.Errorf("the tick woke %+v; want the session of the expired request %s", calls, overdue.ID)
 	}
 }

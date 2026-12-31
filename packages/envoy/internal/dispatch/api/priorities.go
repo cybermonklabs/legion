@@ -539,11 +539,7 @@ func (s *server) deletePriorityAs(w http.ResponseWriter, r *http.Request, actor 
 }
 
 func priorityEvent(actor model.Actor, id, change string) model.Event {
-	return model.Event{
-		Type:    "priority.updated",
-		Actor:   actor,
-		Payload: model.PriorityEventPayload{ID: id, Change: change},
-	}
+	return model.PriorityUpdated.New(model.Event{}, actor, model.PriorityEventPayload{ID: id, Change: change})
 }
 
 // id answer (refusePriorityWrite). A priority somebody deleted still answers its history: the
@@ -578,7 +574,20 @@ func priorityActsOf(ctx context.Context, q store.Queryer, id string) ([]displaym
 	for _, tuple := range tuples {
 		acts = append(acts, priorityActFrom(tuple, id))
 	}
-	return acts, nil
+	if !core.ViewerHidesRows(ctx) {
+		return acts, nil
+	}
+	issues := make([]string, 0, len(acts))
+	for _, act := range acts {
+		if act.Issue != "" {
+			issues = append(issues, act.Issue)
+		}
+	}
+	hidden, err := core.HiddenIssueKeys(ctx, q, issues)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(acts, func(act displaymodel.PriorityAct) bool { return hidden[act.Issue] }), nil
 }
 
 func shapePriorityActs(reader *texttrees.Reader, acts []displaymodel.PriorityAct) {

@@ -57,6 +57,23 @@ func probe() string { return env.Getenv("NEW_NAME") }
 			want:   []string{`add ["NEW_NAME"]`, `remove ["OLD_NAME"]`},
 		},
 		{
+			name: "a dot import of os fails",
+			source: `package main
+import . "os"
+func probe() string { return Getenv("NEW_NAME") }
+`,
+			want: []string{probe + ":2: dot import of os obscures environment reads"},
+		},
+		{
+			name: "a dot import of another package hides no environment read",
+			source: `package main
+import . "strings"
+import "os"
+func probe() string { return ToLower(os.Getenv("NEW_NAME")) }
+`,
+			listed: []string{"NEW_NAME"},
+		},
+		{
 			name: "a constant from an imported scope package resolves",
 			source: `package main
 import "os"

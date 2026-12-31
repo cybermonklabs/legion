@@ -5,6 +5,7 @@ package asking
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -33,6 +34,12 @@ type Asks struct {
 type Server interface {
 	Begin(ctx context.Context) (store.Tx, error)
 
+	// BeginInTurn is Begin for a write that takes the lock of an issue or a document. hold takes
+	// it. While another write has it, this one waits without a connection, and hold runs again in
+	// a new transaction. So hold changes nothing outside its transaction, and what it hands on
+	// belongs to its last run.
+	BeginInTurn(ctx context.Context, hold func(ctx context.Context, tx store.Tx) error) (store.Tx, error)
+
 	// HoldOwner takes the owner's lock and returns the status of an issue. It refuses a closed
 	// issue, a deleted document and an owner that the caller may not see.
 	HoldOwner(ctx context.Context, tx store.Tx, owner Owner) (store.OwnerLock, *string, error)
@@ -46,6 +53,8 @@ type Server interface {
 
 	// RefuseDeletedScope refuses a write to an ask that belongs to a deleted document or quotes one.
 	RefuseDeletedScope(ctx context.Context, tx store.Tx, ask asks.Ask) error
+
+	PlaceUnder(ctx context.Context, tx store.Tx, issue string, under Under, askID string, at time.Time) (*asks.Under, error)
 
 	// Quote anchors a new ask on the text that it quotes.
 	Quote(ctx context.Context, tx store.Tx, ledger *docs.Ledger, owner Owner, quote *model.AnchorInput, askID string, who model.Actor) (Quoted, error)
@@ -115,12 +124,13 @@ type Written struct {
 	People []string
 	// Advice is Server.Advise's, for an ask that a session opened on an issue.
 	Advice *displaymodel.WriteAdvice
+	Under  string
 }
 
 func (a *Asks) withDocuments(
-	ctx context.Context, back func(context.Context, store.Tx) error, write func(ctx context.Context, tx store.Tx, ledger *docs.Ledger) error,
+	ctx context.Context, hold, back func(context.Context, store.Tx) error, write func(ctx context.Context, tx store.Tx, ledger *docs.Ledger) error,
 ) error {
-	tx, err := a.Server.Begin(ctx)
+	tx, err := a.Server.BeginInTurn(ctx, hold)
 	if err != nil {
 		return err
 	}
@@ -137,9 +147,9 @@ func (a *Asks) withDocuments(
 }
 
 func (a *Asks) withoutDocuments(
-	ctx context.Context, back func(context.Context, store.Tx) error, write func(tx store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error,
+	ctx context.Context, hold, back func(context.Context, store.Tx) error, write func(tx store.Tx, writes *writequeue.Writes, unsent *asks.Unsent) error,
 ) error {
-	tx, err := a.Server.Begin(ctx)
+	tx, err := a.Server.BeginInTurn(ctx, hold)
 	if err != nil {
 		return err
 	}
@@ -155,22 +165,25 @@ func (a *Asks) withoutDocuments(
 	return writes.CommitReading(ctx, back)
 }
 
-func (a *Asks) holdStored(ctx context.Context, tx store.Tx, unsent *asks.Unsent, askID string, write AskWrite) (store.OwnerLock, asks.Stored, error) {
-	lock, err := a.Server.HoldAsk(ctx, tx, askID, write)
-	if err != nil {
-		return store.OwnerLock{}, asks.Stored{}, err
+func (a *Asks) holding(askID string, write AskWrite, lock *store.OwnerLock) func(context.Context, store.Tx) error {
+	return func(ctx context.Context, tx store.Tx) (err error) {
+		*lock, err = a.Server.HoldAsk(ctx, tx, askID, write)
+		return err
 	}
-	stored, err := asks.Locked(ctx, unsent, lock, askID)
-	if err != nil {
-		return store.OwnerLock{}, asks.Stored{}, err
-	}
-	return lock, stored, a.Server.RefuseDeleted(stored.Document)
 }
 
-func (a *Asks) holdAsk(ctx context.Context, tx store.Tx, ledger *docs.Ledger, askID string, write AskWrite) (store.OwnerLock, asks.Stored, error) {
-	lock, stored, err := a.holdStored(ctx, tx, ledger.Asks, askID, write)
+func (a *Asks) heldStored(ctx context.Context, unsent *asks.Unsent, lock store.OwnerLock, askID string) (asks.Stored, error) {
+	stored, err := asks.Locked(ctx, unsent, lock, askID)
 	if err != nil {
-		return store.OwnerLock{}, asks.Stored{}, err
+		return asks.Stored{}, err
+	}
+	return stored, a.Server.RefuseDeleted(stored.Document)
+}
+
+func (a *Asks) heldAsk(ctx context.Context, ledger *docs.Ledger, lock store.OwnerLock, askID string) (asks.Stored, error) {
+	stored, err := a.heldStored(ctx, ledger.Asks, lock, askID)
+	if err != nil {
+		return asks.Stored{}, err
 	}
 	if block := stored.Ask.BlockArtifact; block != nil && stored.Document.Name != nil {
 		ledger.RegisterArtifactOwner(block.ID, docs.ArtifactOwnerRow{
@@ -178,7 +191,7 @@ func (a *Asks) holdAsk(ctx context.Context, tx store.Tx, ledger *docs.Ledger, as
 			Primary: block.Primary,
 		})
 	}
-	return lock, stored, nil
+	return stored, nil
 }
 
 type queue interface {

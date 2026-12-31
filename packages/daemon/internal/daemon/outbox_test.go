@@ -4321,6 +4321,12 @@ func (p *outboxPublisher) record(published outboxPublish) error {
 	return p.err
 }
 
+func (p *outboxPublisher) answers(err error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.err = err
+}
+
 func (p *outboxPublisher) publishes() []outboxPublish {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -4404,6 +4410,10 @@ func (a outboxActs) Provision(ctx context.Context, request workspace.Request, to
 	defer relay.End()
 	request.Source, request.Log = workspace.FromGitHub(tokenOf(ctx, token), request.StateDir), relay.Line
 	return a.provision(ctx, request)
+}
+
+func (outboxActs) ProvisionTask(context.Context, string, workspace.Workspace, runtime.TaskWorktree, sync.Locker, reviewOrigin, paneuser.Lines) (string, error) {
+	return "", errors.New("the outbox fixture has no task workspace")
 }
 
 func (outboxActs) PrepareReview(context.Context, string, reviewObjects, reviewOrigin, paneuser.Lines) error {

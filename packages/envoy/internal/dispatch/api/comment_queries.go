@@ -127,9 +127,10 @@ func (s *server) commentDeliveryPredecessor(r *http.Request, caller model.Actor,
 }
 
 type commentThreadOptions struct {
-	trees         bool
-	v2            bool
-	includeBlocks bool
+	trees              bool
+	v2                 bool
+	includeBlocks      bool
+	suggestionDecision *suggestionDecisionRead
 }
 
 func commentNotFoundV2(id string) error {
@@ -173,6 +174,9 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 			}
 			return reply(index - 1)
 		}, opts.trees)
+		if opts.suggestionDecision != nil {
+			queueSuggestionDecision(&second, ctx, comments[0], opts.suggestionDecision)
+		}
 		return send(&second).Close()
 	}
 	pool := s.Deps.Store.Pool
@@ -291,7 +295,8 @@ func (s *server) loadCommentMentions(ctx context.Context, q core.Queryer, commen
 	return mentions, rows.Err()
 }
 
-func (s *server) hydrateWrittenComment(ctx context.Context, tx pgx.Tx, who model.Actor, comment model.Comment) (model.Comment, error) {
+func (s *server) hydrateWrittenComment(ctx context.Context, tx pgx.Tx, ledger *docs.Ledger, who model.Actor, comment model.Comment) (model.Comment, error) {
+	comment.Anchor = core.AnchorTheWriteLeft(ledger, comment.ID, comment.Anchor)
 	comments, err := s.HydrateCommentSideTables(ctx, tx, who, []model.Comment{comment})
 	if err != nil {
 		return model.Comment{}, err

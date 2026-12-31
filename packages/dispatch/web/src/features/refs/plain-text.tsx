@@ -207,10 +207,15 @@ function useOwnNameReads(
   );
 }
 
+interface OwnNameReads {
+  // biome-ignore lint/plugin/free-element-prop: this is the result of a hook and not a prop; the element draws nothing, it only mounts the name queries beside the caller's text
+  readonly reads: ReactNode;
+}
+
 export function useReferenceNames(
   addresses: readonly string[],
   issue: string | undefined
-): { names: ReferenceNameLookup; reads: ReactNode } {
+): OwnNameReads & { readonly names: ReferenceNameLookup } {
   const lookup = useNameLookup();
   const reads = useOwnNameReads(addresses, issue, lookup);
   return { names: lookup.names, reads };
@@ -237,7 +242,7 @@ export function usePlainHeadline(
     source,
     taskComments,
   }: PlainHeadlineOptions
-): { reads: ReactNode; text: MarkdownHeadline | undefined } {
+): OwnNameReads & { readonly text: MarkdownHeadline | undefined } {
   const lookup = useNameLookup(seed);
   const [asksQuestions, setAsksQuestions] = useState(false);
   const questionMap = useQuestionMap(source, asksQuestions).answer;

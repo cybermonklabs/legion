@@ -204,45 +204,47 @@ function Deploys({
         openFilter={openFilter}
         pager={pager ?? undefined}
         renderFilter={renderFilter}
-        renderGroup={({ entry: { row }, index, measure }) => (
-          <ListGroupRow
-            columns={model.table.getVisibleLeafColumns().length}
-            continued={false}
-            expanded={row.getIsExpanded()}
-            form="table"
-            index={index}
-            label={`${row.getIsExpanded() ? "Collapse" : "Expand"} ${String(row.groupingValue)}`}
-            measure={measure}
-            onToggle={row.getToggleExpandedHandler()}
-            title={String(row.groupingValue)}
-            width={300}
-          >
-            {groupSlot ?? <span>{row.getLeafRows().length} deploys</span>}
-          </ListGroupRow>
-        )}
-        renderRow={({ row, index, measure }) => (
-          <tr data-deploy-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
-            <DataTableCells
-              highlight={row.id === highlighted ? selectedCardBg : undefined}
-              row={row}
-              trailing={
-                trailingWidth === undefined ? undefined : rolledBack.has(row.id) ? null : (
-                  <button
-                    onClick={() => setRolledBack((done) => new Set(done).add(row.id))}
-                    type="button"
-                  >
-                    Roll back {row.id}
-                  </button>
-                )
-              }
-            />
-          </tr>
-        )}
         scrollTestId={`${layoutKey}-scroll`}
         size={size}
         stackColumn={stackColumn}
         trailingWidth={trailingWidth}
-      />
+      >
+        {({ group, index, measure, row }) =>
+          row === undefined ? (
+            <ListGroupRow
+              columns={model.table.getVisibleLeafColumns().length}
+              continued={false}
+              expanded={group.row.getIsExpanded()}
+              form="table"
+              index={index}
+              label={`${group.row.getIsExpanded() ? "Collapse" : "Expand"} ${String(group.row.groupingValue)}`}
+              measure={measure}
+              onToggle={group.row.getToggleExpandedHandler()}
+              title={String(group.row.groupingValue)}
+              width={300}
+            >
+              {groupSlot ?? <span>{group.row.getLeafRows().length} deploys</span>}
+            </ListGroupRow>
+          ) : (
+            <tr data-deploy-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
+              <DataTableCells
+                highlight={row.id === highlighted ? selectedCardBg : undefined}
+                row={row}
+                trailing={
+                  trailingWidth === undefined ? undefined : rolledBack.has(row.id) ? null : (
+                    <button
+                      onClick={() => setRolledBack((done) => new Set(done).add(row.id))}
+                      type="button"
+                    >
+                      Roll back {row.id}
+                    </button>
+                  )
+                }
+              />
+            </tr>
+          )
+        }
+      </DataTable>
     </section>
   );
 }
@@ -456,12 +458,16 @@ test("a group's heading row folds its rows away and opens them again, with the c
   const table = await screen.findByRole("table", { name: "Deploys deploys" });
   const eu = within(table).getByRole("button", { name: "Collapse eu" });
   expect(eu).toHaveAttribute("aria-expanded", "true");
+  expect(eu).toHaveTextContent(/^eu$/);
+  expect(eu.querySelector("svg")).toHaveAttribute("data-icon", "chevron-down");
   expect(eu.closest("td")).toHaveAttribute("colspan", "5");
   expect(within(table).getByText("2 deploys")).toBeInTheDocument();
   await user.click(eu);
   expect(listed(table)).toEqual(["d2"]);
   const folded = within(table).getByRole("button", { name: "Expand eu" });
   expect(folded).toHaveAttribute("aria-expanded", "false");
+  expect(folded).toHaveTextContent(/^eu$/);
+  expect(folded.querySelector("svg")).toHaveAttribute("data-icon", "chevron-right");
   await user.click(folded);
   expect(listed(table)).toEqual(["d1", "d3", "d2"]);
 });
@@ -866,14 +872,16 @@ function Priorities({ layoutKey = "priorities" }: { layoutKey?: string }): React
         }}
         onOpenFilterChange={() => undefined}
         openFilter={undefined}
-        renderGroup={() => null}
-        renderRow={({ row, index, measure }) => (
-          <tr data-priority-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
-            <DataTableCells row={row} />
-          </tr>
-        )}
         scrollTestId={`${layoutKey}-scroll`}
-      />
+      >
+        {({ row, index, measure }) =>
+          row === undefined ? null : (
+            <tr data-priority-row={row.id} data-index={index} ref={measure} tabIndex={-1}>
+              <DataTableCells row={row} />
+            </tr>
+          )
+        }
+      </DataTable>
     </section>
   );
 }

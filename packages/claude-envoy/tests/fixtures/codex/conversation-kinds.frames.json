@@ -45,6 +45,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000004,
@@ -67,6 +68,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000005,
@@ -89,6 +91,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000006,
@@ -111,6 +114,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000007,
@@ -146,6 +150,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000009,
@@ -186,6 +191,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000011,
@@ -227,6 +233,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000013,
@@ -249,6 +256,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000014,
@@ -271,6 +279,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000015,
@@ -293,6 +302,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000016,
@@ -315,6 +325,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000017,
@@ -337,6 +348,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000018,
@@ -355,6 +367,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000019,
@@ -377,6 +390,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000020,
@@ -399,6 +413,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000021,
@@ -421,6 +436,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000022,
@@ -443,6 +459,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000023,
@@ -461,6 +478,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000024,
@@ -483,6 +501,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000025,
@@ -505,6 +524,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000026,
@@ -527,6 +547,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000027,
@@ -549,6 +570,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000028,
@@ -571,6 +593,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000029,
@@ -593,6 +616,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000030,
@@ -615,6 +639,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000031,
@@ -637,6 +662,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000032,
@@ -659,6 +685,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000033,
@@ -681,6 +708,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000034,
@@ -703,6 +731,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000035,
@@ -725,6 +754,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000036,
@@ -747,6 +777,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000037,
@@ -769,6 +800,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000038,
@@ -791,6 +823,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000039,
@@ -813,6 +846,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000040,
@@ -835,6 +869,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000041,
@@ -857,6 +892,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000042,
@@ -879,6 +915,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000043,
@@ -901,6 +938,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000044,
@@ -923,6 +961,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000045,
@@ -945,6 +984,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000046,
@@ -967,6 +1007,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000047,
@@ -989,6 +1030,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000048,
@@ -1011,6 +1053,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000049,
@@ -1055,6 +1098,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000051,
@@ -1099,6 +1143,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000053,
@@ -1143,6 +1188,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000055,
@@ -1165,6 +1211,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000056,
@@ -1187,6 +1234,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000057,
@@ -1209,6 +1257,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000058,
@@ -1227,6 +1276,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "compaction",
       "streaming": false
     },
     "seq": 1794614360000059,
@@ -1395,6 +1445,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000067,
@@ -1730,6 +1781,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "compaction",
       "streaming": false
     },
     "seq": 1794614360000084,
@@ -1748,6 +1800,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "compaction",
       "streaming": false
     },
     "seq": 1794614360000085,
@@ -1766,6 +1819,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "compaction",
       "streaming": false
     },
     "seq": 1794614360000086,
@@ -1788,6 +1842,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000087,
@@ -1829,6 +1884,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000089,
@@ -1851,6 +1907,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000090,
@@ -1873,6 +1930,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000091,
@@ -1913,6 +1971,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000093,
@@ -1953,6 +2012,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000095,
@@ -1993,6 +2053,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000097,
@@ -2033,6 +2094,7 @@
         }
       ],
       "role": "user",
+      "eventKind": "notice",
       "streaming": false
     },
     "seq": 1794614360000099,

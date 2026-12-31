@@ -11,20 +11,30 @@ var hookCodes []Code
 
 // HookCodes is the codes only Dispatch's test hooks answer, in declaration order. The testhooks
 // build alone declares them, and none is a code of All, so All is one list in both builds: the
-// public documents list All (x-refusal-codes), and the hooks' own document lists these.
+// public documents list All (x-refusal-codes), and the hooks' own document lists those of these
+// that /api/v2 answers.
 func HookCodes() []Code { return slices.Clone(hookCodes) }
 
-func hookBoth(name string, status int, meaning string) Code {
-	code := sameInBoth(name, status, meaning)
+func declareHook(code Code) Code {
 	hookCodes = append(hookCodes, code)
 	return code
+}
+
+func hookBoth(name string, status int, meaning string) Code {
+	return declareHook(sameInBoth(name, status, meaning))
+}
+
+func hookServer(name string, status int) Code {
+	return declareHook(Code{kind: serverKind, otherName: name, otherStatus: status})
 }
 
 // ByName and a Set know a hook's code as they know a code of All.
 func init() {
 	declared := ordinals()
 	for index, code := range hookCodes {
-		byName[code.Name()] = code
+		if code.InV2() {
+			byName[code.Name()] = code
+		}
 		declared[code] = len(all) + index
 	}
 }
@@ -42,3 +52,11 @@ var (
 	TestHooksOff    = hookBoth("TEST_HOOKS_OFF", http.StatusNotFound, "The server's document service runs without its test hooks, or the server holds no switches of the safe delete.")
 	WaitInput       = hookBoth("WAIT_INPUT", http.StatusBadRequest, "A pause test hook's wait is not a positive Go duration, such as 10s.")
 )
+
+// TestHookTimeout is a test hook call whose time ran out, or whose caller canceled it after the
+// call was sent, before every acknowledgement came.
+var TestHookTimeout = hookServer("TEST_HOOK_TIMEOUT", http.StatusGatewayTimeout)
+
+// TestHookUnavailable is a test hook call whose database read or send failed, or one its caller
+// canceled before the call was sent.
+var TestHookUnavailable = hookServer("TEST_HOOK_UNAVAILABLE", http.StatusServiceUnavailable)

@@ -3,7 +3,8 @@
   "base": "1df7a8a205d2fee021c983d5a5c1ba62ce06adec",
   "recapture_commands": [
     "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='head of INFRA-7440 after 54786d0b' PMDOC_CAPTURE_ROWS='level-zero,level-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/05680316-9974-4f30-b5df-2ecda1bf4502' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
-    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='7481eb71e2e7a1bd40abfb4206768ac29d90e9aa' PMDOC_CAPTURE_ROWS='order-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/589c1d89-3457-4af6-870c-ce110126b8d1' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='7481eb71e2e7a1bd40abfb4206768ac29d90e9aa' PMDOC_CAPTURE_ROWS='order-negative-zero' PMDOC_CAPTURE_REASON='dispatch://INFRA-7440/comment/589c1d89-3457-4af6-870c-ce110126b8d1' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/",
+    "cd packages/envoy && GOWORK=off PMDOC_CAPTURE_BASE='linked images over 2a870a3c0e9a' PMDOC_CAPTURE_ROWS='testdata/corpus/leaf-marks-in-one-document.md,testdata/corpus/marks-on-images.md,leaf-marks-in-one-document,marks-on-images' PMDOC_CAPTURE_REASON='dispatch://INFRA-7437/spec#b-r-linked-images' PMDOC_CAPTURE_ENCODINGS=\"$PWD/internal/dispatch/pmdoc/testdata/attribute-encodings.json\" go test -count=1 -run '^TestEveryAttributeEncodingIsTheBases$' ./internal/dispatch/pmdoc/"
   ],
   "inputs": [
     {
@@ -1298,11 +1299,13 @@
       "name": "testdata/corpus/leaf-marks-in-one-document.md",
       "input_sha256": "3b41d53ece52042edc6dd621487e61858d0956cb692acbd34bb7525846348eda",
       "fields": {
-        "full_json": "sha256:e23aae76cceaab00c43e72b849e1f6a96278e2666188b651275f0c9966933c64",
-        "markdown": "sha256:5ed72e306aba4302f2e22f1c73ad405241d34098374947916163e0adf0c987ba",
-        "token": "sha256:6ef8e903c1382563774e5d3b512cd0d7a59767169c662d2570d560dc88b01692",
-        "token_block_spans": "sha256:8b1d3ce5d63a9d6a8b3b175b1d2e23abf6aeaf17e7244006690b473729b72340"
-      }
+        "full_json": "sha256:76569625b4c2277547a20254e19434d2527b6a59198e2cca61125342f5deaa18",
+        "markdown": "sha256:336ed14526fa3ebb78663339bde857a70fdb0599180ceb598363b7581d10d55c",
+        "token": "sha256:9c429344d162e3a0d3177349140fe6b3c629087324833546be3b886dde799edb",
+        "token_block_spans": "sha256:e2b62024b4352c29ba25695f776d09d7c8b5d0d15842f4faaa70442d077ad948"
+      },
+      "captured_at": "linked images over 2a870a3c0e9a",
+      "reason": "dispatch://INFRA-7437/spec#b-r-linked-images"
     },
     {
       "source": "corpus",
@@ -1551,11 +1554,13 @@
       "name": "testdata/corpus/marks-on-images.md",
       "input_sha256": "a1c13b77479b2ef9898e56903f8fc55ea1f4deae522ca61bddaceb58df9ede08",
       "fields": {
-        "full_json": "sha256:15e701fda701629c5f79c778ab3820c5bfe352e5750de4be3a5a81d855b8da2e",
-        "markdown": "sha256:6cfcd2d6a8dbf4bca79187919ac5ef8d1b35337b7e7357e3371c4d70a73c1cd6",
-        "token": "sha256:f3eaed8613f5a2a89c4b8eed17d00935c6fa4a18889dcb39dd8bfddc8dab65fb",
-        "token_block_spans": "sha256:85f3d5bcba015c8ffa7eebd89173a3a109f321f851f4fe346d7850269e07fea3"
-      }
+        "full_json": "sha256:e7bfee23cc9fb4ded76ef6a36ca8ad75b85c399cf994283ae64b733c0aee2bfc",
+        "markdown": "sha256:8823ef22781361e2f0c46ffa0070ca3144f7625258ba17365913e542b092787c",
+        "token": "sha256:1570a1f12f4366ae6790ff054ebe4f29f3f8c7b5d12ef57be7538dbbf1d16168",
+        "token_block_spans": "sha256:e968a141b043678c11458362b2c439b0d797542e8c8f3c27d334e6473b002918"
+      },
+      "captured_at": "linked images over 2a870a3c0e9a",
+      "reason": "dispatch://INFRA-7437/spec#b-r-linked-images"
     },
     {
       "source": "corpus",
@@ -4378,18 +4383,20 @@
     {
       "source": "fixtures.json",
       "name": "leaf-marks-in-one-document",
-      "input_sha256": "78e2b0d08e039d28a4eb3994ce8c960fe00a858f51ef320b53850aa0fdcc01ec",
+      "input_sha256": "fcb8268e948d5d64507bf3e7fcad9273ae92e943e485e46e65e2436992f87dc9",
       "fields": {
-        "after_append_paragraph": "sha256:07d11390a18d57f737eb81aceb9c0f9b9e2bcf618b5ca9c26b9344c692973931",
-        "after_append_table": "sha256:075dbcd239c8678dd2ca5c3571696616ac231d0e1c25a61f51b646a5c793a45d",
-        "after_copy_marked_run": "sha256:a6de2e91e40064af285fddd200e9e2ff9b597abd7acfb250a40ef31c1c415893",
+        "after_append_paragraph": "sha256:1de2aeab531633b83c6a1a979799de6ee8550c1bc3251ec54d6d3ab768330193",
+        "after_append_table": "sha256:cea966a7ecdabcebf445f7c0afa05cb024ae4c1b9f18e6b0626e3546a5d653e9",
+        "after_copy_marked_run": "sha256:8ca36015b98d5db457d9bc896645abe40f252023bd47f0457e0f831ec7313b41",
         "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
-        "full_json": "sha256:db845ec761723ad76b6765cdb493b9ab5ac55c01f68412f77b1b78c8bd073835",
-        "markdown": "sha256:5ed72e306aba4302f2e22f1c73ad405241d34098374947916163e0adf0c987ba",
+        "full_json": "sha256:15e3de9db5750d217966be7dee7b7f9d136076e2516e3eb884cc21d27c55c828",
+        "markdown": "sha256:336ed14526fa3ebb78663339bde857a70fdb0599180ceb598363b7581d10d55c",
         "no_write": "true",
-        "token": "sha256:6ef8e903c1382563774e5d3b512cd0d7a59767169c662d2570d560dc88b01692",
-        "token_block_spans": "sha256:8b1d3ce5d63a9d6a8b3b175b1d2e23abf6aeaf17e7244006690b473729b72340"
-      }
+        "token": "sha256:9c429344d162e3a0d3177349140fe6b3c629087324833546be3b886dde799edb",
+        "token_block_spans": "sha256:e2b62024b4352c29ba25695f776d09d7c8b5d0d15842f4faaa70442d077ad948"
+      },
+      "captured_at": "linked images over 2a870a3c0e9a",
+      "reason": "dispatch://INFRA-7437/spec#b-r-linked-images"
     },
     {
       "source": "fixtures.json",
@@ -4746,18 +4753,20 @@
     {
       "source": "fixtures.json",
       "name": "marks-on-images",
-      "input_sha256": "0303d778b13d3b56a4a276a44332947efe32c9ba000875423f4661880a53e3ff",
+      "input_sha256": "3dafd47175d193eac0551e4192306c21a0167d157ce3614e42c85eb392ed3df8",
       "fields": {
-        "after_append_paragraph": "sha256:779c0f031e45c117722be941e33d0f20738968ad3c584f13b090aed925522a8d",
-        "after_append_table": "sha256:7b08f1713e13562d0829b1c3d3d0cf51fe33f1180c5130f9082c4716546d1d7e",
-        "after_copy_marked_run": "sha256:7cd2b226017c87a106342beb95a0e804e288f3388b218d7dbb48d800930227a3",
+        "after_append_paragraph": "sha256:8ca925bd89e82b6332b72f2cd9f34d4a4e4c50cbbc9e6ec5822b72854400e90b",
+        "after_append_table": "sha256:e4b504f6721e33e5e795a1cc57e0497f80e27f72f54e179be0ccbb609aee05d9",
+        "after_copy_marked_run": "sha256:b6b397ebe75373865086ea80d0f322022e3be333c9bc413077b3d48b65c98743",
         "appended_table_colspans": "[{\"any_tag\":125,\"number\":1},{\"any_tag\":125,\"number\":1}]",
-        "full_json": "sha256:4a29b28651e5bcca16d7d16b81aab24f3bcc5acd9bb3b6e3af17f945eb1fc1d9",
-        "markdown": "sha256:6cfcd2d6a8dbf4bca79187919ac5ef8d1b35337b7e7357e3371c4d70a73c1cd6",
+        "full_json": "sha256:b503cbd2a634c3447f8ef369c8874c8129fca7c3c44397ea9eb8fc76fdf68d90",
+        "markdown": "sha256:8823ef22781361e2f0c46ffa0070ca3144f7625258ba17365913e542b092787c",
         "no_write": "true",
-        "token": "sha256:f3eaed8613f5a2a89c4b8eed17d00935c6fa4a18889dcb39dd8bfddc8dab65fb",
-        "token_block_spans": "sha256:85f3d5bcba015c8ffa7eebd89173a3a109f321f851f4fe346d7850269e07fea3"
-      }
+        "token": "sha256:1570a1f12f4366ae6790ff054ebe4f29f3f8c7b5d12ef57be7538dbbf1d16168",
+        "token_block_spans": "sha256:e968a141b043678c11458362b2c439b0d797542e8c8f3c27d334e6473b002918"
+      },
+      "captured_at": "linked images over 2a870a3c0e9a",
+      "reason": "dispatch://INFRA-7437/spec#b-r-linked-images"
     },
     {
       "source": "fixtures.json",

@@ -238,8 +238,6 @@ func (r *writersRig) request(t *testing.T, method, target string, body any, logi
 	return r.requestForRun(t, "", method, target, body, login, want)
 }
 
-// requestForRun is request made for run, which it names in contracts.GoingRunHeader as a write
-// made for that run sends it (api's GoingCaller.Do); with no run it names none.
 func (r *writersRig) requestForRun(t *testing.T, run, method, target string, body any, login string, want int) []byte {
 	t.Helper()
 	encoded, err := json.Marshal(body)

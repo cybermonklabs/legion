@@ -1,3 +1,5 @@
+import "./features/shell/hear-keys-first";
+
 import { notifyManager, QueryClientProvider } from "@tanstack/react-query";
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
@@ -9,7 +11,7 @@ import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
 import { App } from "./app";
 import { KeepIssueParameter, KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
-import { THREADS_TAB } from "./features/refs/page-routes";
+import { CONVERSATION_TODAY, THREADS_TAB } from "./features/refs/page-routes";
 import {
   DeploymentResilience,
   installChunkFailureRecovery,
@@ -58,7 +60,9 @@ createRoot(root).render(
         <ErrorBoundary region="Dispatch">
           <KeepNewIssuePage>
             <KeepIssueParameter {...THREADS_TAB}>
-              <App />
+              <KeepIssueParameter {...CONVERSATION_TODAY}>
+                <App />
+              </KeepIssueParameter>
             </KeepIssueParameter>
           </KeepNewIssuePage>
         </ErrorBoundary>

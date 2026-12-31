@@ -81,7 +81,7 @@ func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 			name := entry.Name()
 			version, _, _ := strings.Cut(name, "_")
 			if version >= questionMapRevisionsVersion && version <= questionMapRevisionTriggersLast && strings.HasSuffix(name, ".up.sql") {
-				covers = append(covers, "-- pgmigrate:covers "+name+" ")
+				covers = append(covers, name)
 			}
 		}
 	}
@@ -108,7 +108,7 @@ func questionMapRevisionsSet(firstText bool) (fs.FS, error) {
 				return nil, fmt.Errorf("read the embedded migration %s: %w", name, err)
 			}
 		}
-		if pgmigrate.IsBaselineText(string(data)) && coversOne(string(data), covers) {
+		if baselineCovers(string(data), covers) {
 			continue
 		}
 		set["migrations/"+name] = &fstest.MapFile{Data: data}

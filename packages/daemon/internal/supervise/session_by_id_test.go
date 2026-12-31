@@ -118,6 +118,50 @@ func (s claudeSpecs) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec,
 	return spec, err
 }
 
+type agentClaudeSpecs struct{ claudeSpecs }
+
+func (s agentClaudeSpecs) SpawnSpec(ctx context.Context, c Claim) (runtime.SpawnSpec, error) {
+	spec, err := s.claudeSpecs.SpawnSpec(ctx, c)
+	spec.AgentProgram = "claude-code"
+	return spec, err
+}
+
+func TestAClaudeAgentRunResumesTheRegisteredConversationWithoutATranscript(t *testing.T) {
+	t.Parallel()
+	r := newByIDRig(t, byIDClaim(StateQueued, 2), func(h *harness) {
+		h.deps.Specs = agentClaudeSpecs{claudeSpecs{h.specs}}
+	})
+	r.must(RequestSpawn{Claim: testToken})
+	starts := r.starts(0)
+	if len(starts) != 1 || starts[0].Method != "Resume" || starts[0].Spec.ResumeSession != idSession {
+		t.Fatalf("registered conversation starts = %s, want one Resume of %s", startsText(starts), idSession)
+	}
+	if c := r.claim(); c.Session != idSession || c.Abandoned.Session != "" {
+		t.Fatalf("the registered conversation was forgotten: session %q, abandoned %q", c.Session, c.Abandoned.Session)
+	}
+}
+
+func TestAFreshSessionOfAClaudeAgentRunOpensANewConversation(t *testing.T) {
+	t.Parallel()
+	r := newByIDRig(t, byIDClaim(StateQueued, 2), func(h *harness) {
+		h.deps.Specs = agentClaudeSpecs{claudeSpecs{h.specs}}
+	})
+	r.must(RequestSpawn{Claim: testToken})
+	if err := r.registerAs(idSession, "", r.deps.PluginContract); err != nil {
+		t.Fatal(err)
+	}
+	r.readyAs(idSession)
+	before, from := r.generation(), len(r.rt.Calls())
+	r.must(RequestFreshSession{Claim: testToken, By: AskedByController})
+	starts := r.starts(from)
+	if len(starts) != 1 || starts[0].Method != "Spawn" || starts[0].Spec.Generation <= before || starts[0].Spec.AgentProgram == "" {
+		t.Fatalf("the fresh session made %s after generation %d, want one Spawn of the agent program in a later generation", startsText(starts), before)
+	}
+	if c := r.claim(); c.Session != "" || c.Abandoned.Session != idSession {
+		t.Fatalf("the claim records the conversation %q and left %q, want none, and %q left behind", c.Session, c.Abandoned.Session, idSession)
+	}
+}
+
 func (r *byIDRig) starts(from int) []fake.Call {
 	var starts []fake.Call
 	for _, call := range r.rt.Calls()[from:] {

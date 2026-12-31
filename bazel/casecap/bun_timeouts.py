@@ -14,7 +14,7 @@ import tomllib
 from collections import defaultdict
 from pathlib import Path, PurePosixPath
 
-from bazel_patterns import manifest_of
+from bazel_patterns import manifest_of, path_of
 from casecap.graph import EXCEPTIONS, read_rows
 
 DEFAULT_MS = 5_000
@@ -419,6 +419,55 @@ def applies(path, directory, words):
     return (picked or rel in preloads) and not any(fnmatch.fnmatch(rel, pattern) for pattern in excludes)
 
 
+_BUN_BINARY = "$(rlocationpath @bun//:bun)"
+
+
+def bun_command(graph, name, wrappers=()):
+    """(directory, words after `--`) of the Bun runner `name`, from its own args or, where a
+    service wrapper passes them (bazel/sh/defs.bzl's service_runner_test), from those of the
+    `wrappers` whose args name the pinned Bun; None where no args name it, or two commands do."""
+    holders = [name] if _BUN_BINARY in graph.values(name, "args") else [
+        wrapper for wrapper in wrappers if _BUN_BINARY in graph.values(wrapper, "args")]
+    commands = set()
+    for holder in holders:
+        args = list(graph.values(holder, "args"))
+        start = args.index(_BUN_BINARY)
+        if "--" in args[start + 3:]:
+            commands.add((args[start + 2], tuple(args[args.index("--", start + 3) + 1:])))
+    return next(iter(commands)) if len(commands) == 1 else None
+
+
+def files_run(graph, name, manifest_text, tracked, wrappers=()):
+    """The tracked files the Bun runner `name` runs, read from its command as this check reads a
+    capped command (command_words, then applies), or None where the test files of its data count
+    as run (bazel/test-inventory.sh).
+
+    A `bun test` command, or `bun run` of a script that is one literal `bun test`, runs the files
+    of its srcs and data that applies picks: those its path filters name, or Bun's test file names
+    under its directory where it names none, less its ignore patterns. A file it names that the
+    target does not declare is not in its sandbox, so this target does not run it. Another command
+    that runs Bun (a type check, a lint) is no test run: it reads only the declared files it names.
+    A command that runs a shell script may run the test files of its data, as
+    codegraph-text-test.sh does, so it gives None; so does a capped run whose command this module
+    cannot read, which graph_commands reports. manifest_text(path) is the text of the package.json
+    at path, or None. wrappers are the service wrappers that start `name` (bun_command)."""
+    if not graph.listed(name, "tags", r"\bbun-runner\b"):
+        return None
+    found = bun_command(graph, name, wrappers)
+    if found is None or found[1][:1] != ("bun",):
+        return None
+    directory, command = found[0], list(found[1])
+    declared = {path for path in map(path_of, graph.values(name, "srcs") + graph.values(name, "data"))
+                if path in tracked}
+    try:
+        words = command_words(command, manifest_text(str(PurePosixPath(directory) / "package.json")) or "{}")
+    except ValueError:
+        if graph.listed(name, "tags", r"\bbun-case-cap\b"):
+            return None
+        return {posixpath.normpath(posixpath.join(directory, word)) for word in command} & declared
+    return {path for path in declared if applies(path, directory, words)}
+
+
 def effective(calls, command_default, target, *, previous):
     timeout = command_default
     for call in calls:
@@ -456,7 +505,10 @@ def compare_sources(path, prior, current, commands, caps, problems, *, table_bou
         if call["raw"] is not None and call.get("map") is None and (bound is None or not 0 < bound < 2**32):
             # Introducing change: a pre-existing opaque legacy registration can neither be
             # copied nor edited. New or changed declarations must be reviewable literals.
-            if not old or old["raw"] != call["raw"] or old.get("resolved") != call.get("resolved"):
+            if (
+                not old or old["raw"] != call["raw"] or old.get("resolved") != call.get("resolved")
+                or old.get("rawText") != call.get("rawText")
+            ):
                 problems.append(f"{where}: timeout must be a positive integer literal, got {call['raw']}")
             continue
         if mapping := call.get("map"):
@@ -933,7 +985,7 @@ def check(graph, base, previous_graph, problems, preloaded=None, rejected=frozen
                 comparisons = direct
             elif comparisons:
                 comparisons = {max(comparisons, key=lambda command: command[1])}
-            problems.extend(set(current["problems"]) - set(prior["problems"]))
+            problems.extend(current["problems"] if path in changed else set(current["problems"]) - set(prior["problems"]))
             compare_sources(
                 path, prior["calls"], current["calls"], sorted(comparisons), caps, problems,
                 table_bounds=old_tables.get(path),

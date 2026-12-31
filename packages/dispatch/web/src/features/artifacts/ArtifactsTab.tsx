@@ -40,12 +40,7 @@ import { ApprovalChip } from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { CopyRefButton } from "../refs/CopyRefButton";
 import { DeletedBody, EditedMark } from "../refs/PostMarks";
-import {
-  buildIssuePath,
-  buildProjectPath,
-  parseIssuePath,
-  unknownToShell,
-} from "../refs/page-routes";
+import { buildIssuePath, buildProjectPath, parseIssuePath } from "../refs/page-routes";
 import { PlainText } from "../refs/plain-text";
 import { type PostDeletion, postDeletion } from "../refs/post-marks";
 import {
@@ -60,6 +55,7 @@ import { type TextSource, textSourceOf } from "../refs/text-references";
 import { ArtifactDropZone, ArtifactUploadStaging, useArtifactUpload } from "./ArtifactUpload";
 import {
   CLOSED_ISSUE_DOCUMENT_REFUSAL,
+  DocumentForm,
   NEW_DOCUMENT_LABEL,
   useNewDocument,
 } from "./CreateDocument";
@@ -463,7 +459,7 @@ function ArtifactRow({
         {artifact.kind === "image" && latestVersion !== undefined ? (
           <img
             alt={`${artifact.name} version ${latestVersion.number}`}
-            className={`h-10 w-10 shrink-0 rounded border object-cover ${borderDefault}`}
+            className={`h-10 w-10 shrink-0 rounded-md border object-cover ${borderDefault}`}
             loading="lazy"
             src={artifactVersionUrl(artifact.id, latestVersion.number)}
           />
@@ -540,9 +536,8 @@ const UPLOAD_GLYPH = textGlyph("↑");
 const UPLOAD_LABEL = "Upload";
 
 export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): ReactNode {
-  const { pathname, search } = usePageAddress();
-  const route = unknownToShell(pathname, search) ? undefined : parseIssuePath(pathname);
-  const issueKey = route?.key;
+  const { pathname } = usePageAddress();
+  const issueKey = parseIssuePath(pathname)?.key;
   const [filter, setFilter] = useCappedAddressParam("q");
   const closedRefusalId = useId();
   const refusal: BarActionRefusal | undefined = isClosed
@@ -570,7 +565,6 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
   const opener = useCallback(() => barActionOrMoreIn(tab.current, NEW_DOCUMENT_LABEL), []);
   const newDocument = useNewDocument({
     documents: orderedArtifacts,
-    opener,
     owner: { issue: issueKey ?? "" },
     refusal,
   });
@@ -616,7 +610,7 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         }}
       />
       {}
-      {newDocument.form}
+      <DocumentForm {...newDocument.form} opener={opener} />
       <ArtifactUploadStaging handBack={uploadAction} upload={upload} />
       {refusal === undefined ? null : (
         <p className={`text-xs ${textMutedOnSurface}`} id={refusal.id}>

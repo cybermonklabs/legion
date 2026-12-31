@@ -400,7 +400,7 @@ func listPullRequestsInWindows(ctx context.Context, q store.Queryer, from, to []
 	})
 }
 
-func listRunsStartedOnDays(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to []time.Time) ([][]DeliveryRun, []*RefusedWindow, error) {
+func listRunsStartedOnDays(ctx context.Context, q store.Queryer, repo string, kind DeliveryRunKind, branch, event string, from, to []time.Time, bound int) ([][]DeliveryRun, []*RefusedWindow, error) {
 	listed, refused := make([][]DeliveryRun, len(from)), make([]*RefusedWindow, len(from))
 	for i := range listed {
 		listed[i] = []DeliveryRun{}
@@ -419,7 +419,7 @@ func listRunsStartedOnDays(ctx context.Context, q store.Queryer, repo string, ki
 			limit $7
 		) r
 		order by d.i, r.started_at, r.run_id
-	`, repo, string(kind), from, to, branch, event, maxRunsPerWindow+1)
+	`, repo, string(kind), from, to, branch, event, bound+1)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -434,9 +434,9 @@ func listRunsStartedOnDays(ctx context.Context, q store.Queryer, repo string, ki
 		if err != nil {
 			return nil, nil, err
 		}
-		if w := window - 1; len(listed[w]) == maxRunsPerWindow {
+		if w := window - 1; len(listed[w]) == bound {
 			listed[w] = []DeliveryRun{}
-			refused[w] = &RefusedWindow{From: from[w], To: to[w], Repo: repo, Bound: maxRunsPerWindow, Rows: what}
+			refused[w] = &RefusedWindow{From: from[w], To: to[w], Repo: repo, Bound: bound, Rows: what}
 		} else {
 			listed[w] = append(listed[w], run)
 		}
@@ -475,7 +475,7 @@ var daysRunsListed = `
 				limit $6)
 			) as listed`
 
-func collectDaysRuns(rows pgx.Rows, repo string, from, to []time.Time) ([]DeliveryRun, []*RefusedWindow, error) {
+func collectDaysRuns(rows pgx.Rows, repo string, from, to []time.Time, bound int) ([]DeliveryRun, []*RefusedWindow, error) {
 	defer rows.Close()
 	type membership struct{ apply, started []int32 }
 	var listedOn []membership
@@ -504,14 +504,14 @@ func collectDaysRuns(rows pgx.Rows, repo string, from, to []time.Time) ([]Delive
 	for i := range from {
 		var what RefusedRows
 		switch {
-		case startedCounts[i] > maxRunsPerWindow:
+		case startedCounts[i] > bound:
 			what = RefusedDeployRuns
-		case applyCounts[i] > maxRunsPerWindow:
+		case applyCounts[i] > bound:
 			what = RefusedApplyRuns
 		default:
 			continue
 		}
-		refused[i] = &RefusedWindow{From: from[i], To: to[i], Repo: repo, Bound: maxRunsPerWindow, Rows: what}
+		refused[i] = &RefusedWindow{From: from[i], To: to[i], Repo: repo, Bound: bound, Rows: what}
 		anyRefused = true
 	}
 	if !anyRefused {
@@ -535,6 +535,10 @@ type DaysDeploys struct {
 }
 
 func ReadDaysDeploys(ctx context.Context, pool *store.Pool, settings DeliverySettings, days []time.Time, applies bool) (DaysDeploys, error) {
+	return readDaysDeploys(ctx, pool, settings, days, applies, maxRunsPerWindow)
+}
+
+func readDaysDeploys(ctx context.Context, pool *store.Pool, settings DeliverySettings, days []time.Time, applies bool, bound int) (DaysDeploys, error) {
 	from, to, err := dayWindows(days)
 	if err != nil {
 		return DaysDeploys{}, err
@@ -548,15 +552,15 @@ func ReadDaysDeploys(ctx context.Context, pool *store.Pool, settings DeliverySet
 	names := production.JudgedJobNames()
 	var runs []DeliveryRun
 	if applies {
-		rows, err := pool.Query(ctx, daysRunsQuery, repo, from, to, production.JobNames, production.ApplyStep, maxRunsPerWindow+1)
+		rows, err := pool.Query(ctx, daysRunsQuery, repo, from, to, production.JobNames, production.ApplyStep, bound+1)
 		if err != nil {
 			return DaysDeploys{}, fmt.Errorf("read the deploy runs of %d days: %w", len(days), err)
 		}
-		if runs, read.Refused, err = collectDaysRuns(rows, repo, from, to); err != nil {
+		if runs, read.Refused, err = collectDaysRuns(rows, repo, from, to, bound); err != nil {
 			return DaysDeploys{}, fmt.Errorf("read the deploy runs of %d days: %w", len(days), err)
 		}
 	} else {
-		started, refused, err := listRunsStartedOnDays(ctx, pool, repo, DeliveryRunKindDeploy, "main", "", from, to)
+		started, refused, err := listRunsStartedOnDays(ctx, pool, repo, DeliveryRunKindDeploy, "main", "", from, to, bound)
 		if err != nil {
 			return DaysDeploys{}, fmt.Errorf("read the deploy runs of %d days: %w", len(days), err)
 		}
@@ -654,6 +658,10 @@ type CIDay struct {
 }
 
 func ReadCIDays(ctx context.Context, pool *store.Pool, deployRepo string, days []time.Time, deployJobNames []string) ([]CIDay, error) {
+	return readCIDays(ctx, pool, deployRepo, days, deployJobNames, maxRunsPerWindow)
+}
+
+func readCIDays(ctx context.Context, pool *store.Pool, deployRepo string, days []time.Time, deployJobNames []string, bound int) ([]CIDay, error) {
 	from, to, err := dayWindows(days)
 	if err != nil {
 		return nil, err
@@ -666,11 +674,11 @@ func ReadCIDays(ctx context.Context, pool *store.Pool, deployRepo string, days [
 	var checksRefused, pushesRefused []*RefusedWindow
 	err = poolguard.ReadSideBySide(ctx,
 		func(ctx context.Context) (err error) {
-			checks, checksRefused, err = listRunsStartedOnDays(ctx, pool, deployRepo, DeliveryRunKindPRChecks, "", "pull_request", from, to)
+			checks, checksRefused, err = listRunsStartedOnDays(ctx, pool, deployRepo, DeliveryRunKindPRChecks, "", "pull_request", from, to, bound)
 			return err
 		},
 		func(ctx context.Context) (err error) {
-			pushes, pushesRefused, err = listRunsStartedOnDays(ctx, pool, deployRepo, DeliveryRunKindDeploy, "main", "push", from, to)
+			pushes, pushesRefused, err = listRunsStartedOnDays(ctx, pool, deployRepo, DeliveryRunKindDeploy, "main", "push", from, to, bound)
 			return err
 		})
 	if err != nil {

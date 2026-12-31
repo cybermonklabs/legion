@@ -16,6 +16,7 @@ import {
   getAsk,
   patchIssue,
 } from "./api";
+import { setDefaultFont } from "./default-font";
 import {
   actionBar,
   barAction,
@@ -241,7 +242,13 @@ test("a phone thread trap keeps Tab inside the sheet while the composer holds a 
           if (!(active instanceof HTMLElement) || !container.contains(active)) {
             return "outside the sheet";
           }
-          return `${active.localName} ${active.getAttribute("aria-label") ?? active.textContent?.trim() ?? ""}`;
+          const label =
+            active instanceof HTMLTextAreaElement
+              ? active.labels[0]?.textContent?.trim()
+              : undefined;
+          const name =
+            active.getAttribute("aria-label") ?? label ?? active.textContent?.trim() ?? "";
+          return `${active.localName} ${name}`;
         })
       );
     }
@@ -758,6 +765,31 @@ async function expectStacked(control: Locator): Promise<void> {
     expect.soft(row.top).toBeGreaterThanOrEqual(rows[index - 1].bottom - 1);
   }
 }
+
+// SLOW(>=2s): Opens five pages at the reader's own font size.
+test("a page's title breaks inside its column at 280 px with a 32 px font", async ({ browser }) => {
+  const login = "alexandria@example.com";
+  const context = await asUser(browser, login, { viewport: { height: 800, width: 280 } });
+  try {
+    const page = await context.newPage();
+    await setDefaultFont(page, 32);
+    for (const { path, title } of [
+      { path: "/agents", title: "Agents" },
+      { path: "/agents/broadcasts", title: "Broadcasts" },
+      { path: "/machines", title: "Machines" },
+      { path: "/priorities", title: "Priorities" },
+      { path: `/people/${encodeURIComponent(login)}`, title: login },
+    ]) {
+      await page.goto(path);
+      const heading = page.getByRole("heading", { exact: true, level: 1, name: title });
+      await expect(heading).toBeVisible();
+      const cut = await heading.evaluate((element) => element.scrollWidth - element.clientWidth);
+      expect.soft(cut, path).toBe(0);
+    }
+  } finally {
+    await context.close();
+  }
+});
 
 // If this test fails because it is brittle, delete it.
 test("a long name ends in an ellipsis wherever a link or control truncates it @phone", async ({

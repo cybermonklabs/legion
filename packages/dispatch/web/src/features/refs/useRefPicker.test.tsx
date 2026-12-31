@@ -31,6 +31,7 @@ import {
   REF_PICKER_KINDS,
   REF_PICKER_PARTS_WORDS,
   REF_PICKER_PARTY_WORDS,
+  REF_PICKER_SEARCH_LIMIT,
   REF_PICKER_WORDS,
   type RefPickerInsertion,
   type RefPickerKind,
@@ -189,14 +190,16 @@ afterEach(() => {
 });
 
 function Host({
+  extraRows,
   issueKey,
   onRows,
 }: {
+  extraRows?: readonly RefPickerRow[];
   issueKey?: string;
   onRows?: (rows: readonly RefPickerRow[]) => void;
 }): ReactNode {
   const [draft, setDraft] = useState({ caret: 0, text: "" });
-  const picker = useRefPicker({ caret: draft.caret, issueKey, text: draft.text });
+  const picker = useRefPicker({ caret: draft.caret, extraRows, issueKey, text: draft.text });
   onRows?.(picker.rows);
   const write = (insertion: RefPickerInsertion) => {
     const next = applyInsertion(draft.text, insertion);
@@ -230,12 +233,14 @@ const answerSearch = async (query: string): Promise<SearchResponse> =>
 
 function renderHost({
   agents = [planner, worker],
+  extraRows,
   noIssue = false,
   noTooltips = false,
   onRows,
   searchAnswer = answerSearch,
 }: {
   agents?: Agent[];
+  extraRows?: readonly RefPickerRow[];
   noIssue?: boolean;
   noTooltips?: boolean;
   onRows?: (rows: readonly RefPickerRow[]) => void;
@@ -251,7 +256,9 @@ function renderHost({
   const listAgentArtifacts = spyOn(api, "listAgentArtifacts").mockResolvedValue([shot]);
   const search = spyOn(api, "search").mockImplementation(searchAnswer);
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const host = <Host issueKey={noIssue ? undefined : "CORE-1"} onRows={onRows} />;
+  const host = (
+    <Host extraRows={extraRows} issueKey={noIssue ? undefined : "CORE-1"} onRows={onRows} />
+  );
   const view = render(
     <MemoryRouter>
       <QueryClientProvider client={client}>
@@ -662,9 +669,26 @@ async function openBlocks(user: UserEvent, kind: RefPickerKind) {
   );
 }
 
+const TREE_ROWS: readonly RefPickerRow[] = [
+  {
+    detail: "Requirement",
+    id: "tree-row-rule",
+    kind: "requirement",
+    label: "Each reader reads its own lease",
+    reference: "dispatch://requirement/lease-rule",
+  },
+  {
+    detail: "Check",
+    id: "tree-row-check",
+    kind: "check",
+    label: "A reader without a lease is refused",
+    reference: "dispatch://check/lease-check",
+  },
+];
+
 test("each row has its own kind's icon in the flat list", async () => {
   const user = userOnFakeClock();
-  renderHost({ searchAnswer: async () => searchResponse(everyKindHits) });
+  renderHost({ extraRows: TREE_ROWS, searchAnswer: async () => searchResponse(everyKindHits) });
   const seen: DrawnIcon[] = [];
 
   const comment = await field();
@@ -693,6 +717,14 @@ test("each row has its own kind's icon in the flat list", async () => {
     );
     seen.push(...drawnIcons());
   }
+
+  await user.clear(comment);
+  await user.keyboard(`${BRACKETS}lease`);
+  await waitFor(() =>
+    expect(drawnRows()).toContain("Requirements: Each reader reads its own lease")
+  );
+  expect(drawnRows()).toContain("Checks: A reader without a lease is refused");
+  seen.push(...drawnIcons());
 
   const worn = new Map<RefPickerKind, { glyphs: Set<string>; labels: Set<string> }>();
   for (const { glyph, kind, label } of seen) {
@@ -1109,10 +1141,13 @@ test("an agent's row lists its conversation's documents, and a document pick is 
   await user.click(comment);
   await user.keyboard("@plann");
   await waitFor(() => expect(drawnRows()).toEqual(["Agents: Planner", "Roles: planner"]));
-  expect(screen.getAllByRole("button", { name: "Documents" })).toHaveLength(1);
+  const documents = screen.getByRole("button", { name: "Documents" });
+  expect(within(documents).getByTitle("Documents")).toContainElement(
+    documents.querySelector("svg")
+  );
   expect(page.listAgentArtifacts).not.toHaveBeenCalled();
 
-  await user.click(screen.getByRole("button", { name: "Documents" }));
+  await user.click(documents);
 
   await waitFor(() => expect(page.listAgentArtifacts).toHaveBeenCalledWith("planner-session"));
   await waitFor(() =>
@@ -1699,4 +1734,84 @@ test("a block's row whose excerpt tree looks like the task form reads its commen
   await user.click(screen.getByRole("button", { name: "Blocks" }));
   await waitFor(() => expect(drawnRows()).toContain(`Comment blocks: ${COMMENT} quoted CHARLIE`));
   expect(tree, "the excerpt's tree reads as it did before").toEqual(before);
+});
+
+test("the rows of the tree the writer is in stand before what search finds", async () => {
+  const user = userOnFakeClock();
+  const stuck: readonly RefPickerRow[] = [
+    {
+      detail: "Requirement",
+      id: "tree-row-stuck-rule",
+      kind: "requirement",
+      label: "A stuck reader says so",
+      reference: "dispatch://requirement/stuck-rule",
+    },
+    {
+      detail: "Check",
+      id: "tree-row-stuck-check",
+      kind: "check",
+      label: "A stuck reader is read as stuck",
+      reference: "dispatch://check/stuck-check",
+    },
+  ];
+  const hits: SearchResult[] = [
+    {
+      href: "/issues/CORE-2#comment-stuck",
+      id: "comment-stuck",
+      kind: "comment",
+      owner: { key: "CORE-2", kind: "issue", status: "open", title: "A reader that is stuck" },
+      rank: 0.9,
+      snippet: "the reader was <mark>stuck</mark> behind the",
+    },
+    {
+      href: "/issues/CORE-3",
+      id: "issue-stuck",
+      kind: "issue",
+      owner: { key: "CORE-3", kind: "issue", status: "open", title: "Stuck" },
+      rank: 0.8,
+      snippet: "a <mark>stuck</mark> reader",
+    },
+  ];
+  renderHost({ extraRows: stuck, searchAnswer: async () => searchResponse(hits) });
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard(`${BRACKETS}stuck`);
+  await waitFor(() => expect(drawnRows()).toContain("Requirements: A stuck reader says so"));
+  await waitFor(() => expect(drawnRows().length).toBeGreaterThan(2));
+  expect(drawnRows().slice(0, 2)).toEqual([
+    "Requirements: A stuck reader says so",
+    "Checks: A stuck reader is read as stuck",
+  ]);
+});
+
+test("of the tree's own rows the list draws as many as of the search results, ranked as they are, and more letters reach any row", async () => {
+  const user = userOnFakeClock();
+  const many: RefPickerRow[] = Array.from({ length: 8_000 }, (_, index) => ({
+    detail: "Requirement",
+    id: `tree-row-many-${index}`,
+    kind: "requirement",
+    label: `Requirement ${index} of the tree`,
+    reference: `dispatch://requirement/many-${index}`,
+  }));
+  many.push({
+    detail: "Requirement",
+    id: "tree-row-named",
+    kind: "requirement",
+    label: "Requirement 12",
+    reference: "dispatch://requirement/named",
+  });
+  renderHost({ extraRows: many, searchAnswer: async () => searchResponse([]) });
+  const rules = () => drawnRows().filter((row) => row.startsWith("Requirements: "));
+  const comment = await field();
+  await user.click(comment);
+  await user.keyboard(`${BRACKETS}R`);
+  await waitFor(() => expect(rules().length).toBeGreaterThan(0));
+  expect(rules()).toHaveLength(REF_PICKER_SEARCH_LIMIT);
+  await user.keyboard("equirement 12");
+  await waitFor(() => expect(rules()[0]).toBe("Requirements: Requirement 12"));
+  expect(rules()).toHaveLength(REF_PICKER_SEARCH_LIMIT);
+  await user.keyboard(" of");
+  await waitFor(() => expect(rules()[0]).toBe("Requirements: Requirement 12 of the tree"));
+  await user.keyboard("{Backspace>17}7999");
+  await waitFor(() => expect(rules()).toEqual(["Requirements: Requirement 7999 of the tree"]));
 });

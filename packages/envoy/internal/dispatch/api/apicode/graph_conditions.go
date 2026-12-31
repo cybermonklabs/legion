@@ -63,4 +63,10 @@ var (
 	NodeCheckFieldInvalid     = Condition{"check field value outside its choices"}
 	NodeCheckControlMissing   = Condition{"before_merge check without negative control"}
 	RequirementChecksStranded = Condition{"checks left serving no requirement"}
+	NodeUnderItsOwnTree       = Condition{"move under the node itself or a node beneath it"}
+	NodePostMissing           = Condition{"ask or comment missing"}
+	NodePostDeleted           = Condition{"comment deleted"}
+	NodePostNotMovable        = Condition{"op other than move on an ask or a comment, or a move of a reply or of a post on a document's text"}
+	NodeCommentUnderMessage   = Condition{"comment moved under a message"}
+	NodeInformedByUnreadable  = Condition{"informed_by names no node of the issue the writer reads"}
 )

@@ -2,6 +2,8 @@
 package goingtools
 
 import (
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"slices"
 
@@ -12,19 +14,61 @@ import (
 const CallerSession = "@session"
 
 // Route describes one installed API route a tool can call. API owns translation and admission.
+// A row with BodyArguments stays out of the /api/v2 table, since a caller that sends blocked_by
+// under its own name replaces the issue's whole list of blockers.
 type Route struct {
 	Method       string
 	Pattern      string
 	Path         map[string]string
 	WhenArgument string
-	WhenValue    any
+	WhenValue    Guard
 	Relations    []string
-	Body         map[string]any
+	State        State
 	Members      map[string]Member
 	// BodyArguments maps a tool argument to a differently named JSON member.
 	BodyArguments map[string]string
 	UndoRoutes    []string
 }
+
+// Guard is the value that an argument must have to pick a route: GuardTrue, GuardResolved or
+// GuardRetracted. A nil Guard takes each value. A refusal names the value by the guard's String.
+type Guard interface {
+	fmt.Stringer
+	takes(value json.RawMessage) bool
+}
+
+// The types of a Guard.
+type (
+	GuardTrue      struct{}
+	GuardResolved  struct{}
+	GuardRetracted struct{}
+)
+
+func (GuardTrue) String() string      { return "true" }
+func (GuardResolved) String() string  { return "resolved" }
+func (GuardRetracted) String() string { return "retracted" }
+
+func (guard GuardTrue) takes(value json.RawMessage) bool {
+	return string(value) == guard.String()
+}
+
+func (guard GuardResolved) takes(value json.RawMessage) bool {
+	return ArgumentText(value) == guard.String()
+}
+
+func (guard GuardRetracted) takes(value json.RawMessage) bool {
+	return ArgumentText(value) == guard.String()
+}
+
+// State is the value that a route's body gives its state member in each call. The empty State gives
+// the body no such member.
+type State string
+
+// The values of a State.
+const (
+	StateResolved  State = "resolved"
+	StateRetracted State = "retracted"
+)
 
 type Member struct {
 	To     string
@@ -33,9 +77,9 @@ type Member struct {
 	Unsent string
 }
 
-func (member Member) Sent(value any) any {
+func (member Member) Sent(value json.RawMessage) json.RawMessage {
 	if member.List {
-		return []any{value}
+		return ArgumentArray(value)
 	}
 	return value
 }
@@ -111,9 +155,6 @@ var specIndex = func() map[string]int {
 // WritesV2 returns the legacy catalogue's write bindings. Do not modify the table or its rows.
 func WritesV2() map[string][]Route { return writeRoutesV2 }
 
-// The legacy caller sends body arguments by their own names. Leave out rows whose
-// bindings it cannot honor: sending blocked_by instead of needs_add or needs_remove
-// would replace an issue's whole blocker list.
 func legacyWritesV2(table map[string][]Route) map[string][]Route {
 	for name, write := range fieldWrites {
 		if !slices.ContainsFunc(write.routes, func(row Route) bool { return len(row.BodyArguments) != 0 }) {
@@ -149,18 +190,18 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_resolve_ask": {
 		{
 			Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state",
-			Path: map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: "resolved",
-			Body: map[string]any{"state": "resolved"},
+			Path: map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: GuardResolved{},
+			State: StateResolved,
 		},
 		{
 			Method: http.MethodPut, Pattern: "/api/v2/asks/{id}/state",
-			Path: map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: "retracted",
-			Body: map[string]any{"state": "retracted"},
+			Path: map[string]string{"id": "ask"}, WhenArgument: "kind", WhenValue: GuardRetracted{},
+			State: StateRetracted,
 		},
 	},
 	"dispatch_resolve_comment": {{
 		Method: http.MethodPut, Pattern: "/api/v2/comments/{id}/state",
-		Path: map[string]string{"id": "comment"}, Body: map[string]any{"state": "resolved"},
+		Path: map[string]string{"id": "comment"}, State: StateResolved,
 	}},
 	"dispatch_comment": {
 		{
@@ -223,7 +264,7 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	"dispatch_result": {
 		{
 			Method: http.MethodPut, Pattern: "/api/v2/results/{id}/state",
-			Path: map[string]string{"id": "retract"}, Body: map[string]any{"state": "retracted"},
+			Path: map[string]string{"id": "retract"}, State: StateRetracted,
 			Members: retractMembers,
 		},
 		{

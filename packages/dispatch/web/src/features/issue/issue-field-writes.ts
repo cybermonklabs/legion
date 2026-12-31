@@ -14,7 +14,7 @@ import {
   findMutations,
   subscribeToMutationCache,
 } from "../../api/pending-writes";
-import { boardMoveMutationKey } from "../../api/queries";
+import { boardMoveMutationKey, inboxKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
 import type { Issue, IssuePriority } from "../../api/types";
@@ -36,7 +36,6 @@ import {
   cacheOf,
   everyField,
   fieldLook,
-  inboxKey,
   issueAnswer,
   issueLook,
   type Look,

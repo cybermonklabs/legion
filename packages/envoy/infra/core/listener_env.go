@@ -150,7 +150,7 @@ func (c ListenerConfig) Check() error {
 	if bus.HoldsSeed(c.MachineID) {
 		return InputErrorf("machineId", "%w", SeedRefusal("machineId"))
 	}
-	if err := CheckMachineIDInMode("machineId", c.MachineID, c.ConsumerNames); err != nil {
+	if err := CheckMachineID("machineId", c.MachineID); err != nil {
 		return err
 	}
 	if c.Port < 1 || c.Port > 65535 {

@@ -61,6 +61,7 @@ import {
   expectStillOnBody,
   nextFrames,
   openAt,
+  paintedBox,
   scrollOffsets,
   settledPageHeight,
   settledScrollTop,
@@ -79,6 +80,7 @@ import {
 } from "./issue-layout-seed";
 import { asPlanner, HEAD_SHA, PROJECT, recorderActor } from "./issue-layout-seed-support";
 import {
+  CITATION_BLOCK_ID,
   decisionClosingWords,
   OPEN_QUESTION_BLOCK_ID,
   planTaskBlockId,
@@ -187,12 +189,16 @@ interface OpenedTree {
   readonly seeded: WholeIssueSeed;
 }
 
-async function openTree(browser: Browser): Promise<OpenedTree> {
+async function openTree(
+  browser: Browser,
+  beforeLoad?: (page: Page) => Promise<unknown>
+): Promise<OpenedTree> {
   const seeded = await seedWholeIssue();
   const context = await asUser(browser, "alice");
   await withIssuePage(context, "alice");
   const page = await context.newPage();
   await page.setViewportSize({ height: 900, width: 1280 });
+  await beforeLoad?.(page);
   await gotoIssue(page, `/issues/${seeded.key}/conversation`);
   await expectOpeningLanded(page);
   await focusThePage(page);
@@ -215,11 +221,25 @@ async function focusedRow(page: Page): Promise<string | null> {
   return (await focusedNodeId(page)) ?? (await treeActiveDescendant(page));
 }
 
+const holdNamesUntil = (names: Promise<void>) => (page: Page) =>
+  page.route("**/api/v1/reference-targets?**", async (route) => {
+    await names;
+    await route.continue();
+  });
+
+async function stepWithJTo(page: Page, id: string): Promise<void> {
+  await page.keyboard.press("Tab");
+  const above = (await visibleIds(page)).indexOf(id);
+  expect(above, `the tree draws no row ${id} under its first`).toBeGreaterThan(0);
+  for (let step = 0; step < above; step += 1) await page.keyboard.press("j");
+  expect(await focusedRow(page), `${above} moves with j did not reach ${id}`).toBe(id);
+  await expectFocusedRowClear(page, `${above} moves with j`);
+}
+
 async function expectFocusedRowClear(page: Page, after: string): Promise<void> {
   const id = await focusedRow(page);
   expect(id, `${after} left the focus on no row`).not.toBeNull();
-  const row = (await drawnRows(page)).find((candidate) => candidate.id === id);
-  const box = row?.box ?? null;
+  const box = await paintedBox(nodeRow(page, id ?? "").first());
   expect(box, `${after} left the focus on a row with no box`).not.toBeNull();
   const header = (await identityBlockBottom(page)) ?? 0;
   expect(
@@ -3310,6 +3330,92 @@ test("Tab enters and leaves the tree at one stop and every move keeps the row on
     await expectZoomPlaced(page, traffic, ". on a row taller than the window at 390x664");
   } finally {
     await context.close();
+  }
+});
+
+// SLOW(>=2s): the whole issue seeded and loaded in a context of its own
+test("a read that lands after j and grows the rows above leaves the focused row on screen", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const names = Promise.withResolvers<void>();
+  let opened: OpenedTree | undefined;
+  try {
+    opened = await openTree(browser, holdNamesUntil(names.promise));
+    const { page, seeded } = opened;
+    const cites = blockNodeId((await getArtifact(seeded.specArtifactId)).slug, CITATION_BLOCK_ID);
+    await stepWithJTo(page, cites);
+
+    const floor = await page.evaluate(
+      (property) =>
+        window.scrollY +
+        window.innerHeight -
+        (Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue(property)) ||
+          0),
+      FOOT_HEIGHT_PROPERTY
+    );
+    names.resolve();
+    await expect
+      .poll(
+        () =>
+          nodeRow(page, cites)
+            .first()
+            .evaluate((element) => element.getBoundingClientRect().bottom + window.scrollY),
+        { message: "the read grew the rows above too little to push the focused row off screen" }
+      )
+      .toBeGreaterThan(floor);
+    await expectFocusedRowClear(page, "the read");
+    expect(await focusedRow(page), "the read moved the focus").toBe(cites);
+  } finally {
+    names.resolve();
+    await opened?.context.close();
+  }
+});
+
+// SLOW(>=2s): the whole issue seeded and loaded in a context of its own
+test("a script's scroll that takes the row j moved to off screen stands when a late read grows the rows", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  const names = Promise.withResolvers<void>();
+  let opened: OpenedTree | undefined;
+  try {
+    opened = await openTree(browser, holdNamesUntil(names.promise));
+    const { page, seeded } = opened;
+    const moved = blockNodeId(
+      (await getArtifact(seeded.specArtifactId)).slug,
+      requirementBlockId(1)
+    );
+    await stepWithJTo(page, moved);
+
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+    await nextFrames(page);
+    expect(await onScreen(nodeRow(page, moved).first()), "the script left the row on screen").toBe(
+      false
+    );
+    const header = (await identityBlockBottom(page)) ?? 0;
+    const height = await settledPageHeight(page);
+    const topRow = await nodeRows(page).evaluateAll((rows, under) => {
+      const row = rows.find((one) => one.getBoundingClientRect().top >= under);
+      return { id: row?.getAttribute("data-node-id") ?? "", top: row?.getBoundingClientRect().top };
+    }, header);
+
+    names.resolve();
+    await expect
+      .poll(() => page.evaluate(() => document.documentElement.scrollHeight), {
+        message: "the read grew no row",
+      })
+      .toBeGreaterThan(height);
+    await nextFrames(page);
+    const now = await paintedBox(nodeRow(page, topRow.id).first());
+    expect(
+      Math.abs((now?.y ?? Number.NaN) - (topRow.top ?? Number.NaN)),
+      "the read moved the rows the script had scrolled to"
+    ).toBeLessThanOrEqual(1);
+    expect(await focusedRow(page), "the read moved the focus").toBe(moved);
+  } finally {
+    names.resolve();
+    await opened?.context.close();
   }
 });
 

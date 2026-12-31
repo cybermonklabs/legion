@@ -88,8 +88,8 @@ const (
 	// form; the broker mints nothing for it, and a token cannot be cut once it is minted, so a
 	// release serves a profile only the token whose permissions are within the profile's and whose
 	// repositories are the profile's exactly (none, for a token the seed minter marked
-	// "all-except-protected"), and a target of it names no repository
-	// (secrets.GitHubInstallations).
+	// "all-except-protected"), and a target of it names its account alone or exactly the
+	// profile's repositories of it (secrets.GitHubInstallations).
 	TypeGitHubInstallations = "github-installations"
 	// TypeGoogleLogin exchanges the stored authorized-user refresh token for an access token.
 	TypeGoogleLogin = "google-login"
@@ -116,6 +116,11 @@ const (
 	// type is human tier only, its grants an hour at most, and its requesters held as
 	// google-service-account's are (TagRules).
 	TypeAnthropicFederation = "anthropic-federation"
+	// TypeTailscaleFederation mints a Tailscale access token for the federated identity its stored
+	// value names, {"client_id"}, by trading the broker's own projected token at Tailscale's token
+	// exchange (secrets.TailscaleFederation). The identity's own scopes bound the token, so a
+	// profile of the type is served behind no kind, and the type takes no way of the proxy (WayOf).
+	TypeTailscaleFederation = "tailscale-federation"
 	// TypeSlackLogin releases the access token of a Slack refresh chain seeded by a stored login.
 	TypeSlackLogin = "slack-login"
 	// TypeUserData mints a person's own token of a Cloud Storage bucket: a Google access token of
@@ -301,7 +306,7 @@ const (
 )
 
 // Types is every value a secret's type tag may name. The broker holds a minter for each.
-var Types = []string{TypeGitHubApp, TypeGitHubAppKMS, TypeGitHubInstallations, TypeGoogleLogin, TypeAzureLogin, TypeGoogleServiceAccount, TypeAnthropicFederation, TypeSlackLogin, TypeUserData}
+var Types = []string{TypeGitHubApp, TypeGitHubAppKMS, TypeGitHubInstallations, TypeGoogleLogin, TypeAzureLogin, TypeGoogleServiceAccount, TypeAnthropicFederation, TypeTailscaleFederation, TypeSlackLogin, TypeUserData}
 
 // ValidType reports whether type is one of Types.
 func ValidType(secretType string) bool {
@@ -642,7 +647,8 @@ func ActsAsGitHubApp(secretType string) bool {
 // anthropic-federation, slack-login or userdata secret's token is minted, or taken from its stored
 // tokens, and swapped in (proxyrules.WayMint), and an azure-login secret's is exchanged at
 // Microsoft's token endpoint
-// (proxyrules.WayExchange). A type it does not know takes no way. The policy load refuses a secret
+// (proxyrules.WayExchange). A tailscale-federation secret takes no way, nor does a type it does
+// not know. The policy load refuses a secret
 // whose way its kind's ways do not hold (ReasonProxyWay): its credential would go into no call.
 func WayOf(kind proxyrules.Kind, secretType string) (string, bool) {
 	var way string
@@ -1028,13 +1034,10 @@ func (s *Set) ProfilesOf(source string) []string { return s.profiles.Of(source) 
 func (s *Set) ProxyRules() proxyrules.Rules { return s.rules }
 
 // Kinds is the kinds the profiles file declares, in the file's order (Profiles.Kinds), which GET
-// /v1/settings lists: the kinds a secret's proxy tag or a profile's proxy string may name. It holds
-// neither the kind a file that declares none serves each transitional proxy block behind
-// (readsBlocks) nor a dpop block's inline rule, which ProxyRules holds beside them, so it is empty
-// for a set of a file that declares no kind. It is built once with the set, as ProxyRules is, so a
-// set of a file that holds kinds and no profile, which the profiles' apply answers as it was, names
-// them too; a set NewSet builds, outside a load, has none. The answer is the set's own and is
-// never changed.
+// /v1/settings lists: the kinds a secret's proxy tag or a profile's proxy string may name. It is
+// built once with the set, as ProxyRules is, so a set of a file that holds kinds and no profile
+// names them too; a set NewSet builds, outside a load, has none. The answer is the set's own and
+// is never changed.
 func (s *Set) Kinds() []proxyrules.Kind { return s.kinds }
 
 // ValueVersion is the version of the type secret name's value as s lists it, and "" for a name s

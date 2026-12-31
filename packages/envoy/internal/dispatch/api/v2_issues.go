@@ -40,6 +40,9 @@ const stepRecordText = "attempt its place among the issue's runs of the same tas
 	"pull_request the pull request the run worked on, its repository as owner/name and its number, each null " +
 	"where the run holds none"
 
+const dependencyConflictText = "A write that meets other writes of the same parents or dependencies at each of its attempts " +
+	"is 503 WRITE_CONFLICT with Retry-After: it changed nothing, so send the same request again. "
+
 const stepEventText = "A closed issue takes a write too, and a write that sets a field appends one step.recorded, " +
 	"carrying the record as this route answers it and changed, the fields that write set; a write that sets no " +
 	"field appends none. The event is published on notifications.dispatch.record.<PROJECT>.<KEY>.step.recorded, " +
@@ -59,6 +62,9 @@ const planEventText = "A closed issue takes a write too, and a write that sets a
 var (
 	parentLoopRefusal     = apicode.Refusal{Condition: apicode.ParentLoop, Code: apicode.ParentCycle}
 	dependencyLoopRefusal = apicode.Refusal{Condition: apicode.DependencyLoop, Code: apicode.DependencyCycle}
+
+	dependencyTreesRefusal = apicode.Refusal{Condition: apicode.DependencyTreesPastBound, Code: apicode.DependencyCycle}
+	graphMovedRefusal      = apicode.Refusal{Condition: apicode.DependencyGraphMoved, Code: apicode.WriteConflict}
 )
 
 var (
@@ -89,7 +95,7 @@ var (
 func claimCycleRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append([]apicode.Refusal{
 		core.UndeclaredKeyRefusal, core.IssueMissingRefusal, claimHolderMovedRefusal, issueHeldByAnotherRefusal,
-		core.EnvoyUnreachableRefusal,
+		core.EnvoyUnreachableRefusal, apicode.Refusal{Condition: apicode.IssueSequenceMoved, Code: apicode.IssueChanged},
 	}, more...)
 }
 
@@ -134,8 +140,6 @@ const issueClaimText = "The status does not move. Answers the issue with legion_
 	"the issue carries the legion label in any case, or sits under one that does, which means the Legion daemon owns " +
 	"the status and a status another writer sets is undone. 409 CLAIM_CONTENDED means the holder changed twice while " +
 	"the request ran, so nothing was applied and nobody's liveness was checked: read the issue and retry."
-
-var parentStatusConflictRefusal = apicode.Refusal{Condition: apicode.ParentStatusRuleBroken, Code: apicode.ParentStatusConflict}
 
 var (
 	v2ClaimRefusals = []core.RouteAnswer{{Status: http.StatusConflict, Body: core.IssueClaimedError{}}}
@@ -197,6 +201,16 @@ func (body patchIssueV2Input) isStatusChange() bool {
 		}
 	}
 	return false
+}
+
+func (body patchIssueV2Input) designGates(warn func(string, ...string)) ([]core.IssueDesignGate, error) {
+	if body.DesignGates == nil {
+		return nil, nil
+	}
+	if body.FoldedInto != nil || body.FoldReason != nil {
+		return nil, core.Errorf(apicode.InvalidIssue, "a fold cannot also write design_gates")
+	}
+	return designGatesOf(*body.DesignGates, warn)
 }
 
 func (s *server) patchIssueKeyedFor() func(*http.Request) (core.KeyedRoute, bool) {
@@ -565,18 +579,10 @@ func (s *server) patchIssueV2(w http.ResponseWriter, r *http.Request) {
 		s.changeIssueStatusFrom(w, r, input)
 		return
 	}
-	var gates []core.IssueDesignGate
-	if body.DesignGates != nil {
-		if body.FoldedInto != nil || body.FoldReason != nil {
-			s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidIssue, "a fold cannot also write design_gates"))
-			return
-		}
-		valid, err := validDesignGates(r, *body.DesignGates)
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		gates = valid
+	gates, err := body.designGates(apiform.LoneCRWarner(r.Context()))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	s.answerIssueWrite(w, r, core.IssueWriteCall{Fields: body.UpdateIssueInput, Gates: gates})
 }
@@ -790,7 +796,7 @@ func (s *server) listIssueChecksV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := s.ReadDisplayTrees(r.Context(), texttrees.Wanted(r))
-	read, reader, err := s.readIssueChecks(r.Context(), key, query.At, credential.ReadOnly, nil, trees)
+	read, reader, err := s.ReadIssueChecksView(r.Context(), key, query.At, credential.ReadOnly, nil, trees, core.ResultsView{QueueWriters: true})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -835,7 +841,7 @@ func (s *server) listIssueSubscribersV2(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
-	subscribers, ok := s.ownerSubscribers(w, r, core.IssueOwner(key), issueSubscriberBases(project, key)...)
+	subscribers, ok := s.ownerSubscribers(w, r, core.IssueOwner(key), issueSubjects(project, key)...)
 	if !ok {
 		return
 	}
@@ -865,7 +871,7 @@ func (s *server) unsubscribeIssueSessionV2(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
-	s.UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubscriberBases(project, key)...)
+	s.UnsubscribeSession(w, r, actor, core.IssueOwner(key), issueSubjects(project, key)...)
 }
 
 const resultHeldSQL = `select exists (select 1 from check_results where id = $1)`
@@ -907,9 +913,9 @@ func (s *server) readIssueStepTasksV2(w http.ResponseWriter, r *http.Request) (t
 	if !s.RequireIssueV2(w, r, key) {
 		return nil, false
 	}
-	read, err := s.readIssueSteps(r.Context(), key)
+	read, err := s.ReadIssueSteps(r.Context(), key)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
+		s.WriteHandlerError(w, r, core.IssueNotFoundOf(err, key))
 		return nil, false
 	}
 	return read.Tasks, true

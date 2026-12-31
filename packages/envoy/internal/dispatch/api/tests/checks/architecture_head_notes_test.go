@@ -70,8 +70,12 @@ func TestTheHeadsNotesImportWithTheirKinds(t *testing.T) {
 	}
 
 	for _, read := range referencesReads {
+		query := url.Values{"kind": {"depends_on"}}
+		if read.list == "items" {
+			query.Set("limit", "200")
+		}
 		for _, from := range ids {
-			target := referencesTarget(read.path, "from", from, url.Values{"kind": {"depends_on"}})
+			target := referencesTarget(read.path, "from", from, query)
 			want := make([]string, 0, len(edges[from]))
 			for _, to := range slices.Sorted(maps.Keys(edges[from])) {
 				want = append(want, "depends_on out CORE/"+to+" "+edges[from][to])

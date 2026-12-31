@@ -45,7 +45,7 @@ func TestAReleaseAfterNatsDrainDroppedTheInboxReportsTheLostDelivery(t *testing.
 	for i := range 2 {
 		stored = append(stored, publishStored(t, owner, agent, strconv.Itoa(i)))
 	}
-	pull := pullSession(t, consumers, session)
+	pull := pullSession(t, consumers, session, PullRequeued(3))
 	waitForQueued(t, pull, 2)
 	waitForAckPending(t, consumers, session, 2)
 	conn := pull.watch.conn

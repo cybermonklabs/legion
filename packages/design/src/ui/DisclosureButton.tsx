@@ -14,7 +14,7 @@ export function DisclosureButton({ children, onKeyDown, open, ...props }: Disclo
     <button
       {...props}
       aria-expanded={open}
-      className="group inline-flex min-h-11 shrink-0 cursor-pointer select-none items-center gap-2 text-sm text-empty-state"
+      className="group inline-flex min-h-11 shrink-0 cursor-pointer select-none items-center gap-2 text-sm text-disclosure"
       data-design-focus=""
       onKeyDown={pressOnce(onKeyDown)}
       type="button"

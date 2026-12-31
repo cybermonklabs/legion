@@ -30,7 +30,7 @@ func TestARefusedDurableSubscriptionIsNotActive(t *testing.T) {
 	if _, err := rig.client.JS().AddConsumer(bus.Stream, &natsgo.ConsumerConfig{
 		Durable: rig.consumer, DeliverSubject: subject, FilterSubject: consumerFilterAll,
 		AckPolicy: natsgo.AckExplicitPolicy, AckWait: consumerAckWait, MaxAckPending: consumerMaxAckPending,
-		MaxDeliver: durableMaxDeliver, InactiveThreshold: consumerInactiveThreshold,
+		MaxDeliver: -1, InactiveThreshold: consumerInactiveThreshold,
 	}); err != nil {
 		t.Fatalf("make the durable whose delivery subject is outside the grant: %v", err)
 	}

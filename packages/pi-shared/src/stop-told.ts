@@ -24,7 +24,7 @@ import {
   type UserTurnAcceptOptions,
   type UserTurnRefusal,
 } from "./accept-user-turn";
-import { isTargetedPost } from "./dispatch-user-turn";
+import { handledAttemptKey, isTargetedPost } from "./dispatch-user-turn";
 
 export const OMP_STOP_NOT_KNOWN =
   "Oh My Pi already had this message when it was stopped. Its outcome is not known. Send a new attempt to try again.";
@@ -37,6 +37,8 @@ export const STOP_NOT_SAVED =
 
 export const STOP_NOT_SAVED_COMMAND =
   "This session could not save in time what the Stop did to this message. Its outcome is not known, and the session does not run it by itself. Send it as a new message to run it.";
+
+export const STOP_WITHDREW = "A stop withdrew this attempt before it ran.";
 
 export const STOP_NOTICES: readonly string[] = [
   OMP_STOP_NOT_KNOWN,
@@ -77,6 +79,8 @@ const ShownDeliverySchema = /* @__PURE__ */ lazySchema("StopShownDeliverySchema"
 export interface ShownAttempt {
   readonly body: string;
   readonly delivery: z.infer<typeof ShownDeliverySchema>;
+  readonly isRetried: boolean;
+  readonly accepted: readonly number[];
 }
 
 async function readPosts(client: DispatchClient, sessionId: string, { resource, id }: Attempt) {
@@ -97,12 +101,18 @@ export async function readAttempt(
     const client = await dispatch(READ_TIMEOUT_MS);
     if (client === undefined) return undefined;
     const stored = (await readPosts(client, sessionId, post)).find(({ id }) => id === post.id);
-    const delivery = stored?.deliveries?.find(
-      (sent) => sent.attempt === post.attempt && sent.session_id === sessionId
-    );
-    return stored === undefined || delivery === undefined
-      ? undefined
-      : { body: stored.body, delivery: ShownDeliverySchema.parse(delivery) };
+    const sent = stored?.deliveries ?? [];
+    const own = sent.filter(({ session_id }) => session_id === sessionId);
+    const delivery = own.find(({ attempt }) => attempt === post.attempt);
+    if (stored === undefined || delivery === undefined) return undefined;
+    return {
+      body: stored.body,
+      delivery: ShownDeliverySchema.parse(delivery),
+      isRetried: sent.some(({ attempt }) => attempt > post.attempt),
+      accepted: own.flatMap((each) =>
+        ShownDeliverySchema.parse(each).accepted_at == null ? [] : [each.attempt]
+      ),
+    };
   } catch (error) {
     throw new StopUnreadError(error);
   }
@@ -134,7 +144,9 @@ export function stopOutcome(
   sessionId: string,
   attempt: Attempt
 ): StopOutcome | undefined {
-  if (delivery.withdrawn_at != null) return WITHDRAWN_AT_DISPATCH;
+  if (delivery.withdrawn_at != null || delivery.error === STOP_WITHDREW) {
+    return WITHDRAWN_AT_DISPATCH;
+  }
   if (delivery.state !== "failed") return undefined;
   return delivery.accepted_at != null || STOP_NOTICES.includes(delivery.error ?? "")
     ? notKnown(sessionId, attempt)
@@ -156,14 +168,6 @@ const MAY_HIDE_A_STOP: Readonly<Record<string, true>> = {
   ACCEPT_SUPERSEDED: true,
 };
 
-function mayHideAStop(refusal: UserTurnRefusal, isUntold: () => boolean): boolean {
-  if (refusal.reason !== "failed") return false;
-  const { error } = refusal;
-  return refusedForGood(error)
-    ? error instanceof DispatchServiceError && Object.hasOwn(MAY_HIDE_A_STOP, error.code)
-    : !isUntold();
-}
-
 export interface StoppedUserTurn {
   readonly stopped: StopOutcome;
 }
@@ -178,17 +182,25 @@ export function isBeforeStop(madeAt: number | undefined, stoppedAt: number | und
   return madeAt === undefined || madeAt <= stoppedAt + FOLLOW_CLOCK_ALLOWANCE_MS;
 }
 
+function mayHideAStop(refusal: UserTurnRefusal, options: StopAwareAcceptOptions): boolean {
+  if (refusal.reason === "handled")
+    return isBeforeStop(options.rendered.envelope?.issued_at, options.stoppedAt());
+  if (refusal.reason !== "failed") return false;
+  const { error } = refusal;
+  return refusedForGood(error)
+    ? error instanceof DispatchServiceError && Object.hasOwn(MAY_HIDE_A_STOP, error.code)
+    : options.frame?.late !== false ||
+        isBeforeStop(options.rendered.envelope?.issued_at, options.stoppedAt());
+}
+
 export async function acceptUnlessStopped(
   options: StopAwareAcceptOptions
 ): Promise<AcceptedUserTurnDelivery | StoppedUserTurn | undefined> {
-  const isUntold = () =>
-    options.frame?.late === false &&
-    !isBeforeStop(options.rendered.envelope?.issued_at, options.stoppedAt());
   let refused: UserTurnRefusal | undefined;
   const accepted = await acceptUserTurn({
     ...options,
     warn: (refusal) => {
-      if (mayHideAStop(refusal, isUntold)) refused = refusal;
+      if (mayHideAStop(refusal, options)) refused = refusal;
       else options.warn(refusal);
     },
   });
@@ -212,6 +224,29 @@ export interface UntoldWithdrawalsHost {
   readonly tell: (delivery: DispatchDelivery, notice: string) => Promise<void>;
   readonly save: (identity: HandledIdentity, outcome: StopOutcome) => Promise<void>;
   readonly failed: (messageId: string, error: unknown) => void;
+}
+
+export async function tellUnmarkedWithdrawn(
+  host: Pick<UntoldWithdrawalsHost, "tell" | "failed">,
+  withdrawn: readonly DispatchDelivery[],
+  named: readonly string[]
+): Promise<void> {
+  const isMarked = ({ id, attempt }: DispatchDelivery): boolean =>
+    named.includes(id) && !withdrawn.some((other) => other.id === id && other.attempt > attempt);
+  const unmarked = new Map(
+    withdrawn
+      .filter((delivery) => !isMarked(delivery))
+      .map((delivery) => [handledAttemptKey(delivery.id, delivery.attempt), delivery])
+  );
+  await Promise.all(
+    [...unmarked.values()].map(async (delivery) => {
+      try {
+        await host.tell(delivery, STOP_WITHDREW);
+      } catch (error) {
+        host.failed(delivery.id, error);
+      }
+    })
+  );
 }
 
 export function untoldWithdrawals(
@@ -244,7 +279,7 @@ export function untoldWithdrawals(
   }): Promise<void> => {
     const shown = await readAttempt(host.dispatch, sessionId, person);
     if (shown === undefined) return;
-    const { body, delivery } = shown;
+    const { body, delivery, isRetried } = shown;
     let outcome = stopOutcome(shown, sessionId, person);
     if (outcome?.kind === "withdrawn") return;
     if (outcome === undefined) {
@@ -261,8 +296,9 @@ export function untoldWithdrawals(
           issueKey: null,
           ...(direct ? { direct, replyFields: { target } } : { replyFields: {} }),
         },
-        host.isCommand(body) ? STOP_NOT_SAVED_COMMAND : STOP_NOT_SAVED
+        isRetried ? STOP_WITHDREW : host.isCommand(body) ? STOP_NOT_SAVED_COMMAND : STOP_NOT_SAVED
       );
+      if (isRetried) return;
       outcome = notKnown(sessionId, person);
     }
     await host.save(identity, outcome);

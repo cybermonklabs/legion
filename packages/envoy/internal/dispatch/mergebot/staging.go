@@ -329,7 +329,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 				continue
 			}
 			if m, member := memberNumber(s.Members, left.Number); member {
-				held = append(held, stagingLeft(s, m, LeftNotReady, 0, string(left.Reason)))
+				held = append(held, stagingLeft(s, m, LeftNotReady, 0, string(left.Reason), []int{}))
 			}
 		}
 		if len(held) > 0 {
@@ -350,7 +350,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			return b.stagingWorkerError(ctx, s, err)
 		}
 		if answer.Conflict != nil {
-			return b.endStaging(ctx, s, 0, 0, StagingConflict, stagingLefts(s, []int{answer.Conflict.Number}, LeftConflict, 0, strings.Join(answer.Conflict.Files, ", ")), nil)
+			return b.endStaging(ctx, s, 0, 0, StagingConflict, stagingLefts(s, []int{answer.Conflict.Number}, LeftConflict, 0, strings.Join(answer.Conflict.Files, ", "), nil), nil)
 		}
 		return stagingCAS(b.Stagings.RecordStagingBuild(ctx, s.Repo, s.ID, answer.SHA, answer.Tree, answer.Commits))
 	}
@@ -401,7 +401,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 			return stagingCAS(b.Stagings.RecordStagingCompletion(ctx, s.Repo, s.ID, push.N, pushRun.ID))
 		}
 		if dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
-			return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
+			return b.cancelStaging(ctx, s, push, []string{"start"}, []int{}, PushOutsideCancel)
 		}
 		return false, nil
 	}
@@ -412,7 +412,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		return true, nil
 	}
 	if completionErr == nil && pushRun.ID == 0 && dbNow.Sub(push.SentAt) > b.intervals().StagingRunGrace {
-		return b.cancelStaging(ctx, s, push, []string{"start"}, PushOutsideCancel)
+		return b.cancelStaging(ctx, s, push, []string{"start"}, []int{}, PushOutsideCancel)
 	}
 	jobs, err := b.StagingGitHub.RunJobs(ctx, s.Repo, push.Run)
 	if err != nil {
@@ -430,7 +430,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		failedJobs = failures.Jobs
 	}
 	if recovery := recoveryOf(jobs, failedJobs); recovery.Restart {
-		return b.cancelStaging(ctx, s, push, recovery.Works, PushOutsideCancel)
+		return b.cancelStaging(ctx, s, push, recovery.Works, nil, PushOutsideCancel)
 	}
 	if completionErr != nil || pushRun.ID == 0 {
 		return false, completionErr
@@ -466,7 +466,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 	}
 	if pushRun.Completed && cievidence.Conclusion(pushRun.Conclusion).Class() == cievidence.ClassCancelled && state != RunRed {
-		return b.cancelStaging(ctx, s, push, []string{"workflow"}, PushOutsideCancel)
+		return b.cancelStaging(ctx, s, push, []string{"workflow"}, []int{}, PushOutsideCancel)
 	}
 	if push.CompletedAt.IsZero() || state == RunIncomplete {
 		return false, nil
@@ -486,7 +486,7 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 		}
 		for _, job := range jobs {
 			if cievidence.Conclusion(job.Conclusion).IsExactTimeout() {
-				cause.Unknown = fmt.Sprintf("job %q exceeded its execution time limit", job.Name)
+				cause.Unknown, cause.UnknownNamesOnlyMembers = fmt.Sprintf("job %q exceeded its execution time limit", job.Name), false
 				break
 			}
 		}
@@ -514,13 +514,13 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 				works = append(works, failure.Name)
 			}
 		}
-		return b.cancelStaging(ctx, s, push, works, PushRunsAgain)
+		return b.cancelStaging(ctx, s, push, works, nil, PushRunsAgain)
 	case CauseLeaves:
 		var left []StagingLeft
 		for _, number := range named {
 			if m, ok := memberNumber(s.Members, number); ok {
 				target := namingTarget(cause, number)
-				l := stagingLeft(s, m, LeftOwnFailure, push.Run, target.Label)
+				l := stagingLeft(s, m, LeftOwnFailure, push.Run, target.Label, nil)
 				l.Log = target.Log
 				left = append(left, l)
 			}
@@ -534,27 +534,27 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 				for i, m := range s.Members {
 					numbers[i] = m.Number
 				}
-				return b.endStaging(ctx, s, push.N, push.Run, StagingLeaves, stagingLefts(s, numbers, LeftFailedAlone, push.Run, strings.Join(record.Tests, ", ")), nil)
+				return b.endStaging(ctx, s, push.N, push.Run, StagingLeaves, stagingLefts(s, numbers, LeftFailedAlone, push.Run, strings.Join(record.Tests, ", "), nil), nil)
 			}
-			reason := cause.Unknown
+			reason, namesOnlyMembers := cause.Unknown, cause.UnknownNamesOnlyMembers
 			if reason == "" {
-				reason = "the failed targets do not identify a unique responsible member of this unit"
+				reason, namesOnlyMembers = "the failed targets do not identify a unique responsible member of this unit", true
 			}
-			return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, b.endMode(s)))
+			return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, namesOnlyMembers, b.endMode(s)))
 		}
 		return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)
 	}
 }
 
-func stagingLeft(s Staging, m Member, reason string, run int64, test string) StagingLeft {
-	return StagingLeft{Repo: s.Repo, Staging: s.ID, Number: m.Number, Head: m.Head, IssueKey: m.Rank.IssueKey, Reason: reason, Run: run, Test: test}
+func stagingLeft(s Staging, m Member, reason string, run int64, test string, named []int) StagingLeft {
+	return StagingLeft{Repo: s.Repo, Staging: s.ID, Number: m.Number, Head: m.Head, IssueKey: m.Rank.IssueKey, Reason: reason, Run: run, Test: test, Named: named}
 }
 
-func stagingLefts(s Staging, numbers []int, reason string, run int64, test string) []StagingLeft {
+func stagingLefts(s Staging, numbers []int, reason string, run int64, test string, named []int) []StagingLeft {
 	var left []StagingLeft
 	for _, number := range numbers {
 		if m, ok := memberNumber(s.Members, number); ok {
-			left = append(left, stagingLeft(s, m, reason, run, test))
+			left = append(left, stagingLeft(s, m, reason, run, test, named))
 		}
 	}
 	return left
@@ -571,7 +571,7 @@ func withLayersAbove(s Staging, left []StagingLeft, run int64) []StagingLeft {
 	}
 	for _, m := range s.Members {
 		if m.Lower != 0 && departed[m.Lower] && !departed[m.Number] {
-			left = append(left, stagingLeft(s, m, LeftLayerBelow, run, fmt.Sprintf("#%d", m.Lower)))
+			left = append(left, stagingLeft(s, m, LeftLayerBelow, run, fmt.Sprintf("#%d", m.Lower), []int{m.Lower}))
 			departed[m.Number] = true
 		}
 	}
@@ -584,7 +584,7 @@ func (b *Bot) endMode(s Staging) string {
 func (b *Bot) intendStagingPush(ctx context.Context, s Staging, after int, run int64, reason string) (bool, error) {
 	return stagingCAS(b.Stagings.IntendPush(ctx, s.Repo, s.ID, after, run, StagingPush{N: after + 1, Ref: conflicts.StagingRef(conflicts.GitHubStagingRefs, s.ID.String(), after+1), Reason: reason}))
 }
-func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, works []string, reason string) (bool, error) {
+func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, works []string, named []int, reason string) (bool, error) {
 	works = slices.Clone(works)
 	slices.Sort(works)
 	works = slices.Compact(works)
@@ -603,7 +603,7 @@ func (b *Bot) cancelStaging(ctx context.Context, s Staging, push StagingPush, wo
 		for i, m := range s.Members {
 			numbers[i] = m.Number
 		}
-		return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, ", ")), nil)
+		return b.endStaging(ctx, s, push.N, push.Run, StagingCancelledThrice, stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, ", "), named), nil)
 	}
 	return b.intendStagingPush(ctx, s, push.N, push.Run, reason)
 }

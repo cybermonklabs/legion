@@ -23,6 +23,9 @@
 // package's testdata/v1-codes/, or names it, with why, in one of testdata/v1-code-exceptions/ as
 // v1CodeExceptions does; TestV1CodesAreTheCodesOfC8a44f97 names the file. Two changes that each
 // add a code then share no line.
+//
+// A code that only a test hook answers goes in codes_testhooks.go instead, declared with hookBoth or
+// hookServer. In a file without the tag testhooks it would be in the production build.
 package apicode
 
 import (

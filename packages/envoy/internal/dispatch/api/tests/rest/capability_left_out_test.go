@@ -92,7 +92,7 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 		body := api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), method, pattern).Body
 		arms := body.Arms
 		if arms == nil {
-			arms = map[string]any{"": body.Type}
+			arms = map[string]reflect.Type{"": reflect.TypeOf(body.Type)}
 		}
 		for state, decoded := range arms {
 			for _, member := range requiredMembers(decoded) {
@@ -263,12 +263,12 @@ func requireNoCommandAllowedWithoutARequiredArgument(t *testing.T, fixture store
 	}
 }
 
-func requiredMembers(body any) []string {
+func requiredMembers(body reflect.Type) []string {
 	if body == nil {
 		return nil
 	}
 	var required []string
-	for _, field := range reflect.VisibleFields(reflect.TypeOf(body)) {
+	for _, field := range reflect.VisibleFields(body) {
 		if field.Tag.Get("required") == "true" {
 			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 			required = append(required, name)
@@ -310,6 +310,8 @@ func leftOutDrives(t *testing.T, rig testserver.CapabilityRig) []leftOutDrive {
 			defers: []string{"status"}},
 		{route: "PATCH /api/v2/issues/{key}", values: issue, defers: []string{"advances_revision"}, refused: "ADVANCES_INPUT",
 			body: map[string]any{"advances": []any{capabilityMissingID, apitest.CapabilityPrivateComment}, "advances_revision": 0}},
+		{route: "PATCH /api/v2/issues/{key}", values: issue, defers: []string{"expected_sequence"}, refused: "STATUS_WRITE_NOT_PERMITTED",
+			body: map[string]any{"check_admission": true, "expected_sequence": json.Number(read(`select last_seq::text from issues where key = '` + apitest.CapabilityTitled + `'`))}},
 		{route: "POST /api/v2/issues", defers: []string{"components.reason"},
 			body: map[string]any{"project": apitest.BrokerTestProject, "title": "Left out", "force": true,
 				"components": map[string]any{"mode": "none", "reason": "A chore."}}},

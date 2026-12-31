@@ -79,7 +79,7 @@ func newListenerRun(t *testing.T, maxAge time.Duration, places int) *listenerRun
 	info.Config.MaxAge, info.Config.Duplicates = maxAge, maxAge
 	testnats.UpdateStream(t, js, info.Config)
 	r.cycle()
-	r.rig.join(t, expirySession)
+	r.rig.joinAs(t, expirySession, expiryReturn{confirms: true})
 	r.host = &runHost{frames: map[uint64]relayedFrame{}, done: map[uint64]bool{}}
 	r.host.standIn = startSessionStandIn(t, r.url, expirySession, r.host.take)
 	go func() {

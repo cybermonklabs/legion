@@ -8,7 +8,13 @@ import {
   spyOn,
   test,
 } from "bun:test";
-import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import {
+  notifyManager,
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+  type QueryKey,
+} from "@tanstack/react-query";
 import {
   act,
   type RenderResult,
@@ -37,6 +43,7 @@ import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { liveSocketFor } from "../../api/live-socket";
+import { oneTaskNotifications } from "../../api/notify-scheduler";
 import { DispatchQueryClient, queryRetry, queryRetryDelay } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
 import type {
@@ -502,6 +509,7 @@ function drawHistory(
   item: string | undefined,
   {
     at,
+    cached,
     container,
     details,
     published,
@@ -509,6 +517,7 @@ function drawHistory(
     writer,
   }: {
     at?: string;
+    cached?: { key: QueryKey; rows: unknown };
     container?: HTMLElement;
     details?: HeldDetails;
     published?: PublishedReferences;
@@ -519,10 +528,11 @@ function drawHistory(
   queryClient: QueryClient;
   unmount: () => void;
 } {
-  const queryClient = new QueryClient({
+  const queryClient = new DispatchQueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
   });
   queryClient.setQueryData(["agents"], []);
+  if (cached !== undefined) queryClient.setQueryData(cached.key, cached.rows);
   const issue = { artifacts: [], key: KEY, last_seq: 100000 } as unknown as IssueDetails;
   const history = (
     <HeldHistory
@@ -1417,6 +1427,96 @@ test("Show more pressed by keyboard keeps the focus while its page is read, then
     restoreFocus?.();
     unmount?.();
     for (const read of reads) read.mockRestore();
+  }
+});
+
+test("Show more is held while the page its press asked for is read, then takes a press again", async () => {
+  const firstPage = pageOf(PAGE_SIZE + 1, 600);
+  const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));
+  const older = Promise.withResolvers<DispatchEvent[]>();
+  const { olderReads, restore: restoreReads } = stubHistoryReads(async (_key, options) =>
+    options?.before === undefined ? [...firstPage] : older.promise
+  );
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory(undefined).unmount;
+    const more = await screen.findByRole("button", { name: SHOW_MORE });
+    expect(more.getAttribute("aria-disabled"), "Show more is held with no read out").toBeNull();
+    await userEvent.click(more);
+    await waitFor(() => expect(olderReads()).toBe(1));
+    expect(more.textContent).toBe(ANSWER_LINES.loading_older);
+    expect(more.getAttribute("aria-disabled"), "Show more is not held while its page is read").toBe(
+      "true"
+    );
+
+    await userEvent.click(more);
+    act(() => more.focus());
+    await userEvent.keyboard("{Enter}");
+    expect(olderReads(), "a press on the held Show more sent a second read").toBe(1);
+
+    await act(async () => older.resolve([...secondPage]));
+    await waitFor(() => expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE));
+    expect(more.getAttribute("aria-disabled"), "Show more stayed held once its page landed").toBe(
+      null
+    );
+
+    await userEvent.click(more);
+    await waitFor(() =>
+      expect(drawnEntries(), "Show more took no press once its page had landed").toHaveLength(
+        3 * PAGE_SIZE
+      )
+    );
+  } finally {
+    older.resolve([]);
+    unmount?.();
+    restoreReads();
+  }
+});
+
+test("Show more pressed while the history reads that page for the address's turn draws the entries it held once the page is in", async () => {
+  const firstPage = pageOf(3 * PAGE_SIZE, 600);
+  const secondPage = Array.from({ length: 200 }, (_, index) => claimAgo(400 - index, index + 201));
+  const older = Promise.withResolvers<DispatchEvent[]>();
+  const oldest = Promise.withResolvers<DispatchEvent[]>();
+  const { olderReads, restore: restoreReads } = stubHistoryReads(
+    async (_key, options) => {
+      if (options?.before === undefined) return [...firstPage];
+      return options.before > 400 ? older.promise : oldest.promise;
+    },
+    { messages: [agentMessage("m-old", 5000)] }
+  );
+  let unmount: (() => void) | undefined;
+
+  try {
+    unmount = drawHistory("m-old").unmount;
+    const more = await screen.findByRole("button", { name: SHOW_MORE });
+    await waitFor(() => expect(olderReads()).toBe(1));
+    await userEvent.click(more);
+    expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE);
+    expect(more.textContent, "Show more hides its count before it is pressed").toBe(
+      showMoreName(`${PAGE_SIZE}+`)
+    );
+    expect(more.getAttribute("aria-disabled"), "Show more takes no press").toBeNull();
+
+    await userEvent.click(more);
+    expect(more.textContent).toBe(ANSWER_LINES.loading_older);
+    expect(more.getAttribute("aria-disabled")).toBe("true");
+    expect(drawnEntries()).toHaveLength(2 * PAGE_SIZE);
+
+    await act(async () => older.resolve([...secondPage]));
+    await waitFor(() =>
+      expect(drawnEntries(), "the press drew nothing once the page was in").toHaveLength(
+        3 * PAGE_SIZE
+      )
+    );
+    expect(drawnEntries().at(-1)?.getAttribute("data-event-seq")).toBe("541");
+    expect(more.getAttribute("aria-disabled"), "Show more stayed held").toBeNull();
+  } finally {
+    older.resolve([]);
+    oldest.resolve([]);
+    unmount?.();
+    restoreReads();
   }
 });
 
@@ -4298,6 +4398,7 @@ interface HistoryPart {
   readonly entry: string;
   readonly key: readonly unknown[];
   readonly list: "listComments" | "listIssueAsks" | "listIssueMessages";
+  readonly notRefreshed: string;
   readonly own: () => unknown[];
   readonly unread: string;
   readonly what: string;
@@ -4308,6 +4409,7 @@ const HISTORY_PARTS: HistoryPart[] = [
     entry: "thread:c-own",
     key: ["comments", KEY],
     list: "listComments",
+    notRefreshed: STATE_LINES.comments_not_refreshed,
     own: () => [
       {
         ...commentDeliveryFields(),
@@ -4334,6 +4436,7 @@ const HISTORY_PARTS: HistoryPart[] = [
     entry: "thread:m-own",
     key: ["issue-messages", KEY],
     list: "listIssueMessages",
+    notRefreshed: STATE_LINES.messages_not_refreshed,
     own: () => [agentMessage("m-own", 5)],
     unread: STATE_LINES.messages_unreadable,
     what: "messages",
@@ -4342,6 +4445,7 @@ const HISTORY_PARTS: HistoryPart[] = [
     entry: "event:3",
     key: ["asks", KEY],
     list: "listIssueAsks",
+    notRefreshed: STATE_LINES.asks_not_refreshed,
     own: () => [{ block_id: null, id: "approval-own", kind: "approval" }],
     unread: STATE_LINES.asks_unreadable,
     what: "questions",
@@ -4354,16 +4458,13 @@ const FOLLOWED_APPROVAL = {
   type: "ask.follower_added",
 } as unknown as DispatchEvent;
 
-const notRefreshed = (what: string) =>
-  `Could not refresh the ${what}. Showing what was last loaded.`;
-
 function drawHistoryPart({ key, list, own }: HistoryPart) {
   const { restore } = stubHistoryReads([FOLLOWED_APPROVAL, claim(2), claim(1)]);
   const read = api[list] as unknown as Mock<() => Promise<unknown[]>>;
   let drawn: ReturnType<typeof drawHistory> | undefined;
   return {
-    draw: async () => {
-      drawn = drawHistory(undefined);
+    draw: async ({ cached = false }: { cached?: boolean } = {}) => {
+      drawn = drawHistory(undefined, cached ? { cached: { key, rows: own() } } : {});
       const { queryClient } = drawn;
       const history = within(await screen.findByTestId("issue-history"));
       return {
@@ -4410,7 +4511,7 @@ test.each(HISTORY_PARTS)(
   async (part) => {
     const user = userEvent.setup();
     const { draw, end, fails, read, succeeds } = drawHistoryPart(part);
-    const words = notRefreshed(part.what);
+    const words = part.notRefreshed;
     succeeds();
     try {
       const { history, refresh, retry } = await draw();
@@ -4441,10 +4542,91 @@ test.each(HISTORY_PARTS)(
 );
 
 test.each(HISTORY_PARTS)(
+  "a history whose $what did not read never says that they could not be refreshed, told in one task as in the app",
+  async (part) => {
+    const { draw, end, read } = drawHistoryPart(part);
+    const first = Promise.withResolvers<unknown[]>();
+    read.mockReturnValue(first.promise);
+    const said = new Set<string>();
+    const watch = new MutationObserver(() => {
+      for (const alert of screen.queryAllByRole("alert")) said.add(alert.textContent ?? "");
+    });
+    notifyManager.setScheduler(oneTaskNotifications());
+    try {
+      const { history } = await draw();
+      await waitFor(() => expect(drawnIds()).toEqual(["event:2", "event:1"]));
+      watch.observe(document.body, { characterData: true, childList: true, subtree: true });
+      first.reject(new Error("the read is down"));
+      await history.findByText(part.unread);
+      expect([...said]).toEqual([part.unread]);
+    } finally {
+      watch.disconnect();
+      notifyManager.setScheduler((tell) => tell());
+      end();
+    }
+  }
+);
+
+test.each(
+  HISTORY_PARTS.filter(({ list }) => list !== "listComments").flatMap((part) => [
+    { ...part, lands: "nothing else", logLands: false },
+    { ...part, lands: "a newer log", logLands: true },
+  ])
+)(
+  "a history that holds its $what while the comments are still being read says at once that they could not be refreshed when $lands lands during the refresh, and its Retry hands the focus on",
+  async ({ logLands, ...part }) => {
+    const { draw, end, read } = drawHistoryPart(part);
+    const comments = Promise.withResolvers<Comment[]>();
+    (api.listComments as unknown as Mock<typeof api.listComments>).mockReturnValue(
+      comments.promise
+    );
+    try {
+      const { history, queryClient, retry } = await draw({ cached: true });
+      await waitFor(() => expect(api.listComments).toHaveBeenCalled());
+      expect(read).not.toHaveBeenCalled();
+      expect(history.queryByRole("alert")).toBeNull();
+
+      const refresh = Promise.withResolvers<unknown[]>();
+      read.mockReturnValue(refresh.promise);
+      act(() => void queryClient.invalidateQueries({ queryKey: part.key }));
+      if (logLands) {
+        (api.getIssueEvents as unknown as Mock<typeof api.getIssueEvents>).mockResolvedValue([
+          claim(4),
+          FOLLOWED_APPROVAL,
+          claim(2),
+          claim(1),
+        ]);
+        await act(() => queryClient.refetchQueries({ queryKey: historyLogKey(KEY) }));
+        expect(drawnIds()).toContain("event:4");
+      }
+      await act(async () => refresh.reject(new Error("the read is down")));
+      expect(queryClient.getQueryState(["comments", KEY])?.status).toBe("pending");
+      expect(history.getByRole("alert").textContent).toContain(part.notRefreshed);
+      const pressed = retry();
+      expect(pressed.getAttribute("aria-disabled")).toBeNull();
+
+      const again = Promise.withResolvers<unknown[]>();
+      read.mockReturnValue(again.promise);
+      act(() => pressed.focus());
+      await userEvent.keyboard("{Enter}");
+      expect(pressed.getAttribute("aria-disabled")).toBe("true");
+      await act(async () => again.resolve(part.own()));
+      expect(history.queryByRole("alert")).toBeNull();
+      expect(document.activeElement).toBe(
+        history.getByRole("heading", { name: CONTROL_LABELS.history })
+      );
+    } finally {
+      await act(async () => comments.resolve([]));
+      end();
+    }
+  }
+);
+
+test.each(HISTORY_PARTS)(
   "a history whose $what could not be refreshed still says so after the feed writes into them",
   async (part) => {
     const { draw, end, fails, succeeds } = drawHistoryPart(part);
-    const words = notRefreshed(part.what);
+    const words = part.notRefreshed;
     succeeds();
     try {
       const { history, queryClient, refresh, retry } = await draw();
@@ -4469,7 +4651,7 @@ test.each(HISTORY_PARTS)(
 test.each(
   HISTORY_PARTS.flatMap((part) => [
     { ...part, before: "first read", words: part.unread },
-    { ...part, before: "refresh", words: notRefreshed(part.what) },
+    { ...part, before: "refresh", words: part.notRefreshed },
   ])
 )(
   "a Retry of the $what pressed without a connection after a failed $before hands the focus to History once they read",

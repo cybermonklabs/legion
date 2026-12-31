@@ -64,7 +64,7 @@ func wait(t *testing.T, ch <-chan struct{}, what string, out *lockedBuffer) {
 
 func TestAPermissionTheServerRefusesIsLoggedAtError(t *testing.T) {
 	seed, public := testnkeys.User(t)
-	const denied, deniedPublish = "notifications.envoy.exceptions.notifications.role.>", "notifications.role.denied"
+	const denied, deniedPublish = "notifications.denied.>", "notifications.role.denied"
 	const optional = "notifications.github.repository_cache"
 	_, url := testnats.StartNkeyAuthorizedUsersInProcess(t, testnats.NkeyUser{
 		Public:      public,

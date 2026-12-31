@@ -13,6 +13,9 @@ import (
 const usage = `usage: event-jobs code-survival|git-facts|merge-proofs-job
        event-jobs merge-proofs <git dir>
        event-jobs merge-proofs-source-check
+       event-jobs scan-actions-log
+
+scan-actions-log reads one Actions job log from standard input and prints its structured refusals.
 
 merge-proofs-job writes proof rows for the registered repositories.
   EVENT_JOBS_MERGE_PROOFS_SOURCES       path to the source bindings
@@ -68,6 +71,8 @@ func main() {
 		err = runMergeProofsJob(ctx)
 	case "merge-proofs-source-check":
 		err = runMergeProofsSourceCheck(ctx)
+	case "scan-actions-log":
+		err = scanActionsLog(os.Stdin, os.Stdout)
 	case "merge-proofs":
 		if len(args) != 2 {
 			fmt.Fprintln(os.Stderr, usage)

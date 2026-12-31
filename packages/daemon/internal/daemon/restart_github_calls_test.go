@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-const restartGitHubCalls = 2
+const restartGitHubCall = "GET /repos/acme/widgets caller=default_branch"
 
 const callerMark = ".caller-"
 
@@ -67,7 +67,7 @@ func (g *countedGitHub) since(n int) []string {
 	return slices.Clone(g.calls[n:])
 }
 
-func (r *pauseDaemonRig) awaitBootSettled(t *testing.T, after int64, reads int) int64 {
+func (r *pauseDaemonRig) awaitBootSettled(t *testing.T, after int64) int64 {
 	t.Helper()
 	var boot int64
 	testwait.Eventually(t, "a boot recorded after the earlier one", func() bool {
@@ -84,10 +84,14 @@ func (r *pauseDaemonRig) awaitBootSettled(t *testing.T, after int64, reads int) 
 		slices.Sort(got)
 		return got, slices.Equal(got, want)
 	})
-	testwait.Eventually(t, "the boot's reads of the pull requests of its issues ended with their summary", func() bool {
-		return strings.Count(r.logs.String(), `"msg":"boot_read_summary"`) >= reads
-	})
 	return boot
+}
+
+func (r *pauseDaemonRig) awaitRepositoriesPrepared(t *testing.T, mark int) {
+	t.Helper()
+	testwait.Eventually(t, "the boot's repository refresh to prepare the repositories its records name", func() bool {
+		return len(loggedLines(t, r.logs.String()[mark:], preparedLine)) != 0
+	})
 }
 
 func TestADaemonRestartMakesNoGitHubCallsBeyondItsCount(t *testing.T) {
@@ -98,21 +102,25 @@ func TestADaemonRestartMakesNoGitHubCallsBeyondItsCount(t *testing.T) {
 	r.o.workflowTokens = callerTokens{idleRigAppTokens{workflowTokenRecorder: &workflowTokenRecorder{}}}
 	issue := r.issue(1)
 	r.seed(r.root(issue, phase.Implementing), r.running(issue, claim.RoleImplementer, supervise.StateIdle))
+	started := r.mark()
 	r.boot()
-	first := r.awaitBootSettled(t, 0, 1)
+	first := r.awaitBootSettled(t, 0)
+	r.awaitRepositoriesPrepared(t, started)
 	t.Logf("the first boot %d settled after %d GitHub calls", first, github.count())
 
 	r.d.stop()
 	rebindHeldPorts(t, &r.cfg)
 	before := github.count()
+	started = r.mark()
 	r.boot()
-	second := r.awaitBootSettled(t, first, 2)
+	second := r.awaitBootSettled(t, first)
+	r.awaitRepositoriesPrepared(t, started)
 	calls := github.since(before)
 	for i, call := range calls {
 		t.Logf("GitHub call %d of the second boot: %s", i+1, call)
 	}
-	t.Logf("the second boot %d made %d GitHub calls from its start to /healthz, its boot fact, its first task roster pass and its boot_read_summary", second, len(calls))
-	if len(calls) != restartGitHubCalls {
-		t.Fatalf("the second boot made %d GitHub calls, want %d: %q", len(calls), restartGitHubCalls, calls)
+	t.Logf("the second boot %d made %d GitHub calls from its start to /healthz, its boot fact, its first task roster pass and its repository refresh", second, len(calls))
+	if !slices.Equal(calls, []string{restartGitHubCall}) {
+		t.Fatalf("the second boot made the GitHub calls %q, want the one read of the default branch, %q", calls, restartGitHubCall)
 	}
 }

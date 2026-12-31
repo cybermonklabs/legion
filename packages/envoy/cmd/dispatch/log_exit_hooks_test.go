@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -64,8 +65,9 @@ const heldStopTakes = 2 * time.Second
 // The write counted from the end of the ordered stop ends another half second later.
 const lateExit = 1500 * time.Millisecond
 
-// TestASignalledStopExitsByItsBudgetWithStandardErrorHeld measures the complete stop before the
-// final Log drain, with standard error blocked from the first mark and legacy diagnostics writable.
+// TestASignalledStopExitsByItsBudgetWithStandardErrorHeld measures the stop and its cleanup,
+// all but the emptying of the diagnostic and stop-report queues, before the final Log drain, with
+// standard error blocked from the first mark and legacy diagnostics writable.
 //
 //nolint:paralleltest // it holds a step to a wall-clock bound load could break: the rename it releases at heldStopTakes, and the ordered stop after it, must end before the drain's deadline half a second before heldLinesGrace.
 func TestASignalledStopExitsByItsBudgetWithStandardErrorHeld(t *testing.T) {
@@ -159,6 +161,13 @@ func TestAStopAServeFailureBeganEndsItsWriteByTheFailureWithStandardErrorHeld(t 
 			}
 			if code := p.Cmd.ProcessState.ExitCode(); code != 1 {
 				t.Fatalf("Dispatch exited %d, want 1 from the Serve failure its closed socket made:\n%s", code, out)
+			}
+			opened, closed := receiptLifecycle(out)
+			if opened.Instance == "" || opened.Instance != closed.Instance || closed.Sequence <= opened.Sequence {
+				t.Errorf("the forced exit lost its receipt close: open %+v, close %+v:\n%s", opened, closed, out)
+			}
+			if !strings.Contains(out, `level=WARN msg="dispatch: /metrics ends with the server's listener"`) {
+				t.Errorf("the closed listener did not report its failed metrics handover:\n%s", out)
 			}
 			t.Logf("Dispatch exited %s after its Serve failure and %s after SIGTERM", exited.Sub(failed), exited.Sub(signalled))
 			end := failed.Add(failedStopWrite)

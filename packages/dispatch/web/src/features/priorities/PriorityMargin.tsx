@@ -67,9 +67,7 @@ const HistoryList = memo(function HistoryList({
             key={`${act.at}|${act.field}|${act.issue}|${act.value}`}
           >
             {first ? (
-              <p className={`text-xs font-semibold tracking-wide uppercase ${textMutedOnCanvas}`}>
-                {heading}
-              </p>
+              <p className={`text-xs font-semibold ${textMutedOnCanvas}`}>{heading}</p>
             ) : null}
             <p className={textSecondaryOnCanvas}>
               <AgentName actor={act.actor} inline /> ·{" "}

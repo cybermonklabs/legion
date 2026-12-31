@@ -187,15 +187,29 @@ func awaitDatabaseClockPast(t *testing.T, database *store.Store, at time.Time) {
 	})
 }
 
-func awaitKeywordFillPast(t *testing.T, database *store.Store, cut asof.Cut, rules int) {
+func awaitKeywordFillPast(t *testing.T, database *store.Store, cut asof.Cut) {
 	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the keyword table's fill to store a reach at or past the cut %s, of rules %d or later (the reach it stored)", cut, rules), func() (string, bool) {
+	testwait.Until(t, fmt.Sprintf("the keyword table's fill to store a reach at or past the cut %s (the reach it stored)", cut), func() (string, bool) {
 		var reach *time.Time
 		if err := database.Pool.QueryRow(context.Background(),
-			`select (select reach from public.search_text_versions_fill where id = 1 and rules >= $1)`, rules).Scan(&reach); err != nil {
+			`select (select reach from public.search_text_versions_fill where id = 1)`).Scan(&reach); err != nil {
 			t.Fatalf("read the keyword table's stored reach: %v", err)
 		}
 		if reach == nil {
+			return "none", false
+		}
+		return reach.Format(time.RFC3339Nano), !reach.Before(cut.Time())
+	})
+}
+
+func awaitKeywordReachPast(t *testing.T, database *store.Store, cut asof.Cut) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the keyword table's fill to reach the cut %s (how far a server finds it)", cut), func() (string, bool) {
+		reach, reached, err := database.TextVersionsReach(context.Background())
+		if err != nil {
+			t.Fatalf("read how far the keyword table's fill has reached: %v", err)
+		}
+		if !reached {
 			return "none", false
 		}
 		return reach.Format(time.RFC3339Nano), !reach.Before(cut.Time())
@@ -793,10 +807,10 @@ func recordManifest(t *testing.T, reads []versionRead, read func(versionRead) ve
 	return manifest
 }
 
-func startVersionReadBackUpgrade(t *testing.T, builds *twoBuilds) *dispatchProcess {
+func startVersionReadBackUpgrade(t *testing.T, builds *twoBuilds, env map[string]string) *dispatchProcess {
 	t.Helper()
 	builds.migrateLane(t, builds.executable)
-	env := versionPassEvery200ms()
+	env = maps.Clone(env)
 	env[blockIndexWakeSetting] = "1"
 	return builds.startCurrent(t, env)
 }
@@ -806,7 +820,7 @@ func awaitVersionReadBackUpgrade(t *testing.T, builds *twoBuilds, world *previou
 	waitForVersionPass(t, builds.database)
 	assertVersionForms(t, builds.database)
 	awaitNothingOwed(t, builds.database)
-	awaitKeywordFillPast(t, builds.database, world.cut, store.TextVersionsRules)
+	awaitKeywordReachPast(t, builds.database, world.cut)
 }
 
 func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
@@ -818,7 +832,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	previous := builds.startPrevious(t, env)
 	previousRecords := hasTable(t, builds.database, "artifact_version_forms")
 	world := writePreviousWorld(t, builds)
-	awaitKeywordFillPast(t, builds.database, world.cut, 0)
+	awaitKeywordFillPast(t, builds.database, world.cut)
 	reads := world.reads(t)
 	releasePlanIndex := world.holdPlanIndexGap(t, builds.database, previous)
 	manifest := recordManifest(t, reads, world.readThroughPlanIndexGap(t, builds.database, previous))
@@ -887,7 +901,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 			world.cut, abbreviatedBody(textAtTheCut.body), readBackChainAtTheCut, abbreviatedBody(versionAtTheCut.body))
 	}
 
-	current := startVersionReadBackUpgrade(t, builds)
+	current := startVersionReadBackUpgrade(t, builds, versionPassEvery200ms())
 	if !hasTable(t, builds.database, "artifact_version_forms") {
 		t.Fatalf("the %s's migrate step ran on the database and it holds no artifact_version_forms: its migrations did not run", builds.currentName())
 	}
@@ -897,7 +911,7 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackTheSame(t *testing.T) {
 	releasePlanIndex = world.holdPlanIndexGap(t, builds.database, previous, current)
 	currentReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, current))
 	requireSuccessesNameTheirCaller(t, builds.currentName(), currentReading)
-	currentReading = manifest.withCompatibleResultsAbsentMarker(builds.build.commit, currentReading)
+	currentReading = manifest.withoutNewAbsentMarkers(builds.build.commit, currentReading)
 	previousReading := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, previous))
 	world.requirePlanTaskIdentities(t, "the current build after the pass", currentReading)
 	world.requirePlanTaskIdentities(t, "the previous build beside it after the pass", previousReading)
@@ -1455,6 +1469,13 @@ func versionPassEvery200ms() map[string]string {
 	return map[string]string{"DISPATCH_TEST_VERSION_PASS_INTERVAL": "200ms"}
 }
 
+func withBriefWaits(env map[string]string) map[string]string {
+	env = maps.Clone(env)
+	env["DISPATCH_TEST_SETTLE_DELAY"] = "100ms"
+	env["DISPATCH_TEST_LEASE_INTERVAL"] = "200ms"
+	return env
+}
+
 func versionPassOff() map[string]string {
 	return map[string]string{"DISPATCH_VERSION_PASS": "off"}
 }
@@ -1633,9 +1654,9 @@ func TestEveryVersionThePreviousReleaseWroteReadsBackAfterRestore(t *testing.T) 
 	builds := newTwoBuildsOnThePreviousSchema(t)
 	dispatchSlots.reserve(t, 3)
 	tools := storetest.RequireClients(t, builds.database)
-	builds.startPrevious(t, map[string]string{blockIndexWakeSetting: "1"})
+	builds.startPrevious(t, withBriefWaits(map[string]string{blockIndexWakeSetting: "1"}))
 	world := writePreviousWorld(t, builds)
-	startVersionReadBackUpgrade(t, builds)
+	startVersionReadBackUpgrade(t, builds, withBriefWaits(versionPassEvery200ms()))
 	awaitVersionReadBackUpgrade(t, builds, world)
 	for _, approval := range world.approvals {
 		approveVersion(t, builds.current(), readBackReviewer, approval.document.id, approval.number)
@@ -1654,7 +1675,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 	awaitNothingOwed(t, builds.database)
 	world.requirePlanPredecessorDeltas(t, builds.database)
 	releasePlanIndex := world.holdPlanIndexGap(t, builds.database, builds.previous(), builds.current())
-	dumped := recordManifest(t, reads, world.readThroughPlanIndexGap(t, builds.database, builds.current()))
+	dumped := readEvery(reads, world.readThroughPlanIndexGap(t, builds.database, builds.current()))
 	world.requirePlanTaskIdentities(t, "the current build before the dump", dumped)
 	releasePlanIndex()
 	planTaskRuns := world.storedPlanTaskRuns(t, builds.database)
@@ -1675,7 +1696,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 			t.Errorf("the plan's stored task run maps immediately after restore, before boot, are %s, want the maps stored before the dump: %s", restoredTaskRuns, planTaskRuns)
 		}
 		awaitNothingOwed(t, restored)
-		awaitKeywordFillPast(t, restored, world.cut, store.TextVersionsRules)
+		awaitKeywordReachPast(t, restored, world.cut)
 		world.requirePlanPredecessorDeltas(t, restored)
 		releasePlanIndex := world.holdPlanIndexGap(t, restored, process)
 		defer releasePlanIndex()
@@ -1699,47 +1720,7 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 		t.Logf("the dump, the restore, the boot, the %d reads and the reads of the %d versions this build wrote at the head before the dump took %s", len(reads), len(written), time.Since(began).Round(time.Millisecond))
 	})
 	t.Run("save after the restore: the pass makes the version before the save a delta, and every version of the document reads back the same", func(t *testing.T) {
-		former := written[len(written)-1].number
-		texts := maps.Clone(headText)
-		for _, number := range world.chain.numbers {
-			read := versionRead{target: "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(number)}
-			text, held := versionMarkdownIn(dumped.answers[read.key()])
-			if !held {
-				t.Fatalf("the reading before the dump holds no text of %s version %d", world.chain.name, number)
-			}
-			texts[number] = text
-		}
-		appendParagraph(t, process, world.chain.id, "The edit this build wrote on the restored database.")
-		saved, text := latestVersionOf(t, process, world.chain.id)
-		texts[saved] = text
-		if saved != former+1 || len(texts) != saved {
-			t.Fatalf("the save on the restored database left %s at version %d with the texts of %d versions known, want version %d and the text of each version up to it",
-				world.chain.name, saved, len(texts), former+1)
-		}
-		formerForm := func() string {
-			t.Helper()
-			return migrateRead[string](t, restored, `
-				select case when v.markdown is not null then 'whole' when f.text_form = 2 then 'a delta on version ' || f.delta_base else 'no text' end
-				from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
-				where v.artifact_id = $1::uuid and v.number = $2`, world.chain.id, former)
-		}
-		if form := formerForm(); form != "whole" {
-			t.Fatalf("%s version %d is stored as %s once version %d is saved and before the pass, want whole", world.chain.name, former, form, saved)
-		}
-		process.call(t, http.MethodPut, "/api/v1/artifacts/_test/version-pass", "", http.StatusOK)
-		if form, want := formerForm(), fmt.Sprintf("a delta on version %d", saved); form != want {
-			t.Fatalf("%s version %d is stored as %s after the pass on the restored database, want %s", world.chain.name, former, form, want)
-		}
-		deltas = append(deltas, readBackDelta{document: world.chain, number: former})
-		for _, number := range slices.Sorted(maps.Keys(texts)) {
-			path := "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(number)
-			markdown := versionMarkdownThrough(t, process, world.chain.id, number)
-			download := process.send(t, http.MethodGet, path+"?download=true", "", asUser(dispatchTestLogin))
-			if markdown != texts[number] || download.status != http.StatusOK || string(download.body) != texts[number] {
-				t.Errorf("after the pass on the restored database, GET %s answers the text\n%s\nand its download answers %d %s; want both to hold\n%s",
-					path, markdown, download.status, abbreviatedBody(download.body), texts[number])
-			}
-		}
+		deltas = append(deltas, saveOnTheRestoredDatabase(t, process, restored, world, dumped, headText))
 	})
 	t.Run("restore control: the restored database with its version forms' rows emptied reads each version the pass made a delta otherwise, naming it", func(t *testing.T) {
 		var deltaReads []versionRead
@@ -1812,6 +1793,51 @@ func checkTheRestore(t *testing.T, builds *twoBuilds, tools storetest.Clients, w
 		}
 	})
 	stop(t, process)
+}
+
+func saveOnTheRestoredDatabase(t *testing.T, process *dispatchProcess, restored *store.Store, world *previousWorld, dumped versionManifest, headText map[int]string) readBackDelta {
+	t.Helper()
+	former := slices.Max(slices.Collect(maps.Keys(headText)))
+	texts := maps.Clone(headText)
+	for _, number := range world.chain.numbers {
+		read := versionRead{target: "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(number)}
+		text, held := versionMarkdownIn(dumped.answers[read.key()])
+		if !held {
+			t.Fatalf("the reading before the dump holds no text of %s version %d", world.chain.name, number)
+		}
+		texts[number] = text
+	}
+	appendParagraph(t, process, world.chain.id, "The edit this build wrote on the restored database.")
+	saved, text := latestVersionOf(t, process, world.chain.id)
+	texts[saved] = text
+	if saved != former+1 || len(texts) != saved {
+		t.Fatalf("the save on the restored database left %s at version %d with the texts of %d versions known, want version %d and the text of each version up to it",
+			world.chain.name, saved, len(texts), former+1)
+	}
+	formerForm := func() string {
+		t.Helper()
+		return migrateRead[string](t, restored, `
+			select case when v.markdown is not null then 'whole' when f.text_form = 2 then 'a delta on version ' || f.delta_base else 'no text' end
+			from artifact_versions v left join artifact_version_forms f on f.version_id = v.id
+			where v.artifact_id = $1::uuid and v.number = $2`, world.chain.id, former)
+	}
+	if form := formerForm(); form != "whole" {
+		t.Fatalf("%s version %d is stored as %s once version %d is saved and before the pass, want whole", world.chain.name, former, form, saved)
+	}
+	process.call(t, http.MethodPut, "/api/v1/artifacts/_test/version-pass", "", http.StatusOK)
+	if form, want := formerForm(), fmt.Sprintf("a delta on version %d", saved); form != want {
+		t.Fatalf("%s version %d is stored as %s after the pass on the restored database, want %s", world.chain.name, former, form, want)
+	}
+	for _, number := range slices.Sorted(maps.Keys(texts)) {
+		path := "/api/v1/artifacts/" + world.chain.id + "/versions/" + strconv.Itoa(number)
+		markdown := versionMarkdownThrough(t, process, world.chain.id, number)
+		download := process.send(t, http.MethodGet, path+"?download=true", "", asUser(dispatchTestLogin))
+		if markdown != texts[number] || download.status != http.StatusOK || string(download.body) != texts[number] {
+			t.Errorf("after the pass on the restored database, GET %s answers the text\n%s\nand its download answers %d %s; want both to hold\n%s",
+				path, markdown, download.status, abbreviatedBody(download.body), texts[number])
+		}
+	}
+	return readBackDelta{document: world.chain, number: former}
 }
 
 type readBackDelta struct {
