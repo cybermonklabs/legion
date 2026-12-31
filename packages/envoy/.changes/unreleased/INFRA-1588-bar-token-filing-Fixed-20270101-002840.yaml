@@ -1,0 +1,5 @@
+kind: Fixed
+body: A command-bar run that files new issues (kind new_issue) and that a personal token started now files them. Before, the run failed with CALL_FAILED when it approved its plan at its start, because the plan could not record a personal token as its approver.
+time: 2027-01-01T00:28:40Z
+custom:
+  Issue: INFRA-1588
