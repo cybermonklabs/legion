@@ -50,6 +50,8 @@ type item struct {
 	absent journal.Window
 	// passed is a turn that did not take the item.
 	passed *turn
+	// held is set while turn admission is closed and the item would start a turn or go into one.
+	held bool
 }
 
 func quietItem(job journal.Held) *item {
@@ -266,6 +268,7 @@ func (r *runner) nextItem() func() {
 		case message.Window != it.absent:
 			r.seek(it, func() bool { return r.settled(it) })
 		case it.quiet, message.State == journal.MessageStopped, t != nil && it.passed == t:
+		case it.held:
 		case r.starts():
 			return func() { r.startFor(it) }
 		case it.untold == nil && t != nil && t.kind == journal.KindWork && t.sent && t.ending == nil && !t.stopped:
@@ -297,6 +300,9 @@ func (r *runner) startFor(it *item) {
 	case r.starts():
 		it.blocks = blocks
 		err = r.begin(journal.KindWork, it.id, blocks)
+		if errors.Is(err, ErrAdmissionClosed) {
+			it.held, err = true, nil
+		}
 	}
 	r.mu.Unlock()
 	if err != nil {
@@ -307,6 +313,9 @@ func (r *runner) startFor(it *item) {
 
 // steer puts the item into the turn of a prompt that runs.
 func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
+	if r.holds(it) {
+		return
+	}
 	since := time.Now().Add(-time.Millisecond)
 	err := session.Steer(r.life, it.blocks, nil)
 	r.mu.Lock()

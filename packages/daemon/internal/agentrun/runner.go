@@ -167,6 +167,7 @@ type runner struct {
 	owed         string
 	wantsTask    bool
 	closing      bool
+	gate         gate
 	turn         *turn
 	past         int
 	queue        []*turn
@@ -402,7 +403,11 @@ func (r *runner) goOn() error {
 	if r.session == nil || r.closing || !r.free() || !r.owes() {
 		return nil
 	}
-	return r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
+	err := r.begin(journal.KindWork, "", interruptedPrompt(r.calls.open(), r.hasTask()))
+	if errors.Is(err, ErrAdmissionClosed) {
+		return nil // tryAgain goes on with the work after OpenAdmission, which notifies.
+	}
+	return err
 }
 
 func (r *runner) hasTask() bool { return r.settings.Agent.Issue != "" }

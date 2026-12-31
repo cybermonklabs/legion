@@ -139,6 +139,9 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 			if err := a.begin(kind, m.ID, m.Blocks); err != nil {
 				delete(a.messages, m.ID)
 				a.mu.Unlock()
+				if errors.Is(err, ErrAdmissionClosed) {
+					return "", acphub.AdmissionClosed()
+				}
 				return "", internal(err)
 			}
 		case t != nil:
@@ -307,7 +310,9 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 		return false
 	}
 	if err := r.begin(journal.KindWork, id, m.blocks); err != nil {
-		r.log.Error("the turn for a message that the last one did not read did not start", "message", id, "turn", t.id, "error", err)
+		if !errors.Is(err, ErrAdmissionClosed) {
+			r.log.Error("the turn for a message that the last one did not read did not start", "message", id, "turn", t.id, "error", err)
+		}
 		return false
 	}
 	return true

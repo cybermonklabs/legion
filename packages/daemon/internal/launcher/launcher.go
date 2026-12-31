@@ -453,6 +453,8 @@ func (m *manager) serve(ctx context.Context, address string, dial transport.Dial
 		case shimwire.LauncherCancelTurn, shimwire.LauncherCompact:
 			go m.controllerOrder(ctx, writer, command)
 			continue
+		case shimwire.LauncherAdmission:
+			answer = m.admission(command)
 		default:
 			return true, fmt.Errorf("command: got %T", next.frame)
 		}

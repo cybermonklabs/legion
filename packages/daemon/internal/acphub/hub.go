@@ -53,7 +53,7 @@ const (
 // Steer puts a message into the turn that runs.
 // Prompt starts a turn for a message, and returns when that turn ends. A message whose ID went in
 // before does not go in again. A line that Hub got before one of them returns reaches the client before
-// the answer.
+// the answer. While turn admission is closed, both refuse every message with AdmissionClosed.
 type Agent interface {
 	Stop(turn string)
 	Steer(ctx context.Context, message Message) (legionacp.SteeringResult, *acp.RequestError)

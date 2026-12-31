@@ -142,7 +142,8 @@ type LauncherHello struct {
 	Pool               bool     `json:"pool,omitempty"`
 	AgentPrograms      []string `json:"agentPrograms,omitempty"`
 	// Orders names the orders of the controller that this launcher takes, such as
-	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
+	// LauncherOrderCompact or LauncherOrderAdmission. The daemon sends no other one, because an unknown
+	// frame ends the connection.
 	Orders []string `json:"orders,omitempty"`
 }
 
@@ -1419,6 +1420,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherCompact](trimmed)
 	case TypeLauncherCompactAnswer:
 		return decodeInto[LauncherCompactAnswer](trimmed)
+	case TypeLauncherAdmission:
+		return decodeInto[LauncherAdmission](trimmed)
+	case TypeLauncherAdmissionAnswer:
+		return decodeInto[LauncherAdmissionAnswer](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}

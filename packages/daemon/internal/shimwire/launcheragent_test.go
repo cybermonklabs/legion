@@ -254,6 +254,88 @@ func TestTheFramesOfAnAgentRunRefuseTheirMalformedForms(t *testing.T) {
 	}
 }
 
+func TestAnAdmissionOrderAndItsAnswerRoundTripTheirWireLine(t *testing.T) {
+	t.Parallel()
+	status := &LauncherAdmissionStatus{Closed: true, TurnRuns: true, ProgramTurnRuns: true, BackgroundJobs: 2, DeclaredWaits: 1, InputSinceClose: true}
+	for _, tc := range []struct {
+		name, line string
+		frame      Frame
+	}{
+		{"a hello that takes the order", `{"type":"launcher_hello","token":"t","sandbox":"s","role":"r","podUid":"u","launcherId":"l","orders":["cancel-turn","compact","admission"]}`,
+			LauncherHello{Token: "t", Sandbox: "s", Role: "r", PodUID: "u", LauncherID: "l", Orders: []string{LauncherOrderCancelTurn, LauncherOrderCompact, LauncherOrderAdmission}}},
+		{"a close", `{"type":"launcher_admission","id":"adm-1","generation":9,"op":"close"}`, LauncherAdmission{ID: "adm-1", Generation: 9, Op: AdmissionOpClose}},
+		{"an open", `{"type":"launcher_admission","id":"adm-2","generation":9,"op":"open"}`, LauncherAdmission{ID: "adm-2", Generation: 9, Op: AdmissionOpOpen}},
+		{"a question", `{"type":"launcher_admission","id":"adm-3","generation":9,"op":"status"}`, LauncherAdmission{ID: "adm-3", Generation: 9, Op: AdmissionOpStatus}},
+		{"the status after a close", `{"type":"launcher_admission_answer","id":"adm-1","status":{"closed":true,"turnRuns":true,"programTurnRuns":true,"backgroundJobs":2,"declaredWaits":1,"inputSinceClose":true}}`,
+			LauncherAdmissionAnswer{ID: "adm-1", Status: status}},
+		{"an open gate with nothing in it", `{"type":"launcher_admission_answer","id":"adm-2","status":{"closed":false,"turnRuns":false,"programTurnRuns":false,"backgroundJobs":0,"declaredWaits":0,"inputSinceClose":false}}`,
+			LauncherAdmissionAnswer{ID: "adm-2", Status: &LauncherAdmissionStatus{}}},
+		{"a launcher without a runner", `{"type":"launcher_admission_answer","id":"adm-1","unsupported":true}`, LauncherAdmissionAnswer{ID: "adm-1", Unsupported: true}},
+		{"an order for a replaced run", `{"type":"launcher_admission_answer","id":"adm-1","error":{"code":"stale","message":"Generation 9 does not run."}}`,
+			LauncherAdmissionAnswer{ID: "adm-1", Error: &LauncherOrderError{Code: OrderStale, Message: "Generation 9 does not run."}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decoded, err := Decode([]byte(tc.line))
+			if err != nil {
+				t.Fatalf("Decode(%s): %v", tc.line, err)
+			}
+			if !reflect.DeepEqual(decoded, tc.frame) {
+				t.Fatalf("Decode(%s) = %#v, want %#v", tc.line, decoded, tc.frame)
+			}
+			encoded, err := json.Marshal(tc.frame)
+			if err != nil {
+				t.Fatalf("Marshal(%#v): %v", tc.frame, err)
+			}
+			if string(encoded) != tc.line {
+				t.Fatalf("Marshal = %s, want %s", encoded, tc.line)
+			}
+			if valid, ok := tc.frame.(interface{ Validate() error }); ok {
+				if err := valid.Validate(); err != nil {
+					t.Fatalf("Validate = %v", err)
+				}
+			}
+		})
+	}
+}
+
+func TestAnAdmissionOrderAndItsAnswerRefuseTheirMalformedForms(t *testing.T) {
+	t.Parallel()
+	order := func(op AdmissionOp) LauncherAdmission { return LauncherAdmission{ID: "adm-1", Generation: 9, Op: op} }
+	for name, err := range map[string]error{
+		"a close":                         order(AdmissionOpClose).Validate(),
+		"an open":                         order(AdmissionOpOpen).Validate(),
+		"a question":                      order(AdmissionOpStatus).Validate(),
+		"a status":                        (LauncherAdmissionAnswer{ID: "adm-1", Status: &LauncherAdmissionStatus{Closed: true}}).Validate(),
+		"a launcher without a runner":     (LauncherAdmissionAnswer{ID: "adm-1", Unsupported: true}).Validate(),
+		"a status that cannot be read":    (LauncherAdmissionAnswer{ID: "adm-1", Error: &LauncherOrderError{Code: OrderNotKnown}}).Validate(),
+		"an order of a run that has gone": (LauncherAdmissionAnswer{ID: "adm-1", Error: &LauncherOrderError{Code: OrderStale}}).Validate(),
+	} {
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for _, tc := range []struct {
+		name, says string
+		err        error
+	}{
+		{"an order of an unknown op", "op", order("pause").Validate()},
+		{"an order without an op", "op", order("").Validate()},
+		{"an order without an id", "id", (LauncherAdmission{Generation: 9, Op: AdmissionOpClose}).Validate()},
+		{"an order without a generation", "generation", (LauncherAdmission{ID: "adm-1", Op: AdmissionOpClose}).Validate()},
+		{"an answer without an id", "id", (LauncherAdmissionAnswer{Unsupported: true}).Validate()},
+		{"an answer that says nothing", "exactly one", (LauncherAdmissionAnswer{ID: "adm-1"}).Validate()},
+		{"an answer with a status that is unsupported", "exactly one", (LauncherAdmissionAnswer{ID: "adm-1", Status: &LauncherAdmissionStatus{}, Unsupported: true}).Validate()},
+		{"an answer with a status and an error", "exactly one",
+			(LauncherAdmissionAnswer{ID: "adm-1", Status: &LauncherAdmissionStatus{}, Error: &LauncherOrderError{Code: OrderStale}}).Validate()},
+		{"an answer with an unknown error", "code", (LauncherAdmissionAnswer{ID: "adm-1", Error: &LauncherOrderError{Code: "tired"}}).Validate()},
+		{"a status with a negative count", "declaredWaits", (LauncherAdmissionAnswer{ID: "adm-1", Status: &LauncherAdmissionStatus{DeclaredWaits: -1}}).Validate()},
+	} {
+		if !errors.Is(tc.err, ErrMalformedFrame) || !strings.Contains(tc.err.Error(), tc.says) {
+			t.Errorf("%s: Validate = %v, want ErrMalformedFrame that names %s", tc.name, tc.err, tc.says)
+		}
+	}
+}
+
 func TestTheLargestSavedReportFitsOneLine(t *testing.T) {
 	t.Parallel()
 	file, err := json.Marshal(launcherwire.SavedReport{

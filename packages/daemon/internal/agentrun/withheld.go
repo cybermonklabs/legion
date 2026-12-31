@@ -22,7 +22,15 @@ func commandIn(blocks []acp.ContentBlock) string {
 	return strings.ToLower(words[0])
 }
 
+// refuses refuses a client's message that must not go in. While turn admission is closed that is every
+// message: the refusal saves nothing and adds no line, so that the client sends the message again later.
 func (r *runner) refuses(m acphub.Message) *acp.RequestError {
+	r.mu.Lock()
+	admits := r.admits()
+	r.mu.Unlock()
+	if !admits {
+		return acphub.AdmissionClosed()
+	}
 	reason := r.program.Withholds()[commandIn(m.Blocks)]
 	if reason == "" {
 		return nil
