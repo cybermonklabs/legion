@@ -86,7 +86,7 @@ func (s *server) prepareRunLaunch(write *runReportWrite) error {
 			return err
 		}
 		opening := taskLaunchOpeningPull(workflow, a)
-		placement, err := taskLaunchPlacement(workflow, a, input, number, opening, write.defaultHead,
+		placement, err := taskLaunchPlacement(ctx, tx, workflow, a, input, number, opening, write.defaultHead,
 			func(repository string, pull int) (workflowstore.TaskPullHead, error) {
 				return workflowstore.ReadTaskPullHead(ctx, tx, repository, pull)
 			})
