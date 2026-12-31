@@ -256,15 +256,25 @@ type contractPending struct {
 	ExpiresAt   time.Time `json:"expires_at"`
 }
 
-func (rig *ContractRig) PendingFor(t *testing.T, login string) []contractPending {
+func contractItems[T any](t *testing.T, rig *ContractRig, list, login string) []T {
 	t.Helper()
-	resp := DispatchRequest(t, rig.Dispatch, http.MethodGet, "/api/v2/credential-requests", nil, login)
+	resp := DispatchRequest(t, rig.Dispatch, http.MethodGet, "/api/v2/"+list, nil, login)
 	if resp.Code != http.StatusOK {
-		t.Fatalf("GET pending as %s = %d: %s", login, resp.Code, resp.Body.String())
+		t.Fatalf("GET %s as %s = %d: %s", list, login, resp.Code, resp.Body.String())
 	}
 	return DecodeBody[struct {
-		Items []contractPending `json:"items"`
+		Items []T `json:"items"`
 	}](t, resp).Items
+}
+
+// CredentialRequestStatePath is the address on /api/v2 that decides the credential request id.
+func CredentialRequestStatePath(id string) string {
+	return "/api/v2/credential-requests/" + id + "/state"
+}
+
+func (rig *ContractRig) PendingFor(t *testing.T, login string) []contractPending {
+	t.Helper()
+	return contractItems[contractPending](t, rig, "credential-requests", login)
 }
 
 type contractGrant struct {
@@ -277,13 +287,7 @@ type contractGrant struct {
 
 func (rig *ContractRig) GrantsOf(t *testing.T, login string) []contractGrant {
 	t.Helper()
-	resp := DispatchRequest(t, rig.Dispatch, http.MethodGet, "/api/v2/credential-grants", nil, login)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("GET grants as %s = %d: %s", login, resp.Code, resp.Body.String())
-	}
-	return DecodeBody[struct {
-		Items []contractGrant `json:"items"`
-	}](t, resp).Items
+	return contractItems[contractGrant](t, rig, "credential-grants", login)
 }
 
 func AsJSON(t *testing.T, v any) string {
@@ -304,7 +308,7 @@ func (rig *ContractRig) ApproveMachineLogin(t *testing.T, approver, host string)
 		t.Fatalf("record.Sign: %v", err)
 	}
 	code, recordID := rig.StartMachineLogin(t, machineKey, compact, approver)
-	statePath := "/api/v2/credential-requests/" + recordID + "/state"
+	statePath := CredentialRequestStatePath(recordID)
 	noCode := DispatchRequest(t, rig.Dispatch, http.MethodPut, statePath, map[string]any{"state": "approved"}, approver)
 	if noCode.Code != http.StatusBadRequest || DecodeBody[ContractError](t, noCode).Code != "CODE_REQUIRED" {
 		t.Fatalf("machine approve without its code = %d %s, want 400 CODE_REQUIRED", noCode.Code, noCode.Body.String())
@@ -314,15 +318,16 @@ func (rig *ContractRig) ApproveMachineLogin(t *testing.T, approver, host string)
 		t.Fatalf("machine approve with another code = %d %s, want 403 CODE_MISMATCH", wrongCode.Code, wrongCode.Body.String())
 	}
 	approveResp := DispatchRequest(t, rig.Dispatch, http.MethodPut, statePath, map[string]any{"state": "approved", "code": code}, approver)
-	if approveResp.Code != http.StatusOK || DecodeBody[ContractRecord](t, approveResp).State != "approved" {
-		t.Fatalf("approve the machine login = %d %s, want 200 approved", approveResp.Code, approveResp.Body.String())
+	approved := DecodeBody[struct {
+		State   string `json:"state"`
+		Decided struct {
+			CredentialID string `json:"credential_id"`
+		} `json:"decided"`
+	}](t, approveResp)
+	if approveResp.Code != http.StatusOK || approved.State != "approved" || approved.Decided.CredentialID == "" {
+		t.Fatalf("approve the machine login = %d %s, want 200 approved with a credential_id", approveResp.Code, approveResp.Body.String())
 	}
-	logins := rig.MachineLoginsOf(t, approver)
-	approved := slices.IndexFunc(logins, func(login contractMachineLogin) bool { return login.Host == host })
-	if approved < 0 {
-		t.Fatalf("%s's machine logins after the approval = %+v, want one of %s", approver, logins, host)
-	}
-	return logins[approved].CredentialID, machineKey
+	return approved.Decided.CredentialID, machineKey
 }
 
 func (rig *ContractRig) StartMachineLogin(t *testing.T, key *ecdsa.PrivateKey, compact, looker string) (code, recordID string) {
@@ -405,13 +410,7 @@ type contractMachineLogin struct {
 
 func (rig *ContractRig) MachineLoginsOf(t *testing.T, login string) []contractMachineLogin {
 	t.Helper()
-	resp := DispatchRequest(t, rig.Dispatch, http.MethodGet, "/api/v2/machine-logins", nil, login)
-	if resp.Code != http.StatusOK {
-		t.Fatalf("GET machine logins as %s = %d: %s", login, resp.Code, resp.Body.String())
-	}
-	return DecodeBody[struct {
-		Items []contractMachineLogin `json:"items"`
-	}](t, resp).Items
+	return contractItems[contractMachineLogin](t, rig, "machine-logins", login)
 }
 
 func (rig *ContractRig) TokenLogin(t *testing.T) (string, *ecdsa.PrivateKey) {
@@ -490,7 +489,7 @@ func (rig *ContractRig) ExpiredMachineLogin(t *testing.T, host, code string) (st
 
 func (rig *ContractRig) DismissThroughDispatch(t *testing.T, recordID, login string, body any) {
 	t.Helper()
-	resp := DispatchRequest(t, rig.Dispatch, http.MethodPut, "/api/v2/credential-requests/"+recordID+"/state", body, login)
+	resp := DispatchRequest(t, rig.Dispatch, http.MethodPut, CredentialRequestStatePath(recordID), body, login)
 	dismissal := DecodeBody[contractDismissal](t, resp)
 	if resp.Code != http.StatusOK || dismissal.RecordID != recordID || dismissal.DismissedBy != login || dismissal.DismissedAt.IsZero() {
 		t.Fatalf("dismiss %s as %s = %d %s, want 200 naming it, dismissed by %s, with its time", recordID, login, resp.Code, resp.Body.String(), login)

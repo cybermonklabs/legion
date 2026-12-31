@@ -34,7 +34,7 @@ func TestContractDispatchDecidesNoSecretRequest(t *testing.T) {
 	page := rig.BrokerURL + "/approve/" + pending.RecordID
 	refused := func(login string, body map[string]string) {
 		t.Helper()
-		resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, "/api/v2/credential-requests/"+pending.RecordID+"/state", body, login)
+		resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, apitest.CredentialRequestStatePath(pending.RecordID), body, login)
 		if refusal := apitest.DecodeBody[apitest.ContractError](t, resp); resp.Code != http.StatusForbidden || refusal.Code != "DECIDE_ON_BROKER_PAGE" || refusal.ApproveURL != page {
 			t.Fatalf("%s as %s = %d %s, want 403 DECIDE_ON_BROKER_PAGE naming %s", body["state"], login, resp.Code, resp.Body.String(), page)
 		}
@@ -76,7 +76,7 @@ func TestContractMachineLoginDeniedThroughDispatch(t *testing.T) {
 		t.Fatalf("record.Sign: %v", err)
 	}
 	code, recordID := rig.StartMachineLogin(t, machineKey, compact, apitest.ContractApprover)
-	statePath := "/api/v2/credential-requests/" + recordID + "/state"
+	statePath := apitest.CredentialRequestStatePath(recordID)
 	wrong := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, statePath, map[string]any{"state": "denied", "code": "WRONG-CODE"}, apitest.ContractApprover)
 	if wrong.Code != http.StatusForbidden || apitest.DecodeBody[apitest.ContractError](t, wrong).Code != "CODE_MISMATCH" {
 		t.Fatalf("deny with another code = %d %s, want 403 CODE_MISMATCH", wrong.Code, wrong.Body.String())
@@ -329,7 +329,7 @@ func TestContractAPersonsMachineLoginIsTheirsAloneToApproveThroughDispatch(t *te
 		t.Fatalf("record.Sign: %v", err)
 	}
 	code, recordID := rig.StartMachineLogin(t, machineKey, compact, apitest.ContractOther)
-	resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, "/api/v2/credential-requests/"+recordID+"/state", map[string]any{"state": "approved", "code": code}, apitest.ContractOther)
+	resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, apitest.CredentialRequestStatePath(recordID), map[string]any{"state": "approved", "code": code}, apitest.ContractOther)
 	if resp.Code != http.StatusForbidden || apitest.DecodeBody[apitest.ContractError](t, resp).Code != "NOT_APPROVER" {
 		t.Fatalf("approve %s's machine login as %s = %d %s, want 403 NOT_APPROVER", apitest.ContractApprover, apitest.ContractOther, resp.Code, resp.Body.String())
 	}
@@ -400,7 +400,7 @@ func TestContractExpiredSecretRequestStaysInTheInboxUntilDismissed(t *testing.T)
 		t.Fatalf("the overdue row = %+v, want the DEEL_API_KEY request with its deadline %s", rows[1], deadline)
 	}
 	page := rig.BrokerURL + "/approve/" + late.RecordID
-	lateState := "/api/v2/credential-requests/" + late.RecordID + "/state"
+	lateState := apitest.CredentialRequestStatePath(late.RecordID)
 	for _, state := range []string{"approved", "denied"} {
 		resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, lateState, map[string]any{"state": state}, apitest.ContractApprover)
 		if refusal := apitest.DecodeBody[apitest.ContractError](t, resp); resp.Code != http.StatusForbidden || refusal.Code != "DECIDE_ON_BROKER_PAGE" || refusal.ApproveURL != page {
@@ -462,7 +462,7 @@ func TestContractExpiredMachineLoginStaysInTheInboxUntilDismissed(t *testing.T) 
 		t.Fatalf("the overdue row = %+v, want the machine contract-expired-host with its deadline %s and no page", rows[1], deadline)
 	}
 	for _, state := range []string{"approved", "denied"} {
-		resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, "/api/v2/credential-requests/"+expired+"/state", map[string]any{"state": state, "code": expiredCode}, apitest.ContractApprover)
+		resp := apitest.DispatchRequest(t, rig.Dispatch, http.MethodPut, apitest.CredentialRequestStatePath(expired), map[string]any{"state": state, "code": expiredCode}, apitest.ContractApprover)
 		if resp.Code != http.StatusConflict || apitest.DecodeBody[apitest.ContractError](t, resp).Code != "RECORD_TERMINAL" {
 			t.Fatalf("%s for the overdue machine login = %d %s, want 409 RECORD_TERMINAL", state, resp.Code, resp.Body.String())
 		}
@@ -552,7 +552,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 		assertStored(t, secondKey, false)
 	})
 	t.Run("browser on v2 approves with scopes", func(t *testing.T) {
-		path := "/api/v2/credential-requests/" + fourth.ID + "/state"
+		path := apitest.CredentialRequestStatePath(fourth.ID)
 		response := browser(t, http.MethodPut, path,
 			map[string]any{"state": "approved", "code": fourth.Code, "scopes": []string{"approve"}})
 		if response.Code != http.StatusOK || apitest.DecodeBody[wire.RecordResponse](t, response).State != "approved" {
@@ -561,7 +561,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 		assertStored(t, fourthKey, true)
 	})
 	t.Run("browser on v2 approves nothing without scopes, and denies", func(t *testing.T) {
-		path := "/api/v2/credential-requests/" + second.ID + "/state"
+		path := apitest.CredentialRequestStatePath(second.ID)
 		assertRefusal(t, browser(t, http.MethodPut, path, map[string]string{"state": "approved", "code": second.Code}),
 			http.StatusBadRequest, apicode.ScopesRequired.Name())
 		assertStored(t, secondKey, false)
@@ -585,7 +585,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 				})
 			}
 		}
-		path := "/api/v2/credential-requests/" + third.ID + "/state"
+		path := apitest.CredentialRequestStatePath(third.ID)
 		assertRefusal(t, send(caller.Presenting(t, http.MethodPut, path, proxyToken, map[string]string{"state": "approved"})),
 			http.StatusForbidden, browserRequired)
 		assertStored(t, thirdKey, false)
@@ -602,7 +602,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 	})
 	t.Run("box token can still dismiss", func(t *testing.T) {
 		id, _ := rig.ExpiredMachineLogin(t, "expired-box", "BCDF-2345")
-		path := "/api/v2/credential-requests/" + id + "/state"
+		path := apitest.CredentialRequestStatePath(id)
 		response := send(caller.Presenting(t, http.MethodPut, path, boxToken, map[string]string{"state": "dismissed"}))
 		if response.Code != http.StatusOK {
 			t.Fatalf("box token dismissal = %d %s, want 200", response.Code, response.Body.String())
