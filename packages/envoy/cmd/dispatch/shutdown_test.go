@@ -1546,7 +1546,7 @@ func (p *dispatchProcess) requireListedOutsideTurn(t *testing.T) {
 	listed := storetest.OutsideTurn()
 	for _, line := range p.serverLines() {
 		opener, _ := line.Field("opener")
-		if line.Message == outsideTurnLine && !slices.Contains(listed, opener) {
+		if line.Message == outsideTurnMessage && !slices.Contains(listed, opener) {
 			t.Errorf("a server process of the test opened a transaction in %s and waited in it for an owner's lock: open it with store.Pool.BeginInTurn", opener)
 		}
 	}
@@ -1603,12 +1603,7 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 		if !options.SkipProvision {
 			envoybustest.ProvisionStream(t, []string{options.NATSURL}, testnatsstream.Settings{})
 			_, js := streamCheckBus(t, options.NATSURL)
-			if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
-				t.Fatalf("provision private-projects bucket: %v", err)
-			}
-			if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
-				t.Fatalf("provision CI evidence streams: %v", err)
-			}
+			provisionStreamsBesideNotifications(t, js)
 		}
 	}
 	if options.SigningKey != "" {

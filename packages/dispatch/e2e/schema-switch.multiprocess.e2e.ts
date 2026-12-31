@@ -10,7 +10,7 @@
  * `e2e/block-schema.ts`.
  *
  * Which of the two is held back is discovered, not assumed. A process names its listener
- * connection in `pg_stat_activity` by its own id (`docs.ListenerApplicationPrefix`), and no answer
+ * connection in `pg_stat_activity` by its own id (`store.ListenerApplicationPrefix`), and no answer
  * of the server ties that id to the pin a request carries, so this spec stops one listener and
  * then reads which process is behind. Both processes hold an editor socket opened before the
  * change, so whichever turns out to be the second one has the socket the last step needs.

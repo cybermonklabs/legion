@@ -56,14 +56,18 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
 
 - The end of a turn goes to the daemon after each report that the turn saved has Dispatch's final answer, and later ends wait behind it.
-  A saved wait holds an end back in the same way, unless the daemon says that it takes no waits, and a saved file that cannot be read holds back no end.
-  The daemon refuses such a file.
-  It tells the architect of each refused report once, also of one that only the `dispatch` command heard of, and the agent hears of a refusal that its command did not get in a turn of its own.
+  A report without an answer goes to the daemon in the middle of the turn too, one to two minutes after it was saved.
+  A saved wait holds an end back in the same way, unless the daemon says that it takes no waits.
+  A saved file that cannot be read holds an end back until the daemon has refused the file.
+  When no agent runs, the launcher itself sends the saved reports and the ends that the daemon has not taken, and it tells the daemon how many reports have no answer.
+  The daemon replaces no pod whose disk ends with it while a report on the disk has no answer; an answer that came and cannot be written counts ([The disk dies with its pod](../../docs/kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+  It tells the architect of each refused report once, also of one that only the `dispatch` command heard of, unless another report of that attempt counts by then, and the agent hears of a refusal that its command did not get in a turn of its own.
   Until then `dispatch start-task` makes the agent wait.
   The journal gives the key of each saved report and wait to exactly one end, also after a restart, and an answered request is deleted only after that.
   A report that came after its launch was over stays longer: the next start of the same attempt names its file, so that the agent checks the work that is there and does not do it again.
   When no process of the agent program is left, the runner reads the rest of its output, for at most two seconds, so that the clients have its last lines.
   When the agent program ends by itself, the runner returns only after each saved report has its final answer, however long that takes, and an order to end the run ends that wait.
+  The launcher sends what is left then, also after a restart of its own, until the next start of the agent takes over.
   It also keeps the work that the launcher owes after an interrupted turn, or after a failed one with a new try, and a turn that the program started itself and that completes does not settle it.
   One process at a time has the journal open, and a second launcher of the same agent ends at once.
   When the journal cannot be saved until the runner ends, the runner returns an error with the number of turns whose end is missing there.
@@ -99,7 +103,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 Where the disk lacks entries of that list and the transcript there holds no words beyond its row, the keeper appends them and never replaces the file, because the plugin can be writing to it.
   An end of a turn that was saved before a restart goes out under the run and the conversation in which the turn ran, not under the one that sends it, and the hello says which of these frames the daemon takes.
   A living process is served according to its recorded order, across a configuration change or daemon restart; the configuration chooses the next process.
-  An agent run becoming idle wakes its issue's task pass, including when a restarted daemon learns that its turn ended, because command tasks carry no pending delivery to wake that pass.
+  An agent that has ended a task wakes its issue's task pass by one idle report: a task of a plan, one that an import carried over, the notice after a relaunch and an agent run alike, and also where a restarted daemon learns that the turn ended.
+  The report goes out once the turn is over and the prompt's result is known.
+  Where the daemon retires the ended delivery itself, the report also waits until the retirement is written, since the pass that it wakes reads the row; a task of a plan stays pending, so its report waits for no such write.
   A launch reserved for the run answers `wait` until its session is bound, and tells the agent to end its turn so that binding can happen.
   Dispatch records only the first reading of a task's text, so the launcher says in its state, also after its own restart, whether the agent's last question that went to the daemon got no may-start, and the daemon then tells that agent of a task whose text it read.
   A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
@@ -344,6 +350,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Such a stop has the effect of a stop by an issue of another project; the record names `HiddenAncestor` (`internal/record/stop.go`) as its source, never the issue that got the notice, so that issue's own moves neither use up the notice nor gain authority over it.
   A listing can update the Dispatch status the daemon shows, but only the issue's own authorized event can resume a stop.
   A listing that shows a stopped issue at `todo` records that status at the move it proves, and no later than a `todo` the record shows whose event has not arrived; that event still resumes the stop, once.
+  On the task route, a stopped root's own `todo` whose event never arrives reaches the issue worker's custody write from the read that shows it, a snapshot reload or a listing; that write clears the stop on it only where no later stop of the root (a move to a parked status or the removal of the `legion` label) follows it in the root's own log.
   Resuming a parent does not resume its stopped descendants.
   Stopped roots keep their queue entry and visible blockers without becoming eligible for a slot.
   Verification parks with no stop recorded still resume on an in-workflow status.
@@ -397,6 +404,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
 
 - The branch belongs to the task and stays stable across plan edits.
   The brief names it: the branch of the task's id (`internal/taskbranch`) unless the task already holds an imported branch or a pull request, and each launch records the branch its brief named, so a renamed task keeps it.
+  A launch that takes over the process of one whose session was lost is bound before it has a brief, so it takes that launch's branch.
   The producer or joiner prepares its checkout and opens or reuses the pull request when its task merges separately.
 
 - Editing a plan preserves unaffected attempts.

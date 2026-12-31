@@ -49,6 +49,13 @@ claude-envoy is the same design for Claude Code.
   What a tool takes back after a failed registration has only what is left of that tool's limit.
   A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.
 
+- The start of a session waits for its first reconcile pass only until the pass's own first NATS dial fails and is dialed again (`onRedial` of the pass's handle, `src/registration-state.ts`).
+  A redial of another dial, such as the one that opens the relay subject again, does not end that wait.
+  Oh My Pi runs the next plugin's `session_start` and takes no Enter until this one returns, and the redials of a refused connection can take the pass's whole dial budget, 25 s.
+  The pass goes on after the start: it registers once a redial connects, and each later pass, such as the Legion plugin's claim, waits behind it in the queue, so a start that waits for that claim still waits for the redials.
+  Where the start's session is open when the pass ends, also after the host left it and came back, the pass tells it when it gave up and tries again every 15 s; where another session is open then, the pass tells neither session anything and does not try again.
+  A pass whose own first dial opens keeps the start waiting for the whole pass.
+
 - Before `envoy_role_set` asks the listener for a role, the plugin saves a note of the role, the time and the role that the session leaves for it in the session file (`envoy-role-asked`, `src/asked-role.ts`), and it does not ask while Oh My Pi has not saved the note.
   Any answer settles the note with an entry that asks for no role, and a granted role does so only after its topics are registered; a Stop does not settle it, and neither does a move to another session, whose file is not the note's.
   A claim or a pass that ends after such a move changes neither the note nor the followed topics of the session that is open then.
@@ -271,6 +278,7 @@ claude-envoy is the same design for Claude Code.
 
 - The agent stream's history source hands the same array of the active branch's messages, and only appends to it, while the branch only grows at its tip, as the publisher's page index needs; a branch move, a cut, or a runtime note that goes after a message it names hands a new array.
   The first watch's projection of the branch is made as the stream's walk of the whole transcript reads it, so the walk's slices of the event loop hold its work too.
+  The stream records the entries a turn adds from the host's live branch view (`getBranchView`), not a copy, because it records after every message and a copy of a long branch takes milliseconds; it copies the branch before a first projection or a rebuild of the stream, whose writes into the session would grow the view under them.
 
 - What a transcript comes from is `incomplete` until a proof makes it `none` or `sessions` (`src/transcript-sources.ts`).
   A wrong `none` shows somebody a conversation that is hidden from them, and nobody can take it back; an `incomplete` too many costs a reader one session.

@@ -1318,10 +1318,6 @@ func callerPartitionProblems(root string, dealt []callerDealt, mounts []callerMo
 			add("callerParts lists %s twice, and it runs the first alone", name)
 		}
 		listed[name] = true
-		if server := held.part.server; !held.part.reads && !server.hooks && !server.issueCreateScope && held.part.lanes%callerWriteLanes != 0 {
-			add("%s is one of %d lanes of writes, want a multiple of the capture's %d: two mounts would share a world that shared none when the table was captured",
-				name, held.part.lanes, callerWriteLanes)
-		}
 		if len(held.mounts) == 0 {
 			add("%s, lane %d of %d, sends no mount", name, held.part.lane, held.part.lanes)
 		}
@@ -1384,7 +1380,6 @@ func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 	dealt := dealtCallerParts(mounts)
 	first, second := dealt[0], dealt[1]
 	missed := "no part sends " + callerMounted{first.part.server, first.mounts[0].Name()}.String()
-	writes := slices.IndexFunc(dealt, func(held callerDealt) bool { return !held.part.reads })
 	expect := func(t *testing.T, dealt []callerDealt, want map[callerRow]callerAnswer, witnesses []callerWitness, says ...string) {
 		t.Helper()
 		problems := callerPartitionProblems("TestTheRouterRefusesEveryCallerItsRuleDoesNotAdmit", dealt, mounts, want, witnesses)
@@ -1406,8 +1401,6 @@ func TestCallerPartitionNamesWhatItsPartsMissOrRepeat(t *testing.T) {
 		}},
 		{"one test listed for two lanes", func(dealt []callerDealt) { dealt[1].part.test = first.part.test },
 			[]string{"callerParts lists " + first.part.Name() + " twice"}},
-		{"writes in lanes that are no multiple of the capture's", func(dealt []callerDealt) { dealt[writes].part.lanes = callerWriteLanes + 1 },
-			[]string{fmt.Sprintf("%s is one of %d lanes of writes", dealt[writes].part.Name(), callerWriteLanes+1)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			spoiled := slices.Clone(dealt)
@@ -1478,15 +1471,19 @@ func compareCallerPart(t *testing.T) {
 	mounts, requests, want := sharedCallerParts(t)
 	run := &callerRun{want: want, held: map[callerRow]bool{},
 		failures: map[string][]string{}, counts: map[string]map[string]int{}, reached: map[callerReach]bool{}}
-	open := newCallerWrites
+	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
+	var reads *callerWorld
 	if part.reads {
-		open = newCallerReads
+		reads = newCallerReads(t, part.server, service, iap)
 	}
-	world := open(t, part.server, apitest.NewServiceTokenIssuer(t), newCallerIAP(t))
 	sent := map[callerMounted]bool{}
 	for _, mount := range part.sends(mounts) {
 		sent[callerMounted{part.server, mount.Name()}] = true
 		t.Run(mount.Name(), func(t *testing.T) {
+			world := reads
+			if world == nil {
+				world = newCallerWrites(t, part.server, service, iap)
+			}
 			run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))
 		})
 	}

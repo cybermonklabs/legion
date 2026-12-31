@@ -13,6 +13,7 @@ func newStoredTextWorld(t *testing.T) *testserver.DriveWorld {
 	t.Helper()
 	world := testserver.NewDriveRig(t)
 	world.Seed(t)
+	world.SeedReportReads(t)
 	world.SeedWorkflowReads(t)
 	world.SeedWorkflowStoredTexts(t)
 	world.SeedStoredTexts(t)

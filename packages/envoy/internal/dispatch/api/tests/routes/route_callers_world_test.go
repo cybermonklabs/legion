@@ -558,7 +558,7 @@ func (w *callerWorld) privatize(t *testing.T) []string {
 			w.claimed = map[string]bool{}
 		}
 		var made []string
-		for _, key := range w.strings(t, `select key from projects order by key`) {
+		for _, key := range w.strings(t, `select key from projects order by created_at, key`) {
 			if !w.claimed[key] {
 				w.claimed[key] = true
 				made = append(made, key)
@@ -567,7 +567,7 @@ func (w *callerWorld) privatize(t *testing.T) []string {
 		return made
 	}
 	ctx := context.Background()
-	keys := w.strings(t, `select key from projects where visibility <> $1 order by key`, model.ProjectPrivate)
+	keys := w.strings(t, `select key from projects where visibility <> $1 order by created_at, key`, model.ProjectPrivate)
 	by := model.Actor{Kind: "user", ID: "alice"}
 	for _, key := range keys {
 		apitest.AccessWrite(t, w.database, "make "+key+" private", func(tx pgx.Tx) error {
@@ -680,7 +680,9 @@ func (w *callerWorld) latestProject(t *testing.T) string {
 	}
 	made := w.strings(t, `select key from projects where key <> $1 order by created_at desc, key desc limit 1`, callerOtherProject)
 	if len(made) == 0 {
-		return callerOtherProject
+		key := w.tour.Project(t)
+		w.privatize(t)
+		return key
 	}
 	return made[0]
 }

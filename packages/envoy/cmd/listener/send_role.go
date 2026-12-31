@@ -161,6 +161,11 @@ func handOffOrKeepRoleSend(ctx context.Context, r *http.Request, w http.Response
 			record.accept(w, handoffSendResponse(*item, request.ExpectsReply, handed.TargetSession, false))
 			return nil
 		}
+		if !roleKeepable(item.Role, result) {
+			record.refuse(w, http.StatusBadRequest, outcomeInvalidRequest,
+				"no session holds the role, and no session can claim it: "+roles.ClaimRefusal(item.Role), "role")
+			return nil
+		}
 		if bus.ClassifyKeptCopyFor(*item, keep.For) == bus.KeptCopyUnanswered {
 			reportRoleWake(d, d.delivery.logger, item.Role, false)
 			charge.woke()

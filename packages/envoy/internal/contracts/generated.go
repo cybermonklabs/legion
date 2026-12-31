@@ -168,6 +168,11 @@ const StoreUnconfirmedCause = "The listener sent the message but could not confi
 // string the dashboard keys its retry wording on cannot drift apart.
 const KeptForwardUnconfirmedCause = "The Envoy listener kept this message for the role, and a forward to its holder was not confirmed before the listener dropped it; the message may already have been delivered."
 
+// HiddenDeliveryCause is the reason of a failed delivery for a reader who may not see the agent.
+// Generated from HIDDEN_DELIVERY_CAUSE in packages/contracts so the string Dispatch writes and the
+// string the dashboard keys its retry wording on cannot drift apart.
+const HiddenDeliveryCause = "the delivery failed"
+
 // MaxBroadcastRecipients is the most sessions one broadcast sends to. Generated from
 // MAX_BROADCAST_RECIPIENTS in packages/contracts so the server's limit and the dashboard's
 // cannot drift apart.
@@ -981,6 +986,14 @@ const NoRouteRollingReleaseMessage = "The Dispatch process that answered does no
 // handoff after a later settle. Generated from CHECK_STATES_UNSETTLED in packages/contracts so the
 // server's code and the clients' reading of it cannot drift apart.
 const CheckStatesUnsettled = "CHECK_STATES_UNSETTLED"
+
+// Close refusal codes shared by Dispatch and its clients.
+const (
+	IssueChecksChanged     = "ISSUE_CHECKS_CHANGED"
+	IssueChecksNotPassing  = "ISSUE_CHECKS_NOT_PASSING"
+	IssueChecksUnreadable  = "ISSUE_CHECKS_UNREADABLE"
+	IssueCloseBasisChanged = "ISSUE_CLOSE_BASIS_CHANGED"
+)
 
 // IdempotencyKeyTTL is how long Dispatch keeps a key's answer, and IdempotencyLease how long a
 // key's first request holds it before a repeat may run it again. Generated from

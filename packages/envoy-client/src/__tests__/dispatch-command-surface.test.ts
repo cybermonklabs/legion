@@ -147,7 +147,7 @@ function answerFor(
       return response({ key: "CORE", name: "Core", created_at: AT }, 201);
     case "POST /api/v1/priorities":
       return response({ id: "priority", title: "A priority" }, 201);
-    case "GET /api/v1/priorities":
+    case "GET /api/v2/priorities":
       return response(prioritiesBody());
     case "GET /api/v1/search":
       return response(fakeSearchResponse([]));
@@ -666,6 +666,10 @@ const writeVariants = [
       ops: [{ op: "replace", find: "Spec", with: "Guide" }],
     },
   },
+  {
+    tool: "dispatch_review",
+    args: { project: "DSP", artifact: "guide", version: 2, verdict: "approved" },
+  },
   { tool: "dispatch_result", args: { retract: UUID, reason: "Superseded." } },
   {
     tool: "dispatch_result",
@@ -1111,6 +1115,11 @@ const refusals: readonly RefusalCase[] = [
     tool: "dispatch_doc_read",
     call: "version beside a ref naming another version",
     args: { ref: versionRef, version: 3 },
+  },
+  {
+    tool: "dispatch_review",
+    call: "project with no artifact",
+    args: { project: "CORE", version: 2, verdict: "approved" },
   },
   {
     tool: "dispatch_issues",

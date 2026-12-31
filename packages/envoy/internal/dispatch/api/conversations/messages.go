@@ -625,9 +625,8 @@ func agentConversationRoots(readable string) string {
 }
 
 var (
-	agentConversationRootsCTE = agentConversationRoots(`m.issue_key is null or ` + access.IssueProjectClause("m.issue_key", "$4"))
-	seenConversationRootsCTE  = agentConversationRoots(`(select ` + access.SessionClause("$3::text", "$4") + ` and ` +
-		access.SessionContentClause("$3::text", "$4") + `) and ` + access.MessageClause("m", "$4"))
+	agentConversationRootsCTE = agentConversationRoots(core.AgentConversationRootClause(true, "m", "$3::text", "$4"))
+	seenConversationRootsCTE  = agentConversationRoots(core.AgentConversationRootClause(false, "m", "$3::text", "$4"))
 
 	everyAgentConversation = agentConversationStatementsOf(agentConversationRootsCTE)
 	seenAgentConversations = agentConversationStatementsOf(seenConversationRootsCTE)

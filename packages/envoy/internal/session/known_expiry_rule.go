@@ -343,6 +343,11 @@ func (e *KnownExpiry) ConfirmedPosition(streamID string) uint64 {
 	return e.confirmedUnder(FrontKeyStream(streamID))
 }
 
+// HasConfirmed reports whether the record keeps the gap under key, or a later one of its key stream, as confirmed.
+func (e *KnownExpiry) HasConfirmed(key ExpiryKey) bool {
+	return e != nil && e.confirmedUnder(key.StreamID) >= key.Sequence
+}
+
 func (e *KnownExpiry) confirmedUnder(keyStream string) uint64 {
 	for _, held := range e.Confirmed {
 		if held.StreamID == keyStream {
@@ -400,7 +405,7 @@ func (e *KnownExpiry) keepConfirmed(key ExpiryKey) {
 // Notice owes the session one notice that no message stands behind. Of one stream only the newest waits, since its
 // confirmation covers each earlier one.
 func (e *KnownExpiry) Notice(key ExpiryKey) {
-	if key.StreamID != DamagedRecordStream && e.confirmedUnder(key.StreamID) >= key.Sequence || e.reported(key) {
+	if key.StreamID != DamagedRecordStream && e.HasConfirmed(key) || e.reported(key) {
 		return
 	}
 	for i, held := range e.Notices {

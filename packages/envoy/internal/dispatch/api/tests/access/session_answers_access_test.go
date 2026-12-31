@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func TestSessionAnswersKeepPrivateProjectRowsFromNonmembers(t *testing.T) {
@@ -229,6 +230,7 @@ func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) 
 	f := testserver.NewAnswersFixture(t)
 	testserver.SeedMember(t, f.Database, f.Deps, "alice", "full", "")
 	token := apitest.MintPersonalToken(t, f.Handler, "alice", "conversation-answers", nil).Token
+	facts.LetRowsDiffer(t, f.Database.Pool)
 	comment := apitest.SeedConversationFileComment(t, f.Database)
 	makeAnswersProjectPrivate(t, f)
 	cursor := f.List(t, apitest.ConversationSession, "").Cursor

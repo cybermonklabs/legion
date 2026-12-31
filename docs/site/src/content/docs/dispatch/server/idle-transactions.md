@@ -72,6 +72,7 @@ The log takes the pool's name from `store.PoolTable`, and the `pool` label of `/
 | `event horizon` | `horizon` |
 | `event wakes` | `event-wakes` |
 | `display tree fill` | `text-trees` |
+| `background index builds` | `index-builds` |
 | `GitHub bulk GraphQL` | `github-graphql-bulk` |
 | `GitHub targeted GraphQL` | `github-graphql-targeted` |
 

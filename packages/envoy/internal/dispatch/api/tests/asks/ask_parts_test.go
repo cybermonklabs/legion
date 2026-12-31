@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func askPartRefs(t *testing.T, database *store.Store, askID string) []string {
@@ -680,6 +681,7 @@ func TestAReplyToAnAskNamesThePartItAnswers(t *testing.T) {
 	apitest.RequireRefusal(t, "a part the edit dropped", post(map[string]any{"body": "On Monday.", "ask_id": ask.ID, "reply_to_block": "b2"}),
 		"INVALID_COMMENT", "reply_to_block b2 is not a block of ask "+ask.ID)
 
+	facts.LetRowsDiffer(t, database.Pool)
 	var older string
 	if err := database.Pool.QueryRow(context.Background(), `
 		insert into comments (issue_key, author, body, ask_id)

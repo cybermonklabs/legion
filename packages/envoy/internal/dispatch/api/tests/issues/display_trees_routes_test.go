@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -160,6 +162,9 @@ var storedTextRegistry = []apitest.StoredTextField{
 	{Row: issues.ConstraintReadForTest{}, Field: "Value", Form: apitest.TreeSibling, Mode: nil, Reads: "the constraints read and its write", Only: nil},
 	{Row: issues.ConstraintReadForTest{}, Field: "TakenWhere", Form: apitest.TreeSibling, Mode: nil, Reads: "the constraints read and its write", Only: nil},
 	{Row: going.GoingRequestForTest{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "the going requests' writes", Only: nil},
+	{
+		Row: goingrun.Run{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v2/going-runs/{id}", Only: nil},
+	{Row: report.Facts{}, Field: "Body", Form: apitest.TreeHandoffFields, Mode: nil, Reads: "the run report reads", Only: nil},
 	{Row: graph.LensReadForTest{}, Field: "Verdict", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
 	{Row: graph.LensFindingReadForTest{}, Field: "Text", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},
 	{Row: graph.LensReadKindForTest{}, Field: "Words", Form: apitest.TreeSibling, Mode: nil, Reads: "GET /api/v1/lenses", Only: nil},

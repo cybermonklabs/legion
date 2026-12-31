@@ -125,8 +125,15 @@ Squawk reads added files only, so the reviewer looks at the locks of an edited o
 If it does, the migration has run, but the index that it builds can still be owed ([Background index builds](background-index-builds.md)).
 If it does not, the migration has not run, unless a later release was rolled back or ran only a part of its migrations; `schema_version` does not always show that, since a file that merged late runs first and leaves the number as it was.
 [`envoy-dispatch versions`](../../../../../docs/site/src/content/docs/dispatch/running-dispatch.md#migrations), run with an image that holds the file, settles both: a migration that it does not list as pending has run, and the log of a failed run names the one that failed.
+For a marked index build, a version that it does not list as pending is recorded, but its index can still be owed.
 The author puts the answer in the pull request.
 The author runs `envoy-dispatch versions` before an edit is accepted, because a commit without the file does not show that the migration has not run: `envoy-dispatch migrate` applies the migrations first, and where a later step of it fails, the old build goes on serving.
+For a marked index build, the author also reads in the catalog whether the index is valid.
+Where the build of that index failed on a deployed database and the index is not valid, an edit of the file with a `replaces` line is allowed if it keeps the index's name, its table and whether it is unique, and the job of the next release builds the edited text.
+The row of the build in `index_build_declarations` keeps the first text's answer to whether the index is unique, so an index that lost its `unique` would read as overdue for good.
+To change any of the three, a marked migration of its own declares the index under a new name, and the release retires the old name ([Retired indexes](#retired-indexes)).
+The job of the running release can still finish the old text after that look, so the author reads the index's definition in the catalog again after the release, and a later migration corrects it where it is the old one.
+Where the index is valid, the job leaves it as it is, so a later migration corrects it.
 
 A concurrent index build must say `IF NOT EXISTS`, because the version of a build that the step makes is recorded after it: where that record failed, the next run of the migrations builds again and must pass over the valid index.
 For a rename or an edit, keep existing replaces lines in order and append the previous file's identity, below every `-- pgmigrate:` line, because a database may have recorded or applied any of those texts.
@@ -304,7 +311,7 @@ Repeat an idempotent data repair after boot on an appropriate write or backgroun
 Keep `api.RunIssueAskRepair` off read paths because it can write documents; its leased passes repair older builds' close and reopen writes.
 During a roll, such a write can stay unrepaired for `api.IssueAskRepairInterval` and one pass or more; meanwhile the Inbox and the list of open asks across issues still list no open ask of a closed issue as an ask, though a reader's Reply thread on it stays, and the issue's own ask list shows them.
 
-A migration that gives up a lock wait can name the holders that its lock watch saw, with their queries redacted, so that the values in the query stay out of the log; a deadlock (`40P01`) names none of them, but its error can name by its process id a session of the background index job, or a process that has ended (`pgmigrate.GiveWayDeadlockError`).
+A migration that gives up a lock wait can name the holders that its lock watch saw, with their queries redacted, so that the values in the query stay out of the log; a deadlock (`40P01`) names none of them.
 A migration that goes on although something is wrong raises a `WARNING`: the runner logs its text at WARNING under the name of the file (`pgmigrate.LogWarning`), so the text holds no words of a row.
 For an operator's unredacted read of a holder `<pid>` on the live database, with a login in `pg_read_all_stats`:
 
@@ -330,6 +337,9 @@ Where that resolves to a relation other than the table the owed set names, the s
 It refuses a marked build on a partitioned table before it reads a size, since PostgreSQL builds no index concurrently on a partitioned table (SQLSTATE 0A000): the migration is not recorded, and the error (`store.PartitionedIndexBuildError`) names the fix, a background task of the store that builds the index on each partition, as `api.RunMeaningVectorIndexBuild` builds each partition's HNSW index, which for any other index is new work.
 At or below `store.LargeTableBytes`, 64 MiB, it builds the index in the step and logs `dispatch: built an index in the step` (`migration`, `index`, `table`, `took`).
 Above it, it records the version without building and logs `dispatch: recorded an index build on a large table as owed; the background job builds it`, with the table's size (`table_bytes`) and the bound (`limit_bytes`), and the background job builds the index once the process serves, unless the release retires the index ([Background index builds](background-index-builds.md)).
+So in the release that declares a marked index, unique or not, no other migration and no statement with a time limit may need that index for its speed: the migrations run before the job builds the index, so such a migration can fail at each try, and the release with it.
+A background statement that is tried again, and whose delay gives no wrong answer, may need the index, as the write of a repository's default branch does ([`delivery/repository_branches.go`](../delivery/repository_branches.go)).
+Put no marked build on a table that a release's own pass vacuums, as `store.FillPersonAnswers` vacuums `person_answers`, while that pass stands: the vacuum waits for the build, and nothing makes the build give way to it.
 A store opened with `store.WithIndexBuildBudget` gives the small builds of one run one budget, which each build's whole statement spends, its waits and its work alike.
 The server's start and `envoy-dispatch migrate` open theirs with it (`storeOpenOptions` in `cmd/dispatch/startup_database.go`), and so do the operator's commands that migrate (`openMigratedWithoutBlockSchema` in `cmd/dispatch/subcommands.go`), each with `store.SmallIndexBuildBudget`, 30 s.
 Before the runner sets the session up for a small build, the step bounds each of the build's lock waits by what is left of the budget.
@@ -354,8 +364,9 @@ The release before the one that declares it writes no duplicate of its key: that
 Code that relies on the index, such as an `on conflict` whose target is its key, keeps its earlier path until the catalog reads the index valid, and ships after the release that declares it.
 `neededByTheirRelease` (`index_builds.go`) lists the one migration that broke this rule, `20261229000827_pull_request_heads_one_row`: its index is the conflict target of each insert into `pull_request_heads` in the release that declares it, so while the build is owed each such insert fails with SQLSTATE 42P10.
 The step therefore builds it whatever the size of its table and with no budget, and first drops an INVALID index that a failed build left: the release waits for it, and it is never owed.
-No new migration may join that list: its code ships one release later.
-A migration does not rely on it either, since a migration of any later release can run before the build ends, and PostgreSQL 18 takes no INVALID unique index as a foreign key's target or a conflict's arbiter.
+No later migration gets this exception: the code that relies on its index ships one release later.
+One more name in that list changes a rule that a person approved, so it needs a person's approval first.
+A migration does not rely on a marked unique build either, since a migration of any later release can run before the build ends, and PostgreSQL 18 takes no INVALID unique index as a foreign key's target or a conflict's arbiter.
 So three statements run in a task of the store once the catalog reads the index valid: a foreign key whose referenced key a marked build's unique index covers, a constraint `using index` it, and an `insert … on conflict` whose conflict target that index covers, through a view of its table included, which fails with SQLSTATE 42P10 while the index is not valid.
 `TestTheEmbeddedSetAppliesWithItsMarkedBuildsOwed` fails on such a migration ([Background index builds](background-index-builds.md), "A later migration leaves a marked build's index alone"), so this rule covers only a function body, or a branch of a `do` body, that no migration runs on an empty database.
 
@@ -515,7 +526,7 @@ If you do not know the class, write `open`: the test passes, and a comment on #1
 **A migration that adds a column or a table grants the read role the columns it may read.**
 The read role `dispatch_reader` reads by column, and only the columns a migration grants it by name (`20261224052013_dispatch_reader_columns`); a deployment makes its operators' read-only login a member.
 A column a migration adds, and a table or a view it makes, are unreadable to the role until a migration grants them: write `grant select (<column>, ...) on <table> to dispatch_reader;` in the migration that adds them.
-Grant no column that holds a credential, a key, a token or its hash, and name it in `dispatch_reader_test.go`'s `dispatchReaderNeverRead`; `TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema` checks withheld credentials and safe-column access in fresh and deployed-late migration order, and with the cutover before a migration that has a lower number.
+Grant no column that holds a credential, a key, a token or its hash, and name it in `dispatch_reader_test.go`'s `dispatchReaderNeverRead`; the tests of that file whose names start with `TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema` check withheld credentials and safe-column access in fresh and deployed-late migration order, and with the cutover before a migration that has a lower number.
 Grant the role nothing else: no table privilege, no write, no sequence, no default privilege and no membership, since each of those reaches a later column too.
 `schema_migrations` and `index_build_declarations` are the runner's tables, so the runner grants the role their named columns after each run's migrations, also a run that applies none (`read_role.go`).
 It grants only the columns it holds with grant option, so a migrating login that neither owns a runner table nor holds its columns with grant option grants nothing on it, rather than failing the run.
@@ -565,11 +576,11 @@ After five executions on one connection PostgreSQL can keep one plan for lists o
 With the document's id beside the list, that plan reads the document's rows and compares each with the whole list: for 3,900 stored and 3,900 new references one such delete took 5 s, and 15 to 76 ms for each of the first five executions.
 Such a statement compares the target columns that end the key as one row, with `>=` and `<=`, and the target's id once more as an expression, as `isLinkOfItsBlock` and `isNamedTarget` do.
 On tables without statistics PostgreSQL rates an index on the target as highly as the primary key and takes it where it is smaller, and then reads the rows of every document that names the same target.
-Only the primary key serves the row comparison well, and a hash join of long lists uses the expression.
+That index serves the row comparison too, but PostgreSQL expects many rows from it there, and only the primary key narrows them by the source or the document first; a hash join of long lists uses the expression.
 Where the source alone precedes the target in the key, as in `refs`, the statement compares it with `= any(array[…])`, as `isNamedReference` does.
-With `=`, PostgreSQL can join the list and the key's index on the source alone, since both are in that order, and then compares each of the document's references with each entry.
+With `=`, PostgreSQL can sort the list and join it with the key's index on the source alone, and then it compares each of the document's references with each entry.
 A condition that a stored column is empty is written with `num_nulls` and counts a column of the list beside the stored one, as in `num_nulls(r.node_kind, p.block_id) = 1`.
-With `is null` PostgreSQL can take an index that begins with that column, and it expects one row in 200 to meet the condition, so it compares each row of a small table with each entry.
+With `is null` PostgreSQL can take an index that begins with that column, and without statistics it expects one row in 200 to meet the condition, so it compares each row of a small table with each entry.
 Where a statement must keep both the list and the stored rows, it takes a full join, as `recordRuleWrites` does, because PostgreSQL never runs one by comparing each row with each entry.
 
 An upgrade of the ICU library that the database server links can change the fold that `issue_folds` stores.
@@ -644,7 +655,7 @@ Until a later release ends the work of the kept triggers, they still do it in th
 Write a build as text that the migration runner's own scanner reads, or from its parts (`pgmigrate.IndexBuild`), and do not parse its text with libpg_query, because the serving process would then carry the cost of the parser's WebAssembly module, which `packages/envoy/ARCHITECTURE.md` gives.
 The store's bound (`Store.LargeTableBytes`, 64 MiB by default, `store.LargeTableBytes` in [`index_builds.go`](index_builds.go)) is a size that a boot can wait for: the builds over 63 MB took 6.3 s.
 `searchIndexes` lists the cheapest index first and the bm25 index over every kind last, because a search of the present on a database that already ranks with BM25 gets the indexes back in that order, in a process that has not yet found them all built.
-The three indexes that the count pass of a [filtered search](#how-a-search-reads-the-vectors) reads come after them, because no other search needs them; a missing one marks no answer `indexes_building`.
+The three indexes by which a [filtered search](#how-a-search-reads-the-vectors) counts or lists its items come after them, because no other search needs them; a missing one marks no answer `indexes_building`.
 Their author index holds `author #>> '{id}'`, the same text as `author ->> 'id'`, so that it serves no test of `author ->> 'id'`.
 This matters beside `search_items_author`, the index on the author alone: a word count of one author and one kind reads that index and the words' index together.
 PostgreSQL does not combine two bitmaps that share a condition, and the words' index tests `kind` as well, so a count that took the pass's index for the author would leave out one of the two.
@@ -717,7 +728,7 @@ A step can still end an automatic one in two moments, and a later poll then sees
 - When the `VACUUM` or the `ANALYZE` takes the lock between the look and the step's own request.
 - When it writes the index's memory out in its clean-up, which takes about a second, while a step that has joined waits to publish.
 
-After 30 minutes in which a process has left one index to them, a WARN line `dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items` names the index and how long ago the process first found one of them there, which need not be the same one all that time.
+After 30 minutes in which a process has left one index to them, a WARNING line `dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items` names the index and how long ago the process first found one of them there, which need not be the same one all that time.
 
 A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step, and a concurrent index build of any table does too.
 The build of an owed index waits with the longest bound that PostgreSQL takes, almost 25 days ([Background index builds](background-index-builds.md)).
@@ -916,7 +927,7 @@ With the read first, the fill would miss what another session commits between th
 
 Once no statement of a release reads an index, a later release can retire it, unless it is unique, backs a constraint or is on a partitioned table: the store drops it in the background, not a migration.
 The release that stops reading it ships first and keeps the index valid and maintained, since a process of the build before it may still serve beside it and read it.
-The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and one of its processes whose roles include `worker` drops the index after it serves (`api.RunIndexRetirement`, `store.RetireIndexes`), having first deleted the index's row of `index_build_declarations` ([Background index builds](background-index-builds.md)).
+The retiring release lists the index in the store's retired-index list (`store.RetiredIndexes`, [`retired_indexes.go`](retired_indexes.go)), and one of its processes whose roles include `worker` drops the index after it serves (`indexretirement.Run`, `store.RetireIndexes`), having first deleted the index's row of `index_build_declarations` ([Background index builds](background-index-builds.md)).
 `<partition>_hnsw`, the one graph of every kind on a partition of `meaning_vectors`, is retired in the release that stops building it, against this rule, because no release reads it: the release before builds it only once the `meaning_vectors` fill is done.
 Find it by its partition's name and not by a pattern, because in `LIKE` an underscore matches any character, so `meaning_vectors_p_%_hnsw` matches the graph of one kind too.
 No migration builds such a graph, so it has no row of `index_build_declarations` to delete.
@@ -928,7 +939,7 @@ Before each drop the retirement also reads whether a session holds `store.Search
 For a retired graph of a `meaning_vectors` partition it reads the graph pass's key (`MVECIDXB`) too, because its drop between two graphs of a pass would end that pass.
 The read of those keys follows the rule of [Background index builds](background-index-builds.md), "The job defers to other builds and gives way to a migration run": the last wait of a search index build or a graph build would wait for the snapshot a queued drop holds.
 While a session holds one of them, the retirement's line `dispatch: the retirement of an index is deferred behind maintenance of its table or an unavailable replacement; trying again later` names it in its `error`, at INFO, because that wait ends with the build.
-For every other reason to wait, the retirement writes that line at WARN.
+For every other reason to wait, the retirement writes that line at WARNING.
 The retirement writes `dispatch: another session holds the index retirement's advisory lock …` at INFO while another process retires the same indexes, or while a search index build runs, since that build holds the retirement's key (`store.IndexRetirementLockKey`) while it builds.
 
 Only retirement takes a marked build's index out of the set that can be owed (`Store.OwableIndexes`, [Background index builds](background-index-builds.md)).
@@ -938,7 +949,7 @@ It also lists the narrow Inbox indexes `user_threads_unread` and `user_threads_d
 During the roll of a release that retires an owed index, the release before still owes it: its job builds the index again, and its overdue check can write the overdue line, until its processes stop.
 Where the retiring release also drops the index's column or table, that build fails, and the job of the release before writes `dispatch: an index build failed` in place of the build.
 An index built again in that way stands until a later process start retires it, since each process retires the listed indexes once, after it starts to serve.
-A test retires a marked build of its own extra migrations with `store.WithRetiredIndexes("schema.table.index")`, beside the list; `store.CheckRetiredIndexes` refuses an entry written otherwise, as that option's open does.
+A test built with `-tags testhooks` retires a marked build of its own extra migrations with `store.WithRetiredIndexes("schema.table.index")`, beside the list; `store.CheckRetiredIndexes` refuses an entry written otherwise, as that option's open does.
 
 <a name="index-retirement-evidence-scope"></a>
 Use this scope for steps 2 and 3 below and step 1 of [Retire the narrow Inbox indexes](#retire-the-narrow-inbox-indexes).
@@ -1284,7 +1295,7 @@ Each meaning arm tests a graph hit against its live rows inside the walk, before
 Keep these tests beside the hiding triggers, because a changed text keeps its old copy until its new vector replaces it, and a write can run with the triggers disabled.
 Keep `meaningVectorTestNeutral` around a test that compares two columns and around the test of a document's deleted mark: the planner takes the bare test to pass few rows, and then reads and sorts every window in place of the walk, which took 798 ms of a document arm's 1,328 ms.
 
-The default partition can hold multiple projects, a private project's vectors among them, and has no HNSW graph, so no arm walks it: a project's issue, ask and message copies there are read exactly at any number, and its comment or document copies up to their kind's exact bound (`MeaningGraphKind.ExactBound`).
+The default partition can hold multiple projects, a private project's vectors among them, and has no HNSW graph, so no arm walks it: a project's issue, ask and message copies there are read exactly at any number (in a filtered search, after a list of the filter's items that passed its bound; within the bound the list replaces that read), and its comment or document copies up to their kind's exact bound (`MeaningGraphKind.ExactBound`).
 Above that bound a search leaves the project's copies of the kind out and is marked `meaning_partial`, except a filtered search whose complete count is small enough to read the passing windows by their ids.
 After a move to another project an owner's vectors stay in the old partition at least until the owner repair, or until a write of their source copies them, so until then an indexed search of the new project does not find them.
 
@@ -1497,12 +1508,16 @@ Before you turn `DISPATCH_MEANING_VECTOR_ARMS` on in production, provide the emb
 The prewarm needs the extension `pg_prewarm`, which is not a trusted one.
 Where Dispatch's login may not create it, the pass logs that once and every large graph stays cold, until a superuser runs `create extension pg_prewarm;` in Dispatch's database.
 
-While the switch is off, a search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: on` runs the arms for itself alone once the fill is done, so a deployment can compare its answers with the same search's without the header before it turns the switch on.
+While the switch is off, a search of the present or at a past time whose request sends the header `Dispatch-Meaning-Vector-Arms: on` runs the arms for itself alone once the fill is done, so a deployment can compare its answers with the same search's without the header before it turns the switch on.
 Such a search starts no hedge, for the reason the boot refuses the hedge beside the switch, and `envoy_dispatch_search_degraded_total` counts none of its marks.
 The header is no part of the HTTP API's contract, and is removed with the switch.
 
 After a restart of the database every graph is cold until a pass has read it again: the tables that record warm graphs are unlogged, so crash recovery empties them as it empties shared buffers, and after a clean restart their epoch no longer matches.
 Without `meaningColdBudget`, a search in that state would hold its meaning slot for about 13.7 s, and the four slots that a process has by default would fill within about 2 s at 2 searches a second.
+That second runs only while such a walk does (`coldTimeSpent`): a list of a filter's items, a count or an exact read takes none of it, and walks side by side use it once.
+So all walks of cold graphs of one search take at most one second together.
+A list may take half of its share of the search's time (`filteredTimeout`), and the search by meaning ends at the search's limit (`SearchStatementBound`).
+After that limit, the search by words may still take one second of its own (`SearchTimeoutFallbackBudget`).
 An `envoy_dispatch_meaning_graph_misses{kind}` that stays above 0 says that shared buffers no longer hold the recorded graphs beside the rest of the working set.
 It names a kind and not a graph, because a graph's name holds its project's key and `/metrics` asks for no credential.
 The log line `dispatch: recorded meaning vector graphs missed shared buffers since the last reading` names the graphs.
@@ -1521,13 +1536,26 @@ PostgreSQL prunes no partition by a value it takes from a row, nor by an `or` of
 Near-duplicate vectors can end a walk before its limit whatever its settings, so a short walk does not show that a slice holds no more rows.
 Test whether a rebuild swapped the graph both in the walk's statement and after it: a test in an earlier statement can still see the old graph once after a swap, and only the later one sees a swap that came once the walk was planned.
 Keep the `+ 0` on the distance in the exact read of `embeddings` at a past time, because the planner can answer an order by the bare distance from the kind's graph, which is an approximate walk.
-Keep the `offset 0` of the count pass's lateral reads and the `limit 1` of the arms' owner reads, because PostgreSQL can otherwise flatten such a read into a plain join, and scan or hash a whole table where each row needs one probe.
+Keep the `limit` or `offset 0` of the count pass's lateral reads and the `limit 1` of the arms' owner reads, because PostgreSQL can otherwise flatten such a read into a plain join, and scan or hash a whole table where each row needs one probe.
 A slice of comments or documents is read exactly up to 10,000 copies: to order that many comment copies by their full distance took about 43 ms, and 20,000 about 194 ms.
 PostgreSQL refuses a statement that names a higher parameter and leaves a lower one out, so a bound parameter that a statement does not use stands in `meaning_arms_unread`.
 Keep `meaningVectorArmKinds` joined in its own initializer, not filled by other initializers: Go initializes a package variable only after the variables that its initializer refers to, so a statement written at package initialization could otherwise miss an arm.
 
 A search filtered by status, author or date first counts the passing windows of its large comment and document slices, because a walk with a filter in it can end long before its limit where few windows pass, and no filter field is copied to `meaning_vectors`.
+The count lists each project's items by an index that starts with the project, and stops after `FilteredPassRows` of them; keep its test that an item is live inside that limit, because the items of deleted documents and comments would otherwise use it up.
 Only a complete count shows that a short walk missed nothing, and only by the windows' ids, because equal counts prove no equal rows.
+
+In a filtered search of issues, asks or messages, a vector read by its item costs as much as 2.0 to 3.8 vectors that a walk tests, measured on 30 December 2026 in projects of 10,396 and 103,960 issues, 21,454 and 214,537 asks, and 53,000 and 525,642 messages.
+`meaningKeptVectorWalkRows` holds that cost as 3, so measure it again when the vectors' width, their storage or the statement that reads them changes.
+Issues filtered by dates alone cost more than that, because no index holds an issue's last change and the list reads every issue of the project.
+A list of asks or messages by a status that most items have is given up late, because it looks them up issue by issue: with nothing cached, 95 of 100 such lists ended within about 0.15 s for asks and 0.45 s for messages in the smaller of these projects and within 0.6 s and 2.8 s in the larger, and with cached pages within 0.05 s.
+A deleted message keeps its item, and a list counts that item for its bound before the read of the rows drops it, so among many deleted messages the search passes to the walk a little earlier.
+
+Read a project's items by author or date with a range over the index's columns (`meaningItemsOfAuthor`, `meaningItemsWritten`), not with one test for the project and one for the kind.
+The primary key of `search_items` starts with the kind, and PostgreSQL chose it for two separate tests where one author wrote most items: it read the items of every project and then dropped the others.
+PostgreSQL estimates such a range by its first column alone, so it cannot tell which of an author's items, the items of some dates and the issues in a status are the fewest.
+`keptItems` therefore fixes the order of a filter that tests items and their issues: it starts from the author's items if they are no more than the list may hold, otherwise from the asks or messages of the dates if they are, and otherwise from the issues.
+While a move takes a project's vectors apart (`MeaningReachMoving`), a list finds only the vectors that are in `meaning_vectors`, as does the exact read after a list that passes its bound, and the search is marked before either runs.
 
 A search reads the fill's record and marks its helpers' connections before its transaction opens, because `poolguard` refuses a second connection to a caller that holds one.
 It exports its snapshot as the transaction's first statement: a failed export aborts the transaction, which is cheap to begin again only before any read, and PostgreSQL refuses an export inside a savepoint.

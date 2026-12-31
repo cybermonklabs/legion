@@ -17,7 +17,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/steprecord"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 )
 
@@ -257,15 +256,9 @@ var callsUnderV1 = map[string][]string{
 	"CheckIssueAdmission":  nil,
 	"DeliveryRank":         {"NOT_FOUND"},
 	"HandOver":             nil,
-	"PutAttestation":       {dispatch.IssueNotFound},
 	"PutDesignGates":       {dispatch.IssueNotFound},
 	"PutGatedSteps":        nil,
-	"PutPlan":              {dispatch.IssueNotFound, steprecord.CodePlanOtherIssue},
 	"PutProjectController": nil,
-	"PutStep":              {dispatch.IssueNotFound, steprecord.CodeWriter, steprecord.CodeOtherIssue},
-	"PutStepCommits":       nil,
-	"PutStepExperiment":    nil,
-	"PutStepRating":        nil,
 	"ReleaseClaim":         {dispatch.IssueClaimed, dispatch.ClaimContended},
 	"SetStatusAt":          {"ISSUE_CHANGED", dispatch.ParentContended, "INVALID_JSON"},
 	"SetStatusAtKeyed":     nil,

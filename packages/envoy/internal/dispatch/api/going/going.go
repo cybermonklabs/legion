@@ -1,6 +1,7 @@
 package going
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -398,10 +399,7 @@ func endOverdueGoingRuns(ctx context.Context, pool *store.Pool, cut *time.Time) 
 
 func eachGoingRun(ctx context.Context, pool *store.Pool, read, statement string, args []any, take func(id string) error) error {
 	if apiMoveCore.SweepStopped(ctx) {
-		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("%s: %w", read, err)
-		}
-		return nil
+		return fmt.Errorf("%s: %w", read, cmp.Or(ctx.Err(), apiMoveCore.ErrSweepCutoff))
 	}
 	rows, err := pool.Query(ctx, statement, args...)
 	if err != nil {
@@ -413,11 +411,8 @@ func eachGoingRun(ctx context.Context, pool *store.Pool, read, statement string,
 	}
 	var failed []error
 	for _, id := range ids {
-		if err := ctx.Err(); err != nil {
-			return errors.Join(append(failed, err)...)
-		}
 		if apiMoveCore.SweepStopped(ctx) {
-			break
+			return errors.Join(append(failed, cmp.Or(ctx.Err(), apiMoveCore.ErrSweepCutoff))...)
 		}
 		if err := take(id); err != nil {
 			failed = append(failed, err)

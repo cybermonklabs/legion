@@ -611,7 +611,7 @@ func placements(step Step, storeAccounts []string) []Placement {
 		place(natsgrant.KindConnectionCut, natscred.ConnectionCutUser, SystemAccount),
 	)
 	for _, kind := range []string{
-		natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
+		natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
 		natsgrant.KindMeasure, natsgrant.KindProofFrontier, natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers,
 		natsgrant.KindTopology, natsgrant.KindEdgeListener, natsgrant.KindProbe, natsgrant.KindConsumerAge,
 		natsgrant.KindConsumerDrill,

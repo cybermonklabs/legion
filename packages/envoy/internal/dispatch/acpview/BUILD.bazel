@@ -38,6 +38,7 @@ go_test(
     ],
     embed = [":acpview"],
     race = "on",
+    shards = 6,  # keep
     deps = [
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/internal/contracts",

@@ -411,6 +411,13 @@ func (s *Server) ReplayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 		}
 		headers := held.Headers
 		body = s.RefreshWriteRecipients(r.Context(), body)
+		if *held.Status >= http.StatusBadRequest {
+			body, err = s.withoutHiddenHolder(r, body)
+		}
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
 		form := RequestRefusalForm(r)
 		replayed := body
 		if held.Problem != nil {
@@ -494,7 +501,8 @@ func OutlivingTheClient(r *http.Request) context.Context {
 }
 
 type RecoveryPoint interface {
-	MessageRecovery | BroadcastRecovery | commentRecovery | StatusChangeRecovery | IssueStateRecovery | uploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery
+	MessageRecovery | BroadcastRecovery | commentRecovery | StatusChangeRecovery | IssueStateRecovery | uploadRecovery | DefinitionRecovery | OutageRecovery | RunReportRecovery | IssueAdmissionRecovery |
+		NodeOperationsRecovery | AskRecovery
 }
 
 const requestKeyRecoveryUpdate = `

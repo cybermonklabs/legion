@@ -173,8 +173,11 @@ func (repo windowRepo) spelledAs(nameWithOwner string) (windowRepo, error) {
 
 type windowPassCost struct {
 	lane                                           githubapp.GraphQLLane
+	passEnd                                        time.Time
 	queries, checksUnread, queueEntriesUnread      int
 	missingPullAliases                             int
+	mergeableAgain, mergeableLeft                  int
+	uncomputed                                     []windowMergeableTarget
 	points                                         int64
 	openPages                                      int
 	headsWritten, headsRepaired, linkedHeadsRead   int
@@ -766,7 +769,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 			select exists (select from pull_request_heads h
 				join pull_request_window_facts f on f.repo = $1 and f.number = h.number
 				where lower(h.repo) = lower($1) and h.state = 'open' and f.head_sha = h.head_sha
-					and f.mergeable_read_at >= $2
+					and f.mergeable_read_at >= $2 and f.draft is not true
 					and f.mergeable_head is distinct from f.head_sha and f.conflicting_head is distinct from f.head_sha)`,
 			full, queue.started).Scan(&unknown); err != nil {
 			return whole, err
@@ -882,6 +885,8 @@ func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowR
 	if err != nil {
 		return "read repairs owed", err
 	}
+	cost.uncomputed = nil
+	defer func() { cost.mergeableLeft += len(cost.uncomputed) }()
 	seen, err := r.readOpen(ctx, repo, recovery, cost, repairs)
 	var retainedErr error
 	checkMode := r.approvalCheck.CheckMode(rules.required)
@@ -899,6 +904,12 @@ func (r *WindowReconcile) completePullRequests(ctx context.Context, repo windowR
 	}
 	retireErr := r.endWindowRepairs(writeCtx, repo.full, repairs, checkMode)
 	if err == nil && retainedErr == nil {
+		if retireErr == nil {
+			if err := r.readUncomputedMergeability(ctx, repo, repairs, checkMode, cost); err != nil {
+				r.logger.Warn("dispatch: merge window: mergeable answers that GitHub had not computed were not all read again; the next complete read asks for them",
+					"repo", repo.full, "error", err)
+			}
+		}
 		return "retire repairs", retireErr
 	}
 	if retireErr != nil {
@@ -1563,6 +1574,9 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 	}
 	wrote, err := r.writePull(writeCtx, repo, p, open, started, checkRun, checkAnswered)
 	if open && wrote {
+		if p.Mergeable == windowUncomputed && !p.Draft {
+			cost.uncomputed = append(cost.uncomputed, windowMergeableTarget{repo: repo.full, number: p.Number, head: p.Head, base: p.BaseRef})
+		}
 		for fact, cause := range p.Causes {
 			cost.leftUnread(repo.full, p.Number, cause, fact)
 		}

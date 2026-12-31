@@ -67,7 +67,8 @@ type ExchangeConfig struct {
 	Clock              clock.Clock
 	Introspectors      map[identity.Account][]identity.Account
 	// Member tells for the word member of a token's rights whether its person is a full or a limited member
-	// (projectaccess.Members). It is nil on a broker without Dispatch, whose tokens of a person have no word.
+	// (projectaccess.Members). It is nil on a broker that has neither Dispatch to ask nor a Workspace domain,
+	// whose tokens of a person have no word.
 	Member sessionpath.MemberOf
 	// PaneRegistrars is BROKER_PANE_REGISTRARS: the machine identities whose daemons may register
 	// pane sessions at POST /v1/oauth/exchange/pane-sessions (PaneRegistrar), each spelled as the

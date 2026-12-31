@@ -180,7 +180,7 @@ func (s *roleSend) deliveredHeld(ctx context.Context, recipient string, seq uint
 }
 
 func (s *roleSend) heldCopy(ctx context.Context, recipient string, seq uint64) (contracts.Envelope, bus.StoredMessage, bool) {
-	held, stored, err := readStoredFrame(ctx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(recipient), s.forwardedTo(recipient), seq)
+	held, stored, err := readStoredFrame(ctx, s.d.client, *s.d.delivery, contracts.LegacyAgentSubject(recipient), s.forwardedTo(recipient), seq)
 	if err == nil {
 		return held, stored, true
 	}
@@ -243,7 +243,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 		})
 		return
 	}
-	keepable := s.keep && roleKeepable(result)
+	keepable := s.keep && roleKeepable(s.role, result)
 	tellsNobody := keepable && s.keepTellsNobody()
 	optedOut := tellsNobody && s.d.keepRoleWithoutSourceSession
 	if s.handoffAsked != nil {
@@ -297,7 +297,7 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 			return
 		}
 		if keepsNothing(*s.d.delivery, s.role) == nil {
-			if err := keptRoleAdmissionTooLarge(s.d.client, s.role, s.item, bus.ForwardKeep(s.item.Topic, s.retention)); err != nil {
+			if err := keptRoleAdmissionTooLarge(s.d.client, s.role, s.item, bus.ForwardKeep(s.origin(), s.retention)); err != nil {
 				s.record.charge.keepFailed(err)
 				s.refused(err)
 				return
@@ -632,12 +632,13 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 	}
 	checked := send.holder
 	resolved := first
-	past := pastWithdrawn{keep: bus.ForwardKeep(item.Topic, retention)}
+	past := pastWithdrawn{keep: bus.ForwardKeep(send.origin(), retention)}
 	if vouched != nil {
 		past.keep.Since = arrived
 	}
-	past.keep.OriginDropped = originDropReport(*d.delivery, originCopyRoute, item.Topic)
+	past.keep.OriginDropped = originDropReport(*d.delivery, originCopyRoute, send.origin())
 	pastLate := false
+	var beyond pastPlanted
 	for pass := 0; ; pass++ {
 		if pass > 0 || !sessionIsLive(first.HolderState) || roles.ResolutionTooOld(resolvedAt, d.delivery.now()) {
 			resolvedAt = d.delivery.now()
@@ -670,7 +671,9 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 				return
 			}
 			subject := contracts.LegacyAgentSubject(send.holder)
-			attempt, msgID, keep := past.forward(send.forwardedTo(send.holder), send.holder, subject, resolvedAt)
+			forwarded := send.forwardedTo(send.holder)
+			attempt, sentAs, keep := past.forward(forwarded, send.holder, subject, resolvedAt)
+			msgID := beyond.from(sentAs)
 			attempt.HolderEpoch = envelopeHolderEpoch(send.holderEpoch)
 			if past.msgID == "" && send.keep {
 				key := sendersKey(item.DedupeKey)
@@ -701,6 +704,11 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, pr
 			ack, err := d.delivery.forwardAndWait(ctx, subject, attempt, msgID, window, keep)
 			if err == nil {
 				send.record.charge.stored()
+				if ack.Duplicate && send.planted(ctx, ack.Sequence) {
+					send.settleForward(msgID)
+					beyond = pastPlanted{sentAs: sentAs, msgID: pastOtherMsgID(bus.KeyedMsgID(forwarded, subject), ack.Sequence)}
+					continue
+				}
 				answered, withdrawn := send.answeredLateForward(ctx, resolvedAt, attempt, msgID, past.keep, ack)
 				if answered {
 					return

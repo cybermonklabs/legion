@@ -564,9 +564,10 @@ All of them are kept in the stream. Some are also delivered straight to an agent
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,
   reach every session that wrote the issue's spec (its primary document), on its own inbox topic.
 
-Following an ask or a comment thread returns `400 FOLLOWER_INPUT` if the trimmed session ID contains a dot, a wildcard (`*` or `>`), whitespace, or a control character.
+Following an ask or a comment thread returns `400 FOLLOWER_INPUT` if the trimmed session ID has more than 1,024 bytes, or contains a dot, a wildcard (`*` or `>`), whitespace, or a control character.
 Dispatch uses the ID as one UTF-8 token of its NATS address, so a slash is allowed.
 Unfollowing an ask or leaving a comment thread can still remove an older entry with an invalid ID.
+Only a person can remove one whose ID has more than 1,024 bytes: Dispatch refuses what a session with such an ID writes in its own name with `400 ACTOR_KIND`.
 Dispatch skips an invalid stored direct destination without dropping the event for its other recipients.
 
 A session reached more than one of these ways gets one copy. A new comment that mentions a session
@@ -692,7 +693,8 @@ A `subscription.removed` event without `reported: true` is a request too, and no
 | --- | --- |
 | `notifications.agent.<session_id>` | One session's inbox. Direct messages, ask follow-ups, replies in threads it wrote in and has not left, comments on documents it wrote, a person's answers, comments and messages on an issue it has claimed, comments on an issue with no route and no session claim whose spec it wrote, and claim changes arrive here. |
 | `notifications.dispatch.agent.<PROJECT>.<session_id>` | Dispatch's messages to one session, where Dispatch's setting `DISPATCH_SESSION_COPY_FORM` is `on`. `<PROJECT>` is the event's project, or `_` for none. The session gets them as part of its inbox, with no subscription. With the setting unset, they arrive on the session's inbox topic above. |
-| `notifications.role.<role>` | A role, held by one session at a time. The listener forwards each publish to the live holder's inbox and answers once the stream stores the forward. If there is no live holder and no successful handoff, the listener can keep an eligible message for one hour. The next live holder in that hour gets it. A message published directly on NATS without a source session can still be kept, but no sender gets a notice if it expires. |
+| `notifications.role.<PROJECT>.<role>` | A role, held by one session at a time, under the role's own project, or `_` where its name holds no project. Dispatch writes a role's topic in this form, whichever project the message is about. The listener forwards each publish to the live holder's inbox and answers once the stream stores the forward. If there is no live holder and no successful handoff, the listener can keep an eligible message for one hour. The next live holder in that hour gets it. A message published directly on NATS without a source session can still be kept, but no sender gets a notice if it expires. |
+| `notifications.role.<role>` | The old form, which names no project. The listener reads it as the role under the project that a Legion role's name holds, and as the role under `_` for any other name. |
 | `notifications.dispatch.issue.<PROJECT>.<KEY>.>` | Events of one Dispatch issue in the named project. |
 | `notifications.dispatch.issue.<KEY>.>` | Every event of one Dispatch issue. |
 | `notifications.github.<owner>.<repo>.pr.<n>.>` | Every event of one pull request. |
@@ -766,13 +768,19 @@ receives each event in either form, whichever form it subscribed with. A subscri
 claim that names the form without the project is kept as written and answered with a warning that
 names the new form; nothing is refused for it yet.
 
+Dispatch writes a role's topic in the form with the project alone, with the role's own project or `_`: in the `topic` of a message for the role, and in the destinations that it records for an event.
+It reads a stored destination in either form.
+The publication id of a copy, the keys that order and match copies, and the role's kept lane, `notifications.envoy.kept.role.<role>`, stay in the form without the project.
+
 A publish to a role through the API resolves the role's holder, waits for the stream to store the
 forward to it, and answers `200` naming the holder and its `holder_state`. If no live session
 holds the role and no daemon takes a handoff, the listener can keep an eligible message for one
 hour. It answers `202` with `kept: true`, `kept_reason` and `kept_until`, the end of that hour in
 Unix milliseconds. The reason is `unclaimed` when nothing claims the role, or when the listener cannot confirm that the caller may see the claim. Otherwise, if the claim's holder is not `live`, the reason is `holder_lapsed`, and the answer also names the holder, its
 `holder_state` ([The session list](#the-session-list)) and its `last_seen` where it is known. That claim stands: the publish forwards nothing to the holder and does not release the claim, so a holder that is `unresponsive` keeps
-its role. The next session to hold the role live before `kept_until` is handed each kept message
+its role. Nothing is kept for a role that nobody holds and whose name is longer than 255 bytes, its
+project not counted, because no session can claim it: the publish is answered `404` with the reason
+`unclaimed`. The next session to hold the role live before `kept_until` is handed each kept message
 once, in the order the messages were kept, and that can be the same holder when it answers
 again. If no session takes a message by then, the listener drops it and sends the sender's
 session a dead letter, when the publish named that session as one subject token, the listener did not find it holding the role before the hour ended, and Dispatch does not answer for the copy.
@@ -1761,7 +1769,8 @@ Shared listeners alone create and reconcile `ENVOY_NOTIFICATIONS` in a deploymen
 One with `ENVOY_STREAMS_OPERATOR_MADE=1` does neither and runs no keeper.
 Set `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES` alike on every shared listener.
 A start never writes fewer copies or a smaller limit than it found.
-But JetStream's stream update has no compare-and-swap: a concurrent start can write back old subjects, copies, limit, retention or metadata it read before another start's update.
+A start, a keeper pass and the switch to interest retention each read the stream again right before they write it.
+But JetStream's stream update has no compare-and-swap: a start can still write back old subjects, copies, limit, retention or metadata when another start's update comes between that read and its write.
 
 Any other shared listener runs a keeper that reads the stream every 30 seconds and puts back copies below its `ENVOY_NATS_REPLICAS`, a limit below its
 `ENVOY_STREAM_MAX_BYTES` or none (when set), a consumer cap below the 24000 its binary carries, a
@@ -1821,10 +1830,12 @@ subject arrives before a durable covers it.
 Dispatch and edge listeners do not reconcile the notification stream.
 
 The listener keeps the JetStream fast-batch setting (`allow_batched`) of `ENVOY_NOTIFICATIONS` as
-the stream holds it, and keeps atomic batches (`allow_atomic`) off. A start, a keeper pass and the
-switch to interest retention set no value of their own, and a listener of a lower stream
-generation, whose writes would drop it, leaves the stream as it is. A server that knows no fast
-batch reports no such setting, and the listener's writes carry none.
+it reads it right before each write, and keeps atomic batches (`allow_atomic`) off. A start, a
+keeper pass and the switch to interest retention set no value of their own, so a setting that is
+turned on while a start waits for the stream's leader stays on; one that changes between that read
+and the write can still be undone. A listener of a lower stream generation, whose writes would drop
+the setting, leaves the stream as it is. A server that knows no fast batch reports no such setting,
+and the listener's writes carry none.
 
 The consumer cap is the one of these the binary carries rather than reads from a setting: 24000,
 the most session consumers the stream holds at once. What keeps the count under it is not the cap

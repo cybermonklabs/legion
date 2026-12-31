@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"fmt"
+	"io/fs"
 	"slices"
 	"strings"
 	"time"
@@ -126,6 +127,10 @@ func (p *Pool) SetTurnLimitsForTest(limits TurnLimits) {
 	p.turns.limits = limits
 }
 
+// OwnerTryStatement is the statement by which a write in its turn (Pool.BeginInTurn) tries the locks
+// of owners. It answers one row for each lock that it took.
+const OwnerTryStatement = ownersTryLock
+
 // WritersInMemoryForTest is how many writers of p wait for their turn with no connection.
 func (p *Pool) WritersInMemoryForTest() int {
 	_, inMemory := p.WritersWaitingForTest()
@@ -192,7 +197,7 @@ func WithRequestViewerObserverForTest(ctx context.Context, observe func(context.
 const requestViewerStateSQL = `select current_user::text, coalesce(string_to_array(nullif(current_setting('dispatch.viewer_sees', true), ''), ','), '{}'::text[]), coalesce(dispatch_viewer_person(), ''), ` +
 	`coalesce(dispatch_viewer_session(), ''), coalesce(dispatch_viewer_project(), ''), dispatch_viewer_open()`
 
-var observerStatements = []string{requestViewerStateSQL}
+func observerStatements() []string { return []string{requestViewerStateSQL} }
 
 func requestViewerObserverOf(ctx context.Context) func(context.Context, RequestViewerStateForTest) {
 	observe, _ := ctx.Value(requestViewerObserverKey{}).(func(context.Context, RequestViewerStateForTest))
@@ -207,31 +212,33 @@ func scanRequestViewerState(row pgx.Row, sql string) (RequestViewerStateForTest,
 	return state, nil
 }
 
-func observeRequestViewer(ctx context.Context, q Queryer, sql string) error {
+func observeRequestViewer(ctx context.Context, tx pgx.Tx, sql string) (pgx.Tx, error) {
 	observe := requestViewerObserverOf(ctx)
 	if observe == nil {
-		return nil
+		return tx, nil
 	}
-	state, err := scanRequestViewerState(q.QueryRow(ctx, requestViewerStateSQL), sql)
+	state, err := scanRequestViewerState(tx.QueryRow(ctx, requestViewerStateSQL), sql)
 	if err != nil {
-		return err
+		RollbackDetached(ctx, tx)
+		return nil, err
 	}
 	observe(ctx, state)
-	return nil
+	return tx, nil
 }
 
-func observeViewedBatch(ctx context.Context, sql string) ([]*pgx.QueuedQuery, func(pgx.BatchResults) error) {
+func observeViewedBatch(ctx context.Context, sql string) ([]*pgx.QueuedQuery, func(pgx.BatchResults) (pgx.BatchResults, error)) {
 	observe := requestViewerObserverOf(ctx)
 	if observe == nil {
-		return nil, func(pgx.BatchResults) error { return nil }
+		return nil, func(results pgx.BatchResults) (pgx.BatchResults, error) { return results, nil }
 	}
-	return []*pgx.QueuedQuery{{SQL: requestViewerStateSQL}}, func(results pgx.BatchResults) error {
+	return []*pgx.QueuedQuery{{SQL: requestViewerStateSQL}}, func(results pgx.BatchResults) (pgx.BatchResults, error) {
 		state, err := scanRequestViewerState(results.QueryRow(), sql)
 		if err != nil {
-			return err
+			_ = results.Close()
+			return nil, err
 		}
 		observe(ctx, state)
-		return nil
+		return results, nil
 	}
 }
 
@@ -252,8 +259,13 @@ func SessionUseStatementsForTest() (limit, known, record string) {
 }
 
 type openHooks struct {
-	budget *int
-	idle   *time.Duration
+	budget          *int
+	idle            *time.Duration
+	largeTableBytes *int64
+	extraMigrations fs.FS
+	retired         []string
+	scaled          *PoolLimits
+	store           storeHooks
 }
 
 // WithPoolBudget holds each pool to its size in ScaledPoolSizes of budget.
@@ -267,21 +279,33 @@ func WithMaxConnIdleTime(idle time.Duration) OpenOption {
 	return func(options *openOptions) { options.hooks.idle = &idle }
 }
 
-func (h openHooks) sizes(sizes effectivePoolSizes) (effectivePoolSizes, error) {
+func (h *openHooks) check(failed error) error {
+	if failed != nil {
+		return failed
+	}
 	if h.budget != nil {
 		scaled, err := ScaledPoolSizes(*h.budget)
 		if err != nil {
-			return effectivePoolSizes{}, err
+			return err
 		}
-		sizes = sizes.within(scaled)
+		h.scaled = &scaled
 	}
 	if h.idle != nil && *h.idle <= 0 {
-		return effectivePoolSizes{}, fmt.Errorf("max connection idle time %v (expected a positive Go duration)", *h.idle)
+		return fmt.Errorf("max connection idle time %v (expected a positive Go duration)", *h.idle)
 	}
-	return sizes, nil
+	var err error
+	h.store, err = h.loadStoreHooks()
+	return err
 }
 
-func (h openHooks) configure(config *pgxpool.Config) {
+func (h *openHooks) sizes(sizes effectivePoolSizes) effectivePoolSizes {
+	if h.scaled == nil {
+		return sizes
+	}
+	return sizes.within(*h.scaled)
+}
+
+func (h *openHooks) configure(config *pgxpool.Config) {
 	if h.idle != nil {
 		config.MaxConnIdleTime = *h.idle
 		config.HealthCheckPeriod = max(*h.idle/5, time.Second)

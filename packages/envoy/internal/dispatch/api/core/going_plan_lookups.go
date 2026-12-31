@@ -45,6 +45,7 @@ type PlanHolder struct {
 type PlanClaim struct {
 	issue  string
 	holder model.IssueClaim
+	viewer model.Viewer
 }
 
 type PlanClaimsUnjudged struct {
@@ -142,7 +143,7 @@ func (b *PlanBackend) Authorize(ctx context.Context, change agentwire.PlanChange
 			err := b.claimPermitted(ctx, issue, args.Release)
 			if errors.Is(err, ErrHolderUnjudged) && b.Holders != nil {
 				if !slices.ContainsFunc(b.Unjudged, func(claim PlanClaim) bool { return claim.issue == issue.Key }) {
-					b.Unjudged = append(b.Unjudged, PlanClaim{issue: issue.Key, holder: *issue.Claim})
+					b.Unjudged = append(b.Unjudged, PlanClaim{issue: issue.Key, holder: *issue.Claim, viewer: b.viewer})
 				}
 				return nil
 			}
@@ -216,7 +217,7 @@ func (b *PlanBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 	err := ClaimBlockedBy(issue.Claim, b.writer.Actor, rule, judge, time.Now())
 	if errors.Is(err, ErrHolderUnjudged) {
 		if b.Holders == nil {
-			judge.Live, err = b.server.FetchHolderLiveness(ctx, *issue.Claim)
+			judge.Live, err = b.server.FetchHolderLiveness(ctx, b.Q, *issue.Claim, b.viewer)
 		} else if held, read := b.Holders[issue.Key]; read && sameHolder(held.judged.Holder, issue.Claim) {
 			judge, err = held.judged, held.err
 		}
@@ -226,7 +227,7 @@ func (b *PlanBackend) claimPermitted(ctx context.Context, issue model.Issue, rel
 	}
 	var conflict *claimConflict
 	if errors.As(err, &conflict) {
-		return goingplan.Refusal{Reason: "the issue's claim is held by someone else"}
+		return goingplan.Refusal{Reason: heldByAnotherWords}
 	}
 	return err
 }

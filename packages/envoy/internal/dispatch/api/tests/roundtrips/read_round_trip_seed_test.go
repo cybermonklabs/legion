@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -419,7 +420,7 @@ func requireAnchoredRoundTripAsk(t *testing.T, created *httptest.ResponseRecorde
 
 func seedRoundTripOmissionReplies(t *testing.T, database *store.Store, ids [3]string, anchor, unpinned *model.Anchor) {
 	t.Helper()
-	tag, err := database.Pool.Exec(t.Context(), `
+	tag := facts.ExecItems(t, database.Pool, `
 		with replies as (
 			update comments
 			set anchor = case id when $1 then $4::jsonb when $2 then $5::jsonb else anchor end,
@@ -432,9 +433,6 @@ func seedRoundTripOmissionReplies(t *testing.T, database *store.Store, ids [3]st
 		from replies r
 		where e.type = 'comment.created' and e.payload->>'id' = r.id::text
 	`, ids[0], ids[1], ids[2], anchor, unpinned)
-	if err != nil {
-		t.Fatalf("seed comment omission inputs: %v", err)
-	}
 	apitest.RequireSeedCount(t, "comment omission input events", int(tag.RowsAffected()), len(ids))
 }
 

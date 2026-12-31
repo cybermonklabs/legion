@@ -440,6 +440,7 @@ func TestARoleClaimGivesAReturnedMembersAgentItsMailAgain(t *testing.T) {
 	r.storeEvent(t, privEvent)
 	public, _ := r.storeEvent(t, infraEvent)
 	requireMarkerFirst(t, id+" after Dispatch's no", stand, public)
+	r.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's message, after Dispatch's no")
 
 	r.dispatch.SetRow("PRIV", projectaccesstest.Row{Visibility: "private", Owner: mailPerson})
 	r.at(t, r.clock.Now().Add(projectaccess.CacheTTL))

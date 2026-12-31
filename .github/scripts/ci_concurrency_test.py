@@ -814,5 +814,33 @@ class MutationTest(unittest.TestCase):
         })
 
 
+class QueueHopTest(unittest.TestCase):
+    """A ready pull request's ci run waits for a GitHub-hosted runner once when ci needs no planning job."""
+
+    REPOSITORY = "cybermonklabs/legion"
+
+    def context(self, head, author, *, event="pull_request", draft=False, selection=None):
+        pull_request = {"draft": draft, "head": {"repo": {"full_name": head}}, "user": {"login": author}}
+        return {"github": {"event_name": event, "repository": self.REPOSITORY, "event": {"pull_request": pull_request}},
+                "inputs": {"selection": selection} if selection else {}}
+
+    def test_a_pull_request_from_this_repository_starts_ci_with_the_run(self):
+        jobs = load("ci.yaml")["jobs"]
+        prepare, ci = jobs["prepare-packages"], jobs["ci"]
+        self.assertEqual(["prepare-packages", "package-part"], ci["needs"])
+        # (context, prepare-packages runs, ci runs all required tests itself)
+        cases = {
+            "a branch of this repository": (self.context(self.REPOSITORY, "agent"), False, True),
+            "a fork": (self.context("someone/legion", "someone"), True, False),
+            "Dependabot, which gets no build service secret": (self.context(self.REPOSITORY, "dependabot[bot]"), True, False),
+            "Full CI's larger tests": (self.context(self.REPOSITORY, "agent", selection="larger"), False, False),
+            "a merge bot staging push": (self.context(self.REPOSITORY, "agent", event="push"), False, False),
+        }
+        for name, (context, planned, one_job) in cases.items():
+            with self.subTest(name):
+                self.assertEqual(planned, truthy(Expression(prepare["if"], context).evaluate()))
+                self.assertIs(one_job, interpolate(ci["env"].get("LEGION_ONE_JOB"), context))
+
+
 if __name__ == "__main__":
     unittest.main()

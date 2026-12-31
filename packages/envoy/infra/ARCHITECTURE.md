@@ -30,6 +30,14 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   Programs of other repositories call it, so it takes a Kubernetes client and needs no more than `get`.
   The legacy-subjects gate is a shell script, so it repeats the rules for `auth.conf`, for its ConfigMap's name and for the servers that the StatefulSet declares, in `packages/envoy/scripts/lib/hub-file.sh`: change the two together.
 
+- `accountgate` compares a hub's accounts in a deploy, with Envoy's `natsproof` and `natscensus`.
+  Its two halves share no access: the deploy reads and writes Kubernetes objects and reaches no server, and the Job reads the servers' monitoring ports, may only `get` and signs in nowhere.
+  The Job judges only a complete reading of the hub and else reads again, because each state of a server that it takes for complete by mistake fails a right deploy or passes a wrong hub.
+  `natscensus.ReadMonitoredAccounts` says whether a server answered and was ready, `natsproof` whether each declared server and no other answered, from one start and with the hub's file, and `accountgate` what the StatefulSet has to show beside them.
+  The Job prints a digest and the deploy writes the proof, so an account that can start pods with the Job's identity can write no proof.
+  The Job finds the servers by the Endpoints of a Service and not by the pods, because its identity holds no right on pods.
+  It reads no EndpointSlices, though Kubernetes deprecates Endpoints for them: their names are generated, so a Role could not name the ones of one Service.
+
 - From a clustered hub's first file with accounts on, a server takes a new file only by a restart.
   A server that takes an account in at a reload does not learn what clients on the other servers follow in it, and a message that no store keeps then gets lost.
   So nobody changes a file that a server may still start with: each text of `auth.conf` has an immutable ConfigMap of its own, and `nats.conf` stands in the pod template beside its name.
@@ -59,6 +67,13 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
 - A component asks the Kubernetes API itself, beside its Pulumi provider, only where a change could stop what runs in the cluster and none of its inputs shows it.
   It asks in a preview too, once the preview knows the kubeconfig, needs no more than `get`, and refuses before it changes anything, also where it cannot read.
   `gcp:ClusteredNatsHub` does so through `internal/kubeclient` and `hubfile` while `dropSharedAuthConf` is set, because a server that lacks the new pod template still starts with the text that the setting takes away.
+
+- A kubeconfig that `gcp:Dispatch` renders, or that `gcp:ClusteredNatsHub` renders from `gkeCluster`, reaches the component's Kubernetes provider plain (`pulumi.Unsecret`), also where the CA certificate came as a secret.
+  A preview's event log writes a secret provider input as `[secret]`, so a reader of the log, such as a check that names the cluster that a refused Kubernetes write goes to, can read only a plain kubeconfig.
+  A rendered kubeconfig holds no credential: it holds the cluster's endpoint, CA certificate and name, and its user runs `gke-gcloud-auth-plugin`.
+  Dispatch's CA certificate comes secret because the Google provider marks the cluster's whole `masterAuth` secret for the client key in it, which no rendered kubeconfig takes.
+  The hub checks each `gkeCluster` value before it renders, so no value adds a line to the kubeconfig or brings a private key into it.
+  A kubeconfig that a caller writes can hold a token, a password or a client key, so it reaches the provider as a secret, however the caller gave it.
 
 - The calls a `seed` store mode makes determine the secret-store permissions an operator must grant.
 
@@ -102,6 +117,14 @@ The Go module `github.com/sjawhar/envoy/infra` deploys [Envoy and Dispatch](../A
   `barrier-read` also refuses where the hub's own `auth.conf` sets a lower level, since a server that restarts would take that one.
   Except in a hold that is `held`, it also refuses while an old client is left.
   A render or a roll of the login service's Deployment proves no server's level, so the static rules and roll checks remain prerequisites only.
+
+- The provider's account gate compares after the hub's StatefulSet is written, and the hub component takes the proofs away before that write, by a resource hook.
+  A resource before the StatefulSet could not do it: it would run in each update, also in one that changes no server, and the proof would be gone with nothing to compare.
+  The hook does not run where Pulumi writes nothing, and its failure stops the write.
+  The gate's state is the StatefulSet's UID and generation at the last pass, not a hash of the template, because a template that comes back after another one is a new generation, and a server can still run what was between.
+  The Job that makes the stores shows by an annotation of its pod template what it was told to make, which cannot change in place, so the gate needs no record of its own to know that this work was done.
+  Its state holds the Job of the last pass all the same: a deploy that was killed before it replaced that Job leaves the one of before, which has succeeded, and the way back to it is a change.
+  A roll that a setting holds passes without a comparison, since a deploy that failed there could not bring the change that ends the hold; the absent proof keeps the stores closed.
 
 - The census reads writer holds through the broker, not its database.
   The broker admits a listed Google hold reader only on the literal hold-row GET and answers a verified row with the database clock from its transaction.

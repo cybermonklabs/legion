@@ -689,6 +689,11 @@ func scopedReadInventory() []scopedRead {
 				return "/api/v2/issues/" + f.target + "/references?relation=linked_from&limit=200"
 			},
 			texts: []scopedTextAt{{path: "items[].node"}}, expect: mentioning, etag: true},
+		{route: "/api/v2/issues/{key}/references", form: "three lists", kinds: every(),
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/issues/" + f.target + "/references?relation=members,links,linked_from&limit=200"
+			},
+			texts: []scopedTextAt{{path: "items[].node"}}, expect: mentioning, etag: true},
 
 		{route: "/api/v1/people/{login}/nodes", kinds: comment, target: fixed("/api/v1/people/alice/nodes"),
 			texts: []scopedTextAt{{path: "rows[]"}}, expect: scopedNames("cS", "cD2", "cD3")},
@@ -996,7 +1001,7 @@ func seedScopedReads(t *testing.T, handler http.Handler, database *store.Store) 
 
 	onProject := func(name, kind, collection, login string, input map[string]any) {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+f.project+"/"+collection, input, login)
+		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+f.project+"/"+collection, input, login)
 		if response.Code != http.StatusCreated {
 			t.Fatalf("write %s on the project document: status=%d body=%s", name, response.Code, response.Body.String())
 		}

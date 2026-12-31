@@ -145,8 +145,9 @@ func messageRetryProvenance(ctx context.Context, tx pgx.Tx, message model.Messag
 		var event *int64
 		var seq int64
 		err := tx.QueryRow(ctx, `select dedupe_id, event_id, coalesce(event_seq, 0)
-			from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1 and dedupe_id like $2 || '%'`,
-			message.ID, core.TaskFixFindingIntentPrefix).Scan(&key, &event, &seq)
+			from delivery_intents where post_kind = 'message' and post_id = $1 and attempt = 1
+				and (starts_with(dedupe_id, $2) or starts_with(dedupe_id, $3))`,
+			message.ID, core.TaskFixFindingIntentPrefix, core.CheckDefectNoticeKeyPrefix).Scan(&key, &event, &seq)
 		if !errors.Is(err, pgx.ErrNoRows) {
 			return key, event, seq, err
 		}
@@ -662,7 +663,7 @@ func messageDeliveryReceipt(
 func (s *Server) storedSessionTitle(ctx context.Context, sessionID string) string {
 	titles, err := delivery.ResolveSessionTitles(ctx, s.Deps.Store.Pool, []string{sessionID})
 	if err != nil {
-		slog.Warn("dispatch: read the title of the session a role publish reached; its attempt names none",
+		slog.Warn("dispatch: read the stored title of a delivery's session; its delivery line names none",
 			"session", sessionID, "error", err)
 		return ""
 	}

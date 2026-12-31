@@ -21,9 +21,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A session with no readable conversation answers an empty page.",
 		Handler:  (&Server{Server: s}).listAgentMessagesV2,
 		Resource: "messages", Kind: core.KindCollectionForAPI, Key: "{id}",
-		Query:       agentMessagesV2Query{},
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[agentMessageV2]{}},
-		Refusals:    core.ListRefusals(apicode.Refusal{Condition: apicode.SessionIDBlank, Code: apicode.MessageInput}),
-		RefusalForm: core.RefusalProblem,
+		Query:    agentMessagesV2Query{},
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[agentMessageV2]{}},
+		Refusals: core.ListRefusals(apicode.Refusal{Condition: apicode.SessionIDBlank, Code: apicode.MessageInput}),
 	}
 })

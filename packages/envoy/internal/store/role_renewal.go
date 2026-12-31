@@ -353,12 +353,21 @@ func (r *Registry) releaseRefusedRoleClaimsByScan(ctx context.Context, sessionID
 // them once it refused that registration (ReleaseUnrenewedRoleClaims). The row it takes the roles
 // from is the leader's too, since a claim that another listener stored a moment ago can be in neither
 // of this registry's copies, and one it leaves out is not released. A row that is missing there, or
-// that this build cannot decode, it takes from its copy. It answers those it read beside an error.
+// that this build cannot decode, it takes from its copy. It answers those it read beside an error,
+// and a role whose rule could not be read is an error too, since the caller could otherwise take its
+// claim for one that the session may keep.
 func (r *Registry) RefusedRoleClaims(ctx context.Context, sessionID string, holds RoleRule) (map[string]RoleClaim, error) {
 	if holds == nil {
 		return nil, nil
 	}
 	var failures []error
+	rule := RoleRule(func(role string) (bool, error) {
+		held, err := holds(role)
+		if err != nil {
+			failures = append(failures, fmt.Errorf("judge whether session %s may hold role %s: %w", sessionID, DiagnosticName(role), err))
+		}
+		return held, err
+	})
 	row, _, err := r.FromLeader(ctx, sessionID)
 	if err != nil {
 		row, _ = r.Cached(sessionID)
@@ -369,7 +378,7 @@ func (r *Registry) RefusedRoleClaims(ctx context.Context, sessionID string, hold
 	roles, viewErr := r.weighedRoles(sessionID, row.Topics)
 	claims := map[string]RoleClaim{}
 	for _, role := range roles {
-		if !holds.refuses(role) {
+		if !rule.refuses(role) {
 			continue
 		}
 		claim, err := r.RoleClaimFromLeader(ctx, role)
@@ -380,7 +389,7 @@ func (r *Registry) RefusedRoleClaims(ctx context.Context, sessionID string, hold
 		}
 	}
 	if viewErr != nil {
-		scanned, err := r.scanRefusedRoleClaims(ctx, sessionID, holds)
+		scanned, err := r.scanRefusedRoleClaims(ctx, sessionID, rule)
 		failures = append(failures, err)
 		for _, found := range scanned {
 			claims[found.Role] = found.Claim

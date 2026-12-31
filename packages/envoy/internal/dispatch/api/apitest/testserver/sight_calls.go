@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 )
@@ -177,6 +178,8 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 		return []string{url.Values{"kind": {"artifact"}, "id": {of.Document}}.Encode(), url.Values{"kind": {"ask"}, "id": {of.Ask}}.Encode()}
 	case strings.HasSuffix(pattern, "/reference-targets"):
 		return []string{url.Values{"ref": {"dispatch://" + of.Issue, "dispatch://" + of.Issue + "/comment/" + of.Comment}}.Encode()}
+	case pattern == "/api/v2/issues/{key}/nodes":
+		return []string{"state=" + graphstore.StateProposed}
 	case strings.HasSuffix(pattern, "/block-links"):
 		document := "dispatch://" + of.Key + "/artifact/" + f.Lookup(`select slug from artifacts where id::text = $1`, of.Document)
 		return []string{url.Values{"from": {document}, "to": {"dispatch://" + of.Issue + "/spec"}}.Encode()}
@@ -192,7 +195,8 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 			session = f.HiddenSession
 		}
 		return []string{"id=" + session}
-	case strings.HasSuffix(pattern, "/projects/{key}/results"):
+	case strings.HasSuffix(pattern, "/projects/{key}/results"), strings.HasSuffix(pattern, "/spec-check-run-reads"),
+		strings.HasSuffix(pattern, "/spec-check-results") && route.Method == http.MethodGet:
 		return []string{"commit=" + apitest.HeadCommit}
 	case strings.HasSuffix(pattern, "/projects/{key}/related"):
 		return []string{url.Values{"title": {f.Lookup(`select name from projects where key = $1`, of.Key) + " work"}, "text": {"A passage."}}.Encode()}

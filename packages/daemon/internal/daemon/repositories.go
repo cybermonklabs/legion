@@ -1423,6 +1423,22 @@ func (w *workflowRuntime) issueLaunchRepository(ctx context.Context, key string)
 	return w.repositoryOf(ctx, key, true)
 }
 
+// currentRepository is GitHub's name for repo where repo is a configured rename's old name and the rename pass's own
+// reading confirms the move, and the zero Repository otherwise. An issue's record holds the old name while the runtime
+// keeps the issue's checkout under it, and a task's placement holds it while Dispatch still names it; the launch works
+// that name and its telemetry names this one.
+func (w *workflowRuntime) currentRepository(ctx context.Context, repo ghrepo.Repository) ghrepo.Repository {
+	to, moved := w.renames().MovedTo(repo)
+	if !moved {
+		return ghrepo.Repository{}
+	}
+	current, left := w.renameTransfer(ctx, ghrepo.Rename{From: repo, To: to})
+	if left != "" {
+		return ghrepo.Repository{}
+	}
+	return current
+}
+
 func (w *workflowRuntime) issueRepository(ctx context.Context, key string) (ghrepo.Repository, string, error) {
 	read, err := w.repositoryOf(ctx, key, false)
 	if err != nil {
@@ -1455,6 +1471,7 @@ func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch b
 		}
 		w.workLaunched(ctx, repo)
 	}
+	read.Current = w.currentRepository(ctx, repo)
 	if issue.RepoCorrection != nil {
 		read.Corrected = &RepositoryCorrection{RepositoryCorrection: *issue.RepoCorrection}
 		for _, pull := range left {

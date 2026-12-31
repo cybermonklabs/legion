@@ -479,7 +479,7 @@
     "content_type": "application/json",
     "headers": {
       "Link": [
-        "\u003c/api/v2\u003e; rel=\"successor-version\""
+        "\u003c/api/v2/projects/ACME/spec-check-results\u003e; rel=\"successor-version\""
       ]
     },
     "body": "{\"code\":\"CHECK_RUN_NOT_SHOWN\",\"error\":\"GitHub refuses Dispatch the read of check run 97 of example-org/example-repo, as it refuses a check run the App cannot see or that does not exist, so this token's run is not proven: the result is refused, and a write again is refused the same\"}\n"
@@ -502,7 +502,7 @@
         "\u003c/api/v2/issues/NOPE-1\u003e; rel=\"successor-version\""
       ]
     },
-    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
+    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results, POST /api/v2/projects/{key}/spec-check-results) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
   },
   "v1/spec-form": {
     "status": 409,
@@ -789,7 +789,7 @@
     "status": 403,
     "content_type": "application/json",
     "headers": {},
-    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
+    "body": "{\"code\":\"RESULTS_ONLY_TOKEN\",\"error\":\"this request's credential is a results token, which may call only the routes Dispatch's results list names (POST /api/v1/projects/{key}/results, POST /api/v2/projects/{key}/spec-check-results) and the caller-introspection routes (POST /api/v2/me/capability-checks, GET /api/v2/me/invocations/{id}, GET /api/v2/openapi): nothing ran\"}\n"
   },
   "v2/infra979/settings-scope-required": {
     "status": 403,

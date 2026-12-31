@@ -54,7 +54,7 @@ func requireBM25ReadRejectsPrivate(t *testing.T, f testserver.ProjectAccessFixtu
 	parameters := authorOnItsPath(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: text, Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}), path, "alice")
 	statement := core.SearchStatementsBm25ReadForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))[path]
 	if rankedTitle {
-		statement = rankedTitleScansAlone(t, statement, parameters)
+		statement = rankedTitleScansAlone(t, statement, parameters, "issue", "document")
 	}
 	without := bm25ReadWithoutOwnerFilter(t, statement)
 	control := bm25ReadAnswerOf(t, ctx, f.Database, without, path, parameters)

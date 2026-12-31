@@ -16,6 +16,7 @@ import type { CredentialPendingResponse } from "../../api/types";
 import { thePageLeftItThere } from "../doc/readers-place";
 import { ADD_SOURCE_PATH } from "../issue/IssueComponentsLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { SendStoppedError } from "../writes/keyed-write";
 import { ARCHITECTURE_SOURCES_HEADING_ID } from "./ArchitectureSourcesSection";
 import { SettingsPage } from "./SettingsPage";
 
@@ -192,6 +193,67 @@ test("while a member's kind is saved every member's list opens and a pick in it 
   } finally {
     saved.resolve();
     cleanup();
+    credentials.mockRestore();
+    for (const spy of Object.values(unrelated)) spy.mockRestore();
+  }
+});
+
+test.each([
+  ["with a kept answer", () => Response.json({ email: MEMBER, member_kind: "restricted" })],
+  [
+    "that it was made",
+    () => Response.json({ code: "KEY_COMMITTED", error: "made" }, { status: 409 }),
+  ],
+] as const)(
+  "a member's kind that somebody changed since shows once a save is answered %s",
+  async (_answered, answer) => {
+    const user = userEvent.setup();
+    const unrelated = stubUnrelatedQueries(true);
+    const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let reads = 0;
+    answerRequests(
+      http.get("/api/v2/members", () => {
+        reads += 1;
+        const items = [{ email: MEMBER, member_kind: "full" }];
+        return Response.json({ items, limit: 100, offset: 0, total: 1 });
+      }),
+      http.put("/api/v2/members/:email", () => answer())
+    );
+    try {
+      renderPage(queryClient);
+      const kind = await screen.findByRole("combobox", { name: `Member kind for ${MEMBER}` });
+      const before = reads;
+      await pickIn(user, () => kind, "Limited member");
+      await waitFor(() => expect(reads).toBeGreaterThan(before));
+      await waitFor(() => expect(queryClient.isFetching()).toBe(0));
+      expect(kind).toHaveTextContent(/^Full member$/);
+      expect(screen.queryByRole("alert")).toBeNull();
+    } finally {
+      cleanup();
+      credentials.mockRestore();
+      for (const spy of Object.values(unrelated)) spy.mockRestore();
+    }
+  }
+);
+
+test("a member's kind that nobody confirmed says so, and what picking it again does", async () => {
+  const user = userEvent.setup();
+  const unrelated = stubUnrelatedQueries(true);
+  const credentials = spyOn(api, "getCredentialPending").mockResolvedValue(null);
+  const save = spyOn(api, "putMember").mockRejectedValue(new SendStoppedError());
+  answerOneMember();
+  try {
+    renderPage();
+    const kind = await screen.findByRole("combobox", { name: `Member kind for ${MEMBER}` });
+    await pickIn(user, () => kind, "Limited member");
+    expect((await screen.findByRole("alert")).textContent).toBe(
+      "Dispatch has not confirmed the member change: it may have been saved. Picking a kind again " +
+        "is a new write, so check first that nobody has made a newer change."
+    );
+  } finally {
+    cleanup();
+    save.mockRestore();
     credentials.mockRestore();
     for (const spy of Object.values(unrelated)) spy.mockRestore();
   }

@@ -171,7 +171,7 @@ func requireWorkflowTreeVariant(t *testing.T, bare, carried *httptest.ResponseRe
 func (w *DriveWorld) storedTextAnswer(t *testing.T, route core.ApiRouteForTest, target string, body any, trees bool) *httptest.ResponseRecorder {
 	t.Helper()
 	var request *http.Request
-	if strings.Contains(route.Pattern, "{session_id}") {
+	if strings.Contains(route.Pattern, "{session_id}") || ReadRowDrives[route.Method+" "+route.Pattern].ProvenSession {
 		request = w.Caller.Presenting(t, route.Method, target, w.Writer, body)
 	} else {
 		request = apitest.NewDispatchRequest(t, route.Method, target, body, apitest.DrivePerson)

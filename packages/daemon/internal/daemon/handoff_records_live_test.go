@@ -676,6 +676,8 @@ func dispatchCLI(root string) string {
 type cliShell struct {
 	t                         *testing.T
 	dir, session, base, token string
+	// bound ends each command; testwait.Context(t) when nil.
+	bound context.Context
 }
 
 func (s cliShell) bun(extra []string, program string, args ...string) (cliOutput, int) {
@@ -693,7 +695,10 @@ func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, i
 	if err := os.MkdirAll(home, 0o700); err != nil {
 		s.t.Fatal(err)
 	}
-	bound := testwait.Context(s.t)
+	bound := s.bound
+	if bound == nil {
+		bound = testwait.Context(s.t)
+	}
 	command := exec.CommandContext(bound, name, args...)
 	command.WaitDelay = time.Second
 	command.Dir = s.dir
@@ -716,7 +721,7 @@ func (s cliShell) run(extra []string, name string, args ...string) (cliOutput, i
 	command.Stdout, command.Stderr = &stdout, &stderr
 	err := command.Run()
 	if bound.Err() != nil {
-		s.t.Fatalf("run %s %s: gave up waiting for it to exit when its bound (testwait.Context) ended: %v", name, strings.Join(args, " "), err)
+		s.t.Fatalf("run %s %s: gave up waiting for it to exit when its bound ended: %v", name, strings.Join(args, " "), err)
 	}
 	code := 0
 	if err != nil {

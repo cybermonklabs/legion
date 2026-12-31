@@ -68,7 +68,7 @@ func requireRecordedVerdict(t *testing.T, rule string, relays *sessionRelays, se
 				rule, mustJSON(t, walked), msg.Subject, sessionID, mustJSON(t, facts))
 		}
 	}
-	live.projected = nil
+	live.projected, live.unnamedRole = nil, false
 	if recorded := relays.expiryVerdict(sessionID, facts); recorded != live {
 		t.Errorf("%s judges the live frame {action %d, reason %q, answered %t} and the recorded facts %s {action %d, reason %q, answered %t}",
 			rule, live.action, live.reason, live.answered, mustJSON(t, facts), recorded.action, recorded.reason, recorded.answered)

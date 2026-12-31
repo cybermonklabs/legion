@@ -875,13 +875,7 @@ func attributionBefore(ctx context.Context, db store.Queryer, repoFull string, n
 	return creditBefore{issue: recordIssue, source: string(sourceNone)}, nil
 }
 
-const ownContextRollbackBound = 2 * time.Second
-
-func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) {
-	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), ownContextRollbackBound)
-	defer cancel()
-	_ = tx.Rollback(rollback)
-}
+func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) { _ = store.RollbackDetached(ctx, tx) }
 
 const headLaidColumns = `head_sha, base_ref, state, issue_key, event_at, checked_at, head_ref, merge_commit_sha, merged_at, attribution_rule, attribution_complete, read_via`
 

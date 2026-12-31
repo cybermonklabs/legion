@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -395,10 +396,10 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		apitest.SeedAskOpenedEvent(t, db, issue.Key, freeAsk)
 		qmInsertVersion(t, db, specID, "# Spec\n\n"+apitest.QuestionBlockText("q1", "Reworded via PATCH?")+"\n"+apitest.QuestionBlockText("qmove", "Moved?"))
 		tag, before = requireFreshTag(t, srv, "alice", "artifact", specID, "before ask moved into block")
-		apitest.SeedExec(t, db, "move ask into block", `update asks set block_artifact_id = $1::uuid, block_id = 'qmove' where id = $2::uuid`, specID, freeAsk)
+		facts.ExecItems(t, db.Pool, `update asks set block_artifact_id = $1::uuid, block_id = 'qmove' where id = $2::uuid`, specID, freeAsk)
 		withMoved := qmIssueMap(specID, issue.Key, "q1", askQ1, "qmove", freeAsk)
 		tag = requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "ask moved into block", http.StatusOK, withMoved, &before, true)
-		apitest.SeedExec(t, db, "move ask out of block", `update asks set block_artifact_id = null, block_id = null where id = $1::uuid`, freeAsk)
+		facts.ExecItems(t, db.Pool, `update asks set block_artifact_id = null, block_id = null where id = $1::uuid`, freeAsk)
 		requireInvalidatedMatchesNoTag(t, srv, "alice", "artifact", specID, tag, "ask moved out of block", http.StatusOK, wantQ1, &withMoved, true)
 
 		qmInsertVersion(t, db, copyDoc, "# Copy\n\n"+apitest.QuestionBlockText("cq1", "First?")+"\n"+apitest.QuestionBlockText("cq2", "Second?"))
@@ -797,7 +798,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		qmInsertVersion(t, db, unbCopyDoc, "# UnbCopy\n\n"+apitest.QuestionBlockText("uc1", "Unb?"))
 		qmSeedBlockAndCopyTuple(t, db, unbCopyDoc, "uc1", "ask", apitest.QmArtifactRefKey(t, db, unbCopyDoc)+"#uc1", unbAsk, true)
 		tagBeforeMove, _ := requireFreshTag(t, srv, "alice", "artifact", unbCopyDoc, "copy before source ask moved off doc")
-		apitest.SeedExec(t, db, "move source ask off doc", `update asks set block_artifact_id = null, block_id = null, issue_key = $1 where id = $2::uuid`, unbIssue.Key, unbAsk)
+		facts.ExecItems(t, db.Pool, `update asks set block_artifact_id = null, block_id = null, issue_key = $1 where id = $2::uuid`, unbIssue.Key, unbAsk)
 		res, _ = srv.poll(t, "alice", "artifact", unbCopyDoc, tagBeforeMove)
 		requireNoETag(res, http.StatusOK, "copy with docless source ask (with prior tag)")
 		ans := apitest.DecodeBody[questionMapAnswer](t, res)
@@ -838,7 +839,7 @@ func TestAQuestionMapPollAnswers304UntilAnInputChanges(t *testing.T) {
 		requireNoETag(res, http.StatusOK, "cross-owner ask comment with old tag")
 		res, _ = srv.poll(t, "alice", "comment", xComment)
 		requireNoETag(res, http.StatusOK, "cross-owner ask comment with no tag")
-		apitest.SeedExec(t, db, "anchor xAsk to XB spec", `update asks set anchor = jsonb_build_object('artifact_id', $1::text, 'mark_id', 'm1') where id = $2::uuid`, issueXB.PrimaryArtifactID, xAsk)
+		facts.ExecItems(t, db.Pool, `update asks set anchor = jsonb_build_object('artifact_id', $1::text, 'mark_id', 'm1') where id = $2::uuid`, issueXB.PrimaryArtifactID, xAsk)
 		res, _ = srv.poll(t, "alice", "comment", xComment, xTagBefore)
 		requireNoETag(res, http.StatusOK, "cross-owner ask comment after anchor on B")
 		bComment := uuid.NewString()
@@ -1470,7 +1471,7 @@ func TestABlockAsksMoveAndVisibilityInvalidateTheMapInEitherOrder(t *testing.T) 
 		requireQuestionMap(t, initialB, qmIssueMap(docB, issue.Key), "B before either commit")
 		var betweenA, betweenB questionMapAnswer
 		txMove := func(ctx context.Context, tx pgx.Tx) error {
-			_, err := tx.Exec(ctx, `update asks set block_artifact_id = $1::uuid where id = $2::uuid`, docB, askID)
+			_, err := facts.TryExecItems(ctx, tx, `update asks set block_artifact_id = $1::uuid where id = $2::uuid`, docB, askID)
 			return err
 		}
 		txReserve := func(ctx context.Context, tx pgx.Tx) error {

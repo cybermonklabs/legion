@@ -12,6 +12,7 @@ case "${DISPATCH_E2E_PROCESSES:-1}" in
     if [ -z "${DISPATCH_E2E_SIGNIN:-}" ] && [ "${DISPATCH_E2E_IDENTITY:-cookie}" != iap ]; then
       : "${DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY:?DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY must give both processes of DISPATCH_E2E_PROCESSES=2 one cookie key}"
     fi
+    : "${DISPATCH_E2E_NATS_URLS:?DISPATCH_E2E_NATS_URLS must name the bus (e2e/harness-bus.ts) on which both processes of DISPATCH_E2E_PROCESSES=2 tell each other of document changes}"
     : "${DISPATCH_E2E_PORT:?DISPATCH_E2E_PORT must name the round-robin proxy (e2e/round-robin-proxy.ts) both processes of DISPATCH_E2E_PROCESSES=2 serve behind}"
     if [ -n "${DISPATCH_E2E_SERVER_URL:-}" ]; then
       echo "run-server.sh: DISPATCH_E2E_SERVER_URL names one server's front door; both processes of DISPATCH_E2E_PROCESSES=2 serve the round-robin proxy's origin" >&2

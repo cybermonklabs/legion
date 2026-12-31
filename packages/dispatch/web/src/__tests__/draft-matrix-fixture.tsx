@@ -38,7 +38,7 @@ import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
 import { writesOf } from "../features/writes/write-store";
-import { SEND_KIND_WORDS, UNKEYED_RETRY_NOTE } from "../features/writes/write-words";
+import { SAME_KEY_CHANGE_NOTE, SEND_KIND_WORDS } from "../features/writes/write-words";
 import { commentDeliveryFields, commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { sameKeyRetryWords } from "./kept-sends-harness";
@@ -52,7 +52,7 @@ export const REFUSAL = new ApiError(400, {
 export const REFUSED_NOTE = "Couldn't send — Dispatch refused the message";
 export const STOPPED_NOTES = {
   comment: `Dispatch has not confirmed your comment: it may have been posted. ${sameKeyRetryWords("posted")}`,
-  edit: `Dispatch has not confirmed your comment: it may have been posted. ${UNKEYED_RETRY_NOTE}`,
+  edit: `Dispatch has not confirmed your comment: it may have been posted. ${SAME_KEY_CHANGE_NOTE}`,
   message: new SendStoppedError().message,
 } as const;
 

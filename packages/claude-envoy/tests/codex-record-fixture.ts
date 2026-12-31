@@ -510,7 +510,8 @@ export function codexConversations() {
           unsubscribeReports.push(reported)
           const at = unsubscribes.findIndex(({ event_id }) => event_id === reported)
           if (at >= 0) unsubscribes.splice(at, 1)
-          return new Response(null, { status: 204 })
+          const key = request.headers.get("Idempotency-Key") ?? ""
+          return new Response(null, { status: 204, headers: { "Idempotency-Key": key } })
         }
         const respond = async (): Promise<Response> =>
           (await dispatch.answer(url, {

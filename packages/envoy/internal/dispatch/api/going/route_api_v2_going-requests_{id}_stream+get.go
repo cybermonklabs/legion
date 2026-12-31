@@ -49,6 +49,5 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		IDs: &core.IdRoute{Reason: "a going request's run id, which the route reads for its own author alone and answers for itself"},
 		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, goingRequestMissingRefusal,
 			{Condition: apicode.GoingStreamsFull, Code: apicode.GoingRunReadersFull}},
-		RefusalForm: core.RefusalProblem,
 	}
 })

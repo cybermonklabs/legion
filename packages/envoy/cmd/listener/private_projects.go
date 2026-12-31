@@ -65,7 +65,7 @@ import (
 // route writes in place of the 403, counted under its cause (registrationRefusals), and which the
 // client retries: the retryable 503 of a release that failed (writeEdgeReleaseRefusal,
 // edge_release_failed or edge_bus_unavailable), private_projects_unknown where the rule could not
-// judge the stored topics for want of a list it may act on (refusedTopics' one error), and, for a
+// judge the session's role claims or its stored topics for want of a list it may act on, and, for a
 // read, a removal, a filter repair or a known-session record write that failed, whatever its cause
 // - a consumer update the listener's grant denied included, which the store's answer would make a
 // 403 the client never retries - registration_repair_failed, 503 with Retry-After: 1
@@ -760,6 +760,13 @@ func (h *privateHold) over(sessionID string) *privateHold {
 		return h
 	}
 	return h.asIssued()
+}
+
+func (p *privateProjects) holdNaming(projects []string) *privateHold {
+	if p == nil {
+		return nil
+	}
+	return &privateHold{allowed: projects, issued: projects, source: p}
 }
 
 func (h *privateHold) refuses(project string) (bool, error) {

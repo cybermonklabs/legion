@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/steprecord"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -298,6 +299,55 @@ var documentedCalls = map[string]documentedCall{
 		refusals:    []string{dispatch.IssueNotFound},
 		routes:      []string{"PUT /api/v2/issues/{key}/role-holder-session-set"},
 	},
+	"PutStep": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			return c.PutStep(ctx, callIssue, callUUID, sampled[report.StepWrite](d, "StepWriteInput"))
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IssueNotFound, dispatch.StepNotFound, steprecord.CodeWriter, steprecord.CodeOtherIssue},
+		routes:      []string{"PUT /api/v2/issues/{key}/steps/{id}"},
+	},
+	"PutStepRating": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			return c.PutStepRating(ctx, callIssue, callUUID, sampled[report.StepRatingWrite](d, "StepRatingInput"))
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IssueNotFound, dispatch.StepNotFound, steprecord.CodeWriter, steprecord.CodeOtherIssue},
+		routes:      []string{"PUT /api/v2/issues/{key}/steps/{id}/rating"},
+	},
+	"PutStepExperiment": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			return c.PutStepExperiment(ctx, callIssue, callUUID, sampled[report.StepExperimentWrite](d, "StepExperimentInput"))
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IssueNotFound, dispatch.StepNotFound, steprecord.CodeWriter, steprecord.CodeOtherIssue},
+		routes:      []string{"PUT /api/v2/issues/{key}/steps/{id}/experiment"},
+	},
+	"PutStepCommits": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			return c.PutStepCommits(ctx, callIssue, callUUID, sampled[report.StepCommitsWrite](d, "StepCommitsInput"))
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IssueNotFound, dispatch.StepNotFound, steprecord.CodeWriter, steprecord.CodeOtherIssue},
+		routes:      []string{"PUT /api/v2/issues/{key}/steps/{id}/commit-set"},
+	},
+	"PutPlan": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			return c.PutPlan(ctx, callIssue, callUUID, sampled[report.PlanWrite](d, "PlanRecordInput"))
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IssueNotFound, steprecord.CodeWriter, steprecord.CodePlanOtherIssue},
+		routes:      []string{"PUT /api/v2/issues/{key}/plans/{id}"},
+	},
+	"PutAttestation": {
+		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
+			return c.PutAttestation(ctx, callIssue, dispatch.AttestationKey{Generation: 1, Task: "build", Attester: "check", Place: 1},
+				sampled[report.AttestationWrite](d, "AttestationInput"))
+		},
+		dropsAnswer: true,
+		refusals:    []string{dispatch.IssueNotFound, steprecord.CodeWriter},
+		routes:      []string{"PUT /api/v2/issues/{key}/attestations/{generation}/{task}/{attester}/{place}"},
+	},
 	"BindReportLaunch": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
 			return c.BindReportLaunch(ctx, callIssue, callUUID, 1, sampled[report.Binding](d, "Binding"))
@@ -566,7 +616,7 @@ const (
 var fieldExceptions = map[exception]map[string][]string{
 	undeclared: {
 		"INFRA-1253 reads it, and no Dispatch answers it yet":           {"ArtifactApprovalWithTrees current_sha256 digest_owed"},
-		"a tester's decision brings it, and no Dispatch answers it yet": {"TaskAttempt checks_not_passed tested_commit"},
+		"a tester's decision brings it, and no Dispatch answers it yet": {"WorkflowAttemptRead checks_not_passed tested_commit"},
 		"the Go type also reads the answer that has it, and the daemon sends none": {
 			"PlanTaskInput dependency_inputs guidance qualified_needs role_prompt text",
 			"TaskImportLaunch ended_at report_write_route role_type scope_ended_at",
@@ -594,14 +644,13 @@ var fieldExceptions = map[exception]map[string][]string{
 			"IssueCloseState close_sequence",
 			"IssueListItemV2 cancelled_close_seq rank_revision",
 			"IssueReadV2 cancelled_close_seq rank_revision",
-			"IssueWorkflowSnapshot attempts checks ci_failures defects failure_rounds issue open opening_github_reference plan_task project pull_requests repository revision tasks",
+			"IssueWorkflowSnapshot checks ci_failures defects failure_rounds issue open opening_github_reference plan_task project pull_requests repository revision tasks",
 			"LaunchEnd binding_id",
 			"OpeningGitHubReference kind",
 			"PlanRecord attempts plan_group production_check_role text_edit_base_version",
 			"PlanTask agent attests block_id child_issue dependency_inputs fixes_defect merges model pull_request qualified_needs repository role text type workspace",
 			"PreparedPullCheckResult prepared_placement_supported pull",
 			"ProjectV2 default_repository",
-			"TaskAttempt check_serial custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run",
 			"TaskCheck ci_case",
 			"TaskDependencyResult attempt evidence repository revision task_key",
 			"TaskNeed task_key",
@@ -609,6 +658,7 @@ var fieldExceptions = map[exception]map[string][]string{
 			"TaskRelease closed_at retired_without_end scope_end_census",
 			"TaskSlot attempt closed_at completed_without_commit delivery_ready dependency_inputs release_id release_required take_repository team_run",
 			"WorkflowAskRead waiting_on",
+			"WorkflowAttemptRead check_serial custody_previous decision fix_check legacy_review_id plan_id plan_version prepared_placement previous_attempt report role_type started_at team_issue team_project team_run",
 			"WorkflowIssueAskRead waiting_on",
 			"WorkflowIssueWaitRead deadline",
 			"WorkflowNotice attempt original_session sequence session source_event_id thread_version",
@@ -674,6 +724,7 @@ var ownStructs = map[string][]string{
 		"unnamed AskResolutionWithTrees",
 		"unnamed AskThread",
 		"unnamed AskV2",
+		"unnamed AttestationInput",
 		"unnamed CommentReadV2",
 		"unnamed CommentReplyInput",
 		"unnamed CreateCommentInput",
@@ -684,25 +735,27 @@ var ownStructs = map[string][]string{
 		"unnamed NoticeCommentInput",
 		"unnamed PageOfScopedEvent",
 		"unnamed PlanRecordInput",
+		"unnamed StepCommitsInput",
+		"unnamed StepExperimentInput",
+		"unnamed StepRatingInput",
+		"unnamed StepWriteInput",
 		"unnamed WorkflowWait",
 	},
 	besideActor: {
 		"dispatch.IssueLink",
 		"dispatch.PlanDocument",
-		"dispatch.PlanTaskCancellation",
-		"dispatch.PlanTaskTransfer",
 		"dispatch.RoleHolder",
 		"dispatch.TaskPlanWrite",
 		"dispatch.WorkflowApprovalBasis",
 		"dispatch.WorkflowApprovalInput",
 		"dispatch.WorkflowAskAnswer",
+		"dispatch.WorkflowAttempt",
 		"dispatch.versionBlockAnswer",
 		"unnamed AskAnswerWithTrees",
 		"unnamed BlockAttributeValue",
 	},
 	exportedUnused: {
 		"dispatch.PlanAttemptSummary",
-		"dispatch.PlanTaskArchive",
 		"dispatch.TaskCapability",
 		"dispatch.TaskGrant",
 		"dispatch.TaskImportPlanTask",
@@ -712,7 +765,6 @@ var ownStructs = map[string][]string{
 		"dispatch.TaskReleaseOpen",
 		"dispatch.TaskTake",
 		"dispatch.WorkflowAdmission",
-		"dispatch.WorkflowAttempt",
 		"dispatch.WorkflowCIFailure",
 		"dispatch.WorkflowCheck",
 		"dispatch.WorkflowCheckSet",

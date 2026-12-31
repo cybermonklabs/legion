@@ -358,6 +358,40 @@ func TestAnOpenedHitOfASearchTheCallerMayNotListIsAnsweredAsNoRecord(t *testing.
 	requireOpenedHits(t, rig.Database, "the hits of alice's search", own, storedOpenedHit{Rank: ownRank, Kind: "issue", ItemID: open.Key})
 }
 
+// TestAPersonalTokenOpensAHitOfItsOwnSearchWhileAProjectIsHiddenFromIt: VAULT is private and
+// alice's, so bob, a full member, may not read it. bob's personal token, whose list names no
+// project, searches over every project. A broker agent of bob is answered for a hit of that search
+// as for a search id no record has, and stores none; the token itself stores its hit.
+func TestAPersonalTokenOpensAHitOfItsOwnSearchWhileAProjectIsHiddenFromIt(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewBrokerTokenRig(t)
+	open := apitest.CreateInteractionIssue(t, rig.Handler, "OPEN", "Ferngallow harbour wall", "Notes on the harbour wall.")
+	apitest.CreateInteractionIssue(t, rig.Handler, "VAULT", "Ferngallow tide tables", "Notes on the tide tables.")
+	apitest.SeedExec(t, rig.Database, "alice and bob, full members",
+		`insert into people (email, member_kind) values ('alice', 'full'), ('bob', 'full') on conflict (email) do update set member_kind = excluded.member_kind`)
+	testserver.MakeProjectPrivate(t, rig.Database, rig.Deps, "VAULT")
+	token := apitest.MintPersonalToken(t, rig.Handler, "bob", "bob's reader", nil).Token
+	bobToken := func(method, target string, body any) *httptest.ResponseRecorder {
+		t.Helper()
+		request := apitest.NewAgentRequest(t, method, target, body, token)
+		if method == http.MethodPost {
+			request.Header.Set(contracts.IdempotencyKeyHeader, uuid.NewString())
+		}
+		return rig.Serve(request)
+	}
+	machine := testserver.NewBrokerCaller(t)
+	answer := apitest.PersonScopedTokenAnswer(machine.Jkt)
+	answer.Person, answer.Session = "bob", "ses_d4d4d4d4d4d4"
+	rig.Broker.Says("a-token-of-bob", answer)
+	bobAgent := holderOf(t, rig, machine, "a-token-of-bob")
+	search, page := searchPageAs(t, rig, bobToken, "/api/v1/search?q=ferngallow")
+	rank := rankOnPage(t, page, "issue", open.Key)
+
+	requireAnsweredAsNoRecord(t, rig, bobAgent, "while VAULT is private, a broker agent of bob on his token's search", search, "issue", open.Key, rank)
+	requireOpenedBy(t, "while VAULT is private, bob's token on its own search", bobToken, search, "issue", open.Key, rank)
+	requireOpenedHits(t, rig.Database, "the hits of bob's token's search", search, storedOpenedHit{Rank: rank, Kind: "issue", ItemID: open.Key})
+}
+
 func TestALimitedMemberOpensAHitOfTheirOwnSearch(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewBrokerTokenRig(t)

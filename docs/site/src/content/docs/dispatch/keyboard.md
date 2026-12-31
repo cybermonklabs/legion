@@ -194,6 +194,24 @@ On the List table, `j` and `k` follow the current sorted, filtered page, skip co
 where the key belongs to that control.
 In an ask's card, the [Ask card](#ask-card) keys are the card's own.
 
+## Priority and status lists
+
+The open list of a priority control, on any page, and of the status on the default issue page. The
+list opens with the current value marked. Nothing is saved before you pick a row.
+
+| Keys | Action |
+| --- | --- |
+| `↓` / `↑` | Next / previous row |
+| `Home` / `End` | First / last row. With `Shift`, `Ctrl`, `Alt` or `Command` they do what they do in any text box. |
+| `0` – `3` | Pick P0–P3, in a priority list. Each row shows its key. A row that your search has hidden is not picked. |
+| `Enter` | Pick the marked row |
+| Any other character | Search the rows |
+| `Escape` or `Tab` | Close the list and keep the value |
+
+On a closed priority or status control, `↓`, `↑` and `Space` open the list, and a letter opens it
+with a search for that letter. A digit on a closed priority control opens the list with that row
+marked, and `Enter` picks it.
+
 ## Conversation tree
 
 These work while the focus is in an issue's conversation tree: the Conversation tab wherever it draws the tree.

@@ -117,6 +117,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -208,8 +210,8 @@ func Open(t testing.TB) *store.Store {
 
 // migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
 // embedded set, runs each of templateSteps on it, in order (migrateTemplate), then builds the
-// search indexes (store.Store.BuildSearchIndexesOn), drops the indexes this release retires
-// (store.Store.RetireIndexesOn) and makes the text_trees partition of this build's display-tree
+// search indexes (store.Store.BuildSearchIndexes), drops the indexes this release retires
+// (store.Store.RetireIndexes) and makes the text_trees partition of this build's display-tree
 // version (partitionTemplate), as a boot does after its migrations on a table this small and once
 // it serves: a build of Open's template. So every clone of it, and every Filled and Built copy,
 // holds the search indexes, no retired index and that partition, and a search and a first store
@@ -220,18 +222,17 @@ func Open(t testing.TB) *store.Store {
 // The migrations, search index builds and retirement run on one clock whose bounds end at the test binary's
 // give-up (testwait.MainGiveUpAt, templateClock). Their lock_timeout and the migration retry budget
 // end there too; transactional statements' and standalone drops' statement_timeout ends testwait.CleanupShare after it
-// (templateBounds, store.Store.MigrateOn). Concurrent builds keep statement_timeout and
-// transaction_timeout at 0 through the runner's existing build path. Each store copy keeps the
-// MainGiveUpAt Deadline throughStore set (WithBuildDeadline) for session-settings restore and holder
-// diagnosis.
+// (templateLocking). Concurrent builds keep statement_timeout and
+// transaction_timeout at 0 through the runner's existing build path. The store's Deadline, for the
+// session-settings restore and the diagnosis of a lock's holders, ends CleanupShare after it too.
 // The partition step ends at the give-up on the same clock.
 // The pool closes before this returns, so the build is left with no connection.
 //
 // With production's discipline, each lock wait ends after 5 s and the run tries again within its
 // three-minute retry budget (pgmigrate.LockTimeoutRetryBudget), whose cut also ends a wait that
 // holds readers. A holder slowed by load can outlast a 5 s wait, and a failed template build fails
-// every Postgres-backed test of the binary. The span to the give-up is read once as the migration
-// begins: a lock wait that starts later ends later by as much. It still ends within the 30 s the
+// every Postgres-backed test of the binary. The span to the give-up is read once, before the store
+// opens: a lock wait that starts later ends later by as much. It still ends within the 30 s the
 // binary keeps past the give-up if it starts within 30 s of the migration starting. A retry pause
 // past the give-up ends at once (templateMigrationClock.Sleep). The runner's first lock on a
 // transactional migration's tables (pgmigrate.FirstLockTimeout) waits at most 2 s an attempt in
@@ -242,19 +243,17 @@ func Open(t testing.TB) *store.Store {
 // any wait does.
 func migrateWithThisTree(databaseURL string) error {
 	end, bounded := testwait.MainGiveUpAt()
-	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
-		lockTimeout, statementTimeout := templateBounds(end, bounded)
-		c := templateClock(end, bounded)
-		if err := migrateTemplate(ctx, database, c, lockTimeout, statementTimeout); err != nil {
+	return throughStoreUnder(databaseURL, templateLocking(end, bounded), func(ctx context.Context, database *store.Store) error {
+		if err := migrateTemplate(ctx, database); err != nil {
 			return err
 		}
-		if _, err := database.BuildSearchIndexesOn(ctx, c, lockTimeout, statementTimeout); err != nil {
+		if _, err := database.BuildSearchIndexes(ctx); err != nil {
 			return fmt.Errorf("build the search indexes on the template: %w", err)
 		}
-		if _, err := database.RetireIndexesOn(ctx, c, lockTimeout, statementTimeout); err != nil {
+		if _, err := database.RetireIndexes(ctx); err != nil {
 			return fmt.Errorf("retire the retired indexes on the template: %w", err)
 		}
-		if err := partitionTemplate(ctx, database, c, end); err != nil {
+		if err := partitionTemplate(ctx, database, templateClock(end, bounded), end); err != nil {
 			return err
 		}
 		if withoutOwableIndexes {
@@ -286,8 +285,7 @@ func partitionTemplate(ctx context.Context, database *store.Store, c clock.Clock
 	return nil
 }
 
-// templateBounds is the lock_timeout and the statement_timeout of a template build whose give-up is
-// end. lock_timeout ends at end (testdb.LockTimeoutUntil), where every other bound of the build
+// templateLocking is the locking of a template build whose give-up is end. lock_timeout ends at end (testdb.LockTimeoutUntil), where every other bound of the build
 // ends. Postgres starts a statement's lock_timeout when its lock wait starts and its
 // statement_timeout when the statement starts, so a statement_timeout at end would end a lock wait
 // there first, as a statement timeout that names no holder. statement_timeout therefore ends
@@ -296,8 +294,16 @@ func partitionTemplate(ctx context.Context, database *store.Store, c clock.Clock
 // CleanupShare after end, and not at pgmigrate.MigrationStatementTimeout's 5 minutes, which can
 // come before end: the store's test targets run under an eternal timeout. Without a deadline
 // (bounded false) both are LockTimeoutUntil's largest.
-func templateBounds(end time.Time, bounded bool) (lockTimeout, statementTimeout time.Duration) {
-	return testdb.LockTimeoutUntil(end, bounded), testdb.LockTimeoutUntil(end.Add(testwait.CleanupShare()), bounded)
+func templateLocking(end time.Time, bounded bool) pgmigrate.Locking {
+	lockTimeout := testdb.LockTimeoutUntil(end, bounded)
+	return pgmigrate.Locking{
+		Clock:             templateClock(end, bounded),
+		Timeout:           lockTimeout,
+		IndexBuildTimeout: lockTimeout,
+		StatementTimeout:  testdb.LockTimeoutUntil(end.Add(testwait.CleanupShare()), bounded),
+		RetryBudget:       lockTimeout,
+		Deadline:          pgmigrate.DeadlineForTest(end.Add(testwait.CleanupShare()), bounded),
+	}
 }
 
 // migrateWith migrates the database databaseURL names with this tree's runner over set, a
@@ -321,13 +327,20 @@ func migrateThen(databaseURL string, migrate func(ctx context.Context, database 
 	})
 }
 
-// migrateTemplate runs this tree's migrations on c, lockTimeout and statementTimeout
-// (store.Store.MigrateOn), and then each of templateSteps, in order (runTemplateSteps).
-func migrateTemplate(ctx context.Context, database *store.Store, c clock.Clock, lockTimeout, statementTimeout time.Duration) error {
-	if err := database.MigrateOn(ctx, c, lockTimeout, statementTimeout); err != nil {
+// migrateTemplate runs this tree's migrations, then each of templateSteps, in order
+// (runTemplateSteps), and loads facts.HandWrittenRows, which the templates of an older schema
+// cannot hold.
+func migrateTemplate(ctx context.Context, database *store.Store) error {
+	if err := database.Migrate(ctx); err != nil {
 		return err
 	}
-	return runTemplateSteps(ctx, database)
+	if err := runTemplateSteps(ctx, database); err != nil {
+		return err
+	}
+	if _, err := database.Pool.Exec(ctx, facts.HandWrittenRows); err != nil {
+		return fmt.Errorf("load the facts of the rows that a test writes by hand: %w", err)
+	}
+	return nil
 }
 
 // runTemplateSteps runs each of templateSteps on database, in order.
@@ -345,16 +358,16 @@ func runTemplateSteps(ctx context.Context, database *store.Store) error {
 // a template's migrate (migrateWithThisTree, migrateWith), and a Filled's Fill, which runs on a
 // second store opened beside this one (fillThroughStore).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
-	// Where the store holds no Deadline, as in every build without testhooks, the runner restores the
-	// session's settings on this context alone, so a context with no end would let a stalled restore
-	// hang the binary and name nothing.
+	return throughStoreUnder(databaseURL, pgmigrate.Locking{Deadline: pgmigrate.DeadlineForTest(testwait.MainGiveUpAt())}, write)
+}
+
+func throughStoreUnder(databaseURL string, locking pgmigrate.Locking, write func(ctx context.Context, database *store.Store) error) error {
 	ctx, cancel := testwait.MainReadingContext()
 	defer cancel()
-	database, err := store.Open(ctx, databaseURL)
+	database, err := store.Open(ctx, databaseURL, store.WithLocking(locking))
 	if err != nil {
 		return fmt.Errorf("open the database: %w", err)
 	}
-	WithBuildDeadline(database)
 	defer database.Pool.Close()
 	return write(ctx, database)
 }
@@ -1053,6 +1066,14 @@ func OpenBuilt(t testing.TB, built Built) *store.Store {
 	}, nil)
 }
 
+// OpenSnapshot clones a prepared template on the test server and drops the writable clone
+// after t ends. The caller selects the template that matches the test's inputs.
+func OpenSnapshot(t testing.TB, template string) *store.Store {
+	t.Helper()
+	ready(t)
+	return clone(t, template, nil)
+}
+
 // openTemplate is what Open, OpenFrom, OpenFilled and OpenBuilt share: it makes sure t can have a
 // database (ready), has maker answer the template of key under t's connect end (testdb.ConnectEnd),
 // failing t where it could not be made, and returns a store on a new database cloned from it,
@@ -1339,7 +1360,9 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 		}
 		// Named once it exists, so Run drops exactly the templates that were made.
 		entry.name = name
-		if err := productionSettings(end, bounded, name, "the template database"); err != nil {
+		if err := productionSettings(name, "the template database", func(statement string) error {
+			return adminExecUntil(end, bounded, statement)
+		}); err != nil {
 			entry.err = err
 			return
 		}
@@ -1377,11 +1400,11 @@ func cloneStatement(name, template string) string {
 	return "create database " + pgx.Identifier{name}.Sanitize() + " template " + pgx.Identifier{template}.Sanitize() + " strategy file_copy"
 }
 
-func productionSettings(end time.Time, bounded bool, name, what string) error {
-	if err := adminExecUntil(end, bounded, testdb.WithoutJIT(name)); err != nil {
+func productionSettings(name, what string, run func(statement string) error) error {
+	if err := run(testdb.WithoutJIT(name)); err != nil {
 		return fmt.Errorf("turn JIT off on %s: %w", what, err)
 	}
-	if err := adminExecUntil(end, bounded, testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout)); err != nil {
+	if err := run(testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout)); err != nil {
 		return fmt.Errorf("give the role its statement_timeout on %s: %w", what, err)
 	}
 	return nil
@@ -1412,13 +1435,10 @@ func createDatabase(t testing.TB, name, template string, timing *cloneTiming) (c
 	if template == emptyTemplate {
 		what = name
 	}
-	if _, err := connection.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
-		return nil, fmt.Errorf("turn JIT off on %s: %w", what, err)
-	}
-	if _, err := connection.Exec(ctx, testdb.WithRoleStatementTimeout(name, store.RoleStatementTimeout)); err != nil {
-		return nil, fmt.Errorf("give the role its statement_timeout on %s: %w", what, err)
-	}
-	return nil, nil
+	return nil, productionSettings(name, what, func(statement string) error {
+		_, err := connection.Exec(ctx, statement)
+		return err
+	})
 }
 
 // adminExecUntil runs one of makeTemplate's statements on the admin pool. Its

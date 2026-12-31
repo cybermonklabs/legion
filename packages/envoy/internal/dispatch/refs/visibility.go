@@ -428,9 +428,7 @@ func visibleStoredRows(kind, address, idsExpr, param string) (with, join, column
 	with = alias + ` as materialized (
 			select jsonb_object_agg(listed.id, jsonb_build_array(listed.stored_state, listed.stored_visibility, listed.seen)) as rows
 			from (
-				select ` + row + `.id, ` + StoredRowOf(row) + `, ` + VisibleKindRow(kind, row, param) + ` as seen
-				from graph_nodes ` + row + `
-				where ` + row + `.kind = '` + StoredKindOf(kind) + `' and ` + row + `.id = any(` + idsExpr + `) and ` + unlikeAbsentRow(kind, row) + `
+				` + unlikeStoredRows(kind, row, param) + ` and ` + row + `.id = any(` + idsExpr + `)
 			) listed
 		)`
 	lookup := `((select ` + alias + `.rows from ` + alias + `) -> ` + address + `)`
@@ -438,17 +436,21 @@ func visibleStoredRows(kind, address, idsExpr, param string) (with, join, column
 	return with, "", columns, `coalesce((` + lookup + ` ->> 2)::boolean, true)`
 }
 
-// StoredComments is what a read outside this package that lists comments adds to its statement to
-// answer the stored state and visibility of each, and to hold each to what the reader may see, from
-// one read of the store for the whole list rather than one for each comment: with, a relation of the
-// statement's `with` list; columns, the state and then the visibility, each null where every reader
-// takes the comment for live and project-visible (StoredStateAndVisibility); and predicate, true of a
-// comment the reader may see (VisibleKind). address is the SQL of the id of the comment in hand,
-// idsExpr the SQL of a text[] of the ids of the list, and param the placeholder VisibilityArg is
-// bound at.
-func StoredComments(address, idsExpr, param string) (with, columns, predicate string) {
-	with, _, columns, predicate = visibleStoredRows("comment", address, idsExpr, param)
-	return with, columns, predicate
+func unlikeStoredRows(kind, alias, param string) string {
+	return `select ` + alias + `.id, ` + StoredRowOf(alias) + `, ` + VisibleKindRow(kind, alias, param) + ` as seen
+				from graph_nodes ` + alias + `
+				where ` + alias + `.kind = '` + StoredKindOf(kind) + `' and ` + unlikeAbsentRow(kind, alias)
+}
+
+// UnlikeComments is what a read outside this package that lists comments by the thousand reads once
+// to answer the stored state and visibility of each, and to hold each to what the reader may see: the
+// SQL of a relation of every comment that is not live or not visible to its project, with its id, its
+// stored_state, its stored_visibility and seen, whether the reader may see it. A comment that the
+// relation leaves out is live and visible to every reader (StoredStateAndVisibility). param is the
+// placeholder VisibilityArg is bound at. The relation has as many rows as the store has such
+// comments, so it costs a short list more than a probe for each comment does.
+func UnlikeComments(param string) string {
+	return unlikeStoredRows("comment", "unlike_node", param)
 }
 
 func unlikeAbsentRow(kind, alias string) string {

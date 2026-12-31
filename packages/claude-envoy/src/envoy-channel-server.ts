@@ -1165,6 +1165,7 @@ interface ChannelSessionOptionsOf<Notification, Title> {
   readonly startSignal?: AbortSignal
   readonly userAgent?: string
   readonly registrationSettleMs?: number
+  readonly savesAtStopMs?: number
   readonly scheduleRetry?: (run: () => void, delayMs: number) => () => void
   readonly writePersistedRole?: typeof writePersistedRole
   readonly stateDirectory: string
@@ -5336,13 +5337,14 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       endTraffic()
       const answersBy = Date.now() + STOP_ANSWERS_WAIT_MS
       const settleBy = Date.now() + shutdownSettleMs
+      const savedBy = Date.now() + (options.savesAtStopMs ?? shutdownSettleMs)
       const closing = Array.from(closingRelays.values(), ({ closed }) => closed)
       const recordsEnded =
         options.hostRecords === undefined
           ? undefined
           : endRecords(
               [...closing, ...writers.map(([, writer]) => writer.idle())],
-              settleBy,
+              savedBy,
               answersBy,
             )
       const deregistered = settledWithin(vars.registryWrites, shutdownSettleMs)

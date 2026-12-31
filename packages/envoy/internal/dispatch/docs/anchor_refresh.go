@@ -370,6 +370,11 @@ func (s *Service) refreshSettledAnchors(ctx context.Context, tx pgx.Tx, artifact
 }
 
 func (s *Service) refreshAnchorsOf(ctx context.Context, tx pgx.Tx, artifactID string, tree *pmdoc.Node, actor model.Actor, decided string, settled, unversioned bool) error {
+	if unversioned {
+		if err := oweDocumentWindows(ctx, tx, artifactID); err != nil {
+			return err
+		}
+	}
 	var surviving []string
 	if settled {
 		surviving = anchorMarkIDs(tree)

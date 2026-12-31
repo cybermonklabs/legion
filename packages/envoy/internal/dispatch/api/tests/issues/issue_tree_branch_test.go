@@ -225,7 +225,8 @@ func TestTreeProjectionsAccess(t *testing.T) {
 	if !hasComment(before.Nodes) {
 		t.Fatal("the common reader did not see the comment before it became private")
 	}
-	apitest.QmSetNodeVisibility(t, f.Rig.Database, "comment", comment.ID, "author", `{"kind":"user","id":"alice"}`)
+	apitest.SeedExec(t, f.Rig.Database, "reserve the comment for its author",
+		`update graph_nodes set visibility = 'author' where kind = 'comment' and id = $1`, comment.ID)
 	after := read(apitest.SightOutsider)
 	control := read("alice")
 	if hasComment(after.Nodes) || !hasComment(control.Nodes) ||

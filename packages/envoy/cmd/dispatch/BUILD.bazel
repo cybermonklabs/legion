@@ -196,6 +196,7 @@ go_library(
         "//packages/envoy/internal/dispatch/api/delivery",
         "//packages/envoy/internal/dispatch/api/documents",
         "//packages/envoy/internal/dispatch/api/going",
+        "//packages/envoy/internal/dispatch/api/indexretirement",
         "//packages/envoy/internal/dispatch/api/issues",
         "//packages/envoy/internal/dispatch/api/platform",
         "//packages/envoy/internal/dispatch/api/search",
@@ -285,6 +286,7 @@ go_library(
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/pglisten",
+        "//packages/envoy/internal/pgmigrate",
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/roles",
@@ -385,8 +387,6 @@ _MERGE_BOT_RUNTIME = dict(
     data = [
         "testdata/merge-bot-runtime/jobs.json",
         ":checkout_builds",
-        "//packages/envoy/cmd/merge-bot-check",
-        "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
         "//packages/envoy/cmd/merge-window",
         "//plugins/pi-dispatch:dispatch_cli_bundle",
     ],
@@ -395,7 +395,6 @@ _MERGE_BOT_RUNTIME = dict(
         "ENVOY_TEST_BINARIES": json.encode([_PLAIN_BINARY]),
         "DISPATCH_MERGE_BOT_RUNTIME_BUILDS": "$(rlocationpath :checkout_builds)",
         "DISPATCH_TEST_CLI": "$(rlocationpath //plugins/pi-dispatch:dispatch_cli_bundle)",
-        "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
         "DISPATCH_MERGE_BOT_RUNTIME_WORKER": "$(rlocationpath //packages/envoy/cmd/merge-window)",
     },
     shared = True,
@@ -406,6 +405,17 @@ _MERGE_BOT_RUNTIME = dict(
     tools = [
         "bun",
         "git",
+    ],
+)
+
+# keep
+_MERGE_BOT_SMALL_RUNTIME = _MERGE_BOT_RUNTIME | dict(
+    size = "small",
+    timeout = "short",
+    deadline = 60,
+    tags = [
+        "cpu:4",
+        "resources:memory:2900",
     ],
 )
 
@@ -699,17 +709,34 @@ _DISPATCH_TEST_PARTS = [
         ),
     ),
     dict(
+        cases = ["TestMergeBotStagingRuntime"],
+        rule = _MERGE_BOT_RUNTIME | dict(
+            name = "dispatch_merge_bot_runtime_test",
+            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_runtime_test.tsv",
+            data = _MERGE_BOT_RUNTIME["data"] + [
+                "//packages/envoy/cmd/merge-bot-check",
+                "//packages/envoy/cmd/merge-bot-check:testdata/staging/synthetic-pass.json",
+            ],
+            env = _MERGE_BOT_RUNTIME["env"] | {
+                "DISPATCH_MERGE_BOT_RUNTIME_CHECKER": "$(rlocationpath //packages/envoy/cmd/merge-bot-check)",
+            },
+        ),
+    ),
+    dict(
+        cases = ["TestMergeBotOneJobLandReadOfAFailedTestOrNoArtifact"],
+        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_one_job_test"),
+    ),
+    dict(
+        cases = ["TestMergeBotOneJobLandReadOfAFailedBuild"],
+        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_one_job_build_test"),
+    ),
+    dict(
         cases = [
-            "TestMergeBotOneJobLandRead",
             "TestMergeGroupCIAndDispatchResultsAreIndependent",
             "TestMergeBotResultsApplyEachCheckToItsBranchRuntime",
             "TestMergeBotResultsReadsRuntime",
-            "TestMergeBotStagingRuntime",
         ],
-        rule = dict(
-            name = "dispatch_merge_bot_runtime_test",
-            case_caps = "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/dispatch_merge_bot_runtime_test.tsv",
-        ) | _MERGE_BOT_RUNTIME,
+        rule = _MERGE_BOT_SMALL_RUNTIME | dict(name = "dispatch_merge_bot_results_test"),
     ),
     dict(
         cases = ["TestMergeBotStagingRuntimeRecoveryOnTheNextPoll"],
@@ -1027,6 +1054,7 @@ go_test(
         "//packages/envoy/dispatchlog",
         "//packages/envoy/dispatchlog/dispatchlogtest",
         "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/live",
         "//packages/envoy/envoybus",
         "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/eventline/eventlinetest",
@@ -1143,10 +1171,12 @@ go_test(
         "//packages/envoy/internal/dispatch/startup",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/advisorystore",
+        "//packages/envoy/internal/dispatch/store/dpopreplay",
         "//packages/envoy/internal/dispatch/store/kepttriggers",
         "//packages/envoy/internal/dispatch/store/peoplestore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/store/storetest/aborttest",
+        "//packages/envoy/internal/dispatch/store/storetest/facts",
         "//packages/envoy/internal/dispatch/store/storetest/hubtest",
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
@@ -1765,15 +1795,15 @@ dispatch_build_test(
             "TestADeadMarkOfTheHeadStaysFailedAfterARollback",
             "TestARollbackToTheReleaseBeforeKeepsEveryItem",
             "TestATakeoverWhileTheReleaseBeforesScannerRunsStoresEachResultOnce",
-            "TestTheLaneRecordsThePreviousBuildThenTheCandidatesStep",
-            "TestThePreviousBuildServesOverTheDatabaseTheCandidatesStepMigrated",
             "TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneBuild",
             "TestTheReleaseBeforeWritesBesideTheHeadAndBothRoutesAnswerTheSource",
-            "TestTwoBuildsKeepThePriorityMembersEqualToTheWalk",
+            "TestTwoBuildsAnswerQuestionsAfterTheNewerStopsAsTheOlderAlone",
+            "TestTwoBuildsServeTheCommandBarAfterTheNewerStopsAsTheOlderAlone",
+            "TestTwoBuildsWriteCommentsAfterTheNewerStopsAsTheOlderAlone",
         ]),
     ),
     inner = ":dispatch_twobuild_inner",
-    services = ["postgres"],
+    services = ["postgres_dispatch_cold_start"],
     shard_count = 24,
     tag = "twobuild",
     tags = [
@@ -1864,7 +1894,7 @@ dispatch_build_test(
         DISPATCH_TWOBUILD_DEDICATED_TESTS = ",".join(_TWOBUILD_LONG_CASES),
     ),
     inner = ":dispatch_twobuild_inner",
-    services = ["postgres"],
+    services = ["postgres_dispatch_cold_start"],
     shard_count = 20,
     tag = "twobuild",
     tags = [

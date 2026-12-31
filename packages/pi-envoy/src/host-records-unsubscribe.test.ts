@@ -83,7 +83,8 @@ function requestingDispatch(listed?: () => Promise<undefined>) {
     if (reported !== undefined) {
       reports.push(reported);
       open.splice(0);
-      return new Response(null, { status: 204 });
+      const key = new Headers(init?.headers).get("Idempotency-Key") ?? "";
+      return new Response(null, { status: 204, headers: { "Idempotency-Key": key } });
     }
     lists.push(session);
     const items = session === RECORDED_SESSION ? [...open] : [];

@@ -127,7 +127,6 @@ go_test(
         "//tools/internal/testcheckout",
         "//tools/models/internal/checker",
         "//tools/models/internal/manifest",
-        "//tools/models/internal/modeltools",
         "//tools/models/internal/report",
         "//tools/models/internal/selection",
         "//tools/models/internal/verdict",

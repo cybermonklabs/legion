@@ -211,11 +211,7 @@ func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step Sear
 		return step, ErrSearchIndexStepBesideVacuum
 	}
 	step.Ran = *ran
-	if s.beforeSearchIndexStepCommit != nil {
-		if err := s.beforeSearchIndexStepCommit(ctx, tx); err != nil {
-			return step, err
-		}
-	}
+	s.beforeStepCommit(ctx, tx)
 	if err := tx.Commit(ctx); err != nil {
 		return step, fmt.Errorf("commit the compaction step of %s: %w", index, err)
 	}

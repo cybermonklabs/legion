@@ -233,6 +233,17 @@ func TestACommandThatRoleInitEndedHoldsNothingWhenTheLookFails(t *testing.T) {
 	if !awaitPath(goes, nil, time.Now().Add(waitBound(t))) {
 		t.Fatal("the command does not run, so this test shows nothing")
 	}
+	r.m.mu.Lock()
+	heldBefore := 0
+	for space := range r.m.spaces {
+		if space.user != nil {
+			heldBefore++
+		}
+	}
+	r.m.mu.Unlock()
+	if heldBefore != 2 {
+		t.Fatalf("the launcher holds %d namespaces before lowering the file limit, want the agent's and the command's", heldBefore)
+	}
 	var files syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &files); err != nil {
 		t.Fatal(err)
@@ -301,6 +312,70 @@ func TestACommandWhoseNamespaceIsNotHeldIsNotForgotten(t *testing.T) {
 	}
 }
 
+// A command beside the agent runs in no namespace of the role, so the look there finds nothing of it. The
+// kernel can hold it for longer than the launcher waits after the kill.
+func TestAMicroVMProvesNoEndWhileACommandBesideTheAgentIsLeft(t *testing.T) {
+	r := newSpaceRig(t)
+	if r == nil {
+		return
+	}
+	ends := filepath.Join(t.TempDir(), "ends")
+	if started := r.start(1, "/bin/sh", "-c", `until [ -e "$1" ]; do sleep 0.05; done`, "sh", ends); !started.OK {
+		t.Fatal(started.Error)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	hold, err := r.m.holdRoleCommand(1, cancel)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gone := make(chan struct{})
+	go func() {
+		defer r.m.releaseRoleCommand(hold)
+		_ = r.m.awaitRoleCommand(ctx, roleCommand{Argv: []string{"beside"}}, func() error { <-gone; return nil }, func() {})
+	}()
+	if err := os.WriteFile(ends, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	exit := testwait.Until(t, "the launcher's word on the end of the agent", func() (shimwire.LauncherExit, bool) {
+		r.m.mu.Lock()
+		defer r.m.mu.Unlock()
+		if r.m.lastExit == nil {
+			return shimwire.LauncherExit{}, false
+		}
+		return *r.m.lastExit, true
+	})
+	if exit.ScopeEnded {
+		t.Errorf("the launcher told %+v while a command of the run was left", exit)
+	}
+	if stopped := r.stop(1); stopped.OK {
+		t.Errorf("a stop was answered %+v while a command of the run was left", stopped)
+	}
+	close(gone)
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool { return r.stop(1).ScopeEnded }) {
+		t.Errorf("the same stop, given again, never got the proof; the log:\n%s", r.log.String())
+	}
+}
+
+// The launcher gets the orphans of a program beside the agent, and at its own end nothing else takes them away.
+func TestAProgramBesideTheAgentWithChildrenEndsWithTheLauncher(t *testing.T) {
+	if !inAnAdopter(t) {
+		return
+	}
+	m, up := agentManager(t), filepath.Join(t.TempDir(), "up")
+	ctx, cancel := context.WithCancel(t.Context())
+	ended := make(chan error, 1)
+	go func() {
+		ended <- m.runInGroup(ctx, roleCommand{Argv: []string{"/bin/sh", "-c", `sleep 600 & : >"$0"; wait`, up}})
+	}()
+	if !untilFile(t, up) {
+		t.Fatal("the program never started")
+	}
+	cancel()
+	if err := testwait.Receive(t, "the end of the program and its child", ended); !errors.Is(err, context.Canceled) {
+		t.Errorf("the program ended with %v, want %v", err, context.Canceled)
+	}
+}
+
 // TestTheEndOfAStartThatRanNoProgramIsProven has a start that fails before there is a program, and so
 // before there is an exit that could name its generation.
 func TestTheEndOfAStartThatRanNoProgramIsProven(t *testing.T) {
@@ -314,5 +389,42 @@ func TestTheEndOfAStartThatRanNoProgramIsProven(t *testing.T) {
 	}
 	if stopped := r.stop(1); !stopped.OK || !stopped.ScopeEnded {
 		t.Errorf("the stop was answered %+v, want the proof that nothing of the run is left", stopped)
+	}
+}
+
+// The number of a group that is gone can be given to another process at any time. The wait for the end of a
+// program must not take that process and its group for what the program left.
+func TestAProcessWithTheNumberOfAGroupThatIsGoneIsNotWhatTheGroupLeft(t *testing.T) {
+	if !inAnAdopter(t) {
+		return
+	}
+	start := func(argv ...string) (*exec.Cmd, int) {
+		cmd := exec.Command(argv[0], argv[1:]...)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return cmd, cmd.Process.Pid
+	}
+	other, number := start("/bin/sleep", "600")
+	if groupLeft(number) {
+		t.Errorf("process %d has the number of the group, and the group counts as left", number)
+	}
+	_ = other.Process.Kill()
+	_ = other.Wait()
+
+	first, group := start("/bin/sh", "-c", "sleep 600 &")
+	if err := first.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if !groupLeft(group) {
+		t.Error("the first process ended, its child runs, and the group does not count as left")
+	}
+	_ = syscall.Kill(-group, syscall.SIGKILL)
+	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
+		_, _ = syscall.Wait4(-group, nil, syscall.WNOHANG, nil)
+		return !groupLeft(group)
+	}) {
+		t.Error("the child was killed and taken, and the group still counts as left")
 	}
 }

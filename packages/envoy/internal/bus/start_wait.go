@@ -134,9 +134,9 @@ func streamConn(js nats.JetStreamContext) *nats.Conn {
 	for {
 		switch wrapped := js.(type) {
 		case refusalReads:
-			js = wrapped.JetStreamContext
+			js = wrapped.servedJetStream
 		case contextRequests:
-			js = wrapped.JetStreamContext
+			js = wrapped.servedJetStream
 		case jetStreamConn:
 			return wrapped.connection()
 		default:

@@ -9,11 +9,26 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
 const ReconnectRecheck = reconnectRecheck
 
 const LeaderReadTry = leaderReadTry
+
+func AsPublished(items []contracts.Envelope) []BatchItem {
+	batch := make([]BatchItem, len(items))
+	for i, item := range items {
+		batch[i] = BatchItem{Subject: item.Topic, Item: item, MsgID: StoredMsgID(item)}
+	}
+	return batch
+}
+
+func WithTestMessageIDKey(t *testing.T) ConnectOption {
+	return WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex)))
+}
+
+const PublishAcknowledgementTimeout = publishAcknowledgementTimeout
 
 const (
 	ConnectRetryWait     = connectRetryWait

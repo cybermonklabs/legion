@@ -94,9 +94,9 @@ func TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished(t *testing.T) {
 // on to its own merge. p and q are independent and each merges by itself. p merges while q's
 // implementer runs, and the check of p's tester then fails at p's head, so Dispatch records a defect
 // of delivered p. The owner records the next change, x, which fixes that defect. x is held while q's
-// run is the one unfinished task, and then, once the owner adds q's review, while that review waits
-// for q. When q's review passes, every current task is done: x is ready with the defect standing, and
-// q's own merge task is ready beside it and delivers q's original attempt.
+// run is the one unfinished task, then, once the owner adds q's review, while that review waits for q,
+// and then while q's own merge task, ready once the review passes, delivers q's original attempt.
+// Only then is every current task done, and x is ready with the defect standing.
 //
 // Case 2: the next change is x, a tester and a reviewer that attest x, and a task that needs x by its
 // qualified reference; none names a defect. While x is unfinished they belong to the next change, so
@@ -173,8 +173,8 @@ func TestTheNextChangeAfterAFailedCheckWaitsForTheRunningTask(t *testing.T) {
 			review, reviewBinding, reviewer := q.launch(t, f, "q-review", "session-q-review")
 			f.ReportFor(t, review, reviewBinding, reviewer, report.Facts{Summary: "Independent review of q", Verdict: "pass", Commit: q.head, Body: "{}"})
 			done := f.Workflow(t)
-			if slot := apitest.TaskSlotIn(t, done, "x"); !tc.withdraw && (!slot.Ready || slot.Attempt != "") {
-				t.Fatalf("with every current task done and the defect standing, the next change's x is not ready: %+v", slot)
+			if !tc.withdraw {
+				requireNextChangeHeld(t, done, "while q, which merges on its own, is reviewed but not delivered", "x")
 			}
 			merger := nextChangeMergerOf(t, done, "q")
 			if !merger.Ready {

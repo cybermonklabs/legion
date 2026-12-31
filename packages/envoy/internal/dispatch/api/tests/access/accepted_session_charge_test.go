@@ -407,7 +407,7 @@ func TestARefusedOrResolvingKeyedWriteIsChargedAlikeAtBothCalls(t *testing.T) {
 		rig := newSharesRig(t)
 		handler, stored, _, _ := testserver.NewRegisteredTestServer(t, rig.options)
 		issue := apitest.CreateInteractionIssue(t, handler, "ACT", "A keyed upload names an overlong session", "A spec")
-		overlong := strings.Repeat("s", 1<<20)
+		overlong := strings.Repeat("s", 1024)
 		upload := func() *http.Request {
 			req := chargedRequest(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", "agent-token",
 				map[string]any{"name": "", "content": "# Notes\n", "actor": map[string]any{"kind": "session", "id": overlong}})

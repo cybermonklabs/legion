@@ -20,10 +20,10 @@ import {
   repositoryOverrides,
   type SignedDelivery,
   type StoredDeliveryEnvelope,
-  stackBusConnection,
   waitForListener,
 } from "./github-events";
 import { githubBodiesRun } from "./harness-github-events";
+import { stackBusConnection } from "./stack-bus";
 import { expect, test } from "./test";
 
 const repositoryCacheSubject = "notifications.github.repository_cache";

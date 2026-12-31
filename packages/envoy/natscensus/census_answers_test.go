@@ -186,6 +186,7 @@ func TestAnAccountThatGetsNoAnswerRefusesAsSilent(t *testing.T) {
 	require.ErrorIs(t, err, ErrPartial)
 	require.ErrorIs(t, err, ErrServerSilent)
 	require.ErrorContains(t, err, strconv.Quote("n-1"))
+	require.ErrorContains(t, err, strconv.Quote("BETA"))
 }
 
 // A server whose lists name one start, and which answers about one account between them from another, is
@@ -200,6 +201,45 @@ func TestLiveAccountsThatOneAnswerGivesFromAnotherStart(t *testing.T) {
 	require.Equal(t, anotherID, read[0].After.ID)
 	require.NotContains(t, read[0].Accounts, "BETA")
 	require.Len(t, read[0].Accounts, 3)
+}
+
+// The answers about the accounts come at one time and in any order, so the number that the server gave
+// each one says which is the last. A server that started anew answers after its last start, whatever its
+// numbers are.
+func TestLiveAccountsComeWithTheAnswerThatTheServerGaveLast(t *testing.T) {
+	t.Parallel()
+	said := func(id, file string, seq int) func(own []byte) [][]byte {
+		return func(own []byte) [][]byte {
+			var a map[string]any
+			require.NoError(t, json.Unmarshal(own, &a))
+			server := a["server"].(map[string]any)
+			server["id"], server["metadata"], server["seq"] = id, map[string]string{"file": file}, seq
+			answer, err := json.Marshal(a)
+			require.NoError(t, err)
+			return [][]byte{answer}
+		}
+	}
+	for name, replies := range map[string]map[string]func(own []byte) [][]byte{
+		"the first account's":                  {"ALPHA": said(anotherID, "last", 9), "BETA": said(anotherID, "older", 8)},
+		"the last account's":                   {"ALPHA": said(anotherID, "older", 8), "BETA": said(anotherID, "last", 9)},
+		"the first account's from a new start": {"ALPHA": said(anotherID, "last", 1), "BETA": said(capturedID, "older", 9)},
+		"the last account's from a new start":  {"ALPHA": said(capturedID, "older", 9), "BETA": said(anotherID, "last", 1)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			nc, options := capturedAnswers{replies: func(request string, own []byte) [][]byte {
+				if reply := replies[request]; reply != nil {
+					return reply(own)
+				}
+				return [][]byte{own}
+			}}.serve(t)
+			read, err := ReadAccounts(testwait.Context(t), nc, options)
+			require.NoError(t, err)
+			require.Len(t, read, 1)
+			require.Equal(t, anotherID, read[0].After.ID)
+			require.Equal(t, map[string]string{"file": "last"}, read[0].After.Metadata)
+		})
+	}
 }
 
 // A read of accounts that is refused, or that the end of the caller's time cuts off, gives what the

@@ -18,13 +18,11 @@ body: |-
   carries the job's `application_name`, `dispatch-index-build`, and holds the job's advisory key,
   and logs
   `pgmigrate: cancelled a background index build that blocked the migration, which gives way to it`
-  at WARN; it cancels the job at no other wait, so a long build goes on across a release that does
+  at WARNING; it cancels the job at no other wait, so a long build goes on across a release that does
   not need its table. The cancel needs the migrating login to be the job's role or a member of
   `pg_signal_backend`. A migration's attempt that deadlocks with the job's session, a transactional
   migration's statements and its first lock included, is tried again within the run's retry
-  budget. Dispatch refuses to open a database whose connection settings
-  (`DATABASE_URL`, `PGAPPNAME` or `PGOPTIONS`) set `application_name` to `dispatch-index-build`,
-  under any letter case of the key or in `options`. In a process whose roles include `worker`, the
+  budget. In a process whose roles include `worker`, the
   job, the search index build and the meaning-vector index build take their sessions and lock
   watches from a pool of their own, `dispatch-background-builds`, of 6 connections, which
   `DISPATCH_POOL_SIZE_SHARED` counts there, whether it is set or left at its default of 48: the
@@ -71,7 +69,7 @@ body: |-
   leave them to the worker processes. `backfill-graph-store` names the background
   build as the remedy for a missing or invalid index it reads through. The connection-budget
   baseline in `infra/docs/gcp-dispatch-inputs.md` counts the backend of each index build that runs
-  on after its process stopped, three in all.
+  on after its process stopped.
 time: 2026-12-21T14:00:00Z
 custom:
   Issue: INFRA-9383

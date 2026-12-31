@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -30,12 +32,20 @@ type ListAnswerKey struct {
 	Etag  string `json:"-" dispatch:"private"`
 	Sight string `json:"-" dispatch:"private"`
 	gzip  bool
+	// generation is the cache's generation the read took before it read its basis
+	// (Server.ListAnswerGeneration). Forget moves the generation on, so the answer of a read
+	// begun before it is not kept (keep), and no key made after it names an answer kept before it.
+	generation uint64
 }
 
 type ListAnswerBytes []byte
 
 type ListAnswerCache struct {
 	*bytelru.Cache[ListAnswerKey, ListAnswerBytes]
+	generation atomic.Uint64
+	// keeping orders keep against Forget: keep checks the generation and puts under it, and
+	// Forget moves the generation on and drops every answer, each holding keeping.
+	keeping sync.Mutex
 
 	listAnswersTestHooks
 }
@@ -53,12 +63,31 @@ func (c *ListAnswerCache) Answer(w http.ResponseWriter, key ListAnswerKey) bool 
 	return true
 }
 
+// keep keeps body under key unless Forget ran after the read took key's generation. The check
+// and the put hold keeping, as Forget does, so no answer of an older generation is put after it.
 func (c *ListAnswerCache) keep(key ListAnswerKey, body ListAnswerBytes) {
 	if c == nil {
 		return
 	}
+	c.keeping.Lock()
+	defer c.keeping.Unlock()
+	if key.generation != c.generation.Load() {
+		return
+	}
 	key.owner = strings.Clone(key.owner)
 	c.PutSize(key, body, listAnswerEntrySize(key, body))
+}
+
+// Forget drops every kept answer, and the answers of the reads begun before it (keep): after a
+// test restore, a key can come again with other rows behind it (the forget test hook).
+func (c *ListAnswerCache) Forget() {
+	if c == nil {
+		return
+	}
+	c.keeping.Lock()
+	defer c.keeping.Unlock()
+	c.generation.Add(1)
+	c.DeleteFunc(func(ListAnswerKey) bool { return true })
 }
 
 func listAnswerEntrySize(key ListAnswerKey, body ListAnswerBytes) int64 {
@@ -80,11 +109,12 @@ func writeListAnswerBytes(w http.ResponseWriter, gzipped bool, body ListAnswerBy
 // else with the answer kept for it, else with the list that read gives, which is kept where basis
 // allows it. route and owner are the kept answer's. read reads for the request's own viewer, whose
 // sight etag names: a list for a later one would be kept under a sight that is not its own.
-func (s *Server) AnswerCommentListV2(w http.ResponseWriter, r *http.Request, route, owner, etag string, basis CommentListBasis, read func() (any, error)) {
+// generation is the one the caller took (ListAnswerGeneration) before it read basis.
+func (s *Server) AnswerCommentListV2(w http.ResponseWriter, r *http.Request, generation uint64, route, owner, etag string, basis CommentListBasis, read func() (any, error)) {
 	if AnswerNotModified(w, r, etag) {
 		return
 	}
-	kept := ListAnswerKeyFor(r, route, owner, etag)
+	kept := s.ListAnswerKeyFor(r, generation, route, owner, etag)
 	if s.ListAnswers.Answer(w, kept) {
 		return
 	}
@@ -154,18 +184,31 @@ func gzipListAnswer(encoded ListAnswerBytes) (ListAnswerBytes, error) {
 	return compressed.Bytes(), nil
 }
 
-// ListAnswerKeyFor is the key of a kept list answer. The answer of a caller from whom rows are
+// ListAnswerKeyFor is the key a list read keeps its answer under, naming the generation the read
+// took (ListAnswerGeneration) before it read its basis. The answer of a caller from whom rows are
 // hidden is kept and written plain, since the route's layers still take the origins of hidden
 // agents out of it.
-func ListAnswerKeyFor(r *http.Request, route, owner, etag string) ListAnswerKey {
+func (s *Server) ListAnswerKeyFor(r *http.Request, generation uint64, route, owner, etag string) ListAnswerKey {
 	sight := listAnswerSight(r.Context())
-	return ListAnswerKey{
+	key := ListAnswerKey{
 		route: route,
 		owner: owner,
 		Etag:  etag,
 		Sight: sight,
 		gzip:  sight == "" && AcceptsEncoding(r.Header.Get("Accept-Encoding"), CompressedEncoding),
 	}
+	key.generation = generation
+	return key
+}
+
+// ListAnswerGeneration is the generation a list read names in its key (ListAnswerKeyFor). The read
+// takes it before its basis, the first read its ETag and its answer come from, so a Forget after
+// any of those reads keeps the read's answer out (ListAnswerCache.keep).
+func (s *Server) ListAnswerGeneration() uint64 {
+	if s.ListAnswers == nil {
+		return 0
+	}
+	return s.ListAnswers.generation.Load()
 }
 
 func listAnswerSight(ctx context.Context) string {

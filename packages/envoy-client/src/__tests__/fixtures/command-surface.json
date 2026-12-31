@@ -2864,7 +2864,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/priorities",
+          "path": "/api/v2/priorities?include=fault_issues&limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3868,6 +3868,23 @@
         "  The check's words: The workspace opens natively.",
         "  - pass by implementer at 1111111111111111111111111111111111111111. That commit is the head of pull request #2712. The check's words did not move after this result (result version 1, check version 1). Recorded 2026-01-02T03:04:05Z by session session-1. Result 01234567-0000-4000-8000-000000000001.",
         "    The role recorded no reading."
+      ]
+    },
+    {
+      "tool": "dispatch_review",
+      "call": "refusal: project with no artifact",
+      "args": {
+        "project": "CORE",
+        "verdict": "approved",
+        "version": 2
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch review was not called: 1 problem",
+        "- Use issue or a supported ref. For a document not attached to an issue, use project and artifact.",
+        "- Allowed flags: --issue, --issue-file, --project, --project-file, --artifact, --artifact-file, --version, --verdict, --verdict-file, --reason, --reason-file, --help, --dry-run",
+        "- Example: dispatch review --issue DSP-1 --version 2 --verdict approved"
       ]
     },
     {

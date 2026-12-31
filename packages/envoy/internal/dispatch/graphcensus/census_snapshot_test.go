@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
@@ -44,6 +45,7 @@ func seedAgreeingStore(t *testing.T, database *store.Store) agreeingStore {
 	`, document.artifactID, seeded.inner); err != nil {
 		t.Fatalf("write the inner block's reference to CORE-1: %v", err)
 	}
+	facts.LetRowsDiffer(t, database.Pool)
 	if err := database.Pool.QueryRow(ctx, `
 		insert into comments (artifact_id, author, body, anchor)
 		values ($1::uuid, '{"kind":"user","id":"alice"}', 'A remark on the spec.', jsonb_build_object('artifact_id', $1::text))
