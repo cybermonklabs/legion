@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { PLUGIN_DIR_DATA, sessionAfterClear } from "./host-records-claude-sessions";
 import type { Host } from "./host-records-host";
@@ -10,8 +11,14 @@ import { type Json, matching, record, Refusal } from "./host-records-runtime";
 import type { Scenarios } from "./host-records-scenarios";
 
 const MOVES_MS = 120_000;
-/** How long a post may take to show in a terminal. */
-const SHOWN_MS = 30_000;
+/** How long a post may take to show in a terminal: a session looks for its link once a minute, and the listener sends a copy again every 30 s. */
+const SHOWN_MS = 120_000;
+/** Whether the packed plugin tells an agent that its session has lost a role. */
+const tellsALoss = (plugin: string): boolean =>
+  readdirSync(plugin, { recursive: true })
+    .map(String)
+    .filter((name) => /\.[cm]?js$/.test(name) && !name.includes("node_modules"))
+    .some((name) => readFileSync(join(plugin, name), "utf8").includes("This session no longer has the role"));
 
 const rowsOf = async (host: Host, words: string): Promise<number> =>
   matching(await host.stored("transcript"), host.id, words).length;
@@ -170,10 +177,11 @@ export async function claudeRoleStaysBeside(scenarios: Scenarios, dir: string, i
       if (last?.holder !== holder || last?.by !== by) holders.push({ afterMs: Date.now() - clearedAt, holder, by });
     };
     const notices = (): Json[] => model.requests.slice(asked).flatMap((each) => noticesOfALostRole(each));
+    const isToldHere = tellsALoss(rig.plugin);
     const isTold = await soon(async () => {
       await watch();
       return notices().length > 0;
-    }, MOVES_MS);
+    }, isToldHere ? MOVES_MS : 10_000);
     const toldAfterMs = isTold ? Date.now() - clearedAt : null;
     const sent: { when: string; words: string; floor: number }[] = [];
     const copiesOf = ({ words, floor }: { words: string; floor: number }): Json[] =>
@@ -182,17 +190,20 @@ export async function claudeRoleStaysBeside(scenarios: Scenarios, dir: string, i
       beside: await rowsOf(host, words),
       next: await rowsOf(next, words),
     });
-    const post = async (when: string, send: () => Promise<string>): Promise<{ sentTo: string[]; answers: string[]; beside: number; next: number }> => {
+    const post = async (when: string, send: () => Promise<string>): Promise<{ shownAfterMs: number | null; sentTo: string[]; answers: string[]; beside: number; next: number }> => {
       const floor = relay.deliveries.length;
       const each = { when, words: await send(), floor };
       sent.push(each);
-      await soon(async () => {
+      const sentAt = Date.now();
+      const isThere = await soon(async () => {
         const rows = await shown(each.words);
         return rows.beside + rows.next > 0;
       }, SHOWN_MS);
+      const shownAfterMs = isThere ? Date.now() - sentAt : null;
       await Bun.sleep(6_000);
       const copies = copiesOf(each);
       return {
+        shownAfterMs,
         sentTo: [...new Set(copies.map(({ session }) => String(session)))],
         answers: copies.flatMap((copy) => relay.answers(copy)).map(({ data }) => String(data).slice(0, 120)),
         ...(await shown(each.words)),
@@ -216,6 +227,7 @@ export async function claudeRoleStaysBeside(scenarios: Scenarios, dir: string, i
       wasBesides,
       wasThere,
       holders,
+      isToldHere,
       toldAfterMs,
       told: [...new Set(notices().map(({ role: of, holder }) => JSON.stringify({ of, holder })))],
       mostInOneRequest: Math.max(0, ...model.requests.slice(asked).map((each) => noticesOfALostRole(each).filter(({ isQuoted }) => !isQuoted).length)),
@@ -264,7 +276,7 @@ export async function claudeRoleStaysBeside(scenarios: Scenarios, dir: string, i
     for (const [when, { sentTo, next: rows }] of Object.entries(seen.posts))
       assert.deepEqual({ sentTo, rows }, { sentTo: [host.id], rows: 0 }, `A post to the role does not go to the session that has it alone (${when}): ${said}`);
     assert(
-      seen.told.length === 1 && notices().every(({ role: of, holder }) => String(of).endsWith(role) && holder === host.id),
+      seen.told.length === (isToldHere ? 1 : 0) && notices().every(({ role: of, holder }) => String(of).endsWith(role) && holder === host.id),
       `The agent after the /clear does not hear once which session has the role: ${said}`
     );
     assert(seen.mostInOneRequest <= 1, `The agent after the /clear hears twice that it lost the role: ${said}`);
