@@ -215,7 +215,6 @@ export function useMarginSheet(
     ((issueRoute?.kind === "artifact" || placementsPublished) &&
       drawerItem?.besideDocument !== false);
   const shownDocument = showsDocumentReply ? visibleArtifactId : undefined;
-  // A visit lasts while the margin shows one document, through every step inside it.
   const [documentVisit, setDocumentVisit] = useState<{
     artifact: string | undefined;
     seq: number;
@@ -516,6 +515,12 @@ export function useMarginSheet(
   }, [commentsPending, documentReplyVisit, heldReplyKeys, threadsByKey]);
   const [recovery, setRecovery] = useState<{ thread: string; visit: string }>();
   const recoveredThread = recovery?.visit === documentReplyVisit ? recovery?.thread : undefined;
+  const detailsClosedIn = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    if (drawer === undefined) return;
+    if (drawer.open) detailsClosedIn.current = undefined;
+    else if (drawer.closedByReader()) detailsClosedIn.current = documentReplyVisit;
+  }, [documentReplyVisit, drawer]);
   useEffect(() => {
     if (documentReplyVisit === undefined) {
       heldReplyArrival.current = undefined;
@@ -527,7 +532,10 @@ export function useMarginSheet(
     setTab("comments");
     setRecovery({ thread: heldThread, visit: documentReplyVisit });
     selectMarginItem(heldThread, { visit: documentReplyVisit });
-  }, [addressActs, documentReplyVisit, heldThread, selectMarginItem, sheetThreadKey]);
+    if (drawer?.open === false && detailsClosedIn.current !== documentReplyVisit) {
+      drawer.setOpen(true, "automatic");
+    }
+  }, [addressActs, documentReplyVisit, drawer, heldThread, selectMarginItem, sheetThreadKey]);
   const arriving = visibleArtifactId !== undefined && arrivedOn !== visibleArtifactId;
   const heldCompose = useHeldSend(
     visibleArtifactId === undefined ? undefined : marginComposeSendKey(visibleArtifactId)
@@ -684,9 +692,7 @@ export function useMarginSheet(
     routeItemKey !== undefined &&
     marginItems.some((candidate) => marginItemId(candidate) === routeItemId)
       ? routeItemKey
-      : recoveredThread === undefined
-        ? undefined
-        : documentReplyVisit;
+      : undefined;
 
   useMarginListeners({
     composer: shownComposer,

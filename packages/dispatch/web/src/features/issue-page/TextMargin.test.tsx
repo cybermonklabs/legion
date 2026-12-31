@@ -118,3 +118,36 @@ for (const { answered, name, reply } of [
     }
   });
 }
+
+test("a second press of Reply names the agent that an edit added, while the box is empty", async () => {
+  const user = userEvent.setup();
+  const reply = comment("reply-1", "The export ledger.", { reply_to: root.id });
+  const queryClient = new QueryClient({
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+  });
+  const page = (named: Comment) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <Margin landing={landingOn(named)} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(page(reply));
+  const box = () => screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+  try {
+    await user.click(screen.getByRole("button", { name: "Reply" }));
+    expect((await box()).value).toBe("");
+    view.rerender(
+      page({
+        ...reply,
+        mentions: [{ delivery: "steer", session_id: "agent-1", target: "session:agent-1" }],
+      })
+    );
+    expect((await box()).value).toBe("");
+    await user.click(screen.getByRole("button", { name: "Reply" }));
+    expect((await box()).value).toContain("dispatch://agent/agent-1");
+    expect(await box()).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});

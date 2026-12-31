@@ -30,11 +30,13 @@ import {
   createProject,
   deleteComment,
   editArtifact,
+  editComment,
   getAsk,
   getComment,
   getIssue,
   getMessage,
   listComments,
+  resolveComment,
 } from "./api";
 import { literal } from "./dashboard-support";
 import { documentEditor, expectMark, markSpan } from "./editor";
@@ -2098,6 +2100,43 @@ test.describe("Outline reply address changes", () => {
     });
   });
 
+  // SLOW(>=2s): types in two boxes of a signed thread and waits for a real edit to arrive.
+  test("an edit that names an agent leaves the reader's focus and both drafts alone", async ({
+    browser,
+  }) => {
+    await phase(browser, seedOutlineReplyAddresses, async (page, { key, root, nested }) => {
+      await gotoIssue(page, outlineCommentAddress(key, nested));
+      const field = await pressOutlineReply(page, root, nested);
+      const replyWords = "My reply stays in the margin.";
+      await page.keyboard.type(replyWords);
+      await expect(field).toHaveValue(replyWords);
+      const foot = composer(page).getByRole("textbox", { exact: true, name: "Comment" });
+      const first = "These words belong at the foot";
+      const rest = " and this continues them.";
+      await foot.click();
+      await page.keyboard.type(first);
+      await expect(foot).toHaveValue(first);
+
+      const edited = "The planner can answer this too";
+      await editComment(
+        nested,
+        { body: `${edited}: [@Planner (threads)](dispatch://agent/threads-planner).` },
+        { login: "bob" }
+      );
+      expect((await getComment(nested)).comment).toMatchObject({
+        mentions: [expect.objectContaining({ target: "session:threads-planner" })],
+      });
+      await expect(
+        outlineTextCard(page, root).locator(`[data-issue-comment-result="${nested}"]`)
+      ).toContainText(edited);
+      await nextFrames(page);
+      await expect(foot).toBeFocused();
+      await page.keyboard.type(rest);
+      await expect(foot).toHaveValue(first + rest);
+      await expect(field).toHaveValue(replyWords);
+    });
+  });
+
   // SLOW(>=2s): opens a nested reply and deletes its target through a different reader's session.
   test("deleting a nested Outline reply target returns focus to the thread card", async ({
     browser,
@@ -2272,6 +2311,39 @@ async function refuseNestedOutlineReply(
   await expect(form.getByText(`Couldn't send — ${MARGIN_REFUSAL}`, { exact: true })).toBeVisible();
 }
 
+const THIRD_REQUIREMENT = "Read the third requirement";
+
+type TextSpec = Awaited<ReturnType<typeof specForText>>;
+
+async function linkThirdRequirement(key: string, { artifact, paragraph }: TextSpec): Promise<void> {
+  await editArtifact(
+    artifact.id,
+    {
+      ops: [
+        {
+          after: `block:${paragraph}`,
+          markdown: `[${THIRD_REQUIREMENT}](dispatch://${key}/artifact/${artifact.slug}#b-r3)`,
+          op: "insert",
+        },
+      ],
+    },
+    OUTLINE_WRITER
+  );
+}
+
+async function followThirdRequirement(page: Page, { artifact, path }: TextSpec): Promise<void> {
+  const link = tree(page).getByRole("link", { exact: true, name: THIRD_REQUIREMENT });
+  const destination = `${path}#b-r3`;
+  await expect(link).toHaveAttribute("href", destination);
+  await link.click();
+  await expect(page).toHaveURL(endsWith(destination));
+  const requirement = nodeRow(page, `${artifact.slug}#b-r3`);
+  await expect(requirement).toHaveText(/A press opens the whole thread/);
+  await expect(requirement).toBeInViewport();
+  await nextFrames(page);
+  await expect(requirement).toBeFocused();
+}
+
 function visibleSpecCards(page: Page): Promise<string[]> {
   return marginShell(page)
     .locator("[data-margin-item]:visible")
@@ -2315,25 +2387,12 @@ test.describe("Spec refused reply recovery", () => {
           key,
           comments: { text },
         } = seed;
-        const { artifact, paragraph, path } = await specForText(key, text);
+        const spec = await specForText(key, text);
         const words = "Keep this reply while I read another requirement.";
-        const label = "Read the third requirement";
-        await editArtifact(
-          artifact.id,
-          {
-            ops: [
-              {
-                after: `block:${paragraph}`,
-                markdown: `[${label}](dispatch://${key}/artifact/${artifact.slug}#b-r3)`,
-                op: "insert",
-              },
-            ],
-          },
-          OUTLINE_WRITER
-        );
+        await linkThirdRequirement(key, spec);
         await page.setViewportSize(viewportAt(width));
         await refuseNestedOutlineReply(page, seed, words);
-        await openSpecFromFiles(page, path);
+        await openSpecFromFiles(page, spec.path);
         const thread = page.getByRole("dialog", { exact: true, name: "Thread" });
         const details = page.getByRole("dialog", { exact: true, name: "Details" });
         const drawer = width === PHONE_WIDTH ? thread : marginShell(page);
@@ -2353,22 +2412,135 @@ test.describe("Spec refused reply recovery", () => {
         }
         await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "false");
 
-        const link = tree(page).getByRole("link", { exact: true, name: label });
-        const destination = `${path}#b-r3`;
-        await expect(link).toHaveAttribute("href", destination);
-        await link.click();
-        await expect(page).toHaveURL(endsWith(destination));
-        const requirement = nodeRow(page, `${artifact.slug}#b-r3`);
-        await expect(requirement).toHaveText(/A press opens the whole thread/);
-        await expect(requirement).toBeInViewport();
-        await nextFrames(page);
-        await expect(requirement).toBeFocused();
+        await followThirdRequirement(page, spec);
         await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "false");
         await expect(drawer).toBeHidden();
         await expect(details).toBeHidden();
       });
     });
   }
+
+  // SLOW(>=2s): refuses a signed send, loads a card's address and follows a link in the same Spec.
+  test("Details that a card's address opened stays closed at another requirement of its Spec", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { text },
+      } = seed;
+      const spec = await specForText(key, text);
+      const words = "Keep this reply after I close its card.";
+      await linkThirdRequirement(key, spec);
+      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+      await refuseNestedOutlineReply(page, seed, words);
+      await gotoIssue(page, `${spec.path}?mark=${text}`);
+      await expectRefusedMarginReply(commentForm(marginCard(marginShell(page), text)), words);
+      await closeDetails(page);
+
+      await followThirdRequirement(page, spec);
+      await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "false");
+      await expect(marginShell(page)).toBeHidden();
+    });
+  });
+
+  // SLOW(>=2s): refuses a signed send, then holds the Spec's comments until the reader has moved on.
+  test("late comments leave a closed Details closed, with the refused reply in it", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { text },
+      } = seed;
+      const spec = await specForText(key, text);
+      const words = "Keep this reply until I open Details.";
+      await linkThirdRequirement(key, spec);
+      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+      await refuseNestedOutlineReply(page, seed, words);
+      const commentsPath = `/api/v1/issues/${key}/comments`;
+      const traffic = watchApiRequests(page);
+      const held = await holdRequests(page, "GET", new RegExp(`${literal(commentsPath)}(?:\\?|$)`));
+      try {
+        await gotoIssue(page, spec.path);
+        await expect.poll(held.count).toBeGreaterThan(0);
+        await openDetails(page);
+        await closeDetails(page);
+        await followThirdRequirement(page, spec);
+
+        await held.release();
+        const card = marginCard(marginShell(page), text);
+        await expectQueriesSettled(page, traffic, async () => {
+          await expect(card).toHaveCount(1);
+        });
+        await expect(detailsButton(page)).toHaveAttribute("aria-expanded", "false");
+        await expect(marginShell(page)).toBeHidden();
+        await openDetails(page);
+        await expectRefusedMarginReply(commentForm(card), words);
+      } finally {
+        await held.release();
+      }
+    });
+  });
+
+  // SLOW(>=2s): refuses a signed send, resolves its thread and lands the retry while the reader types.
+  test("a retried reply that reopens its thread leaves the reader's other answer alone", async ({
+    browser,
+  }) => {
+    await phase(browser, seedThreads, async (page, seed) => {
+      const {
+        key,
+        comments: { text, textReply },
+        asks: { open },
+      } = seed;
+      const { path } = await specForText(key, text);
+      const commentsPath = `/api/v1/issues/${key}/comments`;
+      const words = "Send this reply to the resolved thread.";
+      await page.setViewportSize(viewportAt(DESKTOP_WIDTH));
+      await refuseNestedOutlineReply(page, seed, words);
+      await resolveComment(text, { login: "bob" });
+      await expect(
+        outlineTextCard(page, text).getByRole("button", { exact: true, name: "Reopen" })
+      ).toBeVisible();
+      await openSpecFromFiles(page, path);
+      const drawer = marginShell(page);
+      const resolved = drawer.getByRole("region", { exact: true, name: "Resolved" });
+      const anchored = drawer.getByRole("region", { exact: true, name: "Anchored comments" });
+      const form = commentForm(marginCard(resolved, text));
+      await expectRefusedMarginReply(form, words);
+
+      const held = await holdRequests(page, "POST", endsWith(commentsPath));
+      try {
+        await form.getByRole("button", { exact: true, name: "Retry" }).click();
+        await expect.poll(held.count, { message: "Retry sent one held POST" }).toBe(1);
+        const answer = marginCard(drawer, open).getByRole("textbox", {
+          exact: true,
+          name: "Your answer",
+        });
+        const first = "I started this answer";
+        const rest = " while the reply reopened its thread.";
+        await answer.click();
+        await page.keyboard.type(first);
+        await expect(answer).toHaveValue(first);
+
+        const sent = answerTo(page, "POST", commentsPath);
+        await held.release();
+        await expectStoredMarginReply(await sent, text, textReply, words);
+        const reopened = marginCard(anchored, text);
+        await expect(reopened.getByText(words, { exact: true })).toBeVisible();
+        await nextFrames(page);
+        await expect(answer).toBeFocused();
+        await page.keyboard.type(rest);
+        await expect(answer).toHaveValue(first + rest);
+        await expect(reopened.locator("[data-thread-reply-editor]")).toHaveAttribute(
+          "data-thread-reply-editor",
+          textReply
+        );
+      } finally {
+        await held.release();
+      }
+    });
+  });
 
   // SLOW(>=2s): recovers a refused reply through the Files link and selects another card in the real list.
   test("selecting another Spec thread leaves the Details list open", async ({ browser }) => {

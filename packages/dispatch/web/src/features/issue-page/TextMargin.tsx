@@ -17,6 +17,7 @@ import { useMarginHeldReplyIds } from "../margin/margin-context";
 import { ThreadCard } from "../margin/ThreadCard";
 import {
   type MarginOwner,
+  type ThreadComment,
   useMarginCommentActions,
   useMarginCommentEdit,
 } from "../margin/useMarginItems";
@@ -87,6 +88,13 @@ function useQuoteTop(
   return top;
 }
 
+function namesAgent(
+  { author }: ThreadComment,
+  mentions: NonNullable<ThreadComment["mentions"]>
+): boolean {
+  return author.kind === "session" || mentions.length > 0;
+}
+
 export function TextMargin({
   isClosed,
   landing,
@@ -125,8 +133,8 @@ export function TextMargin({
         ?.querySelector<HTMLTextAreaElement>("[data-thread-reply-editor] textarea:not(:disabled)");
       if (
         mentionAgent &&
-        (reply.post.author.kind === "session" || (reply.post.mentions?.length ?? 0) > 0) &&
-        reply.mentionAgent !== true &&
+        namesAgent(reply.post, reply.post.mentions ?? []) &&
+        !(reply.mentions !== undefined && namesAgent(reply.post, reply.mentions)) &&
         field?.value === ""
       ) {
         return reply.open(target, { mentionAgent });

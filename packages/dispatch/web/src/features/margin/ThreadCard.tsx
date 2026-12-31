@@ -510,9 +510,9 @@ export function ThreadCard({
   const replyParent = reply?.post ?? root;
   const replyAuthor = replyParent.author;
   const carriedMentions =
-    reply?.mentionAgent === true
-      ? commentReplyMentions(replyAuthor, replyParent.mentions ?? [], authorText.author)
-      : [];
+    reply?.mentions === undefined
+      ? []
+      : commentReplyMentions(replyAuthor, reply.mentions, authorText.author);
   const replyMentions = carriedMentions.length === 0 ? undefined : carriedMentions;
   const replyMutationKey = reply?.mutationKey ?? callerReplyKey;
   const replyOpen = reply?.isOpen ?? true;

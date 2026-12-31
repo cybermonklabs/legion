@@ -501,6 +501,50 @@ for (const { kept, name, typed } of [
   });
 }
 
+test("an edit that names an agent leaves the reader's open reply and their focus alone", async () => {
+  const user = userEvent.setup();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const queryClient = newQueryClient();
+  const page = (rootComment: Comment) => (
+    <MemoryRouter>
+      <QueryClientProvider client={queryClient}>
+        <AgentThreadCard
+          agentThread={thread({ replies: [], root: { comment: rootComment, kind: "comment" } })}
+        />
+        <textarea aria-label="Foot" />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const view = render(page(root));
+  try {
+    await user.click(screen.getByRole("button", { name: "Reply" }));
+    const field = await screen.findByRole<HTMLTextAreaElement>("textbox", { name: "Reply" });
+    await user.type(field, "My answer");
+    const foot = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Foot" });
+    await user.type(foot, "Then ");
+
+    view.rerender(
+      page({
+        ...root,
+        body: "Root comment for the reviewer",
+        edited_at: "2026-09-10T00:02:00Z",
+        mentions: [{ delivery: "steer", session_id: "agent-1", target: "session:agent-1" }],
+      })
+    );
+    await afterFrameAndTasks();
+    expect(document.activeElement, "the edit moved the focus").toBe(foot);
+    await user.keyboard("this");
+    expect({
+      foot: foot.value,
+      reply: screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Reply" }).value,
+      sameField: screen.getByRole("textbox", { name: "Reply" }) === field,
+    }).toEqual({ foot: "Then this", reply: "My answer", sameField: true });
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+  }
+});
+
 test("a press begun on a held Resolve and let go after the thread is resolved does not reopen it", async () => {
   const user = userEvent.setup();
   const actions: string[] = [];

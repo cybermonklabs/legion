@@ -1,13 +1,17 @@
 import { beforeAll, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ComponentProps } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
+import { sentRequest } from "../../__tests__/stop-late-write";
+import { ApiError, api } from "../../api/client";
 import type { Comment } from "../../api/types";
+import { heldSends } from "../conversation/held-sends";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { marginReplySendKey } from "./margin-context";
 import { ThreadList } from "./ThreadList";
 import type { Thread } from "./useMarginItems";
 
@@ -53,12 +57,19 @@ function thread(id: string, resolved = false): Thread {
     root: { comment: root, kind: "comment" },
   };
 }
-function list(overrides: Partial<ComponentProps<typeof ThreadList>> = {}) {
-  const open = thread("open");
-  const resolved = thread("resolved", true);
-  const queryClient = new QueryClient({
+
+function listClient(): QueryClient {
+  return new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
   });
+}
+
+function list(
+  overrides: Partial<ComponentProps<typeof ThreadList>> = {},
+  queryClient = listClient()
+) {
+  const open = thread("open");
+  const resolved = thread("resolved", true);
   return (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -301,5 +312,99 @@ test("an anchored card's placement ignores the margin's own scroll", () => {
     rect.mockRestore();
     mark.remove();
     scrollport.remove();
+  }
+});
+
+test("a thread that leaves Resolved while its reply lands keeps the post it answers and takes no focus", async () => {
+  const user = userEvent.setup();
+  const createComment = spyOn(api, "createComment").mockRejectedValue(
+    new ApiError(409, { code: "UNAVAILABLE", error: "the server is down" })
+  );
+  const queryClient = listClient();
+  const nested: Comment = {
+    ...comment("nested", "The nested post"),
+    anchor: null,
+    author: { id: "bob", kind: "user" },
+    reply_to: "held",
+  };
+  const held = (resolved: boolean): Thread => ({
+    ...thread("held", resolved),
+    lastReplyAt: nested.created_at,
+    replies: [nested],
+  });
+  const replyKey = marginReplySendKey(nested.id);
+  act(() => {
+    heldSends(queryClient).send(
+      replyKey,
+      sentRequest("Refused words", {
+        actor: nested.author,
+        excerpt: "",
+        id: nested.id,
+        parentKind: "comment",
+      })
+    );
+  });
+  await waitFor(() => expect(heldSends(queryClient).get(replyKey)?.status).toBe("refused"));
+  const page = (overrides: Partial<ComponentProps<typeof ThreadList>>) => (
+    <>
+      <textarea aria-label="Your answer" />
+      {list({ expandedThreadKey: "held", showResolved: true, ...overrides }, queryClient)}
+    </>
+  );
+  const view = render(page({ resolvedThreads: [held(true)], threads: [] }));
+  const card = () => screen.getByTestId("margin-comment-held");
+  const answers = () =>
+    card().querySelector("[data-thread-reply-editor]")?.getAttribute("data-thread-reply-editor");
+  try {
+    expect(
+      within(screen.getByRole("region", { name: "Resolved" })).getByRole("textbox")
+    ).toHaveValue("Refused words");
+    expect(answers()).toBe(nested.id);
+    const other = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Your answer" });
+    await user.type(other, "I started ");
+
+    act(() => {
+      heldSends(queryClient).discard(replyKey);
+    });
+    view.rerender(page({ resolvedThreads: [], threads: [held(false)] }));
+    expect(screen.queryByRole("region", { name: "Resolved" })).toBeNull();
+    expect(document.activeElement, "the card's move took the focus").toBe(other);
+    await user.keyboard("this");
+    expect({ answers: answers(), other: other.value }).toEqual({
+      answers: nested.id,
+      other: "I started this",
+    });
+  } finally {
+    view.unmount();
+    createComment.mockRestore();
+  }
+});
+
+test("pressing a folded thread's toggle opens its reply with the focus in it", async () => {
+  const user = userEvent.setup();
+  let expanded: string | undefined;
+  const queryClient = listClient();
+  const page = () =>
+    list(
+      {
+        expandedThreadKey: expanded,
+        onToggle: (key) => {
+          expanded = key;
+          view.rerender(page());
+        },
+        threads: [thread("open"), thread("other")],
+      },
+      queryClient
+    );
+  const view = render(page());
+  try {
+    for (const key of ["open", "other"]) {
+      const card = screen.getByTestId(`margin-comment-${key}`);
+      await user.click(within(card).getByRole("button", { expanded: false }));
+      expect(within(card).getByRole("textbox", { name: "Reply" })).toHaveFocus();
+    }
+    expect(screen.getAllByRole("textbox", { name: "Reply" })).toHaveLength(1);
+  } finally {
+    view.unmount();
   }
 });

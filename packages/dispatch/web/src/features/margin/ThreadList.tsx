@@ -5,7 +5,7 @@ import type { SaveCommentEdit } from "../conversation/send-request";
 import { BLOCK_ID_ATTRIBUTE } from "../doc/block-id";
 import { useCardStack } from "./card-stack";
 import { useMarginHeldReplyIds } from "./margin-context";
-import { ThreadCard, type ThreadCardProps } from "./ThreadCard";
+import { ThreadCard } from "./ThreadCard";
 import type { CommentActionFailure } from "./useCommentActionQueue";
 import {
   type MarginItemAction,
@@ -14,7 +14,7 @@ import {
   type Thread,
   threadMarkId,
 } from "./useMarginItems";
-import { useMarginReply } from "./useMarginReply";
+import { useListedReplies } from "./useMarginReply";
 
 interface ThreadListProps {
   actionFailures: ReadonlyMap<string, CommentActionFailure>;
@@ -83,18 +83,6 @@ function anchorElementFor(thread: Thread): HTMLElement | null {
 
 const threadKey = (thread: Thread): string => thread.key;
 
-function ListedThreadCard({
-  held,
-  ...props
-}: ThreadCardProps & { readonly held: ReadonlySet<string> }): ReactNode {
-  const reply = useMarginReply(props.thread, { expanded: props.expanded, held });
-  const toggle = () => {
-    if (!props.expanded && reply.post !== undefined) reply.open(reply.post.id);
-    props.onToggle();
-  };
-  return <ThreadCard {...props} onToggle={toggle} reply={reply} />;
-}
-
 export function ThreadList({
   actionFailures,
   artifactSlug,
@@ -122,7 +110,14 @@ export function ThreadList({
   threads,
   viewerLogin,
 }: ThreadListProps): ReactNode {
-  const held = useMarginHeldReplyIds();
+  const expandedThread = useMemo(
+    () =>
+      expandedThreadKey === undefined
+        ? undefined
+        : [...threads, ...resolvedThreads].find((thread) => thread.key === expandedThreadKey),
+    [expandedThreadKey, resolvedThreads, threads]
+  );
+  const replyIn = useListedReplies(expandedThread, useMarginHeldReplyIds());
   const { anchored, discussion } = useMemo(
     () => ({
       anchored: threads.filter((thread) => isAnchoredThread(thread)),
@@ -138,31 +133,38 @@ export function ThreadList({
     anchorElementFor
   );
 
-  const card = (thread: Thread, composerClassName?: string) => (
-    <ListedThreadCard
-      actionFailure={actionFailures.get(thread.key)}
-      artifactSlug={artifactSlug}
-      composerClassName={composerClassName}
-      expanded={expandedThreadKey === thread.key}
-      held={held}
-      editingCommentId={editingCommentId}
-      savingCommentEditId={savingCommentEditId}
-      onEditingChange={onEditingChange}
-      hovered={hoveredItemId === thread.key || hoveredMarkId === threadMarkId(thread)}
-      isClosed={isClosed}
-      key={thread.key}
-      onAction={onAction}
-      onEdit={onEdit}
-      onRetryAction={onRetryAction}
-      onSelect={() => onSelect(thread.key, thread.anchor?.block_id ?? undefined)}
-      onToggle={() => onToggle(thread.key)}
-      owner={owner}
-      selected={selectedItemId === thread.key}
-      pendingAction={pendingActionIds.has(thread.key)}
-      thread={thread}
-      viewerLogin={viewerLogin}
-    />
-  );
+  const card = (thread: Thread, composerClassName?: string) => {
+    const expanded = expandedThreadKey === thread.key;
+    const reply = replyIn(thread);
+    return (
+      <ThreadCard
+        actionFailure={actionFailures.get(thread.key)}
+        artifactSlug={artifactSlug}
+        composerClassName={composerClassName}
+        expanded={expanded}
+        editingCommentId={editingCommentId}
+        savingCommentEditId={savingCommentEditId}
+        onEditingChange={onEditingChange}
+        hovered={hoveredItemId === thread.key || hoveredMarkId === threadMarkId(thread)}
+        isClosed={isClosed}
+        key={thread.key}
+        onAction={onAction}
+        onEdit={onEdit}
+        onRetryAction={onRetryAction}
+        onSelect={() => onSelect(thread.key, thread.anchor?.block_id ?? undefined)}
+        onToggle={() => {
+          if (!expanded && reply.post !== undefined) reply.open(reply.post.id);
+          onToggle(thread.key);
+        }}
+        owner={owner}
+        selected={selectedItemId === thread.key}
+        pendingAction={pendingActionIds.has(thread.key)}
+        reply={reply}
+        thread={thread}
+        viewerLogin={viewerLogin}
+      />
+    );
+  };
 
   return (
     <div className="space-y-3">
