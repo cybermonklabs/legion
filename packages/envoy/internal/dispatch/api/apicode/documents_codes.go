@@ -57,14 +57,12 @@ var (
 
 	DocumentDeletedSinceRead = both("DOCUMENT_DELETED_SINCE_READ", http.StatusConflict, "The document was deleted, and may have been restored, after the text this change was made on was read, so nothing was written. Read the document again.")
 
-	DocumentLive = both("DOCUMENT_LIVE", http.StatusConflict, "The rebuild deletes nothing: a room still holds the document, another rebuild is running, or the head moved.")
+	DocumentLive = both("DOCUMENT_LIVE", http.StatusConflict, "The rebuild deletes nothing: a room still holds the document, another rebuild is running, a process of another build serves, or the head moved.")
 
 	DocumentLoads = both("DOCUMENT_LOADS", http.StatusConflict, "The document's stored history loads, so it is not rebuilt and nothing is deleted: Dispatch rebuilds only a history that cannot load.")
 
-	DocumentRetired = both("DOCUMENT_RETIRED", http.StatusConflict, "The document was retired and takes no new text; its versions stay readable. Write a document of another name.")
-	// DocumentUnloadable can often be repaired from the latest saved version, but that discards every
-	// later edit; a person decides whether to rebuild.
-	DocumentUnloadable = both("DOCUMENT_UNLOADABLE", http.StatusConflict, "The document's stored history cannot load, so Dispatch cannot read or open it. Rebuilding from the latest saved version discards every later edit, and a person decides whether to do it.")
+	DocumentRetired    = both("DOCUMENT_RETIRED", http.StatusConflict, "The document was retired and takes no new text; its versions stay readable. Write a document of another name.")
+	DocumentUnloadable = both("DOCUMENT_UNLOADABLE", http.StatusConflict, "The document's stored history cannot load, so Dispatch cannot read or open it. A rebuild discards every edit after the latest saved version where the stored updates give no document, and a person decides whether to do it.")
 )
 
 var (

@@ -30,6 +30,8 @@ The same `env` reaches the package's plain Bazel test targets:
 
 - `docs_norace_rebuild_test` and `docs_norace_decisions_rebuild_test` check upload and decisions rebuilds past the decode cap.
 
+- `docs_norace_rebuild_past_cap_test`, `docs_norace_rebuild_past_cap_waiting_test` and `docs_norace_rebuild_unreadable_test` check document rebuilds past the cap of items.
+
 - `docs_norace_placement_test` and `docs_norace_conditional_placement_test` check insert placement past the decode cap.
 
 - `docs_norace_settlement_item_limit_test` checks the settlement of a document just below the decode cap.
