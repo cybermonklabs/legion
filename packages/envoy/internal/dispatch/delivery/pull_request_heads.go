@@ -2877,6 +2877,12 @@ type headCommitRead struct {
 	// the head is held to none (holdNone), incomplete where headUnnamed says the write's source
 	// named no head repository.
 	storedOnly, headUnnamed bool
+	// keepsUnread marks a stored-only read of the pull request main kept under its fork, by the close
+	// step or the merge window (forkKeyedCommitRead): main's read of that row's own number was
+	// refused and left the row's issue as it was, so where neither stored nor kept answers, the
+	// commit read counts as refused for good (refuseCommitRead), which keeps the row's issue and
+	// stamps it, not as holdNone.
+	keepsUnread bool
 }
 
 // heldNamed is the head repository a stored-only write names (holdNone): headRepo, or "" where the
@@ -2902,8 +2908,10 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 	}
 	if unrecorded {
 		// No commit message can credit an issue here; a stored-only write still gives holdNone's
-		// verdict, which waits for no repository id.
-		if read.storedOnly {
+		// verdict, which waits for no repository id, or keeps the row's issue (keepsUnread).
+		if read.storedOnly && read.keepsUnread {
+			attributed.refuseCommitRead()
+		} else if read.storedOnly {
 			attributed.holdNone(facts.row.Repo, read.heldNamed(headRepo))
 		}
 		return attributed, nil
@@ -2930,6 +2938,10 @@ func (a *Attributor) attributeHead(ctx context.Context, waits pageClock, logger 
 			attributed.kept, attributed.keptForID, attributed.creditableByID = &kept, false, false
 			return attributed, nil
 		}
+	}
+	if read.storedOnly && read.keepsUnread {
+		attributed.refuseCommitRead()
+		return attributed, nil
 	}
 	if read.storedOnly {
 		attributed.holdNone(facts.row.Repo, read.heldNamed(headRepo))
@@ -3147,7 +3159,7 @@ func mergeCommitOf(payload pullRequestPayload) string {
 func (a *Attributor) attributePayload(ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, messages *CommitMessageReads, token, commitsRepo, heldTo string, read payloadAttribution, payload pullRequestPayload) (headAttributionResult, error) {
 	commits := headCommitRead{at: payloadCommitHead(payload)}
 	if !commitListReadable(payload, heldTo, read.in.rowKey) {
-		commits.storedOnly = true
+		commits.storedOnly, commits.keepsUnread = true, read.forkListUnread
 		commits.stored = func() (*commitKeys, error) {
 			return storedCommitKeys(ctx, pool, read.in.rowKey, payload.Number, payload.Head.SHA, payload.Base.Ref)
 		}
@@ -3177,10 +3189,11 @@ func commitListReadable(payload pullRequestPayload, heldTo, key string) bool {
 // which the read-through stored where it answered its commit list; where it holds them, they
 // decide (attributePayload). Else it answers "", and the refresh pages no commit list.
 //
-// Its caller asks only where main read that row's pull request through the parent
+// Its caller pages that list only where main read the row's pull request through the parent
 // (readOwnRepository): a read that is not ownPullRequest. The close step and the merge window act
-// on repoFull's own pull request, and main's read of the row it kept under the fork paged no
-// commit list for them, so neither does theirs here.
+// on repoFull's own pull request number; main's read of that number under the fork was refused, so
+// it paged no commit list and left the row's issue as it was. Their read here pages none either and
+// keeps the row's issue where no stored key answers (headCommitRead.keepsUnread).
 func forkKeyedCommitRead(ctx context.Context, db store.Queryer, repoFull string, number int, payload pullRequestPayload) (string, error) {
 	if payload.Head.Repo == nil || payload.Head.SHA == "" || payload.ID <= 0 ||
 		headInOwnRepository(repoFull, headRepositoryOf(payload, repoFull)) {
@@ -3210,6 +3223,9 @@ type payloadAttribution struct {
 	headRepo string
 	in       identityIn
 	out      identityOut
+	// forkListUnread: the read is the close step's or the merge window's of the pull request main
+	// kept under its fork, whose commit list it does not page (headCommitRead.keepsUnread).
+	forkListUnread bool
 }
 
 func payloadIdentity(key string, stored storedHead, payload pullRequestPayload) identityIn {
@@ -3512,12 +3528,16 @@ func (a *Attributor) readPullRequestHead(
 	}
 	read := payloadRead(repoFull, stored, payload)
 	heldTo := cmp.Or(stored.readVia, repoFull)
-	if stored.readVia == "" && commitsRepo == repoFull && !ownPullRequest {
+	if stored.readVia == "" && commitsRepo == repoFull {
 		fork, err := forkKeyedCommitRead(ctx, pool, repoFull, number, payload)
 		if err != nil {
 			return headRead{}, false, err
 		}
-		heldTo = cmp.Or(fork, heldTo)
+		if ownPullRequest {
+			read.forkListUnread = fork != ""
+		} else {
+			heldTo = cmp.Or(fork, heldTo)
+		}
 	}
 	attributed, err := a.attributePayload(ctx, waits, pool, client, messages, commitsToken, commitsRepo, heldTo, read, payload)
 	if err != nil {

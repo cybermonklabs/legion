@@ -252,7 +252,10 @@ func TestAParentPullRequestsCommitTrailersAreReadFromItsOwnRepository(t *testing
 // installation token: the parent is installation 2, the fork installation 1. The refresh pages no
 // commit list where the read-through stored the head's commit keys, which credit the issue, and
 // pages it with the parent's token where the read-through stored none, as main's refresh of the
-// row it kept under the fork paged it.
+// row it kept under the fork paged it. The close step's and the merge window's reads of the row's
+// own pull request (ownPullRequest) page no commit list and keep the row's issue, as main's read of
+// that number under the fork was refused and left the row as it was (Gemini's finding 2 on
+// 9344f880).
 func TestAnInstalledParentsPullRequestIsReadWithTheParentsToken(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -328,6 +331,39 @@ func TestAnInstalledParentsPullRequestIsReadWithTheParentsToken(t *testing.T) {
 	refresh("the refresh at the read-through's commit keys", "", "[2]", "[2]")
 	refresh("the refresh after a read-through that stored no commit keys",
 		", commit_keys_head = null, commit_keys_base = null, commit_keys = null, commit_trailer_keys = null", "[2 2]", "[2 2]")
+	for i, own := range []struct {
+		step string
+		read func() error
+	}{
+		{"the close step's read", func() error {
+			_, _, err := NewAttributor().FreshPullRequestHead(ctx, pool, client, nil, parentRepo, 22416, time.Now())
+			return err
+		}},
+		{"the merge window's owed read", func() error {
+			a := NewAttributor()
+			_, err := a.refreshPullRequestHead(ctx, a.waits, pool, client, nil, parentRepo, 22416, time.Now())
+			return err
+		}},
+	} {
+		if _, err := pool.Exec(ctx, `update pull_request_heads set checked_at = null, commit_keys_head = null, commit_keys_base = null,
+			commit_keys = null, commit_trailer_keys = null where repo = $1 and number = 22416`, parentRepo); err != nil {
+			t.Fatalf("%s: leave (%s, 22416) unread with no commit keys: %v", own.step, parentRepo, err)
+		}
+		if err := own.read(); err != nil {
+			t.Fatalf("%s of (%s, 22416): %v", own.step, parentRepo, err)
+		}
+		mu.Lock()
+		pulls, commits := len(reads["pull"]), fmt.Sprint(reads["commits"])
+		mu.Unlock()
+		if pulls != 3+i || commits != "[2 2]" {
+			t.Fatalf("%s: the parent's #22416 was read %d times and its commits with %s, want %d and [2 2]: no commit list where main's read was refused",
+				own.step, pulls, commits, 3+i)
+		}
+		if row, _ := readParentRow(t, ctx, pool, parentRepo, 22416); creditedTo(row.issueKey) != issue || row.checkedAt == nil {
+			t.Fatalf("%s: (%s, 22416) = %q, read %v; want %s kept and the row stamped, as main's refused read left it",
+				own.step, parentRepo, creditedTo(row.issueKey), row.checkedAt != nil, issue)
+		}
+	}
 }
 
 // TestAReadThroughAskedUnderTheParentKeepsTheForksCredit shows that a read of a commit asked under
