@@ -66,6 +66,7 @@ go_test(
         "correction_events_other_posts_test.go",
         "delivery_intents_rig_test.go",
         "direct_messages_test.go",
+        "edited_by_program_test.go",
         "emoji_edits_test.go",
         "event_horizon_helpers_test.go",
         "event_server_fields_test.go",
