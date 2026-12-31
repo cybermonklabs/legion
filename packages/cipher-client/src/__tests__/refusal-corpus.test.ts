@@ -60,7 +60,7 @@ describe("the broker's refusals as it writes them", () => {
     expect(isKnownBrokerRefusal(earlier.replaceAll(sent.session, token), sent)).toBe(false);
   });
 
-  test("a fixed session the broker allows prints whole", () => {
+  describe("fixed-session refusal slots", () => {
     const before = (hint: string) => sentAs(hint).slice(0, -hint.length);
     const account = before(
       "system:serviceaccount:legion:worker's tokens name the session legion-broker."
@@ -82,22 +82,30 @@ describe("the broker's refusals as it writes them", () => {
       `${several}the session ${fixed}.`,
       `${pods}the session ${fixed}, which every pod of it may use, so its pods are registered for no name.`,
     ];
-    for (const fixed of ["OPS.Release", "Fleet/Release+1"]) {
-      for (const text of [...single(fixed), ...listed(fixed)]) {
-        expect(isKnownBrokerRefusal(text, sent), text).toBe(true);
-      }
-    }
-    for (const text of listed("Ops.Release or Ops.Canary")) {
-      expect(isKnownBrokerRefusal(text, sent), text).toBe(true);
-    }
-    for (const fixed of [
-      "a".repeat(201),
-      "ops release",
-      `${"Ops.Release or ".repeat(32)}Ops.Canary`,
-    ]) {
-      for (const text of [...single(fixed), ...listed(fixed)]) {
-        expect(isKnownBrokerRefusal(text, sent), text).toBe(false);
-      }
+    const rows: {
+      name: string;
+      session: string;
+      suffix?: string;
+      repeat?: number;
+      list?: boolean;
+      prints: boolean;
+    }[] = JSON.parse(
+      readFileSync(
+        join(import.meta.dir, "../../../envoy/internal/redact/testdata/fixed-session-refusals.json"),
+        "utf8"
+      )
+    );
+    expect(rows.length).toBeGreaterThan(0);
+    for (const row of rows) {
+      test(row.name, () => {
+        const fixed = row.session.repeat(row.repeat ?? 1) + (row.suffix ?? "");
+        const texts = row.list ? listed(fixed) : [...listed(fixed), ...single(fixed)];
+        for (const text of texts) {
+          expect(isKnownBrokerRefusal(text, sent)).toBe(row.prints);
+          const refusal = new BrokerRefusedError(400, "invalid_request", text, "probe", sent);
+          expect(refusal.said === text).toBe(row.prints);
+        }
+      });
     }
   });
 

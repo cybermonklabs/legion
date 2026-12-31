@@ -1,6 +1,8 @@
 package redact
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 )
@@ -39,27 +41,31 @@ func TestBrokerDescriptionPrintsAFixedSessionTheBrokerAllows(t *testing.T) {
 			pods + "the session " + fixed + ", which every pod of it may use, so its pods are registered for no name.",
 		}
 	}
-	for _, fixed := range []string{"OPS.Release", "Fleet/Release+1"} {
-		for _, text := range append(single(fixed), listed(fixed)...) {
-			if got := BrokerDescription(text, "a-session-of-its-own", ""); got != text {
-				t.Errorf("a fixed session %q the broker allows was withheld from %q", fixed, text)
-			}
-		}
+	data, err := os.ReadFile("testdata/fixed-session-refusals.json")
+	if err != nil {
+		t.Fatal(err)
 	}
-	for _, text := range listed("Ops.Release or Ops.Canary") {
-		if got := BrokerDescription(text, "a-session-of-its-own", ""); got != text {
-			t.Errorf("fixed sessions the broker allows were withheld from %q", text)
-		}
+	var rows []struct {
+		Name, Session, Suffix string
+		Repeat                int
+		List, Prints          bool
 	}
-	for _, fixed := range []string{
-		"q8Zr4Kp2Xw9Lm3Nb7Vc1Td6Yh5Gf0Ja", "Ops.Release or q8Zr4Kp2Xw9Lm3Nb7Vc1Td6Yh5Gf0Ja", "alice:hunter2", "ci-results:hunter2",
-		"https://demouser7q:demopass9z@id.example.test", "?access_token=demo", strings.Repeat("a", 201), "ops release",
-		strings.Repeat("Ops.Release or ", 32) + "Ops.Canary",
-	} {
-		for _, text := range append(single(fixed), listed(fixed)...) {
-			if got := BrokerDescription(text, "a-session-of-its-own", ""); got == text {
-				t.Errorf("a credential-shaped, overlong or spaced fixed session, or a list of 33, printed whole: %q", text)
+	if err := json.Unmarshal(data, &rows); err != nil || len(rows) == 0 {
+		t.Fatalf("read the shared fixed-session corpus: %d rows, error %v", len(rows), err)
+	}
+	for _, row := range rows {
+		t.Run(row.Name, func(t *testing.T) {
+			t.Parallel()
+			fixed := strings.Repeat(row.Session, max(row.Repeat, 1)) + row.Suffix
+			texts := listed(fixed)
+			if !row.List {
+				texts = append(texts, single(fixed)...)
 			}
-		}
+			for i, text := range texts {
+				if got := BrokerDescription(text, "a-session-of-its-own", ""); (got == text) != row.Prints {
+					t.Errorf("fixed-session refusal %d printed whole: %t, want %t", i, got == text, row.Prints)
+				}
+			}
+		})
 	}
 }
