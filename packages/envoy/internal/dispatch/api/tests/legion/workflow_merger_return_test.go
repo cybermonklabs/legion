@@ -59,9 +59,23 @@ func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string) boundMergerF
 	verification := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
 		apitest.CheckStatesBlock("startup", apitest.CiCheckOrdinary+` ci_check="CI / Startup" branches="checked"`, "Check the startup banner."))
 	m := boundMergerFixture{TaskSettlementFixture: f}
-	m.publishHead = startupPublisher(t, f, verification.ID)
 	m.publish = func(state, reason, conclusion string) {
 		m.publishHead(apitest.TaskWorkflowHead, state, reason, conclusion)
+	}
+	m.publishHead = func(head, state, reason, conclusion string) {
+		t.Helper()
+		set := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{
+			Repo: apitest.SettlementRepo, Head: head, VerificationVersion: 1,
+			PullRequests: []int{apitest.SettlementPull}, Checks: []string{"startup"},
+			States: []delivery.CheckStateAtForTest{*delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "startup", Version: 1, State: state, Reason: reason, CiCase: conclusion})},
+			PullChecks: []workflowstore.PullCheckScope{{
+				Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, Branch: "checked", Checks: []string{"startup"},
+			}},
+		})
+		if _, err := delivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
+			*delivery.NewCheckStatesComputedForTest(delivery.CheckStatesComputedFieldsForTest{Artifact: &verification.ID, PullScopeOwed: f.ScopeMarks(t), Heads: []delivery.HeadStatesForTest{set}})); err != nil {
+			t.Fatal(err)
+		}
 	}
 	m.work = f.Take(t, "work", f.Team)
 	implementer := f.Worker(t, "session-return-implementer")
@@ -91,24 +105,6 @@ func takeUnconfirmedMergerAt(t *testing.T, launchHead, base string) boundMergerF
 	m.merger = testserver.TakeGeneratedRolesTask(t, f, ready[at])
 	m.mergerWorker = f.Worker(t, "session-return-merger")
 	return m
-}
-
-func startupPublisher(t *testing.T, f testserver.TaskSettlementFixture, verification string) func(head, state, reason, conclusion string) {
-	return func(head, state, reason, conclusion string) {
-		t.Helper()
-		set := *delivery.NewHeadStatesForTest(delivery.HeadStatesFieldsForTest{
-			Repo: apitest.SettlementRepo, Head: head, VerificationVersion: 1,
-			PullRequests: []int{apitest.SettlementPull}, Checks: []string{"startup"},
-			States: []delivery.CheckStateAtForTest{*delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "startup", Version: 1, State: state, Reason: reason, CiCase: conclusion})},
-			PullChecks: []workflowstore.PullCheckScope{{
-				Repository: apitest.SettlementRepo, Number: apitest.SettlementPull, Branch: "checked", Checks: []string{"startup"},
-			}},
-		})
-		if _, err := delivery.CheckStatesSettlerPublishForTest(f.Settler, t.Context(), f.Issue.Key, nil, 0,
-			*delivery.NewCheckStatesComputedForTest(delivery.CheckStatesComputedFieldsForTest{Artifact: &verification, PullScopeOwed: f.ScopeMarks(t), Heads: []delivery.HeadStatesForTest{set}})); err != nil {
-			t.Fatal(err)
-		}
-	}
 }
 
 func TestGeneratedMergerConfirmationRequiresTheOriginalPullIdentity(t *testing.T) {
@@ -353,6 +349,18 @@ func TestARetiredMergerReleasesTheHeldCIFailure(t *testing.T) {
 		}) {
 		t.Fatalf("the late return changed the one fix: %+v", after.CIFailures)
 	}
+}
+
+// TestAMergersTaskClosedAndOpenedReleasesTheHeldCIFailure publishes a failed required check while a
+// generated merger's launch is live, so the merger holds the work it merges (R7a). The daemon then
+// closes the merger's task and opens it with the exact end proof of its launch. The open retires
+// the launch, so the held failure starts its one fix, as at the launch's own retirement.
+func TestAMergersTaskClosedAndOpenedReleasesTheHeldCIFailure(t *testing.T) {
+	m := newBoundMergerFixture(t)
+	m.publish("no", "fail", "failure")
+	m.requireHeldFailure(t)
+	m.closeAndOpenTask(t)
+	m.requireOneFixStarted(t)
 }
 
 func TestCustody81BoundMergerReturnsAConflictAtTheCurrentBaseOnce(t *testing.T) {

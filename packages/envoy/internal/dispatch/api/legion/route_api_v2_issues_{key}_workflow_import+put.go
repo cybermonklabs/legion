@@ -102,7 +102,7 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller string, workflow *workflowstore.TaskWorkflow, dependencies core.PlanDependencies) error {
+func checkImportedTaskPlanDependencies(ctx context.Context, tx pgx.Tx, caller core.ProjectTie, workflow *workflowstore.TaskWorkflow, dependencies core.PlanDependencies) error {
 	written, err := workflowstore.NewestPlan(ctx, tx, workflow.Issue)
 	if err != nil || written == nil {
 		return err
@@ -247,6 +247,13 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Bro
 		decision, serial, failedTasks, err := apiMoveCore.TaskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
 		if err != nil {
 			return nil, err
+		}
+		// A converted merger's failing report returns the work it merges only when the merger's return
+		// rule holds, as for a live report. The older workflow already took this report, so the import
+		// does not refuse it: only the merger's own attempt fails, and the work keeps its pass.
+		if decision == report.TaskFail && workflow.ConvertedMerger(attempt) &&
+			apiMoveCore.ValidateMergerReturn(workflow, attempt, launch.Placement, facts) != nil {
+			failedTasks = []string{attempt.ID}
 		}
 		if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, decision, serial, failedTasks); err != nil {
 			return nil, err

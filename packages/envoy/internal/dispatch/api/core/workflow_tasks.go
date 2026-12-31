@@ -7,6 +7,7 @@ import (
 
 	"net/http"
 	"slices"
+	"strings"
 
 	"github.com/jackc/pgx/v5"
 
@@ -36,7 +37,7 @@ func (s *Server) ReadIssueWorkflowFor(ctx context.Context, key string, caller *m
 	if err != nil {
 		return answer, err
 	}
-	err = pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, key)
 		if err != nil {
 			return err
@@ -110,19 +111,16 @@ func TaskWriteError(err error) error {
 }
 
 // ReleaseMergerCI settles the CI of the work that the attempt run of issue merges after a write
-// retired the attempt's launch, when run is a generated merger or a merger that the import converted
-// from the older workflow: a required check that failed while the merger held that work starts its
-// fix (workflowstore.ReleaseMergerCI). It reads the workflow as callerProject's dependencies show
-// it, and it returns the event, by actor, of the task whose fix started.
+// retired the attempt's launch, when run is a merger: a required check that failed while the
+// merger held that work starts its fix (workflowstore.ReleaseMergerCI). Only a generated merger or
+// a merger that the import converted merges such work (workflowstore.MergedWork). It reads the
+// workflow as callerProject's dependencies show it, and it returns the event, by actor, of the
+// task whose fix started.
 func (s *Server) ReleaseMergerCI(ctx context.Context, tx pgx.Tx, issue, run, callerProject string, actor model.Actor) ([]model.Event, error) {
 	var key, role string
-	var imported bool
-	err := tx.QueryRow(ctx, `select a.task_key, coalesce(a.task->>'role', ''),
-		exists (select 1 from workflow_task_imports i where i.issue_key = a.issue_key)
-		    or exists (select 1 from workflow_task_import_continuations c where c.issue_key = a.issue_key and c.run_id = a.id)
-		from workflow_task_attempts a where a.issue_key = $1 and a.id = $2::uuid`,
-		issue, run).Scan(&key, &role, &imported)
-	if errors.Is(err, pgx.ErrNoRows) || err == nil && !workflowstore.GeneratedMerger(key) && (role != "merger" || !imported) {
+	err := tx.QueryRow(ctx, `select task_key, coalesce(task->>'role', '') from workflow_task_attempts
+		where issue_key = $1 and id = $2::uuid`, issue, run).Scan(&key, &role)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !workflowstore.GeneratedMerger(key) && role != "merger" {
 		return nil, nil
 	}
 	if err != nil {
@@ -173,7 +171,7 @@ func AuthorizeTaskLaunchSession(ctx context.Context, tx pgx.Tx, target RunReport
 	session := headers.Get("X-Dispatch-Task-Session")
 	team := headers.Get("X-Dispatch-Task-Team")
 	binding := headers.Get("X-Dispatch-Task-Binding")
-	if attempt.TeamIssue != "" && writer.CallerProject != attempt.TeamProject {
+	if attempt.TeamIssue != "" && !writer.CallerProject.Is(attempt.TeamProject) {
 		return ErrReportSession
 	}
 	if session == "" && team == "" && binding == "" {
@@ -297,4 +295,34 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		return "", 0, nil, Errorf(apicode.RunReportInput, "the failing task must name the attested tasks it failed")
 	}
 	return decision, serial, failed, nil
+}
+
+// ValidateMergerReturn accepts a bound merger's return for a required check failure or an
+// unresolved conflict at the assigned open pull's unchanged head and current base (R13, R23).
+// The import of a legacy workflow asks it of a live converted merger's undecided failing report.
+func ValidateMergerReturn(workflow *workflowstore.TaskWorkflow, attempt *workflowstore.TaskAttempt, placement *report.Placement, facts report.Facts) error {
+	source, pull, failed := workflow.MergerReturnChecks(attempt)
+	if source == nil && workflow.ConvertedMerger(attempt) {
+		return Errorf(apicode.RunReportConflict, "no single producer's result binds this merger's pull request, so it has no work to return")
+	}
+	if source == nil || source.Report == nil || !source.Current || source.Delivered || source.Decision != report.TaskPass {
+		return Errorf(apicode.RunReportConflict, "the work this merger merges is no longer current and passing, so it has no unmerged work to return")
+	}
+	if pull == nil || pull.State != "open" || !strings.EqualFold(pull.Repository, placement.Repository) || pull.Number != placement.PullRequest {
+		return Errorf(apicode.RunReportConflict, "a merger returns only the unmerged work of its assigned open pull request")
+	}
+	if facts.Commit != pull.Head {
+		return Errorf(apicode.RunReportInput, "a merger's return names the assigned pull request's head %s", pull.Head)
+	}
+	if len(facts.FailedTasks) > 1 || len(facts.FailedTasks) == 1 && facts.FailedTasks[0] != source.Task && facts.FailedTasks[0] != source.TaskKey {
+		return Errorf(apicode.RunReportInput, "a merger's return names no task other than the one it merges, %s", source.TaskKey)
+	}
+	if source.Report.Commit != pull.Head {
+		return Errorf(apicode.RunReportConflict, "the assigned head %s is not the merged work's head %s, so the merger repairs what its base merge changed", pull.Head, source.Report.Commit)
+	}
+	if len(failed) == 0 && !workflow.MergerHasCurrentConflict(source, pull, placement) {
+		return Errorf(apicode.RunReportConflict, "Dispatch has recorded no required check that failed at %s; "+
+			"a merger reports an incidental defect without returning work", pull.Head)
+	}
+	return nil
 }

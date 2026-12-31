@@ -9,11 +9,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -37,7 +34,7 @@ func TestAClosedMergerHoldsTheWorkItMergesUntilItsLaunchEnds(t *testing.T) {
 		fixture func(*testing.T) boundMergerFixture
 	}{
 		{name: "generated", fixture: newBoundMergerFixture},
-		{name: "converted", fixture: newConvertedMergerFixture},
+		{name: "converted", fixture: func(t *testing.T) boundMergerFixture { m, _ := heldConvertedMerger(t, nil); return m }},
 	} {
 		for _, end := range []string{"retired", "end recorded", "task opened", before} {
 			t.Run(kind.name+" merger, launch "+end, func(t *testing.T) {
@@ -76,39 +73,8 @@ func TestAClosedMergerHoldsTheWorkItMergesUntilItsLaunchEnds(t *testing.T) {
 					m.requireHeldFailure(t)
 					endLaunch(end)
 				}
-				m.requireStartedFix(t)
+				m.requireOneFixStarted(t)
 			})
 		}
-	}
-}
-
-func newConvertedMergerFixture(t *testing.T) boundMergerFixture {
-	t.Helper()
-	f := testserver.NewTaskSettlementFixture(t)
-	apitest.SeedExec(t, f.Database, "record the fixture pull's applicability and attribution", `
-		update pull_request_heads set attribution_complete = true, head_ref = 'checked'
-		where repo = $1 and number = $2 and issue_key = $3`, apitest.SettlementRepo, apitest.SettlementPull, f.Issue.Key)
-	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
-	verification := testserver.CreateIssueDocument(t, f.Handler, f.Issue.Key, "verification.md",
-		apitest.CheckStatesBlock("startup", apitest.CiCheckOrdinary+` ci_check="CI / Startup" branches="checked"`, "Check the startup banner."))
-	m := boundMergerFixture{TaskSettlementFixture: f, work: uuid.NewString(), merger: uuid.NewString(), binding: uuid.NewString(),
-		mergerWorker: f.Worker(t, "session-closed-converted-merger")}
-	importConvertedSettlement(t, f, m.work, m.merger, m.binding, f.Worker(t, "session-closed-converted-implementer"), m.mergerWorker)
-	m.publishHead = startupPublisher(t, f, verification.ID)
-	m.publish = func(state, reason, conclusion string) {
-		m.publishHead(apitest.TaskWorkflowHead, state, reason, conclusion)
-	}
-	return m
-}
-
-func (m boundMergerFixture) requireStartedFix(t *testing.T) {
-	t.Helper()
-	w := m.Workflow(t)
-	fix := apitest.TaskSlotIn(t, w, "work").Attempt
-	if returned := apitest.TaskAttemptIn(t, w, fix); fix == m.work || returned.Previous != m.work || returned.FixCheck != "startup" ||
-		len(w.CIFailures) != 1 || w.CIFailures[0].Source != m.work || w.CIFailures[0].Fix != fix || w.CIFailures[0].Check != "startup" ||
-		w.CIFailures[0].Head != apitest.TaskWorkflowHead {
-		t.Fatalf("the failed check returned the merged work as %+v with CI failures %+v; want one fix of startup at %s from %s",
-			returned, w.CIFailures, apitest.TaskWorkflowHead, m.work)
 	}
 }

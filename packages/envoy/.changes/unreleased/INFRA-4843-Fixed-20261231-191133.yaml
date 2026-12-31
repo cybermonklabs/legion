@@ -1,14 +1,12 @@
 kind: Fixed
 body: |-
-  A merger that the import converted from the older workflow now holds the work of the producer
-  whose result binds its pull request while its launch is live, as a generated merger does: a
-  required check that fails at the reported commit starts no new attempt of the producer's task
-  until the launch ends, so two workers no longer write to one branch. Each launch of a converted
-  merger, also its first launch, a launch at an unchanged head, and a session that the daemon adds
-  to a confirmed launch, gets `409 RUN_REPORT_CONFLICT` while that producer's pass is stale or
-  its task was taken again. A converted merger's report can name the merge commit of its pull
-  request, as its role prompt says, where Dispatch refused it with `400`, and its failing report
-  for a required check that failed returns the producer's work once, as a generated merger's does.
+  A merger that the import converted from the older workflow now holds the work of the producer whose result binds its pull request while its launch is live, as a generated merger does: a required check that fails at the reported commit starts no new attempt of the producer's task until the launch ends, so two workers no longer write to one branch.
+  Each launch of a converted merger, also its first launch, a launch at an unchanged head, and a session that the daemon adds to a confirmed launch, gets `409 RUN_REPORT_CONFLICT` while that producer's pass is stale or its task was taken again, and the merger's task then shows `launch_ready` false, so the daemon waits.
+  With no such producer, or with more than one, the merger's first launch and a launch at an unchanged head are allowed.
+  The next attempt of a converted merger's task, after a return, a retake or a release, keeps these rules.
+  A converted merger's report can name the merge commit of its pull request, as its role prompt says, where Dispatch refused it with `400`, also when the producer's launch recorded no GitHub ids, as the daemon's import writes it; that producer then stays undelivered.
+  A converted merger's failing report for a required check that failed returns the producer's work once, as a generated merger's does, and a failing report with no failed check no longer returns that work, also when the import decides the report.
+  Opening a merger's closed task with the end proof of its launch now starts the fix of a failure that the merger held, for a generated merger too.
 time: 2026-12-31T19:11:33Z
 custom:
   Issue: INFRA-4843
