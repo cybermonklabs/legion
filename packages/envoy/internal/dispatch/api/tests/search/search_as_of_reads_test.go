@@ -70,8 +70,11 @@ func searchPlanAtTheCut(t *testing.T, database *store.Store, statement explainte
 // comparison, but the comparison would read every project's vectors for a search of one.
 func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
 	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	t.Logf("SEARCH PROFILE comparison-fixture elapsed=%s", time.Since(started))
 	for _, project := range []*string{nil, &built.project} {
+		readStarted := time.Now()
 		var answered, wanted, others int
 		if err := built.database.Pool.QueryRow(t.Context(), `
 			with compared as (
@@ -86,6 +89,7 @@ func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 			(&apitest.FakeEmbedder{}).Identity(), built.cut.Time(), project, embed.Literal(apitest.QueryVector()), built.project).Scan(&answered, &wanted, &others); err != nil {
 			t.Fatal(err)
 		}
+		t.Logf("SEARCH PROFILE comparison-query scoped=%t elapsed=%s", project != nil, time.Since(readStarted))
 		if answered != wanted || wanted == 0 || others == 0 {
 			t.Errorf("the comparison of the texts of %s answers %d, want the %d it holds, beside %d of other projects", core.DerefForTest(project), answered, wanted, others)
 		}
@@ -520,17 +524,22 @@ func loadCutReadsWindows(t *testing.T, database *store.Store, corpus *asOfSynthe
 			t.Fatalf("truncate embeddings before the load of the windows: %v", err)
 		}
 	}
+	copyStarted := time.Now()
 	if _, err := tx.CopyFrom(ctx, pgx.Identifier{"public", "embeddings"}, asOfSyntheticWindowColumns, rows); err != nil {
 		t.Fatalf("load the windows: %v", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the load of the windows: %v", err)
 	}
+	copied := time.Since(copyStarted)
+	var rewritten time.Duration
 	if !compact {
 		if _, err := database.Pool.Exec(ctx, `vacuum full public.embeddings`); err != nil {
 			t.Fatalf("rewrite embeddings after the load of the windows: %v", err)
 		}
+		rewritten = time.Since(copyStarted) - copied
 	}
+	t.Logf("SEARCH PROFILE cut-reads-window-load copy_commit=%s vacuum_full=%s", copied, rewritten)
 }
 
 type cutReadsCorpus struct {
@@ -574,10 +583,12 @@ type cutReadsCorpusOptions struct {
 
 func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSyntheticCounts, options cutReadsCorpusOptions) {
 	t.Helper()
+	started := time.Now()
 	ctx := t.Context()
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
 	corpus := newAsOfSyntheticCorpus(t, counts.scaled(1))
 	corpus.copyEvents(t, database)
+	eventsCopied := time.Since(started)
 	if derived, _ := deriveAsOfCorpus(t, database); !derived {
 		t.Fatalf("derived no present table from corpus.events")
 	}
@@ -585,6 +596,7 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 	if err := database.Pool.QueryRow(ctx, `select project_key from public.issues group by 1 order by count(*) desc, 1 limit 1`).Scan(&project); err != nil {
 		t.Fatalf("read the project with the most issues: %v", err)
 	}
+	tablesDerived := time.Since(started)
 	if !options.compact {
 		dropAsOfSyntheticVectorIndexes(t, database)
 	}
@@ -601,16 +613,23 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 		}
 	}
 	setEmbeddingsTriggers(t, ctx, database, "enable", cutReadsMirrorTriggers...)
+	windowsLoaded := time.Since(started)
 	apitest.FillMeaningVectors(t, ctx, database)
 	if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatalf("make the corpus's meaning_vectors partitions: %v", err)
 	}
+	vectorsFilled := time.Since(started)
+	textFilled, indexesBuilt := vectorsFilled, vectorsFilled
+	var indexSteps []string
 	if !options.compact {
 		cut := asof.CutAt(time.UnixMicro(corpus.newest).Add(time.Hour))
 		// Nothing serves the template while it fills, so the production rest would protect no readers.
 		fillOfflineTextVersionsPast(t, database, cut)
+		textFilled = time.Since(started)
+		indexesBuilt = textFilled
 		if !options.unindexed {
-			asOfSyntheticFinish(t, database, "128MB", 0)
+			indexSteps = asOfSyntheticFinish(t, database, "128MB", 0)
+			indexesBuilt = time.Since(started)
 		}
 	}
 	var retiredGraphPresent bool
@@ -643,6 +662,9 @@ func buildCutReadsCorpus(t *testing.T, database *store.Store, counts asOfSynthet
 			t.Fatalf("vacuum the corpus database: %v", err)
 		}
 	}
+	wall := time.Since(started)
+	t.Logf("SEARCH PROFILE cut-reads-fill wall=%s events=%s table_derivation=%s windows=%s vector_mirror=%s text_history=%s vector_indexes_and_vacuum=%s maintenance=%s index_steps=%q",
+		wall, eventsCopied, tablesDerived-eventsCopied, windowsLoaded-tablesDerived, vectorsFilled-windowsLoaded, textFilled-vectorsFilled, indexesBuilt-textFilled, wall-indexesBuilt, indexSteps)
 }
 
 var cutReadsMirrorTriggers = []string{"meaning_vectors_insert", "meaning_vectors_update", "meaning_vectors_clear"}

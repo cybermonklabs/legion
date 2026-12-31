@@ -1434,9 +1434,11 @@ func newSearchResultsFixture(t *testing.T) searchResultsFixture {
 
 func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *apitest.FakeEmbedder) {
 	t.Helper()
+	started := time.Now()
 	handler, _, _, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database, Embedder: embedder})
 	defer stop()
 	apitest.CreateTestProject(t, handler, searchResultsProjects[:]...)
+	projectsReady := time.Since(started)
 	ctx := context.Background()
 	items := []any{searchResultsProjects[0], searchResultsProjects[1], searchResultsBase, searchResultsItems}
 	type corpusStep struct {
@@ -1502,6 +1504,7 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *api
 		})
 		return written.RowsAffected(), err
 	})
+	sourcesWritten := time.Since(started)
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the windows' write: %v", err)
@@ -1542,7 +1545,9 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *api
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the windows' write: %v", err)
 	}
+	embeddingsWritten := time.Since(started)
 	stop()
+	serverStopped := time.Since(started)
 	apitest.FillMeaningVectors(t, ctx, database)
 	var copies int64
 	if err := database.Pool.QueryRow(ctx, `select count(*) from meaning_vectors`).Scan(&copies); err != nil {
@@ -1551,7 +1556,11 @@ func writeSearchResultsCorpus(t *testing.T, database *store.Store, embedder *api
 	if copies != 5*searchResultsItems {
 		t.Fatalf("the fill copied %d windows into meaning_vectors, want %d", copies, 5*searchResultsItems)
 	}
+	windowsRebuilt := time.Since(started)
 	apitest.DrainThenAnalyze(t, ctx, database, "analyze")
+	wall := time.Since(started)
+	t.Logf("SEARCH PROFILE joined-fill wall=%s project_setup=%s source_writes=%s embeddings=%s server_stop=%s window_rebuild=%s drain_analyze=%s",
+		wall, projectsReady, sourcesWritten-projectsReady, embeddingsWritten-sourcesWritten, serverStopped-embeddingsWritten, windowsRebuilt-serverStopped, wall-windowsRebuilt)
 }
 
 type searchFilterTotal int
@@ -1717,8 +1726,11 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	for index, kind := range searchResultsKinds {
 		t.Run(kind.word, func(t *testing.T) {
 			t.Parallel()
+			fixtureStarted := time.Now()
 			fixture := newSearchResultsFixture(t)
+			fixtureOpened := time.Since(fixtureStarted)
 			apitest.DrainSearchItems(t, ctx, fixture.database)
+			t.Logf("SEARCH PROFILE oracle-fixture opened=%s drain=%s", fixtureOpened, time.Since(fixtureStarted)-fixtureOpened)
 			vectors, err := fixture.embedder.Embed(ctx, []string{kind.word}, embed.InputQuery)
 			if err != nil {
 				t.Fatalf("embed %q: %v", kind.word, err)
