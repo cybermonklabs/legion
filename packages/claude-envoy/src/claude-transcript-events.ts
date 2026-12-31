@@ -455,9 +455,7 @@ export function readClaudeTranscriptEvent(
       return {
         ...base,
         origin: "Claude Code task notification",
-        ...(summary !== undefined && {
-          content: copied(capAgentStreamText(summary, AGENT_STREAM_LIMITS.partChars)),
-        }),
+        ...(summary !== undefined && { content: summary }),
       }
     }
     return undefined

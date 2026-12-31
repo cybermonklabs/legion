@@ -2,7 +2,6 @@ import { heapStats } from "bun:jsc"
 import { expect, test } from "bun:test"
 import {
   AGENT_STREAM_LIMITS,
-  AGENT_STREAM_TRUNCATION_SUFFIX,
   agentStreamFramesSubject,
   capAgentStreamText,
 } from "@legion/contracts"
@@ -14,15 +13,55 @@ import { readClaudeTranscriptEvent } from "../src/claude-transcript-events"
 const AT = Date.parse("2026-12-31T00:00:00.000Z")
 const SESSION = "0c3b6f6e-0000-4000-8000-000000000001"
 const SUBJECT = agentStreamFramesSubject(SESSION)
+const AUDITED_CHARS = 46_514
 const BODY_CHARS = 512 * 1024
+
+interface DrawnMessage {
+  readonly id: string
+  readonly parts: readonly { readonly text?: string; readonly type: string }[]
+}
 
 function heap(): number {
   for (let pass = 0; pass < 3; pass += 1) Bun.gc(true)
   return heapStats().heapSize
 }
 
-test("a task notification read from the transcript keeps its summary cut as the live view cuts it", () => {
-  const summary = `${"done ".repeat(40_000)}end`
+function viewed() {
+  const published: string[] = []
+  const publisher = new AgentStreamPublisher({
+    now: () => AT,
+    publish: (_subject, payload) => {
+      published.push(payload)
+    },
+    transcriptSources: () => ({ kind: "none" }),
+  })
+  publisher.noteViewer()
+  const placement = new ClaudePlacement({
+    framesSubject: () => SUBJECT,
+    noteRow: () => undefined,
+    publisher: {
+      backfill: (subject, rows) => publisher.backfill(subject, rows),
+      record: (subject, message, streaming, dispatchId, source) =>
+        publisher.record(subject, message, streaming, dispatchId, source),
+      reposition: (subject, key, position) => publisher.reposition(subject, key, position),
+    },
+    recordedPlace: () => undefined,
+  })
+  const drawn = (): DrawnMessage[] =>
+    published.flatMap((payload) => {
+      const frame = JSON.parse(payload) as {
+        readonly kind: string
+        readonly message?: DrawnMessage
+      }
+      return frame.kind === "message" && frame.message !== undefined ? [frame.message] : []
+    })
+  const words = () => drawn().map((message) => message.parts.at(-1)?.text)
+  return { drawn, placement, words }
+}
+
+test("a task notification read from the transcript gives the view its whole summary, and the view draws it whole within a frame", () => {
+  const summary = `${"done ".repeat(9_300)}end of summary`
+  expect(summary).toHaveLength(AUDITED_CHARS)
   const event = readClaudeTranscriptEvent(
     {
       message: {
@@ -38,36 +77,12 @@ test("a task notification read from the transcript keeps its summary cut as the 
     AT,
   )
   expect(event?.origin).toBe("Claude Code task notification")
-  expect(event?.content).toBe(capAgentStreamText(summary, AGENT_STREAM_LIMITS.partChars))
-  expect(typeof event?.content === "string" ? event.content.length : undefined).toBe(
-    AGENT_STREAM_LIMITS.partChars + AGENT_STREAM_TRUNCATION_SUFFIX.length,
-  )
+  expect(event?.content).toBe(summary)
+  if (event === undefined) throw new Error("the notification gave no event")
+  const view = viewed()
+  view.placement.record({ event, position: { at: AT } })
+  expect(view.words()).toEqual([summary])
 })
-
-function viewed() {
-  const publisher = new AgentStreamPublisher({
-    now: () => AT,
-    publish: () => undefined,
-    transcriptSources: () => ({ kind: "none" }),
-  })
-  publisher.noteViewer()
-  const placement = new ClaudePlacement({
-    framesSubject: () => SUBJECT,
-    noteRow: () => undefined,
-    publisher: {
-      backfill: (subject, rows) => publisher.backfill(subject, rows),
-      record: (subject, message, streaming, dispatchId, source) =>
-        publisher.record(subject, message, streaming, dispatchId, source),
-      reposition: (subject, key, position) => publisher.reposition(subject, key, position),
-    },
-    recordedPlace: () => undefined,
-  })
-  const drawn = () =>
-    publisher
-      .replay(SESSION)
-      .frames.flatMap((frame) => (frame.kind === "message" ? [frame.message.parts] : []))
-  return { drawn, placement }
-}
 
 function body(index: number, chars = BODY_CHARS): string {
   return `${index} `.padEnd(chars, String.fromCharCode(65 + (index % 26)))
