@@ -130,11 +130,18 @@ func (h *host) start() *talk {
 		}
 	})
 	hello := c.next()
-	var said struct{ Version string }
+	var said struct {
+		Version string
+		Outside []string
+	}
 	if hello["plugin"] == nil || json.Unmarshal(hello["plugin"], &said) != nil {
 		h.t.Fatalf("the first line is %v", hello)
 	}
 	c.version = said.Version
+	if said.Outside != nil {
+		// Nobody here starts the program that it names, and the engine says so before all else. With the engine itself it is there.
+		c.say(map[string]bool{"outside": false})
+	}
 	return c
 }
 
