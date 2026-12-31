@@ -42,7 +42,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: append(markWriteRefusals(),
 			apicode.Refusal{Condition: apicode.MarksWriteFormInvalid, Code: apicode.InvalidQuery},
 			apicode.Refusal{Condition: apicode.MarkMembersInvalid, Code: apicode.InvalidJSON}),
-		RefusalForm:            core.RefusalProblem,
-		AuthorizeStoredSuccess: (&Server{Server: s}).authorizeStoredMarks,
+		RefusalForm: core.RefusalProblem,
 	}
 })
