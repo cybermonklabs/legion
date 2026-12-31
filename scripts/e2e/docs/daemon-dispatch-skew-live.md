@@ -17,6 +17,17 @@ The launcher then refuses a run outside an isolated test Docker:
 It checks that the launcher refuses each by name before it calls Docker or writes evidence.
 It sets `umask 077`.
 
+## The test log
+
+Before it reads the cgroups, the launcher sends its standard output and standard error, and those of every process it starts, through a redactor:
+an `awk` program that ignores SIGTERM, SIGINT and SIGHUP, so it keeps running while the launcher exits after a signal.
+For each line, the redactor reads again the password that the wrapper kept for each arm, when there is one yet, and replaces each copy with `[redacted]`.
+It also replaces each run of exactly 32 lowercase hexadecimal digits, the form of a generated password, so a password in a line written before the wrapper kept its copy is redacted too.
+Longer runs, such as a 40-digit commit or a 64-digit image ID, stay as they are.
+Bazel's `test.log` gets only what the redactor prints.
+At exit, the launcher closes its side of the redactor and waits up to 5 s for it to finish;
+a redactor that still runs then fails the run.
+
 The launcher reads the memory of the Job container's cgroup root, `/sys/fs/cgroup`.
 That cgroup holds both the test's cgroup, `LEGION_TEST_NET_CGROUP`, and the test Docker's cgroup beside it, `/init/legion-test-net/dockerd`, so the guard below sees the tests and the Docker containers together, not the test container alone.
 The root's `memory.max` must be 32 GiB, 34359738368 bytes;
@@ -32,7 +43,7 @@ a working set of exactly 30 GiB does not.
 The guard writes the reason and its readings to `memory-guard.txt` and sends SIGTERM to the launcher.
 If it cannot write that file, it prints the reason on standard error and still sends SIGTERM.
 On SIGTERM, SIGINT or SIGHUP the launcher writes `interrupted.txt` and sends SIGTERM to the test's process group.
-It sends SIGKILL if a process of the group still runs when Bash's `SECONDS` has grown by 20, which is 19 to 20 s later.
+It sends SIGKILL if a process of the group still runs when Bash's `SECONDS` has grown by 10, which is 9 to 10 s later.
 A `memory-guard.txt` that the guard wrote fails the run at exit, and the launcher prints it.
 
 ## The two arms
@@ -62,6 +73,7 @@ After each arm, the launcher keeps two files from the script's output:
 It cuts each line to 1000 bytes and replaces each run of 32 hexadecimal digits, and the password of each `postgres://` or `postgresql://` URL, with `[redacted]`;
 a 40-digit commit ID there keeps only its last 8 digits.
 A log or standard error that the launcher cannot read, or a file it cannot write, fails the arm after the launcher prints the arm's evidence.
+When the script's log says that go test ran, with a line `go test exited <n>`, a missing standard error file fails the arm by name too.
 Standard error whose every line is a `go: downloading` line gives an empty `go-test-stderr.txt`, not a failure.
 
 It then checks that the arm left nothing behind, and writes what it found to `cleanup.txt`:
@@ -106,6 +118,7 @@ A reading that is UNKNOWN fails the pass arm.
 The failure arm's test matches nothing, so its WAL readings have no weight.
 
 The pass arm also requires exit status 0 and exactly one passing terminal event of the named test in the script's `go-test.json`, which [`daemon-dispatch-skew-event.jq`](daemon-dispatch-skew-event.md) selects into `named-go-test.json`.
+That event's `Package` must be `github.com/sjawhar/legion/daemon/internal/daemon`, the package's import path at the pinned daemon commit, whose module is `github.com/sjawhar/legion/daemon`.
 The failure arm requires exit status 1 and the script's lines `go test exited 0`, `SUMMARY UNKNOWN: no test reported a result` and `SKEW FAIL`, and then writes `failure.txt`.
 The launcher judges the exit status first and the two records after it, so a run that fails both ways names its exit status.
 When a check of an arm fails, the launcher writes the last 80 lines of the script's log, redacted and cut as above, to `unexpected.log`, and the test stops.
@@ -116,21 +129,32 @@ At exit, also after a failure or a signal, the launcher:
 
 1. Stops the memory guard.
 
-2. Lists every container whose name starts with the run's prefix `skew-live-<random>-`, stopped ones included, and removes each one whose name has the form of an arm's container by that exact name.
+2. Reads the name of each arm's container, which the wrapper records in the arm's private directory before its `docker run`.
+   Each name must have the form `skew-live-<random>-<arm>-<8 hexadecimal digits>`, so the listing below covers it;
+   a name of another form, or one it cannot read, is UNKNOWN and fails the run.
+   `final-census.txt` starts with `intended containers: <names>`, or `intended containers: none` when no arm reached its `docker run`.
+   The launcher then lists every container whose name starts with the run's prefix `skew-live-<random>-`, stopped ones included, and removes each one whose name has the form of an arm's container by that exact name.
    It lists again every second until Bash's `SECONDS` has grown by 15 since the exit began, which is 14 to 15 s, so a container whose create was still in flight when the run stopped is found too.
-   After a signal, it stops listing once `SECONDS` has grown by 16 since the signal, if that comes first, but it always lists once.
-   That leaves time for the rest of the exit before `bazel/sh/deadline.sh`, the target's outer runner, sends SIGKILL 30 s after its SIGTERM.
+   After a signal, the exit begins when the test's process group has stopped, at most 10 s after the signal.
+   It then lists until `SECONDS` has grown by 12 since the exit began, or by 25 since the signal, whichever comes first, and it always lists once.
+   So a create that lands after the first listing is still found, and the rest of the exit has time before `bazel/sh/deadline.sh`, the target's outer runner, sends SIGKILL 30 s after its SIGTERM.
    Each listing has 2 s, and each removal 3 s.
-   `final-census.txt` records each listing that failed or found a container and each removal, and a last line `none in <n> listings over <s> s` or `FAILED` with the leftovers.
+   `final-census.txt` then records each listing that failed or found a container and each removal, and a last line `none in <n> listings over <s> s` or `FAILED` with the leftovers.
    A leftover container, or a listing that fails, fails the run.
 
 3. Records the cgroup readings again in `cgroups-final.txt`.
 
-4. Searches every evidence file but `password-scan.txt` itself for the password of each arm, which the wrapper kept in the arm's private directory with mode 0600.
+4. Searches the evidence files for the password of each arm, which the wrapper kept in the arm's private directory with mode 0600.
+   It first lists every evidence file but `password-scan.txt` itself;
+   finding none is UNKNOWN and fails the run.
+   It then writes `password-sha256.txt`, a line `<arm> <SHA-256 of the arm's password>` for each arm, and searches it together with the files it listed.
+   With those hashes, a reader of the archived outputs can search `test.log` and every other file for a password without having the password.
    `password-scan.txt` lists each file it searched as `scanned <path>`, relative to the outputs directory, then records `password scan: <n> files, <m> matches` and names each file that holds a password.
    A match, an arm that kept no password or a file the search cannot read fails the run.
 
-5. Removes its scratch directory, with the scratch repository, the arms' private directories and those copies of the passwords.
+5. Closes its side of the redactor and waits for it, as [above](#the-test-log).
+
+6. Removes its scratch directory, with the scratch repository, the arms' private directories and those copies of the passwords.
 
 ## Evidence
 
@@ -146,7 +170,7 @@ The test's undeclared outputs directory, which Bazel archives, holds these files
 
 - `interrupted.txt`, when a signal stopped the run;
 
-- `final-census.txt` and `password-scan.txt`.
+- `final-census.txt`, `password-sha256.txt` and `password-scan.txt`.
 
 Each of `pass/` and `failure/` holds:
 

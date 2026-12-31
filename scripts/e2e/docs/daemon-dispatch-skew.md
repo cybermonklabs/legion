@@ -50,7 +50,7 @@ and `test DSN postgres://postgres@<address>:5432/postgres?sslmode=disable`, the 
 Just before go test it prints `wal_lsn_before_go_test=<LSN>`, the server's `pg_current_wal_lsn()`.
 Just after go test it prints `wal_lsn_after_go_test=<LSN>` and `wal_bytes_during_go_test=<n>`, the bytes between the two readings from `pg_wal_lsn_diff`.
 The WAL position covers every database of the server, so it also counts the writes of a test database that the test dropped before it ended.
-A reading that fails, or that is no LSN, is `UNKNOWN (<reason>)` on its line.
+A reading that fails, that is no LSN, or after go test that is not one LSN, one space and a whole number, is `UNKNOWN (<reason>)` on its line.
 The script does not judge these readings itself:
 the pass arm of the manual Bazel test requires a positive count ([the launcher's pass decision](daemon-dispatch-skew-live.md#the-pass-decision)).
 The container is named `$DAEMON_DISPATCH_SKEW_PG_PREFIX-<random>`, and the default prefix is `daemon-dispatch-skew`.
@@ -154,7 +154,7 @@ It checks that with `CC` set to a copy of `bazel/tools/zig-cc.sh`, go test's `CC
 Through a copy of `sed`, `grep` and each other command that records its arguments, it checks that `sed` redacts with `-f` and `grep` scans with `-f`, and that no argument of any command holds the password.
 It checks that `bash -x` prints only the first two lines of the trace and no copy of the password.
 The stand-in `psql` answers the WAL queries.
-The test checks the order `psql`, `psql`, go, `psql`, both readings and the byte count, and the lines for a count of 0, a reading that fails, a reading that is no LSN, and a reading after go test that fails.
+The test checks the order `psql`, `psql`, go, `psql`, both readings and the byte count, and the lines for a count of 0, a reading that fails, a reading that is no LSN, a reading after go test that fails, and one that is not an LSN and a byte count.
 A stand-in `timeout` records each deadline, so the test checks the bound of each Docker and `psql` call and that every one of them runs under `timeout --foreground -k`.
 With each call made to hang in turn, `docker run`, `docker exec`, `docker inspect`, `psql`, `docker context inspect` and `docker rm`, the stand-in shortens the bound to 1 s.
 The test then checks that a hung readiness probe is followed by a new probe, and that each other hung call fails the run by name.

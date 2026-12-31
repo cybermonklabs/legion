@@ -346,8 +346,8 @@ set -e
 wal_after='UNKNOWN (no reading before go test)' wal_bytes='UNKNOWN (no reading before go test)'
 if [[ $wal_before =~ $lsn ]]; then
   if reading=$(pg_query "select l, pg_wal_lsn_diff(l, '$wal_before') from (select pg_current_wal_lsn() as l) s"); then
-    if [[ $reading =~ ^([0-9A-F]+/[0-9A-F]+)\ (-?[0-9]+)$ ]]; then
-      wal_after=${BASH_REMATCH[1]} wal_bytes=${BASH_REMATCH[2]}
+    if [[ $reading =~ ^[0-9A-F]+/[0-9A-F]+\ -?[0-9]+$ ]]; then
+      wal_after=${reading%% *} wal_bytes=${reading#* }
     else
       wal_after="UNKNOWN (not an LSN and a byte count: ${reading:0:80})" wal_bytes=$wal_after
     fi

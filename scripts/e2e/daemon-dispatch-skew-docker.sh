@@ -5,7 +5,7 @@ set +x
 real=${SKEW_DOCKER:?}
 evidence=${SKEW_ARM_EVIDENCE:?}
 image=ghcr.io/cybermonklabs/legion/ci@sha256:9521c4ab0b2ae31cd2bcd7463955935f0d0ed836af89895f74ecc708a3314442
-env_form=$'^POSTGRES_PASSWORD=([0-9a-f]{32})\n$'
+env_form=$'^POSTGRES_PASSWORD=[0-9a-f]{32}\n$'
 inspect_seconds=10 psql_seconds=5 pg_address='' address_error='' budget_end=0 limit_seconds=''
 errors=${SKEW_ARM_PRIVATE:?}/psql-errors.$$
 
@@ -290,7 +290,8 @@ case $1 in
     content=''
     if IFS= read -r -d '' content <"$envfile"; then content=''; fi
     if [[ $content =~ $env_form ]]; then
-      password=${BASH_REMATCH[1]} form='one line POSTGRES_PASSWORD=<32 hexadecimal digits>'
+      password=${content#POSTGRES_PASSWORD=} form='one line POSTGRES_PASSWORD=<32 hexadecimal digits>'
+      password=${password:0:32}
     else
       password='' form='UNKNOWN (not one line POSTGRES_PASSWORD=<32 hexadecimal digits>)'
     fi
@@ -302,6 +303,8 @@ case $1 in
     done
     (umask 077 && printf '%s\n' "$password" >"$SKEW_ARM_PRIVATE/password") ||
       { echo 'skew Docker: could not write the private copy of the database password' >&2; exit 1; }
+    (umask 077 && printf '%s\n' "$name" >"$SKEW_ARM_PRIVATE/intended-container") ||
+      { echo "skew Docker: could not record the intended container name $name" >&2; exit 1; }
     id=$(timeout --foreground -k 5 120 "$real" run --pull=never "${args[@]}") ||
       { rc=$?; echo "skew Docker: docker run of $name $(outcome "$rc" 120)" >&2; exit 1; }
     verified=true

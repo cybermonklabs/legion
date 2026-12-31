@@ -41,6 +41,8 @@ Before Docker starts anything, `run` refuses:
 
 It records the env file's mode and form in `env-file.txt`, and the env file's path in the arm's private directory, where the launcher's cleanup check reads it.
 It keeps a copy of the password in the arm's private directory, in a file of mode 0600.
+Just before its `docker run`, it writes the container's name to `intended-container` in the arm's private directory, so the launcher's final census knows each container that a `docker run` may have created, even one whose create lands after the run stopped.
+A name it cannot record fails the start before `docker run`.
 It then starts the container from the image that `SKEW_PG_TAG` names, the local image that the Bazel target declares (`//bazel/images:ci_pgvector_textsearch`), with `--pull=never` and the script's other arguments.
 That `docker run` has 120 s, and gets SIGKILL 5 s after its SIGTERM.
 A `docker run` that fails or passes that bound fails the start by name, before any check, and the script's cleanup removes the container by its name.
@@ -132,10 +134,10 @@ The script's own deadline for that `docker rm`, 90 s, is longer than the 5.5 s o
 Bazel runs it as `//scripts:daemon_dispatch_skew_docker_test`.
 It checks:
 
-- a valid start: the container ID it prints, the local image with `--pull=never` and no pinned digest, the env file's record, the private copy of the password with mode 0600, `PGPASSWORD` as psql's only source of the password, no password in any Docker or `psql` argument, the recorded limits, bridge address, mount chains and `mountinfo`, and the 120 s bound of `docker run`;
+- a valid start: the container ID it prints, the local image with `--pull=never` and no pinned digest, the env file's record, the private copy of the password with mode 0600, the container's name recorded before `docker run`, `PGPASSWORD` as psql's only source of the password, no password in any Docker or `psql` argument, the recorded limits, bridge address, mount chains and `mountinfo`, and the 120 s bound of `docker run`;
   then a removal that reaches Docker under its 60 s bound after it records the final kernel readings and the final sample, and that leaves no `psql` error file;
 
-- a `docker run` that fails, and one that hangs and ignores SIGTERM, which a stand-in `timeout` cuts to 1 s: both fail by name, and the hung one is not left running;
+- a `docker run` that fails, and one that hangs and ignores SIGTERM, which a stand-in `timeout` cuts to 1 s: both fail by name, the failed one after it recorded the container's name, and the hung one is not left running;
 
 - a `docker rm` that hangs and ignores SIGTERM, cut to 1 s the same way, which fails after the final evidence is recorded and leaves no `docker rm` running;
 

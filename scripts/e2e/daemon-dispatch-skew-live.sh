@@ -61,11 +61,11 @@ parent_limits() {
 }
 
 stop_group() {
-  local pid=$1 until=$((SECONDS + 20))
+  local pid=$1 until=$((SECONDS + 10))
   kill -TERM -- "-$pid" 2>/dev/null || kill -TERM "$pid" 2>/dev/null || true
   while kill -0 -- "-$pid" 2>/dev/null && ((SECONDS < until)); do sleep 0.2 || true; done
   if kill -0 -- "-$pid" 2>/dev/null; then
-    echo 'skew process group still running after 20 s; sent SIGKILL' | tee -a "$evidence/interrupted.txt" || true
+    echo 'skew process group still running after 10 s; sent SIGKILL' | tee -a "$evidence/interrupted.txt" || true
     kill -KILL -- "-$pid" 2>/dev/null || true
   fi
   wait "$pid" 2>/dev/null || true
@@ -82,7 +82,7 @@ interrupt_group() {
 }
 
 final_census() {
-  local until=$1 cli prefix=skew-live-${work##*.}- listed name status listings=0 began=$SECONDS rc=0 seen=''
+  local until=$1 cli prefix=skew-live-${work##*.}- listed name status listings=0 began=$SECONDS rc=0 seen='' arm intended=''
   if [[ ! -s $work/docker-cli ]]; then
     if [[ -d $work/pass || -d $work/failure ]]; then
       echo "final container census of $prefix*: UNKNOWN (the run recorded no Docker CLI)"
@@ -92,6 +92,17 @@ final_census() {
     return 0
   fi
   cli=$(<"$work/docker-cli")
+  for arm in pass failure; do
+    [[ -e $work/$arm/intended-container ]] || continue
+    name=''
+    if IFS= read -r name 2>/dev/null <"$work/$arm/intended-container" && [[ $name =~ ^$prefix$arm-[0-9a-f]{8}$ ]]; then
+      intended+=" $name"
+    else
+      echo "intended container of the $arm arm: UNKNOWN (${name:-unreadable} is no $arm name under $prefix*)"
+      rc=1
+    fi
+  done
+  echo "intended containers:${intended:- none}"
   while true; do
     status=0
     listed=$(DOCKER_HOST=$LEGION_TEST_DOCKER_HOST timeout --foreground -k 1 2 "$cli" ps -a --filter "name=^/$prefix" --format '{{.Names}}') || status=$?
@@ -122,22 +133,27 @@ final_census() {
 }
 
 password_scan() {
-  local arm value patterns=$work/password-patterns status=0 matched found=0 file
+  local arm value patterns=$work/password-patterns status=0 matched found=0 file hash hashes=''
   local -a files
   for arm in pass failure; do
     [[ -d $work/$arm ]] || continue
     if IFS= read -r value 2>/dev/null <"$work/$arm/password" && [[ $value =~ ^[0-9a-f]{32}$ ]]; then
       printf '%s\n' "$value" >>"$patterns" || { echo 'password scan: UNKNOWN (cannot write the private pattern file)'; return 1; }
+      hash=$(printf '%s' "$value" | sha256sum) && [[ ${hash%% *} =~ ^[0-9a-f]{64}$ ]] ||
+        { echo "password scan: UNKNOWN (cannot hash the $arm arm's password)"; return 1; }
+      hashes+="$arm ${hash%% *}"$'\n'
     else
       echo "password scan: UNKNOWN (the $arm arm kept no readable password)"
       return 1
     fi
   done
   [[ -s $patterns ]] || { echo 'password scan: UNKNOWN (no arm kept a password)'; return 1; }
-  find "$evidence" -type f ! -path "$evidence/password-scan.txt" -print0 >"$work/evidence-files" ||
+  find "$evidence" -type f ! -path "$evidence/password-scan.txt" ! -path "$evidence/password-sha256.txt" -print0 >"$work/evidence-files" ||
     { echo "password scan: UNKNOWN (find exited $? under $evidence)"; return 1; }
   mapfile -d '' files < <(sort -z "$work/evidence-files") || { echo 'password scan: UNKNOWN (cannot sort the evidence file list)'; return 1; }
   ((${#files[@]} > 0)) || { echo "password scan: UNKNOWN (found no evidence file under $evidence)"; return 1; }
+  printf '%s' "$hashes" >"$evidence/password-sha256.txt" || { echo 'password scan: UNKNOWN (cannot write password-sha256.txt)'; return 1; }
+  files+=("$evidence/password-sha256.txt")
   matched=$(grep -lF -f "$patterns" -- "${files[@]}") || status=$?
   ((status <= 1)) || { echo "password scan: UNKNOWN (grep exited $status over ${#files[@]} files)"; return 1; }
   for file in "${files[@]}"; do printf 'scanned %s\n' "${file#"$evidence"/}"; done
@@ -146,16 +162,61 @@ password_scan() {
   [[ -z $matched ]] || { printf 'password found in %s\n' "${matched//$'\n'/ }"; return 1; }
 }
 
+redact_stream() {
+  trap '' INT TERM HUP
+  export LC_ALL=C
+  exec awk -v pass="$work/pass/password" -v failure="$work/failure/password" '
+    function secret(file,   value, got) {
+      value = ""
+      got = (getline value < file)
+      close(file)
+      return (got > 0 && length(value) == 32 && value !~ /[^0-9a-f]/) ? value : ""
+    }
+    function runs(line,   out, run) {
+      out = ""
+      while (match(line, /[0-9a-fA-F]+/)) {
+        run = substr(line, RSTART, RLENGTH)
+        out = out substr(line, 1, RSTART - 1) ((RLENGTH == 32 && run !~ /[A-F]/) ? "[redacted]" : run)
+        line = substr(line, RSTART + RLENGTH)
+      }
+      return out line
+    }
+    {
+      p = secret(pass)
+      f = secret(failure)
+      if (p != "") gsub(p, "[redacted]")
+      if (f != "") gsub(f, "[redacted]")
+      print runs($0)
+      fflush()
+    }'
+}
+
+close_stream() {
+  local i
+  [[ -n ${redactor:-} ]] || return 0
+  exec 1>&"$raw_out" 2>&"$raw_err"
+  for ((i = 0; i < 50; i++)); do
+    kill -0 "$redactor" 2>/dev/null || return 0
+    sleep 0.1
+  done
+  echo 'daemon-dispatch-skew live: the output redactor still ran 5 s after the launcher closed its output' >&2
+  return 1
+}
+
 finish() {
   local rc=$? until=$((SECONDS + 15))
   trap - EXIT
   trap '' INT TERM HUP
-  if [[ -n $interrupted_at ]] && ((interrupted_at + 16 < until)); then until=$((interrupted_at + 16)); fi
+  if [[ -n $interrupted_at ]]; then
+    until=$((SECONDS + 12))
+    ((until <= interrupted_at + 25)) || until=$((interrupted_at + 25))
+  fi
   if [[ -n $guard ]]; then kill "$guard" 2>/dev/null || true; wait "$guard" 2>/dev/null || true; fi
   if [[ -s $evidence/memory-guard.txt ]]; then rc=1; cat "$evidence/memory-guard.txt" || true; fi
   final_census "$until" | tee "$evidence/final-census.txt" || rc=1
   parent_limits | tee "$evidence/cgroups-final.txt" || rc=1
   password_scan | tee "$evidence/password-scan.txt" || rc=1
+  close_stream || rc=1
   rm -rf -- "$work" || rc=1
   exit "$rc"
 }
@@ -183,12 +244,15 @@ if (($# == 0)); then
   unset DOCKER_CONTEXT
   mkdir -p "$evidence"
   work=$(mktemp -d "${TEST_TMPDIR:?}/skew-live.XXXXXXXX")
-  guard='' group='' interrupted=false interrupted_at='' rc=0
+  guard='' group='' interrupted=false interrupted_at='' rc=0 redactor=''
   trap finish EXIT
   trap interrupt_group INT TERM HUP
   resolved_work=$(realpath "$work") || fail 'cannot resolve the scratch directory'
   work=$resolved_work
   export SKEW_WORK=$work
+  exec {raw_out}>&1 {raw_err}>&2
+  exec > >(redact_stream) 2>&1
+  redactor=$!
   parent_limits | tee "$evidence/cgroups-start.txt" || fail 'UNKNOWN: cannot read parent memory.current or memory.stat'
   read -r parent_memory <"$cgroup_root/memory.max" || fail 'cannot read parent memory.max'
   [[ $parent_memory == 34359738368 ]] || fail "parent memory.max is $parent_memory, expected 32 GiB"
@@ -294,6 +358,9 @@ keep_go_output() {
   if [[ -e $stderr ]]; then
     { grep -v '^go: downloading ' "$stderr" || (($? == 1)); } |
       sanitize_log | cut -b 1-1000 | tail -n 200 >"$kept/go-test-stderr.txt" || return 1
+  elif grep -Eq '^go test exited [0-9]+$' "$log"; then
+    echo "daemon-dispatch-skew live: go test ran, and its standard error file $stderr is missing" >&2
+    return 1
   fi
 }
 
@@ -310,8 +377,9 @@ check_final_evidence() {
     reasons+=("${lines[1]:-no memory.events line}")
   if [[ $arm == failure ]]; then
     [[ ${lines[2]:-} == 'pg_stat_database=not read in this arm' ]] || reasons+=("${lines[2]:-no pg_stat_database line}")
-  elif [[ ${lines[2]:-} =~ ^pg_stat_database=([1-9][0-9]*)\ rows\ in\ pg-stat-final\.tsv$ ]]; then
-    rows=${BASH_REMATCH[1]}
+  elif [[ ${lines[2]:-} =~ ^pg_stat_database=[1-9][0-9]*\ rows\ in\ pg-stat-final\.tsv$ ]]; then
+    rows=${lines[2]#pg_stat_database=}
+    rows=${rows%% *}
     awk -F '\t' -v want="$rows" '
       NR == 1 { ok = $1 == "sample_utc" && NF == 2 && $2 ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-9][0-9]:[0-9][0-9]:[0-9][0-9]Z$/; next }
       NR == 2 { ok = ok && $0 == "datname\tnumbackends\txact_commit\ttup_inserted\ttup_returned"; next }
@@ -321,8 +389,8 @@ check_final_evidence() {
   else
     reasons+=("${lines[2]:-no pg_stat_database line}")
   fi
-  if [[ ${lines[3]:-} =~ ^final_reads_ms=([0-9]+)$ ]]; then
-    ms=${BASH_REMATCH[1]}
+  if [[ ${lines[3]:-} =~ ^final_reads_ms=[0-9]+$ ]]; then
+    ms=${lines[3]#final_reads_ms=}
     ((10#$ms <= 5000)) || reasons+=("the final reads took $ms ms, more than 5000")
   else
     reasons+=("${lines[3]:-no final_reads_ms line}")
@@ -382,6 +450,7 @@ record_samples() {
 }
 
 name=TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatch
+package=github.com/sjawhar/legion/daemon/internal/daemon
 run_arm() {
   local arm=$1 pattern=$2 rc=0 cleanup_status=0 sample_status=0 output_status=0 final_status=0 database_status=0 log file
   export SKEW_ARM=$arm SKEW_ARM_PRIVATE=$work/$arm SKEW_ARM_EVIDENCE=$evidence/$arm
@@ -432,8 +501,8 @@ run_arm() {
     echo 'failure arm: the ^$ selector matched no Go test and the skew script rejected the run' | tee "$SKEW_ARM_EVIDENCE/failure.txt"
     return
   fi
-  jq -Rrse --arg name "$name" -f "$here/daemon-dispatch-skew-event.jq" "$SKEW_ARM_PRIVATE/out/go-test.json" |
-    tee "$SKEW_ARM_EVIDENCE/named-go-test.json" || arm_error "pass arm recorded no single passing terminal event of $name"
+  jq -Rrse --arg name "$name" --arg package "$package" -f "$here/daemon-dispatch-skew-event.jq" "$SKEW_ARM_PRIVATE/out/go-test.json" |
+    tee "$SKEW_ARM_EVIDENCE/named-go-test.json" || arm_error "pass arm recorded no single passing terminal event of $name in $package"
 }
 
 run_arm pass "^$name\$"

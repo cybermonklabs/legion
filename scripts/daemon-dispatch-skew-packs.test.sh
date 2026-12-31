@@ -97,5 +97,41 @@ refuse_launch "cannot read the pack state $work/runfiles/state/missing" none "$h
 refuse_launch 'requires an isolated --grade-docker Job' '' unix:///var/run/docker.sock "$cgroup"
 refuse_launch 'requires an isolated --grade-docker Job' '' "$host" /init/other/tests
 refuse_launch 'requires an isolated --grade-docker Job' '' '' ''
+
+filter=$root/scripts/e2e/daemon-dispatch-skew-event.jq
+event_name=TestTheNamedTest event_package=github.com/sjawhar/legion/daemon/internal/daemon
+other_package=github.com/example/unrelated/internal/daemon
+terminal() { printf '{"Time":"2026-12-31T00:00:09Z","Action":"%s","Package":"%s","Test":"%s","Elapsed":3.1}\n' "$1" "$2" "$3"; }
+select_event() {
+  local events=$1 want=$2 got status=0
+  got=$(jq -Rrse --arg name "$event_name" --arg package "$event_package" -f "$filter" "$events" 2>"$work/jq.err") || status=$?
+  if [[ $want == refuse ]]; then
+    if ((status == 0)) || ! grep -Fq "$event_name: expected exactly one passing terminal event in $event_package" "$work/jq.err"; then
+      echo "the event filter accepted $events (exit $status): $got" >&2
+      exit 1
+    fi
+  elif [[ $status != 0 || $got != "$want" ]]; then
+    echo "the event filter printed '$got' (exit $status) for $events, want '$want'" >&2
+    exit 1
+  fi
+}
+pass_line=$(terminal pass "$event_package" "$event_name")
+{
+  printf '{"Action":"start","Package":"%s"}\nnot json\n' "$event_package"
+  printf '%s\n' "$pass_line"
+  printf '{"Action":"pass","Package":"%s","Elapsed":4.0}\n' "$event_package"
+} >"$work/events-pinned"
+select_event "$work/events-pinned" "$pass_line"
+terminal pass "$other_package" "$event_name" >"$work/events-other-package"
+select_event "$work/events-other-package" refuse
+{ printf '%s\n' "$pass_line"; terminal pass "$other_package" "$event_name"; } >"$work/events-two-packages"
+select_event "$work/events-two-packages" refuse
+printf '{"Time":"2026-12-31T00:00:09Z","Action":"pass","Test":"%s","Elapsed":3.1}\n' "$event_name" >"$work/events-no-package"
+select_event "$work/events-no-package" refuse
+terminal fail "$event_package" "$event_name" >"$work/events-failed"
+select_event "$work/events-failed" refuse
+terminal pass "$event_package" "$event_name/sub" >"$work/events-subtest"
+select_event "$work/events-subtest" refuse
 printf 'skew pack fixture: verified good pack and rejected wrong commit, wrong tree, missing blob, missing blob behind an inherited alternate, extra history, a second pack that relies on the first import, and a directory as output; an inherited GIT_DIR left the import in place\n'
 printf 'skew launcher fixture: refused one missing pack of each kind, both missing, an unreadable pack state, a Docker that is not the Job test Docker, a cgroup that is not the isolated test cgroup, and neither, each before any Docker call or evidence\n'
+printf 'skew event filter fixture: kept the one passing event of the named test in %s, and refused the same event in another package, events in two packages, an event with no package, a failed event and a subtest event alone\n' "$event_package"

@@ -38,6 +38,7 @@ case $1 in
   run)
     shift
     printf '%s\n' "$@" >"$FIXTURE/run.args"
+    [ ! -e "$FIXTURE/priv/intended-container" ] || cp "$FIXTURE/priv/intended-container" "$FIXTURE/intended-at-run"
     [ ! -e "$state/run-fail" ] || exit 1
     while [ $# -gt 1 ]; do
       if [ "$1" = --name ]; then printf '%s\n' "$2" >"$FIXTURE/started"; break; fi
@@ -263,6 +264,7 @@ case_valid_start() {
   check "$case_name: gives psql the password through PGPASSWORD alone" "$(is "$(sort -u "$fix/psql.passwords")" "$password")"
   check "$case_name: puts the password in no Docker or psql argument" "$(is "$(holds "$password" "$fix/docker.log" "$fix/psql.log" "$fix/run.args")" 0)"
   check "$case_name: records the verified container" "$(is "$(file_of priv/container)" "$name")"
+  check "$case_name: records the intended container name before docker run" "$(is "$(file_of intended-at-run)" "$name")"
   check "$case_name: records the cleanup filter's live match" "$(is "$(file_of ev/cleanup-control.txt)" "docker ps -a matches while Postgres is running: $name")"
   check "$case_name: records Docker's limits" "$(is "$(grep -E '^(NanoCpus|Memory|MemorySwap|ShmSize|CgroupnsMode|Mounts)=' "$fix/ev/postgres-limits.txt" | paste -sd ' ')" 'NanoCpus=2000000000 Memory=2147483648 MemorySwap=4294967296 ShmSize=1073741824 CgroupnsMode=private Mounts=[{"Type":"tmpfs","Target":"/var/lib/postgresql"}]')"
   check "$case_name: records the kernel's limits" "$(is "$(grep -E '^(cgroup_view|cpu.max|memory.max|memory.peak|data_directory)=' "$fix/ev/postgres-limits.txt" | paste -sd ' ')" 'cgroup_view=0::/ cpu.max=200000 100000 memory.max=2147483648 memory.peak=107757568 data_directory=/var/lib/postgresql/18/docker')"
@@ -290,6 +292,7 @@ case_run_fails() {
   check "$case_name: names the failed docker run" "$(contains "$errors" "skew Docker: docker run of $name exited 1$")"
   check "$case_name: writes no limits evidence" "$(is "$(test -e "$fix/ev/postgres-limits.txt" && echo written || echo none)" none)"
   check "$case_name: does not record the container as verified" "$(is "$(file_of priv/container)" '')"
+  check "$case_name: records the intended container name before docker run" "$(is "$(file_of intended-at-run)" "$name")"
 }
 
 case_run_hangs() {
@@ -815,8 +818,8 @@ for ((n = 1; n <= queued; n++)); do
     FAIL=$((FAIL + 1))
   fi
 done
-if ((queued < 89 || PASS < 301)); then
-  echo "UNKNOWN: $queued cases and $PASS passing checks; the fixture holds 89 cases and at least 301 checks" >&2
+if ((queued < 89 || PASS < 303)); then
+  echo "UNKNOWN: $queued cases and $PASS passing checks; the fixture holds 89 cases and at least 303 checks" >&2
   FAIL=$((FAIL + 1))
 fi
 summary 'daemon-dispatch-skew-docker.sh limits, evidence and removal'

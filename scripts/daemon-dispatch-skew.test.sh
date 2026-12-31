@@ -73,6 +73,7 @@ case $name in
         case $FIXTURE_MODE in
           wal-flat) echo '0/16B3D28 0' ;;
           wal-after-unreadable) echo 'psql: error: fixture: server closed the connection' >&2; exit 2 ;;
+          wal-after-garbage) echo '0/1A0F000 12x' ;;
           *) echo '0/1A0F000 3456216' ;;
         esac ;;
       *) echo "unexpected psql query: $sql" >&2; exit 1 ;;
@@ -411,7 +412,7 @@ check "$case_name: names the space, quote or backslash in the scratch path" "$(c
 check "$case_name: starts no external command" "$(is "$(cat "$case_dir/calls")" '')"
 mode=pass tmp_leaf=''
 
-for mode in wal-flat wal-unreadable wal-garbage wal-after-unreadable; do
+for mode in wal-flat wal-unreadable wal-garbage wal-after-unreadable wal-after-garbage; do
   case_name="WAL readings: $mode"
   run --daemon-ref historical --dispatch-ref current --group 2
   expect_status 0
@@ -426,6 +427,10 @@ for mode in wal-flat wal-unreadable wal-garbage wal-after-unreadable; do
       order='psql psql go' ;;
     wal-after-unreadable)
       reason='UNKNOWN (psql exited 2: psql: error: fixture: server closed the connection)'
+      want=$'wal_lsn_before_go_test=0/16B3D28\n'"wal_lsn_after_go_test=$reason"$'\n'"wal_bytes_during_go_test=$reason"
+      order='psql psql go psql' ;;
+    wal-after-garbage)
+      reason='UNKNOWN (not an LSN and a byte count: 0/1A0F000 12x)'
       want=$'wal_lsn_before_go_test=0/16B3D28\n'"wal_lsn_after_go_test=$reason"$'\n'"wal_bytes_during_go_test=$reason"
       order='psql psql go psql' ;;
   esac
