@@ -28,6 +28,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 			('mixed-private', 'PUB'), ('mixed-private', 'PRIV'),
 			('mixed-public', 'PUB'), ('mixed-public', 'OUTPUB'),
 			('written-used-private', 'PUB'), ('written-reached-private', 'PUB'), ('written-listed-unseen', 'PUB'),
+			('gone', 'GONE'), ('mixed-gone', 'PUB'), ('mixed-gone', 'GONE'),
 			(repeat('s', 1024), 'PUB'), (repeat('s', 1025), 'PUB');
 		insert into session_owners (session_id, login) values
 			('tied', 'carol@example.com'), ('tied', 'alice@example.com'), ('tied-reached-private', 'alice@example.com'),
@@ -54,7 +55,7 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 		"listed-public", "listed-mixed", "listed-empty", "listed-unknown", "not-listed",
 		"written-used-private", "written-reached-private", "written-listed-unseen", longest, tooLong,
 		"tied", "tied-reached-private", "tied-listed-unseen", "tied-used-private",
-		"used-public", "used-nowhere", "placed-private", "used-private"}
+		"used-public", "used-nowhere", "placed-private", "used-private", "gone", "mixed-gone"}
 	scalar := `select id from unnest($1::text[]) as roster(id) where ` + SessionClause("id", "$2")
 	content := `select id from unnest($1::text[]) as roster(id) where ` + SessionContentClause("id", "$2")
 	rowsOf := func(t *testing.T, statement string, viewer model.Viewer) []string {
@@ -114,6 +115,27 @@ func TestRosterSessionsMatchTheScalarVisibilityRule(t *testing.T) {
 	}
 	if got, want := rowsOf(t, RosterSessionsSQL, *model.ServerViewer), rowsOf(t, scalar, *model.ServerViewer); !slices.Equal(got, want) {
 		t.Errorf("server batch returned %v, scalar returned %v", got, want)
+	}
+}
+
+func TestARosterIsReadThroughTheIndexesThatCompareIDsByTheirBytes(t *testing.T) {
+	ctx := t.Context()
+	database := seedAccess(t)
+	if _, err := database.Pool.Exec(ctx, `insert into session_projects_filled default values`); err != nil {
+		t.Fatalf("write the fill's marker: %v", err)
+	}
+	viewer := viewerArg(t, model.Viewer{Open: true, AnyPrivate: true, Sees: []string{"PUB"}})
+	keys := explaintest.NewIndexKeys(database.Pool)
+	const seqScanOff = "set local enable_seqscan = off"
+	plans := map[string]json.RawMessage{
+		"a fresh plan": explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, RosterSessionsSQL, []string{seqScanOff}, []string{"ses_one", "ses_two"}, viewer),
+		"a reused plan": explaintest.AnalyzedGenericPlan(t, ctx, database.Pool, "roster_sessions", RosterSessionsSQL,
+			[]string{"text[]", "jsonb"}, []string{"'{ses_one,ses_two}'", "'" + string(viewer) + "'"}, seqScanOff),
+	}
+	for name, plan := range plans {
+		for _, index := range []string{"session_projects_session_bytes", "agent_sessions_id_bytes", "session_reached_projects_session_bytes"} {
+			keys.RequireIndexKeyed(t, plan, index, "under "+name+", the roster's visibility", explaintest.CondRequired)
+		}
 	}
 }
 
