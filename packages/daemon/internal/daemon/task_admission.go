@@ -41,6 +41,7 @@ func (w *workflowRuntime) reconcileTaskAdmissionAtBoot(ctx context.Context) erro
 }
 
 func (w *workflowRuntime) reconcileReadTaskAdmission(ctx context.Context, listed []dispatch.IssueSummary, reads map[string]intake.DispatchIssue, boot bool) error {
+	ctx = workflow.WithLinkReadConfirmation(ctx, w.readIssueLinks)
 	records, ancestry, err := w.listingAncestry(ctx, listed)
 	if err != nil {
 		return err

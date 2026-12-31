@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,6 +14,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
+
+var ErrLinkReadChanged = errors.New("Dispatch changed the issue's links during the read")
+
+type linkReadConfirmation struct{}
+
+// WithLinkReadConfirmation checks a changed link set against Dispatch while the write holds the
+// link rows. If the read was stale, the transaction leaves the links with their current owner.
+func WithLinkReadConfirmation(ctx context.Context, read func(context.Context, string) (intake.DispatchIssue, error)) context.Context {
+	return context.WithValue(ctx, linkReadConfirmation{}, read)
+}
 
 func prName(repo string, number int) string {
 	return fmt.Sprintf("%s#%d", repo, number)
@@ -29,7 +40,7 @@ func (e *Engine) takeLinksAt(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	if err != nil || !claimed {
 		return false, err
 	}
-	return e.takeLinks(ctx, tx, issue, links)
+	return e.takeLinks(ctx, tx, issue, seq, links)
 }
 
 // TakeReadLinks gives a recorded issue the links of a read of its Dispatch row when they differ from
@@ -49,21 +60,12 @@ func (e *Engine) TakeReadLinks(ctx context.Context, tx pgx.Tx, read intake.Dispa
 	return err
 }
 
-func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, links []intake.PullRequestLink) (bool, error) {
+func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, seq int64, links []intake.PullRequestLink) (bool, error) {
 	before, err := e.store.PullRequestLinksOf(ctx, tx, issue.Key)
 	if err != nil {
 		return false, err
 	}
-	given := make([]record.PullRequestLink, 0, len(links))
-	for _, link := range links {
-		written := record.PullRequestLink{Issue: issue.Key, Repo: link.Repo, Number: link.Number}
-		if own := e.issueNameOf(issue, link.Repo); own != "" {
-			written.Repo = own
-		}
-		if !slices.ContainsFunc(given, sameLink(written)) {
-			given = append(given, written)
-		}
-	}
+	given := e.issueLinks(issue, links)
 	var removed, added, moved []record.PullRequestLink
 	for _, link := range before {
 		if !slices.ContainsFunc(given, sameLink(link)) {
@@ -83,13 +85,14 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 			moved = append(moved, *held)
 		}
 	}
-	if len(removed) > 0 || len(added) > 0 {
-		if err := e.store.ReplacePullRequestLinks(ctx, tx, issue.Key, given); err != nil {
-			return false, err
-		}
-	}
 	if len(removed) == 0 && len(added) == 0 {
 		return false, nil
+	}
+	if err := e.store.ReplacePullRequestLinks(ctx, tx, issue.Key, given); err != nil {
+		return false, err
+	}
+	if err := e.confirmLinkRead(ctx, issue, seq, given); err != nil {
+		return false, err
 	}
 	for _, link := range removed {
 		if err := e.linkRemoved(ctx, tx, issue, link); err != nil {
@@ -116,6 +119,41 @@ func (e *Engine) takeLinks(ctx context.Context, tx pgx.Tx, issue record.Issue, l
 		}
 	}
 	return false, nil
+}
+
+func (e *Engine) issueLinks(issue record.Issue, links []intake.PullRequestLink) []record.PullRequestLink {
+	given := make([]record.PullRequestLink, 0, len(links))
+	for _, link := range links {
+		written := record.PullRequestLink{Issue: issue.Key, Repo: link.Repo, Number: link.Number}
+		if own := e.issueNameOf(issue, link.Repo); own != "" {
+			written.Repo = own
+		}
+		if !slices.ContainsFunc(given, sameLink(written)) {
+			given = append(given, written)
+		}
+	}
+	return given
+}
+
+func (e *Engine) confirmLinkRead(ctx context.Context, issue record.Issue, seq int64, given []record.PullRequestLink) error {
+	read, _ := ctx.Value(linkReadConfirmation{}).(func(context.Context, string) (intake.DispatchIssue, error))
+	if read == nil || len(given) == 0 {
+		return nil
+	}
+	current, err := read(ctx, issue.Key)
+	if err != nil {
+		return err
+	}
+	confirmed := e.issueLinks(issue, current.Links)
+	if !current.LinksKnown || current.Key != issue.Key || current.Seq < seq || len(confirmed) != len(given) {
+		return ErrLinkReadChanged
+	}
+	for _, link := range given {
+		if !slices.ContainsFunc(confirmed, sameLink(link)) {
+			return ErrLinkReadChanged
+		}
+	}
+	return nil
 }
 
 func linkedRow(ctx context.Context, store record.Store, renames ghrepo.Renames, tx pgx.Tx, repo string, number int) (*record.PullRequest, error) {

@@ -281,6 +281,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 }
 
 func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHint, events *reconcileEvents) error {
+	ctx = workflow.WithLinkReadConfirmation(ctx, q.work.readIssueLinks)
 	if q.prepare != nil && claim.KeyOfProject(q.work.dispatchProject, hint.Issue) {
 		if err := q.prepare(ctx, hint.Issue); err != nil {
 			return err
@@ -1297,9 +1298,7 @@ func (q *taskIssueQueue) readTaskIssue(ctx context.Context, what, key string) (*
 }
 
 func (q *taskIssueQueue) takeCurrentLinks(ctx context.Context, hint intake.IssueHint) error {
-	read, cancel := context.WithTimeout(ctx, q.work.callBounds().attempt)
-	row, err := q.work.dispatch.IssueRow(read, hint.Issue)
-	cancel()
+	read, err := q.work.readIssueLinks(ctx, hint.Issue)
 	if err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -1309,9 +1308,24 @@ func (q *taskIssueQueue) takeCurrentLinks(ctx context.Context, hint intake.Issue
 		q.work.wakeIssueReconcile(hint.Issue)
 		return nil
 	}
-	return store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return q.work.engine.TakeReadLinks(ctx, tx, intake.ObservedIssue(row))
+	err = store.Transact(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return q.work.engine.TakeReadLinks(ctx, tx, read)
 	})
+	if errors.Is(err, workflow.ErrLinkReadChanged) {
+		q.work.wakeIssueReconcile(hint.Issue)
+		return nil
+	}
+	return err
+}
+
+func (w *workflowRuntime) readIssueLinks(ctx context.Context, key string) (intake.DispatchIssue, error) {
+	read, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
+	defer cancel()
+	row, err := w.dispatch.IssueRow(read, key)
+	if err != nil {
+		return intake.DispatchIssue{}, err
+	}
+	return intake.ObservedIssue(row), nil
 }
 
 func (q *taskIssueQueue) applyLifecycle(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint, readEvent taskIssueEventRead) (bool, error) {
@@ -1599,6 +1613,9 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		// A stop taken from a read of current facts has no Dispatch event: it is applied once per
 		// issue revision it read.
 		source, event = taskStopReadSource, fmt.Sprintf("stop:%s:%d", hint.Issue, hint.Revision)
+	}
+	if !fact.Observed {
+		fact.Links, fact.LinksKnown = nil, false
 	}
 	if _, err := intake.ApplyFact(applyCtx, q.work.pool, source, event, fact, handlers...); err != nil {
 		if errors.Is(err, errTaskStopOutdated) {

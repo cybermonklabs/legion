@@ -215,4 +215,10 @@ func TestAReadInFlightLeavesALinkWithItsNewOwner(t *testing.T) {
 	}
 	linked(t, rig, b, "the first owner's delayed read", want)
 	linkedAll(t, rig, a, "the first owner's delayed read")
+
+	hideAloneLinks(rig, b)
+	rig.client.move(t, b, "external_links", func(*dispatch.IssueSummary) {})
+	rig.receiveWithTaskWorker(t, rig.client.linkPullRequest(t, a, aloneLinkURL))
+	linked(t, rig, a, "a current event that moves the link back", want)
+	linkedAll(t, rig, b, "a current event that moves the link back")
 }
