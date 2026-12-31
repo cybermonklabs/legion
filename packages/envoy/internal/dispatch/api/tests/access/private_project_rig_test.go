@@ -618,3 +618,137 @@ func TestNearCopyCheckReadsConcealPrivateParent(t *testing.T) {
 		})
 	}
 }
+
+type ownAnswers struct{ seenIssue, seen, hidden string }
+
+func seedOwnAnswers(t *testing.T, f *testserver.SightFixture, login string) ownAnswers {
+	t.Helper()
+	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, login, "full", "")
+	child := apitest.CreatedIssue(t, "file SEEN's issue under HIDDEN's", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
+		map[string]any{"project": apitest.SightSeen, "title": "Under another", "parent": f.Hidden.Issue, "force": true})).Key
+	answer := func(issue string) string {
+		asked := f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which way?", "asked_of": login})
+		apitest.RequireTaken(t, "ask "+login, asked, http.StatusCreated)
+		ask := apitest.DecodeBody[model.Ask](t, asked).ID
+		apitest.RequireTaken(t, login+" answers", apitest.DispatchRequest(t, f.Rig.Handler, http.MethodPost, "/api/v1/asks/"+ask+"/answer",
+			map[string]any{"text": "This way."}, login), http.StatusOK)
+		return ask
+	}
+	answers := ownAnswers{seenIssue: child, seen: answer(child), hidden: answer(f.Hidden.Issue)}
+	f.WalkMarkers = append(f.WalkMarkers, answers.hidden)
+	return answers
+}
+
+func TestAPersonsOwnAnswersOnV2LeaveOutAPrivateProject(t *testing.T) {
+	t.Parallel()
+	answers := map[string]ownAnswers{}
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *testserver.SightFixture) {
+		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+			answers[login] = seedOwnAnswers(t, f, login)
+		}
+	})
+	type page struct {
+		Items []struct {
+			AskID string `json:"ask_id"`
+			Root  string `json:"root"`
+		}
+		Total int
+	}
+	read := func(login, query string) (page, string) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/me/answers"+query, nil, login)
+		apitest.RequireTaken(t, query+" as "+login, response, http.StatusOK)
+		return apitest.DecodeBody[page](t, response), response.Body.String()
+	}
+	require := func(login, query string, total int, want ...string) {
+		t.Helper()
+		listed, body := read(login, query)
+		var got []string
+		for _, item := range listed.Items {
+			got = append(got, item.AskID)
+		}
+		if !slices.Equal(got, want) || listed.Total != total {
+			t.Errorf("%s as %s: asks %v of %d, want %v of %d: %s", query, login, got, listed.Total, want, total, body)
+		}
+	}
+	outsider, control := answers[apitest.SightOutsider], answers[apitest.SightControl]
+	require(apitest.SightOutsider, "", 1, outsider.seen)
+	require(apitest.SightOutsider, "?limit=1&offset=1", 1)
+	require(apitest.SightOutsider, "?project="+apitest.SightHidden, 0)
+	require(apitest.SightControl, "", 2, control.hidden, control.seen)
+	require(apitest.SightControl, "?limit=1&offset=2", 2)
+	require(apitest.SightControl, "?root="+f.Hidden.Issue, 2, control.hidden, control.seen)
+
+	_, hidden := read(apitest.SightOutsider, "?root="+f.Hidden.Issue)
+	if _, unknown := read(apitest.SightOutsider, "?root="+apitest.SightHidden+"-1999999999"); hidden != unknown {
+		t.Errorf("root= of HIDDEN's issue as %s: %s, and of one nobody holds: %s", apitest.SightOutsider, hidden, unknown)
+	}
+	for login, root := range map[string]string{apitest.SightOutsider: outsider.seenIssue, apitest.SightControl: f.Hidden.Issue} {
+		if listed, body := read(login, "?project="+apitest.SightSeen); len(listed.Items) != 1 || listed.Items[0].Root != root {
+			t.Errorf("SEEN's answer as %s: %s, want the root %q", login, body, root)
+		}
+	}
+}
+
+func TestTheRootOfAPersonsOwnAnswersOnV2StopsAtAnIssueTheyMayNotRead(t *testing.T) {
+	t.Parallel()
+	const owner, outsider = apitest.BrokerTestPerson, apitest.SightOutsider
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	testserver.SeedMember(t, rig.Database, rig.Deps, outsider, "full", "")
+	under := func(parent string) map[string]any { return map[string]any{"parent": parent} }
+	top := rig.Issue(t, apitest.BrokerTestProject, "Over a hidden issue", nil)
+	middle := rig.Issue(t, apitest.PrivateTestProject, "Hidden between two", under(top))
+	below := rig.Issue(t, apitest.BrokerTestProject, "Under the hidden issue", under(middle))
+	lowest := rig.Issue(t, apitest.BrokerTestProject, "Lowest", under(below))
+	hiddenTop := rig.Issue(t, apitest.PrivateTestProject, "Hidden over all", nil)
+	second := rig.Issue(t, apitest.BrokerTestProject, "Under the hidden top", under(hiddenTop))
+	third := rig.Issue(t, apitest.BrokerTestProject, "Lowest under the hidden top", under(second))
+	for _, login := range []string{owner, outsider} {
+		for _, issue := range []string{top, below, lowest, second, third} {
+			asked := rig.AsPerson(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", map[string]any{"question": "Which way?", "asked_of": login})
+			apitest.RequireTaken(t, "ask "+login, asked, http.StatusCreated)
+			apitest.RequireTaken(t, login+" answers", apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
+				"/api/v1/asks/"+apitest.DecodeBody[model.Ask](t, asked).ID+"/answer", map[string]any{"text": "This way."}, login), http.StatusOK)
+		}
+	}
+	rig.MakePrivate(t)
+
+	for _, tc := range []struct {
+		name, login, root string
+		want              map[string]string
+	}{
+		{"the outsider, every answer", outsider, "", map[string]string{top: top, below: below, lowest: below, second: second, third: second}},
+		{"the outsider, under the issue over the hidden one", outsider, top, map[string]string{top: top}},
+		{"the outsider, under the hidden issue", outsider, middle, map[string]string{}},
+		{"the outsider, under the issue below the hidden one", outsider, below, map[string]string{below: below, lowest: below}},
+		{"the outsider, under the lowest issue", outsider, lowest, map[string]string{lowest: below}},
+		{"the outsider, under the hidden top", outsider, hiddenTop, map[string]string{}},
+		{"the owner, every answer", owner, "", map[string]string{top: top, below: top, lowest: top, second: hiddenTop, third: hiddenTop}},
+		{"the owner, under the top", owner, top, map[string]string{top: top, below: top, lowest: top}},
+		{"the owner, under the private issue", owner, middle, map[string]string{below: top, lowest: top}},
+		{"the owner, under the private top", owner, hiddenTop, map[string]string{second: hiddenTop, third: hiddenTop}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := "/api/v2/me/answers"
+			if tc.root != "" {
+				target += "?root=" + tc.root
+			}
+			response := apitest.DispatchRequest(t, rig.Handler, http.MethodGet, target, nil, tc.login)
+			apitest.RequireTaken(t, "GET "+target, response, http.StatusOK)
+			listed := apitest.DecodeBody[struct {
+				Items []struct {
+					Owner struct{ Issue struct{ Key string } }
+					Root  string
+				}
+				Total int
+			}](t, response)
+			roots := map[string]string{}
+			for _, item := range listed.Items {
+				roots[item.Owner.Issue.Key] = item.Root
+			}
+			if !maps.Equal(roots, tc.want) || listed.Total != len(tc.want) || len(listed.Items) != len(tc.want) {
+				t.Errorf("the root of each issue answered on: %v of %d, want %v of %d", roots, listed.Total, tc.want, len(tc.want))
+			}
+		})
+	}
+}
