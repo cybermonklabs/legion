@@ -2,6 +2,7 @@ package agentrun
 
 import (
 	"cmp"
+	"fmt"
 
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/legionacp"
@@ -144,19 +145,22 @@ func (r *runner) readsNow(id string, message journal.Message) bool {
 	return true
 }
 
-// watchUnread waits for each message that is in the conversation and that the model did not read. When the last
-// launcher died between the two saves of prove, only the file of writers has the message, so the journal gets the
-// proof first.
-func (r *runner) watchUnread() {
+// completeProofs gives the journal each proof of which the last launcher saved only the first half: it died between
+// the two saves of prove, so only the file of writers has the message.
+func (r *runner) completeProofs() error {
 	for id := range r.saved {
 		message := r.journal.Message(id)
 		if message.Turn == "" || message.State == journal.MessageStarted {
 			continue
 		}
 		if err := r.failure(r.journal.Shown(message.Turn, id)); err != nil {
-			r.log.Error("the proof of a message is not saved", "turn", message.Turn, "message", id, "error", err)
+			return fmt.Errorf("save the proof of the message %s: %w", id, err)
 		}
 	}
+	return nil
+}
+
+func (r *runner) watchUnread() {
 	for _, id := range r.journal.Unread() {
 		r.watchers.Go(func() { r.untilRead(id) })
 	}
