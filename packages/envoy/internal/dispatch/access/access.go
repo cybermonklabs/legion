@@ -335,28 +335,32 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 		select jsonb_array_elements_text(sees) as key from viewer
 	), hidden_projects as materialized (
 		select key from public.projects where visibility = 'private' and key not in (select key from sees)
-	), known as (
-		select id, bool_or(recorded) as recorded, bool_or(seen) as seen, bool_or(not seen) as unseen, bool_or(hidden) as hidden
+	), placed as materialized (
+		select id, recorded,
+			case when used_keys is null then project_key in (select key from sees)
+				else (select sees from viewer) ?& (used_keys || project_key) end as seen,
+			used_keys is null and project_key in (select key from hidden_projects) as hidden
 		from (
-			select id, recorded,
-				case when used_keys is null then project_key in (select key from sees)
-					else (select sees from viewer) ?& (used_keys || project_key) end as seen,
-				used_keys is null and project_key in (select key from hidden_projects) as hidden
-			from (
-				select session_id collate "C" as id, project_key, null::text[] as used_keys, true as recorded
-				from public.session_projects
-				where (select check_projects from viewer) and session_id collate "C" = any(` + rosterIDs + `)
-				union all
-				select id collate "C", project_key, target_project_keys, true
-				from public.agent_sessions
-				where (select open_viewer and check_projects from viewer) and id collate "C" = any(` + rosterIDs + `)
-				union all
-				select session_id collate "C", project_key, null::text[], false
-				from public.session_reached_projects
-				where (select open_viewer and check_projects from viewer) and session_id collate "C" = any(` + rosterIDs + `)
-			) placed
+			select session_id collate "C" as id, project_key, null::text[] as used_keys, true as recorded
+			from public.session_projects
+			where (select check_projects from viewer) and session_id collate "C" = any(` + rosterIDs + `)
+			union all
+			select id collate "C", project_key, target_project_keys, true
+			from public.agent_sessions
+			where (select open_viewer and check_projects from viewer) and id collate "C" = any(` + rosterIDs + `)
+			union all
+			select session_id collate "C", project_key, null::text[], false
+			from public.session_reached_projects
+			where (select open_viewer and check_projects from viewer) and session_id collate "C" = any(` + rosterIDs + `)
 		) facts
-		group by id
+	), tied as materialized (
+		select id from (
+			select id from listed
+			where (select open_viewer and check_projects from viewer) and octet_length(id) <= ` + strconv.Itoa(store.MaxSessionIDBytes) + `
+				and id not in (select id from placed where recorded)
+			offset 0
+		) unrecorded
+		where exists (select 1 from public.session_owners owner where owner.session_id = unrecorded.id collate "default" offset 0)
 	), listener as materialized (
 		select entry.key collate "C" as id
 		from viewer
@@ -369,18 +373,14 @@ var RosterSessionsSQL = Marker + "SessionClause */ " + `
 			else entry.value <> '[]'::jsonb and entry.value <@ viewer.sees end
 	)
 	select listed.id from listed cross join viewer
-	left join known on known.id = listed.id
-	left join listener on listener.id = listed.id
 	where viewer.all_sessions or listed.id = viewer.session
 		or (viewer.open_viewer and not viewer.has_private)
 		or (viewer.check_projects and case
 			when viewer.open_viewer then octet_length(listed.id) <= ` + strconv.Itoa(store.MaxSessionIDBytes) + `
-				and not coalesce(known.unseen, false) and listener.id is null
-				and (coalesce(known.recorded, false) or exists (
-					select 1 from public.session_owners owner where owner.session_id = listed.id collate "default"
-					offset 0))
-			when known.seen then not viewer.has_private or not known.hidden
-			when known.id is null then listener.id is not null
+				and listed.id not in (select id from placed where not seen) and listed.id not in (select id from listener)
+				and (listed.id in (select id from placed where recorded) or listed.id in (select id from tied))
+			when listed.id in (select id from placed where seen) then not viewer.has_private or listed.id not in (select id from placed where hidden)
+			when listed.id not in (select id from placed) then listed.id in (select id from listener)
 			else false end)`
 
 const rosterIDs = `(select $1::text[])::text[]`
