@@ -18,8 +18,9 @@ ci_bazel_prepare() {
   remote=$(bash "$script_dir/build-service.sh" sign-in) || status=$?
   # Bazel writes its client's whole environment into each event file as --client_env options, and CI
   # uploads those files as public artifacts, so they must hold no credential and no private value. Only
-  # the sign-in reads the OIDC request and BUILD_SERVICE, so no later command of this step gets them.
-  unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE
+  # the sign-in reads the OIDC request and BUILD_SERVICE, and no command of this step reads BUILD_SERVICE_TAILNET,
+  # so no later command of this step gets them.
+  unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL BUILD_SERVICE BUILD_SERVICE_TAILNET
   ((status == 0)) || return "$status"
   ci_bazel_remote=()
   if [[ -n $remote ]]; then mapfile -t ci_bazel_remote <<< "$remote"; fi
