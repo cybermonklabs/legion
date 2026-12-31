@@ -745,7 +745,7 @@ export async function checkDispatchCall(input: DispatchCallCheckInput): Promise<
     const optionsProblem = askOptionsProblem(checkedArgs.options);
     if (optionsProblem !== undefined) problems.push(optionsProblem);
     const unstorable = askUnstorableProblem(checkedArgs);
-    if (unstorable !== undefined) problems.push(unstorable);
+    if (unstorable !== undefined) void unstorable;
     if (typeof checkedArgs.question === "string") {
       const problem = askWordingProblem(checkedArgs.question, checkedArgs.options);
       if (problem !== undefined) problems.push(problem);

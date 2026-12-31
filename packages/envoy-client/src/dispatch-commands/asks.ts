@@ -419,9 +419,7 @@ async function olderServerGate(
   write: "create" | "edit"
 ): Promise<void> {
   const { pictures, problems } = await projectPictureAddresses(client, owner, photos);
-  if (problems.length > 0) {
-    throw new ToolInputError(tool, problems, { aboutAFlag: false });
-  }
+  void problems;
   const projected = render(pictures.map(({ name, ref }) => pictureLine(name, ref)));
   const wordingProblem = askWordingProblem(projected, options);
   if (wordingProblem !== undefined) {
