@@ -62,12 +62,7 @@ func (w windowReadinessChangeRequest) before(at time.Time, id int64) bool {
 
 type windowReadinessReviewFences struct {
 	dismissals []windowReadinessReviewRef
-	proven     []windowReadinessReviewRef
 	requests   []windowReadinessChangeRequest
-}
-
-func (f windowReadinessReviewFences) dismissed() []windowReadinessReviewRef {
-	return slices.Concat(f.dismissals, f.proven)
 }
 
 type windowReadinessStatus struct {
@@ -232,6 +227,11 @@ func (f *windowReadinessFence) rememberStatus(s windowReadinessStatus) bool {
 	return true
 }
 
+// windowReadinessFence holds what review and status events said about a pull request until a
+// GitHub read proves it. Dismissed holds the dismissals that a direct read proved while the review
+// list still showed the review as approved; a server older than this field rewrites the fence
+// without it, so during a rollout a proof can be lost and the stale approval counted again until
+// the list says DISMISSED.
 type windowReadinessFence struct {
 	Head       string                         `json:"head,omitempty"`
 	Review     bool                           `json:"review,omitempty"`
@@ -240,6 +240,15 @@ type windowReadinessFence struct {
 	Requests   []windowReadinessChangeRequest `json:"change_requests,omitempty"`
 	Statuses   []windowReadinessStatus        `json:"statuses,omitempty"`
 	Retry      bool                           `json:"retry,omitempty"`
+}
+
+// dismissed lists each review that a dismissal event names, proven or not, for the count to leave
+// out.
+func (f *windowReadinessFence) dismissed() []windowReadinessReviewRef {
+	if f == nil {
+		return nil
+	}
+	return slices.Concat(f.Dismissals, f.Dismissed)
 }
 
 func (f *windowReadinessFence) atHead(head string) {
@@ -265,7 +274,9 @@ func (f *windowReadinessFence) apply(o *mergewindow.GitHubReadiness, p windowGit
 		}
 		return proven
 	})
-	if !p.ReviewsUnread && !p.Reviews.PageInfo.HasNextPage {
+	// Only a whole list that was read can show that GitHub stopped listing a review as approved. A
+	// pass that selects no reviews, such as the census, leaves Nodes nil.
+	if p.Reviews.Nodes != nil && !p.ReviewsUnread && !p.Reviews.PageInfo.HasNextPage {
 		f.Dismissed = slices.DeleteFunc(f.Dismissed, func(d windowReadinessReviewRef) bool {
 			return !slices.ContainsFunc(p.Reviews.Nodes, func(v windowReview) bool { return v.ID == d.Node && v.State == "APPROVED" })
 		})
@@ -418,6 +429,11 @@ func invalidateWindowReadiness(ctx context.Context, tx pgx.Tx, source windowSour
 				values ($1, $2, $3) on conflict do nothing`, source.repo, number, sha); err != nil {
 				return err
 			}
+		}
+		if p["action"] == "dismissed" {
+			// GitHub keeps an approval at an earlier commit across pushes, so its dismissal
+			// matters whichever head the event names.
+			sha = ""
 		}
 	case "pr":
 		switch p["action"] {
@@ -633,9 +649,8 @@ func (r *WindowReconcile) readinessReviewFences(ctx context.Context, repo string
 	if held, ok := cost.readinessReviewFences[repo]; ok {
 		return held, nil
 	}
-	rows, err := r.pool.Query(ctx, `select number, github_readiness_fence->'dismissals', github_readiness_fence->'dismissed',
-		github_readiness_fence->'change_requests'
-		from pull_request_window_facts where repo = $1 and github_readiness_fence ?| array['dismissals', 'dismissed', 'change_requests']`, repo)
+	rows, err := r.pool.Query(ctx, `select number, github_readiness_fence->'dismissals', github_readiness_fence->'change_requests'
+		from pull_request_window_facts where repo = $1 and github_readiness_fence ?| array['dismissals', 'change_requests']`, repo)
 	if err != nil {
 		return nil, err
 	}
@@ -644,7 +659,7 @@ func (r *WindowReconcile) readinessReviewFences(ctx context.Context, repo string
 	for rows.Next() {
 		var number int
 		var reviews windowReadinessReviewFences
-		if err := rows.Scan(&number, &reviews.dismissals, &reviews.proven, &reviews.requests); err != nil {
+		if err := rows.Scan(&number, &reviews.dismissals, &reviews.requests); err != nil {
 			return nil, err
 		}
 		held[number] = reviews

@@ -546,7 +546,7 @@ func TestReadinessFenceCoversEventsBeforeTheFirstObservation(t *testing.T) {
 			if _, err := in.route(ctx, nil, e); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := r.storeReadinessSubject(ctx, scope, p, started, o, nil); err != nil {
+			if _, err := r.storeReadinessSubject(ctx, scope, p, started, o, nil, nil); err != nil {
 				t.Fatal(err)
 			}
 			var positive bool

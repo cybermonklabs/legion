@@ -113,7 +113,7 @@ func TestCommittedWindowReadinessReachesNativeTask(t *testing.T) {
 		pull := windowGitHubPull{Number: number, Head: head, BaseRef: "main", State: "OPEN", Mergeable: "MERGEABLE"}
 		observation := &mergewindow.GitHubReadiness{Head: head, BaseRef: "main", Base: "base", Review: review, Conflict: "MERGEABLE",
 			ReadAt: at, Rules: rules, HeadApprovals: approvals, OpenReviewRequests: new(0)}
-		if _, err := r.storeReadinessSubject(ctx, windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, at, observation, nil); err != nil {
+		if _, err := r.storeReadinessSubject(ctx, windowReadinessRepo{windowRepo: repo, trunk: "main"}, pull, at, observation, nil, nil); err != nil {
 			t.Fatal(err)
 		}
 	}
