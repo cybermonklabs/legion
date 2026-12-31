@@ -130,12 +130,12 @@ func init() {
 	read("/near-copy-checks/{id}", "/near-copy-checks/$nearCopy", `\bfrom\s+near_copy_checks\b`)
 	read("/projects", "/projects?include=default_assignee", `\bfrom\s+projects\b`)
 	read("/projects/{key}/artifacts", "/projects/$project/artifacts?include=text,blocks&limit=10", `\bfrom\s+artifacts\s+where\b`)
+	read("/projects/{key}/spec-sources", "/projects/$project/spec-sources", `\bfrom\s+spec_sources\s+where\s+project_key\s*=\s*\$1\s+order\s+by\s+repo\b`)
+	read("/users", "/users", `\bselect\s+email,\s*name\s+from\s+people\s+order\s+by\s+email\b`)
 	read("/projects/{key}/legion/observations", "/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
 		`\bfrom\s+legion_observations\s+where\s+project\b`)
 	read("/words", "/words?reader=$person", `\bfrom\s+word_questions\s+q\b`)
 	read("/issues/{key}/role-holder-session-set", "/issues/$issue/role-holder-session-set", `\bleft\s+join\s+issue_role_session_holders\b`)
-	read("/projects/{key}/spec-sources", "/projects/$project/spec-sources", `\bfrom\s+spec_sources\s+where\s+project_key\s*=\s*\$1\s+order\s+by\s+repo\b`)
-	read("/users", "/users", `\bselect\s+email,\s*name\s+from\s+people\s+order\s+by\s+email\b`)
 	read("/lens-kinds", "/lens-kinds", `\bfrom\s+graph_nodes\s+catalogued\b`)
 	continued := `\binsert\s+into\s+issue_continuations\b.*\binsert\s+into\s+issue_continuation_keys\b`
 	read("/issues", "/issues?project=$project&continuation=true&limit=1", continued)
