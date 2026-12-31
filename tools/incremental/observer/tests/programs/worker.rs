@@ -85,6 +85,7 @@ fn main() {
     let mut threads: Vec<std::thread::JoinHandle<()>> = Vec::new();
     let mut servers = Vec::new();
     let mut held: Vec<std::fs::File> = Vec::new();
+    let mut drawn: Option<*mut u8> = None;
     let mut helper: Option<std::process::Child> = None;
     let mut lost: Option<(i32, std::io::PipeReader)> = None;
     let mut beside: Option<(i32, std::io::PipeWriter)> = None;
@@ -105,7 +106,44 @@ fn main() {
             "read" => drop(read(&what)),
             // Opens a file and keeps it open.
             "hold" => held.push(std::fs::File::open(&what).expect("a file")),
+            // The same for a directory from which it only goes on, and no link.
+            "hold-path" => {
+                use std::os::unix::fs::OpenOptionsExt;
+                let how = libc::O_PATH | libc::O_NOFOLLOW;
+                held.push(std::fs::File::options().read(true).custom_flags(how).open(&what).expect("a directory"));
+            }
             "let-go" => held.clear(),
+            "goes" => std::env::set_current_dir(&what).expect("a directory"),
+            // By the directory that it opened last: a file in it, and its names.
+            "read-held" => {
+                let (dir, name) = (held.last().expect("a directory"), std::ffi::CString::new(what).expect("a name"));
+                unsafe { libc::close(libc::openat(dir.as_raw_fd(), name.as_ptr(), libc::O_RDONLY)) };
+            }
+            "read-by-fd" => {
+                let fd = held.last().expect("a directory").as_raw_fd();
+                drop(std::fs::File::open(format!("/proc/self/fd/{fd}/{what}")));
+            }
+            "list-held" => {
+                let (dir, mut room) = (held.last().expect("a directory"), [0u8; 4096]);
+                unsafe { libc::syscall(libc::SYS_getdents64, dir.as_raw_fd(), room.as_mut_ptr(), room.len()) };
+            }
+            // The same for writing too, and a write there with no call that names the file.
+            "keep" => held.push(std::fs::File::options().read(true).write(true).open(&what).expect("a file")),
+            "write" => {
+                let file = held.last().expect("a file that is kept");
+                std::os::unix::fs::FileExt::write_all_at(file, b"late", 0).expect("a write");
+            }
+            // Maps a file for writing, closes it and writes its first letter. The next time it only writes another one there.
+            "draw" => {
+                let at = *drawn.get_or_insert_with(|| {
+                    let file = std::fs::File::options().read(true).write(true).open(&what).expect("a file");
+                    let (both, shared) = (libc::PROT_READ | libc::PROT_WRITE, libc::MAP_SHARED);
+                    let at = unsafe { libc::mmap(std::ptr::null_mut(), 1, both, shared, file.as_raw_fd(), 0) };
+                    assert_ne!(at, libc::MAP_FAILED);
+                    at.cast::<u8>()
+                });
+                unsafe { at.write_volatile(at.read_volatile() + 1) };
+            }
             "run" => {
                 let mut program = std::process::Command::new(&what);
                 program.stdin(std::process::Stdio::null()).status().expect("a program");
@@ -161,6 +199,17 @@ fn main() {
                     unsafe { libc::_exit(is_there.into()) };
                 }
                 unsafe { libc::waitpid(child, std::ptr::null_mut(), 0) };
+            }
+            // A process below this one begins the unit. It reads what `ask` names. Where that is `ready` or `end`, it looks at that
+            // mark of the unit instead, and `both` is `ready` of this unit and of `two`.
+            "works" => {
+                let line = format!(
+                    "test -e $INCREMENTAL_MARK/begin/{what}; while read one; do case $one in \
+                     ready|end) test -e $INCREMENTAL_MARK/$one/{what};; \
+                     both) test -e $INCREMENTAL_MARK/ready/{what}; test -e $INCREMENTAL_MARK/ready/two;; *) read kept < $one;; esac; echo; done"
+                );
+                let mut started = std::process::Command::new("/bin/sh");
+                helper = Some(started.args(["-c", &line]).stdin(piped()).stdout(piped()).spawn().expect("a helper"));
             }
             // A process that is only forked tries to become a program that the kernel refuses, and then does this unit itself.
             "refused" => {
