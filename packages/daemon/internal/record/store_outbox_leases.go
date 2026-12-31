@@ -96,10 +96,16 @@ func (s *Postgres) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row OutboxRow,
 	return tag.RowsAffected() > 0, nil
 }
 
+// checkDeferral matches the last error of a linger_close row that a release before SAMI-1 put off to
+// a production check's bound: its lingerExpired answered "tree <root> lingers past its deadline;
+// member <issue>'s production check is open", and the outbox kept that text as the row's last error.
+const checkDeferral = `%tree % lingers past its deadline; member %'s production check is open%`
+
 // ExpediteLingerClosesPastLinger makes due at now, but never before the time that the last answer
-// to its send named, each waiting linger_close row of the project that no retro queued, whose
-// tree's linger at the row's generation ended at or before now, and that waits past now. A release
-// before SAMI-1 put such a close off to a production check's bound. It answers the trees it moved.
+// to its send named, each waiting linger_close row of the project that a release before SAMI-1 put
+// off to a production check's bound (checkDeferral), whose tree's linger at the row's generation
+// ended at or before now, and that waits past now. A row that waits for any other reason, as a retry
+// after an error, keeps its time. It answers the trees it moved.
 func (s *Postgres) ExpediteLingerClosesPastLinger(ctx context.Context, tx pgx.Tx, project string, now time.Time) ([]string, error) {
 	if err := treelock.ProjectRead(ctx); err != nil {
 		return nil, err
@@ -107,11 +113,11 @@ func (s *Postgres) ExpediteLingerClosesPastLinger(ctx context.Context, tx pgx.Tx
 	const due = `greatest($2::timestamptz, (outbox.send_fault->>'not_before')::timestamptz)`
 	rows, err := tx.Query(ctx, `update outbox set next_at = `+due+` from issues
 		where issues.project = $1 and issues.key = outbox.issue and issues.linger_until <= $2
-		and outbox.kind = $3 and outbox.payload->'retrosEnded' is null
+		and outbox.kind = $3 and outbox.last_error like $4
 		and (outbox.payload->>'generation')::bigint = issues.generation
 		and not coalesce(outbox.lease_token <> '' and outbox.lease_until > $2, false)
 		and outbox.next_at > `+due+`
-		returning outbox.issue`, project, now, string(OutboxKindLingerClose))
+		returning outbox.issue`, project, now, string(OutboxKindLingerClose), checkDeferral)
 	if err != nil {
 		return nil, fmt.Errorf("make due the linger closes of %s past their linger: %w", project, err)
 	}

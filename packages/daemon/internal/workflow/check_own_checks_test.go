@@ -196,9 +196,10 @@ func applyEarlierReleaseRows(rig checkRig, id string, check record.ProductionChe
 
 // The boot closes as not run each open check, which only a release before SAMI-1 opened, and the wake
 // and bound rows that release queued start nothing. A tree past its linger closes again: that release
-// put the tree's close off to a check's bound, and the boot makes it due whether the child verifies or
-// runs again, and whether the check was still open at the boot or had closed before it. The close a
-// retro put off to the hour after it ended stays put off.
+// put the tree's close off to a check's bound, with the reason in the row's last error, and the boot
+// makes it due whether the child verifies or runs again, and whether the check was still open at the
+// boot or had closed before it. A close that waits for another reason keeps its time: an ordinary
+// retry, and the close a retro put off to the hour after it ended.
 func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -206,6 +207,7 @@ func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(
 		rootPastItsLinger        bool
 		implementingChild        bool
 		checkClosedBeforeTheBoot bool
+		ordinaryRetry            bool
 		wakeBeforeTheBoot        bool
 		noBound                  bool
 		wantLingerCloseRow       bool
@@ -215,6 +217,8 @@ func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(
 		{name: "a check of an implementing child of a root past its linger", rootPastItsLinger: true, implementingChild: true, wantLingerCloseRow: true},
 		{name: "a check of an implementing child of a root past its linger that closed before the boot", rootPastItsLinger: true, implementingChild: true,
 			checkClosedBeforeTheBoot: true, wantLingerCloseRow: true},
+		{name: "an ordinary retry of the close of a tree past its linger whose check closed before the boot", rootPastItsLinger: true,
+			checkClosedBeforeTheBoot: true, ordinaryRetry: true},
 		{name: "a check whose wake comes due before the boot", wakeBeforeTheBoot: true},
 		{name: "a check with no bound", noBound: true},
 	} {
@@ -250,17 +254,29 @@ func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(
 			queueEarlierReleaseRows(t, rig, check)
 			lingerClosesBefore := 0
 			ended, retroDue := rig.clock.now.Add(-30*time.Minute), rig.clock.now.Add(30*time.Minute)
+			closeAt := check.BoundAt
+			if tc.ordinaryRetry {
+				closeAt = rig.clock.now.Add(10 * time.Minute)
+			}
 			if tc.rootPastItsLinger {
+				waited := fmt.Sprintf("apply linger expiration for %s: tree %s lingers past its deadline; member %s's production check is open", root.Key, root.Key, child.Key)
+				if tc.ordinaryRetry {
+					waited = fmt.Sprintf("apply linger expiration for %s: read the open retros of tree %s: conn closed", root.Key, root.Key)
+				}
 				factTx(t, rig.pool, rig.engine, func(ctx context.Context, tx pgx.Tx) error {
-					if err := rig.engine.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation}, check.BoundAt); err != nil {
+					if err := rig.engine.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation}, closeAt); err != nil {
 						return err
 					}
 					return rig.engine.enqueueAt(ctx, tx, root.Key, record.LingerClose{Generation: root.Generation, RetrosEnded: &ended}, retroDue)
 				})
+				if _, err := rig.pool.Exec(t.Context(), `update outbox set attempts = 1, last_error = $2 where issue = $1 and kind = $3 and payload->'retrosEnded' is null`,
+					root.Key, waited, string(record.OutboxKindLingerClose)); err != nil {
+					t.Fatalf("store the last error of %s's put-off close: %v", root.Key, err)
+				}
 				lingerClosesBefore = 2
 			}
 			if got := issueOutboxOf(t, rig.pool, root.Key, string(record.OutboxKindLingerClose)); len(got) != lingerClosesBefore {
-				t.Fatalf("premise: linger_close rows of %s before the boot = %+v, want %d: where the root is past its linger, the one an earlier release put off to the check's bound and a retro's",
+				t.Fatalf("premise: linger_close rows of %s before the boot = %+v, want %d: where the root is past its linger, the one an earlier release put off to the check's bound (or an ordinary retry) and a retro's",
 					root.Key, got, lingerClosesBefore)
 			}
 
@@ -276,6 +292,7 @@ func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(
 				}
 			}
 
+			bootAt := rig.clock.now
 			if result := rig.apply("boot", intake.DaemonBooted{Boot: 1}); result.Refusal != nil {
 				t.Fatalf("the boot = %+v, want it applied", result.Refusal)
 			}
@@ -285,11 +302,17 @@ func TestTheBootClosesEachOpenCheckAndTheRowsAnEarlierReleaseQueuedStartNothing(
 			}
 			lingerCloses := issueOutboxOf(t, rig.pool, root.Key, string(record.OutboxKindLingerClose))
 			due := slices.ContainsFunc(lingerCloses, func(row outboxRow) bool {
-				return !strings.Contains(string(row.payload), "retrosEnded") && row.nextAt.Before(check.BoundAt)
+				return !strings.Contains(string(row.payload), "retrosEnded") && !row.nextAt.After(bootAt)
 			})
 			if due != tc.wantLingerCloseRow {
-				t.Fatalf("linger_close rows of %s after the boot = %+v, want one due before the check's bound %s = %t: a tree past its linger closes again once no check is open",
-					root.Key, lingerCloses, check.BoundAt, tc.wantLingerCloseRow)
+				t.Fatalf("linger_close rows of %s after the boot = %+v, want one due at the boot %s = %t: a tree past its linger closes again once no check is open",
+					root.Key, lingerCloses, bootAt, tc.wantLingerCloseRow)
+			}
+			if tc.ordinaryRetry && !slices.ContainsFunc(lingerCloses, func(row outboxRow) bool {
+				return !strings.Contains(string(row.payload), "retrosEnded") && row.nextAt.Equal(closeAt)
+			}) {
+				t.Fatalf("linger_close rows of %s after the boot = %+v, want the ordinary retry still at %s: the boot makes due only a close an earlier release put off to a check's bound",
+					root.Key, lingerCloses, closeAt)
 			}
 			retroPutOff := slices.ContainsFunc(lingerCloses, func(row outboxRow) bool {
 				return strings.Contains(string(row.payload), "retrosEnded") && row.nextAt.Equal(retroDue)
