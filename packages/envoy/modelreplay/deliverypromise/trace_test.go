@@ -135,7 +135,7 @@ func readArchive(t *testing.T, archives []string, srcdir string, opts modelrepla
 	}
 	trace, err := modelreplay.ReadITF(reader)
 	if err != nil {
-		t.Fatalf("%s: %v", name, err)
+		t.Fatalf("model replay unavailable: %s: %v", name, err)
 	}
 	if _, err := reader.Next(); err != io.EOF {
 		t.Fatalf("%s must end after trace_0.itf.json: %v", name, err)
