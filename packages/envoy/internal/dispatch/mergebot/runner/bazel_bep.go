@@ -74,8 +74,6 @@ func ReadBazelBEPCommandLines(r io.Reader, visit func(*BazelCommandLine) error) 
 	})
 }
 
-type BazelTestSummary struct{ OverallStatus string }
-
 // ScanBazelBEP decodes the frame and the caller's projection together, without reparsing events.
 func ScanBazelBEP[T any, P interface {
 	*T
