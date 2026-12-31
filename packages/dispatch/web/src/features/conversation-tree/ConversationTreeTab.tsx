@@ -180,22 +180,18 @@ export default function ConversationTreeTab({
     }
     return rows;
   }, [acts.unsaved, tree.rows]);
-  const { letGo, readStored, unsaved } = acts;
+  const { letGo, unsaved } = acts;
   useEffect(() => {
-    for (const [id, { text }] of unsaved) {
-      if (tree.rows.get(id)?.text.trim() === text.trim()) letGo(id);
+    for (const [id, { text, unanswered }] of unsaved) {
+      const row = tree.rows.get(id);
+      if (unanswered === undefined || row === undefined || row.node === unanswered) continue;
+      if (row.text.trim() === text.trim()) letGo(id);
     }
   }, [letGo, tree.rows, unsaved]);
   const [answering, setAnswering] = useState<string | null>(null);
   const [zoom, setZoom] = useState<string | null>(null);
   const [menuRow, setMenuRow] = useState<string | null>(null);
   const sessions = useRef(new Map<string, EditSession>());
-  useEffect(() => {
-    for (const session of sessions.current.values()) {
-      const node = tree.rows.get(session.row)?.node;
-      if (node !== undefined) readStored(session, node);
-    }
-  }, [readStored, tree.rows]);
   const editingNow = useRef(editing);
   editingNow.current = editing;
   const unsavedNow = useRef(acts.unsaved);
@@ -581,9 +577,7 @@ export default function ConversationTreeTab({
       if (address === undefined) return;
       const going = sessions.current.get(row.id);
       const words =
-        going?.out !== undefined
-          ? (going.next ?? going.sent)
-          : unsavedNow.current.get(row.id)?.text;
+        going?.out === true ? (going.next ?? going.sent) : unsavedNow.current.get(row.id)?.text;
       if (going !== undefined && words !== undefined) {
         setSelected(row.id);
         setEditing({ draft: words, row: row.id });
@@ -593,7 +587,7 @@ export default function ConversationTreeTab({
         address,
         next: undefined,
         original: row.text,
-        out: undefined,
+        out: false,
         refusedWhileOpen: false,
         revision: row.node.revision,
         row: row.id,

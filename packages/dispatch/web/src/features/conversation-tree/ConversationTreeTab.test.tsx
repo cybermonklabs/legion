@@ -13,6 +13,7 @@ import { KeymapProvider } from "../shell/KeymapProvider";
 import { appKeymap } from "../shell/keymap";
 import { ShortcutHelp } from "../shell/ShortcutHelp";
 import { SelectedWordsBar } from "../threads/SelectedWordsBar";
+import { SendStoppedError } from "../writes/keyed-write";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type {
   ConversationNode,
@@ -67,9 +68,9 @@ interface Server {
   page: ConversationPage;
   reads: number;
   sent: NodeOperation[][];
-  refuse?: (ops: readonly NodeOperation[]) => ApiError | undefined;
+  refuse?: (ops: readonly NodeOperation[]) => Error | undefined;
   answerAfter?: Promise<void>;
-  applyFirst?: Promise<void> | undefined;
+  readAfter?: Promise<void>;
   asks?: IssueAskRow[];
 }
 
@@ -140,6 +141,7 @@ async function withTree(
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     given.reads += 1;
+    await given.readAfter;
     return given.page;
   }) as never);
   const send = spyOn(api, "send").mockImplementation((async (request: { body: unknown }) => {
@@ -148,10 +150,7 @@ async function withTree(
     const refusal = given.refuse?.(ops);
     await given.answerAfter;
     if (refusal !== undefined) throw refusal;
-    const late = given.applyFirst;
-    const answer = applyOps(given, ops);
-    await late;
-    return answer;
+    return applyOps(given, ops);
   }) as never);
   const user = userEvent.setup();
   const drawn = (target: string | null) => (
@@ -484,11 +483,11 @@ test("a refused edit whose field is emptied gives the row back to the words the 
   });
 });
 
-test("words that turn out to be stored after their save was reported as failed lose their note at the next read", async () => {
+test("words that turn out to be stored after their save ended without an answer lose their note at the next read", async () => {
   const given = server();
   given.refuse = (ops) => {
     applyOps(given, ops);
-    return new ApiError(422, { code: "NODE_OPERATION_INPUT", error: "It takes no such words." });
+    return new SendStoppedError();
   };
   await withTree(given, async ({ row, user }) => {
     await user.click(button(row(R1), TREE_WORDS.acts.edit));
@@ -555,6 +554,47 @@ test("words typed on after a refusal stay in the row with the note also when som
     await user.keyboard("{Escape}");
   });
 });
+
+for (const second of ["changed", "forbidden"] as const) {
+  test(`refused words (${second}) that equal the page's old copy of the row stay with their note when the read after the refusal comes`, async () => {
+    const given = server();
+    const original = given.page.nodes.find((node) => node.id === IDS.r1)?.text ?? "";
+    changedMeanwhile(given);
+    const first = given.refuse;
+    given.refuse = (ops) => {
+      const refusal = first?.(ops);
+      if (refusal !== undefined) return refusal;
+      return second === "forbidden"
+        ? new ApiError(403, { code: "FORBIDDEN", error: "It takes no edit." })
+        : new ApiError(409, {
+            code: "NODE_CHANGED",
+            error: "The node changed.",
+            ...({ current_revision: "63", node: R1_ADDRESS } as object),
+          });
+    };
+    await withTree(given, async ({ row, user }) => {
+      const read = Promise.withResolvers<void>();
+      given.readAfter = read.promise;
+      await user.click(button(row(R1), TREE_WORDS.acts.edit));
+      await user.type(editorOf(row(R1)), " Mine.");
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(noteOf(row(R1))).toBe(TREE_WORDS.notes.textChanged));
+      await user.click(button(row(R1), TREE_WORDS.acts.edit));
+      await user.clear(editorOf(row(R1)));
+      await user.type(editorOf(row(R1)), original);
+      await user.keyboard("{Escape}");
+      await waitFor(() => expect(given.sent).toHaveLength(2));
+      expect(textOf(given.sent[1])).toEqual([["52", original]]);
+      await act(async () => {
+        await Bun.sleep(20);
+        read.resolve();
+        await Bun.sleep(50);
+      });
+      expect(wordsOf(row(R1)).textContent).toBe(original);
+      expect(noteOf(row(R1))).toContain("yours stay here, not saved");
+    });
+  });
+}
 
 test("a row opened again before its save is answered holds the words it sent, and its second words wait for that answer and go out at the revision it brought", async () => {
   const given = server();
@@ -641,45 +681,6 @@ test("when somebody else changed the row, the second words that waited for the r
 });
 
 const leavingAsks = () => !window.dispatchEvent(new Event("beforeunload", { cancelable: true }));
-
-for (const when of ["before", "after"] as const) {
-  test(`a read that shows the first save stored, ${when} the row is left again, sends the second words at the revision of that read; the late first answer changes nothing`, async () => {
-    const given = server();
-    const answer = Promise.withResolvers<void>();
-    given.applyFirst = answer.promise;
-    await withTree(given, async ({ client, row, user }) => {
-      await user.click(button(row(R1), TREE_WORDS.acts.edit));
-      await user.type(editorOf(row(R1)), " First.");
-      const first = editorOf(row(R1)).value;
-      await user.keyboard("{Escape}");
-      await waitFor(() => expect(given.sent).toHaveLength(1));
-      given.applyFirst = undefined;
-      const read = () => act(() => client.invalidateQueries());
-      if (when === "before") await read();
-      await user.keyboard("e");
-      await user.type(editorOf(row(R1)), " Second.");
-      await user.keyboard("{Escape}");
-      if (when === "after") {
-        expect(given.sent).toHaveLength(1);
-        await read();
-      }
-      await waitFor(() => expect(given.sent).toHaveLength(2));
-      expect(textOf(given.sent[1])).toEqual([["1010", `${first} Second.`]]);
-      await act(async () => {
-        answer.resolve();
-        await Bun.sleep(50);
-      });
-      expect(wordsOf(row(R1)).textContent).toBe(`${first} Second.`);
-      expect(noteOf(row(R1))).toBe("");
-      expect(given.sent).toHaveLength(2);
-      await user.keyboard("e");
-      await user.type(editorOf(row(R1)), " Third.");
-      await user.keyboard("{Escape}");
-      await waitFor(() => expect(given.sent).toHaveLength(3));
-      expect(textOf(given.sent[2])).toEqual([["1020", `${first} Second. Third.`]]);
-    });
-  });
-}
 
 test("words that wait for an answer go out also after their writer left the tree, and until then the browser asks before the page is left", async () => {
   const given = server();

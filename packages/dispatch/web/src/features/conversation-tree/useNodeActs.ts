@@ -61,13 +61,14 @@ export interface EditSession {
   revision: string | undefined;
   saved: boolean;
   sent: string;
-  out: Press | undefined;
+  out: boolean;
   next: string | undefined;
   refusedWhileOpen: boolean;
 }
 
 export interface UnsavedWords {
   readonly note: string;
+  readonly unanswered?: ConversationNode | undefined;
   readonly text: string;
 }
 
@@ -94,7 +95,6 @@ export interface NodeActs {
   reject(row: TreeRow): void;
   reopen(row: TreeRow): void;
   letGo(row: string): void;
-  readStored(session: EditSession, node: ConversationNode): void;
   say(row: string, words: string | undefined): void;
   save(session: EditSession, text: string): void;
   remember(step: UndoStep): void;
@@ -251,32 +251,6 @@ export function useNodeActs({
     [client, issueKey]
   );
 
-  const landed = useCallback(
-    (session: EditSession, press: Press) => {
-      const { step } = press;
-      if (step !== undefined && !session.saved) setUndoSteps((before) => [step, ...before]);
-      letGo(session.row);
-      const { next } = session;
-      session.saved = true;
-      session.out = undefined;
-      session.next = undefined;
-      if (next !== undefined) saveNow.current(session, next);
-    },
-    [letGo]
-  );
-  const readStored = useCallback(
-    (session: EditSession, node: ConversationNode) => {
-      const press = session.out;
-      if (press === undefined || session.stored !== undefined) return;
-      if (node.text.trim() !== session.sent.trim() || node.revision === session.revision) return;
-      session.revision = node.revision;
-      hold(press.rows, false);
-      note(press.rows, undefined);
-      landed(session, press);
-    },
-    [hold, landed, note]
-  );
-
   const write = useKeyedWrite<PressAnswer, Press>({
     inline: true,
     issue: issueKey,
@@ -287,7 +261,6 @@ export function useNodeActs({
         ? sendNodeOperations(issueKey, press.ops, bounds).then((nodes) => ({ nodes }))
         : api.send(press.request, bounds).then((made) => ({ made })),
     onSuccess: (written: PressAnswer | null, press: Press) => {
-      if (press.session !== undefined && press.session.out !== press) return;
       hold(press.rows, false);
       if (written !== null && "nodes" in written) {
         const answer = written.nodes;
@@ -299,12 +272,13 @@ export function useNodeActs({
         }
       }
       note(press.rows, undefined);
+      const step = press.step;
+      if (step !== undefined && press.session?.saved !== true) {
+        setUndoSteps((before) => [step, ...before]);
+      }
       const session = press.session;
-      if (session === undefined) {
-        const step = press.step;
-        if (step !== undefined) setUndoSteps((before) => [step, ...before]);
-      } else {
-        const { stored } = session;
+      if (session !== undefined) {
+        const { next, stored } = session;
         if (stored !== undefined) {
           const text = session.sent;
           patchRead(
@@ -313,7 +287,11 @@ export function useNodeActs({
             new Map([[nodeAddress(stored), (node) => ({ ...node, text, text_tree: undefined })]])
           );
         }
-        landed(session, press);
+        letGo(session.row);
+        session.saved = true;
+        session.out = false;
+        session.next = undefined;
+        if (next !== undefined) saveNow.current(session, next);
       }
       if (press.act === "reject") for (const row of press.rows) letGo(row);
       const undone = press.undone;
@@ -328,7 +306,6 @@ export function useNodeActs({
       void readAgain();
     },
     onError: (error, press: Press) => {
-      if (press.session !== undefined && press.session.out !== press) return;
       hold(press.rows, false);
       const acted = press.rows.slice(0, 1);
       const code = refusalCode(error);
@@ -337,21 +314,24 @@ export function useNodeActs({
       if (session !== undefined) {
         const text = session.next ?? session.sent;
         session.sent = text;
-        session.out = undefined;
+        session.out = false;
         session.next = undefined;
         if (changed !== undefined) {
           session.revision = changed.current_revision;
           session.refusedWhileOpen = isOpen(session.row);
         }
+        const isUnanswered = endedWithoutVerdict(error);
         const said =
           changed !== undefined
             ? TREE_WORDS.notes.textChanged
             : TREE_WORDS.notes.textUnsaved(
-                endedWithoutVerdict(error)
+                isUnanswered
                   ? TREE_WORDS.notes.noAnswer
                   : refusalWords(error, TREE_WORDS.notes.refused)
               );
-        setUnsaved((before) => new Map(before).set(session.row, { note: said, text }));
+        const drawn = treeNow.current.rows.get(session.row)?.node;
+        const held = { note: said, text, unanswered: isUnanswered ? drawn : undefined };
+        setUnsaved((before) => new Map(before).set(session.row, held));
         note(acted, undefined);
       } else if (changed !== undefined) {
         note(acted, press.act === "undo" ? TREE_WORDS.notes.undoChanged : TREE_WORDS.notes.changed);
@@ -504,7 +484,7 @@ export function useNodeActs({
   const save = useCallback(
     (session: EditSession, text: string) => {
       const isEmpty = text.trim() === "";
-      if (session.out !== undefined) {
+      if (session.out) {
         session.next = isEmpty || text === session.sent ? undefined : text;
         return;
       }
@@ -517,12 +497,9 @@ export function useNodeActs({
       if (!waits && text === session.sent) return;
       const press = waits ? undefined : textPress(session, text);
       session.sent = text;
-      if (waits) {
-        const held = { note: TREE_WORDS.notes.textChanged, text };
-        setUnsaved((before) => new Map(before).set(session.row, held));
-      } else reword(session.row, text);
+      reword(session.row, text);
       if (press === undefined) return;
-      session.out = press;
+      session.out = true;
       send(press);
     },
     [letGo, reword, send]
@@ -611,7 +588,6 @@ export function useNodeActs({
     accept,
     drop,
     letGo,
-    readStored,
     move,
     notes: said,
     pending,
