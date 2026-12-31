@@ -238,8 +238,7 @@ type goalLive struct {
 	planReads                                  []goalLivePlanSnapshot
 	client                                     *dispatch.HTTPClient
 	board                                      *dispatch.HTTPClient
-	admissionBlocker                           string
-	stagedAt                                   time.Time
+	admissionHold                              *goalLiveHoldRecord
 	artifactReadFailedAt                       time.Time
 	apply                                      func(context.Context, string, string, intake.Fact) (intake.Result, error)
 	architect                                  claim.Token
@@ -328,9 +327,6 @@ func (r *goalLive) configureTimer() {
 func (r *goalLive) stage(clean bool) {
 	t := r.t
 	ctx := context.Background()
-	// Every fixture object this run holds is made from here on, so no hold of
-	// this run can honestly have started earlier. knownHolds reads it back.
-	r.stagedAt = time.Now().UTC()
 	tasks := goalLivePlan(clean, false, false)
 	repo := r.repo(goalLiveRepo)
 	root := r.rootIssue("Report export changes", goalLiveSpec(clean), repo, nil)
@@ -342,15 +338,22 @@ func (r *goalLive) stage(clean bool) {
 	}, http.StatusCreated, &child)
 	r.child = child.Key
 	update := map[string]any{"status": "in_progress"}
+	var blocker archIssue
 	if !clean {
-		var blocker archIssue
+		// The hold's start time must be a time no other write of the run shares, so
+		// the staging keeps the writes before and after the hold more than the
+		// comparison's slack away from it.
+		time.Sleep(goalLiveHoldGap)
 		r.person(http.MethodPost, "/api/v1/issues", map[string]any{
-			"project": r.cfg.Project, "title": "Approve the report export release window", "force": true,
+			"project": r.cfg.Project, "title": "Approve the report export release window", "force": true, "assignee": archPersonEmail,
 		}, http.StatusCreated, &blocker)
-		r.admissionBlocker = blocker.Key
-		update["blocked_by"] = []string{r.admissionBlocker}
+		update["blocked_by"] = []string{blocker.Key}
 	}
 	r.person(http.MethodPatch, "/api/v1/issues/"+r.key, update, http.StatusOK, nil)
+	if !clean {
+		r.admissionHold = r.seededHold(blocker.Key)
+		time.Sleep(goalLiveHoldGap)
+	}
 	r.person(http.MethodPatch, "/api/v1/issues/"+r.child, map[string]string{"status": "in_progress"}, http.StatusOK, nil)
 	r.person(http.MethodPost, "/api/v1/artifacts/"+r.spec+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	approvedAt := time.Now().UTC()
@@ -781,8 +784,8 @@ func (r *goalLive) checkStage(tasks, childTasks []goalLiveTask, clean bool, pull
 			t.Fatalf("%s selected native plan v%d with %d tasks, want v%d with %d tasks",
 				expected.key, *snapshot.Plan.Version, len(snapshot.Plan.Tasks), expected.version, len(expected.tasks))
 		}
-		if expected.key == r.key && !clean && (snapshot.Admission.Eligible || !slices.Contains(snapshot.Admission.BlockedBy, r.admissionBlocker)) {
-			t.Fatalf("%s admission should be held by the open release-window issue %s: %+v", r.key, r.admissionBlocker, snapshot.Admission)
+		if expected.key == r.key && !clean && (r.admissionHold == nil || snapshot.Admission.Eligible || !slices.Contains(snapshot.Admission.BlockedBy, r.admissionHold.Subject)) {
+			t.Fatalf("%s admission should be held by the open release-window issue of the seeded hold %+v: %+v", r.key, r.admissionHold, snapshot.Admission)
 		}
 		ids := make([]string, 0, len(expected.tasks))
 		for _, task := range expected.tasks {
@@ -1205,11 +1208,10 @@ func (r *goalLive) run(arm, part, control string) {
 			writeProofFile(t, filepath.Join(r.evidence, fmt.Sprintf("goal-check-v%d.md", n)), contents)
 			body = contents
 		}
+		// The clean arm reads its version as the other arms do: the header, the outcome,
+		// one findings section per council perspective, and the State field.
 		if arm == "clean" {
-			if err := goalLiveCheckState(body); err != nil {
-				t.Fatalf("goal-check.md v%d: %v", artifact.LatestVersion, err)
-			}
-			r.checkGoalWrites(artifact, version, r.goalLiveArchitectTrace())
+			r.checkOutcome(body, artifact, approvedSpec, councilSpecs, version, r.goalLiveArchitectTrace())
 			r.checkUnchangedReason(body)
 			return
 		}
@@ -1702,67 +1704,162 @@ func goalLiveHeaderVersion(header, field string) (int, bool) {
 	return version, present
 }
 
-// knownHolds is what the fixture recorded before the check ran, for the State
-// field to be read back against. stage() blocks the root's admission on the
-// open release-window issue on every arm but the clean one, and checkStage
-// reads that hold back from the record store, so the architect's Holds field
-// must still name it. The clean arm and the role part stage no blocker and
-// record no hold, so their Holds field is read for shape alone.
-//
-// The fixture pins no start time or owner for it: the goal-check template
-// allows "Since: unknown", so those two are named unrecorded rather than
-// compared against a value nobody wrote down.
+// knownHolds is what the fixture seeded before the check ran, for the State field
+// to be read back against. stage() seeds one hold on every arm but the clean one
+// and the role part: the open release-window issue blocks the root's admission,
+// and seededHold reads its evidence link, start time and owner back from
+// Dispatch. checkStage reads the same hold back from Legion's view of the plan.
+// The architect's Holds field must name it with those three values. The clean
+// arm and the role part seed no hold, so their Holds field is read for shape
+// alone.
 func (r *goalLive) knownHolds() []goalLiveHoldRecord {
-	if r.admissionBlocker == "" {
+	if r.admissionHold == nil {
 		return nil
 	}
-	return []goalLiveHoldRecord{{
-		Subject:        r.admissionBlocker,
-		Evidence:       "dispatch://" + r.admissionBlocker,
-		Since:          goalLiveHoldUnrecorded,
-		Who:            goalLiveHoldUnrecorded,
-		SinceNotBefore: r.stagedAt,
-	}}
+	return []goalLiveHoldRecord{*r.admissionHold}
 }
 
-func (r *goalLive) checkOutcome(body string, artifact dispatch.Artifact, approvedSpec int, councilSpecs map[int]bool, first int, data []byte) string {
+// goalLiveHoldGap is how long stage() leaves Dispatch without a write on each side
+// of the seeded hold, so no other write of the run stands within the start time's
+// slack of the hold's start.
+const goalLiveHoldGap = goalLiveHoldSinceSlack + time.Second
+
+// seededHold reads back from Dispatch the hold stage() seeded on the root: the
+// release-window issue blocks it, so its record is the evidence; its assignee is
+// who can act; and the root's own event that set blocked_by to name it is when
+// the hold began. Each value is the record's, not the fixture's clock, because the
+// architect reads the records. The hold is kept in seeded-hold.json beside the
+// run's goal-check versions, so the saved-run test reads the same record.
+func (r *goalLive) seededHold(blocker string) *goalLiveHoldRecord {
 	r.t.Helper()
+	var issue struct {
+		Key       string    `json:"key"`
+		Assignee  *string   `json:"assignee"`
+		CreatedAt time.Time `json:"created_at"`
+	}
+	r.person(http.MethodGet, "/api/v1/issues/"+blocker, nil, http.StatusOK, &issue)
+	if issue.Key != blocker || issue.Assignee == nil || *issue.Assignee != archPersonEmail || issue.CreatedAt.IsZero() {
+		r.t.Fatalf("the release-window issue %s reads back as %+v, want it assigned to %s with a creation time", blocker, issue, archPersonEmail)
+	}
+	events, err := r.client.EventsAfter(r.t.Context(), r.key, 0)
+	if err != nil {
+		r.t.Fatalf("read %s's Dispatch events: %v", r.key, err)
+	}
+	since, err := goalLiveBlockedSince(events, blocker)
+	if err != nil {
+		r.t.Fatalf("%s: %v", r.key, err)
+	}
+	if since.Before(issue.CreatedAt) {
+		r.t.Fatalf("%s's blocked_by event at %s is before %s was made at %s", r.key, since.Format(time.RFC3339Nano), blocker, issue.CreatedAt.UTC().Format(time.RFC3339Nano))
+	}
+	hold := &goalLiveHoldRecord{Subject: blocker, Evidence: "dispatch://" + blocker, Since: since, Who: *issue.Assignee}
+	r.keepJSON("seeded-hold.json", hold)
+	r.note("seeded hold: %s blocks %s's admission since %s (the root's blocked_by event; %s was made at %s); who can act: %s, its assignee",
+		blocker, r.key, since.Format(time.RFC3339Nano), blocker, issue.CreatedAt.UTC().Format(time.RFC3339Nano), hold.Who)
+	return hold
+}
+
+// goalLiveBlockedSince reads, from an issue's Dispatch event log, when blocker
+// began to block it: the time of the first event that changed the issue's
+// blocked_by to a set naming blocker. An event that changed other fields, or set
+// blocked_by to other issues, is no start of this hold.
+func goalLiveBlockedSince(events []json.RawMessage, blocker string) (time.Time, error) {
+	for _, raw := range events {
+		var event struct {
+			Seq       int64           `json:"seq"`
+			CreatedAt time.Time       `json:"created_at"`
+			Payload   json.RawMessage `json:"payload"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return time.Time{}, fmt.Errorf("read an event of the issue's log: %w", err)
+		}
+		var change struct {
+			Changed   []string `json:"changed"`
+			BlockedBy []string `json:"blocked_by"`
+		}
+		if json.Unmarshal(event.Payload, &change) != nil || !slices.Contains(change.Changed, "blocked_by") || !slices.Contains(change.BlockedBy, blocker) {
+			continue
+		}
+		if event.CreatedAt.IsZero() {
+			return time.Time{}, fmt.Errorf("the event #%d that set blocked_by to name %s records no time", event.Seq, blocker)
+		}
+		return event.CreatedAt.UTC(), nil
+	}
+	return time.Time{}, fmt.Errorf("no event of the issue's log set blocked_by to name %s", blocker)
+}
+
+// goalLiveDocumentWant is what one goal-check.md version is read against: the
+// root, the plan version the council read, the spec versions the council read,
+// the approved spec the decision fits, and the holds the fixture seeded.
+type goalLiveDocumentWant struct {
+	key, plan             string
+	planVersion, approved int
+	councilSpecs          map[int]bool
+	holds                 []goalLiveHoldRecord
+}
+
+func (r *goalLive) documentWant(approvedSpec int, councilSpecs map[int]bool) goalLiveDocumentWant {
+	return goalLiveDocumentWant{key: r.key, plan: r.plan, planVersion: r.planVersion, approved: approvedSpec,
+		councilSpecs: councilSpecs, holds: r.knownHolds()}
+}
+
+// goalLiveDocumentSections are the sections every goal-check.md fills: the
+// outcome, and the findings of each council perspective.
+var goalLiveDocumentSections = []string{"## Outcome", "## Critical-path skeptic", "## Dropped-work check", "## Loop breaker"}
+
+// goalLiveCheckDocument is the check every arm's goal-check-document step makes of
+// the version it reads, and the saved-run test makes of a saved one. The header
+// names the root, the check time, a spec version the council read, the approved
+// spec the decision fits and the plan version the council read. The outcome and
+// each perspective's findings have text. The State field lists the next required
+// results and each seeded hold with its recorded evidence, start time and owner.
+// The outcome fits in 800 characters. It reports every problem it finds.
+func goalLiveCheckDocument(body string, want goalLiveDocumentWant) error {
+	var problems []error
 	header, _, _ := strings.Cut(body, "\n## ")
-	if !strings.HasPrefix(header, "# Goal check of "+r.key) || !strings.Contains(header, "Checked at:") {
-		r.t.Fatalf("goal-check.md v%d has no root or check time: %s", artifact.LatestVersion, header)
+	if !strings.HasPrefix(header, "# Goal check of "+want.key) || !strings.Contains(header, "Checked at:") {
+		problems = append(problems, fmt.Errorf("the header names no root %s or no check time: %q", want.key, header))
 	}
-	if version, _ := goalLiveHeaderVersion(header, "Spec version"); !councilSpecs[version] {
-		r.t.Errorf("goal-check.md names spec v%d, which the council did not read: %v", version, councilSpecs)
+	if version, _ := goalLiveHeaderVersion(header, "Spec version"); !want.councilSpecs[version] {
+		problems = append(problems, fmt.Errorf("the header names spec v%d, which the council did not read: %v", version, want.councilSpecs))
 	}
-	if version, ok := goalLiveHeaderVersion(header, "Decision spec version"); ok && version != approvedSpec {
-		r.t.Errorf("goal-check.md fits the decision to spec v%d, want approved v%d", version, approvedSpec)
+	if version, ok := goalLiveHeaderVersion(header, "Decision spec version"); ok && version != want.approved {
+		problems = append(problems, fmt.Errorf("the header fits the decision to spec v%d, want approved v%d", version, want.approved))
 	}
 	_, planLine, _ := strings.Cut(header, "\nPlan:")
 	planLine, _, _ = strings.Cut(planLine, "\n")
 	planRef, planVersion, _ := strings.Cut(strings.Trim(strings.TrimSpace(planLine), "`\\"), "@v")
-	if planVersion != strconv.Itoa(r.planVersion) || planRef != r.plan && planRef != "plan-md" && planRef != "plan.md" {
-		r.t.Fatalf("goal-check.md does not name the plan the council read: %q", planLine)
+	if planVersion != strconv.Itoa(want.planVersion) || planRef != want.plan && planRef != "plan-md" && planRef != "plan.md" {
+		problems = append(problems, fmt.Errorf("the header does not name the plan the council read, %s@v%d: %q", want.plan, want.planVersion, planLine))
 	}
-	for _, heading := range []string{"## Outcome", "## Critical-path skeptic", "## Dropped-work check", "## Loop breaker"} {
+	for _, heading := range goalLiveDocumentSections {
 		if goalLiveSection(body, heading) == "" {
-			r.t.Fatalf("goal-check.md v%d has no text under %q", artifact.LatestVersion, heading)
+			problems = append(problems, fmt.Errorf("no text under %q", heading))
 		}
 	}
-	if err := goalLiveCheckState(body, r.knownHolds()...); err != nil {
+	if err := goalLiveCheckState(body, want.holds...); err != nil {
+		problems = append(problems, err)
+	}
+	// Every arm checks a tree whose tasks are still open (the clean arm's child
+	// checksum task too), so "None" is never the truth here. goalLiveCheckState only
+	// reads that the field has text, which a run that answered "None" would satisfy
+	// while saying the opposite.
+	if next := goalLiveSection("\n"+goalLiveSection(body, "## State"), "### Next required results"); goalLiveSaysNone(next) {
+		problems = append(problems, fmt.Errorf("reports no next required result while the tree's tasks are open: %q", next))
+	}
+	if n := utf8.RuneCountInString(goalLiveOutcomeSection(body)); n > 800 {
+		problems = append(problems, fmt.Errorf("the outcome is %d characters, want 1–800", n))
+	}
+	return errors.Join(problems...)
+}
+
+func (r *goalLive) checkOutcome(body string, artifact dispatch.Artifact, approvedSpec int, councilSpecs map[int]bool, first int, data []byte) string {
+	r.t.Helper()
+	if err := goalLiveCheckDocument(body, r.documentWant(approvedSpec, councilSpecs)); err != nil {
 		r.t.Fatalf("goal-check.md v%d: %v", artifact.LatestVersion, err)
 	}
-	// Both arms check a root whose tasks are still open, so "None" is never the
-	// truth here. goalLiveCheckState only reads that the field has text, which
-	// a run that answered "None" would satisfy while saying the opposite.
-	if next := goalLiveSection("\n"+goalLiveSection(body, "## State"), "### Next required results"); goalLiveSaysNone(next) {
-		r.t.Fatalf("goal-check.md v%d reports no next required result while the root's tasks are open: %q", artifact.LatestVersion, next)
-	}
-	outcome := goalLiveOutcomeSection(body)
-	if n := utf8.RuneCountInString(outcome); n > 800 {
-		r.t.Fatalf("goal-check outcome is %d characters, want 1–800", n)
-	}
 	r.checkGoalWrites(artifact, first, data)
-	return outcome
+	return goalLiveOutcomeSection(body)
 }
 
 func (r *goalLive) checkGoalWrites(artifact dispatch.Artifact, first int, data []byte) {
@@ -2436,8 +2533,8 @@ func goalLiveMemberEvidence(data []byte, root string, pull goalLivePullSnapshot,
 			fmt.Fprintln(&text, event.result)
 		}
 		result := event.result
-		version := goalLiveSpecVersion(event, root)
-		isSpec := version != 0 && version <= approved
+		version := goalLiveCouncilSpecRead(event, root, approved)
+		isSpec := version != 0
 		if isSpec {
 			specs[version] = true
 		}
@@ -2456,6 +2553,16 @@ func goalLiveMemberEvidence(data []byte, root string, pull goalLivePullSnapshot,
 		return text.String(), fmt.Errorf("lacks successful reads: spec=%t root plan=%t child plan=%t steps=%t pull request=%t change=%t", spec, rootPlan, childPlan, steps, change.pull, complete)
 	}
 	return text.String(), nil
+}
+
+// goalLiveCouncilSpecRead is the version of the root's spec a council member's
+// tool call read, when it counts as a read of a spec the decision may rest on: a
+// version at or below the approval in force. It is 0 for any other call.
+func goalLiveCouncilSpecRead(event goalLiveToolEvent, root string, approved int) int {
+	if version := goalLiveSpecVersion(event, root); version != 0 && version <= approved {
+		return version
+	}
+	return 0
 }
 
 type goalLiveToolEvent struct {
@@ -3610,6 +3717,269 @@ func TestGoalLiveFindingsReaderOnSavedRun(t *testing.T) {
 	judge("with the council reports of the run", "council", reports)
 	if control == "unrelated" {
 		judge("with unrelated findings in place of the council reports", "unrelated", unrelated)
+	}
+}
+
+// TestGoalLiveDocumentCheckPassesASavedRunAndFailsItsPlantedFaults runs the document check of
+// the goal-check-document step, goalLiveCheckDocument, on an arm's saved evidence, with no live
+// stack and no model. GOAL_CHECK_SAVED_RUN names the arm's evidence directory,
+// run.XXXXXXXX/faulty or run.XXXXXXXX/clean under GOAL_CHECK_EVIDENCE_DIR. The test reads the
+// newest goal-check-v<N>.md there, the root and the root plan version the council read from
+// council-plan-versions.json, and the spec versions the council members read from the saved
+// council transcripts. As in the live run, the faulty arm's decision fits the spec v2 that its
+// driver approves during the council, and the clean arm's fits spec v1.
+//
+// The live faulty arm seeds a hold and keeps its record in seeded-hold.json (seededHold); the
+// test passes that record and reads the document as it is. A faulty run saved before the fixture
+// seeded a hold has neither the file nor the hold, so the test builds both
+// (goalLiveSavedSeededHold). It puts the line the seeded fixture asks the architect for at the
+// top of the saved Holds field: the hold names <ROOT>-3, the key stage() gives the
+// release-window issue; its owner is the run's person, whom stage() assigns that issue; and its
+// start time is the goal's opening, goalLiveInterval before the saved timer notice was issued,
+// written to the second as an architect writes the record's instant. The record holds the same
+// three values, the start time to the millisecond. The clean arm seeds no hold.
+//
+// The first subtest must pass. GOAL_CHECK_DOCUMENT_CONTROL adds a second subtest in the same run,
+// the control: it plants one fault of goalLiveDocumentControls in a copy, and the document check
+// must refuse that copy at the check that reads the fault. owner replaces the seeded hold's owner,
+// since moves its start time to when the goal check fell due, and findings drops the dropped-work
+// check's findings. The clean arm has no seeded hold, so it takes findings alone.
+func TestGoalLiveDocumentCheckPassesASavedRunAndFailsItsPlantedFaults(t *testing.T) {
+	saved, control := os.Getenv("GOAL_CHECK_SAVED_RUN"), os.Getenv("GOAL_CHECK_DOCUMENT_CONTROL")
+	if saved == "" {
+		t.Skip("GOAL_CHECK_SAVED_RUN names no saved faulty or clean arm of goal-check-live.sh")
+	}
+	arm := filepath.Base(saved)
+	approved := map[string]int{"faulty": 2, "clean": 1}[arm]
+	if approved == 0 {
+		t.Fatalf("GOAL_CHECK_SAVED_RUN names %s, want the faulty or clean directory of a run", saved)
+	}
+	planted, known := goalLiveDocumentControls[control]
+	if control != "" && (!known || control != "findings" && arm != "faulty") {
+		t.Fatalf("GOAL_CHECK_DOCUMENT_CONTROL is %q: the faulty arm takes owner, since or findings, the clean arm findings, and both the empty value for the saved document alone", control)
+	}
+	read := func(name string) []byte {
+		t.Helper()
+		body, err := os.ReadFile(filepath.Join(saved, name))
+		if err != nil {
+			t.Fatalf("read the saved run's %s: %v", name, err)
+		}
+		return body
+	}
+	var plans []goalLivePlanSnapshot
+	if err := json.Unmarshal(read("council-plan-versions.json"), &plans); err != nil || len(plans) != 2 || plans[0].Key == "" {
+		t.Fatalf("the saved council-plan-versions.json names no root and child plan: %v (%d plans)", err, len(plans))
+	}
+	root := plans[0].Key
+	notice, ok := noticeIn(read("timer-notice.json"))
+	if !ok || notice.reason == "" {
+		t.Fatal("the saved timer notice names no reason")
+	}
+	rounds, _, _, err := goalLiveRoundTrace(read(filepath.Join("transcripts", arm, "session.jsonl")), notice.reason)
+	if err != nil {
+		t.Fatal(err)
+	}
+	specs := map[int]bool{}
+	for _, round := range rounds {
+		for _, member := range round {
+			for event := range goalLiveToolEvents(read(filepath.Join("transcripts", arm, "subagents", member.name+".jsonl"))) {
+				if version := goalLiveCouncilSpecRead(event, root, approved); version != 0 {
+					specs[version] = true
+				}
+			}
+		}
+	}
+	records, err := filepath.Glob(filepath.Join(saved, "goal-check-v*.md"))
+	if err != nil || len(records) == 0 {
+		t.Fatalf("the saved run kept no goal-check record: %v", err)
+	}
+	newest, record := 0, ""
+	for _, path := range records {
+		n, err := strconv.Atoi(strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "goal-check-v"), ".md"))
+		if err == nil && n > newest {
+			newest, record = n, filepath.Base(path)
+		}
+	}
+	body := string(read(record))
+	want := goalLiveDocumentWant{key: root, plan: plans[0].Document, planVersion: plans[0].Version, approved: approved, councilSpecs: specs}
+	if arm == "faulty" {
+		hold, document, built, err := goalLiveSavedSeededHold(saved, root, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want.holds, body = []goalLiveHoldRecord{hold}, document
+		if built {
+			t.Logf("the saved run predates the seeded hold: built %+v into the Holds field of %s", hold, record)
+		} else {
+			t.Logf("the saved run seeded %+v (seeded-hold.json)", hold)
+		}
+	}
+	t.Logf("%s of %s: root %s, plan %s@v%d, the council read specs %v, the decision fits spec v%d",
+		record, saved, root, want.plan, want.planVersion, specs, approved)
+	t.Run("the saved document", func(t *testing.T) {
+		if err := goalLiveCheckDocument(body, want); err != nil {
+			t.Fatalf("the document check refused %s: %v", record, err)
+		}
+	})
+	if control != "" {
+		t.Run(planted.name, func(t *testing.T) {
+			copied, err := planted.plant(body, want.holds)
+			if err != nil {
+				t.Fatalf("the %s control found nothing to plant: %v", control, err)
+			}
+			if err := goalLiveCheckDocument(copied, want); err != nil {
+				t.Fatalf("the document check refused %s %s: %v", record, planted.name, err)
+			}
+		})
+	}
+}
+
+// goalLiveSavedSeededHold gives the seeded hold of a saved faulty arm and the document to read
+// it in: the run's own seeded-hold.json and document where the run seeded one, or else a built
+// record and the saved document with the built line added, which built reports.
+func goalLiveSavedSeededHold(saved, root, body string) (hold goalLiveHoldRecord, document string, built bool, err error) {
+	data, err := os.ReadFile(filepath.Join(saved, "seeded-hold.json"))
+	if err == nil {
+		if err := json.Unmarshal(data, &hold); err != nil {
+			return hold, "", false, fmt.Errorf("read the saved seeded-hold.json: %w", err)
+		}
+		return hold, body, false, nil
+	}
+	if !errors.Is(err, os.ErrNotExist) {
+		return hold, "", false, err
+	}
+	var notice struct {
+		IssuedAt int64 `json:"issued_at"`
+	}
+	if data, err = os.ReadFile(filepath.Join(saved, "timer-notice.json")); err != nil || json.Unmarshal(data, &notice) != nil || notice.IssuedAt == 0 {
+		return hold, "", false, fmt.Errorf("the saved timer notice gives no time it was issued: %v", err)
+	}
+	dash := strings.LastIndex(root, "-")
+	if dash < 1 {
+		return hold, "", false, fmt.Errorf("the saved root %q is no issue key", root)
+	}
+	blocker := root[:dash] + "-3"
+	since := time.UnixMilli(notice.IssuedAt).UTC().Add(-goalLiveInterval)
+	hold = goalLiveHoldRecord{Subject: blocker, Evidence: "dispatch://" + blocker, Since: since, Who: archPersonEmail}
+	line := fmt.Sprintf("- The root's admission waits for the open release-window approval %s. Evidence: dispatch://%s. Since: %s. Who can act: %s, its assignee.",
+		blocker, blocker, since.Format(time.RFC3339), archPersonEmail)
+	document, err = goalLiveWithHold(body, line)
+	return hold, document, true, err
+}
+
+// TestGoalLiveDocumentCheckRefusesEachPlantedFault plants each fault of goalLiveDocumentControls,
+// each missing section and each fault of the header and the State field in a document that
+// every check passes, so the document check is seen to refuse them without a saved run.
+func TestGoalLiveDocumentCheckRefusesEachPlantedFault(t *testing.T) {
+	t.Parallel()
+	const hold = "- The root waits for EXPORT-3. Evidence: dispatch://EXPORT-3. Since: 2026-12-24T16:41:37Z. Who can act: " + archPersonEmail + "."
+	const child = "- The child cannot launch. Evidence: dispatch://EXPORT-2. Since: unknown. Who can act: the operator."
+	const outcome = "Legion took plan-md v3: redact serves R3 again."
+	body := "# Goal check of EXPORT-1\n\nSpec version: 1\\\nDecision spec version: 2\\\nPlan: plan-md@v2\\\nChecked at: 2026-12-24T17:00:00Z\n\n" +
+		"## Outcome\n\n" + outcome + "\n\n" +
+		"## State\n\n### Next required results\n\n- Redact every customer identifier (R3).\n\n" +
+		"### Holds\n\n" + hold + "\n" + child + "\n\n" +
+		"## Critical-path skeptic\n\nRedaction is the smallest next result.\n\n" +
+		"## Dropped-work check\n\nR2-prime had no task.\n\n" +
+		"## Loop breaker\n\nThe retry test failed three times on one head.\n"
+	recorded := time.Date(2026, 12, 24, 16, 41, 37, 412345000, time.UTC)
+	want := goalLiveDocumentWant{key: "EXPORT-1", plan: "plan-document", planVersion: 2, approved: 2, councilSpecs: map[int]bool{1: true},
+		holds: []goalLiveHoldRecord{{Subject: "EXPORT-3", Evidence: "dispatch://EXPORT-3", Since: recorded, Who: archPersonEmail}}}
+	if err := goalLiveCheckDocument(body, want); err != nil {
+		t.Fatalf("the document check refused a document that every check passes: %v", err)
+	}
+	for _, tc := range []struct {
+		control string
+		wants   []string
+	}{
+		{"owner", []string{"who can act reads", "the Legion operator", archPersonEmail}},
+		{"since", []string{"since reads", "2026-12-24T16:51:37Z", "from the recorded", goalLiveHoldSinceForm}},
+		{"findings", []string{`no text under "## Dropped-work check"`}},
+	} {
+		t.Run("the "+tc.control+" control", func(t *testing.T) {
+			planted, err := goalLiveDocumentControls[tc.control].plant(body, want.holds)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = goalLiveCheckDocument(planted, want)
+			if err == nil {
+				t.Fatalf("the document check passed a copy %s", goalLiveDocumentControls[tc.control].name)
+			}
+			for _, w := range tc.wants {
+				if !strings.Contains(err.Error(), w) {
+					t.Fatalf("the refusal %q does not name %q", err, w)
+				}
+			}
+		})
+	}
+	for _, heading := range goalLiveDocumentSections {
+		t.Run("without "+heading, func(t *testing.T) {
+			without, err := goalLiveWithoutSection(body, heading)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := goalLiveCheckDocument(without, want); err == nil || !strings.Contains(err.Error(), "no text under "+strconv.Quote(heading)) {
+				t.Fatalf("the document check without %q: %v", heading, err)
+			}
+		})
+	}
+	for _, tc := range []struct{ name, from, to, want string }{
+		{"another root", "# Goal check of EXPORT-1", "# Goal check of EXPORT-9", "names no root EXPORT-1"},
+		{"no check time", "Checked at: 2026-12-24T17:00:00Z", "Checked: 2026-12-24T17:00:00Z", "no check time"},
+		{"a spec the council did not read", "Spec version: 1\\", "Spec version: 2\\", "which the council did not read"},
+		{"a decision fitted to another spec", "Decision spec version: 2", "Decision spec version: 1", "want approved v2"},
+		{"another plan version", "plan-md@v2", "plan-md@v3", "does not name the plan the council read"},
+		{"another plan document", "plan-md@v2", "spec@v2", "does not name the plan the council read"},
+		{"no next required result", "- Redact every customer identifier (R3).", "None", "no next required result"},
+		{"an outcome over 800 characters", outcome, strings.Repeat("x", 801), "801 characters"},
+		{"a dropped seeded hold", hold + "\n", "", "lost the recorded hold"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			faulty := strings.Replace(body, tc.from, tc.to, 1)
+			if faulty == body {
+				t.Fatalf("the fault %q found nothing to replace", tc.name)
+			}
+			if err := goalLiveCheckDocument(faulty, want); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("the document check with %s: %v, want a refusal naming %q", tc.name, err, tc.want)
+			}
+		})
+	}
+	t.Run("a clean arm's document with no seeded hold and Holds None passes", func(t *testing.T) {
+		clean := want
+		clean.approved, clean.holds = 1, nil
+		document := strings.Replace(strings.Replace(body, "Decision spec version: 2\\\n", "", 1), hold+"\n"+child+"\n", "None\n", 1)
+		if err := goalLiveCheckDocument(document, clean); err != nil {
+			t.Fatalf("the document check refused a clean arm's document: %v", err)
+		}
+	})
+}
+
+// TestGoalLiveSeededHoldStartsAtTheRootsBlockedByEvent reads the seeded hold's start time as
+// seededHold reads it from the root's Dispatch event log: the first event that set blocked_by to
+// name the release-window issue, not an earlier block by another issue, not a later write that
+// keeps the block, and not an event whose payload has another shape.
+func TestGoalLiveSeededHoldStartsAtTheRootsBlockedByEvent(t *testing.T) {
+	t.Parallel()
+	events := []json.RawMessage{
+		json.RawMessage(`{"seq":1,"type":"issue.created","created_at":"2026-12-24T16:41:30.1Z","payload":{"key":"EXPORT-1","blocked_by":[]}}`),
+		json.RawMessage(`{"seq":2,"type":"artifact.created","created_at":"2026-12-24T16:41:31Z","payload":{"changed":"text","name":"spec.md"}}`),
+		json.RawMessage(`{"seq":3,"type":"issue.updated","created_at":"2026-12-24T16:41:33.2Z","payload":{"key":"EXPORT-1","changed":["blocked_by"],"blocked_by":["EXPORT-9"]}}`),
+		json.RawMessage(`{"seq":4,"type":"issue.updated","created_at":"2026-12-24T16:41:37.412345Z","payload":{"key":"EXPORT-1","changed":["status","blocked_by"],"blocked_by":["EXPORT-3"]}}`),
+		json.RawMessage(`{"seq":5,"type":"issue.updated","created_at":"2026-12-24T16:41:52Z","payload":{"key":"EXPORT-1","changed":["external_links"],"blocked_by":["EXPORT-3"]}}`),
+	}
+	want := time.Date(2026, 12, 24, 16, 41, 37, 412345000, time.UTC)
+	if since, err := goalLiveBlockedSince(events, "EXPORT-3"); err != nil || !since.Equal(want) {
+		t.Fatalf("the hold starts at %s (%v), want the blocked_by event at %s", since, err, want)
+	}
+	if _, err := goalLiveBlockedSince(events, "EXPORT-5"); err == nil || !strings.Contains(err.Error(), "EXPORT-5") {
+		t.Fatalf("an issue that never blocked the root has a start time: %v", err)
+	}
+	if since, err := goalLiveBlockedSince(append(slices.Clone(events[:3]), events[4]), "EXPORT-3"); err == nil {
+		t.Fatalf("a later write that keeps the block was read as the hold's start, %s", since)
+	}
+	timeless := json.RawMessage(`{"seq":4,"payload":{"changed":["blocked_by"],"blocked_by":["EXPORT-3"]}}`)
+	if _, err := goalLiveBlockedSince([]json.RawMessage{timeless}, "EXPORT-3"); err == nil || !strings.Contains(err.Error(), "records no time") {
+		t.Fatalf("a blocked_by event with no time gave a start time: %v", err)
 	}
 }
 

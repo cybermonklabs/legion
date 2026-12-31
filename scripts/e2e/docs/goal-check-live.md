@@ -64,7 +64,12 @@ The faulty run checks the document's first creation: one ordinary issue event th
 The clean run checks that neither plan gains a registered version and that a new version of the existing document explains why the plans stayed in force.
 In the faulty and role runs, the new document records the findings by perspective and names the plan version Legion selected.
 If a refused registration led to a correction, the last version names the accepted plan.
+Every run reads the newest version with the same document check: the header names the root, the check time, a spec version the council read and the plan version the council read, and the outcome and each perspective's findings section have text.
 The State block lists the next required results and each hold, with its evidence link, when it began, and who can act.
+The faulty run and the false-link control seed one hold before the architect starts: an open release-window issue, assigned to the scratch person, blocks the root.
+Staging waits three seconds before and after the hold so that no other fixture write shares its start time, reads back from Dispatch the issue's assignee and the time of the root's event that set `blocked_by`, and saves the hold as `seeded-hold.json`.
+The document must report that hold with its issue as evidence, a start time within two seconds of the recorded one (the template asks for it in RFC 3339 to the second, and "unknown" fails), and the assignee as who can act.
+The clean and role runs seed no hold, so their Holds field is read for its form only.
 The driver pairs the successful upload with its recipients receipt in the faulty and role runs so it can check that later versions name no recipients.
 
 The role run replaces the repository's architect prompt.
@@ -93,3 +98,20 @@ Without a control, the reader gets the run's own council reports and the test mu
 With `GOAL_CHECK_FINDINGS_CONTROL=unrelated`, a second subtest in the same run gives the reader findings about another project instead.
 The reader must find that no change serves them, so that subtest fails and the first one still passes.
 `GOAL_CHECK_FINDINGS_EVIDENCE` names the directory for each reader's input and verdict; leave it unset to keep a fresh directory under `TMPDIR`.
+
+## Document check on a saved run
+
+`TestGoalLiveDocumentCheckPassesASavedRunAndFailsItsPlantedFaults` runs the `goal-check-document` step's document check on a saved run without the scratch services or a model.
+Set `GOAL_CHECK_SAVED_RUN` to the run's `faulty` or `clean` directory.
+It reads the newest `goal-check-v<N>.md`, `council-plan-versions.json`, `timer-notice.json` and the council transcripts.
+For a faulty run it compares the seeded hold in `seeded-hold.json`.
+A faulty run saved before the fixture seeded the hold has no `seeded-hold.json`, so the test adds a built hold line to a copy of the document and compares that.
+
+```sh
+GOAL_CHECK_SAVED_RUN=... go test -tags e2e -count=1 -run '^TestGoalLiveDocumentCheckPassesASavedRunAndFailsItsPlantedFaults$' ./internal/daemon
+GOAL_CHECK_SAVED_RUN=... GOAL_CHECK_DOCUMENT_CONTROL=owner go test -tags e2e -count=1 -run '^TestGoalLiveDocumentCheckPassesASavedRunAndFailsItsPlantedFaults$' ./internal/daemon
+```
+
+Without a control, the saved document must pass.
+`GOAL_CHECK_DOCUMENT_CONTROL` adds a second subtest that plants one fault in a copy and must fail: `owner` replaces the seeded hold's owner, `since` moves its start time to when the goal check fell due, and `findings` removes the Dropped-work check section.
+A clean run has no seeded hold, so it takes only `findings`.

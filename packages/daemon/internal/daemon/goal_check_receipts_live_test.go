@@ -211,31 +211,37 @@ func goalLiveSection(body, heading string) string {
 	return strings.TrimSpace(contents)
 }
 
-// goalLiveHoldRecord is one hold the fixture recorded before the check ran. The
-// run's goal-check.md must still report it, with the evidence, start time and
-// owner that the records hold for it. Subject and Evidence find the hold in the
-// document; Since and Who are compared once found. Every field must be given:
-// an empty one is a mistake, so it fails rather than matching anything.
-//
-// SinceNotBefore is the weaker start-time comparison, for a fixture that knows
-// when it staged the hold but not the wording the architect will use for it.
-// Set it with Since: goalLiveHoldUnrecorded and the read time must then be
-// "unknown", which the template allows, or a time the staging can explain. A
-// hold dated before the fixture existed, or dated in the future, is invented,
-// and without this the live arms accept any nonempty string at all.
+// goalLiveHoldRecord is one hold the fixture seeded before the check ran, with
+// the values Dispatch records for it (seededHold). The run's goal-check.md must
+// still report it, with that evidence, start time and owner. Subject and
+// Evidence find the hold in the document; Evidence, Since and Who are then
+// compared with what the document reports. Every field must be given: an empty
+// one is a mistake, so it fails rather than matching anything.
 type goalLiveHoldRecord struct {
-	Subject, Evidence, Since, Who string
-	SinceNotBefore                time.Time
+	Subject, Evidence, Who string
+	Since                  time.Time
 }
 
-// goalLiveHoldUnrecorded is the only way to leave Since or Who unchecked, for a
-// fixture that pins no value for them. The goal-check template itself allows
-// "Since: unknown", so a run cannot be held to a start time nobody recorded.
-// It gives no such spelling for the owner: "Who can act: <person or role>".
-const goalLiveHoldUnrecorded = "<unrecorded>"
+// goalLiveHoldSinceSlack is how far a reported start time may stand from the
+// recorded one. Dispatch keeps the instant to the microsecond, and the goal-check
+// template asks for it in RFC 3339 to the second (goalLiveHoldSinceForm), so a
+// right answer that truncates or rounds it reads up to a second off. The
+// release-window issue is made a moment before the root's blocked_by event that
+// starts the hold, so its creation time is a right answer too. stage() keeps every
+// other write of the run more than the slack away from the hold's start, so a
+// start time taken from another write, from the goal check or from another day
+// falls outside it.
+const goalLiveHoldSinceSlack = 2 * time.Second
+
+// goalLiveHoldSinceForm is the form skills/legion-goal-check/assets/goal-check.md
+// asks a hold's start time in. A refusal names it, so the architect's fault and
+// the template's request read side by side.
+const goalLiveHoldSinceForm = "RFC 3339 to the second"
+
+var goalLiveHoldTime = regexp.MustCompile(`\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})`)
 
 type goalLiveHold struct {
-	subject, evidence, since, who string
+	line, subject, evidence, since, who string
 }
 
 func goalLiveReadHold(line string) (goalLiveHold, bool) {
@@ -243,6 +249,7 @@ func goalLiveReadHold(line string) (goalLiveHold, bool) {
 	evidence, rest, hasSince := strings.Cut(rest, "Since:")
 	since, who, hasWho := strings.Cut(rest, "Who can act:")
 	hold := goalLiveHold{
+		line:     line,
 		subject:  strings.Trim(strings.TrimPrefix(subject, "- "), " ."),
 		evidence: strings.Trim(evidence, " ."),
 		since:    strings.Trim(since, " ."),
@@ -267,6 +274,31 @@ func goalLiveSaysNone(field string) bool {
 	return strings.EqualFold(strings.Trim(field, " ."), "none")
 }
 
+func goalLiveHoldsField(body string) string {
+	return goalLiveSection("\n"+goalLiveSection(body, "## State"), "### Holds")
+}
+
+// goalLiveReadHolds reads each line of a Holds field as one hold. A field that
+// says None reports no hold.
+func goalLiveReadHolds(holds string) ([]goalLiveHold, error) {
+	var reported []goalLiveHold
+	if goalLiveSaysNone(holds) {
+		return nil, nil
+	}
+	for line := range strings.SplitSeq(holds, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		hold, ok := goalLiveReadHold(line)
+		if !ok {
+			return nil, fmt.Errorf("hold needs a description, evidence link, since when, and who can act: %q", line)
+		}
+		reported = append(reported, hold)
+	}
+	return reported, nil
+}
+
 func goalLiveCheckState(body string, records ...goalLiveHoldRecord) error {
 	state := "\n" + goalLiveSection(body, "## State")
 	if goalLiveSection(state, "### Next required results") == "" {
@@ -276,19 +308,9 @@ func goalLiveCheckState(body string, records ...goalLiveHoldRecord) error {
 	if holds == "" {
 		return errGoalLiveMissingHolds
 	}
-	var reported []goalLiveHold
-	if !goalLiveSaysNone(holds) {
-		for line := range strings.SplitSeq(holds, "\n") {
-			line = strings.TrimSpace(line)
-			if line == "" {
-				continue
-			}
-			hold, ok := goalLiveReadHold(line)
-			if !ok {
-				return fmt.Errorf("hold needs a description, evidence link, since when, and who can act: %q", line)
-			}
-			reported = append(reported, hold)
-		}
+	reported, err := goalLiveReadHolds(holds)
+	if err != nil {
+		return err
 	}
 	return goalLiveHoldsMatchRecords(reported, records)
 }
@@ -299,65 +321,57 @@ func goalLiveCheckState(body string, records ...goalLiveHoldRecord) error {
 // fields, which is the whole point of reading the field back.
 func goalLiveHoldsMatchRecords(reported []goalLiveHold, records []goalLiveHoldRecord) error {
 	for _, want := range records {
-		if want.Subject == "" || want.Evidence == "" ||
-			want.Subject == goalLiveHoldUnrecorded || want.Evidence == goalLiveHoldUnrecorded {
+		if want.Subject == "" || want.Evidence == "" {
 			return fmt.Errorf("a hold record needs the subject and evidence that find the hold: %+v", want)
 		}
+		for _, field := range []struct {
+			name    string
+			missing bool
+		}{{"since", want.Since.IsZero()}, {"who can act", want.Who == ""}} {
+			if field.missing {
+				return fmt.Errorf("the record for hold %q does not say what its %s should be: the fixture seeds every field of the hold it compares",
+					want.Subject, field.name)
+			}
+		}
+		since := want.Since.UTC().Format(time.RFC3339Nano)
 		hold, found := goalLiveHoldFor(reported, want)
 		if !found {
 			return fmt.Errorf("Holds lost the recorded hold %q (evidence %s, since %s, who can act %s); the document reports %s",
-				want.Subject, want.Evidence, want.Since, want.Who, goalLiveReportedHolds(reported))
+				want.Subject, want.Evidence, since, want.Who, goalLiveReportedHolds(reported))
 		}
-		for _, field := range []struct{ name, want, read string }{
-			{"evidence", want.Evidence, hold.evidence},
-			{"since", want.Since, hold.since},
-			{"who can act", want.Who, hold.who},
-		} {
-			if field.want == "" {
-				return fmt.Errorf("the record for hold %q does not say what its %s should be: give the recorded value, or goalLiveHoldUnrecorded when the fixture pins none",
-					want.Subject, field.name)
-			}
-			if field.want == goalLiveHoldUnrecorded {
-				if field.name == "since" && !want.SinceNotBefore.IsZero() {
-					if err := goalLiveCheckSince(field.read, want.SinceNotBefore); err != nil {
-						return fmt.Errorf("hold %q: %w", want.Subject, err)
-					}
-				}
-				continue
-			}
-			if !strings.Contains(field.read, field.want) {
-				return fmt.Errorf("hold %q: %s reads %q, want the recorded %q", want.Subject, field.name, field.read, field.want)
-			}
+		if !strings.Contains(hold.evidence, want.Evidence) {
+			return fmt.Errorf("hold %q: evidence reads %q, want the recorded %q", want.Subject, hold.evidence, want.Evidence)
+		}
+		if err := goalLiveCheckSince(hold.since, want.Since); err != nil {
+			return fmt.Errorf("hold %q: %w", want.Subject, err)
+		}
+		if !strings.Contains(hold.who, want.Who) {
+			return fmt.Errorf("hold %q: who can act reads %q, want the recorded %q", want.Subject, hold.who, want.Who)
 		}
 	}
 	return nil
 }
 
-// goalLiveCheckSince reads back a start time the fixture cannot spell but can
-// bound. The goal-check template offers "Since: <recorded time or unknown>", so
-// "unknown" passes. Anything else must be a time, and a time the staging can
-// explain: a hold cannot have started before the fixture built the run, and it
-// cannot have started after the document was written. Without this the live
-// arms read the field back and compare it against nothing.
-func goalLiveCheckSince(read string, notBefore time.Time) error {
-	since := strings.TrimSpace(read)
-	if strings.EqualFold(since, "unknown") {
-		return nil
+// goalLiveCheckSince compares the start time a document reports for a hold with
+// the one its record holds. The goal-check template asks for the time Dispatch
+// records, in RFC 3339 to the second, or unknown when no record gives one; the
+// record holds the time, so "unknown" is wrong. The first RFC 3339 time in the
+// field is the reported one, so a note after it is read past.
+func goalLiveCheckSince(read string, recorded time.Time) error {
+	asked := recorded.UTC().Truncate(time.Second).Format(time.RFC3339)
+	held := recorded.UTC().Format(time.RFC3339Nano)
+	match := goalLiveHoldTime.FindString(read)
+	if match == "" {
+		return fmt.Errorf("since reads %q, want the recorded %s (Dispatch holds %s): the goal-check template asks for it in %s",
+			read, asked, held, goalLiveHoldSinceForm)
 	}
-	at, err := time.Parse(time.RFC3339, since)
+	at, err := time.Parse(time.RFC3339Nano, match)
 	if err != nil {
-		return fmt.Errorf(`since reads %q, want an RFC3339 time or "unknown": %v`, read, err)
+		return fmt.Errorf("since reads %q, want the recorded %s (Dispatch holds %s) in %s: %v", read, asked, held, goalLiveHoldSinceForm, err)
 	}
-	// The architect may date a hold from a fixture object made shortly before
-	// the instant the rig recorded, and clocks differ, so the bound is loose.
-	// It still rejects a date from another day, which is the fault that matters.
-	const slack = 5 * time.Minute
-	if at.Before(notBefore.Add(-slack)) {
-		return fmt.Errorf("since reads %q, which is before the fixture staged this run at %s",
-			read, notBefore.UTC().Format(time.RFC3339))
-	}
-	if at.After(time.Now().Add(slack)) {
-		return fmt.Errorf("since reads %q, which is in the future", read)
+	if off := at.Sub(recorded); off < -goalLiveHoldSinceSlack || off > goalLiveHoldSinceSlack {
+		return fmt.Errorf("since reads %q, %s from the recorded %s, more than %s: the goal-check template asks for the recorded time in %s",
+			read, off, held, goalLiveHoldSinceSlack, goalLiveHoldSinceForm)
 	}
 	return nil
 }
@@ -396,6 +410,86 @@ func goalLiveWithoutHolds(body string) string {
 		return before + after[next:]
 	}
 	return before
+}
+
+// goalLiveWithHold adds line to the top of a document's Holds field, in place of
+// a None. The saved-run test builds a seeded hold this way into a document from
+// before the fixture seeded one.
+func goalLiveWithHold(body, line string) (string, error) {
+	before, after, found := strings.Cut(body, "\n### Holds\n")
+	if !found {
+		return "", errGoalLiveMissingHolds
+	}
+	field, rest := after, ""
+	if next := strings.Index(after, "\n##"); next >= 0 {
+		field, rest = after[:next], after[next:]
+	}
+	if goalLiveSaysNone(field) {
+		field = ""
+	}
+	return before + "\n### Holds\n\n" + line + "\n" + strings.TrimLeft(field, "\n") + rest, nil
+}
+
+// goalLiveWithoutSection removes heading and its text from a document.
+func goalLiveWithoutSection(body, heading string) (string, error) {
+	before, after, found := strings.Cut(body, "\n"+heading+"\n")
+	if !found {
+		return "", fmt.Errorf("the document has no %q to remove", heading)
+	}
+	if next := strings.Index(after, "\n## "); next >= 0 {
+		return before + after[next:], nil
+	}
+	return before + "\n", nil
+}
+
+// goalLiveRewriteHold replaces the line of a document's Holds field that reports
+// the one seeded hold with what rewrite makes of it.
+func goalLiveRewriteHold(body string, records []goalLiveHoldRecord, rewrite func(goalLiveHold, goalLiveHoldRecord) string) (string, error) {
+	if len(records) != 1 {
+		return "", fmt.Errorf("the control rewrites the one seeded hold, and the check has %d hold records", len(records))
+	}
+	reported, err := goalLiveReadHolds(goalLiveHoldsField(body))
+	if err != nil {
+		return "", err
+	}
+	hold, found := goalLiveHoldFor(reported, records[0])
+	if !found {
+		return "", fmt.Errorf("the document reports no hold %q to rewrite; it reports %s", records[0].Subject, goalLiveReportedHolds(reported))
+	}
+	line := rewrite(hold, records[0])
+	if line == hold.line {
+		return "", fmt.Errorf("the control left the hold line %q as it was", hold.line)
+	}
+	return strings.Replace(body, hold.line, line, 1), nil
+}
+
+// goalLiveDocumentControl is one fault that GOAL_CHECK_DOCUMENT_CONTROL plants in a
+// copy of a goal-check.md, for the document check to refuse.
+type goalLiveDocumentControl struct {
+	name  string
+	plant func(body string, holds []goalLiveHoldRecord) (string, error)
+}
+
+// goalLiveDocumentControls are the faults the document check must see: the
+// seeded hold's owner replaced, its start time moved to when the goal check fell
+// due, and one council perspective's findings dropped.
+var goalLiveDocumentControls = map[string]goalLiveDocumentControl{
+	"owner": {"with the seeded hold's owner replaced", func(body string, holds []goalLiveHoldRecord) (string, error) {
+		return goalLiveRewriteHold(body, holds, func(hold goalLiveHold, _ goalLiveHoldRecord) string {
+			before, _, _ := strings.Cut(hold.line, "Who can act:")
+			return before + "Who can act: the Legion operator."
+		})
+	}},
+	"since": {"with the seeded hold's start time moved to when the goal check fell due", func(body string, holds []goalLiveHoldRecord) (string, error) {
+		return goalLiveRewriteHold(body, holds, func(hold goalLiveHold, record goalLiveHoldRecord) string {
+			before, rest, _ := strings.Cut(hold.line, "Since:")
+			_, who, _ := strings.Cut(rest, "Who can act:")
+			return before + "Since: " + record.Since.Add(goalLiveInterval).UTC().Format(time.RFC3339) + ". Who can act:" + who
+		})
+	}},
+	"findings": {"without the dropped-work check's findings", func(body string, _ []goalLiveHoldRecord) (string, error) {
+		return goalLiveWithoutSection(body, "## Dropped-work check")
+	}},
 }
 
 var goalLiveOutcomePlan = regexp.MustCompile(`(?i)\b(?:plan(?:\.md|-md)?\s+|plan(?:\.md|-md)?@|register(?:ed|ing)?\s+(?:plan\s+)?)v([0-9]+)\b`)
@@ -578,8 +672,12 @@ func TestGoalLiveStateHoldsMatchTheRecordedHolds(t *testing.T) {
 	const hold = "- " + subject + ". Evidence: [release window](" + evidence + "). Since: " + since + ". Who can act: " + who + "."
 	const before = "# Goal check of EXPORT-1\n\n## State\n\n### Next required results\n\n- Ship the export.\n"
 	const after = "\n## Critical-path skeptic\n\nThe export is the next usable result."
+	recorded, err := time.Parse(time.RFC3339, since)
+	if err != nil {
+		t.Fatal(err)
+	}
 	body := before + "\n### Holds\n\n" + hold + "\n" + after
-	records := []goalLiveHoldRecord{{Subject: subject, Evidence: evidence, Since: since, Who: who}}
+	records := []goalLiveHoldRecord{{Subject: subject, Evidence: evidence, Since: recorded, Who: who}}
 	if err := goalLiveCheckState(body, records...); err != nil {
 		t.Fatalf("the document reports the recorded hold: %v", err)
 	}
@@ -594,7 +692,8 @@ func TestGoalLiveStateHoldsMatchTheRecordedHolds(t *testing.T) {
 			[]string{subject, "A reviewer is late"},
 		},
 		{"evidence rewritten", strings.Replace(body, evidence, "dispatch://EXPORT-9", 1), []string{subject, "evidence", evidence, "dispatch://EXPORT-9"}},
-		{"start time moved", strings.Replace(body, since, "2026-12-26T09:00:00Z", 1), []string{subject, "since", since, "2026-12-26T09:00:00Z"}},
+		{"start time moved", strings.Replace(body, since, "2026-12-26T09:00:00Z", 1), []string{subject, "since", since, "2026-12-26T09:00:00Z", goalLiveHoldSinceForm}},
+		{"start time unknown although the record holds it", strings.Replace(body, since, "unknown", 1), []string{subject, "since", since, "unknown", goalLiveHoldSinceForm}},
 		{"owner rewritten", strings.Replace(body, who, "the architect", 1), []string{subject, "who can act", who, "the architect"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -617,10 +716,10 @@ func TestGoalLiveStateHoldsMatchTheRecordedHolds(t *testing.T) {
 		record goalLiveHoldRecord
 		want   string
 	}{
-		{"no subject", goalLiveHoldRecord{Evidence: evidence, Since: since, Who: who}, "needs the subject and evidence"},
-		{"no evidence", goalLiveHoldRecord{Subject: subject, Since: since, Who: who}, "needs the subject and evidence"},
+		{"no subject", goalLiveHoldRecord{Evidence: evidence, Since: recorded, Who: who}, "needs the subject and evidence"},
+		{"no evidence", goalLiveHoldRecord{Subject: subject, Since: recorded, Who: who}, "needs the subject and evidence"},
 		{"no start time", goalLiveHoldRecord{Subject: subject, Evidence: evidence, Who: who}, "does not say what its since should be"},
-		{"no owner", goalLiveHoldRecord{Subject: subject, Evidence: evidence, Since: since}, "does not say what its who can act should be"},
+		{"no owner", goalLiveHoldRecord{Subject: subject, Evidence: evidence, Since: recorded}, "does not say what its who can act should be"},
 	} {
 		t.Run("a record with "+tc.name+" is a mistake, not a wildcard", func(t *testing.T) {
 			err := goalLiveCheckState(body, tc.record)
@@ -629,96 +728,114 @@ func TestGoalLiveStateHoldsMatchTheRecordedHolds(t *testing.T) {
 			}
 		})
 	}
-	t.Run("a field the fixture pins no value for is named as unrecorded", func(t *testing.T) {
-		record := goalLiveHoldRecord{Subject: subject, Evidence: evidence, Since: goalLiveHoldUnrecorded, Who: goalLiveHoldUnrecorded}
-		if err := goalLiveCheckState(strings.Replace(body, since, "any time at all", 1), record); err != nil {
-			t.Fatalf("an unrecorded start time is not compared: %v", err)
-		}
-		if err := goalLiveCheckState(strings.Replace(body, hold, "None", 1), record); err == nil {
-			t.Fatal("an unrecorded start time and owner still lost the hold itself")
-		}
-	})
 }
 
-// TestGoalLiveKnownHoldsReachTheLiveStateCheck reads the rig's own records back:
-// a strengthened check is blind until a caller passes it the truth, so the live
-// arms' records are checked here instead of in a run that needs the gateway.
+// TestGoalLiveKnownHoldsReachTheLiveStateCheck reads the rig's own record back: a
+// strengthened check is blind until a caller passes it the truth, so the record
+// the live arms pass for the seeded hold is checked here instead of in a run that
+// needs the gateway. The record itself comes from Dispatch in stage() (seededHold).
 func TestGoalLiveKnownHoldsReachTheLiveStateCheck(t *testing.T) {
 	t.Parallel()
 	const blocker = "EXPORT-3"
-	const hold = "- The root waits for " + blocker + ". Evidence: dispatch://" + blocker + ". Since: unknown. Who can act: a person."
+	const since = "2026-12-24T16:41:37Z"
+	const hold = "- The root waits for " + blocker + ". Evidence: dispatch://" + blocker + ". Since: " + since + ". Who can act: " + archPersonEmail + "."
 	const before = "# Goal check of EXPORT-1\n\n## State\n\n### Next required results\n\n- Ship the export.\n"
 	const after = "\n## Critical-path skeptic\n\nThe export is the next usable result."
+	recorded, err := time.Parse(time.RFC3339Nano, "2026-12-24T16:41:37.412345Z")
+	if err != nil {
+		t.Fatal(err)
+	}
 	body := before + "\n### Holds\n\n" + hold + "\n" + after
-	blocked := &goalLive{admissionBlocker: blocker}
+	blocked := &goalLive{admissionHold: &goalLiveHoldRecord{Subject: blocker, Evidence: "dispatch://" + blocker, Since: recorded, Who: archPersonEmail}}
 	if err := goalLiveCheckState(body, blocked.knownHolds()...); err != nil {
-		t.Fatalf("the blocked arm's document reports the staged release-window hold: %v", err)
+		t.Fatalf("the blocked arm's document reports the seeded release-window hold: %v", err)
 	}
 	dropped := strings.Replace(body, hold, "None", 1)
-	err := goalLiveCheckState(dropped, blocked.knownHolds()...)
+	err = goalLiveCheckState(dropped, blocked.knownHolds()...)
 	if err == nil {
-		t.Fatal("the blocked arm accepted a document that dropped the staged release-window hold")
+		t.Fatal("the blocked arm accepted a document that dropped the seeded release-window hold")
 	}
 	if !strings.Contains(err.Error(), blocker) || !strings.Contains(err.Error(), "no holds at all") {
 		t.Fatalf("the failure %q does not name the lost hold %s", err, blocker)
 	}
-	if err := goalLiveCheckState(strings.Replace(body, "dispatch://"+blocker, "dispatch://EXPORT-9", 1), blocked.knownHolds()...); err == nil {
-		t.Fatal("the blocked arm accepted a hold whose evidence names another issue")
+	for _, fault := range []struct{ name, from, to, want string }{
+		{"evidence that names another issue", "dispatch://" + blocker, "dispatch://EXPORT-9", "evidence"},
+		{"a start time an hour after the record's", since, "2026-12-24T17:41:37Z", "since"},
+		{"an owner the record does not name", archPersonEmail, "the release manager", "who can act"},
+	} {
+		err := goalLiveCheckState(strings.Replace(body, fault.from, fault.to, 1), blocked.knownHolds()...)
+		if err == nil || !strings.Contains(err.Error(), fault.want) {
+			t.Fatalf("the blocked arm took a hold with %s: %v", fault.name, err)
+		}
 	}
 	clean := &goalLive{}
 	if records := clean.knownHolds(); len(records) != 0 {
-		t.Fatalf("the clean arm stages no blocker, so it records no hold: %+v", records)
+		t.Fatalf("the clean arm seeds no blocker, so it records no hold: %+v", records)
 	}
 	if err := goalLiveCheckState(dropped, clean.knownHolds()...); err != nil {
 		t.Fatalf("the clean arm reads Holds for shape alone: %v", err)
 	}
 }
 
-// TestGoalLiveStateReadsTheStagedStartTimeAndOwner plants, against the records
-// the live arms really pass, the faults the live arms could not see before: a
-// start time from another day, a start time in the future, and an owner the
-// architect declined to name. Each must fail here, because no live arm pins a
-// start time or an owner, so nothing else reads those two fields back.
-func TestGoalLiveStateReadsTheStagedStartTimeAndOwner(t *testing.T) {
+// TestGoalLiveStateComparesTheSeededStartTimeAndOwner plants, against the record
+// the live arms pass for the seeded hold, the faults the live arms could not see
+// while the fixture pinned no start time or owner: a start time from another
+// moment of the run, an "unknown" that the record contradicts, and an owner the
+// record does not name. The right answers an architect can give from the record
+// pass: its instant to the microsecond or the second, in any zone, with a note.
+func TestGoalLiveStateComparesTheSeededStartTimeAndOwner(t *testing.T) {
 	t.Parallel()
 	const blocker = "EXPORT-3"
-	staged := time.Now().UTC().Add(-30 * time.Minute)
+	recorded := time.Date(2026, 12, 24, 16, 41, 37, 912345000, time.UTC)
 	body := func(since, who string) string {
 		return "# Goal check of EXPORT-1\n\n## State\n\n### Next required results\n\n- Ship the export.\n" +
 			"\n### Holds\n\n- The root waits for " + blocker + ". Evidence: dispatch://" + blocker +
 			". Since: " + since + ". Who can act: " + who + ".\n" +
 			"\n## Critical-path skeptic\n\nThe export is the next usable result."
 	}
-	rig := &goalLive{admissionBlocker: blocker, stagedAt: staged}
+	rig := &goalLive{admissionHold: &goalLiveHoldRecord{Subject: blocker, Evidence: "dispatch://" + blocker, Since: recorded, Who: archPersonEmail}}
 	for _, ok := range []struct{ name, since, who string }{
-		{"the template's unknown start time", "unknown", "a person"},
-		{"a start time inside the run", staged.Add(5 * time.Minute).Format(time.RFC3339), "the operator"},
-		{"a start time just before the staging", staged.Add(-time.Minute).Format(time.RFC3339), "Legion"},
+		{"the record's instant to the microsecond", "2026-12-24T16:41:37.912345Z", archPersonEmail},
+		{"the record's instant to the second", "2026-12-24T16:41:37Z", archPersonEmail},
+		{"the record's instant rounded up", "2026-12-24T16:41:38Z", archPersonEmail},
+		{"the release-window issue's creation a moment before", "2026-12-24T16:41:37.850001Z", archPersonEmail},
+		{"the record's instant in another zone", "2026-12-24T17:41:37+01:00", archPersonEmail},
+		{"the record's instant with a note after it", "2026-12-24T16:41:37Z (the root's blocked_by event)", archPersonEmail},
+		{"the owner named in a sentence", "2026-12-24T16:41:37Z", "Ada (" + archPersonEmail + "), the release-window issue's assignee"},
 	} {
 		t.Run(ok.name+" passes", func(t *testing.T) {
 			if err := goalLiveCheckState(body(ok.since, ok.who), rig.knownHolds()...); err != nil {
-				t.Fatalf("a hold the staging explains was refused: %v", err)
+				t.Fatalf("a hold that reports the record was refused: %v", err)
 			}
 		})
 	}
-	for _, bad := range []struct{ name, since, who, want string }{
-		{"a start time from another day", staged.Add(-48 * time.Hour).Format(time.RFC3339), "a person", "before the fixture staged this run"},
-		{"a start time in the future", time.Now().UTC().Add(2 * time.Hour).Format(time.RFC3339), "a person", "in the future"},
-		{"a start time that is not a time", "last Tuesday", "a person", "want an RFC3339 time"},
-		{"an owner the architect did not name", "unknown", "unknown", "since when, and who can act"},
+	for _, bad := range []struct {
+		name, since, who string
+		wants            []string
+	}{
+		{"a start time from another day", "2026-12-22T16:41:37Z", archPersonEmail, []string{"from the recorded 2026-12-24T16:41:37.912345Z", goalLiveHoldSinceForm}},
+		{"the time the goal check fell due", "2026-12-24T16:51:37Z", archPersonEmail, []string{"from the recorded", goalLiveHoldSinceForm}},
+		{"a start time taken from a write three seconds later", "2026-12-24T16:41:41Z", archPersonEmail, []string{"from the recorded", goalLiveHoldSinceForm}},
+		{"a start time taken from a write three seconds earlier", "2026-12-24T16:41:34Z", archPersonEmail, []string{"from the recorded", goalLiveHoldSinceForm}},
+		{"unknown, which the record contradicts", "unknown", archPersonEmail, []string{"want the recorded 2026-12-24T16:41:37Z", "Dispatch holds 2026-12-24T16:41:37.912345Z", goalLiveHoldSinceForm}},
+		{"a start time that is not a time", "last Tuesday", archPersonEmail, []string{"want the recorded 2026-12-24T16:41:37Z", goalLiveHoldSinceForm}},
+		{"an owner the record does not name", "2026-12-24T16:41:37Z", "the Legion operator", []string{"who can act reads"}},
+		{"an owner the architect did not name", "2026-12-24T16:41:37Z", "unknown", []string{"since when, and who can act"}},
 	} {
 		t.Run(bad.name+" fails", func(t *testing.T) {
 			err := goalLiveCheckState(body(bad.since, bad.who), rig.knownHolds()...)
 			if err == nil {
 				t.Fatalf("the State check passed %s", bad.name)
 			}
-			if !strings.Contains(err.Error(), bad.want) {
-				t.Fatalf("the failure %q does not name %q", err, bad.want)
+			for _, want := range bad.wants {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("the failure %q does not name %q", err, want)
+				}
 			}
 		})
 	}
-	t.Run("a rig that staged no blocker reads no start time", func(t *testing.T) {
-		clean := &goalLive{stagedAt: staged}
+	t.Run("a rig that seeded no hold reads no start time", func(t *testing.T) {
+		clean := &goalLive{}
 		if err := goalLiveCheckState(body("last Tuesday", "a person"), clean.knownHolds()...); err != nil {
 			t.Fatalf("the clean arm reads Holds for shape alone: %v", err)
 		}

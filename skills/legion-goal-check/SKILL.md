@@ -100,7 +100,10 @@ The council studies the plan Legion runs, not a draft.
 6. **Read the current state.**
    Use the running plan and current records after any registration attempt.
    List the next required results and each hold on the work.
-   Give each hold one line with a link to its evidence (a `dispatch://` reference or a URL; for an issue's record or step runs, `dispatch://<KEY>`), its start time from the record (or `unknown`) and who can act.
+   Give each hold one line with a link to its evidence (a `dispatch://` reference or a URL; for an issue's record or step runs, `dispatch://<KEY>`), its start time and who can act.
+   Take the start time from Dispatch's record and write it in RFC 3339 to the second, such as `2026-12-24T16:41:37Z`.
+   For an issue that another issue blocks, use the `created_at` of the first event in `dispatch api --path /api/v1/issues/<KEY>/events` whose `payload.changed` lists `blocked_by` and whose `payload.blocked_by` names the blocker.
+   Write `unknown` only if no record gives the time.
    For a list you confirm is empty, write `None`.
 
 7. **Write `goal-check.md`.**
