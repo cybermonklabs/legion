@@ -603,7 +603,12 @@ func (a *answer) show(ctx context.Context, l listing) error {
 		if l.asks {
 			columns, order = askColumns(matched), "issue"
 		}
-		chain := append(slices.Clone(l.chain), going.Transform{Op: going.TransformSort, Field: columns[0], Order: "asc"})
+		sorted := columns[0]
+		columns = inNamedOrder(a.request.Words, columns)
+		if fact := spreadFact(spreadOf(matched, columns), len(matched), noun); fact != "" {
+			a.facts = append(a.facts, fact)
+		}
+		chain := append(slices.Clone(l.chain), going.Transform{Op: going.TransformSort, Field: sorted, Order: "asc"})
 		if within != "" {
 			chain, order = append(chain, going.Transform{Op: going.TransformSort, Field: within, Order: "asc"}), groupColumn(l.group, group)
 			if !slices.Contains(columns, within) {
