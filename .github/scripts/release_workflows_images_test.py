@@ -276,7 +276,7 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
     def test_checksums_and_local_worker_tags(self):
         for filename, job, step_name, directory, assets in (
             ("worker-image.yaml", "publish_worker", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
-            ("release-envoy-listener.yaml", "publish", "Publish the Listener archives and Dispatch grant", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json"}),
+            ("release-envoy-listener.yaml", "publish", "Publish the Listener archives and grants", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json", "listener-grant.json"}),
             ("release-envoy-infra.yaml", "publish", "Publish the Pulumi component", "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
         ):
             root = self.work / filename
@@ -317,6 +317,26 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
         step("worker_version", "true", "true")
         self.assertEqual(calls.read_text().splitlines(), [f"copy docker://{WORKER_IMAGE}@{IMAGE_DIGEST} docker://{WORKER_IMAGE}:{version}"])
 
+    def test_the_listener_release_is_not_created_without_each_grant(self):
+        [publish] = [step["run"] for step in load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]["steps"]
+                     if step.get("name") == "Publish the Listener archives and grants"]
+        grants = ("dispatch-grant.json", "listener-grant.json")
+        for missing in grants:
+            with self.subTest(missing=missing):
+                root = self.work / missing
+                assets, create, created = root / "assets", root / ".github/scripts/release-create.sh", root / "created"
+                assets.mkdir(parents=True)
+                create.parent.mkdir(parents=True)
+                for name in {"legion-envoy-amd64.tar.gz", *grants} - {missing}:
+                    (assets / name).write_text(name)
+                create.write_text('#!/bin/sh\ntouch "$CREATED"\n')
+                create.chmod(0o755)
+                env = os.environ | {"GITHUB_WORKSPACE": str(root), "VERSION": "1.2.3", "CREATED": str(created)}
+                run = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", publish], cwd=root, env=env, capture_output=True, text=True)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(missing, run.stderr)
+                self.assertFalse(created.exists())
+
     def test_listener_latest_never_moves_backwards(self):
         [step] = [step for step in load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]["steps"] if step.get("name") == "Advance the latest Listener image"]
         world = self.world("latest")
@@ -330,9 +350,10 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
 case "$3" in
   inspect)
     if [ "$4" = --format ]; then
-      echo read >> "$READS"
-      if [ "$(wc -l < "$READS")" -le "$FAILED_TRIES" ]; then printf '%s\\n' "$DIAGNOSTIC" >&2; exit 1; fi
-      printf '%s\\n' "$STORED"
+      reads=$(( $(cat "$READS") + 1 ))
+      printf '%s' "$reads" > "$READS"
+      if [ "$reads" -le "$FAILED_READS" ]; then printf '%s\\n' "$DIAGNOSTIC" >&2; exit 1; fi
+      if [ "$reads" -le "$((FAILED_READS + STALE_READS))" ]; then printf '%s\\n' "$STALE"; else printf '%s\\n' "$DIGEST"; fi
       exit
     fi
     case "$HELD" in
@@ -345,17 +366,18 @@ case "$3" in
 esac
 ''')
         docker.chmod(0o755)
-        pause = docker.with_name("sleep")
-        pause.write_text('#!/bin/bash\nprintf \'%s\\n\' "$*" >> "$WAITS"\n')
-        pause.chmod(0o755)
-        writes, reads, waits = (self.work / name for name in ("tag-writes", "tag-reads", "tag-waits"))
-        def latest(candidate, held, diagnostic="", failed_tries=0, stored=IMAGE_DIGEST):
-            for log in (writes, reads, waits):
-                log.write_text("")
+        (repo / "bin/sleep").write_text('#!/bin/bash\nprintf "%s\\n" "$*" >> "$SLEEPS"\n')
+        (repo / "bin/sleep").chmod(0o755)
+        writes, reads, sleeps = self.work / "tag-writes", self.work / "tag-reads", self.work / "sleeps"
+        stale = "sha256:" + "7" * 64
+        def latest(candidate, held, diagnostic="", stale_reads=0, failed_reads=0):
+            writes.write_text("")
+            reads.write_text("0")
+            sleeps.write_text("")
             env = os.environ | {"PATH": f"{docker.parent}:{os.environ['PATH']}", "IMAGE": LISTENER_IMAGE, "DIGEST": IMAGE_DIGEST,
                                 "RUNNER_TEMP": str(self.work), "GITHUB_SHA": candidate, "HELD": held, "TAG_WRITES": str(writes),
-                                "DIAGNOSTIC": diagnostic, "READS": str(reads), "WAITS": str(waits),
-                                "FAILED_TRIES": str(failed_tries), "STORED": stored}
+                                "DIAGNOSTIC": diagnostic, "READS": str(reads), "STALE_READS": str(stale_reads), "STALE": stale,
+                                "FAILED_READS": str(failed_reads), "SLEEPS": str(sleeps)}
             return subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=repo, env=env, capture_output=True, text=True)
         manifest = lambda sha: json.dumps({"annotations": {"org.opencontainers.image.revision": sha}})
         for candidate, held in ((world.source_sha, manifest(newer)), (newer, manifest(newer))):
@@ -377,29 +399,36 @@ esac
         for held in ("missing", manifest(world.source_sha)):
             self.assertEqual(latest(newer, held).returncode, 0)
             self.assertEqual(len(writes.read_text().splitlines()), 1)
-            self.assertEqual(waits.read_text(), "")
+            self.assertEqual((reads.read_text(), sleeps.read_text()), ("1", ""))
+        for stale_reads in (1, 11):
+            result = latest(newer, "missing", stale_reads=stale_reads)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(len(writes.read_text().splitlines()), 1)
+            self.assertEqual((reads.read_text(), sleeps.read_text()), (str(stale_reads + 1), "5\n" * stale_reads))
+        result = latest(newer, "missing", stale_reads=12)
+        self.assertEqual(result.returncode, 1)
+        self.assertEqual((reads.read_text(), sleeps.read_text()), ("12", "5\n" * 11))
+        self.assertIn(f"{LISTENER_IMAGE}:latest holds digest {stale} after 12 reads; expected {IMAGE_DIGEST}.", result.stderr)
         by_tag = f"ERROR: {LISTENER_IMAGE}:latest: not found"
         manifest_url = f"https://ghcr.io/v2/{LISTENER_IMAGE.removeprefix('ghcr.io/')}/manifests/{IMAGE_DIGEST}"
         by_url = f"ERROR: failed to copy: httpReadSeeker: failed open: content at {manifest_url} not found: not found"
-        other = "sha256:" + "0" * 64
-        for name, error, failed_tries, stored, code, tries, message in (
-            ("late tag", by_tag, 2, IMAGE_DIGEST, 0, 3, ""),
-            ("late manifest", by_url, 2, IMAGE_DIGEST, 0, 3, ""),
-            ("absent", by_tag, 99, IMAGE_DIGEST, 1, 6, by_tag),
-            ("refused", f"ERROR: unexpected status from HEAD request to {manifest_url}: 403 Forbidden", 1, IMAGE_DIGEST, 1, 1, "403 Forbidden"),
-            ("another image", f"ERROR: {LISTENER_IMAGE}-merge-window:latest: not found", 1, IMAGE_DIGEST, 1, 1, "-merge-window:latest: not found"),
-            ("another digest", "", 0, other, 1, 1, f"{LISTENER_IMAGE}:latest holds digest {other}; expected {IMAGE_DIGEST}."),
+        held_stale = f"{LISTENER_IMAGE}:latest holds digest {stale} after 12 reads; expected {IMAGE_DIGEST}."
+        for name, error, failed_reads, stale_reads, code, count, message in (
+            ("late tag", by_tag, 2, 0, 0, 3, ""),
+            ("late manifest", by_url, 2, 0, 0, 3, ""),
+            ("late tag, then the old digest", by_tag, 2, 2, 0, 5, ""),
+            ("late tag, then the old digest until the last read", by_tag, 6, 6, 1, 12, held_stale),
+            ("absent", by_tag, 99, 0, 1, 12, by_tag),
+            ("refused", f"ERROR: unexpected status from HEAD request to {manifest_url}: 403 Forbidden", 1, 0, 1, 1, "403 Forbidden"),
+            ("another image", f"ERROR: {LISTENER_IMAGE}-merge-window:latest: not found", 1, 0, 1, 1, "-merge-window:latest: not found"),
+            ("another digest", "", 0, 99, 1, 12, held_stale),
         ):
             with self.subTest(name=name):
-                result = latest(newer, "missing", error, failed_tries, stored)
-                self.assertEqual((result.returncode, len(reads.read_text().splitlines())), (code, tries), result.stderr)
+                result = latest(newer, "missing", error, stale_reads, failed_reads)
+                self.assertEqual((result.returncode, reads.read_text(), sleeps.read_text()), (code, str(count), "5\n" * (count - 1)), result.stderr)
                 if code:
                     self.assertTrue(result.stderr.endswith(f"{message}\n"), result.stderr)
                 self.assertEqual(len(writes.read_text().splitlines()), 1)
-                waited = [int(line) for line in waits.read_text().splitlines()]
-                self.assertEqual(len(waited), tries - 1)
-                if tries == 6:
-                    self.assertTrue(45 <= sum(waited) <= 75, waited)
 
     def test_merge_bot_check_archives_execute_both_arches_and_publish_checked_bytes(self):
         job = load_workflow("release.yaml")["jobs"]["envoy_image_build"]
@@ -413,7 +442,7 @@ esac
         listener = load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]["steps"]
         [download] = [step for step in listener if step.get("uses", "").startswith("actions/download-artifact@")
                       and step.get("with", {}).get("path") == "assets" and "pattern" in step["with"]]
-        [publish] = [step["run"] for step in listener if step.get("name") == "Publish the Listener archives and Dispatch grant"]
+        [publish] = [step["run"] for step in listener if step.get("name") == "Publish the Listener archives and grants"]
         root = self.work / "writer"
         envoy = root / build["working-directory"]
         envoy.mkdir(parents=True)
@@ -488,7 +517,7 @@ esac
             destination = assets if download["with"].get("merge-multiple") else assets / arch
             destination.mkdir(exist_ok=True)
             shutil.copy(archive, destination)
-        for name in ("legion-envoy-amd64.tar.gz", "dispatch-grant.json"):
+        for name in ("legion-envoy-amd64.tar.gz", "dispatch-grant.json", "listener-grant.json"):
             (assets / name).write_text(name)
         create = published / ".github/scripts/release-create.sh"
         create.parent.mkdir(parents=True)
