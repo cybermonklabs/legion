@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test";
+import { until } from "@legion/test-fixtures/wait";
 import { yUndoPluginKey } from "y-prosemirror";
 import * as Y from "yjs";
 
+import { createProofDoc } from "../src/proof-doc";
 import { RELAY, type Room, SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 test("a code word that becomes the same word in bold in one step is written as bold", async () => {
@@ -23,6 +25,68 @@ test("a code word that becomes the same word in bold in one step is written as b
     expect(marks(bob)).toEqual(["strong"]);
   });
 });
+
+type MarkAct = (text: Y.XmlText, elsewhere: Y.XmlText) => void;
+
+const comment = (hash: string, id: string) => ({ [`proofComment--${hash}`]: { by: "bob", id } });
+
+const PAST_THE_FIRST_BATCH = Array.from({ length: 12 }, (_, index) => `Line ${index}.`).join(
+  "\n\n"
+);
+
+const headingOf = (doc: Y.Doc) => doc.getXmlFragment("prosemirror").get(12) as Y.XmlElement;
+
+function marksIn(doc: Y.Doc): string[] {
+  const held: string[] = [];
+  const text = headingOf(doc).get(0) as Y.XmlText;
+  for (let item = text._start; item !== null; item = item.right) {
+    if (item.deleted || !(item.content instanceof Y.ContentFormat)) continue;
+    held.push(`${item.content.key} ${JSON.stringify(item.content.value)}`);
+  }
+  return held;
+}
+
+for (const { act, name } of [
+  {
+    act: (text) => {
+      text.format(0, 3, comment("AAAAAAAA", "c1"));
+      text.format(0, 3, comment("BBBBBBBB", "c2"));
+    },
+    name: "two comments stand on the same words",
+  },
+  {
+    act: (text, elsewhere) => {
+      text.format(1, 1, { strong: { marker: "*" } });
+      elsewhere.delete(1, 1);
+    },
+    name: "a mark covers no text, since its word was deleted as it was set",
+  },
+] satisfies { act: MarkAct; name: string }[]) {
+  test(`a page that writes a heading's id leaves its marks alone where ${name}`, async () => {
+    let stored: string[] = [];
+    await withTwoEditors(
+      `${PAST_THE_FIRST_BATCH}\n\n## abc rest\n\nEnd.\n`,
+      async ({ aliceDoc }: Room) => {
+        const heading = headingOf(aliceDoc);
+        await until("the page wrote the heading's id", () => heading.getAttribute("id") !== "");
+
+        expect(marksIn(aliceDoc)).toEqual(stored);
+      },
+      {
+        store: (server) => {
+          headingOf(server).setAttribute("id", "");
+          const elsewhere = createProofDoc();
+          Y.applyUpdate(elsewhere, Y.encodeStateAsUpdate(server));
+          const textOf = (doc: Y.Doc) => headingOf(doc).get(0) as Y.XmlText;
+          act(textOf(server), textOf(elsewhere));
+          Y.applyUpdate(server, Y.encodeStateAsUpdate(elsewhere));
+          stored = marksIn(server);
+          expect(stored.length, "the marks of the heading").toBeGreaterThan(0);
+        },
+      }
+    );
+  });
+}
 
 test("words typed into an empty paragraph that somebody else also wrote into stand once after each message of the page, and no Undo doubles them", async () => {
   await withTwoEditors(
