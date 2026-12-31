@@ -10,7 +10,7 @@ use incremental::message::Asked;
 use std::ffi::{CStr, CString, c_char, c_int, c_uint};
 use std::sync::{Mutex, PoisonError};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 /// Long enough that what was written before has an older time than what comes now.
 fn later() {
@@ -121,4 +121,22 @@ fn a_file_written_after_the_look_for_a_record_and_before_its_first_open_keeps_no
 #[test]
 fn a_file_written_after_the_look_for_a_record_and_before_its_second_open_keeps_no_unit() {
     written_between_look_and_read(1);
+}
+
+/// The same for what a host read before the engine began (`Engine::as_read`): somebody writes the file while the engine is asked
+/// how it was, after it looked at the file and before it read it. The host read `1`, so the engine may not say that it read `two`.
+#[test]
+fn a_file_written_after_the_look_for_a_host_and_before_the_read_is_not_what_the_host_read() {
+    let _alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let scratch = Scratch::new();
+    scratch.write("f", "1");
+    later();
+    let (then, at) = (Instant::now(), SystemTime::now());
+    let engine = scratch.engine_of_host();
+    engine.share_looks();
+    arm(&scratch, "f", b"two", 0);
+    let read = engine.as_read(then, at, vec![file("f")]).unwrap();
+    let unfired = ARMED.lock().unwrap_or_else(PoisonError::into_inner).take().is_some();
+    assert!(!unfired && scratch.read("f") == "two", "UNKNOWN: the engine did not open the file");
+    assert_eq!(read[0].1, None, "the host read `1`");
 }
