@@ -361,6 +361,16 @@ func TestRenderAllocatesTheBuilderPod(t *testing.T) {
 	}
 }
 
+// The expected deadlines come from the INFRA-6812 spec, version 32, Limits
+// table. Row "Job deadlines": "2,700 s for an update, 14,400 s for a full
+// build". Row "Deletion of objects that no index names": "A running pod
+// finishes or stops within its 2,700 s or 14,400 s deadline." So a Job that is
+// not a full build has the update deadline.
+const (
+	specUpdateDeadlineSeconds    = 2_700
+	specFullBuildDeadlineSeconds = 14_400
+)
+
 func TestRenderSelectsPlacementAndDeadline(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -368,11 +378,14 @@ func TestRenderSelectsPlacementAndDeadline(t *testing.T) {
 		class    string
 		deadline int64
 	}{
-		{jobspec.Update, "example-native-spot", 2700},
-		{jobspec.Full, "example-native-ondemand", 14400},
-		{jobspec.Withdraw, "example-native-spot", 2700},
-		{jobspec.InitializeIndex, "example-native-spot", 2700},
-		{jobspec.FetchProbe, "example-native-spot", 2700},
+		{jobspec.Update, "example-native-spot", specUpdateDeadlineSeconds},
+		{jobspec.Full, "example-native-ondemand", specFullBuildDeadlineSeconds},
+		{jobspec.InitializeIndex, "example-native-spot", specUpdateDeadlineSeconds},
+		{jobspec.List, "example-native-spot", specUpdateDeadlineSeconds},
+		{jobspec.Withdraw, "example-native-spot", specUpdateDeadlineSeconds},
+		{jobspec.BucketGC, "example-native-spot", specUpdateDeadlineSeconds},
+		{jobspec.Retire, "example-native-spot", specUpdateDeadlineSeconds},
+		{jobspec.FetchProbe, "example-native-spot", specUpdateDeadlineSeconds},
 	} {
 		t.Run(string(tc.kind), func(t *testing.T) {
 			opts := renderOptions(tc.kind)
@@ -381,8 +394,18 @@ func TestRenderSelectsPlacementAndDeadline(t *testing.T) {
 			if got := pod.NodeSelector["cloud.google.com/compute-class"]; got != tc.class {
 				t.Errorf("compute class = %q, want %q", got, tc.class)
 			}
-			if job.Spec.ActiveDeadlineSeconds == nil || *job.Spec.ActiveDeadlineSeconds != tc.deadline || pod.ActiveDeadlineSeconds == nil || *pod.ActiveDeadlineSeconds != tc.deadline {
-				t.Errorf("want matching Job and pod deadlines of %d seconds", tc.deadline)
+			for _, got := range []struct {
+				object  string
+				seconds *int64
+			}{
+				{"Job", job.Spec.ActiveDeadlineSeconds},
+				{"pod", pod.ActiveDeadlineSeconds},
+			} {
+				if got.seconds == nil {
+					t.Errorf("%s has no deadline, want %d seconds", got.object, tc.deadline)
+				} else if *got.seconds != tc.deadline {
+					t.Errorf("%s deadline = %d seconds, want %d", got.object, *got.seconds, tc.deadline)
+				}
 			}
 		})
 	}
