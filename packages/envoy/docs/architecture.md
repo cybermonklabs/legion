@@ -160,7 +160,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A stream of more than one copy can answer with an old end for a while after its leader changed, so an end before a session's position is not yet a loss (`SessionConsumers.judgeEnd`).
   Until it is known, a restart keeps the consumer and the relay goes on delivering from it, and a registration or a repair without a consumer creates none and is answered `503 consumer_error`, which the client sends again.
   The listener remembers for the session's position when the first such answer came, and the relay asks again every five seconds (`sessionRelays.settleEnd`).
-  A running relay also asks once at each registration of its session that it hears of, and goes on asking while the answer is in doubt: the registration tells its client of no loss then, and once new messages have filled the lost sequences, no later registration finds one.
+  A running relay asks too once a registration of its session found the client's or the consumer's position past the stream's end, and goes on asking while the answer is in doubt: the registration tells its client of no loss then, and once new messages have filled the lost sequences, no later registration finds one.
+  A heartbeat that changes nothing reads no end and asks for no such look.
   Looks that come while a read of the stream is under way share the next read, and while an answer is late, a further read starts at most every 250 ms.
   The sessions that hold one answer about the stream share the read of a message in it.
   The stream lost messages where it stored one more than five seconds after that answer at a sequence before the position; five seconds allow for the clocks of two NATS servers.

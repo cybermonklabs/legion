@@ -163,6 +163,7 @@ const (
 	relayCheck  relayEvent = 0
 	relayResume relayEvent = 1 << iota
 	relayRestart
+	relayLook
 )
 
 type relayNotice struct {
@@ -611,7 +612,6 @@ type relayRun struct {
 	restartedAt       atomic.Uint64
 	attemptedAt       atomic.Uint64
 	resume            chan uint64
-	registered        chan struct{}
 	pausedOn          uint64
 	probe             *relayFrame
 	replied           chan struct{}
@@ -641,6 +641,17 @@ type relayRun struct {
 	clampedFront      uint64
 	exitMu            sync.Mutex
 	exiting           bool
+	standingMu        sync.Mutex
+	standing          *standingConsumer
+	lookOwed          bool
+}
+
+type standingConsumer struct {
+	ctx     context.Context
+	lost    context.CancelFunc
+	start   bus.SessionConsumerStart
+	handed  atomic.Uint64
+	looking bool
 }
 
 func (r *relayRun) decideEnd(ctx context.Context, cause relayCancelReason) relayCancelReason {
@@ -718,11 +729,18 @@ func (r *relayRun) dropWake() {
 	}
 }
 
-func (r *relayRun) lookAtEnd() {
-	select {
-	case r.registered <- struct{}{}:
-	default:
-	}
+func (r *relayRun) goesOnLooking(standing *standingConsumer) bool {
+	r.standingMu.Lock()
+	defer r.standingMu.Unlock()
+	standing.looking, r.lookOwed = r.lookOwed, false
+	return standing.looking
+}
+
+func (r *relayRun) consumerLeft(standing *standingConsumer) {
+	standing.lost()
+	r.standingMu.Lock()
+	defer r.standingMu.Unlock()
+	r.standing = nil
 }
 
 func (r *relayRun) waitPause(ctx context.Context, c clock.Clock, d time.Duration, from uint64) (goesOn, woken bool) {
@@ -985,6 +1003,9 @@ func (m *sessionRelays) registered(sessionID string, epochChanged bool, heard ui
 	if epochChanged {
 		event |= relayRestart
 	}
+	if floor.pastEnd {
+		event |= relayLook
+	}
 	m.enqueue(sessionID, event, heard, floor)
 }
 
@@ -1238,7 +1259,9 @@ func (m *sessionRelays) apply(sessionID string, notice relayNotice) {
 		m.start(sessionID, entry, revision, run, cause, runReplacedNewEpoch)
 	case event&relayResume != 0:
 		m.floorOffered(run, notice.floor)
-		run.lookAtEnd()
+		if event&relayLook != 0 {
+			m.lookAtEnd(run)
+		}
 		if !run.wake(notice.woke) && run.owes(notice.woke) {
 			m.start(sessionID, entry, revision, run, cause, runReplacedReturning)
 		}
@@ -1446,7 +1469,7 @@ func (m *sessionRelays) start(sessionID string, entry session.SessionEntry, revi
 	}
 	ctx, cancel := context.WithCancelCause(m.ctx)
 	m.runStarts++
-	run := &relayRun{sessionID: sessionID, entry: entry, entryRevision: revision, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), registered: make(chan struct{}, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, listAsked: m.listAsked, gain: m.gain, startID: m.runStarts}
+	run := &relayRun{sessionID: sessionID, entry: entry, entryRevision: revision, id: nuid.Next(), cancel: cancel, done: make(chan struct{}), resume: make(chan uint64, 1), replied: make(chan struct{}, 1), listed: m.listed[sessionID], listedAt: m.listedAt, listAsked: m.listAsked, gain: m.gain, startID: m.runStarts}
 	m.framesMu.Lock()
 	run.receiptBinding = m.receiptBinding
 	m.framesMu.Unlock()
@@ -1797,24 +1820,46 @@ func (m *sessionRelays) restart(ctx context.Context, run *relayRun) (bus.Session
 	return m.restartFailed(ctx, run, err)
 }
 
-func (m *sessionRelays) settleEnd(ctx context.Context, run *relayRun, start bus.SessionConsumerStart, handed *atomic.Uint64, lost func()) {
-	for unsettled := start.Unsettled; ; {
-		if unsettled {
-			if m.clk().Sleep(ctx, relaySettleEvery) != nil {
-				return
-			}
-		} else {
-			select {
-			case <-run.registered:
-			case <-ctx.Done():
-				return
-			}
+func (m *sessionRelays) consumerStands(ctx context.Context, run *relayRun, start bus.SessionConsumerStart) *standingConsumer {
+	standing := &standingConsumer{start: start}
+	standing.ctx, standing.lost = context.WithCancel(ctx)
+	run.standingMu.Lock()
+	defer run.standingMu.Unlock()
+	run.standing = standing
+	m.beginLookLocked(run, start.Unsettled)
+	return standing
+}
+
+func (m *sessionRelays) lookAtEnd(run *relayRun) {
+	run.standingMu.Lock()
+	defer run.standingMu.Unlock()
+	run.lookOwed = true
+	m.beginLookLocked(run, false)
+}
+
+func (m *sessionRelays) beginLookLocked(run *relayRun, unsettled bool) {
+	standing := run.standing
+	if standing == nil || standing.looking || !unsettled && !run.lookOwed {
+		return
+	}
+	standing.looking = true
+	if !unsettled {
+		run.lookOwed = false
+	}
+	m.runs.Go(func() { m.settleEnd(run, standing, unsettled) })
+}
+
+func (m *sessionRelays) settleEnd(run *relayRun, standing *standingConsumer, unsettled bool) {
+	start := standing.start
+	for {
+		if unsettled && m.clk().Sleep(standing.ctx, relaySettleEvery) != nil {
+			return
 		}
-		call, cancel := clock.WithShownTimeout(m.clk(), ctx, relayRestartCallBudget())
-		gone, doubt, err := m.delivery.consumers.SettleEnd(call, run.sessionID, start, handed.Load())
+		call, cancel := clock.WithShownTimeout(m.clk(), standing.ctx, relayRestartCallBudget())
+		gone, doubt, err := m.delivery.consumers.SettleEnd(call, run.sessionID, start, standing.handed.Load())
 		cancel()
 		switch {
-		case ctx.Err() != nil:
+		case standing.ctx.Err() != nil:
 			return
 		case err != nil:
 			m.logger.Warn("session relay could not ask whether the stream lost messages; retrying",
@@ -1822,10 +1867,13 @@ func (m *sessionRelays) settleEnd(ctx context.Context, run *relayRun, start bus.
 		case gone:
 			m.logger.Warn("session relay restarts the session's consumer: the stream lost messages that the consumer was past",
 				slog.String("session_id", run.sessionID), slog.Uint64("consumer_start", start.StartSeq), slog.Uint64("delivered", start.PriorDelivered))
-			lost()
+			standing.lost()
 			return
 		}
 		unsettled = doubt
+		if !unsettled && !run.goesOnLooking(standing) {
+			return
+		}
 	}
 }
 
@@ -2552,15 +2600,13 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 	judged := m.judgeExpiryStart(ctx, sessionID, start, gone)
 	m.pruneRefusals(run, start)
 	m.pruneProofs(run, start)
-	standing, lost := context.WithCancel(ctx)
-	defer lost()
-	var handed atomic.Uint64
-	m.runs.Go(func() { m.settleEnd(standing, run, start, &handed, lost) })
+	standing := m.consumerStands(ctx, run, start)
+	defer run.consumerLeft(standing)
 	for {
-		if standing.Err() != nil && ctx.Err() == nil {
+		if standing.ctx.Err() != nil && ctx.Err() == nil {
 			return relayRewind
 		}
-		next := standing
+		next := standing.ctx
 		cancelNext := context.CancelFunc(func() {})
 		if deadline, sent, waiting := m.receiptDeadline(run); waiting {
 			c := m.clk()
@@ -2571,7 +2617,7 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 				}
 				continue
 			}
-			next, cancelNext = c.WithDeadline(standing, deadline)
+			next, cancelNext = c.WithDeadline(standing.ctx, deadline)
 		}
 		msg, err := pull.Next(next)
 		cancelNext()
@@ -2579,13 +2625,13 @@ func (m *sessionRelays) relayNATS(ctx context.Context, run *relayRun) relayOutco
 			if ctx.Err() != nil {
 				return relayEnded
 			}
-			if errors.Is(err, context.DeadlineExceeded) || standing.Err() != nil {
+			if errors.Is(err, context.DeadlineExceeded) || standing.ctx.Err() != nil {
 				continue
 			}
 			endedByPull = true
 			return m.pullEnded(run, err)
 		}
-		handed.Store(max(handed.Load(), msg.StreamSeq))
+		standing.handed.Store(max(standing.handed.Load(), msg.StreamSeq))
 		if start.Requeued > 0 && msg.StreamSeq <= start.PriorDelivered {
 			if before, seen := earlier[msg.StreamSeq]; !seen || msg.Delivered <= before {
 				earlier[msg.StreamSeq] = msg.Delivered - 1
