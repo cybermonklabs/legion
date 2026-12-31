@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"math/rand/v2"
 	"net/http"
@@ -9,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -231,5 +234,145 @@ func TestAKindTheCopyHoldsNoTargetForIsNamed(t *testing.T) {
 	}
 	if line := mixKindsText(d.s.pools.weights.record()); !strings.Contains(line, mixKindAnchored+" 20.0% (not sent: "+mixNoTargetHeld+")") {
 		t.Errorf("the report's words are %q, want them to name the kind that is not sent", line)
+	}
+}
+
+type sentStatements struct{ sent []pgx.TraceQueryStartData }
+
+func (s *sentStatements) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.sent = append(s.sent, data)
+	return ctx
+}
+
+func (s *sentStatements) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+type planNode struct {
+	Type          string     `json:"Node Type"`
+	Relation      string     `json:"Relation Name"`
+	CTE           string     `json:"CTE Name"`
+	Rows          float64    `json:"Actual Rows"`
+	Loops         float64    `json:"Actual Loops"`
+	Filtered      float64    `json:"Rows Removed by Filter"`
+	JoinFiltered  float64    `json:"Rows Removed by Join Filter"`
+	IndexFiltered float64    `json:"Rows Removed by Index Recheck"`
+	Plans         []planNode `json:"Plans"`
+}
+
+func (n planNode) handled() (total, most float64, widest string) {
+	total = (n.Rows + n.Filtered + n.JoinFiltered + n.IndexFiltered) * n.Loops
+	most, widest = total, strings.TrimSpace(n.Type+" "+n.Relation+n.CTE)
+	for _, child := range n.Plans {
+		below, one, name := child.handled()
+		total += below
+		if one > most {
+			most, widest = one, name
+		}
+	}
+	return total, most, widest
+}
+
+// readsAtMost holds each statement that read sends to a number of rows that all nodes of its plan
+// handle together. Rows are counted because a time would judge the machine.
+func (c targetCopy) readsAtMost(t *testing.T, name string, limit float64, read func(conn *pgx.Conn) error) {
+	t.Helper()
+	ctx := context.Background()
+	cfg, err := pgx.ParseConfig(c.url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	statements := &sentStatements{}
+	cfg.Tracer = statements
+	conn, err := pgx.ConnectConfig(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close(ctx) }()
+	if err := read(conn); err != nil {
+		t.Fatalf("%s: %v", name, err)
+	}
+	if len(statements.sent) == 0 {
+		t.Fatalf("%s sent no statement", name)
+	}
+	for i, statement := range slices.Clone(statements.sent) {
+		var raw []byte
+		if err := conn.QueryRow(ctx, "explain (analyze, timing off, format json) "+statement.SQL, statement.Args...).Scan(&raw); err != nil {
+			t.Fatalf("the plan of statement %d of %s: %v", i+1, name, err)
+		}
+		var plans []struct{ Plan planNode }
+		if err := json.Unmarshal(raw, &plans); err != nil || len(plans) != 1 {
+			t.Fatalf("the plan of statement %d of %s is not one plan: %v", i+1, name, err)
+		}
+		if total, most, widest := plans[0].Plan.handled(); total > limit {
+			t.Errorf("statement %d of %s handles %.0f rows, %.0f of them in %s, want at most %.0f: %.300s", i+1, name, total, most, widest, limit, statement.SQL)
+		}
+	}
+}
+
+// Each read of the day's writes goes over the copy's rows a fixed number of times. A plan that goes
+// over the day's events once for each comment ends no more on the copy of a real day.
+func TestTheDaysWritesAreReadInAFixedNumberOfPasses(t *testing.T) {
+	t.Parallel()
+	c := writeTargetCopy(t)
+	_, d := c.weighed(t, accesslog.KindSharedToken, mixCommentRoute)
+	c.exec(t, `
+		insert into artifacts (issue_key, project_key, slug, name, kind, created_by)
+			select case when n % 2 = 0 then 'ED-' || (1 + n / 2 % 3) end, 'ED', 'bulk-' || n, 'bulk-' || (n / 4) || '.md', 'doc', '{"kind":"user","id":"alice"}'
+			from generate_series(1, 1600) n;
+		insert into asks (issue_key, author, question, state, answer)
+			select 'ED-' || (1 + n % 3), '{"kind":"session","id":"ses-writer"}', 'Bulk question ' || n, 'answered', '{"selected":[],"text":"Yes."}' from generate_series(1, 800) n;
+		insert into comments (issue_key, author, body, anchor)
+			select a.issue_key, '{"kind":"session","id":"ses-writer"}', 'Bulk anchored.', jsonb_build_object('artifact_id', a.id, 'quote', 'x') from artifacts a
+			where a.slug like 'bulk-%' and a.issue_key is not null;
+		insert into comments (issue_key, author, body, ask_id)
+			select k.issue_key, k.author, 'Bulk answer.', k.id from asks k where k.question like 'Bulk question %';
+		insert into comments (issue_key, author, body, reply_to)
+			select c.issue_key, c.author, 'Bulk reply.', c.id from comments c where c.body = 'Bulk anchored.';
+		insert into events (seq, type, actor, payload, notify)
+			select row_number() over (), made.type, '{}', jsonb_build_object('id', c.id), false
+			from comments c cross join (values ('comment.created'), ('comment.edited')) made(type) where c.body like 'Bulk %';
+		insert into events (seq, type, actor, payload, notify)
+			select row_number() over (), 'ask.answered', '{}', jsonb_build_object('id', k.id), false from asks k where k.question like 'Bulk question %';
+		insert into events (seq, type, actor, payload, notify)
+			select row_number() over (), 'artifact.version', '{}', jsonb_build_object('artifact_id', a.id, 'version', jsonb_build_object('number', 2)), false
+			from artifacts a where a.slug like 'bulk-%';
+		analyze artifacts; analyze asks; analyze comments; analyze events; analyze issues`)
+	const written = 1600 + 800 + 3*800 + 2*3*800 + 800 + 1600
+	pools := d.s.pools
+	l := &mixWeighedLoad{pools: &pools, weights: &mixWriteWeights{}, setup: d.s, entry: d.s.entries[0], from: time.Now().Add(-time.Hour), to: time.Now().Add(time.Hour)}
+	for _, read := range []struct {
+		name  string
+		kinds func(ctx context.Context) (mixKindDraw, error)
+		day   map[string]int64
+		named []string
+	}{
+		{"the day's comments", l.comments, map[string]int64{mixKindReply: 800, mixKindAskReply: 800, mixKindAnchored: 800}, []string{mixKindReply, mixKindAskReply, mixKindAnchored}},
+		{"the day's edits of comments", l.commentEdits, map[string]int64{mixKindCommentEdit: 2400}, nil},
+		{"the day's answers", l.answers, map[string]int64{mixKindText: 800}, nil},
+		{"the day's uploads to issues", func(ctx context.Context) (mixKindDraw, error) { return l.uploads(ctx, false) }, nil, []string{mixKindNewVersion}},
+		{"the day's uploads to projects", func(ctx context.Context) (mixKindDraw, error) { return l.uploads(ctx, true) }, nil, []string{mixKindNewVersion}},
+	} {
+		var kinds mixKindDraw
+		c.readsAtMost(t, read.name, 20*written, func(conn *pgx.Conn) (err error) {
+			l.conn = conn
+			kinds, err = read.kinds(context.Background())
+			return err
+		})
+		for _, kind := range kinds {
+			if want, counted := read.day[kind.name]; counted && kind.day != want {
+				t.Errorf("%s hold %d of the kind %q, want %d", read.name, kind.day, kind.name, want)
+			}
+			if !slices.Contains(read.named, kind.name) {
+				continue
+			}
+			if kind.pool == nil {
+				t.Errorf("%s name no target of the kind %q", read.name, kind.name)
+				continue
+			}
+			for _, target := range kind.pool.held {
+				if len(target.picks) != 16 {
+					t.Errorf("%s name %d picks of %s of the kind %q, want 16", read.name, len(target.picks), target.id, kind.name)
+				}
+			}
+		}
 	}
 }

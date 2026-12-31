@@ -149,6 +149,22 @@ type mixWeighedLoad struct {
 
 func (l *mixWeighedLoad) day(column string) string { return mixWithin(column, l.from, l.to) }
 
+// dayIDs is the common table expression made: each id that the day's events of one type name in a
+// field of their payload, once, with the number of those events. The planner has no size for a join
+// through such a field, and a join on public.events itself reads the day again for each row of the
+// other side.
+func (l *mixWeighedLoad) dayIDs(event, field, where string) string {
+	return `made as materialized (select (e.payload->>'` + field + `')::uuid as id, count(*) as events from public.events e
+		where e.type = '` + event + `' and ` + l.day("e.created_at") + where + ` group by 1)`
+}
+
+// mixLookUp joins the rows of a table that where finds by a key of the rows before it. Its offset
+// keeps the planner from reading the two sides in the other order, which costs one pass over made
+// for each row of the table.
+func mixLookUp(table, alias, where string) string {
+	return ` cross join lateral (select ` + alias + `.* from public.` + table + ` ` + alias + ` where ` + where + ` offset 0) ` + alias
+}
+
 func (l *mixWeighedLoad) targets(ctx context.Context, kind *mixWeighedKind, spec mixTargetSpec) error {
 	spec.noRefusal = true
 	pool, err := loadMixTargetPool(ctx, l.conn, l.pools, l.setup, l.entry, spec, max(1, mixPoolLimit/max(1, l.setup.copy.Multiple)))

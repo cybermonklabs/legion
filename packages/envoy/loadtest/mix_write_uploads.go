@@ -25,6 +25,7 @@ const (
 	mixMarkdownType    = "text/markdown"
 	mixWordsType       = "text/plain; charset=utf-8"
 	mixBytesType       = "application/octet-stream"
+	mixLaterVersion    = ` and (e.payload->'version'->>'number')::bigint > 1`
 )
 
 var mixTextTypes = map[string]bool{
@@ -58,10 +59,9 @@ func (l *mixWeighedLoad) uploads(ctx context.Context, project bool) (mixKindDraw
 		from public.artifacts a where a.session_id is null and (a.issue_key is null) = $1 and `+l.day("a.created_at"), project).Scan(&newDocuments, &newFiles); err != nil {
 		return nil, fmt.Errorf("the day's new documents and files: %w", err)
 	}
-	if err := l.conn.QueryRow(ctx, `select count(*) filter (where a.kind = 'doc'), count(*) filter (where a.kind <> 'doc')
-		from public.events e join public.artifacts a on a.id = (e.payload->>'artifact_id')::uuid
-		where e.type = '`+evArtifactVersion+`' and `+l.day("e.created_at")+` and (e.payload->'version'->>'number')::bigint > 1
-			and a.session_id is null and (a.issue_key is null) = $1`, project).Scan(&documentVersions, &fileVersions); err != nil {
+	if err := l.conn.QueryRow(ctx, `with `+l.dayIDs(evArtifactVersion, "artifact_id", mixLaterVersion)+`
+		select coalesce(sum(made.events) filter (where a.kind = 'doc'), 0)::bigint, coalesce(sum(made.events) filter (where a.kind <> 'doc'), 0)::bigint
+		from made`+mixLookUp("artifacts", "a", `a.id = made.id and a.session_id is null and (a.issue_key is null) = $1`), project).Scan(&documentVersions, &fileVersions); err != nil {
 		return nil, fmt.Errorf("the day's new versions: %w", err)
 	}
 	files := newFiles + fileVersions
@@ -187,18 +187,18 @@ func (l *mixWeighedLoad) newVersions(ctx context.Context, kind *mixWeighedKind, 
 	if kind.day == 0 {
 		return nil
 	}
-	const pick = `a.id::text || ' ' || case when exists (select 1 from public.artifacts o where o.id <> a.id and o.name = a.name
-			and o.issue_key is not distinct from a.issue_key and o.project_key is not distinct from a.project_key) then a.slug else a.name end`
-	owner, owned := `a.issue_key`, mixOpenIssueDocument
+	owner, owned := `issue_key`, mixOpenIssueDocument
 	if project {
-		owner, owned = `a.project_key`, `a.issue_key is null`
+		owner, owned = `project_key`, `a.issue_key is null`
 	}
 	if err := l.targets(ctx, kind, mixTargetSpec{hole: "key", project: project, decode: decodePicks,
-		held: `select q.key, '', '', ` + mixPicksOf + ` from (
-			select distinct ` + owner + ` as key, ` + pick + ` as pick, a.created_at as at
-			from public.events e join public.artifacts a on a.id = (e.payload->>'artifact_id')::uuid
-			where e.type = '` + evArtifactVersion + `' and ` + l.day("e.created_at") + ` and (e.payload->'version'->>'number')::bigint > 1
-				and not a.is_primary and ` + mixUnmarkedArtifactName + ` and ` + owned + ` and ` + mixLiveDocument + `) q group by q.key`}); err != nil {
+		held: `with ` + l.dayIDs(evArtifactVersion, "artifact_id", mixLaterVersion) + `,
+			named as materialized (select a.id, count(*) over (partition by a.issue_key, a.project_key, a.name) > 1 as shared
+				from public.artifacts a where (a.issue_key is null) = ` + fmt.Sprint(project) + `)
+			select q.key, '', '', ` + mixPicksOf + ` from (
+				select a.` + owner + ` as key, a.id::text || ' ' || case when named.shared then a.slug else a.name end as pick, a.created_at as at
+				from made join named on named.id = made.id` +
+			mixLookUp("artifacts", "a", `a.id = named.id and not a.is_primary and `+mixUnmarkedArtifactName+` and `+owned+` and `+mixLiveDocument) + `) q group by q.key`}); err != nil {
 		return err
 	}
 	kind.write = func(d *mixDrawer, r *rand.Rand, in mixBodyIn, t mixTarget) any {

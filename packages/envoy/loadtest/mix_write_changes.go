@@ -252,10 +252,10 @@ func mixLabels(t mixTarget) []any {
 }
 
 func (l *mixWeighedLoad) answers(ctx context.Context) (mixKindDraw, error) {
-	rows, err := l.conn.Query(ctx, `select case when k.kind = 'approval' then `+mixApprovalAnswer+`
-			when jsonb_typeof(k.answer->'selected') = 'array' and k.answer->'selected' <> '[]' then '`+mixKindOption+`' else '`+mixKindText+`' end, count(*)
-		from public.events e join public.asks k on k.id = (e.payload->>'id')::uuid
-		where e.type = '`+evAskAnswered+`' and `+l.day("e.created_at")+` and k.answer is not null group by 1 order by 1`)
+	rows, err := l.conn.Query(ctx, `with `+l.dayIDs(evAskAnswered, "id", "")+`
+		select case when k.kind = 'approval' then `+mixApprovalAnswer+`
+			when jsonb_typeof(k.answer->'selected') = 'array' and k.answer->'selected' <> '[]' then '`+mixKindOption+`' else '`+mixKindText+`' end, sum(made.events)::bigint
+		from made`+mixLookUp("asks", "k", `k.id = made.id and k.answer is not null`)+` group by 1 order by 1`)
 	if err != nil {
 		return nil, fmt.Errorf("the day's answers: %w", err)
 	}
