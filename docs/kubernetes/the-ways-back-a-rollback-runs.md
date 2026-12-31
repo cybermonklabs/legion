@@ -75,15 +75,19 @@ That manifest holds the target's migrations, the outbox kinds its daemon decodes
 The runner refuses a manifest that leaves out a field or gives one as `null`, and both commands refuse a shallow clone.
 
 The projects of the database are each value of a column named `project` of a table in the search path, the project of each issue that `outbox` and `step_starts` queue, and the project that each daemon's hold session names.
-Where a migration's way back runs, every project of the database rolls back, since the schema they share goes back: the procedures run for each of them, the delete takes the rows of every project, and `--project` must be left out.
+Where a migration's way back runs, every project of the database rolls back, since the schema they share goes back: the procedures run for each of them, the delete takes the rows of every project, and `--project` must be left out or name every project of the database.
 Where none runs, `--project <key>` names each project that rolls back, and the procedures and the delete take the rows of those projects alone.
+Where no way back, no procedure and no delete applies, and each migration the target lacks stays recorded, the run writes nothing: it names each migration that stays recorded and changes no row.
 
 Before it writes anything, it refuses, and names what it refuses:
 
 - a daemon that runs on the database: a session named as a daemon's hold (`legion <project> boot …`), or a session that holds the daemon lock or the leader gate of a project of the database, or the claim index build's lock;
+- another session that holds a lock on `schema_version`, by its process ID and `application_name`;
 - a way back that holds `<PROJECT>`, or an inner comment that marks an optional part;
 - a way back of more than one transaction, or with a statement that runs only outside a transaction, such as `create index concurrently`, `reindex schema` or `vacuum`;
 - a migration that carries no way back and that `waysback.NoWayBack` (`packages/daemon/internal/waysback/nowayback.go`) does not name, or names as one whose rollback needs a restore;
+- a project that rolls back past `20261228153458_task_workflow_imports` and has a row in `task_workflow_imports`: an import with Dispatch's receipt, an import sent with no receipt, or work the upgrade staged for the import, as [its rollback note](../rollbacks/20261228153458_task_workflow_imports.md) says to keep such a project on the task release;
+- a sequence that the run's role can draw from or set and cannot alter, because another role owns it;
 - the case of step 4;
 - a version that the store recorded or the target holds and this release does not;
 - a file of `packages/daemon/internal/store` it has no rule for;
@@ -91,19 +95,20 @@ Before it writes anything, it refuses, and names what it refuses:
 - a `--project` key with a character other than a letter, a digit or an underscore;
 - where a way back runs, a `--project` that does not name exactly the projects of the database, or a project key of the database with a character other than a letter, a digit or an underscore where a procedure runs.
 
-A run takes, without waiting, the daemon lock and the leader gate of each project of the database and of each project that `--project` names, and the claim index build's lock, and holds them until its commit, so no daemon of those projects starts or writes until the run ends.
+A run takes, without waiting, `schema_version` in the mode that keeps every other session from reading it, the daemon lock and the leader gate of each project of the database and of each project that `--project` names, and the claim index build's lock, and holds them until it ends.
+A daemon's boot takes its project's hold, then reads `schema_version`, and only then writes, so a daemon of any project that starts during the run, a project the run never read included, waits for the run to end and reads the ledger the run leaves; a daemon that started before the run is a hold session that the run reads and refuses.
 It moves the leader epoch of each project it takes back on and clears its boot, so a daemon that held one of those projects before the run is deposed, and its gate refuses each write it sends after the run.
 Just before the commit, it reads again the daemons' hold sessions and lock holders, the projects of the database, and the locks it must hold, and refuses a daemon that started, a project that appeared, or a lock it lost.
-A daemon of a new project that starts between that read and the commit is not seen.
-Where a way back, a procedure or the commit refuses, the whole transaction rolls back, so the run changes nothing and the release the rollback leaves can start again.
-A sequence that a statement advanced stays advanced, since PostgreSQL does not roll a sequence back.
-Where the reply to the commit is lost, the run cannot say whether it committed: it says so and exits 1, and `--plan` with the same target reads what the store holds now.
+Before its first write, it alters each sequence that its role can draw from or set to the increment it has, which changes nothing of the sequence but makes PostgreSQL write it again in storage that the run's transaction owns, and holds that lock until it ends: a rollback of the run then takes back what a statement did to the sequence, through `setval`, `nextval` or a column's default, and no other session draws from it during the run.
+Where a way back, a procedure or the commit refuses, the whole transaction rolls back, what it did to a sequence included, so the run changes nothing and the release the rollback leaves can start again.
+Where the reply to the commit is lost, the run asks the server whether the transaction committed: where the server says it committed, the run is done; where the server says it did not, the run exits 1 and changed nothing; where the server cannot say, the run says that the outcome is unknown and exits 4, and `--plan` with the same target reads what the store holds now.
 It prints each notice that the server sends, such as the list a way back raises for the operator, as `NOTICE from <migration or procedure>: <message>`.
 
-`--plan` prints the migrations it would take back in their order, the projects, each procedure with its feature commit, what it does with the queued rows of each kind the target does not decode, each daemon it finds and each refusal, in a read-only transaction that takes no lock, so it is safe while the daemons run.
+`--plan` prints the migrations it would take back in their order, the projects, each procedure with its feature commit, what it does with the queued rows of each kind the target does not decode, each daemon it finds and each refusal, in a read-only transaction that takes no advisory lock and no lock of its own, only the read locks of its queries, so it is safe while the daemons run.
 A plan refuses a daemon that it finds, as a run does.
 A plan does not run the ways back, so it cannot predict a refusal that a way back raises from the rows it reads, such as the refusal of `20261229143831_kept_forgotten`'s way back of an approval its target could lose.
-It exits 0 when it is done or has nothing to do, 1 on an error such as a database it cannot reach or a manifest it cannot read, 2 on a usage error, and 3 on a refusal; with `--plan`, 3 says that a run would refuse.
+It exits 0 when it is done or has nothing to do; 1 on an error after which the store holds no write of the run, such as a database it cannot reach, a manifest it cannot read, or a transaction that rolled back or that the server says did not commit; 2 on a usage error; 3 on a refusal, which changed nothing; and 4 where the server cannot say whether the commit landed, so the store holds all of the run's writes or none of them.
+With `--plan`, 3 says that a run would refuse.
 
 **How to run them.**
 
@@ -162,6 +167,8 @@ The earlier release's `Migrate` applies only the migrations it holds that the st
 The highest version the store records, which `legion state` reports, can then be one the earlier release does not hold.
 `legiond ways-back` lets a migration that carries no way back stay recorded only where `waysback.NoWayBack` names it `Kept`.
 It refuses one that the table names `Restore`, one that the table names `Kept` and whose header asks for a restore, and one that the table does not name.
+A `Kept` migration can still keep a project on this release: a rollback past `20261228153458_task_workflow_imports` keeps its tables, but the earlier release cannot take back the work a project staged for Dispatch's task workflow.
+`waysback.crossings` (`packages/daemon/internal/waysback/crossings.go`) names each such migration with the rows that keep a project, and the runner refuses each project that rolls back and has such a row, in a plan and in a run, before it writes.
 `TestNoWayBackClassifiesEachMigrationThatCarriesNoWayBack` fails while a migration that carries no way back has no entry, so a new one gets its entry when it lands.
 
 **Queued rows of an outbox kind the target release does not know.**
