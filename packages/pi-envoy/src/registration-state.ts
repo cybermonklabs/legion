@@ -12,6 +12,7 @@ import {
   type SetRoleResult,
   type SubscribeInput,
   type SubscribeResult,
+  UNNAMED_HOLDER,
 } from "@legion/envoy-client/transport";
 import type { RoleRegainReason } from "@legion/pi-shared/role-claim-bridge";
 import { createHandBackLedger } from "./hand-back-ledger";
@@ -79,6 +80,9 @@ export interface RegistrationStateDeps {
   readonly closeSubjects: (sessionID: string, subjects: readonly string[]) => void;
   readonly roleTopics: RoleTopicFollows;
 }
+
+const holderText = (holder: string): string =>
+  holder === UNNAMED_HOLDER ? holder : `session ${holder}`;
 
 interface RoleEnded {
   readonly role: string;
@@ -436,7 +440,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
         refuse(`the session moved on while its claim of role ${role} was in flight`);
       }
       if (!result.claimed && !options.soft) {
-        throw new Error(`role ${role} is held by session ${result.holder}; the claim was refused`);
+        throw new Error(`role ${role} is held by ${holderText(result.holder)}; the claim was refused`);
       }
       if (!result.claimed) {
         const { holder } = result;
@@ -545,7 +549,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
           holder: result.holder,
         });
         deps.notify(
-          `envoy: role ${role} is now held by session ${result.holder}; this session no longer holds it`,
+          `envoy: role ${role} is now held by ${holderText(result.holder)}; this session no longer holds it`,
           "warning"
         );
         return { decided: true };
