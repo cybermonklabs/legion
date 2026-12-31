@@ -494,6 +494,42 @@ test("the header links the issue's pull request @phone", async ({ browser }) => 
   });
 });
 
+// SLOW(>=2s): the header's seed, then one load of the issue.
+test("by touch on a phone a press on the title's top edge opens the title, not the button above it @phone", async ({
+  browser,
+}) => {
+  test.skip(test.info().project.name !== "iphone", "the phone profile has the touch screen");
+  await phase(browser, seedHeader, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.key}`);
+    await expectHeaderDrawn(page);
+    const met = await issueHeader(page)
+      .getByRole("button", { exact: true, name: "Edit title" })
+      .evaluate((title) => {
+        const face = title.getBoundingClientRect();
+        const above = [...document.querySelectorAll("[data-issue-header] button")]
+          .map((button) => ({
+            box: button.getBoundingClientRect(),
+            name: button.getAttribute("aria-label") ?? button.textContent ?? "",
+            reach: Number.parseFloat(getComputedStyle(button, "::before").height),
+          }))
+          .filter(({ box }) => box.height > 0 && box.bottom <= face.top + 1);
+        return {
+          reaching: above.filter(
+            ({ box, reach }) => box.top + (box.height + reach) / 2 > face.top + 2
+          ).length,
+          taken: above
+            .filter(
+              ({ box }) =>
+                document.elementFromPoint(box.left + box.width / 2, face.top + 2) !== title
+            )
+            .map(({ name }) => name),
+        };
+      });
+    expect(met.reaching, "no button's press area reaches the title").toBeGreaterThan(1);
+    expect(met.taken, "a button above the title takes the press on it").toEqual([]);
+  });
+});
+
 function titleBlockEdge(shadow: string, lineColour: string): string[] {
   if (shadow === "none") return [];
   return shadow
