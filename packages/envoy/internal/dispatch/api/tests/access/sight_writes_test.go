@@ -28,7 +28,7 @@ type sightWrite struct {
 	body                        map[string]any
 	headers                     map[string]string
 	sent                        []string
-	pair, later                 bool
+	pair, later, again          bool
 	keep                        func(*httptest.ResponseRecorder)
 }
 
@@ -48,7 +48,7 @@ func (w *sightWalk) try(writer sightCaller, rule string, write sightWrite) *http
 	if write.keep != nil {
 		write.keep(response)
 	}
-	call := apitest.SightCall{Target: write.path + " (" + step + ")", Sent: append([]string{w.routed.visible.Key}, w.carried(writer, write)...), Body: write.body}
+	call := apitest.SightCall{Target: write.path + " (" + step + ")", Sent: append([]string{w.routed.visible.Key}, w.carried(write)...), Body: write.body}
 	if writer.seesHidden() {
 		w.judge.witness(route, writer.who, call, response)
 		if write.method != http.MethodGet {
@@ -85,14 +85,13 @@ func (w *sightWalk) try(writer sightCaller, rule string, write sightWrite) *http
 	return response
 }
 
-func (w *sightWalk) carried(writer sightCaller, write sightWrite) []string {
+func (w *sightWalk) carried(write sightWrite) []string {
 	w.t.Helper()
-	words := w.wordsOf(write.body)
-	earlier, agents := w.wrote[writer.who], w.f.HiddenAgents()
-	w.wrote[writer.who] = earlier + "\n" + words
-	return slices.DeleteFunc(slices.Clone(write.sent), func(value string) bool {
-		return !strings.Contains(write.path+"\n"+words, value) && (slices.Contains(agents, value) || !strings.Contains(earlier, value))
-	})
+	if write.again {
+		return write.sent
+	}
+	words := write.path + "\n" + w.wordsOf(write.body)
+	return slices.DeleteFunc(slices.Clone(write.sent), func(value string) bool { return !strings.Contains(words, value) })
 }
 
 func (w *sightWalk) wordsOf(body map[string]any) string {

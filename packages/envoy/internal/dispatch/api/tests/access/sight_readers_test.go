@@ -126,7 +126,6 @@ type sightWalk struct {
 	hearing              sync.Mutex
 	heard                map[string]bool
 	told                 map[string]*httptest.ResponseRecorder
-	wrote                map[string]string
 }
 
 func (w *sightWalk) admit() {

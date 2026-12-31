@@ -177,7 +177,8 @@ func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.Proj
 //   - a key that the reader has already, on the rows that sightEchoes names: the issue's key or the
 //     document's address that this very request held, in the words of its refusal, and the project,
 //     topic or agent that stands in the reader's own token, session, mark or question. What an
-//     earlier request of the same reader held passes nothing;
+//     earlier request of the same reader held passes nothing, but at the two steps that are marked
+//     again: a run stopped and a document renamed give the caller's own words back;
 //   - what is decided: testdata/sight_decided.tsv names a kind, a route and a field in each line,
 //     and sightDecisions what each kind lets through and where that was decided. Only a value of
 //     the kind passes, so a title, a text or an issue's key in the same field is a leak. A field
@@ -265,7 +266,7 @@ func holdSightWalkPart(t *testing.T) {
 	part, began := testPartOf(t, sightWalkParts, sightWalkTests()), time.Now()
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	planSightOnce(t, tour)
-	w := &sightWalk{t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}, wrote: map[string]string{}, heard: map[string]bool{}}
+	w := &sightWalk{t: t, tour: tour, routes: map[string]core.ApiRouteForTest{}, told: map[string]*httptest.ResponseRecorder{}, heard: map[string]bool{}}
 	t.Cleanup(func() { w.end(part) })
 	var seeds sightSeeds
 	f := testserver.SightFixtureOn(t, sightTourRig(tour), func(f *testserver.SightFixture) { seeds = plantSight(t, tour, f) })
