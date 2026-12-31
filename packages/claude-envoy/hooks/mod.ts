@@ -72,6 +72,8 @@ function isWatchedDoor(door: SessionAppendDoor): door is ModAppendDoor {
 
 const CONNECT_DELAYS_MS = [250, 500, 1_000, 2_000, 3_000, 4_000, 5_000, 5_000, 5_000, 5_000]
 
+const takesOut = (name: string): boolean => process.env["LEGION_CONTROL"] === name
+
 const AWAY_PROBE_MS = 5_000
 
 const STEP_SNAPSHOT_MS = 100
@@ -562,7 +564,8 @@ function createLink(): SessionLink {
     isSessionOver: async (sessionId) => {
       if (lastEnded === undefined || !endedSessions.has(sessionId)) return false
       const { followed, sessionId: left, waited } = lastEnded
-      await (sessionId === left ? waited : followed).promise
+      const isLeft = sessionId === left && !takesOut("waits-for-the-change")
+      await (isLeft || takesOut("waits-5-s-for-all") ? waited : followed).promise
       return sessionId !== currentSessionId
     },
   })
@@ -895,21 +898,27 @@ function createLink(): SessionLink {
     const lateAt = Date.now() + SESSION_ID_FOLLOW_MS
     const search = new AbortController()
     const isSearching = (): boolean => ended === lastEnded && !sessionOver.signal.aborted
-    if (isSearching()) {
-      void sleep(SESSION_ID_FOLLOW_MS, search.signal).then(() => ended.waited.resolve())
+    if (isSearching() && !takesOut("waits-for-the-answer")) {
+      const longest = takesOut("waits-12-s") ? 12_000 : SESSION_ID_FOLLOW_MS
+      void sleep(longest, search.signal).then(() => ended.waited.resolve())
     }
     let isCutOff = false
     while (host !== undefined && isSearching()) {
-      const isLate = Date.now() >= lateAt
+      const isLate = Date.now() >= lateAt && !takesOut("asks-as-often")
+      if (Date.now() >= lateAt && takesOut("asks-for-5-s")) break
+      if (Date.now() >= lateAt && takesOut("waits-for-the-answer")) ended.waited.resolve()
       const hasWaited = await sleep(isLate ? SESSION_ID_LATE_WAIT_MS : SESSION_ID_WAIT_MS)
-      if (isCutOff && !hasWaited && isSearching()) await nextEvent.promise
+      const isCut = isCutOff && !hasWaited && !takesOut("never-rests")
+      if (isCut && isSearching()) await nextEvent.promise
       isCutOff = !hasWaited
       let id: string | undefined
       try {
         id = await host.sessionId()
       } catch {}
+      if (id === undefined && takesOut("ends-at-an-error")) break
+      const isEntered = id === ended.sessionId && takesOut("never-enters-the-left")
       if (id === undefined || !isSearching()) continue
-      if (id !== currentSessionId) {
+      if (id !== currentSessionId && !isEntered) {
         enterSession(id)
         send({ kind: "session-id", sessionId: id })
       }
@@ -1141,7 +1150,8 @@ function createLink(): SessionLink {
     },
     appended,
     followSessionId,
-    sessionEnded(reason, sessionId) {
+    sessionEnded(reason, endedId) {
+      const sessionId = takesOut("takes-its-own-id") ? (currentSessionId ?? endedId) : endedId
       send({ kind: "session-end", reason })
       if (reason !== "clear" && reason !== "resume") sessionOver.abort()
       writer.sessionEnded()

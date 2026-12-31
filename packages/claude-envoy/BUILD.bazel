@@ -881,3 +881,168 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_late_asks_for_5_s_clear",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a message right after a /clear shows once.*comes after 6 seconds'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "asks-for-5-s"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_late_asks_for_5_s_resume",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a message right after a /resume shows once.*comes after 12 seconds'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "asks-for-5-s"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_late_ends_at_an_error",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a message right after a /resume shows once.*cannot be read once'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "ends-at-an-error"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_late_waits_5_s_for_all",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a message right after a /resume shows once.*comes after 8 seconds'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "waits-5-s-for-all"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_late_waits_for_the_change",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a message for the session that a /resume opens again.*stays the same'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "waits-for-the-change"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_late_waits_for_the_answer",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a message for the session that a /resume opens again.*never comes'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "waits-for-the-answer"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_late_asks_as_often",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'about once a second after the first 5 seconds'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "asks-as-often"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_late_never_rests",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a mod whose waits all end at once rests between'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "never-rests"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_late_takes_its_own_id",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a mod whose session changes twice before it could read'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "takes-its-own-id"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_late_never_enters_the_left",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a message for the session that a /resume opens again shows, where the mod had not read'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "never-enters-the-left"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_late_waits_12_s",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a message for the session that a /resume opens again shows after 5 seconds.*stays the same'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "waits-12-s"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
