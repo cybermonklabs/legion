@@ -1408,7 +1408,7 @@ out.
 
 A server process that runs `all` at the default pool sizes has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections, its `IndexBuildConnections` connections for the background index builds and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
 The HNSW freeze runs in `worker`, and uses one lease reservation and those direct work connections.
-Those direct connections and the background index builds' pool remain unscaled even in a budgeted test process, and the lease pool's test minimum is three.
+Those direct connections and the background index builds' pool remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
 Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` processes beside them.
 Four kinds of connection are outside `ConnectionsPerProcess` ([Connection budget](/legion/dispatch/server/database-limits/#connection-budget)).
 Two of them can last for minutes or hours, and are five connections at most across the deployment at the default `DISPATCH_MEANING_GRAPH_BUILD_CPUS`.
