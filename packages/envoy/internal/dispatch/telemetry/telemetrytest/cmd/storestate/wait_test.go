@@ -22,6 +22,7 @@ import (
 )
 
 func TestStorestateReturnsDDLTransportErrorBeforeAnotherProbe(t *testing.T) {
+	t.Parallel()
 	var requests atomic.Int64
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if requests.Add(1) != 1 {
@@ -51,6 +52,7 @@ func TestStorestateReturnsDDLTransportErrorBeforeAnotherProbe(t *testing.T) {
 }
 
 func TestStorestateStartsBackoffAfterFailedProbeReturns(t *testing.T) {
+	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var probes int
 		var failedAt time.Time
