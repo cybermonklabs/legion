@@ -514,7 +514,7 @@ func TestReadingARunAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
 			{http.MethodPut, runPath(run) + "/state", stopRun, http.StatusOK, 8},
 			{http.MethodGet, runPath(run) + "/events", nil, http.StatusOK, 2},
 			{http.MethodPost, apitest.CommandBarRuns, runInput(nil, run), http.StatusCreated, 4},
-			{http.MethodGet, questionPath(question) + "/stream", nil, http.StatusOK, 3},
+			{http.MethodGet, questionPath(question) + "/stream", nil, http.StatusOK, 1 + 2*len(answerOfTheVault())},
 			{http.MethodPut, questionPath(question) + "/cancellation", map[string]string{}, http.StatusOK, 4},
 			{http.MethodGet, "/api/v2/references?from=dispatch://interaction/" + question, nil, reader.graph, reader.graphStatements},
 		} {
