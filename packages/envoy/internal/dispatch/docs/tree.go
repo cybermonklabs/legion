@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/reearth/ygo/crdt"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
@@ -189,7 +190,7 @@ func sqlStateShaped(code string) bool {
 	return true
 }
 
-var ErrDocumentTooLarge = errors.New("document too large to store")
+var ErrDocumentTooLarge = errors.New(contracts.DocumentTooLarge)
 
 func IsTooLarge(err error) bool {
 	return errors.Is(err, ErrDocumentTooLarge) || errors.Is(err, pmdoc.ErrTooManyElements)

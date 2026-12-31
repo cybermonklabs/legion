@@ -4,6 +4,7 @@ import { truncateSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { DISPATCH_BLOCK_UNITS, DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
+import { slugReadOf } from "../../test/document-reads";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -46,6 +47,9 @@ function json(body: unknown, status = 200): Response {
     headers: { "Content-Type": "application/json" },
   });
 }
+
+const page = (items: readonly unknown[]) =>
+  json({ items, limit: 200, offset: 0, total: items.length });
 
 const UPLOAD_ROUTES: Readonly<Record<string, string>> = {
   issues: "POST /api/v2/issues/{key}/artifacts",
@@ -441,12 +445,11 @@ describe("sending pictures", () => {
       slug: "notes",
       name: "notes.md",
       kind: "doc",
-      versions: [],
     };
-    const server = dispatch((pathname) => {
-      if (pathname === "/api/v1/projects/CORE/artifacts/notes") return json(document);
-      if (pathname === "/api/v1/projects/CORE/artifacts") return json([document]);
-      return undefined;
+    const server = dispatch((pathname, init) => {
+      return pathname === "/api/v2/projects/CORE/artifacts" && init.method !== "POST"
+        ? page([document])
+        : undefined;
     });
 
     await run(
@@ -719,7 +722,7 @@ interface ImageArtifact {
   readonly name: string;
   readonly kind: "image";
   readonly versions: readonly {
-    readonly number: 1;
+    readonly number: number;
     readonly mime: string;
     readonly size: number;
   }[];
@@ -738,6 +741,36 @@ function image(id: string, name: string, size: number, mime = "image/png"): Imag
   };
 }
 
+function pictureAnswer(
+  url: RequestInfo | URL,
+  artifacts: readonly ImageArtifact[],
+  bytesOf: (id: string, version: number) => Uint8Array<ArrayBuffer> | undefined
+): Response | undefined {
+  const { pathname } = new URL(String(url));
+  const slug = slugReadOf(url)?.split("/").at(-1);
+  if (slug !== undefined) {
+    return page(
+      artifacts
+        .filter((artifact) => artifact.slug === slug)
+        .map(({ versions, ...artifact }) => ({
+          ...artifact,
+          latest_version: versions.length,
+          version_count: versions.length,
+        }))
+    );
+  }
+  const [, id = "", version] =
+    /^\/api\/v2\/artifacts\/([^/]+)\/versions(?:\/(\d+))?$/.exec(pathname) ?? [];
+  if (version === undefined) {
+    const artifact = artifacts.find((candidate) => candidate.id === id);
+    return artifact === undefined ? undefined : page(artifact.versions);
+  }
+  const served = bytesOf(id, Number(version));
+  return served === undefined
+    ? undefined
+    : new Response(served, { headers: { "Content-Type": "image/png" } });
+}
+
 function pictureServer(
   artifacts: readonly ImageArtifact[],
   bytes: Readonly<Record<string, Uint8Array<ArrayBuffer>>>,
@@ -746,17 +779,9 @@ function pictureServer(
   const requests: string[] = [];
   const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
     const { pathname } = new URL(String(url));
-    requests.push(pathname);
-    const answered = extra(pathname);
+    requests.push(slugReadOf(url) ?? pathname);
+    const answered = extra(pathname) ?? pictureAnswer(url, artifacts, (id) => bytes[id]);
     if (answered !== undefined) return answered;
-    const slug = pathname.match(/^\/api\/v1\/agents\/[^/]+\/artifacts\/([^/]+)$/)?.[1];
-    const artifact = artifacts.find((candidate) => candidate.slug === slug);
-    if (artifact !== undefined) return json(artifact);
-    const version = pathname.match(/^\/api\/v1\/artifacts\/([^/]+)\/versions\/1$/)?.[1];
-    const served = version === undefined ? undefined : bytes[version];
-    if (served !== undefined) {
-      return new Response(served, { headers: { "Content-Type": "image/png" } });
-    }
     throw new Error(`unexpected request: ${pathname}`);
   };
   return { requests, fetchImpl: fetchImpl as typeof fetch };
@@ -785,8 +810,9 @@ describe("reading pictures", () => {
     });
     expect(shownPictureAddresses([result.text])).toEqual([address]);
     expect(server.requests).toEqual([
-      `/api/v1/agents/${session}/artifacts/shot-png`,
-      "/api/v1/artifacts/pic-1/versions/1",
+      `agents/${session}/shot-png`,
+      "/api/v2/artifacts/pic-1/versions",
+      "/api/v2/artifacts/pic-1/versions/1",
     ]);
   });
 
@@ -803,9 +829,12 @@ describe("reading pictures", () => {
     expect(result.text).toBe(
       "big.png is 5,242,881 bytes, over the 3,750,000 bytes (5 MB of base64) a model is shown, so " +
         "dispatch doc-read cannot show this uploaded image/png picture (version 1). " +
-        "GET /api/v1/artifacts/pic-2/versions/1 serves its bytes."
+        "GET /api/v2/artifacts/pic-2/versions/1 serves its bytes."
     );
-    expect(server.requests).toEqual([`/api/v1/agents/${session}/artifacts/big-png`]);
+    expect(server.requests).toEqual([
+      `agents/${session}/big-png`,
+      "/api/v2/artifacts/pic-2/versions",
+    ]);
   });
 
   test("dispatch_doc_read names no issue or project beside a conversation's picture", async () => {
@@ -895,8 +924,8 @@ describe("reading pictures", () => {
         `- not shown: dispatch://agent/${session}/artifact/e-svg@v1 (e.svg is image/svg+xml, not a PNG, JPEG, GIF or WebP a model is shown)`,
       ].join("\n")
     );
-    expect(server.requests).not.toContain("/api/v1/artifacts/c/versions/1");
-    expect(server.requests).not.toContain("/api/v1/artifacts/d/versions/1");
+    expect(server.requests).not.toContain("/api/v2/artifacts/c/versions/1");
+    expect(server.requests).not.toContain("/api/v2/artifacts/d/versions/1");
   });
 
   test("dispatch_read with no pictures has no Pictures section and no images", async () => {
@@ -912,6 +941,13 @@ describe("reading pictures", () => {
   test("dispatch_read of a comment shows the issue picture its body pins, at that version, before the graph", async () => {
     const comment = "0b6e0f4e-4e2c-4d55-9a7e-0e9b3a4c1d22";
     const bytes = png(32);
+    const chart = {
+      ...image("chart-1", "chart.png", 99),
+      versions: [
+        { number: 1, mime: "image/png", size: 99 },
+        { number: 2, mime: "image/png", size: 32 },
+      ],
+    };
     const requests: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
@@ -929,23 +965,10 @@ describe("reading pictures", () => {
           replies: [],
         });
       }
-      if (pathname === "/api/v1/issues/DSP-42/artifacts/chart-png") {
-        return json({
-          id: "chart-1",
-          issue_key: "DSP-42",
-          project: "DSP",
-          slug: "chart-png",
-          name: "chart.png",
-          kind: "image",
-          versions: [
-            { number: 1, mime: "image/png", size: 99 },
-            { number: 2, mime: "image/png", size: 32 },
-          ],
-        });
-      }
-      if (pathname === "/api/v1/artifacts/chart-1/versions/2") {
-        return new Response(bytes, { headers: { "Content-Type": "image/png" } });
-      }
+      const picture = pictureAnswer(url, [chart], (_, version) =>
+        version === 2 ? bytes : undefined
+      );
+      if (picture !== undefined) return picture;
       if (pathname === "/api/v1/references") return json({ code: "NOT_FOUND", error: "no" }, 404);
       throw new Error(`unexpected request: ${pathname}`);
     };
@@ -960,7 +983,7 @@ describe("reading pictures", () => {
     expect(result.text).toContain(
       "Pictures:\n- image 1: dispatch://DSP-42/artifact/chart-png@v2 (chart.png, image/png, 32 bytes)\nReferenced by:"
     );
-    expect(requests).toContain("/api/v1/artifacts/chart-1/versions/2");
+    expect(requests).toContain("/api/v2/artifacts/chart-1/versions/2");
   });
 
   test("dispatch_read of a comment thread dates an edited body's picture at the edit", async () => {
@@ -975,6 +998,7 @@ describe("reading pictures", () => {
       created_at: `2026-10-04T10:0${n}:00Z`,
       ...fields,
     });
+    const pictures = [0, 1, 2, 3, 4, 5, 6, 7, 8].map((n) => image(`pic-${n}`, `c${n}.png`, 16));
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
       if (pathname === `/api/v1/comments/${id(0)}`) {
@@ -983,21 +1007,8 @@ describe("reading pictures", () => {
           replies: [1, 2, 3, 4, 5, 6, 7, 8].map((n) => post(n)),
         });
       }
-      const named = /^\/api\/v1\/issues\/DSP-42\/artifacts\/c(\d)-png$/.exec(pathname);
-      if (named !== null) {
-        return json({
-          id: `pic-${named[1]}`,
-          issue_key: "DSP-42",
-          project: "DSP",
-          slug: `c${named[1]}-png`,
-          name: `c${named[1]}.png`,
-          kind: "image",
-          versions: [{ number: 1, mime: "image/png", size: 16 }],
-        });
-      }
-      if (/^\/api\/v1\/artifacts\/pic-\d\/versions\/1$/.test(pathname)) {
-        return new Response(png(16), { headers: { "Content-Type": "image/png" } });
-      }
+      const picture = pictureAnswer(url, pictures, () => png(16));
+      if (picture !== undefined) return picture;
       if (pathname === "/api/v1/references") return json({ code: "NOT_FOUND", error: "no" }, 404);
       throw new Error(`unexpected request: ${pathname}`);
     };
@@ -1044,6 +1055,7 @@ describe("reading pictures", () => {
       event(7, "message.answered", { body: shows(7) }),
     ];
     const bytes = png(16);
+    const pictures = [1, 2, 3, 4, 5, 6, 7].map((n) => image(`p${n}-png`, `p${n}.png`, bytes.length));
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
       if (pathname === "/api/v1/issues/DSP-41") {
@@ -1058,21 +1070,8 @@ describe("reading pictures", () => {
         });
       }
       if (pathname === "/api/v1/issues/DSP-41/events") return json(events);
-      const slug = pathname.match(/^\/api\/v1\/issues\/DSP-41\/artifacts\/(p\d-png)$/)?.[1];
-      if (slug !== undefined) {
-        return json({
-          id: slug,
-          issue_key: "DSP-41",
-          project: "DSP",
-          slug,
-          name: slug.replace("-png", ".png"),
-          kind: "image",
-          versions: [{ number: 1, mime: "image/png", size: bytes.length }],
-        });
-      }
-      if (/^\/api\/v1\/artifacts\/p\d-png\/versions\/1$/.test(pathname)) {
-        return new Response(bytes, { headers: { "Content-Type": "image/png" } });
-      }
+      const picture = pictureAnswer(url, pictures, () => bytes);
+      if (picture !== undefined) return picture;
       throw new Error(`unexpected request: ${pathname}`);
     };
 
@@ -1126,6 +1125,9 @@ describe("reading pictures", () => {
       ...deletion,
     });
     const bytes = png(16);
+    const pictures = ["kept-comment", "kept-message"].map((name) =>
+      image(`${name}-png`, `${name}.png`, bytes.length)
+    );
     const requests: string[] = [];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const { pathname } = new URL(String(url));
@@ -1148,21 +1150,8 @@ describe("reading pictures", () => {
       if (pathname === `/api/v1/issues/DSP-41/messages/${id(4)}`) {
         return json({ message: deleted(4), replies: [] });
       }
-      const slug = pathname.match(/^\/api\/v1\/issues\/DSP-41\/artifacts\/([a-z-]+-png)$/)?.[1];
-      if (slug !== undefined) {
-        return json({
-          id: slug,
-          issue_key: "DSP-41",
-          project: "DSP",
-          slug,
-          name: slug.replace("-png", ".png"),
-          kind: "image",
-          versions: [{ number: 1, mime: "image/png", size: bytes.length }],
-        });
-      }
-      if (/^\/api\/v1\/artifacts\/[a-z-]+-png\/versions\/1$/.test(pathname)) {
-        return new Response(bytes, { headers: { "Content-Type": "image/png" } });
-      }
+      const picture = pictureAnswer(url, pictures, () => bytes);
+      if (picture !== undefined) return picture;
       throw new Error(`unexpected request: ${pathname}`);
     };
 
@@ -1183,11 +1172,11 @@ describe("reading pictures", () => {
     expect(result.images).toHaveLength(2);
     expect(requests).toContain(`/api/v1/comments/${id(3)}`);
     expect(requests).toContain(`/api/v1/issues/DSP-41/messages/${id(4)}`);
-    expect(requests.filter((pathname) => pathname.includes("/artifacts")).sort()).toEqual([
-      "/api/v1/artifacts/kept-comment-png/versions/1",
-      "/api/v1/artifacts/kept-message-png/versions/1",
-      "/api/v1/issues/DSP-41/artifacts/kept-comment-png",
-      "/api/v1/issues/DSP-41/artifacts/kept-message-png",
+    expect(requests.filter((request) => request.includes("kept-")).sort()).toEqual([
+      "/api/v2/artifacts/kept-comment-png/versions",
+      "/api/v2/artifacts/kept-comment-png/versions/1",
+      "/api/v2/artifacts/kept-message-png/versions",
+      "/api/v2/artifacts/kept-message-png/versions/1",
     ]);
   });
 
@@ -1233,6 +1222,7 @@ describe("reading pictures", () => {
         payload: { body: `Number ${n}:\n\n![p${n}.png](${address(n)})` },
       }));
       const bytes = png(size);
+      const pictures = events.map((_, n) => image(`p${n}-png`, `p${n}.png`, size));
       const fetched: string[] = [];
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const { pathname } = new URL(String(url));
@@ -1267,22 +1257,11 @@ describe("reading pictures", () => {
         if (pathname === "/api/v1/issues/DSP-41/references" || pathname === "/api/v1/references") {
           return json({ code: "NOT_FOUND", error: "missing" }, 404);
         }
-        const slug = pathname.match(/^\/api\/v1\/issues\/DSP-41\/artifacts\/(p\d-png)$/)?.[1];
-        if (slug !== undefined) {
-          return json({
-            id: slug,
-            issue_key: "DSP-41",
-            project: "DSP",
-            slug,
-            name: slug.replace("-png", ".png"),
-            kind: "image",
-            versions: [{ number: 1, mime: "image/png", size }],
-          });
-        }
-        if (/^\/api\/v1\/artifacts\/p\d-png\/versions\/1$/.test(pathname)) {
+        const picture = pictureAnswer(url, pictures, () => {
           fetched.push(pathname);
-          return new Response(bytes, { headers: { "Content-Type": "image/png" } });
-        }
+          return bytes;
+        });
+        if (picture !== undefined) return picture;
         throw new Error(`unexpected request: ${pathname}`);
       };
 
