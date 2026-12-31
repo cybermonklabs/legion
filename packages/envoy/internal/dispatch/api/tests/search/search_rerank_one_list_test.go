@@ -20,7 +20,8 @@ import (
 // TestARerankedSearchKeepsTheCountsAndPagesOfTheOneKeywordList reads the pages of one search with the
 // reranker off and on, with DISPATCH_SEARCH_KEYWORD_LIST=one, for a person who reads every project and
 // for a restricted member with each value of DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED. The search has
-// 120 matches of one kind: the one list holds them all, a list for each kind holds 100. With the
+// 120 matches of one kind: the one list of the person who reads every project holds them all, and the
+// lists of the restricted member hold 100 of a kind. With the
 // reranker, the first 50 hits come in its order and the others in their own, no page repeats a hit, and
 // each page has the numbers of the page without it.
 //
@@ -52,7 +53,7 @@ func TestARerankedSearchKeepsTheCountsAndPagesOfTheOneKeywordList(t *testing.T) 
 		reachable       int
 	}{
 		{settingFullReader, false, true, matches},
-		{settingRestrictedReader, true, true, matches},
+		{settingRestrictedReader, true, true, 100},
 		{settingRestrictedReader, false, false, 100},
 	} {
 		read := func(reranking core.SearchReranking) (ids, numbers []string) {
