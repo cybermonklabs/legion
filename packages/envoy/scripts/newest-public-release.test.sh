@@ -26,6 +26,27 @@ export AIRLOCK_FIXTURE="$work/airlock"
 
 cat >"$work/bin/gh" <<'SH'
 #!/usr/bin/env bash
+if [[ $# -eq 4 && "$1 $3" == 'api --jq' && $2 == "repos/${RELEASE_REPOSITORY:-cybermonklabs/legion}/releases/tags/"* ]]; then
+  cat >/dev/null
+  tag=${2##*/}
+  printf 'rest %s\n' "$tag" >>"$GH_CALLS"
+  if [[ ${GH_REFUSE:-} == forbidden-rest ]]; then
+    echo '{"message":"Resource not accessible by integration","status":"403"}'
+    echo 'gh: Resource not accessible by integration (HTTP 403)' >&2
+    exit 1
+  fi
+  case $(awk -v tag="$tag" '$1 == tag { print $2 }' "$RELEASES") in
+    public | draft-over-public) release='{"draft":false,"prerelease":false}' ;;
+    prerelease | draft-over-prerelease) release='{"draft":false,"prerelease":true}' ;;
+    *)
+      echo '{"message":"Not Found","status":"404"}'
+      echo 'gh: Not Found (HTTP 404)' >&2
+      exit 1
+      ;;
+  esac
+  jq -r "$4" <<<"$release"
+  exit
+fi
 if [[ "${1-} ${2-}" != 'api graphql' ]]; then
   printf 'not a GraphQL request: %s\n' "$*" >&2
   exit 2
@@ -76,7 +97,11 @@ if [[ $refusal == *@* ]]; then
   refusal=${refusal%@*}
 fi
 case $refusal in
-  '') ;;
+  '' | forbidden-rest) ;;
+  wrong-shape)
+    echo '{"data":{"viewer":{"login":"release"}}}'
+    exit 0
+    ;;
   rate-limited)
     echo '{"data":null,"errors":[{"type":"RATE_LIMITED","message":"API rate limit already exceeded for installation ID 1."}]}'
     echo 'gh: API rate limit already exceeded for installation ID 1.' >&2
@@ -119,7 +144,7 @@ answer=$(jq -Rnc '
   | {data: {repository: ($rows | map(select(.state != "omitted") | {key: .alias, value: (
       if .state == "public" then {isDraft: false, isPrerelease: false}
       elif .state == "prerelease" then {isDraft: false, isPrerelease: true}
-      elif .state == "draft" then {isDraft: true, isPrerelease: false}
+      elif .state | IN("draft", "draft-over-public", "draft-over-prerelease") then {isDraft: true, isPrerelease: false}
       elif .state == "invalid" then {isDraft: "unknown", isPrerelease: false}
       elif .state | IN("none", "unreadable", "not-found-error", "404-message") then null
       else error("unknown release state \(.state) of \(.tag)") end)}) | from_entries)}}
@@ -408,7 +433,45 @@ EOF
 walk legion-envoy-v60.0.0 legion-envoy-v59.0.0 legion-envoy-v58.0.0
 expect 'no public release: prints nothing and succeeds' "$status $out" '0 '
 expect 'no public release: says nothing' "$(cat "$work/stderr")" ''
-expect 'no public release: one request' "$(cat "$GH_CALLS")" 'graphql legion-envoy-v60.0.0 legion-envoy-v59.0.0 legion-envoy-v58.0.0'
+expect 'no public release: one request, then the draft tag alone by tag' "$(cat "$GH_CALLS")" \
+  'graphql legion-envoy-v60.0.0 legion-envoy-v59.0.0 legion-envoy-v58.0.0'$'\n''rest legion-envoy-v59.0.0'
+
+releases <<'EOF'
+legion-envoy-v60.0.0 draft-over-public
+legion-envoy-v57.0.0 public
+EOF
+walk legion-envoy-v60.0.0 legion-envoy-v57.0.0
+expect 'a draft beside a published release: the published release is the answer' "$status $out" '0 legion-envoy-v60.0.0'
+expect 'a draft beside a published release: asks for that tag alone by tag' "$(cat "$GH_CALLS")" \
+  'graphql legion-envoy-v60.0.0 legion-envoy-v57.0.0'$'\n''rest legion-envoy-v60.0.0'
+releases <<'EOF'
+legion-envoy-v60.0.0 draft-over-prerelease
+legion-envoy-v57.0.0 public
+EOF
+walk legion-envoy-v60.0.0 legion-envoy-v57.0.0
+expect 'a draft beside a prerelease: passed over' "$status $out" '0 legion-envoy-v57.0.0'
+releases <<'EOF'
+legion-envoy-v60.0.0 draft
+legion-envoy-v57.0.0 public
+EOF
+GH_REFUSE=forbidden-rest walk legion-envoy-v60.0.0 legion-envoy-v57.0.0
+expect 'a refused request for a draft tag: fails, printing nothing' "$status $out" '1 '
+expect "a refused request for a draft tag: names the tag and gives gh's words" "$(cat "$work/stderr")" \
+  'newest-public-release: could not read the release of legion-envoy-v60.0.0:'$'\n''gh: Resource not accessible by integration (HTTP 403)'
+
+mkdir "$work/no-jq"
+ln -s "$(type -P git)" "$work/no-jq/git"
+ln -s "$work/bin/gh" "$work/no-jq/gh"
+printf '%s\n' legion-envoy-v57.0.0 >"$work/tags"
+: >"$GH_CALLS"
+run env PATH="$work/no-jq" "$BASH" "$repo/packages/envoy/scripts/newest-public-release.sh" <"$work/tags"
+expect 'no jq: fails, printing nothing' "$status $out" '1 '
+expect 'no jq: names jq' "$(cat "$work/stderr")" \
+  'newest-public-release: the command jq is necessary. Install it and run this script again.'
+expect 'no jq: asks nothing' "$(cat "$GH_CALLS")" ''
+run env PATH="$work/no-jq" "$BASH" "$repo/packages/envoy/scripts/build-dispatch-build.sh" --previous-release --resolve
+expect 'previous build without jq: fails, naming jq' "$status $(cat "$work/stderr")" \
+  '1 build-dispatch-build: the command jq is necessary. Install it and run this script again.'
 
 : >"$GH_CALLS"
 run bash "$repo/packages/envoy/scripts/newest-public-release.sh" </dev/null
@@ -433,7 +496,6 @@ for ((minor = 119; minor >= 20; minor--)); do first+=" legion-envoy-v60.$minor.0
 for ((minor = 19; minor >= 0; minor--)); do second+=" legion-envoy-v60.$minor.0"; done
 second+=' legion-envoy-v57.0.0'
 {
-  for ((minor = 119; minor >= 0; minor -= 3)); do printf 'legion-envoy-v60.%s.0 draft\n' "$minor"; done
   for ((minor = 118; minor >= 0; minor -= 3)); do printf 'legion-envoy-v60.%s.0 prerelease\n' "$minor"; done
   printf 'legion-envoy-v57.0.0 public\n'
 } | releases
@@ -460,6 +522,11 @@ bad-gateway|gh: HTTP 502
 no-repository|gh: Could not resolve to a Repository with the name 'cybermonklabs/legion'.
 unreachable|error connecting to api.github.com
 EOF
+
+GH_REFUSE=wrong-shape walk legion-envoy-v60.0.0 legion-envoy-v57.0.0
+expect 'an answer to other questions: fails, printing nothing' "$status $out" '1 '
+expect 'an answer to other questions: says why' "$(cat "$work/stderr")" \
+  'newest-public-release: could not read the release of legion-envoy-v60.0.0:'$'\n''The answer from GitHub does not answer these release lookups.'
 
 for state in unreadable not-found-error 404-message invalid omitted; do
   case $state in
@@ -505,7 +572,8 @@ EOF
 walk legion-envoy-v60.0.0 legion-envoy-v59.0.0 'legion-envoy-v66.0.0#x' legion-envoy-v57.0.0
 expect 'malformed tag the walk reaches: fails, printing nothing' "$status $out" '1 '
 expect 'malformed tag the walk reaches: names it' "$(cat "$work/stderr")" 'newest-public-release: malformed release tag: legion-envoy-v66.0.0#x'
-expect 'malformed tag the walk reaches: no request names it or a tag after it' "$(cat "$GH_CALLS")" 'graphql legion-envoy-v60.0.0 legion-envoy-v59.0.0'
+expect 'malformed tag the walk reaches: no request names it or a tag after it' "$(cat "$GH_CALLS")" \
+  'graphql legion-envoy-v60.0.0 legion-envoy-v59.0.0'$'\n''rest legion-envoy-v59.0.0'
 
 releases </dev/null
 export GH_REFUSE=forbidden
