@@ -3,9 +3,12 @@
 package access_test
 
 import (
+	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"slices"
 	"strings"
 	"testing"
@@ -30,6 +33,8 @@ var _ = map[string][]string{
 	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
 	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
 }
+
+var sightEchoedProject = []string{"GET /api/v1/near-copy-checks", "GET /api/v2/related-check-stats"}
 
 var sightBlindExempt = map[string]string{
 	"GET /api/v1/credential-requests":                          "a credential request names a machine and the person asked, never a project's row",
@@ -193,8 +198,9 @@ func holdSightWalkPart(t *testing.T) {
 	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 	var seenChild, reportIssue string
 	var seenHub apitest.ProjectFixture
+	var routed sightRouted
 	f := testserver.SightFixtureOn(t, sightTourRig(tour), func(f *testserver.SightFixture) {
-		seenHub = plantSightRound2(t, tour, f)
+		seenHub, routed = plantSightRound2(t, tour, f)
 		seedHiddenReads(t, tour, f)
 		seenChild = apitest.CreatedIssue(t, "file SEEN's child of HIDDEN's issue", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
 			map[string]any{"project": apitest.SightSeen, "title": "Cross-project child", "parent": f.Hidden.Issue, "force": true})).Key
@@ -214,10 +220,13 @@ func holdSightWalkPart(t *testing.T) {
 		t.Fatalf("search HIDDEN's work as %s: %d %s", apitest.SightControl, searched.Code, searched.Body.String())
 	}
 	testserver.AwaitBackgroundWrites(t, f.Rig.Served)
+	embedSightMeaning(t, tour)
 	markers := append(f.HiddenMarkers(), "Hidden work")
 	planted := f.PlantedWords()
 	printSightPlanted(f)
+	openSightWindow(tour)
 	routes := testserver.ServedRoutes(f.Rig.Served)
+	printSightAsOf(routes)
 	mounted := len(api.ServerRouteIndexForTest(f.Rig.Served)) + len(api.ServerRouteIndexV2ForTest(f.Rig.Served))
 	names := make([]string, len(routes))
 	for at, route := range routes {
@@ -277,8 +286,9 @@ func holdSightWalkPart(t *testing.T) {
 	workflowReads := 0
 	checkLeaks := func(route core.ApiRouteForTest, call apitest.SightCall, login string, response *httptest.ResponseRecorder) {
 		name := route.Method + " " + route.Pattern
-		printSightFinds(login, route, call, planted, markers, response.Body.String())
-		for _, field := range apitest.LeakedFields(response.Body.String(), markers, call) {
+		body := pastSentProject(t, name, call, response)
+		printSightFinds(login, route, call, planted, markers, body)
+		for _, field := range apitest.LeakedFields(body, markers, call) {
 			if !slices.Contains(sightKnownLeaks[name], field) {
 				t.Errorf("%s (%s) at %s as %s: field %q names HIDDEN, and sightKnownLeaks does not list it: %d %.600s", name,
 					route.Sight, call.Target, login, field, response.Code, response.Body.String())
@@ -289,7 +299,13 @@ func holdSightWalkPart(t *testing.T) {
 	waiting.Issue = f.SeenWaiting
 	child := f.Seen
 	child.Issue = seenChild
+	visible := append([]apitest.ProjectFixture{f.Seen, waiting, child, seenHub}, f.SeenMore...)
 	// Each part walks the rows dealt to it in the order the server lists them.
+	asOutsider := func(route core.ApiRouteForTest) func(apitest.SightCall) *httptest.ResponseRecorder {
+		return func(call apitest.SightCall) *httptest.ResponseRecorder {
+			return f.Serve(route, call, apitest.SightOutsider)
+		}
+	}
 	for _, route := range routes {
 		name := route.Method + " " + route.Pattern
 		if !mine[name] {
@@ -301,6 +317,7 @@ func holdSightWalkPart(t *testing.T) {
 		}
 		walked++
 		read := route.Method == http.MethodGet
+		var sightings sightSightings
 		for _, call := range f.Calls(route, f.Hidden) {
 			for _, login := range []string{apitest.SightRestricted, apitest.SightOutsider} {
 				if answersEveryBrowserItsRule(route) {
@@ -337,9 +354,15 @@ func holdSightWalkPart(t *testing.T) {
 					unheld[name] = true
 					t.Logf("WALKED %s as %s at %s: %d", name, login, call.Target, response.Code)
 					checkLeaks(route, call, login, response)
+					if read {
+						sightings.hear("outsider", asOutsider(route), f, route, call, response)
+					}
 					continue
 				}
 				checkLeaks(route, call, login, response)
+				if read && !refused && login == apitest.SightOutsider {
+					sightings.hear("outsider", asOutsider(route), f, route, call, response)
+				}
 				switch {
 				case !refused, call.Short:
 				case route.Sight == core.SightProjectSettingsForTest && login == apitest.SightRestricted:
@@ -391,17 +414,16 @@ func holdSightWalkPart(t *testing.T) {
 			}
 		}
 		seen := false
-		var sightings sightSightings
 		_, needsBearer := f.WalkReadAs[name]
 		emptyCalls := f.Calls(route, f.Empty)
 		for i, call := range f.Calls(route, f.Hidden) {
 			response := f.ServeReadControl(t, route, call)
-			sightings.add(planted, call, response)
+			sightings.add(planted, markers, call, response)
 			if needsBearer {
 				seen = seen || response.Code == http.StatusOK
 				continue
 			}
-			held := apitest.HeldMarkers(markers, call, response.Body.String())
+			held := apitest.HeldMarkers(markers, call, pastSentProject(t, name, call, response))
 			switch route.Sight {
 			case core.SightOwnForTest, core.SightDeploymentForTest:
 				if len(held) > 0 {
@@ -446,7 +468,7 @@ func holdSightWalkPart(t *testing.T) {
 			t.Errorf("%s (%s) is blind: the control read did not answer for HIDDEN", name, route.Sight)
 		}
 		served := map[string]bool{}
-		for _, of := range []apitest.ProjectFixture{f.Seen, waiting, child, seenHub} {
+		for _, of := range visible {
 			for _, call := range f.Calls(route, of) {
 				if served[call.Target] {
 					continue
@@ -455,11 +477,24 @@ func holdSightWalkPart(t *testing.T) {
 				for _, login := range []string{apitest.SightRestricted, apitest.SightOutsider} {
 					checkLeaks(route, call, login, f.Serve(route, call, login))
 				}
-				sightings.add(planted, call, f.Serve(route, call, apitest.SightControl))
+				sightings.add(planted, markers, call, f.Serve(route, call, apitest.SightControl))
 			}
 		}
-		sightings.print(route)
+		sightings.print("", route)
+		walkSightAgent(t, f, route, visible, planted, markers, &sightings, checkLeaks)
 	}
+	if mine["GET /api/v2/projects/{key}/legion/board"] {
+		walkSightTelemetry(t, f, tour)
+	}
+	if part == 0 {
+		byName := map[string]core.ApiRouteForTest{}
+		for at, route := range routes {
+			byName[names[at]] = route
+		}
+		repeatSightWrites(t, f, byName, seenHub, markers)
+		(&sightWriteWalk{t: t, f: f, tour: tour, routed: routed, routes: byName, planted: planted, markers: markers, checkLeaks: checkLeaks, told: map[string][]string{}}).walk()
+	}
+	printSightWrites(f, routes, mine)
 	for name, here := range reportsHere {
 		if _, unwalked := reportPaths[name]; here && unwalked {
 			t.Errorf("part %d of %d missed the report row %s dealt to it", part+1, sightWalkParts, name)
@@ -480,4 +515,30 @@ func holdSightWalkPart(t *testing.T) {
 		part+1, sightWalkParts, reportReads)
 	t.Logf("part %d of %d walked %d rows, left out %d test hooks of the %d dealt to it; %d blind; %d held by no statement yet, whose answer to a full member may name HIDDEN",
 		part+1, sightWalkParts, walked, hooks, len(dealt[part]), blind, len(unheld))
+}
+
+func pastSentProject(t *testing.T, name string, call apitest.SightCall, response *httptest.ResponseRecorder) string {
+	t.Helper()
+	body := response.Body.String()
+	if !slices.Contains(sightEchoedProject, name) || response.Code != http.StatusOK {
+		return body
+	}
+	target, err := url.Parse(call.Target)
+	if err != nil {
+		t.Fatalf("parse %s: %v", call.Target, err)
+	}
+	fields := apitest.DecodeBody[map[string]any](t, response)
+	project := fields["project"]
+	if single, held := project.(string); held {
+		project = []any{single}
+	}
+	if fmt.Sprint(project) != fmt.Sprint(target.Query()["project"]) {
+		return body
+	}
+	delete(fields, "project")
+	rest, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("write the rest of %s: %v", body, err)
+	}
+	return string(rest)
 }

@@ -25,6 +25,8 @@ These are the builds with source change `993265ea`, first released as `legion-en
 Such a build stays excluded there until its own deployment release record links an independent check, at its actual source, that it finds each named issue before it locks it: a task write's path issue, a task take's `team_issue` and an issue update's `folded_into`.
 A missing or incomplete record allows no such build, also after the first repaired release.
 Where no release with #6846 serves, this rule forbids none of these builds.
+Do not deploy a release from `legion-envoy-v64.7.0` on that lacks `pmdoc.AsServed`, `legion-envoy-v65.5.0` and each release before it included, and do not roll back to one on a database that `20261229064000_graph_supertags_linked_images` has raised.
+Such a build creates an element from the store's number alone, and the store holds at 26 the elements that builds with `pmdoc.AsServed` hold back until block schema 27, so it would write what they do not.
 A build whose keyed layer lets an unresolved caller reach the handler can run a write without recording its key, so retrying a lost answer can write twice.
 A priority change of an existing issue must take the deployment's dependency lock as well as its owner lock, because another writer can change the dependency graph while the priority write decides.
 
@@ -271,10 +273,16 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **Stored documents: the block schema.**
 
-  - Stage a new element for reading before creation, so a build still serving beside its writer can preserve it.
+  - Stage a new element for reading before creation, so a build still serving beside its writer can preserve it: what a release reads anew, the next release creates.
     The manifest's `since`, `creatable_since` and, for issue-tree needs, `issue_tree_creatable_since` define that boundary.
-    Keep `attests`, `workspace` and issue-tree needs staged until the consuming daemon reads each; defer still-staged creation past an unrelated schema raise so that raise alone cannot enable the writer.
+    A build creates an element from the later of the store's number and the one in its own `pmdoc/schema/blocks.json` (`pmdoc.Install`), so each build holds back what it may not create yet, and a store can put a creation off but not bring it forward.
+    A test seeds a staged element through the test hook `PUT /api/v1/artifacts/_test/create-staged` or `DISPATCH_TEST_CREATE_STAGED=1`, which only a test build has.
+    Keep `attests`, `workspace` and issue-tree needs staged until the consuming daemon reads each; defer still-staged creation in `blocks.json` past an unrelated schema raise so that raise alone cannot enable the writer.
     In particular, creating `workspace` before every consuming daemon uses it would let an older daemon put the task in a working copy it chose itself.
+
+  - A migration raises the store's `version` and moves no `creatable_since` or `issue_tree_creatable_since` to stage an element.
+    A server of the release before serves those numbers at its own version, and it closes every open document connection where what it serves changes, so a moved number cuts off whoever types while `envoy-dispatch migrate` runs.
+    `TestThisTreesMigrationsLeaveThePreviousReleasesDocumentConnectionsOpen` runs the previous release with an open document beside this build's migrations.
 
   - If the newest block-schema migration is `20261222142100`, its down file and deletion of its `schema_migrations` row run in one transaction to restore schema 21 without deleting nodes or tuples.
     Do not use that procedure after `20261224021908`: its `component` and `conclusion` remain at version 23, which the schema reader takes as the maximum.
@@ -330,8 +338,9 @@ The [deployment inputs](https://github.com/cybermonklabs/legion/blob/main/packag
 
 - **NATS.**
   Retire a stream subject only after no deployed build needs it; reconciliation cannot decide when callers are gone, so it keeps a deployed subject that its own list lacks, unless the subject captures role lanes or overlaps one of its own.
-  A configuration change of the delivery or job durable needs a new `consumerConfigGeneration`, so an older intake that finds the durable at a takeover preserves the newer configuration instead of reverting it.
+  A configuration change of the delivery durable needs a new `consumerConfigGeneration`, so an older intake that finds the durable at a takeover preserves the newer configuration instead of reverting it.
   The Legion state intake's durable carries no generation, so there an older intake does revert it; the CI intake's three durables carry none either, and no takeover changes them.
+  Remove a durable that this build no longer binds only while no process holds it, as the delivery reconcile does for `delivery-jobs`: an older process that serves during a roll or after a rollback makes it again.
   A takeover of a push durable must use a fresh deliver subject, even when keeping the durable, because the old NATS client's reconnect can resubscribe to its former subject.
   An intake's nominal takeover window is not a bound on a PostgreSQL stall, because takeover must execute database statements.
   Keep `IntakeWriteDeadline`: nats.go writes while holding the connection mutex that `Client.Close` needs, so a write to a frozen link can hang shutdown.

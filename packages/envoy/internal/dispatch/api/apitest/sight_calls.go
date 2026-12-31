@@ -96,10 +96,16 @@ func HeldMarkers(markers []string, call SightCall, body string) []string {
 			body = strings.ReplaceAll(body, sent, "")
 		}
 	}
+	longestMarker := slices.Clone(markers)
+	slices.SortStableFunc(longestMarker, func(a, b string) int { return len(b) - len(a) })
 	var held []string
-	for _, marker := range markers {
-		if strings.Contains(body, marker) {
-			held = append(held, marker)
+	for _, marker := range longestMarker {
+		if !strings.Contains(body, marker) {
+			continue
+		}
+		held = append(held, marker)
+		if strings.HasPrefix(marker, "planted") {
+			body = strings.ReplaceAll(body, marker, "")
 		}
 	}
 	return held

@@ -4,13 +4,16 @@ package testserver
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"reflect"
 	"slices"
 	"strings"
+	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
@@ -33,7 +36,18 @@ func (f *SightFixture) roundTwoCalls(route core.ApiRouteForTest, of apitest.Proj
 			calls = append(calls, call)
 		}
 	}
-	base := f.pathCall(route, of)
+	plain := f.pathCall(route, of)
+	if route.Query == nil {
+		for _, key := range SightQueryKeys(route) {
+			if value, takes := f.sightQueryValue(key, of); takes {
+				call := plain
+				call.Target += "?" + url.Values{key: {value}}.Encode()
+				call.Sent = append(slices.Clone(plain.Sent), value)
+				add(call)
+			}
+		}
+	}
+	base := plain
 	if drive, driven := f.driveCall(route, of); driven {
 		add(drive)
 		base = drive
@@ -55,6 +69,19 @@ func (f *SightFixture) roundTwoCalls(route core.ApiRouteForTest, of apitest.Proj
 	}
 	if of != f.Hidden {
 		return calls
+	}
+	for _, session := range f.PlantedIDs["session"] {
+		renamed := strings.NewReplacer(f.HiddenSession, session)
+		for _, call := range append([]apitest.SightCall{plain, base}, calls...) {
+			if !strings.Contains(call.Target, f.HiddenSession) {
+				continue
+			}
+			call.Target, call.Held, call.Sent = renamed.Replace(call.Target), renamed.Replace(call.Held), slices.Clone(call.Sent)
+			for at, sent := range call.Sent {
+				call.Sent[at] = renamed.Replace(sent)
+			}
+			add(call)
+		}
 	}
 	for _, kind := range []string{"issue", "ask", "comment", "message", "artifact"} {
 		for _, id := range f.PlantedIDs[kind] {
@@ -176,7 +203,7 @@ func (f *SightFixture) driveValue(name string, of apitest.ProjectFixture) (strin
 			return f.HiddenHandoff, f.HiddenHandoff != ""
 		}
 		return sightNobodysID, true
-	case "nearCopy", "broadcast", "priority", "definition", "fileSlug":
+	case "nearCopy", "broadcast", "priority", "definition", "fileSlug", "goingRun":
 		if hidden {
 			value, held := f.DriveValues[name]
 			return value, held
@@ -194,20 +221,17 @@ func (f *SightFixture) walkedAt() time.Time {
 }
 
 func (f *SightFixture) addedQueries(route core.ApiRouteForTest) []string {
-	if route.Query == nil {
-		return nil
-	}
 	var queries []string
-	for _, key := range DeclaredQueryKeys(route) {
+	for _, key := range SightQueryKeys(route) {
 		switch key {
 		case "as_of":
-			queries = append(queries, "as_of="+f.walkedAt().Format(time.RFC3339Nano))
+			queries = append(queries, "as_of="+f.whilePublic.Format(time.RFC3339Nano), "as_of="+f.walkedAt().Format(time.RFC3339Nano))
 		case "order":
 			queries = append(queries, "order=rank")
 		case "limit":
 			queries = append(queries, "limit=5")
 		case "include":
-			known := sightIncludes(reflect.TypeOf(route.Query))
+			known := sightIncludes(reflect.TypeOf(sightQueryOf(route)))
 			if known == "" || slices.Contains(strings.Split(known, ","), "children") {
 				queries = append(queries, "include=children")
 			}
@@ -217,6 +241,96 @@ func (f *SightFixture) addedQueries(route core.ApiRouteForTest) []string {
 		}
 	}
 	return queries
+}
+
+func sightQueryOf(route core.ApiRouteForTest) any {
+	if route.Query != nil {
+		return route.Query
+	}
+	return route.Shape.Params
+}
+
+func SightQueryKeys(route core.ApiRouteForTest) []string {
+	route.Query = sightQueryOf(route)
+	if route.Query == nil {
+		return nil
+	}
+	return DeclaredQueryKeys(route)
+}
+
+func (f *SightFixture) NobodysCall(call apitest.SightCall) apitest.SightCall {
+	other := call
+	other.Target, other.Held = f.NobodysText(call.Target), f.NobodysText(call.Held)
+	other.Sent = make([]string, len(call.Sent))
+	for at, sent := range call.Sent {
+		other.Sent[at] = f.NobodysText(sent)
+	}
+	return other
+}
+
+func (f *SightFixture) NobodysText(text string) string {
+	if f.nobodys == nil {
+		f.nobodys = f.nobodysNames()
+	}
+	return f.nobodys.Replace(text)
+}
+
+func (f *SightFixture) ServeAgent(t *testing.T, caller TourCaller, method, target string, body any, key string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := caller.Broker.Presenting(t, method, target, caller.Token, body)
+	if key != "" {
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+	}
+	response := httptest.NewRecorder()
+	f.Rig.Handler.ServeHTTP(response, request)
+	return response
+}
+
+type SightWritten struct {
+	Who, At string
+	Status  int
+}
+
+var sightWho = map[string]string{apitest.SightOutsider: "outsider", apitest.SightRestricted: "restricted", apitest.SightControl: "member"}
+
+func (f *SightFixture) NoteWrite(route core.ApiRouteForTest, who, at string, status int) {
+	if route.Method == http.MethodGet {
+		return
+	}
+	if f.Writes == nil {
+		f.Writes = map[string][]SightWritten{}
+	}
+	name, written := route.Method+" "+route.Pattern, SightWritten{Who: who, At: at, Status: status}
+	if !slices.Contains(f.Writes[name], written) {
+		f.Writes[name] = append(f.Writes[name], written)
+	}
+}
+
+func (f *SightFixture) nobodysNames() *strings.Replacer {
+	var issues, ids []string
+	for kind, planted := range f.PlantedIDs {
+		switch kind {
+		case "issue":
+			issues = append(issues, planted...)
+		default:
+			ids = append(ids, planted...)
+		}
+	}
+	issues = append(issues, f.Hidden.Issue, f.HiddenChild)
+	slices.SortFunc(issues, func(a, b string) int { return len(b) - len(a) })
+	var pairs []string
+	for _, issue := range issues {
+		pairs = append(pairs, issue, "ZNOPE-9")
+	}
+	ids = append(ids, f.Hidden.Document, f.Hidden.Ask, f.Hidden.Comment, f.Hidden.Message, f.Hidden.Result, f.HiddenFile, f.HiddenHandoff,
+		f.DriveValues["nearCopy"], f.DriveValues["broadcast"], f.DriveValues["definition"])
+	for _, id := range ids {
+		if id != "" {
+			pairs = append(pairs, id, sightNobodysID)
+		}
+	}
+	pairs = append(pairs, SightHiddenAgentSession, "session-of-nobody-0001", f.HiddenSession, "session-of-nobody-0001", apitest.SightHidden, "ZNOPE")
+	return strings.NewReplacer(pairs...)
 }
 
 func sightIncludes(query reflect.Type) string {

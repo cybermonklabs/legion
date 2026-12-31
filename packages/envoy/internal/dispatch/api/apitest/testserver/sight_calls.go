@@ -142,6 +142,8 @@ func (f *SightFixture) rowQueries(route core.ApiRouteForTest, of apitest.Project
 	now := time.Now().UTC().Truncate(time.Second)
 	window := url.Values{"from": {now.Add(-time.Hour).Format(time.RFC3339)}, "to": {now.Add(time.Hour).Format(time.RFC3339)}}.Encode()
 	switch pattern := route.Pattern; {
+	case pattern == "/api/v1/near-copy-checks":
+		return []string{"project=" + of.Key}
 	case strings.HasSuffix(pattern, "/changes"):
 		if core.ApiRouteColumnsForTest(&route) {
 			return []string{"version_from=1&version_to=2"}
@@ -185,10 +187,12 @@ func (f *SightFixture) Serve(route core.ApiRouteForTest, call apitest.SightCall,
 		request = httptest.NewRequest(route.Method, call.Target, strings.NewReader(RouteProbeBody(route)))
 		request.Header.Set("Content-Type", "application/json")
 		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		request.Header.Set("Prefer", core.RecipientPreference)
 	}
 	request.Header.Set("X-Dispatch-User", login)
 	response := httptest.NewRecorder()
 	f.Rig.Handler.ServeHTTP(response, request)
+	f.NoteWrite(route, sightWho[login], "HIDDEN", response.Code)
 	if echoed := response.Header().Values(contracts.IdempotencyKeyHeader); key != "" && len(echoed) == 1 && echoed[0] == key {
 		response.Header().Set(contracts.IdempotencyKeyHeader, "<the request's own key>")
 	}

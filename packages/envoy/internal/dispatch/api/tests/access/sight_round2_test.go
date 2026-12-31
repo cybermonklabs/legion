@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -47,6 +48,7 @@ type sightSeeded struct {
 	ID       string `json:"id"`
 	Key      string `json:"key"`
 	Document string `json:"primary_artifact_id"`
+	Address  string `json:"address"`
 	Artifact struct {
 		ID   string `json:"id"`
 		Slug string `json:"slug"`
@@ -76,6 +78,15 @@ func (p sightPlanter) wrote(what string, response *httptest.ResponseRecorder, st
 	return seeded, true
 }
 
+func (p sightPlanter) exec(what, query string, args ...any) bool {
+	p.t.Helper()
+	if _, err := p.tour.Database.Pool.Exec(context.Background(), query, args...); err != nil {
+		p.t.Errorf("seed %s: %v", what, err)
+		return false
+	}
+	return true
+}
+
 func (p sightPlanter) keep(kind string, ids ...string) {
 	for _, id := range ids {
 		if id != "" {
@@ -101,8 +112,9 @@ func (p sightPlanter) inHidden(word, what string, body map[string]any) sightSeed
 	return p.issue(what, []string{word}, body)
 }
 
-func plantSightRound2(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) (hub apitest.ProjectFixture) {
+func plantSightRound2(t *testing.T, tour *testserver.RouteTour, f *testserver.SightFixture) (hub apitest.ProjectFixture, routed sightRouted) {
 	t.Helper()
+	nameSightRecipients(tour, f)
 	p := sightPlanter{t: t, tour: tour, f: f}
 	p.plantConversation()
 	p.plantHandoff()
@@ -112,8 +124,20 @@ func plantSightRound2(t *testing.T, tour *testserver.RouteTour, f *testserver.Si
 	p.plantPast(apitest.SightOutsider, "outsider", 40)
 	p.plantPast(apitest.SightControl, "control", 60)
 	hub = p.plantTouching()
+	p.plantRound3(hub)
+	p.plantMembersAgents()
+	acted, undone := p.plantPublicActs()
+	routed = p.plantRouted()
+	p.askByMeaning()
+	p.plantBoard()
+	f.SeenMore = []apitest.ProjectFixture{acted, undone, p.plantCI()}
+	if routed.visible.Key != "" {
+		moved := f.Seen
+		moved.Issue, moved.Document = routed.visible.Key, routed.visible.Document
+		f.SeenMore = append(f.SeenMore, moved)
+	}
 	testserver.AwaitBackgroundWrites(t, tour.Served)
-	return hub
+	return hub, routed
 }
 
 func (p sightPlanter) plantConversation() {
@@ -437,7 +461,10 @@ func printSightPlanted(f *testserver.SightFixture) {
 }
 
 func printSightFinds(login string, route core.ApiRouteForTest, call apitest.SightCall, planted, markers []string, body string) {
-	who := map[string]string{apitest.SightOutsider: "outsider", apitest.SightRestricted: "restricted"}[login]
+	who, named := map[string]string{apitest.SightOutsider: "outsider", apitest.SightRestricted: "restricted", sightAgentReader: sightAgentReader}[login]
+	if !named {
+		who = login
+	}
 	leaks := apitest.SightLeaks(body, markers, call)
 	worded := map[string]bool{}
 	for _, leak := range leaks {
@@ -455,15 +482,17 @@ func printSightFinds(login string, route core.ApiRouteForTest, call apitest.Sigh
 }
 
 type sightSightings struct {
-	words    map[string]bool
-	statuses []string
-	answered int
-	asked    int
+	words, ids map[string]bool
+	statuses   []string
+	answered   int
+	asked      int
+	outsider   string
+	told       int
 }
 
-func (s *sightSightings) add(planted []string, call apitest.SightCall, response *httptest.ResponseRecorder) {
+func (s *sightSightings) add(planted, markers []string, call apitest.SightCall, response *httptest.ResponseRecorder) {
 	if s.words == nil {
-		s.words = map[string]bool{}
+		s.words, s.ids = map[string]bool{}, map[string]bool{}
 	}
 	s.asked++
 	if response.Code == http.StatusOK {
@@ -471,24 +500,29 @@ func (s *sightSightings) add(planted []string, call apitest.SightCall, response 
 	} else {
 		s.statuses = append(s.statuses, fmt.Sprintf("%s answers %d %.160s", call.Target, response.Code, strings.ReplaceAll(response.Body.String(), "\n", " ")))
 	}
-	for _, word := range apitest.HeldMarkers(planted, call, response.Body.String()) {
-		s.words[word] = true
+	for _, marker := range apitest.HeldMarkers(markers, call, response.Body.String()) {
+		if slices.Contains(planted, marker) {
+			s.words[marker] = true
+		} else {
+			s.ids[marker] = true
+		}
 	}
 }
 
-func (s *sightSightings) print(route core.ApiRouteForTest) {
-	name := route.Method + " " + route.Pattern
+func (s *sightSightings) print(who string, route core.ApiRouteForTest) {
+	name := who + route.Method + " " + route.Pattern
+	heard := ""
+	if s.outsider != "" {
+		heard = " | the outsider's answer: " + s.outsider
+	}
 	switch {
 	case len(s.words) > 0:
-		words := make([]string, 0, len(s.words))
-		for word := range s.words {
-			words = append(words, word)
-		}
-		slices.Sort(words)
-		fmt.Printf("SEES %s | %s\n", name, strings.Join(words, " "))
+		fmt.Printf("SEES %s | %s\n", name, strings.Join(slices.Sorted(maps.Keys(s.words)), " "))
+	case len(s.ids) > 0:
+		fmt.Printf("IDS %s | no planted word, but %s%s\n", name, strings.Join(slices.Sorted(maps.Keys(s.ids)), " "), heard)
 	case s.answered == 0 && len(s.statuses) > 0:
 		fmt.Printf("BLIND %s | no call answers 200: %s\n", name, s.statuses[len(s.statuses)-1])
 	default:
-		fmt.Printf("BLIND %s | %d of %d calls answer 200 and none shows a planted word\n", name, s.answered, s.asked)
+		fmt.Printf("BLIND %s | %d of %d calls answer 200 and none shows a word or an id of HIDDEN%s\n", name, s.answered, s.asked, heard)
 	}
 }

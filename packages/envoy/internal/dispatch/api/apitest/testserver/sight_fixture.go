@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -34,13 +35,23 @@ type SightFixture struct {
 	PlantedIDs                map[string][]string
 	DriveValues               map[string]string
 	WalkCalls                 map[string][]apitest.SightCall
-	walked                    time.Time
+	walked, whilePublic       time.Time
+	HiddenAgent, SeenAgent    TourCaller
+	SeenMore                  []apitest.ProjectFixture
+	RoleHolders               sync.Map
+	Writes                    map[string][]SightWritten
+	nobodys                   *strings.Replacer
 	HiddenNoLonger            func(t *testing.T)
 }
 
 type SightPlanted struct{ Word, What, Where string }
 
-const SightHiddenSessionTitle = "An agent at work planted05sessiontitle"
+const (
+	SightHiddenSessionTitle = "An agent at work planted05sessiontitle"
+	SightHiddenAgentSession = "session-of-control-in-HIDDEN"
+	SightHiddenAgentTitle   = "An agent of the member planted90sessiontitle"
+	SightSeenAgentSession   = "session-of-control-in-SEEN"
+)
 
 func (f *SightFixture) Plant(word, what, where string) string {
 	f.Planted = append(f.Planted, SightPlanted{Word: word, What: what, Where: where})
@@ -115,6 +126,7 @@ func SightFixtureOn(t *testing.T, rig *BrokerTokenRig, seed func(*SightFixture))
 	apitest.SeedExec(t, rig.Database, "mark the session pairs filled", `insert into session_projects_filled default values`)
 	if seed != nil {
 		seed(fixture)
+		fixture.whilePublic = time.Now().UTC()
 	}
 	ctx := context.Background()
 	by := model.Actor{Kind: "user", ID: "alice"}
