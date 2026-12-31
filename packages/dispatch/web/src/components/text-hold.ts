@@ -94,7 +94,7 @@ export function holdText(wait: TextWait): void {
   live = hold;
   const { signal } = hold.stop;
   const on = { signal };
-  field.addEventListener("keydown", heard, on);
+  field.addEventListener("keydown", (event) => heard(hold, event), on);
   field.addEventListener("focusout", () => end(hold, hold.shown, false), on);
   field.addEventListener(
     "compositionstart",
@@ -159,10 +159,31 @@ export function releaseText(): void {
   if (live !== undefined) end(live, live.shown, true);
 }
 
-function heard(event: KeyboardEvent): void {
-  if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey) || inputMethodKey(event)) return;
+const PAGE_MOVES = new Set(["ArrowDown", "ArrowUp"]);
+
+function heard(hold: Hold, event: KeyboardEvent): void {
+  if (inputMethodKey(event)) return;
+  if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
+  }
+  const chord = event.altKey || event.ctrlKey || event.metaKey || event.shiftKey;
+  if (!PAGE_MOVES.has(event.key) || chord || hold.shown || hold.field.value !== "") return;
   event.preventDefault();
   event.stopPropagation();
+  const { origin } = hold;
+  end(hold, false, true);
+  if (origin instanceof HTMLElement && document.activeElement === origin) {
+    origin.dispatchEvent(
+      new KeyboardEvent("keydown", {
+        bubbles: true,
+        cancelable: true,
+        code: event.code,
+        key: event.key,
+      })
+    );
+  }
 }
 
 function afterThePage(hold: Hold, event: KeyboardEvent): void {
