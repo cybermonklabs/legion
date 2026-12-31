@@ -119,6 +119,50 @@ func TestNativeBootAppliesAReasonedCancellationMissedWhileTheDaemonWasDown(t *te
 	}
 }
 
+// The boot reads its listing first and takes the refill at the end. Between the two, the pass reads
+// the closed child again (applyCommittedTaskFold) and writes the newer reading into the copy. The
+// refill must keep that row: the listing's reading of the child is older.
+func TestTheBootsRefillKeepsTheNewerRowOfAChildThePassReadAgain(t *testing.T) {
+	t.Parallel()
+	w, client := missedCancellationBoard(t, missedReasonedCancelEvent())
+	for i, summary := range client.listed {
+		if summary.Key == writeChild {
+			// The listing shows the child done at 2, before the reasoned cancellation at 3 and the
+			// edit at 4 that the read of the child (client.issues) shows.
+			summary.LastSeq, summary.CancelledCloseSeq = 2, 0
+			client.listed[i] = summary
+		}
+	}
+	w.taskIssues = &taskIssueQueue{work: w}
+	w.handlers = admit.Handlers(w.records, w.dispatchProject, w.engine, w.admission)
+	if _, err := w.pool.Exec(t.Context(), `insert into dispatch_issue_refills (project) values ('CAPTURE') on conflict (project) do update set refilled_at = null`); err != nil {
+		t.Fatalf("mark CAPTURE for the refill: %v", err)
+	}
+
+	if err := w.reconcileTaskAdmissionAtBoot(t.Context()); err != nil {
+		t.Fatalf("the marked boot: %v", err)
+	}
+
+	var stamped bool
+	if err := w.pool.QueryRow(t.Context(), `select refilled_at is not null from dispatch_issue_refills where project = 'CAPTURE'`).Scan(&stamped); err != nil || !stamped {
+		t.Fatalf("CAPTURE's refill mark stamped = %v, %v; want the boot to take the refill", stamped, err)
+	}
+	var root int64
+	if err := w.pool.QueryRow(t.Context(), `select dispatch_seq from dispatch_issues where key = $1`, writeRoot).Scan(&root); err != nil || root != 1 {
+		t.Fatalf("the copy's row of %s = %d, %v; want the refill to write it at the listed 1", writeRoot, root, err)
+	}
+	var status string
+	var seq, statusSeq, cancelled, applied int64
+	if err := w.pool.QueryRow(t.Context(), `select status, dispatch_seq, status_seq, cancelled_close_seq, applied_seq from dispatch_issues where key = $1`,
+		writeChild).Scan(&status, &seq, &statusSeq, &cancelled, &applied); err != nil {
+		t.Fatalf("read the copy's row of %s: %v", writeChild, err)
+	}
+	if status != record.DoneStatus || seq != 4 || statusSeq != 4 || cancelled != 3 || applied != 4 {
+		t.Fatalf("the copy holds %s %s at %d (status at %d), cancelled at %d, applied at %d; want done at 4, cancelled at 3 and applied at 4: "+
+			"the listing's reading at 2 is older than the read of the boot that wrote the row", writeChild, status, seq, statusSeq, cancelled, applied)
+	}
+}
+
 type missedCancellationSnapshots struct {
 	dispatch.TaskIssueClient
 	snapshot dispatch.WorkflowSnapshot
