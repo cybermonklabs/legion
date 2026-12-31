@@ -1,5 +1,10 @@
 import { win32 } from "node:path"
-import { AGENT_STREAM_LIMITS, capAgentStreamText, PICTURE_PLACEHOLDER } from "@legion/contracts"
+import {
+  AGENT_STREAM_LIMITS,
+  AGENT_STREAM_TRUNCATION_SUFFIX,
+  capAgentStreamText,
+  PICTURE_PLACEHOLDER,
+} from "@legion/contracts"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
   AGENT_STREAM_RING_BYTES,
@@ -731,6 +736,17 @@ export interface ClaudeTranscriptFollowing {
   readonly discover?: typeof waitForTranscript
 }
 
+const encoder = new TextEncoder()
+
+function shownEvent(event: AgentStreamEvent): AgentStreamEvent {
+  const { content } = event
+  const { historyBytes } = AGENT_STREAM_LIMITS
+  if (typeof content !== "string" || Buffer.byteLength(content) <= historyBytes) return event
+  const { read } = encoder.encodeInto(content, new Uint8Array(historyBytes))
+  const cut = `${content.slice(0, read)}${AGENT_STREAM_TRUNCATION_SUFFIX}`
+  return { ...event, content: Buffer.from(cut, "utf16le").toString("utf16le") }
+}
+
 export function followClaudeTranscriptEvents({
   backfill,
   caughtUp,
@@ -748,27 +764,37 @@ export function followClaudeTranscriptEvents({
   if (!SESSION_UUID.test(sessionId)) return undefined
   const abort = new AbortController()
   let follower: TranscriptFollower | undefined
-  let initial: Map<string, PositionedAgentStreamEvent> | undefined = new Map()
+  let initial:
+    | Map<string, { readonly bytes: number; readonly row: PositionedAgentStreamEvent }>
+    | undefined = new Map()
   let initialBytes = 0
   let compaction: PositionedAgentStreamEvent | undefined
   let through = 0
-  const bytesOf = ({ event }: PositionedAgentStreamEvent): number => JSON.stringify(event).length
-  const emit = (row: PositionedAgentStreamEvent): void => {
+  const emit = ({ event, position }: PositionedAgentStreamEvent): void => {
+    const row = { event: shownEvent(event), position }
     if (initial === undefined) {
       record(row)
       return
     }
     const { id } = row.event
     if (initial.has(id)) return
+    const bytes = Buffer.byteLength(JSON.stringify(row.event))
+    if (bytes > AGENT_STREAM_RING_BYTES) return
     const held = initial
-    initialBytes += bytesOf(row)
-    rememberBoundedEntry(held, id, row, AGENT_STREAM_LIMITS.historyMessages, (_id, dropped) => {
-      initialBytes -= bytesOf(dropped)
-    })
+    initialBytes += bytes
+    rememberBoundedEntry(
+      held,
+      id,
+      { bytes, row },
+      AGENT_STREAM_LIMITS.historyMessages,
+      (_id, dropped) => {
+        initialBytes -= dropped.bytes
+      },
+    )
     for (const [oldest, dropped] of held) {
-      if (initialBytes <= AGENT_STREAM_RING_BYTES || oldest === id) break
+      if (initialBytes <= AGENT_STREAM_RING_BYTES) break
       held.delete(oldest)
-      initialBytes -= bytesOf(dropped)
+      initialBytes -= dropped.bytes
     }
   }
   const finishCompaction = (text?: string): void => {
@@ -849,7 +875,7 @@ export function followClaudeTranscriptEvents({
       )
       return follower.read().then(() => {
         if (abort.signal.aborted || initial === undefined) return
-        const caughtUp = [...initial.values()]
+        const caughtUp = [...initial.values()].map(({ row }) => row)
         initial = undefined
         backfill(caughtUp, through)
       })

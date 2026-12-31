@@ -1,6 +1,6 @@
 kind: Fixed
 body: |-
-  The live view of a Claude Code session now keeps only what it shows of the work it tracks: each task, to-do and subagent title and type cut to the 500 characters the view shows, and of a tool call that waits for its result only the task it stops, not the call's whole input. The events its first transcript read finds wait for the read's end within the view's 2 MiB budget, oldest dropped first, and a row the mod sends again before its transcript line has a place is held once, as its newest copy. Before, these held whole strings, inputs, events and copies, so their size grew with the transcript and not with the view.
+  The live view of a Claude Code session now keeps only what it shows of the work it tracks: each task, to-do and subagent title and type cut to the 500 characters the view shows, and of a tool call that waits for its result only the task it stops, not the call's whole input. The events its first transcript read finds wait for the read's end within the view's 2 MiB budget, counted in UTF-8 bytes, oldest dropped first, and an event that passes the budget by itself is not kept. The words of each event the transcript follower reads, such as a compaction summary, are cut at the 512 KiB of UTF-8 that a frame can show. A row the mod sends again before its transcript line has a place is held once, as its newest copy. Before, these held whole strings, inputs, events and copies, so their size grew with the transcript and not with the view.
 time: 2026-12-31T06:06:04Z
 custom:
   Issue: INFRA-3530
