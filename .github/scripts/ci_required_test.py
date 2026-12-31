@@ -1069,12 +1069,12 @@ go_test rule //{root}/api/tests/issues:issue_key_census_test
         check = f'//{dispatch}:stub_recordings_test'
         for package in (contracts, contracts + '/schemas', 'packages/envoy/internal/dispatch/githubapi'):
             with self.subTest(package=package):
-                self.assertEqual({check}, related({package}, {dispatch: '100644'}, set()))
-                self.assertEqual(set(), related({package}, {}, set()))
+                self.assertEqual({check}, related({package}, {dispatch: '100644'}, set(), False))
+                self.assertEqual(set(), related({package}, {}, set(), False))
         for package in ('packages/contracts-old', 'packages/dispatch-client', 'packages', '',
                         'packages/envoy/internal/dispatch', 'packages/envoy/internal/dispatch/githubapi-old'):
             with self.subTest(package=package):
-                self.assertEqual(set(), related({package}, {dispatch: '100644'}, set()))
+                self.assertEqual(set(), related({package}, {dispatch: '100644'}, set(), False))
         document = contracts + '/schemas/dispatch-openapi/paths.json'
         for package in (contracts, dispatch):
             self.write(package + '/BUILD.bazel')
