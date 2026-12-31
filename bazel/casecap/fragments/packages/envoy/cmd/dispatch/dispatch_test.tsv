@@ -59,7 +59,6 @@
 ["TestAServerListensBeforeItsRecountEnds"]	120
 ["TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt"]	120
 ["TestAServerWhoseBusDoesNotAnswerServes"]	120
-["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]	120
 ["TestAServerWhoseBusHoldsNoStreamExitsNamingIt"]	120
 ["TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor"]	120
 ["TestASignInIssuerOutageAnswersThePageAndTheAPI503AndKeepsTheCookie"]	120
@@ -154,7 +153,6 @@
 ["TestDevSignInRefusesAnAppKeyThatReachesGitHub"]	120
 ["TestDevSignInRefusesTheSignInSettings"]	120
 ["TestDispatchArmsNATSExitBeforeClosingHTTPListener"]	120
-["TestDispatchBootMovesTheChangesACrashLeftPendingBeforeItServes"]	120
 ["TestDispatchBootRestoresAndRecordsNonTransactionalMigrationPastCleanupTimeout"]	120
 ["TestDispatchCIVerifyWatchBoundsTheWholeEnd"]	120
 ["TestDispatchCIVerifyWatchEndPreservesCloseReserve"]	120
@@ -172,6 +170,7 @@
 ["TestDispatchRoomsReportsTheRoomsHeld"]	120
 ["TestDispatchSearchFillDecidesWhetherTheKeywordFillStarts"]	120
 ["TestDispatchServesOnTheListenSocketItInheritsWithNoAddressSet"]	120
+["TestDispatchStartsAndStopsWhileAWriteHoldsTheChangeLog"]	120
 ["TestDispatchStartupVerifierServesDelegation"]	120
 ["TestDispatchTextTreeFillOffDefersTheFillAndOnTakesItUpAtItsCursor"]	120
 ["TestDispatchsURLRefusalsPrintNoCredential"]	120

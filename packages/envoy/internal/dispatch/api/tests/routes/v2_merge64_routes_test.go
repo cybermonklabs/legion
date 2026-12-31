@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -79,7 +79,7 @@ func TestV2KnownSessionsAnswersWhatTheV1RouteAnswers(t *testing.T) {
 	if v2.Code != http.StatusOK {
 		t.Fatalf("GET /api/v2/known-sessions: status=%d body=%s", v2.Code, v2.Body.String())
 	}
-	want, got := apitest.DecodeBody[api.KnownSessionsForTest](t, v1).Sessions, apitest.DecodeBody[core.PageForTest[core.KnownSessionForTest]](t, v2)
+	want, got := apitest.DecodeBody[access.KnownSessionsForTest](t, v1).Sessions, apitest.DecodeBody[core.PageForTest[core.KnownSessionForTest]](t, v2)
 	if len(want) != 1 || want[0].SessionID != apitest.ListedSession {
 		t.Fatalf("GET /api/v1/agents/known answers %+v, want %s alone", want, apitest.ListedSession)
 	}

@@ -366,6 +366,22 @@ func TestPreconditionBlocksRefuseAnAnchorThatNamesNoBlock(t *testing.T) {
 	}
 }
 
+func TestPreconditionBlocksGiveTheErrorOfAReplacementTheyCannotRead(t *testing.T) {
+	t.Parallel()
+	tree, err := parseInput(":::requirement{#r1}\nThe rule.\n:::\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unreadable := model.EditOp{Op: "replace", Find: "The rule.", With: "[a]: /u\n[x][a]\n<div>y</div>"}
+
+	_, _, _, err = operationPreconditionBlocks(newBatchTree(tree), unreadable)
+
+	var invalid *ErrInvalidOp
+	if !errors.As(err, &invalid) || invalid.Field != "with" {
+		t.Fatalf("the blocks to guard of a replacement that cannot be read = %v, want its invalid with", err)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 func TestBlockAnchorNotFoundNamesTheQuoteForm(t *testing.T) {
 	t.Parallel()

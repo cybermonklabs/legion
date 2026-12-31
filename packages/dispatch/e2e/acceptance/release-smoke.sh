@@ -18,7 +18,7 @@ usage: release-smoke.sh <tag> <row>... [--earlier <build directory> [--no-earlie
   <tag>              a legion-envoy-vX.Y.Z tag of this checkout.
   <row>              <spec>[:<grep>], a spec file from packages/dispatch and a Playwright --grep.
                      The spec calls no test hook, its seed included: a release's production build
-                     answers 404 there.
+                     answers 410 there.
   --earlier          a build directory of an earlier release (envoy-dispatch, web/, COMMIT), run
                      as Dispatch B of the two-process harness.
   --no-earlier-page  a negative control: Dispatch B serves Dispatch A's page.
