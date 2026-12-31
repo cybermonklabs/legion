@@ -47,7 +47,12 @@ func (l RowSecurityList) stampLandedRowsSQL(landed string) (string, error) {
 		for index, column := range awaiting[name] {
 			named[index] = "t." + column + " = p.commit_sha"
 		}
-		on := "(" + strings.Join(named, " or ") + ") and lower(t.repo) = p.repo and t.words_unread"
+		on := "(" + strings.Join(named, " or ") + ") and lower(t.repo) = p.repo"
+		if !slices.ContainsFunc(l[name].Targets, func(edge RowSecurityParent) bool {
+			return slices.ContainsFunc(awaiting[name], func(column string) bool { return strings.Contains(edge.On, onDefaultBranch("t."+column)) })
+		}) {
+			on += " and t.words_unread"
+		}
 		if len(l[name].KeyOrder) != 0 {
 			order, err := l.propagationOrder(name, "t")
 			if err != nil {

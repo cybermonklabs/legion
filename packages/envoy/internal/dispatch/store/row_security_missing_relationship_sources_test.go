@@ -165,6 +165,15 @@ func unstoredRelationshipSources() []unstoredSource {
 			repository(table, "its "+source.table, values, source, knownHead)
 		}
 	}
+	for _, source := range []tableRow{group, staging} {
+		repository("branch_commits", "its "+source.table, columnValues{"sha": "built", "on_branch": false, "on_default_branch": false}, source, knownHead)
+		repository("commit_pull_reads", "its "+source.table, columnValues{"sha": "built"}, source, knownHead)
+		for _, column := range []string{"commit_sha", "merge_sha"} {
+			values := columnValues{"commit_sha": "other", "merge_sha": "other"}
+			values[column] = "built"
+			repository("commit_holds", column+" in its "+source.table, values, source, knownHead)
+		}
+	}
 	run := tableRow{"delivery_runs", columnValues{"repo": unstoredRepository, "run_id": 9, "pr_number": unstoredPullRequestNumber, "head_sha": "built", "event": "pull_request"}}
 	repository("delivery_changes", "its run", columnValues{"kind": "run", "ref": "9"}, run, knownHead).reason = "the run's after-row trigger logs its change after that run is stored"
 	repository("delivery_changes", "its issue", columnValues{"repo": "KXB", "kind": "issue_facts", "ref": unstoredIssue}, tableRow{"issues", unstoredItems["issues"]})
@@ -196,6 +205,7 @@ func unstoredRelationshipSources() []unstoredSource {
 		repository(table, "its staging", columnValues{"staging": unstoredID}, staging, knownHead)
 	}
 	repository("merge_bot_merges", "its listed pull request", columnValues{"layers": []columnValues{{"number": unstoredPullRequestNumber}}}, lateHead)
+	repository("merge_bot_run_causes", "its group", columnValues{"group_sha": "built", "named": []int{}}, group, knownHead)
 	repository("merge_bot_run_causes", "its staging commit", columnValues{"group_sha": "built", "named": []int{}}, staging, knownHead)
 	repository("merge_bot_run_causes", "its named pull request", columnValues{"group_sha": "other", "named": []int{unstoredPullRequestNumber}}, lateHead)
 	repository("merge_bot_run_causes", "its retained group commit", columnValues{"group_sha": "late", "named": []int{}}, lateHead)

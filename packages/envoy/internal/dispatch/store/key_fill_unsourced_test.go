@@ -81,9 +81,9 @@ func (c oldCatalog) read(t *testing.T, q Queryer, name string) (rows catalogRows
 	for _, column := range metadata.Columns {
 		columns = append(columns, "t."+column.Name)
 	}
-	if err := q.QueryRow(t.Context(), `select coalesce(jsonb_agg(keys order by t.ctid)::text, ''),
+	if err := q.QueryRow(t.Context(), `select coalesce(jsonb_agg(keys order by (to_jsonb(t) - $1::text[])::text, keys)::text, ''),
 		coalesce(bool_and((`+metadata.Complete+`) is true), false), coalesce(bool_or(keys::text like '%"`+NobodyTarget+`"%'), false)
-		from public.`+name+` t, lateral jsonb_build_array(`+strings.Join(columns, ", ")+`) keys`).
+		from public.`+name+` t, lateral jsonb_build_array(`+strings.Join(columns, ", ")+`) keys`, RowSecurityClasses.protectionColumns(name)).
 		Scan(&rows.keys, &rows.complete, &rows.closed); err != nil {
 		t.Fatalf("read the keys of %s: %v", name, err)
 	}
@@ -322,11 +322,18 @@ func unlessForeignKeyHolds(err error) error {
 }
 
 // TestARowWithoutItsSourceIsClosedUntilTheSourceComes loses each table's sources in turn. Required sources close the row;
-// a row with an independent home keeps that home. A source's insert reaches only its Late and Changes dependencies.
+// a row with an independent home keeps that home. A source's insert reaches only its Late and Changes dependencies. A link
+// or a tuple without its source is closed to each reader who does not see every project, and keeps that mark until its next
+// write (TestAMarkedRowTakesItsSourcesKeysOnceTheSourceIsThere). A logged change of a run is written by a trigger of that
+// run, so it has no mark of its own: without the run it still asks for the source rule, and that of a pull request is unread.
 func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 	t.Parallel()
 	catalog := openOldCatalog(t)
 	changeRow(t, catalog.database, `create schema kept`)
+	changeRow(t, catalog.database, `alter table delivery_runs disable trigger delivery_runs_changed`)
+	isClosed := func(rows catalogRows) bool {
+		return rows.closed || strings.Contains(rows.keys, `"`+EveryProjectTarget+`"`)
+	}
 	closed := map[string]int{}
 	var kept []string
 	for _, name := range catalog.tables {
@@ -343,6 +350,9 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 				}) || slices.ContainsFunc(RowSecurityClasses[source].Changes, func(edge RowSecurityParent) bool {
 				return edge.Table == name
 			})
+		}
+		if _, marked := lostSources[name]; marked {
+			afterInsert = false
 		}
 		own := map[string]catalogRows{
 			"going_requests":         {keys: `[["SEEDA", null, null, [], false, []]]`, complete: true},
@@ -374,12 +384,21 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 				if rows != want {
 					t.Errorf("%s of %s without its sources %v gives %+v, want %+v", way, name, sources, rows, want)
 				}
-			} else if !rows.complete || !rows.closed && rows.keys != before.keys {
+			} else if name == "delivery_changes" {
+				var asks bool
+				if err := tx.QueryRow(t.Context(), `select coalesce(bool_and(source_rule_required and (words_unread or kind <> 'pull_request')), false) from public.delivery_changes`).Scan(&asks); err != nil {
+					t.Fatal(err)
+				}
+				if !rows.complete || !asks {
+					t.Errorf("%s of %s without its sources %v gives complete=%t %s, want each row complete under the source rule, and that of a pull request unread",
+						way, name, sources, rows.complete, rows.keys)
+				}
+			} else if !rows.complete || !isClosed(rows) && rows.keys != before.keys {
 				t.Errorf("%s of %s without its sources %v gives complete=%t closed=%t %s, want it complete and closed, or as it was: %s",
-					way, name, sources, rows.complete, rows.closed, rows.keys, before.keys)
+					way, name, sources, rows.complete, isClosed(rows), rows.keys, before.keys)
 			}
 			missing = rows
-			if rows.closed {
+			if isClosed(rows) {
 				closed[way]++
 			}
 		}
@@ -389,7 +408,7 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 			want := before
 			if !afterInsert {
 				want = missing
-				if rows.closed {
+				if isClosed(rows) {
 					kept = append(kept, name)
 				}
 			}

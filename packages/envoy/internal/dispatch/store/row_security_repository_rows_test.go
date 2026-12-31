@@ -227,37 +227,43 @@ func TestACommitRowFollowsOnlyThePullRequestsOfItsCommit(t *testing.T) {
 
 func TestARowFollowsWhatItNamesAlsoWhereThatIsStoredLater(t *testing.T) {
 	t.Parallel()
-	for _, late := range []struct{ name, row, source, table string }{
+	for _, late := range []struct{ name, row, source, table, want string }{
 		{
 			"the pull request's run",
 			`insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled) values ('acme/free', 7, 1, repeat('0', 40), now(), 'unknown', '{}', '{}', false)`,
 			`insert into delivery_runs (repo, run_id, kind, pr_number, head_sha, head_commit_at, started_at, url) values ('Acme/Free', 7, 'pr_checks', 11, 'none', now(), now(), 'https://github.com/acme/free/actions/runs/7')`,
-			`merge_bot_run_causes`,
+			`merge_bot_run_causes`, "{HIDE} f",
 		},
 		{
 			"the run of the pull request's commit",
 			`insert into merge_bot_staging_cancels (repo, staging, n, run, work) values ('acme/free', 'b0000000-0000-4000-8000-000000000009', 1, 8, 'work')`,
 			`insert into ci_workflow_runs (run_id, run_attempt, check_suite_id, repo, head_sha, path, event, status, updated_at, first_stored_at, last_message_at, stream_seq, stream_epoch, delivery)
 				values (8, 1, 8, 'Acme/Free', lpad('b', 40, '0'), 'ci.yaml', 'pull_request', 'completed', now(), now(), now(), 8, 1, 'late')`,
-			`merge_bot_staging_cancels`,
+			`merge_bot_staging_cancels`, "{HIDE} f",
 		},
 		{
 			"the queue's group",
 			`insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled) values ('acme/free', 9, 1, 'queued', now(), 'unknown', '{}', '{}', false)`,
-			`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ('acme/free', 'queued', 'refs/heads/gh-readonly-queue/main/pr-11-base', 'base')`,
-			`merge_bot_run_causes`,
+			`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ('acme/free', 'queued', 'refs/heads/gh-readonly-queue/main/pr-11-base', repeat('0', 40))`,
+			`merge_bot_run_causes`, "{HIDE} f",
 		},
 		{
 			"the queue's group by the name of its branch alone",
 			`insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled) values ('acme/free', 9, 1, 'queued', now(), 'unknown', '{}', '{}', false)`,
-			`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ('acme/free', 'queued', 'gh-readonly-queue/main/pr-11-base', 'base')`,
-			`merge_bot_run_causes`,
+			`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ('acme/free', 'queued', 'gh-readonly-queue/main/pr-11-base', repeat('0', 40))`,
+			`merge_bot_run_causes`, "{HIDE} f",
+		},
+		{
+			"the queue's group on a base that nobody knows",
+			`insert into merge_bot_run_causes (repo, run, attempt, group_sha, at, verdict, named, tests, cancelled) values ('acme/free', 9, 1, 'queued', now(), 'unknown', '{}', '{}', false)`,
+			`insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ('acme/free', 'queued', 'refs/heads/gh-readonly-queue/main/pr-11-base', 'base')`,
+			`merge_bot_run_causes`, "{HIDE} t",
 		},
 		{
 			"the batch's staging",
 			`insert into merge_bot_staging_pushes (repo, staging, n, ref, reason) values ('acme/free', 'b0000000-0000-4000-8000-000000000009', 1, 'late', 'group')`,
 			`insert into merge_bot_stagings (repo, id, group_id, base_sha, members, commits) values ('acme/free', 'b0000000-0000-4000-8000-000000000009', 'a0000000-0000-4000-8000-000000000009', 'b', '[{"number":11}]', '[]')`,
-			`merge_bot_staging_pushes`,
+			`merge_bot_staging_pushes`, "{HIDE} f",
 		},
 	} {
 		t.Run(late.name, func(t *testing.T) {
@@ -274,7 +280,7 @@ func TestARowFollowsWhatItNamesAlsoWhereThatIsStoredLater(t *testing.T) {
 			changeRow(t, database, late.row)
 			require("before "+late.name, "{} t")
 			changeRow(t, database, late.source)
-			require("after "+late.name, "{HIDE} f")
+			require("after "+late.name, late.want)
 		})
 	}
 }

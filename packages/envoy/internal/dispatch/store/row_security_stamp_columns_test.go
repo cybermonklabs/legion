@@ -418,6 +418,17 @@ func stampMetadata(t *testing.T, database *Store, table string) (metadata RowSec
 	return RowSecurityMetadata{Columns: RowSecurityColumns(RowSecurityClasses, table), ExpectedKeys: expected}, protection
 }
 
+func settlesLandingOf(ctx context.Context, tx pgx.Tx, held string) (bool, error) {
+	var settled bool
+	if err := tx.QueryRow(ctx, `select coalesce(bool_and(case when t.words_unread and exists (
+			select from public.landed_commits mark where mark.repo = t.repo and mark.commit_sha = t.sha
+		) then public.settle_landed_commit(t.repo, t.sha) else false end), false)
+		from public.branch_commits t where`+held).Scan(&settled); err != nil {
+		return false, fmt.Errorf("settle the landing of a commit: %v", err)
+	}
+	return settled, nil
+}
+
 func stampProblems(t *testing.T, database *Store, table string, everyColumn bool) (wrong, unmoved, putBack []string) {
 	t.Helper()
 	ctx := t.Context()
@@ -527,6 +538,17 @@ func stampProblems(t *testing.T, database *Store, table string, everyColumn bool
 							if err != nil {
 								return err
 							}
+							if after.keys != after.want && table == "branch_commits" && column.name == "on_branch" {
+								settled, err := settlesLandingOf(ctx, try, held)
+								if err != nil {
+									return err
+								}
+								if settled {
+									if after, err = read(try, column.name, column.kind, value); err != nil {
+										return err
+									}
+								}
+							}
 							tried[column.name]++
 							moved[column.name] = moved[column.name] || after.want != now.want
 							stood[column.name] = stood[column.name] || after.value != now.value
@@ -605,7 +627,8 @@ var stampPartTests = [stampParts]func(*testing.T){
 // TestEveryWriteThatChangesARowsKeysStampsItInPartOne and the parts after it write one column at a time and compare the
 // row's keys with the expected ones. The checks, the foreign keys and the guards of the comment lists are off, because
 // they judge a whole row and would refuse most of these writes. An UPDATE OF trigger reads the statement and not what
-// another trigger set, so a table with such a trigger has every column written.
+// another trigger set, so a table with such a trigger has every column written. A commit that a write puts on the default
+// branch stays unread and has a mark, and its keys are compared once that mark is settled.
 func TestEveryWriteThatChangesARowsKeysStampsItInPartOne(t *testing.T) {
 	t.Parallel()
 	requireEveryWriteStamps(t, stampPart(0))

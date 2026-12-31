@@ -199,7 +199,7 @@ func TestStoredAttributionMovesCopyEveryLiveKey(t *testing.T) {
 				head, outcomeTargets := attributedHeadRow(number, nil, sourceNone), `[]`
 				if name == "move head" {
 					head, outcomeTargets = attributedHeadRow(number, &issue, sourceTitleBody), targetsDeliveryProject
-					head.State = "merged"
+					head.State, head.MergeCommitSHA = "merged", firstSourceMerge(number)
 				}
 				recordTestRepositoryIDs(t, ctx, pool, repo)
 				if err := UpsertPullRequestHead(ctx, pool, nil, withTestHeadIDs(head)); err != nil {

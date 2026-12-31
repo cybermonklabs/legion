@@ -133,8 +133,8 @@ func commitsOfStaging(staging string) string {
 
 func onDefaultBranch(commit string) string {
 	return `(exists (select from public.ci_workflow_runs run_row where lower(run_row.repo) = lower(t.repo) and run_row.head_sha = ` + commit + `
-	and ` + runOfDefaultBranch("run_row") + `)
-	or exists (select from public.branch_commits held where held.sha = ` + commit + ` and held.repo = lower(t.repo) and held.on_default_branch)
+	and ` + runOfDefaultBranch("run_row") + ` offset 0)
+	or exists (select from public.branch_commits held where held.sha = ` + commit + ` and held.repo = lower(t.repo) and held.on_default_branch offset 0)
 	or exists (select from public.merge_window_repositories known where known.repo = lower(t.repo) and known.base_sha = nullif(` + commit + `, '')))`
 }
 

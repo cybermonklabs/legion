@@ -159,8 +159,8 @@ func TestAnEventFollowsTheItemThatItsSpellingNames(t *testing.T) {
 }
 
 // TestTheFirstKeysOfARowWaitForTheWalkThatFillsItsEvents: an earlier release can have ended the first walk over the events,
-// which then lack their source rule alone. During a walk the events are written even so, since a batch of the walk can hold
-// one of them and have missed the new row.
+// which then lack their source rule alone. Once a walk has begun the events are written even so, since a batch of the walk can
+// hold one of them and have missed the new row, and they then take what that walk fills.
 func TestTheFirstKeysOfARowWaitForTheWalkThatFillsItsEvents(t *testing.T) {
 	t.Parallel()
 	database := openRepositories(t)
@@ -177,7 +177,7 @@ func TestTheFirstKeysOfARowWaitForTheWalkThatFillsItsEvents(t *testing.T) {
 		{"before any walk", nil, false, "{}", false},
 		{"during the first walk", []string{began + `('events', now())`}, true, "{HIDE}", false},
 		{"between the walks", []string{ended + `('events', now(), now())`}, false, "{}", false},
-		{"during the second walk", []string{ended + `('events', now(), now())`, began + `('events_source_rule', now())`}, true, "{HIDE}", false},
+		{"during the second walk", []string{ended + `('events', now(), now())`, began + `('events_source_rule', now())`}, true, "{HIDE}", true},
 		{"after both walks", []string{ended + `('events', now(), now()), ('events_source_rule', now(), now())`}, true, "{HIDE}", true},
 	} {
 		for _, first := range []struct{ name, types, unfill, write, rule string }{
@@ -215,7 +215,7 @@ func TestTheFirstKeysOfARowWaitForTheWalkThatFillsItsEvents(t *testing.T) {
 }
 
 // TestAnUpdateLeavesAnEventWithoutItsSourceRuleAsItWas: an earlier release stored the event with its other keys. Until the
-// walk for the source rule has ended, an update keeps every key as it was, unless it changes what the keys come from.
+// walk for the source rule has begun, an update keeps every key as it was, unless it changes what the keys come from.
 func TestAnUpdateLeavesAnEventWithoutItsSourceRuleAsItWas(t *testing.T) {
 	t.Parallel()
 	database := openRepositories(t)

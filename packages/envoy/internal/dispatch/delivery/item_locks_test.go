@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 const lockedPullRequest = 153
@@ -272,35 +273,98 @@ func keyLine(keys, prefix string) string {
 	return ""
 }
 
-// The commit of a pull request has landed, and the merge group of another one stands on it. A delivery of the first locks
-// that group while it passes its keys on, and one of the second takes its group before the change log.
-func TestADeliveryAndThatOfTheGroupOnItsLandedCommitDoNotDeadlock(t *testing.T) {
+const (
+	groupedPullRequest = 9
+	groupedRun         = int64(701)
+)
+
+func newGroupOnALandedCommit(t *testing.T) *lockedRig {
+	t.Helper()
+	r := newLockedRig(t, lockedState{headStored: true})
+	if err := deliveryOf(groupedPullRequest, r.own)(r.ctx, r, r.pool); err != nil {
+		t.Fatal(err)
+	}
+	storeWholeReadNamingNothing(t, r.ctx, r.pool, gadgetsRepo, groupedPullRequest)
+	claimMarkExec(t, r.pool, `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
+		values ($1, $2, 'gh-readonly-queue/main/pr-' || $3::integer || '-landed', $4)`, gadgetsRepo, sha("4"), groupedPullRequest, r.stored.HeadSHA)
+	run := r.stored
+	run.RunID, run.PRNumber, run.HeadSHA = groupedRun, nil, sha("4")
+	if err := UpsertRun(r.ctx, r.pool, run); err != nil {
+		t.Fatal(err)
+	}
+	claimMarkExec(t, r.pool, `insert into repository_default_branches (repo, default_branch, read_at) values ($1, 'main', now())`, gadgetsRepo)
+	claimMarkExec(t, r.pool, `insert into branch_commits (repo, branch, sha, on_branch) values ($1, 'main', $2, true)`, gadgetsRepo, r.stored.HeadSHA)
+	settlementWaitsForItsRows(t, r.itemProtectionRig)
+	return r
+}
+
+// The commit of a pull request has landed, and the merge group of another one stands on it. That group has nothing of the
+// first pull request, so a delivery of the first ends while another session holds the group, and leaves it its keys.
+func TestADeliveryLeavesTheGroupOnItsLandedCommitAlone(t *testing.T) {
 	t.Parallel()
-	const next = 9
-	group := sha("4")
-	rig := func() *lockedRig {
-		r := newLockedRig(t, lockedState{headStored: true})
-		claimMarkExec(t, r.pool, `insert into branch_commits (repo, branch, sha, on_branch) values ($1, 'main', $2, true)`, gadgetsRepo, r.stored.HeadSHA)
-		claimMarkExec(t, r.pool, `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha)
-			values ($1, $2, 'gh-readonly-queue/main/pr-' || $3::integer || '-landed', $4)`, gadgetsRepo, group, next, r.stored.HeadSHA)
-		return r
+	r := newGroupOnALandedCommit(t)
+	before := keyLine(r.keys(t), "group: ")
+	holder, err := r.pool.Begin(r.ctx)
+	if err != nil {
+		t.Fatal(err)
 	}
-	crossed, sequence := rig(), rig()
-	ofGroup := lockedWrite{
-		name: "the delivery of the group's pull request", run: deliveryOf(next, crossed.away),
-		between: fmt.Sprintf(`select 1 from merge_window_merge_groups where head_sha = '%s' for update`, group),
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	if tag, err := holder.Exec(r.ctx, `select 1 from merge_window_merge_groups where head_sha = $1 for update`, sha("4")); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("hold the group: %d rows, %v", tag.RowsAffected(), err)
 	}
-	landed := delivers(crossed.own)
-	if !crossLockedWrites(t, crossed, ofGroup, landed) {
-		t.Fatalf("%s ended before %s, so the two did not cross", landed.name, ofGroup.name)
+	writer, pid := crossingPool(t, r.pool, nil, leavesTheCycle)
+	landed, done := delivers(r.own), make(chan error, 1)
+	go func() { done <- landed.run(r.ctx, r, writer) }()
+	err, ended := storetest.WaitForQueuedBehind(t, holder, pid, done)
+	if !ended {
+		t.Fatal("the delivery of the landed pull request waits for the group on its commit")
 	}
-	for _, write := range []lockedWrite{ofGroup, landed} {
-		if err := write.run(sequence.ctx, sequence, sequence.pool); err != nil {
-			t.Fatalf("%s, in sequence: %v", write.name, err)
-		}
+	if err != nil {
+		t.Fatal(err)
 	}
-	if got, want := crossed.keys(t), sequence.keys(t); got != want {
-		t.Errorf("the keys after both:\n%s\nwant those of the sequence:\n%s", got, want)
+	if after := keyLine(r.keys(t), "group: "); before == "" || after != before {
+		t.Errorf("the group on the landed commit has %q, want %q", after, before)
+	}
+}
+
+// The settlement of the landing opens the group on the landed commit, and passes that on to the group's run. A delivery of
+// the group's own pull request goes the same way. A third session holds the run until both wait.
+func TestTheSettlementOfALandingAndADeliveryOfTheGroupOnItDoNotDeadlock(t *testing.T) {
+	t.Parallel()
+	for _, deliveryFirst := range []bool{true, false} {
+		t.Run(fmt.Sprintf("the delivery first %t", deliveryFirst), func(t *testing.T) {
+			t.Parallel()
+			crossed, sequence := newGroupOnALandedCommit(t), newGroupOnALandedCommit(t)
+			held := fmt.Sprintf(`select 1 from delivery_runs where run_id = %d for update`, groupedRun)
+			one := lockedWrite{name: "the settlement of the landing", between: held, run: func(ctx context.Context, _ *lockedRig, pool *store.Pool) error {
+				return settlesLandings(ctx, pool)
+			}}
+			two := lockedWrite{name: "the delivery of the group's pull request", between: held, run: deliveryOf(groupedPullRequest, crossed.away)}
+			if deliveryFirst {
+				one, two = two, one
+			}
+			before := crossed.keys(t)
+			if !crossLockedWrites(t, crossed, one, two) {
+				t.Fatalf("%s ended before %s, so the two did not cross", two.name, one.name)
+			}
+			for _, write := range []lockedWrite{one, two} {
+				if err := write.run(sequence.ctx, sequence, sequence.pool); err != nil {
+					t.Fatalf("%s, in sequence: %v", write.name, err)
+				}
+			}
+			got, want := crossed.keys(t), sequence.keys(t)
+			if got != want {
+				t.Errorf("the keys after both:\n%s\nwant those of the sequence:\n%s", got, want)
+			}
+			if row := fmt.Sprintf("run: %d ", groupedRun); keyLine(got, row) == keyLine(before, row) {
+				t.Errorf("the delivery left the run its keys %q, so it did not reach it", keyLine(got, row))
+			}
+			var unread bool
+			if err := crossed.pool.QueryRow(crossed.ctx, `select g.words_unread or r.words_unread from merge_window_merge_groups g
+				join delivery_runs r on r.repo = g.repo and r.head_sha = g.head_sha where g.head_sha = $1`, sha("4")).Scan(&unread); err != nil || unread {
+				t.Errorf("after the settlement the group or its run is unread: %t, %v", unread, err)
+			}
+		})
 	}
 }
 
