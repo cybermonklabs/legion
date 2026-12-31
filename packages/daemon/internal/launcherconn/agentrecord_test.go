@@ -76,6 +76,10 @@ func TestAnOrderOfTheNewWayIsNotSentBeforeItsRunIsRecorded(t *testing.T) {
 	if !errors.Is(err, unwritten) {
 		t.Fatalf("the start of a run whose record was not written = %v, want %v", err, unwritten)
 	}
+	var notWritten RequestNotWritten
+	if !errors.As(err, &notWritten) {
+		t.Fatalf("the recorder refused before Start, but the daemon cannot tell whether it wrote the request: %v", err)
+	}
 	want := recordedRun{token: workerToken, podUID: "pod-1", generation: 7, keeps: "conv-1"}
 	if len(runs.runs) != 1 || runs.runs[0] != want {
 		t.Fatalf("the daemon recorded %+v, want one record %+v before the order goes out", runs.runs, want)
