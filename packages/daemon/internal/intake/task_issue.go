@@ -1043,8 +1043,8 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 			return
 		}
 		if err != nil {
-			logMessage(c.spec.Logger, slog.LevelWarn, "intake: the issue worker could not settle the notification", message,
-				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "error", err)
+			logMessage(c.spec.Logger, run.warned.level(hint.Issue, c.spec.Clock.Now()), "intake: the issue worker could not settle the notification", message,
+				"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "delivered", metadata.NumDelivered, "error", err)
 			c.returnDispatchMessage(message, metadata)
 			return
 		}
@@ -1059,7 +1059,7 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 }
 
 func (c *Consumers) returnDispatchMessage(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
-	if err := message.NakWithDelay(c.spec.NakDelay); err != nil {
+	if err := message.NakWithDelay(issueReturnDelay(metadata.NumDelivered, c.spec)); err != nil {
 		logMessage(c.spec.Logger, slog.LevelWarn, "intake: could not return a Dispatch notification to JetStream", message, "error", err)
 		return
 	}
@@ -1119,12 +1119,12 @@ func (r consumerRun) acknowledgeTaskSource(ctx context.Context, message jetstrea
 			return
 		}
 		if err != nil {
-			r.returnTaskSource(message, metadata, err)
+			r.returnTaskSource(message, metadata, hint.Issue, err)
 			return
 		}
 		acknowledged(message, metadata, r, failed)
 	}) {
-		r.returnTaskSource(message, metadata, nil)
+		r.returnTaskSource(message, metadata, hint.Issue, nil)
 	}
 	return false
 }
@@ -1140,11 +1140,12 @@ func (r consumerRun) sourceIssueHint(fact Fact) IssueHint {
 	return IssueHint{}
 }
 
-func (r consumerRun) returnTaskSource(message jetstream.Msg, metadata *jetstream.MsgMetadata, cause error) {
+func (r consumerRun) returnTaskSource(message jetstream.Msg, metadata *jetstream.MsgMetadata, issue string, cause error) {
 	if cause != nil {
-		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not reconcile the issue affected by a retained event", message, "error", cause)
+		logMessage(r.spec.Logger, r.warned.level(issue, r.spec.Clock.Now()), "intake: could not reconcile the issue affected by a retained event", message,
+			"issue", issue, "delivered", metadata.NumDelivered, "error", cause)
 	}
-	if err := message.NakWithDelay(r.spec.NakDelay); err != nil {
+	if err := message.NakWithDelay(issueReturnDelay(metadata.NumDelivered, r.spec)); err != nil {
 		logMessage(r.spec.Logger, slog.LevelWarn, "intake: could not return the retained event to JetStream", message, "error", err)
 		return
 	}
