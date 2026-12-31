@@ -17,7 +17,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -291,6 +293,74 @@ func TestFailedTaskLaunchNotifiesItsArchitect(t *testing.T) {
 	t.Logf("the architect %s received and settled the original notice row %d exactly once", architect, id)
 }
 
+func TestASelectedTaskWhoseRoleCannotResolveFailsItsLaunchAndTellsTheArchitectWhy(t *testing.T) {
+	t.Parallel()
+	const task, listed, unlisted = "build", "test-provider/listed", "test-provider/unlisted"
+	for _, tc := range []struct {
+		name, role, reason string
+	}{
+		{"a role with no role block", "auditor", `task role "auditor" is undefined for ` + custodyTestIssue},
+		{"a role whose model the deployment does not list", "checker", `task role "checker" uses unavailable model "` + unlisted + `"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := taskCustodyTestStore(t)
+			rig := newIssueRig(t)
+			rig.sup.store, rig.sup.deps.Store = st, st
+			rig.sup.deps.TaskClaim, rig.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+			rig.sup.deps.Limits.LaunchFailures = 1
+			rig.sup.deps.Specs = specs{stateDir: t.TempDir(), project: "legion", models: []string{listed},
+				repositoryRoles: func(context.Context, ghrepo.Repository, string) ([]stepplan.PlanRole, error) {
+					return []stepplan.PlanRole{{Name: "checker", Type: stepplan.TypeTesting, Model: unlisted, Prompt: "# Checker"}}, nil
+				}}
+			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			client := placedRecoveryDispatch{&registrationRecoveryDispatch{store: st, team: take.TeamRun, task: task}}
+			w := &workflowRuntime{
+				bootStore: st, pool: taskImportGatedOutboxPool(t, st.Pool()), records: record.NewStore(), dispatch: client,
+				dispatchProject: "LEGION", projectID: "legion", outbox: &outbox{supervisor: rig.sup}, limits: rig.sup.deps.Limits,
+			}
+			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true,
+				Attempts: []dispatch.WorkflowAttempt{{ID: custodyTestAttempt, TaskKey: task, TeamRun: take.TeamRun,
+					Definition: dispatch.WorkflowTask{ID: task, Role: tc.role}, Current: true}}}
+			slot := dispatch.WorkflowTaskSlot{Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}
+			launched := w.launchSelectedTask(ctx, snapshot, slot)
+			launch, found, err := st.LatestTaskLaunch(ctx, custodyTestIssue, task, custodyTestAttempt)
+			if err != nil || !found {
+				t.Fatalf("the selected task has no launch (launch error %v): found %t, %v", launched, found, err)
+			}
+			failed, found, err := st.ReadClaim(ctx, launch.Claim)
+			if err != nil || !found || failed.State != supervise.StateFailed || !strings.Contains(failed.LastStartFailure, tc.reason) ||
+				len(rig.rt.CallsOf("Spawn")) != 0 {
+				t.Fatalf("the launch of the %s task = %+v with %d spawns (launch error %v, found %t, %v); want it failed before any process with %q",
+					tc.role, failed, len(rig.rt.CallsOf("Spawn")), launched, found, err, tc.reason)
+			}
+			if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+				t.Fatalf("observe the failed task launch: %v", err)
+			}
+			var payload []byte
+			if err := st.Pool().QueryRow(ctx, `select payload from outbox
+				where issue = $1 and kind = 'notice' and payload->>'kind' = 'worker-died'`, custodyTestIssue).Scan(&payload); err != nil {
+				t.Fatalf("read the architect's failed-launch notice: %v", err)
+			}
+			var notice record.Notice
+			if err := json.Unmarshal(payload, &notice); err != nil {
+				t.Fatal(err)
+			}
+			if notice.Role != claim.Role(tc.role) || notice.Failure == nil || notice.Failure.Cause != string(supervise.CauseLaunchRefused) ||
+				!strings.Contains(notice.Failure.StartFailure, tc.reason) || !strings.Contains(notice.Failure.Detail, tc.reason) {
+				t.Fatalf("the architect's notice = %+v with failure %+v, want the %s launch refused with %q", notice, notice.Failure, tc.role, tc.reason)
+			}
+		})
+	}
+}
+
 type registrationRecoveryDispatch struct {
 	dispatch.Client
 	dispatch.TaskWorkflowClient
@@ -329,6 +399,16 @@ func (d *registrationRecoveryDispatch) RetireReportLaunch(ctx context.Context, i
 	}
 	d.retiredFirst = true
 	return report.Retirement{}, nil
+}
+
+type placedRecoveryDispatch struct{ *registrationRecoveryDispatch }
+
+func (d placedRecoveryDispatch) ConfirmTaskLaunch(ctx context.Context, issue, attempt string, n uint64, binding report.Binding) (report.Confirmation, error) {
+	confirmed, err := d.registrationRecoveryDispatch.ConfirmTaskLaunch(ctx, issue, attempt, n, binding)
+	if confirmed.Placement != nil {
+		confirmed.Placement.Repository = "acme/widgets"
+	}
+	return confirmed, err
 }
 
 func TestAStalePluginEndsTheExactTaskProcessBeforeRequestingAnotherLaunch(t *testing.T) {
