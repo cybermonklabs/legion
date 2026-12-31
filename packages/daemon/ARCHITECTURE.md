@@ -77,6 +77,10 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A held message without a task launch is consumed by a legacy process before that role switches to tasks by command, while the daemon's own relaunch sentence never holds back a command task.
   A process that takes tasks by command refuses new unbound typed deliveries before they can enter its queue.
   What a start says to such a process that its task and its catch-up do not say goes as one stored message to the session the claim runs: when the start is done, the message takes the place of its outbox row under the same ID, and it waits there until that session answered.
+  The message keeps what the checks of a typed task read, and before its send the claim's machine checks the same wait, step, look, retro and retro's wake.
+  Words that no longer hold end unsent with one line that says why; a check that fails keeps the message for its next try.
+  Words of a claim that a project release stopped wait while the next boot starts that claim again, and end when the boot leaves it stopped.
+  The words of a retro carry the step guidance of a typed retro.
   Agent-run support is enabled at boot only for configured roles or a recorded living agent run, before the runtime advertises it.
   An interruption is marked as told by the runner only when both the ended process and its living replacement were agent runs.
 

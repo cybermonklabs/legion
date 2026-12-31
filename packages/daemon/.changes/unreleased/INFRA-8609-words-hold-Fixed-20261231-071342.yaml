@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  The stored words of a start reach an agent that takes its tasks by command only while they still hold,
+  by the same checks as a typed task: the wait, the step, the look of a production check, the retro and
+  the retro's wake. Before, the daemon also sent words of a wait that was declared again, of an older
+  look after a newer one, of a step that ended, and of a retro that had ended or whose issue ran again.
+  Words that no longer hold now end unsent with one line that says why, and a check that fails keeps
+  them for the next try. The words of a claim that a project release stopped now wait for the next boot
+  that starts that claim, instead of being deleted. The words of a retro now carry the same step
+  guidance as a typed retro. A person's answer to a wait now reaches an architect that works a task of
+  another role, also when the answer is typed.
+time: 2026-12-31T07:13:42Z
+custom:
+  Issue: INFRA-8609
