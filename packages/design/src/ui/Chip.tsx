@@ -1,4 +1,4 @@
-import type { ComponentPropsWithRef } from "react";
+import type { ComponentPropsWithRef, ReactNode } from "react";
 import { BAR_FACE, type BarSize, CHOSEN_EDGE, CONTROL_FACE, CONTROL_TARGET } from "./control-size";
 import { usePaletteMark } from "./PaletteScope";
 import { pressOnce } from "./press-once";
@@ -32,14 +32,31 @@ function lookOf(size: BarSize | "page", tone: ChipTone, selected = false): strin
 
 export type ChipProps = Omit<
   ComponentPropsWithRef<"button">,
-  "aria-disabled" | "aria-pressed" | "children" | "className" | "disabled" | "style" | "type"
+  | "aria-disabled"
+  | "aria-pressed"
+  | "children"
+  | "className"
+  | "disabled"
+  | "style"
+  | "type"
+  | "value"
 > & {
   readonly "aria-disabled"?: boolean;
   readonly label: string;
   readonly removable?: boolean;
 } & (
-    | { readonly selected?: boolean; readonly size?: BarSize; readonly tone?: ChipTone }
-    | { readonly selected: boolean; readonly size: "page"; readonly tone?: never }
+    | {
+        readonly selected?: boolean;
+        readonly size?: BarSize;
+        readonly tone?: ChipTone;
+        readonly value?: never;
+      }
+    | {
+        readonly selected: boolean;
+        readonly size: "page";
+        readonly tone?: never;
+        readonly value?: ReactNode;
+      }
   );
 
 export function Chip({
@@ -52,6 +69,7 @@ export function Chip({
   size = "comfortable",
   title,
   tone = "neutral",
+  value,
   ...props
 }: ChipProps) {
   const palette = usePaletteMark();
@@ -70,6 +88,12 @@ export function Chip({
     >
       <span className="relative truncate" title={tooltips ? title : undefined}>
         {label}
+        {value === undefined ? null : (
+          <>
+            {" "}
+            <span className="text-xs font-medium tabular-nums">{value}</span>
+          </>
+        )}
       </span>
       {removable ? <span aria-hidden="true">×</span> : null}
     </button>

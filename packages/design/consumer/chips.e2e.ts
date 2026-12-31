@@ -61,9 +61,12 @@ for (const scheme of SCHEMES) {
       expect(new Set([chosen, edge, face, muted].map((role) => roles[role])).size).toBe(4);
       expect(await looks(row(page, set, "choices"))).toEqual([
         ["All", "14px 600", `solid ${roles[edge]}`, roles[face], roles[muted]],
-        ["Failing", "14px 600", `solid ${roles[chosen]}`, roles[chosen], roles[onChosen]],
-        ["Passing", "14px 600", `solid ${roles[edge]}`, roles[face], roles[muted]],
+        ["Failing 1", "14px 600", `solid ${roles[chosen]}`, roles[chosen], roles[onChosen]],
+        ["Passing 2", "14px 600", `solid ${roles[edge]}`, roles[face], roles[muted]],
       ]);
+      const value = row(page, set, "choices").nth(1).getByText("1", { exact: true });
+      await expect(value).toHaveCSS("font-size", "12px");
+      await expect(value).toHaveCSS("font-weight", "500");
     });
   }
 
