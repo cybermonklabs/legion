@@ -657,6 +657,7 @@ type startedTask struct {
 	session    string
 	permission shimwire.LauncherTaskLaunch
 	launch     claim.TaskLaunch
+	endNumber  uint64
 }
 
 func (t *taskwayRuns) taskPermitted(token claim.Token, generation uint64, session string, launch shimwire.LauncherTaskLaunch, read bool) {
@@ -693,17 +694,23 @@ func (t *taskwayRuns) taskTurnEnded(token claim.Token, ended shimwire.LauncherTu
 
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	started, held := t.started[token]
-	if started.generation > ended.Generation ||
-		(held && started.generation == ended.Generation && started.session == ended.Session &&
-			started.permission != *ended.End.Launch) {
+	started := t.started[token]
+	if started.generation > ended.Generation {
+		return
+	}
+	if started.generation != ended.Generation || started.session != ended.Session {
+		started = startedTask{generation: ended.Generation, session: ended.Session}
+	}
+	if started.endNumber > ended.End.Number ||
+		(started.permission != (shimwire.LauncherTaskLaunch{}) && started.permission != *ended.End.Launch) {
 		return
 	}
 	if t.started == nil {
 		t.started = make(map[claim.Token]startedTask)
 	}
-	t.started[token] = startedTask{generation: ended.Generation, session: ended.Session,
-		permission: *ended.End.Launch, launch: ended.End.Launch.TaskLaunch}
+	started.endNumber = ended.End.Number
+	started.launch = ended.End.Launch.TaskLaunch
+	t.started[token] = started
 }
 
 func (t *taskwayRuns) forgetStarted(token claim.Token) {

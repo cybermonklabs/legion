@@ -287,8 +287,27 @@ func TestASavedTurnBeginsOnlyTheLaunchItWasPermitted(t *testing.T) {
 	if got := restarted.runs.started[token].launch; got != row.TaskLaunch {
 		t.Errorf("after restarting before the saved end arrived: began %+v, want %+v", got, row.TaskLaunch)
 	}
+	next := *answer.Launch
+	next.Task = "review"
+	next.BindingID = "next-binding"
+	ended = turnEnd(startTaskGeneration, startTaskSession, "next-before-reconnect", 3)
+	ended.End.Launch = &next
+	if err := restarted.runs.TurnEnded(t.Context(), token, "pod-8", ended); err != nil {
+		t.Fatal(err)
+	}
+	if got := restarted.runs.started[token].launch; got != next.TaskLaunch {
+		t.Errorf("after the next saved end arrived: began %+v, want %+v", got, next.TaskLaunch)
+	}
+	ended = turnEnd(startTaskGeneration, startTaskSession, "late-before-reconnect", 1)
+	ended.End.Launch = answer.Launch
+	if err := restarted.runs.TurnEnded(t.Context(), token, "pod-8", ended); err != nil {
+		t.Fatal(err)
+	}
+	if got := restarted.runs.started[token].launch; got != next.TaskLaunch {
+		t.Errorf("after an older saved end arrived late: began %+v, want %+v", got, next.TaskLaunch)
+	}
 	if !t.Failed() {
-		t.Log("the matching saved work turn recorded the launch as begun before and after daemon restart")
+		t.Log("saved work turns recorded both launches after restart, and a late end kept the newer launch")
 	}
 }
 
