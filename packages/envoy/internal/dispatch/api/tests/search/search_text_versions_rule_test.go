@@ -921,6 +921,14 @@ func r3MeasureSplit(t *testing.T, tx pgx.Tx, cut asof.Cut, shape string, input r
 	t.Logf("R3SPLIT %s controls read=22012 named-only=success", shape)
 
 	bound := input.statement.Sql
+	args := input.statement.Arguments
+	for len(args) != 0 {
+		if _, isMode := args[0].(pgx.QueryExecMode); !isMode {
+			break
+		}
+		args = args[1:]
+	}
+	replayArgs := append([]any{pgx.QueryExecModeExec}, args...)
 	var named, read, unused []string
 	for _, table := range asof.ShadowedTables() {
 		if strings.Contains(bound, asof.Shadows(cut, table)) {
@@ -942,7 +950,7 @@ func r3MeasureSplit(t *testing.T, tx pgx.Tx, cut asof.Cut, shape string, input r
 	for _, table := range named {
 		replacement := table + " as not materialized (select * from public." + table + " where (1/0) = 1)"
 		probe := strings.Replace(bound, asof.Shadows(cut, table), replacement, 1)
-		switch code := r3ShadowProbe(t, tx, probe, input.statement.Arguments); code {
+		switch code := r3ShadowProbe(t, tx, probe, args); code {
 		case "22012":
 			read = append(read, table)
 		case "":
@@ -972,8 +980,7 @@ func r3MeasureSplit(t *testing.T, tx pgx.Tx, cut asof.Cut, shape string, input r
 			v := &variants[(i+round)%len(variants)]
 			var raw []byte
 			start := time.Now()
-			err := tx.QueryRow(ctx, "explain (analyze, timing off, summary, format json) "+v.sql,
-				append([]any{pgx.QueryExecModeExec}, input.statement.Arguments...)...).Scan(&raw)
+			err := tx.QueryRow(ctx, "explain (analyze, timing off, summary, format json) "+v.sql, replayArgs...).Scan(&raw)
 			wall := float64(time.Since(start)) / float64(time.Millisecond)
 			if err != nil {
 				t.Fatalf("R3SPLIT %s %s round %d: %v", shape, v.name, round, err)
