@@ -4805,6 +4805,32 @@ test("landing on a message thread shows its replies and marks the thread read th
   }
 });
 
+test("each reply to an issue message carries its own reference to copy", async () => {
+  const user = userEvent.setup();
+  const stub = stubLists({
+    comments: movedThreads([
+      thread(message("message-1", { body: "Status?" }), [
+        sessionReply("message-2", "message-1", "2026-09-09T00:05:00Z"),
+        sessionReply("message-3", "message-1", "2026-09-09T00:06:00Z"),
+      ]),
+    ]),
+  });
+  const view = render(tab({ "CORE-1": issueState() }, true, newQueryClient()));
+  try {
+    await user.click(await screen.findByRole("button", { name: "Expand thread" }));
+    await screen.findByRole("button", {
+      name: "Copy reference dispatch://CORE-1/comment/message-2",
+    });
+    await user.click(
+      screen.getByRole("button", { name: "Copy reference dispatch://CORE-1/comment/message-3" })
+    );
+    expect(await navigator.clipboard.readText()).toBe("dispatch://CORE-1/comment/message-3");
+  } finally {
+    view.unmount();
+    stub.restore();
+  }
+});
+
 test("a message thread taller than the screen is marked read from its newest reply alone", async () => {
   const first = sessionReply("message-2", "message-1", "2026-09-09T00:05:00Z");
   const second = sessionReply("message-3", "message-1", "2026-09-09T00:06:00Z");

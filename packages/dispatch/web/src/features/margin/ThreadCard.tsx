@@ -771,7 +771,7 @@ export function ThreadCard({
                         comment={reply}
                         owner={owner}
                         showOrphan={false}
-                        showReference={showReference}
+                        showReference={showReference || replyToReply !== undefined}
                       />
                       {postDeletion(reply) === null ? null : (
                         <DeletedCommentEdit commentId={reply.id} />
