@@ -316,6 +316,9 @@ type RequestStop struct {
 type RequestTreeClose struct {
 	Claim       claim.Token
 	IfUnstarted bool
+	// run is the tree the close was decided on: In names it. The daemon's senders always name one; the machine
+	// refuses the close once the claim is in another tree (ErrEndOutdated).
+	run endRun
 }
 
 type RequestSpawnRetire struct{ Claim claim.Token }
