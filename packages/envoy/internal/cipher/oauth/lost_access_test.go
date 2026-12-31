@@ -421,6 +421,46 @@ func staysOutAfterARestart(t *testing.T, reach func(*testing.T, *holdDispatch) (
 	}
 }
 
+func TestAHoldNoteStopsNewTokensWhileDispatchCannotBeAsked(t *testing.T) {
+	t.Parallel()
+	d := newHoldDispatch(t, nil, person)
+	f := newPersonPodFixture(t, d.configure)
+	d.keepsIn(f.fixture)
+	standingStore := &cipherstore.Store{Pool: f.pool}
+	form := f.adasPodForm(t, "pod-uid-ada", agentSession)
+	key := newKey(t)
+	status, body := f.exchange(t, form, key)
+	expectTrade(t, "the trade before the hold note", status, body, http.StatusOK, "", "")
+	awaitKept(t, d)
+	standing, found, err := standingStore.PersonStanding(t.Context(), person)
+	if err != nil || !found || standing.Held {
+		t.Fatalf("standing before the hold note = %+v (found %t, %v), want a saved not-held answer", standing, found, err)
+	}
+
+	f.loses(t, wire.AccessLoss{Person: person, Held: true})
+	f.expectNoGoodToken(t, agentSession)
+	d.standIn.SetDown(true)
+	again := d.restarted(d.standIn.URL, nil).keepsIn(f.fixture)
+	replica := f.replicaWith(t, again.configure)
+	for _, row := range []struct {
+		name   string
+		broker *exchangeFixture
+	}{
+		{"on the broker that kept the last answer", f.exchangeFixture},
+		{"on a broker with an empty cache", replica},
+	} {
+		status, body := row.broker.exchange(t, form, key)
+		expectTrade(t, "the trade "+row.name+" after the note and outage", status, body,
+			http.StatusBadRequest, oauthwire.MembershipHeld, heldWords(person))
+		f.expectNoGoodToken(t, agentSession)
+	}
+
+	d.standIn.SetDown(false)
+	d.pastCache()
+	status, body = f.exchange(t, form, key)
+	expectTrade(t, "the trade after Dispatch answers not held", status, body, http.StatusOK, "", "")
+}
+
 // If this test fails because it is brittle, delete it.
 func TestASignInWithAGoodTokenNeedsNoDispatch(t *testing.T) {
 	t.Parallel()
