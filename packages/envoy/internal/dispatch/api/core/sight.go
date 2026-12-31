@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -203,7 +204,7 @@ func SeenIssues(ctx context.Context, q store.Queryer, keys []string) (map[string
 	return seen, nil
 }
 
-// SeenSessions reads which of the sessions ids viewer sees.
+// SeenSessions reads which of the sessions ids viewer sees now, also in a read of an earlier time.
 func SeenSessions(ctx context.Context, q store.Queryer, viewer model.Viewer, ids []string) (map[string]bool, error) {
 	seen := make(map[string]bool, len(ids))
 	if access.SeesEveryRow(viewer) || len(ids) == 0 {
@@ -213,7 +214,7 @@ func SeenSessions(ctx context.Context, q store.Queryer, viewer model.Viewer, ids
 		return seen, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
-	rows, err := q.Query(ctx, access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
+	rows, err := q.Query(asof.WithoutCut(ctx), access.RosterSessionsSQL, ids, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read which sessions the caller sees: %w", err)
 	}
