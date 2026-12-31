@@ -38,7 +38,7 @@ func keptAskState(ask asks.Ask, copied string) func(*pmdoc.Node) bool {
 			want, wanted := desired[name]
 			got, held := node.Attrs.Block[name]
 			if !wanted {
-				if held {
+				if held && name != "selected" && name != "answer" {
 					delete(node.Attrs.Block, name)
 					changed = true
 				}
@@ -60,8 +60,7 @@ func keptAskState(ask asks.Ask, copied string) func(*pmdoc.Node) bool {
 // kept for one release: stored-ask-state
 func withoutUnkeptAskAttributes(node *pmdoc.Node) bool {
 	view := pmdoc.AskOf(node)
-	changed := view.ClearSelected()
-	changed = view.ClearAnswer() || changed
+	changed := false
 	if state, _ := view.State(); state == pmdoc.AskStateOpen {
 		changed = view.ClearState() || changed
 	}
