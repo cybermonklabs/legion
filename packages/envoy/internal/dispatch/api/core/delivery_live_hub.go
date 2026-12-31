@@ -288,7 +288,7 @@ func (spec *deliveryLiveSpec) forReader(reader model.Actor) {
 		reader = model.Actor{Viewer: &viewer}
 	}
 	key, _ := json.Marshal(reader.Viewer)
-	spec.key += "\x00" + string(key) + access.CallerKey(reader)
+	_ = key
 	spec.reader = &reader
 }
 
