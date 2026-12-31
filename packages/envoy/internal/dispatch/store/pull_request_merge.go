@@ -60,5 +60,9 @@ const PullRequestDefaultBranchJoins = `left join merge_window_repositories r on 
 const RepositoryDefaultBranch = `case when r.read_at is null or b.read_at >= r.read_at
 	then b.default_branch else r.default_branch end`
 
+// RepositoryDefaultBranchReadAt is when the newest read of the repository's default branch began, by
+// the repository's read or the merge window's, over PullRequestDefaultBranchJoins.
+const RepositoryDefaultBranchReadAt = `greatest(b.read_at, r.read_at)`
+
 const ProtectedPullRequestMerge = `coalesce(` + RepositoryDefaultBranch + ` = h.base_ref, false)
 	and h.state = 'merged' and h.merge_commit_sha <> '' and not ` + PullRequestMergedThrough

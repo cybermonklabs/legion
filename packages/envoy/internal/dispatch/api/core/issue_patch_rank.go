@@ -44,9 +44,12 @@ func (s *Server) WriteIssue(ctx context.Context, call IssueWriteCall) (IssueWrit
 	}()
 	for changed := 0; changed < CloseCheckAttempts && ctx.Err() == nil && (retry.ctx == nil || retry.ctx.Err() == nil); {
 		written, err := s.writeIssueWithRank(ctx, call)
+		var unread *closeBranchesUnread
 		switch {
 		case errors.Is(err, errCloseLocksContended):
 			_ = s.Clock().Sleep(retry.ctx, closeLockRetryDelay)
+		case errors.As(err, &unread) && call.Close != nil:
+			s.readCloseBranches(ctx, call.Close, unread.waits)
 		case errors.Is(err, ErrStaleCloseChecks):
 			changed++
 		default:

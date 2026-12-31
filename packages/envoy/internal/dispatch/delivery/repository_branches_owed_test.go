@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -310,9 +311,13 @@ func TestAMergeIntoTheRecordedBranchOwesARead(t *testing.T) {
 		if err := pool.QueryRow(ctx, `select read_owed_at is not null from repository_default_branches where repo = $1`, repo).Scan(&got); err != nil {
 			t.Fatal(err)
 		}
-		merges, err := MergesAwaitingBranchRead(ctx, pool, []string{repo, repo, repo, repo}, []int{1, 2, 3, 4})
+		waits, err := MergesAwaitingBranchRead(ctx, pool, []PullRequestKey{{Repo: repo, Number: 1}, {Repo: repo, Number: 2}, {Repo: repo, Number: 3}, {Repo: repo, Number: 4}})
 		if err != nil {
 			t.Fatal(err)
+		}
+		var merges []string
+		for _, wait := range waits {
+			merges = append(merges, fmt.Sprintf("%s#%d", wait.Pull.Repo, wait.Pull.Number))
 		}
 		if got != owed || !slices.Equal(merges, waiting) {
 			t.Fatalf("%s: a read owed %t and the merges %v waiting, want %t and %v", what, got, merges, owed, waiting)
@@ -334,6 +339,73 @@ func TestAMergeIntoTheRecordedBranchOwesARead(t *testing.T) {
 	want("after a merge within the hour of the owed read", false)
 }
 
+// A close's read of a default branch is the owed read: it begins only once the repository's last
+// read and its last failed read are an hour old, and it claims the read first, so neither another
+// close nor a pass that listed the repository before it reads too. A read cut short puts back the
+// retry time that its claim replaced.
+func TestACloseReadsTheBranchOnceAnHourAndClaimsItFirst(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo = "acme/widgets"
+	seedProjectRepository(t, ctx, pool, "BRANCH", "Branch metadata", repo)
+	fake := newFakeGitHub(t)
+	var reads atomic.Int32
+	fake.handle("GET /repos/"+repo, func(w http.ResponseWriter, _ *http.Request) {
+		reads.Add(1)
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main","id":%d}`, repo, testRepositoryID(repo))
+	})
+	client, broker := fake.newTestClient(), events.NewBroker()
+	if err := RefreshRepositoryBranches(ctx, pool, broker, client); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(query string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, query, repo); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`update repository_default_branches set read_at = now() - interval '2 hours' where repo = $1`)
+	listed, merged := time.Now(), time.Now()
+	var wg sync.WaitGroup
+	var read atomic.Int32
+	for range 4 {
+		wg.Go(func() {
+			made, err := ReadBranchForClose(ctx, pool, broker, client, repo, merged)
+			if err != nil {
+				t.Error(err)
+			}
+			if made {
+				read.Add(1)
+			}
+		})
+	}
+	wg.Wait()
+	if read.Load() != 1 || reads.Load() != 2 {
+		t.Fatalf("four closes at once made %d reads and GitHub saw %d in all, want 1 and 2", read.Load(), reads.Load())
+	}
+	if _, claimed, err := claimRepositoryRead(ctx, pool, repo, listed, time.Now()); err != nil || claimed {
+		t.Fatalf("a pass that listed the repository before the close's read claims another: %t, %v; want false", claimed, err)
+	}
+	if made, err := ReadBranchForClose(ctx, pool, broker, client, repo, time.Now()); err != nil || made || reads.Load() != 2 {
+		t.Fatalf("a close within the hour of the read read again: %t, %v, %d reads in all; want no read", made, err, reads.Load())
+	}
+	exec(`with prior as (
+			insert into repository_default_branch_read_retries (repo, retry_at) values ($1, now() - interval '61 minutes'))
+		update repository_default_branches set read_at = now() - interval '2 hours' where repo = $1`)
+	due := time.Now().Add(-repositoryBranchOwedAfter)
+	claim, claimed, err := claimRepositoryRead(ctx, pool, repo, due, due)
+	if err != nil || !claimed || claim.prior == nil {
+		t.Fatalf("a claim over an hour-old failed read: %+v, %t, %v; want it claimed with the failure's retry time", claim, claimed, err)
+	}
+	if err := releaseRepositoryRead(ctx, pool, repo, claim); err != nil {
+		t.Fatal(err)
+	}
+	var restored bool
+	if err := pool.QueryRow(ctx, `select retry_at = $2 from repository_default_branch_read_retries where repo = $1`, repo, *claim.prior).Scan(&restored); err != nil || !restored {
+		t.Fatalf("after the release the retry time is back: %t, %v; want true", restored, err)
+	}
+}
+
 type branchRequests struct {
 	reads, notModified, all int
 }
@@ -349,6 +421,7 @@ type branchPath struct {
 	busy    bool
 	run     func(step int) string
 	merge   func(step int) bool
+	close   bool
 	learned int
 	quieter bool
 }
@@ -389,9 +462,11 @@ func mergesFrom(step int) func(int) bool {
 
 // Each path walks one day in steps of five minutes, once on this schedule and once on main's, against
 // the same GitHub answers, runs and merges. Main's schedule (mainsBranchReads) reads every recorded
-// branch an hour after its last read, and nothing makes a read owed sooner. A path sends no more
-// requests than main's schedule, and a quieter one fewer, so a pass that reads every hour again fails
-// it. learned is the step at which the walk on this schedule records trunk, and -1 where it never does.
+// branch an hour after its last read, and nothing makes a read owed sooner. On a close path, a
+// verified close follows each merge on this schedule and reads the branch while the merge waits
+// (ReadBranchForClose); main's close reads nothing. A path sends no more requests than main's
+// schedule, and a quieter one fewer, so a pass or close that reads every hour again fails it. learned
+// is the step at which the walk on this schedule records trunk, and -1 where it never does.
 func TestRepositoryBranchReadsStayWithinMains(t *testing.T) {
 	t.Parallel()
 	for _, path := range []branchPath{
@@ -429,11 +504,24 @@ func TestRepositoryBranchReadsStayWithinMains(t *testing.T) {
 			run:  runsFrom(13, "trunk"), answer: answeringAfter(13, answering("main"), refusing(http.StatusInternalServerError)), learned: -1, quieter: true,
 		},
 		{name: "a repository first named at step 100", namedAt: 100, answer: answering("main"), learned: -1, quieter: true},
+		{name: "a merge and its close before each pass", answer: answering("main"), merge: mergesFrom(0), close: true, learned: -1},
+		{
+			name: "a merge and its close before each pass while reads fail after the first answer", merge: mergesFrom(0), close: true,
+			answer: answeringAfter(1, answering("main"), refusing(http.StatusInternalServerError)), learned: -1, quieter: true,
+		},
+		{
+			name: "a merge and its close before each pass while GitHub refuses the repository after the first answer", merge: mergesFrom(0), close: true,
+			answer: answeringAfter(1, answering("main"), refusing(http.StatusNotFound)), learned: -1, quieter: true,
+		},
+		{
+			name:   "a new default branch at step 50 and a merge into the old one and its close before each pass",
+			answer: answeringAfter(50, answering("main"), answering("trunk")), merge: mergesFrom(0), close: true, learned: 60, quieter: true,
+		},
 	} {
 		t.Run(path.name, func(t *testing.T) {
 			t.Parallel()
-			got, learned := walkBranchPath(t, path, repositoryBranchReads)
-			mains, mainsLearned := walkBranchPath(t, path, mainsBranchReads)
+			got, learned := walkBranchPath(t, path, repositoryBranchReads, path.close)
+			mains, mainsLearned := walkBranchPath(t, path, mainsBranchReads, false)
 			t.Logf("%s: %d repository reads (%d answered 304), %d requests in all, %d charged, trunk recorded at step %d; "+
 				"main's schedule: %d reads (%d answered 304), %d requests, %d charged, trunk recorded at step %d (-1: never)",
 				path.name, got.reads, got.notModified, got.all, got.charged(), learned,
@@ -454,7 +542,7 @@ func TestRepositoryBranchReadsStayWithinMains(t *testing.T) {
 	}
 }
 
-func walkBranchPath(t *testing.T, path branchPath, schedule repositoryBranchSchedule) (got branchRequests, learned int) {
+func walkBranchPath(t *testing.T, path branchPath, schedule repositoryBranchSchedule, closes bool) (got branchRequests, learned int) {
 	t.Helper()
 	pool, ctx := deliveryTestPool(t)
 	const repo = "acme/widgets"
@@ -520,6 +608,17 @@ func walkBranchPath(t *testing.T, path branchPath, schedule repositoryBranchSche
 				State: "merged", MergeCommitSHA: fmt.Sprintf("%040x", 0x100000+at), MergedAt: &mergedAt, EventAt: &mergedAt,
 			}); err != nil {
 				t.Fatalf("step %d: %v", at, err)
+			}
+			waits, err := MergesAwaitingBranchRead(ctx, pool, []PullRequestKey{{Repo: repo, Number: 1000 + at}})
+			if err != nil {
+				t.Fatalf("step %d: %v", at, err)
+			}
+			if closes && len(waits) == 1 && !waits[0].Ended {
+				if _, err := ReadBranchForClose(ctx, pool, broker, client, repo, waits[0].MergedAt); err != nil {
+					if status, _ := path.answer(at); status == http.StatusOK {
+						t.Fatalf("step %d: %v", at, err)
+					}
+				}
 			}
 		}
 		if err := refreshRepositoryBranchesOn(ctx, pool, broker, client, "", schedule); err != nil {

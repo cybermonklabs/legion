@@ -907,7 +907,14 @@ The four share one module, which pins their dependency versions, and one image; 
   A repository owes a read sooner where a workflow run on its default branch has named another branch than the recorded one, or where a pull request merged into the recorded branch more than an hour after its last read.
   The refresh reads an owed repository once its last read and its last failed read are both an hour old.
   The intake records such a run, the listener's copy on the repository's `default_branch` subject, in `repository_default_branches.read_owed_at`, the write of a merged pull request's head records such a merge there, and a read that starts after it clears it.
-  A verified close waits while a merge that it counts as delivered came more than an hour after the last read of its repository's default branch (`delivery.MergesAwaitingBranchRead`), so a merge is judged against a branch read no more than an hour before it.
+  A verified close waits while a merge that it needs came more than an hour after the last read of its repository's default branch (`delivery.MergesAwaitingBranchRead`), so a merge is judged against a branch read no more than an hour before it.
+  A merge is not needed where a delivered merge that does not wait meets its requirement: the same task's or planned step's merge, or any delivered merge where the plan requires none.
+  Where nothing else refuses the close, it reads the branch itself (`delivery.ReadBranchForClose`) under the owed read's rule, before its transaction, and judges again.
+  The refresh and the close each claim a read first, by setting the retry time to the read's end, so a repository gets at most one read an hour from both.
+  A read that a pass's deadline cuts short puts back the retry time that its claim replaced.
+  Where GitHub refused the last read (404 or 403, `repository_default_branch_read_retries.github_refused`), or no read succeeded within two hours of the merge, the close counts the merge on the stored branch, and its record's reason says that it could not confirm the branch.
+  Otherwise it answers 503 `CLOSE_BRANCH_UNREAD` and stores no answer, so the daemon's request ID, made from the issue and its revision, is judged again.
+  The close compares each delivered pull request's base with the repository's default branch after it reads the waits, so a branch write between its reads makes it judge again.
   The refresh records a retry time when GitHub refuses a read, an hour later, or when the write of its answer fails.
   A repository without a recorded GitHub id goes first until it fails, and then the one that has waited longest.
   Where the time of a pass is over, only its first repository gets a retry time, so failing repositories cannot keep the others out.

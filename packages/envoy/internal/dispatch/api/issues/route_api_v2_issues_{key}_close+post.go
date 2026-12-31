@@ -29,8 +29,15 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"delivers, and the refusal names the undelivered task IDs. A task merges separately when merges is true. If merges " +
 			"is omitted, a task that produces work merges separately when no other task that produces work lists it in needs. " +
 			"A task with merges set to false does not merge separately. Delivery requires a merge commit into the repository's " +
-			"recorded default branch. A merge that came more than an hour after Dispatch's last read of that branch gives " +
-			"CLOSE_DELIVERY_MISSING until Dispatch reads the branch again. " +
+			"recorded default branch. A merge that the close needs and that came more than an hour after Dispatch's last read of that branch " +
+			"waits for a read. A merge is not needed where a delivered merge that does not wait meets its requirement: the merge of the same task " +
+			"or planned step, or any delivered merge where the plan requires none. Where nothing else refuses a close without a reason, " +
+			"the close reads the branch from GitHub itself, no sooner than an hour after the repository's last read and its last failed read, " +
+			"and judges again. Where GitHub refused the repository's last read (404 or 403), or no read succeeded within 2 hours of the merge, " +
+			"Dispatch counts the merge on its stored record of the branch, and the closed record's reason says that it could not confirm the branch. " +
+			"Otherwise the close gives 503 CLOSE_BRANCH_UNREAD, which names the failed or pending read and when to ask again, and Dispatch " +
+			"stores no answer to the request_id. A close with a reason, or one that another rule refuses, counts such a merge as undelivered: " +
+			"CLOSE_DELIVERY_MISSING names it. " +
 			"Without a qualifying merge, document-only work needs at least one eligible check. " +
 			"A check with a standing failure gives CLOSE_CHECK_FAILED. A check with no standing pass gives " +
 			"CLOSE_CHECK_PENDING. Where the workflow holds a generated production check for a delivered merge (task key " +
@@ -58,7 +65,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
 			core.UndeclaredKeyRefusal, core.ActingSessionMismatchRefusal, core.IssueMissingRefusal, closeInputRefusal, closeCallerRefusal, closeRequestRefusal,
 			closeRevisionRefusal, closeChildRefusal, closePullRequestRefusal, closeDeliveryRefusal, closeCheckFailedRefusal,
-			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, core.ParentStatusConflictRefusal, core.GraphMovedRefusal,
+			closeCheckPendingRefusal, closeDefectRefusal, closeAskRefusal, closeBranchRefusal, core.ParentStatusConflictRefusal, core.GraphMovedRefusal,
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.ParentLockContended, Code: apicode.ParentContended},
 			apicode.Refusal{Condition: apicode.IssueCloseChecksChanged, Code: apicode.IssueChecksChanged})...),

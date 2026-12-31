@@ -13,6 +13,7 @@ var (
 	CloseDefectRecorded = Condition{"verified close of an issue with an open defect"}
 	CloseAskNotSettled  = Condition{"verified close of an issue with an ask neither answered nor resolved"}
 	CloseRequestChanged = Condition{"verified close whose request_id names another expected_revision or actor"}
+	CloseBranchNotRead  = Condition{"verified close of an issue whose needed merge awaits a read of its repository's default branch that failed or is not due"}
 )
 
 var (

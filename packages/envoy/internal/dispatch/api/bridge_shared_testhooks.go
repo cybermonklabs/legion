@@ -252,6 +252,10 @@ func ServerAdviceQueryHookForTest(v *server) *func(context.Context, pgx.Tx, stri
 	return &v.AdviceQueryHook
 }
 
+func ServerAfterCloseWorkflowReadForTest(v *server) *func(ctx context.Context, key string) {
+	return &v.AfterCloseWorkflowRead
+}
+
 func ServerAfterDeliveryCommitForTest(v *server) *func(ctx context.Context, write core.DeliveryWrite) {
 	return &v.AfterDeliveryCommit
 }

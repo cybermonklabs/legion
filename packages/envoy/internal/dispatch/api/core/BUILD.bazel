@@ -206,6 +206,7 @@ go_library(
         "issue_block.go",
         "issue_claim.go",
         "issue_close.go",
+        "issue_close_branches.go",
         "issue_collaborators.go",
         "issue_components.go",
         "issue_create.go",

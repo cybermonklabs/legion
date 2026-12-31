@@ -3,10 +3,12 @@
 package issues_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -209,15 +211,112 @@ func TestVerifiedCloseUsesDiscoveredRepositoryBranches(t *testing.T) {
 	}
 }
 
+type branchAnswer struct {
+	status int
+	branch string
+}
+
+type branchWaitRig struct {
+	testserver.CloseRig
+	repo         string
+	repositoryID int64
+	reads        atomic.Int32
+	answer       atomic.Value
+	contract     *testserver.TourContract
+	route        core.ApiRouteForTest
+}
+
+func newBranchWaitRig(t *testing.T, window bool) *branchWaitRig {
+	t.Helper()
+	r := &branchWaitRig{repo: "acme/project", contract: testserver.NewTourContract(t), route: testserver.TableRoute(t, "POST /api/v2/issues/{key}/close")}
+	r.repositoryID, _ = apitest.TestPullIDs(r.repo, 0)
+	r.answering(http.StatusOK, "main")
+	options := testserver.ResultsGitHubOptions(t, map[string]bool{r.repo: true}, nil, "main",
+		func(string, string) (int, string) { return http.StatusOK, "behind" },
+		apitest.GitHubRoute{Pattern: "GET /repos/" + r.repo, Handler: func(w http.ResponseWriter, _ *http.Request) {
+			r.reads.Add(1)
+			answer := r.answer.Load().(branchAnswer)
+			if answer.status != http.StatusOK {
+				w.WriteHeader(answer.status)
+				fmt.Fprintf(w, `{"message":%q}`, http.StatusText(answer.status))
+				return
+			}
+			fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, r.repositoryID, r.repo, answer.branch)
+		}})
+	if window {
+		options.MergeWindowRepos = []string{r.repo}
+	}
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
+	issue := testserver.IssueInRepository(t, handler, "REPO", r.repo, "Verify a merge into a repository's default branch").Key
+	r.CloseRig = testserver.CloseRig{RouteTour: &testserver.RouteTour{Handler: handler, Database: database, Served: served}, Project: "REPO", Issue: issue}
+	if r.reads.Load() == 0 {
+		t.Fatal("setting the project's default repository did not read it from GitHub")
+	}
+	r.readAgo(t, 3*time.Hour)
+	return r
+}
+
+func (r *branchWaitRig) answering(status int, branch string) {
+	r.answer.Store(branchAnswer{status: status, branch: branch})
+}
+
+func (r *branchWaitRig) readAgo(t *testing.T, ago time.Duration) {
+	t.Helper()
+	apitest.SeedExec(t, r.Database, "the last read of the default branch",
+		`update repository_default_branches set read_at = now() - $2::interval where repo = $1`, r.repo, ago)
+}
+
+func (r *branchWaitRig) retryAgo(t *testing.T, ago time.Duration) {
+	t.Helper()
+	apitest.SeedExec(t, r.Database, "the retry of the failed read",
+		`update repository_default_branch_read_retries set retry_at = now() - $2::interval where repo = $1`, r.repo, ago)
+}
+
+func (r *branchWaitRig) merge(t *testing.T, number int, ago time.Duration, head, merge, issue string) {
+	t.Helper()
+	at := time.Now().Add(-ago)
+	repositoryID, pullID := apitest.TestPullIDs(r.repo, number)
+	pull := delivery.PullRequestHead{
+		Repo: r.repo, Number: number, HeadSHA: head, HeadRef: fmt.Sprintf("legion/work-%d", number), BaseRef: "main",
+		PullRepositoryID: repositoryID, PullRequestID: pullID, State: "merged", MergeCommitSHA: merge, MergedAt: &at, EventAt: &at,
+		URL: fmt.Sprintf("https://github.com/%s/pull/%d", r.repo, number),
+	}
+	if issue != "" {
+		pull.IssueKey, pull.AttributionComplete, pull.AttributionSource = &issue, true, "title"
+	}
+	if err := delivery.UpsertPullRequestHead(t.Context(), r.Database.Pool, api.ServerDepsForTest(r.Served).Events, pull); err != nil {
+		t.Fatalf("record the merge of %s#%d: %v", r.repo, number, err)
+	}
+}
+
+func (r *branchWaitRig) close(t *testing.T, request string) *httptest.ResponseRecorder {
+	t.Helper()
+	response := r.Close(t, testserver.TourPerson("alice"), request, r.Revision(t))
+	r.contract.HoldStatusOrDefault(t, r.route, response)
+	return response
+}
+
+func (r *branchWaitRig) closeReading(t *testing.T, reads int32) *httptest.ResponseRecorder {
+	t.Helper()
+	before := r.reads.Load()
+	response := r.close(t, uuid.NewString())
+	if got := r.reads.Load() - before; got != reads {
+		t.Fatalf("the close read %s %d times, want %d: %d %s", r.repo, got, reads, response.Code, response.Body.String())
+	}
+	return response
+}
+
+const otherHead, otherMerge = "1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"
+
 // The sequence of a default branch that changes while Dispatch's record of it is hours old, in a
 // repository without a merge window and without a workflow run on its new branch: Dispatch reads
 // main, the repository's default branch becomes trunk, and three hours later the issue's pull request
-// merges into main. The merge owes the repository a read, and the close waits until the branch is
-// read. Where the read learns trunk, the merge did not reach the default branch and the close stays
-// refused; where it answers main again, the close goes through.
-func TestACloseWaitsForTheBranchReadThatAMergeIntoTheRecordedBranchOwes(t *testing.T) {
+// merges into main. The merge waits for a read of the branch, and the first close makes it. Where the
+// read learns trunk, the merge did not reach the default branch, and the close at the revision the
+// branch's correction moves is refused for its delivery; where it answers main again, the first close
+// goes through.
+func TestTheFirstCloseReadsTheBranchThatAMergeIntoTheRecordedBranchWaitsFor(t *testing.T) {
 	t.Parallel()
-	contract, route := testserver.NewTourContract(t), testserver.TableRoute(t, "POST /api/v2/issues/{key}/close")
 	for _, tc := range []struct {
 		name, branch string
 		closes       bool
@@ -227,54 +326,158 @@ func TestACloseWaitsForTheBranchReadThatAMergeIntoTheRecordedBranchOwes(t *testi
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			const repo, project = "acme/project", "REPO"
-			var reads atomic.Int32
-			var answered atomic.Value
-			answered.Store("main")
-			repositoryID, pullID := apitest.TestPullIDs(repo, 71)
-			options := testserver.ResultsGitHubOptions(t, map[string]bool{repo: true}, nil, "main",
-				func(string, string) (int, string) { return http.StatusOK, "behind" },
-				apitest.GitHubRoute{Pattern: "GET /repos/" + repo, Handler: func(w http.ResponseWriter, _ *http.Request) {
-					reads.Add(1)
-					fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":%q}`, repositoryID, repo, answered.Load())
-				}})
-			handler, database, _, served := testserver.NewRegisteredTestServer(t, options)
-			issue := testserver.IssueInRepository(t, handler, project, repo, "Verify a merge into a repository's default branch").Key
-			rig := testserver.CloseRig{RouteTour: &testserver.RouteTour{Handler: handler, Database: database, Served: served}, Project: project, Issue: issue}
-			if reads.Load() == 0 {
-				t.Fatal("setting the project's default repository did not read it from GitHub")
-			}
-			requestClose := func() *httptest.ResponseRecorder {
-				t.Helper()
-				response := rig.Close(t, testserver.TourPerson("alice"), uuid.NewString(), rig.Revision(t))
-				contract.HoldStatusOrDefault(t, route, response)
-				return response
-			}
-			apitest.SeedExec(t, database, "the default branch read three hours before the merge",
-				`update repository_default_branches set read_at = now() - interval '3 hours' where repo = $1`, repo)
-			answered.Store(tc.branch)
-			merged := time.Now()
-			if err := delivery.UpsertPullRequestHead(t.Context(), database.Pool, api.ServerDepsForTest(served).Events, delivery.PullRequestHead{
-				Repo: repo, Number: 71, HeadSHA: apitest.HeadCommit, HeadRef: "legion/work", BaseRef: "main",
-				PullRepositoryID: repositoryID, PullRequestID: pullID, State: "merged", MergeCommitSHA: apitest.MergeCommit, MergedAt: &merged,
-				IssueKey: &rig.Issue, AttributionComplete: true, AttributionSource: "title", URL: "https://github.com/" + repo + "/pull/71",
-			}); err != nil {
-				t.Fatalf("record the attributed merge into main: %v", err)
-			}
-			before := reads.Load()
-			testserver.WantCloseRefused(t, requestClose(), apicode.CloseDeliveryMissing, repo+"#71", "reads their repositories' default branches again")
-			if err := delivery.RefreshRepositoryBranches(t.Context(), database.Pool, api.ServerDepsForTest(served).Events, api.ServerDepsForTest(served).GitHub); err != nil {
-				t.Fatalf("refresh repository default branches: %v", err)
-			}
-			if got := reads.Load() - before; got != 1 {
-				t.Fatalf("the pass after the merge read %s %d times, want once", repo, got)
-			}
-			response := requestClose()
+			r := newBranchWaitRig(t, false)
+			r.answering(http.StatusOK, tc.branch)
+			r.merge(t, 71, 0, apitest.HeadCommit, apitest.MergeCommit, r.Issue)
+			response := r.closeReading(t, 1)
 			if tc.closes {
-				testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
-			} else {
-				testserver.WantCloseRefused(t, response, apicode.CloseDeliveryMissing, repo+"#71", "have no recorded merge commit into their repositories' default branches")
+				if record := testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest); record.Reason != "" {
+					t.Errorf("the close read main and still says %q, want no reason", record.Reason)
+				}
+				return
+			}
+			if response.Code != http.StatusConflict {
+				t.Fatalf("the close that read trunk answered %d %s, want 409", response.Code, response.Body.String())
+			}
+			testserver.WantCloseRefused(t, r.closeReading(t, 0), apicode.CloseDeliveryMissing, r.repo+"#71",
+				"have no recorded merge commit into their repositories' default branches")
+		})
+	}
+}
+
+// GitHub refuses the read of a repository that is deleted or that the App lost (404 or 403). The
+// close then counts the merge on its stored record of the branch, as it does without the wait, and
+// its answer says that it could not confirm the branch. The refusal waits an hour, so a second
+// close within it does not read again.
+func TestACloseThatGitHubRefusesTheBranchReadClosesOnTheStoredBranch(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusNotFound, http.StatusForbidden} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			r := newBranchWaitRig(t, false)
+			r.answering(status, "")
+			r.merge(t, 71, 0, apitest.HeadCommit, apitest.MergeCommit, r.Issue)
+			record := testserver.WantClosed(t, r.closeReading(t, 1), core.CloseOutcomeClosedForTest)
+			for _, want := range []string{"could not confirm the default branch that " + r.repo + "#71 merged into", "404 or 403", "stored record"} {
+				if !strings.Contains(record.Reason, want) {
+					t.Errorf("the close's reason %q does not say %q", record.Reason, want)
+				}
 			}
 		})
 	}
+}
+
+// A read that fails for a passing reason (5xx here) refuses the close with 503 CLOSE_BRANCH_UNREAD,
+// which names the failed read and when to ask again, and stores no answer to the request_id. A
+// second close within the hour reads nothing, and GET shows the wait without a read. Once the
+// failed read is an hour old and GitHub answers, the same request_id reads the branch and closes.
+func TestAPassingFailureOfTheBranchReadLeavesTheRequestIDToBeAskedAgain(t *testing.T) {
+	t.Parallel()
+	r := newBranchWaitRig(t, false)
+	r.answering(http.StatusInternalServerError, "")
+	r.merge(t, 71, 0, apitest.HeadCommit, apitest.MergeCommit, r.Issue)
+	request := uuid.NewString()
+	before := r.reads.Load()
+	first := r.close(t, request)
+	testserver.WantCloseError(t, first, apicode.CloseBranchUnread)
+	for _, want := range []string{r.repo + "#71", "read of the default branch of " + r.repo + " failed", "Ask again after", "stores no answer"} {
+		if !strings.Contains(first.Body.String(), want) {
+			t.Errorf("the 503 %s does not say %q", first.Body.String(), want)
+		}
+	}
+	if got := r.reads.Load() - before; got != 1 {
+		t.Fatalf("the first close read %s %d times, want once", r.repo, got)
+	}
+	if records := r.CloseRecords(t); records != 0 {
+		t.Fatalf("the 503 stored %d close answers, want none", records)
+	}
+	testserver.WantCloseError(t, r.closeReading(t, 0), apicode.CloseBranchUnread)
+	state := r.CloseState(t, testserver.TourPerson("alice"))
+	if len(state.Blockers) != 1 || state.Blockers[0].Rule != apicode.CloseDeliveryMissing.Name() || !slices.Contains(state.Blockers[0].Keys, r.repo+"#71") {
+		t.Errorf("GET close blockers %+v, want the delivery blocker naming %s#71", state.Blockers, r.repo)
+	}
+	if got := r.reads.Load() - before; got != 1 {
+		t.Fatalf("the second close and GET read %s %d more times, want none", r.repo, got-1)
+	}
+	r.answering(http.StatusOK, "main")
+	r.retryAgo(t, 61*time.Minute)
+	before = r.reads.Load()
+	testserver.WantClosed(t, r.close(t, request), core.CloseOutcomeClosedForTest)
+	if got := r.reads.Load() - before; got != 1 {
+		t.Fatalf("the repeated request_id read %s %d times, want once", r.repo, got)
+	}
+}
+
+// The wait ends two hours after the merge: where no read of the branch succeeded by then, the close
+// counts the merge on its stored record without a read, and says that it could not confirm it.
+func TestTheWaitForABranchReadEndsTwoHoursAfterTheMerge(t *testing.T) {
+	t.Parallel()
+	r := newBranchWaitRig(t, false)
+	r.readAgo(t, 4*time.Hour)
+	r.answering(http.StatusInternalServerError, "")
+	r.merge(t, 71, 2*time.Hour+time.Minute, apitest.HeadCommit, apitest.MergeCommit, r.Issue)
+	record := testserver.WantClosed(t, r.closeReading(t, 0), core.CloseOutcomeClosedForTest)
+	if !strings.Contains(record.Reason, "could not confirm the default branch that "+r.repo+"#71 merged into: no read of "+r.repo+" succeeded by") {
+		t.Errorf("the close's reason %q does not say the wait ended", record.Reason)
+	}
+}
+
+// A write of the repository's default branch that commits after the close read its delivery and
+// before it read the merges' wait makes the close judge again: here the branch becomes trunk with a
+// fresh read, so the merge into main does not deliver.
+func TestABranchWriteBetweenTheClosesReadsMakesItJudgeAgain(t *testing.T) {
+	t.Parallel()
+	r := newBranchWaitRig(t, false)
+	r.readAgo(t, 10*time.Minute)
+	r.merge(t, 71, 0, apitest.HeadCommit, apitest.MergeCommit, r.Issue)
+	var written atomic.Bool
+	(*api.ServerAfterCloseWorkflowReadForTest(r.Served)) = func(context.Context, string) {
+		if written.CompareAndSwap(false, true) {
+			apitest.SeedExec(t, r.Database, "the branch write between the close's reads",
+				`update repository_default_branches set default_branch = 'trunk', read_at = now() where repo = $1`, r.repo)
+		}
+	}
+	testserver.WantCloseRefused(t, r.closeReading(t, 0), apicode.CloseDeliveryMissing, r.repo+"#71",
+		"have no recorded merge commit into their repositories' default branches")
+	if !written.Load() {
+		t.Fatal("UNKNOWN: the close never reached the branch write")
+	}
+}
+
+// A pull request that merged through another one waits from the later merge of the two, also where
+// Dispatch stores the other one without merged_at: then from its closed_at or event_at, as a merge's
+// own time does. Here GitHub's 500 refuses the close.
+func TestAMergeThroughAPullRequestStoredWithoutMergedAtWaitsFromItsEvent(t *testing.T) {
+	t.Parallel()
+	r := newBranchWaitRig(t, false)
+	r.answering(http.StatusInternalServerError, "")
+	r.merge(t, 71, 2*time.Hour+30*time.Minute, apitest.HeadCommit, apitest.MergeCommit, r.Issue)
+	r.merge(t, 72, 0, apitest.MergeCommit, otherMerge, "")
+	apitest.SeedExec(t, r.Database, "the joined pull request without merged_at",
+		`update pull_request_heads set merged_at = null, event_at = now() where repo = $1 and number = 72`, r.repo)
+	testserver.WantCloseError(t, r.closeReading(t, 1), apicode.CloseBranchUnread)
+}
+
+// A recent read of the merge window counts as a read of the branch, so a merge an hour after the
+// repository's own read does not wait.
+func TestAMergeWindowsReadSettlesTheMerge(t *testing.T) {
+	t.Parallel()
+	r := newBranchWaitRig(t, true)
+	r.answering(http.StatusInternalServerError, "")
+	apitest.SeedExec(t, r.Database, "the merge window's fresh read of the branch",
+		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', 'base', '{}', now())`, r.repo)
+	r.merge(t, 71, 0, apitest.HeadCommit, apitest.MergeCommit, r.Issue)
+	testserver.WantClosed(t, r.closeReading(t, 0), core.CloseOutcomeClosedForTest)
+}
+
+// An issue without a plan needs one delivered merge. Where one merge is judged against a fresh branch,
+// a second that waits does not hold the close, and the close reads nothing.
+func TestAMergeThatWaitsDoesNotHoldACloseThatAnotherMergeSatisfies(t *testing.T) {
+	t.Parallel()
+	r := newBranchWaitRig(t, false)
+	r.answering(http.StatusInternalServerError, "")
+	r.merge(t, 71, 2*time.Hour+30*time.Minute, apitest.HeadCommit, apitest.MergeCommit, r.Issue)
+	r.merge(t, 72, 0, otherHead, otherMerge, r.Issue)
+	testserver.WantClosed(t, r.closeReading(t, 0), core.CloseOutcomeClosedForTest)
 }
