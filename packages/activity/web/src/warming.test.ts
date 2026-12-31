@@ -164,7 +164,7 @@ test("the notice shows the words most recently received among the waiting reads"
   }
 });
 
-test("a read clears its words when its answer stops saying warming", async () => {
+test("a read replaces its warming words when its answer says busy, and says that it has not started", async () => {
   const busy = Response.json(
     { error: { code: "busy", message: "Try again." } },
     { status: 503, headers: { "Retry-After": "1" } }
@@ -174,9 +174,12 @@ test("a read clears its words when its answer stops saying warming", async () =>
   try {
     const read = readActivity("/api/example", schema, selection, new AbortController().signal);
     await until("the read's words", () => warmingNotice()?.endsWith("Step 4.") === true);
-    // The read waits on "busy" now: it no longer says warming.
+    // The read waits on "busy" now: it no longer says warming, and says that it has not started.
     await until("the read to ask a third time", () => calls("/api/example") === 3);
-    expect(warmingNotice()).toBeNull();
+    expect(warmingNotice()).not.toContain("Step 4.");
+    expect(warmingNotice()).toEndWith(
+      "The server is busy, so this read has not started. This page asks again in 1 s."
+    );
     later.resolve(Response.json({ receipt }));
     expect(await read).toEqual({ receipt });
   } finally {

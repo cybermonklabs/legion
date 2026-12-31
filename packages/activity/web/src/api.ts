@@ -160,8 +160,16 @@ export async function untilWarm(
           ++unavailable > unavailableTries)
       )
         return response;
-      report(warming && error.success ? error.data.error.message : null);
       const seconds = Math.min(30, Math.max(1, delay || 5));
+      // While warming, the server's own words say what it reads. A busy server has not started
+      // this read, so the page must not say that it reads.
+      report(
+        warming && error.success
+          ? error.data.error.message
+          : code === "busy"
+            ? `The server is busy, so this read has not started. This page asks again in ${seconds} s.`
+            : null
+      );
       await wait(seconds * 1000, signal);
     }
   } finally {
