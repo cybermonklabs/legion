@@ -1352,8 +1352,9 @@ func TestPersonHandoverIsQueuedForAnApprovalMadeWithThePersonsTokenAgainstScratc
 
 	token := r.mintPersonalToken("handover-approver", "person", "approve")
 
-	parked := r.create(asSession, "Parked proposal awaiting approval", labelled)
+	parked := r.create(asSession, "Unlabelled proposal awaiting first handover", nil)
 	r.setStatus(parked.Key, "backlog")
+	r.addLabel(parked.Key, asPerson, dispatch.LegionLabel)
 	review := r.approvedBy(parked.PrimaryArtifactID, bearing(token), "the person's token's")
 	r.queuedByThePerson(parked.Key, "approval", 1)
 	t.Logf("the approval of %s's spec at version %d, made with the person's own token rather than at their browser, queued the root as their handover",

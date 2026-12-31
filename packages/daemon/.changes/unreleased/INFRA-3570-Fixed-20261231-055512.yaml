@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A stopped workflow root waits for a person's direct move to Todo in Dispatch. An approval still satisfies the primary spec review gate. An older queued handover or a delayed daemon echo can no longer resume the root.
+time: 2026-12-31T05:55:12Z
+custom:
+  Issue: INFRA-3570

@@ -77,7 +77,7 @@ func TestCommitIDFormsChildCloseTakesAFailureOnAWholeCommitOfEitherWidth(t *test
 
 // cifiChildReopen recovers the failures of the verified closed period before an authorized reopen;
 // the one failure in it was recorded at commit.
-func cifiChildReopen(t *testing.T, commit string) (*TaskChildReopen, error) {
+func cifiChildReopen(t *testing.T, commit, reopened string) (*TaskChildReopen, error) {
 	t.Helper()
 	snapshot := dispatch.WorkflowSnapshot{
 		Issue: "ACME-2", Project: "ACME", Revision: 17, Status: "todo", Open: true,
@@ -94,13 +94,13 @@ func cifiChildReopen(t *testing.T, commit string) (*TaskChildReopen, error) {
 		if issue != "ACME-2" || id != 117 {
 			t.Fatalf("read %s event %d, want ACME-2 event 117", issue, id)
 		}
-		return json.RawMessage(cifiReopen), true, nil
+		return json.RawMessage(reopened), true, nil
 	}
 	pages := func(_ context.Context, issue string, after int64) (dispatch.EventPage, error) {
 		if issue != "ACME-2" || after != 14 {
 			t.Fatalf("read %s after %d, want ACME-2 after 14", issue, after)
 		}
-		return dispatch.EventPage{Events: []json.RawMessage{json.RawMessage(cifiClosed), json.RawMessage(failed), json.RawMessage(cifiReopen)}, Last: 17}, nil
+		return dispatch.EventPage{Events: []json.RawMessage{json.RawMessage(cifiClosed), json.RawMessage(failed), json.RawMessage(reopened)}, Last: 17}, nil
 	}
 	return ReadTaskChildReopen(t.Context(), read, pages, snapshot, cifiChild(14))
 }
@@ -118,7 +118,7 @@ func TestCommitIDFormsChildReopenKeepsAFailureOnAWholeCommitOfEitherWidth(t *tes
 	for _, width := range []int{40, 64} {
 		t.Run(fmt.Sprintf("%d digits", width), func(t *testing.T) {
 			for _, commit := range []string{strings.Repeat("a", width), strings.Repeat("0", width)} {
-				reopen, err := cifiChildReopen(t, commit)
+				reopen, err := cifiChildReopen(t, commit, cifiReopen)
 				if err != nil || reopen == nil || len(reopen.Failures) != 1 || reopen.Failures[0].Result().Commit != commit ||
 					reopen.Failures[0].Result().ResultID != cifiResultID {
 					t.Fatalf("the reopen after a failure at %s = %+v, %v; want that failure with the whole commit", commit, reopen, err)
@@ -127,8 +127,16 @@ func TestCommitIDFormsChildReopenKeepsAFailureOnAWholeCommitOfEitherWidth(t *tes
 		})
 	}
 	for _, bad := range cifiMalformed() {
-		if reopen, err := cifiChildReopen(t, bad); err != nil || reopen != nil {
+		if reopen, err := cifiChildReopen(t, bad, cifiReopen); err != nil || reopen != nil {
 			t.Errorf("the reopen after a failure at %q = %+v, %v; want no recovered failure", bad, reopen, err)
 		}
+	}
+}
+
+func TestListedChildTodoUsesTheCanonicalStoredSequence(t *testing.T) {
+	wire := strings.Replace(cifiReopen, `"seq":17`, `"seq":17,"SEQ":170`, 1)
+	got, err := cifiChildReopen(t, strings.Repeat("a", 40), wire)
+	if err != nil || got == nil || got.Hint.Revision != 17 || len(got.Failures) != 1 {
+		t.Errorf("the stored Todo returned %+v, %v, want its close history and canonical revision 17", got, err)
 	}
 }

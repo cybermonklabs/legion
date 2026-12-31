@@ -362,7 +362,7 @@ func TestPersonHandoverPendingCountsOnlyMarkedStatusRows(t *testing.T) {
 		var got bool
 		inTx(t, st, func(tx pgx.Tx) {
 			var err error
-			got, err = records.PersonHandoverPending(ctx, tx, issue)
+			got, err = records.PersonHandoverPending(ctx, tx, issue, 0)
 			must(t, err)
 		})
 		return got
