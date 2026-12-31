@@ -431,11 +431,11 @@ func TestAuthStartDrawsAStateAndANonceOfTwentyFourBytesEach(t *testing.T) {
 // cookie (none when nil).
 func callbackOn(handler http.Handler, code, state string, cookie *http.Cookie) *httptest.ResponseRecorder {
 	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, callbackRequest(code, state, cookie))
+	handler.ServeHTTP(response, callbackWith(code, state, cookie))
 	return response
 }
 
-func callbackRequest(code, state string, cookie *http.Cookie) *http.Request {
+func callbackWith(code, state string, cookie *http.Cookie) *http.Request {
 	callback := httptest.NewRequest(http.MethodGet, "http://dispatch.test/auth/callback?code="+url.QueryEscape(code)+"&state="+url.QueryEscape(state), nil)
 	if cookie != nil {
 		callback.AddCookie(cookie)

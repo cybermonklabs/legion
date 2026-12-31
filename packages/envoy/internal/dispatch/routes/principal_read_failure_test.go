@@ -157,7 +157,7 @@ func TestAFailedStepOfASignInIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 		rig.issuer.SignInAs(claims)
 		authURL, cookie := rig.start(t, refusalOrigin+"/auth/start")
 		code, state := rig.issuer.Authorize(t, authURL.String())
-		return callbackRequest(code, state, cookie)
+		return callbackWith(code, state, cookie)
 	}
 	signedIn := func(t *testing.T, method, path string, at failingAt) (http.Handler, *http.Request) {
 		t.Helper()
