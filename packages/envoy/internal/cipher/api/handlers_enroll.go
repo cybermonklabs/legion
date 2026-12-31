@@ -25,7 +25,9 @@ import (
 type createEnrollmentBody struct {
 	// What the session is: "session" (an agent session on a machine its person logged in, or a
 	// machine enrolling under the launcher credential its token exchange minted, which acts for
-	// that machine's fleet rather than for a person) or "pod".
+	// that machine's fleet rather than for a person), "pod", or "tmux" (a Legion daemon's tmux
+	// launch of a role claim, which only the legion-daemon machine credential whose proof key
+	// BROKER_TMUX_LAUNCHER_THUMBPRINT pins enrols, else 403 NOT_ENROLLING_CREDENTIAL).
 	Kind string `json:"kind"`
 	// The session's runtime: a pod's UID, or whatever names the session on its machine (the
 	// helper's host:pid:start time, a container's id). A launcher enrolls one live session per
@@ -55,9 +57,16 @@ type createEnrollmentBody struct {
 	// it states again (the Legion daemon sends the role claim token, legion-<project>-<issue>-<role>,
 	// matching ^[a-z][a-z0-9-]{0,127}$, else 400 INVALID_CLAIM). A request the pod makes belongs to
 	// that claim, so the next pod of the claim reads and cancels it and takes the grants a dormant
-	// pod of it left (enroll.Service.ownerKey).
-	Claim      string `json:"claim"`
-	Generation int64  `json:"generation"`
+	// pod of it left (enroll.Service.ownerKey). A tmux launch must name its claim, here and as its
+	// runtime id, and nothing else this body names but its kind and thumbprint, else
+	// 400 INVALID_TMUX_LAUNCH.
+	Claim string `json:"claim"`
+	// A tmux launch only: the daemon's launch generation of the claim, above 0 (400
+	// INVALID_TMUX_LAUNCH for 0 or for any other kind that sends one). A generation above the
+	// claim's latest ends that enrollment and its grants; the same generation with the same key
+	// answers the live enrollment again (410 GITHUB_ROLE_ENROLLMENT_ENDED once it has ended); any
+	// other is 409 ALREADY_ENROLLED.
+	Generation int64 `json:"generation"`
 }
 
 // enrollmentResponse is POST /v1/enrollments's answer: 201 for a new enrollment, 200 when the same
