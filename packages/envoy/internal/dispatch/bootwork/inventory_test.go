@@ -94,7 +94,9 @@ var bootOut = map[string]string{
 		"(internal/dispatch/processes/processes.go)",
 	"deregisterAfterDrain: registration.Deregister": "removes the process's own row of server_processes once it drained at shutdown, which owes no work " +
 		"(internal/dispatch/processes/processes.go, cmd/dispatch/registry.go)",
-	"prepareServer: agreedOnBuild": "makes the delivery rank cutover the startup announcer runs once every live process runs this build: one transaction, which owes nothing after " +
+	"prepareServer: agreedOnBuild": "hands the startup announcer the delivery rank cutover and the requeue of the slash-named search items, which one transaction runs once every live " +
+		"process runs this build; the rows it queues are search_items_queue's, which that Work reads (cmd/dispatch/startup_http.go, internal/dispatch/store/search_items_slash_requeue.go)",
+	"prepareServer: api.DeliveryRankCutover": "makes the delivery rank cutover the startup announcer runs once every live process runs this build: one transaction, which owes nothing after " +
 		"(internal/dispatch/api/delivery_rank_cutover.go, cmd/dispatch/startup_http.go)",
 	"prepareServer: startup.New": "builds the startup announcer and hands it the delivery rank cutover, which its announcing pass runs in the transaction that reads every live " +
 		"process serving this build: one transaction, which owes nothing after (internal/dispatch/startup/started.go, internal/dispatch/api/delivery_rank_cutover.go)",
