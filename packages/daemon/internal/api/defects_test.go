@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -848,19 +849,42 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 
 	for _, tc := range []struct {
 		read string
-		over func(*statusRecorder) dispatch.Client
+		over func(*statusRecorder, *atomic.Int32) dispatch.Client
 	}{
-		{"its workflow", func(statuses *statusRecorder) dispatch.Client { return unreadWorkflow{statuses} }},
-		{"its pull requests", func(statuses *statusRecorder) dispatch.Client { return unreadPulls{statuses} }},
+		{"its workflow", func(statuses *statusRecorder, asked *atomic.Int32) dispatch.Client {
+			return unreadWorkflow{statuses, asked}
+		}},
+		{"its pull requests", func(statuses *statusRecorder, asked *atomic.Int32) dispatch.Client {
+			return unreadPulls{statuses, asked}
+		}},
 	} {
 		t.Run("an unmerged_head reason whose withdrawal cannot read "+tc.read+" in Dispatch is refused DISPATCH_READ_FAILED", func(t *testing.T) {
 			t.Parallel()
-			h, statuses, id := verifyingWithReason(t, tc.over)
+			var asked atomic.Int32
+			h, statuses, id := verifyingWithReason(t, func(statuses *statusRecorder) dispatch.Client { return tc.over(statuses, &asked) })
 			closedOnTheCommit(t, h, statuses)
 			architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 			says := refused(t, withdrawDefectAs(h, architect.grant(t), statusRoot, id, "not wanted"), http.StatusBadGateway, "DISPATCH_READ_FAILED")
 			if !strings.Contains(says, "nothing was withdrawn") {
 				t.Errorf("the refusal says %q, want it to say that nothing was withdrawn", says)
+			}
+			if asked.Load() == 0 {
+				t.Errorf("the withdrawal never asked Dispatch for %s, want the read that failed", tc.read)
+			}
+			stillLive(t, h)
+		})
+		t.Run("the child's architect is refused DEFECT_WITHDRAW_NOT_OWNER an unmerged_head reason whose withdrawal cannot read "+tc.read+" in Dispatch, which it does not ask", func(t *testing.T) {
+			t.Parallel()
+			var asked atomic.Int32
+			h, statuses, id := verifyingWithReason(t, func(statuses *statusRecorder) dispatch.Client { return tc.over(statuses, &asked) })
+			closedOnTheCommit(t, h, statuses)
+			architect := newLiveClaimIn(t, h, statusRoot, statusChild, claim.RoleArchitect)
+			says := refused(t, withdrawDefectAs(h, architect.grant(t), statusRoot, id, "not wanted"), http.StatusForbidden, "DEFECT_WITHDRAW_NOT_OWNER")
+			if strings.Contains(says, unmergedHead) || strings.Contains(says, string(record.DefectKindUnmergedHead)) {
+				t.Errorf("the refusal says %q, want it to name no defect of %s to an architect that does not own it", says, statusRoot)
+			}
+			if n := asked.Load(); n != 0 {
+				t.Errorf("the withdrawal asked Dispatch for %s %d times, want no read for an architect that does not own %s", tc.read, n, statusRoot)
 			}
 			stillLive(t, h)
 		})
@@ -917,15 +941,23 @@ func TestWithdrawDefectAnswersEachCase(t *testing.T) {
 	})
 }
 
-type unreadWorkflow struct{ *statusRecorder }
+type unreadWorkflow struct {
+	*statusRecorder
+	asked *atomic.Int32
+}
 
-func (unreadWorkflow) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+func (u unreadWorkflow) WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error) {
+	u.asked.Add(1)
 	return dispatch.WorkflowSnapshot{}, errors.New("dispatch.test did not answer")
 }
 
-type unreadPulls struct{ *statusRecorder }
+type unreadPulls struct {
+	*statusRecorder
+	asked *atomic.Int32
+}
 
-func (unreadPulls) IssuePullRequests(context.Context, string) ([]dispatch.IssuePullRequest, error) {
+func (u unreadPulls) IssuePullRequests(context.Context, string) ([]dispatch.IssuePullRequest, error) {
+	u.asked.Add(1)
 	return nil, errors.New("dispatch.test did not answer")
 }
 
