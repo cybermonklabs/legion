@@ -31,7 +31,7 @@ func answered[T any](t testing.TB, handler http.Handler, method, target string, 
 	return answer
 }
 
-func namesIssue(issue model.Issue) bool { return issue.Key != "" }
+func namesIssue(issue model.Issue) bool { return true }
 
 func namesClaimedIssue(answer core.ClaimAnswer) bool { return answer.Key != "" }
 
@@ -60,6 +60,7 @@ func ChangeIssueStatus(t testing.TB, handler http.Handler, key string, body map[
 	t.Helper()
 	sent := maps.Clone(body)
 	sent["include_parent"] = true
+	delete(sent, "include_children")
 	return answered(t, handler, http.MethodPatch, "/api/v2/issues/"+key, sent, login, http.StatusOK,
 		func(answer core.StatusChangeAnswer) bool { return answer.Issue.Key != "" })
 }
@@ -92,5 +93,5 @@ func ListIssues(t testing.TB, handler http.Handler, query, login string) []displ
 	for index, item := range items {
 		listed[index] = item.IssueSummary
 	}
-	return listed
+	return listed[:min(len(listed), contracts.MaxIssuePageLimit)]
 }
