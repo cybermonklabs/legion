@@ -1918,7 +1918,7 @@ class ReleaseWorkflowsTest(ReleaseWorkflowTestCase):
             self.assertEqual(run.job_results[f"plan_and_reserve/{job}"]["result"], "skipped")
         self.assertNotIn("dispatch-grants", run.artifacts)
         self.assertEqual(set(run.results["plan_and_reserve"]["outputs"]),
-                         {"plan", "worker_any_reserved", *(f"{family}_state" for family in FAMILIES)})
+                         {"plan", "worker_any_reserved", "legion_cli_state", *(f"{family}_state" for family in FAMILIES)})
         self.assertTrue({"legion-envoy-amd64", "legion-envoy-merge-bot-check-amd64"} <= set(run.artifacts))
         self.assertEqual(run.ledger("reserve"), [("reserve", prefix + version) for prefix, version, *_ in FAMILIES.values()])
         self.assertEqual(world.tag_commit(PROVIDER_TAG), world.base_sha)
