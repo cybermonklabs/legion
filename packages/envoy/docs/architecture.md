@@ -519,6 +519,7 @@ and otherwise names the bus's answer as a `/v1` route names it (`webhook.failure
 | `edge_release_failed` | 503 | The bus answered the release of a refused role's claim with a failure |
 | `legion_registry_unavailable` | 503 | The listener holds no usable open handle on the `legion_agents` bucket: it has not opened it, or it opened it and then could not move it to a new NATS connection; for the Legion routes and for a send whose target's Legion entry the private rule needs |
 | `listener_stopping` | 503 | A relay socket asked of a listener that is stopping, or a send or publish that a stopping listener refused before it sent anything (`errListenerStopping`, below) |
+| `role_pass_busy` | 503 | A role send that the role service handed over while the listener served as many of them as it takes at once; nothing was sent |
 | `relay_sockets_full` | 503 | A relay socket past the replica's cap |
 | `body_budget_full` | 503 | A webhook delivery whose body found no room in the webhook body budget within the route's wait for room |
 | `holder_condition_failed` | 409 | `POST /v1/roles/set-if-holder` found the role held by another session the caller may see |
