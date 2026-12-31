@@ -18,7 +18,9 @@
 // AccessTree fill issue_resolved and priority_members through the functions their triggers call, in
 // batches, and session_titles in one statement, and all four hold the rows the triggers would
 // write. The fixture freezes the SQL and JSON shapes shared with the base server, without importing
-// its domain packages, so the same corpus builds against both versions.
+// its domain packages, so the same corpus builds against both versions: on a schema without
+// issue_resolved_recompute the seed leaves every trigger on, and it turns off no trigger that the
+// schema lacks.
 //
 // What each row holds is decided in Go first (layout.go) from the profile and each issue's key
 // alone, nothing drawn at random, so every run writes the same corpus: the same keys, statuses,
@@ -29,8 +31,8 @@
 // `priority.updated` (the store's own write appends none either). No project has a controller, so
 // the triggers that write a controller's feeds (events_controller_feed) would write nothing, and a
 // profile that fills its tables in batches turns them off too, which saves their query for each
-// create and close. Seed vacuums nothing: a caller that reads plans over the corpus runs
-// `vacuum (analyze)` once it is written, as listseed's callers do.
+// create, close and change of priority. Seed vacuums nothing: a caller that reads plans over the
+// corpus runs `vacuum (analyze)` once it is written, as listseed's callers do.
 package issuelistseed
 
 import (
@@ -351,11 +353,21 @@ func (l *layout) stopDerivedTriggers(ctx context.Context, tx pgx.Tx) error {
 	if !l.derivedInBatches {
 		return nil
 	}
+	if err := tx.QueryRow(ctx, `select to_regprocedure('public.issue_resolved_recompute(text[],boolean)') is not null`).Scan(&l.derivedInBatches); err != nil || !l.derivedInBatches {
+		return err
+	}
 	return setDerivedTriggers(ctx, tx, "disable")
 }
 
 func setDerivedTriggers(ctx context.Context, tx pgx.Tx, state string) error {
 	for _, trigger := range derivedTriggers {
+		var kept bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from pg_trigger where tgrelid = to_regclass($1) and tgname = $2)`, trigger.table, trigger.name).Scan(&kept); err != nil {
+			return fmt.Errorf("whether the schema has %s: %w", trigger.name, err)
+		}
+		if !kept {
+			continue
+		}
 		if _, err := tx.Exec(ctx, "alter table "+trigger.table+" "+state+" trigger "+trigger.name); err != nil {
 			return fmt.Errorf("%s %s: %w", state, trigger.name, err)
 		}

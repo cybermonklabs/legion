@@ -800,6 +800,9 @@ func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, issu
 		if _, err := seed(t.Context(), database.Pool, profile, l); err != nil {
 			t.Fatal(err)
 		}
+		if l.derivedInBatches != inBatches {
+			t.Fatalf("the seed of %s filled its derived tables in batches %t, want %t", profile, l.derivedInBatches, inBatches)
+		}
 		t.Logf("seeded %s, in batches %t, in %s", profile, inBatches, time.Since(started).Round(time.Millisecond))
 		lines := func(query string) []string {
 			rows, err := database.Pool.Query(t.Context(), query)
@@ -826,6 +829,11 @@ func seedInBatchesLeavesWhatItsTriggersWrite(t *testing.T, profile Profile, issu
 	if len(triggered.resolved) != issues || len(triggered.members) == 0 || len(triggered.titles) == 0 {
 		t.Fatalf("the triggers wrote %d rows of issue_resolved, %d of priority_members and %d of session_titles, want %d, some and some",
 			len(triggered.resolved), len(triggered.members), len(triggered.titles), issues)
+	}
+	for _, trigger := range derivedTriggers {
+		if want := trigger.table + " " + trigger.name + " O"; !slices.Contains(triggered.triggers, want) {
+			t.Errorf("the schema has no trigger %q, which a seed in batches turns off", want)
+		}
 	}
 	for _, kept := range []struct {
 		what      string
@@ -897,5 +905,24 @@ func TestTheSeedWritesNoStampWhereTheSchemaHasNoStampTable(t *testing.T) {
 	}
 	if issues := number(t, database, "the corpus's issues", `select count(*) from issues`); issues == 0 || issues != corpus.Issues {
 		t.Errorf("the database holds %d issues, the corpus says %d", issues, corpus.Issues)
+	}
+}
+
+// The same harness seeds beside a server whose schema can predate the triggers of a controller's
+// feeds (20261231044551). A seed in batches turns off the triggers that such a schema has.
+func TestASeedInBatchesLandsOnASchemaWithoutTheFeedTriggers(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	if _, err := database.Pool.Exec(t.Context(), `
+		drop trigger events_controller_feed on events;
+		drop trigger events_controller_feed_lock on events`); err != nil {
+		t.Fatalf("drop the triggers of the feeds: %v", err)
+	}
+	corpus, err := Seed(t.Context(), database.Pool, AccessTree)
+	if err != nil {
+		t.Fatalf("seed AccessTree on a schema without the triggers of the feeds: %v", err)
+	}
+	if resolved := number(t, database, "the resolved issues", `select count(*) from issue_resolved`); resolved == 0 || resolved != corpus.Issues {
+		t.Errorf("%d issues are resolved, the corpus says %d", resolved, corpus.Issues)
 	}
 }
