@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -93,9 +94,9 @@ func MakeDependencyNoticeProjectPrivate(t *testing.T, tour *RouteTour, project s
 	}
 }
 
-func ReadDependencyWorkflow(t *testing.T, rig TaskWorkflowRig) api.IssueWorkflowSnapshotForTest {
+func ReadDependencyWorkflow(t *testing.T, rig TaskWorkflowRig) core.IssueWorkflowSnapshotForTest {
 	t.Helper()
-	return apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read current task dependency evidence",
+	return apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read current task dependency evidence",
 		rig.Call(t, http.MethodGet, "/workflow", TourPerson("alice"), nil), http.StatusOK))
 }
 
