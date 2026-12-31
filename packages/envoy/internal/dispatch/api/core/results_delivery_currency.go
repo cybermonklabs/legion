@@ -145,27 +145,41 @@ func (c *ComparisonReader) onRecordedBase(ctx context.Context, issue, repo, name
 	return answer
 }
 
+type recordedBranchHead struct {
+	commit string
+	read   bool
+}
+
 func (c *ComparisonReader) onRecordedBranch(ctx context.Context, repo, branch, commit, defaultBranch string) delivery.BranchAnswer {
 	answer := c.onBranch(ctx, repo, branch, commit)
 	if answer != delivery.BranchCarries || !c.commits[[3]string{repo, branch, commit}].stored.ReusedMembership() {
 		return answer
 	}
 	key := [2]string{strings.ToLower(repo), branch}
-	if presence, found := c.recordedBranches[key]; found {
-		return presence
-	}
-	presence := delivery.BranchUnknown
-	if exists, err := delivery.RepositoryHasBranch(ctx, c.server.Deps.ResultsGitHubForAPI(), repo, branch, defaultBranch); err == nil {
-		presence = delivery.BranchDoesNotCarry
-		if exists {
-			presence = delivery.BranchCarries
+	head, found := c.recordedBranches[key]
+	if !found {
+		sha, err := delivery.RepositoryBranchHead(ctx, c.server.Deps.ResultsGitHubForAPI(), repo, branch, defaultBranch)
+		head = recordedBranchHead{commit: sha, read: err == nil}
+		if c.recordedBranches == nil {
+			c.recordedBranches = make(map[[2]string]recordedBranchHead)
 		}
+		c.recordedBranches[key] = head
 	}
-	if c.recordedBranches == nil {
-		c.recordedBranches = make(map[[2]string]delivery.BranchAnswer)
+	if !head.read {
+		return delivery.BranchUnknown
 	}
-	c.recordedBranches[key] = presence
-	return presence
+	if head.commit == "" {
+		return delivery.BranchDoesNotCarry
+	}
+	// A stored positive can outlive a reset of the branch.
+	switch c.holds(ctx, repo, head.commit, commit) {
+	case delivery.Holds:
+		return delivery.BranchCarries
+	case delivery.DoesNotHold:
+		return delivery.BranchDoesNotCarry
+	default:
+		return delivery.BranchUnknown
+	}
 }
 
 func atRecordedBase(repo, branch, merge string) model.ResultCommitStands {

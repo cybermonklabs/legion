@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -368,7 +368,7 @@ func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 		t.Fatalf("begin the lock holder's transaction: %v", err)
 	}
 	testcleanup.Add(t, func() { _ = holder.Rollback(context.Background()) })
-	if _, err := holder.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2))`, accessrule.SessionOwnerLock, apitest.BrokerTestPerson); err != nil {
+	if _, err := holder.Exec(t.Context(), `select pg_advisory_xact_lock(hashtext($1), hashtext($2))`, store.SessionOwnerLock, apitest.BrokerTestPerson); err != nil {
 		t.Fatalf("hold alice's lock: %v", err)
 	}
 	tied := make(chan error, 1)

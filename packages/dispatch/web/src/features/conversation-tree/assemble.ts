@@ -1,6 +1,12 @@
 import type { Actor, DisplayTree } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
-import { type ConversationNode, type NodeState, nodeAddress } from "./conversation-wire";
+import {
+  type ConversationNode,
+  type NodeResolution,
+  type NodeState,
+  nodeAddress,
+} from "./conversation-wire";
+import { readNode } from "./read-node";
 
 export type RowKind = "question" | "answer" | "post" | "constraint" | "requirement" | "check";
 
@@ -22,7 +28,7 @@ export interface TreeRow {
 }
 
 export function isRemoved(state: NodeState): boolean {
-  return state === "gone";
+  return state === "gone" || state === "rejected" || state === "withdrawn" || state === "deleted";
 }
 
 export interface MapEntry {
@@ -30,9 +36,11 @@ export interface MapEntry {
   readonly kind: RowKind;
   readonly person: boolean;
   readonly words: string;
+  readonly state: NodeState;
   readonly requirements: number;
   readonly waiting: boolean;
   readonly sub: boolean;
+  readonly depth: number;
 }
 
 export interface AssembledTree {
@@ -102,7 +110,7 @@ function finish(draft: Draft, depth: number): TreeRow {
       kind: "answer",
       node,
       parent: draft.parent,
-      person: answer?.by.kind === "user",
+      person: answer?.by?.kind === "user",
       state: isRemoved(node.state) ? node.state : "live",
       text: answer?.text ?? "",
       tree: answer?.text_tree,
@@ -140,7 +148,8 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
     parent === null ? roots : (drafts.get(parent)?.children ?? roots);
   const read: Draft[] = [];
   const answers: Draft[] = [];
-  for (const node of nodes) {
+  for (const given of nodes) {
+    const node = readNode(given);
     const draft = draftOf(node);
     if (drafts.has(draft.id)) continue;
     drafts.set(draft.id, draft);
@@ -164,7 +173,9 @@ export function assembleTree(nodes: readonly ConversationNode[]): AssembledTree 
         ? null
         : rowIdOf(node.parent.kind, node.parent.id);
     let parent = above !== null && drafts.has(above) && above !== draft.id ? above : null;
-    const answeredAt = parent === null ? undefined : drafts.get(parent)?.node.answer?.at;
+    const answer = parent === null ? undefined : drafts.get(parent)?.node.answer;
+    const first = answer?.first_at;
+    const answeredAt = first !== undefined && isTimestamp(first) ? first : answer?.at;
     if (parent !== null && answeredAt !== undefined && madeAfterAnswer(draft, answeredAt)) {
       parent = answerRowId(parent);
     }
@@ -249,13 +260,14 @@ const LINK_TO_ADDRESS = /\[([^\]\n]*)\]\(\s*<?(dispatch:\/\/[^)\s>]+)>?\s*\)/g;
 
 const NODE_ADDRESS = /dispatch:\/\/(?:[A-Z][A-Z0-9]*-\d+\/)?([a-z_]+)\/([\w-]+)/g;
 
-/** A text's first line as the tree reads it: a link to a row of this tree reads as that row's own
-    first words, as the outline draws a stored address. */
 export function firstLineIn(tree: AssembledTree, text: string, limit = 80): string {
   const wordsOf = (address: string, kind: string, id: string): string => {
     const found = tree.byAddress.get(`dispatch://${kind}/${id}`);
     const row = found === undefined ? undefined : tree.rows.get(found);
-    const words = row === undefined ? "" : firstLine(row.text, Number.POSITIVE_INFINITY);
+    const words =
+      row === undefined
+        ? ""
+        : firstLine(row.text || row.chosen.join(", "), Number.POSITIVE_INFINITY);
     return words === "" ? address : words;
   };
   const read = text
@@ -266,20 +278,12 @@ export function firstLineIn(tree: AssembledTree, text: string, limit = 80): stri
   return firstLine(read, limit);
 }
 
-function subtree(tree: AssembledTree, id: string): readonly TreeRow[] {
-  const found: TreeRow[] = [];
-  const walk = (each: string): void => {
-    const row = tree.rows.get(each);
-    if (row === undefined) return;
-    found.push(row);
-    for (const child of row.children) walk(child);
-  };
-  walk(id);
-  return found;
-}
-
 export function rowWaits(row: TreeRow, maySettle: boolean): boolean {
   return maySettle && isProposalKind(row.kind) && row.state === "proposed";
+}
+
+function liveRequirement(row: TreeRow): boolean {
+  return row.kind === "requirement" && !isRemoved(row.state);
 }
 
 export function treeMap(
@@ -288,39 +292,39 @@ export function treeMap(
   reader: string | undefined
 ): readonly MapEntry[] {
   const entries: MapEntry[] = [];
-  for (const root of tree.roots) {
-    const top = tree.rows.get(root);
-    if (top === undefined) continue;
-    const all = subtree(tree, root);
-    entries.push({
-      id: root,
-      kind: top.kind,
-      person: top.person,
-      requirements: all.filter((row) => row.kind === "requirement" && !isRemoved(row.state)).length,
-      sub: false,
-      waiting: all.some((row) => waitsOnReader(row, maySettle, reader)),
-      words: firstLineIn(tree, top.text),
-    });
-    for (const row of all) {
-      if (row === top) continue;
-      const requirements = row.children.filter((child) => {
-        const each = tree.rows.get(child);
-        return each?.kind === "requirement" && !isRemoved(each.state);
-      }).length;
-      const question = row.kind === "question" && !isRemoved(row.state);
-      if (requirements === 0 && !question) continue;
-      entries.push({
+  const walk = (row: TreeRow, depth: number): { requirements: number; waits: boolean } => {
+    const children = row.children.flatMap((id) => tree.rows.get(id) ?? []);
+    const direct = children.filter(liveRequirement).length;
+    const question = row.kind === "question" && !isRemoved(row.state);
+    const listed = depth === 0 || direct > 0 || question;
+    const slot = entries.length;
+    if (listed) entries.length += 1;
+    let requirements = liveRequirement(row) ? 1 : 0;
+    let waitsBelow = false;
+    for (const child of children) {
+      const below = walk(child, listed ? depth + 1 : depth);
+      requirements += below.requirements;
+      waitsBelow ||= below.waits;
+    }
+    const waits = waitsOnReader(row, maySettle, reader);
+    if (listed) {
+      entries[slot] = {
+        depth,
         id: row.id,
         kind: row.kind,
         person: row.person,
-        requirements,
-        sub: true,
-        waiting: subtree(tree, row.id).some(
-          (each) => (each !== row || question) && waitsOnReader(each, maySettle, reader)
-        ),
-        words: firstLineIn(tree, row.text || row.chosen.join(", "), 60),
-      });
+        requirements: depth === 0 ? requirements : direct,
+        state: row.state,
+        sub: depth > 0,
+        waiting: waitsBelow || ((depth === 0 || question) && waits),
+        words: firstLineIn(tree, row.text || row.chosen.join(", "), depth === 0 ? 80 : 60),
+      };
     }
+    return { requirements, waits: waits || waitsBelow };
+  };
+  for (const id of tree.roots) {
+    const root = tree.rows.get(id);
+    if (root !== undefined) walk(root, 0);
   }
   return entries;
 }
@@ -331,8 +335,17 @@ export function rootOf(tree: AssembledTree, id: string): string | undefined {
   return row?.id;
 }
 
+export function closedOf(row: TreeRow): NodeResolution | undefined {
+  return row.kind === "question" && row.node.answer === undefined ? row.node.resolution : undefined;
+}
+
 export function isOpenQuestion(row: TreeRow): boolean {
-  return row.kind === "question" && row.node.answer === undefined && !isRemoved(row.state);
+  return (
+    row.kind === "question" &&
+    row.node.answer === undefined &&
+    closedOf(row) === undefined &&
+    !isRemoved(row.state)
+  );
 }
 
 export function askedBy(row: TreeRow, reader: string | undefined): boolean {
@@ -348,12 +361,10 @@ export function waitsOnReader(
   return rowWaits(row, maySettle);
 }
 
-function wroteBy(row: TreeRow, reader: string | undefined): boolean {
+export function wroteBy(row: TreeRow, reader: string | undefined): boolean {
   return reader !== undefined && row.by?.kind === "user" && row.by.id === reader;
 }
 
-/** Whether a row made at this time is as new as the other or newer; a row with no time is older
- *  than each row that has one. */
 function asNewAs(at: string | null, other: string | null): boolean {
   if (other === null) return true;
   return at !== null && compareTimestamps(at, other) >= 0;

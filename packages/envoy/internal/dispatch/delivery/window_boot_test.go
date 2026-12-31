@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
@@ -77,7 +77,7 @@ func TestABootCatchesUpFromTheStoredPosition(t *testing.T) {
 			fake := newFakeGitHub(t)
 			var requested atomic.Int64
 			github := newAppClient(t, githubtest.Spec{Handle: fake.mux.ServeHTTP, Record: func(*http.Request) { requested.Add(1) }},
-				githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+				githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 			start := func() func() {
 				in := newIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), github, events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
 				in.windowRepos = []string{"acme/widgets"}

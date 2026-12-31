@@ -43,7 +43,7 @@ func TestDerivedStampSourceSeqIsTheStampingEventsID(t *testing.T) {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	var stamping, after model.Event
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		if err := broker.QueueAppend(b, model.Event{IssueKey: new("STAMP-1"), Type: "artifact.version", Actor: alice, Payload: map[string]any{}}, func(written model.Event) { stamping = written }); err != nil {
+		if err := broker.QueueAppend(b, model.Event{IssueKey: new("STAMP-1"), Type: "artifact.version", Actor: alice, Payload: model.ArtifactVersionEventPayload{}}, func(written model.Event) { stamping = written }); err != nil {
 			return err
 		}
 		QueueStamp(b, "artifact", document)

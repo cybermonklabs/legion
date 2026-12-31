@@ -32,3 +32,22 @@ func TestFormatNameIsGitsNameOfAWholeIDsFormatAndNothingElse(t *testing.T) {
 		}
 	}
 }
+
+func TestHexLengthNamesOnlySupportedObjectFormats(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		want int
+		ok   bool
+	}{
+		{"sha1", 40, true},
+		{"sha256", 64, true},
+		{"", 0, false},
+		{"SHA256", 0, false},
+		{"sha512", 0, false},
+	} {
+		if got, ok := HexLength(tc.name); got != tc.want || ok != tc.ok {
+			t.Errorf("HexLength(%q) = %d, %t; want %d, %t", tc.name, got, ok, tc.want, tc.ok)
+		}
+	}
+}

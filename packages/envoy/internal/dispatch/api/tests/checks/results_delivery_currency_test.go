@@ -76,7 +76,8 @@ func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
 				unread:     {before, head, merge},
 				elsewhere:  {before, head, merge},
 			}
-			tips := map[string]string{baseBranch: descendant, "main": onDefault}
+			var baseTip atomic.Value
+			baseTip.Store(descendant)
 			commits := make(map[string]bool, len(ancestors))
 			for commit := range ancestors {
 				commits[commit] = true
@@ -86,11 +87,10 @@ func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
 			var refReads atomic.Int32
 			var compareMissing atomic.Bool
 			var defaultRefStatus atomic.Int32
-			refRoute := currencyBranchRef(baseBranch, tips[baseBranch], &refStatus)
-			serveRef := refRoute.Handler
+			refRoute := currencyBranchRef(baseBranch, descendant, &refStatus)
 			refRoute.Handler = func(w http.ResponseWriter, r *http.Request) {
 				refReads.Add(1)
-				serveRef(w, r)
+				currencyBranchRef(baseBranch, baseTip.Load().(string), &refStatus).Handler(w, r)
 			}
 			handler, database, _ := testserver.ResultsGitHubServed(t, map[string]bool{repo: true}, commits, "main",
 				func(base, commit string) (int, string) {
@@ -103,8 +103,11 @@ func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
 					if base == baseBranch && compareMissing.Load() {
 						return http.StatusNotFound, ""
 					}
-					if tip, branch := tips[base]; branch {
-						base = tip
+					switch base {
+					case baseBranch:
+						base = baseTip.Load().(string)
+					case "main":
+						base = onDefault
 					}
 					switch {
 					case base == commit:
@@ -116,7 +119,7 @@ func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
 					default:
 						return http.StatusOK, "diverged"
 					}
-				}, refRoute, currencyBranchRef("main", tips["main"], &defaultRefStatus))
+				}, refRoute, currencyBranchRef("main", onDefault, &defaultRefStatus))
 			issue := testserver.IssueInRepository(t, handler, apitest.AfterMergeProject, repo, "Work merged into a non-default base").Key
 			apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue, "verification.md", apitest.AfterMergeChecks)
 			mergedAt := apitest.MergedHeadsAt
@@ -163,6 +166,17 @@ func TestAfterMergeCurrencyOnTheRecordedBase(t *testing.T) {
 				current(t, read, later, baseBranch)
 				apitest.StandsAt(t, read, "k5", unrelatedResult, "a same-branch result that does not hold the merge", model.CommitOtherCommit, false)
 				apitest.StandsAt(t, read, "k5", offBranchControl, "a descendant on neither live branch", model.CommitOtherCommit, false)
+			})
+			t.Run("reset base rejects cached descendant", func(t *testing.T) {
+				writeBranchAnswer(t, database, repo, baseBranch, descendant, true)
+				baseTip.Store(merge)
+				t.Cleanup(func() { baseTip.Store(descendant) })
+				read := route.read(t, handler, issue)
+				current(t, read, atMerge, baseBranch)
+				apitest.StandsAt(t, read, "k5", later, "the cached descendant excluded by the reset", model.CommitOtherCommit, false)
+				if route.name == "v1" && apitest.ResultRead(t, read, "k5", later).Currency != model.CurrencyOlder {
+					t.Error("v1 did not mark the descendant excluded by the reset older")
+				}
 			})
 			t.Run("a refusal is not a deleted branch", func(t *testing.T) {
 				result := testserver.RecordAfterMerge(t, handler, issue, "k5", "tester", "pass", unread)

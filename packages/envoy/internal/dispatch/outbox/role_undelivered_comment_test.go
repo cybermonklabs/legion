@@ -272,7 +272,7 @@ func TestTheCommentGoesToTheOwnerOfTheEvent(t *testing.T) {
 		{name: "an issue's change, which has no reference", seed: func(t *testing.T, rig *roleRig) (int64, undeliveredComment, func()) {
 			seedIssue(t, rig.database, "T-1", new("role:"+role))
 			event := appendEvent(t, rig.database, rig.broker, model.Event{
-				IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"title": "Renamed"},
+				IssueKey: new("T-1"), Type: "issue.updated", Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: model.IssueEventPayload{Issue: model.Issue{Title: "Renamed"}},
 			})
 			if _, err := rig.database.Pool.Exec(context.Background(), `update events set created_at = '2026-12-27T21:15:40Z' where id = $1`, event.ID); err != nil {
 				t.Fatalf("date event %d: %v", event.ID, err)
