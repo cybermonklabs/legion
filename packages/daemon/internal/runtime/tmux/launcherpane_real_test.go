@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
@@ -424,7 +425,7 @@ func TestRealTmuxAStopEndsTheJobsThatTheAgentStartedWithTmux(t *testing.T) {
 	job := filepath.Join(l.dir, "job")
 	for path, script := range map[string]string{
 		job: "#!/bin/sh\ntrap '' HUP TERM\nwhile :; do echo \"$$\" >>\"$1\"; sleep 0.05; done\n",
-		l.launch.Adapter[0]: "#!/bin/sh\n" + shellprefix.Word(tmux) + " -f /dev/null new-session -d " + shellprefix.Word(job) +
+		l.launch.Adapter[0]: "#!/bin/sh\nprintf %s \"$TMUX_TMPDIR\" >\"$LEGION_WORKSPACE/tmux-$LEGION_ROLE\"\n" + shellprefix.Word(tmux) + " -f /dev/null new-session -d " + shellprefix.Word(job) +
 			` "$LEGION_WORKSPACE/writes-$LEGION_ROLE"` + "\nexec " + shellprefix.Word(self) + " " + agentProgramArgument + "\n",
 	} {
 		if err := execfile.Write(path, []byte(script), 0o700); err != nil {
@@ -445,6 +446,14 @@ func TestRealTmuxAStopEndsTheJobsThatTheAgentStartedWithTmux(t *testing.T) {
 		}
 		pid, lines := l.writer(t, spec)
 		agents = append(agents, agent{loc, pid, lines})
+		// Without its directory tmux takes the server of the user, and that of a run goes before its end is proved.
+		own, err := os.ReadFile(filepath.Join(filepath.Dir(l.writes(spec)), "tmux-"+string(role)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := os.Stat(filepath.Join(string(own), shimwire.GenerationDir(spec.Generation))); err != nil {
+			t.Errorf("the agent's tmux server is in %s, want the launcher's own directory: %v", own, err)
+		}
 	}
 	for i, stopped := range agents {
 		if err := l.rt.Stop(ctx, stopped.loc); err != nil {
@@ -567,7 +576,7 @@ func TestRealTmuxAnAgentThatEndedByItselfIsGone(t *testing.T) {
 	}
 	agent := descendant(t, panePid(t, loc), filepath.Base(self))
 	// Claude Code writes a conversation to its file with the first message.
-	(&agentruntest.Agent{ConfigDir: filepath.Join(ClaudeConfigDir(l.rt.stateDir, spec.Claim), "claude")}).Put(conversation, "a message")
+	(&agentruntest.Agent{ConfigDir: ClaudeConfigDir(l.rt.stateDir, spec.Claim)}).Put(conversation, "a message")
 	if err := syscall.Kill(agent, syscall.SIGKILL); err != nil {
 		t.Fatal(err)
 	}
@@ -598,6 +607,39 @@ func TestRealTmuxAnAgentThatEndedByItselfIsGone(t *testing.T) {
 		t.Errorf("the next run has the conversation %q, want %s", got, conversation)
 	}
 	if err := l.rt.Stop(ctx, resumed); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// A role that is put into acp_roles goes on with the conversation that Claude Code had in the worker shim,
+// as it does in a pod.
+func TestRealTmuxALauncherGoesOnWithAConversationOfTheWorkerShim(t *testing.T) {
+	t.Parallel()
+	l := newLauncherPaneRig(t)
+	ctx := testwait.Context(t)
+	spec := l.agentSpec("LEGION-31")
+	configDir, conversation := ClaudeConfigDir(l.rt.stateDir, spec.Claim), claudelaunch.NewSessionID()
+	(&agentruntest.Agent{ConfigDir: configDir}).Put(conversation, "a message")
+	files, err := filepath.Glob(filepath.Join(configDir, "projects", "*", conversation+".jsonl"))
+	if err != nil || len(files) != 1 {
+		t.Fatalf("the conversation of the worker shim has the files %q: %v", files, err)
+	}
+	spec.ResumeSessionFile, spec.ResumeSessionID = files[0], conversation
+	loc, err := l.rt.Resume(ctx, nil, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := testwait.Until(t, "the conversation, or the end of its launcher", func() (string, bool) {
+		if id, told := l.runs.conversation(spec.Claim); told {
+			return id, true
+		}
+		_, alive, err := l.rt.startTicks(panePid(t, loc))
+		return "", err == nil && !alive
+	})
+	if got != conversation {
+		t.Errorf("the launcher has the conversation %q, want %s", got, conversation)
+	}
+	if err := l.rt.Stop(ctx, loc); err != nil {
 		t.Fatal(err)
 	}
 }

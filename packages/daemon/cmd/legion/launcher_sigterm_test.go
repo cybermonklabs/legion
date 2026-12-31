@@ -24,13 +24,13 @@ printf '%s' "$$" > "$STANDIN_PID.tmp" && mv "$STANDIN_PID.tmp" "$STANDIN_PID"
 while :; do sleep 1; done
 `
 
-// A pod's end sends the launcher SIGTERM, and a closed tmux pane sends it SIGHUP.
+// A pod's end sends the launcher SIGTERM, a closed tmux pane sends it SIGHUP, and Ctrl-\ in that pane SIGQUIT.
 func TestTheLauncherCatchesSIGTERMAndRunsItsOwnStop(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name, network string
 		end           syscall.Signal
-	}{{"SIGTERM in a pod", "tcp", syscall.SIGTERM}, {"SIGHUP in a tmux pane", "unix", syscall.SIGHUP}} {
+	}{{"SIGTERM in a pod", "tcp", syscall.SIGTERM}, {"SIGHUP in a tmux pane", "unix", syscall.SIGHUP}, {"SIGQUIT in a tmux pane", "unix", syscall.SIGQUIT}} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			testLauncherEnd(t, tc.network, tc.end)
