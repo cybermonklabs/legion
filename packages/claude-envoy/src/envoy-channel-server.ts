@@ -160,7 +160,12 @@ import {
   START_STOPPING,
   sessionAdmission,
 } from "./channel-connection"
-import { CHANNEL_INBOX_LIMIT, type ChannelInboxEntry, channelInboxEntry } from "./channel-inbox"
+import {
+  CHANNEL_INBOX_LIMIT,
+  type ChannelInboxEntry,
+  channelInboxEntry,
+  payloadShownAsTextLine,
+} from "./channel-inbox"
 import {
   type ChannelConnection,
   type ChannelTopicSubscription,
@@ -1313,12 +1318,11 @@ function installDeliveryQueue(input: ChannelDeliveryInput) {
     if (envelope === undefined) return
     const eventId = envelope.event_id
     if (eventId !== undefined && inbox.some((entry) => entry.event_id === eventId)) return
+    const entry = channelInboxEntry(envelope)
     if (rendered.payloadShownAsText !== undefined) {
-      input.stderr(
-        `envoy-channel: message ${eventId ?? "unknown"}'s payload is shown as its text; the card could not lay it out (${rendered.payloadShownAsText})\n`,
-      )
+      input.stderr(payloadShownAsTextLine(entry.event_id, rendered.payloadShownAsText))
     }
-    inbox.unshift(channelInboxEntry(envelope))
+    inbox.unshift(entry)
     if (inbox.length > CHANNEL_INBOX_LIMIT) inbox.pop()
   }
 
