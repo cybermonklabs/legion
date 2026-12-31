@@ -295,7 +295,6 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
     const sendClaim = async (
       claim: Omit<SetRoleInput, "clientInstanceID" | "signal">
     ): Promise<SetRoleResult> => {
-      await claimEnded;
       guard();
       const sent = deps.client().setRole({ ...claim, clientInstanceID, signal: givenUp });
       const ended = (): void => undefined;
