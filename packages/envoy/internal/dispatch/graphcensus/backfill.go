@@ -413,7 +413,7 @@ func writeEndedPreventions(ctx context.Context, database *store.Store, documents
 	return int64(len(retracted)), nil
 }
 
-const walkedColumnsAnalysis = `analyze document_blocks (node_kind), block_refs (node_kind), comments (node_kind)`
+const walkedColumnsAnalysis = `analyze document_blocks (node_kind), block_refs (node_kind)`
 
 const walkedColumnsAnalysisTimeout = pgmigrate.MigrationStatementTimeout
 
