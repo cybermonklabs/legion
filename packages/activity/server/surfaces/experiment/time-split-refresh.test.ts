@@ -394,6 +394,23 @@ test("the admission read keeps of each waiting list the issue of each worker's n
   ]);
 });
 
+// Fails if the read of one project keeps the issues of the workers of the batch's other projects:
+// each project's statements would then read those issues' waiting lists in its own snapshots too.
+test("the admission read of each project keeps of each waiting list the issues of that project's workers alone", async () => {
+  // `measured` and `no-coverage` launched on issues of two projects in one batch.
+  const admissionSql = await admissionStatements([
+    workerEvent("measured", "ACME-3", day.from),
+    workerEvent("no-coverage", "OTHER-4", day.from),
+  ]);
+  expect(admissionSql).toHaveLength(2);
+  const of = (project: string) =>
+    admissionSql.filter((sql) => sql.includes(`project = '${project}'`));
+  expect(of("ACME")).toHaveLength(1);
+  expect(of("ACME")[0]).toContain("has(CAST(['ACME-3'], 'Array(String)'), issue)");
+  expect(of("OTHER")).toHaveLength(1);
+  expect(of("OTHER")[0]).toContain("has(CAST(['OTHER-4'], 'Array(String)'), issue)");
+});
+
 // Fails if a later statement's refusal keeps the earlier statements' rows as the answer: the
 // answer would then end where the refused statement starts, as if the snapshots stopped there.
 test("a later admission statement the store refuses refuses the project's whole admission answer", async () => {
