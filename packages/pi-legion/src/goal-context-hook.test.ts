@@ -445,11 +445,11 @@ test.skipIf(skip)(
     // The causes the daemon names (readNativeGoalPlans in packages/daemon/internal/api/state_route.go,
     // whose test holds each body to these words).
     const reasons = [
-      `Dispatch holds no workflow for ${root}${imported}: no workflow`,
+      `Dispatch holds no workflow for ${root}${imported}`,
       `Dispatch omitted 2 selected goal tasks for ${root}${imported}`,
       `Dispatch selected a step-based plan for ${root}${imported}`,
       `no Dispatch workflow reader is configured for ${root}${imported}`,
-      `read the selected goal plan of ${root}: boom`,
+      `read the selected goal plan of ${root}: GET /api/v2/issues/${root}/workflow: HTTP 500 Internal Server Error`,
     ];
     const rig = await startRig({ refuseGoalView: true });
     const pane = rig.open();

@@ -10,8 +10,8 @@ import "slices"
 // selects no plan for such an issue, the goal view shows it with no plan, no tasks and
 // `noPlanSelected: true`, so a reader does not take the missing plan for the default task. The goal
 // state's 502 where it cannot take the tree's plans and tasks from Dispatch (api.GoalTasksRefusal)
-// adds `reason`, which names the issue and the cause beside the unchanged `error`; the refusal's row
-// of shapeAnswer serves a caller below this entry the bare `error`.
+// adds `reason`, the daemon's own sentence for the cause, beside the unchanged `error`; the refusal's
+// row of shapeAnswer serves a caller below this entry the bare `error`.
 const planMovesContract = 20261227204729
 
 func init() {

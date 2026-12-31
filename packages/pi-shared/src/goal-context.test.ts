@@ -371,11 +371,11 @@ function goalViewDaemon(
 // packages/daemon/internal/api/state_route.go, whose test holds each body to these words), for the
 // root ACME-1.
 const GOAL_VIEW_REASONS: Readonly<Record<string, string>> = {
-  "Dispatch holds no workflow for the root": `Dispatch holds no workflow for ${ROOT}, an issue imported into Dispatch's task workflow: no workflow`,
+  "Dispatch holds no workflow for the root": `Dispatch holds no workflow for ${ROOT}, an issue imported into Dispatch's task workflow`,
   "Dispatch holds no state for the selected plan's tasks": `Dispatch omitted 2 selected goal tasks for ${ROOT}, an issue imported into Dispatch's task workflow`,
   "Dispatch selects a step-based plan": `Dispatch selected a step-based plan for ${ROOT}, an issue imported into Dispatch's task workflow`,
   "the daemon has no Dispatch workflow reader": `no Dispatch workflow reader is configured for ${ROOT}, an issue imported into Dispatch's task workflow`,
-  "the daemon's read of Dispatch fails": `read the selected goal plan of ${ROOT}: boom`,
+  "the daemon's read of Dispatch fails": `read the selected goal plan of ${ROOT}: GET /api/v2/issues/${ROOT}/workflow: HTTP 500 Internal Server Error`,
 };
 
 test("where the goal view's 502 names its cause, the goal context and the cuts give that cause with the refusal, for each cause the daemon names", async () => {
@@ -543,7 +543,7 @@ test("a goal view that answers is read alone, and any failure of it but the daem
       status: 502,
       error: "goal task state unavailable",
       code: "DISPATCH_FAILED",
-      reason: `read the selected goal plan of ${ROOT}: boom`,
+      reason: `read the selected goal plan of ${ROOT}: GET /api/v2/issues/${ROOT}/workflow: HTTP 500 Internal Server Error`,
     },
   ]) {
     const { daemon, asked } = goalViewDaemon(refusal, true);

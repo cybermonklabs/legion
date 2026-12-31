@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"net/http"
@@ -14,7 +15,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -60,8 +60,8 @@ func (s *server) recordState(w http.ResponseWriter, r *http.Request, key string,
 	})
 	if ok && recorded && r.URL.Query().Get("view") == goalView {
 		issues := map[string]Issue{key: issue}
-		if err := s.readNativeGoalPlans(ctx, issues); err != nil {
-			s.logRequestFailure(r, err, "api: record task source failed")
+		if failure := s.readNativeGoalPlans(ctx, issues); failure != nil {
+			s.logRequestFailure(r, failure.err, "api: record task source failed")
 			s.refuse(w, r, http.StatusBadGateway, "record task state unavailable")
 			return Issue{}, false, false
 		}
@@ -176,10 +176,10 @@ func (s *server) goalStateRoute(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if err := s.readNativeGoalPlans(ctx, issues); err != nil {
-		s.logRequestFailure(r, err, "api: goal task source failed")
+	if failure := s.readNativeGoalPlans(ctx, issues); failure != nil {
+		s.logRequestFailure(r, failure.err, "api: goal task source failed")
 		s.writeAnswer(w, r, AnswerRefusal, http.StatusBadGateway, GoalTasksRefusal{
-			Error: goalTasksUnavailable, Reason: redact.URLCredentials(err.Error())})
+			Error: goalTasksUnavailable, Reason: failure.reason})
 		return
 	}
 	state.Issues = issues
@@ -190,12 +190,29 @@ const goalTasksUnavailable = "goal task state unavailable"
 
 // GoalTasksRefusal is the goal state's 502 where it cannot take the plans and tasks of the root's
 // tree from Dispatch. `error` is always goalTasksUnavailable, the one sentence the Oh My Pi goal
-// reader matches on (readGoalState in packages/pi-shared/src/goal-context.ts); `reason` names the
-// issue and the cause, so the architect's goal context can say what stands in the way. A caller
-// below the plan-moves entry is served the bare refusal (shapeAnswer).
+// reader matches on (readGoalState in packages/pi-shared/src/goal-context.ts). `reason` is the
+// daemon's own sentence for what stands in the way (goalTasksFailure), so the architect's goal
+// context can say it. A caller below the plan-moves entry is served the bare refusal (shapeAnswer).
 type GoalTasksRefusal struct {
 	Error  string `json:"error"`
 	Reason string `json:"reason,omitempty"`
+}
+
+// goalTasksFailure is why the goal view cannot take the plans and tasks of its issues from Dispatch.
+// err is the whole cause, which the daemon logs; it can hold bytes of Dispatch's answer, such as a
+// gateway's plain-text error page. reason is what the goal state's refusal tells its caller. The
+// daemon writes it itself and puts no bytes of Dispatch's answer in it. It names the issue where the
+// read of one issue failed. Where one read covers every issue, it says what failed and names none.
+type goalTasksFailure struct {
+	reason string
+	err    error
+}
+
+// goalTasksRefused is a failure the daemon states whole in its own words, so the log and the caller
+// get the same sentence.
+func goalTasksRefused(format string, args ...any) *goalTasksFailure {
+	reason := fmt.Sprintf(format, args...)
+	return &goalTasksFailure{reason: reason, err: errors.New(reason)}
 }
 
 type goalTaskLaunch struct {
@@ -208,7 +225,9 @@ type goalTaskWorker struct {
 	state supervise.ClaimState
 }
 
-func (s *server) readNativeGoalPlans(ctx context.Context, issues map[string]Issue) error {
+// readNativeGoalPlans takes the plan and tasks of each issue from Dispatch. Each failure it returns
+// gives the full cause for the log and the daemon's own reason for the caller (goalTasksFailure).
+func (s *server) readNativeGoalPlans(ctx context.Context, issues map[string]Issue) *goalTasksFailure {
 	client, ok := s.dispatch.(dispatch.WorkflowSnapshotReader)
 	if !ok || len(issues) == 0 {
 		// With no Dispatch workflow reader the goal view answers the daemon's own rows. Those rows of
@@ -216,7 +235,7 @@ func (s *server) readNativeGoalPlans(ctx context.Context, issues map[string]Issu
 		// issues hold one the goal view refuses instead.
 		for _, key := range slices.Sorted(maps.Keys(issues)) {
 			if !ok && issues[key].taskWorkflowImported {
-				return fmt.Errorf("no Dispatch workflow reader is configured for %s, an issue imported into Dispatch's task workflow", key)
+				return goalTasksRefused("no Dispatch workflow reader is configured for %s, an issue imported into Dispatch's task workflow", key)
 			}
 		}
 		return nil
@@ -235,15 +254,22 @@ func (s *server) readNativeGoalPlans(ctx context.Context, issues map[string]Issu
 		// refuses rather than answer that copy.
 		if dispatch.Missing(err) {
 			if imported {
-				return fmt.Errorf("Dispatch holds no workflow for %s, an issue imported into Dispatch's task workflow: %w", key, err)
+				// The log keeps Dispatch's answer; the caller gets the daemon's sentence alone.
+				reason := fmt.Sprintf("Dispatch holds no workflow for %s, an issue imported into Dispatch's task workflow", key)
+				return &goalTasksFailure{reason: reason, err: fmt.Errorf("%s: %w", reason, err)}
 			}
 			continue
 		}
 		if err != nil {
-			return fmt.Errorf("read the selected goal plan of %s: %w", key, err)
+			// ReadFailureDetail gives the request and Dispatch's HTTP status or the transport's cause
+			// where it knows them, and none of the bytes Dispatch or a gateway answered.
+			return &goalTasksFailure{
+				reason: fmt.Sprintf("read the selected goal plan of %s: %s", key, dispatch.ReadFailureDetail(err)),
+				err:    fmt.Errorf("read the selected goal plan of %s: %w", key, err),
+			}
 		}
 		if snapshot.Issue != key || snapshot.Project != s.dispatchProject {
-			return fmt.Errorf("Dispatch returned another issue's goal plan for %s", key)
+			return goalTasksRefused("Dispatch returned another issue's goal plan for %s", key)
 		}
 		// An issue imported into Dispatch's task workflow has its plan and tasks in Dispatch alone: the
 		// daemon's own rows of them are the copy the import read, and the record shows none of the
@@ -267,9 +293,9 @@ func (s *server) readNativeGoalPlans(ctx context.Context, issues map[string]Issu
 			case !imported:
 				continue
 			case plan == nil:
-				return fmt.Errorf("Dispatch selected a step-based plan for %s, an issue imported into Dispatch's task workflow", key)
+				return goalTasksRefused("Dispatch selected a step-based plan for %s, an issue imported into Dispatch's task workflow", key)
 			default:
-				return fmt.Errorf("Dispatch omitted %d selected goal tasks for %s, an issue imported into Dispatch's task workflow", len(plan.Tasks), key)
+				return goalTasksRefused("Dispatch omitted %d selected goal tasks for %s, an issue imported into Dispatch's task workflow", len(plan.Tasks), key)
 			}
 		}
 		snapshots = append(snapshots, snapshot)
@@ -282,12 +308,13 @@ func (s *server) readNativeGoalPlans(ctx context.Context, issues map[string]Issu
 		return readGoalTaskWorkers(ctx, tx, keys)
 	})
 	if err != nil {
-		return err
+		// One read covers every issue of the set, so the reason names none of them.
+		return &goalTasksFailure{reason: "the daemon could not read the claims of the goal tasks' workers from its database", err: err}
 	}
 	for _, snapshot := range snapshots {
 		member := issues[snapshot.Issue]
-		if err := applyNativeGoalPlan(&member, snapshot, workers); err != nil {
-			return err
+		if failure := applyNativeGoalPlan(&member, snapshot, workers); failure != nil {
+			return failure
 		}
 		issues[snapshot.Issue] = member
 	}
@@ -322,13 +349,13 @@ func readGoalTaskWorkers(ctx context.Context, tx pgx.Tx, issues []string) (map[g
 	return workers, rows.Err()
 }
 
-func applyNativeGoalPlan(issue *Issue, snapshot dispatch.WorkflowSnapshot, workers map[goalTaskLaunch]goalTaskWorker) error {
+func applyNativeGoalPlan(issue *Issue, snapshot dispatch.WorkflowSnapshot, workers map[goalTaskLaunch]goalTaskWorker) *goalTasksFailure {
 	plan := snapshot.NativePlan()
 	view := &PlanView{Source: plan.Source}
 	if plan.ArtifactID != nil && plan.Version != nil {
 		view.Document, view.Version = *plan.ArtifactID, *plan.Version
 	} else if plan.Source != "default" || plan.ArtifactID != nil || plan.Version != nil {
-		return fmt.Errorf("Dispatch did not identify the selected document version for %s", snapshot.Issue)
+		return goalTasksRefused("Dispatch did not identify the selected document version for %s", snapshot.Issue)
 	}
 	issue.Plan, issue.Tasks = view, nil
 	selected := make(map[string]dispatch.WorkflowTask, len(plan.Tasks))
@@ -346,7 +373,11 @@ func applyNativeGoalPlan(issue *Issue, snapshot dispatch.WorkflowSnapshot, worke
 		}
 		definition, found := selected[slot.ID]
 		if !found {
-			return fmt.Errorf("Dispatch returned an unexpected selected goal task %s/%s", snapshot.Issue, slot.ID)
+			// The task's id is Dispatch's text: the log keeps it, and the caller's reason does not.
+			return &goalTasksFailure{
+				reason: fmt.Sprintf("Dispatch returned the state of a task that is not in the selected plan of %s", snapshot.Issue),
+				err:    fmt.Errorf("Dispatch returned an unexpected selected goal task %s/%s", snapshot.Issue, slot.ID),
+			}
 		}
 		delete(selected, slot.ID)
 		needs := definition.Needs
@@ -367,7 +398,7 @@ func applyNativeGoalPlan(issue *Issue, snapshot dispatch.WorkflowSnapshot, worke
 		issue.Tasks = append(issue.Tasks, task)
 	}
 	if len(selected) != 0 {
-		return fmt.Errorf("Dispatch omitted %d selected goal tasks for %s", len(selected), snapshot.Issue)
+		return goalTasksRefused("Dispatch omitted %d selected goal tasks for %s", len(selected), snapshot.Issue)
 	}
 	return nil
 }
