@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
@@ -127,8 +128,8 @@ func TestAPanicOutsideThePlanningStopsNoServer(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	planner := core.ServerChangePlannerForTest(broken, ctx)
-	if _, refusal := core.AgentListenerClaimChangeForTest(planner, ctx, "planner"); refusal == nil || refusal.Code != agentwire.CodeCallPanicked {
-		t.Fatalf("a claim that panics answers %+v, want %s", refusal, agentwire.CodeCallPanicked)
+	if _, refusal := core.AgentListenerClaimChangeForTest(planner, ctx, "planner"); refusal == nil || refusal.Code != apicode.AgentCallPanicked.FrameName() {
+		t.Fatalf("a claim that panics answers %+v, want %s", refusal, apicode.AgentCallPanicked.FrameName())
 	}
 	held, release := context.WithCancel(ctx)
 	core.AgentListenerHoldChangeForTest(planner, held, release, "planner", agentwire.ClaimedRun{ID: "run"})
@@ -525,15 +526,42 @@ func TestARunOfAPersonalTokenReadsOnlyTheTokensProjects(t *testing.T) {
 
 func TestAFaultInARowsChecksIsNotAMissingApproval(t *testing.T) {
 	t.Parallel()
+	server := &core.Server{Deps: core.Deps{Logger: slog.New(slog.DiscardHandler)}}
 	for want, faults := range map[string][]error{
-		agentwire.CodeWriteNotApproved:  {goingplan.Refusal{Reason: "gone"}, core.GoingGrantEndedForTest{Reason: core.GoingGrantSessionEndedForTest}, core.ErrorfForTest(apicode.GoingPlanChanged, "your sign-in ended")},
-		agentwire.CodeSignInUnavailable: {fmt.Errorf("confirm: %w", identity.ErrSignInUnavailable)},
-		agentwire.CodeCallFailed:        {errors.New("connection reset"), context.DeadlineExceeded},
+		apicode.AgentWriteNotApproved.FrameName():  {goingplan.Refusal{Reason: "gone"}, core.GoingGrantEndedForTest{Reason: core.GoingGrantSessionEndedForTest}, core.ErrorfForTest(apicode.GoingPlanChanged, "your sign-in ended")},
+		apicode.AgentSignInUnavailable.FrameName(): {fmt.Errorf("confirm: %w", identity.ErrSignInUnavailable)},
+		apicode.AgentCallFailed.FrameName():        {errors.New("connection reset"), context.DeadlineExceeded},
 	} {
 		for _, fault := range faults {
-			if refusal := core.GoingRowCheckRefusalForTest("run", "gone", fault); refusal.Code != want {
+			if refusal := core.ServerGoingRowCheckRefusalForTest(server, "run", "gone", fault); refusal.Code != want {
 				t.Errorf("%v is %s, want %s", fault, refusal.Code, want)
 			}
 		}
+	}
+}
+
+func TestAnEndedGrantAndAUsedUpBudgetStopACommandBarRun(t *testing.T) {
+	t.Parallel()
+	ended := apirefusal.AgentError(apicode.AgentGrantEnded, "the grant ended", core.GoingGrantSessionEndedForTest)
+	for _, tc := range []struct {
+		name          string
+		fault         error
+		state, reason string
+	}{
+		{"an ended grant", ended, agentwire.StateStopped, core.GoingGrantSessionEndedForTest},
+		{"an ended grant inside another fault", fmt.Errorf("plan the change: %w", ended), agentwire.StateStopped, core.GoingGrantSessionEndedForTest},
+		{"an ended grant with no reason", core.GoingAgentRefusal(apicode.AgentGrantEnded, "the grant ended"), agentwire.StateFailed, "GRANT_ENDED"},
+		{"the call budget", core.GoingAgentRefusal(apicode.AgentCallBudget, "no calls are left"), agentwire.StateStopped, "CALL_BUDGET"},
+		{"the time budget", core.GoingAgentRefusal(apicode.AgentTimeBudget, "no time is left"), agentwire.StateStopped, "TIME_BUDGET"},
+		{"a panicked call", core.GoingAgentRefusal(apicode.AgentCallPanicked, "planning the change panicked"), agentwire.StateFailed, "AGENT_KILLED: planning the change panicked"},
+		{"another refusal", core.GoingAgentRefusal(apicode.AgentStaleLease, "the lease moved"), agentwire.StateFailed, "STALE_LEASE"},
+		{"a fault with no refusal", errors.New("connection reset"), agentwire.StateFailed, "CALL_FAILED"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if state, reason := core.ChangeEndingForTest(tc.fault); state != tc.state || reason != tc.reason {
+				t.Fatalf("a run that ends with %v is %s %q, want %s %q", tc.fault, state, reason, tc.state, tc.reason)
+			}
+		})
 	}
 }

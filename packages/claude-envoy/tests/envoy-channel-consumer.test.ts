@@ -40,13 +40,13 @@ import {
   heldNotifier,
   noInterest,
   recordingClient,
-  sessionOptions,
+  optionsWithoutRecords as sessionOptions,
   settled,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
-import { isolatePaneEnvironment } from "./pane-environment"
 import { NO_TRANSCRIPT } from "./no-transcript"
+import { isolatePaneEnvironment } from "./pane-environment"
 
 isolatePaneEnvironment()
 
