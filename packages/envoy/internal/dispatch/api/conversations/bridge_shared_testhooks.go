@@ -83,8 +83,6 @@ func NewResolvedMentionForTest(f ResolvedMentionFieldsForTest) *ResolvedMention 
 
 const PossiblySentSupersededTextForTest = possiblySentSupersededText
 
-type PostHistoryReadForTest = postHistoryRead
-
 func RelaySettleAttemptStateForTest(v *RelaySettle) *string { return &v.attemptState }
 
 func RelaySettleDuplicateForTest(v *RelaySettle) *bool { return &v.duplicate }
