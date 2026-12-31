@@ -25,7 +25,7 @@ import {
   type Selection,
   selectionParams,
 } from "../../../../shared/contract";
-import { ActivityReadError, isAccessRefusal, refusesAccess } from "../../api";
+import { ActivityReadError, isAccessRefusal, refusesAccess, watchAccessRefusals } from "../../api";
 import { Answer, AskSelection, duration } from "./answer";
 import { AskNoResponseError, cancelAsk, isBusy, readAsk, startAsk } from "./api";
 
@@ -56,7 +56,7 @@ type DrawerVisit = {
   open: boolean;
   check?: { ids: string[]; accessRefusals: number };
   error?: string;
-  /** A transcript link found its session withheld, so the saved answers are checked again. */
+  /** A transcript link or another Activity read was refused, so the saved answers are checked again. */
   recheck?: boolean;
 };
 
@@ -155,12 +155,12 @@ const TurnEntry = memo(function TurnEntry({
   turn,
   hideAnswer,
   onRetry,
-  onWithheld,
+  onRefused,
 }: {
   turn: Turn;
   hideAnswer: boolean;
   onRetry?: () => void;
-  onWithheld: () => void;
+  onRefused: () => void;
 }) {
   const { job } = turn;
   const error =
@@ -183,7 +183,7 @@ const TurnEntry = memo(function TurnEntry({
       )}
       {job?.status === "complete" ? (
         !hideAnswer && (
-          <Answer answer={job.answer} elapsedMs={job.elapsedMs} onWithheld={onWithheld} />
+          <Answer answer={job.answer} elapsedMs={job.elapsedMs} onRefused={onRefused} />
         )
       ) : (
         <>
@@ -233,14 +233,24 @@ export function AskDrawer({
     const ids = open
       ? thread.turns.flatMap(({ job }) => (job?.status === "complete" ? [job.id] : []))
       : [];
-    setVisit({ key, open, check: ids.length ? { ids, accessRefusals } : undefined });
+    const check = ids.length ? { ids, accessRefusals } : undefined;
+    // A recheck that finds no saved answer left, because a refusal already dropped them, keeps the
+    // last check's refusal on screen.
+    const kept = visit.recheck && visit.open === open && visit.key === key && !check;
+    setVisit(kept ? { key, open, error: visit.error } : { key, open, check });
   }
   const reopening = visit.check !== undefined;
-  // The server refuses a saved answer that shows a session withheld after it was read; the check
-  // that runs on reopening asks it and drops the refused answers.
+  // The server refuses a saved answer that shows a session withheld after it was read, or whose
+  // scope a hold withdrew; the check that runs on reopening asks it and drops the refused answers.
   const checkSavedAnswers = useCallback(
     () => setVisit((current) => (current.check ? current : { ...current, recheck: true })),
     []
+  );
+  // Any Activity read refused for access, a page read behind the drawer included, may mean that a
+  // hold withdrew the scope of the saved answers, so the open drawer checks them.
+  useEffect(
+    () => (open ? watchAccessRefusals(checkSavedAnswers) : undefined),
+    [open, checkSavedAnswers]
   );
   const last = thread.turns.at(-1);
   const job = last?.job;
@@ -599,7 +609,7 @@ export function AskDrawer({
                   key={index}
                   turn={turn}
                   hideAnswer={reopening}
-                  onWithheld={checkSavedAnswers}
+                  onRefused={checkSavedAnswers}
                   onRetry={index === thread.turns.length - 1 ? retry : undefined}
                 />
               ))}

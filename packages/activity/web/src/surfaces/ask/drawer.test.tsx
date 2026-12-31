@@ -1,19 +1,22 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { z } from "zod";
 import type { AskResult } from "../../../../shared/ask";
 import {
   accessMessage,
   accessUnverified,
   type Receipt,
+  receiptSchema,
   type Selection,
   transcriptWithheldCode,
   withheldWords,
 } from "../../../../shared/contract";
 import { registerDom } from "../../../test/dom";
+import { readActivity } from "../../api";
 import { activityQueryClient } from "../../query-client";
 import type { AskRequest } from "./drawer";
 
-const { fireEvent, render, waitFor, within } = await registerDom("http://activity.test/");
+const { act, fireEvent, render, waitFor, within } = await registerDom("http://activity.test/");
 // The drawer imports React DOM, which must load after the DOM registration above.
 const { AskDrawer } = await import("./drawer");
 const { Answer } = await import("./answer");
@@ -981,6 +984,132 @@ test.each([
       alerts: kept ? 0 : 1,
       statusReads: [firstJob],
     });
+  }
+);
+
+// Fails if an open transcript link that is refused for access does not tell its owner, which then
+// keeps showing a saved answer that the server refuses too. Control: another failure of the read
+// is not reported.
+test.each([
+  { status: 403, code: "access_denied", message: accessMessage, reports: 1 },
+  { status: 503, code: accessUnverified, message: accessMessage, reports: 1 },
+  { status: 502, code: "source_unavailable", message: "The store refused the read.", reports: 0 },
+])(
+  "an open transcript link refused with $code reports it $reports times",
+  async ({ status, code, message, reports }) => {
+    replaceFetch(() => json({ error: { code, message } }, status));
+    const refused = mock(() => undefined);
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={client}>
+        <Answer
+          answer={{
+            ...answer,
+            links: [{ kind: "transcript", label: "host-a · session-1", href: transcriptHref }],
+          }}
+          elapsedMs={1_200}
+          onRefused={refused}
+        />
+      </QueryClientProvider>
+    );
+    const page = within(document.body);
+    fireEvent.click(page.getByRole("button", { name: "Transcript: host-a · session-1" }));
+    expect((await page.findByRole("alert")).textContent).toStartWith(message);
+    await waitFor(() => expect(refused).toHaveBeenCalledTimes(reports));
+    expect(refused).toHaveBeenCalledTimes(reports);
+  }
+);
+
+// Fails if a saved answer stays on screen after the read of its open transcript link is refused
+// for access: the server refuses the answer too, so the drawer checks it and drops it.
+test.each([
+  { status: 403, code: "access_denied" },
+  { status: 503, code: accessUnverified },
+])(
+  "a transcript link refused with $code after a hold drops its saved answer",
+  async ({ status, code }) => {
+    const linked: AskResult = {
+      ...answer,
+      text: "Session session-1 fixed the parser.",
+      links: [{ kind: "transcript", label: "host-a · session-1", href: transcriptHref }],
+    };
+    let held = false;
+    const sent = replaceFetch(({ path }) => {
+      if (held) return json({ error: { code, message: accessMessage } }, status);
+      if (path === "/api/ask/transcript") return json(readTranscriptBody);
+      return json({ id: firstJob, status: "complete", elapsedMs: 900, answer: linked });
+    });
+    const page = renderDrawer({ selection });
+    ask("What did session-1 do?");
+    await page.findByText(linked.text);
+    const toggle = () => page.getByRole("button", { name: "Transcript: host-a · session-1" });
+    fireEvent.click(toggle());
+    await page.findByText("Fix the parser.");
+    fireEvent.click(toggle());
+    held = true;
+    fireEvent.click(toggle());
+    await waitFor(() => expect(page.queryAllByText(linked.text).length).toBe(0));
+    await waitFor(() => expect(page.queryByText("Checking saved answers…") === null).toBe(true));
+    expect({
+      answers: page.queryAllByText(linked.text).length,
+      entries: page.queryAllByText("Fix the parser.").length,
+      alerts: page.queryAllByRole("alert").map(({ textContent }) => textContent),
+      statusReads: sent
+        .filter(({ path }) => path === "/api/ask/status")
+        .map(({ query }) => query.id),
+    }).toEqual({ answers: 0, entries: 0, alerts: [accessMessage], statusReads: [firstJob] });
+  }
+);
+
+// Fails if the open drawer keeps its saved answers when another Activity read, such as the page
+// behind it, is refused for access: a hold may have withdrawn their scope. Also fails if a later
+// refusal, with no saved answer left to check, takes the drawer's refusal off the screen. Control:
+// the drawer keeps an answer that the server still serves, after one check.
+test.each([
+  { status: 403, code: "access_denied", check: 403, kept: false },
+  { status: 503, code: accessUnverified, check: 503, kept: false },
+  { status: 403, code: "access_denied", check: 200, kept: true },
+])(
+  "a page read refused with $code while the drawer is open checks its saved answers (status $check)",
+  async ({ status, code, check, kept }) => {
+    let held = false;
+    const sent = replaceFetch(({ path }) => {
+      if (path === "/api/overview")
+        return json({ error: { code, message: accessMessage } }, status);
+      if (held && path === "/api/ask/status" && check !== 200)
+        return json({ error: { code, message: accessMessage } }, check);
+      return json({ id: firstJob, status: "complete", elapsedMs: 900, answer });
+    });
+    const statusReads = () =>
+      sent.filter(({ path }) => path === "/api/ask/status").map(({ query }) => query.id);
+    const page = renderDrawer({ selection });
+    ask("How many issues are in scope?");
+    await page.findByText(answer.text);
+    held = true;
+    const overview = z.strictObject({ receipt: receiptSchema });
+    const refusePage = () =>
+      expect(
+        readActivity("/api/overview", overview, selection, new AbortController().signal)
+      ).rejects.toThrow(accessMessage);
+    await refusePage();
+    await waitFor(() => expect(statusReads()).toEqual([firstJob]));
+    await waitFor(() => expect(page.queryByText("Checking saved answers…") === null).toBe(true));
+    if (kept) await page.findByText(answer.text);
+    expect({
+      answers: page.queryAllByText(answer.text).length,
+      alerts: page.queryAllByRole("alert").map(({ textContent }) => textContent),
+      statusReads: statusReads(),
+    }).toEqual({
+      answers: kept ? 1 : 0,
+      alerts: kept ? [] : [accessMessage],
+      statusReads: [firstJob],
+    });
+    if (kept) return;
+    await act(refusePage);
+    expect({
+      alerts: page.queryAllByRole("alert").map(({ textContent }) => textContent),
+      statusReads: statusReads(),
+    }).toEqual({ alerts: [accessMessage], statusReads: [firstJob] });
   }
 );
 

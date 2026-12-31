@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useState } from "react";
 import type { AskFocus, AskResult, AskTranscript } from "../../../../shared/ask";
 import { type Selection, withheldWords } from "../../../../shared/contract";
-import { isTranscriptWithheld } from "../../api";
+import { isAccessRefusal, isTranscriptWithheld } from "../../api";
 import { CoverageNotice, LoadError } from "../../receipt";
 import { readTranscript } from "./api";
 
@@ -144,7 +144,7 @@ function TranscriptEntries({ transcript }: { transcript: AskTranscript }) {
   );
 }
 
-function TranscriptLink({ link, onWithheld }: { link: Link; onWithheld?: () => void }) {
+function TranscriptLink({ link, onRefused }: { link: Link; onRefused?: () => void }) {
   const [open, setOpen] = useState(false);
   const panel = useId();
   const transcript = useQuery({
@@ -153,13 +153,13 @@ function TranscriptLink({ link, onWithheld }: { link: Link; onWithheld?: () => v
     enabled: open,
   });
   const withheld = isTranscriptWithheld(transcript.error);
-  // A hold recorded after this answer withholds a session that it shows, so the server refuses
-  // the saved answer too: its owner checks the answer again. A closed link keeps the last
-  // refusal in the cache, so only an open one reports it.
-  const refusedOpen = open && withheld;
+  // A hold recorded after this answer withholds a session that it shows, or withdraws its scope,
+  // so the server refuses the saved answer too: its owner checks the answer again. A closed link
+  // keeps the last refusal in the cache, so only an open one reports it.
+  const refusedOpen = open && (withheld || isAccessRefusal(transcript.error));
   useEffect(() => {
-    if (refusedOpen) onWithheld?.();
-  }, [refusedOpen, onWithheld]);
+    if (refusedOpen) onRefused?.();
+  }, [refusedOpen, onRefused]);
   return (
     <>
       <button
@@ -200,19 +200,13 @@ function TranscriptLink({ link, onWithheld }: { link: Link; onWithheld?: () => v
   );
 }
 
-function SourceLinks({
-  links,
-  onWithheld,
-}: {
-  links: AskResult["links"];
-  onWithheld?: () => void;
-}) {
+function SourceLinks({ links, onRefused }: { links: AskResult["links"]; onRefused?: () => void }) {
   return (
     <ul aria-label="Source links" className="space-y-1 text-sm wrap-anywhere">
       {links.map((link) => (
         <li key={link.href}>
           {link.kind === "transcript" && link.href.startsWith("/api/ask/transcript?") ? (
-            <TranscriptLink link={link} onWithheld={onWithheld} />
+            <TranscriptLink link={link} onRefused={onRefused} />
           ) : (
             <a className={linkLook} href={link.href} target="_blank" rel="noreferrer">
               {linkKinds[link.kind]}: {link.label}
@@ -228,12 +222,15 @@ function SourceLinks({
 export function Answer({
   answer,
   elapsedMs,
-  onWithheld,
+  onRefused,
 }: {
   answer: AskResult;
   elapsedMs: number;
-  /** Called when a transcript link finds that a hold now withholds its session. */
-  onWithheld?: () => void;
+  /**
+   * Called when an open transcript link's read is refused: its session is withheld, or access to
+   * its scope was withdrawn or could not be verified.
+   */
+  onRefused?: () => void;
 }) {
   const exploratory = answer.kind === "exploratory";
   const { receipt, focus, queries, links } = answer;
@@ -262,12 +259,12 @@ export function Answer({
           before you rely on it.
         </p>
       )}
-      {featured.length > 0 && <SourceLinks links={featured} onWithheld={onWithheld} />}
+      {featured.length > 0 && <SourceLinks links={featured} onRefused={onRefused} />}
       <p className="text-sm wrap-anywhere whitespace-pre-wrap">{answer.text}</p>
       {more.length > 0 && (
         <details className="space-y-1">
           <summary className="py-1 text-sm font-medium">More source links ({more.length})</summary>
-          <SourceLinks links={more} onWithheld={onWithheld} />
+          <SourceLinks links={more} onRefused={onRefused} />
         </details>
       )}
       <details className="border-t border-border pt-2">
