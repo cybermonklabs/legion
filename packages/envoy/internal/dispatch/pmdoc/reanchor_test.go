@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -177,6 +178,20 @@ func checkReanchorReuse(t *testing.T, name, markdown string, count int, seed int
 	readBack, err := Read(reusedFragment)
 	if err != nil {
 		t.Fatalf("%s: read the re-anchored document back (%T)", name, err)
+	}
+	var onTheTree []PlacedMark
+	for index, anchor := range anchors {
+		if reusedOutcomes[index].findErr == nil {
+			onTheTree = append(onTheTree, PlacedMark{Range: reusedOutcomes[index].r, Mark: anchor.mark})
+		}
+	}
+	unmarked := target.Clone()
+	marksOnTree, _ := WithMarks(target, onTheTree)
+	if !marksOnTree.Equal(readBack) {
+		t.Errorf("%s: the tree with %d marks is not the document that the writer marked", name, len(onTheTree))
+	}
+	if !target.Equal(unmarked) {
+		t.Errorf("%s: marking the tree changed the tree it was given", name)
 	}
 	for index, ref := range refs {
 		outcome := reusedOutcomes[index]
@@ -427,4 +442,55 @@ func TestMarkWriterRefusesInMarkRangesOrder(t *testing.T) {
 			checkSame(t, "a nil fragment", NewMarkWriter(nil).Mark(txn, Range{From: 1, To: 2}, comment), MarkRange(txn, nil, Range{From: 1, To: 2}, comment), "invalid mark range")
 		})
 	})
+}
+
+func TestTheMarksOnATreeAreTheOnesThatTheWriterMakes(t *testing.T) {
+	t.Parallel()
+	tree, err := Parse("---\na: b\n---\n\n# One **two**\n\nThe [blue](https://a.example) \U0001f600 sky.\n\n```\ncode\n```\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	comment := Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("c1"), By: Some("user:alice")}}}
+	ask := Mark{Type: "dispatchAsk", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some("q1")}}}
+	smile, err := FindQuote(tree, "\U0001f600", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	insideTheSmile := func(at int) bool { return at == smile.From+1 }
+	refusals := 0
+	for from := 0; from < Size(tree); from++ {
+		for to := from + 1; to <= Size(tree); to++ {
+			if slices.ContainsFunc([]int{from, from + 2, to, to + 1, to + 3}, insideTheSmile) {
+				continue
+			}
+			marks := []PlacedMark{{Range{from, to}, comment}, {Range{from + 2, to + 3}, ask}, {Range{to, to + 1}, comment}}
+			doc, fragment := writeTree(t, tree)
+			written := make([]error, len(marks))
+			doc.Transact(func(txn *crdt.Transaction) {
+				for index, mark := range marks {
+					written[index] = MarkRange(txn, fragment, mark.Range, mark.Mark)
+				}
+			})
+			want, err := Read(fragment)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, refused := WithMarks(tree, marks)
+			if !got.EqualWithBlockIDs(want) {
+				t.Fatalf("the marks at %d to %d: the tree and the written document differ", from, to)
+			}
+			for index, err := range written {
+				var notAllowed *MarkNotAllowedError
+				if errors.As(err, &notAllowed) != (refused[index] != nil) || notAllowed != nil && notAllowed.Error() != refused[index].Error() {
+					t.Fatalf("the marks at %d to %d: mark %d is refused with %v on the tree and with %v in the document", from, to, index, refused[index], err)
+				}
+				if notAllowed != nil {
+					refusals++
+				}
+			}
+		}
+	}
+	if refusals == 0 {
+		t.Fatal("no range is refused, want the ones that reach the front matter or the code block")
+	}
 }

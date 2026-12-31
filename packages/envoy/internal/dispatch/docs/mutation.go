@@ -1043,18 +1043,16 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		}
 		write := target
 		if len(reanchors) > 0 {
-			if write, err = markedOnScratch(target, func(txn *crdt.Transaction, writer *pmdoc.MarkWriter) error {
-				for _, reanchor := range reanchors {
-					mark := pmdoc.Mark{Type: reanchor.mark.markType, Attrs: reanchor.attrs}
-					refused := writer.Mark(txn, reanchor.place, mark)
-					if refused == nil || errors.Is(refused, pmdoc.ErrTargetNotFound) {
-						continue
-					}
-					return reanchorError(reanchor.mark, refused)
+			marks := make([]pmdoc.PlacedMark, len(reanchors))
+			for index, reanchor := range reanchors {
+				marks[index] = pmdoc.PlacedMark{Range: reanchor.place, Mark: pmdoc.Mark{Type: reanchor.mark.markType, Attrs: reanchor.attrs}}
+			}
+			var refused map[int]*pmdoc.MarkNotAllowedError
+			write, refused = pmdoc.WithMarks(target, marks)
+			for index, reanchor := range reanchors {
+				if why := refused[index]; why != nil {
+					return reanchorError(reanchor.mark, why)
 				}
-				return nil
-			}); err != nil {
-				return err
 			}
 		}
 		if held := joinedLiveWrite(ctx, artifactID); held != nil {
@@ -1087,24 +1085,6 @@ func (s *Service) ReplaceText(ctx context.Context, artifactID, markdown string, 
 		return Stored{}, err
 	}
 	return Stored{Markdown: canonical, Tree: written.tree}, nil
-}
-
-func markedOnScratch(target *pmdoc.Node, mark func(txn *crdt.Transaction, writer *pmdoc.MarkWriter) error) (*pmdoc.Node, error) {
-	scratch := newDocumentCopy()
-	fragment := scratch.GetXmlFragment(fragmentName)
-	var marked *pmdoc.Node
-	err := scratch.TransactE(func(txn *crdt.Transaction) error {
-		if err := writeJudged(txn, fragment, target); err != nil {
-			return err
-		}
-		if err := mark(txn, pmdoc.NewMarkWriter(fragment)); err != nil {
-			return err
-		}
-		var err error
-		marked, err = pmdoc.ReadInTransaction(txn, fragment)
-		return err
-	})
-	return marked, err
 }
 
 var anchorKinds = map[string]string{

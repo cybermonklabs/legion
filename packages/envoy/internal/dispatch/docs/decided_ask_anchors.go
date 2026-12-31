@@ -2,11 +2,9 @@ package docs
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/reearth/ygo/crdt"
 
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -128,7 +126,7 @@ func (s *Service) putAnchorsBack(ctx context.Context, tx pgx.Tx, artifactID stri
 	if err := attributeMarks(ctx, tx, gone); err != nil {
 		return err
 	}
-	s.writeMarksBack(artifactID, back)
+	writeMarksBack(back)
 	return nil
 }
 
@@ -166,26 +164,13 @@ func anchorsAtVersion(ctx context.Context, tx pgx.Tx, artifactID string, version
 	return anchors, nil
 }
 
-func (s *Service) writeMarksBack(artifactID string, back []*markPutBack) {
-	byBlock := map[*pmdoc.Node][]*markPutBack{}
+func writeMarksBack(back []*markPutBack) {
+	byBlock := map[*pmdoc.Node][]pmdoc.PlacedMark{}
 	for _, put := range back {
-		byBlock[put.block] = append(byBlock[put.block], put)
+		byBlock[put.block] = append(byBlock[put.block], pmdoc.PlacedMark{Range: put.place, Mark: put.mark})
 	}
-	for block, puts := range byBlock {
-		marked, err := markedOnScratch(aloneInDocument(block), func(txn *crdt.Transaction, writer *pmdoc.MarkWriter) error {
-			for _, put := range puts {
-				err := writer.Mark(txn, put.place, put.mark)
-				if err != nil && !errors.Is(err, pmdoc.ErrTargetNotFound) && !errors.Is(err, pmdoc.ErrMarkNotAllowed) {
-					return err
-				}
-			}
-			return nil
-		})
-		if err != nil {
-			s.log().Error("dispatch: cannot put the marks of a decided ask's block back",
-				"artifact", artifactID, "block", block.ID(), "error", LoggedError(err))
-			continue
-		}
+	for block, marks := range byBlock {
+		marked, _ := pmdoc.WithMarks(aloneInDocument(block), marks)
 		block.Children = marked.Children[0].Children
 	}
 }
