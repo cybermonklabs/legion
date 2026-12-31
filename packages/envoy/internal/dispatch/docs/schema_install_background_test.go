@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/pmdoctest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv), and it sets the process's commit hook (OnTransactionSchemaCheckForTest).
@@ -263,10 +264,11 @@ func TestTheAskBlocksARoomHoldsAtItsLoadAreTheLoadsOwn(t *testing.T) {
 }
 
 //nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
-func TestAResidentReadAfterAnInstallWritesNothingBackIntoTheRoomsRendering(t *testing.T) {
+func TestTheCommitAfterAnInstallAndAReadSplicesTheReadsRendering(t *testing.T) {
 	useCalloutKindUncreatable(t)
 	service, id := newResidentReadService(t, calloutsDocument)
-	room := newRoomPeer(t, service, id, 1, reuseAlice, nil).room()
+	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
+	room := peer.room()
 	waitForLandedAppends(t, service, id)
 	rendering := service.renderingOf(room)
 	held := func() (*layoutRendering, *layoutRendering) {
@@ -287,8 +289,105 @@ func TestAResidentReadAfterAnInstallWritesNothingBackIntoTheRoomsRendering(t *te
 	if markdown, _, err := service.TextWithBlocks(context.Background(), id); err != nil || strings.Count(markdown, calloutKindDefault) != 2 {
 		t.Fatalf("the resident read after the install answered %q (%v), want the installed schema's spelling", markdown, err)
 	}
-	if own, cached := held(); own != loaded || cached != loaded {
-		t.Errorf("after the read the room holds %p and its reads %p, want the load's %p in both: the read keeps its layout in its entry", own, cached, loaded)
+	own, read := held()
+	if own != loaded || read == loaded || !read.madeUnder(pmdoc.ServedSchema()) {
+		t.Fatalf("after the read the room holds %p and its reads %p, want the load's %p in the room until a commit takes the read's rendering", own, read, loaded)
+	}
+	if _, measured := read.layout.DocumentTotals(); !measured {
+		t.Error("the read kept a rendering with no totals, so the next agent edit owes a whole index")
+	}
+	paths := commitNotePathsOf(service)
+	outside := peer.text("Outside paragraph")
+	peer.send(func(tx *crdt.Transaction) { outside.Insert(tx, 0, "The ", nil) })
+	after := commitNotePathsOf(service)
+	if got := (commitNotePaths{whole: after.whole - paths.whole, spliced: after.spliced - paths.spliced}); got != (commitNotePaths{spliced: 1}) {
+		t.Errorf("the commit after the read rendered whole %d times and spliced %d times, want one splice", got.whole, got.spliced)
+	}
+	waitForLandedAppends(t, service, id)
+	own, _ = held()
+	want, err := documentMarkdown(liveTree(t, service, id))
+	if err != nil || own == nil || own.markdown != want {
+		t.Errorf("after the commit the room holds %+v (%v), want its whole rendering %q", own, err, want)
+	}
+}
+
+// A page's commit after a read notes the asks that the installed schema waits on, although the
+// commit touches no ask.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestACommitAfterAnInstallAndAReadNotesTheInstalledSchemasAsks(t *testing.T) {
+	pmdoctest.UseBlockSchema(t, installedSchema(t))
+	service, id := newResidentReadService(t, ":::ask{#ttl urgency=\"med\" multiple=\"false\"}\nWhich cache TTL?\n:::\n\nOutside paragraph.\n")
+	peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
+	room := peer.room()
+	rendering := service.renderingOf(room)
+	noted := func() (held bool) {
+		room.View(func(*crdt.ApplyView) { _, held = rendering.asks["ttl"] })
+		return held
+	}
+	if !noted() {
+		t.Fatal("the schema of the load waits on no ask")
+	}
+	if err := pmdoc.Install(pmdoctest.WaitingCopySchema("poll")); err != nil {
+		t.Fatalf("install the schema in which poll and not ask waits: %v", err)
+	}
+	if _, _, err := service.TextWithBlocks(t.Context(), id); err != nil {
+		t.Fatalf("read the room after the install: %v", err)
+	}
+	outside := peer.text("Outside paragraph")
+	peer.send(func(tx *crdt.Transaction) { outside.Insert(tx, 0, "The ", nil) })
+	if noted() {
+		t.Error("the commit after the read still notes the ask, which the installed schema does not wait on")
+	}
+}
+
+// The first commit after an install lets a room's document stand inside the schema counts as a
+// content change, also where a read rendered the document before it and the commit changes no text:
+// no version holds the document yet.
+//
+//nolint:paralleltest // it swaps pmdoc's block schema for the whole process and sets an environment variable to claim it (pmdoctest.UseBlockSchema, t.Setenv).
+func TestTheFirstCommitInsideAnInstalledSchemaCountsAsAContentChange(t *testing.T) {
+	for _, read := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a read before it %t", read), func(t *testing.T) {
+			pmdoctest.UseBlockSchema(t, pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentBlocks))
+			service, id := newResidentReadService(t, ":::callout{#c1}\n- the first item\n- the second item\n:::\n\nOutside paragraph.\n")
+			peer := newRoomPeer(t, service, id, 1, reuseAlice, nil)
+			notes := make(chan []byte, 8)
+			service.OnCommitNoteForTest(func(name string, note []byte) {
+				if name == id {
+					notes <- slices.Clone(note)
+				}
+			})
+			testcleanup.Add(t, func() { service.OnCommitNoteForTest(nil) })
+			commit := func(what string, edit func(*crdt.Transaction)) commitNoteJSON {
+				t.Helper()
+				peer.send(edit)
+				note, err := decodeCommitNote(testwait.Receive(t, what, notes))
+				if err != nil {
+					t.Fatal(err)
+				}
+				return note
+			}
+			if err := pmdoc.Install(pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentParagraphs)); err != nil {
+				t.Fatal(err)
+			}
+			item := peer.text("the first item")
+			if note := commit("the commit outside the schema", func(tx *crdt.Transaction) { item.Insert(tx, len("the first item"), ", typed", nil) }); note.Verdict != "outside" {
+				t.Fatalf("under a schema whose callout holds paragraphs alone the commit noted %+v, want the verdict outside", note)
+			}
+			if err := pmdoc.Install(pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentBlocks)); err != nil {
+				t.Fatal(err)
+			}
+			if read {
+				if _, _, err := service.TextWithBlocks(t.Context(), id); err != nil {
+					t.Fatalf("read the room after the install: %v", err)
+				}
+			}
+			margin := peer.doc.GetMap("margin")
+			if note := commit("the commit that changes no text", func(tx *crdt.Transaction) { margin.Set(tx, "seen", "yes") }); note.Verdict != "inside" || !note.ContentChanged {
+				t.Errorf("the first commit inside the schema noted %+v, want a content change inside it", note)
+			}
+		})
 	}
 }
 

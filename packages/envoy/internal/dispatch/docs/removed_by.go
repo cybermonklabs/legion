@@ -45,10 +45,14 @@ type heldRemoval struct {
 	at     time.Time
 }
 
-func answerDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string, after *pmdoc.Node, lost func(blockID string) bool, by dropper, standing bool) error {
+func answerDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string, after *pmdoc.SparseDocument, lost func(blockID string) bool, by dropper, standing bool) error {
 	if !by.person {
 		return refuseDroppedAnsweredAsks(ctx, q, artifactID, after, lost, standing)
 	}
+	return stageDroppedAnsweredAsks(ctx, q, artifactID, lost, by, standing)
+}
+
+func stageDroppedAnsweredAsks(ctx context.Context, q store.Queryer, artifactID string, lost func(blockID string) bool, by dropper, standing bool) error {
 	ledger := ledgerFrom(ctx)
 	if by.remover == "" || !graphstore.AddressFits(by.remover) || ledger == nil {
 		return nil
@@ -93,19 +97,33 @@ func holdRoomRemovals(ctx context.Context, q store.Queryer, artifactID string, l
 	if person == "" {
 		return nil
 	}
-	held := openAskBlockIDs(live)
-	return answerDroppedAnsweredAsks(ctx, q, artifactID, live, func(blockID string) bool {
+	return stageRoomRemovals(ctx, q, artifactID, openAskBlockIDs(live), person, author)
+}
+
+func holdRoomRemovalAskBlocks(ctx context.Context, q store.Queryer, artifactID string, held map[string]struct{}, authors []model.Actor) error {
+	if held == nil {
+		return nil
+	}
+	person, author := versionPerson(authors, "")
+	if person == "" {
+		return nil
+	}
+	return stageRoomRemovals(ctx, q, artifactID, held, person, author)
+}
+
+func holdRoomReadRemovals(ctx context.Context, q store.Queryer, artifactID string, versioned *pmdoc.Node, authors []model.Actor) error {
+	write := joinedLiveWrite(ctx, artifactID)
+	if write == nil || len(write.updates) == 0 {
+		return holdRoomRemovals(ctx, q, artifactID, versioned, authors)
+	}
+	return holdRoomRemovalAskBlocks(ctx, q, artifactID, write.readAskBlocks, authors)
+}
+
+func stageRoomRemovals(ctx context.Context, q store.Queryer, artifactID string, held map[string]struct{}, person string, author model.Actor) error {
+	return stageDroppedAnsweredAsks(ctx, q, artifactID, func(blockID string) bool {
 		_, kept := held[blockID]
 		return !kept
 	}, dropper{person: true, remover: person, actor: author}, true)
-}
-
-func roomReadTree(ctx context.Context, artifactID string, versioned *pmdoc.Node) *pmdoc.Node {
-	write := joinedLiveWrite(ctx, artifactID)
-	if write == nil || len(write.updates) == 0 {
-		return versioned
-	}
-	return write.readTree
 }
 
 func removalsOf(ctx context.Context, artifactID string) graphstore.Uncaused {

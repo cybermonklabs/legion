@@ -73,6 +73,8 @@ func TestReplacesInOneBlockReadItBackOnceEachAndRenderTheDocumentOnce(t *testing
 			}
 			if stored := documentText(t, service, artifactID); stored != whole {
 				t.Errorf("the document's text is %q, want the whole render %q", stored, whole)
+			} else if strings.Count(stored, " v") != replaces {
+				t.Errorf("the stored text holds %d of the %d replacements", strings.Count(stored, " v"), replaces)
 			}
 		})
 	}

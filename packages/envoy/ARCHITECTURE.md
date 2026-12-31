@@ -234,6 +234,13 @@ The four share one module, which pins their dependency versions, and one image; 
   Only test targets can link the shared helpers in `api/apitest` and `api/apitest/testserver`.
   Tests reach private API operations through subject bridge files compiled only with `testhooks`, the tag the module's Bazel test transition already supplies.
 
+- An agent edit's batch decodes a top-level block only when an operation reaches it; every later operation sees the earlier operations' replacements through the same sparse document.
+  Untouched blocks take budget, stored-readback, task and schema-version facts from the rendering's complete measured totals, never from a partial tree treated as whole.
+  Version totals and latest source state name the rendering's schema, renderer and text checksum; a mismatched or absent row takes explicit whole initialization.
+  A sparse version's reference index uses complete immutable source facts and the complete offset view.
+  Index debt is prepared before deferral, and deferred reconciliation retains the same whole-index meaning.
+  Anchor refresh streams the write's read-point state plus its own updates, so an untouched marked block is not mistaken for an orphan.
+
 - A transaction's writes wait in the platform's queue (`internal/dispatch/platform/writequeue`) until its commit, so the transaction reads before it writes and holds its written rows for the shortest time.
   The queue knows no subject.
   A subject that holds state beside the transaction ties it to the commit through the queue's hooks: documents lock their rooms before the commit and update and release them after it.
@@ -352,6 +359,7 @@ The four share one module, which pins their dependency versions, and one image; 
   A process revokes sockets whose admission used the other issue state even when another admission already refreshed the room's record, but a repeated notification leaves correctly admitted sockets and settlement credit intact.
   Admission holds the record before its issue read, and read-start ordering prevents an older result from replacing a newer one.
   A room load reuses an admission's issue read only when the socket that starts the load still holds that same record; other loads read the issue themselves.
+  A cold socket's admission hands its decoded document to the room load; an earlier load's retained accounting does not establish that a document is still resident.
 
 - An open document sends every reader the same marks, and the same record beside each comment's mark, and some readers may not see the agent that wrote one.
   So a new mark or record names a person, and `unknown` for an agent (`docs.MarkAuthorOf`); the comment routes name the agent.
@@ -362,6 +370,16 @@ The four share one module, which pins their dependency versions, and one image; 
 - An agent edit's approval carry reads the immutable carry facts that the render or splice of its layout recorded for each block, and compares exact byte streams composed from them; it reads and renders no block the edit left alone.
   The room keeps the approved version's one whole rendering, keyed by version number, schema identity and stored-text hash, and a write step keeps it only once its schema check succeeds.
   A blank empty code block, table spans past their budget, or a layout made under another schema take the whole-tree carry, and the block-work count records each render that carry makes, with its cause; an approved version rendered again after an install's retry is recorded with the cause schema install.
+
+- A document edit's block read-back takes unchanged blocks' measurements from the rendering that wrote their bytes.
+  The records retain counts, fingerprints and exceptional differences, not a second decoded document.
+  A splice shares unchanged record ranges and measures only the blocks it renders again.
+  Totals retain each exceptional stored reading in document order, including unchanged differences that the stored verdict excuses.
+  The write's spanless verdict and the stored-byte verdict stay separate.
+  A contextual parse, a parser refusal, a label change or an incomplete measurement leaves the verdict to the exact whole-document check.
+  Each set of measurements names its rendering's schema; an operation overtaken by an install discards its result under the write's schema check.
+  A stored version's state vector and delete set come from the same document read or write transaction as its tree, before another room commit can change that state.
+  Totals are keyed by the text and effective schema that measured them; insertion does not relabel them with the current schema.
 
 - Two processes, of two builds while a release rolls, serve one database (`docs/site/src/content/docs/dispatch/server/processes.md`, "Two builds at once"), so state a later request needs lives in Postgres or a signed cookie.
   The trees and lists a process keeps in memory are caches, each held to a share of its memory limit (`internal/dispatch/memorybudget`) and rebuilt from Postgres, but for the answers its GitHub clients keep for their conditional reads (`githubapp.ConditionalReads`), which a restart rebuilds from GitHub, one full read of each URL.

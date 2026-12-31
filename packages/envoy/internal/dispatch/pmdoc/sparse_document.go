@@ -1,6 +1,7 @@
 package pmdoc
 
 import (
+	"errors"
 	"fmt"
 	"slices"
 )
@@ -212,6 +213,25 @@ func (d *SparseDocument) Replacing(blocks map[int]*Node) *SparseDocument {
 	return d.derived(&next)
 }
 
+// DoubledMarkWrites is the place of each block that runs writes and that carries a mark type twice
+// (CarriesAMarkTwice): the document may hold another tree there than d does once the write is made.
+func (d *SparseDocument) DoubledMarkWrites(runs []BlockRun) []int {
+	var doubled []int
+	children, next := d.node().Children, 0
+	for _, run := range runs {
+		if run.Edit == BlockDeleted {
+			continue
+		}
+		for index := next; run.Edit != BlockKept && index < next+run.Blocks; index++ {
+			if CarriesAMarkTwice(children[index]) {
+				doubled = append(doubled, index)
+			}
+		}
+		next += run.Blocks
+	}
+	return doubled
+}
+
 // WalkRead visits the nodes of the top-level blocks the edit read, in document order, as Walk
 // visits a tree, and never the root or a block no edit read: it is a partial walk wherever the
 // document is sparse. A visit answering false ends the walk.
@@ -231,6 +251,13 @@ func (d *SparseDocument) WalkRead(visit func(*Node) bool) {
 // key its text by.
 func (d *SparseDocument) BlockText() map[string]string {
 	return BlockText(d.node())
+}
+
+// BlocksGainingText is BlocksGainingText over the blocks the edit read. A stand-in filled during
+// an operation is filled in place in the document before it too, so prior must be that document's
+// BlockText taken after the operation, or such a block reads as new text.
+func (d *SparseDocument) BlocksGainingText(prior map[string]string) ([]string, map[string]string) {
+	return BlocksGainingText(prior, d.node())
 }
 
 // Size is the document's size in ProseMirror positions, a block no edit read taking its own.
@@ -256,7 +283,7 @@ func (d *SparseDocument) Empty() (empty, read bool) {
 // the document's own node, stands for the document holding none of its blocks, so no reader takes
 // it for the document.
 func (d *SparseDocument) ContainingTextblock(position int) (TextblockAt, bool) {
-	alone, start, ok := d.blockAround(position)
+	alone, _, start, ok := d.blockAround(position)
 	if !ok {
 		return TextblockAt{}, false
 	}
@@ -269,19 +296,67 @@ func (d *SparseDocument) ContainingTextblock(position int) (TextblockAt, bool) {
 	return at, true
 }
 
-func (d *SparseDocument) blockAround(position int) (alone *Node, start int, ok bool) {
-	pos := 0
-	for _, child := range d.node().Children {
-		end := pos + nodeSize(child)
-		if pos < position && position < end {
-			if child.unfilled() {
-				return nil, 0, false
-			}
-			return &Node{Type: d.doc.Type, Attrs: d.doc.Attrs, Children: []*Node{child}}, pos, true
-		}
-		pos = end
+// MarkerAt is the marker of the block whose text starts at position, and ErrStandIn for a position
+// inside a block no edit read. The marker of a top-level list's items alternates with the lists
+// before it (otherListMarkers), so read fills, by live index, each unread block back to the first
+// that ends that run.
+func (d *SparseDocument) MarkerAt(position int, read func(live int) error) (BlockMarker, bool, error) {
+	alone, index, start, ok := d.blockAround(position)
+	if !ok {
+		return BlockMarker{}, false, standInWithin(d.node(), Range{From: position, To: position})
 	}
-	return nil, 0, false
+	marker, depth, found := markerAt(alone, position-start)
+	if !found || depth != 3 || marker.Kind != MarkerOrdered && marker.Kind != MarkerBullet {
+		return marker, found, nil
+	}
+	other, err := d.otherListMarker(index, read)
+	if err != nil {
+		return BlockMarker{}, false, err
+	}
+	marker.Other = other
+	return marker, true, nil
+}
+
+func (d *SparseDocument) blockAround(position int) (alone *Node, index, start int, ok bool) {
+	doc := d.node()
+	index, start, ok = topLevelAround(doc, position)
+	if !ok || doc.Children[index].unfilled() {
+		return nil, 0, 0, false
+	}
+	return &Node{Type: doc.Type, Attrs: doc.Attrs, Children: []*Node{doc.Children[index]}}, index, start, true
+}
+
+func (d *SparseDocument) otherListMarker(index int, read func(live int) error) (bool, error) {
+	children := d.doc.Children
+	class := markerClass(children[index])
+	first := 0
+scan:
+	for at := index - 1; at >= 0; at-- {
+		block := children[at]
+		if slot := block.standIn(); slot != nil {
+			if read == nil {
+				return false, fmt.Errorf("%w: the marker of block %d depends on unread live block %d", ErrStandIn, index, slot.live)
+			}
+			if err := read(int(slot.live)); err != nil {
+				return false, err
+			}
+			if block.unfilled() {
+				return false, fmt.Errorf("%w: the marker of block %d depends on live block %d, which its read left unread", ErrStandIn, index, slot.live)
+			}
+		}
+		switch markerClass(block) {
+		case blockEmptyParagraph, class:
+		default:
+			first = at + 1
+			break scan
+		}
+	}
+	var markers listMarkers
+	other := false
+	for _, block := range children[first : index+1] {
+		other = markers.next(markerClass(block))
+	}
+	return other, nil
 }
 
 // MarksCovering is MarksCovering over d.
@@ -333,7 +408,11 @@ func ValidateSparseDocument(d *SparseDocument, operation string) (ValidSparseDoc
 // Sparse is d as a ValidSparseDocument holding no stand-in, for the code an agent edit's sparse
 // documents share with whole trees.
 func (d ValidDocument) Sparse() ValidSparseDocument {
-	return ValidSparseDocument{valid: d, doc: WholeDocument(d.doc)}
+	doc := WholeDocument(d.doc)
+	if doc != nil && d.inexact != nil {
+		doc.slots = &sparseSlots{inexact: d.inexact}
+	}
+	return ValidSparseDocument{valid: d, doc: doc}
 }
 
 // Document is the document d validated.
@@ -397,6 +476,18 @@ func (d ValidSparseDocument) rootless(boundary Boundary) Boundary {
 	return boundary
 }
 
+// SetHeadingLevel is ValidDocument.SetHeadingLevel.
+func (d ValidSparseDocument) SetHeadingLevel(position, level int) (*SparseDocument, error) {
+	out, err := d.valid.SetHeadingLevel(position, level)
+	return d.doc.derived(out), err
+}
+
+// SetTaskChecked is ValidDocument.SetTaskChecked.
+func (d ValidSparseDocument) SetTaskChecked(position int, checked bool) (*SparseDocument, error) {
+	out, err := d.valid.SetTaskChecked(position, checked)
+	return d.doc.derived(out), err
+}
+
 // BlockIndexes is ValidDocument.BlockIndexes.
 func (d ValidSparseDocument) BlockIndexes(target Range) (first, last int, err error) {
 	return d.valid.BlockIndexes(target)
@@ -406,6 +497,23 @@ func (d ValidSparseDocument) BlockIndexes(target Range) (first, last int, err er
 func (d ValidSparseDocument) InsertTableRows(target Range, markdown string, after bool, labels []string, budget *WriteBudget) (*SparseDocument, bool, error) {
 	out, inserted, err := d.valid.InsertTableRows(target, markdown, after, labels, budget)
 	return d.doc.derived(out), inserted, err
+}
+
+// TableIndexErrorFor is the refusal of a row or column index of the table blockID. d's layout
+// admitted its unread blocks, so the refusal reads no block but the table's. A table not found
+// while d holds a block no edit read is ErrStandIn: the table can stand in that block.
+func (d ValidSparseDocument) TableIndexErrorFor(blockID, axis, index, problem string) error {
+	if d.valid.doc == nil {
+		return wantsDocument("TableIndexErrorFor")
+	}
+	_, table, err := tableAt(d.valid.doc, blockID)
+	if errors.Is(err, ErrTargetNotFound) && holdsStandIn(d.valid.doc) {
+		return fmt.Errorf("%w: table %q is in no block this edit read", ErrStandIn, blockID)
+	}
+	if err != nil {
+		return err
+	}
+	return tableIndexError(table, axis, index, problem)
 }
 
 // DeleteTableRow is ValidDocument.DeleteTableRow.
@@ -420,15 +528,28 @@ func (d ValidSparseDocument) DeleteTableColumn(blockID string, index int) (*Spar
 	return d.doc.derived(out), err
 }
 
-// MoveBlock is ValidDocument.MoveBlock over a sparse document: the moved block's slot is marked
-// moved (markMoved), so the runs of the batch re-create that block rather than one it passed.
-func (d ValidSparseDocument) MoveBlock(blockID string, target Range, after bool, kept *WrittenReadBack) (*SparseDocument, error) {
-	out, err := d.valid.MoveBlock(blockID, target, after, kept)
+// MoveBlock is ValidDocument.MoveBlock over a sparse document, without the read-back of the lists
+// that the move changed: where it changed any, first and last are the blocks between which the
+// moved document differs, and else last is below first. The moved block's slot is marked moved
+// (markMoved), so the runs of the batch re-create that block rather than one it passed.
+func (d ValidSparseDocument) MoveBlock(blockID string, target Range, after bool) (moved *SparseDocument, first, last int, err error) {
+	before := d.valid.doc
+	out, lists, err := d.valid.moveBlock(blockID, target, after)
 	if err != nil {
-		return nil, err
+		return nil, 0, -1, err
 	}
-	d.doc.markMoved(d.valid.doc, out, blockID)
-	return d.doc.derived(out), nil
+	d.doc.markMoved(before, out, blockID)
+	if len(lists) == 0 {
+		return d.doc.derived(out), 0, -1, nil
+	}
+	first, last = 0, len(out.Children)-1
+	for first < len(before.Children) && first <= last && out.Children[first] == before.Children[first] {
+		first++
+	}
+	for old := len(before.Children) - 1; old >= first && last >= first && out.Children[last] == before.Children[old]; old-- {
+		last--
+	}
+	return d.doc.derived(out), first, last, nil
 }
 
 func (d *SparseDocument) markMoved(before, after *Node, blockID string) {

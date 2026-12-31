@@ -611,7 +611,7 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 				t.Fatalf("want %q is not main's answer %q, and the row says no why", test.want, test.main)
 			}
 			batch, err := applyOperations(tree, test.ops)
-			if got := readingAnswer(batch.tree, err); got != test.want {
+			if got := readingAnswer(batchDocument(t, batch), err); got != test.want {
 				t.Fatalf("%+v answers %s (%v), want %s", test.ops, got, err, test.want)
 			}
 			if err == nil {
@@ -629,12 +629,12 @@ func TestAWriteIntoABlockClosingWithReadingsIsWeighedOverItsContent(t *testing.T
 				}
 				again, refused := applyOperations(tree, ops)
 				if refused == nil {
-					refused = validateEditedAskBlocks(tree, again.tree)
+					refused = validateEditedAskBlocksSparse(pmdoc.WholeDocument(tree), again.tree)
 				}
 				if refused != nil {
 					t.Errorf("the refusal names %s: %q, and the edit sent again on it is refused: %v", anchor[1], "block:"+anchor[2], refused)
 				}
-				named = append(named, followed{field: anchor[1], block: anchor[2], want: readingAnswer(again.tree, refused)})
+				named = append(named, followed{field: anchor[1], block: anchor[2], want: readingAnswer(batchDocument(t, again), refused)})
 			}
 			if !slices.Equal(named, test.follow) {
 				t.Errorf("the anchors the refusal names, followed, answer %+v, want %+v; the refusal: %v", named, test.follow, err)
@@ -1357,7 +1357,7 @@ func TestADeleteKeepsABlockAnEarlierMoveLandedInsideItsTypedBlock(t *testing.T) 
 		t.Fatalf("move, then delete = %v, want both applied", err)
 	}
 	want := strings.Replace(before, requirement, "", 1)
-	if markdown, err := renderTree(batch.tree); err != nil || markdown != want {
+	if markdown, err := renderTree(batchDocument(t, batch)); err != nil || markdown != want {
 		t.Fatalf("after the move and the delete = %q, %v; want %q", markdown, err, want)
 	}
 }

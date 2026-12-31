@@ -26,6 +26,13 @@ func recordDeliveries(t testing.TB, service *Service, artifactID string) *delive
 		if room != artifactID {
 			return load(ctx, room, doc)
 		}
+		handed := false
+		if value, ok := service.roomLoads.Load(room); ok {
+			pending := value.(*roomLoad)
+			pending.mu.Lock()
+			handed = pending.state == nil && pending.size > 0
+			pending.mu.Unlock()
+		}
 		bootstrap := doc.OpenUpdateLog()
 		err := load(ctx, room, doc)
 		_, made := bootstrap.Drain()
@@ -40,6 +47,7 @@ func recordDeliveries(t testing.TB, service *Service, artifactID string) *delive
 		loaded := recordedLoad{
 			instance:  cursor,
 			state:     crdt.EncodeStateAsUpdateV1(doc, nil),
+			handed:    handed,
 			bootstrap: cloneLoggedUpdates(made),
 			stream:    doc.OpenUpdateLog(),
 			classified: func() bool {

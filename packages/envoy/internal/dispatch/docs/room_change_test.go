@@ -163,7 +163,7 @@ func TestARoomChangeAfterAWritesReadCostsItsVersionNoRender(t *testing.T) {
 	if err != nil {
 		t.Fatalf("capture live text: %v", err)
 	}
-	if tree != write.rendered.Tree {
+	if tree != write.rendered.tree {
 		t.Fatal("the snapshot rendered the document again though the write's own state had not moved")
 	}
 	if strings.Contains(markdown, "gained in the room") || !strings.Contains(markdown, "AFTER") {

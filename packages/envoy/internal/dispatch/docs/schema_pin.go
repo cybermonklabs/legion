@@ -12,7 +12,7 @@ import (
 // The seed stored nothing, and its caller ends the transaction.
 var ErrSeedOvertaken = errors.New("an install changed the block schema that the seed's text was judged under")
 
-var errSchemaMoved = errors.New("an install changed the served block schema during the operation")
+var errSchemaMoved = pmdoc.ErrSchemaMoved
 
 type pinnedSchemaKey struct{}
 

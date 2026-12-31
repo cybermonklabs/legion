@@ -22,6 +22,9 @@ func StreamDocumentToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, tou
 	return stream.token(), nil
 }
 
+// AnchorMark reports whether the mark anchors a comment, suggestion or ask.
+func AnchorMark(markType string) bool { return anchorMarkTypes[markType] }
+
 // StreamBlockToken hashes the TokenJSON span of the last pre-order holder of id.
 // Empty and absent ids return found=false.
 func StreamBlockToken(txn *crdt.Transaction, fragment *crdt.YXmlFragment, id string) (string, bool, error) {

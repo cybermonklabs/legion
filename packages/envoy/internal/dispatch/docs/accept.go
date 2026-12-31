@@ -40,7 +40,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 	if err != nil {
 		return nil, acceptSpliceRefusal(err)
 	}
-	found, err := matchedBlocks(valid, match)
+	found, err := matchedBlocks(valid.Sparse(), match)
 	if err != nil {
 		return nil, err
 	}
@@ -55,8 +55,8 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 			return nil, err
 		}
 	}
-	next = settleAccepted(valid, next, found, with, nil)
-	if err := refuseCodePipeInTableCell(valid, next, found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
+	next = pmdoc.AgreeWithReadBack(valid.Node(), next, found.first, found.lastAfter(len(next.Children)), with != "", nil)
+	if err := refuseCodePipeInTableCell(pmdoc.WholeDocument(tree), pmdoc.WholeDocument(next), found, "replace_with", "replace_with", with, "reject the suggestion, or reply asking for text the cell can hold"); err != nil {
 		return nil, err
 	}
 	if !insideAsk(at) {
@@ -71,7 +71,7 @@ func acceptedSuggestionTree(valid pmdoc.ValidDocument, match pmdoc.Range, id, wi
 		return nil, fmt.Errorf("%w: %v", ErrInvalidMarkdown, err)
 	}
 	if !inline {
-		carryReplacedBlockIDs(next, at, match, replacement)
+		carryReplacedBlockIDs(pmdoc.WholeDocument(next), pmdoc.BlockIDCensus{}, at, match, replacement)
 	}
 	if err := refuseBrokenAsks(tree, next); err != nil {
 		return nil, err
@@ -94,10 +94,6 @@ func refuseCutLink(tree *pmdoc.Node, at pmdoc.TextblockAt, match pmdoc.Range, wi
 		"replace_with %q replaces part of the link %q, which is written as its own text, so accepting it would leave a link that shows one address and goes to another; reject the suggestion, or reply asking for a suggestion over the whole link (%q)",
 		with, link.Text, link.Text,
 	)}
-}
-
-func settleAccepted(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, with string, kept *pmdoc.WrittenReadBack) *pmdoc.Node {
-	return pmdoc.AgreeWithReadBack(before.Node(), after, found.first, found.lastAfter(after), with != "", kept)
 }
 
 func acceptedCode(tree *pmdoc.Node, with string, at pmdoc.TextblockAt, match pmdoc.Range) string {
@@ -128,15 +124,15 @@ func insideAsk(at pmdoc.TextblockAt) bool {
 }
 
 func refuseUnreadableAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks) error {
-	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.replaced(before.Node(), after, found).read)
+	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.replaced(pmdoc.WholeDocument(before.Node()), pmdoc.WholeDocument(after), found).read)
 }
 
 func refuseReshapedAccept(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, backs blockReadBacks) error {
-	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.replaced(before.Node(), after, found).shape)
+	return refuseAcceptBy(before, after, found, match, at, with, replacement, backs.replaced(pmdoc.WholeDocument(before.Node()), pmdoc.WholeDocument(after), found).shape)
 }
 
 func refuseAcceptBy(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, match pmdoc.Range, at pmdoc.TextblockAt, with string, replacement *pmdoc.Node, check func(*pmdoc.Node) error) error {
-	_, broke, err := replacementBroke(before.Node(), after, found, check)
+	_, broke, err := replacementBroke(pmdoc.WholeDocument(before.Node()), pmdoc.WholeDocument(after), found, check)
 	if err != nil || broke == nil {
 		return err
 	}
@@ -195,7 +191,7 @@ func acceptRefusal(before, after *pmdoc.Node, match pmdoc.Range, at pmdoc.Textbl
 }
 
 func padCutTables(after *pmdoc.Node, found matchBlocks, cut pmdoc.CutRows, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
-	return pmdoc.PadTables(after, found.first, found.lastAfter(after), cut, budget)
+	return pmdoc.PadTables(after, found.first, found.lastAfter(len(after.Children)), cut, budget)
 }
 
 func padsLikeTheBrowser(tree *pmdoc.Node, match pmdoc.Range, at pmdoc.TextblockAt, inline bool) bool {
@@ -229,7 +225,8 @@ func acceptSpliceRefusal(err error) error {
 }
 
 func refuseAcceptedCodeThatReshapes(before pmdoc.ValidDocument, after *pmdoc.Node, found matchBlocks, at pmdoc.TextblockAt, with string, backs blockReadBacks) error {
-	broken, reshaped, err := replacementBroke(before.Node(), after, found, backs.replaced(before.Node(), after, found).shape)
+	whole, reread := pmdoc.WholeDocument(before.Node()), pmdoc.WholeDocument(after)
+	broken, reshaped, err := replacementBroke(whole, reread, found, backs.replaced(whole, reread, found).shape)
 	if err != nil || reshaped == nil {
 		return err
 	}
@@ -273,16 +270,16 @@ type matchBlocks struct {
 	blocks int
 }
 
-func matchedBlocks(before pmdoc.ValidDocument, match pmdoc.Range) (matchBlocks, error) {
+func matchedBlocks(before pmdoc.ValidSparseDocument, match pmdoc.Range) (matchBlocks, error) {
 	first, last, err := before.BlockIndexes(match)
 	if err != nil {
 		return matchBlocks{}, err
 	}
-	return matchBlocks{first: first, last: last, blocks: len(before.Node().Children)}, nil
+	return matchBlocks{first: first, last: last, blocks: before.Document().Blocks()}, nil
 }
 
-func (m matchBlocks) lastAfter(after *pmdoc.Node) int {
-	return max(m.first, m.last+len(after.Children)-m.blocks)
+func (m matchBlocks) lastAfter(blocks int) int {
+	return max(m.first, m.last+blocks-m.blocks)
 }
 
 type blockReadBacks map[readBackKey]pmdoc.BlockReadBack
@@ -333,24 +330,29 @@ func (backs blockReadBacks) across(pairs ...pmdoc.TablePair) blockReader {
 	}
 }
 
-func (backs blockReadBacks) replaced(before, after *pmdoc.Node, found matchBlocks) blockReader {
-	if found.first != found.last || len(after.Children) != found.blocks {
+func (backs blockReadBacks) replaced(before, after *pmdoc.SparseDocument, found matchBlocks) blockReader {
+	if found.first != found.last || after.Blocks() != found.blocks {
 		return backs.of
 	}
-	pair := pmdoc.TablePair{Before: before.Children[found.first], After: after.Children[found.first]}
-	if pair.Before.Type != "table" || pair.After.Type != "table" {
+	table, tableRead := before.Block(found.first)
+	edited, editedRead := after.Block(found.first)
+	if !tableRead || !editedRead || table.Type != "table" || edited.Type != "table" {
 		return backs.of
 	}
-	return backs.across(pair)
+	return backs.across(pmdoc.TablePair{Before: table, After: edited})
 }
 
-func (backs blockReadBacks) edited(before, after *pmdoc.Node) blockReader {
-	return backs.across(pmdoc.TablePairs(before, after)...)
+func (backs blockReadBacks) edited(before, after *pmdoc.SparseDocument) blockReader {
+	return backs.across(pmdoc.TablePairsSparse(before, after)...)
 }
 
-func replacementBroke(before, after *pmdoc.Node, found matchBlocks, check func(*pmdoc.Node) error) (block int, broke, err error) {
+func replacementBroke(before, after *pmdoc.SparseDocument, found matchBlocks, check func(*pmdoc.Node) error) (block int, broke, err error) {
 	for index := found.first; index <= found.last; index++ {
-		if err := check(before.Children[index]); err != nil {
+		read, err := matchedBlock(before, index)
+		if err != nil {
+			return -1, nil, err
+		}
+		if err := check(read); err != nil {
 			if !errors.Is(err, pmdoc.ErrSchema) {
 				return -1, nil, err
 			}
@@ -360,9 +362,13 @@ func replacementBroke(before, after *pmdoc.Node, found matchBlocks, check func(*
 			return -1, nil, nil
 		}
 	}
-	lastAfter := found.lastAfter(after)
+	lastAfter := found.lastAfter(after.Blocks())
 	for index := found.first; index <= lastAfter; index++ {
-		if broke = check(after.Children[index]); broke != nil {
+		read, err := matchedBlock(after, index)
+		if err != nil {
+			return -1, nil, err
+		}
+		if broke = check(read); broke != nil {
 			if !errors.Is(broke, pmdoc.ErrSchema) {
 				return -1, nil, broke
 			}
@@ -370,4 +376,12 @@ func replacementBroke(before, after *pmdoc.Node, found matchBlocks, check func(*
 		}
 	}
 	return -1, nil, nil
+}
+
+func matchedBlock(doc *pmdoc.SparseDocument, index int) (*pmdoc.Node, error) {
+	block, read := doc.Block(index)
+	if !read {
+		return nil, fmt.Errorf("%w: matched top-level block %d of %d was not read", pmdoc.ErrStandIn, index, doc.Blocks())
+	}
+	return block, nil
 }

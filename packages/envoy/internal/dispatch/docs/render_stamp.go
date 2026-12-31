@@ -42,6 +42,14 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node, sch
 	return RenderStamp{Token: &token, Renderer: &renderer, schema: schema.Digest()}
 }
 
+func renderedStampOf(logger *slog.Logger, artifactID string, rendered renderedTree) RenderStamp {
+	if rendered.token == "" {
+		return renderStampOf(logger, artifactID, rendered.tree, rendered.schema)
+	}
+	token, renderer := rendered.token, pmdoc.RendererVersion
+	return RenderStamp{Token: &token, Renderer: &renderer, schema: rendered.schema.Digest()}
+}
+
 func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 	if written, held := l.wholeTextOf(artifactID); held && written.markdown == markdown {
 		return written.stamp

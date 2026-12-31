@@ -136,9 +136,13 @@ func TestTheTaskCountOfACreationAndAnUploadComesFromTheWritesTree(t *testing.T) 
 			if writes.stored.Tree == nil {
 				t.Fatalf("the write answered no tree, so the count has nothing to read")
 			}
-			if writes.before != writes.after {
-				t.Errorf("the stage that queues the version and records the count parsed markdown: pmdoc.ScanWork read %d when the write returned, %d when the index began",
-					writes.before, writes.after)
+			scanned := pmdoc.ScanWork()
+			if _, err := pmdoc.Parse(taskCountWritten); err != nil {
+				t.Fatal(err)
+			}
+			whole := pmdoc.ScanWork() - scanned
+			if work := writes.after - writes.before; work > whole {
+				t.Errorf("the stage that queues the version and records the count read %d bytes of markdown, want at most the %d of one read of the text: it reads each block back once to measure it, and the count reads none", work, whole)
 			}
 			want := pmdoc.CountTasks(writes.stored.Tree)
 			if (want != pmdoc.TaskProgress{Done: 1, Total: 2}) {

@@ -112,18 +112,13 @@ func TestAQuoteWithSeveralMatchesInsideBlocksNamesThoseAlone(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			valid, err := pmdoc.ValidateDocument(tree, "FindQuote")
-			if err != nil {
-				t.Fatal(err)
-			}
 			_, err = applyOperations(tree, []model.EditOp{{Op: "replace", Find: test.quote, With: "x"}})
 			var ambiguous *ErrAnchorAmbiguous
 			if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != test.count {
 				t.Fatalf("replace of %q = %v, want TARGET_AMBIGUOUS naming %d places", test.quote, err, test.count)
 			}
-			finder := valid.EditQuoteFinder()
 			for _, candidate := range ambiguous.Candidates {
-				if finder.SpansBlocks(candidate.Range) {
+				if at, found := pmdoc.ContainingTextblock(tree, candidate.Range.From); !found || candidate.Range.To > at.Content.To {
 					t.Fatalf("candidate %v spans blocks: %q", candidate.Range, candidate.Context)
 				}
 			}

@@ -100,7 +100,7 @@ func TestAnElementThisBuildReadsButCannotCreateIsReadAndNeverCreated(t *testing.
 	if err != nil {
 		t.Fatalf("parse a paragraph: %v", err)
 	}
-	_, err = RetypeBlock(plain, plain.Children[0].ID(), "future", nil)
+	_, err = validOf(t, plain).RetypeBlock(plain.Children[0].ID(), "future", nil)
 	refusesFuture(t, "retype a paragraph as future", err)
 	empty := crdt.New()
 	emptyFragment := empty.GetXmlFragment("prosemirror")

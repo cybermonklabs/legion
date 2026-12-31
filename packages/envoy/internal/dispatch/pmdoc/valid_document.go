@@ -4,6 +4,7 @@ import "fmt"
 
 type ValidDocument struct {
 	doc     *Node
+	layout  *Layout
 	inexact *inexactNodes
 }
 
@@ -26,8 +27,15 @@ func (d ValidDocument) Node() *Node {
 }
 
 func (d ValidDocument) validateTransformed(out, doc *Node) error {
-	if err := validateNode(out, 0); err != nil {
+	if d.layout != nil && d.layout.Schema() != ServedSchema() {
+		return ErrSchemaMoved
+	}
+	if err := validateNodeWithLayout(out, 0, d.layout); err != nil {
 		return err
 	}
-	return refuseUncreatable(out.Children, func() *Node { return doc })
+	err := refuseUncreatableIn(out.Children, func() *Node { return doc }, true, d.layout)
+	if d.layout != nil && d.layout.Schema() != ServedSchema() {
+		return ErrSchemaMoved
+	}
+	return err
 }

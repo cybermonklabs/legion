@@ -34,15 +34,16 @@ type roomInstance struct {
 }
 
 type roomLoad struct {
-	mu           sync.Mutex
-	head         int64
-	generation   int64
-	state        []byte
-	guarded      []byte
-	reservations []*loadReservation
-	instance     *roomInstance
-	size         int
-	rendered     admissionRendering
+	mu             sync.Mutex
+	head           int64
+	generation     int64
+	state          []byte
+	guarded        []byte
+	reservations   []*loadReservation
+	instance       *roomInstance
+	size           int
+	rendered       admissionRendering
+	readForLoadDoc bool
 }
 
 type loadReservation struct {
@@ -97,6 +98,20 @@ func (load *roomLoad) takeLoaded() (size int, rendered admissionRendering) {
 	size, rendered = load.size, load.rendered
 	load.rendered = admissionRendering{}
 	return size, rendered
+}
+
+func (load *roomLoad) markReadForLoadDoc() {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	load.readForLoadDoc = true
+}
+
+func (load *roomLoad) takeReadForLoadDoc() bool {
+	load.mu.Lock()
+	defer load.mu.Unlock()
+	read := load.readForLoadDoc
+	load.readForLoadDoc = false
+	return read
 }
 
 func (s *Service) takeLoadedState(room string) []byte {

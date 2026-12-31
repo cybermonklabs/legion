@@ -444,7 +444,7 @@ func TestMoveBlockRejectsAQuoteAnchorTheMoveEmpties(t *testing.T) {
 func TestRetypeBlockRetypesATypedBlock(t *testing.T) {
 	sequentialBlockIDs(t)
 	doc := parseFixture(t, ":::ask{#decision urgency=\"high\" multiple=\"false\" state=\"open\"}\nWhich?\n\n- A: first\n:::\n")
-	out, err := RetypeBlock(doc, "decision", "callout", map[string]any{"kind": "note"})
+	out, err := validOf(t, doc).RetypeBlock("decision", "callout", map[string]any{"kind": "note"})
 	if err != nil {
 		t.Fatalf("retype ask block: %v", err)
 	}
@@ -454,7 +454,7 @@ func TestRetypeBlockRetypesATypedBlock(t *testing.T) {
 func TestRetypeBlockRejectsBlocksThatAreNeitherParagraphsNorTyped(t *testing.T) {
 	sequentialBlockIDs(t)
 	doc := parseFixture(t, "# Heading\n")
-	_, err := RetypeBlock(doc, "b1", "callout", nil)
+	_, err := validOf(t, doc).RetypeBlock("b1", "callout", nil)
 	if !errors.Is(err, ErrSchema) || errors.Is(err, ErrTargetNotFound) {
 		t.Fatalf("retype heading error = %v, want a schema error, not target not found", err)
 	}
