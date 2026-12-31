@@ -10,6 +10,7 @@ import (
 	"io/fs"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -48,7 +49,7 @@ func WithLargeTableBytes(bytes int64) OpenOption {
 // WithExtraMigrations joins the forward migrations and rollback scripts at the root of fsys, named
 // as the embedded set's files are (<version>_<name>.up.sql and <version>_<name>.down.sql), to the
 // embedded set, so a test process applies, and owes, marked builds of its own beside the release's.
-// Open loads the joined set once for the store, and Migrate and MigrateThrough apply it; it refuses
+// Open loads the joined set once for the store, and Migrate applies it; it refuses
 // what pgmigrate.LoadBuilt refuses of fsys, and a file of a version an embedded file carries, a file
 // of an embedded file's name among them.
 func WithExtraMigrations(fsys fs.FS) OpenOption {
@@ -206,6 +207,11 @@ func (h *storeHooks) beforeStepCommit(ctx context.Context, tx pgx.Tx) {
 		h.beforeSearchIndexStepCommit(ctx, tx)
 	}
 }
+
+// IndexBuildBudget is the budget each migration run of the store gives its marked builds of tables
+// at or below the store's bound: the one WithIndexBuildBudget gave Open, or none, 0, as in a store
+// opened without it and in a Store literal.
+func (s *Store) IndexBuildBudget() time.Duration { return s.budget }
 
 type issueLastEventIDFillHooks struct {
 	afterBatch func(written int64)

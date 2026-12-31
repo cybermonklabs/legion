@@ -22,38 +22,39 @@ const giveWayIndexName = `coalesce(
 						where l.pid = a.pid and l.database = a.datid and l.granted and l.locktype = 'relation'
 							and c.relkind = 'i'))`
 
-// AdvisoryKeyHeld is the SQL condition that the pg_locks row under alias is a granted session-level
-// advisory key taken with pg_advisory_lock(bigint) of key, a bigint SQL expression such as a
-// placeholder. Postgres stores such a key as its high and low 32 bits in classid and objid, each an
-// unsigned oid, so both halves are masked: a negative key's arithmetic shift is no oid.
+// AdvisoryKeyHeld is the SQL condition that the pg_locks row under alias is a granted advisory key
+// of key, a bigint SQL expression such as a placeholder, taken in its bigint form. It reads
+// neither the key's mode nor its lifetime. Postgres stores the key as two unsigned 32-bit oids,
+// so both halves are masked: a negative key's arithmetic shift is no oid.
 func AdvisoryKeyHeld(alias, key string) string {
 	return alias + `.locktype = 'advisory' and ` + alias + `.granted and ` + alias + `.objsubid = 1
 		and ` + alias + `.classid = ((` + key + `::bigint >> 32) & 4294967295)::oid and ` + alias + `.objid = (` + key + `::bigint & 4294967295)::oid`
 }
 
-func giveWayJobSession(runner, application, key string) string {
+func giveWayJobSession(runner, application, keys string) string {
 	return `a.datid = (select oid from pg_database where datname = current_database())
 				and a.application_name = ` + application + `::text
 				and a.pid <> ` + runner + `
-				and exists (select 1 from pg_locks k where k.pid = a.pid and k.database = a.datid and ` + AdvisoryKeyHeld("k", key) + `)`
+				and exists (select 1 from pg_locks k, unnest(` + keys + `::bigint[]) gk (key)
+					where k.pid = a.pid and k.database = a.datid and ` + AdvisoryKeyHeld("k", "gk.key") + `)`
 }
 
-func giveWayCancel(runner, application, key, blockers string) string {
+func giveWayCancel(runner, application, keys, blockers string) string {
 	return `coalesce((
 		select json_agg(json_build_object('pid', g.pid, 'index', g.index_name)) filter (where pg_cancel_backend(g.pid))
 		from (
 			select a.pid, ` + giveWayIndexName + ` as index_name
 			from pg_stat_activity a
-			where ` + giveWayJobSession(runner, application, key) + `
+			where ` + giveWayJobSession(runner, application, keys) + `
 				and (` + blockers + `)
 			offset 0
 		) g
 	), '[]')`
 }
 
-func giveWayColumn(runner, application, key string) string {
+func giveWayColumn(runner, application, keys string) string {
 	return `,
-	` + giveWayCancel(runner, application, key, `w.locktype = 'relation' and a.pid = any((select pg_blocking_pids(w.pid))::int[])
+	` + giveWayCancel(runner, application, keys, `w.locktype = 'relation' and a.pid = any((select pg_blocking_pids(w.pid))::int[])
 					and exists (select 1 from pg_locks h
 						where h.pid = a.pid and h.database = w.database and h.locktype = 'relation' and h.relation = w.relation)`)
 }
@@ -72,13 +73,13 @@ type gaveWay struct {
 
 type giveWay struct {
 	migration, application string
-	key                    int64
+	keys                   []int64
 	logged                 map[uint32]bool
 }
 
-func withGiveWay(migration, application string, key int64) watchOption {
+func withGiveWay(migration, application string, keys []int64) watchOption {
 	return func(w *watch) {
-		w.giveWay = &giveWay{migration: migration, application: application, key: key, logged: map[uint32]bool{}}
+		w.giveWay = &giveWay{migration: migration, application: application, keys: keys, logged: map[uint32]bool{}}
 	}
 }
 
@@ -114,9 +115,9 @@ func (m LockMode) statement() string {
 	return strings.Join(words, " ")
 }
 
-// GiveWayOn gives way, under GiveWayTo, to the sessions of that application that hold GiveWayKey
-// and hold or wait for a lock on table in the current database: it cancels each through q and logs
-// it once at WARN as the lock watch logs a session it cancels, with mode the lock the migration
+// GiveWayOn gives way, under GiveWayTo, to the sessions of that application that hold a key of
+// GiveWayKeys and hold or wait for a lock on table in the current database. It cancels each through
+// q and logs it once at WARN as the lock watch logs a session it cancels, with mode the lock the migration
 // asked for. Where a lock the lock watch does not read finds table taken (SQLSTATE 55P03), a
 // migration's NOWAIT lock (LockTableGivingWay) or a lock_timeout that refuses a statement's own
 // lock, the caller gives way here and tries again within its budget. With no GiveWayTo it cancels
@@ -126,7 +127,7 @@ func (l Locking) GiveWayOn(ctx context.Context, q Querier, migration, table stri
 		return nil
 	}
 	var raw []byte
-	if err := q.QueryRow(ctx, giveWayOnQuery, table, l.GiveWayTo, l.GiveWayKey).Scan(&raw); err != nil {
+	if err := q.QueryRow(ctx, giveWayOnQuery, table, l.GiveWayTo, l.GiveWayKeys).Scan(&raw); err != nil {
 		return fmt.Errorf("cancel the sessions of %s that hold a lock on %s: %w", l.GiveWayTo, table, err)
 	}
 	var signalled []gaveWay

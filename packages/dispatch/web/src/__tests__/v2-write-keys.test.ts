@@ -161,6 +161,7 @@ const DELETES: Readonly<Record<DeleteRoute, Send>> = {
   "/api/v2/artifacts/{id}/subscribers/{session_id}": (api, bounds) =>
     api.unsubscribeArtifactSession("artifact-1", "planner", bounds),
   "/api/v2/comments/{id}": (api, bounds) => api.send(deleteCommentRequest("comment-1"), bounds),
+  "/api/v2/credential-grants/{id}": (api, bounds) => api.revokeCredentialGrant("grant-1", bounds),
   "/api/v2/issues/{key}/subscribers/{session_id}": (api, bounds) =>
     api.unsubscribeIssueSession("CORE-1", "planner", bounds),
   "/api/v2/machine-logins/{id}": (api, bounds) => api.revokeMachineLogin("login-1", bounds),
@@ -183,6 +184,8 @@ const CHANGES: Readonly<Record<string, Send>> = {
   ),
   "PUT /api/v2/comments/{}/body": (api, bounds) =>
     api.saveCommentBody(commentBodyRequest("comment-1", { body: "Beta" }, '"4"'), bounds),
+  "PUT /api/v2/credential-requests/{}/state": (api, bounds) =>
+    api.denyCredentialRecord("record-1", { code: "ABCD-1234" }, bounds),
   "PUT /api/v2/going-requests/{}/cancellation": (api, bounds) =>
     api.cancelGoingRequest("going-1", "stopped", bounds),
   "PUT /api/v2/members/{}": (api, bounds) =>
