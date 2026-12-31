@@ -2,6 +2,10 @@ package daemon
 
 import (
 	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -101,4 +105,40 @@ func storedState(t *testing.T, pool *store.Pool, token claim.Token) (string, str
 		t.Fatalf("read the stored claim %s: %v", token, err)
 	}
 	return state, session
+}
+
+var aloneParts = map[string][]string{
+	"00": {"TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels"},
+	"01": {"TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels"},
+	"02": {"TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestPauseResumeDeliversParkedWakeInEitherOrder", "TestALatePauseStopQueuesOnlyItsOwnRecordedStart", "TestPauseResumeDeliversParkedWakeInEitherOrder", "TestALatePauseStopQueuesOnlyItsOwnRecordedStart"},
+	"03": {"TestPauseResumeDeliversParkedWakeInEitherOrder", "TestALatePauseStopQueuesOnlyItsOwnRecordedStart", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestPauseResumeDeliversParkedWakeInEitherOrder", "TestALatePauseStopQueuesOnlyItsOwnRecordedStart", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestPauseResumeDeliversParkedWakeInEitherOrder", "TestALatePauseStopQueuesOnlyItsOwnRecordedStart", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels", "TestPauseResumeDeliversParkedWakeInEitherOrder", "TestALatePauseStopQueuesOnlyItsOwnRecordedStart", "TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels"},
+}
+
+func init() {
+	part := ""
+	for _, arg := range os.Args {
+		if name, ok := strings.CutPrefix(arg, "-test.run=TestEachAlone"); ok {
+			part = name
+		}
+	}
+	names, ok := aloneParts[part]
+	if !ok {
+		return
+	}
+	for _, name := range names {
+		began := time.Now()
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
+		child := exec.CommandContext(ctx, os.Args[0], "-test.run=^"+name+"$", "-test.v", "-test.count=1", "-test.timeout=4m", "-test.paniconexit0")
+		child.Stdout, child.Stderr = os.Stdout, os.Stdout
+		child.WaitDelay = 10 * time.Second
+		err := child.Run()
+		cancel()
+		verdict := "PASS"
+		if err != nil {
+			verdict = "FAIL"
+		}
+		fmt.Printf("\nALONE %s %s %s %v\n", verdict, name, time.Since(began).Round(time.Second), err)
+	}
+	fmt.Println("ALONE DONE", part, len(names))
+	os.Exit(0)
 }
