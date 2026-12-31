@@ -93,6 +93,7 @@ _EXPIRY_RUNS = [
     "TestALossOfAHandedOutMessageIsToldByTheNextListener",
     "TestALossOfHandedOutMailAndOneOfWaitingMailAreEachToldAt1024",
     "TestALossOfHandedOutMailAndOneOfWaitingMailAreEachToldAt16",
+    "TestAMessageDeletedAtTheFrontReadsAsAnExpiredOne",
     "TestAPossibleLossIsToldAtTheFirstRegistrationAfterAnHourAcrossTwoRestartsAt1024",
     "TestAPossibleLossIsToldAtTheFirstRegistrationAfterAnHourAcrossTwoRestartsAt16",
     "TestASessionThatReadsItsOldMailSlowlyHearsOfNoLossAt1024",
@@ -2128,7 +2129,7 @@ go_test_part(
     name = "listener_expiry_runs_test",
     of = "listener_test",
     args = [
-        "-test.parallel=8",
+        "-test.parallel=4",
         "-test.run",
         anchored(_EXPIRY_RUNS),
     ],
