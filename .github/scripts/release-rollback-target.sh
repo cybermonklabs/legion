@@ -19,6 +19,16 @@ if [[ -n $tag ]]; then
     exit 1
   fi
   [[ $version == "$newest" ]] || note="which rollback_target names. The newest published release is \`$prefix$newest\`"
+else
+  contained=$(cd -- "$source" && "$plan" --previous-only "$prefix")
+  if [[ $contained == 0.0.0 ]]; then
+    echo "::error::The source commit contains no published ${prefix}* release, so the rollback check has no release to compare with. Merge main into its branch." >&2
+    exit 1
+  fi
+  if [[ $contained != "$version" ]]; then
+    echo "::error::The source commit does not contain $prefix$version, the newest published release. Set rollback_target to $prefix$contained, the newest published release it contains, or merge main into its branch." >&2
+    exit 1
+  fi
 fi
 printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
 printf "\nThe rollback check compares this image with \`%s\`, %s.\n" "$prefix$version" "$note" >> "$GITHUB_STEP_SUMMARY"
