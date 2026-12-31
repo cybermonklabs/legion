@@ -1,7 +1,7 @@
 // Package seam reads the test seams of an envoy command built with the testhooks tag: a fake
-// process ancestry, a fake outcome of the session predicate and a bound on each socket call. Each
-// is named by a variable that the command reads through its own lookup, so a production build
-// reads none.
+// process ancestry, a fake outcome of the session predicate, a bound on each socket call and the
+// outcome of spec R15 for the broadcast preview. Each is named by a variable that the command
+// reads through its own lookup, so a production build reads none.
 package seam
 
 import (
@@ -24,6 +24,10 @@ const SocketTimeoutVar = "ENVOY_TEST_SOCKET_TIMEOUT"
 // DetectionVar names a fake outcome of the session predicate: unknown-identity is UnknownIdentity.
 // Empty means agentsession.Detect.
 const DetectionVar = "ENVOY_TEST_DETECTION"
+
+// PreviewWithoutReadVar set to 1 chooses spec R15 declined (envoyops.Config.PreviewWithoutRead):
+// the broadcast preview makes no connection. Empty or any other value is R15's yes.
+const PreviewWithoutReadVar = "ENVOY_TEST_PREVIEW_WITHOUT_READ"
 
 var ancestries = map[string][]agentsession.Process{
 	"omp":      agentsessiontest.UnderOhMyPi,
@@ -60,6 +64,13 @@ func SocketTimeout(lookup func(string) (string, bool)) time.Duration {
 		return 0
 	}
 	return bound
+}
+
+// PreviewWithoutRead reports whether PreviewWithoutReadVar, read through lookup, chooses spec R15
+// declined.
+func PreviewWithoutRead(lookup func(string) (string, bool)) bool {
+	value, _ := lookup(PreviewWithoutReadVar)
+	return value == "1"
 }
 
 // Detect is the session predicate that DetectionVar names through lookup, or nil for

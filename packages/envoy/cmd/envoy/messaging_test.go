@@ -548,6 +548,100 @@ func TestCommandBroadcastPreviewThenSend(t *testing.T) {
 	}
 }
 
+// Spec v58 R15 on both outcomes for session broadcast --dry-run, in text and --json. Its yes reads
+// the listener once for each run and lists the sessions. Declined (the test seam
+// ENVOY_TEST_PREVIEW_WITHOUT_READ=1), it makes no request to the listener or the socket, trades no
+// credential, and prints the filters the send uses. Without a socket the filters leave out the
+// detected session. With a socket they cannot name it, so the text and the JSON say that the send
+// also leaves out the session the socket names.
+func TestCommandBroadcastPreviewUnderEachOutcomeOfR15(t *testing.T) {
+	const socketLine = "The send also leaves out this session, which the agent socket names when the send runs.\n"
+	for _, tc := range []struct {
+		name            string
+		socket, without bool
+	}{
+		{"yes/no socket", false, false},
+		{"yes/socket", true, false},
+		{"declined/no socket", false, true},
+		{"declined/socket", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := envoyopstest.New(t)
+			if tc.socket {
+				r.WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""))
+			} else {
+				r.UnderOhMyPi(sessionA)
+			}
+			if tc.without {
+				r.Env["ENVOY_TEST_PREVIEW_WITHOUT_READ"] = "1"
+			}
+			r.Listener.Script(http.MethodGet, "/v1/sessions", wholeList(sessionB, sessionC))
+			text := rigEnvoy(t, r, "omp", "", "session", "broadcast", "--dry-run", "--title", "example")
+			asJSON := rigEnvoy(t, r, "omp", "", "session", "broadcast", "--dry-run", "--title", "example", "--json")
+			for _, c := range []call{text, asJSON} {
+				if c.exit != 0 {
+					t.Fatalf("exit %d, stdout %q, stderr %q", c.exit, c.stdout, c.stderr)
+				}
+			}
+			var out struct {
+				Query                 map[string]string          `json:"query"`
+				Items                 []listenerwire.SessionInfo `json:"items"`
+				Total                 *int                       `json:"total"`
+				SocketSessionExcluded bool                       `json:"socket_session_excluded"`
+			}
+			if err := json.Unmarshal([]byte(asJSON.stdout), &out); err != nil {
+				t.Fatalf("--json output %q: %v", asJSON.stdout, err)
+			}
+			query := map[string]string{"machine": envoyopstest.Machine, "title": "example", "subagents": "false", "untitled": "false"}
+			if !tc.socket || !tc.without {
+				query["exclude_ids"] = sessionA
+			}
+			if !maps.Equal(out.Query, query) {
+				t.Errorf("--json query %v; want %v", out.Query, query)
+			}
+			socketReads := 0
+			if r.Socket != nil {
+				socketReads = len(r.Socket.Requests())
+			}
+			if tc.without {
+				expectNothingSent(t, r)
+				if socketReads != 0 {
+					t.Errorf("%d socket requests; want none from a preview that makes no connection", socketReads)
+				}
+				if out.Items != nil || out.Total != nil || out.SocketSessionExcluded != tc.socket {
+					t.Errorf("--json output %q; want only the query, and socket_session_excluded %t", asJSON.stdout, tc.socket)
+				}
+				for key, value := range query {
+					if !strings.Contains(text.stdout, "  "+key+": "+value+"\n") {
+						t.Errorf("text %q; want the filter %s: %s", text.stdout, key, value)
+					}
+				}
+				if strings.Contains(text.stdout, socketLine) != tc.socket {
+					t.Errorf("text %q; want the line %q only with a socket", text.stdout, socketLine)
+				}
+				return
+			}
+			reads := r.Requests("/v1/sessions")
+			if len(reads) != 2 || (tc.socket && len(r.SocketRequests("/session")) != 2) {
+				t.Fatalf("%d session reads and %d socket requests; want one session read for each run, and one GET /session each with a socket", len(reads), socketReads)
+			}
+			for _, read := range reads {
+				for key, value := range query {
+					if read.Query.Get(key) != value {
+						t.Errorf("list query %v; want %s=%s", read.Query, key, value)
+					}
+				}
+			}
+			if len(out.Items) != 2 || out.Total == nil || *out.Total != 2 || out.SocketSessionExcluded {
+				t.Errorf("--json output %q; want the query, both sessions and total 2", asJSON.stdout)
+			}
+			if !strings.Contains(text.stdout, sessionB+"\t") || !strings.Contains(text.stdout, "Would send to 2 sessions") || strings.Contains(text.stdout, socketLine) {
+				t.Errorf("text %q; want each session and the count", text.stdout)
+			}
+		})
+	}
+}
+
 func wholeList(items ...string) listenerclienttest.Answer {
 	rows := make([]listenerwire.SessionInfo, 0, len(items))
 	for _, item := range items {

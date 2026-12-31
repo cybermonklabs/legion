@@ -2,9 +2,12 @@ package envoyops_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -16,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/envoyops/envoyopstest/seam"
 	"github.com/sjawhar/envoy/listenerclient"
 	"github.com/sjawhar/envoy/listenerclient/listenerclienttest"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const (
@@ -468,4 +472,130 @@ func TestInterestReadsTheCallingSessionsRecordUnderItsLogin(t *testing.T) {
 		wantRoutes(t, r, map[string]int{})
 		wantNoTrade(t, r)
 	})
+}
+
+// Spec v58 R15 on both outcomes. Its yes reads the whole matching set from the listener once, with
+// the query it returns, and writes nothing. Declined (Config.PreviewWithoutRead), it makes no
+// connection: no listener request, no socket request and no credential trade. It returns the
+// selectors the send would use. Without a socket they leave out the detected session. With a
+// socket the caller's session comes from GET /session, which the preview does not read, so
+// ExcludeIDs is empty and SocketSessionExcluded says that the send leaves that session out.
+func TestPreviewBroadcastUnderEachOutcomeOfR15(t *testing.T) {
+	t.Parallel()
+	const (
+		session  = "socket GET /session"
+		sessions = "listener GET /v1/sessions"
+	)
+	here := listenerwire.SessionsQuery{Machine: envoyopstest.Machine, OmitSubagents: true, OmitUntitled: true, ExcludeIDs: []string{sessionA}}
+	socketHere := here
+	socketHere.ExcludeIDs = nil
+	filtered := envoyops.BroadcastInput{Filter: envoyops.SessionFilter{Dir: "/work", Title: "example", Subagents: true, IncludeUnresponsive: true}, AllMachines: true}
+	for _, tc := range []struct {
+		name            string
+		socket, without bool
+		in              envoyops.BroadcastInput
+		want            map[string]int
+		query           listenerwire.SessionsQuery
+		socketExcluded  bool
+	}{
+		{"yes/no socket", false, false, envoyops.BroadcastInput{}, map[string]int{sessions: 1}, here, false},
+		{"yes/socket", true, false, envoyops.BroadcastInput{}, map[string]int{session: 1, sessions: 1}, here, false},
+		{"declined/no socket", false, true, envoyops.BroadcastInput{}, map[string]int{}, here, false},
+		{"declined/socket", true, true, envoyops.BroadcastInput{}, map[string]int{}, socketHere, true},
+		{"declined/filters", false, true, filtered, map[string]int{}, listenerwire.SessionsQuery{Dir: "/work", Title: "example", IncludeUnresponsive: true, OmitUntitled: true, ExcludeIDs: []string{sessionA}}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := envoyopstest.New(t)
+			if tc.socket {
+				r.WithSocket(t, "", envoyopstest.SocketSession(sessionA, ""))
+			} else {
+				r.UnderOhMyPi(sessionA)
+			}
+			r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Body: `[{"session_id":"` + sessionB + `"}]`})
+			config := r.Config()
+			config.PreviewWithoutRead = tc.without
+			preview, err := openConfig(t, config).PreviewBroadcast(t.Context(), tc.in)
+			if err != nil {
+				t.Fatalf("PreviewBroadcast: %v", err)
+			}
+			wantRoutes(t, r, tc.want)
+			if !reflect.DeepEqual(preview.Query, tc.query) {
+				t.Errorf("query %+v; want %+v", preview.Query, tc.query)
+			}
+			if preview.SocketSessionExcluded != tc.socketExcluded {
+				t.Errorf("SocketSessionExcluded %t; want %t", preview.SocketSessionExcluded, tc.socketExcluded)
+			}
+			if r.Socket != nil && len(r.Socket.Effects()) != 0 {
+				t.Errorf("%d stored effects at the socket; want none", len(r.Socket.Effects()))
+			}
+			if tc.without {
+				if preview.Sessions != nil {
+					t.Errorf("sessions %+v; want none from a preview that reads nothing", *preview.Sessions)
+				}
+				wantNoTrade(t, r)
+				return
+			}
+			if preview.Sessions == nil || len(preview.Sessions.Items) != 1 || preview.Sessions.Items[0].SessionID != sessionB || preview.Sessions.Total != 1 {
+				t.Fatalf("sessions %+v; want the listener's one session B", preview.Sessions)
+			}
+			if got := r.Requests("/v1/sessions")[0].Query; !maps.EqualFunc(got, preview.Query.Values(), slices.Equal[[]string]) {
+				t.Errorf("the read's query %v; want the preview's %v", got, preview.Query.Values())
+			}
+			wantTradesFor(t, r, sessionA)
+		})
+	}
+	for _, without := range []bool{false, true} {
+		t.Run(fmt.Sprintf("an agent session of unknown identity/declined %t", without), func(t *testing.T) {
+			t.Parallel()
+			r := envoyopstest.New(t)
+			r.Processes = agentsessiontest.UnderOhMyPi
+			r.Env["AGENT_SECRETS_SESSION"] = sessionC
+			config := r.Config()
+			config.Detect, config.PreviewWithoutRead = seam.UnknownIdentity, without
+			_, err := openConfig(t, config).PreviewBroadcast(t.Context(), envoyops.BroadcastInput{})
+			wantOwn(t, err, envoyops.CodeUnknownIdentity)
+			wantRoutes(t, r, map[string]int{})
+			wantNoTrade(t, r)
+		})
+	}
+}
+
+// A broadcast preview's JSON is {"query"}, the send's query keys and values, with "items" and
+// "total" when the preview read the listener and "socket_session_excluded": true when the send
+// also leaves out the session that the agent socket names.
+func TestABroadcastPreviewsJSONShowsTheQueryAndWhatItRead(t *testing.T) {
+	t.Parallel()
+	query := listenerwire.SessionsQuery{Machine: "m", Title: "a title", OmitSubagents: true, OmitUntitled: true, ExcludeIDs: []string{sessionA}}
+	const wantQuery = `{"exclude_ids":"` + sessionA + `","machine":"m","subagents":"false","title":"a title","untitled":"false"}`
+	read := &listenerclient.SessionsList{Items: []listenerwire.SessionInfo{{SessionID: sessionB}}, Total: 1}
+	items, _ := json.Marshal(read.Items)
+	for _, tc := range []struct {
+		name    string
+		preview envoyops.BroadcastPreview
+		want    map[string]string
+	}{
+		{"read", envoyops.BroadcastPreview{Query: query, Sessions: read}, map[string]string{"query": wantQuery, "items": string(items), "total": "1"}},
+		{"no read", envoyops.BroadcastPreview{Query: query}, map[string]string{"query": wantQuery}},
+		{"no read with a socket", envoyops.BroadcastPreview{Query: query, SocketSessionExcluded: true}, map[string]string{"query": wantQuery, "socket_session_excluded": "true"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw, err := json.Marshal(tc.preview)
+			if err != nil {
+				t.Fatalf("Marshal: %v", err)
+			}
+			var members map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &members); err != nil {
+				t.Fatalf("%s: %v; want a JSON object", raw, err)
+			}
+			got := map[string]string{}
+			for key, value := range members {
+				got[key] = string(value)
+			}
+			if !maps.Equal(got, tc.want) {
+				t.Errorf("JSON %s; want the members %v", raw, tc.want)
+			}
+		})
+	}
 }

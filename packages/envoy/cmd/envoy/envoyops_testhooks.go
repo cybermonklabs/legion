@@ -13,6 +13,8 @@ func processAncestry() agentsession.Ancestry { return seam.Ancestry(settings.Loo
 
 func socketTimeout() time.Duration { return seam.SocketTimeout(settings.Lookup) }
 
+func previewWithoutRead() bool { return seam.PreviewWithoutRead(settings.Lookup) }
+
 func detect() func(agentsession.Lookup, agentsession.Ancestry) agentsession.Detection {
 	return seam.Detect(settings.Lookup)
 }

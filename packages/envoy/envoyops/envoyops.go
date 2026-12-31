@@ -93,6 +93,11 @@ type Config struct {
 	// do; Unfollow of every topic and Inbox still fail with NO_SOCKET, since no listener route
 	// keeps the session's own inbox or returns an inbox. With a socket it changes nothing.
 	SocketlessListener bool
+	// PreviewWithoutRead chooses the outcome of spec R15. False, the default, is R15's yes:
+	// PreviewBroadcast reads the whole matching set from the listener once and writes nothing.
+	// True is R15 declined: PreviewBroadcast makes no connection, to the listener or to the
+	// socket, and returns only the selectors the send would use.
+	PreviewWithoutRead bool
 }
 
 // Ops runs the operations for one caller. It is safe for concurrent use.
@@ -599,21 +604,40 @@ type BroadcastInput struct {
 	Message      Message
 }
 
+// BroadcastPreview is what a broadcast's preview shows: Query, the selectors of the send's GET
+// /v1/sessions, and Sessions, the whole matching set the preview read, which is nil under
+// Config.PreviewWithoutRead. SocketSessionExcluded says that the send also leaves out the session
+// that the agent socket names, which a preview without a read cannot name in Query.
+type BroadcastPreview struct {
+	Query                 listenerwire.SessionsQuery
+	Sessions              *listenerclient.SessionsList
+	SocketSessionExcluded bool
+}
+
+// MarshalJSON encodes the preview.
+func (p BroadcastPreview) MarshalJSON() ([]byte, error) {
+	return json.Marshal(p.Sessions)
+}
+
 // PreviewBroadcast reads the broadcast's recipients and writes nothing. In an agent session of
 // unknown identity it fails with UNKNOWN_IDENTITY, since it cannot leave out the caller.
-func (o *Ops) PreviewBroadcast(ctx context.Context, in BroadcastInput) (listenerclient.SessionsList, error) {
+func (o *Ops) PreviewBroadcast(ctx context.Context, in BroadcastInput) (BroadcastPreview, error) {
 	if o.unknownIdentity() {
-		return listenerclient.SessionsList{}, o.identityRefusal()
+		return BroadcastPreview{}, o.identityRefusal()
 	}
 	r, client, err := o.reader(ctx)
 	if err != nil {
-		return listenerclient.SessionsList{}, err
+		return BroadcastPreview{}, err
 	}
 	query, err := o.broadcastQuery(r, in)
 	if err != nil {
-		return listenerclient.SessionsList{}, err
+		return BroadcastPreview{}, err
 	}
-	return client.AllSessions(ctx, query)
+	list, err := client.AllSessions(ctx, query)
+	if err != nil {
+		return BroadcastPreview{Query: query}, err
+	}
+	return BroadcastPreview{Query: query, Sessions: &list}, nil
 }
 
 // BroadcastStep is the write to one recipient: Answer when it was sent, else Err. Its JSON is
