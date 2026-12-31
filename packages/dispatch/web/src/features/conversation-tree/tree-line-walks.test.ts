@@ -202,6 +202,7 @@ async function play(kind: LineKind, start: Start, steps: readonly Step[]) {
   const page: { current: LinesPage } = {
     current: {
       client: new QueryClient(),
+      datePicker: { current: null },
       live: key,
       readAgain: () => undefined,
       readAt,

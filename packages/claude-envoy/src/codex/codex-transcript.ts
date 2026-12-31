@@ -26,6 +26,7 @@ import {
   type CodexInboxItem,
   type CodexQueuedDelivery,
   NO_DELIVERIES,
+  shownContent,
 } from "./codex-inbox"
 import { lastInRollout, threadRollouts } from "./codex-rollouts"
 import { uuidV7Time } from "./codex-run-claims"
@@ -139,6 +140,7 @@ export interface CodexSpawnedAgent {
 export type CodexSubagentItem =
   | {
       readonly type: "tool-call"
+      readonly call: string | undefined
       readonly tool: string | undefined
       readonly failed: boolean
       readonly prompt: string | undefined
@@ -491,7 +493,7 @@ function hookEvents(
   id: string,
   at: number,
 ): CodexTranscriptEvent[] {
-  return items.map((item, index) => deliveredRow(item, item.content, `${id}:${index}`, at))
+  return items.map((item, index) => deliveredRow(item, shownContent(item), `${id}:${index}`, at))
 }
 
 const PROMPT_TAGS = ["<model_switch>", "<personality_spec>"]
@@ -769,6 +771,15 @@ function agentId(value: unknown): string | undefined {
   return id === undefined || id.trim() === "" ? undefined : id
 }
 
+export function codexPathName(path: string | undefined): string | undefined {
+  return text(
+    path
+      ?.split("/")
+      .filter((part) => part !== "")
+      .at(-1),
+  )
+}
+
 function subagentItem(item: Json): CodexSubagentItem | undefined {
   if (item["type"] === "SubAgentActivity") {
     const id = agentId(item["agent_thread_id"])
@@ -783,6 +794,7 @@ function subagentItem(item: Json): CodexSubagentItem | undefined {
   }
   const receivers = Array.isArray(item["receiver_agents"]) ? item["receiver_agents"] : []
   return {
+    call: text(item["id"]),
     failed: item["status"] === "failed",
     prompt: text(item["prompt"]),
     receivers: receivers.flatMap((value): CodexSpawnedAgent[] => {
@@ -829,6 +841,7 @@ const TOOL_ITEMS: ReadonlySet<unknown> = new Set([
   "DynamicToolCall",
   "FileChange",
   "CollabAgentToolCall",
+  "SubAgentActivity",
 ])
 
 function fileChanges(value: unknown): CodexFileChange[] {
@@ -919,6 +932,16 @@ function itemCall(item: Json): CodexItemCall | undefined {
         name,
         ...(namespace === undefined ? {} : { namespace }),
         output: error ?? contentText(mcp ? result?.["content"] : item["content_items"]),
+      }
+    }
+    case "SubAgentActivity": {
+      const task = codexPathName(text(item["agent_path"]))
+      if (item["kind"] !== "started" || task === undefined) return undefined
+      return {
+        arguments: JSON.stringify({ task_name: task }),
+        failed: false,
+        name: "spawn_agent",
+        output: "",
       }
     }
     default:
