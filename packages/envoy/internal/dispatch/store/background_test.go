@@ -884,6 +884,65 @@ func TestAStepWhoseContextEndsWithItsGivingWayIsStillDone(t *testing.T) {
 	process.requireNobodyLeft()
 }
 
+func TestAStepWaitsForItsTurnForAsLongAsItsWaitAlone(t *testing.T) {
+	t.Parallel()
+	database := openTestStore(t)
+	for i, place := range []struct {
+		name string
+		hold func(process *turnProcess, issue Owner) (release func())
+	}{
+		{"in memory", func(process *turnProcess, issue Owner) func() {
+			holder := process.begin(turnRequestContext(process.t), "the holder", issue)
+			return func() { requireTurnCommit(process.t, holder) }
+		}},
+		{"in Postgres", func(process *turnProcess, issue Owner) func() {
+			return holdOutside(process.t, database, issue)
+		}},
+	} {
+		t.Run(place.name, func(t *testing.T) {
+			t.Parallel()
+			issues := turnIssues(2)[i : i+1]
+			process := newTurnProcess(t, database, fmt.Sprintf("step-wait-%d", i), quickTurns)
+			release := place.hold(process, issues[0])
+			step := BackgroundStep{Name: "role-copies", Wait: 2 * quickTurns.GiveWay, Opening: lockAtMost(issues), Work: func(context.Context, pgx.Tx) error {
+				t.Error("the work of a step that did not get its turn ran")
+				return nil
+			}}
+			if err := testwait.Receive(t, "the step to end at its wait", process.startStep(turnBackground(t), step)); !errors.Is(err, ErrStepWaited) {
+				t.Errorf("a step that waited for as long as it may: %v, want %v", err, ErrStepWaited)
+			}
+			step.Wait = time.Hour
+			ending, end := context.WithTimeout(turnBackground(t), 2*quickTurns.GiveWay)
+			defer end()
+			if err := testwait.Receive(t, "the step to end with its context", process.startStep(ending, step)); !errors.Is(err, context.DeadlineExceeded) || errors.Is(err, ErrStepWaited) {
+				t.Errorf("a step whose context ended first: %v, want %v alone", err, context.DeadlineExceeded)
+			}
+			release()
+			process.requireNobodyLeft()
+		})
+	}
+}
+
+func TestTheWorkOfAStepMayOutlastItsWait(t *testing.T) {
+	t.Parallel()
+	s := newStepStore(t, "step-wait-work")
+	var waitEnds time.Time
+	step := s.step("long work", -1, func(ctx context.Context, tx pgx.Tx) error {
+		time.Sleep(time.Until(waitEnds) + 50*time.Millisecond)
+		return ctx.Err()
+	})
+	step.Wait = time.Second
+	opening := step.Opening
+	step.Opening = func(ctx context.Context, tx pgx.Tx, most int) error {
+		waitEnds, _ = ctx.Deadline()
+		return opening(ctx, tx, most)
+	}
+	if err := s.process.pool.InBackground(turnBackground(t), step); err != nil || waitEnds.IsZero() || s.stored(t, "long work") != 1 {
+		t.Errorf("a step whose work went on past its wait, which ended at %s: %v with %d rows, want it stored", waitEnds, err, s.stored(t, "long work"))
+	}
+	s.process.requireNobodyLeft()
+}
+
 type lineMoment struct {
 	line  int
 	ended bool
