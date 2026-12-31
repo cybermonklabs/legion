@@ -31,14 +31,26 @@ export type NodeResolution = Omit<NonNullable<IssueTreeNode["resolution"]>, "at"
   readonly by?: Actor;
 };
 
+export type NodeSupersession = NonNullable<IssueTreeNode["supersession"]>;
+
+export type NodeSuperseded = NonNullable<IssueTreeNode["superseded"]>;
+
+export type SupersededAnswer = Omit<
+  NonNullable<IssueTreeNode["superseded_answers"]>[number],
+  "text_tree"
+> & {
+  readonly text_tree?: DisplayTree;
+};
+
 export type ConversationNode = Omit<
   IssueTreeNode,
-  "text_tree" | "answer" | "resolution" | "serves"
+  "text_tree" | "answer" | "resolution" | "serves" | "superseded_answers"
 > & {
   readonly text_tree?: DisplayTree;
   readonly answer?: NodeAnswer;
   readonly resolution?: NodeResolution;
   readonly serves?: readonly string[];
+  readonly superseded_answers?: readonly SupersededAnswer[];
 };
 
 export type NodePlace = NonNullable<ConversationNode["on"]>;
@@ -69,8 +81,17 @@ export type NodeOperation =
   | ({ readonly op: Ops<"move"> } & Takes<"node" | "under"> & Can<"after" | "revision">)
   | ({ readonly op: Ops<"set"> } & Takes<"node"> & Can<"serves" | "fields" | "revision">);
 
-export type CreateOperation = { readonly op: Ops<"create"> } & Takes<"kind" | "text" | "under"> &
+export type CreateOperation = {
+  readonly op: Ops<"create">;
+  readonly kind: Exclude<NonNullable<WireOperation["kind"]>, "supersession">;
+} & Takes<"text" | "under"> &
   Can<"after" | "serves" | "fields">;
+
+export type SupersedeOperation = {
+  readonly op: Ops<"create">;
+  readonly kind: "supersession";
+} & Takes<"under"> &
+  Can<"of">;
 
 export type NodeOperationResult = NodeOperationWritten;
 
@@ -113,6 +134,10 @@ export function nodeAddress(node: Pick<ConversationNode, "kind" | "id">): string
   return `dispatch://${node.kind}/${node.id}`;
 }
 
+export function supersessionAddress({ id }: Pick<NodeSupersession, "id">): string {
+  return nodeAddress({ id, kind: "supersession" });
+}
+
 export function readConversationPage(
   issueKey: string,
   cursor: string | null,
@@ -126,7 +151,7 @@ export function readConversationPage(
 
 export function nodeOperationsRequest(
   issueKey: string,
-  ops: readonly (NodeOperation | CreateOperation)[]
+  ops: readonly (NodeOperation | CreateOperation | SupersedeOperation)[]
 ): WriteRequest<NodeOperationsAnswer> {
   return writeRequest(
     "post",
@@ -138,7 +163,7 @@ export function nodeOperationsRequest(
 
 export function sendNodeOperations(
   issueKey: string,
-  ops: readonly NodeOperation[],
+  ops: readonly (NodeOperation | SupersedeOperation)[],
   bounds: WriteBounds
 ): Promise<NodeOperationsAnswer> {
   return api.send(nodeOperationsRequest(issueKey, ops), bounds);

@@ -16,8 +16,19 @@ import {
   visibleRows,
   waitsOnReader,
 } from "./assemble";
-import type { ConversationNode } from "./conversation-wire";
-import { AGENT, answered, IDS, KEY, READER, sampleNodes, treeNode } from "./tree-fixtures";
+import type { ConversationNode, SupersededAnswer } from "./conversation-wire";
+import {
+  AGENT,
+  answered,
+  branchSuperseded,
+  IDS,
+  KEY,
+  MARK_ID,
+  READER,
+  sampleNodes,
+  supersessionOf,
+  treeNode,
+} from "./tree-fixtures";
 import { keepStanding } from "./tree-standing";
 
 const Q1 = rowIdOf("ask", IDS.q1);
@@ -981,4 +992,176 @@ test("a question closed with no answer, or a deleted post, no longer waits on th
   expect(waitsOnReader(rowOf(open), true, READER.id)).toBe(true);
   expect(waitsOnReader(rowOf(closed), true, READER.id)).toBe(false);
   expect(isRemoved("deleted")).toBe(true);
+});
+
+const POST_BRANCH = [IDS.post, IDS.reply2, IDS.r3, IDS.c2] as const;
+
+test("each row of a superseded branch names the mark and its state, only the head carries the mark, and the mark's address leads to the head", () => {
+  const before = assembleTree(sampleNodes());
+  const tree = assembleTree(branchSuperseded(sampleNodes(), POST_BRANCH));
+  expect(tree.order).toEqual(before.order);
+  const superseded = { by: MARK_ID, state: "proposed" };
+  for (const id of [rowIdOf("comment", IDS.reply2), R3, C2]) {
+    expect(tree.rows.get(id)).toMatchObject({ mark: undefined, superseded });
+  }
+  expect(tree.rows.get(POST)).toMatchObject({ mark: supersessionOf(), superseded });
+  expect(tree.rows.get(Q1)).toMatchObject({ mark: undefined, superseded: undefined });
+  expect(tree.byAddress.get(`dispatch://supersession/${MARK_ID}`)).toBe(POST);
+});
+
+test("under a mark that waits its head waits for whoever may settle and its rows wait and count as before; under a mark that holds nothing in the branch waits or counts", () => {
+  const entryOf = (nodes: ConversationNode[], maySettle = true) =>
+    treeMap(assembleTree(nodes), maySettle, READER.id).find((entry) => entry.id === POST);
+  const waitingIn = (nodes: ConversationNode[], maySettle = true) => {
+    const tree = assembleTree(nodes);
+    return tree.order.filter((id) => {
+      const row = tree.rows.get(id);
+      return row !== undefined && waitsOnReader(row, maySettle, READER.id);
+    });
+  };
+  const alone = sampleNodes().filter((node) => node.id === IDS.post);
+  expect(waitingIn(branchSuperseded(alone, POST_BRANCH))).toEqual([POST]);
+  expect(entryOf(branchSuperseded(alone, POST_BRANCH))?.waiting).toBe(true);
+  expect(waitingIn(branchSuperseded(alone, POST_BRANCH), false)).toEqual([]);
+  const waits = branchSuperseded(sampleNodes(), POST_BRANCH);
+  expect(waitingIn(waits)).toEqual([R1, C1, rowIdOf("ask", IDS.q2), POST, R3, C2]);
+  expect(entryOf(waits)).toMatchObject({ requirements: 1, waiting: true });
+  const holds = branchSuperseded(sampleNodes(), POST_BRANCH, { state: "settled" });
+  expect(waitingIn(holds)).toEqual([R1, C1, rowIdOf("ask", IDS.q2)]);
+  expect(entryOf(holds)).toMatchObject({ requirements: 0, waiting: false });
+});
+
+test("a head that stands under another entry of Contents waits there while its mark waits", () => {
+  const post = treeNode({ id: IDS.post, kind: "comment", text: "Keep it quiet." });
+  const reply = treeNode({ id: IDS.reply2, kind: "comment", text: "Kept." }, post);
+  const agreed = treeNode(
+    { id: IDS.r3, kind: "requirement", state: "settled", text: "The map stays quiet." },
+    reply
+  );
+  const nodes = [post, reply, agreed];
+  const entryOf = (each: readonly ConversationNode[]) =>
+    treeMap(assembleTree(each), true, READER.id).find(
+      ({ id }) => id === rowIdOf("comment", IDS.reply2)
+    );
+  expect(entryOf(nodes)).toMatchObject({ sub: true, waiting: false });
+  expect(entryOf(branchSuperseded(nodes, [IDS.reply2, IDS.r3]))?.waiting).toBe(true);
+});
+
+test("an open question in a branch whose mark holds waits for nobody, and in one whose mark waits it still does", () => {
+  const waitsUnder = (state: "proposed" | "settled") => {
+    const tree = assembleTree(branchSuperseded(sampleNodes(), [IDS.q2], { state }));
+    const question = tree.rows.get(rowIdOf("ask", IDS.q2));
+    if (question === undefined) throw new Error("the tree holds no open question");
+    return {
+      entry: treeMap(tree, false, READER.id).find((each) => each.id === question.id)?.waiting,
+      row: waitsOnReader(question, false, READER.id),
+    };
+  };
+  expect(waitsUnder("proposed")).toEqual({ entry: true, row: true });
+  expect(waitsUnder("settled")).toEqual({ entry: false, row: false });
+});
+
+function answerFrom(partial: Partial<SupersededAnswer> = {}): SupersededAnswer {
+  return {
+    at: "2026-12-20T11:00:00Z",
+    by: READER,
+    first_at: "2026-12-20T11:00:00Z",
+    selected: ["Under the answer"],
+    supersession: supersessionOf({ of: "answer", state: "settled" }),
+    text: "Under the answer it came from.",
+    ...partial,
+  };
+}
+
+test("the mark of the answer that stands is on the answer's row and not on its question's, and a mark that holds above it wins", () => {
+  const mark = supersessionOf({ of: "answer" });
+  const marked = sampleNodes().map((node) =>
+    node.id === IDS.q1
+      ? { ...node, superseded_answers: [answerFrom({ supersession: mark })], supersession: mark }
+      : node
+  );
+  const tree = assembleTree(marked);
+  expect(tree.order).toEqual(assembleTree(sampleNodes()).order);
+  expect(tree.rows.get(Q1)).toMatchObject({ mark: undefined, superseded: undefined });
+  expect(tree.rows.get(ANSWER)).toMatchObject({
+    mark,
+    superseded: { by: MARK_ID, state: "proposed" },
+  });
+  expect(tree.byAddress.get(`dispatch://supersession/${MARK_ID}`)).toBe(ANSWER);
+  const above = { by: "another-mark", state: "settled" } as const;
+  const within = assembleTree(
+    marked.map((node) => (node.id === IDS.q1 ? { ...node, superseded: above } : node))
+  );
+  expect(within.rows.get(ANSWER)?.superseded).toEqual(above);
+  expect(within.rows.get(ANSWER)?.mark).toEqual(mark);
+});
+
+test("each superseded answer that was replaced has a row below the answer that stands, newest first, with its words and the rows written while it stood", () => {
+  const first = answerFrom({
+    replaced_at: "2026-12-20T12:00:00Z",
+    supersession: supersessionOf({ id: "mark-first", of: "answer", state: "settled" }),
+  });
+  const second = answerFrom({
+    at: "2026-12-20T12:00:00Z",
+    first_at: "2026-12-20T12:00:00Z",
+    replaced_at: "2026-12-20T13:00:00Z",
+    selected: [],
+    supersession: supersessionOf({ id: "mark-second", of: "answer", state: "settled" }),
+    text: "In a list of its own.",
+  });
+  const asked: ConversationNode = {
+    ...answered(treeNode({ id: IDS.q1, kind: "ask", text: "Where should it stand?" }), {
+      at: "2026-12-20T13:00:00Z",
+      text: "Under the post.",
+    }),
+    superseded_answers: [first, second],
+  };
+  const madeAt = (id: string, made_at: string, superseded?: string) =>
+    treeNode(
+      {
+        id,
+        kind: "comment",
+        made_at,
+        text: `Written at ${made_at}.`,
+        ...(superseded === undefined
+          ? {}
+          : { superseded: { by: superseded, state: "settled" as const } }),
+      },
+      asked
+    );
+  const tree = assembleTree([
+    asked,
+    madeAt("c-early", "2026-12-20T10:30:00Z"),
+    madeAt("c-first", "2026-12-20T11:30:00Z", "mark-first"),
+    madeAt("c-second", "2026-12-20T12:00:00Z", "mark-second"),
+    madeAt("c-live", "2026-12-20T13:30:00Z"),
+  ]);
+  const FIRST = `${ANSWER}/mark-first`;
+  const SECOND = `${ANSWER}/mark-second`;
+  expect(tree.order).toEqual([
+    Q1,
+    "comment/c-early",
+    ANSWER,
+    "comment/c-live",
+    SECOND,
+    "comment/c-second",
+    FIRST,
+    "comment/c-first",
+  ]);
+  expect(tree.rows.get(ANSWER)).toMatchObject({ mark: undefined, superseded: undefined });
+  expect(tree.rows.get(SECOND)).toMatchObject({
+    by: READER,
+    chosen: [],
+    depth: 1,
+    kind: "answer",
+    mark: second.supersession,
+    parent: Q1,
+    superseded: { by: "mark-second", state: "settled" },
+    text: "In a list of its own.",
+  });
+  expect(tree.rows.get(FIRST)).toMatchObject({
+    chosen: ["Under the answer"],
+    text: "Under the answer it came from.",
+  });
+  expect(tree.byAddress.get("dispatch://supersession/mark-first")).toBe(FIRST);
 });

@@ -77,6 +77,7 @@ export const WATCHER_SETTLE_MS = 1_000;
 export interface LinePlace {
   readonly parent: string | null;
   readonly after: string | null;
+  readonly before?: string;
 }
 
 export interface LiftPlace {
@@ -1244,7 +1245,7 @@ function createStore(login: string, issueKey: string): HeldStore {
     move: (key, place) => {
       const line = lineOf(key);
       if (line === undefined || line.stored !== undefined || line.create !== undefined) return;
-      patch(key, place);
+      patch(key, { before: undefined, ...place });
     },
     open: (line) =>
       commit((before) =>

@@ -13,6 +13,9 @@ export type BulletAct =
   | "indent"
   | "outdent"
   | "reopen"
+  | "supersede"
+  | "replace"
+  | "unsupersede"
   | "delete"
   | "fold"
   | "zoom";

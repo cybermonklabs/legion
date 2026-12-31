@@ -3,7 +3,13 @@ import { useEffect, useRef } from "react";
 import { ASK_OPTION_KEYS } from "../inbox/option-digits";
 import { appKeymap, type KeyBinding, useKeymap } from "../shell/keymap";
 import { quotableSelection, useSelectionBarKeys } from "../threads/quote-reply";
-import { type AssembledTree, isProposalKind, isRemoved, type TreeRow } from "./assemble";
+import {
+  type AssembledTree,
+  isOpenQuestion,
+  isSuperseded,
+  rowWaits,
+  type TreeRow,
+} from "./assemble";
 import { ANSWERING } from "./TreeAnswer";
 import { zoomAbove } from "./tree-zoom";
 import type { NodeActs } from "./useNodeActs";
@@ -90,11 +96,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
   };
   const waiting = (): TreeRow | undefined => {
     const row = current();
-    return row !== undefined &&
-      keys().maySettle &&
-      isProposalKind(row.kind) &&
-      row.state === "proposed" &&
-      !keys().unsaved.has(row.id)
+    return row !== undefined && rowWaits(row, keys().maySettle) && !keys().unsaved.has(row.id)
       ? row
       : undefined;
   };
@@ -160,7 +162,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       label: "Next proposal that waits for you",
       run: () => {
         const { maySettle } = keys();
-        goTo((row) => maySettle && isProposalKind(row.kind) && row.state === "proposed");
+        goTo((row) => rowWaits(row, maySettle));
       },
     },
     {
@@ -169,14 +171,7 @@ function rowBindings(keys: () => TreeKeys): KeyBinding[] {
       keys: "q",
       label: "Next open question",
       when: () => quotableSelection() === null,
-      run: () =>
-        goTo(
-          (row) =>
-            row.kind === "question" &&
-            row.node.answer === undefined &&
-            row.node.resolution === undefined &&
-            !isRemoved(row.state)
-        ),
+      run: () => goTo((row) => isOpenQuestion(row) && !isSuperseded(row)),
     },
     {
       effect: "moves the reader",

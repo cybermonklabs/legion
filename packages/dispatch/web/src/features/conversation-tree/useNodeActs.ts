@@ -13,10 +13,13 @@ import {
   type NodeOperation,
   type NodeOperationResult,
   type NodeOperationsAnswer,
+  type NodeSupersession,
   nodeAddress,
   nodeChangedOf,
   type StateOperation,
+  type SupersedeOperation,
   sendNodeOperations,
+  supersessionAddress,
 } from "./conversation-wire";
 import {
   type FrozenEdit,
@@ -28,17 +31,21 @@ import {
   storedAddress,
   storedFrom,
   storedRowId,
+  underAddress,
 } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 
 export const NODE_OPERATION_INPUT = "NODE_OPERATION_INPUT";
 
+const SUPERSESSION_EXISTS = "SUPERSESSION_EXISTS";
+
 const UNDO_OP: Partial<Record<UndoStep["kind"], StateOperation>> = {
   accept: "unsettle",
   reopen: "settle",
+  supersede: "delete",
 };
 
-export type ActKind = "accept" | "move" | "reject" | "reopen" | "undo";
+export type ActKind = "accept" | "move" | "reject" | "reopen" | "supersede" | "undo";
 
 export interface NodePlace {
   readonly under: string;
@@ -60,7 +67,7 @@ export interface UndoStep {
 
 interface Press {
   readonly act: ActKind;
-  readonly ops: readonly NodeOperation[];
+  readonly ops: readonly (NodeOperation | SupersedeOperation)[];
   readonly request?: WriteRequest;
   readonly rows: readonly string[];
   readonly step?: UndoStep;
@@ -82,6 +89,7 @@ export interface NodeActs {
   move(row: TreeRow, address: string, to: NodePlace, back: NodePlace): void;
   reject(row: TreeRow): void;
   reopen(row: TreeRow): void;
+  supersede(row: TreeRow): void;
   say(row: string, words: string | undefined): void;
   remember(step: UndoStep): void;
   undo(): void;
@@ -89,11 +97,45 @@ export interface NodeActs {
 
 export type NodePatch = (node: ConversationNode) => ConversationNode;
 
+function patchOf(patches: ReadonlyMap<string, NodePatch>): NodePatch {
+  return (node) => patches.get(nodeAddress(node))?.(node) ?? node;
+}
+
+function withMark(
+  node: ConversationNode,
+  id: string,
+  change: Pick<NodeSupersession, "revision" | "state"> | undefined
+): ConversationNode {
+  const { superseded, superseded_answers: answers, supersession } = node;
+  const isAnswers = answers?.some((each) => each.supersession.id === id) === true;
+  if (supersession?.id !== id && superseded?.by !== id && !isAnswers) return node;
+  return {
+    ...node,
+    superseded:
+      superseded?.by === id ? change && { ...superseded, state: change.state } : superseded,
+    superseded_answers: answers?.flatMap((each) => {
+      if (each.supersession.id !== id) return [each];
+      return change === undefined
+        ? []
+        : [{ ...each, supersession: { ...each.supersession, ...change } }];
+    }),
+    supersession: supersession?.id === id ? change && { ...supersession, ...change } : supersession,
+  };
+}
+
+function actsOn(row: TreeRow): string | undefined {
+  return row.mark === undefined ? row.address : supersessionAddress(row.mark);
+}
+
 export function patchRead(
   client: QueryClient,
   issueKey: string,
   patches: ReadonlyMap<string, NodePatch>
 ): void {
+  patchNodes(client, issueKey, patchOf(patches));
+}
+
+function patchNodes(client: QueryClient, issueKey: string, patch: NodePatch): void {
   const queryKey = conversationTreeKey(issueKey);
   const updatedAt = client.getQueryState(queryKey)?.dataUpdatedAt;
   client.setQueryData<InfiniteData<ConversationPage, string | null>>(
@@ -105,12 +147,14 @@ export function patchRead(
             ...data,
             pages: data.pages.map((page) => ({
               ...page,
-              nodes: page.nodes.map((node) => patches.get(nodeAddress(node))?.(node) ?? node),
+              nodes: page.nodes.map(patch),
             })),
           },
     { updatedAt }
   );
 }
+
+const SUPERSESSION_ADDRESS = /^dispatch:\/\/supersession\/([^/?#\s]+)$/u;
 
 function applyAnswer(
   client: QueryClient,
@@ -118,9 +162,7 @@ function applyAnswer(
   results: readonly NodeOperationResult[],
   texts: ReadonlyMap<string, string>
 ): void {
-  patchRead(
-    client,
-    issueKey,
+  const nodes = patchOf(
     new Map(
       results.map((result) => {
         const text = texts.get(result.address);
@@ -142,6 +184,14 @@ function applyAnswer(
       })
     )
   );
+  const marks = results.flatMap(({ address, revision, state }) => {
+    const id = SUPERSESSION_ADDRESS.exec(address)?.[1];
+    if (id === undefined || state === "live") return [];
+    return [{ change: state === "gone" ? undefined : { revision, state }, id }];
+  });
+  patchNodes(client, issueKey, (node) =>
+    marks.reduce((held, { change, id }) => withMark(held, id, change), nodes(node))
+  );
 }
 
 function resultsOf(answer: unknown): readonly NodeOperationResult[] {
@@ -149,10 +199,16 @@ function resultsOf(answer: unknown): readonly NodeOperationResult[] {
   return Array.isArray(nodes) ? (nodes as NodeOperationResult[]) : [];
 }
 
-function textsOf(ops: readonly NodeOperation[]): ReadonlyMap<string, string> {
+function textsOf(ops: Press["ops"]): ReadonlyMap<string, string> {
   const texts = new Map<string, string>();
   for (const op of ops) if (op.op === "text") texts.set(op.node, op.text);
   return texts;
+}
+
+function stepOf({ act, step }: Press, answer: PressAnswer | null): UndoStep | undefined {
+  if (act !== "supersede" || step === undefined) return step;
+  if (answer === null || !("nodes" in answer)) return undefined;
+  return { ...step, addresses: answer.nodes.nodes.map((node) => node.address) };
 }
 
 function refusalCode(error: unknown): string | undefined {
@@ -221,7 +277,7 @@ export function useNodeActs({
         applyAnswer(client, issueKey, written.nodes.nodes, textsOf(press.ops));
       }
       note(press.rows, press.landed);
-      const step = press.step;
+      const step = stepOf(press, written);
       if (step !== undefined) setUndoSteps((before) => [step, ...before]);
       const undone = press.undone;
       if (undone !== undefined) {
@@ -242,6 +298,8 @@ export function useNodeActs({
         note(acted, press.act === "undo" ? TREE_WORDS.notes.undoChanged : TREE_WORDS.notes.changed);
       } else if (hasChecksOf(error) !== undefined) {
         note(acted, TREE_WORDS.notes.hasChecks);
+      } else if (code === SUPERSESSION_EXISTS) {
+        note(acted, TREE_WORDS.notes.changed);
       } else if (press.act === "move" && code === NODE_OPERATION_INPUT) {
         note(acted, TREE_WORDS.notes.replyStays);
       } else if (endedWithoutVerdict(error)) {
@@ -271,7 +329,8 @@ export function useNodeActs({
     (address: string): string | undefined => {
       const current = treeNow.current;
       const id = current.byAddress.get(address);
-      return id === undefined ? undefined : current.rows.get(id)?.node.revision;
+      const row = id === undefined ? undefined : current.rows.get(id);
+      return row?.address === address ? row.node.revision : row?.mark?.revision;
     },
     [treeNow]
   );
@@ -286,16 +345,31 @@ export function useNodeActs({
 
   const accept = useCallback(
     (row: TreeRow) => {
-      if (row.address === undefined) return;
-      const ops = [withRevision({ node: row.address, op: "settle" })];
+      const address = actsOn(row);
+      if (address === undefined) return;
       send({
         act: "accept",
-        ops,
+        ops: [withRevision({ node: address, op: "settle" })],
         rows: [row.id],
-        step: { addresses: [row.address], kind: "accept", rows: [row.id] },
+        step: { addresses: [address], kind: "accept", rows: [row.id] },
       });
     },
     [send, withRevision]
+  );
+
+  const supersede = useCallback(
+    (row: TreeRow) => {
+      const under = underAddress(issueKey, row.id, treeNow.current);
+      if (under === undefined) return;
+      const of = row.kind === "answer" ? { of: "answer" as const } : {};
+      send({
+        act: "supersede",
+        ops: [{ kind: "supersession", op: "create", under, ...of }],
+        rows: [row.id],
+        step: { addresses: [], kind: "supersede", rows: [row.id] },
+      });
+    },
+    [issueKey, send, treeNow]
   );
 
   const reopen = useCallback(
@@ -371,18 +445,26 @@ export function useNodeActs({
 
   const reject = useCallback(
     (row: TreeRow) => {
-      if (row.address === undefined) return;
+      const own = actsOn(row);
+      if (own === undefined) return;
+      const { mark } = row;
       const current = treeNow.current;
       const rows = [
         row.id,
         ...(row.kind === "requirement" ? checksServingOnly(current, row.id) : []),
       ];
       const addresses = rows.flatMap((id) => {
-        const address = current.rows.get(id)?.address;
+        const address = id === row.id ? own : current.rows.get(id)?.address;
         return address === undefined ? [] : [address];
       });
       const rejected: NodePatch = (node) => ({ ...node, state: "rejected" });
-      patchRead(client, issueKey, new Map(addresses.map((address) => [address, rejected])));
+      patchNodes(
+        client,
+        issueKey,
+        mark === undefined
+          ? patchOf(new Map(addresses.map((address) => [address, rejected])))
+          : (node) => withMark(node, mark.id, undefined)
+      );
       send({
         act: "reject",
         ops: addresses.map((address) => withRevision({ node: address, op: "delete" })),
@@ -540,6 +622,7 @@ export function useNodeActs({
     remember,
     reopen,
     say,
+    supersede,
     undo,
     undoSteps,
   };

@@ -1,5 +1,14 @@
 import type { Actor, AskRead, IssueAskRow } from "../../api/types";
-import type { ConversationNode, ConversationPage, NodeAnswer } from "./conversation-wire";
+import type {
+  ConversationNode,
+  ConversationPage,
+  CreateOperation,
+  NodeAnswer,
+  NodeOperation,
+  NodeOperationResult,
+  NodeSupersession,
+  SupersedeOperation,
+} from "./conversation-wire";
 
 export const KEY = "CORE-1";
 export const READER: Actor = { id: "alice", kind: "user" };
@@ -61,6 +70,105 @@ export function answered(
       ...answer,
     },
   };
+}
+
+export const MARK_ID = "2d7c4b1e-6f38-4a95-9b02-8c1e5a7d3f60";
+
+export function supersessionOf(partial: Partial<NodeSupersession> = {}): NodeSupersession {
+  return {
+    at: "2026-12-22T09:00:00Z",
+    by: AGENT,
+    id: MARK_ID,
+    revision: "61",
+    state: "proposed",
+    ...partial,
+  };
+}
+
+export function branchSuperseded(
+  nodes: readonly ConversationNode[],
+  [head, ...members]: readonly string[],
+  partial: Partial<NodeSupersession> = {}
+): ConversationNode[] {
+  const supersession = supersessionOf(partial);
+  const superseded = { by: supersession.id, state: supersession.state };
+  return nodes.map((node) => {
+    if (node.id === head) return { ...node, superseded, supersession };
+    return members.includes(node.id) ? { ...node, superseded } : node;
+  });
+}
+
+interface Marked {
+  readonly head: string;
+  readonly mark: NodeSupersession;
+}
+
+export class MarkServer {
+  readonly #gone = new Map<string, Marked>();
+  #made = 0;
+
+  answer(
+    nodes: readonly ConversationNode[],
+    op: NodeOperation | CreateOperation | SupersedeOperation,
+    revision: string
+  ): { readonly nodes: ConversationNode[]; readonly result: NodeOperationResult } | undefined {
+    if (op.op === "create") {
+      if (op.kind !== "supersession") return undefined;
+      this.#made += 1;
+      const head = nodes.find((node) => op.under.endsWith(`/${node.kind}/${node.id}`));
+      if (head === undefined) throw new Error(`no head at ${op.under}`);
+      const mark = supersessionOf({
+        by: READER,
+        id: `mark-${this.#made}`,
+        revision,
+        ...(op.of === undefined ? {} : { of: op.of }),
+      });
+      return this.#written(nodes, { head: head.id, mark }, "proposed");
+    }
+    const id = /^dispatch:\/\/supersession\/(.+)$/u.exec(op.node)?.[1];
+    if (id === undefined) return undefined;
+    const head = nodes.find((node) => node.supersession?.id === id);
+    const held =
+      head?.supersession === undefined
+        ? this.#gone.get(id)
+        : { head: head.id, mark: head.supersession };
+    if (held === undefined) throw new Error(`no mark ${id}`);
+    const marked = { ...held, mark: { ...held.mark, revision } };
+    if (op.op === "delete") {
+      this.#gone.set(id, marked);
+      const result = { address: op.node, revision, state: "gone" as const };
+      return { nodes: this.#without(nodes, id), result };
+    }
+    return this.#written(nodes, marked, op.op === "settle" ? "settled" : "proposed");
+  }
+
+  #without(nodes: readonly ConversationNode[], id: string): ConversationNode[] {
+    return nodes.map((node) => {
+      const { superseded, supersession, ...rest } = node;
+      return {
+        ...rest,
+        ...(superseded === undefined || superseded.by === id ? {} : { superseded }),
+        ...(supersession === undefined || supersession.id === id ? {} : { supersession }),
+      };
+    });
+  }
+
+  #written(
+    nodes: readonly ConversationNode[],
+    { head, mark }: Marked,
+    state: NodeSupersession["state"]
+  ): { readonly nodes: ConversationNode[]; readonly result: NodeOperationResult } {
+    const branch = [head];
+    for (const id of branch) {
+      branch.push(...nodes.filter((node) => node.parent?.id === id).map((node) => node.id));
+    }
+    const waits = nodes.some((node) => node.kind === "requirement" && branch.includes(node.id));
+    const read = waits ? state : "settled";
+    return {
+      nodes: branchSuperseded(nodes, branch, { ...mark, state: read }),
+      result: { address: `dispatch://supersession/${mark.id}`, revision: mark.revision, state },
+    };
+  }
 }
 
 export function conversationPage(

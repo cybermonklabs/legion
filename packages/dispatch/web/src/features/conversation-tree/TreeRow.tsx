@@ -29,8 +29,11 @@ import {
   isOpenQuestion,
   isProposalKind,
   isRemoved,
+  isSuperseded,
+  markWaits,
   type TreeRow as Row,
   type RowKind,
+  rowWaits,
 } from "./assemble";
 import { checkFields, fieldLabel } from "./check-fields";
 import type { NodePlace, NodeResolution } from "./conversation-wire";
@@ -138,8 +141,12 @@ export const BULLET: Record<RowKind, string> = {
   requirement: "rounded-xs",
 };
 
+function isQuiet(row: Row): boolean {
+  return isRemoved(row.state) || row.superseded !== undefined;
+}
+
 function bulletColour(row: Row): { fill: string; ring: string } {
-  if (isRemoved(row.state)) return { fill: "bg-page-bullet", ring: "border-page-bullet" };
+  if (isQuiet(row)) return { fill: "bg-page-bullet", ring: "border-page-bullet" };
   switch (row.kind) {
     case "question":
       return { fill: "bg-page-question", ring: "border-page-question" };
@@ -269,7 +276,7 @@ function NarrowKind({
   return (
     <span
       aria-hidden
-      className={`ml-auto shrink-0 pl-3 text-xs font-semibold @min-[600px]/tree:hidden ${fits ? "group-data-[fit-kind]/fit:hidden" : ""} ${isRemoved(row.state) ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
+      className={`ml-auto shrink-0 pl-3 text-xs font-semibold @min-[600px]/tree:hidden ${fits ? "group-data-[fit-kind]/fit:hidden" : ""} ${isQuiet(row) ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
       data-tree-narrow-kind=""
     >
       {word}
@@ -301,7 +308,7 @@ function ByLine({
   const line = useRef<HTMLSpanElement | null>(null);
   const open = isOpenQuestion(row);
   const askedBack = useAskedBack(issueKey, open ? row.node.id : undefined);
-  useFitSteps(line, `${row.state}|${note ?? ""}|${askedBack}`);
+  useFitSteps(line, `${row.state}|${row.mark?.id}|${note ?? ""}|${askedBack}`);
   return (
     <span
       className="group/fit col-span-full flex min-w-0 py-1 text-xs text-page-muted"
@@ -311,6 +318,13 @@ function ByLine({
       <span className="min-w-0 whitespace-nowrap">
         {row.state === "deleted" ? (
           <RemovedLine row={row} />
+        ) : row.mark !== undefined ? (
+          <WordByWhen
+            at={row.mark.at}
+            by={row.mark.by}
+            data-tree-superseded-by=""
+            word={TREE_WORDS.superseded}
+          />
         ) : (
           <>
             {row.by === undefined ? null : (
@@ -328,7 +342,7 @@ function ByLine({
         )}
         {open ? (
           <span
-            className={askedBack ? undefined : "text-page-waiting-text"}
+            className={askedBack || isSuperseded(row) ? undefined : "text-page-waiting-text"}
             data-tree-open-state={askedBack ? "asked-back" : "unanswered"}
           >
             {row.by === undefined && row.at === null ? null : (
@@ -346,7 +360,7 @@ function ByLine({
       <span className="sr-only" data-tree-note={row.id} role="status">
         {note}
       </span>
-      <NarrowKind fits={row.state === "deleted"} row={row} />
+      <NarrowKind fits={row.state === "deleted" || row.mark !== undefined} row={row} />
     </span>
   );
 }
@@ -445,12 +459,19 @@ function removalOf(row: Row): { readonly by?: Actor; readonly at?: string } {
   }
 }
 
-function RemovedLine({ row }: { readonly row: Row }): ReactNode {
-  const { state } = row;
-  const { by, at } = removalOf(row);
+function WordByWhen({
+  word,
+  by,
+  at,
+  ...part
+}: {
+  readonly word: string;
+  readonly by?: Actor | undefined;
+  readonly at?: string | undefined;
+} & Readonly<Record<`data-tree-${string}`, string>>): ReactNode {
   return (
-    <span className="shrink-0 whitespace-nowrap text-xs text-page-quiet" data-tree-state={state}>
-      {stateWord(row.kind, state)}
+    <span className="shrink-0 whitespace-nowrap text-xs text-page-quiet" {...part}>
+      {word}
       {by === undefined ? null : (
         <>
           <span className="group-data-[fit-who]/fit:sr-only">
@@ -466,6 +487,13 @@ function RemovedLine({ row }: { readonly row: Row }): ReactNode {
         </>
       )}
     </span>
+  );
+}
+
+function RemovedLine({ row }: { readonly row: Row }): ReactNode {
+  const { state } = row;
+  return (
+    <WordByWhen {...removalOf(row)} data-tree-state={state} word={stateWord(row.kind, state)} />
   );
 }
 
@@ -522,9 +550,11 @@ function StatusLine({
   readonly note: string | undefined;
   readonly hands: RowHands;
 }): ReactNode {
-  const waits = row.state === "proposed" && maySettle;
+  const waits = rowWaits(row, maySettle);
+  const ofMark = markWaits(row);
+  const state = ofMark ? "proposed" : row.state;
   const line = useRef<HTMLSpanElement | null>(null);
-  useFitSteps(line, `${row.state}|${waits}|${mayWrite}|${unsaved}|${note ?? ""}`);
+  useFitSteps(line, `${state}|${waits}|${mayWrite}|${unsaved}|${note ?? ""}`);
   return (
     <Field name={TREE_WORDS.fields.status} status>
       <span
@@ -541,14 +571,14 @@ function StatusLine({
             </span>
             {note === undefined ? null : <RefusalNote place="slot" words={note} />}
           </span>
-        ) : isRemoved(row.state) ? (
+        ) : isRemoved(state) ? (
           <RemovedLine row={row} />
         ) : (
           <span
-            className={`shrink-0 text-xs ${row.state === "proposed" ? "font-semibold text-page-waiting-text" : "text-page-quiet"}`}
-            data-tree-state={row.state}
+            className={`shrink-0 text-xs ${state === "proposed" && !isSuperseded(row) ? "font-semibold text-page-waiting-text" : "text-page-quiet"}`}
+            data-tree-state={state}
           >
-            {stateWord(row.kind, row.state)}
+            {stateWord(row.kind, state)}
           </span>
         )}
         {waits ? (
@@ -571,10 +601,14 @@ function StatusLine({
           </span>
         ) : null}
         {note === undefined ? null : <RefusalNote place={waits ? "after" : "alone"} words={note} />}
-        <span className="sr-only" data-tree-note={row.id} role="status">
-          {note}
-        </span>
-        <NarrowKind fits row={row} />
+        {ofMark ? null : (
+          <>
+            <span className="sr-only" data-tree-note={row.id} role="status">
+              {note}
+            </span>
+            <NarrowKind fits row={row} />
+          </>
+        )}
       </span>
     </Field>
   );
@@ -707,12 +741,12 @@ function Words({
   readonly onQuote?: ((blocks: readonly string[]) => void) | undefined;
   readonly beside?: boolean;
 }): ReactNode {
-  const quiet = isRemoved(row.state);
-  const tone = quiet
+  const said = row.person ? "text-page-ink" : "text-page-words";
+  const tone = isRemoved(row.state)
     ? "text-page-quiet line-through decoration-page-quiet"
-    : row.person
-      ? "text-page-ink"
-      : "text-page-words";
+    : row.superseded === undefined
+      ? said
+      : "text-page-quiet";
   if (row.text === "") return null;
   return (
     <QuotableText onQuote={onQuote}>
@@ -804,6 +838,7 @@ function TreeRowView({
       data-tree-kind={row.kind}
       data-tree-parent={parentNode ?? undefined}
       data-tree-state={row.state}
+      data-tree-superseded={row.superseded?.state}
       id={rowDomId(row.id)}
       role="treeitem"
       style={depthStyle(depth)}
@@ -878,7 +913,9 @@ function TreeRowView({
         ) : row.kind === "answer" ? (
           <div className="flow-root min-w-0" data-tree-answer-line="">
             {row.chosen.length > 0 ? (
-              <span className="float-left mr-2 max-w-full font-semibold text-page-decision">
+              <span
+                className={`float-left mr-2 max-w-full font-semibold ${row.superseded === undefined ? "text-page-decision" : "text-page-quiet"}`}
+              >
                 {row.chosen.join(", ")}
               </span>
             ) : null}
@@ -907,7 +944,7 @@ function TreeRowView({
         ) : null}
       </div>
       <span
-        className={`col-start-4 row-start-1 hidden min-w-0 truncate pl-3 text-xs leading-prose font-semibold @min-[600px]/tree:block ${isRemoved(row.state) ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
+        className={`col-start-4 row-start-1 hidden min-w-0 truncate pl-3 text-xs leading-prose font-semibold @min-[600px]/tree:block ${isQuiet(row) ? "text-page-quiet" : decided ? "text-page-decision" : MARGIN_COLOUR[row.kind]}`}
         data-tree-margin=""
       >
         {decided ? (
@@ -934,6 +971,17 @@ function TreeRowView({
           ) : (
             <ByLine issueKey={issueKey} note={note} row={row} />
           )}
+          {markWaits(row) ? (
+            <StatusLine
+              hands={hands}
+              maySettle={maySettle}
+              mayWrite={false}
+              note={undefined}
+              pending={pending}
+              row={row}
+              unsaved={unsaved}
+            />
+          ) : null}
           {row.kind !== "post" || row.node.failed_deliveries === undefined ? null : (
             <TreeMentionFailures
               attempts={row.node.failed_deliveries}

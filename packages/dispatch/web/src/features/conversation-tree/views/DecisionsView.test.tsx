@@ -3,7 +3,15 @@ import { waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { drawView, refuseReads, VIEW_ROWS, viewNodes, wordsOf as words } from "./view-fixtures";
+import { branchSuperseded, READER, supersessionOf } from "../tree-fixtures";
+import {
+  drawView,
+  refuseReads,
+  VIEW_IDS,
+  VIEW_ROWS,
+  viewNodes,
+  wordsOf as words,
+} from "./view-fixtures";
 import { VIEW_WORDS } from "./view-words";
 
 beforeAll(async () => {
@@ -102,4 +110,30 @@ test("with no answered question the Decisions view says so", () => {
   } finally {
     view.unmount();
   }
+});
+
+test("a question whose mark waits is in Decisions, and one whose mark holds is not, whether the mark is on the question or on its answer", () => {
+  const decisions = (nodes: ReturnType<typeof viewNodes>) => {
+    const view = drawView("decisions", { nodes });
+    try {
+      return view.ids("data-view-decision");
+    } finally {
+      view.unmount();
+    }
+  };
+  const branch = [VIEW_IDS.q2, VIEW_IDS.r3];
+  expect(decisions(branchSuperseded(viewNodes(), branch))).toEqual([VIEW_ROWS.q1, VIEW_ROWS.q2]);
+  expect(decisions(branchSuperseded(viewNodes(), branch, { state: "settled" }))).toEqual([
+    VIEW_ROWS.q1,
+  ]);
+  const answerSuperseded = (state: "proposed" | "settled") =>
+    viewNodes().map((node) => {
+      if (node.id !== VIEW_IDS.q2) return node;
+      const supersession = supersessionOf({ of: "answer", state });
+      const at = "2026-12-20T11:00:00Z";
+      const answer = { at, by: READER, first_at: at, selected: [], supersession, text: "Side." };
+      return { ...node, superseded_answers: [answer], supersession };
+    });
+  expect(decisions(answerSuperseded("proposed"))).toEqual([VIEW_ROWS.q1, VIEW_ROWS.q2]);
+  expect(decisions(answerSuperseded("settled"))).toEqual([VIEW_ROWS.q1]);
 });

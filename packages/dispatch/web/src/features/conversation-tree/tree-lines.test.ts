@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
 
 import { answerRowId, assembleTree, rowIdOf } from "./assemble";
-import { answered, IDS, KEY, READER, treeNode } from "./tree-fixtures";
+import type { ConversationNode } from "./conversation-wire";
+import { answered, IDS, KEY, READER, supersessionOf, treeNode } from "./tree-fixtures";
 import {
   afterAddress,
   createRequest,
@@ -11,6 +12,7 @@ import {
   kindsTyped,
   kindsUnder,
   type Line,
+  nodeRowOf,
   placedFirst,
   placeOfKind,
   readKindTag,
@@ -19,6 +21,7 @@ import {
   storedFrom,
   underAddress,
   withOpened,
+  withoutLine,
 } from "./tree-lines";
 
 const POST = rowIdOf("comment", IDS.post);
@@ -384,4 +387,92 @@ test("each drawn row's place among its siblings is counted in one pass, for fort
   expect(places.siblings.get("root")).toHaveLength(40_000);
   expect(places.siblings.get(null)).toEqual(["root", "second"]);
   expect(took, `counted in ${took.toFixed(1)} ms`).toBeLessThan(1000);
+});
+
+test("a row in the place of another stands right above it, and so does what is written after it, until it is moved", () => {
+  const tree = smallTree();
+  const instead = line({ before: Q1, key: "line:instead", parent: POST });
+  const next = line({ after: "line:instead", key: "line:next", parent: POST });
+  const idsOf = (lines: readonly Line[]) => drawnItems(tree, lines, new Set()).map(({ id }) => id);
+  expect(idsOf([instead, next]).slice(0, 4)).toEqual([POST, "line:instead", "line:next", Q1]);
+  const Q2 = rowIdOf("ask", IDS.q2);
+  const later = line({ before: Q2, key: "line:later", parent: POST });
+  expect(idsOf([later]).slice(-2)).toEqual(["line:later", Q2]);
+  expect(drawnItems(tree, [instead], new Set())[1]).toEqual({
+    depth: 1,
+    id: "line:instead",
+    parent: POST,
+  });
+  expect(idsOf(withoutLine([instead, next], "line:instead")).slice(0, 3)).toEqual([
+    POST,
+    "line:next",
+    Q1,
+  ]);
+  const moved = placedFirst([instead], "line:instead", { after: Q1, parent: POST }, {});
+  const ids = idsOf(moved);
+  expect(ids.indexOf("line:instead")).toBeGreaterThan(ids.indexOf(Q1));
+});
+
+test("a row in the place of another is stored after the row that stands above that one now, or at the first place, and checks above it do not count", () => {
+  const tree = smallTree();
+  const under = `dispatch://${KEY}/comment/${IDS.post}`;
+  const Q2 = rowIdOf("ask", IDS.q2);
+  const first = line({ before: Q1, key: "line:first", parent: POST });
+  expect(afterAddress(KEY, first, under, tree, [first])).toBe(under);
+  const second = line({ before: Q2, key: "line:second", parent: POST });
+  expect(afterAddress(KEY, second, under, tree, [second])).toBe(`dispatch://${KEY}/ask/${IDS.q1}`);
+
+  const requirement = treeNode({ id: IDS.r1, kind: "requirement", text: "Keep the order." });
+  const why = treeNode({ id: IDS.reply1, kind: "comment", text: "Why?" }, requirement);
+  const because = treeNode({ id: IDS.reply2, kind: "comment", text: "Because." }, requirement);
+  const check = treeNode({ id: IDS.c1, kind: "check", text: "Two writes." }, requirement);
+  const checked = assembleTree([requirement, why, check, because]);
+  const rule = `dispatch://requirement/${IDS.r1}`;
+  const above = (id: string) => {
+    const at = line({ before: rowIdOf("comment", id), key: "line:at", parent: R1 });
+    return afterAddress(KEY, at, rule, checked, [at]);
+  };
+  expect(checked.rows.get(R1)?.children[0]).toBe(rowIdOf("check", IDS.c1));
+  expect(above(IDS.reply1)).toBe(rule);
+  expect(above(IDS.reply2)).toBe(`dispatch://${KEY}/comment/${IDS.reply1}`);
+});
+
+test("a row in the place of another responds to the question the other one responds to", () => {
+  const question = treeNode({ id: IDS.q2, kind: "ask", text: "How many writers?" });
+  const post = treeNode({ id: IDS.post, kind: "comment", text: "Two of them." });
+  const tree = assembleTree([question, post]);
+  const instead = line({
+    before: POST,
+    key: "line:at",
+    respondsTo: rowIdOf("ask", IDS.q2),
+  });
+  expect(respondsToAddress(KEY, instead, null, tree)).toBe(`dispatch://${KEY}/ask/${IDS.q2}`);
+  const requirement = treeNode({ id: IDS.r1, kind: "requirement", text: "Keep the order." });
+  const other = { ...instead, respondsTo: R1 };
+  expect(respondsToAddress(KEY, other, null, assembleTree([requirement, post]))).toBe(undefined);
+});
+
+test("nothing is written under an answer that was replaced", () => {
+  const ask: ConversationNode = {
+    ...answered(treeNode({ id: IDS.q1, kind: "ask", text: "Which order?" }), {
+      at: "2026-12-20T13:00:00Z",
+    }),
+    superseded_answers: [
+      {
+        at: "2026-12-20T11:00:00Z",
+        by: READER,
+        first_at: "2026-12-20T11:00:00Z",
+        replaced_at: "2026-12-20T13:00:00Z",
+        selected: [],
+        supersession: supersessionOf({ id: "mark-old", of: "answer" }),
+        text: "Any order.",
+      },
+    ],
+  };
+  const tree = assembleTree([ask]);
+  const former = `${answerRowId(Q1)}/mark-old`;
+  expect(tree.rows.has(former)).toBe(true);
+  expect(nodeRowOf(former)).toBe(Q1);
+  expect(kindsUnder(tree.rows.get(former))).toEqual([]);
+  expect(kindsUnder(tree.rows.get(answerRowId(Q1)))).toEqual(["post", "question", "requirement"]);
 });
