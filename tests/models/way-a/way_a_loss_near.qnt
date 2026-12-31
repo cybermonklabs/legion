@@ -763,7 +763,8 @@ module wayALossNearNamed {
 
   pure def scriptEnd(x: str): int = if (x == "refilled") 15 else if (x == "late") 13
     else if (x == "lateRead") 16 else if (x == "recovers") 8 else if (x == "belowLimit") 18
-    else if (x == "usedAgain") 20 else if (x == "behindWide") 9 else if (x == "behindPass") 22 else 21
+    else if (x == "usedAgain") 20 else if (x == "behindWide") 9 else if (x == "behindPass") 22
+    else if (x == "behindOwed") 31 else 21
   action both: bool = any {
     all { script < 2, handle("r1", "s1", false) },
     all { script == 2 or script == 3, handle("r1", "s2", false) },
@@ -829,6 +830,10 @@ module wayALossNearNamed {
     else if (start == "refilled") refilled else late
 
 
+  def lookDue(me: Rep): bool =
+    if (rsSumFirst(me)) rsRecordGone(me) else not(me.looked) or (rsStores and rsGoodLookDue(me))
+
+
   action goesOn: bool =
     val r = bkt.owner
     val me = nodes.get(r)
@@ -841,7 +846,7 @@ module wayALossNearNamed {
     else if (refused != Set()) all { refused != Set(), nondet s = refused.oneOf() check(r, s) }
     else if (low != Set()) all { low != Set(), nondet s = low.oneOf() handle(r, s, false) }
     else if (rsSumDue(me)) rsSumCompared(r)
-    else if (not(me.looked) or (rsStores and me.goodLead != log.lead.id and not(rsYoungLead))) rsLookAgain(r)
+    else if (lookDue(me)) rsLookAgain(r)
     else if (me.dirty != Set()) all { me.dirty != Set(), nondet s = me.dirty.oneOf() writeRow(r, s) }
     else writePlace(r)
 
@@ -927,6 +932,9 @@ module wayALossNearNamed {
 
 
 
+
+
+
   action nearBehind: bool = any {
     all { script == 8, addRecord("rewrite", "s1", Set("A"), ses.get("s1")) },
     all { script == 9 or script == 16 or script == 20, handle("r1", "s1", false) },
@@ -950,19 +958,42 @@ module wayALossNearNamed {
     all { script == 20, writeRow("r1", "s1") },
     all { script == 21, writePlace("r1") },
   }
+  action nothing: bool = setNode("r1", nodes.get("r1"))
+  action passOwes: bool = any {
+    all { script == 22, rsReadsOld("r1", "s2") },
+    all { script == 23, handle("r1", "s2", false) },
+    all { script == 24, nearPush("r1") },
+    all { script == 25, any { nearStore("r1"), nothing } },
+    all { script == 26, if (nodes.get("r1").dirty.contains("s2")) writeRow("r1", "s2") else nothing },
+    all { script == 27, any { rsMarkMoves("r1", "s2"), rsMarkEnds("r1", "s2"), nothing } },
+    all { script == 28, takeover("r2") },
+    all { script == 29, rsFormerLearns("r1") },
+    all { script == 30, tick(MIN) },
+  }
   action behindScripted: bool = if (script < 8) both else if (start == "behindNear") nearBehind
-    else if (start == "behindPass") passBehind else rsFallsBehind("r1", "s2")
+    else if (start == "behindPass" or (start == "behindOwed" and script < 22)) passBehind
+    else if (start == "behindOwed") passOwes else rsFallsBehind("r1", "s2")
+
+
+  action mainReads: bool = nondet s = SESSIONS.oneOf() all { not(rsIsBehind(s)), handle(bkt.owner, s, false) }
+  action minuteGoesOn: bool =
+    val me = nodes.get(bkt.owner)
+    if (rsSumDue(me)) rsSumCompared(bkt.owner)
+    else if (lookDue(me)) rsLookAgain(bkt.owner)
+    else writePlace(bkt.owner)
   action behindRandom: bool = any {
     goesOn, goesOn, goesOn, goesOn, workWide, writePlace(bkt.owner), followTail(bkt.owner), formerLearns, formerLands,
     newEntry, loses, timePasses, all { log.lead.id < 4, rsLeadMoves }, rsLooksStale(bkt.owner), takes,
+    mainReads, mainReads, minuteGoesOn, minuteGoesOn, minuteGoesOn, rsLookAgain(bkt.owner), rsSumCompared(bkt.owner),
+    writeM(bkt.owner), nondet s = SESSIONS.oneOf() rsMarkMoves(bkt.owner, s),
     nondet r = REPLICAS.oneOf() all { env.now < log.lead.since + OLDLEAD, rsTakesStale(r) },
     nondet s = SESSIONS.oneOf() any { rsReadsOld(bkt.owner, s), rsReceivesOld(bkt.owner, s) },
-    nondet s = SESSIONS.oneOf()
-      any { rsFallsBehind(bkt.owner, s), rsMarkMoves(bkt.owner, s), rsMarkEnds(bkt.owner, s) },
+    nondet s = SESSIONS.oneOf() any { rsFallsBehind(bkt.owner, s), rsMarkEnds(bkt.owner, s) },
   }
   action startBehindWide: bool = startAs("behindWide")
   action startBehindNear: bool = startAs("behindNear")
   action startBehindPass: bool = startAs("behindPass")
+  action startBehindOwed: bool = startAs("behindOwed")
   action stepBehind: bool = all {
     if (script < scriptEnd(start)) behindScripted else behindRandom,
     script' = script + 1, start' = start,
@@ -1035,13 +1066,15 @@ module wayALossNearStartOrders {
 
 
 
+
   action rsSumOther(lookFirst: bool): bool =
     rsOnlyS2.then(publish("B")).then(logCut(3)).then(publish("B")).then(publish("B")).then(rsPass("s1"))
       .then(rsPass("s1")).then(wk("r1")).then(r2Takes).then(rsReadsOld("r2", "s1")).then(rsHandled("r2", "s1"))
-      .then(tick(MIN)).then(if (lookFirst) rsLookAgain("r2") else rsSumCompared("r2"))
+      .then(tick(MIN)).then(if (lookFirst) rsLookOr("r2").then(rsSumOr("r2")) else rsSumCompared("r2"))
       .then(ownerReadsBoth("r2")).then(ownerWrites("r2"))
   run rsSumAgainNoStopOrder = rsSumOther(false).expect(rsStartMoved(5))
   run rsSumAfterLookStopOrder = rsSumOther(true).expect(rsStartSigned(5))
+  run rsSumAfterLookNoStopOrder = rsSumOther(true).expect(rsStartMoved(5))
 
 
 
@@ -1067,9 +1100,10 @@ module wayALossNearStartOrders {
       .then(publish("B")).then(rsCopy("s1")).then(rsCopy("s1")).then(wk("r1"))
   action rsOldInPass(r: str): bool = rsReadsOld(r, "s2").then(rsHandled(r, "s2"))
 
+
   action rsPassNextOwner: bool =
-    rsBehindPlaced.then(r2Takes).then(rsOldInPass("r2")).then(tick(MIN)).then(ownerWrites("r2"))
-      .then(ownerEndsMark("r2", "s2"))
+    rsBehindPlaced.then(r2Takes).then(rsOldInPass("r2")).then(ownerReads("r2", "s1")).then(tick(MIN))
+      .then(ownerWrites("r2")).then(ownerEndsMark("r2", "s2"))
   run rsPassNextOwnerSignedOrder = rsPassNextOwner.expect(rsStartSigned(4))
   run rsPassNextOwnerUnseenOrder = rsPassNextOwner.expect(rsUnseenAt(4))
 
@@ -1132,6 +1166,204 @@ module wayALossNearStartOrders {
       .then(publish("B")).then(publish("B")).then(rsCopy("s1")).then(rsCopy("s1")).then(r2Takes)
       .then(ownerReadsBoth("r2")).then(ownerWrites("r2"))
       .expect(rsNoStop and rsNoGaps and NoRepeat and PlaceReadLossTold and bkt.pseq == 5)
+
+
+
+
+
+
+
+  action ownerSends(r: str, s: str): bool = handle(r, s, false).then(
+    if (wire.exists(w => w.rep == r and w.stage == "client")) pushFrom(r) else unchangedAll)
+  action rsNextOwnerEnds: bool = secondTakeover.then(ownerReadsBoth("r1")).then(ownerWrites("r1"))
+
+  action rsOwedMark: bool =
+    rsPassByOld(true).then(tick(MIN)).then(ownerReads("r2", "s1")).then(ownerWrites("r2")).then(rsNextOwnerEnds)
+  run rsOwedMarkToldOrder = rsOwedMark.expect(rsPassTold)
+  run rsOwedMarkUnseenOrder = rsOwedMark.expect(rsUnseenAt(4))
+
+  action rsOwedGap: bool =
+    rsPassByOld(false).then(tick(MIN)).then(ownerReads("r2", "s1")).then(ownerSends("r2", "s2"))
+      .then(ownerWrites("r2")).then(rsNextOwnerEnds)
+  run rsOwedGapToldOrder = rsOwedGap.expect(rsPassTold)
+  run rsOwedGapUnseenOrder = rsOwedGap.expect(rsUnseenAt(4))
+
+
+  action rsOwedLostCopy: bool =
+    rsListsPassed("cutTwice").then(rsLeadMoves).then(rsNextForBoth("B")).then(rsNextForBoth("B")).then(wk("r1"))
+      .then(loseCopy(2)).then(r2Takes).then(tick(MIN)).then(ownerReads("r2", "s1")).then(ownerSends("r2", "s2"))
+      .then(ownerWrites("r2")).then(rsNextOwnerEnds)
+  run rsOwedLostCopyToldOrder = rsOwedLostCopy.expect(rsNoStop and rsOneGapAt("s2", 3) and bkt.pseq == 4)
+  run rsOwedLostCopyUnseenOrder = rsOwedLostCopy.expect(rsNoStop and rsNoGaps and bkt.pseq == 4)
+
+  action rsOwedCopy: bool =
+    rsListsPassed("cutTwice").then(rsFallsBehind("r1", "s2")).then(rewrite("s1")).then(rewrite("s1")).then(logCut(2))
+      .then(publish("B")).then(publish("B")).then(rsCopy("s1")).then(rsCopy("s1")).then(wk("r1"))
+      .then(rsReadsOld("r1", "s2")).then(rsReadsOld("r1", "s2")).then(rsMarkEnds("r1", "s2")).then(r2Takes)
+      .then(tick(MIN)).then(ownerReads("r2", "s1")).then(ownerSends("r2", "s2")).then(ownerWrites("r2"))
+      .then(rsNextOwnerEnds)
+  val rsBothCopied: bool = rsNoStop and NoRepeat and rsGapsOf("s2") == Set() and bkt.pseq == 4
+    and held("s2", ent(3).uid) and held("s2", ent(4).uid)
+  run rsOwedCopyToldOrder = rsOwedCopy.expect(rsBothCopied and rsNoGaps)
+  run rsOwedCopyUnseenOrder = rsOwedCopy.expect(rsUnseenAt(4))
+
+
+
+
+  action rsOwedBelowCopy: bool =
+    rsBehindPlaced.then(rsOldInPass("r1")).then(writeRow("r1", "s2")).then(r2Takes).then(tick(MIN))
+      .then(ownerReads("r2", "s1")).then(ownerSends("r2", "s2")).then(ownerWrites("r2")).then(rsNextOwnerEnds)
+  run rsOwedBelowCopyToldOrder = rsOwedBelowCopy.expect(rsPassTold)
+  run rsOwedBelowCopyUnseenOrder = rsOwedBelowCopy.expect(rsUnseenAt(4))
+
+
+
+  action ownerPassEnds(r: str, s: str): bool = if (nodes.get(r).pend.get(s).st != "idle") unchangedAll
+    else ownerReads(r, s).then(if (nodes.get(r).sc.get(s) - 1 > bkt.marks.get(s)) rsMarkMoves(r, s) else unchangedAll)
+  action rsOwedFull: bool =
+    rsBehindPlaced.then(rsOldInPass("r1")).then(writeRow("r1", "s2")).then(rewrite("s1")).then(r2Takes)
+      .then(tick(MIN)).then(fill).then(ownerReads("r2", "s1")).then(ownerSends("r2", "s2")).then(storeFrom("r2"))
+      .then(ownerPassEnds("r2", "s2")).then(ownerWrites("r2")).then(secondTakeover).then(room)
+      .then(ownerReadsBoth("r1")).then(ownerWrites("r1"))
+  run rsOwedFullToldOrder =
+    rsOwedFull.expect(rsNoStop and GapEntryCaused and GapOnce and NoRepeat and rsOneGapAt("s2", 3) and bkt.pseq == 5)
+  run rsOwedFullUnseenOrder = rsOwedFull.expect(rsUnseenAt(5))
+
+
+  action rsTellsTo(r: str, s: str, upTo: int): bool =
+    val me = nodes.get(r)
+    val n = me.key.get(s).num
+    val gi = {
+      logId: 0, seq: 0, uid: 0, gapLog: log.id, gapFrom: me.sc.get(s), gapTo: upTo, topic: "",
+      reason: "list_chain_broken", forLog: 0, forUid: 0,
+    }
+    all {
+      active(me), me.role == "owner", me.pend.get(s).st == "idle",
+      nodes' = nodes.set(r, { ...me, pend: me.pend.set(s, {
+        st: "out", wid: env.wid + 1, items: [gi], cond: n, prev: n, gen: me.lst.get(s).gen, cend: me.end, named: 0,
+        since: -1, mfl: me.mseen,
+      }) }),
+      wire' = wire.union(Set({
+        wid: env.wid + 1, rep: r, conn: me.conn, sess: s, gen: me.lst.get(s).gen, items: [gi], cond: n, prev: n,
+        sentAt: -1, stage: "client",
+      })),
+      env' = { ...env, wid: env.wid + 1 },
+      log' = log, mbox' = mbox, bkt' = bkt, ghost' = ghost, keepRest,
+    }
+  action rsNumberFromGap: bool =
+    rsListsPassed("cutTwice").then(rsFallsBehind("r1", "s2")).then(publish("B")).then(publish("B"))
+      .then(rsTellsTo("r1", "s2", 4)).then(pushFrom("r1")).then(storeFrom("r1")).then(writeRow("r1", "s2"))
+      .then(tick(1)).then(logCut(2)).then(publish("B")).then(publish("B")).then(rsCopy("s1")).then(rsCopy("s1"))
+      .then(wk("r1")).then(r2Takes).then(tick(MIN)).then(ownerReadsBoth("r2")).then(ownerWrites("r2"))
+  run rsGapNumberToldOrder =
+    rsNumberFromGap.expect(rsNoStop and NoRepeat and bkt.pseq == 4 and rsGapsOf("s2").map(c => c.gapTo) == Set(3, 4))
+  run rsGapNumberCopiedOrder = rsNumberFromGap.expect(rsBothCopied)
+  run rsGapNumberUnseenOrder = rsNumberFromGap.expect(rsUnseenAt(4))
+
+
+  action rsTwoDays: bool =
+    rsListsPassed("cutTwice").then(rsFallsBehind("r1", "s2")).then(tick(48 * HOUR)).then(r1Again).then(publish("B"))
+      .then(rsCopy("s1")).then(wk("r1"))
+  run rsTwoDaysStartOrder = rsTwoDays.expect(rsNoStop and rsNoGaps and bkt.pseq == 3 and bkt.look._1 == 3)
+  run rsTwoDaysWaitsOrder = rsTwoDays.expect(rsNoStop and rsNoGaps and bkt.pseq == 3 and bkt.look._1 == 2)
+
+
+
+
+
+  action rsLateLanded: bool =
+    rsBehindPlaced.then(rsReadsOld("r1", "s2")).then(ownerSends("r1", "s2")).then(r2Takes).then(tick(MIN))
+      .then(ownerReads("r2", "s1")).then(ownerWrites("r2")).then(storeFrom("r1"))
+  action rsLateLands: bool = rsLateLanded.then(rsNextOwnerEnds)
+  run rsLateLandsToldOrder = rsLateLands.expect(rsPassTold)
+  run rsLateLandsUnseenOrder = rsLateLands.expect(rsUnseenAt(4))
+
+
+  action thirdTakeover: bool =
+    pause("r1").then(resume("r2")).then(tick(LIFE)).then(reconnect("r2")).then(readIds("r2")).then(takeover("r2"))
+  action rsShortCut: bool =
+    rsLateLanded.then(secondTakeover).then(rowOr("r1", "s2")).then(mOr("r1")).then(ownerSends("r1", "s2"))
+      .then(thirdTakeover).then(ownerReadsBoth("r2")).then(ownerWrites("r2"))
+  run rsShortCutToldOrder = rsShortCut.expect(rsPassTold)
+  run rsShortCutUnseenOrder = rsShortCut.expect(rsUnseenAt(4))
+
+
+  action rsLaterPass: bool =
+    rsBehindPlaced.then(rsReadsOld("r1", "s2")).then(ownerSends("r1", "s2")).then(r2Takes).then(fill)
+      .then(ownerSends("r2", "s2")).then(storeFrom("r2")).then(tick(1)).then(room).then(storeFrom("r1"))
+      .then(followTail("r2")).then(resend("r2", "s2")).then(ownerReadsBoth("r2")).then(tick(MIN))
+      .then(ownerWrites("r2"))
+  run rsLaterPassToldOrder = rsLaterPass.expect(rsPassTold)
+  run rsLaterPassUnseenOrder = rsLaterPass.expect(rsUnseenAt(4))
+
+
+  action rsFloor: bool =
+    rsOldListLost.then(publish("B")).then(rsReadsOld("r1", "s2")).then(ownerSends("r1", "s2")).then(r2Takes)
+      .then(ownerSends("r2", "s2")).then(storeFrom("r1")).then(storeFrom("r2")).then(check("r2", "s2"))
+      .then(ownerReadsBoth("r2")).then(ownerWrites("r2"))
+  run rsFloorToldOrder = rsFloor.expect(rsPassTold)
+  run rsFloorUnseenOrder = rsFloor.expect(rsUnseenAt(4))
+
+
+  action rsWalkPastGap: bool =
+    rsBehindPlaced.then(rsOldInPass("r1")).then(writeRow("r1", "s2")).then(r2Takes).then(rsHandled("r2", "s2"))
+      .then(writeRow("r2", "s2")).then(rsMarkMoves("r2", "s2")).then(tick(MIN)).then(ownerReads("r2", "s1"))
+      .then(ownerWrites("r2")).then(rsNextOwnerEnds)
+  run rsWalkPastGapToldOrder = rsWalkPastGap.expect(rsPassTold)
+  run rsWalkPastGapNeedlessOrder = rsWalkPastGap.expect(not(GapEntryCaused) and rsGapsOf("s2").size() == 2)
+
+
+  action rsSignLate: bool =
+    rsListsPassed("cutTwice").then(publish("B")).then(ownerSends("r1", "s1")).then(r2Takes).then(logCut(2))
+      .then(publish("B")).then(publish("B")).then(rsAgainOr("r2")).then(rsHandled("r2", "s2"))
+      .then(rsHandled("r2", "s2")).then(logCut(3)).then(rsLookAgain("r2")).then(storeFrom("r1")).then(followTail("r2"))
+  run rsSignLateNotedOrder = rsSignLate.expect(bkt.sign and bkt.note == utime(3) and PlaceReadLossTold)
+  run rsSignLateUnnotedOrder = rsSignLate.expect(bkt.sign and bkt.note == utime(5) and not(PlaceReadLossTold))
+
+
+
+
+
+
+  action rsLimitPlaced: bool =
+    rsListsPassed("restoredCases").then(rsNextForBoth("B")).then(rsNextForBoth("B")).then(wk("r1"))
+      .then(rsComesBack(3)).then(logCut(2)).then(publish("B")).then(r1Again).then(rsLooksStale("r1"))
+      .then(writePlace("r1"))
+  action rsLimitStart: bool = rsLimitPlaced.then(tick(MIN)).then(wk("r1"))
+  run rsLimitStartSignedOrder = rsLimitStart.expect(rsStartSigned(3) and log.id == 2)
+  run rsLimitStartUnseenOrder = rsLimitStart.expect(rsUnseenAt(3) and log.id == 2)
+
+  action rsLimitStartNext: bool =
+    rsLimitPlaced.then(reconnect("r2")).then(readIds("r2")).then(r2Takes).then(ownerReadsBoth("r2"))
+      .then(ownerWrites("r2"))
+  run rsLimitStartNextSignedOrder = rsLimitStartNext.expect(rsStartSigned(3) and log.id == 2)
+  run rsLimitStartNextUnseenOrder = rsLimitStartNext.expect(rsUnseenAt(3) and log.id == 2)
+
+
+
+  action rsSlowRecovery: bool =
+    rsListsPassed("restoredCases").then(rsNextForBoth("B")).then(wk("r1")).then(logCut(2)).then(publish("B"))
+      .then(publish("B")).then(rsLogRecovers(4, 4)).then(rsConfirmLog).then(tick(MIN)).then(r1Again).then(wk("r1"))
+      .then(ownerReadsBoth("r1")).then(ownerWrites("r1"))
+  run rsSlowRecoverySignedOrder =
+    rsSlowRecovery.expect(bkt.sign and log.id == 2 and bkt.plog == 2 and bkt.pseq == 3 and bkt.note == utime(3))
+  run rsSlowRecoveryUnseenOrder = rsSlowRecovery.expect(rsUnseenAt(4) and log.id == 2)
+
+
+  action rsSecondRead: bool =
+    rsPassByOld(false).then(rsReadsOld("r2", "s1")).then(rsReadsOld("r2", "s2")).then(ownerReadsBoth("r2"))
+      .then(tick(MIN)).then(ownerWrites("r2")).then(ownerReadsBoth("r2")).then(ownerWrites("r2"))
+  run rsSecondReadToldOrder = rsSecondRead.expect(rsPassTold)
+  run rsSecondReadStopOrder = rsSecondRead.expect(rsStartSigned(4))
+
+
+  action rsStartGone: bool =
+    rsListsPassed("cutTwice").then(rewrite("s1")).then(rsPass("s1")).then(rsPass("s2")).then(wk("r1")).then(logCut(2))
+      .then(publish("B")).then(publish("B")).then(rsCopy("s1")).then(rsCopy("s2")).then(rsLooksStale("r1"))
+      .then(rowOr("r1", "s1")).then(rowOr("r1", "s2")).then(writePlace("r1")).then(r2Takes)
+  run rsStartGoneSignedOrder = rsStartGone.expect(rsStartSigned(4))
+  run rsStartGoneLaterOrder =
+    rsStartGone.expect(not(bkt.sign)).then(ownerWrites("r2")).expect(rsStartSigned(4))
 
 
 
@@ -1637,6 +1869,9 @@ module wayALossNearValue {
     },
     script' = script + 1, start' = start,
   }
+
+
+  val LostKeyNewOrOpen: bool = rsLimitLost(false) or (LostKeyNew and RestoredLossNotPassed)
 
   val staleKeySeen: bool = script > valueScriptEnd and rs.limit._1 == log.id and rs.limit._2 > 2
 
