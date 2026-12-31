@@ -2818,6 +2818,9 @@ func (r *outbox) controllerNotice(ctx context.Context, row record.OutboxRow, pay
 				return fmt.Errorf("record the controller notice for %s before its publish: %w", row.Issue, err)
 			}
 			taken, err = r.sendPublication(ctx, row, topic, first, sent, false, []claim.Role{claim.RoleController})
+			if err == nil && payload.Kind == record.ArchitectEscalationNotice {
+				_, err = r.notices.Publish(ctx, topic, first.Message, sent, first.DedupeKey+"/retry")
+			}
 		}
 	}
 	if outcome, over := unreadEnd(taken, err); over {
