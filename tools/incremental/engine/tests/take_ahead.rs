@@ -7,8 +7,10 @@ mod common;
 
 use common::*;
 use incremental::drive::End;
-use incremental::message::{Complete, Why};
+use incremental::engine::Heard;
+use incremental::message::{Complete, Ended, Why};
 use incremental::world::files_read;
+use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::sync::Mutex;
@@ -45,10 +47,28 @@ fn scratch_files(scratch: &Scratch) -> Vec<String> {
     names.map(|entry| entry.file_name().to_string_lossy().into_owned()).collect()
 }
 
-/// The words of a unit's failure, with the scratch directory's path left out.
-fn failure(scratch: &Scratch, end: &End) -> String {
-    let End::Failed(_, word) = end else { panic!("it did not fail: {end:?}") };
+/// The words of a failure, with the scratch directory's path left out.
+fn words(scratch: &Scratch, word: &str) -> String {
     word.replace(&scratch.path("").display().to_string(), "<root>/")
+}
+
+/// Starts the three at once, so that all of them ended by the time the engine hears the first, and hears them to the end:
+/// how each ended, with its words, and how often each of the three files was read by the time the first end was heard.
+fn at_once(scratch: &Scratch, plugin: &mut Closures) -> (BTreeMap<String, (Ended, Option<String>)>, Vec<usize>) {
+    let mut engine = scratch.engine(plugin);
+    engine.hold(&[unit("a"), unit("b"), unit("c")]).unwrap();
+    let all = ["a", "b", "c"].map(|name| (name.to_owned(), Why::NoRecord));
+    engine.start(all.into()).unwrap();
+    let mut ends = BTreeMap::new();
+    let mut first = None;
+    while let Some(heard) = engine.event(None).unwrap() {
+        first.get_or_insert_with(|| of_these(scratch, &["a.bin", "b.bin", "c.bin"]));
+        if let Heard::Ended { unit, ended, word } = heard {
+            ends.insert(unit, (ended, word));
+        }
+    }
+    engine.close().unwrap();
+    (ends, first.unwrap_or_default())
 }
 
 #[test]
@@ -57,11 +77,13 @@ fn a_file_that_can_not_be_read_fails_its_own_unit_alone_in_todays_words() {
     let scratch = Scratch::new();
     let mut plugin = three(&scratch, true);
     of_these(&scratch, &["a.bin", "b.bin", "c.bin"]);
-    let ends = scratch.drive(&mut plugin);
+    let (ends, first) = at_once(&scratch, &mut plugin);
+    assert_eq!(first.get(2), Some(&1), "the control: c.bin was not read ahead, with a's file, when a's end was heard");
     assert!(fs::read(scratch.path("b.bin")).is_err(), "the control: b.bin can be read, so nothing here can fail");
-    let reads = of_these(&scratch, &["a.bin", "b.bin", "c.bin"]);
-    assert!(matches!(ends["a"], End::Ran(Why::NoRecord, _)), "{ends:?}");
-    assert!(matches!(ends["c"], End::Ran(Why::NoRecord, _)), "{ends:?}");
+    let after = of_these(&scratch, &["a.bin", "b.bin", "c.bin"]);
+    let reads: Vec<usize> = first.iter().zip(&after).map(|(first, after)| first + after).collect();
+    assert_eq!((&ends["a"].0, &ends["c"].0), (&Ended::Done, &Ended::Done), "{ends:?}");
+    assert_eq!(ends["b"].0, Ended::Failed, "{ends:?}");
     assert_eq!(scratch_files(&scratch), Vec::<String>::new(), "a copy was left in scratch/");
     // Today's words: the same unit alone, whose file is read at its keep.
     let alone = Scratch::new();
@@ -74,7 +96,8 @@ fn a_file_that_can_not_be_read_fails_its_own_unit_alone_in_todays_words() {
     let mut one = Closures::new(vec![unit("b")], |_, asked| yes(asked), run);
     of_these(&alone, &["b.bin"]);
     let today = alone.drive(&mut one);
-    assert_eq!(failure(&scratch, &ends["b"]), failure(&alone, &today["b"]));
+    let End::Failed(_, today_word) = &today["b"] else { panic!("it did not fail alone: {today:?}") };
+    assert_eq!(words(&scratch, ends["b"].1.as_deref().unwrap_or_default()), words(&alone, today_word));
     // b.bin's second look is that of the failure's words, which name the part that can't be read.
     assert_eq!(reads, [1, of_these(&alone, &["b.bin"])[0], 1], "a file was read more often than at its keep alone");
     let again = scratch.drive(&mut plugin);
