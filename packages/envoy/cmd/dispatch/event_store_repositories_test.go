@@ -197,16 +197,16 @@ func TestLegionReaderReadsNoGitHubOrCIRowOfAPrivateProjectsRepository(t *testing
 	}
 	worker := func() *telemetry.Snapshot {
 		t.Helper()
-		stored := telemetry.Run(ctx, telemetry.Config{URL: eventStore.URL, Schema: telemetrytest.Schema}, telemetry.Unlocked, projectVisibilities(database.Pool), clock.Real(), time.Hour)
-		if stored == nil {
-			t.Fatal("a worker's boot stored no snapshot")
+		cfg := telemetry.Config{URL: eventStore.URL, Schema: telemetrytest.Schema}
+		if !telemetry.Run(ctx, cfg, telemetry.Unlocked, clock.Real(), time.Hour) {
+			t.Fatal("a worker's boot did not end its migrations")
 		}
-		return stored
+		return telemetry.NewSnapshot(cfg)
 	}
 	pass := func(of string, stored *telemetry.Snapshot, want int) {
 		t.Helper()
 		eventStore.AwaitLaterVisibilityWrite(t)
-		if changed, err := stored.Update(ctx, currentProjectVisibilities(database.Pool)); err != nil || changed != want {
+		if changed, err := stored.Update(ctx, projectVisibilities(database.Pool), true); err != nil || changed != want {
 			t.Errorf("%s stored %d projects, %v; want %d", of, changed, err, want)
 		}
 	}
@@ -286,7 +286,7 @@ func TestLegionReaderReadsNoRowOfARepositoryAPrivateProjectNamesAfterBoot(t *tes
 		"DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD": telemetrytest.Schema.Password,
 	}})
 	process.waitHealthy(t)
-	process.awaitLoggedLine(t, logLine(telemetry.SnapshotLine))
+	process.awaitLoggedLine(t, logLine(eventStoreProjectsBootLine))
 	if snapshot := eventStore.Query(t, telemetrytest.Admin, "SELECT count() FROM events.project_visibility WHERE is_snapshot = 1 AND project_key = '"+booted+"'"); snapshot == "0" {
 		t.Fatalf("the boot stored no snapshot row of %s, so the public views read no repository at all", booted)
 	}
@@ -435,8 +435,11 @@ func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testi
 		t.Fatalf("read the engine of the events database: %v", err)
 	}
 	onSilent("DROP DATABASE events SYNC")
-	if telemetry.Run(ctx, cfg, database.WithClickHouseMigrationKey, projectVisibilities(database.Pool), clock.Real(), time.Hour) == nil {
-		t.Fatal("the first worker's boot stored no snapshot")
+	if !telemetry.Run(ctx, cfg, database.WithClickHouseMigrationKey, clock.Real(), time.Hour) {
+		t.Fatal("the first worker's boot did not end its migrations")
+	}
+	if stored, err := telemetry.NewSnapshot(cfg).Update(ctx, projectVisibilities(database.Pool), true); err != nil || stored == 0 {
+		t.Fatalf("the first worker's pass stored %d projects, %v; want its snapshot", stored, err)
 	}
 	onSilent("CREATE DATABASE events ENGINE = " + strings.TrimSpace(engine))
 	eventStore.GrantReaders(t)
@@ -464,6 +467,18 @@ func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testi
 	defer worker.Wait()
 	defer stop()
 	worker.Go(func() { runEventStore(running, cfg, database, wake) })
+	waiting := func() string {
+		t.Helper()
+		answer, err := eventStore.Client(telemetrytest.Admin).Query(ctx, "SELECT count() FROM system.processes WHERE query LIKE 'CREATE TABLE IF NOT EXISTS events.legion_schema_versions%' FORMAT TabSeparatedRaw")
+		if err != nil {
+			t.Fatalf("read the running statements: %v", err)
+		}
+		return strings.TrimSpace(answer)
+	}
+	testwait.Until(t, "the migrations' first statement to wait for the silent replica", func() (string, bool) {
+		statements := waiting()
+		return statements, statements == "1"
+	})
 	change("name the repository", `update projects set default_repo = $2 where key = $1`, private, added)
 	wake <- struct{}{}
 	namedAt, got := time.Now(), ""
@@ -476,5 +491,9 @@ func TestARepositoryNamedWhileAReplicaIsSilentIsHiddenFromPublicReaders(t *testi
 	}); !hidden {
 		t.Fatalf("%s after the private project %s named %s with a replica silent, legion_reader still reads rows of %s in events.%s", repositoryNamedAfterBootHiddenWithin, private, added, got, view)
 	}
-	t.Logf("%s after the private project %s named %s with a replica silent, legion_reader reads no row of it", time.Since(namedAt).Round(100*time.Millisecond), private, added)
+	took := time.Since(namedAt).Round(100 * time.Millisecond)
+	if statements := waiting(); statements != "1" {
+		t.Fatalf("%s migration statements wait for the silent replica once legion_reader reads no row of %s, want 1: the repository may have reached the store after the migrations", statements, added)
+	}
+	t.Logf("%s after the private project %s named %s with a replica silent, legion_reader reads no row of it", took, private, added)
 }
