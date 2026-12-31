@@ -88,7 +88,7 @@ func (r *recorder) Request(_ string, item contracts.Envelope, _ envoybustest.Req
 
 // PublishStoredAsync takes a role route kept on the role's kept lane, recording the envelope,
 // whose topic is still the role's.
-func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ string) <-chan error {
+func (r *recorder) PublishStoredAsync(_ string, item contracts.Envelope, _ string, _ *envoybustest.KeptCopyIdentity) <-chan error {
 	return r.PublishAsync(item)
 }
 

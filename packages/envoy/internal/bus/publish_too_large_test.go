@@ -110,7 +110,7 @@ func TestASendLeavesRoomForTheReplyOfTheOutboxsInboxPrefix(t *testing.T) {
 		return items
 	}
 	at := batch("at", batchBound)
-	msg, err := batchMessage(at[0])
+	msg, err := client.batchMessage(at[0])
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -227,7 +227,7 @@ func TestAWindowSendTakesEverySubjectTheServerTakesUpToMainsBound(t *testing.T) 
 		t.Fatal(err)
 	}
 	other := strings.Repeat("o", len(StoredMsgID(item)))
-	future, err := js.PublishMsgAsync(&nats.Msg{Subject: item.Topic, Data: data, Header: windowHeader(other)})
+	future, err := js.PublishMsgAsync(&nats.Msg{Subject: item.Topic, Data: data, Header: withMsgID(windowHeader(), physicalMessageID(other))})
 	if err != nil {
 		t.Fatalf("the raw publish of the window's message at 4032 bytes: %v", err)
 	}
@@ -252,10 +252,10 @@ type sizeRig struct {
 	maxPayload int
 }
 
-func newSizeRig(t *testing.T) sizeRig {
+func newSizeRig(t *testing.T, options ...ConnectOption) sizeRig {
 	t.Helper()
 	url := testnats.URL(t)
-	client, err := ConnectOwningStream([]string{url})
+	client, err := ConnectOwningStream([]string{url}, options...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -308,7 +308,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 	t.Parallel()
 	rig := newSizeRig(t)
 	const topic = "notifications.team.too-large"
-	header := MessageBytes(&nats.Msg{Header: msgIDHeader(StoredMsgID(sizeEnvelope(topic, "")))})
+	header := MessageBytes(&nats.Msg{Header: msgIDHeader(physicalMessageID(StoredMsgID(sizeEnvelope(topic, ""))))})
 	if header == 0 {
 		t.Fatal("UNKNOWN: the envelope earns no message id, so its publish carries no header to count")
 	}
@@ -358,7 +358,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 			item.DedupeKey = "dispatch-size-" + strings.Repeat("k", 300)
 			return item
 		}
-		header := MessageBytes(&nats.Msg{Header: msgIDHeader(StoredMsgID(long("")))})
+		header := MessageBytes(&nats.Msg{Header: msgIDHeader(physicalMessageID(StoredMsgID(long(""))))})
 		if header <= reserved {
 			t.Fatalf("UNKNOWN: the message id header takes %d bytes and the relay's headers %d: the row wants the message id the larger reserve", header, reserved)
 		}
@@ -396,7 +396,7 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 			if prefix, suffix := key+"#", ":"+topic; !strings.HasPrefix(msgID, prefix) || !strings.HasSuffix(msgID, suffix) || len(msgID) != len(prefix)+64+len(suffix) {
 				t.Fatalf("the outbox envelope is stored under %q, want %s, a 64-digit digest of its content and %s", msgID, prefix, suffix)
 			}
-			header := MessageBytes(&nats.Msg{Header: msgIDHeader(msgID)})
+			header := MessageBytes(&nats.Msg{Header: msgIDHeader(physicalMessageID(msgID))})
 			if (header > reserved) != row.headerBounds {
 				t.Fatalf("UNKNOWN: under %q the message id header takes %d bytes and the relay's headers %d: the row wants the message id the larger reserve: %v", key, header, reserved, row.headerBounds)
 			}
@@ -429,8 +429,8 @@ func TestTooLargeToPublishRefusesWhatThePublishWouldWithoutSendingIt(t *testing.
 		if contracts.DedupeKeyNamesTheUpstreamEvent(minted("p")) {
 			t.Fatalf("UNKNOWN: the envelope %+v names its event, so its id is already the dedupe key's", minted("p"))
 		}
-		byKey := MessageBytes(&nats.Msg{Header: msgIDHeader(KeyedMsgID(minted("p"), topic))})
-		byEvent := MessageBytes(&nats.Msg{Header: msgIDHeader(StoredMsgID(minted("p")))})
+		byKey := MessageBytes(&nats.Msg{Header: msgIDHeader(physicalMessageID(KeyedMsgID(minted("p"), topic)))})
+		byEvent := MessageBytes(&nats.Msg{Header: msgIDHeader(physicalMessageID(StoredMsgID(minted("p"))))})
 		if byKey <= reserved || byEvent >= byKey {
 			t.Fatalf("UNKNOWN: the by-key header takes %d bytes, the event-id header %d and the relay's headers %d: the row wants the by-key header the larger reserve", byKey, byEvent, reserved)
 		}
@@ -596,7 +596,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		control    func(error) bool
 		pinned     func() bool
 	}{
-		{"a stored publish", "its context ended", stored, msgIDHeader(storedID), func(payload string) error {
+		{"a stored publish", "its context ended", stored, msgIDHeader(physicalMessageID(storedID)), func(payload string) error {
 			_, err := rig.client.PublishAckWithin(ended, sizeEnvelope(stored, payload))
 			return err
 		}, refusedFor(context.Canceled), nil},
@@ -607,18 +607,18 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 			_, err := rig.client.PublishCursorAt(ended, stored+"-cursor", []byte(data), 0)
 			return err
 		}, refusedFor(context.Canceled), nil},
-		{"a role forward", "its window of no time", core, msgIDHeader(forwardID), func(payload string) error {
+		{"a role forward", "its window of no time", core, msgIDHeader(physicalMessageID(forwardID)), func(payload string) error {
 			forward, err := rig.client.StartRequestStoredTo(holder, sizeEnvelope(core, payload), forwardID, 0, Keep{})
 			if err == nil {
 				_, err = forward.Wait()
 			}
 			return err
 		}, refusedFor(ErrWindowEndedBeforePublish), nil},
-		{"a publish window's send", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
+		{"a publish window's send", "its deadline live", stored, withMsgID(windowHeader(), physicalMessageID(storedID)), func(payload string) error {
 			lastWindow = freshWindow()
-			return <-lastWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID)
+			return <-lastWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID, nil)
 		}, sent, pinned},
-		{"a publish window's batch refusal", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
+		{"a publish window's batch refusal", "its deadline live", stored, withMsgID(windowHeader(), physicalMessageID(storedID)), func(payload string) error {
 			lastWindow = freshWindow()
 			item := sizeEnvelope(stored, payload)
 			refusals, refused := lastWindow.BatchRefusals([]contracts.Envelope{item})
@@ -630,7 +630,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 			}
 			return <-lastWindow.PublishAsync(item)
 		}, sent, nil},
-		{"a publish window's batch", "its deadline live", stored, windowHeader(storedID), func(payload string) error {
+		{"a publish window's batch", "its deadline live", stored, withMsgID(windowHeader(), physicalMessageID(storedID)), func(payload string) error {
 			lastWindow = freshWindow()
 			items := []contracts.Envelope{sizeEnvelope(stored, payload), sizeEnvelope(stored, "control")}
 			outcome := <-lastWindow.PublishBatchAsync(context.Background(), items).Outcome
@@ -643,7 +643,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 			}
 			return outcome.Err
 		}, sent, pinned},
-		{"a publish window's request", "its deadline live", core, windowHeader(forwardID), func(payload string) error {
+		{"a publish window's request", "its deadline live", core, withMsgID(windowHeader(), physicalMessageID(forwardID)), func(payload string) error {
 			lastWindow = freshWindow()
 			return <-lastWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID})
 		}, sent, pinned},
@@ -694,7 +694,7 @@ func TestEverySendRefusesAMessagePastTheMaxPayloadBeforeItWaitsOrReadsItsContext
 		send func(payload string) error
 	}{
 		{"a publish window's send", func(payload string) error {
-			return <-spentWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID)
+			return <-spentWindow.PublishStoredAsync(stored, sizeEnvelope(stored, payload), storedID, nil)
 		}},
 		{"a publish window's request", func(payload string) error {
 			return <-spentWindow.Request(holder, sizeEnvelope(core, payload), RequestOptions{MsgID: forwardID})
@@ -713,7 +713,7 @@ func TestARefusalNatsGoMakesIsTheSameErrTooLargeHeadersIncluded(t *testing.T) {
 	const topic = contracts.RoleTopicPrefix + "unread"
 	holder := contracts.LegacyAgentSubject("ses_size_unread")
 	msgID := ForwardMsgID("dispatch-size", holder)
-	header := MessageBytes(&nats.Msg{Header: msgIDHeader(msgID)})
+	header := MessageBytes(&nats.Msg{Header: msgIDHeader(physicalMessageID(msgID))})
 	item := sizeEnvelope(topic, sizedPayload(t, topic, rig.maxPayload+1-header))
 	says := sizeText(rig.maxPayload+1, rig.maxPayload)
 
@@ -721,7 +721,7 @@ func TestARefusalNatsGoMakesIsTheSameErrTooLargeHeadersIncluded(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode the forward: %v", err)
 	}
-	msg := &nats.Msg{Subject: holder, Data: data, Header: msgIDHeader(msgID)}
+	msg := &nats.Msg{Subject: holder, Data: data, Header: msgIDHeader(physicalMessageID(msgID))}
 	refusal := rig.client.Conn.PublishMsg(msg)
 	if !errors.Is(refusal, nats.ErrMaxPayload) {
 		t.Fatalf("nats.go's refusal = %v, want ErrMaxPayload", refusal)
@@ -762,7 +762,19 @@ func TestAClientThatHasNotConnectedRefusesNoMessageForItsSize(t *testing.T) {
 
 func TestAPublishersCopyForASessionLeavesRoomForLaterHeaders(t *testing.T) {
 	t.Parallel()
-	rig := newSizeRig(t)
+	t.Run("without a message-id key", func(t *testing.T) {
+		t.Parallel()
+		testAPublishersCopyLeavesRoomForLaterHeaders(t, func(id string) physicalMessageID { return physicalMessageID(id) })
+	})
+	t.Run("with a message-id key", func(t *testing.T) {
+		t.Parallel()
+		testAPublishersCopyLeavesRoomForLaterHeaders(t, func(string) physicalMessageID { return physicalMessageID(storageIDPrefix + strings.Repeat("a", 64)) },
+			WithEnvironment(messageIDKeyTestLookup(messageIDKeyTestFile(t, messageIDKeyTestHex))))
+	})
+}
+
+func testAPublishersCopyLeavesRoomForLaterHeaders(t *testing.T, storedID func(string) physicalMessageID, options ...ConnectOption) {
+	rig := newSizeRig(t, options...)
 	const sid, role = "ses_room", "room"
 	agent, kept := contracts.LegacyAgentSubject(sid), KeptRoleSubject(role)
 	form, err := native.DispatchAgentSubject("CORE", sid)
@@ -776,7 +788,7 @@ func TestAPublishersCopyForASessionLeavesRoomForLaterHeaders(t *testing.T) {
 	}
 	send := func(subject string) func(contracts.Envelope, string) error {
 		return func(item contracts.Envelope, id string) error {
-			return <-window().PublishStoredAsync(subject, item, id)
+			return <-window().PublishStoredAsync(subject, item, id, nil)
 		}
 	}
 	request := func(later bool) func(contracts.Envelope, string) error {
@@ -795,14 +807,31 @@ func TestAPublishersCopyForASessionLeavesRoomForLaterHeaders(t *testing.T) {
 		}
 		return outcome.Err
 	}
+	windowID := func(id string) nats.Header { return withMsgID(windowHeader(), storedID(id)) }
+	plainID := func(id string) nats.Header { return msgIDHeader(storedID(id)) }
+	keptID := func(id string) nats.Header {
+		header := windowID(id)
+		if rig.client.UsesKeyedMessageIDs() {
+			header.Set(keptIdentityHeader, "1 1 0 0")
+		}
+		return header
+	}
+	keep := func(item contracts.Envelope, id string) error {
+		var identity *KeptCopyIdentity
+		if rig.client.UsesKeyedMessageIDs() {
+			identity = &KeptCopyIdentity{Key: MsgIDKey(item).String(), Role: role, Attempt: 1}
+			id = identity.LogicalID()
+		}
+		return <-window().PublishStoredAsync(kept, item, id, identity)
+	}
 	batchHeader := func(topic string) func(string) nats.Header {
-		return func(string) nats.Header { return windowHeader(StoredMsgID(sizeEnvelope(topic, ""))) }
+		return func(string) nats.Header { return windowID(StoredMsgID(sizeEnvelope(topic, ""))) }
 	}
 	const epoch = "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
 	enrolled := listenerwire.DirectSend{MessageID: "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a", Attempt: 1}
 	enrolledHeader := func(id string) nats.Header {
 		return nats.Header{
-			nats.MsgIdHdr: {id}, FirstHandlingHeader: {epoch}, directSendAttemptHeader: {"1"},
+			nats.MsgIdHdr: {string(storedID(id))}, FirstHandlingHeader: {epoch}, directSendAttemptHeader: {"1"},
 			directSendMessageHeader: {enrolled.MessageID}, directSendEventHeader: {sizeEnvelope(agent, "").EventID},
 		}
 	}
@@ -812,15 +841,15 @@ func TestAPublishersCopyForASessionLeavesRoomForLaterHeaders(t *testing.T) {
 		header      func(string) nats.Header
 		send        func(item contracts.Envelope, id string) error
 	}{
-		{"a window's send on the agent subject", agent, native.OriginHeaderRoomBytes, windowHeader, send(agent)},
-		{"a window's send on Dispatch's own form", agent, native.OriginHeaderRoomBytes, windowHeader, send(form)},
-		{"a window's keep for a role", agent, native.OriginHeaderRoomBytes, windowHeader, send(kept)},
-		{"a window's request to a session", agent, native.OriginHeaderRoomBytes, windowHeader, request(false)},
-		{"control: a window's request with a copy that the stream holds already", agent, 0, windowHeader, request(true)},
-		{"control: a window's send on an owner's topic", agent, 0, windowHeader, send(owner)},
+		{"a window's send on the agent subject", agent, native.OriginHeaderRoomBytes, windowID, send(agent)},
+		{"a window's send on Dispatch's own form", agent, native.OriginHeaderRoomBytes, windowID, send(form)},
+		{"a window's keep for a role", contracts.RoleTopicPrefix + role, native.OriginHeaderRoomBytes, keptID, keep},
+		{"a window's request to a session", agent, native.OriginHeaderRoomBytes, windowID, request(false)},
+		{"control: a window's request with a copy that the stream holds already", agent, 0, windowID, request(true)},
+		{"control: a window's send on an owner's topic", agent, 0, windowID, send(owner)},
 		{"a fast batch's message on the agent subject", agent, native.OriginHeaderRoomBytes, batchHeader(agent), batch},
 		{"control: a fast batch's message on a topic", "notifications.team.room", 0, batchHeader("notifications.team.room"), batch},
-		{"one publish of a session's copy", agent, native.OriginHeaderRoomBytes, msgIDHeader, func(item contracts.Envelope, id string) error {
+		{"one publish of a session's copy", agent, native.OriginHeaderRoomBytes, plainID, func(item contracts.Envelope, id string) error {
 			_, err := rig.client.PublishSessionCopy(testnats.Context(t), form, item, id)
 			return err
 		}},
@@ -829,12 +858,12 @@ func TestAPublishersCopyForASessionLeavesRoomForLaterHeaders(t *testing.T) {
 			return err
 		}},
 		{"a route's publish with its keep's headers", agent, native.OriginHeaderRoomBytes, func(id string) nats.Header {
-			return nats.Header{nats.MsgIdHdr: {id}, KeptKeepForHeader: {time.Hour.String()}, KeptKeepKeyHeader: {msgID}}
+			return nats.Header{nats.MsgIdHdr: {string(storedID(id))}, KeptKeepForHeader: {time.Hour.String()}, KeptKeepKeyHeader: {msgID}}
 		}, func(item contracts.Envelope, id string) error {
 			_, err := rig.client.PublishAckAsKeptFor(testnats.Context(t), form, item, id, KeepFor(time.Hour, msgID))
 			return err
 		}},
-		{"the check of a copy whose first subject goes in the room", agent, native.OriginHeaderRoomBytes, msgIDHeader, func(item contracts.Envelope, id string) error {
+		{"the check of a copy whose first subject goes in the room", agent, native.OriginHeaderRoomBytes, plainID, func(item contracts.Envelope, id string) error {
 			return rig.client.FirstCopyTooLarge(item, id, ForwardKeep(agent, Keep{}))
 		}},
 	} {
