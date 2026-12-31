@@ -35,6 +35,7 @@ import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
 import { panelOf, pickNamed, rows } from "../../__tests__/list-picks";
 import { answerRequests } from "../../__tests__/network";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { answerIssuePatches } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, issuePatchRequest } from "../../api/client";
@@ -64,6 +65,8 @@ import { issuePriority } from "./issue-priority";
 import { RepoControl } from "./RepoControl";
 import { useIssueDueDate } from "./useIssueDueDate";
 import { useIssueFieldWrite } from "./useIssueFieldWrite";
+
+pressEachControlAtItsOwnPlace();
 
 function claimedPick(key: string | undefined) {
   return expect.objectContaining({ claimed: true, key, status: "refused" });
@@ -4434,7 +4437,7 @@ for (const response of [new Response(null, { status: 204 }), Response.json(null)
     const refusal = Promise.withResolvers<Response>();
     const patches: unknown[] = [];
     answerRequests(
-      http.patch(`/api/v1/issues/${issue.key}`, async ({ request }) => {
+      http.patch(`/api/v2/issues/${issue.key}`, async ({ request }) => {
         const body = (await request.json()) as UpdateIssueInput;
         patches.push(body);
         return body.priority === 0 ? response : refusal.promise;

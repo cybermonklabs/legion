@@ -1835,7 +1835,7 @@ test("a kept stopped write the store holds no request of is no kept write of the
   }
 });
 
-test("a kept write's Retry that Dispatch refuses leaves the store where the surface names `onKeptError`, and stays there refused where it names none", async () => {
+test("a kept write's Retry that Dispatch refuses for anything but a conflict leaves the store where the surface names `onKeptError`, and stays there refused where it names none", async () => {
   jest.useFakeTimers();
   const answerAsk = answerAskAnswers().mockImplementation(
     () => Promise.withResolvers<never>().promise
@@ -1892,6 +1892,42 @@ test("a kept write's Retry that Dispatch refuses leaves the store where the surf
     } finally {
       saying.unmount();
       leaving.unmount();
+      writes.clear();
+    }
+  } finally {
+    answerAsk.mockRestore();
+    realClock();
+  }
+});
+
+test("a kept write's Retry that Dispatch refuses for a conflict stays in the store, and the surface that names `onKeptError` is told", async () => {
+  jest.useFakeTimers();
+  const answerAsk = answerAskAnswers().mockImplementation(
+    () => Promise.withResolvers<never>().promise
+  );
+  const conflict = new ApiError(409, { code: "REVIEW_VERSION_MOVED", error: "read version 4" });
+  try {
+    const { client, writes } = await reloadedAnswers(["ask-1"]);
+    const told: Error[] = [];
+    const surface = renderHook(
+      () => useKeyedWrite({ ...ANSWER_OF_ASK_1, onKeptError: (error) => void told.push(error) }),
+      { wrapper: providerOf(client) }
+    );
+    try {
+      await waitFor(() => expect(surface.result.current.kept).toBeDefined());
+      const refused = Promise.withResolvers<never>();
+      answerAsk.mockImplementationOnce(() => refused.promise);
+      act(() => surface.result.current.kept?.retry());
+      await tick(0);
+      await act(async () => refused.reject(conflict));
+      await tick(0);
+      expect(told).toEqual([conflict]);
+      expect(writes.rows()).toMatchObject([
+        { claimed: false, refusal: conflict, status: "refused", subject: "answer:ask-1" },
+      ]);
+      expect(surface.result.current.kept).toBeUndefined();
+    } finally {
+      surface.unmount();
       writes.clear();
     }
   } finally {

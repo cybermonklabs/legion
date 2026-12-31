@@ -5,7 +5,9 @@ import type { SourceKind } from "./question-map-fixture";
 
 export const SOURCE_KINDS: readonly SourceKind[] = ["comment", "ask", "message"];
 
-export function questionMapOf(url: URL): { readonly id: string; readonly kind: string } | undefined {
+export function questionMapOf(
+  url: URL
+): { readonly id: string; readonly kind: string } | undefined {
   const path = apiPath(url.pathname);
   const { searchParams } = url;
   if (path === "references/questions") {

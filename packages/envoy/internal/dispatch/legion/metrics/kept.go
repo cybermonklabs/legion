@@ -61,9 +61,6 @@ func NewKept(budget int) *Kept {
 	return &Kept{budget: budget, issues: map[keptKey]*keptIssue{}, values: map[string]string{}}
 }
 
-func (k *Kept) Rows() int   { return k.rows }
-func (k *Kept) Issues() int { return len(k.issues) }
-
 func (k *Kept) Forget(project string, keys []string) {
 	for _, key := range keys {
 		if one := k.issues[keptKey{project, key}]; one != nil {
