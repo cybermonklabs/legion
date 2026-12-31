@@ -125,7 +125,8 @@ func (m *Machine) revive(ctx context.Context, request string, exempt, requested 
 		return m.clearRefused(request, err)
 	}
 	m.confirmWork(c.WorkAdvance)
-	m.rowState, m.claim.Over = bound.State, bound.Over
+	m.rowWritten(bound.State)
+	m.claim.Over = bound.Over
 	m.settleOwedWrite(ctx, "AdmitClaim")
 	m.recorded(ctx, nil)
 	if m.claim.Tree != bound.Tree {
@@ -223,6 +224,7 @@ func (m *Machine) relaunchRefused(ctx context.Context, kind WakeKind, relaunch f
 	}
 	if errors.Is(err, treelifecycle.ErrCleanupReserved) {
 		m.log.Warn("supervise: the tree's cleanup is reserved and the retired process is stopped; ending the claim's session for the tree's close", "error", err)
+		m.askEnd(daemonAsked("close", "the tree's cleanup is reserved"))
 		return errors.Join(err, m.ended(ctx, daemonEnd, stopOwed))
 	}
 	if !wait.OnlyRoutine(err) {

@@ -37,8 +37,8 @@ func (s *Service) refuseReplacedHistory(info websocket.StateAnswerInfo) (release
 		return nil, nil
 	}
 	var retired map[crdt.ClientID]struct{}
-	if instance := s.instanceOf(info.Doc); instance != nil {
-		retired = instance.retired
+	if clients := s.clientsOf(info.Doc); clients != nil {
+		retired = clients.retired
 	}
 	if !ofReplacedHistory(page, info.Doc.StateVector(), retired) {
 		return nil, nil

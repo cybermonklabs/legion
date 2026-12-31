@@ -57,9 +57,19 @@ type termsScore struct{ counts, text *float64 }
 
 func termsScores(t testing.TB, ctx context.Context, database *store.Store, probe string) map[string]termsScore {
 	t.Helper()
+	return termsScoresOf(t, ctx, database, probe, termsQuery)
+}
+
+func termsScoresOf(t testing.TB, ctx context.Context, database *store.Store, probe, query string) map[string]termsScore {
+	t.Helper()
+	return termsScoresWith(t, ctx, database, probe, core.SearchBM25TermsScoreForTest("c.kind", "c.id"), query)
+}
+
+func termsScoresWith(t testing.TB, ctx context.Context, database *store.Store, probe, terms, query string) map[string]termsScore {
+	t.Helper()
 	rows, err := database.Pool.Query(ctx, `with `+probe+`
-		select c.id, `+core.SearchBM25TermsScoreForTest("c.kind", "c.id")+`, `+core.SearchBM25TextScoreForTest(core.SearchBM25IndexForTest)+`
-		  from (select s.kind, s.id, s.ctid as item from search_items s where s.kind = 'comment') c`, termsQuery)
+		select c.id, `+terms+`, `+core.SearchBM25TextScoreForTest(core.SearchBM25IndexForTest)+`
+		  from (select s.kind, s.id, s.ctid as item from search_items s where s.kind = 'comment') c`, query)
 	if err != nil {
 		t.Fatalf("score the comments: %v", err)
 	}
@@ -151,6 +161,62 @@ func TestACandidateWithStoredTermsIsScoredFromThemAsFromItsText(t *testing.T) {
 		})
 }
 
+// A query whose words no indexed text holds, as `lq73_reindex_playbook.md` for a document named with
+// dashes, whose text starts with its name as written, scores 0 in every text, and pg_textsearch
+// then scores no probe text that an average length could be solved from. Each candidate with stored
+// word counts is still scored from them, 0 as from its text, so a title list of such candidates
+// parses none of their texts. A word that the probe solves no idf for still sends each candidate to
+// its text: `example.com/find?q=releases&x=1` leaves `/find?q=releases&x=1` unsolved, and a comment
+// that holds it scores from its text.
+//
+// Controls: the probe without its rule for a word that no indexed text holds scores no candidate
+// from counts; and a counts score that lets a word with no idf pass scores the comment that holds
+// the unsolved word from counts, without that word. The checks see each.
+func TestAQueryOfWordsNoTextHoldsScoresEachCandidateFromItsCounts(t *testing.T) {
+	t.Parallel()
+	w := newTermsWorld(t, "TERMNONE")
+	ctx := context.Background()
+	unsolved := w.Comment(t, "other.org/find?q=releases&x=1 "+bm25Padding(600))
+	apitest.DrainSearchItems(t, ctx, w.database)
+	const query, unsolvedQuery = "kestrel-lease-ledger.md", "example.com/find?q=releases&x=1"
+	requireZeroFromCounts := func(tb testing.TB, name string, scores map[string]termsScore) {
+		tb.Helper()
+		for _, id := range w.long {
+			score := scores[id]
+			if score.counts == nil || score.text == nil || *score.counts != 0 || *score.text != 0 {
+				tb.Errorf("%s: comment %s scores %v from counts and %v from its text, want 0 from each", name, id, score.counts, score.text)
+			}
+		}
+	}
+	requireFromText := func(tb testing.TB, name string, scores map[string]termsScore) {
+		tb.Helper()
+		if score := scores[unsolved]; score.counts != nil || score.text == nil || *score.text == 0 {
+			tb.Errorf("%s: comment %s scores %v from counts and %v from its text, want no counts score and a text score", name, unsolved, score.counts, score.text)
+		}
+	}
+	probe := core.SearchBM25ProbeForTest()
+	requireZeroFromCounts(t, "the probe", termsScoresOf(t, ctx, w.database, probe, query))
+	requireFromText(t, "the probe", termsScoresOf(t, ctx, w.database, probe, unsolvedQuery))
+	unruled := strings.Replace(strings.Replace(probe, "case when probe_token.s = 0 then 0 else coalesce(", "coalesce(", 1), ")) end as idf", ")) as idf", 1)
+	if strings.Contains(unruled, "probe_token.s = 0") || !strings.Contains(unruled, ")) as idf") {
+		t.Fatal("the probe holds no rule for a word no text holds that the control knows, so the control plants nothing")
+	}
+	unruledScores := termsScoresOf(t, ctx, w.database, unruled, query)
+	explaintest.RequireControlFails(t, "the probe without its rule for a word no text holds", "the control",
+		"a probe that scores such a query from counts from one that cannot", nil,
+		func(tb testing.TB) { requireZeroFromCounts(tb, "the control", unruledScores) })
+	terms := core.SearchBM25TermsScoreForTest("c.kind", "c.id")
+	lax := strings.Replace(terms, "probe_solved_all.idf is not null and (probe_solved_all.idf = 0 or probe_solved_all.avgdl is not null)",
+		"probe_solved_all.idf = 0 or probe_solved_all.idf is not null and probe_solved_all.avgdl is not null", 1)
+	if lax == terms {
+		t.Fatal("the counts score holds no test of the solved words that the control knows, so the control plants nothing")
+	}
+	laxScores := termsScoresWith(t, ctx, w.database, probe, lax, unsolvedQuery)
+	explaintest.RequireControlFails(t, "the counts score that lets a word with no idf pass", "the control",
+		"a counts score that stops at an unsolved word from one that leaves the word out", nil,
+		func(tb testing.TB) { requireFromText(tb, "the control", laxScores) })
+}
+
 // No candidate is scored from stored counts while the bm25 index scores texts under another
 // configuration than search_items_bm25_config names: here the function names `simple` and the fill
 // has counted every long text under it, current stamps and all, while the index was built under
@@ -201,11 +267,23 @@ func TestNoCandidateIsScoredFromTermsWhileTheIndexHoldsAnotherConfiguration(t *t
 // order moves.
 func TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T) {
 	t.Parallel()
+	theReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t, kindLists)
+}
+
+// TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithoutOnTheOneKeywordList holds the same with
+// DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithoutOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	theReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t, oneList)
+}
+
+func theReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
 	w := newTermsWorld(t, "TERMREAD")
 	ctx := context.Background()
 	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "releases embedding", Kinds: comments, Limit: core.SearchDefaultLimitForTest,
-		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, Lists: lists})
 	narrow := testserver.Bm25ReadOn(parameters, core.SearchBM25NarrowForTest)
 	loops := bm25TextReadLoops(t, testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", narrow, core.SearchBM25NarrowForTest, parameters))
 	withTerms := map[core.SearchBM25PathForTest][]string{}
@@ -216,6 +294,9 @@ func TestTheReadScoresFromStoredTermsAndReadsOnlyTheTextsWithout(t *testing.T) {
 		t.Fatalf("the narrow read answers %v and reads %v texts, want the seven comments and three texts", withTerms[core.SearchBM25NarrowForTest], loops)
 	}
 	noFallback := strings.Replace(narrow, ", "+core.SearchBM25TextScoreForTest(core.SearchBM25IndexForTest)+")", ")", 1)
+	if lists == oneList {
+		noFallback = strings.ReplaceAll(narrow, core.SearchKeywordListCountedForTest, "select null::text[], null::int[], null::int")
+	}
 	if noFallback == narrow {
 		t.Fatal("the narrow read names no text fallback after its counts score, so the control plants nothing")
 	}

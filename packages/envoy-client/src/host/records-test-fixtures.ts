@@ -120,6 +120,7 @@ export function observeSettlement(promise: Promise<unknown>) {
 type Operation = "read" | "findRow" | "confirmRow" | "append";
 export function deterministicStore(seed = true) {
   const raw: string[] = [];
+  const copied: HostRecord[] = [];
   const rows: {
     identity: HandledIdentity;
     row: RowReference;
@@ -150,12 +151,18 @@ export function deterministicStore(seed = true) {
       ? { kind: "absent" }
       : { kind: "found", value: row.row, seenAt: row.at };
   };
+  const listed = (requested: Binding): readonly (string | HostRecord)[] => [
+    ...copied.filter((record) => sameBinding(requested, record)),
+    ...raw,
+  ];
   const reader = (activeOnly: boolean) => ({
     async read(requested: Binding) {
       calls.push("read");
       if (!addressed(requested) || outage === "read")
         return { kind: "unavailable" as const, reason: "record store unavailable" };
-      return raw.length === 0 ? { kind: "absent" as const } : projectRecords(requested, raw);
+      return raw.length === 0
+        ? { kind: "absent" as const }
+        : projectRecords(requested, listed(requested));
     },
     findRow: (requested: Binding, identity: HandledIdentity) =>
       search(activeOnly, requested, identity, Infinity),
@@ -178,7 +185,7 @@ export function deterministicStore(seed = true) {
     if (!addressed(requested) || outage === "append")
       return { kind: "unavailable", reason: "record append not confirmed" };
     const encoded = records.map((record) => JSON.stringify(record));
-    const projected = projectRecords(requested, [...raw, ...encoded]);
+    const projected = projectRecords(requested, [...listed(requested), ...encoded]);
     if (projected.kind !== "found") return { kind: "unavailable", reason: "invalid record batch" };
     raw.push(...encoded);
     return { kind: "committed", receipt: RECEIPT };
@@ -198,7 +205,7 @@ export function deterministicStore(seed = true) {
     append,
     async appendIf(requested, records, may) {
       calls.push("read");
-      const view = projectRecords(requested, raw);
+      const view = projectRecords(requested, listed(requested));
       if (outage === "read" || view.kind !== "found")
         return { kind: "unavailable", reason: "record store unavailable" };
       return may(view.value) ? await append(requested, records) : { kind: "refused" };
@@ -220,6 +227,7 @@ export function deterministicStore(seed = true) {
     open,
     openUnconfirmed,
     raw,
+    copied,
     rows,
     calls,
     setOutage(operation?: Operation) {

@@ -20,6 +20,7 @@ _JJ_CASES = anchored([
     "TestDetectTakesTheInnermostCheckout",
     "TestJJAdapter",
     "TestJJMissingOriginTargetSaysToFetch",
+    "TestJJNoIdentityRemedyLeavesThePersonsOwnConfig",
 ])
 
 go_test(
