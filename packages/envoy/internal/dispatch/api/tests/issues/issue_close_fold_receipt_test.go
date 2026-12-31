@@ -271,7 +271,8 @@ func TestAReasonedCloseStopsAtTheTreeRootTheIssueReports(t *testing.T) {
 // TestAReasonedCloseStopsBeforeAnIssueOfAnotherTree: a child at work in one tree, which a person
 // moves under an issue of another tree whose parent holds that tree's architect, still reports its
 // first tree, so the other tree's architect may not cancel it. Once the daemon reports the child in
-// the other tree, the same request closes it.
+// the other tree, the same request closes it. An issue between a child and its tree's root that the
+// daemon reports in no tree does not stop the walk, so the root's architect cancels the child.
 func TestAReasonedCloseStopsBeforeAnIssueOfAnotherTree(t *testing.T) {
 	t.Parallel()
 	rig := testserver.ProvenSessionsRigOn(t, testserver.TestServerOptions{})
@@ -300,6 +301,17 @@ func TestAReasonedCloseStopsBeforeAnIssueOfAnotherTree(t *testing.T) {
 	response, _ = closeWithReason(t, rig, architect, child, reason)
 	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
 	read.RequireIssue(t, child, "done", under)
+
+	const rootArchitect = "ses-architect-of-a-tree-with-an-unobserved-parent"
+	root := newFoldParentAtTesting(t, rig, rootArchitect)
+	unobserved := rig.Issue(t, nil, root, "testing")
+	leaf := rig.Issue(t, nil, unobserved, "in_progress")
+	for _, key := range []string{root, leaf} {
+		apitest.SeedLegionObservation(t, rig.Database, apitest.BrokerTestProject, key, legion.FieldTree, fmt.Sprintf("%q", root), time.Now())
+	}
+	response, _ = closeWithReason(t, rig, rig.ProvenSession(t, rootArchitect), leaf, reason)
+	testserver.WantClosed(t, response, core.CloseOutcomeClosedForTest)
+	read.RequireIssue(t, leaf, "done", unobserved)
 }
 
 // TestAReasonedCloseByTheTreeArchitectWaitsForEachDirectChild: the nearest tree architect's

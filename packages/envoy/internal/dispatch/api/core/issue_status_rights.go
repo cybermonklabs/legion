@@ -139,7 +139,7 @@ var treeArchitectCloseSQL = `with recursive ` + issueChainSQL(`
 	select min(depth) as depth from reported where tree = key
 ), other_tree as (
 	select min(a.depth) as depth from reported a, reported own
-	where own.depth = 0 and own.tree is not null and a.depth >= 1 and a.tree is distinct from own.tree
+	where own.depth = 0 and own.tree is not null and a.depth >= 1 and a.tree is not null and a.tree <> own.tree
 ), reach as (
 	select least(root.depth, coalesce((select depth from tree_root), root.depth),
 		coalesce((select depth from other_tree) - 1, root.depth)) as depth
