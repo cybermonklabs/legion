@@ -81,6 +81,8 @@ func TestNoEnvironmentReadsOutsideTheAccessor(t *testing.T) {
 		{testcheckout.In(t, "../../clikit"), []string{"settings.go"}, "settings.go"},
 		{testcheckout.In(t, "../../envoyops"), nil, "envoyops.go"},
 		{testcheckout.In(t, "../../envoyops/envoyopstest/seam"), nil, "seam.go"},
+		{testcheckout.In(t, "../../envoytools"), nil, "envoytools.go"},
+		{testcheckout.In(t, "../../slackpost"), nil, "slackpost.go"},
 	} {
 		files, reads, err := environmentReadsIn(tc.dir, tc.allowed...)
 		if err != nil {
