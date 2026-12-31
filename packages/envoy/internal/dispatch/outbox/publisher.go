@@ -2354,14 +2354,24 @@ func ownerSubjects(event model.Event, item contracts.Envelope) []string {
 	if event.Type == model.ControllerFeedEventType {
 		return nil
 	}
-	if event.Type == model.RoleUndeliveredEventType &&
-		model.StoredPayloadString(event.Payload, "event_type") == model.ControllerFeedEventType {
+	if event.Type == model.RoleUndeliveredEventType && undeliveredEventType(event) == model.ControllerFeedEventType {
 		return nil
 	}
 	if event.IssueKey != nil && event.ArtifactID == nil && event.Project != "" {
 		return []string{item.Topic, contracts.DispatchIssueSubject(event.Project, *event.IssueKey, event.Type)}
 	}
 	return []string{item.Topic}
+}
+
+func undeliveredEventType(event model.Event) string {
+	switch undelivered := model.DecodedEventPayload(event).(type) {
+	case model.RoleUndeliveredEventPayload:
+		return undelivered.EventType
+	case model.UndecodedEventPayload:
+		return model.StoredPayloadString(undelivered, "event_type")
+	default:
+		return ""
+	}
 }
 
 var unpublishedFields = append(contracts.StoredOnlyFields(), "thread_logins")
