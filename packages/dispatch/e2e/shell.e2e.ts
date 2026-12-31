@@ -1,5 +1,6 @@
 /** @stack real the server must revoke the session */
 import { setTimeout as sleep } from "node:timers/promises";
+import type { Route } from "@playwright/test";
 
 import { EVENT_HEAD_RETRY_CEILING_MS } from "../web/src/api/query-client";
 import { ROUTES } from "../web/src/route-data";
@@ -371,6 +372,42 @@ for (const leaving of ["beforeunload", "pagehide"]) {
     }
   });
 }
+
+test("an issue page asks for its spec's questions while the code of its margin, document and page is still on the way", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Questions asked early" });
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const readers = /\/assets\/(?:IssuePage|Margin|ProofDocument)-[^/]+\.js$/u;
+  const held: Route[] = [];
+  let released = false;
+  await page.route(readers, async (route) => {
+    if (released) await route.continue();
+    else held.push(route);
+  });
+  try {
+    const questions = page.waitForRequest((request) => {
+      const url = new URL(request.url());
+      return (
+        url.pathname === `/api/v1/issues/${issue.key}/asks` && url.searchParams.has("document")
+      );
+    });
+    await page.goto(`/issues/${issue.key}`, { waitUntil: "commit" });
+    await questions;
+    expect(held.map((route) => new URL(route.request().url()).pathname.split("-")[0])).toEqual(
+      expect.arrayContaining(["/assets/IssuePage", "/assets/Margin"])
+    );
+    released = true;
+    for (const route of held.splice(0)) await route.continue();
+    await expect(
+      page.getByRole("heading", { level: 1, name: "Questions asked early" })
+    ).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
 
 test("the document editor renders headings and ordered lists with real typography", async ({
   browser,
