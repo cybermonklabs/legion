@@ -16,9 +16,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"runtime/debug"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/store/migrations"
@@ -460,14 +463,15 @@ func TestNewTableForeignKeysCarryParentChecksIntoReplay(t *testing.T) {
 func TestPreviousWritesNameEachTableAndColumnTheReleaseChanges(t *testing.T) {
 	t.Parallel()
 	sources := map[string]string{
-		"store/writes.go": "package store\n" +
+		"store/writes.go": "package store\n" + sinkImports +
 			"const forget = `delete from claims where token = $1`\n" +
 			"const empty = `truncate table archive.records, inbox`\n" +
 			"const fold = `merge into audit a using inbox i on a.event = i.delivery when matched then delete`\n" +
 			"const mark = `update claims set message_mark_at = $2, state = $3 where token = $1`\n" +
 			"const save = `insert into inbox (delivery) values ($1) on conflict (delivery) do update set received = now()`\n" +
 			"const drain = `with gone as (delete from outbox where id = $1 returning id) select id from gone`\n" +
-			"const read = `select token from claims where state = 'ready'`\n",
+			"const read = `select token from claims where state = 'ready'`\n" +
+			"func write(ctx context.Context, tx pgx.Tx) {\n\tfor _, sql := range []string{forget, empty, fold, mark, save, drain, read} {\n\t\t_, _ = tx.Exec(ctx, sql)\n\t}\n}\n",
 		"store/writes_test.go": "package store\nconst reset = `delete from project_pauses`\n",
 	}
 	use, err := previousUse(sources)
@@ -588,18 +592,25 @@ func TestTheTaskwayMigrationPassesWhenThePreviousReleaseNeverDeletesAClaim(t *te
 }
 
 // olderSource is the previous release's Go source with a package main that imports package store,
-// whose file holds each statement as a constant: the first statement is at store/older.go:4, the
-// next at line 5, and so on.
+// whose function sends each statement to PostgreSQL on a pgx transaction: the first statement is
+// at store/older.go:4:20, the next at line 5, and so on.
 func olderSource(statements ...string) map[string]string {
-	source := "package store\n\nconst control = `select 1`\n"
-	for i, statement := range statements {
-		source += fmt.Sprintf("const statement%d = `%s`\n", i, statement)
+	source := "package store\n" + sinkImports + "func older(ctx context.Context, tx pgx.Tx) { _ = tx.Query(ctx, `select 1`)\n"
+	for _, statement := range statements {
+		source += "\t_ = tx.Query(ctx, `" + statement + "`)\n"
 	}
 	return shippedSource(map[string]string{
 		"cmd/older/main.go": "package main\n\nimport _ \"example.com/older/store\"\n\nfunc main() {}\n",
-		"store/older.go":    source,
+		"store/older.go":    source + "}\n",
 	})
 }
+
+// sinkImports imports what a fixture's calls that send SQL need: context, and pgx, which the check
+// does not resolve, as it resolves no package outside the previous release's source.
+const sinkImports = "import (\"context\"; pgx \"github.com/jackc/pgx/v5\")\n"
+
+// controlSink sends a statement that writes nothing, so a fixture has a call that sends SQL.
+const controlSink = "func control(ctx context.Context, tx pgx.Tx) { _ = tx.Query(ctx, `select 1`) }\n"
 
 // shippedSource is the previous release's source with files, in the module example.com/older.
 func shippedSource(files map[string]string) map[string]string {
@@ -720,8 +731,55 @@ func TestCheckHandsTheReplayThePreviousReleasesGoSQL(t *testing.T) {
 	gitRepository(t, map[string]string{
 		daemon + "/go.mod":            "module example.com/older\n\ngo 1.24\n",
 		daemon + "/cmd/older/main.go": "package main\n\nimport _ \"example.com/older/store\"\n\nfunc main() {}\n",
-		daemon + "/store/older.go":    "package store\n\nconst forget = `delete from claims where token = $1`\n",
+		daemon + "/store/older.go":    "package store\n" + sinkImports + "const forget = `delete from claims where token = $1`\nfunc forgetClaim(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, forget) }\n",
 	}, map[string]string{daemon + "/internal/store/migrations/20990101000000_probe.up.sql": probeChild + "\n"})
+	handed := handedWrites(t)
+	if want := "DELETE on public.claims at " + daemon + "/store/older.go:3:16"; !slices.Contains(handed, want) {
+		t.Errorf("check handed the replay the writes %q, want one %q", handed, want)
+	}
+}
+
+// TestCheckHandsTheReplayThePreviousReleasesEmbeddedSQL runs check itself with -replay on a
+// repository whose previous release embeds a SQL file in a shipped package: the catalog it hands
+// the replay holds that file's write. (The tester's round-4 probe.)
+func TestCheckHandsTheReplayThePreviousReleasesEmbeddedSQL(t *testing.T) {
+	gitRepository(t, map[string]string{
+		daemon + "/go.mod":            "module example.com/older\n\ngo 1.24\n",
+		daemon + "/cmd/older/main.go": "package main\n\nimport _ \"example.com/older/store\"\n\nfunc main() {}\n",
+		daemon + "/store/older.go":    "package store\n\nimport (\"context\"; \"embed\"; pgx \"github.com/jackc/pgx/v5\")\n\n//go:embed writes.sql\nvar files embed.FS\n\n" + controlSink,
+		daemon + "/store/writes.sql":  "delete from claims where token = 1;\n",
+	}, map[string]string{daemon + "/internal/store/migrations/20990101000000_probe.up.sql": probeChild + "\n"})
+	if handed := handedWrites(t); !slices.Contains(handed, "DELETE on public.claims at "+daemon+"/store/writes.sql") {
+		t.Errorf("check handed the replay the writes %q, want the DELETE in store/writes.sql", handed)
+	}
+}
+
+// TestCheckReadsAModuleALocalReplaceMapsOutsideTheDaemonSource runs check itself with -replay on a
+// repository whose previous daemon reaches its own package through a module its go.mod maps to a
+// directory beside packages/daemon, with a shorter path, as packages/envoy is: check reads that
+// directory at the release too, and the daemon's module stays the main one.
+func TestCheckReadsAModuleALocalReplaceMapsOutsideTheDaemonSource(t *testing.T) {
+	gitRepository(t, map[string]string{
+		daemon + "/go.mod":              "module example.com/older\n\ngo 1.24\n\nreplace example.com/kit => ../kit\n",
+		daemon + "/cmd/older/main.go":   "package main\n\nimport _ \"example.com/kit\"\n\nfunc main() {}\n",
+		daemon + "/store/older.go":      "package store\n" + sinkImports + "const forget = `delete from claims where token = $1`\nfunc forgetClaim(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, forget) }\n",
+		"packages/kit/go.mod":           "module example.com/kit\n\ngo 1.24\n",
+		"packages/kit/kit.go":           "package kit\n\nimport _ \"example.com/older/store\"\n",
+		"packages/kit/cmd/kit/main.go":  "package main\n\nimport _ \"example.com/kit/unused\"\n\nfunc main() {}\n",
+		"packages/kit/unused/unused.go": "package unused\n" + sinkImports + "func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, `truncate claims`) }\n",
+	}, map[string]string{daemon + "/internal/store/migrations/20990101000000_probe.up.sql": probeChild + "\n"})
+	handed := handedWrites(t)
+	if !slices.Contains(handed, "DELETE on public.claims at "+daemon+"/store/older.go:3:16") {
+		t.Errorf("check handed the replay the writes %q, want the DELETE in store/older.go", handed)
+	}
+	if slices.ContainsFunc(handed, func(write string) bool { return strings.HasPrefix(write, "TRUNCATE") }) {
+		t.Errorf("check handed the replay the writes %q, with the TRUNCATE only the other module's package main reaches", handed)
+	}
+}
+
+// handedWrites runs check with -replay from HEAD~1 to HEAD and lists the writes it hands the replay.
+func handedWrites(t *testing.T) []string {
+	t.Helper()
 	var handed []string
 	replay := runReplay
 	t.Cleanup(func() { runReplay = replay })
@@ -734,8 +792,212 @@ func TestCheckHandsTheReplayThePreviousReleasesGoSQL(t *testing.T) {
 	if err := check(io.Discard, "HEAD~1", "HEAD", true); err != nil {
 		t.Fatal(err)
 	}
-	if want := "DELETE on public.claims at " + daemon + "/store/older.go:3:16"; !slices.Contains(handed, want) {
-		t.Errorf("check handed the replay the writes %q, want one %q", handed, want)
+	return handed
+}
+
+// TestSQLStatementsJudgesEachPieceWhereTheParserFails splits strings into the statements
+// PostgreSQL would run. A piece whose parse fails at its first token is not SQL; one whose parse
+// fails later is unparsed, which the check refuses. A psql meta-command line is not SQL, unless it
+// runs other SQL.
+func TestSQLStatementsJudgesEachPieceWhereTheParserFails(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string][]string{
+		"serving the clone as it was:":                                   nil,
+		"fetch failed":                                                   {"FetchStmt"},
+		"fetch failed; serving the clone as it was: ":                    {"FetchStmt"},
+		"update failed: the claim moved":                                 {"unparsed"},
+		"delete from claims where (":                                     {"unparsed"},
+		"do the cleanup now":                                             {"unparsed"},
+		"set local lock_timeout = '1s'; delete from claims":              {"VariableSetStmt", "DeleteStmt"},
+		"begin; delete from claims where token = ?":                      {"TransactionStmt", "unparsed"},
+		"select 1; delete from claims where (":                           {"SelectStmt", "unparsed"},
+		"the claim ended; retry later":                                   nil,
+		"/* a note */ serving the clone":                                 nil,
+		"-- a note\nthe claim ended":                                     nil,
+		"/* a /* nested */ note */ serving the clone":                    nil,
+		"/* café */ serving the clone":                                   nil,
+		"-- a note\nupdate the claim's row":                              {"unparsed"},
+		"the claim ended; delete from claims where note = 'unterminated": {"unparsed"},
+		"delete from claims where token = 1;\n":                          {"DeleteStmt"},
+		"\\echo pruning claims\ndelete from claims where token = 1;\n":   {"DeleteStmt"},
+		"  \\echo pruning claims\ndelete from claims where token = 1;\n": {"DeleteStmt"},
+		"\\i prune_claims.sql\nselect 1;\n":                              {"unparsed", "SelectStmt"},
+		"create rule keep as on insert to claims do also (delete from claims where token = 1; delete from claims where token = 2)":                            {"RuleStmt"},
+		"\\echo adding the rule\ncreate rule keep as on insert to claims do also (delete from claims where token = 1; delete from claims where token = 2);\n": {"RuleStmt"},
+	} {
+		var got []string
+		for _, statement := range sqlStatements(text) {
+			if statement == nil {
+				got = append(got, "unparsed")
+				continue
+			}
+			got = append(got, strings.TrimPrefix(fmt.Sprintf("%T", statement.GetNode()), "*pg_query.Node_"))
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("sqlStatements(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+// TestGoStatementsJudgesEveryPieceStrictly splits a string a Go call sends into the statements
+// PostgreSQL would run: every piece that does not parse is unparsed, which the check refuses,
+// prose and psql meta-commands included, since no psql reads it.
+func TestGoStatementsJudgesEveryPieceStrictly(t *testing.T) {
+	t.Parallel()
+	for text, want := range map[string][]string{
+		"serving the clone as it was:":                                 {"unparsed"},
+		"fetch failed":                                                 {"FetchStmt"},
+		"fetch failed; serving the clone as it was: ":                  {"FetchStmt", "unparsed"},
+		"\\echo pruning claims\ndelete from claims where token = 1;\n": {"unparsed"},
+		"set local lock_timeout = '1s'; delete from claims":            {"VariableSetStmt", "DeleteStmt"},
+		"-- a note\nthe claim ended":                                   {"unparsed"},
+		"":                                                             nil,
+	} {
+		var got []string
+		for _, statement := range goStatements(text) {
+			if statement == nil {
+				got = append(got, "unparsed")
+				continue
+			}
+			got = append(got, strings.TrimPrefix(fmt.Sprintf("%T", statement.GetNode()), "*pg_query.Node_"))
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("goStatements(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
+
+// TestSanitizeIdentifierComputesPgxsSanitize compares the check's model of pgx's Identifier.Sanitize
+// with the pgx this test links, on names with quotes, dots and NUL bytes, and requires that pgx's
+// version to be one the model is of.
+func TestSanitizeIdentifierComputesPgxsSanitize(t *testing.T) {
+	t.Parallel()
+	for _, parts := range [][]string{
+		{"claims"}, {"public", "claims"}, {`we"ird`}, {`""`}, {"a.b"}, {"public.claims"}, {"clai\x00ms"}, {"\x00"},
+		{`"`, ".", "\x00\x00"}, {""}, {"x\x00\"y", "z.w"}, {"café", "ünï"},
+	} {
+		if got, want := sanitizeIdentifier(parts), pgx.Identifier(parts).Sanitize(); got != want {
+			t.Errorf("sanitizeIdentifier(%q) = %q, want pgx's %q", parts, got, want)
+		}
+	}
+	version := ""
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, dep := range info.Deps {
+			if dep.Path == pgxModule {
+				version = dep.Version
+				if dep.Replace != nil {
+					version = dep.Replace.Version
+				}
+			}
+		}
+	}
+	if version == "" {
+		// A build without module information, such as Bazel's, links the version the daemon's
+		// go.mod requires.
+		gomod, err := os.ReadFile("../../go.mod")
+		if err != nil {
+			t.Fatalf("read the daemon's go.mod to find the linked pgx: %v", err)
+		}
+		version = goRequires(string(gomod))[pgxModule]
+	}
+	if !modeledPgx[version] {
+		t.Fatalf("this test links pgx %q, which modeledPgx does not hold, so it does not test the model", version)
+	}
+	t.Logf("compared with pgx %s", version)
+}
+
+// TestEmbedPatternsReadsQuotedPathsAsGoDoes splits //go:embed directives as go/build does.
+func TestEmbedPatternsReadsQuotedPathsAsGoDoes(t *testing.T) {
+	t.Parallel()
+	for directive, want := range map[string][]string{
+		"*.up.sql":                     {"*.up.sql"},
+		`"prune claims.sql" bare.sql`:  {"prune claims.sql", "bare.sql"},
+		"`raw name.sql`\tall:fixtures": {"raw name.sql", "all:fixtures"},
+		`"tab\tin.sql"`:                {"tab\tin.sql"},
+		`"unterminated.sql`:            nil,
+		`"joined.sql"next.sql`:         nil,
+	} {
+		if got := embedPatterns(directive); !reflect.DeepEqual(got, want) {
+			t.Errorf("embedPatterns(%q) = %q, want %q", directive, got, want)
+		}
+	}
+}
+
+// TestTheReplayBuildsTheHarnessWhenThePreviousReleaseEmbedsSessionlogMigrations builds the harness
+// database the replay hands the previous release's tests, and none for a release without
+// sessionlog migrations.
+func TestTheReplayBuildsTheHarnessWhenThePreviousReleaseEmbedsSessionlogMigrations(t *testing.T) {
+	t.Setenv("LEGION_TEST_PG_DSN", testdb.ServerDSN(t))
+	migration := embeddedMigration{migrationFile: migrationFile{Database: harnessDatabase, Version: 20990101000001},
+		SQL: "create table schema_version (version bigint primary key);"}
+	migration.Path = "a.up.sql"
+	dsn, drop, err := replayHarness(io.Discard, replayCatalog{Migrations: []embeddedMigration{migration}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(drop)
+	if dsn == "" {
+		t.Fatal("the replay built no harness database for a previous release with a sessionlog migration")
+	}
+	ctx := pg.InClass(context.Background(), pg.ClassBoot)
+	pool, err := pg.Open(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pool.Close()
+	var versions []int64
+	if err := pool.Read(ctx, pg.RepeatableRead, func(ctx context.Context, tx pg.Tx) error {
+		return tx.QueryRow(ctx, pg.Read(`select array_agg(version order by version) from schema_version`)).Scan(&versions)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if want := []int64{20990101000001}; !reflect.DeepEqual(versions, want) {
+		t.Errorf("the harness database records %v, want %v", versions, want)
+	}
+	none, dropNone, err := replayHarness(io.Discard, replayCatalog{})
+	if err != nil || none != "" {
+		t.Errorf("replayHarness for a release without sessionlog migrations = %q, %v, want no database", none, err)
+	}
+	if dropNone != nil {
+		dropNone()
+	}
+}
+
+// TestTheReplayHandsThePreviousReleasesTestsTheHarnessDSN reads the environment the replay gives the
+// previous release's tests, where the applier finds the harness database.
+func TestTheReplayHandsThePreviousReleasesTestsTheHarnessDSN(t *testing.T) {
+	t.Parallel()
+	env := replayTestEnv("/bin/checker", "/tmp/migrations", "postgres://harness", 2)
+	for _, want := range []string{replayHarnessDSN + "=postgres://harness", "LEGION_ROLLBACK_APPLIER=/bin/checker",
+		"LEGION_ROLLBACK_MIGRATIONS=/tmp/migrations", "LEGION_ROLLBACK_EXPECTED=2"} {
+		if !slices.Contains(env, want) {
+			t.Errorf("the previous release's tests get %q, want %q in it", env, want)
+		}
+	}
+}
+
+// TestTheApplierOpensTheHarnessDatabaseTheReplayNames opens the database LEGION_ROLLBACK_HARNESS_DSN
+// names, and none when it names none.
+func TestTheApplierOpensTheHarnessDatabaseTheReplayNames(t *testing.T) {
+	ctx := pg.InClass(context.Background(), pg.ClassBoot)
+	t.Setenv(replayHarnessDSN, testdb.PlainDatabase(t, "rollback_harness"))
+	harness, err := openReplayHarness(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if harness == nil {
+		t.Fatal("the applier opened no harness database, though LEGION_ROLLBACK_HARNESS_DSN names one")
+	}
+	defer harness.Close()
+	if err := harness.Read(ctx, pg.RepeatableRead, func(ctx context.Context, tx pg.Tx) error {
+		var name string
+		return tx.QueryRow(ctx, pg.Read("select pg_catalog.current_database()")).Scan(&name)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(replayHarnessDSN, "")
+	if none, err := openReplayHarness(ctx); err != nil || none != nil {
+		t.Errorf("the applier with no harness DSN opened %v, %v, want none", none, err)
 	}
 }
 
@@ -744,11 +1006,12 @@ func TestCheckHandsTheReplayThePreviousReleasesGoSQL(t *testing.T) {
 func TestTheReplayBuildsTheHarnessDatabaseFromThePreviousSessionlogMigrations(t *testing.T) {
 	t.Parallel()
 	ctx := pg.InClass(context.Background(), pg.ClassBoot)
-	dsn, drop, err := buildHarnessDatabase(ctx, testdb.ServerDSN(t), []embeddedMigration{
-		{migrationFile: migrationFile{Database: harnessDatabase, Version: 20990101000002}, Path: "b.up.sql", SQL: "alter table log add column body text;"},
-		{migrationFile: migrationFile{Database: harnessDatabase, Version: 20990101000001}, Path: "a.up.sql",
-			SQL: "create table schema_version (version bigint primary key);\ncreate table log (id integer);"},
-	})
+	later := embeddedMigration{migrationFile: migrationFile{Database: harnessDatabase, Version: 20990101000002}, SQL: "alter table log add column body text;"}
+	later.Path = "b.up.sql"
+	first := embeddedMigration{migrationFile: migrationFile{Database: harnessDatabase, Version: 20990101000001},
+		SQL: "create table schema_version (version bigint primary key);\ncreate table log (id integer);"}
+	first.Path = "a.up.sql"
+	dsn, drop, err := buildHarnessDatabase(ctx, testdb.ServerDSN(t), []embeddedMigration{later, first})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1157,15 +1420,54 @@ create table public.claims (token integer primary key, middle integer references
 			"create function public.cur() returns void language plpgsql as $$ declare c refcursor; begin open c for execute 'select 1'; end $$;",
 			candidate: probeChild, refusal: []string{"dynamic SQL (EXECUTE) at function cur()"}},
 
-		// The check splits each Go string into the statements PostgreSQL would run and reads each one.
+		// The check splits each string a Go call sends into the statements PostgreSQL would run and
+		// reads each one.
 		{name: "an older Go string that starts with a session command", previous: claimsTable, candidate: probeChild,
 			older: []string{"set local lock_timeout = '1s'; delete from claims where token = 1"}, refusal: []string{"DELETE on public.claims at store/older.go:4:20"}},
 		{name: "an older Go string with a statement the parser cannot read", previous: claimsTable, candidate: probeChild,
 			older:   []string{"select 1; delete from claims where token = ?"},
 			refusal: []string{"a statement the check cannot parse at store/older.go:4:20, which can write any table"}},
-		{name: "an older Go string that is not SQL", previous: claimsTable, candidate: probeChild,
-			older:    []string{"the claim ended; retry later", "update claims set mark = $1 where token = $2"},
+		// A Go call sends its string to PostgreSQL, which parses every piece: a piece the parser
+		// cannot read refuses, whatever its first token. Prose that reaches no such call is not read.
+		{name: "an older Go call that sends prose", previous: claimsTable, candidate: probeChild,
+			older:   []string{"the claim ended; retry later", "update claims set mark = $1 where token = $2"},
+			refusal: []string{"a statement the check cannot parse at store/older.go:4:20, which can write any table"}},
+		{name: "an older Go call that sends a log message whose first clause parses as FETCH", previous: claimsTable, candidate: probeChild,
+			older:   []string{"fetch failed; serving the clone as it was: "},
+			refusal: []string{"a statement the check cannot parse at store/older.go:4:20, which can write any table"}},
+		{name: "older prose that reaches no call that sends SQL", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{
+				"cmd/older/main.go": "package main\n\nimport _ \"example.com/older/store\"\n\nfunc main() {}\n",
+				"store/older.go": "package store\n\nimport (\"context\"; \"errors\"; pgx \"github.com/jackc/pgx/v5\")\n\n" +
+					"var errMoved = errors.New(\"update failed: the claim moved\")\n\nconst ended = `the claim ended; retry later`\n\n" + controlSink,
+			}),
 			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "an older string that starts like an UPDATE and does not parse", previous: claimsTable, candidate: probeChild,
+			older:   []string{"update failed: the claim moved"},
+			refusal: []string{"a statement the check cannot parse at store/older.go:4:20, which can write any table"}},
+		{name: "an older DELETE cut off inside a parenthesis", previous: claimsTable, candidate: probeChild,
+			older:   []string{"delete from claims where ("},
+			refusal: []string{"a statement the check cannot parse at store/older.go:4:20, which can write any table"}},
+		{name: "an older string that starts like a DO block and does not parse", previous: claimsTable, candidate: probeChild,
+			older:   []string{"do the cleanup now"},
+			refusal: []string{"a statement the check cannot parse at store/older.go:4:20, which can write any table"}},
+		{name: "an older string whose DELETE after a statement is cut off inside a parenthesis", previous: claimsTable, candidate: probeChild,
+			older:   []string{"select 1; delete from claims where ("},
+			refusal: []string{"a statement the check cannot parse at store/older.go:4:20, which can write any table"}},
+
+		// A function or procedure the older SQL defines runs its body when something calls it.
+		{name: "an older string that defines a PL/pgSQL function and calls it", previous: claimsTable, candidate: probeChild,
+			older:   []string{"create function public.erase_claim() returns void language plpgsql as $$ begin delete from public.claims where token = 1; end $$; select public.erase_claim()"},
+			refusal: []string{"DELETE on public.claims at store/older.go:4:20"}},
+		{name: "an older string that defines a SQL function", previous: claimsTable, candidate: probeChild,
+			older:   []string{"create function public.erase_claim() returns void language sql as 'delete from public.claims where token = 1'"},
+			refusal: []string{"DELETE on public.claims at store/older.go:4:20"}},
+		{name: "an older string that defines a procedure", previous: claimsTable, candidate: probeChild,
+			older:   []string{"create procedure public.erase_claims() language plpgsql as $$ begin truncate public.claims cascade; end $$"},
+			refusal: []string{"TRUNCATE on public.claims at store/older.go:4:20"}},
+		{name: "an older string that defines a function in another language", previous: claimsTable, candidate: probeChild,
+			older:   []string{"create function public.erase_claim() returns void language plperl as $$ 1; $$"},
+			refusal: []string{"a function in language plperl at store/older.go:4:20, which can write any table"}},
 
 		// A foreign key of the parent to itself, or a cycle of foreign keys back to it, cascades an
 		// update of another key into the referenced one.
@@ -1272,10 +1574,10 @@ func runReplayRows(t *testing.T, rows []replayRow) {
 func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 	t.Parallel()
 	const doExecute = "do $$ begin execute 'select 1'; end $$"
-	const store = "package store\n\nconst control = `select 1`\n"
-	const claimseed = "package claimseed\n\nconst seed = `" + doExecute + "`\n"
+	const store = "package store\n" + sinkImports + controlSink
+	const claimseed = "package claimseed\n" + sinkImports + "const seed = `" + doExecute + "`\nfunc seedClaims(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, seed) }\n"
 	const seeded = "dynamic SQL (EXECUTE) at claimseed/claimseed.go:3:14, which can write any table"
-	const shipped = "in the 2 Go files and 0 embedded files of the 2 packages that its 1 main packages (cmd/older) import"
+	const shipped = "in the 2 Go files and 0 embedded files of the 2 packages that all 1 main packages of its module (cmd/older) import, since the source has no Dockerfile"
 	mainOf := func(imports ...string) string {
 		text := "package main\n\nimport (\n"
 		for _, imported := range imports {
@@ -1284,7 +1586,7 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 		return text + ")\n\nfunc main() {}\n"
 	}
 	embedding := func(pattern string) string {
-		return "package store\n\nimport \"embed\"\n\n//go:embed " + pattern + "\nvar files embed.FS\n\nconst control = `select 1`\n"
+		return "package store\n\nimport (\"context\"; \"embed\"; pgx \"github.com/jackc/pgx/v5\")\n\n//go:embed " + pattern + "\nvar files embed.FS\n\n" + controlSink
 	}
 	const fence = doExecute + ";\n"
 	const fencePath = "internal/store/migrations/20990101000000_fence.up.sql"
@@ -1304,6 +1606,79 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 	const storeRecords = versions + "insert into schema_version values (20990101000000);\n"
 	const harnessRecords = versions + "insert into schema_version values (20990101000001);\n"
 	const leftOut = "leaving out 1 embedded migrations its databases record as applied"
+	// bridged is a previous release whose main package imports example.com/bridge, which its go.mod
+	// replaces with dir, and whose package jobs deletes claims; extra adds files.
+	const deleted = "DELETE on public.claims at jobs/jobs.go:3:16"
+	const bridge = "package bridge\n\nimport _ \"example.com/older/jobs\"\n"
+	bridged := func(replace string, extra map[string]string) map[string]string {
+		files := map[string]string{
+			"go.mod":            "module example.com/older\n\ngo 1.24\n\nreplace example.com/bridge => " + replace + "\n",
+			"cmd/older/main.go": mainOf("example.com/bridge", "example.com/older/store"),
+			"store/older.go":    store,
+			"jobs/jobs.go":      "package jobs\n" + sinkImports + "const forget = `delete from claims where token = $1`\nfunc forgetClaim(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, forget) }\n",
+		}
+		maps.Copy(files, extra)
+		return shippedSource(files)
+	}
+	dupMigrations := shippedSource(map[string]string{
+		"cmd/older/main.go":                                        mainOf("example.com/older/internal/store/migrations"),
+		"internal/store/migrations/embed.go":                       strings.Replace(embedding("*.up.sql"), "package store", "package migrations", 1),
+		"internal/store/migrations/20990101000000_recorded.up.sql": "select 1;\n",
+		"internal/store/migrations/20990101000000_other.up.sql":    "delete from claims where token = 1;\n",
+	})
+	const otherPath = "internal/store/migrations/20990101000000_other.up.sql"
+	// goJobs is a previous release whose main package imports package jobs, with source.
+	goJobs := func(source string) map[string]string {
+		return shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/jobs"), "jobs/jobs.go": source})
+	}
+	// pgxJobs is goJobs with a go.mod that requires pgx at version.
+	pgxJobs := func(version, source string) map[string]string {
+		files := goJobs(source)
+		files["go.mod"] = "module example.com/older\n\ngo 1.24\n\nrequire github.com/jackc/pgx/v5 " + version + "\n"
+		return files
+	}
+	withFile := func(files map[string]string, name, text string) map[string]string {
+		files[name] = text
+		return files
+	}
+	// execJobs is goJobs with a control call and the os/exec run body in forget.
+	execJobs := func(imports, body string) map[string]string {
+		return goJobs("package jobs\n\nimport (\"context\"; \"os/exec\"; pgx \"github.com/jackc/pgx/v5\"" + imports + ")\n\n" + controlSink +
+			"func forget() error {\n" + body + "\n}\n")
+	}
+	const sqlTextFunc = "func sqlText(s string) string { return \"'\" + strings.ReplaceAll(s, \"'\", \"''\") + \"'\" }\n"
+	// goMigrations is a previous release whose store migrations package embeds a migration with
+	// text, and applies each one it embeds through a Go call when apply is set.
+	goMigrations := func(text string, apply bool) map[string]string {
+		imports := "\"context\"; \"embed\"; pgx \"github.com/jackc/pgx/v5\""
+		body := ""
+		if apply {
+			imports += "; \"io/fs\""
+			body = "func apply(ctx context.Context, tx pgx.Tx) error {\n\tnames, _ := fs.Glob(files, \"*.up.sql\")\n\tfor _, name := range names {\n" +
+				"\t\ttext, _ := fs.ReadFile(files, name)\n\t\tif _, err := tx.Exec(ctx, string(text)); err != nil {\n\t\t\treturn err\n\t\t}\n\t}\n\treturn nil\n}\n"
+		}
+		return shippedSource(map[string]string{
+			"cmd/older/main.go":                  mainOf("example.com/older/internal/store/migrations"),
+			"internal/store/migrations/embed.go": "package migrations\n\nimport (" + imports + ")\n\n//go:embed *.up.sql\nvar files embed.FS\n\n" + controlSink + body,
+			fencePath:                            text,
+		})
+	}
+	// imaged is a previous release with two main packages, cmd/older, which reaches no write, and
+	// cmd/fixture, which deletes claims, and the Dockerfile, when it is not empty.
+	imaged := func(dockerfile string) map[string]string {
+		files := map[string]string{
+			"cmd/older/main.go":   mainOf("example.com/older/store"),
+			"store/older.go":      store,
+			"cmd/fixture/main.go": "package main\n" + sinkImports + "func main() {}\nfunc forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, `delete from claims where token = 1`) }\n",
+		}
+		if dockerfile != "" {
+			files["docker/worker.Dockerfile"] = dockerfile
+		}
+		return shippedSource(files)
+	}
+	const dockerGo = "# syntax=docker/dockerfile:1\nFROM golang:1.27 AS go-base\nWORKDIR /src\n\nFROM go-base AS go\nCOPY . .\nCOPY go.mod ./\n"
+	const fixtureDelete = "DELETE on public.claims at cmd/fixture/main.go:4:"
+	const imageMain = "in the 2 Go files and 0 embedded files of the 2 packages that the 1 main packages its images build (cmd/older) import"
 	runReplayRows(t, []replayRow{
 		// The scan reads the non-test files of the packages the main packages import, whatever
 		// their build constraints, and every package when an import of the module matches none.
@@ -1330,13 +1705,89 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			accepted: []string{shipped}},
 		{name: "main packages that reach no SQL", previous: claimsTable, candidate: probeChild,
 			sources: shippedSource(map[string]string{"cmd/older/main.go": "package main\n\nfunc main() {}\n", "store/older.go": store}),
-			refusal: []string{"found no SQL in the previous daemon's Go source"}},
+			refusal: []string{"found no call that sends SQL to PostgreSQL in the previous release's Go source"}},
 		{name: "a source with no package main", previous: claimsTable, candidate: probeChild,
 			sources: shippedSource(map[string]string{"store/older.go": store}),
 			refusal: []string{"found no package main in the previous daemon's source"}},
 		{name: "a source with no go.mod", previous: claimsTable, candidate: probeChild,
 			sources: map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"), "store/older.go": store},
 			refusal: []string{"found no go.mod that names a module in the previous daemon's source"}},
+
+		// A module the go.mod maps to a local directory is part of the build: its packages can
+		// import the module's own.
+		{name: "a package a main package reaches through a module a local replace maps", previous: claimsTable, candidate: probeChild,
+			sources: bridged("./bridge", map[string]string{"bridge/go.mod": "module example.com/bridge\n\ngo 1.24\n", "bridge/bridge.go": bridge}),
+			refusal: []string{deleted}},
+		{name: "a package a main package reaches through a module a local replace maps outside the source", previous: claimsTable, candidate: probeChild,
+			sources: bridged("../bridge", map[string]string{"../bridge/go.mod": "module example.com/bridge\n\ngo 1.24\n", "../bridge/bridge.go": bridge}),
+			refusal: []string{deleted}},
+		{name: "a module a local replace maps to a directory the source does not hold", previous: claimsTable, candidate: probeChild,
+			sources: bridged("../bridge", map[string]string{"claimseed/claimseed.go": claimseed}),
+			refusal: []string{seeded}},
+		{name: "a module a replace maps to another module", previous: claimsTable, candidate: probeChild,
+			sources: bridged("example.com/fork v1.0.0", map[string]string{"bridge/go.mod": "module example.com/bridge\n\ngo 1.24\n", "bridge/bridge.go": bridge})},
+		{name: "a package a main package reaches through a module a replace block maps", previous: claimsTable, candidate: probeChild,
+			sources: bridged("./bridge", map[string]string{
+				"go.mod":        "module example.com/older\n\ngo 1.24\n\nreplace (\n\texample.com/fork => example.com/fork v1.0.0\n\texample.com/bridge => ./bridge // local\n)\n",
+				"bridge/go.mod": "module example.com/bridge\n\ngo 1.24\n", "bridge/bridge.go": bridge}),
+			refusal: []string{deleted}},
+		{name: "a module a local replace maps under the main module's path, to another directory", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{
+				"go.mod":                 "module example.com/older\n\ngo 1.24\n\nreplace example.com/older/git => ./stockgit\n",
+				"cmd/older/main.go":      mainOf("example.com/older/git", "example.com/older/store"),
+				"store/older.go":         store,
+				"stockgit/go.mod":        "module example.com/older/git\n\ngo 1.24\n",
+				"stockgit/git.go":        "package git\n\nconst control = `select 1`\n",
+				"claimseed/claimseed.go": claimseed,
+			})},
+		{name: "a module a local replace maps beside the daemon, with a shorter path", previous: claimsTable, candidate: probeChild,
+			sources: map[string]string{
+				"packages/daemon/go.mod":            "module example.com/older\n\ngo 1.24\n\nreplace example.com/kit => ../kit\n",
+				"packages/daemon/cmd/older/main.go": mainOf("example.com/kit", "example.com/older/store"),
+				"packages/daemon/store/older.go":    store,
+				"packages/daemon/jobs/jobs.go":      "package jobs\n" + sinkImports + "const forget = `delete from claims where token = $1`\nfunc forgetClaim(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, forget) }\n",
+				"packages/kit/go.mod":               "module example.com/kit\n\ngo 1.24\n",
+				"packages/kit/kit.go":               "package kit\n\nimport _ \"example.com/older/jobs\"\n",
+			},
+			refusal: []string{"DELETE on public.claims at packages/daemon/jobs/jobs.go:3:16"}},
+
+		// The scan reads a constant whole, also one built from another package's constants, and
+		// refuses SQL joined with a name it cannot resolve.
+		{name: "a constant a reached package joins from a fragment that is no statement alone", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/jobs"),
+				"jobs/jobs.go": "package jobs\n" + sinkImports + "const cond = `token = 1`\n\nconst probe = `select 1 from claims where ` + cond + ` and token > 0`\n" +
+					"func probeClaims(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, probe) }\n"}),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a constant a reached package builds from another package's constant", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/jobs"),
+				"jobs/jobs.go": "package jobs\n\nimport (\"context\"; pgx \"github.com/jackc/pgx/v5\"; \"example.com/older/parts\")\n\nconst forget = parts.Prefix + \"public.claims where token = $1\"\n" +
+					"func forgetClaim(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, forget) }\n",
+				"parts/parts.go": "package parts\n\nconst Prefix = \"delete from \"\n"}),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:5:16"}},
+		{name: "SQL a reached package joins with a constant of a package outside the source", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/jobs"),
+				"jobs/jobs.go": "package jobs\n\nimport (\"context\"; pgx \"github.com/jackc/pgx/v5\"; \"example.com/other/parts\")\n\nconst forget = \"select 1; \" + parts.Rest\n" +
+					"func forgetClaim(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, forget) }\n"}),
+			refusal: []string{"a name the check cannot resolve at jobs/jobs.go:5:31, which can write any table"}},
+		{name: "a log message a reached package joins with a call", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/jobs"),
+				"jobs/jobs.go": "package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\nvar message = \"fetch failed; serving the clone as it was: \" + strings.TrimSpace(\"x\")\n\n" + controlSink}),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+
+		// The tester's round-4 rows: an unresolvable import in a reached package that is not a main
+		// package, and a reached package in a directory named for tests.
+		{name: "an import of the module that matches no package, in a package main reaches", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{
+				"cmd/older/main.go":      mainOf("example.com/older/store"),
+				"store/older.go":         "package store\n\nimport _ \"example.com/older/missing\"\n\nconst control = `select 1`\n",
+				"claimseed/claimseed.go": claimseed,
+			}), refusal: []string{"dynamic SQL (EXECUTE) at claimseed/claimseed.go:3:14"}},
+		{name: "a reached package in a directory named for tests", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{
+				"cmd/older/main.go":            mainOf("example.com/older/store", "example.com/older/internal/testpg/seed"),
+				"store/older.go":               store,
+				"internal/testpg/seed/seed.go": "package seed\n" + sinkImports + "const seed = `" + doExecute + "`\nfunc seedClaims(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, seed) }\n",
+			}), refusal: []string{"dynamic SQL (EXECUTE) at internal/testpg/seed/seed.go:3:14"}},
 
 		// The scan reads the files those packages embed as SQL text.
 		{name: "SQL a reached package embeds", previous: claimsTable, candidate: probeChild,
@@ -1351,6 +1802,33 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
 				"store/older.go": embedding("prompt.md"), "store/prompt.md": "Read the claim; then stop.\n"}),
 			accepted: []string{"in the 2 Go files and 1 embedded files of the 2 packages"}},
+		{name: "SQL a reached package embeds under a quoted name with a space", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
+				"store/older.go": embedding(`"prune claims.sql"`), "store/prune claims.sql": "delete from claims where token = 1;\n"}),
+			refusal: []string{"DELETE on public.claims at store/prune claims.sql"}},
+		{name: "SQL a reached package embeds under a backquoted name with a space", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
+				"store/older.go": embedding("`prune claims.sql`"), "store/prune claims.sql": "delete from claims where token = 1;\n"}),
+			refusal: []string{"DELETE on public.claims at store/prune claims.sql"}},
+		{name: "SQL a reached package embeds with a directive in a var block", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
+				"store/older.go":   "package store\n\nimport (\"context\"; \"embed\"; pgx \"github.com/jackc/pgx/v5\")\n\nvar (\n\t//go:embed writes.sql\n\tfiles embed.FS\n)\n\n" + controlSink,
+				"store/writes.sql": "delete from claims where token = 1;\n"}),
+			refusal: []string{"DELETE on public.claims at store/writes.sql"}},
+
+		// A psql meta-command ends at the end of its line; the rest of the script is SQL.
+		{name: "an embedded script whose psql meta-command line comes before a DELETE", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
+				"store/older.go": embedding("prune.sql"), "store/prune.sql": "\\echo pruning claims\ndelete from claims where token = 1;\n"}),
+			refusal: []string{"DELETE on public.claims at store/prune.sql"}},
+		{name: "the same embedded script without the meta-command line", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
+				"store/older.go": embedding("prune.sql"), "store/prune.sql": "delete from claims where token = 1;\n"}),
+			refusal: []string{"DELETE on public.claims at store/prune.sql"}},
+		{name: "an embedded script whose psql meta-command includes another file", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
+				"store/older.go": embedding("prune.sql"), "store/prune.sql": "\\i prune_claims.sql\nselect 1;\n"}),
+			refusal: []string{"a statement the check cannot parse at store/prune.sql, which can write any table"}},
 
 		// An embedded migration is left out only when the database it migrates records its version,
 		// with the same checksum or text where its schema_version keeps one.
@@ -1384,6 +1862,441 @@ func TestReplayJudgesThePreviousReleasesShippedCode(t *testing.T) {
 			candidate: probeChild, sources: sessionlogMigration, refusal: []string{"dynamic SQL (EXECUTE) at " + rolesPath}},
 		{name: "a sessionlog migration without a harness database", previous: claimsTable,
 			candidate: probeChild, sources: sessionlogMigration, refusal: []string{"dynamic SQL (EXECUTE) at " + rolesPath}},
+
+		// The exemption is of a file: a version two files share leaves out only the one whose
+		// recorded checksum matches, and neither without a checksum.
+		{name: "a store migration that shares its recorded version with a file whose checksum matches", candidate: probeChild, sources: dupMigrations,
+			previous: claimsTable + "create table schema_version (version bigint primary key, checksum text);\n" +
+				"insert into schema_version values (20990101000000, '" + fileSHA256("select 1;\n") + "');",
+			refusal: []string{"DELETE on public.claims at " + otherPath}},
+		{name: "two store migrations that share a recorded version without a checksum", candidate: probeChild, sources: dupMigrations,
+			previous: claimsTable + storeRecords, refusal: []string{"DELETE on public.claims at " + otherPath}},
+		{name: "a store migration whose version the store does not record, though it records a later one", candidate: probeChild, sources: storeMigration,
+			previous: claimsTable + versions + "insert into schema_version values (20990101000001);\n",
+			refusal:  []string{"dynamic SQL (EXECUTE) at " + fencePath}},
+		{name: "an embedded file named like a migration outside the migration directories", candidate: probeChild,
+			previous: claimsTable + storeRecords,
+			sources: shippedSource(map[string]string{
+				"cmd/older/main.go":                         mainOf("example.com/older/store"),
+				"store/older.go":                            embedding("fixtures"),
+				"store/fixtures/20990101000000_seed.up.sql": doExecute + ";\n",
+			}), refusal: []string{"dynamic SQL (EXECUTE) at store/fixtures/20990101000000_seed.up.sql"}},
+
+		// Only a table named schema_version records versions, as the previous release's sessionlog
+		// requires; a view of the name records none.
+		{name: "a store migration a view named schema_version lists", candidate: probeChild, sources: storeMigration,
+			previous: claimsTable + "create view schema_version as select 20990101000000::bigint as version;\n",
+			refusal:  []string{"dynamic SQL (EXECUTE) at " + fencePath}},
+		{name: "a sessionlog migration a harness view named schema_version lists", previous: claimsTable, candidate: probeChild,
+			sources: sessionlogMigration, harness: "create view schema_version as select 20990101000001::bigint as version;\n",
+			refusal: []string{"dynamic SQL (EXECUTE) at " + rolesPath}},
+		{name: "a store migration a partitioned schema_version records", candidate: probeChild, sources: storeMigration,
+			previous: claimsTable + "create table schema_version (version bigint primary key) partition by range (version);\n" +
+				"create table schema_version_all partition of schema_version default;\n" +
+				"insert into schema_version values (20990101000000);\n",
+			accepted: []string{leftOut}},
+
+		// Calls that send SQL, found by type, and the values that reach them.
+		{name: "a call on a value whose type is outside the source, through an embedded field", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; \"github.com/jackc/pgx/v5/pgxpool\")\n" +
+				"type store struct{ *pgxpool.Pool }\n" +
+				"func (s store) forget(ctx context.Context) { _, _ = s.Exec(ctx, `delete from claims where token = 1`) }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:4:65"}},
+		{name: "a wrapper function the check derives from the call it makes", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; pgx \"github.com/jackc/pgx/v5\")\n" +
+				"func run(ctx context.Context, tx pgx.Tx, sql string) { _, _ = tx.Exec(ctx, sql) }\n" +
+				"func outer(ctx context.Context, tx pgx.Tx, sql string) { run(ctx, tx, sql) }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { outer(ctx, tx, `delete from claims where token = 1`) }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:5:62"}},
+		{name: "a wrapper method the check derives from the call it makes", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; pgx \"github.com/jackc/pgx/v5\")\n" +
+				"type wrapped struct{ tx pgx.Tx }\n" +
+				"func (w wrapped) Exec(ctx context.Context, sql string) { _, _ = w.tx.Exec(ctx, sql) }\n" +
+				"func forget(ctx context.Context, w wrapped) { w.Exec(ctx, `delete from claims where token = 1`) }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:5:59"}},
+		{name: "SQL a field holds, which a function literal's result gives", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; pgx \"github.com/jackc/pgx/v5\")\n" +
+				"type statement struct{ sql string }\n" +
+				"func build(text func() string) statement { sql := text(); return statement{sql: sql} }\n" +
+				"func write(sql string) statement { return build(func() string { return sql }) }\n" +
+				"func (s statement) run(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, s.sql) }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { write(`delete from claims where token = 1`).run(ctx, tx) }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:7:53"}},
+		{name: "a Sprintf template with constant arguments", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; \"fmt\"; pgx \"github.com/jackc/pgx/v5\")\n" +
+				"const table = \"claims\"\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, fmt.Sprintf(\"delete from %s where token = %d\", table, 1)) }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:4:67"}},
+		{name: "a Sprintf template with a runtime argument", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; \"fmt\"; \"os\"; pgx \"github.com/jackc/pgx/v5\")\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, fmt.Sprintf(\"delete from %s where token = 1\", os.Getenv(\"ROLLBACK_TABLE\"))) }\n"),
+			refusal: []string{"the result of os.Getenv at jobs/jobs.go:3:113, which can write any table"}},
+		{name: "a runtime table name, which can be the parent", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; \"os\"; pgx \"github.com/jackc/pgx/v5\")\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, \"delete from \"+os.Getenv(\"ROLLBACK_TABLE\")) }\n"),
+			refusal: []string{"the result of os.Getenv at jobs/jobs.go:3:82, which can write any table"}},
+		{name: "a runtime table name, which can name the new table", previous: claimsTable, candidate: probeTrigger,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; \"os\"; pgx \"github.com/jackc/pgx/v5\")\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, \"insert into \"+os.Getenv(\"ROLLBACK_TABLE\")+\" values (1)\") }\n"),
+			refusal: []string{"trigger probe_block on public.probe", "the result of os.Getenv at jobs/jobs.go:3:82, which can write any table"}},
+		{name: "table names a range reads from a list", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; pgx \"github.com/jackc/pgx/v5\")\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n" +
+				"\tfor _, table := range []string{\"audit\", \"claims\"} {\n" +
+				"\t\t_, _ = tx.Exec(ctx, \"delete from \"+table+\" where token = 1\")\n" +
+				"\t}\n" +
+				"}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:5:23"}},
+		{name: "a variable each branch assigns", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; pgx \"github.com/jackc/pgx/v5\")\n" +
+				"func forget(ctx context.Context, tx pgx.Tx, all bool) {\n" +
+				"\tsql := `select 1`\n" +
+				"\tif all {\n" +
+				"\t\tsql = `delete from claims`\n" +
+				"\t}\n" +
+				"\t_, _ = tx.Exec(ctx, sql)\n" +
+				"}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:6:9"}},
+		{name: "a database/sql handle of a driver that is not PostgreSQL's, by a constant name", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; \"database/sql\")\n" +
+				"func forget(ctx context.Context, dsn string) {\n" +
+				"\tdb, _ := sql.Open(\"clickhouse\", dsn)\n" +
+				"\t_, _ = db.Exec(`delete from claims where token = 1`)\n" +
+				"\ttx, _ := db.BeginTx(ctx, nil)\n" +
+				"\t_, _ = tx.ExecContext(ctx, `delete from claims where token = 2`)\n" +
+				"}\n" +
+				"func control(ctx context.Context, db *sql.DB) { _, _ = db.ExecContext(ctx, `select 1`) }\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a database/sql handle of a driver named at runtime", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"database/sql\"; \"os\")\n" +
+				"func forget(dsn string) {\n" +
+				"\tdb, _ := sql.Open(os.Getenv(\"ROLLBACK_DRIVER\"), dsn)\n" +
+				"\t_, _ = db.Exec(`delete from claims where token = 1`)\n" +
+				"}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:5:17"}},
+		{name: "a database/sql handle of PostgreSQL's driver", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import \"database/sql\"\n" +
+				"func forget(dsn string) {\n" +
+				"\tdb, _ := sql.Open(\"pgx\", dsn)\n" +
+				"\t_, _ = db.Exec(`delete from claims where token = 1`)\n" +
+				"}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:5:17"}},
+		{name: "psql running a command", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import \"os/exec\"\n" +
+				"func forget(dsn string) error { return exec.Command(\"psql\", dsn, \"-c\", `delete from claims where token = 1`).Run() }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:3:72"}},
+		{name: "psql reading its standard input", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import \"os/exec\"\n" +
+				"func forget(dsn string) error { return exec.Command(\"psql\", dsn).Run() }\n"),
+			refusal: []string{"SQL psql reads from its standard input at jobs/jobs.go:3:40, which can write any table"}},
+		{name: "psql running a script file", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import \"os/exec\"\n" +
+				"func forget(dsn string) error { return exec.Command(\"psql\", dsn, \"-f\", \"prune.sql\").Run() }\n"),
+			refusal: []string{"a script file psql runs at jobs/jobs.go:3:40, which can write any table"}},
+		{name: "psql and another program, each from the list a range reads", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import \"os/exec\"\n" +
+				"const program = \"legion-testpg\"\n" +
+				"func check(dsn string) error {\n" +
+				"\trun := func(name string, argv ...string) error { return exec.Command(name, argv...).Run() }\n" +
+				"\tsteps := [][]string{{program, \"check\"}, {\"psql\", \"-X\", dsn, \"-c\", \"create database probe\"}, {\"psql\", \"-X\", dsn, \"-c\", \"drop database probe\"}}\n" +
+				"\tfor _, step := range steps {\n" +
+				"\t\tif err := run(step[0], step[1:]...); err != nil {\n" +
+				"\t\t\t_ = run(program, \"stop\")\n" +
+				"\t\t\treturn err\n" +
+				"\t\t}\n" +
+				"\t}\n" +
+				"\treturn run(program, \"stop\")\n" +
+				"}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a program os/exec runs that the check cannot name", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"os\"; \"os/exec\")\n" +
+				"func forget() error { return exec.Command(os.Getenv(\"ROLLBACK_TOOL\"), \"prune\").Run() }\n"),
+			refusal: []string{"an os/exec program the check cannot resolve (the result of os.Getenv), which can be an SQL client at jobs/jobs.go:3:30, which can write any table"}},
+		{name: "a wrapper used as a value", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; pgx \"github.com/jackc/pgx/v5\")\n" +
+				"func run(ctx context.Context, tx pgx.Tx, sql string) { _, _ = tx.Exec(ctx, sql) }\n" +
+				"var runner = run\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { runner(ctx, tx, `delete from claims`) }\n"),
+			refusal: []string{"a parameter of run, which jobs/jobs.go:4:14 uses as a value at jobs/jobs.go:3:42, which can write any table"}},
+		{name: "a method of an interface of the source with a string parameter", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; pgx \"github.com/jackc/pgx/v5\")\n" +
+				"type execer interface{ Exec(ctx context.Context, sql string, args ...any) error }\n" +
+				"func forget(ctx context.Context, e execer) { _ = e.Exec(ctx, `delete from claims where token = 1`) }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:4:62"}},
+		{name: "SQL an interface method's result gives", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; pgx \"github.com/jackc/pgx/v5\")\n" +
+				"type namer interface{ Table() string }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx, n namer) { _, _ = tx.Exec(ctx, \"delete from \"+n.Table()) }\n"),
+			refusal: []string{"the result of the interface method Table at jobs/jobs.go:4:91, which can write any table"}},
+		{name: "a string appended in place", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; pgx \"github.com/jackc/pgx/v5\")\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n" +
+				"\tsql := `delete from claims`\n" +
+				"\tsql += ` where token = 1`\n" +
+				"\t_, _ = tx.Exec(ctx, sql)\n" +
+				"}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:"}},
+		{name: "a field a call outside the source can set", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; \"encoding/json\"; pgx \"github.com/jackc/pgx/v5\")\n" +
+				"type config struct{ Query string }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx, data []byte) {\n" +
+				"\tvar c config\n" +
+				"\t_ = json.Unmarshal(data, &c)\n" +
+				"\t_, _ = tx.Exec(ctx, c.Query)\n" +
+				"}\n"),
+			refusal: []string{"a field of config, which a call the check cannot follow can change at jobs/jobs.go:6:27, which can write any table"}},
+		{name: "a parameter of a method no call reaches", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; pgx \"github.com/jackc/pgx/v5\")\n" +
+				"type job struct{}\n" +
+				"func (job) Run(ctx context.Context, tx pgx.Tx, sql string) { _, _ = tx.Exec(ctx, sql) }\n"),
+			refusal: []string{"a parameter of the method Run, which no call in the source reaches at jobs/jobs.go:4:48, which can write any table"}},
+		{name: "a COPY into the new table", previous: claimsTable, candidate: probeTrigger,
+			sources: goJobs("package jobs\n" +
+				"import (\"context\"; pgx \"github.com/jackc/pgx/v5\")\n" +
+				"func fill(ctx context.Context, tx pgx.Tx, rows pgx.CopyFromSource) { _, _ = tx.CopyFrom(ctx, pgx.Identifier{\"public\", \"probe\"}, []string{\"id\"}, rows) }\n"),
+			refusal: []string{"trigger probe_block on public.probe", "the previous release names public.probe at jobs/jobs.go:3:94"}},
+		{name: "a statement a batch queues", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"import pgx \"github.com/jackc/pgx/v5\"\n" +
+				"func forget(b *pgx.Batch) { b.Queue(`delete from claims where token = 1`) }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:3:37"}},
+		{name: "SQL in a constant that reaches no call", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" +
+				"\n" +
+				"const forget = `delete from claims where token = 1`\n"),
+			refusal: []string{"found no call that sends SQL to PostgreSQL in the previous release's Go source"}},
+
+		// The image set: only the main packages the release's Dockerfiles build count, and every
+		// one when the check cannot read which those are.
+		{name: "a main package no image builds, which writes the parent", previous: claimsTable, candidate: probeChild,
+			sources:  imaged(dockerGo + "RUN CGO_ENABLED=0 go build -tags \"$TAGS\" -ldflags \"-X main.revision=${REV}\" \\\n\t-o /out/older ./cmd/older\n"),
+			accepted: []string{imageMain}},
+		{name: "a source without a Dockerfile, whose every main package counts", previous: claimsTable, candidate: probeChild,
+			sources: imaged(""), refusal: []string{fixtureDelete}},
+		{name: "an image build of packages the check cannot name", previous: claimsTable, candidate: probeChild,
+			sources: imaged(dockerGo + "RUN go build ./cmd/... && go build -o /out/older ./cmd/older\n"), refusal: []string{fixtureDelete}},
+		{name: "an image build of a package that is no main package", previous: claimsTable, candidate: probeChild,
+			sources: imaged(dockerGo + "RUN go build -o /out/older ./cmd/older && go build ./store\n"), refusal: []string{fixtureDelete}},
+		{name: "an image build after a subshell's cd", previous: claimsTable, candidate: probeChild,
+			sources: imaged(dockerGo + "RUN (cd cmd && true) && go build -o /out/older ./cmd/older\n"), accepted: []string{imageMain}},
+		{name: "an image build after a here-document", previous: claimsTable, candidate: probeChild,
+			sources:  imaged(dockerGo + "RUN python3 - <<'PY'\nfrom os import path\nPY\nRUN go build -o /out/older ./cmd/older\n"),
+			accepted: []string{imageMain}},
+		{name: "an image build in a stage no COPY fills", previous: claimsTable, candidate: probeChild,
+			sources: imaged("FROM golang:1.27 AS source\nWORKDIR /src\nCOPY . .\nFROM golang:1.27 AS go\nWORKDIR /src\nRUN go build -o /out/older ./cmd/older\n"),
+			refusal: []string{fixtureDelete}},
+		{name: "an image build in a stage whose base stage a COPY fills", previous: claimsTable, candidate: probeChild,
+			sources:  imaged("FROM golang:1.27 AS source\nWORKDIR /src\nCOPY . .\nFROM source AS go\nRUN go build -o /out/older ./cmd/older\n"),
+			accepted: []string{imageMain}},
+		{name: "an image build of a package by its import path", previous: claimsTable, candidate: probeChild,
+			sources: imaged(dockerGo + "RUN go install example.com/older/cmd/older golang.org/x/tools/gopls@v0.20.0\n"), accepted: []string{imageMain}},
+
+		// An embedded file a Go call sends is read strictly, as the migration it is: the exemption of
+		// a migration its database records applies.
+		{name: "an embedded migration a Go call sends, which the store records", candidate: probeChild, previous: claimsTable + storeRecords,
+			sources: goMigrations("\\echo applying\ndelete from claims where token = 1;\n", true), accepted: []string{leftOut}},
+		{name: "an embedded migration a Go call sends, which the store does not record", candidate: probeChild, previous: claimsTable + versions,
+			sources: goMigrations("\\echo applying\nselect 1;\n", true), refusal: []string{"a statement the check cannot parse at " + fencePath}},
+		{name: "an embedded migration no Go call sends", candidate: probeChild, previous: claimsTable + versions,
+			sources: goMigrations("\\echo applying\nselect 1;\n", false), accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "an embedded file an embed.FS method reads", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
+				"store/older.go": "package store\n\nimport (\"context\"; \"embed\"; pgx \"github.com/jackc/pgx/v5\")\n\n//go:embed writes.sql\nvar files embed.FS\n\n" +
+					"func write(ctx context.Context, tx pgx.Tx) { text, _ := files.ReadFile(\"writes.sql\"); _, _ = tx.Exec(ctx, string(text)) }\n",
+				"store/writes.sql": "\\echo writing\nselect 1;\n"}),
+			refusal: []string{"a statement the check cannot parse at store/writes.sql"}},
+		{name: "a ReadFile of a name the embedded files do not hold", previous: claimsTable, candidate: probeChild,
+			sources: shippedSource(map[string]string{"cmd/older/main.go": mainOf("example.com/older/store"),
+				"store/older.go": "package store\n\nimport (\"context\"; \"embed\"; \"io/fs\"; pgx \"github.com/jackc/pgx/v5\")\n\n//go:embed writes.sql\nvar files embed.FS\n\n" +
+					"func write(ctx context.Context, tx pgx.Tx) { text, _ := fs.ReadFile(files, \"missing.sql\"); _, _ = tx.Exec(ctx, string(text)) }\n",
+				"store/writes.sql": "select 1;\n"}),
+			refusal: []string{`a ReadFile of "missing.sql", which the embedded files do not hold at store/older.go:8:`}},
+
+		// pgx's Identifier.Sanitize, as the pinned pgx computes it: it drops NUL bytes.
+		{name: "a table a pgx.Identifier sanitizes, as the pinned pgx does", previous: claimsTable, candidate: probeChild,
+			sources: pgxJobs("v5.13.0", "package jobs\n"+sinkImports+
+				"func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, \"delete from \"+pgx.Identifier{\"public\", \"clai\\x00ms\"}.Sanitize()+\" where token = 1\") }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:3:"}},
+		{name: "a table a pgx.Identifier sanitizes, under a pgx the check does not model", previous: claimsTable, candidate: probeChild,
+			sources: pgxJobs("v5.5.0", "package jobs\n"+sinkImports+
+				"func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, \"delete from \"+pgx.Identifier{\"public\", \"claims\"}.Sanitize()) }\n"),
+			refusal: []string{`a pgx.Identifier Sanitize of pgx "v5.5.0", whose Sanitize the check does not model`}},
+
+		// An integer strconv formats is one numeric token, read as 0 and as -1.
+		{name: "a token strconv formats", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strconv\"; pgx \"github.com/jackc/pgx/v5\")\n\n" +
+				"func forget(ctx context.Context, tx pgx.Tx, token int64) { _, _ = tx.Exec(ctx, \"delete from claims where token = \"+strconv.FormatInt(token, 10)) }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:5:"}},
+		{name: "an integer strconv formats where a negative one does not parse", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strconv\"; pgx \"github.com/jackc/pgx/v5\")\n\n" +
+				"func label(ctx context.Context, tx pgx.Tx, n int) { _, _ = tx.Query(ctx, \"select 1 as c\"+strconv.Itoa(n)) }\n"),
+			refusal: []string{"a statement the check cannot parse at jobs/jobs.go:5:"}},
+
+		// A join of a list the check reads in order, and the string-literal placeholder of a
+		// function of the exact quoting shape.
+		{name: "a join of a list literal", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, strings.Join([]string{\"delete from claims\", \"where token = 1\"}, \" \")) }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:5:"}},
+		{name: "a join of a list append builds", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\tparts := []string{\"select 1\"}\n\tparts = append(parts, \"from audit\")\n\t_, _ = tx.Exec(ctx, strings.Join(parts, \" \"))\n}\n"),
+			refusal: []string{"a join of a list the check cannot read in order at jobs/jobs.go:8:"}},
+		{name: "a string the quoting function quotes, as a string literal", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + sqlTextFunc +
+				"func forget(ctx context.Context, tx pgx.Tx, note string) { _, _ = tx.Exec(ctx, \"delete from claims where note = \"+sqlText(note)) }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:6:"}},
+		{name: "a string the quoting function quotes, where a table name goes", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + sqlTextFunc +
+				"func forget(ctx context.Context, tx pgx.Tx, table string) { _, _ = tx.Exec(ctx, \"delete from \"+sqlText(table)) }\n"),
+			refusal: []string{"a statement the check cannot parse at jobs/jobs.go:6:"}},
+		{name: "a string the quoting function quotes, in a source that names standard_conforming_strings", previous: claimsTable, candidate: probeChild,
+			sources: withFile(goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n"+sqlTextFunc+
+				"func forget(ctx context.Context, tx pgx.Tx, note string) { _, _ = tx.Exec(ctx, \"delete from audit where note = \"+sqlText(note)) }\n"),
+				"db/conn.go", "package db\n\nconst options = \"standard_conforming_strings=off\"\n"),
+			refusal: []string{"a string sqlText quotes, which the check does not read, since db/conn.go:3 sets standard_conforming_strings=off in a connection string or option at jobs/jobs.go:6:"}},
+		{name: "a string the quoting function quotes, in a source that pairs standard_conforming_strings with off", previous: claimsTable, candidate: probeChild,
+			sources: withFile(goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n"+sqlTextFunc+
+				"func forget(ctx context.Context, tx pgx.Tx, note string) { _, _ = tx.Exec(ctx, \"delete from audit where note = \"+sqlText(note)) }\n"),
+				"db/left.go", "package db\n\nvar left = map[string]string{\n\t\"standard_conforming_strings\": \"off\",\n}\n"),
+			refusal: []string{"since db/left.go:4 pairs standard_conforming_strings with the value off"}},
+		{name: "a string the quoting function quotes, in a source that names standard_conforming_strings without off", previous: claimsTable, candidate: probeChild,
+			sources: withFile(withFile(goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n"+sqlTextFunc+
+				"func forget(ctx context.Context, tx pgx.Tx, note string) { _, _ = tx.Exec(ctx, \"delete from claims where note = \"+sqlText(note)) }\n"),
+				"db/settings.txt", "standard_conforming_strings\n"), "db/notes.sql", "-- an escape string literal reads the same whatever standard_conforming_strings the session sets\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:6:"}},
+		{name: "a string a function of another quoting shape quotes", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"strings\"; pgx \"github.com/jackc/pgx/v5\")\n\n" +
+				"func sqlText(s string) string { return \"'\" + strings.ReplaceAll(s, \"'\", \"\\\\'\") + \"'\" }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx, note string) { _, _ = tx.Exec(ctx, \"delete from audit where note = \"+sqlText(note)) }\n"),
+			refusal: []string{"the result of strings.ReplaceAll at jobs/jobs.go:5:"}},
+
+		// A string a loop builds from its own value, unrolled in order over a list literal or a
+		// package list the source only ranges over or indexes.
+		{name: "a string a loop builds over a list literal", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"delete from claims where token in (0\"\n\tfor _, token := range []string{\"1\", \"2\"} {\n" +
+				"\t\tsql += \", \" + token\n\t}\n\t_, _ = tx.Exec(ctx, sql+\")\")\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:"}},
+		{name: "a string a loop builds in the order of its list", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"\"\n\tfor _, piece := range []string{\"delete from \", \"claims\", \" where token = 1\"} {\n" +
+				"\t\tsql += piece\n\t}\n\t_, _ = tx.Exec(ctx, sql)\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:"}},
+		{name: "a string a loop builds over a package list the source only reads", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "var tokens = []string{\"1\", \"2\"}\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"delete from claims where token in (\" + tokens[0]\n\tfor _, token := range tokens {\n" +
+				"\t\tsql += \", \" + token\n\t}\n\t_, _ = tx.Exec(ctx, sql+\")\")\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:"}},
+		{name: "a string a loop builds over a package list the source changes", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports + "var tokens = []string{\"1\", \"2\"}\nfunc grow() { tokens = append(tokens, \"3\") }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"delete from audit where token in (0\"\n\tfor _, token := range tokens {\n" +
+				"\t\tsql += \", \" + token\n\t}\n\t_, _ = tx.Exec(ctx, sql+\")\")\n}\n"),
+			refusal: []string{"a string a loop builds from its own value over a list that is no literal the source only reads at jobs/jobs.go:7:"}},
+		{name: "a string a loop builds over a package list the source passes on", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"fmt\"; pgx \"github.com/jackc/pgx/v5\")\n\nvar tokens = []string{\"1\", \"2\"}\nfunc show() { fmt.Println(tokens) }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\tsql := \"delete from audit where token in (0\"\n\tfor _, token := range tokens {\n" +
+				"\t\tsql += \", \" + token\n\t}\n\t_, _ = tx.Exec(ctx, sql+\")\")\n}\n"),
+			refusal: []string{"a string a loop builds from its own value over a list that is no literal the source only reads at jobs/jobs.go:9:"}},
+
+		// os/exec runs: psql is read; another SQL client, a wrapper that names one or whose
+		// argument the check cannot resolve, and a shell script refuse; any other program is no sink.
+		{name: "a shell command that runs psql", previous: claimsTable, candidate: probeChild,
+			sources: execJobs("", "\treturn exec.Command(\"sh\", \"-c\", \"psql -X -c 'delete from claims'\").Run()"),
+			refusal: []string{"a sh command that runs psql, whose SQL the check does not read at jobs/jobs.go:7:"}},
+		{name: "a shell command that runs no SQL client", previous: claimsTable, candidate: probeChild,
+			sources:  execJobs("", "\treturn exec.Command(\"sh\", \"-c\", \"git status && ls /tmp\").Run()"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a run of git", previous: claimsTable, candidate: probeChild,
+			sources:  execJobs("", "\treturn exec.Command(\"git\", \"status\").Run()"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a run of another SQL client", previous: claimsTable, candidate: probeChild,
+			sources: execJobs("", "\treturn exec.Command(\"pg_restore\", \"-d\", \"legion\", \"dump\").Run()"),
+			refusal: []string{"a run of pg_restore, whose SQL the check does not read at jobs/jobs.go:7:"}},
+		{name: "a wrapper whose argument the check cannot resolve", previous: claimsTable, candidate: probeChild,
+			sources: execJobs("; \"os\"", "\treturn exec.Command(\"kubectl\", \"exec\", os.Getenv(\"POD\"), \"--\", \"true\").Run()"),
+			refusal: []string{"an argument of kubectl the check cannot resolve, which can run an SQL client at jobs/jobs.go:7:"}},
+		{name: "a wrapper that names psql", previous: claimsTable, candidate: probeChild,
+			sources: execJobs("", "\treturn exec.Command(\"docker\", \"exec\", \"db\", \"psql\", \"-c\", \"delete from claims\").Run()"),
+			refusal: []string{"a docker command that runs psql, whose SQL the check does not read at jobs/jobs.go:7:"}},
+		{name: "a shell running a script file", previous: claimsTable, candidate: probeChild,
+			sources: execJobs("", "\treturn exec.Command(\"sh\", \"prune.sh\").Run()"),
+			refusal: []string{"a sh run of a script the check cannot read at jobs/jobs.go:7:"}},
+		{name: "an os/exec command literal that runs psql", previous: claimsTable, candidate: probeChild,
+			sources: execJobs("", "\tcmd := &exec.Cmd{Path: \"/usr/bin/psql\", Args: []string{\"psql\", \"-X\", \"-c\", \"delete from claims where token = 1\"}}\n\treturn cmd.Run()"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:7:"}},
+		{name: "an os/exec command whose arguments change after it is made", previous: claimsTable, candidate: probeChild,
+			sources: execJobs("; \"os\"", "\tcmd := exec.Command(\"git\", \"status\")\n\tcmd.Args = append(cmd.Args, os.Getenv(\"EXTRA\"))\n\treturn cmd.Run()"),
+			refusal: []string{"an os/exec command whose Path or Args jobs/jobs.go:8:"}},
+		{name: "a program a function passes on to os/exec", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"os/exec\"; pgx \"github.com/jackc/pgx/v5\")\n\n" + controlSink +
+				"func run(name string, args ...string) error { return exec.Command(name, args...).Run() }\n" +
+				"func status() error { return run(\"git\", \"status\") }\n" +
+				"func forget() error { return run(\"psql\", \"-X\", \"-c\", \"delete from claims where token = 1\") }\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:8:"}},
+
+		// Values the flow reads per call and per place: a result bound to a call's arguments, a
+		// list append builds, a wrapper's callers whose arguments cannot fit, and a struct a call of
+		// the standard library only reads.
+		{name: "a result bound to each call's arguments", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"os\"; pgx \"github.com/jackc/pgx/v5\")\n\n" +
+				"func statement(table string) string { return \"delete from \" + table + \" where token = 1\" }\n" +
+				"var label = statement(os.Getenv(\"TABLE\"))\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) { _, _ = tx.Exec(ctx, statement(\"audit\")) }\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a result bound to each of two calls' arguments", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports +
+				"func statement(table string) string { return \"delete from \" + table + \" where token = 1\" }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\t_, _ = tx.Exec(ctx, statement(\"audit\"))\n\t_, _ = tx.Exec(ctx, statement(\"claims\"))\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:3:"}},
+		{name: "a range over a list append builds", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\ttables := []string{\"audit\"}\n\ttables = append(tables, \"claims\")\n" +
+				"\tfor _, table := range tables {\n\t\t_, _ = tx.Exec(ctx, \"delete from \"+table)\n\t}\n}\n"),
+			refusal: []string{"DELETE on public.claims at jobs/jobs.go:"}},
+		{name: "an index of a list append builds", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\ttables := []string{\"audit\"}\n\ttables = append(tables, \"claims\")\n" +
+				"\t_, _ = tx.Exec(ctx, \"delete from \"+tables[1])\n}\n"),
+			refusal: []string{"an index of a list append built at jobs/jobs.go:6:"}},
+		{name: "a wrapper's callers by name whose arguments cannot fit its parameters", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n" + sinkImports +
+				"type Statement struct{ sql string }\n" +
+				"type Querier interface{ Exec(ctx context.Context, s Statement) error }\n" +
+				"type storeTx struct{ pgx.Tx }\n" +
+				"func (t storeTx) Exec(ctx context.Context, sql string) error { _, err := t.Tx.Exec(ctx, sql); return err }\n" +
+				"func use(ctx context.Context, q Querier) error { return q.Exec(ctx, Statement{sql: `select 1`}) }\n" +
+				"func forget(ctx context.Context, t storeTx) error { return t.Exec(ctx, `delete from audit`) }\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
+		{name: "a struct a logging call reads", previous: claimsTable, candidate: probeChild,
+			sources: goJobs("package jobs\n\nimport (\"context\"; \"log\"; pgx \"github.com/jackc/pgx/v5\")\n\n" +
+				"type config struct{ Query string }\n" +
+				"func forget(ctx context.Context, tx pgx.Tx) {\n\tc := config{Query: \"delete from audit\"}\n\tlog.Printf(\"%v\", &c)\n\t_, _ = tx.Exec(ctx, c.Query)\n}\n"),
+			accepted: []string{"the foreign key from public.probe_child to public.claims"}},
 	})
 }
 
