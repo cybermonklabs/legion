@@ -45,7 +45,8 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	mix := fs.String("mix", "", "the mix file the run drove, whose planned rate each route's sent count is judged by; its SHA-256 must be the one the run recorded (default the step's mix-<day>.json; -floors "+floorsTenfold+" fails without one)")
 	job := fs.String("job", "", "the Job's name; with -job, judge first fetches the step's files from the Job's log and, for a database outside the pod, reads its CPU, then judges (the run's second step)")
 	namespace := fs.String("namespace", "", "the Job pod's namespace (with -job)")
-	project := fs.String("project", "", "the Google project of the Job's log and the Cloud SQL instance's CPU (with -job)")
+	project := fs.String("project", "", "the Google project of the Job and of the Cloud SQL instance whose CPU is read (with -job)")
+	view := fs.String("view", "", "the log view that holds the Job's log, projects/<p>/locations/<l>/buckets/<b>/views/<v> (with -job)")
 	run := fs.String("run", "", "the run id the framed lines carry (with -job)")
 	instance := fs.String("instance", "", "the Cloud SQL instance whose CPU is read over the window (with -job, for a step whose files hold no "+podCPUFileName+")")
 	vcpus := fs.Float64("vcpus", cloudsqlDefaultVCPUs, "the instance's vCPUs, which the utilization fraction is of (with -job)")
@@ -74,7 +75,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 	acceptCopyAgeFlags(fs)
 	fs.Usage = func() {
 		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen judge -step <step dir> [-out <dir>] [-mix <mix doc>] [-floors tenfold] [-accept-copy-age <copy id> -accept-copy-age-reason <text>] [-named-changes <file> [-repo <dir>]] [-explained '<METHOD> <route>=<reason>']... [-read-limit-iops <n> -read-limit-mibps <n>] [-write-limit-iops <n> -write-limit-mibps <n>] [-projection-bytes <n>]")
-		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -run <id> [-instance <name>] -from <t> -to <t> [-mix <mix doc>] [-floors tenfold] [-accept-copy-age <copy id> -accept-copy-age-reason <text>] [-named-changes <file> [-repo <dir>]] [-explained '<METHOD> <route>=<reason>']... [the disk's limits and -projection-bytes as above]")
+		_, _ = fmt.Fprintln(fs.Output(), "       loadgen judge -step <dir> -job <name> -namespace <ns> -project <p> -view <view> -run <id> [-instance <name>] -from <t> -to <t> [-mix <mix doc>] [-floors tenfold] [-accept-copy-age <copy id> -accept-copy-age-reason <text>] [-named-changes <file> [-repo <dir>]] [-explained '<METHOD> <route>=<reason>']... [the disk's limits and -projection-bytes as above]")
 		_, _ = fmt.Fprintln(fs.Output(), "Reads the run's series, the database's CPU (the pod's "+podCPUFileName+", else "+cloudsqlCPUFileName+") and the probe report")
 		_, _ = fmt.Fprintln(fs.Output(), "from the step and writes report.json and REPORT.md; exits 0 with no fail and none unmeasured or not yet explained, 1 naming each fail, 2 naming each")
 		_, _ = fmt.Fprintln(fs.Output(), "unmeasured or not yet explained, 3 for an input it could not read or write and 4 for a flag it refused, having judged nothing.")
@@ -174,13 +175,16 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		case *namespace == "":
 			return usage(errors.New("-namespace is required with -job: the Job pod's namespace"))
 		case *project == "":
-			return usage(errors.New("-project is required with -job: the Google project of the Job's log and the Cloud SQL instance's CPU"))
+			return usage(errors.New("-project is required with -job: the Google project of the Job and of the Cloud SQL instance whose CPU is read"))
 		case *run == "":
 			return usage(errors.New("-run is required with -job: the run id the framed lines carry"))
 		case *fromFlag == "" || *toFlag == "":
 			return usage(errors.New("-from and -to are required with -job: the Job log's time range, RFC3339"))
 		case *vcpus <= 0:
 			return usage(fmt.Errorf("-vcpus must be above 0, not %g", *vcpus))
+		}
+		if err := loggingViewGiven(*view); err != nil {
+			return usage(fmt.Errorf("with -job, %w", err))
 		}
 		from, err := time.Parse(time.RFC3339, *fromFlag)
 		if err != nil {
@@ -194,7 +198,7 @@ func judgeCommand(ctx context.Context, args []string, tokenSource func(context.C
 		if err != nil {
 			return err
 		}
-		if err := fetchJobFiles(ctx, *loggingAPI, tokens, pacing, *project, *namespace, *job, *run, from, to, *step); err != nil {
+		if err := fetchJobFiles(ctx, *loggingAPI, tokens, pacing, *view, *namespace, *job, *run, from, to, *step); err != nil {
 			if !onlyHandedOverLacks(err) {
 				return err
 			}

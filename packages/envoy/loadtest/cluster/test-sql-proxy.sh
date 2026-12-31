@@ -16,7 +16,7 @@ sql_proxy_sidecar() {
   jq -e --arg i "$sql_proxy_image" --arg cpu "$cpu" --arg c "$connection" '
     .serviceAccountName == "example-proxy" and .automountServiceAccountToken == false and (has("priorityClassName") | not)
     and any(.hostAliases[]; . == {ip: "192.0.2.8", hostnames: ["sqladmin.googleapis.com"]})
-    and ([.initContainers[].name] - ["embedder-host"] == ["cloud-sql-proxy"]) and (.initContainers[-1]
+    and ([.initContainers[].name] - ["embedder-host", "loadgen"] == ["cloud-sql-proxy"]) and (.initContainers[-1]
       | .name == "cloud-sql-proxy" and .image == $i and .restartPolicy == "Always"
       and (.args | sort) == (["--private-ip", "--structured-logs", "--address=127.0.0.1", "--port=5432", $c, "--health-check", "--http-address=0.0.0.0", "--http-port=9801"] | sort)
       and .startupProbe.httpGet == {path: "/startup", port: 9801}
@@ -27,7 +27,7 @@ sql_proxy_sidecar() {
 
 sql_proxy_direct() {
   local what=$1 pod=$2
-  jq -e --arg h "$scratch_addr" '([.initContainers[]?.name] - ["embedder-host"] == []) and (has("serviceAccountName") | not) and (tostring | contains("sslmode=disable") | not)
+  jq -e --arg h "$scratch_addr" '([.initContainers[]?.name] - ["embedder-host", "loadgen"] == []) and (has("serviceAccountName") | not) and (tostring | contains("sslmode=disable") | not)
     and any(.containers[0].env[]; . == {name: "DSN_HOST", value: $h})' <<<"$pod" >/dev/null ||
     fail "$what does not connect directly: $(jq -c '{serviceAccountName, initContainers, env: [.containers[0].env[] | select(.name | startswith("DSN_"))]}' <<<"$pod")"
 }

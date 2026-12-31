@@ -25,13 +25,15 @@ func runSearchTimes(args []string) error {
 }
 
 func searchTimesCommand(ctx context.Context, args []string, stdout io.Writer, tokenSource func(context.Context) (oauth2.TokenSource, error), pacing loggingPacing) error {
-	fs := newCommandFlagSet("search-times", "-step <dir> -project <p> -namespace <ns> -pod-prefix <run's Job name>-",
-		"Reads a judged run's search request lines from Cloud Logging and writes one row a line to the step's\n"+
+	fs := newCommandFlagSet("search-times", "-step <dir> -project <p> -view <view> -namespace <ns> -pod-prefix <run's Job name>-",
+		"Reads a judged run's search request lines from a view of Cloud Logging, whole or as loadgen server-log writes them, and writes one row a line to the step's\n"+
 			searchTimesFile+": "+strings.Join(searchTimesColumns, ", ")+". No row holds a search's text or its caller.\n"+
 			"It reads the window that the step's "+reportFile+" gives, by each line's own time, and prints each route's rows\n"+
-			"and how many were slower than 2.5 s or marked degraded, beside the answers that "+judgeInputFile+" counted.")
+			"and how many were slower than 2.5 s or marked degraded, beside the answers that "+judgeInputFile+" counted\n"+
+			"and, for lines of server-log, how many answers the servers numbered.")
 	step := fs.String("step", "", "the judged run's directory (required)")
-	project := fs.String("project", "", "the Google project whose Cloud Logging holds the pods' logs (required)")
+	project := fs.String("project", "", "the Google project that the pods ran in (required)")
+	view := fs.String("view", "", "the log view that holds the pods' lines, projects/<p>/locations/<l>/buckets/<b>/views/<v> (required)")
 	namespace := fs.String("namespace", "", "the pods' namespace (required)")
 	prefix := fs.String("pod-prefix", "", "what each Dispatch pod of the run starts with (required)")
 	loggingAPI := fs.String("logging-api", loggingBase, "Cloud Logging's base URL, for a test server")
@@ -40,6 +42,9 @@ func searchTimesCommand(ctx context.Context, args []string, stdout io.Writer, to
 	}
 	if *step == "" || *project == "" || *namespace == "" || *prefix == "" || fs.NArg() > 0 {
 		return errors.New("-step, -project, -namespace and -pod-prefix are required, and no argument")
+	}
+	if err := loggingViewGiven(*view); err != nil {
+		return err
 	}
 	rep, _, err := readStepFile[report](filepath.Join(*step, reportFile), "report", "a judge report", false)
 	if err != nil {
@@ -53,13 +58,13 @@ func searchTimesCommand(ctx context.Context, args []string, stdout io.Writer, to
 	if err != nil {
 		return err
 	}
-	lr := &loggingReader{client: &http.Client{Timeout: 2 * time.Minute}, base: *loggingAPI, tokens: tokens, views: []string{"projects/" + *project}, pacing: pacing}
+	lr := &loggingReader{client: &http.Client{Timeout: 2 * time.Minute}, base: *loggingAPI, tokens: tokens, views: []string{*view}, pacing: pacing}
 	path := filepath.Join(*step, searchTimesFile)
 	f, err := os.Create(path)
 	if err != nil {
 		return err
 	}
-	counts, err := writeSearchTimes(ctx, lr, f, searchTimesFilter(*namespace, *prefix), rep.Run.Window)
+	counts, numbered, err := writeSearchTimes(ctx, lr, f, searchTimesFilter(*namespace, *prefix), rep.Run.Window)
 	if err := errors.Join(err, f.Close()); err != nil {
 		return err
 	}
@@ -70,8 +75,12 @@ func searchTimesCommand(ctx context.Context, args []string, stdout io.Writer, to
 		_, _ = fmt.Fprintf(stdout, "%s: %d rows, %d slower than 2.5 s or degraded\n", route, c.rows, c.slow)
 	}
 	if rows == 0 {
-		return fmt.Errorf("Cloud Logging holds no search request line of the pods %s* from %s to %s", *prefix,
-			rep.Run.Window.From.UTC().Format(time.RFC3339), rep.Run.Window.To.UTC().Format(time.RFC3339))
+		return lr.noLine(ctx, *view, fmt.Sprintf("a search answer of the pods %s* from %s to %s", *prefix,
+			rep.Run.Window.From.UTC().Format(time.RFC3339), rep.Run.Window.To.UTC().Format(time.RFC3339)))
+	}
+	if len(numbered) > 0 {
+		answers, read := numbered.totals()
+		_, _ = fmt.Fprintf(stdout, "the servers numbered %d search answers from the first to the last line read of each, and %d of them were read\n", answers, read)
 	}
 	judged := "no search answers counted"
 	if in.Void != nil && in.Void.SearchDegraded != nil {
@@ -92,11 +101,12 @@ func searchTimesFilter(namespace, podPrefix string) string {
 
 type searchTimesCount struct{ rows, slow int }
 
-func writeSearchTimes(ctx context.Context, lr *loggingReader, w io.Writer, filter string, window reportWindow) (map[string]*searchTimesCount, error) {
+func writeSearchTimes(ctx context.Context, lr *loggingReader, w io.Writer, filter string, window reportWindow) (map[string]*searchTimesCount, searchExtractSpans, error) {
 	out := csv.NewWriter(w)
 	if err := out.Write(searchTimesColumns); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	numbered := searchExtractSpans{}
 	counts := map[string]*searchTimesCount{}
 	var failed error
 	err := lr.read(ctx, filter+" "+timeFilter(window.From.Add(-time.Minute), window.To.Add(2*time.Minute)), loggingPageSize, func(entries []loggingEntry) bool {
@@ -110,8 +120,20 @@ func writeSearchTimes(ctx context.Context, lr *loggingReader, w io.Writer, filte
 				failed = fmt.Errorf("the entry %s at %s is no request line", e.InsertID, e.Timestamp.UTC().Format(time.RFC3339Nano))
 				return false
 			}
+			number, extract, err := searchExtractNumberOf(e.line())
+			if err != nil {
+				failed = fmt.Errorf("the entry %s at %s is no line of loadgen server-log: %w", e.InsertID, e.Timestamp.UTC().Format(time.RFC3339Nano), err)
+				return false
+			}
 			if line.At.Before(window.From) || !line.At.Before(window.To) {
 				continue
+			}
+			if extract {
+				pod := ""
+				if e.Resource != nil {
+					pod = e.Resource.Labels["pod_name"]
+				}
+				numbered.add(pod, number)
 			}
 			route := line.Method + " " + line.Route
 			c := counts[route]
@@ -131,5 +153,5 @@ func writeSearchTimes(ctx context.Context, lr *loggingReader, w io.Writer, filte
 		return true
 	})
 	out.Flush()
-	return counts, errors.Join(err, failed, out.Error())
+	return counts, numbered, errors.Join(err, failed, out.Error())
 }

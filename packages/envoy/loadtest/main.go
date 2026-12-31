@@ -104,6 +104,8 @@ var loadgenCommands = []struct {
 	{"prod-latency", "Compare production p95 from metrics and request logs", runProdLatency},
 	{"pg-statements", "Record Postgres statement deltas and lock waits", runPGStatements},
 	{"after-hour", "Count search_items_queue and search_term_queue on Dispatch's servers started again after a shape run's measured step, to its bound", runAfterHour},
+	{"server-log", "Run a server, keep what it writes in files and write one line for each search answer", runServerLog},
+	{"server-log-read", "Print the log that server-log keeps, from a time, a position or its last lines, and follow it", runServerLogRead},
 	{"kept-lines", "Keep the lines of a shape run's Dispatch pods INFRA-7302's checks read, with each pod's coverage of each period", runKeptLinesCommand},
 	{"upkeep-lines", "Summarize what the server's index upkeep did in a shape run's Dispatch pods' logs: its loop, statements, refusals and gauge", runUpkeepLinesCommand},
 	{"pg-size", "Record the database size before or after a step", runPGSize},

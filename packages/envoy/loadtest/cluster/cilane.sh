@@ -549,7 +549,7 @@ ci_lane_evidence() {
   slices=$(kube_read get endpointslices.discovery.k8s.io -l kubernetes.io/service-name=listener -o json) ||
     die "replay-mix $name: the CI lane's step stopped the run before load: reading Service listener's EndpointSlices failed"
   for pod in $(jq -r '[.items[].endpoints[]? | .targetRef.name // empty] | unique[]' <<<"$slices"); do
-    ! kube_read logs "$pod" -c envoy-listener --limit-bytes=4194304 2>/dev/null |
+    ! kube_read exec "$pod" -c envoy-listener -- "${SERVER_LOG_READ[@]}" -limit-bytes=4194304 2>/dev/null |
       grep -qF 'ENVOY_GITHUB_CI_COPIES=on: each CI delivery is also published whole' || copying+="$pod "
   done
   evidence=$(jq -c --arg at "$(utc_now)" --arg receiver "Service listener of the load test's own copy, run $RUN" --arg ns "namespace $NS" --arg copying "$copying" '
