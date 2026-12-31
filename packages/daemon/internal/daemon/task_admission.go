@@ -314,6 +314,24 @@ func (w *workflowRuntime) applyUnseenListedStatus(ctx context.Context, fact inta
 		return nil
 	}
 	if taskSnapshotStops(snapshot) {
+		if fact.Parent != "" {
+			if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+				checks, err := w.records.OpenProductionChecksOfIssue(ctx, tx, fact.Key)
+				if err != nil {
+					return err
+				}
+				for _, check := range checks {
+					closedAt := w.clockNow()
+					check.ClosedAt, check.Outcome = &closedAt, record.CheckNotRun
+					if err := w.records.PutProductionCheck(ctx, tx, check); err != nil {
+						return err
+					}
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
 		_, err := w.taskIssues.recoverTaskStop(ctx, snapshot, fact)
 		return err
 	}
