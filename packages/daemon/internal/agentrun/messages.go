@@ -32,6 +32,7 @@ type message struct {
 	going   bool
 	steered bool
 	unsure  bool
+	waiting bool
 }
 
 func (a asked) firstWriter(m acphub.Message) string {
@@ -56,13 +57,14 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 		}
 		a.mu.Lock()
 		changed, t := a.changed, a.turn
+		held, known := a.commandWaits(m.Blocks)
 		switch {
 		case a.messages[m.ID] != nil:
 			a.mu.Unlock()
 			continue
-		case a.free():
+		case a.free() && known:
 			answer = legionacp.SteeringResult{Outcome: legionacp.OutcomePromptRequired, Reason: legionacp.ReasonNoRunningTurn}
-			if a.stopHolds(m.ID) {
+			if a.stopHolds(m.ID) || held {
 				answer.Reason = legionacp.ReasonStopped
 			}
 			a.mu.Unlock()
@@ -81,8 +83,8 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 			a.mu.Unlock()
 			return answer, internal(err)
 		}
-		held := &message{actor: m.Actor, blocks: m.Blocks, turn: t, going: true, steered: true}
-		a.messages[m.ID] = held
+		steered := &message{actor: m.Actor, blocks: m.Blocks, turn: t, going: true, steered: true}
+		a.messages[m.ID] = steered
 		session := a.session
 		a.mu.Unlock()
 
@@ -90,7 +92,7 @@ func (a asked) Steer(ctx context.Context, m acphub.Message) (answer legionacp.St
 		took := err == nil || errors.Is(err, acpclient.ErrSteerStartedTurn)
 		a.mu.Lock()
 		if took {
-			held.going = false
+			steered.going = false
 			a.hub.Message(m)
 			a.watchers.Go(func() { a.watchFor(t, m.ID) })
 		} else {
@@ -119,6 +121,7 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 		}
 		a.mu.Lock()
 		changed, t, held := a.changed, a.turn, a.messages[m.ID]
+		kept, known := a.commandWaits(m.Blocks)
 		switch {
 		case held != nil:
 		case in && t != nil && t.id == a.journal.Message(m.ID).Turn:
@@ -126,10 +129,10 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 		case in:
 			a.mu.Unlock()
 			return a.stopReason(a.journal.Message(m.ID).Turn), nil
-		case a.free() && a.stopHolds(m.ID):
+		case a.free() && (a.stopHolds(m.ID) || kept && known):
 			a.mu.Unlock()
 			return "", acp.NewInvalidRequest(map[string]string{"reason": legionacp.ReasonStopped})
-		case a.free() && !a.owes():
+		case a.free() && !a.owes() && !kept:
 			held = &message{actor: m.Actor, blocks: m.Blocks}
 			a.messages[m.ID] = held
 			kind := journal.KindWork
@@ -157,6 +160,21 @@ func (a asked) Prompt(ctx context.Context, m acphub.Message) (acp.StopReason, *a
 		}
 		return held.turn.stopReason(), nil
 	}
+}
+
+// commandWaits says whether these blocks are a command of the program, and the program keeps a message of a turn that
+// is over. It gives such a message to the model after a command too, and no client sees that work. known is false
+// while the runner still looks whether the model read the message.
+func (r *runner) commandWaits(blocks []acp.ContentBlock) (held, known bool) {
+	if !r.commands[commandIn(blocks)] || !r.program.Keeps() {
+		return false, true
+	}
+	for _, m := range r.messages {
+		if m.steered && !m.turn.runs() {
+			held, known = true, known || m.waiting
+		}
+	}
+	return held, known || !held
 }
 
 func (r *runner) stopHolds(id string) bool {
@@ -189,7 +207,10 @@ func (a asked) wentIn(ctx context.Context, m acphub.Message) (bool, *acp.Request
 			}
 			a.mu.Unlock()
 			return true, nil
-		case held != nil && !held.going && (held.turn.runs() || !saved.Dropped):
+		case held != nil && !held.going && (held.turn.runs() || !saved.Dropped || held.steered && a.program.Keeps()):
+			if held.waiting {
+				a.hub.MessageState(m.ID, legionacp.MessageWaiting)
+			}
 			a.mu.Unlock()
 			return true, nil
 		case held == nil && saved.State == journal.MessageUnknown:
@@ -231,14 +252,14 @@ func (r *runner) watchFor(t *turn, id string) {
 				return
 			}
 		}
-		if late < missedLooks {
-			if backoff.Sleep(r.life, wait) != nil {
+		if late < missedLooks || r.comes(id) {
+			if backoff.Sleep(r.life, min(wait, slowestLook)) != nil {
 				return
 			}
 			continue
 		}
 		most = slowestLate
-		if r.untilTurnEnds(end, wait); r.life.Err() != nil {
+		if r.untilTurnEnds(id, end, wait); r.life.Err() != nil {
 			return
 		}
 	}
@@ -264,14 +285,22 @@ func (r *runner) newestEnd() string {
 	return end.Turn
 }
 
-func (r *runner) untilTurnEnds(newest string, within time.Duration) {
+// comes says whether the message waits for a turn and one runs, which can show it at any time.
+func (r *runner) comes(id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	m := r.messages[id]
+	return m != nil && m.waiting && r.turn != nil
+}
+
+func (r *runner) untilTurnEnds(id, newest string, within time.Duration) {
 	ctx, done := context.WithTimeout(r.life, within)
 	defer done()
 	for {
 		r.mu.Lock()
 		changed := r.changed
 		r.mu.Unlock()
-		if r.newestEnd() != newest || await(ctx, changed) != nil {
+		if r.newestEnd() != newest || r.comes(id) || await(ctx, changed) != nil {
 			return
 		}
 	}
@@ -293,6 +322,13 @@ func (r *runner) settle(t *turn, id string, looks int, read bool) bool {
 	case m.turn != t:
 		return true
 	case looks < missedLooks:
+		return false
+	case m.steered && r.program.Keeps():
+		if read && !m.waiting {
+			m.waiting = true
+			r.hub.MessageState(id, legionacp.MessageWaiting)
+			r.notify()
+		}
 		return false
 	case t.stopped, read && r.journal.Message(id).Dropped:
 		r.forgetMessage(t, id, read)

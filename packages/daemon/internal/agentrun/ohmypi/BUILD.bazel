@@ -16,6 +16,7 @@ go_library(
         "//packages/daemon/internal/ompsessions",
         "//packages/envoy/acpclient",
         "//packages/envoy/launcherwire",
+        "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
     ],
 )
@@ -35,6 +36,7 @@ go_test(
         "//packages/daemon/internal/testwait",
         "//packages/envoy/acpclient",
         "//packages/envoy/launcherwire",
+        "//packages/envoy/legionacp",
         "@com_github_coder_acp_go_sdk//:acp-go-sdk",
     ],
 )

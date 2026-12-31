@@ -18,6 +18,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
@@ -154,6 +155,7 @@ const (
 	filter  = `{"type":"message","id":"c7","message":{"role":"assistant","content":[],"model":"openai/gpt-5.4-nano","usage":{"cost":{"total":0.25}},"stopReason":"error","errorMessage":"Provider finish_reason: content_filter","errorId":36864}}`
 	shed    = `{"type":"message","id":"c8","message":{"role":"assistant","content":[],"model":"openai/gpt-5.4-nano","usage":{"cost":{"total":0}},"stopReason":"error","errorStatus":429,"errorId":135168,"errorMessage":"429 rate_limit_error: Anthropic refused high calls in two or more minutes in a row"}}`
 	cooling = `{"type":"message","id":"c9","message":{"role":"assistant","content":[],"model":"openai/gpt-5.4-nano","usage":{"cost":{"total":0}},"stopReason":"error","errorId":0,"errorMessage":"The route is cooling (error: 429 Anthropic refused high calls)."}}`
+	full    = `{"type":"message","id":"e5","message":{"role":"assistant","content":[],"model":"openai/gpt-5.4-nano","usage":{"cost":{"total":0}},"stopReason":"error","errorStatus":400,"errorId":8388608,"errorMessage":"400 prompt is too long: 210000 tokens > 200000 maximum"}}`
 	busy    = `{"type":"message","id":"5490cfdb","message":{"role":"assistant","content":[],"model":"openai/gpt-5.4-nano","usage":{"cost":{"input":0,"total":0}},"stopReason":"error","errorStatus":529,"errorMessage":"529 scripted failure"}}`
 )
 
@@ -186,22 +188,22 @@ func TestEndingOfATurn(t *testing.T) {
 		},
 		"a model that refused after it began to answer, of which Oh My Pi keeps no row": {
 			rows: []string{question, good}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.5, Error: journal.TurnError{Message: "the model refused the request", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.5, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "the model refused the request", Retryable: &no}},
 		},
 		"a model that refused at once": {
 			rows: []string{question, refused}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Message: "Refusal (cyber): This request breaks the policy.", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "Refusal (cyber): This request breaks the policy.", Retryable: &no}},
 		},
 		"a model whose answer its provider held back as sensitive, which Oh My Pi calls an end of the turn": {
 			rows: []string{question, strings.NewReplacer(`"type":"refusal"`, `"type":"sensitive"`, "Refusal (cyber): This request breaks the policy.", "The answer was held back.").Replace(refused)}, response: ended,
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Message: "The answer was held back.", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "The answer was held back.", Retryable: &no}},
 		},
 		"a model that refused at once, twice, and Oh My Pi marks both answers as replaced": {
 			rows: []string{question, refused, strings.Replace(again, `"entryId":"c4"`, `"entryId":"c3"`, 1),
 				strings.NewReplacer(`"c3"`, `"d3"`, "Refusal (cyber)", "Retry budget exhausted after 1 retry: Refusal (cyber)").Replace(refused),
 				strings.NewReplacer(`"id":"c5"`, `"id":"d5"`, `"entryId":"c4"`, `"entryId":"d3"`).Replace(again)},
 			response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want:     journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.5, Error: journal.TurnError{Message: "Retry budget exhausted after 1 retry: Refusal (cyber): This request breaks the policy.", Retryable: &no}},
+			want:     journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.5, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "Retry budget exhausted after 1 retry: Refusal (cyber): This request breaks the policy.", Retryable: &no}},
 		},
 		"a message for which Oh My Pi asked the model nothing, because it waits out a rate limit": {
 			rows: []string{strings.Replace(question, `"205cda59"`, `"f1"`, 1)}, response: ended,
@@ -213,7 +215,7 @@ func TestEndingOfATurn(t *testing.T) {
 		},
 		"a model that refused with that word": {
 			rows: []string{question, policy}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Message: "Refusal (cyber): This request was refused by policy.", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "Refusal (cyber): This request was refused by policy.", Retryable: &no}},
 		},
 		"a refused connection, which Oh My Pi 18 calls a refusal": {
 			rows: []string{question, cut}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
@@ -221,11 +223,11 @@ func TestEndingOfATurn(t *testing.T) {
 		},
 		"a model that refused after it began to answer, after a refused connection that Oh My Pi's own new try passed": {
 			rows: []string{question, cut, again}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, Error: journal.TurnError{Message: "the model refused the request", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "the model refused the request", Retryable: &no}},
 		},
 		"a content filter": {
 			rows: []string{question, filter}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Message: "Provider finish_reason: content_filter", Retryable: &no}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.25, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "Provider finish_reason: content_filter", Retryable: &no}},
 		},
 		"a rate limit whose text says refused": {
 			rows: []string{question, shed}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
@@ -238,6 +240,10 @@ func TestEndingOfATurn(t *testing.T) {
 		"a refused connection also in Oh My Pi's own new try": {
 			rows: []string{question, cut, again, strings.Replace(cut, `"c4"`, `"d4"`, 1)}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
 			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, Error: journal.TurnError{Code: "503", Message: "503 upstream connect error: Connection refused", Retryable: &yes}},
+		},
+		"a full context": {
+			rows: []string{question, full}, response: ended,
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, Error: journal.TurnError{Code: journal.CodeContextOverflow, Message: "400 prompt is too long: 210000 tokens > 200000 maximum", Retryable: &no}},
 		},
 		"a cancelled turn": {
 			rows: []string{question, good}, response: acp.PromptResponse{StopReason: acp.StopReasonCancelled},
@@ -678,6 +684,76 @@ func (p *process) End(context.Context) error {
 	_ = p.served.Close()
 	<-p.over
 	return nil
+}
+
+// Oh My Pi answers end_turn to a command of its own, such as /usage, and writes no row for it. So the conversation
+// never shows the message, and only the end of its turn says that the command ran.
+func TestACommandOfOhMyPiIsSavedOnceAndRunsOnce(t *testing.T) {
+	t.Parallel()
+	for name, offers := range map[string][]string{"that it offers": {"usage"}, "that it does not offer": {"compact"}} {
+		t.Run("a command "+name, func(t *testing.T) {
+			t.Parallel()
+			program, keep := inTheDatabase(t, nil)
+			keep(question, good)
+			agent := &agentruntest.Agent{ConfigDir: t.TempDir(), Commands: offers, Play: func(turn *agentruntest.Turn) agentruntest.Outcome {
+				turn.Say("No usage data.")
+				return agentruntest.Outcome{}
+			}}
+			agent.Put(conversation, "an old message")
+			_, socket := launch(t, program, agent)
+
+			hub, err := net.Dial("unix", filepath.Join(filepath.Dir(socket), "acp.sock"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = hub.Close() }()
+			deadline, _ := testwait.Context(t).Deadline()
+			if err := hub.SetDeadline(deadline); err != nil {
+				t.Fatal(err)
+			}
+			heard, lines := map[string]int{}, bufio.NewScanner(hub)
+			ask := func(id int, method string, params map[string]any, until ...string) {
+				t.Helper()
+				if err := json.NewEncoder(hub).Encode(map[string]any{"jsonrpc": "2.0", "id": id, "method": method, "params": params}); err != nil {
+					t.Fatal(err)
+				}
+				for _, want := range append(until, fmt.Sprint("answer ", id)) {
+					for heard[want] == 0 {
+						if !lines.Scan() {
+							t.Fatalf("no %q from the hub (%v), only %v", want, lines.Err(), heard)
+						}
+						var line struct {
+							ID     int               `json:"id"`
+							Error  *acp.RequestError `json:"error"`
+							Params struct {
+								Update legionacp.MessageState `json:"update"`
+							} `json:"params"`
+						}
+						switch err := json.Unmarshal(lines.Bytes(), &line); {
+						case err != nil || line.Error != nil:
+							t.Fatalf("the hub sent %s (%v)", lines.Bytes(), err)
+						case line.ID != 0:
+							heard[fmt.Sprint("answer ", line.ID)]++
+						default:
+							heard[strings.TrimSpace(line.Params.Update.SessionUpdate+" "+line.Params.Update.State)]++
+						}
+					}
+				}
+			}
+			usage := map[string]any{
+				"sessionId": conversation, "prompt": []acp.ContentBlock{acp.TextBlock("/usage")},
+				"_meta": map[string]any{legionacp.KeyDeliveryID: "m-81"},
+			}
+			saved := legionacp.UpdateMessageState + " " + legionacp.MessageSaved
+			ask(1, legionacp.MethodAttach, map[string]any{"_meta": map[string]any{legionacp.KeyAccess: legionacp.AccessWrite}})
+			ask(2, acp.AgentMethodSessionPrompt, usage, saved)
+			ask(3, acp.AgentMethodSessionPrompt, usage)
+			// The answer to the repeat comes after the state, which the hub then says again.
+			if prompts := agent.Prompts(); !slices.Equal(prompts, []string{"/usage"}) || heard[saved] != 2 || heard[legionacp.UpdateTurnStarted] != 1 {
+				t.Errorf("Oh My Pi got the prompts %q, and the hub said %v; want the command once, and saved once for each request", prompts, heard)
+			}
+		})
+	}
 }
 
 func TestClientsGetNoPlanMode(t *testing.T) {

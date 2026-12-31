@@ -1099,6 +1099,27 @@ func TestAnOrderedConversationIsNotGivenUpWhileTheDatabaseIsAway(t *testing.T) {
 	}
 }
 
+func TestTheKeeperNamesAFileInAdvanceOnlyForClaudeCode(t *testing.T) {
+	t.Parallel()
+	for _, program := range agentPrograms {
+		t.Run(program, func(t *testing.T) {
+			t.Parallel()
+			r := &runKeeperRig{t: t, state: t.TempDir(), directory: "/legion/work"}
+			command := r.order(claudeSession)
+			command.Agent.Program = program
+			env := []string{"XDG_STATE_HOME=" + r.state, ompsessions.StorageVariable + "=" + ompsessions.SQLStorage}
+			k, err := agentKeeper(command, env, "postgres://legion:unused@127.0.0.1:1/none?sslmode=disable", io.Discard)
+			if err != nil || k == nil {
+				t.Fatalf("the keeper of a run: %v, %v", k != nil, err)
+			}
+			defer k.close()
+			if got, want := k.transcript.path != "", program == shimwire.AgentProgramClaudeCode; got != want {
+				t.Errorf("the keeper of %s names the file %q before the program runs, want a name: %t", program, k.transcript.path, want)
+			}
+		})
+	}
+}
+
 func TestAConversationThatIsNoSessionIDNamesNoFile(t *testing.T) {
 	t.Parallel()
 	r := newRunKeeperRig(t)

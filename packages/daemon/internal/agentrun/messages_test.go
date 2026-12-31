@@ -3,6 +3,7 @@ package agentrun_test
 import (
 	"cmp"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -92,6 +93,27 @@ func (v *viewer) ended(asked, want string) {
 	defer v.mu.Unlock()
 	if got := string(v.answers[asked]); got != want {
 		v.r.t.Fatalf("the prompt got the answer %q (%v), want %q", got, v.refused[asked], want)
+	}
+}
+
+// waits checks that a prompt has no answer yet, and holds that the hub refused it because of a stop.
+func (v *viewer) waits(asked string) {
+	v.r.t.Helper()
+	synctest.Wait()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if v.answers[asked] != nil || v.refused[asked] != nil {
+		v.r.t.Fatalf("the prompt got the answer %s (%v), want none yet", v.answers[asked], v.refused[asked])
+	}
+}
+
+func (v *viewer) holds(asked string) {
+	v.r.t.Helper()
+	synctest.Wait()
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	if refusal := v.refused[asked]; refusal == nil || refusal.Code != -32600 || !strings.Contains(fmt.Sprint(refusal.Data), legionacp.ReasonStopped) {
+		v.r.t.Fatalf("the prompt got the answer %s (%v), want that it is held", v.answers[asked], refusal)
 	}
 }
 
@@ -500,6 +522,77 @@ func TestAStopSaysNothingOfAMessageWhenTheConversationCannotBeRead(t *testing.T)
 	})
 }
 
+type keeps struct{ agentrun.Program }
+
+func (keeps) Keeps() bool { return true }
+
+const longWork = 5 * time.Minute
+
+// kept is a run of a program that keeps an unread message and gives it to the model late in the turn with the text
+// "Go on.". While broken is true, the conversation cannot be read.
+func kept(t *testing.T, end func(*agentruntest.Turn) agentruntest.Outcome) (r *rig, broken *atomic.Bool) {
+	t.Helper()
+	r, broken = newRig(t), new(atomic.Bool)
+	r.agent.Steering, r.agent.Unshown, r.agent.Commands = true, true, []string{"compact", "usage"}
+	r.settings.NewTries = 0
+	r.wrap = func(program agentrun.Program) agentrun.Program { return keeps{unreadable{program, broken}} }
+	r.launch()
+	unread := make(chan string, 1)
+	r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+		turn.Show()
+		if turn.Text() == "Go on." {
+			time.Sleep(longWork)
+			turn.ShowSteered(<-unread)
+			return turn.Hold()
+		}
+		select {
+		case text := <-turn.Steers():
+			unread <- text
+			return end(turn)
+		case <-turn.Done():
+			return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
+		}
+	}
+	return r, broken
+}
+
+func TestAMessageThatTheProgramKeepsWaitsForTheTurnOfAnother(t *testing.T) {
+	for name, end := range map[string]func(*agentruntest.Turn) agentruntest.Outcome{
+		"after a stop":                (*agentruntest.Turn).Hold,
+		"after a failure":             func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Overloaded() },
+		"after a turn that ends well": func(*agentruntest.Turn) agentruntest.Outcome { return agentruntest.Outcome{} },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, _ := kept(t, end)
+				v := r.viewAs(ana, "write")
+				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				v.stop(turn)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				pass(10 * time.Minute)
+				seen := []string{"m-1: Do it., by ", "m-1 is saved", "m-81: Use main., by " + ana, "m-81 is waiting"}
+				v.saw(seen...)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				v.prompt("m-81", "Use main.")
+				pass(10 * time.Minute)
+				seen = append(seen, "m-81 is waiting", "m-81 is waiting")
+				v.saw(seen...)
+				wantPrompts(t, r, "Do it.")
+
+				r.turn("m-2", "Go on.").next()
+				pass(longWork + 3*time.Second)
+				seen = append(seen, "m-2: Go on., by ", "m-2 is saved", "m-81 is saved")
+				v.saw(seen...)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				v.saw(append(seen, "m-81 is saved")...)
+				wantPrompts(t, r, "Do it.", "Go on.")
+			})
+		})
+	}
+}
+
 func TestARepeatInTheNextTurnAfterAStopThatWasNotCertainGoesInOnce(t *testing.T) {
 	for name, had := range map[string]bool{"the conversation has the first copy": true, "the conversation does not have it": false} {
 		t.Run(name, func(t *testing.T) {
@@ -535,6 +628,103 @@ func TestARepeatInTheNextTurnAfterAStopThatWasNotCertainGoesInOnce(t *testing.T)
 			})
 		})
 	}
+}
+
+func TestAMessageThatWaitedIsDroppedWhenTheProgramIsGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, _ := kept(t, (*agentruntest.Turn).Hold)
+		v := r.viewAs(ana, "write")
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		pass(time.Second)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		v.stop(turn)
+		pass(10 * time.Second)
+		r.dies()
+		v = r.viewAs(ana, "write")
+		v.steer("m-81", "Use main.", held)
+		v.saw("m-81 is dropped")
+		wantPrompts(t, r, "Do it.")
+	})
+}
+
+func TestNoCommandStartsWhileTheProgramKeepsAMessage(t *testing.T) {
+	for name, text := range map[string]string{"a compaction": "/compact keep the plan", "another command": "/usage"} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r, broken := kept(t, (*agentruntest.Turn).Hold)
+				v := r.viewAs(ana, "write")
+				turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+				pass(time.Second)
+				v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+				v.stop(turn)
+				broken.Store(true)
+				asked := v.prompt("m-82", text)
+				if got := <-r.compact(); !errors.Is(got.err, agentrun.ErrBusy) || !strings.Contains(got.err.Error(), "a message waits") {
+					t.Fatalf("the controller's order was answered %+v, want busy with the message that waits", got)
+				}
+				pass(time.Minute)
+				v.waits(asked)
+				broken.Store(false)
+				pass(time.Minute)
+				v.holds(asked)
+				v.steer("m-82", text, held)
+				v.holds(v.prompt("m-82", text))
+				pass(10 * time.Minute)
+				wantPrompts(t, r, "Do it.")
+
+				r.turn("m-2", "Go on.").next()
+				pass(longWork + 3*time.Second)
+				v.steer("m-82", text, "promptRequired command")
+				v.stop(r.running())
+				v.steer("m-82", text, free)
+				v.prompt("m-82", text)
+				pass(time.Second)
+				wantPrompts(t, r, "Do it.", "Go on.", text)
+				wantShown(t, r, "Use main.", 1)
+			})
+		})
+	}
+}
+
+func TestACommandWaitsUntilItIsKnownThatTheModelReadTheLastMessage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, broken := kept(t, func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.ShowSteered("Use main.")
+			return agentruntest.Outcome{}
+		})
+		v := r.viewAs(ana, "write")
+		r.turn("m-1", "Do it.").next()
+		pass(time.Second)
+		broken.Store(true)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		asked := v.prompt("m-82", "/usage")
+		pass(time.Minute)
+		v.waits(asked)
+		wantPrompts(t, r, "Do it.")
+		broken.Store(false)
+		pass(time.Minute)
+		wantPrompts(t, r, "Do it.", "/usage")
+	})
+}
+
+func TestNothingIsSaidOfAKeptMessageWhileTheConversationCannotBeRead(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, broken := kept(t, (*agentruntest.Turn).Hold)
+		v := r.viewAs(ana, "write")
+		turn := r.turn("m-1", "Do it.").next().(launcherwire.TurnStarted).Turn
+		pass(time.Second)
+		broken.Store(true)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		v.stop(turn)
+		pass(time.Minute)
+		v.steer("m-81", "Use main.", legionacp.OutcomeInjected)
+		seen := []string{"m-1: Do it., by ", "m-1 is saved", "m-81: Use main., by " + ana}
+		v.saw(seen...)
+		broken.Store(false)
+		pass(time.Minute)
+		v.saw(append(seen, "m-81 is waiting")...)
+		wantPrompts(t, r, "Do it.")
+	})
 }
 
 func TestNoTurnStartsByItselfAfterAFullContextOrARefusal(t *testing.T) {

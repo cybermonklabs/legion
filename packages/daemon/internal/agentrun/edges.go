@@ -179,6 +179,10 @@ type Daemon interface {
 // Takes says whether the program gives a block of this kind to the model. The runner puts a text in
 // the place of each other block.
 //
+// Keeps says whether the program keeps a message that it took during a turn, when the turn ends before the
+// model read it, and gives it to the model with the next prompt. The runner does not give it such a message again
+// while the program lives, and starts no command of the program while it keeps one.
+//
 // Update and Extension read one message of the program. Ending says how a turn ended: with the
 // program's answer to the prompt, or with the error of the prompt. For a turn that the program
 // started itself, both are zero. The runner calls it once for each Signal.Result, in the same order,
@@ -207,6 +211,7 @@ type Program interface {
 	Ask(ctx context.Context, conn *acpclient.Conn, session *acpclient.Session) error
 	Withholds() map[string]string
 	Takes(block acp.ContentBlock) bool
+	Keeps() bool
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool
 	Background() []Job

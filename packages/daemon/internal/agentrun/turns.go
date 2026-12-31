@@ -56,7 +56,7 @@ func (r *runner) begin(kind journal.Kind, message string, blocks []acp.ContentBl
 		return err
 	}
 	if m := r.messages[message]; m != nil {
-		m.turn, m.steered = t, false
+		m.turn, m.steered, m.waiting = t, false, false
 	}
 	r.prompts.Go(func() { r.prompt(t) })
 	return nil

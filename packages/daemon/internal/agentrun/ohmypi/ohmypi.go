@@ -18,6 +18,7 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/acpclient"
 	"github.com/sjawhar/envoy/launcherwire"
+	"github.com/sjawhar/envoy/legionacp"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
@@ -163,12 +164,18 @@ func (o *OhMyPi) Settle(ctx context.Context) error {
 func (o *OhMyPi) Capabilities() acp.ClientCapabilities { return acp.ClientCapabilities{} }
 
 // Withholds names /plan, which turns the plan mode of Oh My Pi 19 on. Oh My Pi 18 has no such command.
-func (o *OhMyPi) Withholds() map[string]string { return map[string]string{"plan": "plan_mode"} }
+func (o *OhMyPi) Withholds() map[string]string {
+	return map[string]string{"plan": legionacp.ReasonPlanMode}
+}
 
 // Takes leaves out a link, of which Oh My Pi gives the model only the title, and each file that is no text.
 func (o *OhMyPi) Takes(block acp.ContentBlock) bool {
 	return block.Text != nil || block.Image != nil || block.Resource != nil && block.Resource.Resource.TextResourceContents != nil
 }
+
+// Keeps is true: after a stop, Oh My Pi 18 still has the message, and puts it before the next prompt. After a
+// command of its own, it asks the model with it at once, and sends no client the answer.
+func (o *OhMyPi) Keeps() bool { return true }
 
 // Update has nothing to say, because no turn begins or ends with an update.
 func (o *OhMyPi) Update(acpclient.Update) agentrun.Signal { return agentrun.Signal{} }
@@ -210,18 +217,21 @@ func (o *OhMyPi) Ending(response acp.PromptResponse, failure error) journal.Endi
 	case response.StopReason == acp.StopReasonCancelled:
 		ending.Reason = launcherwire.EndReasonStopped
 	case work.refused:
-		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: work.message, Retryable: new(false)}
+		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Code: journal.CodeModelRefused, Message: work.message, Retryable: new(false)}
 	case response.StopReason == acp.StopReasonRefusal && (!work.failed || work.replaced):
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: "the model refused the request"}
 		if err == nil {
-			ending.Error.Retryable = new(false)
+			ending.Error.Code, ending.Error.Retryable = journal.CodeModelRefused, new(false)
 		}
 	case err == nil && work.unanswered && response.StopReason == acp.StopReasonEndTurn:
 		// Oh My Pi 18 does this while it waits out a rate limit.
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: "Oh My Pi ended the turn without an answer of the model"}
 	case work.failed:
 		ending.Reason, ending.Error = launcherwire.EndReasonFailed, journal.TurnError{Message: work.message}
-		if work.status != 0 {
+		switch {
+		case work.full:
+			ending.Error.Code, ending.Error.Retryable = journal.CodeContextOverflow, new(false)
+		case work.status != 0:
 			ending.Error.Code, ending.Error.Retryable = strconv.Itoa(work.status), journal.Retryable(work.status)
 		}
 	}
