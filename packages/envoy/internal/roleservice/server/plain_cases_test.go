@@ -77,6 +77,7 @@ type programs struct {
 	key      *oidctest.Key
 	http     *http.Client
 	hub      string
+	servers  []*testnats.Server
 	admin    *nats.Conn
 	stream   nats.JetStreamContext
 	broker   string
@@ -96,7 +97,7 @@ func startPrograms(t *testing.T) *programs {
 	adminSeed, adminKey := testnats.User(t)
 	cluster := testnats.StartClusterWithCallout(t, 3, keys,
 		testnats.StaticUser{NKey: adminKey, Publish: []string{">"}, Subscribe: []string{">"}})
-	p.hub = cluster.Servers[0].URL()
+	p.hub, p.servers = cluster.Servers[0].URL(), cluster.Servers
 	admin, err := testnats.ConnectSeed(t, p.hub, adminSeed)
 	require.NoError(t, err)
 	t.Cleanup(admin.Close)
@@ -663,6 +664,7 @@ func TestTheBuiltProgramsPassARoleSendOn(t *testing.T) {
 	t.Run("private-project", p.privateProject)
 	t.Run("forged-hand-over", p.forgedHandOver)
 	t.Run("daemon-without-a-live-holder", p.daemonWithoutALiveHolder)
+	t.Run("a-listener-that-signs-in-again", p.listenerSignsInAgain)
 	t.Run("standby", p.standby)
 	t.Run("no-listener", p.noListener)
 }
