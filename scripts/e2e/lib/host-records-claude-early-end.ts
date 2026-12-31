@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { inConversation } from "./host-records-claude-cut-off";
 import { handled, restart, tag } from "./host-records-claude-handled";
@@ -5417,31 +5418,31 @@ export async function claudeSlowStartHook(scenarios: Scenarios, dir: string, isT
 /** A person's own Bun runs the plugin's server. This one names a refused connection otherwise than the Bun that the tests run on. */
 const OLDER_BUN = { version: "1.3.14", integrity: "sha512-7OVTAKvwfPmSbIV1HpdOoVVx5VRc427GuPPne93N6vk4eQBPId9nXmZDh9/zGaKPdbVjVtQSZafWQoUjx38Utw==" };
 
-async function olderBun(dir: string): Promise<string> {
-  const into = join(dir, "older-bun");
-  mkdirSync(into, { recursive: true });
+/** `own` runs the server on the driver's Bun, to see what the older one changes. */
+const SERVER_BUN = process.env.HOST_RECORDS_SERVER_BUN ?? "older";
+
+async function olderBun(into: string): Promise<string> {
   const npm = Bun.spawn(["npm", "install", "--prefix", into, "--ignore-scripts", "--no-audit", "--no-fund", `@oven/bun-linux-x64@${OLDER_BUN.version}`], { cwd: into, stdout: "pipe", stderr: "pipe" });
   const [exited, stderr] = await Promise.all([npm.exited, new Response(npm.stderr).text()]);
   if (exited !== 0) throw new Refusal(`npm did not install Bun ${OLDER_BUN.version}: ${stderr.slice(-400)}`);
   const at = "node_modules/@oven/bun-linux-x64";
-  const lock = JSON.parse(readFileSync(join(into, "package-lock.json"), "utf8")) as { packages: Record<string, { integrity?: string }> };
+  const lock = JSON.parse(readFileSync(join(into, "node_modules/.package-lock.json"), "utf8")) as { packages: Record<string, { integrity?: string }> };
   if (lock.packages[at]?.integrity !== OLDER_BUN.integrity) throw new Refusal(`npm installed another Bun than the pinned one: ${JSON.stringify(lock.packages[at])}`);
-  const bun = join(into, at, "bin/bun");
+  const bun = realpathSync(join(into, at, "bin/bun"));
   const printed = Bun.spawnSync([bun, "--version"]).stdout.toString().trim();
   if (printed !== OLDER_BUN.version) throw new Refusal(`The installed Bun calls itself ${printed}`);
   return bun;
 }
 
 /** The server is killed and leaves its socket's file, and the terminal ends too. The session comes back, and its new server has to take that socket. */
-async function killedServerOnAnOlderBun(scenarios: Scenarios, dir: string): Promise<void> {
+async function killedServerOnAnOlderBun(scenarios: Scenarios, dir: string, bun: string): Promise<void> {
   const { model, relay } = scenarios;
   const own = join(dir, "the-session");
-  const bun = await olderBun(dir);
   const host = scenarios.host(own, true);
   host.pluginData = PLUGIN_DIR_DATA;
   host.serverBun = bun;
-  host.environment = { ...host.environment, PATH: `${dirname(bun)}:${process.env.PATH}` };
-  const runsOn = (): string[] => serversOf(host).map(({ pid }) => readlinkSync(`/proc/${pid}/exe`));
+  if (SERVER_BUN === "older") host.environment = { ...host.environment, PATH: `${dirname(bun)}:${process.env.PATH}` };
+  const runsOn = (): string[] => serversOf(host).map(({ exe }) => exe);
   await host.start();
   await answered(scenarios, host, `before-it-${randomUUID()}`);
   const first = { standings: serverStandings(host), runsOn: runsOn() };
@@ -5454,6 +5455,8 @@ async function killedServerOnAnOlderBun(scenarios: Scenarios, dir: string): Prom
   for (const { pid } of serversOf(host)) signal(pid, "SIGKILL");
   await host.kill();
   const isLeft = existsSync(path);
+  const asks = 'fetch("http://x/", { unix: process.env.AT }).then(() => console.log("answered"), (error) => console.log(error.code))';
+  const refusalNamed = Bun.spawnSync([bun, "-e", asks], { env: { ...process.env, AT: path } }).stdout.toString().trim();
   const asked = model.requests.length;
   const readBy = (words: string): Json[] => model.requests.slice(asked).filter((request) => reads(request, words));
   const refusals: string[] = [];
@@ -5471,7 +5474,9 @@ async function killedServerOnAnOlderBun(scenarios: Scenarios, dir: string): Prom
   await host.capture("final");
   const transcript = await host.stored("transcript");
   const seen = {
+    serverBun: SERVER_BUN,
     isLeft,
+    refusalNamed,
     first,
     after: { standings: serverStandings(host), runsOn: runsOn() },
     refusals: [...new Set(refusals)],
@@ -5491,6 +5496,9 @@ async function killedServerOnAnOlderBun(scenarios: Scenarios, dir: string): Prom
   const said = JSON.stringify(seen);
   if (!isLeft) throw new Refusal(`The killed server's socket did not stay: ${said}`);
   if (first.runsOn.length === 0 || [...first.runsOn, ...seen.after.runsOn].some((each) => each !== bun)) throw new Refusal(`A server ran on another Bun: ${said}`);
+  if (SERVER_BUN === "older" && ["ECONNREFUSED", "ENOENT", "answered", ""].includes(refusalNamed)) throw new Refusal(`The older Bun names the refused connection as the newer one does: ${said}`);
+  assert(seen.after.standings.length > 0, `No server runs at the end: ${said}`);
+  assert(seen.after.standings.some(({ listens }) => listens.some((each) => path.endsWith(`/${each}`))), `The new server never takes the killed server's socket: ${said}`);
   for (const [name, { readAfterMs, rows, most, isDone }] of Object.entries(seen.messages)) {
     assert(readAfterMs !== null && rows > 0, `${name} never shows after the server was killed: ${said}`);
     assert((most as Json).itself <= 1 && (most as Json).quotes <= 1, `The agent has ${name} twice: ${said}`);
@@ -5500,7 +5508,19 @@ async function killedServerOnAnOlderBun(scenarios: Scenarios, dir: string): Prom
 
 export async function claudeKilledServerOnAnOlderBun(scenarios: Scenarios, dir: string, isTerminal: boolean): Promise<void> {
   onlyInATerminal(isTerminal);
-  await killedServerOnAnOlderBun(scenarios, dir);
+  if (!["own", "older"].includes(SERVER_BUN)) throw new Refusal(`HOST_RECORDS_SERVER_BUN names no Bun of this row: ${SERVER_BUN}`);
+  const into = mkdtempSync(join(tmpdir(), "hr-bun-"));
+  try {
+    const bun =
+      SERVER_BUN === "own"
+        ? realpathSync(process.execPath)
+        : await olderBun(into).catch((error: unknown) => {
+            throw error instanceof Refusal ? error : new Refusal(`The older Bun is not there: ${String(error)}`);
+          });
+    await killedServerOnAnOlderBun(scenarios, dir, bun);
+  } finally {
+    rmSync(into, { recursive: true, force: true });
+  }
 }
 
 /** The hook runs this long at one start alone: the one that takes the first terminal to the session that the second one had. */
