@@ -21,6 +21,9 @@ help_names() {
 
 help_names loadgen 'usage: loadgen'
 help_names cluster.sh 'cluster.sh up'
+help_names campaign-start.sh 'usage: campaign-start.sh'
 run kubectl version --client
 run jq --version
 run psql --version
+run git --version
+run xz --version

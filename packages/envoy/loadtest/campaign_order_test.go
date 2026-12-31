@@ -77,8 +77,11 @@ func TestCampaignRunsTheFirstShapeAloneUntilItsWord(t *testing.T) {
 	if err := tc.run("-state", tc.state, "-resume", "-first-passed", word); err != nil || len(testShapeJobs(tc, made)) < 2 {
 		t.Fatalf("with the word the campaign ended with %v and made %v; it printed:\n%s", err, testShapeJobs(tc, made), &tc.out)
 	}
-	if err := tc.run("-state", tc.state, "-resume", "-first-passed", word); err == nil || !strings.Contains(err.Error(), "-first-passed") {
+	if err := tc.run("-state", tc.state, "-resume", "-first-passed", word+"-other"); err == nil || !strings.Contains(err.Error(), "-first-passed") {
 		t.Errorf("a second word ended with %v, want its refusal", err)
+	}
+	if err := tc.run("-state", tc.state, "-resume", "-first-passed", word); err != nil || tc.stateNow().FirstPassed != word {
+		t.Errorf("the same word, given again to the campaign that had taken it, ended with %v, want it taken as said", err)
 	}
 }
 
