@@ -51,7 +51,7 @@ func markHistory(t testing.TB, database *store.Store, artifactID, eventType, mar
 		with doc as (
 			select id, issue_key, kind, name, slug, is_primary, project_key, ref_key, created_at, created_by, session_id
 			from artifacts where id = $1::uuid),
-		issue_seq as (update issues i set last_seq = i.last_seq + 1 from doc where i.key = doc.issue_key
+		issue_seq as (update issues i set last_seq = i.last_seq + 1, updated_at = greatest(i.updated_at, now()) from doc where i.key = doc.issue_key
 			returning i.last_seq),
 		doc_seq as (update artifacts a set last_seq = a.last_seq + 1 from doc where a.id = doc.id and doc.issue_key is null
 			returning a.last_seq),

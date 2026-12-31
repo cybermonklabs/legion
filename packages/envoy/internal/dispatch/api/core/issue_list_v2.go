@@ -988,20 +988,11 @@ func issueFilteredRowFilterOver(oneProject, routes bool, arms issueListArms) str
 }
 
 func issueKeyedSummaryTerms(chain string) string {
-	return prioritystore.AdvancesChainSeenOf(chain) + `, advances as materialized (
-		select c.start as issue_key,
-		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
-		                filter (where cu.asserted and live.id is not null and c.depth = 0), '{}') as ids,
-		       coalesce(max(cu.seq) filter (where c.depth = 0), 0) as revision,
-		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
-		                filter (where cu.asserted and live.id is not null and c.depth > 0), '{}') as inherited
-		from advances_chain c
-		left join lateral (
-			` + prioritystore.AdvancesTupleRead(`, t.seq, t.asserted`, `and t.from_id = c.issue_key`) + `
-		) cu on true
-		left join ` + prioritystore.AdvancesLiveJoin + `
-		group by c.start
-	), ` + refs.IssueComponentChainOn(chain) + `, comp_owner as (
+	return issueKeyedSummaryTermsReading(chain, prioritystore.AdvancesLiveJoin, issueKeyedComponentTerms(chain))
+}
+
+func issueKeyedComponentTerms(chain string) string {
+	return refs.IssueComponentChainOn(chain) + `, comp_owner as (
 		select distinct on (c.start collate "C") c.start as key, c.key as owner_key, ic.mode, ic.reason
 		from comp_chain c
 		cross join lateral (
@@ -1017,7 +1008,24 @@ func issueKeyedSummaryTerms(chain string) string {
 			` + IssueComponentsModelJoin + `
 			where m.issue_key = o.owner_key
 		) cm
-	), ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain) + `, parent_seen as (
+	)`
+}
+
+func issueKeyedSummaryTermsReading(chain, live, components string) string {
+	return prioritystore.AdvancesChainSeenOf(chain) + `, advances as materialized (
+		select c.start as issue_key,
+		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
+		                filter (where cu.asserted and live.id is not null and c.depth = 0), '{}') as ids,
+		       coalesce(max(cu.seq) filter (where c.depth = 0), 0) as revision,
+		       coalesce(array_agg(distinct cu.to_id collate "C" order by cu.to_id collate "C")
+		                filter (where cu.asserted and live.id is not null and c.depth > 0), '{}') as inherited
+		from advances_chain c
+		left join lateral (
+			` + prioritystore.AdvancesTupleRead(`, t.seq, t.asserted`, `and t.from_id = c.issue_key`) + `
+		) cu on true
+		left join ` + live + `
+		group by c.start
+	), ` + components + `, ` + refs.IssueRepoTermsOn(chain) + `, ` + refs.IssuePriorityTermsOn(chain) + `, parent_seen as (
 		select c.start as key, c.key as parent_key
 		from ` + chain + ` c
 		where c.depth = 1 and c.seen_open
@@ -1031,8 +1039,12 @@ var listingValuesSeenV2 = ListingValues{
 	RankRevision:    store.IssueRankRevisionColumn("i.key"),
 }
 
-var issueSummaryColumnsV2 = IssueSummaryColumns(IssueAdvancesColumns, listingValuesSeenV2) + `,
+var issueSummaryColumnsV2 = issueSummaryColumnsV2Of(listingValuesSeenV2)
+
+func issueSummaryColumnsV2Of(values ListingValues) string {
+	return IssueSummaryColumns(IssueAdvancesColumns, values) + `,
 	       coalesce(blockers.unmet, '{}')`
+}
 
 func pageBlockerTerms(issueKeyIn, targetColumns string) string {
 	return `page_links as materialized (
@@ -1047,7 +1059,10 @@ func pageBlockerTerms(issueKeyIn, targetColumns string) string {
 	)`
 }
 
-var issueKeyedSummaryJoins = `left join (
+var issueKeyedSummaryJoins = issueKeyedSummaryJoinsReading(issueProgressLateralV2, store.IssueRankRevisionJoin("i.key", "subjects"))
+
+func issueKeyedSummaryJoinsReading(progress, revisions string) string {
+	return `left join (
 		with ` + pageBlockerTerms(`l.issue_key = any(array(select key from subjects))`, `, `+issueSeenV2("$19")("t")+` as seen`) + `, unmet_links as materialized (
 			select u.link
 			from unnest(issue_unmet_blockers((
@@ -1076,14 +1091,15 @@ var issueKeyedSummaryJoins = `left join (
 		select count(*) as total
 		from ` + askrows.Judged(askrows.IssueKey, askrows.RowOpen) + ` a
 		where a.issue_key = i.key and a.row_open
-	) open_asks on true` + issueProgressLateralV2 + `
+	) open_asks on true` + progress + `
 	` + IssueListAdvancesJoin + `
 	` + IssueComponentsJoin + `
 	` + refs.IssueRepoJoin + `
 	` + refs.IssuePriorityJoin + `
 	left join parent_seen on parent_seen.key = i.key
-	` + store.IssueRankRevisionJoin("i.key", "subjects") + `
+	` + revisions + `
 	` + IssueMovedJoin
+}
 
 var issueProgressLateralV2 = `
 	left join lateral (
@@ -1655,7 +1671,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	if read.routeStatus == "" {
 		var items []issueListItemV2
 		var total int
-		err := pgx.BeginTxFunc(ctx, s.Deps.Store.Pool, ReadOneSnapshot, func(tx pgx.Tx) error {
+		err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			var err error
 			ctx, _, err = read.snapshotViewer(r, tx)
 			if err != nil {
@@ -1688,7 +1704,7 @@ func (s *Server) answerFilteredIssueListV2(w http.ResponseWriter, r *http.Reques
 	}
 
 	var total int
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.InReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.Deps.Store.Pool.InSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			var err error
 			ctx, _, err = read.snapshotViewer(r, tx)
@@ -1731,7 +1747,7 @@ const plainReadWorkMem = "32MB"
 const PlainReadSettings = `select set_config('plan_cache_mode', 'force_custom_plan', true), set_config('work_mem', '` + plainReadWorkMem + `', true)`
 
 func (s *Server) InPlainReadSnapshot(ctx context.Context, read func(tx pgx.Tx) error) error {
-	return pgx.BeginTxFunc(ctx, s.Deps.Store.Pool, ReadOneSnapshot, func(tx pgx.Tx) error {
+	return s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, PlainReadSettings); err != nil {
 			return err
 		}
@@ -1959,7 +1975,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 		var items []issueListItemV2
 		var through int64
 		var complete bool
-		err := pgx.BeginTxFunc(ctx, s.Deps.Store.Pool, ReadOneSnapshot, func(tx pgx.Tx) error {
+		err := s.Deps.Store.Pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			text, err := read.text(false)
 			if err != nil {
 				return err
@@ -1986,7 +2002,7 @@ func (s *Server) answerChangedAfterIssueListV2(w http.ResponseWriter, r *http.Re
 
 	var through int64
 	var complete bool
-	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.InReadSnapshot,
+	items, ok := s.readRouteStatusPage(w, r, read.routeStatus, read.known, nil, s.Deps.Store.Pool.InSnapshot,
 		func(tx pgx.Tx) ([]v2IssueRouteCandidate, error) {
 			routesText, err := read.text(true)
 			if err != nil {

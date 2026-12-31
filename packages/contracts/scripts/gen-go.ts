@@ -160,16 +160,17 @@ import {
   STALE_EPOCH_CODE,
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
+  UNCOUNTED_IMAGE_ATTRIBUTES,
+  WITHHELD_EVENT_TYPE,
 } from "../src/dispatch-api";
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
   DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
   DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
-  DISPATCH_TIMING_GET_ROUTES,
+  DISPATCH_TIMING_ALLOWED_ROUTES,
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
-  DISPATCH_TIMING_POST_ROUTES,
   DISPATCH_UPLOAD_SOURCE_FIELD,
   DISPATCH_WEB_CAPABILITIES_HEADER,
   MINUTES_ATTRIBUTE_MAX,
@@ -957,6 +958,11 @@ var DispatchEventTypes = []string{
 ${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
 }
 
+// DispatchWithheldEvent is the type of the row that one issue's event list shows in place of a child event whose child its reader
+// may not see. Dispatch writes no event of this type. Generated from WITHHELD_EVENT_TYPE in packages/contracts, which Dispatch's web
+// app reads to draw no line for the row.
+const DispatchWithheldEvent = ${JSON.stringify(WITHHELD_EVENT_TYPE)}
+
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
 // CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
 // the one such case where the job ended at the head: a run beside which the job recorded a result
@@ -1229,6 +1235,17 @@ const DocumentNewerContentCloseReason = ${JSON.stringify(DOCUMENT_NEWER_CONTENT_
 const DocumentAdmissionRevokedCloseCode = ${DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE}
 const DocumentAdmissionRevokedCloseReason = ${JSON.stringify(DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON)}
 
+// UncountedImageAttributes are the attributes of an image that schema_creatable leaves out
+// (pmdoc.SchemaCreatable), although a build creates them: the link around a picture and its title.
+// An editor built before them drops them from its copy of a document and takes no text with them,
+// so it is judged by the document: it is read-only where one held a linked picture when its page
+// connected, and writes everywhere else. This is an exception for these two. The number guards
+// every other element, and an attribute whose loss costs text does not belong here. Generated from
+// UNCOUNTED_IMAGE_ATTRIBUTES in packages/contracts, so each server and each page count alike.
+var UncountedImageAttributes = []string{
+${UNCOUNTED_IMAGE_ATTRIBUTES.map((name) => `\t${JSON.stringify(name)},`).join("\n")}
+}
+
 // LiveSocketMaxAgeClose is the close code Dispatch ends a live socket with once the socket reaches
 // its age, a random point in [LiveSocketMinAge, LiveSocketMaxAge), or once its upgrade's
 // Identity-Aware Proxy assertion expires, and LiveSocketMaxSubscriptions the most subscriptions one
@@ -1276,20 +1293,15 @@ const DispatchTimingIDHeader = ${JSON.stringify(DISPATCH_TIMING_ID_HEADER)}
 // AllowsDispatchTiming reports whether method and route pattern can carry a browser timing ID.
 func AllowsDispatchTiming(method, route string) bool {
 	switch method {
-	case "GET":
+${Object.entries(DISPATCH_TIMING_ALLOWED_ROUTES)
+  .map(
+    ([method, routes]) => `	case ${JSON.stringify(method)}:
 		switch route {
-		case ${Object.values(DISPATCH_TIMING_GET_ROUTES)
-      .map((route) => JSON.stringify(route))
-      .join(", ")}:
+		case ${routes.map((route) => JSON.stringify(route)).join(", ")}:
 			return true
-		}
-	case "POST":
-		switch route {
-		case ${Object.values(DISPATCH_TIMING_POST_ROUTES)
-      .map((route) => JSON.stringify(route))
-      .join(", ")}:
-			return true
-		}
+		}`
+  )
+  .join("\n")}
 	}
 	return false
 }
@@ -1658,7 +1670,7 @@ func GithubSubject(owner string, repo string, kind string) string {
 
 // GithubCIKind is the kind token, after a repository, under which every CI subject of GitHub's lane
 // sits: notifications.github.<owner>.<repo>.ci.>. The copy GitHub's lane carries of a CI delivery
-// whole (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
+// (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
 // check_run and check_suite are named by it in githubEventKinds too, and the listener publishes no
 // other envelope of either: a pull request's CI folds into the CI store, and a finished Actions job
 // is also published as job.<run_id>.completed.

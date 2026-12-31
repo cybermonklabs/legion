@@ -41,7 +41,7 @@ const AdviceBoundForTest = adviceBound
 
 const AgentTokenUseForTest = agentTokenUse
 
-const SessionUseBeginForTest = sessionUseBegin
+const SessionUseBeginForTest = "begin isolation level read committed; " + sessionUseSettings
 
 type AmbiguousIDErrorForTest = ambiguousIDError
 
@@ -56,7 +56,6 @@ var ApiRouteDecodedForTest = ApiRoute.Decoded
 type ApiRouteFieldsForTest struct {
 	Successor Successor
 	Version   ApiVersion
-	Columns   bool
 	Ref       RouteRef
 	RouteRow  RouteRow
 }
@@ -798,7 +797,7 @@ var NearCopyCheckNotMadeForTest = nearCopyCheckNotMade
 const NearCopyNotMadeBoundForTest = NearCopyNotMadeBound
 
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
-	return &ApiRoute{Successor: f.Successor, Version: f.Version, Columns: f.Columns, Ref: f.Ref, RouteRow: f.RouteRow}
+	return &ApiRoute{Successor: f.Successor, Version: f.Version, Ref: f.Ref, RouteRow: f.RouteRow}
 }
 
 func NewCheckStateHeadForTest(f CheckStateHeadFieldsForTest) *CheckStateHead {
@@ -1452,6 +1451,7 @@ type ServerFieldsForTest struct {
 	DeploysRefusal         string
 	Deps                   Deps
 	Lifetime               context.Context
+	ServerQuestionsState   ServerQuestionsStateFieldsForTest
 	ServerSearchState      ServerSearchStateFieldsForTest
 	Telemetry              *telemetry.Reader
 }
@@ -1504,6 +1504,8 @@ type SpecFormResultFieldsForTest struct {
 }
 
 var SpecFormResultRefusalForTest = specFormResult.refusal
+
+func SpecFormRootsForTest(v *SpecForm) []string { return v.Roots }
 
 var SpecFormSpecFormOfForTest = SpecForm.SpecFormOf
 

@@ -18,9 +18,11 @@ import {
   patchIssue,
   rotateLiveSockets,
 } from "./api";
+import { apiPath } from "./api-path";
 import { expectTimeout } from "./expect-timeout";
 import { holdRequests } from "./held-press";
 import { isLiveSocket, isLiveSocketUrl } from "./live-socket-watch";
+import { questionMapOf, SOURCE_KINDS, stripQuestionDocuments } from "./question-documents";
 import {
   A_BLOCKS,
   askHref,
@@ -597,7 +599,6 @@ test("question-map requests for each event, by event class, and the entry chunk 
   }
 });
 
-const SOURCE_KINDS: readonly SourceKind[] = ["comment", "ask", "message"];
 const RESUME_BLOCKS = ["c1", "r1", "c2", "c3a", "c3b"] as const;
 
 function mapCounts(requests: readonly MapRequest[], documents: Readonly<Record<string, string>>) {
@@ -622,48 +623,10 @@ function mapCounts(requests: readonly MapRequest[], documents: Readonly<Record<s
 }
 
 async function uncachedQuestionMaps(page: Page): Promise<void> {
-  await page.route("**/api/v1/references/questions?*", (route) => route.continue());
-}
-
-async function stripQuestionDocuments(page: Page, kinds: readonly SourceKind[]) {
-  const removed = { fields: 0 };
-  if (kinds.length === 0) return removed;
-  await page.route("**/api/v1/**", async (route) => {
-    const request = route.request();
-    const path = new URL(request.url()).pathname;
-    const selected =
-      kinds.length === SOURCE_KINDS.length ||
-      kinds.some((kind) => path.split("/").includes(`${kind}s`));
-    if (request.method() !== "GET" || path === "/api/v1/references/questions" || !selected) {
-      await route.fallback();
-      return;
-    }
-    const response = await route.fetch();
-    if (!response.ok() || !response.headers()["content-type"]?.includes("application/json")) {
-      await route.fulfill({ response });
-      return;
-    }
-    const strip = (value: unknown): unknown => {
-      if (Array.isArray(value)) return value.map(strip);
-      if (value === null || typeof value !== "object") return value;
-      return Object.fromEntries(
-        Object.entries(value).flatMap(([key, child]) => {
-          if (key === "question_document" || key === "ask_question_document") {
-            removed.fields += 1;
-            return [];
-          }
-          return [[key, strip(child)]];
-        })
-      );
-    };
-    const headers = Object.fromEntries(
-      Object.entries(response.headers()).filter(
-        ([key]) => key !== "content-encoding" && key !== "content-length"
-      )
-    );
-    await route.fulfill({ headers, json: strip(await response.json()), response });
-  });
-  return removed;
+  await page.route(
+    (url) => questionMapOf(url) !== undefined,
+    (route) => route.continue()
+  );
 }
 
 function strippedKinds(): SourceKind[] {
@@ -792,10 +755,7 @@ test("a page load keeps live-frame ask links within the document bounds", async 
     const heldReads: string[] = [];
     const held = await holdRequests(page, "GET", /\/api\//, (request) => {
       const url = new URL(request.url());
-      if (
-        url.pathname === "/api/v1/references/questions" ||
-        url.pathname === "/api/v1/reference-reads"
-      ) {
+      if (questionMapOf(url) !== undefined || apiPath(url.pathname) === "reference-reads") {
         return false;
       }
       heldReads.push(`${url.pathname}${url.search}`);

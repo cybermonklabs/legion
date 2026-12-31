@@ -137,7 +137,7 @@ func describedBatch(batch editBatch, err error) string {
 			fmt.Fprintf(&out, "%s %+v %q %+v holds %d\n", node.Type, node.Attrs, node.Text, node.Marks, len(node.Children))
 			return true
 		})
-		fmt.Fprintf(&out, "unchanged %v of %d, linked %t, staged links %d\n", batch.unchanged, batch.operations, batch.linked, batch.stagedLinks)
+		fmt.Fprintf(&out, "unchanged %v of %d, linked %t\n", batch.unchanged, batch.operations, batch.linked)
 		fmt.Fprintf(&out, "wrote %v\nremoved %+v\nmoved %v\n", batch.written, batch.removedMarks, batch.moveBlocks)
 	}
 	fresh := map[string]string{}

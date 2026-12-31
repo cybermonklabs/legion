@@ -986,8 +986,8 @@ export const DISPATCH_READ_ONLY_TOKEN = "READ_ONLY_TOKEN";
 /**
  * The code of the `403` for a request by an approve-only token - the token the secrets broker
  * mints for a person's approve grant and spends through Cipher's proxy, of the OAuth scope
- * `approve` alone - to a route outside both the approve list (the routes whose declaration
- * states `ApproveOnly` and their `/api/v2` successors) and the caller-introspection routes,
+ * `approve` alone - to a route outside both the approve list (the routes whose own declaration
+ * states `ApproveOnly`) and the caller-introspection routes,
  * and for a body that the listed route does not take from it, such as an answer of an ask that is
  * not an approval request. The route ran nothing, and the request wrote only the record of the
  * token's use: its spent DPoP proof and, where the Dispatch process holds no memory of the tie, its
@@ -1068,6 +1068,16 @@ export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
 /** The reason the document websocket closes with `DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE`.
  *  Generated into Go as `contracts.DocumentAdmissionRevokedCloseReason`. */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_REASON = "DOC_ADMISSION_REVOKED";
+
+/**
+ * The attributes of an image that `schema_creatable` leaves out, although a build creates them: the
+ * link around a picture and its title. An editor built before them drops them from its copy of a
+ * document and takes no text with them, so it is judged by the document: it is read-only where one
+ * held a linked picture when its page connected, and writes everywhere else. This is an exception
+ * for these two. The number guards every other element, and an attribute whose loss costs text does
+ * not belong here. Generated into Go as `contracts.UncountedImageAttributes`.
+ */
+export const UNCOUNTED_IMAGE_ATTRIBUTES = ["link", "linkTitle"] as const;
 
 /**
  * The code of the `409` Dispatch answers an id written as a prefix two items or more carry, such as
@@ -1213,6 +1223,8 @@ export const DISPATCH_EVENT_TYPES: readonly EventType[] = (
 export function isEventType(value: string): value is EventType {
   return Object.hasOwn(EVENT_TYPE_MEMBERS, value);
 }
+
+export const WITHHELD_EVENT_TYPE = "event.withheld";
 
 /** The known causes of an HTTP Stop refusal with code `AGENT_NO_ANSWER`. */
 export const AGENT_INTERRUPT_NO_ANSWER_CAUSES = ["no_responder", "timeout", "unreadable"] as const;

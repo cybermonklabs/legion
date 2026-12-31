@@ -60,6 +60,8 @@ type logPositions struct {
 	After, Before *int64 `json:"-" dispatch:"private"`
 }
 
+// IntegerPositions reads after and before as positions in a log whose field is an integer. It refuses an
+// after above the position that last gives. With a nil last it refuses none for its size.
 func IntegerPositions(after, before *string, field string, last func() (int64, error)) (logPositions, error) {
 	var positions logPositions
 	for _, position := range []struct {
@@ -77,7 +79,7 @@ func IntegerPositions(after, before *string, field string, last func() (int64, e
 		}
 		*position.into = &value
 	}
-	if positions.After == nil {
+	if positions.After == nil || last == nil {
 		return positions, nil
 	}
 	highest, err := last()
@@ -187,13 +189,11 @@ func OwnerEventsPage(ctx context.Context, owner Owner, read OwnerEventsRead) (pa
 		conditions = append(conditions, "e.id = any("+argument(read.Ids)+")")
 	}
 	if len(read.ExcludeTypes) > 0 {
-		conditions = append(conditions, "not (e.type = any("+argument(read.ExcludeTypes)+"))")
+		var kept string
+		kept, arguments = keptTypesSQL(ctx, read.ExcludeTypes, arguments)
+		conditions = append(conditions, kept)
 	}
 	where = ` where ` + strings.Join(conditions, " and ")
-	if owner.IssueKey != nil {
-		visible, bound := ChildEventVisibility(ctx, arguments)
-		where, arguments = where+visible, bound
-	}
 	whereArguments = arguments[:len(arguments):len(arguments)]
 	page = where + ` order by e.seq ` + SqlDirection(read.Sort) +
 		` limit ` + argument(read.Page.Limit) + ` offset ` + argument(read.Page.Offset)

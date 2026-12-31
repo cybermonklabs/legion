@@ -50,7 +50,6 @@ var schemaNames = map[reflect.Type]string{
 	reflect.TypeOf(core.AcceptedComment{}):          "AcceptSuggestionResponse",
 	reflect.TypeOf(core.AcceptedDelivery{}):         "AcceptedMessageDelivery",
 	reflect.TypeOf(core.AgentResponse{}):            "Agent",
-	reflect.TypeOf(askroutes.UserAskSnooze{}):       "AskSnooze",
 	reflect.TypeOf(core.ClaimAnswer{}):              "ClaimedIssue",
 	reflect.TypeOf(core.CommentInput{}):             "CreateCommentInput",
 	reflect.TypeOf(core.CreateAgentTokenResponse{}): "CreatedAgentToken",
@@ -307,7 +306,7 @@ func MultipartSchema(writesContent bool) map[string]any {
 		},
 		contracts.DispatchUploadSourceField: map[string]any{
 			"type": "string",
-			"description": "Only POST /api/v1/agents/{session_id}/artifacts uses this field for access log attribution. " +
+			"description": "Only an upload to an agent's conversation uses this field, for access log attribution. " +
 				"Send exactly one value equal to `" + contracts.DispatchFilePickerUploadSource + "` to mark a file picker upload.",
 		},
 	}

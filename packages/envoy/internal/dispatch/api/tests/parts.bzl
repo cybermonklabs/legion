@@ -7,8 +7,7 @@ none, needs no edit of a BUILD file.
 
 A part runs the binary of its package's go_test, which the race detector instruments. The parts that
 hold a test to a plan, a count or a time that the race detector changes run one plain build of the
-package, which they share. So does each part that _PARTS lists after the package's first plain part: a
-part whose tests need the race detector comes before it.
+package, which they share: each says plain = True.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
@@ -144,7 +143,7 @@ _NO_DATABASE = {
 }
 
 # Each part by its target's name. `limit` is for a package that names the part in long_parts; in every
-# other package the part ends at 60 s.
+# other package the part ends at 60 s. The caller_reads groups hold tests of about the same total time.
 _PARTS = {
     group + "_test": _part(
         [group],
@@ -304,6 +303,13 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:4000"],
     ),
+    # Each of these tests holds a live view to 1 s from a commit. Beside the package's other tests on
+    # their PostgreSQL server the view can be later than that.
+    "live_on_time_test": _part(
+        ["live_on_time"],
+        check = _SKIPS_CHECK,
+        tags = _MEMORY + ["cpu:4"],
+    ),
     "long_queue_test": _part(
         ["long_queue"],
         limit = _SHORT,
@@ -325,6 +331,10 @@ _PARTS = {
     ),
     "plan_deliveries_test": _part(
         ["plan_deliveries"],
+        check = _SKIPS_CHECK,
+    ),
+    "private_projects_lists_test": _part(
+        ["private_projects_lists"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
@@ -555,6 +565,7 @@ _PARTS = {
             "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",
         },
         plain = True,
+        tags = _ALONE,
     ),
     "norace_test": _part(
         ["norace"],
@@ -676,7 +687,7 @@ def _declare(name, part, pattern, plain, long, capped, groups):
         name = name,
         size = limit.size,
         timeout = limit.timeout,
-        of = plain or _go_test_name(),
+        of = (part.plain and plain) or _go_test_name(),
         args = [
             "-test.run",
             pattern,

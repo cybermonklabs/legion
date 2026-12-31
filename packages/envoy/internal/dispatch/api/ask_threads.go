@@ -6,10 +6,18 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *server) listIssueAskThreadsV2(w http.ResponseWriter, r *http.Request) {
-	seen := func(ctx context.Context, tx store.Tx) (context.Context, error) { return core.SeenIssueV2(ctx, tx, r) }
+	seen := func(ctx context.Context, tx store.Tx, key string) (context.Context, *model.Viewer, error) {
+		ctx, err := core.SeenIssueV2(ctx, tx, key)
+		if err != nil {
+			return ctx, nil, err
+		}
+		viewer, err := s.RequestViewer(ctx)
+		return ctx, &viewer, err
+	}
 	s.askRoutes().ListThreadsV2(w, r, r.PathValue("key"), seen, core.V2Query[askroutes.AskThreadsV2Query](r))
 }

@@ -307,7 +307,8 @@ var RoutePostV1ArtifactsIdApprovalRequests = core.DeclareRoute(core.RouteDecl{
 		"request for changes. When the named document is in scope and the call judges it, spec_form contains " +
 		"root, texts, terms and unread. The texts object counts the checked texts by kind. The terms field " +
 		"counts terms in the root's list. Each unread entry contains document, artifact_id, issue, version " +
-		"and line. A refusal shows the unread lines after its findings.\n\n" +
+		"and line. A repeat under an Idempotency-Key leaves spec_form out for a caller who may not read every " +
+		"project. A refusal shows the unread lines after its findings.\n\n" +
 		"When reopening an issue or repairing withdrawals, Dispatch checks the versions the restored request " +
 		"would name. If they break the form, it leaves the request resolved and records the findings as its " +
 		"reason. A carried approval checks the carried version and the named versions of the other documents " +
