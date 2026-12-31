@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -91,12 +92,18 @@ func TestARepeatOverTheHandOverShowsNoCopyThatWentToARoleItsProjectsNoLongerName
 
 func TestAHandOverSaysOfItsSenderWhatTheReadersOfItsRoleMaySee(t *testing.T) {
 	t.Parallel()
-	const agent = "ses_pass_stopped_agent"
-	toHolder := func(t *testing.T, rig *passRig) *contracts.EnvelopeSender {
+	const agent, privateDestination = "ses_pass_stopped_agent", "legion-priv-priv-2-reviewer"
+	holds := func(role, project string) func(t *testing.T, rig *passRig) {
+		return func(t *testing.T, rig *passRig) { rig.claimed(t, passHolder, role, project) }
+	}
+	toHolder := func(t *testing.T, rig *passRig, _ string) *contracts.EnvelopeSender {
 		return rig.one(t, contracts.LegacyAgentSubject(passHolder)).Sender
 	}
-	toDaemon := func(t *testing.T, rig *passRig) *contracts.EnvelopeSender {
-		stored := rig.stored(t, listenerwire.LegionHandoffSubject("infra", agent))
+	answers := func(role, project, issue string) func(t *testing.T, rig *passRig) {
+		return func(t *testing.T, rig *passRig) { rig.legionAnswers(t, project, issue, "reviewer", role, agent) }
+	}
+	toDaemon := func(t *testing.T, rig *passRig, project string) *contracts.EnvelopeSender {
+		stored := rig.stored(t, listenerwire.LegionHandoffSubject(project, agent))
 		if len(stored) != 1 {
 			t.Fatalf("the daemon was handed %d messages, want 1", len(stored))
 		}
@@ -106,21 +113,24 @@ func TestAHandOverSaysOfItsSenderWhatTheReadersOfItsRoleMaySee(t *testing.T) {
 		}
 		return handed.Envelope.Sender
 	}
-	holds := func(t *testing.T, rig *passRig) { rig.claimed(t, passHolder, passRole, "INFRA") }
-	whole := &contracts.EnvelopeSender{SessionID: passSender, Title: "the sender's title", Machine: "test-machine", Cwd: "/the/senders/folder", Roles: []string{passPublicRole}}
+	both := []string{passPublicRole, passPrivateRole}
+	sender := func(roles ...string) *contracts.EnvelopeSender {
+		return &contracts.EnvelopeSender{SessionID: passSender, Title: "the sender's title", Machine: "test-machine", Cwd: "/the/senders/folder", Roles: slices.Sorted(slices.Values(roles))}
+	}
 	for _, row := range []struct {
 		name     string
+		to       string
 		projects []string
 		roles    []string
 		arrange  func(t *testing.T, rig *passRig)
-		read     func(t *testing.T, rig *passRig) *contracts.EnvelopeSender
+		read     func(t *testing.T, rig *passRig, project string) *contracts.EnvelopeSender
 		want     *contracts.EnvelopeSender
 	}{
-		{"to a public role", []string{"INFRA", "PRIV"}, []string{passPublicRole, passPrivateRole}, holds, toHolder, whole},
-		{"to a public role, from a private project alone", []string{"PRIV"}, []string{passPrivateRole}, holds, toHolder, &contracts.EnvelopeSender{SessionID: passSender}},
-		{"to a daemon's role of a public project", []string{"INFRA", "PRIV"}, []string{passPublicRole, passPrivateRole}, func(t *testing.T, rig *passRig) {
-			rig.legionAnswers(t, "infra", "INFRA-9", "reviewer", passRole, agent)
-		}, toDaemon, whole},
+		{"to a public role", passRole, []string{"INFRA", "PRIV"}, both, holds(passRole, "INFRA"), toHolder, sender(passPublicRole)},
+		{"to a public role, from a private project alone", passRole, []string{"PRIV"}, []string{passPrivateRole}, holds(passRole, "INFRA"), toHolder, &contracts.EnvelopeSender{SessionID: passSender}},
+		{"to a daemon's role of a public project", passRole, []string{"INFRA", "PRIV"}, both, answers(passRole, "infra", "INFRA-9"), toDaemon, sender(passPublicRole)},
+		{"to a role of a private project", privateDestination, []string{"INFRA", "PRIV"}, both, holds(privateDestination, "PRIV"), toHolder, sender(both...)},
+		{"to a daemon's role of a private project", privateDestination, []string{"INFRA", "PRIV"}, both, answers(privateDestination, "priv", "PRIV-2"), toDaemon, sender(both...)},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -129,10 +139,10 @@ func TestAHandOverSaysOfItsSenderWhatTheReadersOfItsRoleMaySee(t *testing.T) {
 			row.arrange(t, rig)
 			rig.makePrivate(t, "PRIV")
 
-			rig.send(t, passOf(t, passSession(passSender, row.projects...), passEnvelope(passRole, "agent", passSender, "stamp-"+id.New(), "who sends this"))).
+			rig.send(t, passOf(t, passSession(passSender, row.projects...), passEnvelope(row.to, "agent", passSender, "stamp-"+id.New(), "who sends this"))).
 				require(t, "the send", http.StatusOK)
 
-			if got := row.read(t, rig); !reflect.DeepEqual(got, row.want) {
+			if got := row.read(t, rig, strings.Split(row.to, "-")[1]); !reflect.DeepEqual(got, row.want) {
 				t.Errorf("the message names its sender as %+v, want %+v", got, row.want)
 			}
 		})
