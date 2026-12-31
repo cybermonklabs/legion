@@ -60,7 +60,7 @@ func QueueBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, toK
 	return nil
 }
 
-// backlinkCountStatement is the statement and arguments both halves run. A kind that is no key of
+// backlinkCountStatement is the count's statement and its arguments. A kind that is no key of
 // the arm table is refused before any SQL is built: the count has no arms to read for it, and
 // would otherwise be silently low.
 //

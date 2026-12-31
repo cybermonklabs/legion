@@ -18,13 +18,13 @@ import (
 )
 
 // The backlink count runs its statement under backlinkCountStatementTimeout, not the role's
-// default, whichever half sends it, and gives the statements after it the bound in force before.
-// The statement is read where it runs: the test's rewrite (WithCountStatement) wraps the count in a
-// statement that answers the statement_timeout in force inside it as its one address. The
-// sequential half runs on the pool, after which the pool's own is the role's default, and in a
-// caller's transaction with a bound of its own, which the transaction has again after it; the
-// batched half runs in a caller's batch, whose statement queued after the count reads the
-// caller's bound.
+// default, from BacklinkCounts and from QueueBacklinkCounts, and gives the statements after it the
+// bound in force before. The statement is read where it runs: the test's rewrite
+// (WithCountStatement) wraps the count in a statement that answers the statement_timeout in force
+// inside it as its one address. BacklinkCounts runs on the pool, after which the pool's own is the
+// role's default, and in a caller's transaction with a bound of its own, which the transaction has
+// again after it; QueueBacklinkCounts runs in a caller's batch, whose statement queued after the
+// count reads the caller's bound.
 func TestTheBacklinkCountRunsUnderItsOwnBoundAndGivesTheEarlierOneBack(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

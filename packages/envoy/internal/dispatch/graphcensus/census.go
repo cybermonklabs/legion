@@ -154,7 +154,7 @@ type StoreReport struct {
 	// Projects is the project census (ProjectCensus): for each kind whose nodes carry a project
 	// or parties, its rows with no node, with a node naming neither, and with a node naming
 	// another than the row's. Every count of it refuses the census. ProjectIncomplete names the
-	// first of those rows (ProjectIncomplete), as many as the census names differences of a kind.
+	// first of those rows, as many as the census names differences of a kind.
 	Projects          []ProjectKindReport
 	ProjectIncomplete []string
 	// Absent is true where the database is no store this build can census (storeAbsence), and
