@@ -930,6 +930,7 @@ exports_files(
     visibility = [
         "//docs/site:__pkg__",
         "//packages/dispatch:__pkg__",
+        "//packages/envoy/loadtest/cievents:__pkg__",
         "//scripts:__pkg__",
     ],
 )

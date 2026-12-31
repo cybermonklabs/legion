@@ -320,13 +320,32 @@ cat >>"$bin/psql" <<'EOF'
 # The fake psql: records each statement and keeps a database list under FAKE_DIR/db, one file
 # per database. The whole argv goes to psql.argv as well, which is where the credential case
 # proves that the instance's password reached no command line: vm.sh gives psql a URL without
-# it and a passfile.
+# it and a passfile. vm.sh's psql_at gives the statement on standard input (-f -) and each value
+# in it as a variable (-v NAME=VALUE); for such a script the statement recorded and read here is
+# the one psql would send, with :'NAME' written as a literal and :"NAME" as an identifier. As
+# psql does, the fake puts no variable into a -c statement. This suite names plain databases
+# only, which psql writes in plain quotes, so the fake refuses any other value: how a real psql
+# quotes the others, vm_sql.test.sh reads back from a real server.
 set -u
-sql="" prev=""
+sql="" prev="" script=0
+declare -A vars=()
 for a in "$@"; do
-  [ "$prev" = -c ] && sql=$a
+  case $prev in
+    -c) sql=$a ;;
+    -f) [ "$a" != - ] || script=1 ;;
+    -v) vars[${a%%=*}]=${a#*=} ;;
+  esac
   prev=$a
 done
+if ((script == 1)); then
+  sql=$(cat)
+  for name in "${!vars[@]}"; do
+    value=${vars[$name]}
+    [[ $value =~ ^[A-Za-z0-9_]+$ ]] || { printf 'fake psql: the variable %s is not a plain name\n' "$name" >&2; exit 2; }
+    sql=${sql//":'$name'"/"'$value'"}
+    sql=${sql//":\"$name\""/"\"$value\""}
+  done
+fi
 printf 'psql\t%s\n' "$sql" >>"$FAKE_DIR/actions.log"
 printf '%s\n' "$*" >>"$FAKE_DIR/psql.argv"
 # The passfile of each call, its mode beside it: libpq takes the password from PGPASSFILE and
@@ -348,10 +367,10 @@ if [[ $sql == 'select count(*) from public.loadtest_loop_ids' ]]; then echo 891;
 if [[ $sql == 'select count(*) from public.issues where project_key in '* ]]; then echo 1000; exit 0; fi
 if [[ $sql =~ ^select\ 1\ from\ pg_database\ where\ datname\ =\ \'([A-Za-z0-9_]+)\'$ ]]; then
   [ -e "$db/${BASH_REMATCH[1]}" ] && printf '1\n'
-elif [[ $sql =~ ^drop\ database\ if\ exists\ ([A-Za-z0-9_]+)(\ with\ \(force\))?$ ]]; then
+elif [[ $sql =~ ^drop\ database\ if\ exists\ \"([A-Za-z0-9_]+)\"(\ with\ \(force\))?$ ]]; then
   name=${BASH_REMATCH[1]}
   rm -f -- "$db/$name"
-elif [[ $sql =~ ^create\ database\ ([A-Za-z0-9_]+)\ template\ ([A-Za-z0-9_]+)$ ]]; then
+elif [[ $sql =~ ^create\ database\ \"([A-Za-z0-9_]+)\"\ template\ \"([A-Za-z0-9_]+)\"$ ]]; then
   [ -e "$db/${BASH_REMATCH[2]}" ] || { echo "no template ${BASH_REMATCH[2]}" >&2; exit 1; }
   # A database made from a template holds what the template holds, which is how a step's reset
   # gives it the seed again: the file is copied and not emptied.
@@ -359,7 +378,7 @@ elif [[ $sql =~ ^create\ database\ ([A-Za-z0-9_]+)\ template\ ([A-Za-z0-9_]+)$ ]
 elif [[ $sql =~ ^create\ database\ \"([A-Za-z0-9_]+)\"$ ]]; then
   [ ! -e "$db/${BASH_REMATCH[1]}" ] || { echo "database ${BASH_REMATCH[1]} already exists" >&2; exit 1; }
   : >"$db/${BASH_REMATCH[1]}"
-elif [[ $sql =~ ^alter\ database\ ([A-Za-z0-9_]+)\ rename\ to\ ([A-Za-z0-9_]+)$ ]]; then
+elif [[ $sql =~ ^alter\ database\ \"([A-Za-z0-9_]+)\"\ rename\ to\ \"([A-Za-z0-9_]+)\"$ ]]; then
   [ -e "$db/${BASH_REMATCH[1]}" ] || { echo "no database ${BASH_REMATCH[1]}" >&2; exit 1; }
   mv -- "$db/${BASH_REMATCH[1]}" "$db/${BASH_REMATCH[2]}"
 fi

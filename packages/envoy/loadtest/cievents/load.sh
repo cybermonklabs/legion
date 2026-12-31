@@ -8,6 +8,8 @@ ENVOY=$ROOT/packages/envoy
 source "$ROOT/scripts/e2e/lib/nats-server.sh"
 # shellcheck source-path=SCRIPTDIR source=../../scripts/lib/pg-url.sh
 . "$ENVOY/scripts/lib/pg-url.sh"
+# shellcheck source-path=SCRIPTDIR source=live.sh
+. "$HERE/live.sh"
 SMOKE=0
 LISTENER_BIN=
 RETENTION=interest
@@ -246,22 +248,7 @@ with open(sys.argv[1]) as src, open(sys.argv[2], 'w') as dst:
             dst.write(str(uuid.UUID(x['guid'])) + '\t' + x['event'] + '\t' + x['time'] + '\n')
 PY
     if [ -s "$DATA/live.tsv" ]; then
-      live=$(pg_url_run "$DATABASE" psql -X -qAt -v ON_ERROR_STOP=1 << SQL
-BEGIN ISOLATION LEVEL REPEATABLE READ;
-CREATE TEMP TABLE live_sends (delivery text, kind text, sent_at timestamptz) ON COMMIT DROP;
-\copy live_sends FROM '$DATA/live.tsv'
-SELECT json_build_object('count', count(*), 'pending', count(*) FILTER (WHERE NOT done),
-  'oldest_seconds', coalesce(extract(epoch FROM transaction_timestamp() - min(sent_at) FILTER (WHERE NOT done)), 0))
-FROM (
-  SELECT l.*, EXISTS (SELECT 1 FROM applied_deliveries a WHERE a.delivery_id = l.delivery
-      AND a.effect = CASE l.kind WHEN 'workflow_job' THEN 'ci_workflow_job' WHEN 'check_run' THEN 'ci_check_run' END
-      AND NOT EXISTS (SELECT 1 FROM ci_event_held h WHERE h.delivery_id = a.delivery_id AND h.effect = a.effect))
-    OR EXISTS (SELECT 1 FROM ci_event_parked p WHERE p.delivery = l.delivery) AS done
-  FROM live_sends l
-) s;
-COMMIT;
-SQL
-      ) || return 1
+      live=$(live_snapshot "$DATABASE" "$DATA/live.tsv") || return 1
       live=$(printf '%s\n' "$live" | jq -sc 'map(select(type == "object")) | if length == 1 then .[0] else error("no live snapshot") end') || return 1
     fi
   fi

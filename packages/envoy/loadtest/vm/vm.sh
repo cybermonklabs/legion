@@ -626,16 +626,28 @@ remote_work() { cfg_valid path .paths.remote_work "$(remote_root)/work"; }
 production_seed() { printf '%s/seed.json\n' "$(remote_work)"; }
 
 pg_url() {
-  printf 'postgres://%s:%s@%s\n' "$(cfg .cloudsql.user)" "$(cfg .cloudsql.password)" "$(pg_url_tail "$1")"
+  printf 'postgres://%s:%s@%s\n' "$(pg_url_escape "$(cfg .cloudsql.user)")" "$(pg_url_escape "$(cfg .cloudsql.password)")" "$(pg_url_tail "$1")"
 }
 
 pg_url_bare() {
-  printf 'postgres://%s@%s\n' "$(cfg .cloudsql.user)" "$(pg_url_tail "$1")"
+  printf 'postgres://%s@%s\n' "$(pg_url_escape "$(cfg .cloudsql.user)")" "$(pg_url_tail "$1")"
 }
 
 pg_url_tail() {
   printf '%s:%s/%s?sslmode=%s\n' "$(cfg_valid host .cloudsql.host)" \
-    "$(cfg_valid port .cloudsql.port 5432)" "$1" "$(cfg .cloudsql.sslmode require)"
+    "$(cfg_valid port .cloudsql.port 5432)" "$(pg_url_escape "$1")" "$(cfg .cloudsql.sslmode require)"
+}
+
+pg_url_escape() {
+  local name=$1 out="" c i
+  for ((i = 0; i < ${#name}; i++)); do
+    c=${name:i:1}
+    case $c in
+      [A-Za-z0-9._~-]) out+=$c ;;
+      *) printf -v c '%%%02X' "'$c" && out+=$c ;;
+    esac
+  done
+  printf '%s\n' "$out"
 }
 
 dispatch_url() { printf 'http://%s:%s\n' "$(vm_host "$DISPATCH_VM")" "$(port_of dispatch)"; }
@@ -850,7 +862,7 @@ container_env() {
   case $role in
     dispatch)
       cat <<EOF
-DATABASE_URL=postgres://$(cfg .cloudsql.user):$(cfg .cloudsql.password)@127.0.0.1:$(port_of proxy)/$(cfg .cloudsql.database dispatch)?sslmode=disable
+DATABASE_URL=postgres://$(pg_url_escape "$(cfg .cloudsql.user)"):$(pg_url_escape "$(cfg .cloudsql.password)")@127.0.0.1:$(port_of proxy)/$(pg_url_escape "$(cfg .cloudsql.database dispatch)")?sslmode=disable
 DISPATCH_AGENT_TOKEN=$(cfg .secrets.dispatch_token)
 DISPATCH_IDENTITY=header:X-Dispatch-User
 DISPATCH_IDENTITY_HEADER_TRUSTED=1
@@ -1002,9 +1014,12 @@ stub_embed_stop() {
 
 
 psql_at() {
-  local passfile rc=0
+  local database=$1 statement=$2 passfile rc=0 variable
+  local -a variables=()
+  shift 2
+  for variable in "$@"; do variables+=(-v "$variable"); done
   passfile=$(pg_passfile)
-  PGPASSFILE=$passfile psql "$(pg_url_bare "$1")" -v ON_ERROR_STOP=1 -Atq -c "$2" || rc=$?
+  PGPASSFILE=$passfile psql "$(pg_url_bare "$database")" -X -v ON_ERROR_STOP=1 -Atq "${variables[@]}" -f - <<<"$statement" || rc=$?
   rm -f -- "$passfile"
   return "$rc"
 }
@@ -1026,7 +1041,7 @@ pg_passfile_field() {
 db_exists() {
   local got errors said rc=0
   errors=$(mktemp "$RUN_DIR/.dberr.XXXXXX") || die "making a file for psql's errors in $RUN_DIR failed"
-  got=$(psql_at postgres "select 1 from pg_database where datname = '$1'" 2>"$errors") || rc=$?
+  got=$(psql_at postgres "select 1 from pg_database where datname = :'database'" "database=$1" 2>"$errors") || rc=$?
   said=$(<"$errors")
   said=${said//$'\n'/ }
   rm -f -- "$errors"
@@ -1039,7 +1054,7 @@ db_exists() {
 DB_SESSIONS_SEEN=""
 db_sessions() {
   local got
-  got=$(psql_at postgres "select count(*) from pg_stat_activity where datname = '$1' and pid <> pg_backend_pid()") || got=""
+  got=$(psql_at postgres "select count(*) from pg_stat_activity where datname = :'database' and pid <> pg_backend_pid() and backend_type = 'client backend'" "database=$1") || got=""
   if [[ $got =~ ^[0-9]+$ ]]; then
     DB_SESSIONS_SEEN=$got
     return 0
@@ -1063,7 +1078,7 @@ db_free() {
   local database=$1
   if db_wait_free "$database" "$DB_FREE_SECONDS"; then return 0; fi
   note "$DB_SESSIONS_SEEN sessions are still attached to the database $database after $DB_FREE_SECONDS s, which is what the proxy of a stopped container leaves behind; ending them"
-  psql_at postgres "select pg_terminate_backend(pid) from pg_stat_activity where datname = '$database' and pid <> pg_backend_pid()" >/dev/null ||
+  psql_at postgres "select pg_terminate_backend(pid) from pg_stat_activity where datname = :'database' and pid <> pg_backend_pid()" "database=$database" >/dev/null ||
     note "ending the sessions attached to the database $database failed; what follows is left to the server's own with (force)"
   db_wait_free "$database" "$DB_TERMINATED_SECONDS" ||
     note "$DB_SESSIONS_SEEN sessions are still attached to the database $database after they were ended"
@@ -1073,7 +1088,7 @@ db_free() {
 db_drop() {
   local database=$1
   db_free "$database"
-  psql_at postgres "drop database if exists $database with (force)" >/dev/null || {
+  psql_at postgres 'drop database if exists :"database" with (force)' "database=$database" >/dev/null || {
     db_sessions "$database" || true
     die "drop database $database failed: $DB_SESSIONS_SEEN sessions were attached to it when the server refused, and its own error is above"
   }
@@ -1082,10 +1097,18 @@ db_drop() {
 db_rename() {
   local database=$1 template=$2
   db_free "$database"
-  psql_at postgres "alter database $database rename to $template" >/dev/null || {
+  psql_at postgres 'alter database :"database" rename to :"template"' "database=$database" "template=$template" >/dev/null || {
     db_sessions "$database" || true
     die "renaming the database $database to $template failed: $DB_SESSIONS_SEEN sessions were attached to $database when the server refused, and its own error is above"
   }
+}
+
+db_create() {
+  psql_at postgres 'create database :"database"' "database=$1" >/dev/null
+}
+
+db_create_from() {
+  psql_at postgres 'create database :"database" template :"template"' "database=$1" "template=$2" >/dev/null
 }
 
 
@@ -1285,7 +1308,7 @@ cmd_up() {
   if db_exists "$database"; then
     note "the instance already holds the database $database"
   else
-    psql_at postgres "create database \"$database\"" >/dev/null ||
+    db_create "$database" ||
       die "up: making the database $database on the instance failed"
     note "made the database $database on the instance"
   fi
@@ -1580,7 +1603,7 @@ reset_deployment() {
   done
   db_drop "$database"
   steps+=("drop database $database")
-  psql_at postgres "create database $database template $template" >/dev/null ||
+  db_create_from "$database" "$template" ||
     die "create database $database from $template failed"
   steps+=("create database $database template $template")
   container_stop nats
@@ -2152,4 +2175,6 @@ main() {
   esac
 }
 
-main "$@"
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+  main "$@"
+fi
