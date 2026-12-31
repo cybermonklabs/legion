@@ -258,6 +258,17 @@ var callerValueChecks = []callerValueCheck{
 			v.Exec(t, reassign, issue, run, *actor.Project)
 			return v.Send(t, built.send, built.target)
 		}},
+	{code: apicode.SessionScope, check: "the mark of an agent whose conversation the credential reads (requireMarkableSession)",
+		value: "the session the path names", why: "a person marks any agent at their own sign-in, and their token or their agent only one that it reads",
+		mounts:  []string{"PUT /api/v1/me/agents/{session_id}/state"},
+		witness: callerMounted{mount: "PUT /api/v1/me/agents/{session_id}/state"},
+		vary: func(t *testing.T, v callerVary) callerReply {
+			ofNoProject := "a-session-of-no-project-" + uuid.NewString()
+			v.Exec(t, `insert into session_owners (session_id, login) values ($1, $2)`, ofNoProject, apitest.DrivePerson)
+			send := v.built.send.rekeyed()
+			send.target = callerFilled(t, v.mount.pattern, map[string]string{"session_id": ofNoProject}, nil)
+			return v.Send(t, send, v.built.target)
+		}},
 	callerAuthority("GET /api/v2/projects", "the query's include=default_assignee, the person each project defaults to, which only a credential holding person reads",
 		func(t *testing.T, v callerVary) callerReply {
 			return v.Send(t, callerQueryEdited(v.built.send, func(query url.Values) { query.Del("include") }), v.built.target)
