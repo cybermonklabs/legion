@@ -22,7 +22,10 @@ _CHECK_DATA = glob(["**"]) + [
 bun_test(
     name = "bun_test",
     size = "small",
-    srcs = glob(["**/*.test.ts"], exclude = [_WIRE_MATRIX]),
+    srcs = glob(
+        ["**/*.test.ts"],
+        exclude = [_WIRE_MATRIX],
+    ),
     bun_args = [
         "--preload",
         "./scripts/owner-proxy/test-environment.ts",

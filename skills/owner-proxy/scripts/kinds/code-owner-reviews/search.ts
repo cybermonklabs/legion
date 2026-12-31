@@ -42,12 +42,11 @@ async function searchQueries(
         const params = new URLSearchParams({ q: query, per_page: "100" });
         if (page > 1) params.set("page", String(page));
         const path = `/search/issues?${params}`;
-        const response = await githubPage(read, scope.config, organization, path).catch(
-          (error: unknown) => {
-            observeGitHubReadFailure(scope.observeGitHubRead, path, query, error);
-            return recordReviewReadFailure(progress, query, error);
-          }
-        );
+        function readFailed(error: unknown) {
+          observeGitHubReadFailure(scope.observeGitHubRead, path, query, error);
+          return recordReviewReadFailure(progress, query, error);
+        }
+        const response = await githubPage(read, scope.config, organization, path).catch(readFailed);
         if (!response) return undefined;
         try {
           const { body, next } = response;
@@ -66,8 +65,7 @@ async function searchQueries(
               `GitHub review search result count changed from ${cursor.count} to ${count}`
             );
             progress.cursors.delete(query);
-            observeGitHubReadFailure(scope.observeGitHubRead, path, query, error);
-            recordReviewReadFailure(progress, query, error);
+            readFailed(error);
             progress.unread.add(query);
             return undefined;
           }
@@ -118,8 +116,7 @@ async function searchQueries(
               !overflow && next ? { page: page + 1, count, seen: [...seen], consumed } : undefined,
           };
         } catch (error) {
-          observeGitHubReadFailure(scope.observeGitHubRead, path, query, error);
-          return recordReviewReadFailure(progress, query, error);
+          return readFailed(error);
         }
       },
       (search, result) => {

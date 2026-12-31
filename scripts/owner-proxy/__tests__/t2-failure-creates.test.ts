@@ -399,7 +399,11 @@ test.each(["created", "replayed"] as const)(
       pending: ["owner"],
     });
     expect(after).toMatchObject({ ownerDelivered: false, pending: ["owner"] });
-    expect(recovered).toMatchObject({ ownerDelivered: true, ownerReceipt: "receipt-1", pending: [] });
+    expect(recovered).toMatchObject({
+      ownerDelivered: true,
+      ownerReceipt: "receipt-1",
+      pending: [],
+    });
     expect(
       createJournal?.filter(
         (row) => row.type === "dispatch_create_committed" && row.key === original[0]?.key

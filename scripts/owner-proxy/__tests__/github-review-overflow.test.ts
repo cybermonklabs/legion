@@ -403,7 +403,11 @@ for (const reconcile of [false, true]) {
       });
       const second = await wake(reviews(next.read, active), secondWake, reconcile);
       expect(next.calls.filter((path) => path.startsWith("/search/"))).toEqual([later, teamSearch]);
-      expect(second.sources[kind]).toMatchObject({ ok: true, count: 1, partial: expect.any(Object) });
+      expect(second.sources[kind]).toMatchObject({
+        ok: true,
+        count: 1,
+        partial: expect.any(Object),
+      });
       expect(second.work.map(({ item }) => item)).toEqual([teamItem]);
     }));
 }
