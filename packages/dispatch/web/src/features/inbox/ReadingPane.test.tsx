@@ -3861,6 +3861,31 @@ test("an orphaned anchor falls back to the thread alone, with its quote", async 
   }
 });
 
+test("a comment thread whose document Dispatch is too busy to open shows the thread alone, with its quote", async () => {
+  const getComment = mockCommentThreadReads([]);
+  const thread = threadRow({
+    anchor: anchor(),
+    document: { name: "spec.md", project: "CORE", slug: "spec" },
+    ref: "/projects/CORE/documents/spec?comment=comment-1",
+  });
+  const { runtime, view } = renderThread(thread, {
+    seed: (client) => seedDocument(client, document({ issue_key: null, versions: [version(1)] })),
+  });
+  try {
+    await waitFor(() => expect(runtime.callbacks).toHaveLength(1));
+    expect((await paneBody()).hasAttribute("data-inbox-pane-fallback")).toBe(false);
+
+    act(() => runtime.callbacks[0]?.onBusy(true));
+    const body = await paneBody();
+    expect(body.hasAttribute("data-inbox-pane-fallback")).toBe(true);
+    expect(body.querySelector("[data-inbox-thread-quote]")?.textContent).toBe("three attempts");
+    expect(runtime.connections[0]?.destroyed).toBe(true);
+  } finally {
+    view.unmount();
+    getComment.mockRestore();
+  }
+});
+
 test("a comment thread in a document does not fall back while earlier batches are drawn without its block, and falls back once the whole build finishes without it", async () => {
   const getComment = mockCommentThreadReads([]);
   const thread = threadRow({
