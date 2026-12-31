@@ -71,6 +71,7 @@ type repository struct {
 	maintaining      atomic.Bool
 	maintenance      sync.WaitGroup
 	maintenanceEnd   context.Context
+	maintenanceMu    *sync.RWMutex
 	dir              string
 	scratch          string
 	home             string
@@ -310,6 +311,7 @@ func (h *handler) repositoryByIdentity(repo string, identity int64) (*repository
 		stall:            h.stall,
 		relay:            h.relay,
 		maintenanceEnd:   h.maintenanceEnd,
+		maintenanceMu:    &h.maintenanceMu,
 		haveCommits:      make(map[string]bool),
 		landings:         newMemoCache[landingKey, landing](landingCacheSize),
 		befores:          newMemoCache[beforeKey, beforeEntry](beforeCacheSize),
@@ -658,6 +660,11 @@ func packCount(dir string) int {
 }
 
 func (r *repository) startMaintenance(ctx context.Context) {
+	r.maintenanceMu.RLock()
+	defer r.maintenanceMu.RUnlock()
+	if r.maintenanceEnd.Err() != nil {
+		return
+	}
 	if !r.maintaining.CompareAndSwap(false, true) {
 		slog.Info("merge window: a maintenance pass is due while another runs, so none starts", "repository", r.dir)
 		return
