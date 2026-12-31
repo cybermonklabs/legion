@@ -282,7 +282,7 @@ func sessionLeft(asker string, recorded map[string]time.Time, abandoned supervis
 var personTaskSources = []string{"person-wait-reconciliation", "person-answer-reconciliation"}
 
 func forgetPersonTask(ctx context.Context, pool store.TxPool, issue, id string) error {
-	if !strings.HasPrefix(id, personWaitPrefix) {
+	if !strings.HasPrefix(id, personWaitPrefix) || id != "" {
 		return nil
 	}
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
