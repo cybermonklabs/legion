@@ -141,24 +141,27 @@ func retiredNamesOf(s *Store) []string {
 }
 
 // onBounds gives its copy on other bounds, which MigrateOn, MigrateSetOn, RetireIndexesOn and
-// BuildSearchIndexesOn run, the store's pool, its search ranking and each of its settings
-// (storeSettings), and changes only the bounds it sets on locking. The store the test copies sets
-// every setting, and the test refuses one it leaves zero, so a setting added later is checked too.
-// It refuses a field of Store other than the pool, the settings, the ranking, the owable set, the
-// search items worker's batch size and the catch-up pass's state, which each store reads for itself.
-// The control is a copy that drops one setting, which the test names.
+// BuildSearchIndexesOn run, the store's pool, its search ranking, the one place that holds since
+// when each search index is missing, and each of its settings (storeSettings), and changes only
+// the bounds it sets on locking. The store the test copies sets every setting, and the test
+// refuses one it leaves zero, so a setting added later is checked too. It refuses a field of
+// Store other than the pool, the settings, the ranking, those times, the owable set, the search
+// items worker's batch size and the catch-up pass's state, which each store reads for itself. The
+// control is a copy that drops one setting, which the test names.
 func TestOnBoundsCarriesEverySetting(t *testing.T) {
 	t.Parallel()
 	hook := func(context.Context) error { return nil }
 	s := &Store{Pool: &Pool{}, system: &Store{}, storeSettings: storeSettings{
 		TextVersionsReachMargin:        time.Millisecond,
 		SearchItemsWorkerIdle:          4 * time.Second,
+		FileSearch:                     FileSearchAll,
 		searchIndexStepTimeout:         5 * time.Second,
 		searchIndexStepLockTimeout:     6 * time.Second,
 		searchIndexStepIdleTimeout:     7 * time.Second,
 		beforeSearchIndexStepCommit:    func(context.Context, pgx.Tx) error { return nil },
 		afterNonTransactionalStatement: func(context.Context, *pgx.Conn) error { return nil },
 		beforeBaseline:                 hook,
+		readRoleName:                   "dispatch_reader_copied",
 		inBaseline:                     hook,
 		retirementHooks:                retirementHooks{afterDrop: func(context.Context, string) {}},
 		searchIndexHooks:               searchIndexHooks{afterStatement: func(context.Context, string) error { return nil }},
@@ -179,9 +182,12 @@ func TestOnBoundsCarriesEverySetting(t *testing.T) {
 	if on.Pool != s.Pool || on.system != s.system || on.ranking.Load() != ranking {
 		t.Errorf("the copy holds the pool %p, the system store %p and the ranking %p; want the store's, %p, %p and %p", on.Pool, on.system, on.ranking.Load(), s.Pool, s.system, ranking)
 	}
+	if times := on.searchIndexesMissing.Load(); times == nil || times != s.searchIndexesMissing.Load() {
+		t.Error("the copy holds the times of the missing search indexes in a place of its own, want the store's")
+	}
 	fields := reflect.TypeFor[Store]()
 	for i := range fields.NumField() {
-		if name := fields.Field(i).Name; !slices.Contains([]string{"Pool", "storeSettings", "system", "ranking", "owable", "searchItemsQueueRows", "searchItemsQueueFiles", "searchItemsQueueFilesFirst", "recipientsCatchUp", "processNamed", "processName"}, name) {
+		if name := fields.Field(i).Name; !slices.Contains([]string{"Pool", "storeSettings", "system", "ranking", "searchIndexesMissing", "owable", "searchItemsQueueRows", "searchItemsQueueFiles", "searchItemsQueueFilesFirst", "recipientsCatchUp", "processNamed", "processName"}, name) {
 			t.Errorf("Store holds %s, which onBounds does not carry: put it in storeSettings, or carry it in onBounds and check it here", name)
 		}
 	}

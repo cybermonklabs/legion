@@ -93,8 +93,8 @@ func TestARepeatWhoseCopyReadDoesNotAnswerAnswers503(t *testing.T) {
 			Error string `json:"error"`
 			Code  string `json:"code"`
 		}
-		if decodeErr := json.Unmarshal(recorder.Body.Bytes(), &refusal); decodeErr != nil || refusal.Error == "" || refusal.Code != "" {
-			t.Errorf("a read that did not answer returned %s (%v); want an error with no uncertainty code", body, decodeErr)
+		if decodeErr := json.Unmarshal(recorder.Body.Bytes(), &refusal); decodeErr != nil || refusal.Error == "" || refusal.Code != listenerwire.CodeStoredCopyUnread {
+			t.Errorf("a read that did not answer returned %s (%v); want an error with code %q, no uncertainty code", body, decodeErr, listenerwire.CodeStoredCopyUnread)
 		}
 		lines := linesIn(logs.String(), "listener publish", nil)
 		if len(lines) != 1 || lines[0]["outcome"] != string(outcomeStoredCopyUnreadable) {

@@ -99,7 +99,7 @@ func TestAStoreWhoseBucketWasDeletedUnderItAnswersAsNotOpen(t *testing.T) {
 	fake := clocktest.New(time.Now())
 	const probeInterval = time.Second
 	known := presentStore(t, uri,
-		withKnownSessionWatch(kvwatch.WithNow(fake.Now), kvwatch.WithStreamProbeInterval(probeInterval),
+		withKnownSessionWatch(kvwatch.WithNow(fake.Now), kvwatch.WithStreamProbeEvery(probeInterval),
 			kvwatch.WithAfterFunc(func(delay time.Duration, f func()) kvwatch.Timer {
 				return fake.AfterFunc(delay, f)
 			})))

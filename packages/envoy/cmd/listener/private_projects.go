@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // dropRefusedStored holds sessionID's stored interests and role claims to hold's private rule for
@@ -225,7 +226,7 @@ func sameProjects(a, b []string) bool {
 	return slices.Equal(a, b) || slices.Equal(slices.Sorted(slices.Values(a)), slices.Sorted(slices.Values(b)))
 }
 
-const registrationRepairFailed = "registration_repair_failed"
+const registrationRepairFailed = listenerwire.CodeRegistrationRepairFailed
 
 // registrationRepairRefusal is that 503, with Retry-After: 1: the client's next registration
 // repairs what this one could not. It names no cause, which the listener logs.
@@ -242,7 +243,7 @@ const privateProjectsStale = 30 * time.Second
 
 const privateProjectsRefusalBackoff = bus.PrivateProjectsNoGrantBackoff
 
-const privateProjectsUnknown = "private_projects_unknown"
+const privateProjectsUnknown = listenerwire.CodePrivateProjectsUnknown
 
 const privateProjectsUnknownLogEvery = 30 * time.Second
 
@@ -262,13 +263,13 @@ type privateProjectsView struct {
 }
 
 type privateProjects struct {
-	conn         func() *nats.Conn
-	logger       *logging.Logger
-	now          func() time.Time
-	stale        time.Duration
-	static       bool
-	operatorMade bool
-	view         atomic.Pointer[privateProjectsView]
+	conn            func() *nats.Conn
+	logger          *logging.Logger
+	now             func() time.Time
+	stale           time.Duration
+	static          bool
+	missingIsUnread bool
+	view            atomic.Pointer[privateProjectsView]
 
 	mu            sync.Mutex
 	kv            bus.KeyValue
@@ -291,19 +292,23 @@ func newPrivateProjects(conn func() *nats.Conn, logger *logging.Logger) *private
 	return &privateProjects{conn: conn, logger: logger, now: time.Now, stale: privateProjectsStale}
 }
 
-func privateProjectsFor(cfg config.Service, client *bus.Client, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
-	if len(cfg.EdgeProjects) != 0 || cfg.NoSessionConsumerGrant {
+func privateProjectsFor(cfg config.Service, endpointsOn bool, client *bus.Client, logger *logging.Logger, lookup func(string) (string, bool)) *privateProjects {
+	if len(cfg.EdgeProjects) != 0 {
+		return nil
+	}
+	static := bus.ConnectsAsStaticUser(lookup)
+	if static && cfg.NoSessionConsumerGrant {
 		return nil
 	}
 	private := newPrivateProjects(client.Connection, logger)
-	private.static = bus.ConnectsAsStaticUser(lookup)
-	private.operatorMade = client.StreamsOperatorMade()
+	private.static = static
+	private.missingIsUnread = client.StreamsOperatorMade() || endpointsOn
 	return private
 }
 
 func validateNoSessionConsumerGrant(cfg config.Service, broker listenerBrokerConfig) error {
 	if cfg.NoSessionConsumerGrant && broker.configured() {
-		return fmt.Errorf("%s=true with %s set: the listener reads no list of private projects, so it may take no broker token",
+		return fmt.Errorf("%s=true with %s set: the listener holds no broker token to the private projects, so it may take none",
 			bus.NoSessionConsumerGrantEnvVar, EnvBrokerURL)
 	}
 	return nil
@@ -386,7 +391,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 			p.recordRead(projects, "", asked)
 			p.copies.Listed(p.logger.Slog(), bus.PrivateProjectsBucket, *held)
 		}
-	case !p.seenSynced && !p.operatorMade && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
+	case !p.seenSynced && !p.missingIsUnread && (bus.BucketMissing(err) || errors.Is(err, errPrivateProjectsUnsynced)):
 		if bus.BucketMissing(err) {
 			p.kv, p.kvConn, p.listed = bus.KeyValue{}, nil, bus.StreamState{}
 		}

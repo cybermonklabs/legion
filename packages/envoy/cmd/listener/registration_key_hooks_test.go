@@ -132,3 +132,12 @@ func TestAKeyedRecordWithNoRecordedPrincipalIsKeptFromAnotherPerson(t *testing.T
 		}
 	})
 }
+
+func stripKnownRecordFields(t *testing.T, rig *brokerRig, fields ...string) {
+	t.Helper()
+	editKnownRecord(t, rig, func(record map[string]json.RawMessage) {
+		for _, field := range fields {
+			delete(record, field)
+		}
+	})
+}

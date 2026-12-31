@@ -108,6 +108,7 @@ func (v sessionVerdict) viewState() string {
 func probeUnread(w http.ResponseWriter, sessionID string, err error) int {
 	w.Header().Set("Retry-After", "1")
 	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{
+		Code:  listenerwire.CodeBusUnanswered,
 		Error: fmt.Sprintf("%s: the listener could not probe the relay subject of session %s: %v", busUnansweredPrefix, sessionID, err),
 	})
 	return http.StatusServiceUnavailable

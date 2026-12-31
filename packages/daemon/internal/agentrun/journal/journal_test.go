@@ -147,7 +147,7 @@ func TestAQuestionThatTheDiskDidNotTakeIsSavedWithTheNextChange(t *testing.T) {
 			r.must(r.SetLaunch(launch(1)))
 			turn := r.begin("")
 			create := r.disk.create
-			r.disk.create = func(string) (*os.File, error) { return nil, errors.New("the disk is full") }
+			r.disk.create = func(*os.File) (*os.File, error) { return nil, errors.New("the disk is full") }
 			if err := r.SetWantsTask(); err == nil {
 				t.Fatal("the disk took the question, so this test shows nothing")
 			}
@@ -1106,5 +1106,26 @@ func TestADebtBelongsToItsConversation(t *testing.T) {
 	r.fail(own.ID, start.Add(time.Minute))
 	if debt, _ := r.Owed(); debt.End.Turn != own.ID {
 		t.Fatalf("Owed = %+v, want the failed turn %s of this conversation", debt, own.ID)
+	}
+}
+
+func TestOweKeepsWhatTheJournalKnowsOfAMessage(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	r.must(r.Read("turn-1", "read"))
+	for _, message := range []string{"read", "new", "new"} {
+		r.must(r.Owe(message))
+	}
+	r.wantMessage("after Owe", "read", Message{State: MessageStarted, Turn: "turn-1", Proof: launcherwire.ProofRead})
+	r.wantMessage("after Owe", "new", Message{State: MessageOwed})
+
+	r.at = start.Add(messageLife + time.Second)
+	r.must(r.NewRun("run-2"))
+	r.wantMessage("in a new run after the life of a message", "new", Message{State: MessageOwed})
+	r.end(r.begin("new"), launcherwire.EndReasonInterrupted)
+	r.at = r.at.Add(messageLife + time.Second)
+	r.must(r.NewRun("run-3"))
+	if got := r.Message("new").State; got != MessageOwed {
+		t.Errorf("after a turn that was interrupted before its proof the message is %q, want owed", got)
 	}
 }

@@ -51,7 +51,7 @@ const (
 	edgeTokenNotAdmitted         = "token_not_admitted"
 	edgeTopicNotInProject        = "topic_not_in_project"
 	edgeRepositoryNotInProject   = "repository_not_in_project"
-	edgeRepositoriesUnknown      = "repositories_unknown"
+	edgeRepositoriesUnknown      = listenerwire.CodeRepositoriesUnknown
 	edgeTopicNotPublished        = "topic_not_published"
 	edgeRoleNotInProject         = "role_not_in_project"
 	edgeSessionNotInProject      = "session_not_in_project"
@@ -65,8 +65,13 @@ type edgeRefusal struct {
 	retryAfter int
 }
 
+// refuseEdge gives a 503 its reason as its code too: a 503's reason is one of listenerwire's codes.
 func refuseEdge(status int, reason, message string, expected ...string) *edgeRefusal {
-	return &edgeRefusal{status: status, body: listenerwire.EdgeRefusal{Error: message, Reason: reason, Expected: expected}}
+	refusal := &edgeRefusal{status: status, body: listenerwire.EdgeRefusal{Error: message, Reason: reason, Expected: expected}}
+	if status == http.StatusServiceUnavailable {
+		refusal.body.Code = reason
+	}
+	return refusal
 }
 
 func (e *edgeRefusal) write(w http.ResponseWriter) {
@@ -366,7 +371,8 @@ func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http
 		return
 	}
 	w.Header().Set("Retry-After", "1")
-	refusals.writeError(w, r, refusedEdgeReleaseFailed, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
+	refusals.writeJSON(w, r, refusedEdgeReleaseFailed, http.StatusServiceUnavailable,
+		listenerwire.APIError{Code: listenerwire.CodeEdgeReleaseFailed, Error: fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err)})
 }
 
 func requestRoleRule(projects []string, edge bool, private *privateHold) store.RoleRule {
@@ -427,6 +433,7 @@ type edgeTopicHold struct {
 	answered      []string
 	read          bool
 	checkCounters productionCheckCounters
+	presence      *presenceWriter
 	scanCause     error
 }
 
@@ -590,9 +597,9 @@ func holdOutage(err error) bool {
 	return errors.Is(err, errRepositoriesUnknown) || errors.Is(err, errPrivateProjectsUnknown)
 }
 
-func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *session.SessionRegistry, machineID string, renewRoles func(renewedAt int64)) {
+func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *session.SessionRegistry, present session.SessionEntry, renewRoles func(renewedAt int64)) {
 	owns := func(entry session.SessionEntry) bool {
-		return entry.MachineID == machineID && sameProjects(entry.Projects, h.tokenProjects)
+		return entry.MachineID == present.MachineID && sameProjects(entry.Projects, h.tokenProjects)
 	}
 	renewedAt, err := sessions.RenewWithin(ctx, h.sessionID, owns, sentSeries(h.checkCounters.EdgeSessionWrites, "kind", "renewal"))
 	if err != nil {
@@ -605,6 +612,7 @@ func (h *edgeTopicHold) renewThroughOutage(ctx context.Context, sessions *sessio
 	if renewRoles != nil {
 		renewRoles(renewedAt)
 	}
+	h.presence.registered(ctx, present, h.budgetEnds)
 }
 
 func (h *edgeTopicHold) followed() string {

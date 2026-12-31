@@ -452,7 +452,7 @@ func TestADamagedPrincipalClearRetainsTopicsOnlyFromAVerifiedFullCopy(t *testing
 					clearing.records.Forget(sessionID)
 					revision--
 				case "wrong_epoch":
-					clearing.records.BeginRead(kvwatch.Read{Epoch: epoch + 1, LastSeq: revision, StreamRead: watcher.StreamReads()})
+					clearing.records.BeginRead(kvwatch.Read{Epoch: epoch + 1, LastSeq: revision})
 				}
 				outcome := clearing.records.Put(watcher, epoch, sessionID, newKnownRow(held.session(), layout), revision)
 				clearing.mu.Unlock()

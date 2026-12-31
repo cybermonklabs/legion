@@ -22,7 +22,7 @@ func KeepPublishedNoticeKey(ctx context.Context, pool TxPool, key string) error 
 // notice keeps its issue and the outbox payload it was offered with, its proof included, since the
 // plain notice it publishes holds no proof and its row is gone once published. The key and its notice
 // are pruned together and live as long as each other: PublishedNoticeKeyRetention from the latest keep. A
-// key that names no creation time is not pruned, since a report under it is taken at any age.
+// key that names no creation time is not pruned, since a stored notice under it is taken at any age.
 func KeepPublishedNotice(ctx context.Context, pool TxPool, key string, offered []byte) error {
 	return Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `delete from processed_events where source = $1 and processed_at < now() - make_interval(secs => $2)
@@ -46,7 +46,7 @@ func KeepPublishedNotice(ctx context.Context, pool TxPool, key string, offered [
 }
 
 // KeptPublishedNotice answers the notice kept with key by KeepPublishedNotice while the key is kept,
-// within PublishedControllerNoticeRetention; offered is nil for a key kept with no notice.
+// within PublishedNoticeKeyRetention; offered is nil for a key kept with no notice.
 func KeptPublishedNotice(ctx context.Context, pool TxPool, key string) (offered []byte, kept bool, err error) {
 	type found struct {
 		offered []byte
@@ -56,7 +56,7 @@ func KeptPublishedNotice(ctx context.Context, pool TxPool, key string) (offered 
 		var offered []byte
 		err := tx.QueryRow(ctx, `select payload from processed_events
 			where source = $1 and event_id = $2 and processed_at >= now() - make_interval(secs => $3)`,
-			publishedNoticeKeySource, key, PublishedControllerNoticeRetention.Seconds()).Scan(&offered)
+			publishedNoticeKeySource, key, PublishedNoticeKeyRetention.Seconds()).Scan(&offered)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return found{}, nil

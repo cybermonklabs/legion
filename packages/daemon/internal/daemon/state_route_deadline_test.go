@@ -73,7 +73,7 @@ func awaitOneLockWaiter(t *testing.T, pool *store.Pool, what string) {
 	testwait.Eventually(t, what, func() bool {
 		var waiting int
 		if err := pool.QueryRow(context.Background(),
-			"select count(*) from pg_stat_activity where datname = current_database() and "+lockwaittest.Waiting).Scan(&waiting); err != nil {
+			lockwaittest.CountWaiting).Scan(&waiting); err != nil {
 			t.Fatalf("count the backends waiting on a lock: %v", err)
 		}
 		return waiting == 1

@@ -9,16 +9,12 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 // stagingPassedAtSQL is when staging s's run passed: tested_at, or ended_at for a passing
 // staging that ended before tested_at was recorded. It is null for a staging that never passed.
 const stagingPassedAtSQL = `coalesce(s.tested_at,case when s.verdict in ('passed','lands') then s.ended_at end)`
-
-// stagingAuthoritySQL holds while staging s's passing run may still prove what it tested.
-// A revoked staging keeps its passing verdict, so its discard alone withdraws that proof.
-const stagingAuthoritySQL = `s.verdict in ('passed','lands') and s.discarded_at is null and ` + stagingPassedAtSQL + ` is not null`
 
 // Every read returns the database clock in the statement that reads its state.
 // Pushes and cancellation counts are read in the same snapshot as their parent.
@@ -121,7 +117,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	// Serialize starts even when the preceding in-flight row ends between reads.
-	if err = lockStagingStarts(ctx, tx, staging.Repo); err != nil {
+	if _, err = advisorystore.LockMergeBotStagingStart(staging.Repo).Exec(ctx, tx); err != nil {
 		return false, err
 	}
 	if staging.RequireCurrentGroup {
@@ -350,8 +346,4 @@ func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uu
 func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (bool, error) {
 	tag, err := s.pool.Exec(ctx, `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()) on conflict(repo) do update set claimed_at=excluded.claimed_at where merge_bot_staging_claims.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond'`, repo, interval.Microseconds())
 	return tag.RowsAffected() == 1, err
-}
-
-func lockStagingStarts(ctx context.Context, tx pgx.Tx, repo string) error {
-	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtextextended($1,0))`, repo)
 }

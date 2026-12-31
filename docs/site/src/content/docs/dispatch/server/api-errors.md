@@ -2,7 +2,9 @@
 title: API errors
 ---
 
-Clients should branch on `code`, not the message in `error`, except for `DOCUMENT_LIVE` and `INSERT_DOES_NOT_FIT` (below) and on `/api/v1`, where the message prefix `no route for ` separates a missing route from a missing item.
+Clients should branch on `code`, not the message in `error`, except for `DOCUMENT_LIVE` and `INSERT_DOES_NOT_FIT` (below) and at a path outside `/api/v1` and `/api/v2`, whose missing route answers `404 NOT_FOUND` with the message prefix `no route for `.
+A missing route answers `404 NO_ROUTE` under `/api/v2` and `410 API_V1_ENDED` under `/api/v1`.
+The `/api/v1` addresses that [`routes.AwaitedAPIV1Routes`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/routes/router.go) names, which a released client calls before any build serves them, keep `404 NOT_FOUND` with that prefix.
 A `404` can also stand for an item that the caller cannot see, and a short ID never lists a candidate from a project the caller cannot see.
 
 For the API's refusal codes and their comments, read [`apicode`](https://github.com/cybermonklabs/legion/tree/main/packages/envoy/internal/dispatch/api/apicode) or, from `packages/envoy`, run `go doc -all ./internal/dispatch/api/apicode`.
@@ -22,16 +24,20 @@ After a comment-body `PRECONDITION_FAILED`, read `GET /api/v2/comments/{id}/body
 ## Document repair
 
 For `DOC_NEWER_CONTENT`, retry in one minute, a keyed write under a new key; replacing or rebuilding the document can lose an element that a newer build wrote.
+Where a rebuild itself gives `DOC_NEWER_CONTENT`, the document can be rebuilt once a build that knows the element serves again: after a rollback, no retry helps until then.
 Retry `DOC_SERVICE_UNAVAILABLE` before you consider a rebuild: an unavailable room or store does not establish that the stored history needs repair.
-Rebuilding a `DOCUMENT_UNLOADABLE` document from its latest saved version discards every later edit; a person decides whether to rebuild.
+A rebuild of a `DOCUMENT_UNLOADABLE` document with no new text keeps every edit that Dispatch could add to its text, if its stored updates still give a document that Dispatch can read and store.
+If not, it restores the latest saved version and discards every later edit, and its `source` is `saved_version`.
+A person decides whether to rebuild.
 Try an ordinary edit of a `409 DOC_SCHEMA` document first: it repairs one whose only fault is a typed block with no id.
 The other repair of the present document, which mends no read at a past time, uploads Markdown under the same document name and discards everything that Markdown omits, so a person decides whether to replace it.
-A rebuild and a replacement both also take every open comment, suggestion and ask out of its place, even where the text stays, and the replacement can delete an element that a newer build wrote, which `DOC_SCHEMA` can hide.
+A replacement, and a rebuild from the latest saved version or from given Markdown, also take every open comment, suggestion and ask out of its place, even where the text stays, and the replacement can delete an element that a newer build wrote, which `DOC_SCHEMA` can hide.
 That Markdown must keep the block of every open ask, and each of its ask blocks must meet the rules for a new document, or Dispatch refuses the upload.
 An agent without `person` scope must keep each answered ask's block too: `409 ANSWERED_ASK_KEPT` refuses an upload that drops one, unless the block index no longer holds that block.
 On `/api/v1`, do not replace the document for a `500 DOC_SCHEMA`.
 For `DOCUMENT_LOADS`, stop and ask a person what to do rather than trying another rebuild.
 For `DOCUMENT_LIVE` because a room still holds the document, stop and ask a person whether to rebuild after two minutes.
+For `DOCUMENT_LIVE` because a process of another build may hold it, ask again after the deploy, in a few minutes.
 If the refusal instead says the head moved, read again first because another rebuild may have repaired it.
 While a rebuild is in progress, start no second one, and read the document again after it: it can fail.
 
@@ -46,8 +52,10 @@ Dispatch itself opens such a document every ten minutes to try again, so if the 
 For `409 ISSUE_CHECKS_NOT_PASSING`, read the checks named in the refusal with `dispatch results --issue <KEY>`.
 Retry the close after `503 ISSUE_CHECKS_UNREADABLE` or `503 ISSUE_CHECKS_CHANGED`.
 If the refusal asks you to save the issue's links, repository, or parent separately, save that change before you retry.
+`409 PARENT_CONTENDED` means that the issues the close would change moved at every attempt, and that nothing was written.
+Read the issue and retry; with an `Idempotency-Key`, keep the same key.
 
 For a close sent with an `Idempotency-Key`, retry a `503` or `409 KEY_IN_FLIGHT` with the same key.
 After `409 KEY_COMMITTED` the close was made and only its answer was lost, so read the issue instead of sending the close again.
-A `409` that refuses the close itself can be replayed under that key; after you fix the cause, send the close with a new key.
+Any other `409` that refuses the close itself can be replayed under that key; after you fix the cause, send the close with a new key.
 See [Statuses](/legion/dispatch/issues-and-projects/#statuses).

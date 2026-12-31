@@ -269,12 +269,9 @@ func (s *KnownSessions) write(ctx context.Context, watcher *kvwatch.Watcher, ses
 			return 0, err
 		}
 		if w.kind == knownInterest {
-			state, err := held.kv.ReadStreamState(ctx)
+			state, err := held.kv.ReadLeadersState(ctx)
 			if err != nil {
 				return 0, err
-			}
-			if !state.FromLeader {
-				return 0, errors.New("the known-session bucket's creation time was not confirmed by its leader")
 			}
 			if !state.Created.Equal(held.created) {
 				return 0, fmt.Errorf("the known-session bucket was created again after the record's read: %w", nats.ErrKeyRevisionMismatch)

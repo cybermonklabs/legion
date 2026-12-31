@@ -580,11 +580,28 @@ func (s *KnownSessions) logger() *slog.Logger {
 }
 
 func (s *KnownSessions) Get(sessionID string) (KnownSession, bool) {
-	if !s.Opened() {
-		return KnownSession{}, false
+	record, held, _ := s.Lookup(sessionID)
+	return record, held
+}
+
+// Lookup answers a session's record, or that the store holds none, from one look at a copy that could
+// be served, and ErrKnownSessionsUnavailable where it could not. A missing bucket holds no record.
+func (s *KnownSessions) Lookup(sessionID string) (KnownSession, bool, error) {
+	watcher := s.watch()
+	if watcher == nil {
+		if s.BucketMissing() {
+			return KnownSession{}, false, nil
+		}
+		return KnownSession{}, false, ErrKnownSessionsUnavailable
 	}
-	row, ok := s.cached(sessionID)
-	return row.session(), ok
+	cutoff := s.cutoff()
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if watcher.Servable() != nil {
+		return KnownSession{}, false, ErrKnownSessionsUnavailable
+	}
+	row, held := s.rowSinceLocked(sessionID, cutoff)
+	return row.session(), held, nil
 }
 
 func (s *KnownSessions) cached(sessionID string) (knownRow, bool) {
@@ -596,11 +613,19 @@ func (s *KnownSessions) cachedAt(sessionID string, epoch uint64) (knownRow, map[
 	cutoff := s.cutoff()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	row, ok := s.records.Get(sessionID)
-	if !ok || row.LastSeen < cutoff {
+	row, ok := s.rowSinceLocked(sessionID, cutoff)
+	if !ok {
 		return knownRow{}, nil, 0, false
 	}
 	return row, s.unknown[sessionID], s.records.FenceFor(epoch, sessionID), true
+}
+
+func (s *KnownSessions) rowSinceLocked(sessionID string, cutoff int64) (knownRow, bool) {
+	row, ok := s.records.Get(sessionID)
+	if !ok || row.LastSeen < cutoff {
+		return knownRow{}, false
+	}
+	return row, true
 }
 
 func (s *KnownSessions) MatchEach(topic string, visit func(KnownSession)) {

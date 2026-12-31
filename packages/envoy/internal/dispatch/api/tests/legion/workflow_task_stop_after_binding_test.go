@@ -8,11 +8,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -123,7 +123,7 @@ func TestACancelledCloseAfterALaunchIsBoundRefusesThatLaunchAfterTheIssueReopens
 		"request_id": uuid.NewString(), "expected_revision": apitest.IssueLastSeq(t, rig.Database, issue),
 		"reason": "The parent no longer wants this work.",
 	}), http.StatusOK)
-	closed := apitest.DecodeBody[api.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close", rig.Call(t, http.MethodGet, "/close", person, nil), http.StatusOK))
+	closed := apitest.DecodeBody[issues.IssueCloseStateForTest](t, apitest.WantStatus(t, "read the close", rig.Call(t, http.MethodGet, "/close", person, nil), http.StatusOK))
 	if closed.State != "closed" || closed.Disposition == nil || *closed.Disposition != model.IssueCloseCancelled || closed.FoldedInto != "" {
 		t.Fatalf("premise: the close recorded %+v, want a cancellation that is no fold", closed)
 	}

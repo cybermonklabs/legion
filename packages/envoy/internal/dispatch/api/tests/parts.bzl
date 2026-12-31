@@ -186,6 +186,14 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:9600"],
     ),
+    "ci_failures_test": _part(
+        ["ci_failures"],
+        check = _SKIPS_CHECK,
+    ),
+    "child_views_test": _part(
+        ["child_views"],
+        check = _SKIPS_CHECK,
+    ),
     "contracts_test": _part(
         ["contracts"],
         check = _SKIPS_CHECK,
@@ -208,6 +216,10 @@ _PARTS = {
         ["dependency_kinds"],
         check = _SKIPS_CHECK,
     ),
+    "dependency_lock_test": _part(
+        ["dependency_lock"],
+        check = _SKIPS_CHECK,
+    ),
     "dependency_tree_limit_test": _part(
         ["dependency_tree_limit"],
         check = _SKIPS_CHECK,
@@ -222,6 +234,14 @@ _PARTS = {
             "bun",
             "git",
         ],
+    ),
+    "issue_create_scope_test": _part(
+        ["issue_create_scope"],
+        check = _SKIPS_CHECK,
+    ),
+    "independent_attestation_test": _part(
+        ["independent_attestation"],
+        check = _SKIPS_CHECK,
     ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
@@ -242,6 +262,10 @@ _PARTS = {
         limit = _SHORT,
         check = _SKIPS_CHECK,
     ),
+    "managing_close_test": _part(
+        ["managing_close"],
+        check = _SKIPS_CHECK,
+    ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
     # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
     # of its tests that use no database, which cannot all run inside 60 s beside the other tests of a CI
@@ -250,6 +274,10 @@ _PARTS = {
     "openapi_invocations_test": _part(["openapi_invocations"], **_NO_DATABASE),
     "personal_tokens_test": _part(
         ["personal_tokens"],
+        check = _SKIPS_CHECK,
+    ),
+    "plan_deliveries_test": _part(
+        ["plan_deliveries"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
@@ -304,6 +332,14 @@ _PARTS = {
             "postgresql",
             "source_tree",
         ],
+    ),
+    "task_take_races_test": _part(
+        ["task_take_races"],
+        check = _SKIPS_CHECK,
+    ),
+    "task_custody_test": _part(
+        ["task_custody"],
+        check = _SKIPS_CHECK,
     ),
     "unreadable_rows_test": _part(
         ["unreadable_rows"],
@@ -366,6 +402,11 @@ _PARTS = {
         check = _CASES_CHECK,
         plain = True,
     ),
+    "edit_time_rows_test": _part(
+        ["edit_time_rows"],
+        check = _CASES_CHECK,
+        plain = True,
+    ),
     "issue_list_test": _part(
         ["issue_list_gathering"],
         check = _SKIPS_CHECK,
@@ -382,6 +423,7 @@ _PARTS = {
         ["issue_list_filters"],
         check = _SKIPS_CHECK,
         plain = True,
+        tags = _MEMORY + ["cpu:4"],
     ),
     "issue_list_in_one_project_test": _part(
         ["issue_list_gathering_in_one_project"],
@@ -394,6 +436,12 @@ _PARTS = {
         check = _SKIPS_CHECK,
         env = {"DISPATCH_API_ISSUE_LIST_CORPORA": "access-tree"},
         plain = True,
+    ),
+    "issue_list_native_steps_test": _part(
+        ["issue_list_native_steps"],
+        check = _SKIPS_CHECK,
+        plain = True,
+        tags = _MEMORY + ["cpu:4"],
     ),
     "issue_list_reads_test": _part(
         ["issue_list_reads"],
@@ -502,6 +550,7 @@ _KEPT_BY_THE_GO_TEST = [
     "bm25_ranker",
     "continued_walk",
     "edit_time_rig",
+    "edit_time_rows",
     "either_ranker",
     "norace",
     "snapshot_grants",

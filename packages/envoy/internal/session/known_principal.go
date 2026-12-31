@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -18,6 +17,18 @@ import (
 )
 
 var ErrKnownSessionsUnavailable = errors.New("session: the known-session store does not answer: its bucket is not open")
+
+// ErrMalformedKnownSession marks a known-session record that the bus holds but this build cannot
+// decode. The error that Read returns for it keeps its own words.
+var ErrMalformedKnownSession = errors.New("session: a known-session record does not decode")
+
+type malformedKnownSession struct{ err error }
+
+func (e malformedKnownSession) Error() string { return e.err.Error() }
+
+func (e malformedKnownSession) Unwrap() error { return e.err }
+
+func (e malformedKnownSession) Is(target error) bool { return target == ErrMalformedKnownSession }
 
 func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSession, bool, error) {
 	watcher := s.watch()
@@ -37,7 +48,7 @@ func (s *KnownSessions) Read(ctx context.Context, sessionID string) (KnownSessio
 	}
 	var record KnownSession
 	if err := json.Unmarshal(entry.Value, &record); err != nil {
-		return KnownSession{}, false, fmt.Errorf("session: decode the known-session record of %s: %w", sessionID, err)
+		return KnownSession{}, false, malformedKnownSession{err: fmt.Errorf("session: decode the known-session record of %s: %w", sessionID, err)}
 	}
 	if record.LastSeen < s.cutoff() {
 		return KnownSession{}, false, nil
@@ -63,11 +74,11 @@ func (s *KnownSessions) ReadFullWithin(ctx context.Context, sessionID string, ad
 	if held.epoch != admission.admitted.epoch {
 		return KnownSession{}, 0, 0, false, errors.New("the known-session bucket's epoch changed after admission")
 	}
-	state, err := held.kv.ReadStreamState(ctx)
+	state, err := held.kv.ReadLeadersState(ctx)
 	if err != nil {
 		return KnownSession{}, 0, 0, false, err
 	}
-	if !state.FromLeader || !state.Created.Equal(admission.streamCreated) {
+	if !state.Created.Equal(admission.streamCreated) {
 		return KnownSession{}, 0, 0, false, errors.New("the known-session bucket's creation time does not establish the admission")
 	}
 	held.record.SessionID = sessionID
@@ -223,9 +234,8 @@ func (s *KnownSessions) RegistrationBucket(ctx context.Context, a Admission) str
 	if watcher == nil || a.streamCreated.IsZero() {
 		return ""
 	}
-	state, err := watcher.KV().ReadStreamState(ctx)
-	eventline.APIError("KnownSessions.RegistrationBucket", "STREAM.INFO", err)
-	if err != nil || !state.FromLeader || !state.Created.Equal(a.streamCreated) {
+	state, err := watcher.KV().ReadLeadersState(ctx)
+	if err != nil || !state.Created.Equal(a.streamCreated) {
 		return ""
 	}
 	return state.Created.UTC().Format(time.RFC3339Nano)

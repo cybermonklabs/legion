@@ -43,6 +43,7 @@ type legionHandoffTarget struct {
 	reduceSender      func(*contracts.EnvelopeSender, string) *contracts.EnvelopeSender
 	checkFinishedBody func(contracts.Envelope) error
 	optedOut          bool
+	mustRead          bool
 	confirmMiss       func() bool
 	read              *legionEntryRead
 	hold              *privateHold
@@ -91,6 +92,11 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	if !handsOff {
 		return nil, nil
 	}
+	if target.mustRead {
+		if unread := cmp.Or(err, h.agents.unread()); unread != nil {
+			return nil, fmt.Errorf("%w: %w", errLegionEntryUnread, unread)
+		}
+	}
 	if err != nil {
 		attrs := make([]slog.Attr, 0, 5)
 		attrs = append(attrs, slog.String("topic", target.envelope.Topic), slog.String("event_id", target.envelope.EventID), slog.String("error", err.Error()))
@@ -109,6 +115,8 @@ func (h *legionHandoff) handOffToLegion(ctx context.Context, target legionHandof
 	_, _, err = liveSessionEntry(ctx, h.clk(), h.sessions, agent.SessionID, roleHolderReadBound(), notGone, h.sessions.RefreshFromLeader)
 	switch {
 	case errors.Is(err, nats.ErrKeyNotFound):
+	case err != nil && target.mustRead:
+		return nil, fmt.Errorf("read whether session %s, the target's Legion agent, still runs: %w", agent.SessionID, err)
 	case err != nil:
 		h.logger.Warn("listener legion hand-off could not read the session registry; answering as without one",
 			slog.String("session_id", agent.SessionID), slog.String("topic", target.envelope.Topic), slog.String("error", err.Error()))
@@ -226,9 +234,13 @@ func (h *legionHandoff) handOffSend(ctx context.Context, w http.ResponseWriter, 
 	case errors.Is(err, errLegionEntryUnread):
 		logger.Warn("listener could not read a send target's Legion agent registry entry for a broker token the private rule holds; the send is answered 503 with nothing stored, handed off or woken",
 			slog.String("target_session", target.session), slog.String("error", err.Error()))
+		code := listenerwire.CodeBusUnanswered
+		if errors.Is(err, errLegionRegistryNotOpen) {
+			code = listenerwire.CodeLegionRegistryUnavailable
+		}
 		w.Header().Set("Retry-After", "1")
 		record.refuseWith(w, http.StatusServiceUnavailable, outcomeBusUnavailable,
-			listenerwire.APIError{Error: fmt.Sprintf("%s: %s", busUnansweredPrefix, errLegionEntryUnread)})
+			listenerwire.APIError{Code: code, Error: fmt.Sprintf("%s: %s", busUnansweredPrefix, errLegionEntryUnread)})
 	default:
 		record.refuseBusUnavailable(w, err)
 	}
@@ -402,17 +414,21 @@ func (h *legionHandoff) agentEntry(ctx context.Context, sessionID string, hold *
 }
 
 func (h *legionHandoff) handsOffSession(ctx context.Context, sessionID string, sought soughtSession, hold *privateHold) (read legionEntryRead, handsOff bool) {
-	target := legionHandoffTarget{session: sessionID, hold: hold, unseen: sought.unseen, read: &read}
-	if notGone(sought.state) || !h.mayHandOff(target) {
-		return read, false
-	}
-	_, answers, err := h.answeringAgent(ctx, target)
-	if err != nil {
+	read, handsOff, err := h.readHandsOff(ctx, sessionID, sought, hold)
+	if err != nil && !errors.Is(err, errLegionRegistryNotOpen) {
 		h.logger.Warn("listener could not read the legion agent registry for a session lookup's handoff; answering it false",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
-		return read, false
 	}
-	return read, answers
+	return read, handsOff && err == nil
+}
+
+func (h *legionHandoff) readHandsOff(ctx context.Context, sessionID string, sought soughtSession, hold *privateHold) (read legionEntryRead, handsOff bool, err error) {
+	target := legionHandoffTarget{session: sessionID, hold: hold, unseen: sought.unseen, read: &read}
+	if notGone(sought.state) || !h.mayHandOff(target) {
+		return read, false, nil
+	}
+	_, handsOff, err = h.answeringAgent(ctx, target)
+	return read, handsOff, cmp.Or(err, h.agents.unread())
 }
 
 func (h *legionHandoff) roleAnswers(ctx context.Context, role string) bool {
@@ -447,12 +463,16 @@ func legionHandoffWindow() time.Duration {
 
 const legionHandedOffDeliveryStatus = "handed_off"
 
+func forwardsDispatchEvent(item contracts.Envelope) bool {
+	return item.Source == "dispatch" && namesDispatchEvent(item) && strings.HasPrefix(item.Topic, contracts.RoleTopicPrefix)
+}
+
 func offerAgentDeliveryToLegion(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, sessionID string) (bool, legionEntryRead) {
 	ctx, cancel := clock.WithShownTimeout(cfg.handoffClock(), context.Background(), cfg.handoffWindow())
 	defer cancel()
 	var read legionEntryRead
 	handed, err := cfg.handoff.handOffToLegion(ctx, legionHandoffTarget{
-		envelope: item, session: sessionID, read: &read,
+		envelope: item, session: sessionID, read: &read, optedOut: forwardsDispatchEvent(item),
 		reduceSender: func(original *contracts.EnvelopeSender, subject string) *contracts.EnvelopeSender {
 			var entry session.SessionEntry
 			if original != nil && cfg.private != nil {

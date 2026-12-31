@@ -1,7 +1,7 @@
 --- a/packages/envoy/cmd/listener/api.go
 +++ b/packages/envoy/cmd/listener/api.go
-@@ -837,7 +837,7 @@
- 			verdict = judgeSession(sessionReading{standing: true, heard: heard, modeless: len(target.Capabilities) == 0, alias: aliasTarget})
+@@ -847,7 +847,7 @@
+ 			target.judgeEntry(ctx, logger, probe)
  		}
  		if repeat == nil {
 -			if err := d.stampedTooLarge(item); err != nil {

@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -151,15 +150,6 @@ func (r *outbox) writeSettlement(ctx context.Context, root string, row int64, wr
 	return nil
 }
 
-func (r *outbox) settleUnderFacts(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
-	if err := store.TransactScoped(ctx, r.pool, "write a settlement", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
-		return write(ctx, tx)
-	}); err != nil {
-		return err
-	}
-	return nil
-}
-
 func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return record.MarkKeptTold(ctx, tx, r.records, key)
@@ -170,7 +160,7 @@ func (r *outbox) toldKept(ctx context.Context, root, key string) error {
 }
 
 func (r *outbox) settleTold(ctx context.Context, row record.OutboxRow, payload record.Notice) error {
-	if payload.CatchUp == nil || payload.CatchUp.Kept == nil {
+	if !payload.NamesKept() {
 		return nil
 	}
 	root := row.Issue

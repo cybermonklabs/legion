@@ -51,7 +51,7 @@ import { withoutEllipsis } from "../../components/tooltips";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
-import { liveTextQueryOptions } from "../doc/ProofDocument";
+import { liveTextQueryOptions } from "../doc/live-text";
 import { AskCard } from "../inbox/AskCard";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl } from "../issue/AssigneeControl";
@@ -604,7 +604,7 @@ test("inRow draws no label and the words of Details", async () => {
 });
 
 const DETAILS_CHIP =
-  "rounded-md border px-[7px] text-xs leading-[18px] font-medium border-page-hair bg-page-pane text-page-muted";
+  "min-h-5 rounded-md border px-1 text-xs font-medium border-page-hair bg-page-pane text-page-muted";
 
 test("the Details chip shape replaces the chip's class and lets labels wrap", async () => {
   const mainChip =
@@ -1729,14 +1729,16 @@ interface ReadStub<Answer> {
 async function landHeld<Answer>(
   read: ReadStub<Answer>,
   queryKey: QueryKey,
-  land: () => void
+  land: () => void,
+  rereads = 1
 ): Promise<(answer: Answer) => void> {
   const made = read.mock.calls.length;
   const reread = Promise.withResolvers<Answer>();
   read.mockImplementation(() => heldRead(queryKey, reread.promise));
   land();
-  await waitFor(() => expect(read).toHaveBeenCalledTimes(made + 1));
+  await waitFor(() => expect(read.mock.calls.length).toBeGreaterThanOrEqual(made + rereads));
   await settleReads();
+  expect(read).toHaveBeenCalledTimes(made + rereads);
   return reread.resolve;
 }
 
@@ -2626,6 +2628,7 @@ const rebuiltReport: ArtifactRebuildReport = {
   removed_checkpoints: 0,
   removed_snapshots: 0,
   removed_updates: 3,
+  source: "stored_updates",
   source_version: 1,
   validation_error: "decode live document: unexpected end of input",
 };
@@ -2659,7 +2662,7 @@ test("Rebuild keeps its focus until the rebuilt document is read and hands it on
         try {
           const scope = within(view.container);
           const rebuild = await scope.findByRole("button", {
-            name: "Rebuild from the latest version",
+            name: "Rebuild this document",
           });
           rebuild.focus();
           await user.keyboard("{Enter}");
@@ -3700,8 +3703,11 @@ test("inside NoTooltips an answer that lands with no answer body keeps the ask c
       expectRefusedHoldingFocus(answer);
 
       focus.start();
-      const answerReread = await landHeld(reads.read, ["ask-thread", ask.id], () =>
-        answered.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" }))
+      const answerReread = await landHeld(
+        reads.read,
+        ["ask-thread", ask.id],
+        () => answered.reject(new ApiError(409, { code: "KEY_COMMITTED", error: "made" })),
+        2
       );
       expect(answer.isConnected).toBe(true);
       expect((await radioOf(scope, "Ship")).checked).toBe(true);

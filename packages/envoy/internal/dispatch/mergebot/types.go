@@ -22,7 +22,7 @@ import (
 // The modes of the merge bot of one repository: off, which records nothing, and print, which
 // records the group it would build at each pass that judges and acts on none of it. Group.Mode
 // holds the mode the bot recorded the group in. Drain is the handover out of land, set with a
-// drain id of its own (Drain): it records no group, starts no staging and merges nothing; it reads
+// drain id of its own (drain:<id>): it records no group, starts no staging and merges nothing; it reads
 // each pending merge call until it settles, posts merge-bot failure on each head where a success
 // of the bot's stands and did not merge, keeps the success of each head that merged, and writes
 // the journal's drained row with its drain id once no call is pending and a read of each such head
@@ -165,8 +165,10 @@ const (
 	// (mergewindow.PullRequest.CrossRepository): the bot stages only code from branches of the
 	// repository, so no group of any mode or tester takes it. It stays the reason of a layer of a
 	// stack in land mode too, in place of LeftOutStackNotProven, so its departure is recorded.
-	LeftOutFromFork                  LeftOutReason = "from_fork"
-	LeftOutDispatchClaimUnknownIssue LeftOutReason = "dispatch_claim_unknown_issue"
+	LeftOutFromFork = LeftOutReason(mergewindow.BotRefusesFork)
+	// LeftOutDispatchClaimUnknownIssue is a pull request whose body declares an issue key that
+	// names no issue of the repository (mergewindow.BotRefusesUnknownIssue).
+	LeftOutDispatchClaimUnknownIssue = LeftOutReason(mergewindow.BotRefusesUnknownIssue)
 	// LeftOutIssueResultsNotPassed is a pull request whose Dispatch issue's before_merge
 	// results have not passed at its head.
 	LeftOutIssueResultsNotPassed LeftOutReason = "issue_results_not_passed"

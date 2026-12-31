@@ -12,10 +12,9 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -136,17 +135,11 @@ func TestACarriedApprovalAnswerTakesItsTimeFromTheDatabase(t *testing.T) {
 
 func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "CORE", "Snooze on the database clock", "A spec")
 	askID := apitest.CreateSnoozeAsk(t, handler, "/api/v1/issues/"+issue.Key+"/asks", "Issue question")
 
-	ahead := deps
-	ahead.Store = databaseClockAhead(t, database, 24*time.Hour)
-	snoozing := testserver.DirectServer(ahead)
-	snoozes := http.NewServeMux()
-	snoozes.HandleFunc("PUT /api/v1/me/asks/{id}/snooze", func(w http.ResponseWriter, r *http.Request) {
-		api.ServerAskRoutesForTest(snoozing).PutSnooze(w, testserver.WithAdmittedCaller(t, snoozing, r))
-	})
+	ahead, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: databaseClockAhead(t, database, 24*time.Hour)})
 
 	hostNow := testserver.DatabaseNow(t, database.Pool).UTC()
 	for _, probe := range []struct {
@@ -157,10 +150,10 @@ func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
 		code   string
 	}{
 		{"an hour out by this host, past by the database", askID, hostNow.Add(time.Hour), http.StatusBadRequest, "SNOOZE_INPUT"},
-		{"an ask that does not exist", "00000000-0000-4000-8000-000000000000", hostNow.Add(48 * time.Hour), http.StatusNotFound, "NOT_FOUND"},
+		{"an ask that does not exist", "00000000-0000-4000-8000-000000000000", hostNow.Add(48 * time.Hour), http.StatusNotFound, "ASK_NOT_FOUND"},
 		{"two days out", askID, hostNow.Add(48 * time.Hour), http.StatusOK, ""},
 	} {
-		response := apitest.DispatchRequest(t, snoozes, http.MethodPut, "/api/v1/me/asks/"+probe.askID+"/snooze",
+		response := apitest.DispatchRequest(t, ahead, http.MethodPatch, "/api/v2/me/marks/ask/"+probe.askID,
 			map[string]any{"snoozed_until": probe.until.Format(time.RFC3339Nano)}, "alice")
 		if response.Code != probe.status {
 			t.Errorf("snooze %s: status=%d body=%s, want %d", probe.name, response.Code, response.Body.String(), probe.status)
@@ -174,8 +167,8 @@ func TestASnoozeIsInTheFutureByTheDatabasesClock(t *testing.T) {
 			}
 			continue
 		}
-		if stored := apitest.DecodeBody[askroutes.UserAskSnooze](t, response); !apitest.ParseTimestamp(t, stored.SnoozedUntil).Equal(probe.until) {
-			t.Errorf("snooze %s: stored %s, want %s", probe.name, stored.SnoozedUntil, probe.until.Format(time.RFC3339Nano))
+		if stored := apitest.DecodeBody[core.MarkV2ForTest](t, response).SnoozedUntil; stored == nil || !apitest.ParseTimestamp(t, *stored).Equal(probe.until) {
+			t.Errorf("snooze %s: answered %s, want snoozed_until %s", probe.name, response.Body.String(), probe.until.Format(time.RFC3339Nano))
 		}
 	}
 }

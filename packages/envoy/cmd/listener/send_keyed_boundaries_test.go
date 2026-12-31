@@ -151,8 +151,8 @@ func TestAKeyedRepeatShowsOnlyAnAuthorizedStoredHandoffRecipient(t *testing.T) {
 				if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil {
 					t.Fatalf("decode the stored-copy refusal: %v", err)
 				}
-				if refusal.Error == "" || refusal.Code != "" || response.Header().Get("Retry-After") != "1" {
-					t.Errorf("stored-copy refusal = %s, Retry-After %q; want an error, no uncertainty code and Retry-After 1", response.Body.String(), response.Header().Get("Retry-After"))
+				if refusal.Error == "" || refusal.Code != listenerwire.CodeStoredCopyUnread || response.Header().Get("Retry-After") != "1" {
+					t.Errorf("stored-copy refusal = %s, Retry-After %q; want an error, code %q (no uncertainty code) and Retry-After 1", response.Body.String(), response.Header().Get("Retry-After"), listenerwire.CodeStoredCopyUnread)
 				}
 				for _, private := range []string{actual, key, "agent." + original + "." + key} {
 					if strings.Contains(response.Body.String(), private) {
@@ -244,7 +244,7 @@ func TestStoredCopyFailuresKeepTheirDiagnosticsServerSide(t *testing.T) {
 				if err := json.Unmarshal(response.Body.Bytes(), &refusal); err != nil {
 					t.Fatal(err)
 				}
-				wantCode := ""
+				wantCode := listenerwire.CodeStoredCopyUnread
 				if resent {
 					wantCode = listenerwire.CodeMaybeStored
 				}
@@ -335,7 +335,7 @@ func TestALateForwardStoredCopyMismatchKeepsItsDiagnosticServerSide(t *testing.T
 					w: response, record: record, d: rig.deps, ctx: t.Context(), item: item,
 					role: role, holder: holder, shown: shown, arrived: time.Now(), attempts: 1,
 				}
-				forwarded := send.forwarded()
+				forwarded := send.forwardedTo(holder)
 				earlier := newEnvelope("agent", item.Topic, payload)
 				earlier.SourceSession = "ses_stored_copy_late_earlier_sender"
 				earlier.DedupeKey = roleForwardDedupePrefix + storedKey
@@ -443,7 +443,7 @@ func TestAKeyedLookupFailureDoesNotClaimTheMessageMayBeStored(t *testing.T) {
 		wantCode        string
 		wantUnconfirmed bool
 	}{
-		{"unanswered_lookup_is_not_sent", true, false, false, http.StatusServiceUnavailable, "", false},
+		{"unanswered_lookup_is_not_sent", true, false, false, http.StatusServiceUnavailable, listenerwire.CodeNotSent, false},
 		{"denied_lookup_is_not_sent", false, false, true, http.StatusForbidden, "", false},
 		{"control_unanswered_message_publish_may_be_stored", false, true, false, http.StatusServiceUnavailable, listenerwire.CodeMaybeStored, true},
 		{"control_absent_id_allows_the_message_publish", false, false, false, http.StatusOK, "", false},
@@ -501,8 +501,8 @@ func TestAKeyedLookupFailureDoesNotClaimTheMessageMayBeStored(t *testing.T) {
 					if retryAfter != "" || !strings.HasPrefix(refusal.Error, listenerwire.PublishDeniedPrefix+": ") || errors.Is(sendErr, dispatchenvoy.ErrUnavailable) {
 						t.Errorf("denied lookup = %s (%v), Retry-After %q; want the unchanged grant refusal with no retry header", body, sendErr, retryAfter)
 					}
-				} else if strings.HasPrefix(refusal.Error, contracts.MessageNotSentPrefix+": ") != (row.wantCode == "") || retryAfter != "1" {
-					t.Errorf("refusal = %s with Retry-After %q; want Retry-After 1, and an error opening with %q only where it carries no code", body, retryAfter, contracts.MessageNotSentPrefix+": ")
+				} else if strings.HasPrefix(refusal.Error, contracts.MessageNotSentPrefix+": ") != (row.wantCode == listenerwire.CodeNotSent) || retryAfter != "1" {
+					t.Errorf("refusal = %s with Retry-After %q; want Retry-After 1, and an error opening with %q only where its code is %q", body, retryAfter, contracts.MessageNotSentPrefix+": ", listenerwire.CodeNotSent)
 				}
 				if !row.denyLookup && (!errors.Is(sendErr, dispatchenvoy.ErrUnavailable) || errors.Is(sendErr, dispatchenvoy.ErrStoreUnconfirmed) != row.wantUnconfirmed || errors.Is(sendErr, dispatchenvoy.ErrReceiptTimeout)) {
 					t.Errorf("Dispatch read the failure as %v; want unavailable, store-unconfirmed %t, and no receipt timeout", sendErr, row.wantUnconfirmed)

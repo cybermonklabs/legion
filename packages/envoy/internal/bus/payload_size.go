@@ -78,11 +78,20 @@ func (c *Client) TooLargeToPublishAs(item contracts.Envelope, msgID string) erro
 	return ownTopicTooLarge(size, msgIDHeader(msgID), item.Topic, maxPayload)
 }
 
-// SessionCopyTooLarge refuses a copy of item, stored under msgID, that leaves less than
-// native.OriginHeaderRoomBytes free under the server's max payload: the size check of a publisher's copy
-// for one session or for a role.
-func (c *Client) SessionCopyTooLarge(item contracts.Envelope, msgID string) error {
-	return c.sessionCopyTooLarge(item, msgIDHeader(msgID))
+// FirstCopyTooLarge refuses item where its first copy, stored under msgID with keep's headers, would be too
+// large. A copy of Dispatch's, or one marked with a role, must leave native.OriginHeaderRoomBytes free under
+// the server's max payload; keep's origin header is not counted, since that room is its place. Any other
+// message is held to TooLargeToPublishAs.
+func (c *Client) FirstCopyTooLarge(item contracts.Envelope, msgID string, keep Keep) error {
+	if !needsOriginRoom(item) {
+		return c.TooLargeToPublishAs(item, msgID)
+	}
+	keep.Origin = ""
+	return c.sessionCopyTooLarge(item, withMsgID(keep.header(), msgID))
+}
+
+func needsOriginRoom(item contracts.Envelope) bool {
+	return item.Source == "dispatch" || item.Role != ""
 }
 
 func (c *Client) sessionCopyTooLarge(item contracts.Envelope, header nats.Header) error {
@@ -98,7 +107,7 @@ func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msg
 	if !measured {
 		return nil
 	}
-	if _, _, err := fitHeader(size, forwardHeader(msgID, keep), item, maxPayload); err != nil {
+	if _, _, err := fitHeader(size, forwardHeader(msgID, keep), item, maxPayload, c.SourceCheckEnabled()); err != nil {
 		return err
 	}
 	return relayFrameTooLarge(size, subject, maxPayload)

@@ -105,7 +105,7 @@ func (s *Store) atHeadEvidenceBounds(ctx context.Context, cutoff time.Time, key 
 		if !errors.Is(err, bus.ErrTooLarge) {
 			return boundWrite{}, err
 		}
-		bounded, err := s.atBounds(key, &st, accepted, existing, hash, generation, &one, false)
+		bounded, err := s.atBounds(key, accepted, existing, &one, false)
 		if err != nil {
 			return boundWrite{}, err
 		}

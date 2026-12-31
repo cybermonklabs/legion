@@ -1456,14 +1456,23 @@ func (m *interestMutation) Inc(labels ...[2]string) {
 }
 
 func completeInterestRemoval(ctx context.Context, d *listenerDeps, sessionID string, removal store.InterestRemoval, err error, mutation *interestMutation, logger *logging.Logger) error {
-	if err == nil || mutation.mayHaveWritten.Load() && !storeAnswer(err) {
-		recordFollowedTopics(ctx, d, sessionID, mutation.sent, removalChangedRow(removal) || err != nil, logger)
-	}
+	warnTopicsUnrecorded(logger, sessionID, reconcileRemoval(ctx, d, sessionID, removal, err, mutation))
 	return err
 }
 
+func reconcileRemoval(ctx context.Context, d *listenerDeps, sessionID string, removal store.InterestRemoval, err error, mutation *interestMutation) error {
+	if err != nil && (!mutation.mayHaveWritten.Load() || storeAnswer(err)) {
+		return nil
+	}
+	return reconcileFollowedTopics(ctx, d, sessionID, mutation.sent, removalChangedRow(removal) || err != nil)
+}
+
 func recordFollowedTopics(ctx context.Context, d *listenerDeps, sessionID string, sent bus.Sent, rowChanged bool, logger *logging.Logger) {
-	if err := reconcileFollowedTopics(ctx, d, sessionID, sent, rowChanged); err != nil {
+	warnTopicsUnrecorded(logger, sessionID, reconcileFollowedTopics(ctx, d, sessionID, sent, rowChanged))
+}
+
+func warnTopicsUnrecorded(logger *logging.Logger, sessionID string, err error) {
+	if err != nil {
 		logger.Warn("known-session record not written after an interest change",
 			slog.String("session_id", sessionID), slog.String("error", err.Error()))
 	}
@@ -1503,6 +1512,23 @@ func reconcileFollowedTopics(ctx context.Context, d *listenerDeps, sessionID str
 	return err
 }
 
+var (
+	errRecordOriginUnfenced       = errors.New("the known-session record's ordinary-source origin does not fence this registration's row mutation")
+	errRecordDoesNotEstablish     = errors.New("the leader's full known-session record does not establish this registration")
+	errRecordTopicsNotEstablished = errors.New("the leader's full known-session record does not establish the requested topics")
+)
+
+func registrationCompletionCode(ctx context.Context, err error) string {
+	switch {
+	case errors.Is(err, errRecordOriginUnfenced), errors.Is(err, errRecordDoesNotEstablish), errors.Is(err, errRecordTopicsNotEstablished):
+		return listenerwire.CodeStoreConflict
+	case storeAnswered(ctx, err):
+		return storeAnswerCode(err)
+	default:
+		return listenerwire.CodeBusUnanswered
+	}
+}
+
 func completeRegisteredTopics(ctx context.Context, d *listenerDeps, requested session.KnownSession, admission session.Admission, prove, admissionAfterRow bool, sent bus.Sent) error {
 	var rowTopics []string
 	judged := false
@@ -1534,19 +1560,19 @@ func completeRegisteredTopics(ctx context.Context, d *listenerDeps, requested se
 		return err
 	}
 	if origin <= admission.Revision() {
-		return errors.New("the known-session record's ordinary-source origin does not fence this registration's row mutation")
+		return errRecordOriginUnfenced
 	}
 	brokerToken, _ := requested.ScopeCredential()
 	projects := session.TokenProjects{Named: requested.ScopeProjects(), Refused: requested.ScopeRefusedProjects()}
 	if !found || !held.PrincipalRecorded || held.Principal != requested.Principal || !held.ScopeHolds(projects, brokerToken, requested.KeyThumbprint) {
-		return errors.New("the leader's full known-session record does not establish this registration")
+		return errRecordDoesNotEstablish
 	}
 	if _, _, err := readRow(ctx); err != nil {
 		return err
 	}
 	for _, topic := range requested.Topics {
 		if slices.Contains(rowTopics, topic) && !slices.Contains(held.Topics, topic) {
-			return errors.New("the leader's full known-session record does not establish the requested topics")
+			return errRecordTopicsNotEstablished
 		}
 	}
 	return nil

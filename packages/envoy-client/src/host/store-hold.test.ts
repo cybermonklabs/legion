@@ -1,6 +1,6 @@
 import { afterEach, expect, jest, setSystemTime, test } from "bun:test";
 import { turn } from "@legion/test-fixtures/fake-clock";
-import { createStoreHold } from "./record-delivery";
+import { createStoreHold, createStoreSilence } from "./record-delivery";
 
 const down = { kind: "unavailable", reason: "the store is down" } as const;
 const up = { kind: "written" } as const;
@@ -126,6 +126,27 @@ test.each(["never answers", "refuses after four seconds"] as const)(
     expect(hold.waiting()).toBe(false);
   }
 );
+
+test("silence counts from the question, and calls that overlap count once", () => {
+  let at = 0;
+  const silence = createStoreSilence(() => at);
+  const refusedAt = (time: number, askedAt: number): number => {
+    at = time;
+    return silence.refused(askedAt);
+  };
+  expect(refusedAt(5, 1)).toBe(1);
+  at = 10;
+  silence.answered();
+  at = 11;
+  expect([silence.msSince(0), silence.msSince(4)]).toEqual([9, 6]);
+
+  expect(refusedAt(12, 8)).toBe(1);
+  expect([silence.msSince(0), silence.msSince(11)]).toEqual([11, 1]);
+  at = 14;
+  silence.answered();
+  expect(refusedAt(25, 20)).toBe(20);
+  expect([silence.msSince(0), silence.msSince(13)]).toEqual([18, 6]);
+});
 
 test("a caller that leaves a call the store never answers lets the next one ask", async () => {
   jest.useFakeTimers();

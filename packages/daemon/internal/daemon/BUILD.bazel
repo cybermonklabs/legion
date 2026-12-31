@@ -1,7 +1,7 @@
 load("@owner_order//:order.bzl", "OWNER_ORDER")  # keep
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_inner", "go_tagged_test", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
-load(":test_parts.bzl", "PART_TESTS", "daemon_test_parts")  # keep
+load(":test_parts.bzl", "PART_TESTS", "composed_workflow_test_parts", "daemon_test_parts")  # keep
 
 # gazelle:build_tags composed_review_hold_writer
 # gazelle:build_tags composed_v87_plan_writer
@@ -197,6 +197,7 @@ go_test(
         "nats_jetstream_pool",
         "postgres",
     ],
+    shard_check = False,  # keep
     shards = 112,  # keep
     shared_inner = True,  # keep
     tags = [
@@ -259,6 +260,7 @@ go_test(
         "//packages/daemon/internal/natsauth",
         "//packages/daemon/internal/notify",
         "//packages/daemon/internal/notify/publishfixture",
+        "//packages/daemon/internal/notify/rolestandin",
         "//packages/daemon/internal/omplaunch",
         "//packages/daemon/internal/ompsessions",
         "//packages/daemon/internal/paneuser",
@@ -335,8 +337,8 @@ go_test(
         "//packages/envoy/contractshape",
         "//packages/envoy/dispatchbody",
         "//packages/envoy/dispatchlog",
-        "//packages/envoy/dispatchwire/github",
         "//packages/envoy/dispatchwire/report",
+        "//packages/envoy/envoybus/envoybustest",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
@@ -344,11 +346,14 @@ go_test(
         "//packages/envoy/hosttool",
         "//packages/envoy/launcherwire",
         "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
         "//packages/envoy/listenfd",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/modelreplay",
+        "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/procchildren",
+        "//packages/envoy/rolecaller",
         "//packages/envoy/roleholder",
         "//packages/envoy/sessiontiming",
         "//packages/envoy/steprecord",
@@ -505,6 +510,8 @@ alias(
 )
 
 daemon_test_parts(_DAEMON_TEST_ENV)
+
+composed_workflow_test_parts(_DAEMON_TEST_ENV, _DAEMON_TEST_DATA)
 
 # keep
 filegroup(

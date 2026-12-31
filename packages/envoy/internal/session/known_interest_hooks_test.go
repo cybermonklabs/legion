@@ -14,6 +14,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
+	envoyclock "github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/kvwatch"
@@ -194,7 +195,7 @@ func TestAReconcileRequiresLeaderAuthorityForItsBucketCreationCheck(t *testing.T
 	t.Parallel()
 	const sessionID, kept, removed = "ses_reconcile_nonleader_state", "notifications.team.kept", "notifications.team.removed"
 	streams := &nonLeaderStateStreams{}
-	known := openKnownOn(t, setupHeldNATS(t).Conn, stillNow(), WithKnownSessionBucketWrap(streams.wrap))
+	known := openKnownOn(t, setupNATS(t, bus.WithClock(envoyclock.Real())).Conn, stillNow(), WithKnownSessionBucketWrap(streams.wrap))
 	ctx := testwait.Context(t)
 	if err := register(t, known, KnownSession{SessionID: sessionID, Topics: []string{kept, removed}, Principal: "person:ada@example.com"}); err != nil {
 		t.Fatalf("seed the registration: %v", err)

@@ -52,9 +52,12 @@ const PUBLISH_REFUSED_KINDS: readonly string[] = ["agent", "dispatch", "github"]
 export const PUBLISHED_DELIVERY =
   "Use `envoy_send` to message a session directly. " +
   "Envoy refuses publishes under `notifications.agent.`, `notifications.dispatch.`, `notifications.github.` and `notifications.ci.`. " +
-  "It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake` and `notifications.legion.<project>.reports`. " +
+  "It refuses `notifications.team.program.`, which is kept for programs. " +
+  "It also refuses `notifications.legion.wake`, `notifications.legion.<project>.wake`, `notifications.legion.<project>.reports` " +
+  "and `notifications.legion.<project>.input.v1.`. " +
   "It refuses the `notifications.envoy.kept.`, `notifications.envoy.resume.`, `notifications.envoy.takeover.`, " +
-  "`notifications.envoy.brokerwake.`, `notifications.envoy.notice.` and `notifications.envoy.list.` prefixes. " +
+  "`notifications.envoy.brokerwake.`, `notifications.envoy.notice.`, `notifications.envoy.list.` " +
+  "and `notifications.envoy.refused_message_end.` prefixes. " +
   "It refuses a role topic that holds `*` or `>`, because a role topic names one role. " +
   `${storedDelivery(
     "Envoy stores messages on the other topics it captures",

@@ -179,7 +179,7 @@ func TestAStreamOfTheGenerationBeforeKeepsAllowBatched(t *testing.T) {
 		options   []ConnectOption
 	}{
 		{name: "limits", retention: nats.LimitsPolicy},
-		{name: "interest", retention: nats.InterestPolicy, options: []ConnectOption{withRetentionDurable(), WithInterestRetention(true)}},
+		{name: "interest", retention: nats.InterestPolicy, options: []ConnectOption{WithInterestRetention(true)}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -223,6 +223,9 @@ func TestAStreamOfTheGenerationBeforeKeepsAllowBatched(t *testing.T) {
 			keeps, held := heldKeeper()
 
 			client := startOwning(t, url, append(slices.Clone(row.options), held)...)
+			if row.retention == nats.InterestPolicy {
+				client.HoldRetention()
+			}
 			written("the start")
 
 			changeServedStream(t, conn, func(config *jetstream.StreamConfig) {
@@ -246,7 +249,7 @@ func TestTheSwitchOfRetentionKeepsAllowBatched(t *testing.T) {
 	setStreamAllowsBatches(t, conn, true)
 	_, held := heldKeeper()
 
-	startOwning(t, url, withRetentionDurable(), WithInterestRetention(true), held)
+	startOwning(t, url, WithInterestRetention(true), held).HoldRetention()
 
 	if retention := deployedStream(t, js).Config.Retention; retention != nats.InterestPolicy {
 		t.Fatalf("the start left the stream on %s retention, want it switched to %s", retention, nats.InterestPolicy)

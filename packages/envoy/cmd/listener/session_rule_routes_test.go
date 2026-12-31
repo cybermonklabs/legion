@@ -90,10 +90,12 @@ func requireProbeFailureAskedAgain(t *testing.T, rig *knownSessionRig, wakes *na
 	t.Helper()
 	retried := func(what string, recorder *httptest.ResponseRecorder) {
 		t.Helper()
-		if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" ||
-			!strings.HasPrefix(recorder.Body.String(), `{"error":"`+busUnansweredPrefix+`: `) || !strings.Contains(recorder.Body.String(), cause) {
-			t.Errorf("%s: status %d, Retry-After %q, body %s; want the retryable 503 of a bus that did not answer, naming %q",
-				what, recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String(), cause)
+		var refusal listenerwire.APIError
+		decodeErr := json.Unmarshal(recorder.Body.Bytes(), &refusal)
+		if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != "1" || decodeErr != nil ||
+			refusal.Code != listenerwire.CodeBusUnanswered || !strings.HasPrefix(refusal.Error, busUnansweredPrefix+": ") || !strings.Contains(refusal.Error, cause) {
+			t.Errorf("%s: status %d, Retry-After %q, body %s (%v); want the retryable 503 of a bus that did not answer, code %q, naming %q",
+				what, recorder.Code, recorder.Header().Get("Retry-After"), recorder.Body.String(), decodeErr, listenerwire.CodeBusUnanswered, cause)
 		}
 	}
 	sent := httptest.NewRecorder()

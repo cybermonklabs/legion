@@ -42,7 +42,7 @@ func TestARecreatedRoleBucketIsNeverAnsweredAsAHolderWithoutItsRole(t *testing.T
 	applies := newApplyHolds(t, 1, entries-1)
 	reads, idleWaits := &kvwatchtest.Waits{}, &watcherWaits{}
 	registry, err := store.Open(t.Context(), client.Conn, store.WithReplicas(1),
-		store.WithRoleClaimWatch(kvwatch.WithStreamProbeInterval(0), kvwatch.WithAfterFunc(reads.After),
+		store.WithRoleClaimWatch(kvwatchtest.WithoutStreamProbe(), kvwatch.WithAfterFunc(reads.After),
 			kvwatch.WithScanIdleAfterFunc(idleWaits.after), kvwatch.WithBeforeApply(applies.before)), store.WithRequestWait(untilGiveUp(t)))
 	if err != nil {
 		t.Fatalf("open the registry: %v", err)
@@ -282,4 +282,29 @@ func (h *applyHold) reached() bool {
 
 func (h *applyHold) release() {
 	h.releaseOnce.Do(func() { close(h.released) })
+}
+
+func requireRolesOrUnanswered(t *testing.T, what string, recorder *httptest.ResponseRecorder, want, kept []string, rolesOf func([]byte) []string) bool {
+	t.Helper()
+	switch recorder.Code {
+	case http.StatusOK:
+		got := rolesOf(recorder.Body.Bytes())
+		switch {
+		case slices.Equal(got, want):
+			return true
+		case slices.Equal(got, kept):
+			return false
+		default:
+			t.Fatalf("%s answered 200 with roles %v, want %v, the copy the view had (%v), or the bus-unavailable 503: a holder reported without its role", what, got, want, kept)
+			return false
+		}
+	case http.StatusServiceUnavailable:
+		if !roleViewUnanswered(recorder) {
+			t.Fatalf("%s answered 503 with Retry-After %q and body %s, want the bus-unavailable 503 naming the role claim view's refusal", what, recorder.Header().Get("Retry-After"), recorder.Body.String())
+		}
+		return false
+	default:
+		t.Fatalf("%s answered %d %s, want 200 with roles %v or the bus-unavailable 503", what, recorder.Code, recorder.Body.String(), want)
+		return false
+	}
 }

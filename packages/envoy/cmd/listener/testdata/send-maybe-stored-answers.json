@@ -11,6 +11,7 @@
     "status": 503,
     "retry_after": "1",
     "body": {
+      "code": "not_sent",
       "error": "envoy: the message was not sent, and may be sent again later"
     }
   }
