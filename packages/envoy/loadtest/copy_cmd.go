@@ -47,6 +47,7 @@ type copyOptions struct {
 	CheckTargetOnly   bool
 	ProxyAddress      string
 	DeadlockTimeout   time.Duration
+	WorkerProcesses   int
 	CheckComplete     bool
 	UpkeepCounted     bool
 	MakeRankCopy      bool
@@ -97,6 +98,15 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 	if existing := target.existingStore(); existing != nil {
 		database, err = quietSearchWrites(ctx, existing)
 	} else if opts.Probe == nil {
+		if opts.WorkerProcesses != 0 {
+			config, err := pgx.ParseConfig(target.targetDSN())
+			if err != nil {
+				return nil, fmt.Errorf("read the target's DSN: %w", err)
+			}
+			if err := awaitMaxWorkerProcesses(ctx, config, opts.WorkerProcesses, serverRestartWait); err != nil {
+				return nil, err
+			}
+		}
 		database, err = openCopyStore(ctx, target.targetDSN())
 	}
 	if err != nil {
@@ -874,6 +884,7 @@ type copyCLIConfig struct {
 	restoreCreate     bool
 	proxyAddress      string
 	deadlockTimeout   time.Duration
+	workerProcesses   int
 	checkComplete     bool
 	upkeepCounted     bool
 	makeRankCopy      bool
@@ -1030,6 +1041,7 @@ copy.json records the copy's identity, source, multiple and its rule, size and p
 	fs.BoolVar(&cfg.checkTarget, "check-target", false, "run only the target guard and exit without writing")
 	fs.BoolVar(&cfg.restoreCreate, "restore-create", false, "the restore's create step on a new scratch instance, with -check-target and -target cloudsql alone: the guard also takes postgres as the current database, on an instance that holds no dispatch database")
 	fs.StringVar(&cfg.proxyAddress, "proxy-address", "", "with -check-target and -target cloudsql alone: the HOST:PORT where Google's Cloud SQL Auth Proxy listens for the run's load, which the guard refuses, naming both, unless the DSN's login reaches there the server that the DSN's own address reaches: the same postmaster's start time, and the direct session among its own")
+	fs.IntVar(&cfg.workerProcesses, "max-worker-processes", 0, "with -check-target and -target cloudsql alone: the max_worker_processes that the server must run with. Its change restarts the server, so the guard waits up to five minutes for a server that answers with it")
 	fs.DurationVar(&cfg.deadlockTimeout, "deadlock-timeout", 0, "with -check-target and -target cloudsql alone: the deadlock_timeout that the server must run with, for which the guard waits up to a minute")
 	fs.BoolVar(&cfg.checkComplete, "check-complete", false, "run only the completeness check of -copy-id's public.loadtest_copy_progress rows and exit without writing")
 	fs.BoolVar(&cfg.upkeepCounted, "upkeep-counted", false, "with -check-complete: also refuse a database on which the search upkeep's first count has not ended, for a copy that was made ready before")
@@ -1140,6 +1152,7 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		AfterCopyFills:    cfg.afterCopyFills,
 		ProxyAddress:      strings.TrimSpace(cfg.proxyAddress),
 		DeadlockTimeout:   cfg.deadlockTimeout,
+		WorkerProcesses:   cfg.workerProcesses,
 		CheckComplete:     cfg.checkComplete,
 		UpkeepCounted:     cfg.upkeepCounted,
 		MakeRankCopy:      cfg.makeRankCopy,
@@ -1204,6 +1217,9 @@ func parseCopyCLI(args []string) (copyTarget, copyOptions, error) {
 		return nil, copyOptions{}, errors.New("-restore-create goes with -check-target alone: it is the guard of the restore's create step, which writes nothing through loadgen copy")
 	}
 
+	if opts.WorkerProcesses < 0 || opts.WorkerProcesses != 0 && (!cfg.checkTarget || target.targetKind() != "cloudsql") {
+		return nil, copyOptions{}, errors.New("-max-worker-processes is a number above 0 and goes with -check-target and -target cloudsql alone: it reads the server's max_worker_processes around a prepared copy's multiply")
+	}
 	if opts.DeadlockTimeout != 0 && (!cfg.checkTarget || target.targetKind() != "cloudsql") {
 		return nil, copyOptions{}, errors.New("-deadlock-timeout goes with -check-target and -target cloudsql alone: it reads the server's deadlock_timeout around a prepared copy's multiply")
 	}

@@ -701,7 +701,7 @@ cmd_prepare() {
       rest+=("${REST_ARGS[i]}")
     fi
   done
-  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life tool-configmap tool-key scratch-sql-image dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 accept-dump accept-dump-reason seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout multiply-end-by index-allowance mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS scrub-first" ${rest[@]+"${rest[@]}"}
+  parse "$UP_VALUE_FLAGS instance-part delete-after m1-life tool-configmap tool-key scratch-sql-image dump-bucket dump-claim dump-prefix dump-key-secret dump-manifest-sha256 accept-dump accept-dump-reason seed-manifest seed-issue seed-wait restore-service-account jobs multiple baseline-documents baseline-comments baseline-asks private-projects public-projects title-check-accept neighbour-profile neighbour-schema graph-build-timeout multiply-end-by index-allowance index-builds mark-sql guard-sql neighbour-prefix $PRODUCTION_FLAGS" "$UP_BOOLEAN_FLAGS scrub-first" ${rest[@]+"${rest[@]}"}
   positional 0 "no positional arguments"
   local part=${OPT[instance-part]:-} delete_after=${OPT[delete-after]:-}
   neighbour_seed_files
@@ -744,6 +744,9 @@ cmd_prepare() {
       die "prepare: --index-allowance '${OPT[index-allowance]}' is not a whole number of s, m or h: what the multiply's steps after its last replica may take"
     COPY_MULTIPLY_FLAGS+=" -index-allowance ${OPT[index-allowance]}"
   fi
+  PREPARE_INDEX_BUILDS=${OPT[index-builds]-1}
+  [[ $PREPARE_INDEX_BUILDS =~ ^([1-9]|1[0-9]|2[0-4])$ ]] ||
+    die "prepare: --index-builds '$PREPARE_INDEX_BUILDS' is not a whole number from 1 to 24: how many indexes the multiply builds at once"
   PREPARE_FILL_SECONDS=$(duration_seconds "$PREPARE_GRAPH_BUILD_TIMEOUT")
   SEED_FINISH_TIMEOUT=$PREPARE_GRAPH_BUILD_TIMEOUT SEED_FINISH_JOB_SECONDS=$((PREPARE_FILL_SECONDS + PREPARE_GRAPH_BUILD_MARGIN_SECONDS))
   DUMP_CLAIM="" SEED_MANIFEST="" SEED_ISSUE="" SEED_WAIT="" SEED_PREPARED=false SEED_CREATOR_SQL="" PREPARE_SEED_FIXTURE=null
@@ -770,7 +773,7 @@ cmd_prepare() {
 }
 
 prepare_run() {
-  local part=$1 delete_after=$2 private=$3 name started snapshot multiple i
+  local part=$1 delete_after=$2 private=$3 name started snapshot multiple i tier
   SCRATCH_STEPS='[]' PREPARE_GRAPH_DROP=null PREPARE_BEFORE_WRITES='[]' PREPARE_MIGRATED=null
   started=$(utc_ms)
   scratch_sql_run create "$part" "$delete_after" ${SHAPE_ARGS[@]+"${SHAPE_ARGS[@]}"} "${SCRATCH_LOG_CREATE[@]}"
@@ -819,6 +822,11 @@ prepare_run() {
   snapshot=$(copy_snapshot prepare)
   started=$(utc_ms)
   COPY_DEFER_READY=1 COPY_DEADLOCK_INSTANCE=$name
+  if ((PREPARE_INDEX_BUILDS > 1)); then
+    tier=$(jq -er .tier "$RUN_DIR/instance.json") ||
+      die "prepare: the tool's instance line ($RUN_DIR/instance.json) names no tier, from which -index-builds takes the instance's memory"
+    COPY_MULTIPLY_FLAGS+=" -index-builds $PREPARE_INDEX_BUILDS -instance-tier $tier"
+  fi
   copy_run "$COPY_MULTIPLE" "$COPY_BASELINES" "$private" false "$snapshot" ""
   scratch_step copy "$started"
   # shellcheck disable=SC2016
@@ -1520,8 +1528,9 @@ scratch_log_flags() {
       + [$held | to_entries[] | select((.key == "cloudsql.enable_auto_explain" or .key == "cloudsql.enable_pgaudit") and .value == "on") | "\(.key) on, not off"]
     | join("; ")' --args "${SCRATCH_LOG_FLAGS[@]}" <"$file") || die "$CMD: reading $name's log flags from the tool's answer $file failed"
   [ -z "$open" ] || die "$CMD: nothing connects to $name, since $SCRATCH_LOG_WHY: $open"
-  open=$(jq -r '.databaseFlags.deadlock_timeout // empty' "$file") || die "$CMD: reading $name's deadlock_timeout from the tool's answer $file failed"
-  [ -z "$open" ] || die "$CMD: nothing connects to $name: its flag deadlock_timeout is $open, which a prepared copy has only while it multiplies"
+  open=$(jq -r '[.databaseFlags | to_entries[] | select(.key == "deadlock_timeout" or .key == "max_worker_processes") | "\(.key) is \(.value)"] | join(" and ")' "$file") ||
+    die "$CMD: reading the flags of $name's multiply from the tool's answer $file failed"
+  [ -z "$open" ] || die "$CMD: nothing connects to $name: its flag $open, which a prepared copy has only while it multiplies"
 }
 
 # scratch_deadlock NAME 10s|1s [AT]: a multiply's sessions wait for each other's locks, and each wait past
@@ -1529,12 +1538,16 @@ scratch_log_flags() {
 # source's flags, so the copy goes on only once the server is back at Cloud SQL's default, 1 s. AT holds the DSN lines of
 # an instance that is not the run's own.
 scratch_deadlock() {
-  local change=(--no-flag deadlock_timeout)
-  [ "$2" = 1s ] || change=(--flag deadlock_timeout=10000)
+  local change=(--no-flag deadlock_timeout) processes=8 also=""
+  [ "$2" = 1s ] || change=(--flag deadlock_timeout=10000) processes=32
+  if ((PREPARE_INDEX_BUILDS > 1)) && [ "$1" = "$COPY_DEADLOCK_INSTANCE" ]; then
+    if ((processes == 32)); then change+=(--flag max_worker_processes=32); else change+=(--no-flag max_worker_processes); fi
+    also=" -max-worker-processes $processes"
+  fi
   scratch_sql_run set "$1" "${change[@]}"
-  runner_check "$CMD: checking that $1 runs with deadlock_timeout $2 (loadgen copy -check-target -deadlock-timeout $2)" \
+  runner_check "$CMD: checking that $1 runs with deadlock_timeout $2 (loadgen copy -check-target -deadlock-timeout $2$also)" \
     "$CMD: the target guard of $1 with deadlock_timeout $2 refused it" "; its message is above" \
-    "${3:+$3$'\n'}$(copy_script "" dispatch -check-target "-deadlock-timeout $2")"
+    "${3:+$3$'\n'}$(copy_script "" dispatch -check-target "-deadlock-timeout $2$also")"
 }
 
 # The settings that a session runs with, a role's or a database's own among them, where one differs.

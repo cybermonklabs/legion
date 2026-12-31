@@ -441,6 +441,41 @@ func fetchInClusterRunLabels(ctx context.Context, client *http.Client, baseURL, 
 	}, nil
 }
 
+const serverRestartWait = 5 * time.Minute
+
+func awaitMaxWorkerProcesses(ctx context.Context, server *pgx.ConnConfig, want int, wait time.Duration) error {
+	end := time.Now().Add(wait)
+	for {
+		held, err := readMaxWorkerProcesses(ctx, server)
+		if err == nil && held == want {
+			return nil
+		}
+		if !time.Now().Before(end) {
+			if err != nil {
+				return fmt.Errorf("read the server's max_worker_processes, for %s: %w", wait, err)
+			}
+			return fmt.Errorf("max_worker_processes is %d on the server after %s, not %d", held, wait, want)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+func readMaxWorkerProcesses(ctx context.Context, server *pgx.ConnConfig) (held int, err error) {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	conn, err := pgx.ConnectConfig(ctx, server)
+	if err != nil {
+		return 0, err
+	}
+	defer func() { err = errors.Join(err, conn.Close(ctx)) }()
+	err = conn.QueryRow(ctx, `select setting::int from pg_settings where name = 'max_worker_processes'`).Scan(&held)
+	return held, err
+}
+
 // deadlockTimeoutWait is how long the server may take to run with a flag whose Cloud SQL operation has ended.
 // The guard reads the setting back after a multiply of many hours too, which one early reading would lose.
 const deadlockTimeoutWait = time.Minute
