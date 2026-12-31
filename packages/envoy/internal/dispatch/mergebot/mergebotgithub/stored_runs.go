@@ -2,6 +2,7 @@ package mergebotgithub
 
 import (
 	"context"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -19,8 +20,10 @@ const mergeGroupEvent = "merge_group"
 type StoredRunsReader func(ctx context.Context, repo, sha, event string) (cievents.StoredRuns, error)
 
 // WithStoredRuns makes OwnCI, MergeGroupRuns and EventRun take run state from stored where its
-// answer is whole and holds each run's attempts from attempt 1 with that attempt's start. Any other
-// answer, or a failed read, reads GitHub as the reads without a store do.
+// answer is whole and holds each run's attempts from attempt 1 with that attempt's start;
+// MergeGroupRuns also needs each run's newest attempt completed, and keeps the completed attempts
+// it takes as it keeps those GitHub answers. Any other answer, or a failed read, reads GitHub as the
+// reads without a store do.
 func (r Reads) WithStoredRuns(stored StoredRunsReader) Reads {
 	r.stored = stored
 	return r
@@ -88,15 +91,28 @@ func (r Reads) runsAt(ctx context.Context, repo, owner, name, event, sha string)
 	return delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, event, sha)
 }
 
-func (r Reads) storedGroupRuns(ctx context.Context, repo, sha string) ([]mergebot.GroupRun, bool) {
+func (r Reads) storedGroupRuns(ctx context.Context, repo, sha string, now time.Time) ([]mergebot.GroupRun, bool) {
 	runs, ok := r.storedAttempts(ctx, repo, sha, mergeGroupEvent)
 	if !ok {
 		return nil, false
 	}
+	for _, attempts := range runs {
+		if attempts[len(attempts)-1].Status != "completed" {
+			return nil, false
+		}
+	}
 	var out []mergebot.GroupRun
 	for _, attempts := range runs {
 		for n := range attempts {
-			out = append(out, groupRunOf(storedRun(sha, mergeGroupEvent, attempts[:n+1])))
+			run := groupRunOf(storedRun(sha, mergeGroupEvent, attempts[:n+1]))
+			key := attemptKey{repo, run.ID, run.Attempt}
+			if cached, held := r.attempts.runs[key]; held {
+				run = cached.run
+			}
+			if run.Completed {
+				r.attempts.runs[key] = completedAttempt{run: run, used: now}
+			}
+			out = append(out, run)
 		}
 	}
 	return out, true

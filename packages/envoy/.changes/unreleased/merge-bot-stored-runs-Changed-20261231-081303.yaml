@@ -4,9 +4,10 @@ body: |-
   request's own CI runs, its read of a merge group's runs and attempts, and its staging step's read
   of a staging's bound push run. Where the record holds the runs whole it sends no runs listing and
   no attempt read. Where the record may lack a run (for example, the lane is not active or does not
-  serve CI events, only a stub is held, an attempt is missing, a copy or repair is owed, or a
-  running attempt has no evidence newer than 30 minutes), or the record cannot be read, the bot
-  reads GitHub as before.
+  serve CI events, only a stub is held, an attempt is missing or holds a job the record has no run
+  of, a copy or repair is owed, or a running attempt has no evidence newer than 30 minutes), or the
+  record cannot be read, the bot reads GitHub as before. The read of a merge group's runs also
+  reads GitHub while one of its runs has not completed.
   The staging step still lists the push runs to find a new push's run, since the record holds no
   actor.
 time: 2026-12-31T08:13:03Z

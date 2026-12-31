@@ -31,25 +31,41 @@ type StoredAttempt struct {
 }
 
 const (
-	whyLaneNotServing  = "lane_not_serving"
-	whyNoRun           = "no_run"
-	whyStub            = "stub"
-	whyNoStatus        = "no_status"
-	whyStaleUnfinished = "stale_unfinished"
+	whyLaneNotServing    = "lane_not_serving"
+	whyNoRun             = "no_run"
+	whyStub              = "stub"
+	whyNoStatus          = "no_status"
+	whyNoUpdatedAt       = "no_updated_at"
+	whyNoConclusion      = "no_conclusion"
+	whyAttemptUnfinished = "attempt_unfinished"
+	whyJobWithoutRun     = "job_without_run"
+	whyRepairOwed        = "repair_owed"
+	whyStaleUnfinished   = "stale_unfinished"
+)
+
+const (
+	repairOwed = 1 + iota
+	repairGaveUp
 )
 
 type storedRow struct {
 	StoredAttempt
+	updatedAt         *time.Time
 	stub, gone, fresh bool
 }
 
 func (r *storedRow) scanTargets() []any {
-	return []any{&r.RunID, &r.Attempt, &r.HeadBranch, &r.Status, &r.Conclusion, &r.RunStartedAt, &r.UpdatedAt,
+	return []any{&r.RunID, &r.Attempt, &r.HeadBranch, &r.Status, &r.Conclusion, &r.RunStartedAt, &r.updatedAt,
 		&r.stub, &r.gone, &r.fresh}
 }
 
+type owedAtHead struct {
+	uncovered, jobWithoutRun, serving bool
+	repair                            int
+}
+
 const workflowRunsAtRows = `select w.run_id, w.run_attempt, w.head_branch, coalesce(w.status, ''), w.conclusion, w.run_started_at,
-		coalesce(w.updated_at, 'epoch'), w.stub, w.gone,
+		w.updated_at, w.stub, w.gone,
 		greatest(w.last_delivery_at, w.ok_read_at, w.first_stored_at, (select max(j.last_delivery_at) from ci_workflow_jobs j
 			where lower(j.repo) = lower(w.repo) and j.head_sha = w.head_sha and j.run_id = w.run_id and j.run_attempt = w.run_attempt))
 			> now() - interval '30 minutes'
@@ -60,8 +76,10 @@ const workflowRunsAtRows = `select w.run_id, w.run_attempt, w.head_branch, coale
 
 const workflowRunsAtOwed = `select
 	exists (select 1 from ci_receipt_uncovered where repo = lower($1) and head_sha = $2 and kind = 'workflow_run'),
-	exists (select 1 from ci_repair_needs where lower(repo) = lower($1) and head_sha = $2 and kind = 'workflow_run'
-		and gave_up_at <= now()),
+	exists (select 1 from ci_workflow_jobs j where lower(j.repo) = lower($1) and j.head_sha = $2
+		and not exists (select 1 from ci_workflow_runs w where w.run_id = j.run_id and w.run_attempt = j.run_attempt)),
+	(select coalesce(max(case when gave_up_at <= now() then 2 when need <> 9 then 1 else 0 end), 0)
+		from ci_repair_needs where lower(repo) = lower($1) and head_sha = $2 and kind = 'workflow_run'),
 	` + ServingSelect
 
 // WorkflowRunsAt reads from ci_workflow_runs the attempts of the runs of the workflow file path
@@ -80,9 +98,16 @@ const workflowRunsAtOwed = `select
 //     run keeps (GapAttemptMissing);
 //   - the lane rules the head and a run's newest attempt has no start more than 5 minutes after
 //     the activation (GapBeforeActivation);
-//   - an attempt with no status (no_status);
+//   - an attempt with no status (no_status) or no update time (no_updated_at);
+//   - a completed attempt with no conclusion (no_conclusion);
+//   - an attempt that is not its run's newest and is not completed (attempt_unfinished): GitHub
+//     starts a re-run only once the attempt before it completed;
 //   - an uncovered workflow_run receipt at the head (GapCICopyNotApplied);
-//   - a workflow-run repair at the head that gave up (GapRepairGaveUp);
+//   - a job at the head of an attempt the record holds no row of under any path or event
+//     (job_without_run);
+//   - a workflow-run repair at the head that gave up (GapRepairGaveUp), or one owed other than need
+//     9 (repair_owed): need 9 lists every open run at a pull request or merge-group head, which
+//     stale_unfinished covers;
 //   - a run's newest attempt is not completed and nothing the record holds of it (the attempt's
 //     deliveries, its last 200 read, its first store, its jobs' deliveries) is newer than 30
 //     minutes by the database's clock (stale_unfinished).
@@ -114,26 +139,29 @@ func workflowRunsAt(ctx context.Context, q store.Queryer, repo, sha, path, event
 	if err != nil {
 		return StoredRuns{}, fmt.Errorf("cievents: read the workflow runs at %s@%s: %w", repo, sha, err)
 	}
-	var uncovered, gaveUp, serving bool
-	if err := q.QueryRow(ctx, workflowRunsAtOwed, repo, sha).Scan(&uncovered, &gaveUp, &serving); err != nil {
+	var owed owedAtHead
+	if err := q.QueryRow(ctx, workflowRunsAtOwed, repo, sha).Scan(&owed.uncovered, &owed.jobWithoutRun, &owed.repair, &owed.serving); err != nil {
 		return StoredRuns{}, fmt.Errorf("cievents: read the owed workflow runs at %s@%s: %w", repo, sha, err)
 	}
 	var stored StoredRuns
-	for _, row := range rows {
+	for i, row := range rows {
+		if row.updatedAt != nil {
+			rows[i].UpdatedAt = *row.updatedAt
+		}
 		if !row.stub {
-			stored.Attempts = append(stored.Attempts, row.StoredAttempt)
+			stored.Attempts = append(stored.Attempts, rows[i].StoredAttempt)
 		}
 	}
-	stored.Why = notWholeBecause(lanes[0], serving, rows, uncovered, gaveUp)
+	stored.Why = notWholeBecause(lanes[0], rows, owed)
 	stored.Whole = stored.Why == ""
 	return stored, nil
 }
 
-func notWholeBecause(lane laneState, serving bool, rows []storedRow, uncovered, gaveUp bool) string {
+func notWholeBecause(lane laneState, rows []storedRow, owed owedAtHead) string {
 	if gap, ok := lane.gap(); ok {
 		return gap.Reason
 	}
-	if !serving {
+	if !owed.serving {
 		return whyLaneNotServing
 	}
 	cutoff, ruled := lane.cutoff()
@@ -169,15 +197,34 @@ func notWholeBecause(lane laneState, serving bool, rows []storedRow, uncovered, 
 		}
 	}
 	for _, row := range rows {
-		if row.Status == "" {
+		switch {
+		case row.Status == "":
 			return whyNoStatus
+		case row.updatedAt == nil:
+			return whyNoUpdatedAt
+		}
+	}
+	for _, row := range rows {
+		if row.Status == "completed" && row.Conclusion == "" {
+			return whyNoConclusion
+		}
+	}
+	for _, attempts := range runs {
+		for _, earlier := range attempts[:len(attempts)-1] {
+			if earlier.Status != "completed" {
+				return whyAttemptUnfinished
+			}
 		}
 	}
 	switch {
-	case uncovered:
+	case owed.uncovered:
 		return GapCICopyNotApplied
-	case gaveUp:
+	case owed.jobWithoutRun:
+		return whyJobWithoutRun
+	case owed.repair == repairGaveUp:
 		return GapRepairGaveUp
+	case owed.repair == repairOwed:
+		return whyRepairOwed
 	}
 	for _, attempts := range runs {
 		if newest := attempts[len(attempts)-1]; newest.Status != "completed" && !newest.fresh {
