@@ -436,9 +436,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     seat.serves(session)
     if (closed) return
     if (Date.now() - movedAt >= MOD_AWAY_MS) leaveOthers()
-    const mayMove = seat.holder.name === undefined || wanted === present?.sessionId
     if (present === undefined) await take(session ?? options.sessionId)
-    else if (mayMove && session !== undefined) await take(session)
     wake()
   }
 
