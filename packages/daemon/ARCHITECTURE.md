@@ -148,9 +148,9 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A proof that a quiet consumer has handled everything holds for the one read it was made for: nothing remembers it, because without the stream's metadata no sequence says how far it reached.
   A failure record knows its message by the consumer, the stream sequence and the time the stream stored it, so a message of a stream made again is never taken for an earlier one at the same sequence.
 
-- The daemon reads three wake subjects, the shared one and its project's own public and private ones, each through a consumer of its own, whatever the project's privacy, the daemon's NATS grant and its `consumer_names`.
+- The daemon reads three wake subjects, the shared one and its project's own public and private ones, each through a consumer of its own, whatever the project's privacy and the daemon's NATS grant.
   One wake can stand on two of them with one event id, and it acts once by that id.
-  The two readers of the project's own wakes keep their fixed names in both naming modes, and they start at the beginning of their subject when they are new or lost.
+  The two readers of the project's own wakes start at the beginning of their subject when they are new or lost.
   They never start at the daemon's recorded place, since a newer wake that was applied moves that place past an older one that waits for its retry.
   So these readers read old wakes again.
   Whether a wake still has work is read before the project barrier: a marked wake, one that a discarded give-up of this project holds, and one for a session that no claim of the project holds end there, so an old wake holds up no other fact.
