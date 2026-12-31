@@ -299,7 +299,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			var planMarkdown, planID, planArtifact string
 			currentWorkflow := func() workflowstore.TaskWorkflow {
 				t.Helper()
-				return heldTaskWorkflow(t, contract, f.TaskWorkflowRig)
+				return f.HeldWorkflow(t, contract)
 			}
 			planWrite := f.RequireMounted(t, http.MethodPut, "/issues/{key}/plans/{id}")
 			launchConfirm := f.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/launches/{number}")
@@ -1354,6 +1354,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 					if want != http.StatusOK {
 						return
 					}
+					contract.Hold(t, launchConfirm, response)
 					if confirmed := apitest.DecodeBody[report.Confirmation](t, response); confirmed.Placement == nil ||
 						confirmed.Placement.Revision != head || confirmed.Placement.PullRequest != pull {
 						t.Fatalf("the merger's launch %d has placement %+v, want #%d at %s", number, confirmed.Placement, pull, head)
