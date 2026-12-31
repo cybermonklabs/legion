@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # compile-tlc-mains.sh <directory> only|but <file>[,<file>...] [<module>...]: each module with a start and a step compiles to
-# TLA+, as a search by TLC needs, in the files named or in all but those. Quint's typecheck, tests and simulations take
-# names that TLA+ refuses, so only the compile shows them.
+# TLA+, as a search by TLC needs, in the files named or in all but those, outside the _test.qnt and _checks.qnt files.
+# Quint's typecheck, tests and simulations take names that TLA+ refuses, so only the compile shows them.
 # Only simulations start from the modules named at the end: Quint compiles no action that is used both in a start and
 # elsewhere (QNT409), and must refuse each of them for that reason.
 set -euo pipefail

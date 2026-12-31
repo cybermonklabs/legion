@@ -1040,6 +1040,7 @@
 //scripts:composed_workflows_test	medium	moderate	280
 //scripts:nats_callout_sessions_test	medium	moderate	120
 //scripts:stage1_skeleton_test	medium	moderate	-
+//tests/models:way_a_tlc_mains_compile_open_both	medium	moderate	180	//packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise
 //tools/go-import-skeleton:go-import-skeleton_test	medium	moderate	-
 //tools/instruction-analysis:ledger_unittest_test	medium	moderate	-
 //tools/models/internal/runner:runner_buildgo_test	medium	moderate	180

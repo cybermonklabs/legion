@@ -99,3 +99,4 @@
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_controls_test	TestNoLossControls	480	INFRA-7852 found-rows-2:414
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_no_loss_test	TestNoLoss	840	INFRA-7852 found-rows-2:414
 //packages/envoy/internal/dispatch/telemetry:telemetry_containers_two_replicas_test	TestTwoReplicaRig	840	INFRA-7852 found-rows-2:414
+//tests/models:way_a_tlc_mains_compile_open_both	-	-	moved from //packages/envoy/modelreplay/deliverypromise:formal_model_delivery_promise

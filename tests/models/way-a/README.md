@@ -143,6 +143,7 @@ Files that end in `_test.qnt` hold scripted runs, and files that end in `_checks
 | [`way_a_written_test.qnt`](way_a_written_test.qnt) | `way_a_written_test` |
 
 All of them come from one source file, cut by the names of its modules.
+Four test files also hold a run of their own, which [Planted faults](#planted-faults) names: `way_a_gap_1_test.qnt`, `way_a_gap_3_test.qnt`, `way_a_gap_4_test.qnt` and `way_a_writes_5_test.qnt`.
 [`parts.json`](parts.json) records the SHA-256 of that source and of each file that came from it.
 
 ## Models
@@ -195,13 +196,14 @@ For the same reason a model of the core has a target `types` for the typecheck b
 A search takes random orders of steps: it says "no violation in so many samples", and proves nothing.
 A search with planted faults of its own starts where those faults show soonest, and its seed is fixed, so that each run of the target finds them again.
 Where it names few properties, another model asks the form for the others from the same start.
+`way-a-held-found` is the exception: no model asks for the other properties of the `way-a-held` models from its start, `oinitHeldD`.
 The `way-a-row-loss` models leave out one property of the core, `NumberCurrent`, which some of their start states break.
-A run of the `way-a-open-both` models ends after 25 steps at the latest, since the log there takes five more entries (`APPEND`).
+A run of the `way-a-open-both` models ends early, since the log there takes five more entries (`APPEND`): the longest that a search has shown has 26 steps.
 TLC searches `way-a-stays` and `way-a-recovery` whole.
 Longer random searches run at the `deep` depth, on demand.
 
 The other searches by TLC are started by hand.
-The targets `//tests/models:way_a_tlc_mains_compile_core`, `_open_both` and `_others` compile each module with a start and a step to TLA+, since TLA+ refuses names that Quint takes.
+The targets `//tests/models:way_a_tlc_mains_compile_core`, `_open_both` and `_others` compile each module with a start and a step to TLA+, outside the `_checks.qnt` files, since TLA+ refuses names that Quint takes.
 They name the modules that only simulations start from, and fail when one of them compiles too.
 The `_open_both` target runs with the larger tests: Quint writes the whole module for each main, 55 MB of JSON, so splitting the mains saves nothing.
 
@@ -237,7 +239,8 @@ Not covered:
 
 ## Planted faults
 
-Each fault changes one rule of the form.
+Each fault changes one rule of the form, and three change a second one: `handover-only` and `link-before-dead` also take away the word at the sign-in, and `noindex-readable` also takes upstream nats-server's answer, which is 0 where the index is lost.
+The script of `handover-only` ends at its property only with both changes.
 Its patch in [`faults/`](faults) sets `FAULT`.
 The manifest names the scripted runs that end with the broken property, or leaves the fault to the model's search.
 So each run and search passes on the form, and at least one property breaks on the fault's copy.
@@ -466,5 +469,4 @@ These faults have no target:
 
 ```bash
 bazel test //tests/models:formal_model_way_a_stays
-go -C tools run ./models/cmd/models run way-a-stays --depth ci
 ```
