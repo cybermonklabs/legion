@@ -21,6 +21,8 @@ A transaction that waits for work outside Postgres ends that work by a limit of 
 
 - 5 minutes for a compaction's read.
 
+- What is left of a search's 15 seconds, for the embedding of its query and for the other connections that serve a search by meaning.
+
 The commands `census --store`, `stored-order`, `issue-records` and `delivery-audit` have no limit on their work.
 Each computes over what it reads in read-only transactions, or writes it out, and its session may sit idle for 5 minutes and 15 seconds between two statements of one.
 Neither they nor a compaction's read hold a lock that a write waits for.
@@ -38,6 +40,7 @@ A batch of the search items worker uses 30 seconds, a write under a lease's fenc
 
 A frozen process or a cut link still holds up a write for about 15 seconds for each of its sessions that stands ahead in the lock's queue, and for up to 85 seconds for a session that froze while it waited for other work or computed edits.
 A batch of the search items worker that froze holds the lock of the search items for about 30 seconds, which the fills of the search counts and a search's own drain wait for.
+A step of the search index compaction keeps the lease `search-index-compaction` for about 15 seconds after its process froze, or after its statement ended where one still ran, up to about 4 minutes and 15 seconds in all, and no other step runs until then.
 A lock that a session holds outside a transaction, such as a document room's, has no limit.
 
 ### The counter and the log
