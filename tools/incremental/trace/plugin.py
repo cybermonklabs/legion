@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""The smallest plug-in: one unit runs `true`, the other prints a file."""
+"""The smallest plug-in: one unit runs `true`, the other reads a file, a folder and a variable."""
 import json
 import os
 import subprocess
 import sys
 
-UNITS = {"true": ["true"], "reads": ["cat", "input"]}
+UNITS = {"true": ["true"], "reads": ["sh", "-c", "cat input && ls folder && echo $WORD && sleep 0.3"]}
 
 
 def say(message):
@@ -31,7 +31,7 @@ def answer(question):
     return None
 
 
-say({"plugin": {"speaks": 3, "name": "traces", "version": "1"}})
+say({"plugin": {"speaks": 3, "name": "reads", "version": "1"}})
 for line in sys.stdin:
     request = json.loads(line)
     if "answer" in request:
