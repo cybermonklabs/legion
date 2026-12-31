@@ -8,7 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const searchAsOfVectorsFirst = searchMeaningSeenParam + 4
+const searchAsOfVectorsFirst = searchWordsParam + 1
 
 func searchAsOfMeaningBoundQuery(versions store.TextVersions, ranksFirst bool, kinds SearchKinds) (statement string, unread []int) {
 	cut := searchAsOfLiteral(versions)
@@ -16,7 +16,7 @@ func searchAsOfMeaningBoundQuery(versions store.TextVersions, ranksFirst bool, k
 	for index, arm := range searchMeaningVectorArms {
 		bound += arm.name + " as (\n  select * from jsonb_to_recordset(" + searchParam(searchAsOfVectorsFirst+index) + "::jsonb) as a(" + meaningArmColumns + ")\n),\n"
 	}
-	opener := searchQOpener(12, true) + searchAsOfVersions(versions, ranksFirst, searchMeaningSeenParam, kinds) + bound
+	opener := searchQOpener(12, true) + searchAsOfMeaningTexts(versions, ranksFirst, kinds) + bound
 	page := searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds.candidateKinds()), searchFusedSQL, kinds.exclusion(), searchAsOfTexts, searchAsOfShown,
 		searchMeaningSeenParam, kinds.candidateKinds()|searchMeaningUnindexedKinds)
 	unread = searchParamsUnread(opener+page, searchAsOfVectorsFirst+len(searchMeaningVectorArms)-1)

@@ -469,9 +469,9 @@ func (t *SearchTrace) fail(ctx context.Context, err error) {
 
 func searchOutcome(ctx context.Context, err error) string {
 	switch {
-	case err == nil:
+	case err == nil, errors.As(err, new(*searchProjectShown)):
 		return SearchOutcomeOK
-	case errors.Is(SearchFailed(ctx, err), ErrSearchTimedOut):
+	case errors.Is(err, ErrSearchDeadlinePassed), errors.Is(SearchFailed(ctx, err), ErrSearchTimedOut):
 		return SearchOutcomeTimedOut
 	case ctx.Err() != nil:
 		return SearchOutcomeCanceled
