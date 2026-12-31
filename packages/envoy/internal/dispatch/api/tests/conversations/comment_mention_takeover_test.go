@@ -317,8 +317,7 @@ func receivedDuringTakeOver(
 }
 
 // A person's comment on an issue that session s1 claims and that has no route reaches s1 from the
-// claimant route (the outbox's addClaimantRoute) unless the comment's mention of s1 delivered
-// it. The mention's delivery intent is the first destination of the comment's event on s1's key,
+// claimant route unless the comment's mention of s1 delivered it. The mention's delivery intent is the first destination of the comment's event on s1's key,
 // and the claimant's copy is decided behind it once the mention has settled (D4), so a mention
 // that only lands after the listener take-over's retries still leaves s1 one copy
 // (dispatch://INFRA-7343).
@@ -342,8 +341,7 @@ func TestACommentDuringAListenerTakeOverReachesTheClaimantOnce(t *testing.T) {
 }
 
 // A person's reply on an ask's thread reaches every session that follows the ask - its asker s1
-// here - from the follower route (the outbox's addFollowerRoutes) unless the reply's mention
-// of s1 delivered it. The reply names the ask, not a comment to reply to, so it is in a thread with
+// here - from the follower route unless the reply's mention of s1 delivered it. The reply names the ask, not a comment to reply to, so it is in a thread with
 // an agent even with no route, no reply_to, no anchor and no document; the follower's copy is
 // decided behind the mention's intent on s1's key, as the claimant's is above (D4).
 func TestAnAskReplyDuringAListenerTakeOverReachesTheFollowerOnce(t *testing.T) {
@@ -370,7 +368,7 @@ func TestAnAskReplyDuringAListenerTakeOverReachesTheFollowerOnce(t *testing.T) {
 
 // A person's comment on an issue with no route and no session claimant reaches every session the
 // issue's primary document credits - s1, which wrote it, here - from the primary document route
-// (the outbox's addPrimaryDocumentAuthors) unless the comment's mention of s1 delivered it. A
+// unless the comment's mention of s1 delivered it. A
 // comment on the issue's conversation is on no document itself, so it must resolve its mentions
 // through the take-over before it commits once the issue's primary document credits a session.
 func TestACommentDuringAListenerTakeOverReachesThePrimaryDocumentAuthorOnce(t *testing.T) {

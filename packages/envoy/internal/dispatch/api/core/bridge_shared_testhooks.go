@@ -1116,6 +1116,8 @@ type ReferenceLinkReadForTest = ReferenceLinkRead
 
 const ReferenceTargetsMaxForTest = ReferenceTargetsMax
 
+const ReferencesSinceWaitForTest = ReferencesSinceWait
+
 var RefreshSearchTermStatsForTest = RefreshSearchTermStats
 
 type RefusedRowFieldsForTest struct {

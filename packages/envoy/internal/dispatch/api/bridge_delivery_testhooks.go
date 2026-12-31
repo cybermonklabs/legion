@@ -128,8 +128,6 @@ func NewPreparedDeliveryForTest(resolved resolvedDelivery) *preparedDelivery {
 	return &preparedDelivery{resolvedDelivery: resolved}
 }
 
-const PossiblySentSupersededTextForTest = possiblySentSupersededText
-
 func PreparedDeliveryDeadlineForTest(v *preparedDelivery) *func() time.Time { return &v.deadline }
 
 type PreparedDeliveryForTest = preparedDelivery
@@ -205,7 +203,3 @@ type SweepCutoffKeyForTest = sweepCutoffKey
 func UndeliverableAttemptCauseForTest(v *undeliverableAttempt) string { return v.cause }
 
 const UndeliverableDocumentGoneForTest = undeliverableDocumentGone
-
-const UndeliverableMentionGoneForTest = undeliverableMentionGone
-
-const UntriedSupersededTextForTest = untriedSupersededText
