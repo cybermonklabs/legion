@@ -50,7 +50,7 @@ func commentFieldsV2(prefix string) []asof.AbsentField {
 func messageFieldsV2(prefix string) []asof.AbsentField {
 	return stillRequiredPostFields(prefix, asof.MessageFields(prefix), "body", "reply_block/text", "reply_block/removed",
 		"deliveries/*/state", "deliveries/*/reply_id", "deliveries/*/envelope_id", "deliveries/*/created_at",
-		"deliveries/*/delivery", "deliveries/*/session_id")
+		"deliveries/*/requested_by", "deliveries/*/delivery", "deliveries/*/session_id")
 }
 
 func stillRequiredPostFields(prefix string, fields []asof.AbsentField, members ...string) []asof.AbsentField {
