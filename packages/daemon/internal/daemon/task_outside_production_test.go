@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
@@ -42,6 +43,23 @@ func TestOutsideTaskDeliveryStoresTheSourceGitHubRole(t *testing.T) {
 	t.Parallel()
 	checkProductionOutsideTaskRelease(t, "gitHub role", "build")
 }
+
+// On the tmux runtime, a held task delivery whose launch is bound to a pod workspace, or whose
+// ready pane's worktree does not verify, is refused before it gets its GitHub role: the role would
+// let the refused delivery be sent.
+func TestOutsideTaskOnTmuxRefusesAPodWorkspaceBeforeItsGitHubRole(t *testing.T) {
+	t.Parallel()
+	checkProductionOutsideTaskRelease(t, gitHubRoleOnTmux+"pod", "build")
+}
+
+func TestOutsideTaskOnTmuxRefusesAnUnverifiedPaneBeforeItsGitHubRole(t *testing.T) {
+	t.Parallel()
+	checkProductionOutsideTaskRelease(t, gitHubRoleOnTmux+"worktree", "build")
+}
+
+// gitHubRoleOnTmux names a run of the gitHub role case whose last runSelectedTask sees the tmux
+// runtime and the launch workspace after the prefix.
+const gitHubRoleOnTmux = "gitHub role on a tmux "
 
 type outsideTaskCheckout struct{}
 
@@ -467,12 +485,12 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 		}
 		return record.PlanRole{}, false, nil
 	})
-	if firstActor == "gitHub role" {
+	if strings.HasPrefix(firstActor, "gitHub role") {
 		rig.sup.deps.GitHubLeaseRole = apps.LeaseRole
 		rig.sup.deps.Specs = outsideTaskCheckout{}
 	}
 	scope := &outsideScopeFixture{Runtime: rig.rt, onSpawn: func(ctx context.Context, spec runtime.SpawnSpec) {
-		if firstActor == "gitHub role" {
+		if strings.HasPrefix(firstActor, "gitHub role") {
 			rig.rt.ScriptSpawn(fake.SpawnResult{Locator: runtime.Locator{
 				Runtime: runtime.RuntimeTmux, Claim: spec.Claim, Incarnation: "31001:900001",
 				Tmux: &runtime.TmuxLocator{Window: "@1", Pane: "%1"}, GitHubEnrollmentThumbprint: "fixture-role-key",
@@ -617,7 +635,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 		launch.ProcessGeneration == 0 || launch.ProcessLocator == nil {
 		t.Fatalf("original launch = %+v, %t, %v", launch, found, err)
 	}
-	if firstActor == "gitHub role" {
+	if strings.HasPrefix(firstActor, "gitHub role") {
 		machine, ok := rig.sup.Machine(launch.Claim)
 		if !ok {
 			t.Fatal("the executing team's worker is not supervised")
@@ -648,6 +666,34 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 			!taskSessionPlacementMatches(source, current, held, launch, source.Attempts[0], "example/project") {
 			t.Fatalf("ready outside session lacks its routed launch placement: state %s, locator %+v, repository %v, session %q",
 				current.State, current.Locator, current.WorkingRepository, current.Session)
+		}
+		if workspace, onTmux := strings.CutPrefix(firstActor, gitHubRoleOnTmux); onTmux {
+			// A first pass with no GitHub roles holds the bound delivery with none, as a daemon
+			// does before Cipher role sessions are on; the second pass may give it the role.
+			leaseRole := rig.sup.deps.GitHubLeaseRole
+			rig.sup.deps.GitHubLeaseRole = nil
+			if err := work.runSelectedTask(ctx, client, source, source.Tasks[0], source.Attempts[0]); err != nil {
+				t.Fatalf("hold the outside task's delivery with no GitHub role: %v", err)
+			}
+			machine.Wait()
+			rig.sup.deps.GitHubLeaseRole = leaseRole
+			before, found, err := st.ReadClaim(ctx, launch.Claim)
+			if err != nil || !found || before.Pending == nil || before.Pending.ID != launch.BindingID || before.Pending.GitHubLeaseRole != "" {
+				t.Fatalf("the held delivery %s is not waiting for its GitHub role: %+v, found %t, error %v", launch.BindingID, before.Pending, found, err)
+			}
+			source.Attempts[0].Launches[0].Placement.Workspace = workspace
+			rig.conns.Register(launch.Claim, conn)
+			rig.sup.deps.Runtime = &tmux.Runtime{}
+			refused := work.runSelectedTask(ctx, client, source, source.Tasks[0], source.Attempts[0])
+			machine.Wait()
+			worker, found, err := st.ReadClaim(ctx, launch.Claim)
+			if refused == nil || err != nil || !found || worker.Pending == nil || worker.Pending.ID != launch.BindingID ||
+				worker.Pending.GitHubLeaseRole != "" || len(conn.Prompts()) != 0 {
+				t.Fatalf("a %s launch on tmux: refusal %v; stored delivery %+v, found %t, error %v; %d prompts sent. The tmux refusal must come before the GitHub role, which would let the delivery go",
+					workspace, refused, worker.Pending, found, err, len(conn.Prompts()))
+			}
+			t.Logf("a %s launch on tmux was refused before its GitHub role: %v", workspace, refused)
+			return
 		}
 		if err := work.runSelectedTask(ctx, client, source, source.Tasks[0], source.Attempts[0]); err != nil {
 			t.Fatalf("queue the confirmed outside task: %v", err)
