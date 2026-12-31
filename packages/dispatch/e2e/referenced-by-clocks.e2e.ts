@@ -36,23 +36,21 @@ const CLOCK_LEAD_MS = LIVE_SOCKET_SILENT_MS / 2;
 
 declare global {
   interface Window {
-    __firstPageAnswersRead?: number;
+    __tagsOfAnswersRead?: (string | null)[];
   }
 }
 
-async function countAnswersRead(page: Page): Promise<() => Promise<number>> {
-  await page.addInitScript((route) => {
-    window.__firstPageAnswersRead = 0;
+async function keepTagsOfAnswersRead(page: Page): Promise<void> {
+  await page.addInitScript(() => {
+    const tags: (string | null)[] = [];
+    window.__tagsOfAnswersRead = tags;
     const json = Response.prototype.json;
     Response.prototype.json = async function read(this: Response) {
       const answer: unknown = await json.call(this);
-      if (new URL(this.url).pathname === route) {
-        window.__firstPageAnswersRead = (window.__firstPageAnswersRead ?? 0) + 1;
-      }
+      tags.push(this.headers.get("etag"));
       return answer;
     };
-  }, PAGE_ROUTE);
-  return () => page.evaluate(() => window.__firstPageAnswersRead ?? 0);
+  });
 }
 
 async function expectWithoutMoreTime<T>(
@@ -85,7 +83,7 @@ async function holdTheLimits(
     const page = await context.newPage();
     await page.setViewportSize(viewportAt(widthOf(testInfo)));
     await page.clock.install();
-    const answersRead = await countAnswersRead(page);
+    await keepTagsOfAnswersRead(page);
     const control = await listControl(page, seeded, surface);
     const panel = page.locator(LIST_PANELS[surface]);
     const answer = await holdRequests(page, "GET", new RegExp(`${PAGE_ROUTE}\\?`, "u"));
@@ -106,13 +104,19 @@ async function holdTheLimits(
       1
     );
 
+    const answered = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === PAGE_ROUTE,
+      { timeout: 0 }
+    );
     await answer.release();
+    const tag = await (await answered).headerValue("etag");
+    expect(tag, `${what}: the first page's answer has no tag to know it by`).not.toBeNull();
     await expect
-      .poll(answersRead, {
+      .poll(() => page.evaluate((sent) => window.__tagsOfAnswersRead?.includes(sent), tag), {
         message: `${what}: the page did not read the first page's answer`,
         timeout: 0,
       })
-      .toBe(1);
+      .toBe(true);
     await page.clock.runFor(LIMIT_MS);
     await expectWithoutMoreTime(
       page,
