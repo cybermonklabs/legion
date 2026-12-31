@@ -19,7 +19,7 @@ func TestMergeBotRefusalsMigrationReadsTheKindOfEachRowAnEarlierReleaseRefused(t
 		('acme/widgets','merge','','[{"number":5,"head":"head-5","commit":""}]')`); err != nil {
 		t.Fatalf("write the earlier release's rows: %v", err)
 	}
-	if err := db.Migrate(ctx); err != nil {
+	if err := storeOrphanReplay(t, "Migrate", func() error { return db.Migrate(ctx) }); err != nil {
 		t.Fatal(err)
 	}
 	type row struct {

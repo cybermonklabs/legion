@@ -568,13 +568,15 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				alter table server_processes add column keyword_spec_vectors integer not null default 0;
 				alter table server_processes add column excerpts_owed_by_document boolean;
 			`)
+			finishSelected := storeOrphanPhase(t, "replay-selected-before-late-grant")
 			if _, err := st.applyPending(t.Context(), shippedMigrations(t), func(version int) bool {
 				return version > readerGrantVersion && version <= readerNewestOnMainAtTheCutoversMerge &&
 					version != readerTaskRunStartsGrantVersion && version != readerRunReportsGrantVersion
 			}); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.MigrateThrough(t.Context(), readerGrantVersion); err != nil {
+			finishSelected()
+			if err := storeOrphanReplay(t, "migrate-through-late-grant", func() error { return st.MigrateThrough(t.Context(), readerGrantVersion) }); err != nil {
 				t.Fatal(err)
 			}
 			tx := readerTx(t, st)
@@ -589,7 +591,9 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.MigrateThrough(t.Context(), migrationBefore(t, readerReplacedTextsGrantVersion)); err != nil {
+			if err := storeOrphanReplay(t, "migrate-through-before-replaced-texts-grant", func() error {
+				return st.MigrateThrough(t.Context(), migrationBefore(t, readerReplacedTextsGrantVersion))
+			}); err != nil {
 				t.Fatal(err)
 			}
 			tx = readerTx(t, st)
@@ -606,7 +610,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.MigrateThrough(t.Context(), readerReplacedTextsGrantVersion); err != nil {
+			if err := storeOrphanReplay(t, "migrate-through-replaced-texts-grant", func() error { return st.MigrateThrough(t.Context(), readerReplacedTextsGrantVersion) }); err != nil {
 				t.Fatal(err)
 			}
 			tx = readerTx(t, st)
@@ -622,7 +626,7 @@ func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			if err := tx.Rollback(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			if err := st.Migrate(t.Context()); err != nil {
+			if err := storeOrphanReplay(t, "migrate-to-latest", func() error { return st.Migrate(t.Context()) }); err != nil {
 				t.Fatal(err)
 			}
 			return st

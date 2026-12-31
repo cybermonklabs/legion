@@ -922,7 +922,7 @@ func TestTheSwapsRollbackDropsM1sCheckFromAPlainTextTrees(t *testing.T) {
 	store := openMigratedTestStore(t, textTreesLegacyCheckVersion-1)
 	original := textTreesShape(t, store)
 	insertTextTrees(t, store, 10, 3, "the old build's cache")
-	if err := store.migrate(ctx, migrationsThrough(t, textTreesLegacyCheckVersion)); err != nil {
+	if err := storeOrphanReplay(t, "migrate", func() error { return store.migrate(ctx, migrationsThrough(t, textTreesLegacyCheckVersion)) }); err != nil {
 		t.Fatalf("migrate through %d: %v", textTreesLegacyCheckVersion, err)
 	}
 	const atEleven = `insert into text_trees (sum, mode, version, tree) values (sha256('eleven'), 0, 11, '\x7b7d')`
@@ -953,7 +953,7 @@ func TestTheSwapsRollbackDropsM1sCheckFromAPlainTextTrees(t *testing.T) {
 	if _, err := store.Pool.Exec(ctx, atEleven); err != nil {
 		t.Errorf("a store at version 11 after the rollback failed: %v", err)
 	}
-	if err := store.Migrate(ctx); err != nil {
+	if err := storeOrphanReplay(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate after the rollback: %v", err)
 	}
 	if kind := textTreesKind(t, store); kind != "p" {

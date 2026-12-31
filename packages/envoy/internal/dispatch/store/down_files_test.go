@@ -569,7 +569,10 @@ func TestTheDownFileWalkRunsItsRangesTogether(t *testing.T) {
 		t.Fatalf("the crafted files whose index build waits are %v, want %v", waiting, want)
 	}
 	want := [][]string{{"0002_b.down.sql", "0003_i.down.sql", "0004_c.down.sql"}, {"20261221100612_w.down.sql", downCommitsInItsDo}}
-	if ran := walkDownRanges(t, migrations, downRanges(migrations, len(want))); !slices.EqualFunc(ran, want, slices.Equal) {
+	finishWalk := storeOrphanPhase(t, "walk-crafted-down-file-ranges")
+	ran := walkDownRanges(t, migrations, downRanges(migrations, len(want)))
+	finishWalk()
+	if !slices.EqualFunc(ran, want, slices.Equal) {
 		t.Fatalf("the ranges ran %v, want %v", ran, want)
 	}
 }

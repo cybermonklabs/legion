@@ -41,7 +41,7 @@ func TestTheRunTablesHoldTheirRules(t *testing.T) {
 	const before = "00000000-0000-4000-8000-0000000000b1"
 	const after = "00000000-0000-4000-8000-0000000000b2"
 	exec(t, "register a process before the migration", register, before)
-	if err := db.Migrate(ctx); err != nil {
+	if err := storeOrphanReplay(t, "Migrate", func() error { return db.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate over the schema before the run tables: %v", err)
 	}
 

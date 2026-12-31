@@ -333,7 +333,7 @@ func TestTheProjectRankOrderMigrationsRunBesideAnExclusiveLockOnProjects(t *test
 	bounded, cancel := context.WithTimeout(ctx, deadline)
 	defer cancel()
 	started := time.Now()
-	if err := database.MigrateThrough(bounded, readerGrantVersion); err != nil {
+	if err := storeOrphanReplay(t, "MigrateThrough", func() error { return database.MigrateThrough(bounded, readerGrantVersion) }); err != nil {
 		t.Fatalf("migrate while session %d holds projects in EXCLUSIVE mode, within %s: %v", holder, deadline, err)
 	}
 	t.Logf("Migrate applied the three migrations of the setting in %s while session %d held projects in EXCLUSIVE mode", time.Since(started), holder)

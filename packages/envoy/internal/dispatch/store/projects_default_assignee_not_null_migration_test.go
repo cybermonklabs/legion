@@ -53,6 +53,7 @@ func TestTheDefaultAssigneeBackfillFillsEveryProject(t *testing.T) {
 func nameADefaultAssigneeOnEveryProject(t *testing.T, store *Store) {
 	t.Helper()
 	migrateThrough(t, store, projectsDefaultAssigneeNotNullVersion-1)
+	defer storeOrphanPhase(t, "seed-project-default-assignees")()
 	if _, err := store.Pool.Exec(context.Background(), `
 		insert into people (email) values ('alice@d.example') on conflict do nothing;
 		update projects set default_assignee = 'alice@d.example' where default_assignee is null;

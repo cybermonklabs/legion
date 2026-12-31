@@ -47,6 +47,7 @@ func TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, beforeBlockIDKey)
+	finishSeed := storeOrphanPhase(t, "seed-and-check-original-schema")
 	seedBlockIndexIssue(t, store)
 	document := insertReturningID(t, store, `
 		insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
@@ -78,11 +79,13 @@ func TestTheBlockIDKeyIndexesHoldIDsPastTheKeyLimit(t *testing.T) {
 		}
 	}
 
+	finishSeed()
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := storeOrphanReplay(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate over the rows main wrote: %v", err)
 	}
 
+	defer storeOrphanPhase(t, "assert-migrated-schema")()
 	if err := writeAskBlock(store, document, incompressible); err != nil {
 		t.Fatalf("write the ask block of 3200 random hex characters: %v", err)
 	}

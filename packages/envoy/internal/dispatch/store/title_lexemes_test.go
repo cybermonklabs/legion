@@ -30,7 +30,7 @@ func TestTitleLexemesFillEveryStoredTitleAndFollowEveryRetitle(t *testing.T) {
 	searchBefore := issueSearchVectors(t, ctx, store)
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := storeOrphanReplay(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("apply 0088-0089: %v", err)
 	}
 
@@ -123,7 +123,7 @@ func TestMigrate0089WaitsForAReparentWithoutDeadlockingIt(t *testing.T) {
 	}
 
 	migrated := make(chan error, 1)
-	go func() { migrated <- store.Migrate(ctx) }()
+	go func() { migrated <- storeOrphanReplay(t, "Migrate", func() error { return store.Migrate(ctx) }) }()
 	waitForQueuedLock(t, store, migrationLockKey, "issues", "ExclusiveLock")
 	if err := lock("CORE-9"); err != nil {
 		t.Fatalf("lock CORE-9 while 0089 waited for the reparent: %v", err)

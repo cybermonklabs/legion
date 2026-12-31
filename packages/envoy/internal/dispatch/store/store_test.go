@@ -52,6 +52,7 @@ func openTestStore(t *testing.T) *Store {
 
 func openEmptyTestStore(t *testing.T) *Store {
 	t.Helper()
+	defer storeOrphanPhase(t, "empty-fixture")()
 	ctx := context.Background()
 	adminURL := adminDatabaseURL(t)
 	store, err := Open(ctx, testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"))
@@ -661,7 +662,9 @@ func TestTheFirstLockOfEveryMigrationTakesEachTableItLocksInAModeAnAutovacuumBlo
 	t.Parallel()
 	ctx := context.Background()
 	conn := connectForTest(t, ctx, openEmptyTestStore(t))
-	if err := pgmigratetest.CheckFirstLocksAgainstLocks(ctx, conn, migrationFiles, "migrations"); err != nil {
+	if err := pgmigratetest.ProfileFirstLocksAgainstLocks(ctx, conn, migrationFiles, "migrations", func(phase string, count int, spent time.Duration) {
+		storeOrphanLogPhase(t, phase, count, spent)
+	}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -1336,6 +1339,7 @@ func migrateThrough(t *testing.T, store *Store, maxVersion int) {
 // (applyAbove).
 func migrateAbove(t *testing.T, store *Store, after, maxVersion int) {
 	t.Helper()
+	defer storeOrphanPhase(t, fmt.Sprintf("migrate-above-%d-through-%d", after, maxVersion))()
 	applyAbove(t, store, shippedMigrations(t), after, maxVersion)
 }
 
@@ -1506,8 +1510,12 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
+	finishTemplate := storeOrphanPhase(t, fmt.Sprintf("template-%d", version))
 	template := migratedTemplates.template(t, admin, version)
+	finishTemplate()
+	finishClone := storeOrphanPhase(t, "clone-and-open-template")
 	store := openTemplateCopy(t, admin, template)
+	finishClone()
 	requireNoOwableIndexStands(t, store, template)
 	return store
 }
@@ -1580,6 +1588,7 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 // deferred publish still ends the build, marked failed, so no ask waiting for it hangs.
 func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *templateRung, useBaseline bool) {
 	t.Helper()
+	defer storeOrphanPhase(t, fmt.Sprintf("build-template-%d", rung.version))()
 	published := false
 	defer func() { l.publish(rung, published) }()
 	from := 0
@@ -1811,7 +1820,7 @@ func TestMigrate0015BackfillsIssueRanksByProjectCreationOrder(t *testing.T) {
 		t.Fatalf("seed pre-rank issues: %v", err)
 	}
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := storeOrphanReplay(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate through 0015: %v", err)
 	}
 
@@ -1860,7 +1869,7 @@ func TestMigrate0009BackfillsProjectAndRefKeyFrom0007(t *testing.T) {
 	seedGraphAt0007(t, store)
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := storeOrphanReplay(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate through 0009: %v", err)
 	}
 	for _, check := range []struct {
@@ -1895,7 +1904,7 @@ func TestMigrate0009BackfillsProjectAndRefKeyFrom0007(t *testing.T) {
 	if err := store.Pool.QueryRow(ctx, `select applied_at from schema_migrations where version = 9`).Scan(&appliedAt); err != nil {
 		t.Fatalf("read 0009 migration record: %v", err)
 	}
-	if err := store.Migrate(ctx); err != nil {
+	if err := storeOrphanReplay(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate through 0009 again: %v", err)
 	}
 	var appliedAgain time.Time
@@ -1921,7 +1930,7 @@ func TestMigrate0009DropsMalformedArtifactReferences(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := storeOrphanReplay(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate malformed artifact reference: %v", err)
 	}
 	var count int
@@ -1961,7 +1970,7 @@ func TestMigrateInvalidatesPreviouslySavedWindowFileLists(t *testing.T) {
 		values ('acme/widgets', 0, 'replacement-tip', 'main_push', 'github', 'replacement-tip', clock_timestamp(), clock_timestamp())`); err != nil {
 		t.Fatalf("seed saved file lists: %v", err)
 	}
-	if err := store.Migrate(ctx); err != nil {
+	if err := storeOrphanReplay(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate saved file lists: %v", err)
 	}
 	var marked, saved, current int
@@ -2051,7 +2060,7 @@ func TestMigrate0031RewritesNullAskOptionsToEmptyArrays(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := storeOrphanReplay(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate through 0031: %v", err)
 	}
 	var rowOptions, openedOptions, previousOptions string
@@ -2099,7 +2108,7 @@ func TestMigrate0035FoldsActionAsksIntoQuestions(t *testing.T) {
 	}
 
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := storeOrphanReplay(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate through 0035: %v", err)
 	}
 	var kind, options, answer string
@@ -2558,7 +2567,7 @@ func TestMigrateLegionCurrentHoldsTheNewestRowOfEachFieldAlreadyStoredAndKeepsIt
 	observe("INFRA-2", "phase", `null`, hour(3))
 	observe("INFRA-2", "phase", `"testing"`, hour(1))
 
-	if err := store.Migrate(ctx); err != nil {
+	if err := storeOrphanReplay(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate through legion_current: %v", err)
 	}
 	current := func() []string {
@@ -2641,7 +2650,7 @@ func TestMigrateLegionCurrentChangedAtIsTheNewestChangeOfEachField(t *testing.T)
 	observe("INFRA-2", "phase", `"testing"`, hour(1))
 	observe("INFRA-2", "phase", `"reviewing"`, hour(5))
 
-	if err := store.Migrate(ctx); err != nil {
+	if err := storeOrphanReplay(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate through legion_current's changed_at and its fill: %v", err)
 	}
 	current := func() []string {
@@ -2806,4 +2815,19 @@ func TestTheChangedAtFillHoldsOffNoReadOfLegionCurrent(t *testing.T) {
 			}
 		})
 	}
+}
+
+func storeOrphanLogPhase(t *testing.T, phase string, count int, spent time.Duration) {
+	t.Helper()
+	t.Logf("STORE_ORPHAN_PHASE case=%q phase=%s n=%d seconds=%.9f", t.Name(), phase, count, spent.Seconds())
+}
+
+func storeOrphanPhase(t *testing.T, phase string) func() {
+	started := time.Now()
+	return func() { storeOrphanLogPhase(t, phase, 1, time.Since(started)) }
+}
+
+func storeOrphanReplay(t *testing.T, phase string, run func() error) error {
+	defer storeOrphanPhase(t, phase)()
+	return run()
 }

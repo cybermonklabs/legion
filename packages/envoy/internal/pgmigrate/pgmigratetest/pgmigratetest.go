@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -103,7 +104,26 @@ func CheckTouchedTablesAreKnown(fsys fs.FS, dir string, outside ...string) error
 var autovacuumBlockedModes = []string{"ShareUpdateExclusiveLock", "ShareLock", "ShareRowExclusiveLock", "ExclusiveLock", "AccessExclusiveLock"}
 
 func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS, dir string) error {
+	return ProfileFirstLocksAgainstLocks(ctx, conn, fsys, dir, nil)
+}
+
+func ProfileFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS, dir string, log func(string, int, time.Duration)) error {
+	var elapsed = make(map[string]time.Duration)
+	var counts = make(map[string]int)
+	mark := func(name string, start time.Time) {
+		elapsed[name] += time.Since(start)
+		counts[name]++
+	}
+	defer func() {
+		if log != nil {
+			for _, name := range slices.Sorted(maps.Keys(elapsed)) {
+				log(name, counts[name], elapsed[name])
+			}
+		}
+	}()
+	started := time.Now()
 	migrations, err := pgmigrate.Load(fsys, dir)
+	mark("load-audit-migrations", started)
 	if err != nil {
 		return err
 	}
@@ -118,30 +138,40 @@ func CheckFirstLocksAgainstLocks(ctx context.Context, conn *pgx.Conn, fsys fs.FS
 			continue
 		}
 		if migration.NonTransactional {
+			started := time.Now()
 			if err := pgmigrate.ExecNonTransactional(ctx, conn, migration, nil); err != nil {
 				return err
 			}
-		} else if err := auditFirstLocks(ctx, conn, migration); err != nil {
+			mark("nontransactional-audit-replay", started)
+		} else if err := auditFirstLocks(ctx, conn, migration, mark); err != nil {
 			return err
 		}
+		started := time.Now()
 		if err := pgmigrate.Record(ctx, conn, "schema_migrations", migration); err != nil {
 			return fmt.Errorf("record the replayed migration: %w", err)
 		}
+		mark("record-audited-migration", started)
 	}
 	return nil
 }
 
-func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration) error {
+func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Migration, mark func(string, time.Time)) error {
+	started := time.Now()
 	before, err := schemaTables(ctx, conn)
+	mark("pre-migration-table-catalog", started)
 	if err != nil {
 		return fmt.Errorf("migration %s: list tables before it: %w", migration.Name, err)
 	}
+	started = time.Now()
 	tx, err := conn.Begin(ctx)
+	mark("begin-audit", started)
 	if err != nil {
 		return fmt.Errorf("migration %s: begin: %w", migration.Name, err)
 	}
 	defer tx.Rollback(ctx)
+	started = time.Now()
 	firstLocks, err := pgmigrate.FirstLockTables(ctx, tx, migration.SQL)
+	mark("resolve-first-locks", started)
 	if err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
@@ -154,6 +184,7 @@ func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Mi
 		}
 	}
 	if len(oids) > 0 {
+		started = time.Now()
 		rows, err := tx.Query(ctx, `
 			with recursive descendants(oid) as (
 				select inhrelid from pg_inherits where inhparent = any($1::oid[])
@@ -171,10 +202,14 @@ func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Mi
 		}); err != nil {
 			return fmt.Errorf("migration %s: read the first-locked tables' descendants: %w", migration.Name, err)
 		}
+		mark("first-lock-descendants", started)
 	}
+	started = time.Now()
 	if _, err := tx.Exec(ctx, migration.SQL); err != nil {
 		return fmt.Errorf("migration %s: apply: %w", migration.Name, err)
 	}
+	mark("execute-audited-migration", started)
+	started = time.Now()
 	rows, err := tx.Query(ctx, `
 		select distinct coalesce(i.indrelid, l.relation), l.mode
 		from pg_locks l left join pg_index i on i.indexrelid = l.relation
@@ -196,14 +231,17 @@ func auditFirstLocks(ctx context.Context, conn *pgx.Conn, migration pgmigrate.Mi
 	}); err != nil {
 		return fmt.Errorf("migration %s: read its locks: %w", migration.Name, err)
 	}
+	mark("observe-migration-locks", started)
 	if len(missed) > 0 {
 		name := slices.Sorted(maps.Keys(missed))[0]
 		return fmt.Errorf("migration %s locks %s in %s, which an autovacuum blocks, and pgmigrate.FirstLockTables does not answer %s for it: the runner takes no first lock on %s, so the migration's statement can wait behind a routine autovacuum of it; either the patterns in touched.go do not read the statement's form, and then add the form to them and a row to TestTouchedTablesFindsEveryStatementFormTheMigrationsUse, or they read the statement and firstLockNames in touched.go, whose doc lists the tables it leaves out, does not add %s, and then add %s in firstLockNames",
 			migration.Name, name, strings.Join(missed[name], " and "), name, name, name, name)
 	}
+	started = time.Now()
 	if err := tx.Commit(ctx); err != nil {
 		return fmt.Errorf("migration %s: commit: %w", migration.Name, err)
 	}
+	mark("commit-audit", started)
 	return nil
 }
 

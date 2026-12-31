@@ -14,6 +14,7 @@ func TestTheCompactionOwedMigrationNamesEveryDocumentOfMoreThanOneRow(t *testing
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, beforeDocCompactionOwed)
+	finishSeed := storeOrphanPhase(t, "seed-and-check-original-schema")
 	documents := map[string]int{"none": 0, "one": 1, "two": 2, "three": 3}
 	ids := map[string]string{}
 	if _, err := store.Pool.Exec(ctx, `
@@ -41,11 +42,13 @@ func TestTheCompactionOwedMigrationNamesEveryDocumentOfMoreThanOneRow(t *testing
 		ids[slug] = id
 	}
 
+	finishSeed()
 	nameADefaultAssigneeOnEveryProject(t, store)
-	if err := store.Migrate(ctx); err != nil {
+	if err := storeOrphanReplay(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate through doc_compaction_owed: %v", err)
 	}
 
+	defer storeOrphanPhase(t, "assert-migrated-schema")()
 	rows, err := store.Pool.Query(ctx, `select artifact_id::text from doc_compaction_owed`)
 	if err != nil {
 		t.Fatalf("read doc_compaction_owed after doc_compaction_owed: %v", err)

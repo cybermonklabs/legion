@@ -38,7 +38,7 @@ func TestIssuesCarriesItsAutovacuumSettingsOnceMigrated(t *testing.T) {
 	if before := issuesStorageParameters(t, ctx, store); !slices.Equal(before, issuesStorageParametersBefore) {
 		t.Fatalf("issues carries %v before the migration, want exactly %v: the schema the migration meets has the default autovacuum settings", before, issuesStorageParametersBefore)
 	}
-	if err := store.Migrate(ctx); err != nil {
+	if err := storeOrphanReplay(t, "Migrate", func() error { return store.Migrate(ctx) }); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	if after := issuesStorageParameters(t, ctx, store); !slices.Equal(after, issuesMigratedStorageParameters) {

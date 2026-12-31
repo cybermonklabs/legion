@@ -78,7 +78,7 @@ func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 	}
 
 	migrated := make(chan error, 1)
-	go func() { migrated <- store.Migrate(ctx) }()
+	go func() { migrated <- storeOrphanReplay(t, "Migrate", func() error { return store.Migrate(ctx) }) }()
 
 	if waiting := runnerHoldsWhileItWaits(t, store, "messages", "AccessExclusiveLock", "issues"); waiting.Holds {
 		t.Fatalf("while the runner (pid %d) waited for messages, it held issues' ACCESS EXCLUSIVE lock, which a read of issues waits behind", waiting.PID)
@@ -97,7 +97,7 @@ func TestSearchMigrationsLockOneTableAtATime(t *testing.T) {
 		t.Fatalf("release messages: %v", err)
 	}
 	store.locking = pgmigrate.Locking{Clock: fake, Deadline: testDeadline(t)}
-	go func() { migrated <- store.Migrate(ctx) }()
+	go func() { migrated <- storeOrphanReplay(t, "Migrate", func() error { return store.Migrate(ctx) }) }()
 	if err := receiveMovingPastTheKeyPauses(t, store, fake, "migrate to return once the holder ended", migrated); err != nil {
 		t.Fatalf("migrate once the holder ended: %v", err)
 	}

@@ -92,7 +92,7 @@ func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *
 	`); err != nil {
 		t.Fatalf("store rows at %d: %v", before, err)
 	}
-	if err := upgraded.MigrateThrough(ctx, last); err != nil {
+	if err := storeOrphanReplay(t, "MigrateThrough", func() error { return upgraded.MigrateThrough(ctx, last) }); err != nil {
 		t.Fatalf("migrate a store at %d through %d: %v", before, last, err)
 	}
 	var recorded []int
@@ -118,7 +118,9 @@ func TestThePullRequestReadMigrationsApplyOverAStoreAtTheMigrationBeforeThem(t *
 	}
 
 	fresh := openEmptyTestStore(t)
-	if err := fresh.migrateThrough(ctx, pgmigrate.WithoutBaselines(migrationFiles, "migrations"), last); err != nil {
+	if err := storeOrphanReplay(t, "migrateThrough", func() error {
+		return fresh.migrateThrough(ctx, pgmigrate.WithoutBaselines(migrationFiles, "migrations"), last)
+	}); err != nil {
 		t.Fatalf("migrate a store from empty through %d, file by file: %v", last, err)
 	}
 	var upgradedCatalog, freshCatalog string

@@ -54,7 +54,9 @@ func TestTheGateRetirementAndAHeartbeatBothFinish(t *testing.T) {
 
 	through := migrationsThrough(t, ownerLockGateRetiredVersion)
 	migrated := make(chan error, 1)
-	go func() { migrated <- database.migrate(ctx, through) }()
+	go func() {
+		migrated <- storeOrphanReplay(t, "migrate", func() error { return database.migrate(ctx, through) })
+	}()
 	migrationDone, migrationErr := awaitGateRetirementOrLock(t, ctx, database, "server_processes", migrated)
 
 	heartbeatPID := heartbeat.Conn().PgConn().PID()
