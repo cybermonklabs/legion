@@ -1078,19 +1078,40 @@ func TestReceiptUsesOneCompleteRenamedRunAlongsideAConsistentPartialRun(t *testi
 	wantOutcomes(t, rows, "UNKNOWN", "missing-observation", "PASS", "passed")
 }
 
+func wantCurrentOmission(t *testing.T, row map[string]any, name string, files []string) {
+	t.Helper()
+	wantFiles := make([]any, len(files))
+	for i, file := range files {
+		wantFiles[i] = file
+	}
+	if !reflect.DeepEqual(row["missing_current_tests"], []any{name}) ||
+		!reflect.DeepEqual(row["current_files"], wantFiles) {
+		t.Fatalf("want omitted %s and evidence from %v, got %v", name, files, row)
+	}
+}
+
 func TestReceiptDistinguishesSelectedLeafFromExcludedWhenAncestorSkips(t *testing.T) {
 	const leaf = "TestGate/leaf"
-	skipped := packageLog(newPackage, "pass", caseLog(newPackage, "TestGate", "skip"))
+	const selectsLeaf = "^TestGate$/^leaf$"
+	const excludesLeaf = "^TestGate$/^other$"
 	passed := packageLog(newPackage, "pass", eventLine("run", newPackage, "TestGate")+
 		caseLog(newPackage, leaf, "pass")+eventLine("pass", newPackage, "TestGate"))
 	for _, tc := range []struct {
-		name, selector, verdict, status string
+		name, terminal, selector, verdict, status string
+		lone                                      bool
 	}{
-		{"excluded", "^TestGate$/^other$", "PASS", "passed"},
-		{"selected", "^TestGate$/^leaf$", "UNKNOWN", "ambiguous-observation"},
+		{"excluded", "skip", excludesLeaf, "PASS", "passed", false},
+		{"selected", "skip", selectsLeaf, "UNKNOWN", "ambiguous-observation", false},
+		{"excluded-after-parent-pass", "pass", excludesLeaf, "PASS", "passed", false},
+		{"selected-missing-after-parent-pass", "pass", selectsLeaf, "UNKNOWN", "ambiguous-observation", false},
+		{"lone-selected-ancestor-skip", "skip", selectsLeaf, "UNKNOWN", "missing-start", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			args, files := comparisonArgs(t, []map[string]string{mappingRow(failedCase, newPackage, leaf)}, skipped, passed)
+			logs := []string{packageLog(newPackage, "pass", caseLog(newPackage, "TestGate", tc.terminal))}
+			if !tc.lone {
+				logs = append(logs, passed)
+			}
+			args, files := comparisonArgs(t, []map[string]string{mappingRow(failedCase, newPackage, leaf)}, logs...)
 			approval := writeFixture(t, filepath.Dir(files[0]), "approval.json", `[{
 				"baseline_package":"example.org/project/internal/api",
 				"baseline_test":"TestRecordsResult",
@@ -1102,17 +1123,25 @@ func TestReceiptDistinguishesSelectedLeafFromExcludedWhenAncestorSkips(t *testin
 				"required_current_tests":["TestGate/leaf"]
 			}]`)
 			args = append(args, "--replacement-evidence", approval, "--baseline-revision", testBaselineRevision)
-			args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "-run", "^TestGate$/^leaf$", "."})
-			records[0].Args = []string{"go", "test", "-json", "-count=1", "-run", tc.selector, "."}
+			command := []string{"go", "test", "-json", "-count=1", "-run"}
+			args, records := fixtureRunEvidence(t, args, append(slices.Clone(command), selectsLeaf, "."))
+			records[0].Args = append(slices.Clone(command), tc.selector, ".")
 			rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
 			wantOutcomes(t, rows, tc.verdict, tc.status, "UNKNOWN", "absent-mapping")
-			if tc.name == "selected" {
-				want := []any{
-					map[string]any{"test": "TestGate", "verdict": "SKIP", "file": files[0], "line": float64(4)},
-					map[string]any{"test": leaf, "verdict": "PASS", "file": files[1], "line": float64(5)},
+			if tc.name == "selected-missing-after-parent-pass" {
+				wantCurrentOmission(t, rows[0], leaf, files)
+			}
+			if tc.terminal == "skip" && tc.verdict == "UNKNOWN" {
+				want := []any{map[string]any{"test": "TestGate", "verdict": "SKIP", "file": files[0], "line": float64(4)}}
+				if tc.lone {
+					if rows[0]["observed_current_verdict"] != "SKIP" {
+						t.Fatalf("receipt lost the observed ancestor skip: %v", rows[0])
+					}
+				} else {
+					want = append(want, map[string]any{"test": leaf, "verdict": "PASS", "file": files[1], "line": float64(5)})
 				}
 				if !reflect.DeepEqual(rows[0]["observed_current_terminals"], want) {
-					t.Fatalf("receipt did not identify the conflicting terminals: %v", rows[0])
+					t.Fatalf("receipt did not identify the observed terminals: %v", rows[0])
 				}
 			}
 		})
@@ -1129,13 +1158,14 @@ func TestReceiptDistinguishesSelectedMissingFromExcludedNativeChild(t *testing.T
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
-		name, selector, verdict, status string
+		name, fixture, fullSelector, otherSelector, verdict, status string
 	}{
-		{"excluded", "^TestSuccessor$/^group$/^two$", "PASS", "passed"},
-		{"selected-missing", "^TestSuccessor$/^group$/^(one|two)$", "UNKNOWN", "ambiguous-observation"},
+		{"excluded", "excluded", "^TestSuccessor$", "^TestSuccessor$/^group$/^two$", "PASS", "passed"},
+		{"selected-missing", "selected-missing", "^TestSuccessor$", "^TestSuccessor$/^group$/^(one|two)$", "UNKNOWN", "ambiguous-observation"},
+		{"selected-missing-from-broad-run", "selected-missing", "^TestSuccessor$/^group$/^(one|two)$", "^TestSuccessor$", "UNKNOWN", "ambiguous-observation"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			other, err := os.ReadFile("testdata/renamed-" + tc.name + ".jsonl")
+			other, err := os.ReadFile("testdata/renamed-" + tc.fixture + ".jsonl")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1154,25 +1184,37 @@ func TestReceiptDistinguishesSelectedMissingFromExcludedNativeChild(t *testing.T
 			args = append(args, "--replacement-evidence", approval, "--baseline-revision", testBaselineRevision)
 			nativeGo := []string{"go", "test", "-mod=readonly", "-p=1", "-parallel=1", "-tags=testhooks",
 				"-count=1", "-json", "-timeout=20m", "-run"}
-			args, records := fixtureRunEvidence(t, args, append(slices.Clone(nativeGo), "^TestSuccessor$", "."))
-			records[1].Args = append(slices.Clone(nativeGo), tc.selector, ".")
+			args, records := fixtureRunEvidence(t, args, append(slices.Clone(nativeGo), tc.fullSelector, "."))
+			records[1].Args = append(slices.Clone(nativeGo), tc.otherSelector, ".")
 			rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
 			wantOutcomes(t, rows, tc.verdict, tc.status, "UNKNOWN", "absent-mapping")
-			if tc.verdict == "UNKNOWN" && !reflect.DeepEqual(rows[0]["missing_current_tests"], []any{missing}) {
-				t.Fatalf("receipt does not identify the absent selected test %s: %v", missing, rows[0])
+			if tc.verdict == "UNKNOWN" {
+				wantCurrentOmission(t, rows[0], missing, files)
 			}
 		})
 	}
 }
 
 func TestReceiptUsesCompleteRunBesideAFilteredUnchangedRoot(t *testing.T) {
-	partial := packageLog(newPackage, "pass", eventLine("run", newPackage, failedCase)+
-		caseLog(newPackage, failedCase+"/one", "pass")+eventLine("pass", newPackage, failedCase))
-	args, _ := comparisonArgs(t, defaultMap(), passingCandidate(), partial)
+	one := caseLog(newPackage, failedCase+"/one", "pass")
+	old := caseLog(newPackage, failedCase+"/old", "pass")
+	start := eventLine("run", newPackage, failedCase)
+	end := eventLine("pass", newPackage, failedCase)
+	complete := packageLog(newPackage, "pass", start+one+old+end+caseLog(newPackage, skippedCase, "pass"))
+	partial := packageLog(newPackage, "pass", start+one+end)
+	args, files := comparisonArgs(t, defaultMap(), complete, partial)
 	args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "./..."})
-	records[1].Args = []string{"go", "test", "-json", "-count=1", "-run", "^TestRecordsResult$/^one$", "./..."}
-	rows, _ := invokeRaw(t, 0, withRunEvidence(t, args, records)...)
-	wantOutcomes(t, rows, "PASS", "passed", "PASS", "passed")
+	t.Run("excluded", func(t *testing.T) {
+		records[1].Args = []string{"go", "test", "-json", "-count=1", "-run", "^TestRecordsResult$/^one$", "./..."}
+		rows, _ := invokeRaw(t, 0, withRunEvidence(t, args, records)...)
+		wantOutcomes(t, rows, "PASS", "passed", "PASS", "passed")
+	})
+	t.Run("selected-missing", func(t *testing.T) {
+		records[1].Args = []string{"go", "test", "-json", "-count=1", "-run", "^TestRecordsResult$/^(one|old)$", "./..."}
+		rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+		wantOutcomes(t, rows, "UNKNOWN", "ambiguous-observation", "PASS", "passed")
+		wantCurrentOmission(t, rows[0], failedCase+"/old", files)
+	})
 }
 
 func TestReceiptUsesCompleteRunBesideAFilteredHistoricalChild(t *testing.T) {
@@ -1198,9 +1240,17 @@ func TestReceiptUsesCompleteRunBesideAFilteredHistoricalChild(t *testing.T) {
 	}]`)
 	args = append(args, "--replacement-evidence", approval, "--baseline-revision", testBaselineRevision)
 	args, records := fixtureRunEvidence(t, args, []string{"go", "test", "-json", "-count=1", "./..."})
-	records[1].Args = []string{"go", "test", "-json", "-count=1", "-run", "^TestSuccessor$/^one$", "./..."}
-	rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
-	wantOutcomes(t, rows, "PASS", "passed", "UNKNOWN", "missing-observation")
+	t.Run("excluded", func(t *testing.T) {
+		records[1].Args = []string{"go", "test", "-json", "-count=1", "-run", "^TestSuccessor$/^one$", "./..."}
+		rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+		wantOutcomes(t, rows, "PASS", "passed", "UNKNOWN", "missing-observation")
+	})
+	t.Run("selected-missing", func(t *testing.T) {
+		records[1].Args = []string{"go", "test", "-json", "-count=1", "-run", "^TestSuccessor$/^(one|old)$", "./..."}
+		rows, _ := invokeRaw(t, 2, withRunEvidence(t, args, records)...)
+		wantOutcomes(t, rows, "UNKNOWN", "ambiguous-observation", "UNKNOWN", "missing-observation")
+		wantCurrentOmission(t, rows[0], successor+"/old", files)
+	})
 }
 
 func TestReceiptRejectsUnauthenticatedBytesBeforeDecodingArchive(t *testing.T) {
