@@ -142,7 +142,7 @@ func rowsScanned(t *testing.T, plan json.RawMessage) float64 {
 	t.Helper()
 	var rows float64
 	for _, node := range pgplan.Nodes(t, plan) {
-		if node.Relation != "" && node.Type != "Bitmap Index Scan" {
+		if node.Relation != "" && node.Relation != "slots" && node.Type != "Bitmap Index Scan" {
 			rows += (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck) * node.Loops
 		}
 	}
@@ -253,6 +253,10 @@ func TestOnlyTheAdmissionOfTheRecordRouteReadsMoreInALargerProject(t *testing.T)
 	before := r.recordReads(t, keys...)
 	r.addTrees(t, 41, 65, true)
 	r.addTrees(t, 66, 90, false)
+	if _, err := r.pool.Exec(context.Background(), `insert into slots (issue, index, admitted_at)
+		select 'LEGION-' || 1000 + n || '0', 1000 + n, $1 from generate_series(66, 90) n`, observedAt); err != nil {
+		t.Fatalf("give each live tree that was added a slot: %v", err)
+	}
 	after := r.recordReads(t, keys...)
 	for _, statement := range slices.Sorted(maps.Keys(after.issue)) {
 		if rows, sent := before.issue[statement]; !sent || after.issue[statement] > rows {

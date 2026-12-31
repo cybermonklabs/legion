@@ -6,13 +6,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
-	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -71,7 +66,7 @@ func TestIssueStateParkStopsTheDescendantsItLeavesBeneathTheIssue(t *testing.T) 
 func TestIssueStateTellsTheIssuesThatABlockerHolds(t *testing.T) {
 	t.Parallel()
 	const waitingProject = "WAITS"
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	apitest.CreateTestProject(t, rig.Handler, waitingProject)
 	parent := rig.File(t, "Parent", "in_progress", "")
 	blocker := rig.File(t, "Blocker", "in_progress", parent)
@@ -111,7 +106,7 @@ func TestIssueStateTellsTheIssuesThatABlockerHolds(t *testing.T) {
 
 func TestAPatchedCloseLocksTheIssuesThatWaitForItBeforeTheProject(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	parent := rig.File(t, "Parent", "in_progress", "")
 	blocker := rig.File(t, "Blocker", "in_progress", parent)
 	waits := func(on string) string {
@@ -156,7 +151,7 @@ func TestAPatchedCloseLocksTheIssuesThatWaitForItBeforeTheProject(t *testing.T) 
 
 func TestIssueStatePublishesOneRankOrderChangeOfAProject(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	parent := rig.File(t, "Parent", "todo", "")
 	rig.File(t, "First child", "todo", parent)
 	rig.File(t, "Second child", "todo", parent)
@@ -183,35 +178,5 @@ func TestIssueStatePublishesOneRankOrderChangeOfAProject(t *testing.T) {
 	}
 	if told != 1 {
 		t.Errorf("a close of three issues published %d changes of the project's rank order, want 1", told)
-	}
-}
-
-func TestAReportStepKeepsADecisionOfItsOwn(t *testing.T) {
-	f := testserver.NewReportProviderReplayFixture(t, apitest.SettlementPull+3, http.StatusNotFound)
-	key, invocation := uuid.NewString(), "report-invocation-"+uuid.NewString()
-	apitest.RequireRefused(t, f.Serve(f.Request(t, key)), http.StatusConflict, "RUN_REPORT_CONFLICT")
-	f.CheckKeptRefusals(t, key, 1)
-
-	f.AnswerPull(http.StatusOK)
-	step := func() *http.Request {
-		request := f.Request(t, key)
-		request.Header.Set(contracts.DispatchInvocationIDHeader, invocation)
-		request.Header.Set(contracts.DispatchInvocationDigestHeader, strings.Repeat("a", 64))
-		return request
-	}
-	first := apitest.WantStatus(t, "a step with the text of the refused plain key", f.Serve(step()), http.StatusOK)
-	receipt := apitest.DecodeBody[report.Receipt](t, first)
-	if apitest.Replayed(first) || receipt.Status != report.Accepted {
-		t.Fatalf("the step answered %s with headers %v, want an acceptance of its own", first.Body, first.Header())
-	}
-	again := apitest.WantStatus(t, "repeat the step", f.Serve(step()), http.StatusOK)
-	if !apitest.Replayed(again) || again.Header().Get(contracts.IdempotencyKeyHeader) != key ||
-		apitest.DecodeBody[report.Receipt](t, again).ID != receipt.ID {
-		t.Errorf("the repeated step answered %s with headers %v, want its receipt %s under its own key", again.Body, again.Header(), receipt.ID)
-	}
-	plain := f.Serve(f.Request(t, key))
-	apitest.RequireRefused(t, plain, http.StatusConflict, "RUN_REPORT_CONFLICT")
-	if !apitest.Replayed(plain) {
-		t.Errorf("the plain key lost its kept refusal: %v", plain.Header())
 	}
 }

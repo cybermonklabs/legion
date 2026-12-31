@@ -17,3 +17,5 @@ type revisionsTestHooks struct{}
 func (*revisionsTestHooks) beforeAttach() {}
 
 func (*revisionsTestHooks) beforeWatch(uint64) {}
+
+func (*revisionsTestHooks) afterWatch(error) {}
