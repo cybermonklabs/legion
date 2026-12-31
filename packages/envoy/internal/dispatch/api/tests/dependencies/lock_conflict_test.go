@@ -542,6 +542,7 @@ func TestMetricsNameTheTreeLocksAndTheRepeatedRounds(t *testing.T) {
 		since := time.Now()
 		testwait.Eventually(t, what+" to last as long as the series must show", func() bool { return time.Since(since) >= 2*held })
 	}
+	time.Sleep(400 * time.Millisecond)
 	waiting := start(t, rig.Handler, patching("v2", "issue", map[string]any{"repo": "acme/widgets"})(roles), holdsItsTrees())
 	waiting.waitsBehind(t, rig.Database, holder)
 	lasts("the wait")

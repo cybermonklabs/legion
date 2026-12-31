@@ -217,7 +217,7 @@ func runRound(ctx context.Context, tx pgx.Tx, write Write, wanted needs) (*Trees
 		if undone := savepoint.Rollback(ctx); err == nil {
 			err = undone
 		}
-		return trees, missed, err
+		return nil, missed, err
 	}
 	return trees, missed, savepoint.Commit(ctx)
 }
