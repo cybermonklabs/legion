@@ -26,15 +26,17 @@ type ArtifactCreatedEventPayload struct {
 }
 
 // ArtifactVersionEventPayload is the payload of artifact.version: the version a write added to a
-// document or file, the diff from the named version before it, absent where the writer made none, and
-// what the write moved in the reference graph. NoArtifactID and NoVersionNumber mark a payload read
-// from a stored one in which that member is absent or null.
+// document or file, the version's body, absent where the writer stored none, the diff from the named
+// version before it, absent where the writer made none, and what the write moved in the reference
+// graph. NoArtifactID and NoVersionNumber mark a payload read from a stored one in which that member
+// is absent or null.
 type ArtifactVersionEventPayload struct {
 	ArtifactID      string  `json:"artifact_id"`
 	NoArtifactID    bool    `json:"-"`
 	Name            string  `json:"name"`
 	Version         Version `json:"version"`
 	NoVersionNumber bool    `json:"-"`
+	Body            *string `json:"body,omitempty"`
 	Diff            *string `json:"diff,omitempty"`
 	ReferenceChangesPayload
 }

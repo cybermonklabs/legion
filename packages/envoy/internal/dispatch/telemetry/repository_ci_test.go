@@ -15,6 +15,7 @@ import (
 )
 
 const repositoryCIVersion = 20261222110830
+const ciViewsPlanMigration = "20261231013000_ci_views_plan.up.sql"
 
 const repositoryCIFixture = `INSERT INTO events.ci_runs (repository, run_id, run_attempt, action, action_rank, status, conclusion, name, path, event, head_branch, head_sha, pull_requests, created_at, run_started_at, updated_at, delivery_id, received_at, written_at) VALUES
 ('acme/widgets', 100, 1, 'completed', 3, 'completed', 'success', 'CI', '.github/workflows/ci.yml', 'pull_request', 'work', 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', [7], '2026-12-10 10:00:00', '2026-12-10 10:00:05', '2026-12-10 10:26:05', 'r100', '2026-12-10 10:26:05', now64(3)),
@@ -146,12 +147,17 @@ func repositoryCIViewStatement(t *testing.T, migration, view string) string {
 
 func replaceRepositoryCIView(t *testing.T, store *telemetrytest.Store, view, old, new string) {
 	t.Helper()
-	original := repositoryCIViewStatement(t, fmt.Sprintf("%d_repository_ci.up.sql", repositoryCIVersion), view)
+	migration := fmt.Sprintf("%d_repository_ci.up.sql", repositoryCIVersion)
+	switch view {
+	case "repository_ci_heads", "repository_ci_double_runs", "repository_ci_r5_counts":
+		migration = ciViewsPlanMigration
+	}
+	original := repositoryCIViewStatement(t, migration, view)
 	if !strings.Contains(original, old) {
 		t.Fatalf("control: events.%s's statement does not hold %q", view, old)
 	}
 	schema := store.Client(telemetrytest.Schema)
-	if err := schema.Exec(t.Context(), strings.Replace(original, old, new, 1)); err != nil {
+	if err := schema.Exec(t.Context(), strings.ReplaceAll(original, old, new)); err != nil {
 		t.Fatalf("control: make events.%s with %q in place of %q: %v", view, new, old, err)
 	}
 	t.Cleanup(func() {
@@ -358,7 +364,7 @@ func repositoryCIHeads(t *testing.T, store *telemetrytest.Store) {
 	} else {
 		t.Log("control: with the delivery received last deciding the trigger, head 5555's push run reads edit-triggered and the head drops out")
 	}
-	replaceRepositoryCIView(t, store, "repository_ci_heads", "SELECT min(created_at) FROM events.ci_runs", "SELECT max(created_at) FROM events.ci_runs")
+	replaceRepositoryCIView(t, store, "repository_ci_heads", "(min(created_at), max(created_at))", "(max(created_at), max(created_at))")
 	if got, want := query(fmt.Sprintf(later, "2026-12-12 00:00:00", "2026-12-13 00:00:00")), "2026-12-12 09:00:01.000\t599\t1"; got != want {
 		t.Errorf("control: with a head's history read from its latest run, the query of 2026-12-12 reads %q, want %q", got, want)
 	} else {
@@ -410,9 +416,9 @@ func repositoryCIPrices(t *testing.T, store *telemetrytest.Store) {
 	if got := query(handRuns); got != "2" {
 		t.Errorf("runs by hand of a pull-request workflow in 2026-12-12 to 2026-12-19: %s, want 2, Check's among them", got)
 	}
-	replaceRepositoryCIView(t, store, "repository_ci_r5_counts",
-		"r.path IN (\n        SELECT path FROM events.ci_runs WHERE repository = lower({repository:String}) AND event IN ('pull_request', 'pull_request_target'))",
-		"r.path IN (SELECT path FROM runs WHERE kind = 'pull_request')")
+	const prWorkflows = "SELECT path FROM events.ci_runs WHERE repository = lower({repository:String}) AND event IN ('pull_request', 'pull_request_target')"
+	const windowPRWorkflows = "SELECT path FROM events.repository_ci_runs(repository = {repository:String}, since = {since:DateTime64(3, 'UTC')}, until = {until:DateTime64(3, 'UTC')}) WHERE kind = 'pull_request'"
+	replaceRepositoryCIView(t, store, "repository_ci_r5_counts", prWorkflows, windowPRWorkflows)
 	if got := query(handRuns); got != "1" {
 		t.Errorf("control: with a pull-request workflow read from the window's runs alone, the runs by hand are %s, want 1", got)
 	} else {

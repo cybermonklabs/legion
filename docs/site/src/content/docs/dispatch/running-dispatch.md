@@ -529,7 +529,9 @@ A server in the `api` role takes each queued run.
 For a run whose `line` is `do` or not set, it plans the change, waits for the person's approval, makes the approved changes and reverses them on request.
 A run whose `line` is `ask` or `file` gets one reply, which says that this service only makes changes.
 The server needs both the decision model below and the model group of [the command bar's card](#the-command-bars-card), which writes the titles of new issues.
-`GET /api/v1/going/capability` answers `can_change: true` when both are set; without either one, new runs stay queued.
+Without either one, new runs stay queued.
+`GET /api/v2/settings/text-model` answers `model_configured: true` when the model group is set.
+It says nothing of the decision model: a server that starts without a usable one logs a warning that the command bar decides nothing.
 One server works on at most four runs at a time and three minutes on each, and a server that stops leaves its runs for another to finish.
 
 For typed worker decisions, set `DISPATCH_DECISION_MODEL` to a measured System One model, `DISPATCH_DECISION_MODEL_ENDPOINT` to its HTTPS base URL, and `DISPATCH_DECISION_MODEL_TOKEN_FILE` to the file mounted for Dispatch.
@@ -624,8 +626,12 @@ subscription, the server stays ready for the life of its process, whatever the s
 later. Until then, a refusal makes the server not ready, also after its connection ends, and
 `missing` names `outbox_inbox`. With no refusal, a subscription sent and not yet confirmed is not
 ready, and one not yet sent, as while NATS is down, is ready. While the inbox is refused, the outbox sends nothing. After a refusal, the outbox's
-connection reconnects by itself once the grant admits the inbox, and the outbox sends again once
-the subscription is confirmed after that reconnect.
+connection asks for the inbox again every 2 seconds, and reconnects by itself once the grant admits
+it. It also reconnects about every 30 seconds while the refusal lasts, because a connection that
+signed in through the secrets broker keeps the rights of that sign-in: an inbox that the broker
+grants later is admitted at the next reconnect, so after up to about 30 seconds. The outbox sends
+again once the subscription is confirmed after a reconnect. Each reconnect that is refused again
+writes the `ERROR` line below again.
 
 So a release whose grant lacks the inbox never becomes ready, while a grant withdrawn from running
 servers stops their outboxes and leaves them serving: their events wait in Postgres.
@@ -744,15 +750,25 @@ Each entry is `{"state": …, "at": …, "cause": …}`:
 - `at` is when the newest attempt was recorded, as its pass ended, by the database's clock, in
   RFC 3339 UTC. It is `null` unless the state is `succeeded` or `failed`. Judge by it how old the
   attempt is, rather than treating a stored success as a check made now.
-- `cause` is the text of the first failure of that attempt, at most 1,024 bytes. A longer text is
-  cut, and ends with `… (cut from <n> bytes)`. It is `null` unless the state is `failed`.
+- `cause` is one fixed sentence for the kind of the attempt's first failure. It is `null` unless the
+  state is `failed`. The kinds are:
+  - `not_found`: GitHub did not find what the read asked for.
+  - `refused`: GitHub refused a request, or the App lacks the access that the read needs.
+  - `rate_limited`: a GitHub rate limit stopped the read.
+  - `no_answer`: GitHub gave no usable answer: none, one of a server error, or one cut short or too
+    large.
+  - `database`: Dispatch's database refused a statement of the read, or was out of reach.
+  - Any other failure says only that the read failed, as does one that a server of an earlier release
+    recorded.
 
 `github` never decides `ok` or the status: a server serves everything but these reads while GitHub fails.
 Each `worker` process with a GitHub App configured keeps a copy of the record of attempts in memory (`githubreads.Copy`), reads it again each time any server records an attempt, and answers from that copy, so `github` sends the database nothing and waits on nothing.
 
-A cause can name a repository, because a GitHub error carries the address it asked. `/healthz`
-needs no credential, so whoever reaches the server's HTTP port can read the cause. Serve Dispatch
-on a private network.
+`/healthz` never gives the words of the failure, because they can name an issue, a branch or a file
+of a private project, and it needs no credential. The server that made the read logs them, in the
+line `dispatch: a GitHub read failed`. Its `read` is the entry's name, its `kind` is one of the words
+above, or empty for any other failure, and its `cause` is the text, at most 1,024 bytes. A longer
+text is cut, and ends with `… (cut from <n> bytes)`.
 
 A failed write of the record logs at ERROR and leaves the preceding attempt in `github`.
 
@@ -821,7 +837,7 @@ The second kind is a part of its read that a loop gives up:
 A database error that ends a step can count too. The architecture import's refusal of a
 source's files for their size does not: a note too large, or more notes or bytes than a source may hold
 (`notes.CheckSize`, `notes.CheckSet`), which the source's own error records instead. The cause is
-the first error that the attempt recorded.
+of the first error that the attempt recorded.
 
 These answers are not failures. The loop takes each one as data and goes on, so the attempt stays
 `succeeded`:
@@ -877,7 +893,6 @@ Its buckets run from 1 ms to 50 ms, each at most 1.25 times the one below, and a
 Before you roll the image back on a stream that allows fast batches, set it to `1` on each running server that runs the `worker` role, and wait until `/healthz` reports `outbox_one_at_a_time` `true` on each, so that no fast batch goes while two builds take turns at the outbox.
 A stopped run's rest goes again at once, one publish at a time.
 So does every event that may have been sent before, which is each one numbered no higher than the last event the server read once it had taken the publisher hold and each one it sent and has not marked published: on a stream with more than one copy a fast batch counts as stored a message the stream has not committed yet, where a single publish answers that it is still in process and the outbox backs it off.
-So does a copy for one session on Dispatch's own form of its subject (`DISPATCH_SESSION_COPY_FORM=on`): it carries the message id of the agent subject, which a fast batch cannot give it.
 In a run that went unanswered on a live connection, the first event the stream did not confirm backs off with one attempt counted, and the events behind it wait for it.
 Only a lost connection or a stopped pass releases a run's unconfirmed events to go again on the next scan with no attempt counted.
 After a take of the publisher hold, the events up to that last one go one publish at a time, and higher-numbered events go in runs again.
@@ -942,6 +957,25 @@ log, which names the caller.
 `envoy_dispatch_search_degraded_total` counts each search answer that carries a `degraded` mark once.
 Its labels `reason` and `cause` are the `degraded` and `degraded_cause` of the search's [record](/legion/dispatch/server/search/#search-records), and `cause` is empty where the reason has none.
 A search that its caller gave up during the embedding has no answer, so it is not counted.
+
+`dispatch_delivery_start_past_end_total` counts take-over attempts that moved a delivery durable's
+start back to the stream's first retained message because the stream lost messages the durable was
+handed. The labels are the durable's `name` and `moved_to="first"`. Each takeover attempt reads the
+stream's bounds once. When the planned start lies past the stream's end, the takeover moves it only
+after it knows the stream lost those messages: at once for a stream kept in one copy, and for a
+stream kept in more copies only when a later read shows a message stored after the first answer.
+Until then it changes nothing and asks again (INFRA-7368). The start can come from the saved start
+of a missing durable or from an existing durable's acknowledgement floor. The ERROR log gives the
+original start in `start_seq` and the new start in `created_at`. An attempt whose create fails and
+is retried counts again.
+
+`dispatch_delivery_ack_floor_age_seconds` gives the age in seconds of the first retained message
+after the held durable's acknowledgement floor under its filters. The process measures the age
+from the stream's stored time at each hold check. The gauge reports zero if no message waits and
+resets to zero when the process releases the hold. A check that cannot read the durable or the
+message, or finds it delivering to another subscription, drops the series until a check succeeds.
+The durable and the message are read separately, so an acknowledgement or purge between the two
+reads can move the sample to a later message.
 
 Three series count this server's calls to GitHub, from every part of Dispatch but the
 account link (`githuboauth`) and the start's probe of the broker's profiles, the calls signed with the App's own credential included.
@@ -1020,6 +1054,12 @@ Four series show how writes wait for their turn on an issue, a document or a pro
 No request has a limit, in time or in number, but the write of an approved Going row, so `full` stays at 0 and `expired` counts such rows alone.
 `envoy_dispatch_owner_turn_held_seconds` is a histogram of the time that a write kept its turn, and `envoy_dispatch_owner_turn_longest_wait_seconds` is the longest wait since the server started.
 `envoy_dispatch_owner_turn_places_in_use`, which has no label, is how many writes of this server stand at a lock that another process holds, each with a connection: at most eight, or, in a pool of two to eight connections, one less than the pool has.
+
+Four series count the steps that the server starts by itself, such as the fan-out of a deploy, labelled `step`.
+`envoy_dispatch_background_holds_passed_total` counts each step that kept its locks for longer than 5 s, and `envoy_dispatch_background_holds_ended_total` each that was stopped because it kept them for as long as it may; a stopped step stores nothing, and its loop tries again.
+`envoy_dispatch_background_holds_ended_again_total` counts the third such stop in a row for one item, such as an issue, a pull request or an event, and each one after it: that step gets nothing done, so read the server's log for its name.
+The steps `deploy-fan-out` and `stored-attribution` work on a batch, so all their stops count as those of one item.
+`envoy_dispatch_background_long_waits_total` counts the third time in a row that a step began again because it did not get its locks, and each time after it.
 
 `envoy_dispatch_csp_reports_total` counts each Content-Security-Policy report that `POST /api/csp-reports` took, labelled `directive`, the directive the report names, or `other` for a name the CSP standard does not have, so that a caller, who needs no credential, adds no label of its own, and `format`, `csp-report` or `reports+json`, the form the browser sent it in.
 `envoy_dispatch_csp_reports_refused_total` counts each request the route refused, labelled `reason`: `too_large` for a body over 64 KiB or of more than 100 reports, `not_a_report`, `content_type`, and `rate` past the route's limit of 10 reports a second with a burst of 100, for each server process.
@@ -1405,10 +1445,8 @@ and for its entry in the list of running servers,
 which it renews at the [registry heartbeat interval](/legion/dispatch/reference/limits/).
 It also holds [listener connections](/legion/dispatch/reference/limits/) open while it runs.
 The [connections that wait on Postgres notifications](/legion/dispatch/reference/limits/) are for the live socket's event-feed relay, publishing notifications,
-and one that the server shares for everything else, its document sessions and the waking of its background work when the rows that work reads change included.
-A separate connection sends the cursors of the server's document sessions, and its answers when a server of the version before asks about a document.
-It opens the first time the server has one to send.
-A document edit's own notification goes out in the transaction that writes the edit, and needs no connection of its own.
+and one that the server shares for everything else, including the waking of background work when its rows change and awareness during a room bus outage.
+While its NATS connection for open documents is down, or while it answers another server's marked outage, a server sends cursors and presence through Postgres, one message at a time through its shared pool.
 Each server, whatever its roles, also holds a NATS connection for open documents, beside its main one.
 A server opens only the pools and listeners of its roles, at the sizes its pool-size settings give; [Roles](#roles), below, gives each role set's connections at the default sizes.
 The [connection budgets for one server and for two servers](/legion/dispatch/reference/limits/) show why two servers at their ceiling exceed the default Postgres limit of 100.
@@ -1434,7 +1472,8 @@ What a reader sees while two servers are serving:
   When the publisher stops, is killed or loses its connection to NATS, another worker takes over within ten seconds; the health check's `outbox_publisher` says which worker publishes.
 
 - Two people on one document see each other's typing, cursors and presence, whichever server each one is on.
-  The servers tell each other over NATS and through Postgres, so this works while the message bus is down.
+  The servers tell each other over NATS.
+  While a server has no NATS connection, cursors and presence cross through Postgres, and each server reads the others' edits from the stored text, within 15 seconds.
   A read never returns text older than what is stored.
 
 - When another server owns the document, an agent's edit is also checked against what people on that server have typed and it has not stored yet.
@@ -1464,9 +1503,10 @@ What a reader sees while two servers are serving:
   took later than that, and the session reconnects read-only.
 - When a server's listener connection to the database drops, the server reconnects. Its first
   wait is 1 second, plus up to half again. Each next wait doubles, up to 30 seconds plus up to half
-  again, so one wait can last 45 seconds. Until it reconnects, the editors open on that server do
-  not receive the other servers' edits and cursors. They catch up when the connection is back. In
-  that time a read through the API still returns the stored text. Nothing anyone writes is lost
+  again, so one wait can last 45 seconds.
+  Edits and cursors that cross over NATS keep arriving in that time.
+  The editors open on that server do not receive the cursors of a server that has lost NATS until the connection is back.
+  Nothing anyone writes is lost
   unless Dispatch refuses it, as for a document whose issue closed more than 2 seconds before (above) or whose
   project the writer can no longer reach.
 
@@ -1579,13 +1619,12 @@ A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run w
 | HNSW freeze work connection | `worker` | 1 | — | — | `dispatch-hnsw-freeze`, with no prefix |
 | Background index builds | `worker` | 6 | — | — | `dispatch-background-builds`; the owed index build's session sets `dispatch-index-build`, with no prefix |
 | Shared listener hub | Every role | 1 | — | — | `dispatch-listener <process id>`, with no prefix |
-| Room-sync sender | Every role | 1 | — | — | `dispatch-sender <process id>`, with no prefix |
 | Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
 
 The shared pool starts with the `application_name` that `DATABASE_URL` gives.
 Each other pool, and the event relay, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
-The room-sync listener and sender always use `dispatch-listener <process id>` and `dispatch-sender <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
+The shared listener hub always uses `dispatch-listener <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
 
 Each of these names then ends with a space and the `process` ID that `dispatch: roles` logs, so `right(application_name, 36)` in `pg_stat_activity` names the process of a session.
 A shared pool with no configured name shows the ID alone.
@@ -1609,10 +1648,10 @@ A statement still at work at the last look can keep its locks until it ends, and
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
-| `api` or `api,rooms` | 78 | 0 |
-| `rooms` | 71 | 0 |
-| `worker` or `rooms,worker` | 141 | 50 |
-| `api,worker` or `all` | 142 | 50 |
+| `api` or `api,rooms` | 77 | 0 |
+| `rooms` | 70 | 0 |
+| `worker` or `rooms,worker` | 140 | 50 |
+| `api,worker` or `all` | 141 | 50 |
 
 Every lease caller is of `worker`: among them are the key fill's, the anchor artifact spelling fill's, the keyword fill's and its hold renewal's, one for the search word counts' walk and the BM25 counts fill after it, one for the search coverage report, separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, four for the holds of the two take-over intakes and their renewals, and two each for the holds of the push sender, the embedding queue and the search upkeep, with their renewals.
 
@@ -1692,7 +1731,9 @@ Cancellation and errors close it without sending an unlock.
 The dial and cleanup each have a five-second bound.
 A running VACUUM has no statement deadline.
 
-Each qualifying heap gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration` and `verbose` with the raw heap VERBOSE summary.
+Each qualifying heap gets a `dispatch: HNSW freeze` line with `table`, `age_before`, `outcome` (`done`, `lock_not_taken` or `error`), `duration`, `lock_timeout` and `verbose` with the raw heap VERBOSE summary.
+`lock_timeout` is the value the pass's own session reported for its `lock_timeout` when it set it for the VACUUM (`set_config`'s own result), in the server's own rendering: `30s` in a deployment.
+It is empty only where the pass failed before or at the statement that sets that timeout.
 A completed line also has `age_after`, the actual catalog `relfrozenxid`, `cutoff`, `cutoff_age` and `index_scans`.
 `reported_new_relfrozenxid` is present only when PostgreSQL reports a new value.
 A successful unchanged freeze under an old snapshot can omit that report.
@@ -1708,8 +1749,9 @@ Below-threshold heaps get no run line.
 
 `DISPATCH_TEST_HNSW_FREEZE_THRESHOLD` sets a positive absolute int64 age.
 `DISPATCH_TEST_HNSW_FREEZE_INTERVAL` sets a positive interval no longer than one hour.
+`DISPATCH_TEST_HNSW_FREEZE_LOCK_TIMEOUT` sets the VACUUM's `lock_timeout` in whole milliseconds, at most `30s`, in place of the 30 seconds above.
 Only `dispatchd-test`, the build with `-tags testhooks`, takes them; the production build refuses each by name.
-Neither belongs in a deployment.
+None belongs in a deployment.
 The scenario and seed proof driver independently requires a loopback PostgreSQL address.
 The actual-server proofs and their controls are documented in the [scenario proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-scenarios.md) and the [seed proof guide](https://github.com/cybermonklabs/legion/blob/main/scripts/e2e/docs/hnsw-freeze-seed.md).
 
@@ -2020,8 +2062,9 @@ A row that differs is named on both sides, so one such row prints `differing=1` 
 A list mostly reports no error for such a row, so this command is what finds it. What a list does:
 
 - **A row that differs:** the list shows its old value, leaves the issue out (with `priority=`) or puts it in the wrong place. A wrong `repo_too_deep` makes the list answer an error.
-- **A row of `priority_members` that is missing:** the list of that priority (`GET /api/v1/issues?advances=<id>`) leaves the issue out.
-- **A row of `priority_members` whose issue is gone:** the list of its priority answers `500`, or, once it has written, ends its body early.
+- **A row of `priority_members` that is missing:** the list of that priority (`GET /api/v2/issues?advances=<id>`) leaves the issue out.
+- **A row of `priority_members` whose issue is gone:** the list of its priority under `/api/v1` answers `500`, or, once it has written, ends its body early.
+  The list under `/api/v2` shows the priority's other issues and no error.
 
 The command changes nothing and takes no lock that holds up a write.
 It reads both tables whole: about half a second at 30,000 issues, and 5 seconds at 163,710, where it also writes about 300 MB of temporary files on the database's disk.
@@ -2399,15 +2442,17 @@ autoscaler whose target is at zero.
 
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
-allows, and otherwise fix the new version forward. Do not roll Dispatch back past
-`legion-envoy-v65.6.0` (`14607803e07e`), the rollback floor: an earlier build can leave text without its vector
+allows, and otherwise fix the new version forward.
+Do not roll Dispatch back past `legion-envoy-v65.6.0` (`14607803e07e`), the rollback floor: an earlier build can leave text without its vector
 ([Running more than one process](/legion/dispatch/server/processes/#running-more-than-one-process)).
+A build without cybermonklabs/legion#16183 does not hear on the room bus that an issue closed or reopened, or that a document changed, and this version announces those changes nowhere else ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)).
 Do not deploy a release with cybermonklabs/legion#6846 where a build with #13801's admission regression serves.
 Where a release with #6846 serves, in production or on staging, do not deploy such a build, and do not roll back to one.
 These are the builds with source change `993265ea`, first released as `legion-envoy-v59.8.0` (`9c78591d`), and each untagged or otherwise composed build that behaves the same.
 Such a build stays excluded there until its own deployment release record links an independent check, at its actual source, that it finds each named issue before it locks it: a task write's path issue, a task take's `team_issue` and an issue update's `folded_into`.
 A missing or incomplete record allows no such build, also after the first repaired release.
 Where no release with #6846 serves, this rule forbids none of these builds.
+
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to
@@ -2427,8 +2472,8 @@ A tab opened before the deploy needs a reload: its event route is gone and it sh
 
 From that release on, every page write that could otherwise happen twice carries an `Idempotency-Key`.
 Dispatch keeps each key's answer for 24 hours, so a change tried again after a lost answer, a timeout or an outage is made once.
-`PUT`, `DELETE`, and the sign-out (`POST /auth/logout`) carry no key.
-The first two are already idempotent and sign-out cannot create content twice.
+A `PUT` or `DELETE` to `/api/v2` carries one where its route reads it, and one to `/api/v1` carries none.
+The sign-out (`POST /auth/logout`) carries no key, since it cannot create content twice.
 The `dispatch` command keys its `POST` and `PATCH` writes, except for raw `dispatch api` requests.
 The read-only `dispatch delivery-rank` and `dispatch next-issue` commands send unkeyed `POST`s.
 A page that has not heard back keeps trying and says so.

@@ -353,10 +353,8 @@ func (s *Server) readDuplicateCandidates(
 			err = nearCopyReadError{stage: stage, err: err}
 		}
 	}()
-	if s.BeforeDuplicateRead != nil {
-		if err := s.BeforeDuplicateRead(ctx); err != nil {
-			return nil, err
-		}
+	if err := s.Hooks.beforeDuplicateRead(ctx); err != nil {
+		return nil, err
 	}
 	if err := s.DrainSearchItemsBeforeSearch(ctx); err != nil {
 		return nil, err
@@ -365,7 +363,7 @@ func (s *Server) readDuplicateCandidates(
 	if err != nil {
 		return nil, err
 	}
-	tx, err := pool.BeginTx(ctx, relatedTermReadOptions)
+	tx, err := pool.Snapshot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin transaction: %w", err)
 	}

@@ -282,7 +282,7 @@ func TestConcurrentWriterResultsReadsShareCommitPullFetch(t *testing.T) {
 			})
 			followerQueued := make(chan struct{})
 			queued := sync.OnceFunc(func() { close(followerQueued) })
-			served.ResultsLearningWait = func(ctx context.Context, key string) {
+			served.Hooks.ResultsLearningWait = func(ctx context.Context, key string) {
 				if ctx.Value(raceReadKey{}) == raceB && key == issue.Key {
 					queued()
 				}

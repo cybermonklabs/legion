@@ -426,7 +426,7 @@ func miscTourSteps() []TourStep {
 				token := "a-tour-roster-token-" + uuid.NewString()
 				answer := apitest.ReadOnlyToken(caller.Jkt)
 				answer.Service, answer.Session = apitest.TourExclusionService, apitest.TourExclusionService
-				tour.BrokerTokens.Says(token, answer)
+				tour.BrokerSays(token, answer)
 				return TourRequest{Path: map[string]string{"key": apitest.TourExclusionProject}, As: TourCaller{Token: token, Broker: caller}}
 			},
 			Missing: []TourMissing{{Param: "key", Value: "NOROSTER", Code: apicode.ProjectNotFound}},
@@ -483,7 +483,7 @@ func CommandTourRun(ended bool) func(*testing.T) (*RouteTour, TourRequest) {
 
 func (tour *RouteTour) searchRecord(t *testing.T) (string, displaymodel.SearchResult) {
 	t.Helper()
-	tour.Issue(t)
+	tour.stepIssue(t)
 	response := apitest.DispatchRequest(t, tour.Handler, http.MethodGet, "/api/v2/search-results?q=toured+issue", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("search the toured issues: %d %s", response.Code, response.Body.String())

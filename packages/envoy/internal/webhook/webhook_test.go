@@ -57,6 +57,21 @@ func (m *mockPublisher) PublishStoredEachWithin(ctx context.Context, item contra
 	return 1, nil
 }
 
+func (m *mockPublisher) PublishStoredOnceWithin(ctx context.Context, item contracts.Envelope, _ string) (uint64, error) {
+	if err := m.PublishEachWithin(ctx, item, nil); err != nil {
+		return 0, err
+	}
+	return 1, nil
+}
+
+func (m *mockPublisher) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, key string, _ int64, published func(string, bool, bool, int)) (uint64, error) {
+	return m.PublishStoredEachWithin(ctx, item, "", key, published)
+}
+
+func (m *mockPublisher) CIStreamInfoWithin(context.Context, string) (bus.NotificationStreamState, error) {
+	return bus.NotificationStreamState{Epoch: 12345}, nil
+}
+
 type mockRecorder struct {
 	calls          []contracts.CIObservation
 	suiteCalls     []contracts.CIObservation

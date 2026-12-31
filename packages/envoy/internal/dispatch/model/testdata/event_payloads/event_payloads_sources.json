@@ -6,8 +6,8 @@
   "counts": {
     "event_types": 95,
     "production_recordings": 249,
-    "additional_recordings": 186,
-    "total_recordings": 435
+    "additional_recordings": 188,
+    "total_recordings": 437
   },
   "copied_recordings": [
     {
@@ -1801,6 +1801,28 @@
       ]
     },
     {
+      "file": "artifact.version-writer-body.json",
+      "event_type": "artifact.version",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/docs/service.go",
+      "source_symbol": "ArtifactVersionEventPayload",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/model.go",
+          "symbol": "Version"
+        },
+        {
+          "path": "packages/envoy/internal/dispatch/docs/settlement_version.go",
+          "symbol": "Service.commitVersion"
+        },
+        {
+          "path": "packages/envoy/internal/dispatch/docs/settlement_version.go",
+          "symbol": "Service.commitVersion"
+        }
+      ],
+      "notes": "A document version carries its markdown as body (INFRA-979); size is the body's byte length."
+    },
+    {
       "file": "ask.anchor_refreshed-writer-block.json",
       "event_type": "ask.anchor_refreshed",
       "construction": "manually_constructed_from_writer",
@@ -2527,6 +2549,7 @@
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/delivery/deploys.go",
       "source_symbol": "RecordProductionDeploys",
+      "notes": "The member current, whether the pair's current build is this row after the write, is the selection fact INFRA-9371 added after base_commit (model.DeployWrittenEventPayload). Every other member is as at base_commit.",
       "additional_sources": [
         {
           "path": "packages/envoy/internal/dispatch/delivery/deploys.go",
@@ -2544,6 +2567,7 @@
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/delivery/deploys.go",
       "source_symbol": "RecordDeploy",
+      "notes": "The member current, whether the pair's current build is this row after the write, is the selection fact INFRA-9371 added after base_commit (model.DeployWrittenEventPayload). Every other member is as at base_commit.",
       "additional_sources": [
         {
           "path": "packages/envoy/internal/dispatch/delivery/deploys.go",
@@ -2565,6 +2589,7 @@
       "construction": "manually_constructed_from_writer",
       "source_path": "packages/envoy/internal/dispatch/delivery/deploys.go",
       "source_symbol": "RecordDeploy",
+      "notes": "The member current, whether the pair's current build is this row after the write, is the selection fact INFRA-9371 added after base_commit (model.DeployWrittenEventPayload). Every other member is as at base_commit.",
       "additional_sources": [
         {
           "path": "packages/envoy/internal/dispatch/delivery/deploys.go",
@@ -3443,6 +3468,24 @@
       ]
     },
     {
+      "file": "result.recorded-writer-attempt.json",
+      "event_type": "result.recorded",
+      "construction": "manually_constructed_from_writer",
+      "source_path": "packages/envoy/internal/dispatch/api/issues/results.go",
+      "source_symbol": "Server.recordResultUnderOwnerLocks",
+      "additional_sources": [
+        {
+          "path": "packages/envoy/internal/dispatch/model/checks_model.go",
+          "symbol": "CheckResultEventPayload"
+        },
+        {
+          "path": "packages/envoy/internal/dispatch/api/issues/results.go",
+          "symbol": "checkResultAttempt"
+        }
+      ],
+      "notes": "A result recorded with request_id carries the attempt checkResultAttempt numbers; ran false comes with the verdict fail."
+    },
+    {
       "file": "result.retracted-writer.json",
       "event_type": "result.retracted",
       "construction": "manually_constructed_from_writer",
@@ -4020,6 +4063,7 @@
     {
       "event_type": "artifact.version",
       "files": [
+        "artifact.version-writer-body.json",
         "artifact.version-writer-file.json",
         "artifact.version-writer-no-authors.json",
         "artifact.version-writer-settlement.json",
@@ -4027,6 +4071,7 @@
       ],
       "payload_members": [
         "artifact_id",
+        "body",
         "diff",
         "name",
         "references_changed",
@@ -4965,6 +5010,7 @@
       "payload_members": [
         "commit",
         "config_fingerprint",
+        "current",
         "deployed_at",
         "generation",
         "id",
@@ -5698,15 +5744,19 @@
     {
       "event_type": "result.recorded",
       "files": [
+        "result.recorded-writer-attempt.json",
         "result.recorded-writer.json"
       ],
       "payload_members": [
+        "attempt_id",
         "check_artifact_id",
         "check_block_id",
         "check_issue",
         "check_version",
         "commit_sha",
         "issue",
+        "ran",
+        "request_id",
         "result_id",
         "role",
         "verdict",

@@ -480,6 +480,23 @@ func (l *ciParityListener) PublishStoredEachWithin(_ context.Context, item contr
 	return uint64(len(l.copies)), nil
 }
 
+func (l *ciParityListener) PublishStoredOnceWithin(_ context.Context, item contracts.Envelope, _ string) (uint64, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.copies = append(l.copies, item)
+	return uint64(len(l.copies)), nil
+}
+
+func (l *ciParityListener) PublishCICopyWithin(ctx context.Context, item contracts.Envelope, key string, _ int64, published func(string, bool, bool, int)) (uint64, error) {
+	return l.PublishStoredEachWithin(ctx, item, "", key, published)
+}
+
+func (l *ciParityListener) CIStreamInfoWithin(context.Context, string) (envoybustest.NotificationStreamState, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return envoybustest.NotificationStreamState{Epoch: 1, LastSeq: uint64(len(l.copies))}, nil
+}
+
 type ciParityDelivery struct {
 	event string
 	body  map[string]any

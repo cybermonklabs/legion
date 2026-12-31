@@ -527,6 +527,12 @@ func TestThePaneRoutesTakeOnlyAListedMachinesLiveToken(t *testing.T) {
 	k := thumbprintOf(t, newSigningKey(t))
 	live := ts.machineToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid")
 	expired := ts.audienceToken(t, ciphertest.DaemonExchangeAccount, "daemon-pod-uid", ciphertest.ExchangeAudience, -time.Minute)
+	spoilt := func(spoil func(map[string]any)) string {
+		claims := ts.podIssuer.Claims(ciphertest.DaemonExchangeAccount, ciphertest.ExchangeAudience)
+		claims["kubernetes.io"] = map[string]any{"pod": map[string]any{"uid": "daemon-pod-uid"}}
+		spoil(claims)
+		return ts.podIssuer.Mint(t, ts.podKey, claims)
+	}
 	for _, route := range []struct {
 		path string
 		body map[string]any
@@ -541,6 +547,10 @@ func TestThePaneRoutesTakeOnlyAListedMachinesLiveToken(t *testing.T) {
 			code, names  string
 		}{
 			{"an expired machine token", expired, true, http.StatusUnauthorized, "MACHINE_TOKEN_EXPIRED", ""},
+			{"a machine token with no exp", spoilt(func(claims map[string]any) { delete(claims, "exp") }), true, http.StatusUnauthorized, "MACHINE_TOKEN_INVALID", ""},
+			{"a machine token whose exp is null", spoilt(func(claims map[string]any) { claims["exp"] = nil }), true, http.StatusUnauthorized, "MACHINE_TOKEN_INVALID", ""},
+			{"a machine token whose exp is 0", spoilt(func(claims map[string]any) { claims["exp"] = 0 }), true, http.StatusUnauthorized, "MACHINE_TOKEN_INVALID", ""},
+			{"a machine token whose exp wraps round", spoilt(func(claims map[string]any) { claims["exp"] = 9223372000000000000 }), true, http.StatusUnauthorized, "MACHINE_TOKEN_INVALID", ""},
 			{"a bearer that is no token", "not-a-token", true, http.StatusUnauthorized, "MACHINE_TOKEN_INVALID", ""},
 			{"a live token with no X-Subject-Token-Type", live, false, http.StatusUnauthorized, "MACHINE_TOKEN_INVALID", ""},
 			{"a live token of an identity no entry lists", ts.machineToken(t, stranger, "stranger-pod-uid"), true, http.StatusForbidden, "MACHINE_REFUSED", stranger},

@@ -880,7 +880,7 @@ func TestAnInstallationWhoseRepositoriesCannotBeReadLeavesTheOthersChecked(t *te
 	if len(got) != 1 || got[0].read != githubreads.DeliveryReconcile || got[0].succeeded {
 		t.Fatalf("the pass recorded %+v, want one failed delivery reconcile attempt", got)
 	}
-	cause := got[0].cause
+	cause := got[0].failure.Cause
 	if !strings.Contains(cause, "the App installation on Frozen is suspended") || !strings.Contains(cause, "frozen/tools") {
 		t.Errorf("the cause was %q, want a suspended installation cause for Frozen and frozen/tools", cause)
 	}

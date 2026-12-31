@@ -11280,6 +11280,86 @@ describe("executeDispatchTool", () => {
     );
   });
 
+  test("dispatch_results says a check compared nothing because Dispatch holds no GitHub reader", async () => {
+    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+      const target = new URL(String(url));
+      if (target.pathname === "/api/v1/issues/DSP-42/results") {
+        return response({
+          issue: "DSP-42",
+          verification_artifact_id: "artifact-9",
+          checks: [
+            {
+              ...threeResults.checks[0],
+              block_id: "k1",
+              when: "before_merge",
+              text: "Run the scratch branch and see it pass.",
+              compared_with: [],
+              compared_nothing: "no_github_reader",
+              pass_stands: { answer: "unknown" },
+              results: [],
+            },
+            {
+              ...threeResults.checks[0],
+              block_id: "k2",
+              ref: "dispatch://DSP-42/artifact/verification-md#b-k2",
+              pass_stands: { answer: "unknown" },
+              results: [
+                {
+                  ...threeResults.checks[0].results[0],
+                  check_block_id: "k2",
+                  commit_stands: {
+                    answer: "unknown",
+                    reason: "no_github_reader",
+                    repo: "acme/tools",
+                  },
+                },
+              ],
+            },
+            {
+              ...threeResults.checks[0],
+              block_id: "k3",
+              ref: "dispatch://DSP-42/artifact/verification-md#b-k3",
+              when: "default_branch",
+              text: "Read the default branch and see it pass.",
+              compared_with: [],
+              compared_nothing: "no_github_reader",
+              pass_stands: { answer: "unknown", reason: "read_failed" },
+              results: [],
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected request: ${target.pathname}`);
+    };
+
+    const read = await executeDispatchTool({
+      tool: "dispatch_results",
+      args: { issue: "DSP-42" },
+      cwd: "/workspace",
+      host: "omp",
+      config,
+      env: {},
+      exec: repoExec("owner/repo"),
+      fetchImpl: fetchImpl as typeof fetch,
+    });
+
+    expect(read.text).toContain(
+      [
+        "Checks of DSP-42:",
+        "",
+        "- k1 (before_merge). Compared with nothing: Dispatch has no GitHub reader configured, so it read no repository. A pass stands: not known.",
+        "  The check's words: Run the scratch branch and see it pass.",
+        "  No result is recorded for this check.",
+      ].join("\n")
+    );
+    expect(read.text).toContain(
+      "Where that commit stands is not known: Dispatch has no GitHub reader configured, so it could not read acme/tools."
+    );
+    expect(read.text).toContain(
+      "- k3 (default_branch). Compared with nothing: Dispatch has no GitHub reader configured, so it read no repository. A pass stands: not known, as Dispatch has no GitHub reader configured."
+    );
+  });
+
   test("dispatch_results prints a check CI proves as one line, whether a pass stands and its pull request line", async () => {
     const recorded = threeResults.checks[0];
     const derived = {
@@ -11678,14 +11758,15 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("dispatch_request_approval prints the spec's coverage, nothing for a covered spec, and says when it was not read", async () => {
-    const request = async (coverage: readonly string[], unread = false) => {
+  test("dispatch_request_approval prints the spec's coverage, nothing for a covered spec, says when it was not read, and asks for requirement blocks only on an issue that does not work in its conversation tree", async () => {
+    const request = async (coverage: readonly string[], unread = false, tree?: boolean) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
         const target = new URL(String(url));
         if (target.pathname === "/api/v1/issues/DSP-42") {
           return response({
             key: "DSP-42",
             primary_artifact_id: "artifact-42",
+            ...(tree === undefined ? {} : { conversation_nodes: tree }),
             artifacts: [
               {
                 id: "artifact-42",
@@ -11752,6 +11833,17 @@ describe("executeDispatchTool", () => {
     expect(unread).toEndWith(
       "\nCoverage of spec.md: unread. Dispatch could not read what the spec's requirements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue, and mark each requirement the spec states with a requirement block and write a check that serves it, in the issue's Verification document, before the work starts."
     );
+    expect(await request(["r1 has no check"], false, false)).toEndWith(
+      `\nCoverage of spec.md: r1 has no check. ${advice}`
+    );
+    const tree = await request(["the spec marks no requirements"], false, true);
+    expect(tree).toEndWith("\nCoverage of spec.md: the spec marks no requirements.");
+    expect(tree).not.toContain("requirement block");
+    const treeUnread = await request([], true, true);
+    expect(treeUnread).toEndWith(
+      "\nCoverage of spec.md: unread. Dispatch could not read what the spec's requirements lack, so no line here says there is no gap; the request is recorded either way. Read the coverage again with dispatch read --issue."
+    );
+    expect(treeUnread).not.toContain("requirement block");
   });
 
   test("dispatch_request_approval says a repeat changed nothing and quotes the open request's question", async () => {
@@ -25260,7 +25352,11 @@ function askWriteFetch(requests: string[], openAsks: () => Response): typeof fet
     const method = init?.method ?? "GET";
     requests.push(`${method} ${target.pathname}`);
     if (target.pathname === "/api/v1/asks/open") return openAsks();
-    if (target.pathname === `/api/v2/asks/${askUUID}/followers/session-42`) return response({});
+    if (target.pathname === `/api/v2/asks/${askUUID}/followers/session-42`) {
+      return method === "PUT"
+        ? response({ session_id: "session-42", since: "2026-09-20T00:00:00Z" })
+        : new Response(null, { status: 204 });
+    }
     if (new RegExp(`^/api/v[12]/asks/${askUUID}`).test(target.pathname)) {
       const ask = {
         id: askUUID,

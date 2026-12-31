@@ -228,6 +228,7 @@ function deleteCountArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
     .number({ int: true, min: 0 })
     .describe(
       "The delete count your read printed (`Delete count: <n>`, beside the document token), the count of the read your content was made at. " +
+        "It counts deletes of the whole document, not the deletes this change makes: a document never deleted has count 0. " +
         "Without it Dispatch reads the write as made at count 0, which it refuses for a document deleted at least once; the command line reads the document's text for the count just before it writes, which a write made from an older read should not rely on."
     )
     .optional();
@@ -559,7 +560,7 @@ const ISSUE_UPDATE_REASON_RULE = "reason goes only with status done";
 const ISSUE_UPDATE_FENCE_RULE = "expected_sequence goes without reason and without status done";
 const ISSUE_UPDATE_FENCE_REFUSAL = `${ISSUE_UPDATE_FENCE_RULE}. Posting the closing reason changes the issue's sequence. Omit expected_sequence to close the issue.`;
 const ISSUE_UPDATE_FOLD_SEQUENCE_REFUSAL =
-  "A fold requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path /api/v1/issues/<child> and pass it as --expected-sequence. If the reply is lost, repeat the same fold with the original value.";
+  "A fold requires --expected-sequence. Before the first attempt, read the child's last_seq with dispatch api --path '/api/v2/issues/<child>?exclude=artifacts' and pass it as --expected-sequence. If the reply is lost, repeat the same fold with the original value.";
 const ISSUE_UPDATE_LABELS_RULE = "labels_add goes without labels";
 const ISSUE_UPDATE_LABELS_REFUSAL = `${ISSUE_UPDATE_LABELS_RULE}. Use labels_add to keep existing labels or labels to replace the full set.`;
 const ISSUE_UPDATE_REMOVE_LINK_RULE =
@@ -891,7 +892,8 @@ function imagesArgument<E extends SchemaNode<E>>(z: SchemaApi<E>, owner: string)
       `In the CLI, attach local PNG, JPEG, GIF or WebP files, each up to 25 MiB. The command checks the bytes, not the extension. ` +
         `The CLI uploads to ${owner} and appends a Markdown image reference per file, in order after a blank line. ` +
         "A post refusal does not undo those uploads. Check the post and uploads before retrying. For an issue or project, use dispatch read to list artifact slugs. " +
-        "Listing recent conversation uploads requires the person scope: dispatch api --path /api/v1/agents/<session>/artifacts. " +
+        "Listing conversation uploads requires the person scope: dispatch api --path '/api/v2/agents/<session>/artifacts?limit=200'. " +
+        "It lists the oldest first. If total is more than 200, read the newest with &offset=<total minus 200>. " +
         "To reuse a saved picture, embed its Markdown reference and omit its --image flag. If you cannot verify the upload, do not resend the file. " +
         "If the post needs that picture, recover its reference before posting. " +
         "Catalogue calls take picture references in text, not local paths. Image references count toward the server's text limit."
@@ -1061,6 +1063,8 @@ const RESULT_RECORD_FIELDS = [
   "skipped",
   "excluded",
   "screenshots",
+  "request_id",
+  "ran",
 ] as const;
 const RESULT_NOT_RETRACT_FIELDS = [...RESULT_RECORD_FIELDS, "carried_from"] as const;
 
@@ -1074,6 +1078,8 @@ const RESULT_CARRY_REFUSED = [
   ["failed", "--failed"],
   ["skipped", "--skipped"],
   ["excluded", "--excluded"],
+  ["request_id", "--request-id"],
+  ["ran", "--ran"],
 ] as const;
 const RESULT_CARRY_REASON = `One nonblank line of at most ${RESULT_CARRY_REASON_MAX} characters.`;
 const RESULT_CARRY_RULE =
@@ -1198,6 +1204,9 @@ function resultProblem(value: unknown): string | undefined {
   }
   if (verdict === "could_not_run") {
     return "verdict could_not_run goes with project alone: a role's result of a check of a Verification document is pass or fail.";
+  }
+  if (input["ran"] === false && verdict === "pass") {
+    return "ran false records an attempt that did not run, which proves nothing: its verdict is fail.";
   }
   if (reason !== undefined) {
     return "Use --reason with --retract or --carried-from. Otherwise omit --reason.";

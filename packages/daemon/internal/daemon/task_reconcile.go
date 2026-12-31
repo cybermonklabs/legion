@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -55,6 +56,7 @@ type taskIssueQueue struct {
 	apply             func(context.Context, dispatch.WorkflowSnapshot) error
 	prepare           func(context.Context, string) error
 	lifecycleHandlers []intake.Handler
+	beforeSnapshot    func(context.Context, string)
 	ready             <-chan struct{}
 	life              context.Context
 	retained          func(context.Context, string) ([]string, error)
@@ -89,7 +91,11 @@ func newTaskIssueQueue(w *workflowRuntime, client dispatch.TaskIssueClient, appl
 }
 
 func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
-	if q.life != nil {
+	return q.offerIssue(ctx, hint, nil, complete)
+}
+
+func (q *taskIssueQueue) offerIssue(ctx context.Context, hint intake.IssueHint, replayGuard func() error, complete func(error)) bool {
+	if q.life != nil && replayGuard == nil {
 		ctx = q.life
 	}
 	q.mu.Lock()
@@ -101,7 +107,8 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 	discoverOutside := local && hint.Kind == report.TaskDependencyChangedEvent
 	refreshRank := local && (discoverOutside || hint.Kind == "plan.recorded" || hint.Kind == "pull_request.finalized" ||
 		hint.Kind == "issue.pull_request_attribution_changed")
-	if hint.Reload && pending.reload != nil {
+	coalesce := hint.Reload && replayGuard == nil
+	if coalesce && pending.reload != nil {
 		pending.reload.discoverOutside = pending.reload.discoverOutside || discoverOutside
 		pending.reload.refreshRank = pending.reload.refreshRank || refreshRank
 		if hint.Revision > pending.reload.hint.Revision {
@@ -138,6 +145,11 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 				case <-q.ready:
 				}
 			}
+			if replayGuard != nil {
+				if err := replayGuard(); err != nil {
+					return err
+				}
+			}
 			if refreshRank && q.work.admission != nil {
 				if err := q.work.readRankOrder(ctx); err != nil {
 					return err
@@ -150,7 +162,22 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 			return err
 		},
 	}
+	end := func() {}
+	if q.life != nil && replayGuard != nil {
+		if q.life.Err() != nil {
+			q.mu.Unlock()
+			return false
+		}
+		replay, cancel := context.WithCancel(ctx)
+		stop := context.AfterFunc(q.life, cancel)
+		end = func() {
+			stop()
+			cancel()
+		}
+		ctx = replay
+	}
 	accepted, err := q.engine.Offer(ctx, task, func(_ engine.Done, err error) {
+		defer end()
 		q.mu.Lock()
 		if pending.reload == item {
 			pending.reload = nil
@@ -170,11 +197,14 @@ func (q *taskIssueQueue) offer(ctx context.Context, hint intake.IssueHint, compl
 		q.issues[hint.Issue] = pending
 		pending.count++
 		pending.reload = nil
-		if hint.Reload {
+		if coalesce {
 			pending.reload = item
 		}
 	}
 	q.mu.Unlock()
+	if !accepted {
+		end()
+	}
 	if err != nil && !errors.Is(err, context.Canceled) {
 		q.work.log.Error("could not schedule an issue notification", "issue", hint.Issue, "error", err)
 	}
@@ -258,6 +288,9 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 			return err
 		}
 	}
+	if q.beforeSnapshot != nil {
+		q.beforeSnapshot(ctx, hint.Issue)
+	}
 	snapshot, err := q.client.WorkflowSnapshot(ctx, hint.Issue)
 	if err != nil {
 		if dispatch.Missing(err) {
@@ -326,7 +359,7 @@ func (q *taskIssueQueue) reconcileWith(ctx context.Context, hint intake.IssueHin
 			resumed, err = q.applyLifecycle(ctx, snapshot, hint, readEvent)
 		case !hint.Lifecycle && taskSnapshotStops(snapshot):
 			// A read that shows a stop no delivered event applied takes it from the current facts (R53).
-			err = q.recoverTaskStopFromRead(ctx, snapshot)
+			err = q.recoverTaskStopFromRead(ctx, snapshot, &scan)
 		case hint.Reload && snapshot.Open && snapshot.Status == "todo" && snapshot.Parent == nil && snapshot.Labeled:
 			var history *intake.TaskRootHistoryRead
 			history, resumed, err = q.recoverTaskRootReopen(ctx, snapshot)
@@ -621,6 +654,7 @@ func (q *taskIssueQueue) recordedBeneath(ctx context.Context, key string) ([]str
 func (q *taskIssueQueue) configureIntake(spec *intake.ConsumerSpec) {
 	spec.OutsideIssue = q.tracksOutsideIssue
 	spec.HandoffIssue = q.offer
+	spec.ReplayIssue = q.offerIssue
 	spec.DispatchGap = func() {
 		q.requestRoster()
 		q.work.wakeIssueRelist()
@@ -1133,11 +1167,15 @@ func (q *taskIssueQueue) recoverTaskChildTodo(ctx context.Context, snapshot disp
 }
 
 type missedStopScan struct {
-	through int64
-	took    bool
+	through     int64
+	took        bool
+	seen        *record.Issue
+	ifUnchanged bool
 }
 
 func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, through, applied int64, scan *missedStopScan) error {
+	resume := !scan.ifUnchanged
+	scan.ifUnchanged = false
 	if q.work.records == nil {
 		return nil
 	}
@@ -1145,11 +1183,15 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 	if err != nil || local == nil || !local.Behind(through) {
 		return err
 	}
-	missed, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, max(local.LastDispatchSeq, scan.through), through)
+	from := local.LastDispatchSeq
+	if resume || reflect.DeepEqual(scan.seen, local) {
+		from = max(from, scan.through)
+	}
+	missed, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, snapshot.Issue, from, through)
 	if err != nil {
 		return err
 	}
-	scan.through = through
+	scan.through, scan.seen = through, local
 	held, took := local.StoppedBy != "", scan.took
 	defer func() { scan.took = took }()
 	settle := func() error {
@@ -1281,6 +1323,18 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	if !snapshot.Open || !stop && !resume && !asked && !sessionTodo {
 		return false, nil
 	}
+	if !stop && (snapshot.Parent != nil || fact.Parent != "") && fact.Seq > 0 && fact.Seq < snapshot.Revision {
+		later, err := intake.ReadTaskMissedStops(ctx, q.work.dispatch.EventsPage, fact.Key, fact.Seq, snapshot.Revision)
+		if err != nil {
+			return false, err
+		}
+		for _, event := range later {
+			life := event.Lifecycle
+			if event.Notice != nil || life != nil && taskLifecycleStops(missedEventSnapshot(snapshot, life.Issue), life.Change) {
+				return false, nil
+			}
+		}
+	}
 	if err := q.work.catchUpPendingOwnWrite(ctx, fact); err != nil {
 		return false, err
 	}
@@ -1304,7 +1358,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 	}
 	resumeStopped := resume && (snapshot.Parent != nil || fact.DispatchUser() != "") || asked
 	event := intake.DispatchEventID(hint.Event)
-	var targets, walked, joined []string
+	var targets, walked, joined, closedBelow []string
 	var stoppedSources map[string][]string
 	var resumedSources []string
 	var existing provenHold
@@ -1328,7 +1382,7 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		stop = current == nil || !workflow.ClosedHere(*current) && !workflow.ParkCarried(*current, fact)
 	}
 	if stop {
-		targets, walked, joined, err = q.lifecycleIssues(ctx, hint.Issue, !change.ParentParked, move)
+		targets, walked, joined, closedBelow, err = q.lifecycleIssues(ctx, hint.Issue, !change.ParentParked, move)
 		if err != nil {
 			return false, err
 		}
@@ -1461,6 +1515,12 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 		}
 		applyCtx = record.WithDispatchDescendants(applyCtx, hint.Issue, seeds)
 		applyCtx = workflow.WithStopJoinedAfter(applyCtx, hint.Issue, joined)
+		if move > 0 {
+			applyCtx = workflow.WithStopWalkMembership(applyCtx, hint.Issue, walked)
+		}
+		// The walk passes through each descendant Dispatch shows closed, and the stop leaves it as it
+		// stands, whatever this daemon's record of it still reads before it reads the close (R36).
+		applyCtx = workflow.WithStopWalkClosed(applyCtx, hint.Issue, closedBelow)
 	}
 	if sessionTodo && snapshot.Parent == nil && q.work.admission != nil {
 		// No task binds the child. Admission holds the parent for a child it did not declare only where
@@ -1554,7 +1614,7 @@ func taskSnapshotStops(snapshot dispatch.WorkflowSnapshot) bool {
 // recoverTaskStopFromRead takes the stop the current workflow shows for an issue whose notification
 // was lost (R53): it reads the issue as Dispatch shows it now, at the workflow's revision, and stops
 // the issue and its open descendants as the delivered event would have (recoverTaskStop).
-func (q *taskIssueQueue) recoverTaskStopFromRead(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+func (q *taskIssueQueue) recoverTaskStopFromRead(ctx context.Context, snapshot dispatch.WorkflowSnapshot, scan *missedStopScan) error {
 	local, err := q.recordedForStop(ctx, snapshot.Issue)
 	if err != nil || local == nil || !local.Behind(snapshot.Revision) ||
 		!dispatch.Parked(snapshot.Status) && snapshot.Status != "triage" && (!local.HandedOver || snapshot.Labeled) {
@@ -1568,7 +1628,7 @@ func (q *taskIssueQueue) recoverTaskStopFromRead(ctx context.Context, snapshot d
 		return fmt.Errorf("Dispatch shows %s at revision %d with status %s, not as its workflow at revision %d with status %s; read it again",
 			issue.Key, issue.LastSeq, issue.Status, snapshot.Revision, snapshot.Status)
 	}
-	_, err = q.recoverTaskStop(ctx, snapshot, intake.ObservedIssue(issue))
+	_, err = q.recoverTaskStop(ctx, snapshot, intake.ObservedIssue(issue), scan)
 	return err
 }
 
@@ -1588,11 +1648,12 @@ func (q *taskIssueQueue) recordedForStop(ctx context.Context, key string) (*reco
 // applied: a backlog, icebox or triage, or a removed legion label, on an issue the record still has
 // at work (R36, R53). It applies the issue fact read with the stop, as applyLifecycle applies the
 // event's. The stop keeps the actor the workflow names for the current status (stopActorOfRead).
-func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue) (bool, error) {
+func (q *taskIssueQueue) recoverTaskStop(ctx context.Context, snapshot dispatch.WorkflowSnapshot, fact intake.DispatchIssue, scan *missedStopScan) (bool, error) {
 	if snapshot.Project != q.work.dispatchProject || fact.Key != snapshot.Issue || fact.Seq != snapshot.Revision || fact.Status != snapshot.Status {
 		return false, nil
 	}
-	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, &missedStopScan{}); err != nil {
+	scan.took, scan.ifUnchanged = false, true
+	if err := q.recoverMissedTaskStop(ctx, snapshot, snapshot.Revision, 0, scan); err != nil {
 		return false, err
 	}
 	local, err := q.recordedForStop(ctx, snapshot.Issue)
@@ -1794,7 +1855,11 @@ func (q *taskIssueQueue) stopGrantWait(ctx context.Context, snapshot dispatch.Wo
 
 func (q *taskIssueQueue) wakeLifecycleIssue(ctx context.Context, issue string) {
 	read := intake.IssueHint{Issue: issue, Reload: true}
-	if !q.offer(ctx, read, q.retryAfter(ctx, read)) && ctx.Err() == nil {
+	life := q.life
+	if life == nil {
+		life = ctx
+	}
+	if !q.offer(ctx, read, q.retryAfter(life, read)) && life.Err() == nil {
 		q.deferRead(read)
 	}
 }
@@ -1807,14 +1872,15 @@ func (q *taskIssueQueue) wakeLifecycleIssue(ctx context.Context, issue string) {
 // icebox or triage), to reach the open ones beneath it, as the local walk and Dispatch's fan-out do,
 // but marks neither: a closed child has nothing a stop holds, and a mark on it would refuse its
 // managing architect's rerun of it (CHILD_STOPPED); a parked one keeps its state and any earlier
-// stop, since a new mark would change how it can resume.
-func (q *taskIssueQueue) lifecycleIssues(ctx context.Context, source string, marksSource bool, move int64) (targets, walked, joined []string, err error) {
+// stop, since a new mark would change how it can resume. closed names the closed ones, which the
+// workflow's stop leaves as they stand however stale this daemon's record of them is.
+func (q *taskIssueQueue) lifecycleIssues(ctx context.Context, source string, marksSource bool, move int64) (targets, walked, joined, closed []string, err error) {
 	recorded, err := store.ReadOnly(ctx, q.work.pool, "read the issues this daemon records beneath "+source,
 		func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 			return recordedBeneath(ctx, tx, q.work.dispatchProject, source)
 		})
 	if err != nil {
-		return nil, nil, nil, err
+		return nil, nil, nil, nil, err
 	}
 	return workflow.StopWalk(ctx, q.work.dispatch, q.work.dispatchProject, source, marksSource, move, recorded...)
 }
@@ -1911,7 +1977,7 @@ func (q *taskIssueQueue) runRoster(ctx context.Context) {
 		q.retryRoster = false
 		pass := q.beginBootPassLocked()
 		q.mu.Unlock()
-		err := q.readRoster(ctx)
+		err := errors.Join(q.work.recoverReleaseEnd(ctx), q.readRoster(ctx))
 		q.endBootPass(ctx, pass, err)
 		if err != nil && ctx.Err() == nil {
 			q.work.log.Warn("could not reconcile the task issue roster", "project", q.work.dispatchProject, "error", err)
@@ -2183,8 +2249,12 @@ func (q *taskIssueQueue) discoverOutsideGrants(ctx context.Context, team string)
 			sources[grant.Issue] = max(sources[grant.Issue], grant.Revision)
 		}
 	}
+	life := q.life
+	if life == nil {
+		life = ctx
+	}
 	for issue, revision := range sources {
-		q.offerRosterIssue(ctx, issue, revision)
+		q.offerRosterIssue(life, issue, revision)
 	}
 	return ctx.Err()
 }
@@ -2473,7 +2543,7 @@ func taskCIFailureRepairs(snapshot dispatch.WorkflowSnapshot, failure dispatch.W
 		return false
 	}
 	source, found := taskAttemptOf(snapshot, failure.Source)
-	reported := taskCloseReportedPull(source)
+	reported := taskReportedPull(source)
 	return found && reported != nil && reported.Number == pull.Number && strings.EqualFold(reported.Repository, pull.Repository)
 }
 
@@ -3056,7 +3126,7 @@ func closesDelivered(snapshot dispatch.WorkflowSnapshot) bool {
 			if !*slot.DeliveryReady {
 				return false
 			}
-			if pull := taskCloseReportedPull(attempt); slot.Key != "" && slot.Key == attempt.TaskKey &&
+			if pull := taskReportedPull(attempt); slot.Key != "" && slot.Key == attempt.TaskKey &&
 				pull != nil && pull.Repository != "" && pull.Number > 0 {
 				joined[pullKey{strings.ToLower(pull.Repository), pull.Number}] = true
 				proven = true
@@ -3085,7 +3155,7 @@ func closesDelivered(snapshot dispatch.WorkflowSnapshot) bool {
 	return delivered
 }
 
-func taskCloseReportedPull(attempt dispatch.WorkflowAttempt) *report.ResultPullRequest {
+func taskReportedPull(attempt dispatch.WorkflowAttempt) *report.ResultPullRequest {
 	if attempt.Report == nil {
 		return nil
 	}

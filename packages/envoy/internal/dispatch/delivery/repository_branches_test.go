@@ -703,6 +703,72 @@ func TestAResultsBranchReadRetriesAfterItsCorrectionRollsBack(t *testing.T) {
 	}
 }
 
+func TestAResultsBranchReadRecordsTheGitHubIDOfTheIssueRepository(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const repo, refusedRepo = "acme/forked-widgets", "acme/refused-widgets"
+	issue := seedHeadIssue(t, ctx, pool, 195)
+	nameRepository := func(name string) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `update issues set repo = $2 where key = $1`, issue, name); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fake := newFakeGitHub(t)
+	reads := map[string]*atomic.Int32{repo: {}, refusedRepo: {}}
+	for name, count := range reads {
+		fake.handle("GET /repos/"+name, func(w http.ResponseWriter, _ *http.Request) {
+			count.Add(1)
+			fmt.Fprintf(w, `{"id":%d,"full_name":%q,"default_branch":"main"}`, testRepositoryID(name), name)
+		})
+	}
+	client, write := fake.newTestClient(), &BranchWrite{Pool: pool, Broker: events.NewBroker()}
+	recorded := func(name string) int64 {
+		t.Helper()
+		var got int64
+		if err := pool.QueryRow(ctx, `select coalesce((select repository_id from project_repository_ids
+			where project = $1 and repo = $2), 0)`, deliveryProject, name).Scan(&got); err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	readable := func(what, branch string, read RepositoryRead) {
+		t.Helper()
+		if branch != "main" || read != RepositoryReadable {
+			t.Fatalf("%s answered %q, %v, want main and readable", what, branch, read)
+		}
+	}
+
+	nameRepository(repo)
+	branch, read := (&Branches{}).ReadDefaultBranchOf(ctx, client, &BranchCarry{}, repo, time.Now())
+	readable("the read-only read", branch, read)
+	if got := recorded(repo); got != 0 {
+		t.Fatalf("a read-only results read recorded GitHub id %d for %s", got, repo)
+	}
+	branch, read = (&Branches{}).DefaultBranchOf(ctx, client, write, repo, time.Now())
+	readable("the writer's read", branch, read)
+	if got, want := recorded(repo), testRepositoryID(repo); got != want || reads[repo].Load() != 2 {
+		t.Fatalf("after %d GitHub reads, %s's project holds GitHub id %d for %s, want %d from the writer's read", reads[repo].Load(), issue, got, repo, want)
+	}
+
+	nameRepository(refusedRepo)
+	refused := refuseCommitsThatWrite(ctx, `select from project_repository_ids where repo = '`+refusedRepo+`'`,
+		func() error { return errors.New("refuse the GitHub id's write") })
+	branches, now := &Branches{}, time.Now()
+	for range 2 {
+		branch, read = branches.DefaultBranchOf(refused, client, write, refusedRepo, now)
+		readable("a read whose id write fails", branch, read)
+	}
+	var stored bool
+	if err := pool.QueryRow(ctx, `select exists (select from repository_default_branches where repo = $1)`, refusedRepo).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if got := recorded(refusedRepo); got != 0 || !stored || reads[refusedRepo].Load() != 1 {
+		t.Fatalf("a refused id write left id %d, branch stored %t, after %d GitHub reads; want no id, the branch, and 1 read: the branch pass retries the id",
+			got, stored, reads[refusedRepo].Load())
+	}
+}
+
 // TestARepositoryBranchWriteOfAHolderThatLostItsLeaseWritesNothing checks the fence of
 // writeRepositoryBranch itself, the write of a pass's "record repository" stage and of the branch
 // refresh: a holder of the window reconcile's lease whose generation a later holder has passed

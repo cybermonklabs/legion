@@ -62,12 +62,12 @@ func startEventRig(t *testing.T) *eventRig {
 	intake := newIntake(tuning, rig.client, traced, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(),
 		loadedSettingsCache(t, ctx, pool), NewAttributor())
 	intake.windowRepos, intake.cancels = []string{deliveryRepo}, cancelTestEntries
-	intake.pushes, intake.mergedHeadRecords, intake.windowCI = branchPushes{traced}, records, records
+	intake.pushes, intake.mergedHeadRecords, intake.windowCI = branchPushes{}, records, records
 	intake.outcomes = rig.outcomes
 	startIntake(t, intake)
 	awaitBoundDurable(t, rig.client)
 	rig.reconcile = NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).
-		ReadMergedHeadCI(records).ImportPushes(branchPushes{pool}).CountOutcomes(rig.outcomes)
+		ReadMergedHeadCI(records).ImportPushes(branchPushes{}).CountOutcomes(rig.outcomes)
 	return rig
 }
 

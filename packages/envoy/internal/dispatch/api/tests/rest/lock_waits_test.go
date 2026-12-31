@@ -4,7 +4,6 @@ package rest_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -14,7 +13,6 @@ import (
 
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -224,8 +222,7 @@ func TestASessionMovesLockSentWithAPlainExecIsCutAtTheRolesDefault(t *testing.T)
 		t.Fatalf("the waiter's transaction starts at statement_timeout %s, want the role's default %s", before, storetest.LockWaitRoleDefault)
 	}
 	_, err = waiter.Exec(ctx, plainLock, session)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != pgerrcode.QueryCanceled {
+	if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
 		t.Fatalf("a plain Exec of the session's moves lock behind its holder answered %v, want SQLSTATE %s at the role's default of %s", err, pgerrcode.QueryCanceled, storetest.LockWaitRoleDefault)
 	}
 }

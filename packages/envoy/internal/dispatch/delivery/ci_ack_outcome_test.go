@@ -17,6 +17,7 @@ func TestTheCIIntakeGivesUpOnlyTheMessagesItWillNeverApply(t *testing.T) {
 		want   eventline.AckOutcome
 	}{
 		{"applied", cievents.Result{}, eventline.AckAck},
+		{"a write fence of the copy stream", cievents.Result{Kind: cievents.CopyFenceKind}, eventline.AckAck},
 		{"parked for a missing handler", cievents.Result{Parked: cievents.ParkedNoHandler}, eventline.AckAck},
 		{"parked for a lock conflict", cievents.Result{Parked: cievents.ParkedLockConflict}, eventline.AckAck},
 		{"refused as a duplicate", cievents.Result{Refused: cievents.RefusedDuplicate}, eventline.AckAck},

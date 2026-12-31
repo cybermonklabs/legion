@@ -258,10 +258,10 @@ func (c *CIIntake) durableStands(ctx context.Context, hold *duty.Hold) bool {
 		if err == nil {
 			return true
 		}
-		if !errors.Is(err, errOldEnd) {
+		if !errors.Is(err, bus.ErrOldStreamEnd) {
 			c.tuning.log.Error("dispatch ci intake: bind the durable", "durable", c.durable, "error", err)
 		}
-		if !c.oldEnd.unsettled() {
+		if !c.oldEnd.Unsettled() {
 			return false
 		}
 		select {
@@ -281,7 +281,7 @@ func (c *CIIntake) ensureCIDurable(ctx context.Context) error {
 	}
 	if c.stream != bus.Stream {
 		bounded, cancel := context.WithTimeout(ctx, intakeHoldRenew)
-		_, err = c.nats.CIStreamInfo(bounded, c.stream)
+		_, err = c.dedicatedStreamInfo(bounded)
 		cancel()
 		if err != nil {
 			return err
@@ -694,6 +694,16 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	// Their watchers record the broker's ACK floor after committed messages are acknowledged.
 	if c.replayer != nil {
 		if err := cievents.RecordApplied(ctx, tx, c.positionKey, epoch, newestSeq, newest); err != nil {
+			return nil, err
+		}
+	}
+	if c.stream == cievidence.ReceiptsStream {
+		seqs := make([]int64, len(raws))
+		for i, raw := range raws {
+			seqs[i] = int64(raw.StreamSeq)
+		}
+		if _, err := tx.Exec(ctx, `insert into ci_receipt_commits (stream_epoch, seq) select $1, unnest($2::bigint[]) on conflict do nothing`,
+			epoch, seqs); err != nil {
 			return nil, err
 		}
 	}

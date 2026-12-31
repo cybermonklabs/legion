@@ -28,7 +28,7 @@ func refusingRecorder() *mockRecorder {
 	return &mockRecorder{err: refused, suiteErr: refused, eventErr: refused, heldErr: refused, statusErr: refused}
 }
 
-func TestADeliveryWhoseRecordWasRefusedOnceIsStoredOnceAcrossItsRedelivery(t *testing.T) {
+func TestADeliveryWhoseRecordWasRefusedStoresOneCopyPerEpochAndAReceiptPairPerAttempt(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name, event string
@@ -55,25 +55,33 @@ func TestADeliveryWhoseRecordWasRefusedOnceIsStoredOnceAcrossItsRedelivery(t *te
 			post := func() *httptest.ResponseRecorder {
 				return serveSigned(handler, row.event, delivery, body, "integration", ciCopyStatusApp)
 			}
-			held := func(stream string, want int, when string) []string {
+			held := func(stream string, want int, when string) []*nats.RawStreamMsg {
 				t.Helper()
 				messages := rig.streamMessages(t, stream)
 				if len(messages) != want {
-					t.Errorf("%s, %s holds %d messages, want %d", when, stream, len(messages), want)
+					t.Fatalf("%s, %s holds %d messages, want %d", when, stream, len(messages), want)
 				}
-				var ids []string
-				for _, message := range messages {
-					ids = append(ids, message.Header.Get(nats.MsgIdHdr))
+				return messages
+			}
+			stored := func(want int, when string) {
+				t.Helper()
+				copy := held(cievidence.CopiesStream, 1, when)[0]
+				receipts := held(cievidence.ReceiptsStream, want, when)
+				for i, msg := range receipts[want-2:] {
+					receipt, err := contracts.DecodeGitHubCIReceipt(msg.Subject, envelopeOf(t, msg))
+					accepted := i == 1
+					if err != nil || msg.Header.Get(nats.MsgIdHdr) != "" || !receipt.ReceiptFirst || receipt.CopyAccepted != accepted ||
+						receipt.DeliveryGUID != delivery || receipt.RawEpoch != epoch || (accepted && receipt.RawSequence != copy.Sequence) {
+						t.Fatalf("%s, receipt %d = %+v (%v), want attempt receipt for %s at epoch %d and accepted sequence %d", when, i, receipt, err, delivery, epoch, copy.Sequence)
+					}
 				}
-				return ids
+				held(topology.CIEventsStream, row.lane, when)
 			}
 
 			if answer := post(); answer.Code != http.StatusServiceUnavailable {
 				t.Fatalf("the delivery whose record was refused: status %d %q, want 503", answer.Code, answer.Body.String())
 			}
-			held(cievidence.CopiesStream, 1, "after the refusal")
-			receipts := held(cievidence.ReceiptsStream, 1, "after the refusal")
-			held(topology.CIEventsStream, row.lane, "after the refusal")
+			stored(2, "after the refusal")
 			if told := rig.notificationSubjects(t); len(told) != 0 {
 				t.Errorf("agents were told of %q before the record held the delivery, want nothing", told)
 			}
@@ -89,15 +97,11 @@ func TestADeliveryWhoseRecordWasRefusedOnceIsStoredOnceAcrossItsRedelivery(t *te
 			}
 			*recorder = mockRecorder{}
 			var told []string
-			for _, when := range []string{"after the redelivery", "after one more redelivery"} {
+			for i, when := range []string{"after the redelivery", "after one more redelivery"} {
 				if answer := post(); answer.Code != http.StatusOK {
 					t.Fatalf("%s: status %d %q, want 200", when, answer.Code, answer.Body.String())
 				}
-				held(cievidence.CopiesStream, 1, when)
-				if again := held(cievidence.ReceiptsStream, 1, when); !slices.Equal(again, receipts) {
-					t.Errorf("%s the receipts are %q, want the one of the refused attempt, %q", when, again, receipts)
-				}
-				held(topology.CIEventsStream, row.lane, when)
+				stored(4+2*i, when)
 				now := rig.notificationSubjects(t)
 				if len(now) == 0 || told != nil && !slices.Equal(now, told) {
 					t.Errorf("%s agents were told of %q, want each notification once and as before, %q", when, now, told)
@@ -147,6 +151,11 @@ func TestADeliveryStaysRecordedAndToldWhenOnlyItsStoresRefuse(t *testing.T) {
 type stalledStores struct{ mockPublisher }
 
 func (p *stalledStores) PublishStoredEachWithin(ctx context.Context, _ contracts.Envelope, _, _ string, _ func(string, bool, bool, int)) (uint64, error) {
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+func (p *stalledStores) PublishCICopyWithin(ctx context.Context, _ contracts.Envelope, _ string, _ int64, _ func(string, bool, bool, int)) (uint64, error) {
 	<-ctx.Done()
 	return 0, ctx.Err()
 }

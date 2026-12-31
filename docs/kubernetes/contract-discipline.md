@@ -132,6 +132,11 @@ A `legion` that knows the claim words but states no contract must be upgraded be
 Until it is upgraded, name each claim with `legion claims retry --claim <token>`.
 The default covers no other answer.
 
+The locator of an operator claim answer follows the request's header in the same way (entry `20261231152433`).
+A request with no header, with one that is not a positive number, or with a contract below `locator-task-repository` (entry `20261226215213`) is answered each locator without `sandbox.taskRepository`.
+A request like that, or one with a contract below `locator-outside-task` (entry `20261231133701`), is answered each locator without `outsideTask`.
+Every `legion` reads an operator claim strictly, so a `legion` from before an entry, the release an operator rolls back to included, refuses a claim that holds the entry's key.
+
 `legion claims list` also prints one line of its own under the claims, what the daemon's last pod-update sweep decided about the project's two limits on opening rounds ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod), `podUpdateRoundsLine` in `packages/daemon/cmd/legion/claims.go`):
 `pod update rounds: max open 2, 1 a minute; in a round: 2 — INFRA-10, INFRA-1000; waiting on the open-round limit: 25 — <keys>; waiting on the limit a minute: none`, with `no limit` in place of a limit the file does not set, at most 20 keys of a list and then `and <n> more`, and `pod update rounds: the daemon has not swept yet` before the first sweep.
 It is that sweep's own word, written whole when the sweep decided it, and it is printed whenever the command prints at all, over no claims as over many:
@@ -171,11 +176,11 @@ While no pull request is recorded, a role of type `review` that the issue's plan
 Its own step after that implementer step is refused a launch with no pull request, as a built-in reviewer is in every state.
 When the agent runs no step, including after its review step in accepting, merging or retro, it is given the issue pull request's head and base.
 
-Role initialization fills missing pull request commits in the existing object store and refuses an unverifiable launch head or base.
-It does so for every role told `LEGION_REVIEW_HEAD`, which the runtime tells review roles alone; it reads that variable, not its `--role` flag, which names the agent's pod slot and may differ when an agent is numbered or runs another role's step.
+Role initialization fills missing commits in the existing object store and refuses an unverifiable launch head or base.
+The runtime supplies `LEGION_REVIEW_HEAD` for review evidence or to open a task working copy at its assigned revision.
 It fetches each commit by its full ID with the role's own GitHub credential helper, never by a branch, so the last head of a pull request whose branch was deleted when it merged still reaches the store.
-After verification, role-init writes the workspace path and both full commit IDs to the pod's `roles` log:
-`role-init: recorded review commits verified in <dir>: head <head>, base <base>` (`prepareReviewObjects`, `internal/launcher/roleinit_linux.go`).
+After verification, role-init writes the workspace path, the full head commit ID and any base commit ID to the pod's `roles` log.
+`role-init: recorded review commits verified in <dir>: head <head>, base <base>` (`prepareRoleCheckout`, `internal/launcher/roleinit.go`).
 A refused preparation writes no success line.
 The line proves verification, not the role's registration, which a check reads separately.
 A pod's log disappears with the pod, so a check must save the line while the pod runs.

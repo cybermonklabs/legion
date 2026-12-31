@@ -175,7 +175,7 @@ func (s *server) noticeTesterWaitsOf(ctx context.Context, issue string, cutoff t
 }
 
 func testerWaitNoticeBody(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, placement *report.Placement) string {
-	wait := workflow.TestingWaitOf(a, placement, a.Report.Commit)
+	wait := workflow.TestingWaitOf(a, placement)
 	var missing []string
 	switch {
 	case wait.Head == "":

@@ -16,14 +16,6 @@ const priorityLevels = 4
 
 const priorityShareReread = time.Minute
 
-type PrioritySide int
-
-const (
-	prioritySideOfStatistics PrioritySide = iota
-	prioritySideKeep
-	prioritySideDrop
-)
-
 type priorityShares struct {
 	none   float64
 	levels map[int16]float64
@@ -49,11 +41,8 @@ func (r *priorityShareRead) current(ctx context.Context, c clock.Clock, read fun
 }
 
 func (s *Server) prioritySideDrops(ctx context.Context, levels []int16, none bool) bool {
-	switch s.PrioritySide {
-	case prioritySideKeep:
-		return false
-	case prioritySideDrop:
-		return true
+	if drops, fixed := s.Hooks.beforePrioritySide(); fixed {
+		return drops
 	}
 	named := map[int16]bool{}
 	for _, level := range levels {
