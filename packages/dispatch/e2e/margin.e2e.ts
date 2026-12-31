@@ -77,10 +77,13 @@ test("the Spec margin reads its thread and replies without downloading unanchore
   try {
     const page = await context.newPage();
     const path = `/api/v1/issues/${issue.key}/comments`;
+    const wholeListPath = `/api/v2/issues/${issue.key}/comments`;
     const reads: URL[] = [];
     page.on("request", (request) => {
       const url = new URL(request.url());
-      if (request.method() === "GET" && url.pathname === path) reads.push(url);
+      if (request.method() === "GET" && [path, wholeListPath].includes(url.pathname)) {
+        reads.push(url);
+      }
     });
     const [answer] = await Promise.all([
       page.waitForResponse(
