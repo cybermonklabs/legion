@@ -24,6 +24,7 @@ Without `LEGION_E2E_IMAGE`, the script names the head worker image of the checko
 The proof itself runs in a container of that image on the kind network, beside the run's PostgreSQL.
 The daemon is on `dispatch_token_broker`: its `runtime.kubernetes.agent_secrets` is [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, which `bun` bundles and the cluster serves over https under a CA `openssl` makes.
 No launch carries scratch Dispatch's bearer, and the script's last check fails a run in which the daemon registered no role's session at the broker.
+That check also fails the run when the broker's log cannot be read whole, as a read that fails or passes its deadline gives no count.
 
 The run creates its own kind cluster and PostgreSQL container and removes both at exit.
 The PostgreSQL container gets `--cpus 2 --memory 2g --shm-size 1g` and keeps its data directory on `tmpfs`.
@@ -37,13 +38,16 @@ Set `LEGION_E2E_RACE=1` to build the daemon test driver with the race detector; 
 
 The script installs its exit cleanup as soon as it has made the work directory.
 INT and TERM end the run with status 130 and 143 through that cleanup, and a second INT or TERM during the cleanup does not stop it.
-An INT or TERM to the run's process group reaches a command that runs under a deadline at once, so the cleanup starts then and not at that command's deadline.
+An INT or TERM to the run's process ID alone, or to its process group, starts the cleanup at once, not at the deadline of the command that runs then.
+The script and its libraries wait for each command under a deadline with `wait`, never in a command substitution, a pipeline or a subshell, where bash would hold the trap until the command ends.
+The cleanup first stops that command with `kind_sandbox_stop`, which signals its whole process group.
 The cleanup first removes both credential files, before any step that can fail.
 After a failure it saves the pods' logs, and it always saves the fake broker's log.
 It deletes the kind cluster and checks with `kind get clusters` that the cluster is gone.
 It removes a driver container that is still there and the PostgreSQL container with `docker rm -f -v`, each by its exact name.
 A listing of all containers filtered on that exact name must then show none.
 If the listing fails or still shows the container, the run fails and names the container.
+The library's teardown removes the `/dev` probe's container `first-message-pod-<pid>-dev-probe` the same way.
 The run also fails, and names the cluster, if `kind get clusters` fails or still lists it.
 Last, a container gives the work directory's files back to the caller with `chown`, and the script removes the directory.
 If that container fails, the script removes it by name, and the run fails and names the directory.
@@ -51,7 +55,7 @@ If that container fails, the script removes it by name, and the run fails and na
 ## Deadlines
 
 Every Docker, kind and kubectl command of the script and of the libraries it sources has a deadline, the driver and the cluster setup included, and so has every download and Bun command of the setup.
-Each runs through [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_deadline`, `timeout -k 10 --foreground --verbose --`, or its `kind_k_within` for `kubectl`;
+Each runs through [`lib/kind-sandbox.sh`](./lib/kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_deadline`, `timeout -k 10 --verbose --` in a process group of its own, or its `kind_k_within` for `kubectl`;
 the broker's `/healthz` checks are `curl --max-time 5` instead.
 A command past its deadline gets TERM and, 10 seconds later, KILL.
 It fails with a message that names the command and the deadline, and the cleanup runs as after any other failure.
@@ -82,11 +86,22 @@ Bazel runs it as `//scripts:first_message_pod_kind_test`.
 The stand-in `timeout` records the deadline of each call, whether it has `--foreground` and whether `--` ends its options, and waits at most a few seconds.
 The test checks that:
 
-- a passing run gives every Docker, kind and kubectl command a deadline with `--foreground` and `--`, the driver 7200 seconds, writes both env files with mode 600, proves both containers gone by an exact-name listing, and deletes the cluster and the work directory;
+- a passing run gives every Docker, kind and kubectl command a deadline with `--` and without `--foreground`, the driver 7200 seconds, writes both env files with mode 600, proves both containers and the `/dev` probe's gone by an exact-name listing, deletes the cluster and the work directory, and leaves no captured output file;
 
 - an evidence directory that cannot be made and a failed driver each leave no work directory, container or cluster;
 
-- an INT during the driver or during the PostgreSQL start exits 130 within 10 seconds, not at the command's deadline, and leaves no work directory, container or cluster;
+- an INT to the process group during the driver or during the PostgreSQL start exits 130 within 10 seconds, not at the command's deadline, and leaves no work directory, container or cluster;
+
+- a TERM to the script's process ID alone during the driver exits 143 within 10 seconds, stops the driver's process and leaves no work directory, container or cluster;
+
+- with the library's own `kind_sandbox_create`, an INT to the process ID alone or to the process group during the `/dev` probe, whose output is captured, exits 130 within 10 seconds and leaves no probe process, container, cluster, captured output file or work directory;
+
+- a `/dev` probe whose own child keeps the output open past the deadline ends the run soon after that deadline, and the child is stopped with it;
+
+- a read of the broker's log that fails after one registration line fails the run and names the unread log, and a read that succeeds counts that line;
+
+- under `timeout 8 bash first-message-pod-kind.sh`, a hung driver ends with `timeout`'s status 124 after one cleanup, which leaves no container, cluster or work directory;
+  under `timeout 60`, a failed driver keeps its status 3, and the cleanup runs once;
 
 - a work directory that cannot be removed holds no credential file;
 
@@ -94,6 +109,6 @@ The test checks that:
 
 - a hung driver, PostgreSQL start, readiness probe, ownership repair or kubectl call ends at its deadline and is named, and the cleanup removes the containers, the cluster and the work directory;
 
-- with the library's own `kind_sandbox_create`, a hung probe of the Docker host's `/dev` or a hung `kind create cluster` ends at its deadline and is named, and the cleanup leaves no cluster, container or work directory;
+- with the library's own `kind_sandbox_create`, a hung probe of the Docker host's `/dev` or a hung `kind create cluster` ends at its deadline and is named, and the cleanup leaves no cluster, container or work directory, the probe's included;
 
 - a hung `kind get clusters` in the teardown is named, and the cluster is deleted all the same.

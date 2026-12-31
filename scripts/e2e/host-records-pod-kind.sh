@@ -5,25 +5,25 @@ fail() { printf 'host-records-pod-kind: %s\n' "$*" >&2; exit 1; }
 refuse() { printf 'host-records-pod-kind: %s\n' "$*" >&2; exit 2; }
 note() { printf '%s\n' "$*"; }
 remove_container() {
-  local name=$1 said left
-  said=$(kind_sandbox_deadline 60 docker rm -f -v "$name" 2>&1 >/dev/null) || said="docker rm -f -v $name exited $?: $said"
-  if ! left=$(kind_sandbox_deadline 60 docker ps -aq --no-trunc --filter "name=^/$name\$"); then
+  local name=$1 said
+  kind_sandbox_capture --stderr 60 docker rm -f -v "$name" || kind_sandbox_captured="docker rm -f -v $name exited $?: $kind_sandbox_captured"
+  said=$kind_sandbox_captured
+  if ! kind_sandbox_capture 60 docker ps -aq --no-trunc --filter "name=^/$name\$"; then
     printf 'host-records-pod-kind: could not list containers, so container %s may remain; %s\n' "$name" "${said:-docker rm -f -v $name exited 0}" >&2
     return 1
   fi
-  if [ -n "$left" ]; then
+  if [ -n "$kind_sandbox_captured" ]; then
     printf 'host-records-pod-kind: container %s is still present; %s\n' "$name" "${said:-docker rm -f -v $name exited 0}" >&2
     return 1
   fi
 }
 cluster_gone() {
-  local clusters
   [ -n "$kind_cluster" ] || return 0
-  if ! clusters=$(kind_sandbox_deadline 60 "$kind_bin" get clusters 2>&1); then
-    printf 'host-records-pod-kind: could not list kind clusters (%s), so kind cluster %s may remain; delete it with: %s delete cluster --name %s\n' "$clusters" "$kind_cluster" "$kind_bin" "$kind_cluster" >&2
+  if ! kind_sandbox_capture --both 60 "$kind_bin" get clusters; then
+    printf 'host-records-pod-kind: could not list kind clusters (%s), so kind cluster %s may remain; delete it with: %s delete cluster --name %s\n' "$kind_sandbox_captured" "$kind_cluster" "$kind_bin" "$kind_cluster" >&2
     return 1
   fi
-  if grep -qx -- "$kind_cluster" <<<"$clusters"; then
+  if grep -qx -- "$kind_cluster" <<<"$kind_sandbox_captured"; then
     printf 'host-records-pod-kind: kind cluster %s is still present; delete it with: %s delete cluster --name %s\n' "$kind_cluster" "$kind_bin" "$kind_cluster" >&2
     return 1
   fi
@@ -57,7 +57,8 @@ if [ -n "$local_image" ]; then
   [[ $local_image == *":$head" ]] || refuse 'LEGION_E2E_LOCAL_IMAGE must use the full source commit as its tag'
   image=$local_image
 else
-  image=${LEGION_E2E_IMAGE:-$(kind_sandbox_worker_image "$head")} || refuse "no exact-head image; use release.yaml or supply a source-bound local image"
+  image=${LEGION_E2E_IMAGE:-}
+  [ -n "$image" ] || { kind_sandbox_worker_image "$head" >/dev/null && image=$kind_sandbox_image; } || refuse "no exact-head image; use release.yaml or supply a source-bound local image"
   [[ $image =~ @sha256:[0-9a-f]{64}$ ]] || refuse 'LEGION_E2E_IMAGE must be an immutable image digest'
   kind_sandbox_deadline 1800 docker pull "$image" >"$evidence/images/pull.log" 2>&1 || fail "pull the candidate image; its log is $evidence/images/pull.log"
 fi
@@ -133,10 +134,11 @@ cleanup() {
   local status=$?
   trap - EXIT
   trap ':' INT TERM
+  kind_sandbox_stop
   rm -f -- "$work/postgres.env" || { printf 'host-records-pod-kind: could not remove %s\n' "$work/postgres.env" >&2; status=1; }
   if [ -n "$kind_cluster" ]; then
-    kind_k_within 120 -n legion get pods -o json |
-      jq '[.items[]|{name:.metadata.name,uid:.metadata.uid,status}]' >"$evidence/pods-at-exit.json" 2>"$evidence/pods-at-exit.error.txt" || status=1
+    kind_k_capture 120 -n legion get pods -o json &&
+      jq '[.items[]|{name:.metadata.name,uid:.metadata.uid,status}]' <<<"$kind_sandbox_captured" >"$evidence/pods-at-exit.json" 2>"$evidence/pods-at-exit.error.txt" || status=1
   fi
   kind_sandbox_teardown 0 "$evidence" || status=1
   cluster_gone || status=1
@@ -191,8 +193,8 @@ kind_sandbox_deadline 60 docker inspect --format '{{json (index .NetworkSettings
   fail "read the kind-network endpoint of $pg"
 pg_ip=$(jq -er '.IPAddress | select(type == "string" and length > 0)' "$evidence/postgres-endpoint.json") || fail 'the isolated PostgreSQL container has no kind-network address'
 host_ip=$(jq -er '.Gateway | select(type == "string" and length > 0)' "$evidence/postgres-endpoint.json") || fail 'the kind endpoint has no host gateway'
-pg_port=$(kind_sandbox_deadline 60 docker port "$pg" 5432/tcp) || fail "read the host port of $pg"
-pg_port=${pg_port##*:}
+kind_sandbox_capture 60 docker port "$pg" 5432/tcp || fail "read the host port of $pg"
+pg_port=${kind_sandbox_captured##*:}
 export HOST_RECORDS_PLACEMENT=pod HOST_RECORDS_IMAGE="$image" HOST_RECORDS_ADVERTISE_HOST="$host_ip"
 export HOST_RECORDS_KUBECONFIG="$kind_kubeconfig" HOST_RECORDS_KUBE_CONTEXT="$kind_context"
 export HOST_RECORDS_SESSION_PG_HOST="$pg_ip" HOST_RECORDS_SESSION_PG_PORT=5432

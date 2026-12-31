@@ -289,6 +289,8 @@ empty_dir() { [ -z "$(ls -A "$1")" ] && echo true || echo false; }
 
 no_work_dir() { if compgen -G "$fx/tmp/host-records-kind.*" >/dev/null; then echo false; else echo true; fi; }
 
+no_capture_file() { if compgen -G "$fx/tmp/kind-sandbox-capture.*" >/dev/null; then echo false; else echo true; fi; }
+
 reads_made() { lines "$fx/docker.log" '|run --rm --name host-records-read-'; }
 
 echo "image preflight"
@@ -384,8 +386,9 @@ check "full run: every kind and kubectl call had a deadline" \
 check "full run: kind load had a deadline of 1800s" "$(is "$(lines "$fx/kind.log" '^1800|load docker-image host-records-worker:')" 1)"
 bounded_calls=$(lines "$fx/foreground.log" '.')
 if [ "$bounded_calls" -eq 0 ]; then echo "UNKNOWN: no bounded call was logged in $fx/foreground.log"; fi
-check "full run: every deadline lets INT and TERM reach the call (--foreground)" \
-  "$([ "$bounded_calls" -gt 0 ] && [ "$(lines "$fx/foreground.log" '^--foreground|')" -eq "$bounded_calls" ] && echo true || echo false)"
+check "full run: every deadline runs its call in timeout's own process group (no --foreground)" \
+  "$([ "$bounded_calls" -gt 0 ] && [ "$(lines "$fx/foreground.log" '^none|')" -eq "$bounded_calls" ] && echo true || echo false)"
+check "full run: no captured output file is left" "$(no_capture_file)"
 check "full run: every deadline ends timeout's options with -- before the limit" \
   "$([ "$bounded_calls" -gt 0 ] && [ "$(lines "$fx/foreground.log" '^[^|]*|--|')" -eq "$bounded_calls" ] && echo true || echo false)"
 check "full run: the work directory is gone" "$(no_work_dir)"
@@ -506,5 +509,32 @@ finish
 check "a second TERM during cleanup: exits 143" "$(is "$status" 143)"
 check "a second TERM during cleanup: cleanup goes on to remove the container" "$(empty_dir "$fx/containers")"
 check "a second TERM during cleanup: the work directory is gone" "$(no_work_dir)"
+
+for during in pg port; do
+  setup "term-pid-$during"
+  echo hang >"$fx/fault.$during"
+  case $during in
+    pg) pattern='|run -d --name host-records-pg-' what='the PostgreSQL start' ;;
+    port) pattern='|port host-records-pg-' what='the captured port read' ;;
+  esac
+  start --host pi
+  tenths=0
+  until [ "$(lines "$fx/docker.log" "$pattern")" -gt 0 ] || [ "$tenths" -ge 300 ]; do
+    sleep 0.1
+    tenths=$((tenths + 1))
+  done
+  sleep 0.5
+  sent=$SECONDS
+  kill -TERM "$pid" 2>/dev/null || true
+  finish
+  took=$((SECONDS - sent))
+  check "TERM to the PID alone during $what: exits 143" "$(is "$status" 143)"
+  check "TERM to the PID alone during $what: cleanup starts at once, not at the call's deadline (${took}s, want under 10s)" \
+    "$([ "$took" -lt 10 ] && echo true || echo false)"
+  check "TERM to the PID alone during $what: no container remains" "$(empty_dir "$fx/containers")"
+  check "TERM to the PID alone during $what: the cluster is deleted" "$(empty_dir "$fx/clusters")"
+  check "TERM to the PID alone during $what: no captured output file is left" "$(no_capture_file)"
+  check "TERM to the PID alone during $what: the work directory is gone" "$(no_work_dir)"
+done
 
 summary "host-records-pod-kind.sh preflight, deadlines and cleanup"

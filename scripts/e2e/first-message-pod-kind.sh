@@ -5,25 +5,25 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 note() { printf '  %s\n' "$*"; }
 fail() { printf '%s\n' "$*" >&2; exit 1; }
 remove_container() {
-  local name=$1 said left
-  said=$(kind_sandbox_deadline 60 docker rm -f -v "$name" 2>&1 >/dev/null) || said="docker rm -f -v $name exited $?: $said"
-  if ! left=$(kind_sandbox_deadline 60 docker ps -aq --no-trunc --filter "name=^/$name\$"); then
+  local name=$1 said
+  kind_sandbox_capture --stderr 60 docker rm -f -v "$name" || kind_sandbox_captured="docker rm -f -v $name exited $?: $kind_sandbox_captured"
+  said=$kind_sandbox_captured
+  if ! kind_sandbox_capture 60 docker ps -aq --no-trunc --filter "name=^/$name\$"; then
     printf 'could not list containers, so container %s may remain; %s\n' "$name" "${said:-docker rm -f -v $name exited 0}" >&2
     return 1
   fi
-  if [ -n "$left" ]; then
+  if [ -n "$kind_sandbox_captured" ]; then
     printf 'container %s is still present; %s\n' "$name" "${said:-docker rm -f -v $name exited 0}" >&2
     return 1
   fi
 }
 cluster_gone() {
-  local clusters
   [ -n "$kind_cluster" ] || return 0
-  if ! clusters=$(kind_sandbox_deadline 60 "$kind_bin" get clusters 2>&1); then
-    printf 'could not list kind clusters (%s), so kind cluster %s may remain; delete it with: %s delete cluster --name %s\n' "$clusters" "$kind_cluster" "$kind_bin" "$kind_cluster" >&2
+  if ! kind_sandbox_capture --both 60 "$kind_bin" get clusters; then
+    printf 'could not list kind clusters (%s), so kind cluster %s may remain; delete it with: %s delete cluster --name %s\n' "$kind_sandbox_captured" "$kind_cluster" "$kind_bin" "$kind_cluster" >&2
     return 1
   fi
-  if grep -qx -- "$kind_cluster" <<<"$clusters"; then
+  if grep -qx -- "$kind_cluster" <<<"$kind_sandbox_captured"; then
     printf 'kind cluster %s is still present; delete it with: %s delete cluster --name %s\n' "$kind_cluster" "$kind_bin" "$kind_cluster" >&2
     return 1
   fi
@@ -36,7 +36,8 @@ if [ "$#" -ne 0 ]; then
   echo 'usage: first-message-pod-kind.sh' >&2
   exit 2
 fi
-image=${LEGION_E2E_IMAGE:-$(kind_sandbox_worker_image "$(git -C "$root" rev-parse HEAD)")}
+image=${LEGION_E2E_IMAGE:-}
+[ -n "$image" ] || { kind_sandbox_worker_image "$(git -C "$root" rev-parse HEAD)" >/dev/null && image=$kind_sandbox_image; }
 [[ $image == *@sha256:* ]] || { echo 'the head worker image must be named by digest' >&2; exit 2; }
 base=${RUNNER_TEMP:-${XDG_RUNTIME_DIR:-$HOME/.cache}}
 mkdir -p "$base"
@@ -45,6 +46,7 @@ pg="first-message-pod-pg-$$"
 cleanup() {
   local status=$?
   trap ':' INT TERM
+  kind_sandbox_stop
   rm -f -- "$work/driver.env" "$work/postgres.env" || { echo "could not remove the run's credential files from $work" >&2; status=1; }
   if [ "$status" -ne 0 ] && [ -n "$kind_cluster" ]; then
     kind_k_within 300 -n legion logs --all-containers --prefix --tail=-1 -l legion.dev/project \
@@ -95,10 +97,12 @@ while :; do
   if kind_sandbox_deadline "$((left < 10 ? left : 10))" docker exec "$pg" pg_isready -h 127.0.0.1 -p 5432 -U postgres >/dev/null 2>&1; then break; fi
   sleep 1
 done
-pg_max=$(kind_sandbox_deadline 60 docker exec "$pg" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'SHOW max_connections')
+kind_sandbox_capture 60 docker exec "$pg" psql -XAtq -v ON_ERROR_STOP=1 -U postgres -d postgres -c 'SHOW max_connections'
+pg_max=$kind_sandbox_captured
 [ "$pg_max" = 400 ] || { echo "PostgreSQL max_connections is $pg_max, want 400" >&2; exit 1; }
 printf 'POSTGRES-MAX-CONNECTIONS %s\n' "$pg_max"
-host=$(kind_sandbox_deadline 60 docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg")
+kind_sandbox_capture 60 docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$pg"
+host=$kind_sandbox_captured
 [ -n "$host" ] || { echo 'the isolated PostgreSQL container has no kind-network address' >&2; exit 1; }
 kubectl_bin=$(command -v kubectl)
 driver_status=0
@@ -117,6 +121,8 @@ kind_sandbox_deadline 7200 docker run --rm --name "$kind_cluster-driver" --netwo
   first-message-pod "$root" || driver_status=$?
 rm -f -- "$work/driver.env"
 [ "$driver_status" -eq 0 ] || exit "$driver_status"
-registrations=$(kind_broker_registrations)
+kind_broker_registrations >"$work/registrations.txt" ||
+  fail "the broker's log could not be read, so its registrations are not counted; its log is $evidence/fake-broker.log"
+read -r registrations <"$work/registrations.txt" || true
 [ "${registrations:-0}" -gt 0 ] || fail "the broker wrote no registration of a pod's session; its log is $evidence/fake-broker.log"
 note "the broker wrote $registrations registrations of pods' sessions"

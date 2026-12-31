@@ -25,7 +25,7 @@ Each item below names a function, then what it does.
   creates the `legion` namespace and checks kind's `standard` storage class.
   `VOLUMES`, where given, is a host directory that holds the node's local-path volumes, the ones that class makes: a kind `extraMounts` entry puts it at `/var/local-path-provisioner`, where kind's provisioner writes each volume, so a proof whose volumes outgrow the disk of docker's own storage puts them on a disk with room (`issue-pod-start-kind.sh`).
   `kind delete cluster` leaves the volumes' files there, for the caller to remove; without `VOLUMES` its volumes are on the node's own disk.
-  Before it creates the cluster, a `kind_busybox` container (`--cpus 0.1 --memory 64m --userns=host`) reads the Docker host's own `/dev`, bound read-only at `/hostdev`, and prints `present` or `absent` for `/dev/kmsg`;
+  Before it creates the cluster, a `kind_busybox` container named `NAME-dev-probe` (`--cpus 0.1 --memory 64m --userns=host`) reads the Docker host's own `/dev`, bound read-only at `/hostdev`, and prints `present` or `absent` for `/dev/kmsg`;
   any other output, an empty one included, or a probe that does not run, fails the call before kind runs.
   `--userns=host` runs the probe in the host's user namespace, as kind runs its node on a Docker daemon that remaps user namespaces; on any other daemon it is the default.
   kind's node is privileged, so it gets the host's devices, and its kubelet does not start without `/dev/kmsg`, which kind v0.33.0 leaves to the host ([kind#662](https://github.com/kubernetes-sigs/kind/issues/662)).
@@ -40,15 +40,41 @@ Each item below names a function, then what it does.
 
 - `kind_sandbox_deadline LIMIT COMMAND…`
 
-  runs `COMMAND` under `timeout -k 10 --foreground --verbose -- LIMIT`: past `LIMIT` seconds `COMMAND` gets TERM and, 10 seconds later, KILL.
+  runs `COMMAND` under `timeout -k 10 --verbose -- LIMIT`: past `LIMIT` seconds `COMMAND` gets TERM and, 10 seconds later, KILL.
   The call then fails with the status `timeout` gives, 124 or 137, and prints `COMMAND… did not finish within LIMITs` on standard error.
-  `--foreground` keeps `COMMAND` in the caller's process group, so an INT or TERM to that group reaches it at once and the caller's trap runs then, not at the deadline.
+  `timeout` runs in the background, in a process group of its own, with the caller's standard input, and the shell waits for it with `wait`.
+  At the deadline `timeout` signals that whole group, so a process that `COMMAND` started ends with it and holds no output of the call open.
+  bash runs a trap while `wait` waits, so an INT or TERM to the caller's process ID alone, or to its process group, runs the caller's trap at once, not at the deadline.
+  A signal to the caller's process group does not reach `COMMAND`'s group, so the caller's cleanup stops the call with `kind_sandbox_stop`.
+  Where the calling shell has no trap for INT or TERM, and in every subshell, the call sets one for its own length that stops `COMMAND` the same way and exits with status 130 or 143.
   The `--` ends `timeout`'s options, so `timeout` and the source scan of `lib/start-settings.test.ts` both read `LIMIT` as the duration and `COMMAND` as the program, though `LIMIT` is not literal text.
-  The deadline signals `COMMAND` alone, not the processes it started; a node or container a killed `kind` or `docker` leaves is the caller's cleanup's to remove
+  A node or container that a killed `kind` or `docker` leaves is the caller's cleanup's to remove
+
+- `kind_sandbox_capture [--stderr|--both] LIMIT COMMAND…`
+
+  runs `kind_sandbox_deadline LIMIT COMMAND…` in the calling shell with its standard output in a file of `TMPDIR`, then sets `kind_sandbox_captured` to that output without its trailing newlines and returns the call's status.
+  `--stderr` keeps the standard error alone and drops the standard output; `--both` keeps both.
+  It sets that one variable, not one its caller names, so the source scan of `lib/start-settings.test.ts` still knows which names each call binds; the caller copies the output before its next capture.
+  It is `kind_sandbox_captured=$(kind_sandbox_deadline LIMIT COMMAND…)` without the subshell: bash runs no trap while it reads a command substitution, so a signal to the script's process ID alone would wait for the call's deadline.
+  No call of this library and of [`lib/kind-broker.sh`](./kind-broker.md#libkind-brokersh) under a deadline runs in a command substitution, a pipeline or a `( … )` subshell
+
+- `kind_sandbox_stop`
+
+  sends TERM to the `timeout` of the call that `kind_sandbox_deadline` waits for, if there is one, and waits for it to end.
+  It then removes the output file of a `kind_sandbox_capture` call that did not finish.
+  `kind_sandbox_teardown` calls it first, and `first-message-pod-kind.sh` and `host-records-pod-kind.sh` call it first in their exit cleanup
+
+- `kind_sandbox_wait PID`
+
+  waits for `PID` and returns its status; a trap that returns, such as the `:` of a cleanup that ignores a second INT, does not end the wait
 
 - `kind_k_within LIMIT ARGS…`
 
   `kind_k ARGS…` under `kind_sandbox_deadline LIMIT`
+
+- `kind_k_capture [--stderr|--both] LIMIT ARGS…`
+
+  `kind_k ARGS…` under `kind_sandbox_capture LIMIT`
 
 - `kind_sandbox_install_agent_sandbox WORK`
 
@@ -76,24 +102,29 @@ Each item below names a function, then what it does.
 
 - `kind_sandbox_worker_image COMMIT`
 
-  prints the worker image of `COMMIT` by digest.
+  prints the worker image of `COMMIT` by digest and sets `kind_sandbox_image` to it.
+  `first-message-pod-kind.sh` and `host-records-pod-kind.sh` call it in their own shell and read `kind_sandbox_image`, so its `curl` calls do not run in a command substitution.
   It looks up `test-<full commit SHA>` first, then the production tag `sha-<first 12 hex>`.
   The anonymous pull token reaches `curl` on standard input, not the command line.
-  If neither tag resolves, the command returns 1 and prints nothing.
+  If neither tag resolves, or no pull token comes, the command returns 1 and prints nothing on standard output.
   `shared-clone-kind.sh`, `shared-review-kind.sh` and `cache-remake-kind.sh` ask it for `HEAD` where `LEGION_E2E_IMAGE` is unset, and `issue-pod-start-kind.sh` for each arm's commit.
   `claude-plugin-layout-kind.sh` asks it for `HEAD`, or for the ancestor that `CLAUDE_PLUGIN_LAYOUT_KIND_IMAGE_COMMIT` names when the checkout differs from that commit only in the driver package's Go tests and under `scripts/e2e` (see [its doc](../claude-plugin-layout-kind.md)).
 
 - `kind_sandbox_teardown STATUS EVIDENCE`
 
-  when `STATUS` is not 0, writes the cluster's pods, the `legion` namespace's Sandboxes, volume claims, events and container logs to `EVIDENCE/cluster-at-failure.txt`; then deletes the cluster.
-  It does nothing before `kind_sandbox_create` named a cluster, or once kind lists the cluster as gone;
+  first stops, with `kind_sandbox_stop`, a call that `kind_sandbox_deadline` still waits for.
+  It does nothing more before `kind_sandbox_create` named a cluster.
+  It removes the `/dev` probe's container `NAME-dev-probe` with `docker rm -f -v`, and a listing of all containers filtered on that exact name must then show none;
+  if the listing fails or shows it, the teardown names the container and the command that removes it, and returns 1.
+  When `STATUS` is not 0, it writes the cluster's pods, the `legion` namespace's Sandboxes, volume claims, events and container logs to `EVIDENCE/cluster-at-failure.txt`; then it deletes the cluster.
+  It deletes nothing once kind lists the cluster as gone;
   a listing that fails says neither, so the teardown names the failed listing on standard error and deletes the cluster all the same.
   A delete that fails names what kind said last and the command that deletes the cluster.
   kind's whole cluster list is read before the name is matched, for the reason the gvisor check's log is: kind writes a line per cluster, and a lookup that killed kind before its last line would leave the cluster running as one already gone
 
 ## Deadlines
 
-Each Docker, kind, kubectl and curl command of the functions above runs under `kind_sandbox_deadline` or `kind_k_within`, with these limits in seconds:
+Each Docker, kind, kubectl and curl command of the functions above runs under `kind_sandbox_deadline`, directly or through `kind_k_within`, `kind_sandbox_capture` or `kind_k_capture`, with these limits in seconds:
 
 - `kind_sandbox_install_kind`: 600 for the download.
 
@@ -112,7 +143,7 @@ Each Docker, kind, kubectl and curl command of the functions above runs under `k
 
 - `kind_sandbox_worker_image`: 60 for each `curl`.
 
-- `kind_sandbox_teardown`: 60 for `kind get clusters`, 120 for each `kubectl` read of the failure record, and 600 for `kind delete cluster`.
+- `kind_sandbox_teardown`: 60 for the probe container's `docker rm` and for its listing, 60 for `kind get clusters`, 120 for each `kubectl` read of the failure record, and 600 for `kind delete cluster`.
 
 `kind_sandbox_on_kind`'s `docker run` has no deadline of this library's: it runs a caller's launch driver for as long as that caller's proof runs.
 `kind_k` has none either.

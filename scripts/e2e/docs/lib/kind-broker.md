@@ -71,12 +71,13 @@ the scratch Dispatch of `first-message-pod-kind.sh` reads broker tokens back onl
 `kind_broker_logs FILE` writes the broker's log to `FILE`, the real broker's with each line naming its container;
 each script calls it from its `EXIT` trap before the teardown, so the evidence holds the broker's log.
 `kind_broker_registrations` prints how many registrations the broker wrote, read from its log;
-each script fails the run when it is zero, since then the proof did not go through the broker.
+a read that fails or passes its deadline prints no count and returns 1, so the lines that read got before it ended are never counted.
+Each script fails the run when it returns 1 or prints zero, since then the proof did not go through the broker or its record of that is unread.
 `first-message-pod-kind.sh` and `issue-create-production-kind.sh` make that check their last step; the other scripts name it `broker-registrations`.
 
 ## Deadlines
 
-Each Docker, kubectl and Bun command of this library runs under [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_deadline` or `kind_k_within`, with these limits in seconds:
+Each Docker, kubectl and Bun command of this library runs under [`lib/kind-sandbox.sh`](./kind-sandbox.md#libkind-sandboxsh)'s `kind_sandbox_deadline`, directly or through `kind_k_within`, `kind_sandbox_capture` or `kind_k_capture`, with these limits in seconds:
 
 - 900 for `bun install` and 300 for `bun build`.
 
@@ -89,4 +90,5 @@ Each Docker, kubectl and Bun command of this library runs under [`lib/kind-sandb
 The tokens that the background loop writes again every 20 minutes have the same 120 seconds each.
 The `/healthz` checks are `curl --max-time 5`, 30 tries a second apart.
 A read of the broker's log past its deadline leaves the deadline's message in `kind_broker_logs`'s `FILE`;
-`kind_broker_registrations` prints it on standard error and counts no registration.
+`kind_broker_registrations` prints it on standard error and returns 1.
+The tokens are written under `umask 077` in the calling shell, and `bun install` runs in the checkout through `env -C`, so neither waits in a `( … )` subshell.

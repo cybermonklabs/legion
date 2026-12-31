@@ -34,8 +34,9 @@ kind_broker_lists() {
 kind_broker_certificate() {
   local dir=$1 name=$2
   mkdir -p "$dir/ca"
-  kind_broker_node_ip=$(kind_sandbox_deadline 60 docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$kind_node")
-  [ -n "$kind_broker_node_ip" ] || fail "docker names no address of $kind_node on the kind network"
+  kind_sandbox_capture 60 docker inspect -f '{{(index .NetworkSettings.Networks "kind").IPAddress}}' "$kind_node" &&
+    kind_broker_node_ip=$kind_sandbox_captured && [ -n "$kind_broker_node_ip" ] ||
+    fail "docker names no address of $kind_node on the kind network"
   printf 'subjectAltName=IP:%s\nextendedKeyUsage=serverAuth\nbasicConstraints=CA:FALSE\n' "$kind_broker_node_ip" >"$dir/server.ext"
   if ! {
     openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -days 2 -subj "/CN=kind proof broker CA $kind_cluster" \
@@ -74,12 +75,17 @@ kind_broker_answers() {
   kind_broker_ca_dir=$dir/ca
 }
 
+kind_broker_not_ready() {
+  kind_k_capture --both 120 -n "$kind_broker_namespace" get pods -o wide || true
+  fail "the broker did not become ready within 300s: $(tail -n 3 <<<"$kind_sandbox_captured")"
+}
+
 kind_broker_start() {
   local root=$1 work=$2 image=$3 dir
   kind_broker_lists
   dir=$work/broker
   mkdir -p "$dir/ca"
-  (cd "$root" && kind_sandbox_deadline 900 bun install --frozen-lockfile --ignore-scripts) >"$dir/bun-install.log" 2>&1 ||
+  kind_sandbox_deadline 900 env -C "$root" bun install --frozen-lockfile --ignore-scripts >"$dir/bun-install.log" 2>&1 ||
     fail "bun install failed; see $dir/bun-install.log"
   kind_sandbox_deadline 300 bun build "$root/packages/dispatch/e2e/fake-broker.ts" --target=bun --minify --outfile "$dir/fake-broker.js" >"$dir/bun-build.log" 2>&1 ||
     fail "bun could not bundle packages/dispatch/e2e/fake-broker.ts; see $dir/bun-build.log"
@@ -133,8 +139,7 @@ spec:
   ports: [{port: 8443, targetPort: 8443, nodePort: $kind_broker_node_port}]
 YAML
   kind_broker_deployment=fake-broker kind_broker_registered='^fake broker: registered pod '
-  kind_k_within 360 -n "$kind_broker_namespace" rollout status deployment/fake-broker --timeout=300s >/dev/null ||
-    fail "the broker did not become ready within 300s: $(kind_k_within 120 -n "$kind_broker_namespace" get pods -o wide 2>&1 | tail -n 3)"
+  kind_k_within 360 -n "$kind_broker_namespace" rollout status deployment/fake-broker --timeout=300s >/dev/null || kind_broker_not_ready
   kind_broker_accounts "$dir"
   kind_broker_token_file=$dir/daemon-token
   kind_broker_write_tokens || fail "the cluster issued no token of legion-daemon for $kind_broker_audience"
@@ -150,7 +155,8 @@ kind_broker_start_cipherd() {
   dir=$work/broker
   mkdir -p "$dir"
   kind_broker_certificate "$dir" broker-tls
-  discovery=$(kind_k_within 120 get --raw /.well-known/openid-configuration) || fail "the API server serves no discovery document"
+  kind_k_capture 120 get --raw /.well-known/openid-configuration || fail "the API server serves no discovery document"
+  discovery=$kind_sandbox_captured
   issuer=$(jq -er .issuer <<<"$discovery") || fail "the cluster's discovery document names no issuer: $discovery"
   printf '%s\n' "$discovery" >"$dir/openid-configuration.json"
   kind_k_within 120 create clusterrolebinding kind-broker-issuer-discovery --clusterrole=system:service-account-issuer-discovery \
@@ -234,8 +240,7 @@ spec:
   ports: [{port: 8443, targetPort: 8443, nodePort: $kind_broker_node_port}]
 YAML
   kind_broker_deployment=broker kind_broker_registered='broker: registered a pod to write under a session name'
-  kind_k_within 360 -n "$kind_broker_namespace" rollout status deployment/broker --timeout=300s >/dev/null ||
-    fail "the broker did not become ready within 300s: $(kind_k_within 120 -n "$kind_broker_namespace" get pods -o wide 2>&1 | tail -n 3)"
+  kind_k_within 360 -n "$kind_broker_namespace" rollout status deployment/broker --timeout=300s >/dev/null || kind_broker_not_ready
   kind_broker_accounts "$dir"
   kind_k_within 120 apply -f - >/dev/null <<YAML || fail "could not apply the pod the daemon's exchange identity is bound to"
 apiVersion: v1
@@ -253,7 +258,8 @@ spec:
 YAML
   kind_k_within 360 -n legion wait --for=condition=Ready "pod/$kind_broker_daemon_pod" --timeout=300s >/dev/null ||
     fail "the pod $kind_broker_daemon_pod did not become ready within 300s"
-  kind_broker_daemon_pod_uid=$(kind_k_within 120 -n legion get pod "$kind_broker_daemon_pod" -o jsonpath='{.metadata.uid}') && [ -n "$kind_broker_daemon_pod_uid" ] ||
+  kind_k_capture 120 -n legion get pod "$kind_broker_daemon_pod" -o jsonpath='{.metadata.uid}' &&
+    kind_broker_daemon_pod_uid=$kind_sandbox_captured && [ -n "$kind_broker_daemon_pod_uid" ] ||
     fail "the API server names no uid of $kind_broker_daemon_pod"
   kind_broker_token_file=$dir/daemon-token
   kind_broker_dispatch_token_file=$dir/dispatch-token
@@ -264,19 +270,26 @@ YAML
   note "the real broker serves $kind_broker_url under the run's CA ($kind_broker_ca_dir/ca.pem) and refuses a client without it; it reads the cluster's issuer $issuer; the daemon's login token is $kind_broker_token_file, its exchange identity $kind_broker_exchange_token_file (bound to the pod $kind_broker_daemon_pod) and Dispatch's $kind_broker_dispatch_token_file, each an hour long and written again every 20 minutes"
 }
 
+kind_broker_write_token() {
+  local file=$1
+  shift
+  kind_k_within 120 "$@" >"$file.next" && mv -f "$file.next" "$file"
+}
+
 kind_broker_write_tokens() {
-  (umask 077 && kind_k_within 120 -n legion create token legion-daemon --audience "$kind_broker_audience" --duration 1h >"$kind_broker_token_file.next") &&
-    mv -f "$kind_broker_token_file.next" "$kind_broker_token_file" || return 1
-  if [ -n "$kind_broker_dispatch_token_file" ]; then
-    (umask 077 && kind_k_within 120 -n "$kind_broker_namespace" create token dispatch --audience "$kind_broker_audience" --duration 1h >"$kind_broker_dispatch_token_file.next") &&
-      mv -f "$kind_broker_dispatch_token_file.next" "$kind_broker_dispatch_token_file" || return 1
+  local mask status=0
+  mask=$(umask)
+  umask 077
+  kind_broker_write_token "$kind_broker_token_file" -n legion create token legion-daemon --audience "$kind_broker_audience" --duration 1h || status=1
+  if [ "$status" -eq 0 ] && [ -n "$kind_broker_dispatch_token_file" ]; then
+    kind_broker_write_token "$kind_broker_dispatch_token_file" -n "$kind_broker_namespace" create token dispatch --audience "$kind_broker_audience" --duration 1h || status=1
   fi
-  if [ -n "$kind_broker_exchange_token_file" ]; then
-    (umask 077 && kind_k_within 120 -n legion create token legion-daemon --audience "$kind_broker_exchange_audience" --duration 1h \
-      --bound-object-kind Pod --bound-object-name "$kind_broker_daemon_pod" --bound-object-uid "$kind_broker_daemon_pod_uid" \
-      >"$kind_broker_exchange_token_file.next") &&
-      mv -f "$kind_broker_exchange_token_file.next" "$kind_broker_exchange_token_file" || return 1
+  if [ "$status" -eq 0 ] && [ -n "$kind_broker_exchange_token_file" ]; then
+    kind_broker_write_token "$kind_broker_exchange_token_file" -n legion create token legion-daemon --audience "$kind_broker_exchange_audience" --duration 1h \
+      --bound-object-kind Pod --bound-object-name "$kind_broker_daemon_pod" --bound-object-uid "$kind_broker_daemon_pod_uid" || status=1
   fi
+  umask "$mask"
+  return "$status"
 }
 
 kind_broker_renew_tokens() {
@@ -301,5 +314,7 @@ kind_broker_logs() {
 }
 
 kind_broker_registrations() {
-  kind_k_within 120 -n "$kind_broker_namespace" logs "deployment/$kind_broker_deployment" -c broker --tail=-1 | grep -c -- "$kind_broker_registered" || true
+  kind_k_capture 120 -n "$kind_broker_namespace" logs "deployment/$kind_broker_deployment" -c broker --tail=-1 ||
+    { echo "could not read the broker's log, so its registrations are not counted" >&2; return 1; }
+  grep -c -- "$kind_broker_registered" <<<"$kind_sandbox_captured" || true
 }

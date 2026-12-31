@@ -18,13 +18,74 @@ kind_gvisor_sha512=ce2e1aeb853c104e854dea6644333a1dba0fbc9dd1646af97e1d013fdf810
 
 kind_k() { kubectl --kubeconfig "$kind_kubeconfig" --context "$kind_context" "$@"; }
 
+kind_sandbox_bounded=
+kind_sandbox_output=
+kind_sandbox_captured=
+kind_sandbox_image=
+
+kind_sandbox_wait() {
+  local pid=$1 status again
+  while :; do
+    status=0
+    wait "$pid" || status=$?
+    if [ "$status" -le 128 ] || ! kill -0 "$pid" 2>/dev/null; then break; fi
+  done
+  if [ "$status" -gt 128 ]; then
+    again=0
+    wait "$pid" 2>/dev/null || again=$?
+    [ "$again" -eq 127 ] || status=$again
+  fi
+  return "$status"
+}
+
+kind_sandbox_stop() {
+  local pid=$kind_sandbox_bounded output=$kind_sandbox_output
+  kind_sandbox_bounded=
+  kind_sandbox_output=
+  if [ -n "$pid" ]; then
+    kill -TERM "$pid" 2>/dev/null || true
+    kind_sandbox_wait "$pid" || true
+  fi
+  [ -z "$output" ] || rm -f -- "$output"
+}
+
 kind_sandbox_deadline() {
-  local limit=$1 started=$SECONDS status=0
+  local limit=$1 started=$SECONDS status=0 int='' term=''
   shift
-  timeout -k 10 --foreground --verbose -- "$limit" "$@" || status=$?
+  if [ "$BASHPID" != "$$" ] || [ -z "$(trap -p INT)" ]; then
+    trap 'kind_sandbox_stop; exit 130' INT
+    int=1
+  fi
+  if [ "$BASHPID" != "$$" ] || [ -z "$(trap -p TERM)" ]; then
+    trap 'kind_sandbox_stop; exit 143' TERM
+    term=1
+  fi
+  timeout -k 10 --verbose -- "$limit" "$@" <&0 &
+  kind_sandbox_bounded=$!
+  kind_sandbox_wait "$kind_sandbox_bounded" || status=$?
+  kind_sandbox_bounded=
+  if [ -n "$int" ]; then trap - INT; fi
+  if [ -n "$term" ]; then trap - TERM; fi
   if [ "$status" -eq 124 ] || { [ "$status" -eq 137 ] && [ $((SECONDS - started)) -ge "$limit" ]; }; then
     printf '%s did not finish within %ss\n' "$*" "$limit" >&2
   fi
+  return "$status"
+}
+
+kind_sandbox_capture() {
+  local streams=out text='' status=0
+  case $1 in --stderr|--both) streams=${1#--}; shift ;; esac
+  kind_sandbox_captured=
+  kind_sandbox_output=$(mktemp "${TMPDIR:-/tmp}/kind-sandbox-capture.XXXXXXXX") || return 1
+  case $streams in
+    out) kind_sandbox_deadline "$@" >"$kind_sandbox_output" || status=$? ;;
+    stderr) kind_sandbox_deadline "$@" 2>"$kind_sandbox_output" >/dev/null || status=$? ;;
+    both) kind_sandbox_deadline "$@" >"$kind_sandbox_output" 2>&1 || status=$? ;;
+  esac
+  IFS= read -r -d '' text <"$kind_sandbox_output" || true
+  rm -f -- "$kind_sandbox_output"
+  kind_sandbox_output=
+  kind_sandbox_captured=${text%"${text##*[!$'\n']}"}
   return "$status"
 }
 
@@ -32,6 +93,13 @@ kind_k_within() {
   local limit=$1
   shift
   kind_sandbox_deadline "$limit" kubectl --kubeconfig "$kind_kubeconfig" --context "$kind_context" "$@"
+}
+
+kind_k_capture() {
+  case $1 in
+    --stderr|--both) kind_sandbox_capture "$1" "$2" kubectl --kubeconfig "$kind_kubeconfig" --context "$kind_context" "${@:3}" ;;
+    *) kind_sandbox_capture "$1" kubectl --kubeconfig "$kind_kubeconfig" --context "$kind_context" "${@:2}" ;;
+  esac
 }
 
 kind_sandbox_install_kind() {
@@ -50,9 +118,10 @@ kind_sandbox_create() {
       - hostPath: $3
         containerPath: /var/local-path-provisioner"
   fi
-  host_kmsg=$(kind_sandbox_deadline 300 docker run --rm --cpus 0.1 --memory 64m --userns=host -v /dev:/hostdev:ro "$kind_busybox" \
-    sh -c 'if [ -e /hostdev/kmsg ]; then echo present; else echo absent; fi') ||
+  kind_sandbox_capture 300 docker run --rm --name "$kind_cluster-dev-probe" --cpus 0.1 --memory 64m --userns=host -v /dev:/hostdev:ro "$kind_busybox" \
+    sh -c 'if [ -e /hostdev/kmsg ]; then echo present; else echo absent; fi' ||
     fail "a container could not read the Docker host's /dev"
+  host_kmsg=$kind_sandbox_captured
   case $host_kmsg in
     present) ;;
     absent)
@@ -75,7 +144,12 @@ EOF
   kind_sandbox_deadline 1200 "$kind_bin" create cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" --wait 180s ${kind_node_image:+--image "$kind_node_image"} ${mounts:+--config "$2/kind-config.yaml"}
   kind_k_within 120 create namespace legion
   kind_k_within 120 get storageclass standard -o name
-  note "kind $(kind_sandbox_deadline 60 "$kind_bin" version), node $(kind_k_within 120 get node "$kind_node" -o jsonpath='{.status.nodeInfo.kubeletVersion} {.status.allocatable.cpu} cpu {.status.allocatable.memory} memory')${3:+, local-path volumes in $3}"
+  local kind_version node_info
+  kind_sandbox_capture 60 "$kind_bin" version || true
+  kind_version=$kind_sandbox_captured
+  kind_k_capture 120 get node "$kind_node" -o jsonpath='{.status.nodeInfo.kubeletVersion} {.status.allocatable.cpu} cpu {.status.allocatable.memory} memory' || true
+  node_info=$kind_sandbox_captured
+  note "kind $kind_version, node $node_info${3:+, local-path volumes in $3}"
 }
 
 kind_sandbox_install_agent_sandbox() {
@@ -109,16 +183,19 @@ EOF
     --overrides='{"spec":{"runtimeClassName":"gvisor"}}' -- dmesg
   kind_k_within 240 wait --for=jsonpath='{.status.phase}'=Succeeded pod/gvisor-check --timeout=180s
   local kernel
-  kernel=$(kind_k_within 120 logs gvisor-check)
+  kind_k_capture 120 logs gvisor-check
+  kernel=$kind_sandbox_captured
   [[ $kernel == *'Starting gVisor'* ]] || fail "a gvisor pod's kernel is not gVisor's: $kernel"
-  note "a runtimeClassName: gvisor pod runs under $(kind_sandbox_deadline 60 docker exec "$kind_node" /usr/local/bin/runsc --version | head -1)"
+  kind_sandbox_capture 60 docker exec "$kind_node" /usr/local/bin/runsc --version || true
+  note "a runtimeClassName: gvisor pod runs under ${kind_sandbox_captured%%$'\n'*}"
   kind_k_within 120 delete pod gvisor-check --wait=false
 }
 
 kind_sandbox_load_image() {
   [[ $1 == *@sha256:* ]] || fail "the image to load must be named by digest (<image>@sha256:<64 hex>), got $1"
   kind_sandbox_deadline 1800 docker exec "$kind_node" crictl pull "$1" >/dev/null
-  note "the node's containerd holds $1: $(kind_sandbox_deadline 120 docker exec "$kind_node" crictl inspecti -o go-template --template '{{.status.size}}' "$1") bytes"
+  kind_sandbox_capture 120 docker exec "$kind_node" crictl inspecti -o go-template --template '{{.status.size}}' "$1" || true
+  note "the node's containerd holds $1: $kind_sandbox_captured bytes"
 }
 
 kind_sandbox_internal_kubeconfig() {
@@ -139,14 +216,19 @@ kind_sandbox_on_kind() {
 
 kind_sandbox_worker_image() {
   local token digest tag
-  token=$(kind_sandbox_deadline 60 curl -fsS "https://ghcr.io/token?scope=repository:cybermonklabs/legion-worker:pull" | jq -er .token) ||
-    fail "no anonymous pull token for ghcr.io/cybermonklabs/legion-worker"
+  kind_sandbox_image=
+  if ! kind_sandbox_capture 60 curl -fsS "https://ghcr.io/token?scope=repository:cybermonklabs/legion-worker:pull" || ! token=$(jq -er .token <<<"$kind_sandbox_captured"); then
+    echo "no anonymous pull token for ghcr.io/cybermonklabs/legion-worker" >&2
+    return 1
+  fi
   for tag in "test-$1" "sha-${1:0:12}"; do
-    digest=$(printf 'Authorization: Bearer %s\n' "$token" | kind_sandbox_deadline 60 curl -fsSI -H @- \
+    kind_sandbox_capture 60 curl -fsSI -H @- \
       -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' \
-      "https://ghcr.io/v2/cybermonklabs/legion-worker/manifests/$tag" | tr -d '\r' | awk 'tolower($1) == "docker-content-digest:" {print $2}') || continue
+      "https://ghcr.io/v2/cybermonklabs/legion-worker/manifests/$tag" <<<"Authorization: Bearer $token" || continue
+    digest=$(tr -d '\r' <<<"$kind_sandbox_captured" | awk 'tolower($1) == "docker-content-digest:" {print $2}')
     if [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
-      printf 'ghcr.io/cybermonklabs/legion-worker@%s\n' "$digest"
+      kind_sandbox_image=ghcr.io/cybermonklabs/legion-worker@$digest
+      printf '%s\n' "$kind_sandbox_image"
       return 0
     fi
   done
@@ -155,12 +237,18 @@ kind_sandbox_worker_image() {
 
 kind_sandbox_teardown() {
   local status=$1 evidence=$2
+  kind_sandbox_stop
   [ -n "$kind_cluster" ] || return 0
-  local clusters said
-  if clusters=$(kind_sandbox_deadline 60 "$kind_bin" get clusters 2>&1); then
-    grep -qx "$kind_cluster" <<<"$clusters" || return 0
+  local kept=0 probe=$kind_cluster-dev-probe
+  kind_sandbox_deadline 60 docker rm -f -v "$probe" >/dev/null 2>&1 || true
+  if ! kind_sandbox_capture 60 docker ps -aq --no-trunc --filter "name=^/$probe\$" || [ -n "$kind_sandbox_captured" ]; then
+    echo "container $probe may remain; remove it with: docker rm -f -v $probe" >&2
+    kept=1
+  fi
+  if kind_sandbox_capture --both 60 "$kind_bin" get clusters; then
+    grep -qx "$kind_cluster" <<<"$kind_sandbox_captured" || return "$kept"
   else
-    echo "could not list kind clusters (${clusters##*$'\n'}), so kind cluster $kind_cluster is deleted all the same" >&2
+    echo "could not list kind clusters (${kind_sandbox_captured##*$'\n'}), so kind cluster $kind_cluster is deleted all the same" >&2
   fi
   if [ "$status" -ne 0 ]; then
     {
@@ -172,6 +260,7 @@ kind_sandbox_teardown() {
     } >"$evidence/cluster-at-failure.txt" 2>&1 || true
     echo "the cluster's pods, Sandboxes, volume claims, events and container logs at the failure: $evidence/cluster-at-failure.txt" >&2
   fi
-  said=$(kind_sandbox_deadline 600 "$kind_bin" delete cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" 2>&1 >/dev/null) ||
-    echo "could not delete kind cluster $kind_cluster (${said##*$'\n'}); delete it with: $kind_bin delete cluster --name $kind_cluster" >&2
+  kind_sandbox_capture --stderr 600 "$kind_bin" delete cluster --name "$kind_cluster" --kubeconfig "$kind_kubeconfig" ||
+    echo "could not delete kind cluster $kind_cluster (${kind_sandbox_captured##*$'\n'}); delete it with: $kind_bin delete cluster --name $kind_cluster" >&2
+  return "$kept"
 }
