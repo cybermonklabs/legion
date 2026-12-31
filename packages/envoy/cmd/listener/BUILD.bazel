@@ -94,18 +94,40 @@ _FANOUT_VISIBILITY = [
 # keep
 _KEPT_COPY_CHAINS = [
     "TestAMessageNearTheSizeLimitArrivesPastOtherCopies",
-    "TestEachMessageUnderOneKeyArrivesOnceWhateverStandsAtItsIDs",
+    "TestEachMessageUnderAMintedKeyArrivesOnce",
+    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindItsOwnCopy",
+    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindOtherCopies",
+    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindItsOwnCopy",
+    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindOtherCopies",
     "TestTheLastOfManyMessagesUnderOneKeyArrivesInOneDrain",
 ]
 
 # keep
-_FORGOTTEN_KEPT_COPY_CHAINS = ["TestEachMessageUnderOneKeyArrivesOnceAfterItsRecordsAreForgotten"]
+_FORGOTTEN_KEPT_COPY_CHAINS = [
+    "TestEachMessageUnderAMintedKeyArrivesOnceWithItsRecordsForgotten",
+    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindItsOwnCopyWithItsRecordsForgotten",
+    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindOtherCopiesWithItsRecordsForgotten",
+    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindItsOwnCopyWithItsRecordsForgotten",
+    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindOtherCopiesWithItsRecordsForgotten",
+]
 
 # keep
-_KEYED_KEPT_COPY_CHAINS = ["TestEachMessageUnderOneKeyArrivesOnceWithAMessageIDKey"]
+_KEYED_KEPT_COPY_CHAINS = [
+    "TestEachMessageUnderAMintedKeyArrivesOnceWithAMessageIDKey",
+    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindItsOwnCopyWithAMessageIDKey",
+    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindOtherCopiesWithAMessageIDKey",
+    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindItsOwnCopyWithAMessageIDKey",
+    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindOtherCopiesWithAMessageIDKey",
+]
 
 # keep
-_KEYED_FORGOTTEN_KEPT_COPY_CHAINS = ["TestEachMessageUnderOneKeyArrivesOnceWithAMessageIDKeyAfterItsRecordsAreForgotten"]
+_KEYED_FORGOTTEN_KEPT_COPY_CHAINS = [
+    "TestEachMessageUnderAMintedKeyArrivesOnceWithAMessageIDKeyAndItsRecordsForgotten",
+    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindItsOwnCopyWithAMessageIDKeyAndItsRecordsForgotten",
+    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceBehindOtherCopiesWithAMessageIDKeyAndItsRecordsForgotten",
+    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindItsOwnCopyWithAMessageIDKeyAndItsRecordsForgotten",
+    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceBehindOtherCopiesWithAMessageIDKeyAndItsRecordsForgotten",
+]
 
 # keep
 _ROLE_PASS_LIFETIME = [
@@ -2188,63 +2210,47 @@ go_test_part(
 )
 
 # keep
-go_test_part(
+listener_test_parts(
     name = "listener_kept_copy_chains_test",
     size = "small",
     timeout = "short",
-    of = "listener_test",
-    args = [
-        "-test.run",
-        anchored(_KEPT_COPY_CHAINS),
-    ],
+    cases = _KEPT_COPY_CHAINS,
     deadline = 60,
+    parts = len(_KEPT_COPY_CHAINS),
     services = [],
-    shared = True,
 )
 
 # keep
-go_test_part(
+listener_test_parts(
     name = "listener_forgotten_kept_copy_chains_test",
     size = "small",
     timeout = "short",
-    of = "listener_test",
-    args = [
-        "-test.run",
-        anchored(_FORGOTTEN_KEPT_COPY_CHAINS),
-    ],
+    cases = _FORGOTTEN_KEPT_COPY_CHAINS,
     deadline = 60,
+    parts = len(_FORGOTTEN_KEPT_COPY_CHAINS),
     services = [],
-    shared = True,
 )
 
 # keep
-go_test_part(
+listener_test_parts(
     name = "listener_keyed_kept_copy_chains_test",
     size = "small",
     timeout = "short",
-    of = "listener_test",
-    args = [
-        "-test.run",
-        anchored(_KEYED_KEPT_COPY_CHAINS),
-    ],
+    cases = _KEYED_KEPT_COPY_CHAINS,
     deadline = 60,
+    parts = len(_KEYED_KEPT_COPY_CHAINS),
     services = [],
-    shared = True,
 )
 
 # keep
-go_test_part(
+listener_test_parts(
     name = "listener_keyed_forgotten_kept_copy_chains_test",
     size = "small",
     timeout = "short",
-    of = "listener_test",
-    args = [
-        "-test.run",
-        anchored(_KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
-    ],
+    cases = _KEYED_FORGOTTEN_KEPT_COPY_CHAINS,
     deadline = 60,
+    parts = len(_KEYED_FORGOTTEN_KEPT_COPY_CHAINS),
     services = [],
-    shared = True,
 )
 
 # keep
