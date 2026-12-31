@@ -22,9 +22,6 @@ The daemon's store keeps one row for each pause (`project_pauses`): when it bega
 Who is the controller, with the session it acted from, or the operator.
 A project has at most one open pause, and either caller may end a pause that the other made.
 The record is in the store, so a pause holds across a daemon restart, and only a resume ends it.
-When the operator pauses or resumes the project, the daemon tells the controller, where one is registered: a `project-paused` notice says who paused, when and why, and a `project-resumed` notice says who resumed and when.
-The operator's `project-paused` notice is held until Resume.
-The controller's own pause or resume sends it no notice.
 
 **What the pause holds.**
 Four gates hold the project's work:
@@ -46,6 +43,7 @@ Four gates hold the project's work:
 An operator's pause holds new controller launches and tasks until Resume, while the controller's running process and turn continue.
 The controller keeps its own launches and deliveries available during a pause it made, so it can answer people and resume the project (`supervise.Deps.PausedController`).
 Other running roles finish their turns and continue background work.
+During Pause, `POST /legion/v1/claims/task` can still remind a live role of the task it already took or an architect of its open acceptance.
 Under `controller: operator` the daemon holds no controller claim, so nothing of this changes there.
 Every outbox row outside the list above runs as before:
 a stop (a `supervise` row of any other op, `issue_suspend`), the take-back of a stopped phase's task (a `supervise` row whose op is `retire_task`), a write to Dispatch (a status, a message, the published gate steps), every other row the list does not name, the Dispatch reads `pending_basis_seed` and `reparent_seed` among them, and each row of another project on the same database.
@@ -102,9 +100,10 @@ Then the daemon clears its flag and, in this order:
 Every launch goes through the wake pacing where `worker_wakes_per_minute` sets a rate (with `worker_wake_burst`, 1 by default), and at once where none is set, so a resume launches each session it starts once.
 By default, no wake waits for a pacing turn.
 To spread those starts out, set a positive `worker_wakes_per_minute` and restart the daemon before resuming.
+Several role launches that received their pacing turns during the pause can start together at Resume.
 A role's held rows find it launching or live and are delivered to it.
 An earlier daemon's `pause_stop` row that is still present after Resume ends without acting.
-A message held for a role that an earlier daemon stopped waits for that role to hold its topic again.
+A held message waits for its role to hold its topic again while that role is still active or has a launch owed, including a role stopped by an earlier daemon.
 Another pause holds that message again.
 An exit, failure, retirement or departure from the workflow ends that delivery.
 Any other role message to a role with no live session finishes undelivered, as at any other time.

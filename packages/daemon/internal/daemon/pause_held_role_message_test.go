@@ -13,10 +13,55 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+func TestARoleMessageHeldByPauseReachesTheRoleWhoseProcessDiedDuringIt(t *testing.T) {
+	t.Parallel()
+	r := newPauseDaemonRig(t, nil)
+	issue := r.issue(1)
+	role := r.running(issue, claim.RoleArchitect, supervise.StateIdle)
+	r.seed(r.root(issue, phase.Implementing), role)
+	r.envoy.gone(role.Token)
+	trace := r.traced()
+	r.boot()
+
+	held := r.pauseProject()
+	r.handle(role.Token, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *role.Locator, Kind: runtime.Gone, At: r.clock.Now(),
+	}})
+	if launches := r.rt.launchesOf(role.Token); len(launches) != 0 {
+		t.Fatalf("the role launched %d times while paused, want no replacement yet", len(launches))
+	}
+	if n := r.count(`select count(*) from project_pause_stops where pause_id = $1 and claim = $2`, held.ID, role.Token); n != 0 {
+		t.Fatalf("the pause recorded %d stops of the role, want none", n)
+	}
+
+	const body = "The checks of your head settled."
+	message := r.enqueue(issue, record.RoleMessage{Role: string(role.Token), Body: body})
+	r.awaitLanePass(trace, issue, record.OutboxKindRoleMessage)
+	attempts := heldRowAttempts(t, r, message)
+	if n := attempts(); n != 0 {
+		t.Fatalf("the role message had %d attempts during the pause, want it held", n)
+	}
+
+	r.resumeProject()
+	testwait.Eventually(t, "an attempt to deliver the held message before the role claims its topic", func() bool { return attempts() != 0 })
+	if attempts() == -1 {
+		t.Fatal("the held role message finished undelivered before the replacement held its topic")
+	}
+	r.awaitLaunch(role.Token, 1)
+	r.ready(role.Token)
+	r.envoy.hold(role.Token)
+	testwait.Eventually(t, "the held message's row to end after the role claims its topic", func() bool { return attempts() == -1 })
+	sent := r.envoy.publishedTo(role.Token)
+	if n := len(slices.DeleteFunc(sent, func(p pauseEnvoyPublish) bool { return p.message != body })); n != 1 {
+		t.Fatalf("the role received %d copies of %q, want one", n, body)
+	}
+}
 
 func TestARoleMessageThePauseHeldForARoleItStoppedIsDeliveredOnceAfterTheResume(t *testing.T) {
 	t.Parallel()
@@ -316,6 +361,8 @@ func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 	left := implementer("LEGION-3", "backlog")
 	takenOver, open := implementer("LEGION-5", "in_progress"), implementer("LEGION-6", "in_progress")
 	failedSince, stoppedAgain := implementer("LEGION-7", "in_progress"), implementer("LEGION-8", "in_progress")
+	returning := implementer("LEGION-9", "in_progress")
+	departed := implementer("LEGION-10", "backlog")
 	for _, of := range []role{stopped, cancelled, left, takenOver, open, failedSince, stoppedAgain} {
 		stop(first, of, store.PauseStopStopped, base.Add(5*time.Minute))
 	}
@@ -329,6 +376,11 @@ func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 		return supervise.ClaimView{Claim: supervise.Claim{Token: of.token, Project: "legion", Tree: of.issue, Issue: of.issue,
 			Role: claim.RoleImplementer, State: state}}
 	}
+	awaitingStart := view(returning, supervise.StateQueued)
+	awaitingStart.BootRelaunchOwed = true
+	operatorStopped := awaitingStart
+	operatorStopped.StoppedStartRow = -1
+	missingIssue := role{token: mustClaimToken(t, "LEGION-11", claim.RoleImplementer), issue: "LEGION-11"}
 	type owedCase struct {
 		name string
 		held int64
@@ -351,6 +403,14 @@ func TestAHeldRoleMessageIsOwedUntilAnEndEventOfItsDebt(t *testing.T) {
 		owedCase{"launching, stopped again by a later pause", second, view(stoppedAgain, supervise.StateLaunching), second},
 		owedCase{"queued, its issue out of the workflow", second, view(left, supervise.StateQueued), 0},
 		owedCase{"queued, its row held by no pause", 0, view(stopped, supervise.StateQueued), 0},
+		owedCase{"launching without a pause stop", second, view(returning, supervise.StateLaunching), second},
+		owedCase{"ready before claiming the topic, without a pause stop", second, view(returning, supervise.StateReady), second},
+		owedCase{"queued without a launch or pause stop", second, view(returning, supervise.StateQueued), 0},
+		owedCase{"queued with a launch owed", second, awaitingStart, second},
+		owedCase{"queued after the operator stopped it", second, operatorStopped, 0},
+		owedCase{"exhausted without a pause stop", second, view(returning, supervise.StateExhausted), 0},
+		owedCase{"launching but its issue left the workflow, without a pause stop", second, view(departed, supervise.StateLaunching), 0},
+		owedCase{"launching but its issue is absent", second, view(missingIssue, supervise.StateLaunching), 0},
 	)
 	for _, c := range cases {
 		if got, err := runner.heldMessageOwed(ctx, record.OutboxRow{Issue: c.view.Issue, HeldByPause: c.held}, c.view); err != nil || got != c.want {

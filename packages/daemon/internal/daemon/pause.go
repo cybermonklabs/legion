@@ -54,41 +54,10 @@ func (f *pauseFlag) paused() bool {
 	return paused
 }
 
-func (p *projectPause) Paused(ctx context.Context, held store.Pause, asked []store.PauseStopClaim) {
-	if len(asked) == 0 {
-		return
-	}
-	named := make(map[claim.Token]bool, len(asked))
-	lanes := map[string]bool{}
+func (p *projectPause) Paused(_ context.Context, held store.Pause, asked []store.PauseStopClaim) {
+	lanes := make(map[string]bool, len(asked))
 	for _, stop := range asked {
-		named[stop.Claim], lanes[pause.StopKey(held, stop.Issue)] = true, true
-	}
-	var missed []store.PauseStopClaim
-	for _, m := range p.supervisor.supervised() {
-		c := m.Published()
-		if named[c.Token] || !pausable(c, held) {
-			continue
-		}
-		missed = append(missed, pauseStopClaimOf(c))
-	}
-	if len(missed) > 0 {
-		if err := store.Transact(ctx, p.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			caught, err := p.store.AskPauseStops(ctx, held.ID, missed, p.now().UTC(), pause.StopRow)
-			if err != nil || len(caught) == 0 {
-				return err
-			}
-			pg.OnCommit(ctx, func() {
-				p.log.Info("pause: the catch-up asked the stop of live roles the pause's transaction did not name",
-					"pause", held.ID, "claims", stopTokens(caught))
-				for _, stop := range caught {
-					p.workflow.wakeOutbox(pause.StopKey(held, stop.Issue), record.OutboxKindSupervise)
-				}
-			})
-			return nil
-		}); err != nil {
-			p.log.Error("pause: could not ask the stop of the live roles the pause's transaction did not name; the gate holds their launches, and the next boot asks them",
-				"pause", held.ID, "claims", stopTokens(missed), "error", err)
-		}
+		lanes[pause.StopKey(held, stop.Issue)] = true
 	}
 	for key := range lanes {
 		p.workflow.wakeOutbox(key, record.OutboxKindSupervise)
@@ -188,18 +157,6 @@ func (p *projectPause) askBootStops(ctx context.Context, open store.Pause, claim
 		})
 		return nil
 	})
-}
-
-func pausable(c supervise.Claim, held store.Pause) bool {
-	return !c.Gone() && !c.ProjectReleased() && (held.HoldsController() || !claim.IsController(c.Role, c.Issue, c.Tree))
-}
-
-func stopTokens(stops []store.PauseStopClaim) []string {
-	tokens := make([]string, len(stops))
-	for i, stop := range stops {
-		tokens[i] = string(stop.Claim)
-	}
-	return tokens
 }
 
 func pauseStopClaimOf(c supervise.Claim) store.PauseStopClaim {

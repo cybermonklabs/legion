@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -229,6 +230,42 @@ func TestALaunchTheGateMeetsWhilePausedStaysHeldWithoutStarting(t *testing.T) {
 		gated(t, h, func() int { return taken() - before }, 1, StateIdle)
 		stillHeld(t, h, func() int { return taken() - before }, 1, h.claim())
 	})
+}
+
+func TestATaskFinishedWhileThePauseHoldsARepointIsNotGivenAgain(t *testing.T) {
+	t.Parallel()
+	h, flag := pauseHarness(t, queuedClaim())
+	h.reach(StateWorking)
+	sent := h.wantPrompts(1)[0]
+	original := h.locator()
+	generation := h.generation()
+
+	const pause = 7
+	flag.set(pause)
+	h.observe(runtime.StaleAddress)
+	h.advance(0)
+	h.wantStarts(h.token, 1)
+	h.wantCalls("Stop", 0)
+	if got := h.locator(); got.Incarnation != original.Incarnation {
+		t.Fatalf("the process during the pause is %s, want the original %s", got.Incarnation, original.Incarnation)
+	}
+	h.mustQuiet(StreamTurnEnd{Claim: h.token})
+	h.must(StreamPromptResult{Claim: h.token, DeliveryID: sent.DeliveryID, SendID: sent.SendID,
+		Generation: generation, AgentInvoked: true, Status: "completed"})
+	h.wantState(StateIdle)
+	if p, ok := h.store.delivery(h.token); ok {
+		t.Errorf("the old process finished the task during the pause, but delivery %s is still owed", p.ID)
+	}
+
+	flag.set(0)
+	h.must(ResumePause{Claim: h.token, Pause: pause})
+	h.wantStarts(h.token, 2)
+	h.relaunched()
+	for _, prompt := range h.prompts()[1:] {
+		if prompt.DeliveryID == sent.DeliveryID || strings.Contains(prompt.Message, sent.Message) {
+			t.Errorf("the settled task %s was sent again after the resume", sent.DeliveryID)
+		}
+	}
 }
 
 func TestAPausesEndOfAClaimWhoseRecordSaysItsProcessDied(t *testing.T) {
