@@ -719,12 +719,8 @@ func checkReopenedMembers(t *testing.T) {
 	for _, issue := range []record.Issue{root, member} {
 		putOutboxIssue(t, pool, records, issue)
 	}
-	// The tree ran its member's implementation, so a person had approved its spec.
 	seedApprovedSpec(t, pool, records, root.Key)
 	sup, rt := newOutboxSupervisor(t, "legion", t.TempDir())
-	// Production builds a task's launch with the repository its placement names (specs.go
-	// workerSpawnSpec). The process then records that repository as its working repository, which the
-	// read compares with the binding before it gives the resumed session its brief.
 	sup.deps.Specs = custodyPlacementSpecs{}
 	logs := &syncBuffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
@@ -733,7 +729,6 @@ func checkReopenedMembers(t *testing.T) {
 	admission := admit.New(records, engine, 2, "LEGION", logger)
 	trees := outboxTreeStore(t, pool, root.Key)
 	onTheClaimsStore(sup, trees, false)
-	// The member's task, with the text a person wrote for it; the brief of each launch carries it.
 	definition := dispatch.WorkflowTask{ID: string(claim.RoleImplementer), Role: string(claim.RoleImplementer), Agent: string(claim.RoleImplementer),
 		Type: "implementation", Repository: member.Repo, Text: "Finish the member's implementation from the branch its tree's close left."}
 	board := newRetainedBoard(root, member, definition)
@@ -833,7 +828,8 @@ func checkReopenedMembers(t *testing.T) {
 	}
 	daemon.settle(t, sup, root, architect, todo.Seq, "the re-admission of "+root.Key+" into its admission slot", func() bool {
 		back := readIssue(t, pool, root.Key)
-		return back != nil && back.Generation > root.Generation && slotHeld(t, pool, root.Key)
+		return back != nil && back.Generation > root.Generation && back.StoppedBy == "" && slotHeld(t, pool, root.Key) &&
+			daemon.idle() && !daemon.worker.owesIssueReconcile() && daemon.architectStarted(t, sup, root, architect)
 	}, tick)
 	carried := readIssue(t, pool, member.Key)
 	if carried == nil {
@@ -872,11 +868,6 @@ func checkReopenedMembers(t *testing.T) {
 			t.Fatalf("%s came back on %+v, want its kept session %s relaunched exactly once", tc.token, resumes, tc.session)
 		}
 	}
-	// The native launch has no positional start's resume task. The resumed implementer's session
-	// connects, registers and says it is ready, as the agent does once its process runs. Its ready
-	// process wakes the read of the member's tasks, and the daemon delivers the brief rendered from the
-	// attempt Dispatch granted (task_launch.go launchSelectedTask, renderTaskLaunchBrief). INFRA-3570
-	// spec v193 R16: the next brief uses the task text, including on resume.
 	granted := board.granted()
 	if len(granted) != 1 {
 		t.Fatalf("Dispatch granted %v for %s's task, want one attempt", granted, member.Key)

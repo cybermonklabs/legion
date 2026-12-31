@@ -1,0 +1,26 @@
+package main
+
+import (
+	"context"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+func putNativeIssue(ctx context.Context, tx pgx.Tx, records *record.Postgres, issue record.Issue) error {
+	_, err := recordtest.SeedAt(ctx, tx, records, issue, issue.Phase)
+	return err
+}
+
+func seedNativePlan(ctx context.Context, tx pgx.Tx, records *record.Postgres, issue record.Issue, _ []record.PlanStep, _ int) error {
+	return records.MarkRunStarted(ctx, tx, issue.Key, issue.Generation, issue.Tree, time.Now().UTC(), true)
+}
+
+func startNativeWorker(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, issue record.Issue) (bool, error) {
+	return false, workflowtest.StartCurrentStep(ctx, tx, engine, issue, claim.RoleImplementer)
+}

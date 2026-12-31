@@ -470,19 +470,12 @@ var retainedSpecApproval = record.EventMark{Seq: 2, At: time.Date(2026, time.Dec
 
 const retainedSpecArtifact = "7c1e9a52-3f4b-4d8e-9a61-2b5c8d0e4f17"
 
-// specApproval answers Dispatch's approval of the root's spec: a person approved version 1, the latest,
-// at the root's revision 2. The approval stays current while the spec is unchanged (Dispatch
-// core/reviews.go applyApprovals), and a request for approval of the unchanged spec opens no ask and
-// leaves it approved (usecases/asking/approval.go RequestApproval).
 func (b *retainedBoard) specApproval() dispatch.Approval {
 	version := 1
 	return dispatch.Approval{State: "approved", LatestVersion: version, Version: &version, Seq: retainedSpecApproval.Seq,
 		At: retainedSpecApproval.At, By: retainedPerson, Primary: true}
 }
 
-// retainedOutboxDispatch is the outbox's Dispatch client beside a readmissionDaemon: the outbox fake, whose
-// issue reads and status writes the board answers, with the board's workflow read, which the
-// production client offers too.
 type retainedOutboxDispatch struct {
 	*outboxDispatch
 	board *retainedBoard
@@ -492,8 +485,6 @@ func (d retainedOutboxDispatch) WorkflowSnapshot(ctx context.Context, key string
 	return d.board.WorkflowSnapshot(ctx, key)
 }
 
-// seedApprovedSpec records the design gate of a tree that ran its members' implementation: a person
-// had approved version 1 of its spec, the approval the board's specApproval answers.
 func seedApprovedSpec(t *testing.T, pool *store.Pool, records record.Store, root string) {
 	t.Helper()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -504,11 +495,6 @@ func seedApprovedSpec(t *testing.T, pool *store.Pool, records record.Store, root
 	}
 }
 
-// readmissionDaemon is the daemon's task workflow over a retainedBoard, wired as configureTaskWorkflow
-// wires it (useTaskAdmission): admission reads Dispatch's workflow of each issue it decides on and
-// whether its task work needs a slot, checks each reserved slot with Dispatch, and asks the issue
-// worker to read each issue it admits; the issue worker's task issue queue reads the issue's workflow
-// from Dispatch and applies it with applyTaskSnapshot.
 type readmissionDaemon struct {
 	pool       *store.Pool
 	board      *retainedBoard
@@ -552,13 +538,10 @@ func newReadmissionDaemon(t *testing.T, pool *store.Pool, records record.Store, 
 	queue.life = life
 	d.worker.taskIssues, d.queue = queue, queue
 	d.worker.useTaskAdmission(board)
-	// The daemon observes each claim's durable state, as workflow_supervision_attach.go wires it: a task
-	// claim's ready process wakes the read of its task issue, which delivers the claim its task.
 	sup.OnDurableState(d.worker.claimDurableState)
 	return d
 }
 
-// reads answers how many reads of key's workflow the issue worker applied.
 func (d *readmissionDaemon) reads(key string) int {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -575,22 +558,15 @@ func (d *readmissionDaemon) readAsked(key string) bool {
 
 func (d *readmissionDaemon) idle() bool {
 	d.queue.mu.Lock()
-	defer d.queue.mu.Unlock()
-	return len(d.queue.issues) == 0 && !d.queue.owesRetry()
+	inFlight := len(d.queue.issues) != 0
+	d.queue.mu.Unlock()
+	return !inFlight && !d.queue.owesRetry()
 }
 
-// launched answers whether Dispatch holds the launch of a task and the daemon owes nothing more.
 func (d *readmissionDaemon) launched() bool {
 	return d.board.launchesConfirmed() > 0 && d.idle() && !d.worker.owesIssueReconcile()
 }
 
-// settle runs the daemon's own loops after root's move back to todo at Dispatch revision todo, until
-// settled holds: the owed admission pass (applyOwedAdmissionPass), which re-admits the root, the
-// delivery rank read, the task issue queue's retries, the issue reconcile, and tick, which runs the
-// outbox. Re-admission clears the tree's design gate with its old generation (admit.go readmit,
-// ClearTreeGeneration), and the resumed architect's start has it register that gate again
-// (workflow/architect_start.go writeEarlierGeneration): registerSpec does so once the architect is
-// resumed.
 func (d *readmissionDaemon) settle(t *testing.T, sup *supervisor, root record.Issue, architect claim.Token, todo int64, what string, settled func() bool, tick func()) {
 	t.Helper()
 	ctx := testwait.Context(t)
@@ -638,12 +614,6 @@ func (d *readmissionDaemon) architectStarted(t *testing.T, sup *supervisor, root
 	return back != nil && back.Generation > root.Generation
 }
 
-// registerSpec registers the re-admitted tree's spec step as its resumed architect does through the
-// daemon API's gate route (api/architect.go gateRegister). It does not call the route: it builds the
-// GateRegistered fact the route builds, from the read the route makes of Dispatch's approval of the
-// spec with intake.ReadApproval at the root's current revision. The approval
-// it reads is the one a person gave before the re-admission at revision todo, so the gate opens again
-// with no person answering.
 func (d *readmissionDaemon) registerSpec(t *testing.T, sup *supervisor, root record.Issue, architect claim.Token, todo int64) {
 	t.Helper()
 	if granted := d.board.granted(); len(granted) != 0 {

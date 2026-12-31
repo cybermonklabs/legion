@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
 )
 
 const numberedIssue = "LEGION-2610"
@@ -177,11 +178,7 @@ func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 	if err := store.TransactScoped(r.ctx, r.pool, "the promotion's fact", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		fctx := r.engine.OpenFact(ctx)
 		issue := *readIssue(t, r.pool, crossRoleIssue)
-		scope, err := r.engine.PromotedScope(fctx, tx, issue, claim.RoleTester)
-		if err != nil {
-			return err
-		}
-		if _, err := r.engine.StartPromotedWorker(fctx, tx, scope, claim.RoleTester, false, nil); err != nil {
+		if err := workflowtest.StartCurrentStep(fctx, tx, r.engine, issue, claim.RoleTester); err != nil {
 			return err
 		}
 		return r.engine.SettleFact(fctx, tx)

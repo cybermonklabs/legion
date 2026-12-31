@@ -157,10 +157,14 @@ control_compat() {
   local api_dir=$tree/packages/daemon/internal/api
   grep -q -E '^[[:space:]]*Verifying[[:space:]]+Phase[[:space:]]*=' "$phase_dir"/*.go 2>/dev/null ||
     control_adapt "$tree" verifying "the base lacks phase.Verifying" 'phase\.Verifying\b' 'versionNewsVerifying'
-  grep -q -E '^func \(e \*Engine\) PromotedScope\(' "$workflow_dir"/*.go 2>/dev/null ||
-    control_adapt "$tree" promoted "the base lacks workflow.Engine's PromotedScope and its six-argument StartPromotedWorker" \
-      'engine\.PromotedScope\(' 'versionNewsPromotedScope(engine, ' \
-      'engine\.StartPromotedWorker\(' 'versionNewsStartPromotedWorker(engine, '
+  if ! grep -q '^func StartCurrentStep(' "$workflow_dir/workflowtest"/*.go 2>/dev/null; then
+    seam=promoted
+    if grep -q -E '^func \(e \*Engine\) PromotedScope\(' "$workflow_dir"/*.go 2>/dev/null; then
+      seam=promoted-scope
+    fi
+    control_adapt "$tree" "$seam" "the base starts the seeded worker through its own promotion method" \
+      'workflowtest\.StartCurrentStep\(' 'versionNewsStartCurrentStep('
+  fi
   grep -q -E '^func \(e \*Engine\) OpenFact\(' "$workflow_dir"/*.go 2>/dev/null ||
     control_adapt "$tree" fact "the base lacks workflow.Engine's OpenFact and SettleFact" \
       'engine\.OpenFact\(' 'versionNewsOpenFact(engine, ' \

@@ -159,8 +159,6 @@ func (d *backlogStopDispatch) move(t *testing.T, key, changed string, by dispatc
 	return issue
 }
 
-// commit changes the issue in the stand-in Dispatch as actor and stores the event Dispatch writes for
-// it; the caller holds d.mu.
 func (d *backlogStopDispatch) commit(key, changed string, by dispatch.Actor, change func(*dispatch.IssueSummary)) (json.RawMessage, error) {
 	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
 	if at < 0 {

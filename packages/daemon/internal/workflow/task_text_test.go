@@ -140,7 +140,7 @@ func TestATaskNamesItsWorkingCopyItsStepAndTheReportsBeforeIt(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return engine.startPromotedOn(ctx, tx, *issue, claim.RoleReviewer)
+		return engine.startCurrentStep(ctx, tx, *issue, claim.RoleReviewer)
 	})
 
 	resumed := daemonsLines(t, "resumed reviewer", withoutRoundsSentences(t, pool, lastStart(t, pool, root.Key, claim.RoleReviewer)), text)
@@ -223,7 +223,7 @@ func TestAStepOfASecondTaskNamesItsOwnWorkingCopy(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		return engine.startPromotedOn(ctx, tx, *issue, claim.RoleImplementer)
+		return engine.startCurrentStep(ctx, tx, *issue, claim.RoleImplementer)
 	})
 	assertStep("resumed implementer", lastStart(t, pool, root.Key, claim.RoleImplementer))
 

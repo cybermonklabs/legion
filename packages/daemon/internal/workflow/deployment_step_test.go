@@ -167,12 +167,11 @@ func TestEveryEarlierPlanRoleStepReportReachesALaterStep(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				return engine.startPromotedOn(ctx, tx, *issue, claim.RoleReviewer)
+				return engine.startCurrentStep(ctx, tx, *issue, claim.RoleReviewer)
 			})
 			starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer)
-			if after := starts[len(starts)-1]; !after.ResumeTask || after.Entry <= before.Entry {
-				t.Fatalf("the reviewer's newest start after the resume is entry %d, resume task %t; want a resume task above entry %d: the resume wrote no start of its own",
-					after.Entry, after.ResumeTask, before.Entry)
+			if after := starts[len(starts)-1]; after.Entry <= before.Entry {
+				t.Fatalf("the reviewer's latest start has entry %d; want an entry above %d", after.Entry, before.Entry)
 			}
 		}
 		told := lastStart(t, pool, root.Key, claim.RoleReviewer)

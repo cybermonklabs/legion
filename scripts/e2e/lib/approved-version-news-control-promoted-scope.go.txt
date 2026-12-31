@@ -1,0 +1,26 @@
+//go:build e2e
+
+package daemon
+
+import (
+	"context"
+	"fmt"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+)
+
+func versionNewsStartCurrentStep(ctx context.Context, tx pgx.Tx, engine *workflow.Engine, issue record.Issue, role claim.Role) error {
+	scope, err := engine.PromotedScope(ctx, tx, issue, role)
+	if err != nil {
+		return err
+	}
+	held, err := engine.StartPromotedWorker(ctx, tx, scope, role, false, nil)
+	if err == nil && held {
+		return fmt.Errorf("the %s step of %s was held", role, issue.Key)
+	}
+	return err
+}

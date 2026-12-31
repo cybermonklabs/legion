@@ -230,31 +230,6 @@ func (e *Engine) childArchitectStart(ctx context.Context, tx pgx.Tx, issue recor
 	return start, nil
 }
 
-func (e *Engine) StartPromotedWorker(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, carriedSlot bool,
-	readmission *record.Readmission) (held bool, err error) {
-	pull, err := e.startPull(ctx, tx, s, taskPull{})
-	if err != nil {
-		return false, err
-	}
-	task, err := e.resumeTaskOn(ctx, tx, s, nil, pull)
-	if err != nil {
-		return false, err
-	}
-	if held, err := e.HoldPromotedStart(ctx, tx, s, role, task, pull.snapshot(), carriedSlot, readmission); err != nil || held {
-		return held, err
-	}
-	begun := record.WaitedStart{StartTask: task, StartPull: pull.snapshot(), Readmission: readmission}
-	marks := startMarks{resumeTask: true, roundNamed: true, readmission: readmission}
-	if role == claim.RoleArchitect {
-		entry, sent, err := e.enter(ctx, tx, &s, role, task, "", false, nil, pull)
-		if err != nil {
-			return false, err
-		}
-		return false, e.started(ctx, tx, s, role, sent, entry, marks)
-	}
-	return false, e.handOff(ctx, s, role, begun, marks, pull)
-}
-
 func (e *Engine) StartCarriedAgentWaits(ctx context.Context, tx pgx.Tx, issue record.Issue, from uint64) error {
 	left, err := e.store.Plan(ctx, tx, issue.Key, from)
 	if err != nil || left == nil {
