@@ -12,7 +12,7 @@ import { readTextReferences } from "../refs/text-references";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError } from "../writes/keyed-write";
 import ConversationTreeTab from "./ConversationTreeTab";
-import type { ConversationNode } from "./conversation-wire";
+import { type ConversationNode, conversationTreeKey } from "./conversation-wire";
 import {
   askReadOf,
   conversationPage,
@@ -25,7 +25,7 @@ import {
 } from "./tree-fixtures";
 import { readLines } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
-import { POST_PAUSE_MS } from "./useTreeLines";
+import { NEW_POST_PAUSE_MS, POST_PAUSE_MS } from "./useTreeLines";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -61,6 +61,7 @@ interface Store {
   refuseDelete?: ApiError;
   refuseWrite?: ApiError;
   refuseReword?: Error;
+  refuseRead?: Error;
   asks?: IssueAskRow[];
   comments?: Record<string, Comment>;
 }
@@ -107,12 +108,13 @@ function write(store: Store, body: Sent["body"]): { readonly id: string } {
 async function withTree(
   store: Store,
   body: (tree: {
+    readonly client: QueryClient;
     readonly row: (id: string) => HTMLElement;
     readonly user: ReturnType<typeof userEvent.setup>;
   }) => Promise<void>
 ): Promise<void> {
   const client = new QueryClient({
-    defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
+    defaultOptions: { mutations: { retry: false }, queries: { retry: false, retryDelay: 0 } },
   });
   answerRequests(
     http.get("/api/v1/issues/:key/asks", () =>
@@ -139,6 +141,7 @@ async function withTree(
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: READER.id });
   const get = spyOn(api, "get").mockImplementation((async (path: string) => {
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
+    if (store.refuseRead !== undefined) throw store.refuseRead;
     return conversationPage(store.nodes);
   }) as never);
   const send = spyOn(api, "send").mockImplementation((async (request: {
@@ -227,7 +230,7 @@ async function withTree(
   };
   try {
     await waitFor(() => expect(view.container.querySelector("[role=tree]")).not.toBeNull());
-    await body({ row, user });
+    await body({ client, row, user });
   } finally {
     view.unmount();
     get.mockRestore();
@@ -237,12 +240,12 @@ async function withTree(
 
 const SHORT_PAUSE_MS = 1_000;
 
-async function onShortPause(body: () => Promise<void>): Promise<void> {
+async function withShortPause(pause: number, body: () => Promise<void>): Promise<number> {
   const original = window.setTimeout;
   const realTimeout = original.bind(window);
   let paused = 0;
   window.setTimeout = ((handler: TimerHandler, delay?: number, ...rest: unknown[]) => {
-    if (delay !== POST_PAUSE_MS) return realTimeout(handler, delay, ...rest);
+    if (delay !== pause) return realTimeout(handler, delay, ...rest);
     paused += 1;
     return realTimeout(handler, SHORT_PAUSE_MS, ...rest);
   }) as typeof window.setTimeout;
@@ -251,7 +254,19 @@ async function onShortPause(body: () => Promise<void>): Promise<void> {
   } finally {
     window.setTimeout = original;
   }
-  expect(paused, "the line armed no pause").toBeGreaterThan(0);
+  return paused;
+}
+
+async function onShortPause(body: () => Promise<void>): Promise<void> {
+  const paused = await withShortPause(NEW_POST_PAUSE_MS, body);
+  expect(paused, "the new line armed no pause").toBeGreaterThan(0);
+}
+
+async function openLineUnder(post: HTMLElement, user: ReturnType<typeof userEvent.setup>) {
+  act(() => post.focus());
+  await waitFor(() => expect(post.getAttribute("aria-selected")).toBe("true"));
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(document.querySelector("[data-tree-line]")).not.toBeNull());
 }
 
 const drawnRows = () =>
@@ -304,6 +319,30 @@ test("Enter on the person's own answer opens the new row right under it, first; 
     expect(levelOf(row(stored))).toBe(levelOf(row(ANSWER)) + 1);
     expect(after.filter((id) => id !== stored)).toEqual(drawn.filter((id) => id !== key));
     await waitFor(() => expect(document.activeElement).toBe(row(stored)));
+  });
+});
+
+test("the answer to one post sends nothing of the next one while the person writes it, and Enter then sends it whole", async () => {
+  const answer = Promise.withResolvers<void>();
+  const store: Store = { held: answer.promise, nodes: sampleNodes(), sent: [] };
+  await withTree(store, async ({ row, user }) => {
+    await openUnderAnswer(row, user);
+    await user.keyboard("The first note.{Enter}");
+    const bodies = () => store.sent.map((sent) => sent.body.body);
+    await waitFor(() => expect(bodies()).toEqual(["The first note."]));
+    const field = document.activeElement;
+    await user.keyboard("Ship it only");
+    await act(async () => answer.resolve());
+    await waitFor(() =>
+      expect(store.nodes.some((node) => node.text === "The first note.")).toBe(true)
+    );
+    await act(() => Bun.sleep(50));
+    expect(document.activeElement).toBe(field);
+    expect(bodies(), "the first answer sent half of the next post").toEqual(["The first note."]);
+    await user.keyboard(" if the gate holds.{Enter}");
+    await waitFor(() =>
+      expect(bodies()).toEqual(["The first note.", "Ship it only if the gate holds."])
+    );
   });
 });
 
@@ -830,6 +869,52 @@ test("[[ in a tree row offers this tree's requirements and checks, and the picke
   });
 });
 
+test("ten seconds without a key in the middle of a new post send nothing, so nobody is told half of it, and Enter sends the whole text once", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  await withShortPause(POST_PAUSE_MS, () =>
+    withTree(store, async ({ row, user }) => {
+      await openLineUnder(row(`comment/${IDS.post}`), user);
+      await user.keyboard("@Architect Ship it only");
+      await act(() => Bun.sleep(SHORT_PAUSE_MS + 500));
+      expect(store.sent, "the pause sent half of the post").toEqual([]);
+      await user.keyboard(" if the gate holds.{Enter}");
+      await waitFor(() => expect(store.sent).toHaveLength(1));
+      expect(store.sent[0]?.body.body).toBe("@Architect Ship it only if the gate holds.");
+      await waitFor(() => expect(store.nodes.some((node) => node.id === "c-new-0")).toBe(true));
+      await act(() => Bun.sleep(SHORT_PAUSE_MS + 500));
+      expect(store.sent).toHaveLength(1);
+      expect(store.reworded, "a part of the post went out as an edit").toBeUndefined();
+    })
+  );
+});
+
+test("a new post that is left alone with the caret in it goes out whole after the longer pause, and words typed on are saved ten seconds after the last key", async () => {
+  const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
+  const edits = await withShortPause(POST_PAUSE_MS, () =>
+    onShortPause(() =>
+      withTree(store, async ({ row, user }) => {
+        await openLineUnder(row(`comment/${IDS.post}`), user);
+        await user.keyboard("Ship it only if the gate holds.");
+        await waitFor(() => expect(store.sent).toHaveLength(1), {
+          timeout: SHORT_PAUSE_MS + 5_000,
+        });
+        expect(store.sent[0]?.body.body).toBe("Ship it only if the gate holds.");
+        await waitFor(() => expect(store.nodes.some((node) => node.id === "c-new-0")).toBe(true));
+        await user.keyboard(" Then tell me.");
+        await waitFor(
+          () =>
+            expect(store.reworded).toEqual([
+              { id: "c-new-0", words: "Ship it only if the gate holds. Then tell me." },
+            ]),
+          { timeout: SHORT_PAUSE_MS + 5_000 }
+        );
+        expect(store.sent).toHaveLength(1);
+      })
+    )
+  );
+  expect(edits, "the stored line armed no ten-second pause").toBeGreaterThan(0);
+});
+
 test("a line that saved itself while the caret stayed in it moves its stored row with Tab, through the server", async () => {
   const store: Store = { held: undefined, nodes: sampleNodes(), sent: [] };
   await onShortPause(() =>
@@ -1166,5 +1251,34 @@ test("the menu of a post offers Write beside it with Enter, and Write under it w
       return found;
     });
     expect(levelOf(line)).toBe(levelOf(row(POST)));
+  });
+});
+
+test("a read of the tree that fails while the person types the first line of an empty issue keeps the field, its words and the focus", async () => {
+  const store: Store = { held: undefined, nodes: [], sent: [] };
+  await withTree(store, async ({ client, user }) => {
+    const tree = screen.getByRole("tree", { name: TREE_WORDS.treeLabel });
+    const field = await waitFor(() => {
+      const found = within(tree).getByRole<HTMLTextAreaElement>("textbox", {
+        name: TREE_WORDS.fieldLabel,
+      });
+      expect(document.activeElement).toBe(found);
+      return found;
+    });
+    await user.keyboard("The first words of the issue");
+    store.refuseRead = new Error("the tree read failed");
+    await act(async () => {
+      await client.refetchQueries({ queryKey: conversationTreeKey(KEY) });
+    });
+    expect(client.getQueryState(conversationTreeKey(KEY))?.status, "the read did not fail").toBe(
+      "error"
+    );
+    expect(
+      screen.queryByText(TREE_WORDS.failed),
+      "the tree gave its place to the error"
+    ).toBeNull();
+    expect(field.isConnected, "the field left the page").toBe(true);
+    expect(field.value).toBe("The first words of the issue");
+    expect(document.activeElement, "the field lost the focus").toBe(field);
   });
 });
