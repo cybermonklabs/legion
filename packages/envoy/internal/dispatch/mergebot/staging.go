@@ -146,6 +146,9 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 	if err != nil {
 		return false, err
 	}
+	if seen, judged := b.latest[repo]; !judged || !seen.readinessCurrent() {
+		return false, nil
+	}
 	if mode == ModeLand {
 		if err := b.Stagings.SettleStageEraHalves(ctx, repo); err != nil {
 			return false, err
@@ -332,11 +335,15 @@ func (b *Bot) advanceStaging(ctx context.Context, s Staging, dbNow time.Time, ca
 		if err != nil {
 			b.log().Warn("dispatch: merge bot: transition could not move before ending stalled staging", "repo", s.Repo, "error", err)
 		}
-		ended, endErr := b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s))
+		ended, endErr := b.Stagings.EndStalledStaging(ctx, s.Repo, s.ID, s.Progress(), reason, b.endMode(s), b.departureIssueChanges(s))
 		b.retireBuild(s, ended, endErr)
 		return stagingCAS(ended, endErr)
 	}
 	return false, err
+}
+
+func endsStagingEarly(reason LeftOutReason) bool {
+	return reason == LeftOutHeld || reason == LeftOutDraft || reason == LeftOutFromFork
 }
 
 func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Time, cache *causeCache) (bool, error) {
@@ -347,11 +354,13 @@ func (b *Bot) tryStagingTransition(ctx context.Context, s Staging, dbNow time.Ti
 	if found {
 		var held []StagingLeft
 		for _, left := range group.LeftOut {
-			if left.Reason != LeftOutHeld && left.Reason != LeftOutDraft && left.Reason != LeftOutFromFork {
+			if !endsStagingEarly(left.Reason) {
 				continue
 			}
 			if m, member := memberNumber(s.Members, left.Number); member {
-				held = append(held, stagingLeft(s, m, LeftNotReady, 0, string(left.Reason), []int{}))
+				departure := stagingLeft(s, m, LeftNotReady, 0, string(left.Reason), []int{})
+				departure.IssueKey = departureIssue(m, left.Head, left.Rank)
+				held = append(held, departure)
 			}
 		}
 		if len(held) > 0 {
@@ -606,7 +615,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 			if reason == "" {
 				reason, namesOnlyMembers = "the failed targets do not identify a unique responsible member of this unit", true
 			}
-			return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, namesOnlyMembers, b.endMode(s)))
+			return stagingCAS(b.Stagings.EndUnknownStaging(ctx, s.Repo, s.ID, push.N, push.Run, reason, namesOnlyMembers, b.endMode(s), b.departureIssueChanges(s)))
 		}
 		return b.endStaging(ctx, s, push.N, push.Run, StagingSplits, nil, halves)
 	}
@@ -627,8 +636,17 @@ func stagingLefts(s Staging, numbers []int, reason string, run int64, test strin
 }
 
 func (b *Bot) endStaging(ctx context.Context, s Staging, n int, run int64, verdict StagingVerdict, left []StagingLeft, halves [][]int) (bool, error) {
+	left = withLayersAbove(s, left, run)
+	for i := range left {
+		if left[i].Reason == LeftNotReady {
+			continue
+		}
+		if m, found := memberNumber(s.Members, left[i].Number); found {
+			left[i].IssueKey = b.evaluatedDepartureIssue(s.Repo, m, left[i].Head)
+		}
+	}
 	mode := b.endMode(s)
-	ended, err := b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, withLayersAbove(s, left, run), halves, mode)
+	ended, err := b.Stagings.EndStaging(ctx, s.Repo, s.ID, n, run, verdict, left, halves, mode)
 	b.retireBuild(s, ended, err)
 	return stagingCAS(ended, err)
 }
@@ -637,6 +655,19 @@ func (b *Bot) retireBuild(s Staging, ended bool, err error) {
 	if ended && err == nil && s.Tester == TesterBuild && b.BuildTester != nil {
 		b.BuildTester.retire(s)
 	}
+}
+
+func (b *Bot) departureIssueChanges(s Staging) map[int]string {
+	var changes map[int]string
+	for _, m := range s.Members {
+		if issue := b.evaluatedDepartureIssue(s.Repo, m, m.Head); issue != m.Rank.IssueKey {
+			if changes == nil {
+				changes = make(map[int]string)
+			}
+			changes[m.Number] = issue
+		}
+	}
+	return changes
 }
 
 func withLayersAbove(s Staging, left []StagingLeft, run int64) []StagingLeft {

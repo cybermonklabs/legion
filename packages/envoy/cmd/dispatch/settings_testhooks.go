@@ -44,6 +44,7 @@ type bootTestSettings struct {
 	DeliveryCommit            string
 	GoingFrozenSearch         *core.GoingFrozenSearch
 	RoomFaults                roombus.FaultSettings
+	OpenAPIOnFirstRequest     bool
 	EmbedderOff               bool
 	PoolBudget                int
 	PoolIdle                  time.Duration
@@ -56,7 +57,6 @@ type bootTestSettings struct {
 	SearchFillShortHold       bool
 	ListenerRosterUncached    bool
 	IndexBuildJobOff          bool
-	OpenAPIOnFirstRequest     bool
 }
 
 var testSettingRows = []setting{

@@ -50,7 +50,7 @@ func TestUnreadOffersAskNoMoreThanTakenOnes(t *testing.T) {
 	}
 	taken := questionSet(snapshot(func(int) mergewindow.BotTake { return mergewindow.BotTake{Take: true} }))
 	pending := questionSet(snapshot(func(n int) mergewindow.BotTake {
-		return mergewindow.BotTake{Unread: mergewindow.PendingMergeability(n)}
+		return mergewindow.BotTake{Unread: fmt.Sprintf("the mergeable of #%d", n)}
 	}))
 	if len(taken) == 0 {
 		t.Fatal("the control asks no question")
@@ -136,7 +136,7 @@ func TestEveryQuestionOfAPossibleReadingIsAsked(t *testing.T) {
 			rows := []reading{{read, mergewindow.BotTake{Take: true}}, {read, mergewindow.BotTake{}}}
 			switch r.IntN(3) {
 			case 0:
-				takes[read.Number] = mergewindow.BotTake{Unread: mergewindow.PendingMergeability(read.Number)}
+				takes[read.Number] = mergewindow.BotTake{Unread: fmt.Sprintf("the mergeable of #%d", read.Number)}
 			case 1:
 				prs[i].ChecksHead, prs[i].PassedChecks = "older", nil
 				delete(takes, read.Number)

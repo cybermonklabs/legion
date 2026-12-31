@@ -58,7 +58,7 @@ from(
  case when l.reason='cancelled_three_times' then ` + stagingCooldownUntil + ` else null end as retry_after,l.named_pull_requests,s.tester
  from departures l left join merge_bot_stagings s on s.repo=l.repo and s.id=l.staging
  union all
- select s.repo,s.id,(m->>'number')::int,m->>'head',coalesce(m->'rank'->>'issue_key',''),s.verdict,
+ select s.repo,s.id,(m->>'number')::int,m->>'head',coalesce(s.departure_issues->>(m->>'number'),m->'rank'->>'issue_key',''),s.verdict,
  coalesce((select p.run from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id order by p.n desc limit 1),0),
  '','',s.unknown_reason,s.hold_count,case when s.verdict='stalled' then ` + stagingCooldownUntil + ` else null end,
  case when s.verdict='stalled' or s.unknown_names_only_members then
