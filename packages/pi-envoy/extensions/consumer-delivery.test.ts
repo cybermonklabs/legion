@@ -398,6 +398,35 @@ describe("consumer delivery", () => {
     })
   );
 
+  test(
+    "an unsubscribe is reported to Dispatch once the listener took the topic out",
+    inRow(async () => {
+      const issueTopic = legacyDispatchIssueSubject("INFRA-9", ">");
+      const steps: string[] = [];
+      const session = await bootConsumer("consumer-removal-report", {
+        unsubscribe: () => {
+          steps.push("unfollowed");
+          return new Response("{}", { headers: { "Content-Type": "application/json" } });
+        },
+        dispatch: (url) => {
+          const report = /\/unsubscribe-requests\/([^/]+)\/report$/.exec(url.pathname);
+          if (report === null) return undefined;
+          steps.push(`reported ${report[1]}`);
+          return new Response(null, { status: 204 });
+        },
+      });
+      await session.follow(issueTopic);
+      await settle();
+      session.relay(1, removal("INFRA-9", issueTopic));
+      await until(
+        "the report",
+        rowProbe(() => steps.some((step) => step.startsWith("reported")))
+      );
+      expect(steps).toEqual(["unfollowed", "reported dispatch-INFRA-9"]);
+      expect(session.registrations.at(-1)?.topics).not.toContain(issueTopic);
+    })
+  );
+
   for (const [name, answer, uncertain] of [
     ["bus outage", () => busOutageAnswer(503), true],
     ["server error", () => busOutageAnswer(500), false],
@@ -577,6 +606,43 @@ describe("consumer delivery", () => {
       });
     })
   );
+
+  for (const [left, point] of [
+    ["the topic of the refused message", 11],
+    ["another topic", 9],
+  ] as const) {
+    test(
+      `once the session leaves ${left}, its saved point is ${point}`,
+      inRow(async () => {
+        const topic = "notifications.team.alpha";
+        const other = "notifications.team.deploys";
+        let live = SESSION;
+        const session = await bootConsumer(`consumer-left-${point}`, { hostSessionID: () => live });
+        await session.follow(topic);
+        await session.follow(other);
+        const saved = () => positionsIn(session.entries()).at(-1)?.sequence;
+        await onPassClock(async (clock) => {
+          live = "ses_elsewhere";
+          const post = JSON.stringify({ ...JSON.parse(peer("refused")), topic });
+          const refused = session.relay(10, post, { subject: topic });
+          await clock.hold("the refused post's nak", () =>
+            session.replies(refused).includes("nak")
+          );
+          live = SESSION;
+          const taken = session.relay(11, peer("taken"));
+          await clock.hold("the next message's done", () =>
+            session.replies(taken).includes("done")
+          );
+        });
+        await settle();
+        expect(saved()).toBe(9);
+
+        await session.unfollow([point === 11 ? topic : other]);
+        await settle();
+        expect(saved()).toBe(point);
+      })
+    );
+  }
 
   // If this test fails because it is brittle, delete it.
   test(

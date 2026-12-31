@@ -155,10 +155,12 @@ test("the channel session's relay (channel-topics.ts deliveryIdentity, consumer-
 const toolSession: ChannelSession = {
   delivery: { enqueue: async () => true, inbox: () => [] },
   topics: () => [AGENT],
+  role: () => "none",
   follow: async () => ({ added: [], warnings: [] }),
   unfollow: async () => ({ removed: [] }),
   rememberRole: async () => undefined,
   ensureRegistered: async () => undefined,
+  whileClaiming: (_role, claim) => claim(),
   stopping: () => false,
   onRoleRegained: () => undefined,
   capabilitiesChanged: () => undefined,

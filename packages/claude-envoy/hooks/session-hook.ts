@@ -1,4 +1,5 @@
 import { appendFileSync, mkdirSync, readFileSync, rmSync } from "node:fs"
+import { homedir } from "node:os"
 import { dirname, join } from "node:path"
 import { isDeepStrictEqual } from "node:util"
 import { scrubProcessStreams } from "@legion/contracts/held-secrets"
@@ -52,6 +53,8 @@ import { version as packageVersion } from "../package.json" with { type: "json" 
 import { claudeProjectDirectory, configuredValue, pluginDataDirectory } from "../src/claude-session"
 import { claudeSources } from "../src/claude-transcript-sources"
 import { commandLine } from "../src/codex/codex-session-record"
+import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
+import { readRecordedTakes, readRecordedTakesFile } from "../src/recorded-takes"
 import {
   procStarted,
   type ServedBefore,
@@ -233,7 +236,8 @@ async function recordSession(input: z.infer<typeof OpenAsksInput>): Promise<void
   const handoff = sessionHandoffFile(pluginData, process.ppid)
   let previous: ServedBefore = { kind: "unknown" }
   try {
-    previous = await takeSessionHandoff(handoff, process.ppid, input.session_id)
+    const isFork = input.source === "fork"
+    previous = await takeSessionHandoff(handoff, process.ppid, input.session_id, isFork)
   } catch (error) {
     process.stderr.write(`envoy: could not record the session id — ${messageFor(error)}\n`)
   }
@@ -526,12 +530,17 @@ async function answersAfterTakes<Read extends SessionAnswersFilterable>(
   try {
     const directory = pluginDataDirectory(process.env, HOST)
     if (directory === undefined) throw new Error("the plugin's state directory is unset")
-    const [markers, legacy] = await Promise.all([
+    const [markers, legacy, recorded] = await Promise.all([
       readTakenMessages(directory, session, candidates),
       readUserTurnState(userTurnStateFile(directory, session)),
+      HOST === "claude"
+        ? readRecordedTakes(
+            configuredValue(process.env["CLAUDE_CONFIG_DIR"]) ?? join(homedir(), ".claude"),
+            session,
+          )
+        : readRecordedTakesFile(codexHostRecordsFile(directory, session), session),
     ])
-    taken = markers
-    for (const row of legacy.rows) taken.add(row.message_id)
+    taken = new Set([...markers, ...recorded, ...legacy.rows.map((row) => row.message_id)])
   } catch (error) {
     process.stderr.write(
       `envoy: could not read message takes; targeted messages without a final command outcome left out — ${messageFor(error)}\n`,

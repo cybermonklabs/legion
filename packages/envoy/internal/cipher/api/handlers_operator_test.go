@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -59,6 +60,19 @@ func (ts *testServer) grantOf(t *testing.T, requestID string) string {
 		t.Fatalf("grants of request %s = %v, want one", requestID, grants)
 	}
 	return grants[0]
+}
+
+func (ts *testServer) grantEnd(t *testing.T, grantID string) *time.Time {
+	t.Helper()
+	var end *time.Time
+	if err := ts.Store.Pool.QueryRow(t.Context(), `select expires_at from grants where id = $1`, grantID).Scan(&end); err != nil {
+		t.Fatalf("read the end of grant %s: %v", grantID, err)
+	}
+	return end
+}
+
+func sameEnd(a, b *time.Time) bool {
+	return a == b || a != nil && b != nil && a.Equal(*b)
 }
 
 func (ts *testServer) column(t *testing.T, query string, args ...any) []string {

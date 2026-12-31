@@ -97,7 +97,7 @@ func CheckVisibility(ctx context.Context, lookups Lookups, row Row) error {
 	}
 	var item, issue string
 	if tool.Class == goingtools.Link {
-		ask, err := readPlanItem[askTarget](ctx, lookups, "ask", args.text("ask"))
+		ask, err := readPlanItem[askTarget](ctx, lookups, "ask", args.Text("ask"))
 		if err != nil {
 			return err
 		}
@@ -122,7 +122,7 @@ func CheckVisibility(ctx context.Context, lookups Lookups, row Row) error {
 	return nil
 }
 
-func fieldArguments(row Row) (goingtools.Tool, arguments, error) {
+func fieldArguments(row Row) (goingtools.Tool, goingtools.Arguments, error) {
 	tool, ok := registeredWrites[row.Tool]
 	if !ok || (row.Class != "" && row.Class != tool.Class) {
 		return tool, nil, refusal("%q is not a write of the specified class", row.Tool)
@@ -168,16 +168,16 @@ func readPlanIssue(ctx context.Context, lookups Lookups, reference string) (issu
 
 type fieldChange struct {
 	route   goingtools.Route
-	body    arguments
+	body    goingtools.Arguments
 	issue   issueSnapshot
 	ask     askTarget
 	project string
 }
 
-func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goingtools.Tool, args arguments, preview bool) (fieldChange, error) {
+func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goingtools.Tool, args goingtools.Arguments, preview bool) (fieldChange, error) {
 	var change fieldChange
 	for _, route := range tool.Routes {
-		if route.WhenArgument == "" || args.matches(route.WhenArgument, route.WhenValue) {
+		if route.WhenArgument == "" || args.Picks(route.WhenArgument, route.WhenValue) {
 			change.route = route
 			break
 		}
@@ -190,26 +190,26 @@ func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goin
 	case goingtools.CreatePlain:
 		project, err := readPlanItem[struct {
 			Key string `json:"key"`
-		}](ctx, lookups, "project", args.text("project"))
+		}](ctx, lookups, "project", args.Text("project"))
 		if err != nil {
 			return change, err
 		}
 		if project.Key == "" {
-			return change, fmt.Errorf("project lookup %q returned no key", args.text("project"))
+			return change, fmt.Errorf("project lookup %q returned no key", args.Text("project"))
 		}
 		change.project = project.Key
 		change.body = pickFields(args, "title", "parent", "blocked_by", "advances", "labels", "priority", "assignee", "components", "repo", "due_date", "force")
-		change.body["project"] = argumentString(project.Key)
+		change.body["project"] = goingtools.ArgumentString(project.Key)
 	case goingtools.Link:
 		if !hasText(lookups.SessionID) {
 			return change, refusal("following an ask needs the caller's bound session")
 		}
-		change.ask, err = readPlanItem[askTarget](ctx, lookups, "ask", args.text("ask"))
+		change.ask, err = readPlanItem[askTarget](ctx, lookups, "ask", args.Text("ask"))
 		if err == nil && change.ask.ID == "" {
-			err = fmt.Errorf("ask lookup %q returned no ID", args.text("ask"))
+			err = fmt.Errorf("ask lookup %q returned no ID", args.Text("ask"))
 		}
 	case goingtools.Field, goingtools.Claim:
-		change.issue, err = readPlanIssue(ctx, lookups, args.text("issue"))
+		change.issue, err = readPlanIssue(ctx, lookups, args.Text("issue"))
 		if err != nil {
 			return change, err
 		}
@@ -217,9 +217,9 @@ func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goin
 		case row.Tool == issueUpdate:
 			change.body, err = issueUpdateBody(args, &change.issue)
 		case tool.Class == goingtools.Claim:
-			change.body = arguments{}
+			change.body = goingtools.Arguments{}
 		default:
-			change.body = make(arguments, len(change.route.BodyArguments))
+			change.body = make(goingtools.Arguments, len(change.route.BodyArguments))
 			for from, to := range change.route.BodyArguments {
 				change.body[to] = args[from]
 			}
@@ -233,7 +233,7 @@ func prepareFieldChange(ctx context.Context, lookups Lookups, row Row, tool goin
 	return change, resolveIssueArguments(ctx, lookups, row, change.body, preview)
 }
 
-func issueUpdateBody(args arguments, issue *issueSnapshot) (arguments, error) {
+func issueUpdateBody(args goingtools.Arguments, issue *issueSnapshot) (goingtools.Arguments, error) {
 	body := pickFields(args, "status", "title", "labels", "labels_add", "priority", "assignee", "route", "parent",
 		"components", "advances", "advances_revision", "repo", "due_date", "expected_sequence", "before", "after")
 	for _, name := range []string{"parent", "repo"} {
@@ -241,7 +241,7 @@ func issueUpdateBody(args arguments, issue *issueSnapshot) (arguments, error) {
 			body[name] = json.RawMessage("null")
 		}
 	}
-	if addresses, ok := argumentList[string](args["external_links"]); ok {
+	if addresses, ok := goingtools.ArgumentList[string](args["external_links"]); ok {
 		links := []externalLink{}
 		if len(addresses) != 0 {
 			links = slices.Clone(issue.ExternalLinks)
@@ -256,7 +256,7 @@ func issueUpdateBody(args arguments, issue *issueSnapshot) (arguments, error) {
 				body["expected_sequence"] = argumentInteger(issue.LastSeq)
 			}
 		}
-		if err := body.put("external_links", links); err != nil {
+		if err := body.Put("external_links", links); err != nil {
 			return nil, err
 		}
 	}
@@ -268,8 +268,8 @@ func issueUpdateBody(args arguments, issue *issueSnapshot) (arguments, error) {
 	return body, nil
 }
 
-func pickFields(args arguments, fields ...string) arguments {
-	body := make(arguments, len(fields))
+func pickFields(args goingtools.Arguments, fields ...string) goingtools.Arguments {
+	body := make(goingtools.Arguments, len(fields))
 	for _, field := range fields {
 		if value, ok := args[field]; ok {
 			body[field] = value
@@ -278,7 +278,7 @@ func pickFields(args arguments, fields ...string) arguments {
 	return body
 }
 
-func resolveIssueArguments(ctx context.Context, lookups Lookups, row Row, body arguments, preview bool) error {
+func resolveIssueArguments(ctx context.Context, lookups Lookups, row Row, body goingtools.Arguments, preview bool) error {
 	resolve := func(reference string, mayBeSymbolic bool) (string, error) {
 		if index, symbolic := issueRef(reference); symbolic {
 			if preview && mayBeSymbolic && index >= 0 && slices.Contains(row.Needs, index) {
@@ -292,17 +292,17 @@ func resolveIssueArguments(ctx context.Context, lookups Lookups, row Row, body a
 	for _, name := range []string{"parent", "blocked_by", "needs_add", "needs_remove", "before", "after"} {
 		mayBeSymbolic := name != "needs_remove"
 		var err error
-		if keys, list := argumentList[string](body[name]); list {
+		if keys, list := goingtools.ArgumentList[string](body[name]); list {
 			for i, reference := range keys {
 				if keys[i], err = resolve(reference, mayBeSymbolic); err != nil {
 					return err
 				}
 			}
-			err = body.put(name, keys)
-		} else if argumentKind(body[name]) == jsontext.KindString {
+			err = body.Put(name, keys)
+		} else if goingtools.ArgumentKind(body[name]) == jsontext.KindString {
 			var key string
-			key, err = resolve(body.text(name), mayBeSymbolic)
-			body[name] = argumentString(key)
+			key, err = resolve(body.Text(name), mayBeSymbolic)
+			body[name] = goingtools.ArgumentString(key)
 		}
 		if err != nil {
 			return err
@@ -314,32 +314,32 @@ func resolveIssueArguments(ctx context.Context, lookups Lookups, row Row, body a
 	}
 	delete(body, "before")
 	delete(body, "after")
-	return body.put("rank", rank)
+	return body.Put("rank", rank)
 }
 
-func documentTarget(ctx context.Context, lookups Lookups, args arguments) (issue, artifact string, err error) {
+func documentTarget(ctx context.Context, lookups Lookups, args goingtools.Arguments) (issue, artifact string, err error) {
 	if lookups.Person.Kind != "user" || !hasText(lookups.Person.ID) || lookups.Document == nil {
 		return "", "", refusal("a document lookup needs an authenticated person")
 	}
-	return lookups.Document(ctx, args.text("issue"), args.text("artifact"))
+	return lookups.Document(ctx, args.Text("issue"), args.Text("artifact"))
 }
 
-func translateDocument(ctx context.Context, lookups Lookups, name string, tool goingtools.Tool, args arguments) (Call, error) {
+func translateDocument(ctx context.Context, lookups Lookups, name string, tool goingtools.Tool, args goingtools.Arguments) (Call, error) {
 	issue, artifact, err := documentTarget(ctx, lookups, args)
 	if err != nil {
 		return Call{}, err
 	}
 	key, value := "id", artifact
-	var body arguments
+	var body goingtools.Arguments
 	if name == "dispatch_suggest" {
 		key, value = "key", issue
 		anchor := pickFields(args, "quote", "occurrence")
-		anchor["artifact"] = argumentString(artifact)
+		anchor["artifact"] = goingtools.ArgumentString(artifact)
 		body = pickFields(args, "body")
-		if err := body.put("anchor", anchor); err != nil {
+		if err := body.Put("anchor", anchor); err != nil {
 			return Call{}, err
 		}
-		if err := body.put("suggestion", pickFields(args, "replace_with")); err != nil {
+		if err := body.Put("suggestion", pickFields(args, "replace_with")); err != nil {
 			return Call{}, err
 		}
 	} else {

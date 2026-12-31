@@ -18,7 +18,6 @@ import (
 
 const (
 	ReceiptSchema   = "github-native-cost-receipt/v1"
-	ManifestSchema  = "github-native-cost-manifest/v1"
 	ReceiptMsg      = "github_native_cost_receipt"
 	RESTRequests    = "rest_requests"
 	GraphQLPoints   = "graphql_primary_points"

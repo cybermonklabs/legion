@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -215,8 +217,12 @@ func TestTheBackfillHoldsTheOwnerRowWhileItWaitsForTheOwedRow(t *testing.T) {
 	if !strings.Contains(waited, "document_block_versions") {
 		t.Errorf("the backfill waited behind the owed row at %q, want its lock of document_block_versions", waited)
 	}
-	taken, err := store.TryLockOwners(ctx, database.Pool, store.IssueOwner("CORE-1"))
-	if err != nil || len(taken) != 0 {
+	var taken []store.Owner
+	if err := pgx.BeginFunc(ctx, database.Pool, func(tx pgx.Tx) error {
+		var err error
+		taken, err = store.TryLockOwners(ctx, tx, store.IssueOwner("CORE-1"))
+		return err
+	}); err != nil || len(taken) != 0 {
 		t.Errorf("while the backfill waited at the owed row the owner lock was free to take (took %v, err %v), want it held by the backfill: R23 takes the owner lock, then the owed row", taken, err)
 	}
 	if err := holder.Commit(ctx); err != nil {

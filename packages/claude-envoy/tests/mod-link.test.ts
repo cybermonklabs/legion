@@ -26,7 +26,9 @@ import {
 import {
   MOD_POLL_HOLD_VARIABLE,
   type ModLink,
+  ModRequestLateError,
   ModRequestNotSentError,
+  ModRequestUnansweredError,
   startModLink,
 } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
@@ -438,6 +440,23 @@ test("a link whose environment names a shorter hold still counts the mod as conn
   })
 })
 
+test("a turn's end answers the held poll at once and keeps the polls of the next second short, so a queued turn starts", async () => {
+  const dir = await directory()
+  const link = await start(dir, "s7")
+  const none = { status: 200, body: { requests: [] } }
+  await onHeldPoll(link, async (poll) => {
+    await call(link.socketPath, "POST", MOD_ROUTE_EVENTS, {
+      events: [{ kind: "turn-complete", turnId: "t1", stopReason: "answer" }],
+    })
+    expect(
+      unwrap(await settledInRealTime("the held poll's answer", poll, connection(link))),
+    ).toEqual(none)
+  })
+  const askedAt = Date.now()
+  expect(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {})).toEqual(none)
+  expect(Date.now() - askedAt).toBeLessThan(MOD_POLL_HOLD_MS)
+})
+
 test("a request made while a poll is held is answered at once, not after the hold", async () => {
   const dir = await directory()
   const link = await start(dir, "s8")
@@ -631,6 +650,25 @@ test("the link reports the first poll of a mod that never said hello, and only t
   })
   expect(await answeredAgain).toBe("claude-opus-5")
   expect(rises).toBe(1)
+})
+
+test("a request that the mod took is late only where its limit passed, not where the link closed", async () => {
+  const link = await start(await directory(), "s23")
+  const failed = (limit: { readonly timeoutMs?: number }): Promise<unknown> =>
+    link.request("model.fork", { prompt: "which file?" }, limit).catch((error: unknown) => error)
+  const taken = async () => polled(await call(link.socketPath, "POST", MOD_ROUTE_REQUESTS, {}))
+  const first = taken()
+  await untilPolled(link)
+  const late = failed({ timeoutMs: 20 })
+  expect(await first).toHaveLength(1)
+  expect(await late).toBeInstanceOf(ModRequestLateError)
+
+  const cut = failed({})
+  expect(await taken()).toHaveLength(1)
+  await link.close()
+  const error = await cut
+  expect(error).toBeInstanceOf(ModRequestUnansweredError)
+  expect(error).not.toBeInstanceOf(ModRequestLateError)
 })
 
 test("the queue goes with the link, so nothing of it waits for a later mod", async () => {

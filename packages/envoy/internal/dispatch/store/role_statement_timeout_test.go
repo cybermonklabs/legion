@@ -257,10 +257,12 @@ func migrateBehindAHolder(t *testing.T, s *Store, set fstest.MapFS, held time.Du
 // runner's Exec in a transaction of its own. A role may give itself a default in a database, so the
 // migration needs no privilege the server's role lacks: pg_db_role_setting then holds the setting
 // for that role in that database, and a new session of the role answers it. Before the migration
-// the role's session answers 0, the server's default, so the setting is the migration's. The role
-// spans the cluster, so it takes a random name and is dropped with the test's database when the
-// test ends (dropRoleAfterTestDatabase), once none of its sessions is left. A server whose login
-// cannot create a role skips the test outside CI, saying so.
+// the role's session answers 0, the server's default, so the setting is the migration's. The down
+// file, run by the role as an operator runs it (runDownFileAs), takes the setting away, so a new
+// session answers 0 again, and deletes the migration's version row. The role spans the cluster,
+// so it takes a random name and is dropped with the test's database when the test ends
+// (dropRoleAfterTestDatabase), once none of its sessions is left. A server whose login cannot
+// create a role skips the test outside CI, saying so.
 func TestTheRoleDefaultMigrationAppliesAsTheRoleItself(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -343,4 +345,6 @@ func TestTheRoleDefaultMigrationAppliesAsTheRoleItself(t *testing.T) {
 		t.Errorf("pg_db_role_setting holds %q for the role in its database, want statement_timeout=%s among them", settings, want)
 	}
 	requireStatementTimeout(t, "a new session of the role after the migration", want, after.QueryRow)
+	runDownFileAs(t, s, runner, role, migrations[at])
+	requireStatementTimeout(t, "a new session of the role after the down file", "0", asTheRole("the reading after the down file").QueryRow)
 }

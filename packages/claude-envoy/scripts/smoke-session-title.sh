@@ -170,7 +170,7 @@ start_listener() {
 start_nats nats
 readonly nats_url="$started_url"
 (cd "${repo_root}/packages/envoy" && go build -o "${workdir}/envoy-listener" ./cmd/listener &&
-  go build -o "${workdir}/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) ||
+  go build $(scripts/nats-server-stamp.sh) -o "${workdir}/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) ||
   fail "the Envoy listener or fixturebuckets did not build"
 "${workdir}/fixturebuckets" -url "$nats_url" >"${workdir}/fixturebuckets.log" 2>&1 ||
   fail "fixturebuckets could not provision the smoke's nats-server: $(cat "${workdir}/fixturebuckets.log")"

@@ -2,7 +2,6 @@ package bus
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -11,6 +10,7 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -78,11 +78,20 @@ func (c *Client) TooLargeToPublishAs(item contracts.Envelope, msgID string) erro
 	return ownTopicTooLarge(size, msgIDHeader(msgID), item.Topic, maxPayload)
 }
 
-// SessionCopyTooLarge refuses a copy of item, stored under msgID, that leaves less than
-// native.OriginHeaderRoomBytes free under the server's max payload: the size check of a publisher's copy
-// for one session or for a role.
-func (c *Client) SessionCopyTooLarge(item contracts.Envelope, msgID string) error {
-	return c.sessionCopyTooLarge(item, msgIDHeader(msgID))
+// FirstCopyTooLarge refuses item where its first copy, stored under msgID with keep's headers, would be too
+// large. A copy of Dispatch's, or one marked with a role, must leave native.OriginHeaderRoomBytes free under
+// the server's max payload; keep's origin header is not counted, since that room is its place. Any other
+// message is held to TooLargeToPublishAs.
+func (c *Client) FirstCopyTooLarge(item contracts.Envelope, msgID string, keep Keep) error {
+	if !needsOriginRoom(item) {
+		return c.TooLargeToPublishAs(item, msgID)
+	}
+	keep.Origin = ""
+	return c.sessionCopyTooLarge(item, withMsgID(keep.header(), msgID))
+}
+
+func needsOriginRoom(item contracts.Envelope) bool {
+	return item.Source == "dispatch" || item.Role != ""
 }
 
 func (c *Client) sessionCopyTooLarge(item contracts.Envelope, header nats.Header) error {
@@ -98,7 +107,7 @@ func (c *Client) RelayFrameTooLarge(subject string, item contracts.Envelope, msg
 	if !measured {
 		return nil
 	}
-	if _, _, err := fitHeader(size, forwardHeader(msgID, keep), item, maxPayload); err != nil {
+	if _, _, err := fitHeader(size, forwardHeader(msgID, keep), item, maxPayload, c.SourceCheckEnabled()); err != nil {
 		return err
 	}
 	return relayFrameTooLarge(size, subject, maxPayload)
@@ -109,8 +118,8 @@ func (c *Client) measured(item contracts.Envelope) (size, maxPayload int64, ok b
 	if maxPayload <= 0 {
 		return 0, 0, false
 	}
-	size, ok = encodedBytes(item)
-	return size, maxPayload, ok
+	size, err := copyrules.EncodedBytes(item)
+	return size, maxPayload, err == nil
 }
 
 func ownTopicTooLarge(size int64, header nats.Header, topic string, maxPayload int64) error {
@@ -126,14 +135,6 @@ func relayFrameTooLarge(data int64, subject string, maxPayload int64) error {
 		return nil
 	}
 	return &MessageTooLargeError{Size: frame, Data: data, MaxPayload: maxPayload}
-}
-
-func encodedBytes(item contracts.Envelope) (int64, bool) {
-	var encoded byteCount
-	if err := json.NewEncoder(&encoded).Encode(item); err != nil {
-		return 0, false
-	}
-	return int64(encoded) - 1, true
 }
 
 func (c *Client) refused(err error, msg *nats.Msg) error {
@@ -208,11 +209,4 @@ func withMsgID(header nats.Header, msgID string) nats.Header {
 	header = maps.Clone(header)
 	header.Set(nats.MsgIdHdr, msgID)
 	return header
-}
-
-type byteCount int64
-
-func (n *byteCount) Write(p []byte) (int, error) {
-	*n += byteCount(len(p))
-	return len(p), nil
 }
