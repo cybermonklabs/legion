@@ -5,7 +5,7 @@
 # must fail: TestTheStorageLoginWritesPresencesAndPublishesOnNoReplyAddress/as-answered
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -174,9 +174,10 @@
+@@ -211,10 +211,11 @@
  		return natsgrant.ConsumerAge()
  	case config.NATSConsumerDrill:
  		return natsgrant.ConsumerDrill()
@@ -20,3 +20,4 @@
 +		return both
  	case config.NATSCaptureRead:
  		return natsgrant.CaptureRead()
+ 	case config.NATSRoleStorage:
