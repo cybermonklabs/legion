@@ -7,6 +7,7 @@ import {
   memo,
   type ReactNode,
   type RefObject,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -14,6 +15,7 @@ import {
 
 import { issueAsksQuery } from "../../api/queries";
 import type { Actor, Ask } from "../../api/types";
+import { focusLost, focusNoScroll } from "../../components/focus-place";
 import { heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { type NearCards, useCardNear } from "../../lib/near-cards";
@@ -479,15 +481,23 @@ function ActButton({
   act,
   busy = false,
   held,
+  leaves,
   onPress,
   children,
 }: {
   readonly act: keyof typeof ACT_LOOK;
   readonly busy?: boolean;
   readonly held: boolean;
+  readonly leaves: RefObject<boolean>;
   readonly onPress: () => void;
   readonly children: string;
 }): ReactNode {
+  const own = useCallback(
+    (button: HTMLButtonElement) => () => {
+      if (document.activeElement === button) leaves.current = true;
+    },
+    [leaves]
+  );
   return (
     // biome-ignore lint/plugin/native-control: the design Button takes no className, and the approved prototype draws each act with a hairline border in the act's own colour
     <button
@@ -496,6 +506,7 @@ function ActButton({
       className={`shrink-0 cursor-pointer rounded-md border bg-page-paper px-[9px] py-px text-xs leading-5 font-medium whitespace-nowrap aria-disabled:cursor-default aria-disabled:opacity-60 group-data-[fit-tight]/fit:px-[5px] ${ACT_LOOK[act]}`}
       data-tree-act={act}
       onMouseDown={held ? (event) => event.preventDefault() : undefined}
+      ref={own}
       tabIndex={-1}
       {...heldPress(held, onPress)}
       type="button"
@@ -527,6 +538,13 @@ function StatusLine({
   const accepting = pending?.includes("accept") === true;
   const line = useRef<HTMLSpanElement | null>(null);
   useFitSteps(line, `${row.state}|${waits}|${mayWrite}|${accepting}|${unsaved}|${note ?? ""}`);
+  const leaves = useRef(false);
+  useLayoutEffect(() => {
+    if (!leaves.current) return;
+    leaves.current = false;
+    const own = line.current?.closest<HTMLElement>(`[${ROW_ATTRIBUTE}]`);
+    if (own != null && focusLost()) focusNoScroll(own);
+  });
   return (
     <Field name={TREE_WORDS.fields.status} status>
       <span
@@ -560,18 +578,29 @@ function StatusLine({
                 act="accept"
                 busy={accepting}
                 held={held}
+                leaves={leaves}
                 onPress={() => hands.act(row.id, "accept")}
               >
                 {accepting ? TREE_WORDS.accepting : TREE_WORDS.acts.accept}
               </ActButton>
             )}
             {mayWrite ? (
-              <ActButton act="edit" held={held} onPress={() => hands.act(row.id, "edit")}>
+              <ActButton
+                act="edit"
+                held={held}
+                leaves={leaves}
+                onPress={() => hands.act(row.id, "edit")}
+              >
                 {TREE_WORDS.acts.edit}
               </ActButton>
             ) : null}
             {unsaved ? null : (
-              <ActButton act="reject" held={held} onPress={() => hands.act(row.id, "reject")}>
+              <ActButton
+                act="reject"
+                held={held}
+                leaves={leaves}
+                onPress={() => hands.act(row.id, "reject")}
+              >
                 {TREE_WORDS.acts.reject}
               </ActButton>
             )}

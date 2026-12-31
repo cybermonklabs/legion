@@ -66,7 +66,7 @@ interface Store {
   askedAt?: Record<string, unknown>[];
   holdDelete?: Promise<void>;
   refuseDelete?: ApiError;
-  refuseWrite?: ApiError;
+  refuseWrite?: Error;
   refuseReword?: Error;
   reading?: Promise<void>;
   reads?: string[];
@@ -999,6 +999,50 @@ test("Delete in the menu takes away the reader's own question and requirement, a
     );
   });
 });
+
+test.each(
+  (["accept", "reject"] as const).flatMap((pressed) =>
+    (["is refused", "gets no answer", "meets a server that is down"] as const).map(
+      (saved) => [pressed, saved] as const
+    )
+  )
+)(
+  "%s of a proposal, clicked with its edit box open, goes when the save of the box %s, and the focus goes to the proposal's row",
+  async (pressed, saved) => {
+    const saving = Promise.withResolvers<void>();
+    const store: Store = {
+      held: undefined,
+      holdDelete: saving.promise,
+      nodes: sampleNodes(),
+      refuseWrite: {
+        "gets no answer": new SendStoppedError(),
+        "is refused": new ApiError(403, { code: "FORBIDDEN", error: "This may not be written." }),
+        "meets a server that is down": new ApiError(503, { error: "Dispatch is down." }),
+      }[saved],
+      sent: [],
+    };
+    await withTree(store, async ({ row, user }) => {
+      const id = `requirement/${IDS.r1}`;
+      const button = () => row(id).querySelector<HTMLElement>(`[data-tree-act="${pressed}"]`);
+      act(() => row(id).focus());
+      await waitFor(() => expect(row(id).getAttribute("aria-selected")).toBe("true"));
+      await user.keyboard("e");
+      const field = await waitFor(() =>
+        within(row(id)).getByRole<HTMLTextAreaElement>("textbox", { name: TREE_WORDS.editLabel })
+      );
+      await user.type(field, " Always.");
+      const target = button();
+      if (target === null) throw new Error(`the proposal offers no ${pressed}`);
+      await user.click(target);
+      await waitFor(() => expect(store.sent).toHaveLength(1));
+      expect(document.activeElement).toBe(button());
+      await act(async () => saving.resolve());
+      await waitFor(() => expect(button()).toBeNull());
+      expect(document.activeElement).toBe(row(id));
+      expect(store.sent).toHaveLength(1);
+    });
+  }
+);
 
 test("a change that an act makes in the page's own copy of the tree does not count as a read of the tree", async () => {
   const answer = Promise.withResolvers<void>();
