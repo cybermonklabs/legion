@@ -39,7 +39,7 @@ func TestEveryDaemonGrantRowIsAcceptedByFreshNaming(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{
 		"legion-go-ACME1-dispatch", "legion-go-ACME1-project", "legion-go-ACME1-project-access",
-		"legion-go-ACME1-github", "legion-go-ACME1-wake", "legion-go-ACME1-kept", "legion-go-ACME1-private-dispatch",
+		"legion-go-ACME1-wake", "legion-go-ACME1-kept", "legion-go-ACME1-private-dispatch",
 		"legion-go-ACME1-private-project", "legion-go-ACME1-private-wake",
 		"legion-go-ACME1-wake-project", "legion-go-acme1-answers",
 	}, names)

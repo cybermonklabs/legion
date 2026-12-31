@@ -368,17 +368,16 @@ func TestDaemonDashGrantUsesTheVerifiedAccountsExchangeProjects(t *testing.T) {
 	require.NoError(t, err)
 	request := serviceRequest("daemon-token")
 	const generation = "0123456789abcdefghijkl"
-	request.ClientName = "legion-go-ACME-github/" + generation
+	request.ClientName = "legion-go-ACME-dispatch/" + generation
 	got, err := Decide(t.Context(), deps, services, request)
 	require.NoError(t, err)
-	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-github~"+generation+".notifications.github.>")
-	require.NotContains(t, got.Grant.Publish, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-github")
-	request.ClientName = "legion-go-PEER-github/" + generation
-	_, err = Decide(t.Context(), deps, services, request)
-	require.Error(t, err)
-	request.ClientName = "legion-go-ACME-github/*"
-	_, err = Decide(t.Context(), deps, services, request)
-	require.Error(t, err)
+	require.Contains(t, got.Grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch~"+generation+".notifications.dispatch.issue.>")
+	require.NotContains(t, got.Grant.Publish, "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.legion-go-ACME-dispatch")
+	for _, name := range []string{"legion-go-PEER-dispatch/" + generation, "legion-go-ACME-dispatch/*", "legion-go-ACME-github/" + generation} {
+		request.ClientName = name
+		_, err = Decide(t.Context(), deps, services, request)
+		require.Error(t, err, name)
+	}
 	request.ClientName = ""
 	for _, test := range []struct {
 		name    string
@@ -674,7 +673,8 @@ func listedEntry(t *testing.T, services []config.NATSService, token platformToke
 // is on: under a held row its entry is answered with noTagOperatorGrant whole, ENVOY_MEASURE's
 // create among them, while a listener listed beside it is answered without any stream call
 // (TestNoAnswerButTheTopologyServicesCreatesOrChangesAStream). Outside a hold the operator's grant
-// holds no stream create or update at all.
+// holds no stream create or update at all, and of the deletes only those of the role service's
+// stores (natsgrant.RoleServiceStores).
 func TestTheOperatorsAnswerKeepsItsStreamCalls(t *testing.T) {
 	t.Parallel()
 	now := time.Now()
@@ -694,7 +694,11 @@ func TestTheOperatorsAnswerKeepsItsStreamCalls(t *testing.T) {
 	listener, err := Decide(t.Context(), deps, services, serviceRequest("listener-token"))
 	require.NoError(t, err)
 	require.Equal(t, natsgrant.ForCallout(listenerAnswer("example-hub")), listener.Grant)
-	require.Empty(t, streamWriters(natsgrant.Operator(natsgrant.OperatorPhaseReleased)), "the released operator holds a stream create or update")
+	var deletes []string
+	for _, store := range natsgrant.RoleServiceStores() {
+		deletes = append(deletes, "$JS.API.STREAM.DELETE."+store)
+	}
+	require.Equal(t, deletes, streamWriters(natsgrant.Operator(natsgrant.OperatorPhaseReleased)), "the released operator holds another stream call than the deletes of the role service's stores")
 }
 
 // With BROKER_NATS_STREAMS_OPERATOR_MADE on, the user the hub is answered (admit) is held to both
@@ -1509,7 +1513,7 @@ func TestTheOperatorsGrantIsTheHoldsPhase(t *testing.T) {
 		{"released", rowOf(signer.reading(t, 1, natsgrant.OperatorPhaseReleased, "h-1")), natsgrant.OperatorPhaseReleased, true},
 		{"prepare", rowOf(signer.reading(t, 2, natsgrant.OperatorPhasePrepare, "h-1")), natsgrant.OperatorPhasePrepare, true},
 		{"held", rowOf(signer.reading(t, 3, natsgrant.OperatorPhaseHeld, "h-1")), natsgrant.OperatorPhaseHeld, true},
-		{"unknown: no row", holdAnswer{}, natsgrant.OperatorPhaseReleased, false},
+		{"unknown: no row", holdAnswer{}, "", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			stub.set(row.answer)
