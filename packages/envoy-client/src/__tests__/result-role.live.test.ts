@@ -181,7 +181,7 @@ describe.skipIf(!dispatchStackEnabled)(
           DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE: accountFile,
         },
       });
-      await asPerson("POST", "/api/v1/projects", { key: PROJECT, name: `${PROJECT} project` });
+      await asPerson("POST", "/api/v2/projects", { key: PROJECT, name: `${PROJECT} project` });
       await postNamingRole(NO_ROLE, await issueWithCheck("The count's control"), "tester");
       const named = await rolesNamed();
       if (named !== 1) throw new Error(`one write named a role, and the count reads ${named}`);

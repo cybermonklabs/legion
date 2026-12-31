@@ -217,7 +217,7 @@ func legionLiveViewRows(t *testing.T) {
 	for _, project := range []string{"LIVE", "OTHER", "BARE"} {
 		apitest.SeedLegionRead(t, rig.Database, project, firstRead, "")
 	}
-	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v1/projects/BARE/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
+	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v2/projects/BARE/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
 		t.Fatalf("remove BARE's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
 	}
 
@@ -405,7 +405,7 @@ func legionLiveViewRows(t *testing.T) {
 		revisions[page] = page.Answer(t).RunsRevision
 	}
 	from = notesAt()
-	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v1/projects/BARE/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
+	if removed := apitest.DispatchRequest(t, rig.Handler, http.MethodDelete, "/api/v2/projects/BARE/legion/daemon", nil, "alice"); removed.Code != http.StatusNoContent {
 		t.Fatalf("L-18: remove BARE's daemon: status=%d body=%s, want 204", removed.Code, removed.Body.String())
 	}
 	stored = time.Now()

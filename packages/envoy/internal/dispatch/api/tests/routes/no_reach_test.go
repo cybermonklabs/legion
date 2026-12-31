@@ -544,7 +544,6 @@ func routeProbeQueries(owned crossProject) map[string]string {
 		"GET /api/v1/credential-requests":          url.Values{"approver": {"me"}}.Encode(),
 		"GET /api/v1/near-copy-checks":             url.Values{"project": {"TEST"}}.Encode(),
 		"GET /api/v1/deploys":                      url.Values{"repo": {owned.deployRepo}}.Encode(),
-		"GET /api/v1/ci-verification":              stampQuery,
 		"GET /api/v1/artifacts/{id}/changes":       url.Values{"from": {"1"}, "to": {"2"}}.Encode(),
 		"GET /api/v1/agents/known":                 url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
 		"GET /api/v1/agents/states":                url.Values{"id": {apitest.SessionActor()["id"].(string)}}.Encode(),
@@ -582,9 +581,7 @@ func routeProbeQueries(owned crossProject) map[string]string {
 
 		"GET /api/v1/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
 		"GET /api/v2/agents/{session_id}/stream/history": url.Values{"before": {"probe"}}.Encode(),
-		"GET /api/v1/words": url.Values{"reader": {"alice"}}.Encode(),
 		"GET /api/v2/words": url.Values{"reader": {"alice"}}.Encode(),
-		"GET /api/v1/projects/{key}/legion/observations": searchedWindow,
 		"GET /api/v2/projects/{key}/legion/observations": searchedWindow,
 
 		"GET /api/v1/repositories/{owner}/{repo}/snippet": url.Values{"blob": {"main/main.go"}, "from": {"1"}}.Encode(),
