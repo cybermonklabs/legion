@@ -72,6 +72,10 @@ func (*Client) beforeFailedReleaseForTest() {}
 
 func (*Client) lifeEndGateForTest() {}
 
+func (*clientTestHooks) beforeCoreSubscriptionForTest() {}
+
+func (*clientTestHooks) afterCoreSubscriptionForTest(*nats.Subscription) {}
+
 type windowTestHooks struct{}
 
 func (*windowTestHooks) beforeConnectionWaitForTest() {}

@@ -5,7 +5,7 @@ import { type ReactNode, useId, useState } from "react";
 import { Link } from "react-router-dom";
 
 import type { DisplayTree, GraphEdge, GraphReferences } from "../../api/types";
-import { armHeldClick, heldPress } from "../../components/held-press";
+import { armHeldClick, useReadPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { ListMoreControl, type ListMoreValue, ShowMore } from "../../components/ShowMore";
 import { pageRowAct } from "../../theme/classes";
@@ -322,7 +322,7 @@ type ListFooter =
       readonly kind: "app";
       readonly fetching: boolean;
       readonly hasMore: boolean;
-      readonly onFetch: () => void;
+      readonly onFetch: () => Promise<unknown>;
     }
   | {
       readonly kind: "retry";
@@ -418,10 +418,11 @@ export function ListDrawing({
   };
   const pressRetry = () => {
     if (retried !== undefined) retried.current = true;
-    void retry().then((answered) => {
+    return retry().then((answered) => {
       if (retried !== undefined && !answered) retried.current = false;
     });
   };
+  const retryPress = useReadPress(unavailable?.retrying === true, pressRetry);
 
   return (
     <section aria-label="Referenced by" className={`space-y-2 ${className ?? ""}`} id={toggle?.id}>
@@ -435,7 +436,7 @@ export function ListDrawing({
         <Unavailable page={page}>
           <button
             className={`font-medium underline ${tokens.link}`}
-            {...heldPress(unavailable.retrying, pressRetry)}
+            {...retryPress}
             ref={retryRef}
             type="button"
           >
