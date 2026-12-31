@@ -2153,7 +2153,6 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
 			failures = append(failures, err)
 		}
 	}
-	failures = append(failures, w.reopenStoppedTasks(ctx, snapshot, local, team))
 	return errors.Join(outsideErr, errors.Join(failures...))
 }
 
