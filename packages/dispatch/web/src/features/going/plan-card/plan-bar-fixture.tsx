@@ -159,7 +159,7 @@ export function openBar({
   };
   const linesAsked: LineAsked[] = [];
   const lineAnswer: {
-    current: (words: string) => Promise<{ line: string; decided: boolean }>;
+    current: (words: string) => Promise<{ line: string; decided: boolean; file_second?: boolean }>;
   } = {
     current: () => Promise.reject(new ApiError(404, { code: "NOT_FOUND", error: "no such route" })),
   };

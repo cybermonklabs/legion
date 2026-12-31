@@ -296,7 +296,7 @@ func TestAFilingRunWhoseWordsSplitAnIssueWaitsWithItsPlanAndFilesNothing(t *test
 	split := testserver.CreateTestIssue(t, w.Alice, project, "The ferry's watch")
 	before := w.Issues(t)
 	titles := []string{"Keyboard: move a card up and down", "Keyboard: move a card to another column", "Keyboard: announce card moves to screen readers"}
-	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"phrased", "several", "from", "op:create"},
+	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{Yes: []string{"several", "from", "op:create"},
 		Picks: map[string]string{"wants": "file", "project:$0": project, "project:$1": project, "project:$2": project}},
 		`{"title":"Split `+split+` into three issues","spec":"","issues":[{"title":"`+titles[0]+`"},{"title":"`+titles[1]+`"},{"title":"`+titles[2]+`"}]}`)
 
