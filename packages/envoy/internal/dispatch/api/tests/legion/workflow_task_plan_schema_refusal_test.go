@@ -16,14 +16,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // A plan write binds its tasks to the blocks of the document it selects, and a task's first launch
 // reads the requirements the selected plan names. A stored plan outside the document schema, here
 // one nested too deep, makes each 409 DOC_SCHEMA as a problem and binds no launch; the same two
 // writes are taken once the text is back.
+//
+//nolint:paralleltest // it makes the process create what the manifest stages (pmdoc.CreateStagedForTest).
 func TestATaskPlanOutsideTheSchemaIsRefusedToItsPlanAndLaunchWrites(t *testing.T) {
-	t.Parallel()
+	t.Cleanup(pmdoc.CreateStagedForTest())
 	rig := testserver.NewTaskWorkflowRig(t)
 	apitest.AssignIssue(t, rig.Handler, rig.Issue.Key, "alice")
 	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{"spec"})

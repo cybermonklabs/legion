@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -174,7 +175,8 @@ type heldRun struct {
 	github  *heldGitHub
 	worker  *heldWorker
 	mains   []string
-	now     time.Duration
+	start   time.Time
+	shifted atomic.Int64
 	next    int
 }
 
@@ -191,7 +193,7 @@ func newHeldRun(t *testing.T, path heldPath) *heldRun {
 		run.mains = append(run.mains, r.h.Origin.Commit(t, r.worktree, run.mains[n-1], fmt.Sprintf("main moves to %d", n),
 			map[string]string{fmt.Sprintf("main_%d.txt", n): "moved\n"}))
 	}
-	run.github = &heldGitHub{tip: r.base, clock: func() time.Duration { return run.now }, failFor: path.failFor}
+	run.github = &heldGitHub{tip: r.base, clock: run.clock, failFor: path.failFor}
 	joined := &apitest.JoinedContentGitTransport{Dir: r.worktree, Env: r.h.Origin.Environment(), Compared: make(map[[2]string]int)}
 	run.github.next = joined
 	deps := (*api.ServerDepsForTest(r.f.Served))
@@ -218,7 +220,12 @@ func newHeldRun(t *testing.T, path heldPath) *heldRun {
 	run.worker.reset()
 	run.github.setTip(run.mains[1])
 	r.readHead(t, head, "main")
+	run.start = time.Now()
 	return run
+}
+
+func (run *heldRun) clock() time.Duration {
+	return time.Since(run.start) + time.Duration(run.shifted.Load())
 }
 
 // until settles the issue whenever a mark of it is due, applies each event of the path at its
@@ -226,14 +233,15 @@ func newHeldRun(t *testing.T, path heldPath) *heldRun {
 func (run *heldRun) until(t *testing.T, horizon time.Duration) {
 	t.Helper()
 	for {
-		for run.next < len(run.path.events) && run.path.events[run.next].at <= run.now {
+		for run.next < len(run.path.events) && run.path.events[run.next].at <= run.clock() {
 			run.path.events[run.next].do(t, run)
 			run.next++
 		}
 		settleRounds(t, run.settler, run.r.f.Issue.Key)
-		step := horizon - run.now
+		now := run.clock()
+		step := horizon - now
 		if run.next < len(run.path.events) {
-			step = min(step, run.path.events[run.next].at-run.now)
+			step = min(step, run.path.events[run.next].at-now)
 		}
 		if due, held := run.nextDue(t); held {
 			step = min(step, max(due, time.Millisecond))
@@ -242,7 +250,7 @@ func (run *heldRun) until(t *testing.T, horizon time.Duration) {
 			return
 		}
 		run.shift(t, step)
-		run.now += step
+		run.shifted.Add(int64(step))
 	}
 }
 
