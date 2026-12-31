@@ -1469,7 +1469,7 @@ func TestAnAsksPartsAreLeftOutAtEveryCut(t *testing.T) {
 	for _, id := range all {
 		present := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/asks/"+id, nil, "alice")
 		apitest.RequireTaken(t, "GET the ask "+id+" at the present", present, http.StatusOK)
-		if ask := readAsk(t, present).Ask; ask.ID != id || ask.Revision == 0 || slices.Contains(partIDs(ask), "") {
+		if ask := readAsk(t, present).Ask; ask.ID != id || ask.Revision < 1 || slices.Contains(partIDs(ask), "") {
 			t.Fatalf("the present read of ask %s does not show its revision and each part id: %+v", id, ask)
 		}
 	}
