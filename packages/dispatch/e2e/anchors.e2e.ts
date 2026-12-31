@@ -189,7 +189,7 @@ test("a copy of commented text above the original leaves the comment on the orig
 });
 
 // SLOW(>=2s): a comment, a clipboard copy, a paragraph delete by the API and a paste.
-test("a saved copy of commented words pasted after their paragraph is deleted leaves the comment orphaned", async ({
+test("a saved copy of commented words pasted after their paragraph is deleted brings the comment back to them", async ({
   browser,
 }, testInfo) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -226,6 +226,9 @@ test("a saved copy of commented words pasted after their paragraph is deleted le
 
     const read = (await getComment(id)).comment;
     const marks = await markTexts(markSpan(page, anchor.mark_id));
+    const holder = await documentEditor(page)
+      .locator("p", { hasText: "Other text.beta gamma" })
+      .getAttribute("data-block-id");
     testInfo.annotations.push(
       {
         description: JSON.stringify({ anchor: read.anchor, anchor_block: read.anchor_block }),
@@ -234,9 +237,10 @@ test("a saved copy of commented words pasted after their paragraph is deleted le
       { description: JSON.stringify(marks), type: "the marks" }
     );
 
-    expect(read.anchor?.orphaned).toBe(true);
-    expect(read.anchor_block).toBeUndefined();
-    expect(marks[anchor.mark_id] ?? "").toBe("");
+    expect(holder).toBeTruthy();
+    expect(read.anchor).toMatchObject({ block_id: holder, orphaned: false, quote: "beta gamma" });
+    expect(read.anchor_block?.id).toBe(holder);
+    expect(marks[anchor.mark_id]).toBe("beta gamma");
   } finally {
     await alice.close();
   }

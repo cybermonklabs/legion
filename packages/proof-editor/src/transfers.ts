@@ -25,6 +25,7 @@ export interface Arrival {
   readonly grid: boolean;
   readonly handle: boolean;
   readonly cut: OpenCut | null;
+  readonly own: OpenCut | null;
 }
 
 export interface Cut {
@@ -67,6 +68,7 @@ const HANDLE_DROP: Arrival = {
   grid: false,
   handle: true,
   cut: null,
+  own: null,
 };
 
 export function clipboardText(data: DataTransfer): string {
@@ -87,8 +89,18 @@ export function pasteEventOf(
   return new page.ClipboardEvent("paste", { cancelable: true, clipboardData });
 }
 
-function namedIn(cut: OpenCut | null, html: string): OpenCut | null {
-  return cut !== null && html !== "" && carriesCopyToken(html, cut.token) ? cut : null;
+function namedIn(copy: OpenCut | null, html: string): OpenCut | null {
+  return copy !== null && html !== "" && carriesCopyToken(html, copy.token) ? copy : null;
+}
+
+interface Kept {
+  readonly spent: OpenCut | null;
+  readonly last: OpenCut | null;
+}
+
+function namedOf({ spent, last }: Kept, html: string): Pick<Arrival, "cut" | "own"> {
+  const cut = namedIn(spent, html);
+  return { cut, own: cut ?? namedIn(last, html) };
 }
 
 function readsAsText(view: EditorView, data: DataTransfer, prefers: boolean): boolean {
@@ -96,12 +108,7 @@ function readsAsText(view: EditorView, data: DataTransfer, prefers: boolean): bo
   return clipboardText(data) !== "" && (prefers || data.getData("text/html") === "" || inCode);
 }
 
-function pasteArrival(
-  view: EditorView,
-  plain: boolean,
-  html: string,
-  spent: OpenCut | null
-): Arrival {
+function pasteArrival(view: EditorView, plain: boolean, html: string, kept: Kept): Arrival {
   return {
     kind: "paste",
     local: false,
@@ -109,7 +116,7 @@ function pasteArrival(
     plain,
     grid: view.state.selection instanceof CellSelection,
     handle: false,
-    cut: plain ? null : namedIn(spent, html),
+    ...namedOf(kept, plain ? "" : html),
   };
 }
 
@@ -117,7 +124,7 @@ function dropArrival(
   view: EditorView,
   plain: boolean,
   html: string,
-  spent: OpenCut | null,
+  kept: Kept,
   event: DragEvent
 ): Arrival {
   const dragging = view.dragging;
@@ -128,7 +135,7 @@ function dropArrival(
     plain: dragging === null && plain,
     grid: false,
     handle: false,
-    cut: dragging !== null || plain ? null : namedIn(spent, html),
+    ...namedOf(kept, dragging !== null || plain ? "" : html),
   };
 }
 
@@ -191,13 +198,14 @@ export function handleDrop(view: EditorView): Arrival {
 
 export function createTransfersPlugin(): Plugin<OpenCut | null> {
   let editorView: EditorView | null = null;
-  let copied: OpenCut | null = null;
+  let serialized: OpenCut | null = null;
+  let last: OpenCut | null = null;
   let copying = Fragment.empty;
   const spentCuts = new WeakSet<OpenCut>();
   let open: Open | null = null;
   let handling = false;
   const handoffs = new WeakMap<Event, OpenCut>();
-  let cutting = false;
+  let taking: "copy" | "cut" | null = null;
 
   const spend = (state: EditorState): OpenCut | null => {
     const cut = transferKey.getState(state) ?? null;
@@ -218,7 +226,7 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
 
   const parsed = (view: EditorView, html: string, plain: boolean): void => {
     if (open !== null) return;
-    const arrival = pasteArrival(view, plain, html, spend(view.state));
+    const arrival = pasteArrival(view, plain, html, { spent: spend(view.state), last });
     const record: Open = { arrival, event: null, deferred: false };
     open = record;
     queueMicrotask(() => {
@@ -226,14 +234,10 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
     });
   };
 
-  const classify = (
-    view: EditorView,
-    event: Event,
-    arrival: (spent: OpenCut | null) => Arrival
-  ) => {
+  const classify = (view: EditorView, event: Event, arrival: (kept: Kept) => Arrival) => {
     if (handling) return false;
     const spent = spend(view.state);
-    const record: Open = { arrival: arrival(spent), event, deferred: false };
+    const record: Open = { arrival: arrival({ spent, last }), event, deferred: false };
     handling = true;
     try {
       within(record, () => view.dispatchEvent(event));
@@ -244,10 +248,21 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
     return true;
   };
 
+  const take = (kind: "copy" | "cut") => (view: EditorView, event: ClipboardEvent) => {
+    if (taking !== null || !event.clipboardData) return false;
+    taking = kind;
+    try {
+      view.dispatchEvent(event);
+    } finally {
+      taking = null;
+    }
+    return true;
+  };
+
   const channel = (view: EditorView): Channel => ({
     arriving: () => open?.arrival ?? null,
     prefers: () => open?.prefers,
-    cutting: () => cutting,
+    cutting: () => taking === "cut",
     defer(event) {
       if (open !== null && open.event === event) open.deferred = true;
     },
@@ -255,7 +270,8 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
       const spent = handoffs.get(event) ?? null;
       handoffs.delete(event);
       const html = clipboard.getData("text/html");
-      const arrival = pasteArrival(view, readsAsText(view, clipboard, prefers), html, spent);
+      const plain = readsAsText(view, clipboard, prefers);
+      const arrival = pasteArrival(view, plain, html, { spent, last });
       return within({ arrival, event, prefers, deferred: false }, run);
     },
     handleDrop() {
@@ -278,7 +294,8 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
       for (const child of Array.from(dom.childNodes)) {
         if (child.nodeType === 1) (child as Element).setAttribute(COPY_TOKEN_ATTR, token);
       }
-      copied = { token, copy: copying };
+      serialized = { token, copy: copying };
+      if (taking !== null) last = serialized;
       return dom;
     },
   } as unknown as DOMSerializer;
@@ -308,7 +325,7 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
       }
       if (isTheDocumentsOwn(tr)) return true;
       if (tr.getMeta("uiEvent") === "cut") {
-        if (copied !== null) withTransfer(tr, { kind: "cut", cut: copied });
+        if (serialized !== null) withTransfer(tr, { kind: "cut", cut: serialized });
       } else if (open !== null && tr.docChanged) {
         withTransfer(tr, open.arrival);
         if (open.event === null) open = null;
@@ -322,23 +339,15 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
         return slice;
       },
       handleDOMEvents: {
-        cut: (view, event) => {
-          if (cutting || !event.clipboardData) return false;
-          cutting = true;
-          try {
-            view.dispatchEvent(event);
-          } finally {
-            cutting = false;
-          }
-          return true;
-        },
+        copy: take("copy"),
+        cut: take("cut"),
         paste: (view, event) =>
-          classify(view, event, (spent) => {
+          classify(view, event, (kept) => {
             const data: DataTransfer | null | undefined = event.clipboardData;
             const prefers = __prefersPlainPaste(view);
-            if (!data) return pasteArrival(view, prefers, "", spent);
+            if (!data) return pasteArrival(view, prefers, "", kept);
             const plain = readsAsText(view, data, prefers);
-            return pasteArrival(view, plain, data.getData("text/html"), spent);
+            return pasteArrival(view, plain, data.getData("text/html"), kept);
           }),
         drop: (view, event) => {
           if (!handling && wouldDeleteWhatItDidNotDrag(view, event)) {
@@ -347,11 +356,11 @@ export function createTransfersPlugin(): Plugin<OpenCut | null> {
             event.preventDefault();
             return true;
           }
-          return classify(view, event, (spent) => {
+          return classify(view, event, (kept) => {
             const data: DataTransfer | null | undefined = event.dataTransfer;
             const html = data?.getData("text/html") ?? "";
             const plain = data ? clipboardText(data) !== "" && html === "" : false;
-            return dropArrival(view, plain, html, spent, event);
+            return dropArrival(view, plain, html, kept, event);
           });
         },
       },
