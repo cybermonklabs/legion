@@ -71,12 +71,10 @@ func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		s.WriteHandlerError(w, r, core.DeletedPostError(refs.ItemMessage))
 		return
 	}
-	seen, addressee := true, strings.TrimPrefix(*message.Target, "session:")
-	if message.IssueKey == nil && addressee != *message.Target {
-		if seen, err = s.seesAgent(r.Context(), addressee); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
+	withheld, err := core.AttemptsWithheld(r.Context(), s.Deps.Store.Pool, message.ID)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
 	}
 	var attempt model.MessageDelivery
 	var committed retriedIntent
@@ -91,7 +89,7 @@ func (s *Server) retryMessageDelivery(w http.ResponseWriter, r *http.Request, ac
 		return
 	}
 	awaited := intentsOfRetry(committed)
-	if !seen {
+	if withheld {
 		core.WithholdWriteRecipients(r.Context())
 		attempt, awaited = core.AttemptsAsCommitted([]model.MessageDelivery{attempt})[0], nil
 	}

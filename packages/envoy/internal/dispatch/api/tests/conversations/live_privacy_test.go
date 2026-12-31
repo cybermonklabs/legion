@@ -447,11 +447,12 @@ func TestAnOpenPageHidesADirectMessageWithTheAgentThatWroteIt(t *testing.T) {
 	asked := post("a person's message to the visible agent", personCaller("alice"), openAgent, "", bob, carol, openAgent)
 	begun := post("the hidden agent's first message", hidden, openAgent, "", bob, openAgent)
 	post("a reply to the hidden agent's first message", personCaller(bob), openAgent, begun, bob, openAgent)
-	post("the hidden agent's message in the visible agent's conversation", hidden, openAgent, asked, bob, openAgent)
+	joined := post("the hidden agent's message in the visible agent's conversation", hidden, openAgent, asked, bob, openAgent)
 	question := post("the visible agent's message to the hidden agent", visible, vaultAgent, "", bob, openAgent)
 	post("the hidden agent's answer to the visible agent", hidden, vaultAgent, question, bob)
 	became("a person's message to the visible agent", asked, openAgent, bob, carol, openAgent)
 	became("the hidden agent's first message", begun, openAgent, bob, openAgent)
+	became("the hidden agent's message in the visible agent's conversation", joined, openAgent, bob, openAgent)
 	became("the visible agent's message to the hidden agent", question, vaultAgent, bob)
 	last := apitest.SeedEvents(t, rig.Database, rig.public, 1, 0)
 	for reader, page := range pages {

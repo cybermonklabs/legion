@@ -132,20 +132,24 @@ func DirectPostPartiesSQL(idExpr string) string {
 
 // AttemptPartiesSQL names those whom a reader of what became of an attempt to deliver the direct message idExpr has to be allowed
 // to see. That belongs to the agent that the conversation is addressed to, as its answer does, so it has the parties of the
-// conversation (ConversationPartiesSQL), also for an agent that wrote the message and reads it.
+// conversation (ConversationPartiesSQL), also for an agent that wrote the message and reads it. A message of which only the node is
+// stored is its own conversation.
 func AttemptPartiesSQL(idExpr string) string {
-	return ConversationPartiesSQL(`(with recursive earlier_post as (
+	return ConversationPartiesSQL(`coalesce((with recursive earlier_post as (
 			select sent_post.id, sent_post.in_reply_to from messages sent_post where sent_post.id = ` + store.CastableUUID(idExpr) + `
 			union all
 			select answered_post.id, answered_post.in_reply_to from earlier_post join messages answered_post on answered_post.id = earlier_post.in_reply_to
-		) select earlier_post.id::text from earlier_post where earlier_post.in_reply_to is null)`)
+		) select earlier_post.id::text from earlier_post where earlier_post.in_reply_to is null), ` + idExpr + `)`)
 }
 
-// DirectEventClause passes an event of a direct conversation: one that says what became of a message by AttemptPartiesSQL, and each
-// other one as the post that it is of (DirectPostPartiesSQL). typeExpr is the event's type and postExpr the id of its post.
+// DirectEventClause passes an event of a direct conversation as the post that it is of (DirectPostPartiesSQL). One that says what
+// became of a message has to pass by AttemptPartiesSQL too: an agent may read what it wrote to an agent that it may not see, and a
+// post by an agent that the viewer may not see can stand in a conversation of agents that they may. typeExpr is the event's type
+// and postExpr the id of its post.
 func DirectEventClause(typeExpr, postExpr, viewerParam string) string {
-	return partiesClause(`(case when `+typeExpr+` in ('`+model.MessageDeliveryEvent.Type()+`', '`+model.MessageAccepted.Type()+`', '`+model.MessageWithdrawn.Type()+`')
-		then `+AttemptPartiesSQL(postExpr)+` else `+DirectPostPartiesSQL(postExpr)+` end)`, viewerParam)
+	return `(` + partiesClause(DirectPostPartiesSQL(postExpr), viewerParam) + `
+		and case when ` + typeExpr + ` in ('` + model.MessageDeliveryEvent.Type() + `', '` + model.MessageAccepted.Type() + `', '` + model.MessageWithdrawn.Type() + `')
+			then ` + partiesClause(AttemptPartiesSQL(postExpr), viewerParam) + ` else true end)`
 }
 
 // AttemptClause passes what became of the attempts to deliver the message at alias (AttemptPartiesSQL). For the message of an issue
