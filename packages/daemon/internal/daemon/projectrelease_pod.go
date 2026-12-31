@@ -175,7 +175,6 @@ func (r *projectReleaser) background(ctx context.Context, claims []supervise.Cla
 
 func (r *projectReleaser) takePod(ctx context.Context, run *releaseRun, pod *releasePod) {
 	if pod.class == releaseByLauncher {
-		r.stopAndDelete(ctx, run, pod, releaseRead{})
 		return
 	}
 	first := r.read(ctx, pod.sandbox.Issue)
