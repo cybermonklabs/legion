@@ -302,6 +302,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.IssueCreateScope = boot.IssueCreateScope
 	built.AllowOmittedArchitectSession = !boot.RequireOutsideTaskSession
 	built.OutageIssueProjects = boot.OutageIssueProjects
+	built.ForwardMergeManualResults = boot.ForwardMergeManualResults
 	built.DeployRecorderRows = boot.DeployRecorderRows
 	built.ProjectRepositoryReaders = boot.ProjectRepositoryReaders
 	built.SessionMoveConsumers = boot.SessionMoveConsumers

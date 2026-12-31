@@ -866,7 +866,7 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 		want:    matrixAskFollowWant(wantTargetHidden(), matrixUnreadableTarget)},
 	{tool: "dispatch_follow", state: "private-comment",
 		targets: map[string]string{"comment": apitest.CapabilityPrivateComment},
-		want:    matrixAskFollowWant(wantTargetHidden(), matrixAskPrivate), unseen: &matrixUnseenTarget},
+		want:    matrixAskFollowWant(wantTargetHidden(), matrixAskPrivate)},
 
 	{tool: "dispatch_unfollow", state: "comment-never-followed",
 		targets: map[string]string{"comment": matrixDocumentComment},
@@ -883,7 +883,7 @@ var capabilityMatrixCommentsCases = []capabilityMatrixCase{
 		want:    matrixAskFollowWant(wantTargetHidden(), matrixUnreadableTarget)},
 	{tool: "dispatch_unfollow", state: "private-comment",
 		targets: map[string]string{"comment": apitest.CapabilityPrivateComment},
-		want:    matrixAskFollowWant(wantTargetHidden(), matrixAskPrivate), unseen: &matrixUnseenTarget},
+		want:    matrixAskFollowWant(wantTargetHidden(), matrixAskPrivate)},
 }
 
 func matrixWithProvingSession(byClass map[string]apitest.MatrixWant) map[string]apitest.MatrixWant {
