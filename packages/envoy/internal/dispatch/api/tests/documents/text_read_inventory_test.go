@@ -695,6 +695,11 @@ func scopedReadInventory() []scopedRead {
 				return "/api/v2/issues/" + f.target + "/references?relation=linked_from&limit=200"
 			},
 			texts: []scopedTextAt{{path: "items[].node"}}, expect: mentioning, etag: true},
+		{route: "/api/v2/issues/{key}/references", form: "three lists", kinds: every(),
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/issues/" + f.target + "/references?relation=members,links,linked_from&limit=200"
+			},
+			texts: []scopedTextAt{{path: "items[].node"}}, expect: mentioning, etag: true},
 
 		{route: "/api/v1/people/{login}/nodes", kinds: comment, target: fixed("/api/v1/people/alice/nodes"),
 			texts: []scopedTextAt{{path: "rows[]"}}, expect: scopedNames("cS", "cD2", "cD3")},

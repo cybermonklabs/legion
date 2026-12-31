@@ -3735,13 +3735,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestPlanDocumentReadsTheOwnerOfATaskBlock"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestPlanDocumentReadsTheParentOfATaskBlock"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestProjectDefaultRepoReadsDispatchsProjectList"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutPlanWritesThePlanUnderTheDaemonSession"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepCommitsWritesTheCommitsOnTheCommitsRoute"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepExperimentWritesTheVariantOnItsOwnRoute"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepRatingWritesTheRatingOnTheRatingRoute"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepSendsAnswersOnlyWhereKnown"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepWritesAnEndUnderTheNamesTheRouteReads"]	300	-
-//packages/daemon/internal/dispatch:dispatch_test	go	["TestPutStepWritesTheRecordUnderTheDaemonSession"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestReadsCarryTheClaimHolder"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestReleaseClaimDeletesTheClaimUnderTheDaemonSession"]	300	-
 //packages/daemon/internal/dispatch:dispatch_test	go	["TestReviewsReadsEveryReviewOfADocumentNewestFirst"]	300	-
@@ -9690,7 +9683,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestTheMarginStaysWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestTwoUploadsAtOnceStayWithinTheMemoryBound"]	300	-
-//packages/envoy/cmd/dispatch:dispatch_merge_bot_runtime_test	go	["TestMergeBotResultsReadsRuntime"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_merge_bot_runtime_test	go	["TestMergeBotStagingRuntime"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestABrowserEditIsAnsweredOnlyOnceItIsStored"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestACalloutInsideAnAskAppliesOnBothProcesses"]	300	-
@@ -13847,7 +13839,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDispatchAgentSubscriptionsStopWaitingAtExitDeadline"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDispatchHealthyAgentSubscriptionsFinishBeforeShutdownContinues"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply"]]
-//packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDispatchQueuedPublishWrappedCutoffLeavesAttemptPending"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestDocumentEditExtendsTableAfterCellAnchor"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDocumentEditExtendsTableAfterCellAnchor"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestDocumentEditInsertsParagraphAfterTableContainingCellAnchor"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDocumentEditInsertsParagraphAfterTableContainingCellAnchor"]]
 //packages/envoy/internal/dispatch/api/tests/conversations:conversations_test	go	["TestDocumentEditMapsMissingAndAmbiguousTargets"]	300	["//packages/envoy/internal/dispatch/api:api_test","go",["TestDocumentEditMapsMissingAndAmbiguousTargets"]]
@@ -20676,7 +20667,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestQueueOrderGivesNoOrderToARepeatedOrSkippedPlace"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestReadyAddsNoRepositoryList"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestReadyHoldsAStackedLayerToTheRulesetsChecks"]	300	-
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestReadyMainRequiredPrivateNamesIsCheckedByWindow"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestReadyMainRequiredPrivateNamesIsCheckedByWindow"]]
+//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestReadyRefusesAMissingRulesetCheckBeforeMergeability"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test","go",["TestReadyMainRequiredPrivateNamesIsCheckedByWindow"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestReadyRefusesAnUnreadDefaultBranch"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestReadyRefusesAnUnreadDefaultBranch"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestReadyRequiresTheRulesetsChecksAlone"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestReadyRequiresTheRulesetsChecksAlone"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestReauditManualQueueRemoval"]	300	-
@@ -20730,11 +20721,11 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPermanentBuildFailureEndsAtTheDatabaseBound"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingProgressSurvivesADeletedIssue"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingProgressSurvivesADeletedIssue"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunACancelledJobRunsTheGroupAgain"]	300	-
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunAFailedPrivateNamesTurnsTheStagingRed"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingPushRunAFailedPrivateNamesTurnsTheStagingRed"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunAMemberWhoseOwnTestFailedLeaves"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingPushRunAMemberWhoseOwnTestFailedLeaves"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunBindsTheRunOfItsOwnBranchAndResumesIt"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingPushRunBindsTheRunOfItsOwnBranchAndResumesIt"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunCancellationRecoversSameMembers"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestStagingPushRunCancellationRecoversSameMembers"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunCancelledRunWithTimedOutJobSplits"]	300	-
+//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunFailureOverridesSuccessfulCIOK"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test","go",["TestStagingPushRunAFailedPrivateNamesTurnsTheStagingRed"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunMissingRunUsesStartTimeoutRecovery"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunRequiresCIOKAtItsStagingHead"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestStagingPushRunRequiresItsOwnCIOK"]	300	-
@@ -20780,7 +20771,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestUnobservedQueueEndExpiresWithoutAnInventedOutcome"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestUnreadableArtifactCanRecoverBeforeReachEnds"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestUnreadableArtifactCanRecoverBeforeReachEnds"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestWatchedGroupReadFailuresExpireAtOutcomeReach"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestWatchedGroupReadFailuresExpireAtOutcomeReach"]]
-//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestWindowAndBotExcludeFailedPrivateNamesBeforeHoldingOthers"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test_shard_2","go",["TestWindowAndBotExcludeFailedPrivateNamesBeforeHoldingOthers"]]
+//packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestWindowAndBotExcludeAFailedRulesetCheckBeforeHoldingOthers"]	300	["//packages/envoy/internal/dispatch/mergebot:mergebot_test","go",["TestWindowAndBotExcludeFailedPrivateNamesBeforeHoldingOthers"]]
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestWindowIssuesJudgementsUnderItsLeaseDespiteClockReversal"]	300	-
 //packages/envoy/internal/dispatch/mergebot:mergebot_test	go	["TestWindowStrictChecksApplyOnlyInStageOrLand"]	300	-
 //packages/envoy/internal/dispatch/mergewindow/cancel:cancel_test	go	["TestALeftWaitingEventIsHeldForItsWorker"]	60	-
@@ -26651,7 +26642,6 @@ public_target	runner	case_id	cap_seconds	from
 //tools/models/internal/runner:runner_test	go	["TestModelLimitsAreIndependent"]	120	-
 //tools/models/internal/runner:runner_test	go	["TestNoopFixtureFaultEscapesAtCI"]	120	-
 //tools/models/internal/runner:runner_test	go	["TestNotRunSearchHasNoTimeAndExitsThree"]	120	-
-//tools/models/internal/runner:runner_test	go	["TestOneApalacheServerTranspilesTheBytesOfAServerPerTranspile"]	120	-
 //tools/models/internal/runner:runner_test	go	["TestOnlySameEntrySimulationBacksTLC"]	120	-
 //tools/models/internal/runner:runner_test	go	["TestPostgresCheckNeedsDSNBeforeRunningGo"]	120	-
 //tools/models/internal/runner:runner_test	go	["TestPostgresFuzzWithoutDSNDoesNotStartGo"]	120	-

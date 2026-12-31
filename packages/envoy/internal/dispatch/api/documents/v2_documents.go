@@ -391,13 +391,14 @@ func (s *Server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 		s.WritePastListAnswer(w, r, cut, encoded, trees)
 		return
 	}
+	generation := s.ListAnswerGeneration()
 	basis, err := s.ReadCommentListBasis(r.Context(), owner)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	etag := s.artifactCommentsV2ETag(who, artifact.ID, basis, query, trees)
-	s.AnswerCommentListV2(w, r, artifactCommentsV2Route, artifact.ID, etag, basis, page)
+	s.AnswerCommentListV2(w, r, generation, artifactCommentsV2Route, artifact.ID, etag, basis, page)
 }
 
 func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
