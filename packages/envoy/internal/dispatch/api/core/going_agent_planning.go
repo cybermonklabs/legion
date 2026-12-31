@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -130,11 +131,11 @@ func (a *AgentListener) planningContext(ctx context.Context, run *goingrun.Claim
 	if err := a.S.HideLostPlaces(ctx, caller.Actor, &page); err != nil {
 		return nil, err
 	}
-	issue, project := "", ""
+	var onPage going.Page
 	if page != nil {
-		issue, project = page.Issue, page.Project
+		onPage = going.Page{Path: page.Path, Project: page.Project, Issue: page.Issue, Block: page.Block, Session: page.Session}
 	}
-	claimed.LineAnswers = a.S.GoingLines.Held(run.Login, claimed.Words, issue, project, a.S.Clock().Now())
+	claimed.LineAnswers = a.S.GoingLines.Held(run.Login, claimed.Words, onPage, a.S.Clock().Now())
 	if page != nil && (page.Path != "" || page.Issue != "" || page.Project != "" || page.Block != "" || page.Session != "" ||
 		len(page.Blocks) != 0 || page.Selection != "" || len(page.Issues) != 0) {
 		claimed.Page = &agentwire.RunPage{Path: page.Path, Issue: page.Issue, Project: page.Project, Block: page.Block, Blocks: page.Blocks,

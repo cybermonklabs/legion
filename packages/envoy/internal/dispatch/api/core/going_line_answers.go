@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/agentloop"
+	"github.com/sjawhar/envoy/going"
 )
 
 const (
@@ -23,20 +24,24 @@ type GoingLineAnswers struct {
 	held map[goingLineKey]goingLineHeld
 }
 
-type goingLineKey struct{ login, words, issue, project string }
+type goingLineKey struct {
+	login, words string
+	page         going.Page
+}
 
 type goingLineHeld struct {
 	found map[string]agentloop.Decision
 	at    time.Time
 }
 
-func goingLineKeyOf(login, words, issue, project string) goingLineKey {
-	return goingLineKey{login: strings.ToLower(strings.TrimSpace(login)), words: strings.TrimSpace(words), issue: issue, project: project}
+func goingLineKeyOf(login, words string, page going.Page) goingLineKey {
+	page.Path = strings.TrimSpace(page.Path)
+	return goingLineKey{login: strings.ToLower(strings.TrimSpace(login)), words: strings.TrimSpace(words), page: page}
 }
 
-// Keep holds found, read at now, as the first line of the person's words on the page of issue and
-// project. An empty found is not kept.
-func (g *GoingLineAnswers) Keep(login, words, issue, project string, found map[string]agentloop.Decision, now time.Time) {
+// Keep holds found, read at now, as the first line of the person's words on the page: its path, its
+// issue and project, and the block and agent session it shows. An empty found is not kept.
+func (g *GoingLineAnswers) Keep(login, words string, page going.Page, found map[string]agentloop.Decision, now time.Time) {
 	if len(found) == 0 {
 		return
 	}
@@ -58,15 +63,15 @@ func (g *GoingLineAnswers) Keep(login, words, issue, project string, found map[s
 	if len(g.held) >= goingLinesHeld {
 		delete(g.held, oldest)
 	}
-	g.held[goingLineKeyOf(login, words, issue, project)] = goingLineHeld{found: maps.Clone(found), at: now}
+	g.held[goingLineKeyOf(login, words, page)] = goingLineHeld{found: maps.Clone(found), at: now}
 }
 
-// Held is the first line kept for the person's words on the page of issue and project, nil where
+// Held is the first line kept for the person's words on the same page, as Keep names it, nil where
 // none is kept or it was read longer than ten minutes before now.
-func (g *GoingLineAnswers) Held(login, words, issue, project string, now time.Time) map[string]agentloop.Decision {
+func (g *GoingLineAnswers) Held(login, words string, page going.Page, now time.Time) map[string]agentloop.Decision {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	held, kept := g.held[goingLineKeyOf(login, words, issue, project)]
+	held, kept := g.held[goingLineKeyOf(login, words, page)]
 	if !kept || now.Sub(held.at) > goingLineKept {
 		return nil
 	}

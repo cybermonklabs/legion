@@ -125,3 +125,14 @@ func TestAskLineReadsAnswersThatMissAQuestionAsUnread(t *testing.T) {
 		t.Errorf("a key asks %v, want no question and words to find", words.Questions)
 	}
 }
+
+func TestTheFirstLineReadsThePageTheWordsWereTypedOn(t *testing.T) {
+	t.Parallel()
+	words := "make highlights cover titles too, not just the body"
+	if page, _ := AskLine(Request{Words: words, Path: "/issues/DEMO-9/spec", Issue: "DEMO-9"}).State["page"].(string); page != "the page /issues/DEMO-9/spec" {
+		t.Fatalf("the first line read the page as %q; want the spec of DEMO-9 that the words were typed on", page)
+	}
+	if page, held := AskLine(Request{Words: words}).State["page"]; held {
+		t.Errorf("the first line read the page as %v for words typed on no known page; want no page", page)
+	}
+}
