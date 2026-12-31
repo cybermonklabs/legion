@@ -2,6 +2,8 @@
 // (cmd/listener/api.go). It calls the listener through listenerclient.Client, so every body it sends
 // and every answer it reads is the listener's own type, and adds what is Dispatch's: its identity at
 // the listener, the window of a call, and the errors below.
+// It also holds Dispatch's sender to Envoy's role service (RoleSender), the one place that uses the
+// names of that service's contract.
 package envoy
 
 import (
