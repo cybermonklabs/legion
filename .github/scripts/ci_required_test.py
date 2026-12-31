@@ -1826,6 +1826,10 @@ sh_test rule //pkg/new:moved
         self.write('.github/scripts/ci-required.py', selector_text('//docs/site:build'))
         self.assert_a_listed_check_cannot_go('docs/site', '//docs/site:build', '//docs/site:typecheck')
 
+    def test_known_failures_cannot_hide_a_deleted_docs_site_build_without_the_build_service(self):
+        self.write('.github/scripts/ci-required.py', selector_text('//docs/site:build'))
+        self.assert_a_listed_check_cannot_go('docs/site', '//docs/site:build', '//docs/site:typecheck')
+
     def assert_a_listed_check_cannot_go(self, package, check, other):
         self.write(package + '/BUILD.bazel')
         self.base = self.commit()
@@ -2256,6 +2260,16 @@ sh_test rule //pkg/new:moved
         with self.assertRaises(SystemExit) as stop:
             related(set(), {'scripts': '100644'}, {'dispatch_broker_role_test', 'unnamed_test'})
         self.assertIn('unnamed_test', str(stop.exception.code))
+
+    def test_any_related_test_that_related_tests_does_not_name_stops_the_selection(self):
+        source, line = SCRIPT.read_text(), 'targets[CLIENT] = RELATED_TESTS[CLIENT]'
+        self.assertEqual(1, source.count(line))
+        selector = self.root / 'selector.py'
+        selector.write_text(source.replace(line, line + " | {'unnamed_test'}"))
+        related = runpy.run_path(str(selector))['related_targets']
+        with self.assertRaises(SystemExit) as stop:
+            related({'packages/contracts'}, {}, set())
+        self.assertIn("['//packages/daemon/internal/dispatch:unnamed_test']", str(stop.exception.code))
 
     def test_the_known_failures_reader_reads_the_selectors_own_form_without_running_it(self):
         listed = runpy.run_path(str(SCRIPT))['listed_failures']
