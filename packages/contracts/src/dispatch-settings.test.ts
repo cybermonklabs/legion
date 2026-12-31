@@ -240,9 +240,9 @@ function settingsWritesWithoutScope(paths: OpenApiPaths): string[] {
     if (entry.shape === "readonly") continue;
     for (const method of dispatchSettingWriteMethods(entry)) {
       const operation = scopedOperation(paths, `${method} ${entry.write}`);
-      if ("projectField" in entry) {
-        if (!memberNeedsSettings(operation, entry.projectField))
-          missing.push(`${method} ${entry.write} ${entry.projectField}`);
+      if ("list" in entry && entry.list === "projects") {
+        if (!memberNeedsSettings(operation, entry.field))
+          missing.push(`${method} ${entry.write} ${entry.field}`);
       } else if (!routeNeedsSettings(operation)) missing.push(`${method} ${entry.write}`);
     }
   }

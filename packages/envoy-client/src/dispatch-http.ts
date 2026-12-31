@@ -3429,6 +3429,7 @@ export class DispatchClient {
       throw error;
     }
   }
+
   #everyRow<Row>(
     path: readonly string[],
     keyOf: (row: Row) => string,

@@ -43,8 +43,8 @@ async function readJSON(client: DispatchClient, path: string): Promise<unknown> 
 
 function settingReader(client: DispatchClient): SettingReader {
   return (path, setting) => {
-    if (!setting.paged) return readJSON(client, path);
-    const rowKey = setting.projectField === undefined ? "repo" : "key";
+    if (setting.list === undefined) return readJSON(client, path);
+    const rowKey = setting.list === "projects" ? "key" : "repo";
     const query = path.includes("?") ? "&" : "?";
     return everyRow(
       async ({ limit, offset }) =>
@@ -63,7 +63,7 @@ async function readSetting(
   project?: string
 ): Promise<unknown> {
   const answer = await read(route(setting.read, project), setting);
-  if (!setting.paged || setting.projectField === undefined) return answer;
+  if (setting.list !== "projects") return answer;
   const row = asObject(
     (answer as readonly unknown[]).find((candidate) => {
       const { key } = asObject(candidate) ?? {};
@@ -71,7 +71,7 @@ async function readSetting(
     })
   );
   if (row === null) throw new Error(`Project ${project} was not found.`);
-  return row[setting.projectField] ?? null;
+  return row[setting.field] ?? null;
 }
 
 export async function configCommand(context: CommandContext): Promise<DispatchToolResult> {
@@ -143,7 +143,7 @@ export async function configCommand(context: CommandContext): Promise<DispatchTo
         body["actor"] = context.actor;
       }
     } else if (setting.shape === "boolean") {
-      body[setting.projectField] = !unsets;
+      body[setting.field] = !unsets;
     } else if (action === "unset") {
       if (setting.unset === "null") body[setting.field] = null;
     } else body[setting.field] = value;
