@@ -18,7 +18,8 @@ create table public.pull_request_items (
     unfound_issue_keys text[] not null default '{}',
     -- Each GitHub issue that the words cite, as owner/name/issues/7. A link that is made or removed later finds the pull request by them.
     cited_addresses text[] not null default '{}',
-    -- What reads that were not whole named and cited. The whole read takes both back.
+    -- The keys that a row that went, or a read that was not whole, named, and the GitHub issues that such a read cited.
+    -- The next whole read takes both back.
     own_issue_keys text[] not null default '{}',
     own_cited_issues text[] not null default '{}',
     own_claims_unread boolean not null default false,
