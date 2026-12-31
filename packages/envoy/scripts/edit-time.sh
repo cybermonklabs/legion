@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-readonly built_in_shapes='table blocks prose'
+readonly built_in_shapes='table blocks prose blocks-rule-first blocks-forced-as-it-stands blocks-forced-line-break'
 readonly default_operations='change,change-unguarded,row,paragraph,two,list,list-beside,often'
 readonly edit_tests='internal/dispatch/api/tests/documents'
 readonly history_test='TestFiftyRewritesThroughTheRoute'
