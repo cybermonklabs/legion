@@ -1,6 +1,7 @@
 package natscallout
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -61,7 +62,10 @@ type Settings struct {
 	Services                               []config.NATSService
 	Protected                              *natsgrant.ProtectedConsumers
 	Account                                string
-	replica                                *replicaSettings
+	// Name begins the name of the connection on which the service answers sign-ins, "" for the word of
+	// envoy-broker. Its first word tells the hub's readers which program a copy belongs to.
+	Name    string
+	replica *replicaSettings
 }
 
 type Service struct {
@@ -203,7 +207,7 @@ func start(_ context.Context, settings Settings, deps Deps, decide DecideFunc) (
 	if rs.redialWait != nil {
 		options = append(options, bus.WithRedialWait(rs.redialWait))
 	}
-	dial, err := bus.PrepareDial(loginName(offered), settings.URLs, lookup, options...)
+	dial, err := bus.PrepareDial(loginName(cmp.Or(settings.Name, connectionName), offered), settings.URLs, lookup, options...)
 	if err != nil {
 		return nil, connectError(settings.URLs, err)
 	}

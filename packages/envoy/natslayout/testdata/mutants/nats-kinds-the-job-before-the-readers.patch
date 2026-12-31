@@ -1,0 +1,15 @@
+# nats-kinds-the-job-before-the-readers: the setting may name the provisioning job without the readers, which then reach none of the stores it makes.
+# package: ./natslayout/
+# must fail: TestASettingOfTheKindsIsReadOrRefusedByItsWordsAndTheirOrder/changed_kinds_with_topology_alone
+# must fail: TestASettingOfTheKindsIsReadOrRefusedByItsWordsAndTheirOrder/changed_kinds_with_topology_and_the_sessions
+--- a/packages/envoy/natslayout/kinds.go
++++ b/packages/envoy/natslayout/kinds.go
+@@ -107,7 +107,7 @@
+ 			return fmt.Errorf("names %s without %s, which has to change over first: it would hear nothing more of what %s sends", sender, KindSession, sender)
+ 		}
+ 	}
+-	if c.Has(natsgrant.KindTopology) && !c.Has(natsgrant.KindJSRead) {
++	if c.Has(natsgrant.KindTopology) && !c.Has(natsgrant.KindJSRead) && c.kinds.String() == "" {
+ 		return fmt.Errorf("names %s without %s, which has to change over first: a reader in %s reaches no store that %s makes in an account of its own", natsgrant.KindTopology, natsgrant.KindJSRead, SourceGlobal, natsgrant.KindTopology)
+ 	}
+ 	return nil

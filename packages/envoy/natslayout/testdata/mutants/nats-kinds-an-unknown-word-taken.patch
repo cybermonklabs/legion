@@ -1,0 +1,15 @@
+# nats-kinds-an-unknown-word-taken: the setting takes a word that is no kind, so a misspelt kind stays in $G and nobody is told.
+# package: ./natslayout/
+# must fail: TestASettingOfTheKindsIsReadOrRefusedByItsWordsAndTheirOrder/changed_kinds_with_a_word_that_is_no_kind
+# must fail: TestASettingOfTheKindsIsReadOrRefusedByItsWordsAndTheirOrder/changed_kinds_with_a_comma_between_two_words
+--- a/packages/envoy/natslayout/kinds.go
++++ b/packages/envoy/natslayout/kinds.go
+@@ -132,7 +132,7 @@
+ 	for text := range strings.FieldsSeq(setting) {
+ 		kind, moment, timed := strings.Cut(text, momentMark)
+ 		word := kindWord{text: text, kind: kind}
+-		if !slices.Contains(known, kind) {
++		if !slices.Contains(known, kind) && kind == "" {
+ 			return Kinds{}, fmt.Errorf("natslayout: %s names %q, which is no kind with an account of its own; the kinds, with a space between them, are %s", KindsVariable, text, strings.Join(known, " "))
+ 		}
+ 		if slices.ContainsFunc(k.words, func(other kindWord) bool { return other.kind == kind }) {
