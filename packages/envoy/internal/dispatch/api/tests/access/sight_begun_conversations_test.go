@@ -348,12 +348,15 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 	joined := inVisible(serve(broker.Presenting(t, http.MethodPost, "/api/v1/agents/"+askingAgent+"/messages", "token-of-"+apitest.SightHiddenSession,
 		map[string]any{"body": "This way.", "delivery": "btw", "in_reply_to": begun.id}), uuid.NewString()))
 	for _, message := range []sent{toHidden, joined} {
-		apitest.SeedExec(t, f.Rig.Database, "write what became of the message, as the server writes it", `
+		stored, err := f.Rig.Database.Pool.Exec(t.Context(), `
 		insert into events (project_key, issue_key, artifact_id, seq, type, actor, payload, notify)
 		select project_key, issue_key, artifact_id, seq, became.type, actor, jsonb_build_object('message_id', $1::text, 'attempt', 1, 'delivery', 'btw',
 			'session_id', $2::text, 'target', 'session:' || $2::text, 'title', $3::text, 'state', 'sent', 'accepted_as', 'user_turn', 'turn_id', 'turn'), false
 		from events cross join (values ('message.delivery'), ('message.accepted'), ('message.withdrawn')) became(type)
-		where events.type = 'message.created' and events.payload->>'id' = $1`, message.id, message.session, title)
+		where events.type in ('message.created', 'message.answered') and events.payload->>'id' = $1`, message.id, message.session, title)
+		if err != nil || stored.RowsAffected() != 3 {
+			t.Fatalf("write what became of message %s: %s, %v, want three events", message.id, stored, err)
+		}
 	}
 
 	times := regexp.MustCompile(`\d{4}-\d\d-\d\dT[0-9:.]+Z`)
@@ -420,7 +423,7 @@ func TestAnAgentLearnsNothingOfWhatBecameOfItsMessageToAHiddenAgent(t *testing.T
 			t.Errorf("%s gives the outsider %v of the hidden agent's message to a visible agent, want nothing", path, got)
 		}
 		got = eventsOf(member(path), path, joined)
-		for _, kind := range append([]string{"message.created"}, became...) {
+		for _, kind := range append([]string{"message.answered"}, became...) {
 			if !slices.Contains(got, kind) {
 				t.Errorf("%s gives the member %v of the hidden agent's message to a visible agent, want %s too", path, got, kind)
 			}
