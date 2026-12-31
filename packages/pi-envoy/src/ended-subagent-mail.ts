@@ -1,3 +1,4 @@
+import { appendFileSync as appendChildSaveProof } from "node:fs";
 import { type InboundEnvelope, senderLabel } from "@legion/envoy-client/delivery";
 import { type HandledIdentity, MAY_BE_A_REPEAT, namesOf } from "@legion/envoy-client/host/identity";
 import { encode } from "@toon-format/toon";
@@ -532,6 +533,14 @@ export class EndedSubagentMail {
         sessionFile: this.#host.sessionFile(),
         mayBeRepeat: repeated.length > 0,
       });
+      const childSaveProof = process.env.LEGION_HOST_RECORDS_PROOF_DIR;
+      if (childSaveProof !== undefined) {
+        try {
+          appendChildSaveProof(`${childSaveProof}/child-save-groups.jsonl`, `${JSON.stringify({ at: Date.now(), pid: process.pid, step: "tell-group", topic: mail.topic, messages: messages.map(({ key, identity }) => ({ key, identity })) })}\n`);
+        } catch {
+          // A missing observer row refuses the fixture; it must not change the production tell.
+        }
+      }
       stands = await this.#host.tell(notice, messages);
       mail.told ||= stands;
     }
