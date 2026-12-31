@@ -581,8 +581,8 @@ impl Plugin for Inside {
     }
 }
 
-/// The store of the last run of this process that ran without other stores, for the next run with the same store and plug-in
-/// ([`opened_to_run`]). One run at a time takes it.
+/// The store of the last run or look of this process that read no other stores, for the next run with the same store and plug-in
+/// ([`opened_to_run`]) and for what only reads it ([`with_store_there`]). One run at a time takes it.
 static KEPT: Mutex<Option<StillOpen>> = Mutex::new(None);
 
 /// A store that stays open after its run, with the plug-in and version that it serves.
@@ -734,15 +734,16 @@ fn whole(
     clock: Times,
 ) -> Result<(Vec<Told>, Option<StillOpen>)> {
     let open = Span::new(Class::Open);
-    // What the store stays open for, where it does ([`opened_to_run`])
-    let stays = (asked.does_run && asked.keep_from.is_empty())
-        .then(|| (asked.name.clone(), asked.version.clone()));
     // A look that runs nothing leaves the project as it found it: no store where none is, and no key where none is.
     let (mut store, apart) = if asked.does_run {
         (opened_to_run(&asked)?, None)
     } else {
         Store::open_for_look(&asked.store)?
     };
+    // What the store stays open for, where it does ([`opened_to_run`]): also after a look, where the store was there. Who takes
+    // it next makes it what one opened anew is ([`Store::again`]).
+    let stays = (asked.keep_from.is_empty() && apart.is_none())
+        .then(|| (asked.name.clone(), asked.version.clone()));
     // A look where no store is writes none of the host's files either.
     if let (Some(path), None) = (&asked.stamps, &apart) {
         store.keep_stamps_in(path.clone());
