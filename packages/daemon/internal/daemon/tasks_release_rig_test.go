@@ -241,18 +241,23 @@ func (r *leftIssueRig) seedLeft(created createdIssue, spec string) {
 
 	contract := releaseBeforeContract(t)
 	for _, role := range []claim.Role{claim.RoleArchitect, working} {
-		state, failures, failure := supervise.StateLaunching, 0, ""
+		state, failures, failure, cause, failedAt := supervise.StateLaunching, 0, "", supervise.FailureCause(""), (*time.Time)(nil)
 		if role == working && left.held {
-			state, failures, failure = supervise.StateFailed, 3, "the "+string(role)+"'s launch failed at each try"
+			// The release before failed a claim only through supervise's fail, which keeps the cause it
+			// chose and the moment beside the sentence: a launch the runtime refused until the launch
+			// budget ran out is launch_refused (9c1bde88 supervise/budgets.go:99-102, machine.go:5503-5504).
+			failed := time.Now().UTC().Add(-30 * time.Minute)
+			state, failures, failure, cause, failedAt = supervise.StateFailed, 3, "the "+string(role)+"'s launch failed at each try",
+				supervise.CauseLaunchRefused, &failed
 		}
 		token := r.token(role)
 		session := "ses_" + string(role) + "_" + strings.ToLower(key)
 		r.sessions[role] = session
 		exec("the "+string(role)+"'s claim on "+key, `insert into claims (token, project, tree, issue, role, generation, session,
 			session_file, state, launch_failures, prompt_failures, prompt_retires, uncertain_streak, boot_token_hash, serving_generation,
-			tree_epoch, plugin_contract, failure) values ($1, $2, $3, $3, $4, 1, $5, $6, $7, $8, 0, 0, 0, $9, 1, 1, $10, $11)`,
+			tree_epoch, plugin_contract, failure, failure_cause, failed_at) values ($1, $2, $3, $3, $4, 1, $5, $6, $7, $8, 0, 0, 0, $9, 1, 1, $10, $11, $12, $13)`,
 			string(token), r.project, key, string(role), session, sessionFile(session), string(state), failures,
-			supervise.HashBootToken("interrupted-"+string(token)), contract, failure)
+			supervise.HashBootToken("interrupted-"+string(token)), contract, failure, string(cause), failedAt)
 		writePrompt(t, r.cfg, token)
 		r.keepSessionFile(key, session)
 	}
