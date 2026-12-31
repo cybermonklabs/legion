@@ -123,6 +123,7 @@ func keyed(request *http.Request, key string) *http.Request {
 
 //nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
 func TestAWriteThatMissesEachRoundRunsWhenSentAgain(t *testing.T) {
+	logged := apitest.CaptureLog(t)
 	rig := newDependencyRig(t)
 
 	t.Run("a link", func(t *testing.T) {
@@ -158,6 +159,69 @@ func TestAWriteThatMissesEachRoundRunsWhenSentAgain(t *testing.T) {
 		apitest.WantStatus(t, "the same request again", rig.Serve(request()), http.StatusOK)
 		requireStatusOf(t, roles, "issue", "done")
 	})
+
+	closes := func(dependencyRoles) string { return closedIssue }
+	moves := func(roles dependencyRoles) string { return `parent_key = '` + roles.key("other root") + `'` }
+	for i, late := range []struct {
+		name, state, tree string
+		changes           func(dependencyRoles) string
+		misses            int
+	}{
+		{"that takes no tree, whose issue closes before its lock in two attempts", "in_progress", "issue root", closes, 2},
+		{"that takes no tree, whose issue closes before its lock in each attempt", "in_progress", "issue root", closes, 3},
+		{"whose issue leaves its tree before its lock in two attempts", "done", "other root", moves, 2},
+		{"whose issue leaves its tree before its lock in each attempt", "done", "other root", moves, 3},
+	} {
+		t.Run("a state write "+late.name, func(t *testing.T) {
+			roles := planting("issue", "other")(t, rig, fmt.Sprintf("LOCKS%d", i))
+			issue, changed, before := roles.key("issue"), late.changes(roles), `status = 'todo', closed_at = null, parent_key = '`+roles.key("issue root")+`'`
+			set := func(assignments string) {
+				if _, err := rig.Database.Pool.Exec(t.Context(), `update issues set `+assignments+` where key = $1`, issue); err != nil {
+					t.Errorf("set %s of %s: %v", assignments, issue, err)
+				}
+			}
+			key := uuid.NewString()
+			request := func() *http.Request {
+				return keyed(putting("issue", map[string]any{"state": late.state})(roles), key)
+			}
+			stored, logs := storedOf(t, rig.Database, issue), len(logged.String())
+			writes, trees := countedTrees(t, rig)
+			missed, tookTree, isChanged := 0, false, false
+			answer := start(t, rig.Handler, request(), func(sql string, args []any) bool {
+				switch {
+				case strings.HasPrefix(sql, "begin"):
+					if tookTree = false; isChanged {
+						set(before)
+						isChanged = false
+					}
+				case takesATree(sql):
+					tookTree = true
+				case missed < late.misses && !isChanged && tookTree == (late.state == "done") &&
+					strings.Contains(sql, "public.owner_lock('exclusive'") && strings.Contains(fmt.Sprint(args), "issue:"+issue):
+					set(changed)
+					isChanged = true
+					missed++
+				}
+				return false
+			}).answers(t)
+			if missed != late.misses {
+				t.Fatalf("the write missed its trees %d times, want %d", missed, late.misses)
+			}
+			if nowWrites, nowTrees := countedTrees(t, rig); nowWrites != writes+1 || nowTrees != trees+1 {
+				t.Errorf("the series of trees went from %d writes and %d trees to %d and %d, want one write that needed one tree", writes, trees, nowWrites, nowTrees)
+			}
+			if late.misses == 3 {
+				wantConflict(t, answer)
+				set(before)
+				requireStored(t, rig.Database, issue, stored)
+				wantConflictLogged(t, logged.String()[logs:], "PUT /api/v2/issues/{key}/state",
+					"it changes issue trees that it did not hold, in each round", "rounds=3", "trees=["+roles.key(late.tree)+"]")
+				answer = rig.Serve(request())
+			}
+			apitest.WantStatus(t, "the state write once its trees stay", answer, http.StatusOK)
+			requireStatusOf(t, roles, "issue", late.state)
+		})
+	}
 
 	t.Run("the parent of a close that closed a child", func(t *testing.T) {
 		roles := planting("issue", "second", "third", "fourth", "fifth", "sixth", "seventh").then(func(roles dependencyRoles) {
@@ -207,6 +271,15 @@ func TestAWriteThatMissesEachRoundRunsWhenSentAgain(t *testing.T) {
 			t.Errorf("the repeat wrote %d events on the child, want none", now-closed)
 		}
 	})
+}
+
+func countedTrees(t *testing.T, rig *dependencyRig) (writes, trees int) {
+	t.Helper()
+	for line := range strings.Lines(string(api.ServerDepsForTest(rig.Served).Metrics.Text("envoy_dispatch_tree_lock_trees"))) {
+		_, _ = fmt.Sscanf(line, "envoy_dispatch_tree_lock_trees_count %d", &writes)
+		_, _ = fmt.Sscanf(line, "envoy_dispatch_tree_lock_trees_sum %d", &trees)
+	}
+	return writes, trees
 }
 
 func (roles dependencyRoles) bindsMissing(role, key string) {
@@ -469,6 +542,7 @@ func TestMetricsNameTheTreeLocksAndTheRepeatedRounds(t *testing.T) {
 	lasts := func(what string) {
 		testwait.Eventually(t, what+" to last as long as the series must show", func() bool { return time.Since(since) >= 2*held })
 	}
+	time.Sleep(400 * time.Millisecond)
 	waiting := start(t, rig.Handler, patching("v2", "issue", map[string]any{"repo": "acme/widgets"})(roles), holdsItsTrees())
 	waiting.waitsBehind(t, rig.Database, holder)
 	lasts("the wait")
