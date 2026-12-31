@@ -52,6 +52,12 @@ function notices(notifier: FakeNotifier, heading: string): string[] {
     .map((written) => written.content)
 }
 
+function noticeNames(notifier: FakeNotifier): string[] {
+  return notifier.notifications.map(
+    ({ content }) => /notice: (.+)/.exec(content)?.[1] ?? content.slice(0, 80),
+  )
+}
+
 // If this test fails because it is brittle, delete it.
 test("a relay subscription the server ends with an error is told as an outage naming why, and the next heartbeat takes it again at a new epoch", async () => {
   useRowGuard(30_000)
@@ -277,7 +283,14 @@ test("a connection closed for good between a /clear's deregistration and its reg
         notices(notifier, "Envoy inbound restored").length === 1,
       {
         each: () => jest.advanceTimersByTime(1),
-        state: () => JSON.stringify({ moves, registered }),
+        state: () =>
+          JSON.stringify({
+            moves,
+            registrations: registered.length,
+            isNextRegistered: registered.includes(NEXT),
+            nextSubscriptions: second.liveSubscriptions(deliverSubject(NEXT)),
+            notices: noticeNames(notifier),
+          }),
       },
     )
     expect(moves).toEqual(["second"])
@@ -979,6 +992,7 @@ interface RefusingStoreRig {
   readonly goTo: (sessionId: string, isFork?: boolean) => Promise<void>
   readonly openRelayOf: (sessionId: string, each?: () => void) => Promise<void>
   readonly messageWaits: (sessionId: string) => Promise<void>
+  readonly leaveAsMessageWaits: (sessionId: string, next: string) => Promise<void>
   readonly repliesTo: (sessionId: string) => readonly string[]
 }
 
@@ -998,10 +1012,16 @@ async function inSessionOfRefusingStore(
   const notifier = new FakeNotifier()
   const startedAt = Date.now()
   const identity = new SessionIdentity(LEFT, "/tmp")
+  let atLeave: ((sessionId: string) => Promise<void>) | undefined
   const session = await startChannelSession(
     optionsWithRecords(identity, directory, {
       connection: nats,
       notifier,
+      client: recordingClient([], {
+        unregisterSession: async ({ sessionID }) => {
+          await atLeave?.(sessionID)
+        },
+      }),
       heartbeatMs: HEARTBEAT_MS,
       scheduleRetry: () => () => undefined,
       handoffPid: process.pid,
@@ -1039,8 +1059,7 @@ async function inSessionOfRefusingStore(
       turn: fileTurn,
     })
   const repliesTo = (sessionId: string) => nats.repliesOn(`_INBOX.${sessionId}`)
-  const messageWaits = async (sessionId: string): Promise<void> => {
-    await openRelayOf(sessionId)
+  const sendMessage = (sessionId: string): (() => boolean) => {
     const received = () => repliesTo(sessionId).filter((reply) => reply === "received").length
     const receivedBefore = received()
     nats.emitRelay(sessionId, {
@@ -1057,7 +1076,22 @@ async function inSessionOfRefusingStore(
       }),
       reply: `_INBOX.${sessionId}`,
     })
-    await until(`the message taken by ${sessionId}`, () => received() > receivedBefore)
+    return () => received() > receivedBefore
+  }
+  const messageWaits = async (sessionId: string): Promise<void> => {
+    await openRelayOf(sessionId)
+    await until(`the message taken by ${sessionId}`, sendMessage(sessionId))
+  }
+  const goTo = (sessionId: string, isFork?: boolean): Promise<void> =>
+    writeSessionHandoff(handoff, sessionId, isFork)
+  const leaveAsMessageWaits = async (sessionId: string, next: string): Promise<void> => {
+    atLeave = async (left) => {
+      if (left !== sessionId) return
+      atLeave = undefined
+      await turnsUntil(`the message taken by ${sessionId}`, sendMessage(sessionId), { state })
+    }
+    await goTo(next)
+    await openRelayOf(next)
   }
   const end = async (): Promise<void> => {
     let isOver = false
@@ -1079,9 +1113,10 @@ async function inSessionOfRefusingStore(
       passes,
       until,
       betweenHeartbeats,
-      goTo: (sessionId, isFork) => writeSessionHandoff(handoff, sessionId, isFork),
+      goTo,
       openRelayOf,
       messageWaits,
+      leaveAsMessageWaits,
       repliesTo,
     })
   } catch (error) {
@@ -1134,24 +1169,21 @@ test("a save that the store of a left session takes at last ends no outage of th
 
 test("a message that waits in a left session is told of there once that session is open again, and not in the next one", async () => {
   useRowGuard(30_000)
-  await inSessionOfRefusingStore(
-    { nextAnswers: false },
-    async ({ session, next, goTo, messageWaits, openRelayOf, told, until, passes }) => {
-      await messageWaits(LEFT)
-      await goTo(NEXT)
-      await openRelayOf(NEXT)
-      void session.follow([FOLLOWED_LATER])
-      await until("a refused save of the next session", () => next.refusals > 0)
-      await passes(62)
-      expect(told("unavailable")).toEqual([])
+  await inSessionOfRefusingStore({ nextAnswers: false }, async (rig) => {
+    const { session, next, goTo, messageWaits, repliesTo, told, until, passes } = rig
+    await rig.leaveAsMessageWaits(LEFT, NEXT)
+    expect(repliesTo(LEFT)).toContain("received")
+    void session.follow([FOLLOWED_LATER])
+    await until("a refused save of the next session", () => next.refusals > 0)
+    await passes(62)
+    expect(told("unavailable")).toEqual([])
 
-      await goTo(LEFT)
-      await messageWaits(LEFT)
-      await passes(62)
-      expect(told("unavailable")).toHaveLength(1)
-      expect(told("unavailable")[0]).toContain(`the store of ${LEFT} is full`)
-    },
-  )
+    await goTo(LEFT)
+    await messageWaits(LEFT)
+    await passes(62)
+    expect(told("unavailable")).toHaveLength(1)
+    expect(told("unavailable")[0]).toContain(`the store of ${LEFT} is full`)
+  })
 }, 30_000)
 
 test("a session told that its records do not answer is told that they do once it is open again, and the next one is not", async () => {

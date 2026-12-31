@@ -478,6 +478,7 @@ test("a removal the relay delivers after a restart re-registered the topic takes
       raw: removalFrame(SESSION, ISSUE_TOPIC),
       reply: "_INBOX.removal",
     })
+    expect(await secondNats.settled("_INBOX.removal")).toBe("done")
     await waitFor(
       async () =>
         !second.topics().includes(ISSUE_TOPIC) && !registry.topicsOf(SESSION).includes(ISSUE_TOPIC),
