@@ -29,6 +29,11 @@ func (e *OriginTooLargeError) Unwrap() error { return &e.MessageTooLargeError }
 func fitHeader(data int64, header nats.Header, item contracts.Envelope, maxPayload int64, sourceCheck bool) (fitted nats.Header, originDropped bool, err error) {
 	size := func(header nats.Header) int64 { return data + int64(MessageBytes(&nats.Msg{Header: header})) }
 	tooLarge := payloadTooLarge(size(header), maxPayload)
+	if tooLarge != nil && header.Get(KeptKeyedHeader) != "" {
+		header = maps.Clone(header)
+		header.Del(KeptKeyedHeader)
+		tooLarge = payloadTooLarge(size(header), maxPayload)
+	}
 	origin := header.Get(native.HeaderOriginSubject)
 	if tooLarge == nil || origin == "" {
 		return header, false, tooLarge
