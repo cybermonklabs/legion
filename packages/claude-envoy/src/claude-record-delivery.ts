@@ -262,6 +262,7 @@ export interface ClaudeRecordRuntime {
   messageOf(row: string): string | undefined
   displaysConfirmed(): Promise<void>
   idle(): Promise<void>
+  savesSettled(): Promise<void>
   close(): Promise<void>
 }
 
@@ -831,6 +832,13 @@ export function createClaudeRecordRuntime(
     },
     async idle() {
       while (pending.size > 0) await Promise.allSettled(pending)
+    },
+    async savesSettled() {
+      const saves = (): readonly Promise<unknown>[] => {
+        const deliveries = new Set<Promise<unknown>>(recording.values())
+        return [...pending].filter((work) => !deliveries.has(work))
+      }
+      while (saves().length > 0) await Promise.allSettled(saves())
     },
     async close() {
       lifetime.abort()
@@ -1831,8 +1839,7 @@ export interface ClaudeRecordLifetime {
   readonly closeRecords: () => Promise<unknown>
   readonly endRecords: (
     saves: readonly unknown[],
-    settleBy: number,
-    answersBy: number,
+    limits: { readonly settleBy: number; readonly savedBy: number; readonly answersBy: number },
   ) => Promise<void>
 }
 
@@ -1855,18 +1862,23 @@ export function claudeRecordLifetime(): ClaudeRecordLifetime {
       recordSteps.end(),
     ])
   }
-  const endRecords = async (
-    saves: readonly unknown[],
-    settleBy: number,
-    answersBy: number,
-  ): Promise<void> => {
+  const endRecords: ClaudeRecordLifetime["endRecords"] = async (
+    saves,
+    { settleBy, savedBy, answersBy },
+  ) => {
     recordsEnd.abort()
     for (const active of recordRuntimes) active.endRowWaits()
-    const left = settleBy - Date.now()
-    const closing = Math.min(RECORDS_CLOSE_MS, left / 2)
+    const closing = Math.min(RECORDS_CLOSE_MS, (savedBy - Date.now()) / 2)
     await settledWithin(
-      Promise.allSettled([...saves, ...Array.from(recordRuntimes, (active) => active.idle())]),
-      left - closing,
+      Promise.all(Array.from(recordRuntimes, (active) => active.idle())),
+      Math.max(0, settleBy - closing - Date.now()),
+    )
+    await settledWithin(
+      Promise.allSettled([
+        ...saves,
+        ...Array.from(recordRuntimes, (active) => active.savesSettled()),
+      ]),
+      Math.max(0, savedBy - closing - Date.now()),
     )
     await settledWithin(
       Promise.all(Array.from(recordRuntimes, (active) => active.answersPosted())),
@@ -1877,7 +1889,7 @@ export function claudeRecordLifetime(): ClaudeRecordLifetime {
       void settledWithin(Promise.allSettled(due), LATE_ANSWER_MS).then(closeRecords)
       return
     }
-    await settledWithin(closeRecords(), Math.max(closing, settleBy - Date.now()))
+    await settledWithin(closeRecords(), Math.max(closing, savedBy - Date.now()))
   }
   return {
     recordRuntimes,

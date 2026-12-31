@@ -4975,11 +4975,11 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       const recordsEnded =
         options.hostRecords === undefined
           ? undefined
-          : endRecords(
-              [...closing, ...writers.map(([, writer]) => writer.idle())],
+          : endRecords([...closing, ...writers.map(([, writer]) => writer.idle())], {
+              settleBy,
               savedBy,
               answersBy,
-            )
+            })
       const deregistered = settledWithin(vars.registryWrites, shutdownSettleMs)
         .then(async () => {
           const retain = await retainRegistration?.().catch((error: unknown) => {
