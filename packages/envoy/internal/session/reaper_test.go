@@ -650,3 +650,39 @@ func TestOpeningWithAMaximumAgeWritesItOnTheBucket(t *testing.T) {
 		t.Fatalf("the bucket's maximum age = %s, want the 90m written on it", info.Config.MaxAge)
 	}
 }
+
+func TestARecordWhoseLookupFailedCostsAReaperPassOnlyThatRecordAndTheNextPassDeletesIt(t *testing.T) {
+	t.Parallel()
+	const failed, other = "ses_lookup_failed", "ses_lookup_answered"
+	lookups := testnats.StartFailedLookups(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+failed)
+	client := setupSessionBus(t, lookups.URL())
+	clock := clocktest.New(time.Now())
+	var logs logtest.Buffer
+	r := reapingRegistry(t, client, clock.Now, WithSessionLogger(slog.New(slog.NewTextHandler(&logs, nil))))
+	for _, id := range []string{failed, other} {
+		if err := r.Put(id, SessionEntry{Port: 1, MachineID: "m1"}); err != nil {
+			t.Fatalf("register %s: %v", id, err)
+		}
+	}
+	clock.Advance(3 * time.Minute)
+
+	lookups.Fail()
+	reaped := reapPass(t, r, SessionReaper{})
+	lookups.Mend(t)
+
+	if reaped != 1 {
+		t.Fatalf("the pass reaped %d records, want %s alone:\n%s", reaped, other, logs.String())
+	}
+	requireDeleted(t, r, other)
+	if warned := logs.Lines(reaperDeleteWarning); !strings.Contains(warned, "level=WARN") || !strings.Contains(warned, failed) || !strings.Contains(warned, testnats.LookupFailed) {
+		t.Fatalf("the pass whose delete of %s the store failed logged %q, want a WARN naming the session and %q:\n%s", failed, warned, testnats.LookupFailed, logs.String())
+	}
+	if _, err := r.Refresh(testwait.Context(t), failed); err != nil {
+		t.Fatalf("the bucket's record of %s after the pass: %v, want it kept", failed, err)
+	}
+
+	if reaped := reapPass(t, r, SessionReaper{}); reaped != 1 {
+		t.Fatalf("the next pass reaped %d records, want %s:\n%s", reaped, failed, logs.String())
+	}
+	requireDeleted(t, r, failed)
+}

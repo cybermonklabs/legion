@@ -20,6 +20,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -112,8 +113,8 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 		}
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
-	deadline, err := serveUntilStopped(ctx, stop, server, startServing(t.Context(), stop, server, listener), service, database.Pool,
-		arm, func() {}, func() {}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
+	deadline, err := serveUntilStopped(ctx, stop, stopProgressOn(t, clock.Real()), server, startServing(t.Context(), stop, server, listener), service, database.Pool,
+		arm, nil, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
 	}
@@ -487,11 +488,11 @@ func TestShutdownWaitsForDeliveryWorkBeforeClosingThePool(t *testing.T) {
 	})
 	go func() {
 		defer close(done)
-		shutdown(clock.Real(), server.Config, documentService, database.Pool, func() {
+		shutdown(stopProgressOn(t, clock.Real()), server.Config, documentService, database.Pool, []stopStep{{"delivery work", func() {
 			close(entered)
 			<-release
 			background.Wait()
-		}, func() {}, func() {}, nil, httpDrainBeforeDocuments, time.Time{}, shutdownProbes(0))
+		}}}, func() {}, nil, httpDrainBeforeDocuments, time.Now().Add(stopGrace-shutdownExitReserve), shutdownProbes(0))
 	}()
 	testwait.Receive(t, "shutdown to wait for delivery work", entered)
 	if _, err := database.Pool.Exec(context.Background(), "select 1"); err != nil {
@@ -531,7 +532,7 @@ func (p *stallingPublisher) Request(string, contracts.Envelope, envoybustest.Req
 	return p.PublishAsync(contracts.Envelope{})
 }
 
-func (p *stallingPublisher) PublishStoredAsync(string, contracts.Envelope, string) <-chan error {
+func (p *stallingPublisher) PublishStoredAsync(string, contracts.Envelope, string, *envoybustest.KeptCopyIdentity) <-chan error {
 	return p.PublishAsync(contracts.Envelope{})
 }
 
@@ -602,7 +603,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, background.Wait, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(stopProgressOn(t, fake), server.Config, documentService, database.Pool, []stopStep{{"background work", background.Wait}}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the exit deadline", exitDeadline)
 	select {
@@ -642,7 +643,7 @@ func TestShutdownGivesUpOnAnOutboxThatNeverStopsByTheExitDeadline(t *testing.T) 
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server.Config, documentService, database.Pool, func() {}, func() {}, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		shutdown(stopProgressOn(t, fake), server.Config, documentService, database.Pool, nil, func() {}, outboxStopped, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
 	}()
 	fake.AwaitArmedAt(t, "shutdown's wait for the outbox at the earlier exit deadline", exitDeadline)
 	select {
@@ -787,8 +788,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	served := make(chan error, 1)
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
-		_, err := serveUntilStopped(ctx, cancel, server, startServing(t.Context(), cancel, server, listener), documentService,
-			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
+		_, err := serveUntilStopped(ctx, cancel, stopProgressOn(t, clock.Real()), server, startServing(t.Context(), cancel, server, listener), documentService,
+			database.Pool, func(time.Time) {}, []stopStep{{"delivery intakes", stopIntakes}}, func() {}, nil, nil, httpDrainBeforeDocuments, shutdownProbes(0), nil)
 		served <- err
 	}()
 	cancel()
@@ -1041,7 +1042,7 @@ func requireShutdownDecidesByTheExitDeadline(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		shutdown(fake, server, documentService, pool, func() {}, func() {}, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, probes)
+		shutdown(stopProgressOn(t, fake), server, documentService, pool, nil, func() {}, nil, httpDrainBeforeDocuments, exitDeadline, probes)
 	}()
 	step := func(what string, at time.Time) {
 		t.Helper()
@@ -1679,7 +1680,7 @@ func startJudged(t testing.TB, cmd *exec.Cmd, earlierBuild bool, afterExit func(
 			return
 		}
 		if line, found := unmarkedSlogLine(process.Output.String(), process.earlierBuild); found {
-			t.Errorf("Dispatch wrote a log line in slog's own text or JSON form:\n%s\n"+
+			t.Errorf("Dispatch wrote a log line in slog's own text or JSON form, or in the standard library's log form:\n%s\n"+
 				"Either this start runs an older build and lacks the EarlierBuild mark, or this tree's server has a logger that does not write through logging.NewCloudHandler.", line)
 		}
 	})
@@ -1687,29 +1688,44 @@ func startJudged(t testing.TB, cmd *exec.Cmd, earlierBuild bool, afterExit func(
 	return process
 }
 
+var standardLogLine = regexp.MustCompile(`^\d{4}/\d\d/\d\d \d\d:\d\d:\d\d(?:\.\d+)? `)
+
 func unmarkedSlogLine(output string, earlierBuild bool) (string, bool) {
-	end := strings.LastIndexByte(output, '\n')
-	if earlierBuild || end < 0 {
+	if earlierBuild {
 		return "", false
 	}
-	for raw := range strings.SplitSeq(output[:end], "\n") {
-		for _, read := range []func(string) (dispatchlog.Line, error){dispatchlog.TextLine, dispatchlog.SlogJSONLine} {
-			if _, err := read(raw); err == nil {
-				return raw, true
-			}
+	for line := range strings.Lines(output) {
+		if line, whole := strings.CutSuffix(line, "\n"); whole && (inSlogsForm(line) || standardLogLine.MatchString(line)) {
+			return line, true
 		}
 	}
 	return "", false
 }
 
-func TestUnmarkedSlogLineFindsTheFirstLineOfSlogsOwnForms(t *testing.T) {
+func inSlogsForm(line string) bool {
+	if _, err := dispatchlog.TextLine(line); err == nil {
+		return true
+	}
+	var members map[string]any
+	if err := json.Unmarshal([]byte(line), &members); err != nil {
+		return false
+	}
+	_, level := members["level"].(string)
+	_, message := members["msg"].(string)
+	return level && message
+}
+
+func TestUnmarkedSlogLineFindsTheFirstLineOfAnotherForm(t *testing.T) {
 	t.Parallel()
 	const (
 		textLine  = `time=2026-12-18T17:50:20.860Z level=INFO msg="dispatch: listening" addr=127.0.0.1:17431`
+		plainLine = `2026/12/18 17:50:20 http: superfluous response.WriteHeader call from main.serve (main.go:12)`
 		slogJSON  = `{"time":"2026-12-18T17:50:21.603Z","level":"INFO","msg":"dispatch: request","method":"GET"}`
 		cloudLine = `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:17491"}`
 	)
 	cloudLog := serverLinesFixture(t, "json.stderr")
+	slogsJSON := serverLogForm{"slog's JSON", func(w io.Writer) slog.Handler { return slog.NewJSONHandler(w, nil) }, false}
+	sharedNames := slogsJSON.info(t, "dispatch: publish failed", slog.String("severity", "high"), slog.String("message", "no responders"))
 	for _, row := range []struct {
 		name, output string
 		earlierBuild bool
@@ -1727,7 +1743,10 @@ func TestUnmarkedSlogLineFindsTheFirstLineOfSlogsOwnForms(t *testing.T) {
 		{name: "a slog JSON line with no newline after a Cloud log", output: cloudLog + slogJSON},
 		{name: "a text line", output: textLine + "\n", want: textLine},
 		{name: "a slog JSON line", output: slogJSON + "\n", want: slogJSON},
+		{name: "a line of the standard library's log inside a Cloud log", output: cloudLog + plainLine + "\n" + cloudLog, want: plainLine},
+		{name: "a line of the standard library's log with no newline", output: cloudLog + plainLine},
 		{name: "a text line inside a Cloud log", output: cloudLog + textLine + "\n" + cloudLog, want: textLine},
+		{name: "a slog JSON line with attributes named severity and message", output: sharedNames, want: strings.TrimSuffix(sharedNames, "\n")},
 		{name: "a slog JSON line before a text line", output: slogJSON + "\n" + textLine + "\n", want: slogJSON},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1801,10 +1820,7 @@ func (p *dispatchProcess) address() string {
 }
 
 func (p *dispatchProcess) listening() bool {
-	return slices.ContainsFunc(p.linesMatching(p.listeningWant()), func(line dispatchlog.Line) bool {
-		_, err := dispatchlog.CloudLine(line.Raw)
-		return err == nil || p.earlierBuild
-	})
+	return p.loggedLine(p.listeningWant())
 }
 
 func (p *dispatchProcess) listeningWant() lineWant {
