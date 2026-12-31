@@ -2754,3 +2754,27 @@ test("in a head too narrow for Snooze's words, a snoozed question's clock wears 
     ).toBeVisible();
   }
 });
+
+// SLOW(>=2s): one question on an issue with no priority seeded, its card opened at 1440, 1024 and 390 px.
+test("the head's priority of an issue with no priority says so in its name at every width, through its drawn empty bars", async ({
+  page,
+}) => {
+  await createProject({ key: "CARD", name: "Card" });
+  const issue = await createIssue({
+    project: "CARD",
+    title: "Lease mirror: hand a refused lease back",
+  });
+  const ask = await createAsk(issue.key, { options: OPTIONS, question: QUESTION }, agent);
+  for (const width of [1440, 1024, 390]) {
+    const card = await openCard(page, width, ask.id);
+    const priority = card.locator(
+      "[data-ask-card-head] [data-ask-head-priority] [data-issue-priority]"
+    );
+    await expect
+      .soft(priority, `at ${width} px the priority's name`)
+      .toHaveAccessibleName(`Priority of ${issue.key} No priority`);
+    await expect
+      .soft(priority.getByRole("img", { name: "No priority" }), `at ${width} px the empty bars`)
+      .toBeVisible();
+  }
+});
