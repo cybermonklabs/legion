@@ -36,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape:         core.RouteShape{Status: http.StatusOK, Response: core.Page[core.ArtifactV2]{}},
 		DocumentOwner: core.DocumentOwnerProjectForAPI,
 		AbsentFields:  slices.Concat(asof.DocumentFields("/items/*"), asof.BlockFields("/items/*/blocks/*")),
-		Refusals:      documentAtACutRefusals(core.ListRefusals(core.ProjectMissingRefusal, core.FormNotServedAtACutRefusal)...),
+		Refusals:      core.DocumentAtACutRefusals(core.ListRefusals(core.ProjectMissingRefusal, core.FormNotServedAtACutRefusal)...),
 		RefusalForm:   core.RefusalProblem,
 	}
 })

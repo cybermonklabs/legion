@@ -386,5 +386,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Shape: core.RouteShape{
 		Status: http.StatusOK, Response: core.IssueCheckResults{}, Params: issueResultsQuery{},
 	},
-	AbsentFields: asof.CheckFields("/checks/*"),
+	AbsentFields: append(asof.CheckFields("/checks/*"),
+		asof.AbsentField{Pointer: "/checks/*/results/*/currency", Reason: asof.ReasonGitHub}),
 })

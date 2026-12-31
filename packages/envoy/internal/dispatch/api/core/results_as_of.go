@@ -78,7 +78,7 @@ func checkAtTheCut(ctx context.Context, check *displaymodel.CheckBlock, place st
 	resultAt := asof.ElementsOf(place + "/results")
 	for number := range check.Results {
 		result := resultAt(number)
-		asof.LeaveOut(ctx, result+"/commit_stands", result+"/currency", result+"/check_words_moved")
+		asof.LeaveOut(ctx, result+"/commit_stands", result+"/check_words_moved")
 		if qualificationLeftOut(check, &check.Results[number]) {
 			asof.LeaveOut(ctx, result+"/not_counted")
 		}

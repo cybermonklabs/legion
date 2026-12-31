@@ -336,7 +336,7 @@ func TestPastTimeResultsLeaveOutWhatOnlyThePresentKnows(t *testing.T) {
 		}
 		named := apitest.AbsentPointers(answer.Header.Get(contracts.DispatchAsOfAbsentHeader))
 		if !slices.Contains(named, "/items/*/pass_stands") || slices.ContainsFunc(named, func(pointer string) bool {
-			return !slices.Contains(v2Pointers(strings.Split(absent, ","), "checks"), pointer)
+			return !slices.Contains(v2Pointers(strings.Split(absent, ","), "checks", "currency"), pointer)
 		}) {
 			t.Errorf("the /api/v2 checks from %d, %d a page, at the cut name %v absent, want members of the /api/v1 list", page.offset, page.limit, named)
 		}
@@ -369,7 +369,7 @@ func TestTheV2ChecksAtACutTakeEachFormThatNarrowsThem(t *testing.T) {
 					t.Errorf("GET %s at the cut by %s: status=%d body=%s, want the checks of /api/v1, %s", target, name, answer.Status, answer.Body, v1.Body)
 				}
 				left := apitest.AbsentPointers(answer.Header.Get(contracts.DispatchAsOfAbsentHeader))
-				if want := v2Pointers(apitest.AbsentPointers(v1.Header.Get(contracts.DispatchAsOfAbsentHeader)), "checks"); !slices.Equal(left, want) {
+				if want := v2Pointers(apitest.AbsentPointers(v1.Header.Get(contracts.DispatchAsOfAbsentHeader)), "checks", "currency"); !slices.Equal(left, want) {
 					t.Errorf("GET %s at the cut by %s leaves out %v, want what /api/v1 leaves out, %v", target, name, left, want)
 				}
 			}

@@ -483,7 +483,6 @@
     "/items/*/repo",
     "/items/*/results/*/check_words_moved",
     "/items/*/results/*/commit_stands",
-    "/items/*/results/*/currency",
     "/items/*/results/*/not_counted",
     "/items/*/sha256",
     "/items/*/version"

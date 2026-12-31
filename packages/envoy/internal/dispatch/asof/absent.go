@@ -48,12 +48,13 @@ const (
 	// ReasonPullRequest applies to the pull request attributed to an issue.
 	ReasonPullRequest   = "pull_request_heads keeps only the present state of each pull request, so no record gives the pull request attributed to the issue at the cut."
 	reasonDeliveryState = "No receipt event or reply event gives the time of the state of this delivery attempt."
-	// ReasonSessionPublication leaves out both items and total when the window contains a
-	// matching human-authored event whose published_destinations name the session's topic
-	// but whose published_at is unset or later than the cut. The outbox dates settlement,
+	// ReasonSessionPublication leaves out both items and total when a matching human-authored
+	// event since the window's start has published_destinations that name the session's topic
+	// but a published_at that is unset or later than the cut. The outbox dates settlement,
 	// not publication to each topic (sessionanswers.ErrPublicationAtCutUnknown).
-	ReasonSessionPublication = "An event in the window names the session's topic, but the outbox did not settle it by the cut. " +
-		"No event records when the outbox reached that topic."
+	ReasonSessionPublication = "An event since the start of the window names the session's topic, but the outbox did not settle it by the cut. " +
+		"No event records when the outbox reached that topic. " +
+		"An event after the end of the window counts too, because it can carry an answer that a person gave inside the window."
 	reasonReplyBlock = "Dispatch keeps no record of the blocks of a comment or a message at the cut: the block index rewrites them with no event. " +
 		ReasonParts
 	// ReasonAnchorBlock applies to the place of an anchored block.
@@ -137,15 +138,15 @@ func IssueListingFields(prefix string) []AbsentField {
 	}
 }
 
-// EventLogFields are the fields of an event of an event log whose events are the elements of the
-// array at prefix. A deleted post's own events lose their body, as attachPostMarks marks them.
+// EventLogFields are the fields of an event of an event log at prefix. A deleted post's own events
+// lose their body, as attachPostMarks marks them.
 func EventLogFields(prefix string) []AbsentField {
 	return []AbsentField{
-		{Pointer: prefix + "/*/payload/referenced_by_count", Reason: ReasonGraph},
-		{Pointer: prefix + "/*/payload/revision", Reason: ReasonParts},
-		{Pointer: prefix + "/*/payload/options/*/id", Reason: ReasonParts},
-		{Pointer: prefix + "/*/payload/answer/id", Reason: ReasonParts},
-		{Pointer: prefix + "/*/payload/body", Reason: reasonBody},
+		{Pointer: prefix + "/payload/referenced_by_count", Reason: ReasonGraph},
+		{Pointer: prefix + "/payload/revision", Reason: ReasonParts},
+		{Pointer: prefix + "/payload/options/*/id", Reason: ReasonParts},
+		{Pointer: prefix + "/payload/answer/id", Reason: ReasonParts},
+		{Pointer: prefix + "/payload/body", Reason: reasonBody},
 	}
 }
 
@@ -269,7 +270,6 @@ func CheckFields(prefix string) []AbsentField {
 		{Pointer: prefix + "/ci", Reason: ReasonGitHub},
 		{Pointer: prefix + "/ci_unread", Reason: ReasonGitHub},
 		{Pointer: prefix + "/results/*/commit_stands", Reason: ReasonGitHub},
-		{Pointer: prefix + "/results/*/currency", Reason: ReasonGitHub},
 		{Pointer: prefix + "/results/*/not_counted", Reason: ReasonResultQualification},
 		{Pointer: prefix + "/version", Reason: ReasonUndatedBlockIndex},
 		{Pointer: prefix + "/sha256", Reason: ReasonUndatedBlockIndex},

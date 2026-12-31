@@ -1,0 +1,16 @@
+kind: Fixed
+body: |-
+  A read at a past time no longer tells a caller with limited sight that a row was made after that
+  time. The row now reads as one that does not exist, with the same status, code and text, on every
+  route that names it in its path. Before, the two answers differed. So, for an issue made later,
+  `GET /api/v2/issues/{key}/checks?at=` answered 400 where a missing issue is 404.
+
+  Some `/api/v1` answers change in this one case: a past time, a caller with limited sight, and a row
+  made after that time. Five lists go from `200` with no items to `404 ISSUE_NOT_FOUND`:
+  `GET /api/v1/issues/{key}/artifacts`, `/asks`, `/comments`, `/events` and `/messages`. Two refusals go
+  from `400 AS_OF_NOT_SERVED` to the same 404: `GET /api/v1/issues/{key}/results?at=` and
+  `GET /api/v1/issues/{key}/comments?order=newest`. Other routes keep their 404 and take the code and
+  text of the missing row. A caller who sees every row reads what they read before.
+time: 2026-12-31T18:00:00Z
+custom:
+  Issue: INFRA-10471

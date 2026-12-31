@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:        eventLogV2Query{},
 		List:         core.ListBoundsForAPI{Default: core.MaxEventReplay, Max: core.MaxEventReplay},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: core.LogPage[model.Event]{}},
-		AbsentFields: asof.EventLogFields("/items"),
+		AbsentFields: asof.EventLogFields("/items/*"),
 		Refusals:     core.ListRefusals(core.PositionRefusal),
 		RefusalForm:  core.RefusalProblem,
 	}

@@ -622,7 +622,9 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if _, atCut := asof.CutFrom(r.Context()); !atCut {
+	if _, atCut := asof.CutFrom(r.Context()); atCut {
+		leaveOutCompatibilityCurrency(r.Context(), body.Checks)
+	} else {
 		answerCompatibilityCurrency(body.Checks, at)
 	}
 	trees.Resolve()

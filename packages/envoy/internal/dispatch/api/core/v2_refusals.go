@@ -71,6 +71,14 @@ func DocumentRefusals(more ...apicode.Refusal) []apicode.Refusal {
 	return append(more, DocumentServiceDownRefusal, documentUnloadableRefusal, DocumentNewerContentRefusal, DocumentOutsideSchemaRefusal)
 }
 
+// DocumentAtACutRefusals adds the refusals of a read of a document that also answers a past time, when
+// it can read a version that stores no markdown from its file.
+func DocumentAtACutRefusals(more ...apicode.Refusal) []apicode.Refusal {
+	return DocumentRefusals(append(more,
+		apicode.Refusal{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
+		apicode.Refusal{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured})...)
+}
+
 var (
 	retiredDocumentWrittenRefusal  = apicode.Refusal{Condition: apicode.RetiredDocumentWritten, Code: apicode.DocumentRetired}
 	RetiredDecisionsWrittenRefusal = apicode.Refusal{Condition: apicode.RetiredDecisionsDocumentWritten, Code: apicode.DecisionsAreNodes}

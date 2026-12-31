@@ -220,9 +220,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Query:        issueChecksV2Query{},
 		Shape:        core.RouteShape{Status: http.StatusOK, Response: issueChecksV2{}},
 		AbsentFields: asof.CheckFields("/items/*"),
-		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(core.ListRefusals(core.IssueMissingRefusal, issueChecksAtRefusal, issueChecksFormsRefusal, core.FormNotServedAtACutRefusal,
-			apicode.Refusal{Condition: apicode.FileBytesMissing, Code: apicode.FileMissing},
-			apicode.Refusal{Condition: apicode.FileStoreNotConfigured, Code: apicode.FileStoreUnconfigured})...)...),
+		Refusals: core.DocumentAtACutRefusals(core.SelectedPlanRefusals(core.ListRefusals(core.IssueMissingRefusal,
+			issueChecksAtRefusal, issueChecksFormsRefusal, core.FormNotServedAtACutRefusal)...)...),
 		RefusalForm: core.RefusalProblem,
 	}
 })
