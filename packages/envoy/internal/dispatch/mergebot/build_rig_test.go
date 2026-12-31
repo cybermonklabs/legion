@@ -255,13 +255,6 @@ func (b *fakeBucket) writeGeneration(object string, generation int64, data []byt
 	b.gen = max(b.gen, generation)
 }
 
-func (b *fakeBucket) replace(object string, data []byte) int64 {
-	b.mu.Lock()
-	b.objects[object] = nil
-	b.mu.Unlock()
-	return b.write(object, data)
-}
-
 func (b *fakeBucket) Read(_ context.Context, object string, generation, limit int64) (BuildObject, bool, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -287,9 +280,7 @@ type memJournal struct {
 	mu           sync.Mutex
 	events       []BuildEvent
 	readFail     bool
-	afterAppend  func(BuildEvent)
 	afterIntents func()
-	afterEvents  func()
 	refuseAppend func(BuildEvent) error
 }
 
@@ -307,11 +298,7 @@ func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
 		return err
 	}
 	j.events = append(j.events, kept)
-	after := j.afterAppend
 	j.mu.Unlock()
-	if after != nil {
-		after(e)
-	}
 	return nil
 }
 
@@ -337,11 +324,7 @@ func (j *memJournal) BuildEvents(_ context.Context, repo string, staging uuid.UU
 			out = append(out, e)
 		}
 	}
-	after := j.afterEvents
 	j.mu.Unlock()
-	if after != nil {
-		after()
-	}
 	return out, nil
 }
 
@@ -382,7 +365,6 @@ type fakeWatchStream struct {
 	ack           int
 	lists         int
 	listErrors    []error
-	listBlock     chan struct{}
 	endEmpty      int
 	lose          bool
 	active        int
@@ -417,17 +399,7 @@ func (w *fakeWatch) notify() {
 	w.changed = make(chan struct{})
 }
 
-func (w *fakeWatch) ListWatch(ctx context.Context, q BuildWatchQuery) (BuildWatchBatch, error) {
-	w.mu.Lock()
-	block := w.stream(q.Resource).listBlock
-	w.mu.Unlock()
-	if block != nil {
-		select {
-		case <-block:
-		case <-ctx.Done():
-			return BuildWatchBatch{}, ctx.Err()
-		}
-	}
+func (w *fakeWatch) ListWatch(_ context.Context, q BuildWatchQuery) (BuildWatchBatch, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	s := w.stream(q.Resource)

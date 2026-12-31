@@ -22,7 +22,6 @@ type buildWatched struct {
 	changed     map[string]bool
 	worker      map[string]map[string]*buildSeen
 	manager     map[string]map[string]BuildJob
-	workerLists map[string]bool
 	retired     map[string]bool
 	restoreGone map[string]map[string]bool
 	reads       map[string]buildReadMark
@@ -45,10 +44,6 @@ type buildObserved struct {
 	pods    []BuildPod
 }
 
-func buildListKey(cluster, resource string) string {
-	return cluster + "/" + resource
-}
-
 func buildRunKey(repo string, staging uuid.UUID, push int) string {
 	return fmt.Sprintf("%s/%s/%d", repo, staging, push)
 }
@@ -63,7 +58,7 @@ func (t *BuildTester) clock() clock.Clock {
 func (t *BuildTester) watchedLocked() *buildWatched {
 	if t.watched.tokens == nil {
 		t.watched = buildWatched{tokens: map[string]bool{}, runs: map[string]map[string]bool{}, changed: map[string]bool{},
-			worker: map[string]map[string]*buildSeen{}, manager: map[string]map[string]BuildJob{}, workerLists: map[string]bool{},
+			worker: map[string]map[string]*buildSeen{}, manager: map[string]map[string]BuildJob{},
 			reads: map[string]buildReadMark{}}
 	}
 	return &t.watched
@@ -77,9 +72,7 @@ func (t *BuildTester) watchedLocked() *buildWatched {
 // each Job deleted on the manager, and after it keeps those only for the runs read. A complete
 // or failed version of a Job on the manager stays against a later version of the same Job that
 // is neither.
-// Until each worker's first read of its Jobs and of its pods ends, a run whose Jobs ended with no
-// worker evidence waits, up to its Jobs' deadline and end grace; the end of each such first read
-// calls wake. After a lost connection, a watch reads its objects once and opens again after the
+// After a lost connection, a watch reads its objects once and opens again after the
 // last change it delivered, or after that read where the cluster can no longer resume there. A
 // worker's Job or pod that a watch saw and that a read lacks counts as deleted only where the
 // watch opens after that read. A watch that did not open opens again from the same place, with no
@@ -219,14 +212,9 @@ func (t *BuildTester) keepWatch(ctx context.Context, cluster string, manager boo
 func (t *BuildTester) observe(cluster, resource string, manager bool, batch BuildWatchBatch, reconcile bool, wake func()) {
 	t.mu.Lock()
 	w := t.watchedLocked()
-	list := buildListKey(cluster, resource)
-	first := !manager && batch.Snapshot && !w.workerLists[list]
-	changed := manager && batch.Snapshot || first
+	changed := manager && batch.Snapshot
 	if changed {
 		w.listed++
-	}
-	if first {
-		w.workerLists[list] = true
 	}
 	if reconcile && !manager && batch.Snapshot && w.reconcileLocked(cluster, resource, batch.Objects) {
 		changed = true

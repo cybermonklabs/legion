@@ -198,10 +198,19 @@ func TestBuildWatchKeepsAWorkerCleanupBeforeARestartsFirstRead(t *testing.T) {
 			}
 		}
 	}
-	if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != len(r.plan().Parts) {
-		t.Fatalf("a plan Job that ended, and whose worker copy and pods were deleted, before the new process read its run: state %v (%s), %d parts, pod ends %+v; want the plan's result read and its parts started",
+	read := r.read()
+	if read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != len(r.plan().Parts) || !r.journaledSucceededEnd(plan, r.publishedEnd(plan, "Succeeded").UID) {
+		t.Fatalf("a plan Job that ended, and whose worker copy and pods were deleted, before the new process read its run: state %v (%s), %d parts, pod ends %+v; want the plan's result read, its parts started and its pod's end journaled",
 			read.State, read.Reason, len(r.jobsOf(BuildRolePart)), r.jr.kinds(BuildPodEnd))
 	}
+}
+
+// journaledSucceededEnd reports whether the journal holds the succeeded end of pod uid of job on
+// the rig's worker.
+func (r *buildRig) journaledSucceededEnd(job, uid string) bool {
+	return slices.ContainsFunc(r.jr.kinds(BuildPodEnd), func(e BuildEvent) bool {
+		return e.Job == job && e.Worker == rigWorker && e.Pod != nil && e.Pod.UID == uid && e.Pod.succeeded()
+	})
 }
 
 func TestBuildWatchReadsTheWorkerTheWorkloadNames(t *testing.T) {
@@ -405,8 +414,8 @@ func TestBuildWatchReplaysWhatChangedWhileItsConnectionWasLost(t *testing.T) {
 					after.lists-before.lists, opened, want)
 			}
 			r.finishJob(plan, jobRun{})
-			if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 2 {
-				t.Fatalf("a pod that ended while the watch was closed, deleted after it where the watch resumed and still listed where its cursor expired: state %v (%s), %d parts, pod ends %+v; want the plan's result read and its two parts started",
+			if read := r.read(); read.State != BuildPending || len(r.jobsOf(BuildRolePart)) != 2 || !r.journaledSucceededEnd(plan, end.UID) {
+				t.Fatalf("a pod that ended while the watch was closed, deleted after it where the watch resumed and still listed where its cursor expired: state %v (%s), %d parts, pod ends %+v; want the plan's result read, its two parts started and the pod's end journaled",
 					read.State, read.Reason, len(r.jobsOf(BuildRolePart)), r.jr.kinds(BuildPodEnd))
 			}
 		})
@@ -723,6 +732,10 @@ func TestBuildWatchLosesARunWhoseRunningCopyIsDeletedAfterAFailedPod(t *testing.
 			if !succeeded {
 				wantNoResult(t, r.readStill(), "deleted before it ended")
 				return
+			}
+			if read := r.readStill(); read.State != BuildPending || len(r.jr.kinds(BuildJobLost)) != 0 {
+				t.Fatalf("a deleted worker copy whose replacement pod succeeded, while the manager's Job runs: state %v (%s), losses %+v; want pending with no loss",
+					read.State, read.Reason, r.jr.kinds(BuildJobLost))
 			}
 			r.finishJob(part, jobRun{})
 			if read := r.read(); read.State != BuildPassed {
