@@ -39,6 +39,7 @@ import (
 )
 
 type replayInput struct {
+	Issue  string           `json:"issue"`
 	Before string           `json:"before"`
 	After  string           `json:"after"`
 	Ops    []map[string]any `json:"ops"`
@@ -84,6 +85,43 @@ func newReplayServer(t *testing.T, database *store.Store, tracer pgx.QueryTracer
 	return &editServer{handler: handler, database: database, documents: deps.Docs.(*docs.Service), stop: stop}
 }
 
+func (s *editServer) createReplayed(t *testing.T, input replayInput) {
+	t.Helper()
+	project, number, _ := strings.Cut(input.Issue, "-")
+	next, err := strconv.Atoi(number)
+	if err != nil {
+		t.Fatalf("read the issue's number: %v", err)
+	}
+	apitest.SeedExec(t, s.database, "the project of the replayed document",
+		`insert into projects (key, name, default_assignee, next_number) values ($1, 'Edits', 'alice', $2)`, project, next)
+	create := func(spec string) *httptest.ResponseRecorder {
+		return apitest.DispatchRequest(t, s.handler, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": project, "title": "The issue of a replayed document", "spec": spec, "force": true,
+		}, "alice")
+	}
+	response := create(input.Before)
+	if response.Code == http.StatusCreated {
+		return
+	}
+	fmt.Printf("REFUSED spec status=%d body=%.600s\n", response.Code, response.Body.String())
+	if response = create("The issue of an edited document."); response.Code != http.StatusCreated {
+		t.Fatalf("create the issue: status=%d body=%.600s", response.Code, response.Body.String())
+	}
+	testserver.UploadIssueDocument(t, s.handler, input.Issue, measuredDocument, input.Before)
+}
+
+func (s *editServer) replayed(t *testing.T, input replayInput) editedDocument {
+	t.Helper()
+	var document editedDocument
+	if err := s.database.Pool.QueryRow(context.Background(), `
+		select issue_key, id from artifacts where issue_key = $1
+		order by (select coalesce(sum(octet_length(update)), 0) from doc_updates where artifact_id = artifacts.id) desc limit 1
+	`, input.Issue).Scan(&document.issue, &document.id); err != nil {
+		t.Fatalf("find the replayed document: %v", err)
+	}
+	return document
+}
+
 func replayShape(t *testing.T, input replayInput, grown bool) storetest.Filled {
 	t.Helper()
 	name := "batch replay: short history"
@@ -93,7 +131,8 @@ func replayShape(t *testing.T, input replayInput, grown bool) storetest.Filled {
 	return storetest.Filled{Key: name, Fill: func(_ context.Context, database *store.Store) error {
 		start := time.Now()
 		server := newEditServer(t, database, nil)
-		document := server.upload(t, measuredDocument, input.Before)
+		server.createReplayed(t, input)
+		document := server.replayed(t, input)
 		server.index(t)
 		if grown {
 			server.replaceStored(t, document, grownState(t, server.stored(t, document), grownStateBytes))
@@ -171,7 +210,7 @@ func replayOnce(t *testing.T, input replayInput, c replayCase, run int) time.Dur
 	logged := &apitest.LogBuffer{}
 	defer accesslog.SetOutput(logged)()
 	reader := newReplayServer(t, database, nil, logged)
-	document := reader.named(t, measuredDocument)
+	document := reader.replayed(t, input)
 	token := apitest.UploadBase(t, reader.handler, document.id)["document"]
 	ops := reader.replayOps(t, input, document, c)
 	stored := reader.storedBytes(t, document)
@@ -296,7 +335,7 @@ func calibrateReplay(t *testing.T, input replayInput) {
 	t.Helper()
 	database := storetest.OpenFilled(t, replayShape(t, input, false))
 	server := newReplayServer(t, database, nil, &apitest.LogBuffer{})
-	document := server.named(t, measuredDocument)
+	document := server.replayed(t, input)
 	token := apitest.UploadBase(t, server.handler, document.id)["document"]
 	ops := server.replayOps(t, input, document, replayCase{rows: true, replaces: -1})
 	at := make([]int, len(ops))
