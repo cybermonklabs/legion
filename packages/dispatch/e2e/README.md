@@ -83,6 +83,7 @@ DATABASE_URL='postgres://127.0.0.1:55432/dispatch_<issue>?user=postgres&password
 ```
 
 Dispatch answers a send when it has saved the message, and its relay sends the message to the session after that.
+A message on an issue waits up to a second for that before it is answered; a comment and a direct message from the browser do not wait.
 A row that expects a sent message polls `getSentMessages` (`e2e/agents.ts`) with `expect.poll`.
 A row that saves a message and expects that none is sent first waits until the delivery is settled, because an empty list also passes before the relay has tried.
 
