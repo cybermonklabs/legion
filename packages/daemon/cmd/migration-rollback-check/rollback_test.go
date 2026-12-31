@@ -2050,13 +2050,10 @@ func TestTheReplayReadsOnlyTheDatabaseNamesTheHookWrites(t *testing.T) {
 	}
 }
 
-// removed, as the content of a file in one of gitRepository's commits, deletes that file in it.
 const removed = "\x00removed"
 
 const executablePrefix = "\x00executable\x00"
 
-// executable, as the content of a file in one of gitRepository's commits, writes content with mode
-// 100755.
 func executable(content string) string { return executablePrefix + content }
 
 func gitRepository(t *testing.T, commits ...map[string]string) {

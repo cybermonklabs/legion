@@ -146,9 +146,6 @@ func checkRecords(out io.Writer, previousRef, candidateRef string, release bool)
 	return nil
 }
 
-// staleRecords lists each record that a release of main cannot keep: one whose file the candidate
-// lacks or holds with other bytes, and one whose file the previous release, previousRelease, already
-// has. Each refusal says to delete the record.
 func staleRecords(previousRelease, previous, candidate string) error {
 	var problems []error
 	for _, record := range acceptedMigrations {
@@ -179,13 +176,11 @@ func staleRecords(previousRelease, previous, candidate string) error {
 	return errors.Join(problems...)
 }
 
-// sha256Hex is the SHA-256 of a file's bytes as a record holds it.
 func sha256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
 }
 
-// regularFileAt reports whether commit holds path as a regular file.
 func regularFileAt(commit, path string) (bool, error) {
 	listed, err := git("ls-tree", "--full-tree", "-z", commit, "--", path)
 	if err != nil {
