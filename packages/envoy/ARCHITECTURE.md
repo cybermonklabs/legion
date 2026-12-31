@@ -1407,10 +1407,15 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Write there only what does no harm when it lands late: a claim, a compare-and-set, or a value that the next pass reads again.
   The search items worker takes its lease for one transaction (`duty.TryTransactionLease`), so none of its writes lands late.
 
+- The parts of a GitHub event fail each on its own.
+  A head that is not stored does not stop the read of the merged head's CI record, because an earlier read can have stored that head.
+  Only a whole list of ended jobs uses up a delivery's one write of a deploy run's jobs, so that the same delivery can write the rest.
+
 - Dispatch parks an event that the merge window cannot apply only after the delivery's other work has its final answer.
   A handback required by that other work is decided before any park is attempted.
   Parking uses a bounded context with the delivery's identity and lease fence, since the intake context can end before settlement.
-  A refused lease fence hands the message back at any delivery count; other park failures hand it back below the limit and are logged before the message ends at the limit.
+  A park that fails hands the message back at any delivery count, a refused lease fence included, because the event would otherwise be lost to a failure that passes.
+  Only a park whose values PostgreSQL refuses (SQLSTATE class 22 or 23) ends the message, with an ERROR line.
   An event already recorded as applied ends as `ack`; a malformed event or one finally parked ends as `give_up`, even when both acknowledge the message to NATS.
   If a committed park's answer is lost, a later delivery can end as `ack` while the repair debt remains.
 
