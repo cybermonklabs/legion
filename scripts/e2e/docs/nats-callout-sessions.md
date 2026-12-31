@@ -24,9 +24,10 @@ By default each plugin runs its own code under a stand-in host, in its own proce
 the Oh My Pi extension under the stand-in host its own suite drives (`packages/pi-envoy/scripts/role-takeover/omp-client.ts`, whose heartbeat the script ticks before each message, as the host's timer would),
 Claude Code's channel server under a stand-in `claude` that speaks MCP to it and plays the Legion inbox it writes each delivery to (`role-takeover/claude-client.ts --inbox`),
 and the Codex plugin, `@sjawhar/codex-envoy`, built and packed as the release packs it (`scripts/build.ts --codex-out`, `bun pm pack`) and installed where Codex installs it, under a stand-in `codex` (`role-takeover/codex-client.ts`, compiled into a binary named `codex`).
-The stand-in starts the plugin's MCP server from the installed manifest with only the manifest's `env_vars`, the variables Codex CLI 0.154.0 hands every MCP server and, where a run sets it, `NODE_EXTRA_CA_CERTS`, runs the plugin's hooks as Codex does (`SessionStart` at the first prompt and at `/new`), keeps the transcript the plugin reads, and answers the plugin's `codex queue`.
+The stand-in starts the plugin's MCP server from the installed manifest.
+It passes the manifest's `env_vars`, the variables Codex CLI 0.154.0 hands every MCP server, and the fixture's `NODE_EXTRA_CA_CERTS` and `BUN_OPTIONS` when set.
+It runs the plugin's hooks as Codex does (`SessionStart` at the first prompt and at `/new`), keeps the transcript the plugin reads, and answers the plugin's `codex queue`.
 The callout script uses a Bun preload to set a 250 ms planned redial wait for the four plugin processes.
-It adds `BUN_OPTIONS` to the test copy of Codex's manifest so the stand-in passes the preload to the plugin server.
 
 `--packed`, for a change of the plugins' connections, uses release-built plugin code under the same stand-ins:
 pi-envoy's `dist/envoy.js` out of the tarball `lib/pack-plugin.sh` packs, claude-envoy's `dist/envoy-channel.js` out of `scripts/build.ts`, and codex-envoy as in the default.
@@ -55,7 +56,7 @@ Each trades the stack's pod identity for a token naming its own session, which t
 | :--- | :--- |
 | `receives (omp)`, `receives (claude)`, `receives (codex-env)`, `receives (codex-file)` | a direct message (`POST /v1/messages/send`) reaches the session: its own consumer (`s-<id>`, `/jsz`) acks the stream sequence it was delivered, which the listener does only on the host's `done` (a Codex session's once `codex queue` stored the message); the hub lists the connection as admitted as `session/<id>` (`/connz?auth=true`), and the host shows the message |
 | `receives-after-listener-restart (…)` | the same, after the listener was restarted on its port |
-| `receives-after-hub-restart (…)` | the same, after natsd was restarted on its address and port and store while the plugins ran, and the listener reconnected to it |
+| `receives-after-hub-restart (…)` | the same, after natsd was restarted on its address and port and store, while the plugins ran, and the listener reconnected to it: it is the run's first outage, so a plugin redials at once, while the hub is down, unless its token was renewed just before, when it waits first |
 | `sent-while-away (…)` | the run stops every plugin's process, restarts natsd once more, sends each session a message while the hub lists no connection admitted as it, and lets the processes go on: the session's consumer acks the message and the host shows it once; a list that cannot be read fails the row |
 | `token-renewed (…)` | `--packed` only: with nothing restarted, the hub lists a connection of the session that it did not list at the start, and the hub still lists the session as admitted 2 s after the token of the first connection ended, which only a renewed token allows; it fails where the hub listed none to begin with |
 | `receives-after-renewal (…)` | `--packed` only: the same as `receives`, on that connection |

@@ -27,7 +27,7 @@ const CODEX_DEFAULT_ENV = [
   "USER",
 ] as const;
 
-const RIG_ENV = ["NODE_EXTRA_CA_CERTS"] as const;
+const RIG_ENV = ["NODE_EXTRA_CA_CERTS", "BUN_OPTIONS"] as const;
 
 const QUEUE_POLL_MS = 50;
 
