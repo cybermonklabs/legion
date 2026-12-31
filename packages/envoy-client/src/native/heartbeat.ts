@@ -1,6 +1,7 @@
 import { SESSION_HEARTBEAT_MS } from "@legion/contracts";
 import type { HeartbeatMail } from "@legion/contracts/envoy-native";
 import type { SessionNotice } from "./host";
+import { NAMED_MIN_MS } from "./wait";
 
 const AGAIN_FIRST_MS = 2_000;
 const AGAIN_MAX_MS = 30_000;
@@ -158,13 +159,14 @@ function taken(
         if (beat < state.endsFrom) return settled(state, presences, now);
         if (answer.result === "unavailable") return state;
         const isLastWord = answer.result !== "ended" || presences.length === 0;
-        return { ...state, againAt: undefined, ending: isLastWord ? "done" : state.ending };
+        const ending = isLastWord ? "done" : state.ending;
+        return { ...withRefusal(state, answer, tell), againAt: undefined, ending };
       }
       const { open } = state;
       if (beat !== open?.beat) return { ...state, presences };
       if (answer.result === "unavailable") {
         if (now >= open.at + ANSWER_MAX_MS) return state;
-        const named = Math.min(answer.retry_after_ms, AGAIN_MAX_MS);
+        const named = Math.min(Math.max(answer.retry_after_ms, NAMED_MIN_MS), AGAIN_MAX_MS);
         const notBefore = Math.max(state.notBefore, now + named);
         return {
           ...state,
@@ -188,14 +190,17 @@ function taken(
         if (field !== state.unfit) tell.push({ kind: "presence-unfit", field });
         return { ...quiet, unfit: field };
       }
-      if (answer.result === "refused") {
-        if (!state.refused) tell.push({ kind: "presence-refused", code: answer.code });
-        return { ...quiet, refused: true };
-      }
+      if (answer.result === "refused") return withRefusal(quiet, answer, tell);
       if (state.silent) tell.push({ kind: "presence-answers" });
       return { ...quiet, silent: false, refused: false };
     }
   }
+}
+
+function withRefusal(state: Heartbeat, answer: HeartbeatAnswer, tell: SessionNotice[]): Heartbeat {
+  if (answer.result !== "refused") return state;
+  if (!state.refused) tell.push({ kind: "presence-refused", code: answer.code });
+  return { ...state, refused: true };
 }
 
 function settled(state: Heartbeat, presences: readonly Sent[], now: number): Heartbeat {

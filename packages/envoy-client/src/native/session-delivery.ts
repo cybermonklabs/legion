@@ -1,6 +1,7 @@
 import type {
   SessionLiveCopy,
   SessionMailCopy,
+  SessionMailPage,
   SessionMailPageGap,
   SessionRefuseReason,
 } from "@legion/contracts/envoy-native";
@@ -171,7 +172,7 @@ function turnAway(
 }
 
 function turnsAway(turn: Turn, item: Queued): boolean {
-  if (!("mail" in item) || item.mail.kind === "project_removed") return false;
+  if (!("mail" in item) || !item.isOnlyLive || item.mail.kind === "project_removed") return false;
   const reading = readSessionCopy(turn.state.name, item.mail, turn.state.capabilities);
   if (reading.kind !== "refused") return false;
   turnAway(turn, item.mail, item.store, reading.reason);
@@ -184,7 +185,32 @@ export function takeCapabilities(turn: Turn, capabilities: readonly string[]): v
     if (place.kind === "waiting" || place.kind === "put-off") turnsAway(turn, item);
 }
 
-export function ingest(turn: Turn, copies: readonly SessionMailCopy[], store: string): void {
+function shownByPage(turn: Turn, copies: readonly SessionMailCopy[]): void {
+  const shown = new Set(copies.map(({ message_id }) => message_id));
+  const { row } = turn.state;
+  const entries = row.entries.map((entry) => {
+    if (!("mail" in entry.item) || !entry.item.isOnlyLive || !shown.has(entry.key)) return entry;
+    const { isOnlyLive, ...item } = entry.item;
+    return { ...entry, item };
+  });
+  update(turn, { row: { ...row, entries } });
+}
+
+export function ingestPage(
+  turn: Turn,
+  page: SessionMailPage,
+  copies: readonly SessionMailCopy[]
+): void {
+  shownByPage(turn, page.copies);
+  ingest(turn, copies, page.mailbox_id, "any");
+}
+
+function ingest(
+  turn: Turn,
+  copies: readonly SessionMailCopy[],
+  store: string,
+  modes: readonly string[] | "any"
+): void {
   const items: Extract<Queued, { readonly mail: unknown }>[] = [];
   for (const mail of copies) {
     if (turn.state.refusals.reasons.has(mail.message_id)) {
@@ -200,10 +226,10 @@ export function ingest(turn: Turn, copies: readonly SessionMailCopy[], store: st
       });
       continue;
     }
-    const item = readSessionCopy(turn.state.name, mail, turn.state.capabilities);
+    const item = readSessionCopy(turn.state.name, mail, modes);
     if (item.kind === "refused") {
       turnAway(turn, mail, store, item.reason);
-    } else items.push({ store, mail, item });
+    } else items.push({ store, mail, item, ...(modes === "any" ? {} : { isOnlyLive: true }) });
   }
   queue(turn, items);
 }
@@ -263,7 +289,7 @@ export function live(turn: Turn, copy: SessionLiveCopy, own: boolean, connection
       turn.state.row.entries.some(({ key, place }) => key === id && place.kind !== "gone"));
   const next = hearLive(turn, copy, known);
   if (next.kind === "give" && copy.copy.kind !== "gap") {
-    ingest(turn, [copy.copy], copy.mailbox_id);
+    ingest(turn, [copy.copy], copy.mailbox_id, turn.state.capabilities);
     update(turn, { counters: { ...turn.state.counters, live: turn.state.counters.live + 1 } });
   } else if (next.kind === "known" && copy.copy.kind !== "gap") {
     countAtHost(turn, [copy.copy]);

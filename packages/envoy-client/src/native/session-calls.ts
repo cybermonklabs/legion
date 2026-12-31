@@ -19,6 +19,8 @@ import {
   nameGaps,
   pageWait,
   place,
+  hasMoreToRead,
+  isWaiting,
   type ReadCall,
   readSent,
   readWanted,
@@ -43,7 +45,7 @@ import {
   update,
   waiting,
 } from "./session-state";
-import { canGo, endingBy, idle, opened, type Pace, regular, sent, wanted } from "./session-waits";
+import { canGo, endingBy, heldUp, idle, opened, type Pace, regular, sent, wanted } from "./session-waits";
 
 const END_AGAIN_MS = 250;
 const LAST_ANSWER_MS = 1_000;
@@ -214,20 +216,27 @@ function owed(state: Session): boolean {
 export const isReadOwed = ({ mailbox, gapDemand }: Session): boolean =>
   readWanted(mailbox, { now: Infinity, isFree: true, gaps: gapDemand !== undefined }) !== undefined;
 
+const isMoreWaiting = ({ mailbox, gapDemand }: Session): boolean =>
+  gapDemand !== undefined || hasMoreToRead(mailbox);
+
 export function restLanes(turn: Turn): void {
   const { follows, mailbox, lanes } = turn.state;
+  const isListDue = isListWanted(follows);
   const wants = {
-    list: isListWanted(follows),
+    list: isListDue || isMailHeld(follows),
     mail: isReadOwed(turn.state),
     receipt: hasReceipt(turn.state),
   };
+  if (isWaiting(mailbox, turn.now) && isMoreWaiting(turn.state))
+    lane(turn, "mail", heldUp(lanes.mail, turn.now));
+  if (isMailHeld(follows) && !isListDue) lane(turn, "list", heldUp(lanes.list, turn.now));
   for (const kind of ["list", "mail", "receipt"] as const) {
-    const pace = (wants[kind] ? wanted : idle)(lanes[kind], turn.now);
-    if (pace !== lanes[kind]) lane(turn, kind, pace);
+    const pace = (wants[kind] ? wanted : idle)(turn.state.lanes[kind], turn.now);
+    if (pace !== turn.state.lanes[kind]) lane(turn, kind, pace);
     if (!wants[kind]) later(turn, pace.wait?.until);
   }
   if (
-    !wants.list &&
+    !isListDue &&
     !isListHeldBack(follows) &&
     turn.state.changedTries + turn.state.lost.tries > 0
   ) {

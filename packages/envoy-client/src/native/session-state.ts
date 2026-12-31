@@ -137,6 +137,7 @@ export type Queued =
       readonly store: string;
       readonly mail: SessionMailCopy;
       readonly item: Exclude<SessionItem, { kind: "gap" }>;
+      readonly isOnlyLive?: true;
     }
   | { readonly gap: SessionMailPageGap; readonly followsSlept?: true };
 

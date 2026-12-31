@@ -204,6 +204,13 @@ describe("the session's heartbeat", () => {
     expect(rig.wait(59 * SECOND).since()).toEqual(["110 beat regular"]);
   });
 
+  test("rule 11: a named wait of less than a second holds back the regular one for a second", () => {
+    const rig = new Rig(() => 0.5).answering(STANDS).on({ kind: "up" }).wait(89_500);
+    rig.answering({ result: "unavailable", retry_after_ms: 10 });
+    rig.on({ kind: "beat-by", at: rig.now }).answering(STANDS);
+    expect(rig.wait(2 * SECOND).since()).toEqual(["0 beat regular", "89.5 beat", "90.5 beat regular"]);
+  });
+
   test("a wait that the service names outlives a new connection, on which one goes at once", () => {
     const rig = new Rig()
       .answering({ result: "unavailable", retry_after_ms: 20 * SECOND })
@@ -303,9 +310,22 @@ describe("the session's heartbeat", () => {
       rig.on({ kind: "end" }).wait(300);
       const answer = result === "ended" ? { result } : { result, code: "no_session" };
       rig.on({ kind: "answer", beat: 2, answer });
-      expect(rig.since()).toEqual(["0 beat regular", "1 end", "1.25 end"]);
+      expect(rig.since()).toEqual([
+        "0 beat regular",
+        "1 end",
+        "1.25 end",
+        ...(result === "ended" ? [] : ["presence-refused"]),
+      ]);
       expect(rig.wait(MINUTE).since()).toEqual([]);
     }
+  });
+
+  test("rule 11: an end that is refused as the heartbeat before it is told no second time", () => {
+    const rig = new Rig().answering({ result: "refused", code: "bad_request" });
+    rig.on({ kind: "up" }).wait(SECOND);
+    expect(rig.since()).toEqual(["0 beat regular", "presence-refused"]);
+    expect(rig.on({ kind: "end" }).wait(MINUTE).since()).toEqual(["1 end"]);
+    expect(rig.state.ending).toBe("done");
   });
 
   test("E1: an end that is answered unavailable goes again as soon as one without an answer", () => {

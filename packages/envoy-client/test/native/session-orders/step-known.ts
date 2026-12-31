@@ -11,7 +11,7 @@ type Rights = Session["follows"]["under"];
 
 const TRY_MS = 2 * 60_000;
 const SAME_RIGHTS_MS = 10 * 60_000;
-const notOver = (at: number | undefined, now: number): number | undefined =>
+export const notOver = (at: number | undefined, now: number): number | undefined =>
   at !== undefined && at > now ? at : undefined;
 
 function growsPause(
