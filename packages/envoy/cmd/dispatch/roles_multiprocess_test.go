@@ -982,11 +982,7 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	polls := make(chan splitRolePoll, len(targets)*int((beforeKill+afterKill)/period+1))
 	started := time.Now()
 	go pollSplitRoles(t.Context(), stopPolls, period, targets, polls)
-	select {
-	case <-time.After(time.Until(started.Add(beforeKill))):
-	case <-t.Context().Done():
-		t.Fatal(t.Context().Err())
-	}
+	testwait.Span(t, time.Until(started.Add(beforeKill)), "the length of the sampling before the kill")
 	testwait.Eventually(t, "C to hold the outbox's hold at the kill", func() bool {
 		return workerHoldIs(t, database, outboxPublisherHold, cHolder)
 	})
@@ -1010,11 +1006,7 @@ func TestTheAPIServesWithNoFailedRequestWhileAWorkerDies(t *testing.T) {
 	if err := json.Unmarshal([]byte(envelope.Payload), &event); err != nil || event.Type != "issue.created" || event.IssueKey == nil || *event.IssueKey != written {
 		t.Fatalf("event = %+v (%v), want issue.created for %s", event, err, written)
 	}
-	select {
-	case <-time.After(time.Until(pollsEnd)):
-	case <-t.Context().Done():
-		t.Fatal(t.Context().Err())
-	}
+	testwait.Span(t, time.Until(pollsEnd), "the length of the sampling after the kill")
 	endPolls()
 	attempted, completed := make([]int, len(targets)), make([]int, len(targets))
 	type pollTimes struct {
@@ -1819,8 +1811,7 @@ func (r *workerTakeoverRig) cancelStagedWaiters(ctx context.Context, seed pgx.Tx
 	if err := seed.QueryRow(ctx, `select pg_backend_pid()`).Scan(&blocker); err != nil {
 		r.t.Fatalf("read the staged transaction's backend PID: %v", err)
 	}
-	var quietSince time.Time
-	testwait.Until(r.t, "no statement of "+tag+" that the staged transaction blocks or that still runs",
+	testwait.Until(r.t, "each backend of "+tag+" to be gone, to wait for its client or to stand behind another transaction than the staged one",
 		func() ([]string, bool) {
 			if err := ctx.Err(); err != nil {
 				r.t.Fatalf("drain %s's statements before releasing the staged work: %v", tag, err)
@@ -1828,31 +1819,22 @@ func (r *workerTakeoverRig) cancelStagedWaiters(ctx context.Context, seed pgx.Tx
 			var pending []string
 			if err := r.database.Pool.QueryRow(ctx, `
 				with activity as materialized (
-					select pid, application_name, query, state,
+					select pid, application_name, query, wait_event,
 					       pg_blocking_pids(pid) as blockers
 					from pg_stat_activity
 					where datname = current_database() and starts_with(application_name, $1)
 				)
 				select array_agg(format('%s (pid %s, %s): %s', application_name, pid,
 				                         case when $2 = any(blockers) then 'cancel sent: ' || pg_cancel_backend(pid)::text
-				                              else 'still running' end, query))
+				                              else 'waits for ' || coalesce(wait_event, 'nothing') end, query))
 				from activity
-				where $2 = any(blockers) or (state = 'active' and cardinality(blockers) = 0)
+				where $2 = any(blockers) or (wait_event is distinct from 'ClientRead' and cardinality(blockers) = 0)
 			`, tag, blocker).Scan(&pending); err != nil {
 				r.t.Fatalf("read %s's statements before releasing the staged work: %v", tag, err)
 			}
-			if len(pending) > 0 {
-				quietSince = time.Time{}
-				return pending, false
-			}
-			if quietSince.IsZero() {
-				quietSince = time.Now()
-			}
-			return nil, time.Since(quietSince) >= stagedWaitersQuiet
+			return pending, len(pending) == 0
 		})
 }
-
-const stagedWaitersQuiet = 100 * time.Millisecond
 
 func (r *workerTakeoverRig) begin() pgx.Tx {
 	r.t.Helper()
@@ -4225,10 +4207,8 @@ func TestTheDeliveryResumeHoldsNoOtherSweepAndEndsWithinItsBound(t *testing.T) {
 		}
 		return key, planted
 	}
-	prove := time.NewTimer(interval)
-	defer prove.Stop()
 	firstFrozen, firstFrozenAt := plantFrozenProbe("maintenance-expired-frozen-1")
-	<-prove.C
+	testwait.Span(t, time.Until(firstFrozenAt.Add(interval)), "a second probe one lease interval after the first, so that the passes of two periods are proved")
 	secondFrozen, secondFrozenAt := plantFrozenProbe("maintenance-expired-frozen-2")
 	for _, probe := range []struct {
 		key      string
