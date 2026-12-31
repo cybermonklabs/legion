@@ -94,6 +94,10 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 	}
 	personal := apitest.MintPersonalToken(t, rig.Handler, member, "a token for the public project", []string{model.ScopePerson}).Token
 	apitest.SeedExec(t, rig.Database, "hold the token to the public project", `update agent_tokens set projects = array[$1::text] where owner = $2`, publicProject, member)
+	held := apitest.PersonScopedTokenAnswer(rig.Caller.Jkt)
+	held.Session, held.Person, held.Projects = publicOnly, member, []string{publicProject}
+	const heldToPublic = "token-of-the-members-agent"
+	rig.Broker.Says(heldToPublic, held)
 	rig.MakePrivate(t)
 
 	atBrowser := func(login string) func(path string) *httptest.ResponseRecorder {
@@ -107,7 +111,7 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 			return apitest.AgentRequest(t, rig.Handler, http.MethodGet, path, nil, personal)
 		},
 		"the member's agent in the public project": func(path string) *httptest.ResponseRecorder {
-			return rig.Send(t, tokenOf(publicOnly, member, publicProject), http.MethodGet, path, nil)
+			return rig.Send(t, heldToPublic, http.MethodGet, path, nil)
 		},
 	}
 	type listed struct {
@@ -142,11 +146,8 @@ func TestAFullMemberSeesTheAgentsThatNeverUsedAPrivateProject(t *testing.T) {
 				}
 			}
 			for _, agent := range agents {
-				path, reads := "/api/v1/messages/"+conversations[agent], slices.Contains(want, agent)
-				if name == "the member's agent in the public project" {
-					path, reads = path+"?session="+publicOnly, agent == publicOnly
-				}
-				if response := get(path); (response.Code == http.StatusOK) != reads {
+				reads := slices.Contains(want, agent)
+				if response := get("/api/v1/messages/" + conversations[agent]); (response.Code == http.StatusOK) != reads {
 					t.Errorf("%s asks for the conversation with %s: %d %s, want it: %t", name, agent, response.Code, response.Body, reads)
 				}
 			}
