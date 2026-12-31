@@ -25,6 +25,7 @@ interface Recorded {
 interface Answer {
   readonly status: number;
   readonly body: Record<string, unknown>;
+  readonly contentType?: string;
 }
 
 const FIXTURES = join(
@@ -187,7 +188,13 @@ const server = Bun.serve({
         body,
         key: request.headers.get("Idempotency-Key"),
       });
-      const answer = (sent: Answer): Response => Response.json(sent.body, { status: sent.status });
+      const answer = (sent: Answer): Response =>
+        Response.json(sent.body, {
+          status: sent.status,
+          ...(sent.contentType === undefined
+            ? {}
+            : { headers: { "Content-Type": sent.contentType } }),
+        });
       if (pathname === "/api/v1/issues" && request.method === "GET") {
         const rows = listing.map(summary);
         if (!searchParams.has("limit")) return Response.json(rows);
@@ -830,7 +837,34 @@ describe("dispatch issue-update with an option of the status change", () => {
   test.each([
     { answer: "no route", code: "NOT_FOUND", attempts: 4 },
     {
-      answer: { status: 405, body: { code: "METHOD_NOT_ALLOWED", error: "method not allowed" } },
+      answer: {
+        status: 404,
+        contentType: "application/problem+json",
+        body: {
+          type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#no_route",
+          title: "Not Found",
+          status: 404,
+          detail: "no route for PUT /api/v2/issues/ACME-4/closure",
+          code: "NO_ROUTE",
+          error: "no route for PUT /api/v2/issues/ACME-4/closure",
+        },
+      },
+      code: "NOT_FOUND",
+      attempts: 4,
+    },
+    {
+      answer: {
+        status: 405,
+        contentType: "application/problem+json",
+        body: {
+          type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#method_not_allowed",
+          title: "Method Not Allowed",
+          status: 405,
+          detail: "method not allowed",
+          code: "METHOD_NOT_ALLOWED",
+          error: "method not allowed",
+        },
+      },
       code: "METHOD_NOT_ALLOWED",
       attempts: 1,
     },

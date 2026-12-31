@@ -253,6 +253,17 @@ func TestIssueClosureRefusesFieldsAndReasonTogether(t *testing.T) {
 			if code, _ := testserver.RefusalOf(t, reply); reply.Code != row.status || code != row.code {
 				t.Fatalf("closure = %d %s, want %d %s", reply.Code, reply.Body.String(), row.status, row.code)
 			}
+			problem := apitest.DecodeBody[struct {
+				Type   string `json:"type"`
+				Status int    `json:"status"`
+				Detail string `json:"detail"`
+				Error  string `json:"error"`
+			}](t, reply)
+			if reply.Header().Get("Content-Type") != "application/problem+json" ||
+				problem.Status != row.status || !strings.HasSuffix(problem.Type, "#"+strings.ToLower(row.code)) ||
+				problem.Detail == "" || problem.Detail != problem.Error {
+				t.Fatalf("closure did not return its refusal as a problem: %d %s", reply.Code, reply.Body.String())
+			}
 			apitest.AssertUnchanged(t, row.name, before, apitest.DatabaseFingerprint(t, rig.Database))
 			rig.RequireIssue(t, named, "in_progress", "")
 			rig.RequireIssue(t, child, "todo", named)

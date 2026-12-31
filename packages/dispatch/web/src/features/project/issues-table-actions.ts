@@ -6,6 +6,8 @@ import {
   ApiError,
   api,
   apiErrorMessage,
+  isNoRoute,
+  isNotOfferedYet,
   issueClosureRequest,
   issuePatchRequest,
   statusChangeRequest,
@@ -672,7 +674,11 @@ export function useIssueTableActions({
           { cause: error }
         );
       }
-      if (error instanceof ApiError && (error.code === "NOT_FOUND" || error.status === 405)) {
+      if (
+        isNoRoute(error) ||
+        isNotOfferedYet(error) ||
+        (error instanceof ApiError && error.status === 405)
+      ) {
         throw mergeCloseRefusal(
           from,
           error,

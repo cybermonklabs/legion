@@ -32,10 +32,19 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		},
 		VisibleIssueRecipients: true,
 		Replay:                 core.ReplayRecovered(s, endpoint.replayIssueClosure),
-		Refusals: core.DocumentRefusals(
+		Refusals: core.DocumentRefusals(core.SelectedPlanRefusals(
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, apiissues.ParentLoopRefusal,
 			core.ParentStatusConflictRefusal, core.GraphMovedRefusal, core.RankInvalidRefusal,
 			core.MessageInvalidRefusal, core.MessageInputRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal,
+			core.ProjectNotCoveredRefusal, core.AssigneeNotSignedInRefusal, core.PriorityInvalidRefusal, core.LabelsInvalidRefusal,
+			apicode.Refusal{Condition: apicode.JSONBodyInvalid, Code: apicode.InvalidJSON},
+			apicode.Refusal{Condition: apicode.PriorityZeroWithoutP0Scope, Code: apicode.OAuthScopeRequired},
+			apicode.Refusal{Condition: apicode.AdvancesInvalid, Code: apicode.AdvancesInput},
+			apicode.Refusal{Condition: apicode.ComponentsInvalid, Code: apicode.ComponentsInput},
+			apicode.Refusal{Condition: apicode.DueDateInvalid, Code: apicode.DueDateInput},
+			apicode.Refusal{Condition: apicode.IssueInputInvalid, Code: apicode.InvalidIssue},
+			apicode.Refusal{Condition: apicode.ParentInvalid, Code: apicode.ParentInput},
+			apicode.Refusal{Condition: apicode.ParentChainTooDeep, Code: apicode.ParentTooDeep},
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},
 			apicode.Refusal{Condition: apicode.StatusWriterNotPermitted, Code: apicode.StatusWriteNotPermitted},
 			apicode.Refusal{Condition: apicode.LegionLabelRemovalNotPermitted, Code: apicode.LegionLabelNotPermitted},
@@ -50,7 +59,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			apicode.Refusal{Condition: apicode.ExternalLinkHeld, Code: apicode.ExternalLinkTaken},
 			apicode.Refusal{Condition: apicode.ExternalURLInvalid, Code: apicode.InvalidURL},
 			apicode.Refusal{Condition: apicode.IssueRouteInvalid, Code: apicode.RouteInvalid},
-		),
+		)...),
 	}
 })
 
