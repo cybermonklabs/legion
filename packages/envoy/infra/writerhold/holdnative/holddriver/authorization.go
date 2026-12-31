@@ -4,6 +4,7 @@ package holddriver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"strings"
@@ -32,9 +33,15 @@ type authorizationWindow struct {
 	Deltas    map[string]map[string]uint64 `json:"deltas"`
 	Replica   string                       `json:"replica,omitempty"`
 	Error     string                       `json:"attribution_error,omitempty"`
+	// Ambiguous marks a window that several decisions fell into. One login can bring several: an
+	// auth replica that has just reconnected holds a queue for each login level it offers until the
+	// hub settles its level, and each queue is given the login.
+	Ambiguous bool `json:"ambiguous,omitempty"`
 	// RowPhase is the row's phase at dial time; empty means it could not be placed.
 	RowPhase string `json:"row_phase,omitempty"`
 }
+
+var errAmbiguousDecision = errors.New("authorization decision is ambiguous")
 
 // The qualifier mutex never protects these records or the window semaphore.
 // No holder of either lock calls a *nats.Conn method. A timer may end a window
@@ -152,6 +159,7 @@ func (a *authorizationObserver) start(attempt dialobserve.Attempt) func(dialobse
 			if a.overlap {
 				w.Error = "authorization windows could not be isolated"
 			}
+			w.Ambiguous = !a.overlap && errors.Is(err, errAmbiguousDecision)
 			if w.Error == "" {
 				w.Replica = candidate.Replica
 			}
@@ -189,7 +197,7 @@ func (s *stack) awaitAttribution(ctx context.Context, c *unenforcingReplicaCandi
 			return true, nil
 		}
 		if replicaTotalDelta(c.Deltas, awareReplica)+replicaTotalDelta(c.Deltas, unawareReplica) != 0 {
-			return false, fmt.Errorf("window %d authorization decision is ambiguous", c.Candidate)
+			return false, fmt.Errorf("window %d %w", c.Candidate, errAmbiguousDecision)
 		}
 		return false, nil
 	})
@@ -273,7 +281,9 @@ func (a *authorizationObserver) evidence() ([]authorizationWindow, []map[string]
 }
 
 // FAIL precedes attribution. An address outside the established topology forbids
-// RETRY as well as PASS. Other unattributed windows cannot supply a PASS.
+// RETRY as well as PASS. No unattributed window supplies a PASS: a supplied operator's ambiguous
+// reconnect is a RETRY, since either replica may have granted that login, and each other one is
+// UNKNOWN.
 func authorizationOutcome(changed bool, windows []authorizationWindow, outside bool, supplied map[uint64]bool, phase string, exit int, refusal string) string {
 	if changed || exit == 0 {
 		return statusFail
@@ -282,11 +292,15 @@ func authorizationOutcome(changed bool, windows []authorizationWindow, outside b
 		return statusUnknown
 	}
 	var operators []connectObservation
-	unknown := false
+	unknown, ambiguous := false, false
 	probes := 0
 	for _, w := range windows {
 		attributed := w.Complete && w.Error == "" && w.Replica != ""
-		if !attributed {
+		switch {
+		case attributed:
+		case w.Complete && w.Ambiguous && w.Kind == dialobserve.OperatorReconnect && supplied[w.Attempt.Connection]:
+			ambiguous = true
+		default:
 			unknown = true
 		}
 		if w.Kind == dialobserve.Probe {
@@ -304,6 +318,9 @@ func authorizationOutcome(changed bool, windows []authorizationWindow, outside b
 			return "RETRY"
 		}
 		operators = append(operators, connectObservation{Attempt: len(operators) + 1, Deltas: w.Deltas})
+	}
+	if ambiguous && !unknown {
+		return "RETRY"
 	}
 	if unknown || probes == 0 || refusal == "" {
 		return statusUnknown

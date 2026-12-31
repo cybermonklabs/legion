@@ -36,7 +36,7 @@ type driverConfig struct {
 	issuerBin   string
 	workDir     string
 	pgDSN       string
-	timeout     time.Duration
+	deadline    time.Time // when the test binary's own limit ends it; zero without one
 	ports       *fixedPortAllocator
 }
 

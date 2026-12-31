@@ -2,7 +2,14 @@
 
 package holddriver
 
-import "testing"
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"testing/synctest"
+	"time"
+)
 
 // admittedBy is one operator connect of an unenforcing-replica attempt, as the attempt's
 // connectHook records it: the auth replica whose service admitted the operator.
@@ -83,4 +90,68 @@ func TestUnenforcingReplicaRetriesAnAttemptTheUnawareReplicaDecided(t *testing.T
 			}
 		})
 	}
+}
+
+func TestUnenforcingReplicaTriesAgainOnRetryAloneWithinItsAllowanceAndTime(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name     string
+		outcomes []string // the last one repeats
+		each     time.Duration
+		status   string
+		stacks   int
+		retries  int
+		detail   string
+	}{
+		{"a retry, then a pass", []string{"RETRY", statusPass}, time.Second, statusPass, 2, 1, "(attempt 2)"},
+		{"a retry, then a failure", []string{"RETRY", statusFail}, time.Second, statusFail, 2, 1, "(attempt 2)"},
+		{"an unknown", []string{statusUnknown}, time.Second, statusUnknown, 1, 0, "(attempt 1)"},
+		{"retries past the allowance", []string{"RETRY"}, time.Second, statusUnknown, 20, 20, "exhausted"},
+		{"retries past the time", []string{"RETRY"}, 20 * time.Second, statusUnknown, 3, 3, "timed out on attempt 4"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
+				defer cancel()
+				report := caseReport{Status: statusUnknown, Evidence: map[string]any{}}
+				tryUnenforcingReplica(ctx, &report, func(attempt int, _ *int) (map[string]any, string, string, string) {
+					time.Sleep(row.each)
+					return map[string]any{"retry_reason": "its reason"}, row.outcomes[min(attempt, len(row.outcomes))-1], "", ""
+				})
+				if report.Status != row.status || !strings.Contains(report.Detail, row.detail) || report.Evidence["stacks"] != row.stacks {
+					t.Fatalf("report=%+v; want %s after %d stacks", report, row.status, row.stacks)
+				}
+				retries, _ := report.Evidence["retries"].([]string)
+				if len(retries) != row.retries {
+					t.Fatalf("retries=%q; want %d", retries, row.retries)
+				}
+				for i, retry := range retries {
+					if want := fmt.Sprintf("stack %d: its reason", i+1); retry != want {
+						t.Fatalf("retry %d is %q, want %q", i+1, retry, want)
+					}
+				}
+			})
+		})
+	}
+}
+
+func TestUnenforcingReplicaEndsBeforeTheTestBinaryDoes(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		report := caseReport{Evidence: map[string]any{}}
+		caseUnenforcingReplica(t.Context(), driverConfig{deadline: time.Now().Add(unenforcingReplicaTeardown)}, &report)
+		if report.Status != statusUnknown || report.Step != "timeout" || report.Evidence["stacks"] != 0 {
+			t.Fatalf("with only the teardown's time left the case ended %+v; want a timeout with no stack started", report)
+		}
+		for _, row := range []struct{ left, want time.Duration }{
+			{46 * time.Second, 44 * time.Second},
+			{4 * time.Minute, time.Minute},
+		} {
+			ctx, cancel := context.WithTimeout(t.Context(), row.left)
+			if got := unenforcingReplicaCommandTimeout(ctx); got != row.want {
+				t.Errorf("with %s left the command gets %s, want %s", row.left, got, row.want)
+			}
+			cancel()
+		}
+	})
 }

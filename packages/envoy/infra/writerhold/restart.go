@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -166,14 +167,18 @@ func (r Restart) presentStreams(ctx context.Context, nc *nats.Conn) ([]string, e
 // reports whether the stream is present. A read with no answer, or with an error, is read again:
 // the group may be electing. With absentOK, `stream not found` is the stream absent (before the
 // first eviction); otherwise it too is read again, since the stream was present before the
-// restart. The end of ctx is UNKNOWN, naming the stream, when (after) and its last reading.
+// restart. The end of ctx is UNKNOWN, naming the stream, when (after) and its last reading. A read
+// the hub refuses nc's login the right to send is UNKNOWN at once, naming the same and the refusal:
+// a login keeps the grant it was admitted with, so no later read on it is answered either.
 func awaitStreamLed(ctx context.Context, nc *nats.Conn, after, name string, read time.Duration, absentOK bool) (bool, error) {
 	behind := "no read of it answered"
 	for {
 		attempt, cancel := context.WithTimeout(ctx, read)
-		info, found, err := streams.StreamInfo(attempt, nc, name)
+		info, found, err := streams.StreamInfo(attempt, deniable{nc}, name)
 		cancel()
 		switch {
+		case loginDenied(err):
+			return false, unknownf(StepRestart, err, "%s's group was not seen led with every copy current %s, since the hub refused the read of it; the row stays held", name, after)
 		case err != nil:
 			behind = "its last read: " + err.Error()
 		case !found && absentOK:
@@ -302,14 +307,21 @@ func (r Restart) proveOnce(ctx context.Context, server DeclaredServer, before ma
 }
 
 // awaitJetStream waits for $JS.API.INFO to answer on the operator's connection after pod's restart,
-// each request of it given up on after streamRead and sent again.
+// each request of it given up on after streamRead and sent again. A request the hub refuses the
+// login the right to send ends the wait at once, as in awaitStreamLed.
 func awaitJetStream(ctx context.Context, js jetstream.JetStream, pod string, limit time.Duration) error {
 	for {
 		attempt, cancel := context.WithTimeout(ctx, streamRead)
-		_, err := js.AccountInfo(attempt)
+		err := untilDenied(attempt, js.Conn(), natsserver.JSApiAccountInfo, func(ctx context.Context) error {
+			_, err := js.AccountInfo(ctx)
+			return err
+		})
 		cancel()
 		if err == nil {
 			return nil
+		}
+		if loginDenied(err) {
+			return unknownf(StepRestart, err, "the hub refused $JS.API.INFO after pod %s's restart; the row stays held", pod)
 		}
 		select {
 		case <-ctx.Done():

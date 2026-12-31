@@ -15,6 +15,7 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/infra/writerhold"
+	"github.com/sjawhar/envoy/infra/writerhold/internal/dialobserve"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/holdrecord"
@@ -477,10 +478,29 @@ func unknownRowOutcome(o unknownRowObservation) verdict {
 		o.D0, len(o.Probe.Servers), len(o.Replicas))
 }
 
+const (
+	// The stack's processes get five seconds to stop, and its database is dropped after them.
+	unenforcingReplicaTeardown = 7 * time.Second
+	unenforcingReplicaReadback = 2 * time.Second
+)
+
 func caseUnenforcingReplica(ctx context.Context, cfg driverConfig, report *caseReport) {
+	if !cfg.deadline.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, cfg.deadline.Add(-unenforcingReplicaTeardown))
+		defer cancel()
+	}
+	tryUnenforcingReplica(ctx, report, func(attempt int, remaining *int) (map[string]any, string, string, string) {
+		return runUnenforcingReplicaAttempt(ctx, cfg, attempt, remaining, report)
+	})
+}
+
+func tryUnenforcingReplica(ctx context.Context, report *caseReport, try func(attempt int, remaining *int) (ev map[string]any, outcome, assertion, detail string)) {
 	const allowance = 20
 	remaining := allowance
 	var attemptLogs []map[string]any
+	retries := []string{}
+	report.Evidence["stacks"], report.Evidence["retries"] = 0, retries
 
 	for attempt := 1; remaining > 0; attempt++ {
 		if err := unenforcingReplicaContextErr(ctx); err != nil {
@@ -488,7 +508,8 @@ func caseUnenforcingReplica(ctx context.Context, cfg driverConfig, report *caseR
 			return
 		}
 		remaining-- // A new stack and every rejected candidate share this allowance.
-		ev, outcome, assertion, detail := runUnenforcingReplicaAttempt(ctx, cfg, attempt, &remaining, report)
+		report.Evidence["stacks"] = attempt
+		ev, outcome, assertion, detail := try(attempt, &remaining)
 		attemptLogs = append(attemptLogs, ev)
 		report.Evidence["attempts"] = attemptLogs
 		report.Evidence["allowance_used"] = allowance - remaining
@@ -501,7 +522,8 @@ func caseUnenforcingReplica(ctx context.Context, cfg driverConfig, report *caseR
 			markPass(report, "%s (attempt %d)", detail, attempt)
 			return
 		case "RETRY":
-			continue
+			retries = append(retries, fmt.Sprintf("stack %d: %v", attempt, ev["retry_reason"]))
+			report.Evidence["retries"] = retries
 		default:
 			markUnknown(report, "unenforcing-replica", "%s (attempt %d)", detail, attempt)
 			return
@@ -703,6 +725,23 @@ func findingToken(part string) bool {
 	return part != "" && !strings.ContainsAny(part, " \t\r\n(),")
 }
 
+func unenforcingReplicaRetryReason(windows []authorizationWindow, supplied map[uint64]bool) string {
+	for _, w := range windows {
+		if w.Kind != dialobserve.Probe && supplied[w.Attempt.Connection] && w.Replica == unawareReplica {
+			return "unaware replica admitted an operator connection supplied to the workflow"
+		}
+	}
+	return "several authorization decisions fell into the reconnect of an operator connection supplied to the workflow"
+}
+
+func unenforcingReplicaCommandTimeout(ctx context.Context) time.Duration {
+	timeout := time.Minute
+	if deadline, ok := ctx.Deadline(); ok {
+		timeout = min(timeout, time.Until(deadline)-unenforcingReplicaReadback)
+	}
+	return timeout.Round(time.Millisecond)
+}
+
 func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt int, remaining *int, report *caseReport) (map[string]any, string, string, string) {
 	ev := map[string]any{
 		"attempt":                      attempt,
@@ -770,9 +809,8 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 	}
 
 	args := s.ciStateRestoreArgs("", "unenforcing-replica case")
-	// The command's one-minute deadline leaves the rest of the four-minute case deadline for D1,
-	// hold status and a retry.
-	const commandTimeout = time.Minute
+	// The command ends before the case does, so that D1 and hold status are still read.
+	commandTimeout := unenforcingReplicaCommandTimeout(ctx)
 	commandDeadlineErr := fmt.Errorf("hold command reached its %s child deadline", commandTimeout)
 	commandCtx, commandCancel := context.WithTimeoutCause(ctx, commandTimeout, commandDeadlineErr)
 	code, stdout, stderr := s.runHeldCmd(commandCtx, "buckets", args)
@@ -849,7 +887,7 @@ func runUnenforcingReplicaAttempt(ctx context.Context, cfg driverConfig, attempt
 		return ev, statusUnknown, "", fmt.Sprintf("snapshot D1: %v", snapshotErr)
 	}
 	if outcome == "RETRY" {
-		ev["retry_reason"] = "unaware replica admitted an operator connection supplied to the workflow"
+		ev["retry_reason"] = unenforcingReplicaRetryReason(windows, supplied)
 		return ev, outcome, "", ""
 	}
 	if topologyErr != nil {

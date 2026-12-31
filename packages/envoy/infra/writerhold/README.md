@@ -133,6 +133,9 @@ Supplied connections retain nats.go's real reconnect path.
 Changed protected data or command exit 0 is FAIL.
 An admitted held-phase probe followed by the command's report step is also FAIL, before any RETRY, even without physical report evidence.
 An isolated initial or reconnect authorization of a supplied operator connection, attributed by exactly one service admission to the unaware replica, is RETRY.
+A supplied operator's reconnect whose window holds several decisions is RETRY too, when every other window is attributed.
+An auth replica that has just reconnected holds a queue for each login level it offers until the hub settles its level, so one login can be decided several times, and the hub takes the first answer.
+A probe or an initial connection with such a window stays UNKNOWN.
 With a held row, exit 1 and unchanged protected data, PASS requires complete attributed windows, at least one attributed probe window, and every supplied operator authorization attributed to the aware replica.
 Either exact probe-admission refusal remains a valid detector: the held-row probe or the restarted server's own-address probe, including when that detector observed admission.
 The physically bound report refusal is a separate accepted path.
@@ -145,8 +148,10 @@ A missing, changed, ambiguous or unavailable binding is UNKNOWN, as is any unpla
 Other observations are UNKNOWN.
 Evidence records each window's kind, connection and dial identities, row phase, before and after counters, deltas, and attributed replica or missing-attribution reason.
 Each PASS names its deciding detection path, and report evidence includes the nonsecret connz, process and socket facts that bind its connection.
-The command has a one-minute child deadline inside the four-minute case deadline, leaving time for the protected-state read, status and a retry.
-New stack attempts and rejected candidates share one allowance of 20.
+The case ends seven seconds before the test binary's own limit, so that its stack is stopped and its evidence printed.
+The command ends after one minute, or two seconds before the case does, leaving time for the protected-state read and status.
+New stack attempts and rejected candidates share one allowance of 20, and a spent allowance is UNKNOWN.
+Evidence counts the stacks and gives each retry's reason, and one log line gives both beside the case's seconds.
 
 ### The serving broker's read
 
@@ -222,7 +227,9 @@ again, verify-only, and run the restore again.
 4. The restart of every declared server, one eviction at a time under the disruption budget. Each
    restarted server is proved by its new server id, the pinned image's digest and tag version, its
    revision, and the claim on its recorded disk. The next eviction waits until each present
-   protected stream's group has a leader with every copy current.
+   protected stream's group has a leader with every copy current. A read the hub refuses the
+   operator's login ends the restart at once as UNKNOWN, with the row held: a broker copy that does
+   not know the hold may have decided that login.
 5. The meta barrier through `HoldBarrierStream`.
 6. The report: every connection left is the caller's or the auth service's, read through `/connz`
    paged past 1,024.

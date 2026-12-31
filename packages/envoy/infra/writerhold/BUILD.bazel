@@ -11,6 +11,7 @@ go_library(
         "binding.go",
         "census.go",
         "command.go",
+        "denied.go",
         "deps.go",
         "doc.go",
         "errors.go",

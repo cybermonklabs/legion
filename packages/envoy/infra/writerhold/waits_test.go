@@ -3,6 +3,7 @@ package writerhold
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"strings"
@@ -15,7 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/kvrecords"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 )
 
 // repliesWindow is the window in which a scenario reads every reply to a STREAM.INFO: each hub's
@@ -37,9 +40,16 @@ func (b briefly) RequestWithContext(ctx context.Context, subject string, data []
 }
 
 // standIn is a hub that answers each request, by its subject, with one reply, or with none for "".
+// The reply noResponders is the server's own answer for a subject nothing serves, and refuses+S its
+// refusal of a publish to S, which goes to the connection and to no inbox.
 // It serves a connection over a pipe: a wait for it runs on a synctest bubble's clock, which a
 // socket's wait would hold still.
 type standIn func(subject string) string
+
+const (
+	noResponders = "NATS/1.0 503"
+	refuses      = "-ERR "
+)
 
 func (answer standIn) InProcessConn() (net.Conn, error) {
 	client, hub := net.Pipe()
@@ -60,8 +70,17 @@ func (answer standIn) serve(conn net.Conn) {
 			inboxes[strings.TrimSuffix(words[1], "*")] = words[2]
 		case len(words) == 4 && words[0] == "PUB":
 			body := answer(words[1])
+			if denied, refused := strings.CutPrefix(body, refuses); refused {
+				say("-ERR 'Permissions Violation for Publish to %q'\r\n", denied)
+				continue
+			}
 			for inbox, sid := range inboxes {
-				if body != "" && strings.HasPrefix(words[2], inbox) {
+				switch {
+				case body == "" || !strings.HasPrefix(words[2], inbox):
+				case body == noResponders:
+					headers := len(noResponders) + len("\r\n\r\n")
+					say("HMSG %s %s %d %d\r\n%s\r\n\r\n\r\n", words[2], sid, headers, headers, noResponders)
+				default:
 					say("MSG %s %s %d\r\n%s\r\n", words[2], sid, len(body), body)
 				}
 			}
@@ -160,4 +179,123 @@ func TestTheRestartAsksJetStreamAgainAfterADroppedRequest(t *testing.T) {
 		require.Equal(t, []time.Duration{0, again}, asked, "when $JS.API.INFO was asked")
 		require.Equal(t, again, time.Since(start), "when the wait for its answer ended")
 	})
+}
+
+// Each way a read can draw no reading of the group is read again until the limit. Only the hub's
+// refusal of that read ends the wait before it, since the login keeps its grant.
+func TestTheRestartsReadOfAStreamEndsEarlyOnlyOnItsRefusal(t *testing.T) {
+	stream := kvStreamPrefix + bus.LegionAgentBucket
+	info := fmt.Sprintf(natsserver.JSApiStreamInfoT, stream)
+	// Not a multiple of restartPoll, so that no read is due at the limit itself.
+	const limit = 10*time.Second + 100*time.Millisecond
+	for _, row := range []struct {
+		name, reply, says string
+		want              time.Duration
+	}{
+		{"no answer", "", "its last read: request " + info, limit},
+		{"no responders", noResponders, nats.ErrNoResponders.Error(), limit},
+		{"JetStream unavailable", `{"error":{"code":503,"err_code":10008,"description":"JetStream system temporarily unavailable"}}`, "temporarily unavailable", limit},
+		{"an election", ledInfo(t, stream, ""), "no leader yet", limit},
+		{"the refusal of another request", refuses + natsserver.JSApiAccountInfo, "its last read: request " + info, limit},
+		{"its refusal", refuses + info, "a broker copy that does not know the hold may have decided the login", deniedPoll},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var err error
+			var took time.Duration
+			testwait.Bubble(t, func(t testing.TB) {
+				nc, connectErr := nats.Connect(nats.DefaultURL, nats.InProcessServer(standIn(func(string) string { return row.reply })), nats.NoReconnect())
+				require.NoError(t, connectErr)
+				defer nc.Close()
+				ctx, cancel := context.WithTimeout(context.Background(), limit)
+				defer cancel()
+				start := time.Now()
+				_, err = awaitStreamLed(ctx, nc, "after pod envoy-nats-1's restart", stream, streamRead, false)
+				took = time.Since(start)
+			})
+			require.Equal(t, row.want, took, "the wait ended with %v", err)
+			requireUnknown(t, err, StepRestart, stream, "after pod envoy-nats-1's restart", "the row stays held", row.says)
+			if row.want == deniedPoll {
+				require.ErrorIs(t, err, nats.ErrPermissionViolation)
+			} else {
+				require.NotErrorIs(t, err, nats.ErrPermissionViolation)
+			}
+		})
+	}
+}
+
+// Every other wait of a command on the operator's connection ends at the hub's refusal of what it
+// sends, where it would else run to its own bound, and is made no second time.
+func TestEachWaitOnTheOperatorsConnectionEndsAtItsRefusal(t *testing.T) {
+	bucket := bus.SessionConsumersBucket
+	stream := kvStreamPrefix + bucket
+	info := fmt.Sprintf(natsserver.JSApiStreamInfoT, stream)
+	key := "$KV." + bucket + "." + kvrecords.HoldBarrierKey
+	present := map[string]string{info: `{"config":{"name":"` + stream + `"}}`, key: `{"stream":"` + stream + `","seq":1}`}
+	var others []string
+	for _, other := range BarrierBuckets() {
+		if other != bucket {
+			others = append(others, kvStreamPrefix+other)
+		}
+	}
+	listed, err := json.Marshal(map[string]any{"total": len(others), "offset": 0, "limit": 1024, "streams": others})
+	require.NoError(t, err)
+
+	type wait func(ctx context.Context, op *Operator, nc *nats.Conn) error
+	readsBucket := wait(func(ctx context.Context, _ *Operator, nc *nats.Conn) error {
+		return ReadBucket(ctx, nc, bucket, "hold1", func(context.Context) error { return nil })
+	})
+	removes := wait(func(ctx context.Context, op *Operator, _ *nats.Conn) error { return removeBarriers(ctx, op) })
+	for _, row := range []struct {
+		name, refused string
+		answers       map[string]string
+		run           wait
+	}{
+		{"JetStream after a restart", natsserver.JSApiAccountInfo, nil, func(ctx context.Context, _ *Operator, nc *nats.Conn) error {
+			js, err := jetstream.New(nc)
+			if err != nil {
+				return err
+			}
+			return awaitJetStream(ctx, js, "envoy-nats-0", PodRestartLimit)
+		}},
+		{"a stream's info", info, nil, func(ctx context.Context, _ *Operator, nc *nats.Conn) error {
+			_, _, err := StreamInfo(ctx, nc, stream)
+			return err
+		}},
+		{"a stream's leader", info, nil, readsBucket},
+		{"the bucket barrier", key, present, readsBucket},
+		{"the bucket barrier read back", fmt.Sprintf(natsserver.JSApiMsgGetT, stream), present, readsBucket},
+		{"the meta barrier", fmt.Sprintf(natsserver.JSApiStreamCreateT, natsgrant.HoldBarrierStream), nil, func(ctx context.Context, op *Operator, nc *nats.Conn) error {
+			js, err := jetstream.New(nc)
+			if err != nil {
+				return err
+			}
+			return op.metaBarrier(nil, "hold1").barrier(ctx, nc, js)
+		}},
+		{"the census", natsserver.JSApiStreamList, nil, func(ctx context.Context, _ *Operator, nc *nats.Conn) error {
+			return wholeCensusIn(ctx, nc, StepCensus, repliesWindow, nil, nil, func(context.Context, time.Duration) error { return nil })
+		}},
+		{"the stream names before the barrier key's removal", natsserver.JSApiStreams, nil, removes},
+		{"every reply to an absent bucket's STREAM.INFO", info, map[string]string{natsserver.JSApiStreams: string(listed)}, removes},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			testwait.Bubble(t, func(t testing.TB) {
+				hub := standIn(func(subject string) string {
+					if subject == row.refused {
+						return refuses + subject
+					}
+					return row.answers[subject]
+				})
+				nc, err := nats.Connect(nats.DefaultURL, nats.InProcessServer(hub), nats.NoReconnect())
+				require.NoError(t, err)
+				defer nc.Close()
+				op := NewOperator(HubFlags{}, factsHost{})
+				op.Connect = func(context.Context) (*nats.Conn, error) { return nc, nil }
+				start := time.Now()
+				err = row.run(context.Background(), op, nc)
+				require.Equal(t, deniedPoll, time.Since(start), "the wait ended with %v", err)
+				require.ErrorIs(t, err, nats.ErrPermissionViolation)
+				require.ErrorContains(t, err, row.refused)
+			})
+		})
+	}
 }

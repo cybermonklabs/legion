@@ -198,12 +198,18 @@ func (b MetaBarrier) barrier(ctx context.Context, nc *nats.Conn, js jetstream.Je
 		Storage:  jetstream.MemoryStorage,
 		MaxMsgs:  1,
 	}
-	err := jsCall(ctx, func(ctx context.Context) error { _, err := js.CreateStream(ctx, cfg); return err })
+	create := func() error {
+		return jsCall(ctx, nc, fmt.Sprintf(natsserver.JSApiStreamCreateT, name), func(ctx context.Context) error { _, err := js.CreateStream(ctx, cfg); return err })
+	}
+	remove := func() error {
+		return jsCall(ctx, nc, fmt.Sprintf(natsserver.JSApiStreamDeleteT, name), func(ctx context.Context) error { return js.DeleteStream(ctx, name) })
+	}
+	err := create()
 	if errors.Is(err, jetstream.ErrStreamNameAlreadyInUse) {
-		if err := jsCall(ctx, func(ctx context.Context) error { return js.DeleteStream(ctx, name) }); err != nil {
+		if err := remove(); err != nil {
 			return unknownf(StepBarrier, err, "delete the barrier stream %s another hold left", name)
 		}
-		err = jsCall(ctx, func(ctx context.Context) error { _, err := js.CreateStream(ctx, cfg); return err })
+		err = create()
 	}
 	if err != nil {
 		return unknownf(StepBarrier, err, "create the barrier stream %s", name)
@@ -211,7 +217,7 @@ func (b MetaBarrier) barrier(ctx context.Context, nc *nats.Conn, js jetstream.Je
 	if err := awaitListed(ctx, nc, name, true, "create", limit); err != nil {
 		return err
 	}
-	if err := jsCall(ctx, func(ctx context.Context) error { return js.DeleteStream(ctx, name) }); err != nil {
+	if err := remove(); err != nil {
 		return unknownf(StepBarrier, err, "delete the barrier stream %s", name)
 	}
 	return awaitListed(ctx, nc, name, false, "delete", limit)
@@ -224,7 +230,7 @@ func awaitListed(ctx context.Context, nc *nats.Conn, name string, listed bool, a
 	within, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	for {
-		names, err := streams.ListStreamNames(within, nc)
+		names, err := streams.ListStreamNames(within, deniable{nc})
 		if err != nil {
 			return unknownf(StepBarrier, err, "STREAM.NAMES after the barrier stream %s's %s", name, after)
 		}
@@ -242,11 +248,11 @@ func awaitListed(ctx context.Context, nc *nats.Conn, name string, listed bool, a
 	}
 }
 
-// jsCall runs one JetStream request within streams.RequestWait.
-func jsCall(ctx context.Context, call func(context.Context) error) error {
+// jsCall runs call, one JetStream request on nc's subject, within streams.RequestWait.
+func jsCall(ctx context.Context, nc *nats.Conn, subject string, call func(context.Context) error) error {
 	ctx, cancel := context.WithTimeout(ctx, streams.RequestWait)
 	defer cancel()
-	return call(ctx)
+	return untilDenied(ctx, nc, subject, call)
 }
 
 // oneToken refuses a value that is not one subject token.
@@ -326,7 +332,9 @@ func bucketBarrier(ctx context.Context, js jetstream.JetStream, bucket, holdID, 
 	within, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	for {
-		err := jsCall(within, func(ctx context.Context) error { return holdrecord.Barrier(ctx, js, bucket, holdID) })
+		err := jsCall(within, js.Conn(), "$KV."+bucket+"."+kvrecords.HoldBarrierKey, func(ctx context.Context) error {
+			return holdrecord.Barrier(ctx, js, bucket, holdID)
+		})
 		if err == nil {
 			return nil
 		}
@@ -352,8 +360,10 @@ func streamLeader(ctx context.Context, nc *nats.Conn, stream, which string, limi
 	within, cancel := context.WithTimeout(ctx, limit)
 	defer cancel()
 	for {
-		info, found, err := streams.StreamInfo(within, nc, stream)
+		info, found, err := streams.StreamInfo(within, deniable{nc}, stream)
 		switch {
+		case loginDenied(err):
+			return "", unknownf(StepBarrier, err, "the hub refused the read of stream %s's leader %s", stream, which)
 		case err == nil && !found:
 			return "", unknownf(StepBarrier, nil, "stream %s is not found, read %s", stream, which)
 		case err == nil && info.Cluster == nil:
@@ -382,6 +392,9 @@ func awaitBucketBarrier(ctx context.Context, nc *nats.Conn, bucket, holdID, of s
 		if err == nil && got == holdID {
 			return nil
 		}
+		if loginDenied(err) {
+			return unknownf(StepBarrier, err, "the hub refused the read of the bucket barrier of %s %s", bucket, of)
+		}
 		if err == nil {
 			err = fmt.Errorf("barrier key %s of %s holds %q, want %q", kvrecords.HoldBarrierKey, bucket, got, holdID)
 		}
@@ -405,7 +418,7 @@ func lastBySubject(ctx context.Context, nc *nats.Conn, bucket, key string) (stri
 			Data []byte `json:"data"`
 		} `json:"message,omitempty"`
 	}
-	if err := streams.Request(ctx, nc, "$JS.API.STREAM.MSG.GET."+kvStreamPrefix+bucket, map[string]string{"last_by_subj": "$KV." + bucket + "." + key}, &answer); err != nil {
+	if err := streams.Request(ctx, deniable{nc}, "$JS.API.STREAM.MSG.GET."+kvStreamPrefix+bucket, map[string]string{"last_by_subj": "$KV." + bucket + "." + key}, &answer); err != nil {
 		return "", err
 	}
 	if answer.Message == nil {
@@ -459,7 +472,7 @@ func removeBarriers(ctx context.Context, op *Operator) error {
 // (streamInfoReplies), so the buckets STREAM.NAMES does not list are read at once, in one window,
 // before any purge.
 func purgeBarriers(ctx context.Context, nc *nats.Conn, window time.Duration) error {
-	names, err := streams.ListStreamNames(ctx, nc)
+	names, err := streams.ListStreamNames(ctx, deniable{nc})
 	if err != nil {
 		return unknownf(StepBarrier, err, "the stream names, read before the removal of the barrier key %s", kvrecords.HoldBarrierKey)
 	}
@@ -501,7 +514,7 @@ func purgeBarrier(ctx context.Context, nc *nats.Conn, bucket string) error {
 	var purged struct {
 		Success bool `json:"success"`
 	}
-	if err := streams.Request(ctx, nc, fmt.Sprintf(natsserver.JSApiStreamPurgeT, stream), map[string]string{"filter": subject}, &purged); err != nil {
+	if err := streams.Request(ctx, deniable{nc}, fmt.Sprintf(natsserver.JSApiStreamPurgeT, stream), map[string]string{"filter": subject}, &purged); err != nil {
 		return unknownf(StepBarrier, err, "the purge of %s from %s", subject, stream)
 	}
 	if !purged.Success {

@@ -682,7 +682,7 @@ func (op *Operator) wholeCensus(ctx context.Context, nc *nats.Conn, present, mis
 // right after a command recreated a stream can still lack it while its STREAM.INFO finds it; each
 // is a reading that is not whole, never a clean one, so it is read again after censusPause (wait),
 // censusReadings times at most, after which the step is UNKNOWN at once, with no pause after the
-// last reading. A finding stops it at once.
+// last reading. A finding stops it at once, and so does a listing the hub refuses nc's login.
 func wholeCensusIn(ctx context.Context, nc *nats.Conn, step string, window time.Duration, present, missingAccepted []string, wait func(context.Context, time.Duration) error) error {
 	var err error
 	for reading := 1; ; reading++ {
@@ -690,7 +690,7 @@ func wholeCensusIn(ctx context.Context, nc *nats.Conn, step string, window time.
 			return nil
 		}
 		var unknown *Unknown
-		if !errors.As(err, &unknown) || reading == censusReadings {
+		if !errors.As(err, &unknown) || loginDenied(err) || reading == censusReadings {
 			return err
 		}
 		if waitErr := wait(ctx, censusPause); waitErr != nil {

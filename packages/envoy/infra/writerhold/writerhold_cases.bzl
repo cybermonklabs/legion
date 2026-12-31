@@ -251,6 +251,9 @@ PARTS = [
         "TestHoldRestoreOfAMistypedIdKeepsItOffTheRow",
         "TestHoldReportTheCallerAfterItsReconnect",
     ],
+    [
+        "TestHoldReadTheRestartsWaitEndsWhenAnUnawareReplicaDecidesTheReconnect",
+    ],
 ]
 
 SUBTESTS = [

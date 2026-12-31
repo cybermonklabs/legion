@@ -131,10 +131,15 @@ func TestRuntimeExclusion(t *testing.T) {
 		t.Logf("server_binary_version=%s server_binary_sha256=%s deployment_source=%s", strings.TrimSpace(string(version)), digest, source)
 		runCase := func(ctx context.Context, t *testing.T, name, form string, runner caseFunc) {
 			cfg := driverConfig{natsBin: server, natsVersion: deployment.version,
-				brokerBin: cipherd, issuerBin: issuer, workDir: t.TempDir(), pgDSN: pgDSN, timeout: runtimeCaseTimeout, ports: ports}
+				brokerBin: cipherd, issuerBin: issuer, workDir: t.TempDir(), pgDSN: pgDSN, ports: ports}
+			cfg.deadline, _ = t.Deadline()
 			report := caseReport{Case: name, Form: form, Version: deployment.version, Status: statusUnknown,
 				DriverPath: driverPath, DriverSHA256: driverDigest, DriverRevision: revision, Evidence: map[string]any{}}
+			started := time.Now()
 			runner(ctx, cfg, &report)
+			if stacks, ok := report.Evidence["stacks"]; ok {
+				t.Logf("case=%s status=%s stacks=%v seconds=%.1f retries=%q", name, report.Status, stacks, time.Since(started).Seconds(), report.Evidence["retries"])
+			}
 			raw, err := json.Marshal(report)
 			if err != nil {
 				t.Fatalf("marshal caseReport: %v", err)

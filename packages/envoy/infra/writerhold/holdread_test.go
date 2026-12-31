@@ -16,6 +16,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/streams"
 	"github.com/sjawhar/envoy/infra/writerhold/holdtest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
@@ -373,6 +374,43 @@ func TestHoldReadAFailureAtTheOperatorsReconnect(t *testing.T) {
 	r.Postgres.Restore()
 	testwait.Eventually(t, "the operator to reconnect", reconnected)
 	require.Equal(t, natsgrant.OperatorPhaseHeld, operatorPhase(t, op), "the operator's grant after a failed read at its reconnect")
+}
+
+// The operator's connection is lost while the restart's wait reads a stream, and a replica that reads
+// no row decides its login again: the grant it gives refuses that read, and the wait ends there.
+func TestHoldReadTheRestartsWaitEndsWhenAnUnawareReplicaDecidesTheReconnect(t *testing.T) {
+	s := holdStack(t)
+	moveRow(t, s, natsgrant.OperatorPhasePrepare, "h-unaware")
+	moveRow(t, s, natsgrant.OperatorPhaseHeld, "h-unaware")
+	aware := s.StartReplica(t, holdtest.ReplicaConfig{})
+	nc, err := ConnectOperator(s.Cluster.URLs(), operatorTokenFile(t), "hold under test")
+	require.NoError(t, err)
+	t.Cleanup(nc.Close)
+
+	agents := kvStreamPrefix + bus.LegionAgentBucket
+	_, found, err := streams.StreamInfo(t.Context(), nc, agents)
+	require.NoError(t, err, "a read of %s under held's grant", agents)
+	require.False(t, found, "%s exists, so the wait would end at its first read", agents)
+	before := nc.Stats().InMsgs
+	const limit = 30 * time.Second
+	ctx, cancel := context.WithTimeout(t.Context(), limit)
+	defer cancel()
+	ended := make(chan error, 1)
+	go func() {
+		_, err := awaitStreamLed(ctx, nc, "after pod envoy-nats-0's restart", agents, streamRead, false)
+		ended <- err
+	}()
+	testwait.Eventually(t, "the wait's first read answered under held's grant", func() bool { return nc.Stats().InMsgs > before })
+
+	unaware := s.StartReplica(t, holdtest.ReplicaConfig{NoHoldRead: true})
+	aware.Close()
+	require.NoError(t, nc.ForceReconnect())
+	err = <-ended
+	requireUnknown(t, err, StepRestart, agents, "after pod envoy-nats-0's restart", "the row stays held")
+	require.ErrorIs(t, err, nats.ErrPermissionViolation, "the wait read on to its limit, %s, on a login that may not read %s", limit, agents)
+	testwait.Eventually(t, "the unaware replica to count its admission of the operator", func() bool {
+		return unaware.Decisions("service", "admitted", "") > 0
+	})
 }
 
 // TestHoldReadUnknownAdmitsOnlyTheOperator shows that every reading the auth service cannot trust

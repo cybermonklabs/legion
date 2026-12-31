@@ -171,17 +171,17 @@ const streamInfoWithin = 60 * time.Second
 // StreamInfo is the STREAM.INFO of stream name (streams.StreamInfo, the one read of it, which reads
 // the answer's err_code as the server sent it), sent again, each within streams.RequestWait, while
 // no answer comes, within streamInfoWithin. found is false for `stream not found` (err_code 10059)
-// alone; any other error answer, an answer that does not decode, one for another stream, or no
-// answer within streamInfoWithin, is the error. A request that the window's own deadline ends is
+// alone; any other error answer, an answer that does not decode, one for another stream, a read the
+// hub refuses nc's login, or no answer within streamInfoWithin, is the error. A request that the window's own deadline ends is
 // no answer of the hub's, so when one ends the window, the error is the attempt's before it (no
 // responders, say), the hub's last word. The hold's preflight and postcheck read each protected
 // stream through it, and `envoy-infra buckets` each bucket it may create.
-func StreamInfo(ctx context.Context, nc streams.Requester, name string) (streamset.Info, bool, error) {
+func StreamInfo(ctx context.Context, nc requester, name string) (streamset.Info, bool, error) {
 	within, cancel := context.WithTimeout(ctx, streamInfoWithin)
 	defer cancel()
 	var last error
 	for {
-		info, found, err := streams.StreamInfo(within, nc, name)
+		info, found, err := streams.StreamInfo(within, deniable{nc}, name)
 		if err == nil || !streamUnanswered(err) {
 			return info, found, err
 		}
@@ -222,8 +222,8 @@ type streamReplies struct {
 // jetstream_api.go:2100-2134), a member with the stream answering it and one without a local copy
 // answering 10059 (2165-2178), so the first reply alone says nothing of the others. It waits the
 // whole window, and only the window's own deadline ends the reading cleanly: any other end of it,
-// a closed connection or a subscription the client dropped as a slow consumer, is its error, since
-// the replies read until then may not be every member's.
+// a closed connection, a subscription the client dropped as a slow consumer or the hub's refusal of
+// the request, is its error, since the replies read until then may not be every member's.
 func streamInfoReplies(ctx context.Context, nc *nats.Conn, name string, window time.Duration) (streamReplies, error) {
 	subject := fmt.Sprintf(natsserver.JSApiStreamInfoT, name)
 	inbox := nc.NewInbox()
@@ -232,32 +232,38 @@ func streamInfoReplies(ctx context.Context, nc *nats.Conn, name string, window t
 		return streamReplies{}, fmt.Errorf("subscribe to the replies of %s: %w", subject, err)
 	}
 	defer func() { _ = sub.Unsubscribe() }()
-	if err := nc.PublishRequest(subject, inbox, nil); err != nil {
-		return streamReplies{}, fmt.Errorf("request %s: %w", subject, err)
-	}
 	within, cancel := context.WithTimeout(ctx, window)
 	defer cancel()
 	var replies streamReplies
-	for {
-		msg, err := sub.NextMsgWithContext(within)
-		switch {
-		case err == nil:
-		case ctx.Err() != nil:
-			return streamReplies{}, fmt.Errorf("request %s: %w", subject, ctx.Err())
-		case within.Err() != nil && errors.Is(err, context.DeadlineExceeded):
-			return replies, nil
-		default:
-			return streamReplies{}, fmt.Errorf("read the replies of %s within its window: %w", subject, err)
+	err = untilDenied(within, nc, subject, func(undenied context.Context) error {
+		if err := nc.PublishRequest(subject, inbox, nil); err != nil {
+			return fmt.Errorf("request %s: %w", subject, err)
 		}
-		switch _, found, err := streams.DecodeStreamInfo(name, msg.Data); {
-		case err != nil:
-			if replies.Other == nil {
-				replies.Other = err
+		for {
+			msg, err := sub.NextMsgWithContext(undenied)
+			switch {
+			case err == nil:
+			case ctx.Err() != nil:
+				return fmt.Errorf("request %s: %w", subject, ctx.Err())
+			case within.Err() != nil && errors.Is(err, context.DeadlineExceeded):
+				return nil
+			default:
+				return fmt.Errorf("read the replies of %s within its window: %w", subject, err)
 			}
-		case !found:
-			replies.NotFound++
-		default:
-			replies.Found++
+			switch _, found, err := streams.DecodeStreamInfo(name, msg.Data); {
+			case err != nil:
+				if replies.Other == nil {
+					replies.Other = err
+				}
+			case !found:
+				replies.NotFound++
+			default:
+				replies.Found++
+			}
 		}
+	})
+	if err != nil {
+		return streamReplies{}, err
 	}
+	return replies, nil
 }

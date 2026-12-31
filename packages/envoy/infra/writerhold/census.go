@@ -60,7 +60,7 @@ func takeCensus(ctx context.Context, nc *nats.Conn, step string, window time.Dur
 	accept := func(ctx context.Context, missing []string) error {
 		return absentAssignments(ctx, nc, step, window, missing, missingAccepted)
 	}
-	listed, _, err := streams.ListStreams(ctx, nc, accept)
+	listed, _, err := streams.ListStreams(ctx, deniable{nc}, accept)
 	var unknown *Unknown
 	switch {
 	case errors.As(err, &unknown):
@@ -79,7 +79,7 @@ func takeCensus(ctx context.Context, nc *nats.Conn, step string, window time.Dur
 	}
 	census := &Census{Streams: listed, Consumers: make(map[string][]*nats.ConsumerInfo, len(listed))}
 	for _, name := range names {
-		consumers, err := streams.ListConsumers(ctx, nc, name)
+		consumers, err := streams.ListConsumers(ctx, deniable{nc}, name)
 		if err != nil {
 			return nil, unknownf(step, err, "the census's listing of %s's consumers", name)
 		}
