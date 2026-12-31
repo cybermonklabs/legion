@@ -659,7 +659,7 @@ bun_test(
         size = "small",
         srcs = test_files,
         bun_args = ["--timeout=30000"],
-        data = _TEST_MAIN_DATA,
+        data = _TEST_MAIN_DATA + (["//packages/daemon/internal/runtime:codex.go"] if name == "bun_test_codex_role_server" else []),
         script = "test:main",
         tags = ["cpu:4"],
         tmpdir_left_empty = True,
