@@ -353,7 +353,7 @@ func SettingsOf(cfg config.Config) Settings {
 		PodUpdateRoundsPerMinute:                cfg.PodUpdateRoundsPerMinute,
 		Controller:                              cfg.ControllerLaunch,
 		ControllerSessionMaxAgeHours:            cfg.ControllerSessionMaxAge.Hours(),
-		ConsumerNames:                           cfg.ConsumerNames,
+		ConsumerNames:                           consumernames.ModeFixed,
 		Capabilities:                            CapabilitiesSettings{Decided: make(map[string]string, len(cfg.Capabilities.Decided))},
 		WorkerBackends:                          make(map[string]string, len(cfg.WorkerBackends)),
 		RoleConfigFiles:                         make(map[string][]string, len(cfg.RoleConfigFiles)),
