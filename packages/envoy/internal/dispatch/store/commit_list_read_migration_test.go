@@ -11,7 +11,7 @@ import (
 func TestTheCommitListColumnsLeaveEachStoredRowUnread(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	const first, last = 20261230171000, 20261230171200
+	const first, last = 20261231070000, 20261231070200
 	store := openMigratedTestStore(t, migrationBefore(t, first))
 	write := func(number int) {
 		t.Helper()
