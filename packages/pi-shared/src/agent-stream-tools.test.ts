@@ -23,11 +23,12 @@ import {
 
 const SUBJECT = "agentstream.s1.frames";
 
-function harness(describeTools?: AgentStreamToolDescriber) {
+function harness(describeTools?: AgentStreamToolDescriber, journalOrder = false) {
   const published: AgentStreamFrame[] = [];
   const due: { run: () => void; ms: number }[] = [];
   let clock = 1_000;
   const publisher = new AgentStreamPublisher({
+    journalOrder,
     now: () => clock,
     publish: (_subject, payload) => {
       published.push(JSON.parse(payload) as AgentStreamFrame);
@@ -115,6 +116,58 @@ describe("a runtime's tool describer", () => {
       toolName: "bash",
       view: { exitCode: 2, kind: "execute" },
     });
+  });
+
+  test("publishes current starts without reading history, and replays the stored start", () => {
+    let readHistory = 0;
+    const { published, publisher, fire } = harness({
+      ...execute,
+      liveStarted: () => undefined,
+      started: () => {
+        readHistory += 1;
+        return 1_234;
+      },
+    });
+    publisher.record(SUBJECT, call, false);
+    expect(toolCall(published)).not.toHaveProperty("startedAt");
+    publisher.toolStarted(SUBJECT, "call-1");
+    fire();
+    expect(toolCall(published, 1)).toMatchObject({ startedAt: 1_000 });
+    expect(readHistory).toBe(0);
+    const { frames } = publisher.replay("s1");
+    expect(toolCall(frames)).toMatchObject({ startedAt: 1_234 });
+    expect(readHistory).toBe(1);
+  });
+
+  test("moving a current tool draft past a journal row keeps the live start lookup", () => {
+    let readHistory = 0;
+    const { published, publisher } = harness(
+      {
+        ...execute,
+        liveStarted: () => 1_000,
+        started: () => {
+          readHistory += 1;
+          return 1_234;
+        },
+      },
+      true
+    );
+    publisher.record(SUBJECT, call, true, undefined, { at: 110 });
+    publisher.record(
+      SUBJECT,
+      { id: "result", origin: "Oh My Pi background result", role: "event", timestamp: 110 },
+      false,
+      undefined,
+      "journal"
+    );
+    const messages = published.filter((frame) => frame.kind === "message");
+    expect(messages.map(({ message }) => [message.role, message.at])).toEqual([
+      ["assistant", 110],
+      ["assistant", 111],
+      ["user", 110],
+    ]);
+    expect(toolCall(messages, 1)).toMatchObject({ startedAt: 1_000 });
+    expect(readHistory).toBe(0);
   });
 
   test("ends a result that is an error as failed unless the runtime names another end", () => {

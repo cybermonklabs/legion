@@ -18,6 +18,7 @@ import {
   type AgentStreamToolOutcome,
   agentStreamPlanUpdate,
 } from "@legion/pi-shared/agent-stream-tools";
+import { liveContext } from "@legion/pi-shared/delivery-pictures";
 import { grownFold } from "@legion/pi-shared/grown-fold";
 import { readOnce } from "@legion/pi-shared/read-once";
 import { logger } from "@oh-my-pi/pi-utils";
@@ -424,15 +425,15 @@ export function ompToolDescriber(deps: {
   readonly formReader?: string;
 }): AgentStreamToolDescriber {
   const now = deps.now ?? Date.now;
-  let held: { readonly branch: readonly unknown[] | undefined } | undefined;
-  const branch = () => {
+  let held: { readonly branch: readonly unknown[] | undefined; live?: readonly unknown[] } | undefined;
+  const snapshot = () => {
     if (held === undefined) {
       held = { branch: deps.branch() };
       queueMicrotask(() => {
         held = undefined;
       });
     }
-    return held.branch;
+    return held;
   };
   return {
     call: ({ arguments: args, name }) => {
@@ -447,12 +448,18 @@ export function ompToolDescriber(deps: {
       if (details?.__synthetic === true && details.executed === false) {
         return { status: "incomplete" };
       }
-      const view = ompResultView(outcome, branch, now);
+      const view = ompResultView(outcome, () => snapshot().branch, now);
       return view === undefined ? {} : { view };
     },
     started: (toolCallId) => {
-      const entries = branch();
+      const entries = snapshot().branch;
       return entries === undefined ? undefined : recordedStarts(entries).get(toolCallId);
+    },
+    liveStarted: (toolCallId) => {
+      const current = snapshot();
+      if (current.branch === undefined) return undefined;
+      current.live ??= liveContext(current.branch);
+      return recordedStarts(current.live).get(toolCallId);
     },
   };
 }

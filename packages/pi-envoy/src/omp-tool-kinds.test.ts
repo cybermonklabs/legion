@@ -706,6 +706,41 @@ describe("the describer's start time for a call", () => {
     expect(describer.call(bash("call-1"))).not.toHaveProperty("startedAt");
   });
 
+  test("live starts do not load the cold records before the current compaction", () => {
+    const older = started("past", "2026-12-29T05:01:02.345Z");
+    const current = started("current", "2026-12-29T05:02:03.456Z");
+    let coldReads = 0;
+    let inspectedCompaction = 0;
+    const describer = ompToolDescriber({
+      branch: () => [
+        {
+          ...older,
+          get data() {
+            coldReads += 1;
+            return older.data;
+          },
+        },
+        { type: "message", id: "kept" },
+        {
+          get type() {
+            inspectedCompaction += 1;
+            return "compaction";
+          },
+          firstKeptEntryId: "kept",
+        },
+        current,
+      ],
+    });
+    expect(describer.liveStarted?.("current")).toBe(Date.parse(current.data.startedAt));
+    const inspections = inspectedCompaction;
+    expect(inspections).toBeGreaterThan(0);
+    expect(describer.liveStarted?.("unstarted")).toBeUndefined();
+    expect(inspectedCompaction).toBe(inspections);
+    expect(coldReads).toBe(0);
+    expect(describer.started?.("past")).toBe(Date.parse(older.data.startedAt));
+    expect(coldReads).toBe(1);
+  });
+
   test("reads each start record once, and the branch once for all the calls described together", async () => {
     let reads = 0;
     const record = started("call-1", "2026-12-29T05:01:02.345Z");
