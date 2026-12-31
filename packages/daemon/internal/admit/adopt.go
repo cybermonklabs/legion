@@ -48,6 +48,7 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 		for _, parent := range parents {
 			recorded[parent.Key] = parent
 		}
+		a.unadopted = nil
 		var candidates []adoption
 		for _, issue := range queued {
 			parent, ok := recorded[*issue.Parent]
@@ -61,11 +62,12 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 			if _, ok := live[target.Key]; !ok {
 				continue
 			}
-			locked, err := lockIssueForAdmission(ctx, tx, issue)
+			locked, err := a.store.LockCurrentIssue(ctx, tx, issue)
 			if err != nil {
 				return passRead{}, err
 			}
 			if !locked {
+				a.unadopted = append(a.unadopted, issue.Key)
 				continue
 			}
 			refusal, err := a.engine.AdoptionRefusal(ctx, tx, issue, target.Key)
@@ -87,6 +89,7 @@ func (a *operation) adoptQueuedRoots(ctx context.Context, tx pgx.Tx, respectHold
 			adopted = true
 		}
 		if !adopted {
+			a.keepUnadopted(ctx, a.unadopted)
 			return read, nil
 		}
 		take = a.readPass
