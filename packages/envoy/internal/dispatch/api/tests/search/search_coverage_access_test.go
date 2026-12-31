@@ -153,7 +153,7 @@ func (change *accessChangeBeforeTheSnapshot) TraceQueryStart(ctx context.Context
 	case data.SQL == coverageEarlyCheck:
 		change.checked = true
 	case change.checked && change.project != "" && coverageSnapshotBegin.MatchString(data.SQL):
-		_, change.err = change.database.Pool.Exec(context.WithoutCancel(ctx),
+		_, change.err = change.database.Pool.Exec(context.Background(),
 			`insert into projects (key, name, default_assignee, visibility) values ($1, $1, 'alice', 'public')`, change.project)
 		change.made, change.project = change.project, ""
 	}
