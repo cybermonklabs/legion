@@ -7,7 +7,7 @@ import (
 
 // TestTheCallLineNamesTheKindOfARefusalOfNoRate: a call GitHub refuses for something other than a
 // rate limit, a 401 or a 403 of one of its non-rate messages (a missing permission, SAML
-// enforcement, an IP allow list, a suspended installation), names that refusal's kind as
+// enforcement, a suspended installation), names that refusal's kind as
 // non_rate_refusal on its call line, beside its upstream_status and its credential, and names no
 // class and no inspection_gap, whatever its headers say. A 403 whose top-level message is a
 // non-rate one and whose errors array names a limit is a rate refusal of that class, as on main
@@ -35,9 +35,6 @@ func TestTheCallLineNamesTheKindOfARefusalOfNoRate(t *testing.T) {
 			`{"message":"Resource not accessible by integration","errors":[{"message":"You have exceeded a secondary rate limit"}]}`, "", "secondary"},
 		{"a SAML enforcement 403", http.StatusForbidden, http.Header{},
 			`{"message":"Resource protected by organization SAML enforcement. You must grant your Personal Access Token access to this organization."}`, "saml_enforcement", ""},
-		{"an IP allow list 403", http.StatusForbidden, http.Header{},
-			"{\"message\":\"Although you appear to have the correct authorization credentials, the `acme` organization has an IP allow list enabled, and your IP address is not permitted to access this resource.\"}",
-			"ip_allow_list", ""},
 		{"a 401", http.StatusUnauthorized, http.Header{}, `{"message":"Bad credentials","documentation_url":"https://docs.github.com/rest"}`, "unauthorized", ""},
 		{"a 403 naming the secondary limit", http.StatusForbidden, http.Header{}, `{"message":"You have exceeded a secondary rate limit."}`, "", "secondary"},
 		{"a 404", http.StatusNotFound, http.Header{}, `{"message":"Not Found"}`, "", ""},

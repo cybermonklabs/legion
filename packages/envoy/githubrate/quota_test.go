@@ -74,8 +74,8 @@ func TestGitHubQuotaConcurrentResetWindows(t *testing.T) {
 // answers, read each by the refusal rule, as ReadAnswer reads the same answer: Kind is the rule's
 // class, NonRate the rule's kind of a refusal of no rate, and inspected whether the body the rule
 // needed was read whole. So "API rate limit exceeded" with no rate header is primary, not
-// secondary; a documented non-rate 403 (a permission, SAML enforcement, an IP allow list, a
-// suspended installation) is no rate refusal and names its kind, whatever its headers name, unless
+// secondary; a documented non-rate 403 (a permission, SAML enforcement, a suspended installation)
+// is no rate refusal and names its kind, whatever its headers name, unless
 // its body carries rate evidence, which wins (POLL 64d65476); a 401 is no rate refusal and names
 // unauthorized; a body the rule cannot read whole is the rule's gap, unclassified where the
 // headers name no limit; and a query's 200 is read by its errors and its headers. The relay writes
@@ -129,9 +129,6 @@ func TestTheOldRelaysObserverReadsByTheRefusalRule(t *testing.T) {
 			`{"message":`, SecondaryLimit, "", false},
 		{"a SAML enforcement 403", false, http.StatusForbidden, remaining,
 			`{"message":"Resource protected by organization SAML enforcement. You must grant your Personal Access Token access to this organization."}`, NoLimit, NonRateSAMLEnforcement, true},
-		{"an IP allow list 403", false, http.StatusForbidden, remaining,
-			`{"message":"Although you appear to have the correct authorization credentials, the acme organization has an IP allow list enabled, and your IP address is not permitted to access this resource."}`,
-			NoLimit, NonRateIPAllowList, true},
 		{"a suspended installation's 403", false, http.StatusForbidden, remaining, `{"message":"This installation has been suspended"}`, NoLimit, NonRateSuspendedInstallation, true},
 		// POLL 64d65476: the limit its errors name wins over its top-level permission message.
 		{"a permission's 403 whose errors name the secondary limit, with Retry-After 60", false, http.StatusForbidden, retryAfter("60"),
@@ -413,9 +410,6 @@ func TestANonRateRefusalWritesARecordOfItsKind(t *testing.T) {
 		{"an admin-rights 403", http.StatusForbidden, answered(), `{"message":"Must have admin rights to Repository."}`, false, "permission", []string{nonRate}},
 		{"a SAML enforcement 403", http.StatusForbidden, answered(),
 			`{"message":"Resource protected by organization SAML enforcement. You must grant your Personal Access Token access to this organization."}`, false, "saml_enforcement", []string{nonRate}},
-		{"an IP allow list 403", http.StatusForbidden, answered(),
-			"{\"message\":\"Although you appear to have the correct authorization credentials, the `o` organization has an IP allow list enabled, and your IP address is not permitted to access this resource.\"}",
-			false, "ip_allow_list", []string{nonRate}},
 		{"a 401 of bad credentials", http.StatusUnauthorized, answered(), `{"message":"Bad credentials","documentation_url":"https://docs.github.com/rest"}`, false, "unauthorized", []string{nonRate}},
 		{"a 401 whose body was cut off", http.StatusUnauthorized, answered(), `{"message":"Bad cre`, true, "unauthorized", []string{nonRate}},
 		{"a permission's 403 whose errors name the installation's limit", http.StatusForbidden, answered(),

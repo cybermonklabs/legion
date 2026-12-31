@@ -937,8 +937,7 @@ Each GitHub answer that refuses a call is read by the shared refusal rule (githu
 the broker's lines follow ([Health and logs](/legion/broker/operate/#health-and-logs)). A rate
 refusal writes a `github_quota_refusal` line. A `401`, and a `403` whose top-level message is one
 of GitHub's non-rate messages ("Resource not accessible by integration" or "by personal access
-token", "Must have admin rights", "Resource protected by organization SAML enforcement", an IP
-allow list's "Although you appear to have the correct authorization credentials", "This
+token", "Must have admin rights", "Resource protected by organization SAML enforcement", "This
 installation has been suspended") and whose body holds no rate evidence, write a
 `github_quota_non_rate_refusal` line of its `kind`. Neither holds request or response contents.
 Both name `status`, the HTTP status GitHub answered with (a GraphQL refusal's is `200`), as an

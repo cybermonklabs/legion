@@ -20,9 +20,6 @@ const (
 	// NonRateSAMLEnforcement is a 403 of an organization's SAML enforcement: "Resource protected by
 	// organization SAML enforcement".
 	NonRateSAMLEnforcement = "saml_enforcement"
-	// NonRateIPAllowList is a 403 of an organization's IP allow list: "Although you appear to have
-	// the correct authorization credentials".
-	NonRateIPAllowList = "ip_allow_list"
 	// NonRateSuspendedInstallation is a 403 of a suspended installation: "This installation has
 	// been suspended".
 	NonRateSuspendedInstallation = "suspended_installation"
@@ -35,13 +32,12 @@ var (
 	// nonRateMessages are the messages of GitHub's 403s that refuse access, not a rate, each with
 	// its kind: a token without the permission
 	// (docs.github.com/rest/using-the-rest-api/troubleshooting-the-rest-api#resource-not-accessible),
-	// an organization's SAML enforcement, an organization's IP allow list and a suspended installation.
+	// an organization's SAML enforcement and a suspended installation.
 	nonRateMessages = [...]struct{ prefix, kind string }{
 		{"Resource not accessible by integration", NonRatePermission},
 		{"Resource not accessible by personal access token", NonRatePermission},
 		{"Must have admin rights", NonRatePermission},
 		{"Resource protected by organization SAML enforcement", NonRateSAMLEnforcement},
-		{"Although you appear to have the correct authorization credentials", NonRateIPAllowList},
 		{"This installation has been suspended", NonRateSuspendedInstallation},
 	}
 )
@@ -321,8 +317,8 @@ type AnswerReading struct {
 // ReadAnswer reads GitHub's answer to one call by the refusal rule as its body passes, unchanged,
 // to whoever reads the body it returns. The rule: GitHub's documented non-rate exclusion comes
 // first, so a 403 whose body's top-level message (its message, not an error of its errors array) is
-// one of GitHub's non-rate messages (nonRateMessages: a missing permission, SAML enforcement, an IP
-// allow list, a suspended installation) is no rate refusal, whatever its headers name, unless its
+// one of GitHub's non-rate messages (nonRateMessages: a missing permission, SAML enforcement, a
+// suspended installation) is no rate refusal, whatever its headers name, unless its
 // body carries rate evidence: a documented rate message, the top-level one or an error's, or an
 // error typed RATE_LIMITED, which wins. Else a 429 and a 403 are always a refusal; a GraphQL
 // query's 200 (graphQL) is one when the errors of its body name a rate limit, by type RATE_LIMITED

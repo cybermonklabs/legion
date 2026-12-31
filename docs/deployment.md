@@ -578,7 +578,7 @@ The relay reads each answer by the refusal rule that Dispatch, the broker and th
 a 403 of one of GitHub's non-rate messages such as an ordinary permission denial, is not a
 rate-limit refusal. For it the relay writes `msg: "github_quota_non_rate_refusal"` with
 `source: "response"`, `resource`, `status`, `observed_timestamp_seconds`, its `kind`
-(`unauthorized`, `permission`, `saml_enforcement`, `ip_allow_list` or `suspended_installation`)
+(`unauthorized`, `permission`, `saml_enforcement` or `suspended_installation`)
 and GitHub's request ID as `request_id`, beside any `legion_gh_quota_response` of its budget.
 A served reply does not count as a refusal even when GitHub sends
 `Retry-After` or reports no remaining points. The relay checks the response as it is read,

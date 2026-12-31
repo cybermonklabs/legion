@@ -495,7 +495,7 @@ func TestEachGitHubCallOfTheBrokerLogsItsRateRefusalUnderItsBudget(t *testing.T)
 
 // TestEachNonRateRefusalOfTheBrokerWritesARecordOfItsKind: GitHub refuses a call the broker makes
 // for something other than a rate limit: a token request for an installation it suspended, one
-// whose App lacks the permission, one an organization's SAML enforcement or IP allow list refuses,
+// whose App lacks the permission, one an organization's SAML enforcement refuses,
 // an installations listing whose App JSON Web Token it does not take (401), and a scope token's
 // check whose token it no longer takes (401, which TokenLive answers false). Each writes one
 // github_quota_non_rate_refusal line naming its kind, status, budget, App and GitHub's request id,
@@ -530,9 +530,6 @@ func TestEachNonRateRefusalOfTheBrokerWritesARecordOfItsKind(t *testing.T) {
 		{"a token request SAML enforcement refuses", []reply{installed, refused(http.StatusForbidden,
 			`{"message":"Resource protected by organization SAML enforcement. You must grant your OAuth token access to this organization."}`)},
 			mint, "app-1", "1", http.StatusForbidden, "saml_enforcement"},
-		{"a token request an IP allow list refuses", []reply{installed, refused(http.StatusForbidden,
-			"{\"message\":\"Although you appear to have the correct authorization credentials, the `acme` organization has an IP allow list enabled, and your IP address is not permitted to access this resource.\"}")},
-			mint, "app-1", "1", http.StatusForbidden, "ip_allow_list"},
 		{"an installations listing whose App JSON Web Token GitHub does not take", []reply{refused(http.StatusUnauthorized,
 			`{"message":"A JSON web token could not be decoded","documentation_url":"https://docs.github.com/rest"}`)}, mint, "app-1", "1", http.StatusUnauthorized, "unauthorized"},
 		{"a scope token's check whose token GitHub no longer takes", []reply{refused(http.StatusUnauthorized, `{"message":"Bad credentials","documentation_url":"https://docs.github.com/rest"}`)},
