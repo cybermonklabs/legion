@@ -12,6 +12,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - On a pull request, the required `ci` job runs the changed modules' vet checks and each changed Bazel package's small, non-manual tests.
   The comparison base's `.github/scripts/ci-required.py` selects those tests and prints each label it omits because that test fails on `main`.
+  For a change in `packages/contracts`, `packages/envoy-client` or `packages/pi-shared`, which both Oh My Pi plugins bundle, it selects each plugin's `bun_test_schemas_at_import` too.
   It also selects the write-fence and publish-order models and their replay tests for changes to their implementation, model or configuration.
   A change to a Markdown file directly under `.dispatch/architecture` selects `//packages/envoy/internal/dispatch/architecture/notes:notes_front_matter_test`, which checks that the notes contain only front matter.
   For a change to a package under `packages/envoy`, where the broker's Go source lives, it also selects `//docs/site:broker_reference_test` and `//docs/site:broker_refusals_test`, which run the broker reference generator, `packages/envoy/cmd/cipher-refgen`, on that source.
@@ -73,11 +74,13 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   For a push to `main`, the `select` job of `main-cache.yaml` compares the new tip with the latest successful run of that workflow in its first-parent history that has the inventory inputs.
   If none is found, it checks the inventory against the previous tip and selects all targets.
   `.github/scripts/main-cache-parts.py` divides the selection by directory.
-  Dispatch telemetry, the listener, the listener's controls (`control_*`) and `event-jobs` each run in a job of their own, apart from the server and the other command tests.
+  The listener and its controls (`control_*`) run in separate jobs, apart from the server and the other command tests.
+  Dispatch telemetry shares a job with `claude-envoy`.
   Envoy load tests run with the scenarios that build the listener and Dispatch binaries.
   The Dispatch API and store packages share a job apart from the other Dispatch packages.
-  The selector expands `//packages/dispatch:e2e_all` before dividing its tests so the web job does not repeat the layout tests.
+  The selector expands `//packages/dispatch:e2e_all` before dividing its tests so the web job does not repeat tests assigned to other jobs.
   The Dispatch layout suite and its shards run with `design`, `envoy-client` and `proof-editor`, apart from the other Dispatch web tests.
+  The Dispatch multiprocess suites, their tests and their helpers share a job with `event-jobs`.
   The agent-session tests and `//scripts:e2e_control_runs` run together so Bazel can reuse their validation results.
   The shards of the daemon test run in the jobs `runner-bound-1` to `runner-bound-K`, which test every size of test; the other jobs run only small tests.
   One `main-cache` job builds and tests each nonempty part.
