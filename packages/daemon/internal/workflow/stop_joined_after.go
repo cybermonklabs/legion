@@ -45,8 +45,6 @@ func stopLeavesJoined(ctx context.Context, named string, issues []record.Issue) 
 	return slices.DeleteFunc(slices.Clone(issues), func(issue record.Issue) bool { return joined.keys[issue.Key] })
 }
 
-// stopWalked reports whether the issue worker walked the named issue's subtree for the stop
-// and whether the worker read a label removal for that walk.
 func stopWalked(ctx context.Context, named string) (walked, removedLabel bool) {
 	if joined, ok := ctx.Value(stopJoinedAfterKey{}).(stopJoinedAfter); ok && joined.issue == named {
 		return true, joined.removedLabel
