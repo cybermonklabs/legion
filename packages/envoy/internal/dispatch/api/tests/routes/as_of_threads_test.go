@@ -884,12 +884,21 @@ const deliveredPosts = apitest.DeliveredPosts
 // its key whether or not the statement holds it to that.
 func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testing.T) {
 	t.Parallel()
+	began := time.Now()
+	var phases []string
+	step := time.Now()
+	mark := func(what string) {
+		phases = append(phases, fmt.Sprintf("%s %.3fs", what, time.Since(step).Seconds()))
+		step = time.Now()
+	}
 	recorder := &testserver.EventReads{}
 	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: recorder, Clock: clock.Real()})
+	mark("server")
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{"key": "ASOL", "name": "A long log"}, "alice")
 	world := &testserver.AsOfThreadWorld{Handler: handler, Served: served}
 	world.Issue = apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "The issue read"}).Key
 	other := apitest.AsOfIssue(t, handler, map[string]any{"project": "ASOL", "title": "Another issue"}).Key
+	mark("project and issues")
 	exec := func(statement string, args ...any) {
 		t.Helper()
 		if _, err := database.Pool.Exec(t.Context(), statement, args...); err != nil {
@@ -899,12 +908,39 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	now := apitest.DatabaseClock(t, database)
 	exec(deliveredPosts, other, 700, now.Add(-sessionanswers.Window-2*time.Hour), apitest.AsOfListenerSession, false)
 	exec(deliveredPosts, world.Issue, 40, now.Add(-time.Minute), apitest.AsOfListenerSession, false)
+	mark("seed 740 posts")
 	world.Settle(t)
+	mark("settle")
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
+	mark("cut")
+	explained := false
+	explainTriggers := func(what, statement string, args ...any) {
+		t.Helper()
+		rows, err := database.Pool.Query(t.Context(), "explain (analyze) "+statement, args...)
+		if err != nil {
+			t.Fatalf("explain %s: %v", what, err)
+		}
+		var triggers []string
+		for rows.Next() {
+			var line string
+			if err := rows.Scan(&line); err != nil {
+				t.Fatalf("explain %s: %v", what, err)
+			}
+			if strings.Contains(line, "Trigger ") || strings.Contains(line, "Execution Time") {
+				triggers = append(triggers, strings.TrimSpace(line))
+			}
+		}
+		if err := rows.Err(); err != nil {
+			t.Fatalf("explain %s: %v", what, err)
+		}
+		t.Logf("TIMING TRIGGERS %s:\n%s", what, strings.Join(triggers, "\n"))
+	}
 	targets := []string{apitest.CommentListOf(world.Issue), "/api/v1/agents/" + apitest.AsOfListenerSession + "/answers"}
 	read := func(target string) apitest.RowsRead {
 		t.Helper()
+		step = time.Now()
+		defer mark("read " + target)
 		took := recorder.ReadAtTheCut(t, handler, database, target, cut, "events", "comment_deliveries", "message_deliveries")
 		if strings.Count(took.Answer, "A mention.") != 40 {
 			t.Fatalf("GET %s as of the cut lists other than the 40 mentions: %s", target, apitest.AbbreviateAnswer([]byte(took.Answer)))
@@ -914,19 +950,33 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	const added = 1000
 	lengthen := func() {
 		t.Helper()
+		step = time.Now()
 		for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
-			exec(`insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+			events := `insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
 				select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
 					jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
-				from generate_series(1, $2::int) g`, world.Issue, added, from)
+				from generate_series(1, $2::int) g`
+			if !explained {
+				explainTriggers("1000 events", events, world.Issue, added, from)
+				mark("lengthen 1000 events (explain analyze)")
+				explainTriggers("1000 posts", deliveredPosts, other, added, from, "another-agent", true)
+				mark("lengthen 1000 posts (explain analyze)")
+				explained = true
+				continue
+			}
+			exec(events, world.Issue, added, from)
+			mark("lengthen 1000 events")
 			exec(deliveredPosts, other, added, from, "another-agent", true)
+			mark("lengthen 1000 posts")
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
 			t.Fatal(err)
 		}
+		mark("lengthen vacuum (analyze)")
 	}
 	lengthen()
 	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
+	t.Logf("TIMING the test took %.3fs: %s", time.Since(began).Seconds(), strings.Join(phases, ", "))
 }
 
 const askedQuestions = apitest.AskedQuestions
