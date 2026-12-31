@@ -84,6 +84,12 @@ type resultRequest struct {
 	waitedForIndex bool
 }
 
+// namesVersion is whether the caller named a version of the check. While the index of the check's document is owed,
+// the server names the newest one itself.
+func (r *resultRequest) namesVersion() bool {
+	return r.check.Pin != 0 && r.check.pinned == r.input.Check
+}
+
 func (s *Server) recordCheckResult(w http.ResponseWriter, r *http.Request) {
 	var input core.CheckResultInput
 	if err := core.DecodeJSON(r, &input); err != nil {
@@ -216,7 +222,7 @@ func (s *Server) dryRunCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 }
 
 func (s *Server) refreshResultPreview(ctx context.Context, request *resultRequest) error {
-	if request.check.Pin != 0 {
+	if request.namesVersion() {
 		resolution, err := s.refreshResultPin(ctx, request, true)
 		request.check.checkResolution = resolution
 		return err
@@ -465,7 +471,14 @@ func (s *Server) refreshResultPin(ctx context.Context, request *resultRequest, p
 			(prior.ApprovedDocumentVersion != 0 || latest == prior.pinnedDocumentVersion) {
 			return prior, nil
 		}
-		resolution, err := s.resolveCheckPin(ctx, pool, request.check.CheckBlockRef, indexed, latest, request.check.Pin, request.check.pinned)
+		resolution, err := s.resolveNamedCheckPin(ctx, pool, request.check.CheckBlockRef, indexed, latest, request.check.Pin, request.check.pinned)
+		var refusal *apicode.Refused
+		if !request.namesVersion() && errors.As(err, &refusal) && refusal.Code == apicode.UnknownCheck {
+			contended := core.Errorf(apicode.CheckContended,
+				"check %s changed while this request waited to lock its issues, so nothing was recorded: read the check and retry", request.check.BlockID)
+			contended.RetryAfter = checkContendedRetryAfter
+			return checkResolution{}, contended
+		}
 		if err != nil || !preview {
 			return resolution, err
 		}
