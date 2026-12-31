@@ -226,11 +226,11 @@ func (q *turnQueue) learn(t *turn, lock turnLock, mode turnMode, ask turnAsk) {
 func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, reached int) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	ask := turnAsk{rank: reached + 1, several: len(locks) > 1}
-	if locks[0].ofOwner() {
-		ask = turnAsk{rank: turnRanks[locks[0].owner.Kind], several: true}
+	ask := turnAsk{rank: reached + 1, several: len(locks) > 1 || locks[0].ofOwner() || locks[0].ofTree()}
+	if rank := locks[0].rank(); rank != 0 {
+		ask.rank = rank
 		for _, lock := range locks[1:] {
-			ask.rank = min(ask.rank, turnRanks[lock.owner.Kind])
+			ask.rank = min(ask.rank, lock.rank())
 		}
 	}
 	clear(t.busy)

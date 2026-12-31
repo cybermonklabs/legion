@@ -38,7 +38,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
 		Replay: core.ReplayRecovered(s, (&server{Server: s}).replayIssueState),
 		Refusals: core.DocumentRefusals(
-			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, parentLoopRefusal,
+			core.UndeclaredKeyRefusal, core.OwnerBusyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal, parentLoopRefusal,
 			core.IssueStatusInvalidRefusal, parentStatusConflictRefusal, graphMovedRefusal,
 			core.MessageInvalidRefusal, core.MessageInputRefusal, core.ValuePastBoundRefusal, core.BodyDecisionBlockRefusal,
 			apicode.Refusal{Condition: apicode.StatusChangeOptionsInvalid, Code: apicode.StatusChangeInput},

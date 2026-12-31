@@ -30,7 +30,6 @@ The graph counts that take as its row's at either end of an edge (`NewGraph`), s
 A key that its transaction made is no proof that no other transaction waits for the same lock: an issue's key can be guessed, and two keys can hash to one value.
 
 A try never waits, so it adds no edge into what it took.
-So a move between equal neighbours, which tries the `issue-rank` key of each of its projects after its owner locks (`boardrank.TryRankKeys`), adds no edge from an owner lock into `issue-rank`, and `issue-rank` keeps its place in the order.
 A class that a try took orders the takes after it, as any held class does.
 
 The recorder sees the holds of one connection.
@@ -40,11 +39,13 @@ One cycle is known and listed in `KnownCycles`:
 
 - a create takes `owner-lock/project`, then `issue-rank`;
 
-- a board PATCH that moves an issue takes `issue-rank`, then `owner-lock/issue`;
+- a board PATCH that moves an issue takes `issue-rank`, then `owner-lock/issue`, in the build before this one only;
 
 - an `/api/v1` read mark takes `owner-lock/issue`, then `owner-lock/project`.
 
 One project and one issue of it meet all three writes, so the cycle can deadlock.
+Only the build before this one still makes the PATCH's edge, which matters while both builds run.
+A create and a PATCH of this build take `issue-rank` after their last owner lock and only try it (`OnlyTried` of `store.AdvisoryLock`): they do not wait for it while they hold an owner lock, and do not hold it while they wait for one.
 The change that `KnownCycles` names in `RemovedBy` removes the cycle at the board PATCH.
 `Order` and the checks take out that write's edge, `issue-rank` to `owner-lock/issue`.
 
@@ -55,7 +56,7 @@ Most writers take their row locks and row writes, the owner row's among them, on
 
 A row that no recorded edge names stands where the code of its writers takes it; the comment of `Order` explains where several such rows stand.
 
-`going-plan-writes` comes before the deploy, dependency, rank and owner locks.
+`going-plan-writes` comes before the deploy, dependency, owner and rank locks.
 A reversal takes it through `goingRouteMutation.prepareIssueWrite`, before the canonical route takes those locks, and keeps its reversal receipt in that transaction.
 An approved call takes it first in a separate guard transaction (`serializeGoingWrites`), which stays open while the canonical route writes on another connection.
 The recorder, which sees one connection's holds, can see the reversal's order but not the approved call's holds across those connections.
@@ -77,7 +78,7 @@ A write of the wait graph takes the deployment's lock once and keeps it to its c
 A round that finds a tree it does not hold gives its tree locks back at its savepoint, so no write waits for a tree of a later round while it holds one of an earlier round.
 
 `issue-rank` comes before `document-room` and `spec-terms`.
-A PATCH that moves an issue's rank takes `issue-rank` first (`writeIssue`), then the rooms of the issue's documents when it closes an issue with an open ask, and `spec-terms` when it also moves the issue under a spec root.
+A PATCH that moves an issue's rank takes `issue-rank` after its last owner lock (`openIssueWrite`), then the rooms of the issue's documents when it closes an issue with an open ask, and `spec-terms` when it also moves the issue under a spec root.
 
 `document-room` comes before `spec-terms`.
 A version write takes its document's room, and takes its spec root's `spec-terms` only when it carries an approval under that root, as a settlement that carries an approval does.
