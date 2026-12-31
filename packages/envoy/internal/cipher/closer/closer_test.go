@@ -426,6 +426,7 @@ func TestAnAnswerThatComesLateCutsAndFinishesNothing(t *testing.T) {
 
 	d.releaseAll()
 	testwait.Eventually(t, "a late answer to cut the session", session.IsClosed)
+	testwait.Eventually(t, "the server to say so", func() bool { return len(s.seen.all()) > 0 })
 	report = s.look(t, Row{Label: endedPath, Age: past + 2*time.Second}, nil, [2]int{3, 0})
 	require.Equal(t, []State{Finished}, report.States)
 	require.Len(t, s.seen.all(), 1, "one connection was cut more than once")
