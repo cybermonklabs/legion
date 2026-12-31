@@ -4306,6 +4306,7 @@ function installSessionAdoption(
     closeRelay,
     followedTopics,
     inboundOutage,
+    ledger,
   } = scope
   const adoptHandoff = async (): Promise<string | undefined> => {
     if (handoffFile === undefined) return undefined
@@ -4341,6 +4342,7 @@ function installSessionAdoption(
     }
     const leaving = vars.recorded
     const leavingState = vars.stateWriter
+    if (options.hostRecords === undefined) ledger.leave()
     if (!isFork) userTopics.clear()
     vars.isForkUnsaved = isFork
     followedTopics.unfollow([])
@@ -4961,6 +4963,7 @@ export async function startChannelSession<Host extends object = never, Mod = nev
       if (shutdownStarted) return
       shutdownStarted = true
       turnStopLifetime?.abort()
+      if (options.hostRecords === undefined) ledger.leave()
       endTraffic()
       const answersBy = Date.now() + STOP_ANSWERS_WAIT_MS
       const settleBy = Date.now() + shutdownSettleMs

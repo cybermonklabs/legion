@@ -181,6 +181,33 @@ describe("the frames a session was shown", () => {
     ]);
   });
 
+  test("recorded while an earlier write runs are written as the host leaves the session", async () => {
+    const writing = Promise.withResolvers<void>();
+    const landing = Promise.withResolvers<void>();
+    host.writeWith = () => {
+      host.writeWith = () => undefined;
+      writing.resolve();
+      return landing.promise;
+    };
+
+    const earlier = ledger.recordDelivered({ event_id: "evt-first" });
+    await settled("first delivery-ledger write to start", writing.promise);
+    const queued = ledger.recordDelivered({ event_id: "evt-second" });
+    ledger.leave();
+    host.session = "ses-other";
+    landing.resolve();
+    await Promise.all([earlier, queued]);
+
+    expect(host.writes.map((write) => write.delivered.map((entry) => entry.event_id))).toEqual([
+      ["evt-first"],
+      ["evt-second"],
+    ]);
+    expect(host.writes[1]?.snapshot().ledger.map((entry) => entry.event_id)).toEqual([
+      "evt-first",
+      "evt-second",
+    ]);
+  });
+
   test("whose write the host refuses answers false, and the next write carries the record", async () => {
     host.writeWith = () => {
       host.writeWith = () => undefined;

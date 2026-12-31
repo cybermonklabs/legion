@@ -116,6 +116,7 @@ export interface DeliveryLedger {
   recordDeliveredFor(sessionID: string, frame: DedupeIdentity): Promise<boolean>;
   liveFailed(sessionID: string, envelope: FailureNoticeEnvelope, error: unknown): Promise<boolean>;
   restore(snapshot: LedgerSnapshot): void;
+  leave(): void;
 }
 
 interface Ledger {
@@ -188,29 +189,30 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
     if (entry !== undefined) unwritten.push(entry);
   };
 
+  const save = async (): Promise<boolean> => {
+    const json = stateJSON();
+    const delivered = unwritten;
+    if (json === writtenState && delivered.length === 0) return true;
+    unwritten = [];
+    const state = json === writtenState ? undefined : (JSON.parse(json) as LedgerState);
+    try {
+      const saved = await host.write({
+        delivered,
+        state,
+        snapshot: () => ({ state: JSON.parse(json) as LedgerState, ledger: ledger.list() }),
+      });
+      if (saved !== undefined) writtenState = JSON.stringify(saved);
+      else if (state !== undefined) writtenState = json;
+      return true;
+    } catch (error) {
+      unwritten = [...delivered, ...unwritten];
+      log("delivery ledger: could not persist the state; the next write carries it", error);
+      return false;
+    }
+  };
+
   const flush = (alive: () => boolean): Promise<boolean> => {
-    const written = writes.then(async (): Promise<boolean> => {
-      if (!alive()) return false;
-      const json = stateJSON();
-      const delivered = unwritten;
-      if (json === writtenState && delivered.length === 0) return true;
-      unwritten = [];
-      const state = json === writtenState ? undefined : (JSON.parse(json) as LedgerState);
-      try {
-        const saved = await host.write({
-          delivered,
-          state,
-          snapshot: () => ({ state: JSON.parse(json) as LedgerState, ledger: ledger.list() }),
-        });
-        if (saved !== undefined) writtenState = JSON.stringify(saved);
-        else if (state !== undefined) writtenState = json;
-        return true;
-      } catch (error) {
-        unwritten = [...delivered, ...unwritten];
-        log("delivery ledger: could not persist the state; the next write carries it", error);
-        return false;
-      }
-    });
+    const written = writes.then(() => (alive() ? save() : false));
     writes = written.then(() => undefined);
     return written;
   };
@@ -310,6 +312,9 @@ export function createDeliveryLedger(options: DeliveryLedgerOptions): DeliveryLe
       unreleasedShortKeys = new Set(snapshot.state?.unreleasedShortKeys);
       writtenState = snapshot.state === undefined ? undefined : stateJSON();
       unwritten = [];
+    },
+    leave() {
+      if (writeSession() !== undefined) void save();
     },
   };
 }

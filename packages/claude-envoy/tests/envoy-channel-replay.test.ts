@@ -8,6 +8,7 @@ import {
   type Interest,
   type SubscribeResult,
 } from "@legion/envoy-client/transport"
+import { turn } from "@legion/test-fixtures/fake-clock"
 import { settled } from "@legion/test-fixtures/wait"
 import type { ModCallArguments } from "../hooks/mod-protocol"
 import { createClaudeHostRecords } from "../src/claude-host-records"
@@ -975,19 +976,34 @@ it("a /clear handoff to a new session id starts a fresh delivery state in a file
   }
 })
 
-interface LeftWhileSaving {
+type PeerMessage = ReturnType<typeof peerMessage>
+
+interface SavingSession {
   readonly session: ChannelSession
   readonly nats: FakeNats
   readonly calls: readonly string[]
   readonly shown: readonly Shown[]
-  readonly before: string
+  readonly before: PeerMessage
   readonly release: () => void
-  readonly openAgain: () => Promise<void>
+  readonly goTo: (sessionId: string) => Promise<void>
+  readonly openInNewProcess: (connection: FakeNats) => Promise<ChannelSession>
   readonly fileTurns: () => Promise<void>
   readonly recorded: () => Promise<readonly (string | undefined)[]>
 }
 
-async function leftWhileItSaves(run: (rig: LeftWhileSaving) => Promise<void>): Promise<void> {
+function relayToOld(nats: FakeNats, message: PeerMessage, seq: number, delivered = 1): string {
+  const reply = `_INBOX.${message.eventId}-${delivered}`
+  nats.emitRelay("ses_old", {
+    subject: legacyAgentSubject("ses_old"),
+    seq,
+    raw: message.raw,
+    reply,
+    delivered,
+  })
+  return reply
+}
+
+async function whileAMessageIsSaved(run: (rig: SavingSession) => Promise<void>): Promise<void> {
   const directory = scratchState()
   const file = replayStateFile(directory, "ses_old")
   const handoff = sessionHandoffFile(directory, 933)
@@ -1009,42 +1025,38 @@ async function leftWhileItSaves(run: (rig: LeftWhileSaving) => Promise<void>): P
   )
   const calls: string[] = []
   const sink = channelSink()
-  const nats = new FakeNats()
-  const session = await startChannelSession(
-    optionsWithoutRecords(new SessionIdentity("ses_old", "/tmp"), directory, {
-      connection: nats,
-      notifier: sink.notifier,
-      client: recordingClient(calls),
-      heartbeatMs: 20,
-      handoffPid: 933,
-    }),
-  )
-  const goTo = async (sessionId: string): Promise<void> => {
-    await writeSessionHandoff(handoff, sessionId)
-    await waitFor(
-      async () => nats.subscriptions.has(`notifications.envoy.deliver.${sessionId}`),
-      `the relay subscription of ${sessionId}`,
+  const start = (connection: FakeNats, handoffPid?: number): Promise<ChannelSession> =>
+    startChannelSession(
+      optionsWithoutRecords(new SessionIdentity("ses_old", "/tmp"), directory, {
+        connection,
+        notifier: sink.notifier,
+        client: recordingClient(calls),
+        heartbeatMs: 20,
+        ...(handoffPid === undefined ? {} : { handoffPid }),
+      }),
     )
-  }
+  const nats = new FakeNats()
+  const session = await start(nats, 933)
   try {
     await session.follow([ISSUE_TOPIC])
-    nats.emitRelay("ses_old", {
-      subject: legacyAgentSubject("ses_old"),
-      seq: 1,
-      raw: before.raw,
-      reply: "_INBOX.before",
-    })
+    relayToOld(nats, before, 1)
     await settled("the save that names the shown message", saving.promise)
     expect(cards(sink.shown, before.eventId)).toHaveLength(1)
-    await goTo("ses_new")
     await run({
       session,
       nats,
       calls,
       shown: sink.shown,
-      before: before.eventId,
+      before,
       release: held.resolve,
-      openAgain: () => goTo("ses_old"),
+      async goTo(sessionId) {
+        await writeSessionHandoff(handoff, sessionId)
+        await waitFor(
+          async () => nats.subscriptions.has(`notifications.envoy.deliver.${sessionId}`),
+          `the relay subscription of ${sessionId}`,
+        )
+      },
+      openInNewProcess: (connection) => start(connection),
       async fileTurns() {
         for (let turns = 0; turns < 200; turns += 1) await readFile(handoff)
       },
@@ -1058,33 +1070,59 @@ async function leftWhileItSaves(run: (rig: LeftWhileSaving) => Promise<void>): P
 }
 
 it("a stop ends only once the last save of a session that a /clear left has landed", async () => {
-  await leftWhileItSaves(async ({ session, calls, before, release, fileTurns, recorded }) => {
+  await whileAMessageIsSaved(async (rig) => {
+    const { session, calls, before, release, goTo, fileTurns, recorded } = rig
+    await goTo("ses_new")
     const atEnd = session.shutdown().then(recorded)
     await waitFor(async () => calls.includes("unregister ses_new"), "the stop's deregistration")
     await fileTurns()
     release()
-    expect(await atEnd).toEqual([before])
+    expect(await atEnd).toEqual([before.eventId])
   })
 })
 
 it("a session that is opened again while its last save still runs keeps what that save holds beside what it is shown next", async () => {
-  await leftWhileItSaves(async (rig) => {
-    const { session, nats, shown, before, release, openAgain, recorded } = rig
-    await openAgain()
+  await whileAMessageIsSaved(async (rig) => {
+    const { session, nats, shown, before, release, goTo, recorded } = rig
+    await goTo("ses_new")
+    await goTo("ses_old")
     const after = peerMessage("ses_old", "after")
-    nats.emitRelay("ses_old", {
-      subject: legacyAgentSubject("ses_old"),
-      seq: 2,
-      raw: after.raw,
-      reply: "_INBOX.after",
-    })
+    const reply = relayToOld(nats, after, 2)
     await waitFor(async () => cards(shown, after.eventId).length === 1, "the next message")
     release()
-    expect(await nats.settled("_INBOX.after")).toBe("done")
+    expect(await nats.settled(reply)).toBe("done")
     await session.shutdown()
-    expect(await recorded()).toEqual([before, after.eventId])
+    expect(await recorded()).toEqual([before.eventId, after.eventId])
   })
 })
+
+for (const end of ["a /clear", "a stop"]) {
+  it(`a message shown while the one before it is saved shows once, though ${end} comes then and the session is resumed in a new process`, async () => {
+    await whileAMessageIsSaved(async (rig) => {
+      const { session, nats, shown, before, release, goTo, openInNewProcess } = rig
+      const second = peerMessage("ses_old", "second")
+      relayToOld(nats, second, 2)
+      await waitFor(async () => cards(shown, second.eventId).length === 1, "the second message")
+      await turn()
+      if (end === "a /clear") await goTo("ses_new")
+      const stopped = session.shutdown()
+      release()
+      await stopped
+
+      const resumedNats = new FakeNats()
+      const resumed = await openInNewProcess(resumedNats)
+      try {
+        for (const [index, message] of [before, second].entries()) {
+          const reply = relayToOld(resumedNats, message, index + 1, 2)
+          expect(await resumedNats.settled(reply)).toBe("done")
+        }
+        expect([before, second].map(({ eventId }) => cards(shown, eventId).length)).toEqual([1, 1])
+      } finally {
+        await resumed.shutdown()
+      }
+    })
+  })
+}
 
 it("shows the id a /clear moved to nothing of a frame whose notice was in flight", async () => {
   const directory = scratchState()
