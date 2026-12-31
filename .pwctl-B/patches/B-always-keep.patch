@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/runtime/sandbox/cleanup.go
++++ b/packages/daemon/internal/runtime/sandbox/cleanup.go
+@@ -79,6 +79,9 @@
+ 
+ func (r *Runtime) sandboxHome(ctx context.Context, issue, label string) (home, held string, err error) {
+ 	home, err = r.store.IssueSandboxHome(ctx, r.project, issue)
++	if home == "" {
++		home = issue
++	}
+ 	if err != nil || home == "" || labelValue(home) == label {
+ 		return home, "", err
+ 	}

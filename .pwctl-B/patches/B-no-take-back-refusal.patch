@@ -1,0 +1,11 @@
+--- a/packages/daemon/internal/runtime/sandbox/relaunch.go
++++ b/packages/daemon/internal/runtime/sandbox/relaunch.go
+@@ -1269,7 +1269,7 @@
+ 			if err != nil {
+ 				return nil, fmt.Errorf("sandbox %s, made for tree %s: %w", l.name, s.Labels[labelTree], err)
+ 			}
+-			if home != "" && labelValue(home) == s.Labels[labelTree] {
++			if false && home != "" && labelValue(home) == s.Labels[labelTree] {
+ 				return nil, fmt.Errorf("%w: sandbox %s stays with tree %s, which its issue is in; a launch of tree %s does not take it back",
+ 					runtime.ErrPreviousTreeInUse, l.name, s.Labels[labelTree], tree)
+ 			}

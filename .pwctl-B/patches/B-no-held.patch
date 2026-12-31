@@ -1,0 +1,12 @@
+--- a/packages/daemon/internal/runtime/sandbox/cleanup.go
++++ b/packages/daemon/internal/runtime/sandbox/cleanup.go
+@@ -92,8 +92,7 @@
+ 			return home, "", err
+ 		}
+ 	}
+-	held, err = r.store.IssueRunsElsewhere(ctx, r.project, issue, home)
+-	return home, held, err
++	return home, "", nil
+ }
+ 
+ func (r *Runtime) relabelForHome(ctx context.Context, s *sandbox, home string) error {
