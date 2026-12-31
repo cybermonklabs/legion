@@ -107,10 +107,16 @@ type stepModelsStep struct {
 }
 
 type stepModelsEvent struct {
-	token  claim.Token
-	step   int
-	report chan string
-	live   chan struct{}
+	token   claim.Token
+	step    int
+	report  chan string
+	live    chan struct{}
+	refused string
+}
+
+type stepModelsCopyRun struct {
+	command, output string
+	isError, ran    bool
 }
 
 type stepModelsStandin struct {
@@ -134,6 +140,7 @@ type stepModelsStandin struct {
 	next, step, inStep    int
 	inTurn                bool
 	identity, workingCopy string
+	copies                []stepModelsCopyRun
 	list                  []servedResponse
 	asking                int
 	running               int
@@ -248,6 +255,15 @@ func (s *stepModelsStandin) ServeHTTP(w http.ResponseWriter, req *http.Request) 
 		if place == 1 && !script.ended && s.events != nil && !s.observed(req.Context(), step, &evidence) {
 			return
 		}
+		if place == 2 {
+			s.keepCopyResult(step, turn.result)
+		}
+		if place == 4 && script.ended && turn.result != nil && turn.result.IsError && s.events != nil {
+			refused := stepModelsEvent{token: s.token, step: step, refused: blocksText(contentBlocks(turn.result.Content))}
+			if !s.tell(req.Context(), refused, &evidence) {
+				return
+			}
+		}
 		report := ""
 		if completes && s.events != nil {
 			var told bool
@@ -290,6 +306,8 @@ func (s *stepModelsStandin) tell(asked context.Context, event stepModelsEvent, e
 		kind = "report-request"
 	case event.live != nil:
 		kind = "live-request"
+	case event.refused != "":
+		kind = "report-refused"
 	}
 	s.keepRequest(evidence, "event-produced", kind)
 	select {
@@ -394,6 +412,24 @@ func (s *stepModelsStandin) workingCopyOf() string {
 	return s.workingCopy
 }
 
+func (s *stepModelsStandin) keepCopyResult(step int, result *requestBlock) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if result == nil || step < 0 || step >= len(s.copies) {
+		return
+	}
+	s.copies[step].output, s.copies[step].isError, s.copies[step].ran = blocksText(contentBlocks(result.Content)), result.IsError, true
+}
+
+func (s *stepModelsStandin) copyRunOf(step int) (stepModelsCopyRun, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if step < 0 || step >= len(s.copies) {
+		return stepModelsCopyRun{}, false
+	}
+	return s.copies[step], true
+}
+
 func stepModelsWorkingCopyIn(text string) string {
 	at := strings.Index(text, " working-copy --branch ")
 	if at < 0 {
@@ -486,6 +522,7 @@ func (s *stepModelsStandin) place(turn stepModelsTurn) (int, stepModelsStep, int
 		}
 		s.step, s.inStep, s.inTurn = s.next, 0, true
 		s.identity, s.workingCopy = stepModelsIdentityIn(turn.text), stepModelsWorkingCopyIn(turn.text)
+		s.copies = append(s.copies, stepModelsCopyRun{command: s.workingCopy})
 		s.next++
 	} else if !s.inTurn {
 		return -1, stepModelsStep{}, 0
@@ -546,6 +583,7 @@ type stepModelsTurn struct {
 	continues, side                bool
 	reports                        int
 	shape                          string
+	result                         *requestBlock
 }
 
 func readStepModelsTurn(body []byte) stepModelsTurn {
@@ -572,6 +610,9 @@ func readStepModelsTurn(body []byte) stepModelsTurn {
 	blocks := turnOf(request)
 	turn.text = blocksText(blocks)
 	turn.continues = slices.ContainsFunc(blocks, func(block requestBlock) bool { return block.Type == "tool_result" })
+	if at := slices.IndexFunc(blocks, func(block requestBlock) bool { return block.Type == "tool_result" }); at >= 0 {
+		turn.result = &blocks[at]
+	}
 	for _, block := range blocks {
 		turn.reports += strings.Count(block.Text, stepModelsSubagentReport) + strings.Count(string(block.Content), stepModelsSubagentReport)
 	}
@@ -682,7 +723,7 @@ type stepModelsIssue struct {
 	name                           string
 	key, title, spec, rank         string
 	lastSeq                        int64
-	head, workspace                string
+	base, head, workspace          string
 	number                         int
 	implementer, tester, architect claim.Token
 	printed                        string
@@ -1222,29 +1263,34 @@ func (r *stepModelsLive) initWorkspace(issue *stepModelsIssue, seed string) {
 		t.Fatalf("%s's panes work in %s, and the daemon's layout puts its working copy at %s", issue.key, issue.workspace, located.Dir)
 	}
 	r.gitRunner.Run(seed, "git", "checkout", "--quiet", "--detach", "main")
-	writeProofFile(t, filepath.Join(seed, "implementation.txt"), "The change "+issue.key+" asks for.\n")
+	writeProofFile(t, filepath.Join(seed, "issue.txt"), "The change "+issue.key+" asks for.\n")
+	r.gitRunner.Run(seed, "git", "add", "issue.txt")
+	r.gitRunner.Run(seed, "git", "commit", "--quiet", "-m", "describe "+issue.key)
+	issue.base = r.gitRunner.Run(seed, "git", "rev-parse", "HEAD")
+	writeProofFile(t, filepath.Join(seed, "implementation.txt"), "The implementation of "+issue.key+".\n")
 	r.gitRunner.Run(seed, "git", "add", "implementation.txt")
 	r.gitRunner.Run(seed, "git", "commit", "--quiet", "-m", "implement "+issue.key)
 	issue.head = r.gitRunner.Run(seed, "git", "rev-parse", "HEAD")
 	branch, own := claim.IssueBranch(issue.key), claim.TaskBranch(issue.key, stepModelsTask)
-	r.gitRunner.Run(seed, "git", "push", "--quiet", "origin", issue.head+":refs/heads/"+branch, issue.head+":refs/heads/"+own)
+	r.gitRunner.Run(seed, "git", "push", "--quiet", "origin", issue.base+":refs/heads/"+branch, issue.head+":refs/heads/"+own)
 	clone := located.Clone
-	r.gitRunner.Run(clone, "jj", "git", "fetch", "--branch", branch, "--branch", own, "-R", clone)
+	r.gitRunner.Run(clone, "jj", "git", "fetch", "--branch", branch, "-R", clone)
 	r.gitRunner.Run(clone, "jj", "bookmark", "track", branch+"@origin", "--ignore-working-copy", "-R", clone)
-	pushed := strings.TrimSpace(r.gitRunner.Out(clone, "jj", "log", "-r", stepModelsPushed(own), "--no-graph", "-T", "commit_id", "--ignore-working-copy", "-R", clone))
-	if pushed != issue.head {
-		t.Fatalf("%s@origin is %q, want the implementer's commit %s", own, pushed, issue.head)
+	held := strings.TrimSpace(r.gitRunner.Out(clone, "jj", "log", "-r", fmt.Sprintf("bookmarks(exact:%q) | remote_bookmarks(exact:%q) | present(%s)", own, own, issue.head),
+		"--no-graph", "-T", `commit_id ++ "\n"`, "--ignore-working-copy", "-R", clone))
+	if held != "" {
+		t.Fatalf("before %s's brief runs its working-copy command, the shared clone %s already holds %s or its commit %s: %q", issue.key, clone, own, issue.head, held)
 	}
 	if err := os.MkdirAll(filepath.Dir(issue.workspace), 0o700); err != nil {
 		t.Fatalf("make the parent of %s's working copy %s: %v", issue.key, issue.workspace, err)
 	}
 	r.gitRunner.Run(clone, "jj", "workspace", "add", issue.workspace, "--name", filepath.Base(issue.workspace), "-r", branch, "--sparse-patterns", "empty", "-R", clone)
 	r.gitRunner.Run(issue.workspace, "jj", "sparse", "reset", "-R", issue.workspace)
-	if stands := r.workspaceJJ(issue, "log", "-r", "@-", "--no-graph", "-T", "commit_id"); stands != issue.head {
-		t.Fatalf("%s's working copy %s stands on %q, want the implementer's commit %s", issue.key, issue.workspace, stands, issue.head)
+	if stands := r.workspaceJJ(issue, "log", "-r", "@-", "--no-graph", "-T", "commit_id"); stands != issue.base {
+		t.Fatalf("%s's working copy %s stands on %q, want %s, the commit %s holds", issue.key, issue.workspace, stands, issue.base, branch)
 	}
-	r.note("%s's working copy %s is a workspace of the shared clone %s on the implementer's commit %s, which %s and %s on origin are; %s has no copy of its own until its brief's working-copy command makes one",
-		issue.key, issue.workspace, clone, issue.head, branch, own, own)
+	r.note("%s's working copy %s is a workspace of the shared clone %s on %s, the commit %s holds; %s on origin holds the implementer's commit %s, a child of it, which the shared clone does not hold until the brief's working-copy command fetches it",
+		issue.key, issue.workspace, clone, issue.base, branch, own, issue.head)
 }
 
 func (r *stepModelsLive) workspaceJJ(issue *stepModelsIssue, args ...string) string {
@@ -1617,6 +1663,9 @@ func (r *stepModelsLive) driveTurns() {
 				close(event.live)
 				continue
 			}
+			if event.refused != "" {
+				r.fails("the step's report", "the Legion tool refused the handoff_complete of %s's step %d: %s", event.token, event.step+1, event.refused)
+			}
 			if event.report != nil {
 				r.settleIssue(issue, event.token)
 				report := r.stepReport(issue, event)
@@ -1775,7 +1824,7 @@ func (r *stepModelsLive) stepReport(issue *stepModelsIssue, event stepModelsEven
 	if event.token == issue.tester {
 		word = "test"
 	} else {
-		r.checkTaskCopy(issue)
+		r.checkTaskCopy(issue, event.step)
 	}
 	r.keepSession(event.token, held)
 	r.note("%s's step %d calls handoff_complete next, as session %s, with a %s report naming head %s",
@@ -1783,12 +1832,22 @@ func (r *stepModelsLive) stepReport(issue *stepModelsIssue, event stepModelsEven
 	return string(headBody(issue.key, word, issue.head))
 }
 
-func (r *stepModelsLive) checkTaskCopy(issue *stepModelsIssue) {
+func (r *stepModelsLive) checkTaskCopy(issue *stepModelsIssue, step int) {
 	r.t.Helper()
 	branch := claim.TaskBranch(issue.key, stepModelsTask)
 	dir, err := workspace.TaskDir(issue.workspace, branch)
 	if err != nil {
 		r.fails("the brief's working copy", "the daemon's layout names no working copy of %s: %v", branch, err)
+	}
+	run, found := r.panes[issue.implementer].copyRunOf(step)
+	switch {
+	case !found || run.command == "":
+		r.fails("the brief's working copy", "the brief of %s's implementer step %d names no working-copy command; each implementer brief must name it, retries too", issue.key, step+1)
+	case !run.ran:
+		r.fails("the brief's working copy", "%s's implementer step %d ran `%s`, and its stand-in saw no result of that shell call", issue.key, step+1, run.command)
+	case run.isError || !slices.ContainsFunc(stepModelsOutputLines(run.output), func(line string) bool { return strings.TrimSpace(line) == dir }):
+		r.fails("the brief's working copy", "%s's implementer step %d ran `%s`, which returned error %t and printed %q; want a line that is the directory %s",
+			issue.key, step+1, run.command, run.isError, run.output, dir)
 	}
 	read := func(in string, argv ...string) string {
 		command := exec.Command(argv[0], argv[1:]...)
@@ -1801,11 +1860,13 @@ func (r *stepModelsLive) checkTaskCopy(issue *stepModelsIssue) {
 	}
 	pushed := read(dir, "jj", "log", "-r", stepModelsPushed(branch), "--no-graph", "-T", "commit_id", "--ignore-working-copy")
 	stands := read(dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
-	if stands != pushed || pushed != issue.head {
-		r.fails("the brief's working copy", "%s's working copy %s stands on %s, and its %s@origin is %s; want both at %s, the commit the implementer's report names: before its report the implementer runs the working-copy command of its brief, which fetches %s and makes that copy on it",
-			issue.key, dir, stands, branch, pushed, issue.head, branch)
+	issueStands := read(issue.workspace, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id", "--ignore-working-copy")
+	if stands != pushed || pushed != issue.head || issueStands != issue.base {
+		r.fails("the brief's working copy", "%s's working copy %s stands on %s, and its %s@origin is %s; want both at %s, the commit the implementer's report names. The issue's working copy %s stands on %s; want %s. Before its report the implementer runs the working-copy command of its brief, which fetches %s and makes its own copy on it",
+			issue.key, dir, stands, branch, pushed, issue.head, issue.workspace, issueStands, issue.base, branch)
 	}
-	r.note("the working-copy command of %s's brief made its copy %s, which stands on %s, the commit %s@origin holds there", issue.key, dir, stands, branch)
+	r.note("%s's implementer step %d ran its brief's `%s`, which printed %s; that copy stands on %s, the commit %s@origin holds, and the issue's working copy stands on %s",
+		issue.key, step+1, run.command, dir, stands, branch, issueStands)
 }
 
 func stepModelsPushed(branch string) string {
@@ -1828,6 +1889,9 @@ func (r *stepModelsLive) stopTask(issue *stepModelsIssue, event stepModelsEvent)
 			stepModelsWait, event.token, state, pane.where())
 	}
 	r.keepSession(event.token, r.seen[event.token])
+	if event.token == issue.implementer {
+		r.checkTaskCopy(issue, event.step)
+	}
 	if state := r.observe(issue, event.token, "live after the step's last response"); state != "live" {
 		r.fails("the stop of the task", "before the stop, the launch of %s's current %s attempt stands %s, want live", issue.key, event.token, state)
 	}
