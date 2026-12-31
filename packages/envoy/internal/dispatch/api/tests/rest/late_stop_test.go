@@ -36,8 +36,8 @@ func TestAStopsCredentialIsAskedBeforeItAndBeforeItsRecord(t *testing.T) {
 		ended         bool
 		status        int
 		stops         int
-		records       int
-		mayHaveLanded int
+		records       int64
+		mayHaveLanded int64
 	}{
 		{name: "a step whose sign-in ended before the stop", step: true, early: true, ended: true, status: http.StatusUnauthorized},
 		{name: "a step whose sign-in ended behind a busy issue", step: true, ended: true, status: http.StatusUnauthorized, stops: 1, mayHaveLanded: 1},
@@ -94,7 +94,7 @@ func TestAStopsCredentialIsAskedBeforeItAndBeforeItsRecord(t *testing.T) {
 			}
 			for what, count := range map[string]struct {
 				statement string
-				want      int
+				want      int64
 			}{
 				"withdrawals": {`select count(*) from message_deliveries where withdrawn_at is not null`, row.records},
 				"keys whose stop may have landed": {
