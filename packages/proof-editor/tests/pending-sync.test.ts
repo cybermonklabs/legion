@@ -24,6 +24,7 @@ import {
   type RefusalOutcome,
   startPendingSync,
 } from "../src/pending-sync";
+import { createProofDoc } from "../src/proof-doc";
 import { readField } from "../src/sync-wire";
 import { failEveryTransaction } from "./failing-store";
 import { withFakeIndexedDB } from "./fake-indexeddb";
@@ -1756,7 +1757,7 @@ async function retainingPage(
   wrapStore: (store: PendingEdits) => PendingEdits = (store) => store
 ): Promise<{ doc: Y.Doc; sent: Uint8Array[]; sync: PendingSync }> {
   let sync: PendingSync | undefined;
-  const doc = new Y.Doc({ gcFilter: () => sync?.mayCollect() ?? true });
+  const doc = createProofDoc({ gcFilter: () => sync?.mayCollect() ?? true });
   Y.applyUpdate(doc, Y.encodeStateAsUpdate(server), SERVER);
   const sent: Uint8Array[] = [];
   const started = startPendingSync({

@@ -766,9 +766,21 @@ func TestARoleClaimedWhileItsProjectWasPublicHandsNothingOnceItIsPrivate(t *test
 			if !row.withheld {
 				return
 			}
-			rig.awaitWithheld(t, withheldPrivateProject, 2, "PRIV's two frames")
+			back := newRoleGiveBackOn(t, rig, payloadSession, privRole)
+			roleNotice := back.forwardOf(t, published.EventID)
+			back.requireGivenBack(t, standIn, roleNotice)
+			if len(back.frames) != 0 {
+				t.Errorf("the session received %v while PRIV's role notice was given back, want nothing", back.frames)
+			}
+			rig.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's comment")
 			after, _ := rig.storeEvent(t, infraEvent)
 			standIn.noneBefore(t, after)
+			requireStatus(t, rig.subscribe(t, token, payloadSession, infraEvent), http.StatusOK, "the session's next registration, which releases PRIV's role")
+			back.requireReleased(t, "the session's next registration")
+			back.requireKeptOnce(t, standIn, roleNotice)
+			if slices.Contains(back.frames, dispatched) {
+				t.Errorf("the session received PRIV's comment %s, want it withheld", dispatched)
+			}
 		})
 	}
 }
@@ -1076,7 +1088,15 @@ func TestThePrivateRoleFrameGateRunsAfterTheClaimRead(t *testing.T) {
 	letGo()
 	marker, _ := rig.storeEvent(t, infraEvent)
 	standIn.noneBefore(t, marker)
-	rig.awaitWithheld(t, withheldPrivateProject, 1, "the message of PRIV's role")
+	back := newRoleGiveBackOn(t, rig, privIntruder, privRole)
+	forward := back.forwardOf(t, item.EventID)
+	back.requireGivenBack(t, standIn, forward)
+	if got := rig.withheld(t, withheldPrivateProject); got > 0 {
+		t.Errorf("withheld private frames = %d, want none: the frame is given back, not dropped", got)
+	}
+	requireStatus(t, rig.subscribe(t, token, privIntruder, infraEvent), http.StatusOK, "the next registration, which releases PRIV's role")
+	back.requireReleased(t, "the next registration")
+	back.requireKeptOnce(t, standIn, forward)
 }
 
 func TestPrivateRelayUsesRegistrationFromAnotherReplica(t *testing.T) {
