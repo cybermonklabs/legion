@@ -1244,7 +1244,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	if payload.Kind == record.CloseStatusRow {
 		return r.requestVerifiedClose(ctx, row, payload)
 	}
-	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
+	issue, err := r.readIssueForStatus(ctx, row, payload.Status)
 	if err != nil {
 		return fmt.Errorf("read Dispatch issue %s before status write: %w", row.Issue, err)
 	}
@@ -1270,7 +1270,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 			}
 			refused = err
 		}
-		if issue, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
+		if issue, err = r.readIssueForStatus(ctx, row, payload.Status); err != nil {
 			return fmt.Errorf("read Dispatch issue %s after posting the reason of its status write: %w", row.Issue, err)
 		}
 	}
@@ -1419,7 +1419,7 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		if err != nil || !changed {
 			return err
 		}
-		if read, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
+		if read, err = r.readIssueForStatus(ctx, row, payload.Status); err != nil {
 			return fmt.Errorf("read Dispatch issue %s again after it changed under the status write: %w", row.Issue, err)
 		}
 		if read.Status == payload.Status {
@@ -1491,8 +1491,11 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 	}
 	err := r.ownWrite(ctx, row, read, payload.Status, person, dispatch.Unlanded, func(asker record.OwnWriteAsker) error {
 		if person == "" {
-			_, err := r.dispatch.SetStatusAt(ctx, read, payload.Status)
-			return err
+			written, err := r.dispatch.SetStatusAt(ctx, read, payload.Status)
+			if err != nil {
+				return err
+			}
+			return r.landUnkeyedWrite(ctx, asker, payload.Status, written)
 		}
 		written, err := r.dispatch.SetStatusAtKeyed(ctx, read, payload.Status, asker.Operation)
 		if err != nil {
@@ -1510,6 +1513,99 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 		return false, fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, payload.Status, err)
 	}
 	return true, nil
+}
+
+func (r *outbox) landUnkeyedWrite(ctx context.Context, asker record.OwnWriteAsker, status string, written dispatch.Issue) error {
+	if r.pool == nil || asker.ReadingSeq < 1 || (written.Status != "" && written.Status != status) {
+		return nil
+	}
+	landed := max(written.LastSeq, asker.ReadingSeq+1)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outboxSettleTimeout)
+	defer cancel()
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.LandOwnWriteAsker(ctx, tx, asker, landed)
+	}); err != nil {
+		return fmt.Errorf("record that Dispatch took the status write of %s at sequence %d: %w", asker.Issue, asker.ReadingSeq, err)
+	}
+	return nil
+}
+
+func (r *outbox) readIssueForStatus(ctx context.Context, row record.OutboxRow, status string) (dispatch.Issue, error) {
+	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
+	if err != nil || issue.Status != status {
+		return issue, err
+	}
+	return issue, r.landEarlierReadings(ctx, row, status, issue)
+}
+
+func (r *outbox) landEarlierReadings(ctx context.Context, row record.OutboxRow, status string, read dispatch.Issue) error {
+	if r.pool == nil || read.LastSeq < 1 {
+		return nil
+	}
+	operation := fmt.Sprintf("legion:outbox:%d", row.ID)
+	var earlier []record.OwnWriteAsker
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		earlier, err = r.records.OwnWriteAskersBelow(ctx, tx, row.Issue, read.LastSeq)
+		return err
+	}); err != nil {
+		return fmt.Errorf("read the earlier status writes of %s below sequence %d: %w", row.Issue, read.LastSeq, err)
+	}
+	type landing struct {
+		asker record.OwnWriteAsker
+		at    int64
+	}
+	var landings []landing
+	for _, asker := range earlier {
+		if asker.Operation != operation || asker.Status != status || asker.LandedSeq > 0 {
+			continue
+		}
+		at := read.LastSeq
+		if asker.Requester != "" {
+			var err error
+			if at, err = r.recoverKeyedWrite(ctx, row, asker); err != nil {
+				return err
+			}
+		}
+		if at > asker.ReadingSeq {
+			landings = append(landings, landing{asker: asker, at: at})
+		}
+	}
+	if len(landings) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outboxSettleTimeout)
+	defer cancel()
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, landing := range landings {
+			if err := r.records.LandOwnWriteAsker(ctx, tx, landing.asker, landing.at); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("record that Dispatch shows %s at %s past the readings of this row's earlier attempts: %w", row.Issue, status, err)
+	}
+	return nil
+}
+
+func (r *outbox) recoverKeyedWrite(ctx context.Context, row record.OutboxRow, asker record.OwnWriteAsker) (int64, error) {
+	answered, err := r.dispatch.SetStatusAtKeyed(ctx, dispatch.Issue{Key: asker.Issue, LastSeq: asker.ReadingSeq}, asker.Status, asker.Operation)
+	if err == nil {
+		if answered.Status != "" && answered.Status != asker.Status {
+			return 0, nil
+		}
+		return answered.LastSeq, nil
+	}
+	switch verdict := dispatch.VerdictOf(err); {
+	case dispatch.Kept(err) || verdict == dispatch.Refused:
+		return 0, nil
+	case verdict == dispatch.Committed:
+		r.log.Warn("outbox status write's key is committed with no answer; the issue's events settle its record",
+			"row", row.ID, "issue", asker.Issue, "sequence", asker.ReadingSeq, "error", storetext.FarSideError(err.Error()))
+		return 0, nil
+	}
+	return 0, fmt.Errorf("read again the keyed status write of %s at sequence %d: %v", asker.Issue, asker.ReadingSeq, err)
 }
 
 func (r *outbox) handoverApprover(ctx context.Context, row record.OutboxRow, seq int64, read dispatch.Issue) (string, error) {
