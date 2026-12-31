@@ -5,7 +5,12 @@ import { memo, type ReactNode, useContext, useRef, useState } from "react";
 import type { ArtifactOwner, WriteMethod } from "../../api/client";
 import { holdReadThrough } from "../../api/read-bound";
 import type { Ask, AskRead, Comment, CommentWithTrees, OpenAskOwner } from "../../api/types";
-import { ARM_ON_PRESS } from "../../components/focus-place";
+import {
+  ARM_ON_PRESS,
+  pressLive,
+  pressOfWrite,
+  type WritePress,
+} from "../../components/focus-place";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
@@ -231,11 +236,13 @@ export function replyRefusal(reply: {
 
 export function AskReplyComposer({
   ask,
+  onSent,
   quoteKey,
   takeQuoteFocus,
   uploadOwner,
 }: {
   ask: Ask;
+  onSent?: (() => void) | undefined;
   quoteKey?: MutationKey;
   takeQuoteFocus?: () => boolean;
   uploadOwner?: ArtifactOwner;
@@ -270,9 +277,10 @@ export function AskReplyComposer({
   );
   const quoteName = quoteKey === undefined ? undefined : hashKey(quoteKey);
   useQuoteIntake(quoteName, (blocks) => placeQuote(blocks, setDraft));
-  const landReply = (press: ReplyPress) => {
+  const landReply = (press: ReplyPress, focus: WritePress) => {
     if (clearReplyDraft(press.ask.id, press.text)) {
       resetTextareaHistory(sharedDraftKey({ askId: press.ask.id, store: "reply" }), "");
+      if (pressLive(focus)) onSent?.();
     }
     void queryClient.invalidateQueries({ queryKey: ["ask-thread", press.ask.id] });
   };
@@ -298,7 +306,7 @@ export function AskReplyComposer({
       if (press.inboxSend) inboxHost?.onAskSendRefused(press);
     },
     onSuccess: (_comment, press, focus) => {
-      landReply(press);
+      landReply(press, focus);
       if (!press.inboxSend) return;
       const readBack = holdReadThrough(
         queryClient,
@@ -317,7 +325,8 @@ export function AskReplyComposer({
     made: options.made,
     mutationKey,
     onKeptSuccess: options.onKeptSuccess,
-    onSuccess: (_comment, press) => landReply(press),
+    onMutate: () => pressOfWrite(),
+    onSuccess: (_comment, press, focus) => landReply(press, focus),
     request: options.request,
     subject: options.subject,
     target: () => undefined,

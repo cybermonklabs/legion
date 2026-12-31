@@ -5,6 +5,7 @@ import { pressThroughReads } from "../../api/read-bound";
 import {
   armHeldControl,
   focusOnHeldControlLanding,
+  pressLive,
   type WritePress,
 } from "../../components/focus-place";
 
@@ -28,7 +29,7 @@ interface HeldSendInput {
   readonly formRef: RefObject<HTMLFormElement | null>;
   readonly inline: boolean;
   readonly onClose: (byReader: boolean) => void;
-  readonly onSent: (answer: unknown) => unknown;
+  readonly onSent: (answer: unknown, readerStayed: boolean) => unknown;
   readonly outgoing: ComposerSend;
   readonly outlined: boolean;
   readonly sending: boolean;
@@ -47,6 +48,7 @@ export function createHeldSend({
   sending,
 }: HeldSendInput) {
   const landed = ({ edit: sentEdit }: SentRequest, answer: unknown, press: WritePress) => {
+    const readerStayed = pressLive(press);
     const form = formRef.current;
     const active = document.activeElement;
     if (
@@ -59,7 +61,7 @@ export function createHeldSend({
     }
     finishingRetry.current = null;
     clearDraft();
-    pressThroughReads(client, press, () => onSent(answer));
+    pressThroughReads(client, press, () => onSent(answer, readerStayed));
     if (!inline && sentEdit === undefined && !outlined) onClose(false);
   };
   const stopHeldComposerInput = (event: SyntheticEvent) => {

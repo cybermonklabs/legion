@@ -20,8 +20,9 @@ import {
 } from "../../__tests__/draft-matrix-fixture";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
 import { sentRequest, stopSend } from "../../__tests__/stop-late-write";
-import { api } from "../../api/client";
+import { ApiError, api } from "../../api/client";
 import type { IssueAskRow, IssueDetails, Message } from "../../api/types";
+import { heldSends } from "../conversation/held-sends";
 import { answeredAsk, thread as askRead } from "../inbox/ask-card-fixture";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { AppProviders } from "../issue-page/slots/stage-fixtures";
@@ -180,8 +181,9 @@ for (const kind of KINDS) {
     try {
       await writeDraft(page.user, await replyBox(item));
       pending = gate.promise;
-      act(() => {
-        void client.resetQueries({
+      let reset: Promise<void> | undefined;
+      await act(async () => {
+        reset = client.resetQueries({
           exact: true,
           queryKey: threadQuery(ISSUE.key, item.row).queryKey,
         });
@@ -189,7 +191,10 @@ for (const kind of KINDS) {
       await waitFor(() =>
         expect(itemView(item).queryByRole("textbox", { name: "Reply" })).toBeNull()
       );
-      gate.resolve();
+      await act(async () => {
+        gate.resolve();
+        await reset;
+      });
       expect((await replyBox(item)).value).toBe(BODY);
     } finally {
       gate.resolve();
@@ -216,17 +221,23 @@ for (const kind of KINDS) {
     }
   });
 
-  test(`${HOST} · an item leaves the list, then returns · ${kind} · typed`, async () => {
+  test(`${HOST} · a reply survives reading, leaving and returning · ${kind}`, async () => {
     serveThreads();
     const item = threadItem(kind);
     const other = threadItem(kind, `${kind}-other`);
     const page = drawList([item]);
     try {
-      await writeDraft(page.user, await replyBox(item));
+      const original = await replyBox(item);
+      await writeDraft(page.user, original);
       page.move([]);
-      expect(screen.queryByTestId(itemId(item))).toBeNull();
+      expect(await replyBox(item)).toBe(original);
+      expect(document.activeElement).toBe(original);
+      expect(screen.getByTestId("dashboard-waiting-count").textContent).toBe("0");
       page.move([other]);
-      expect((await replyBox(other)).value).toBe("");
+      const next = await replyBox(other);
+      expect(next.value).toBe("");
+      await page.user.click(next);
+      expect(screen.queryByTestId(itemId(item))).toBeNull();
       page.move(undefined);
       expect(screen.queryByTestId(itemId(other))).toBeNull();
       page.move([item]);
@@ -237,6 +248,94 @@ for (const kind of KINDS) {
   });
 }
 
+test(`${HOST} · a refused thread read clears the held reply and hides cached words`, async () => {
+  let denied = false;
+  serveThreads(() =>
+    denied ? Promise.reject(new ApiError(404, { code: "COMMENT_NOT_FOUND" })) : undefined
+  );
+  const item = threadItem("comment");
+  const client = signedInAsReader(newQueryClient());
+  const page = drawList([item], client);
+  try {
+    const editor = await replyBox(item);
+    await writeDraft(page.user, editor);
+    page.move([]);
+    expect(document.activeElement).toBe(editor);
+    const link = itemView(item).getByRole("link", { name: /thread/i });
+    act(() => link.focus());
+    expect(document.activeElement).toBe(link);
+
+    denied = true;
+    const { queryKey } = threadQuery(ISSUE.key, item.row);
+    await act(async () => {
+      await client.invalidateQueries({ exact: true, queryKey });
+    });
+    expect(client.getQueryData(queryKey)).toBeDefined();
+    await waitFor(() => expect(screen.queryByTestId(itemId(item))).toBeNull());
+    expect(screen.getByTestId("dashboard-waiting-count").textContent).toBe("0");
+    expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Waiting on you" }));
+  } finally {
+    page.unmount();
+  }
+});
+
+test(`${HOST} · send settles after blur and before the unread list changes`, async () => {
+  serveThreads();
+  const item = threadItem("comment");
+  const sending = Promise.withResolvers<ReturnType<typeof comment>>();
+  spies.push(spyOn(api, "createComment").mockImplementation(() => sending.promise));
+  const page = drawList([item]);
+  try {
+    await writeDraft(page.user, await replyBox(item));
+    const send = itemView(item).getByRole("button", { name: "Send" });
+    await page.user.click(send);
+    act(() => send.blur());
+    expect(document.activeElement).toBe(document.body);
+    const waiting = screen.getByRole("heading", { name: "Waiting on you" });
+    await act(async () => {
+      sending.resolve({ ...comment("saved-reply"), body: BODY });
+    });
+    expect((await replyBox(item)).value).toBe("");
+    expect(document.activeElement).toBe(waiting);
+    page.move([]);
+    expect(screen.queryByTestId(itemId(item))).toBeNull();
+    expect(document.activeElement).toBe(waiting);
+  } finally {
+    page.unmount();
+  }
+});
+
+test(`${HOST} · a resumed reply leaves the current editor focused`, async () => {
+  serveThreads();
+  const item = threadItem("comment");
+  const client = signedInAsReader(newQueryClient());
+  const sending = Promise.withResolvers<ReturnType<typeof comment>>();
+  spies.push(spyOn(api, "createComment").mockImplementation(() => sending.promise));
+  const page = drawList([item], client);
+  try {
+    const request = sentRequest(
+      BODY,
+      { actor: AUTHOR, excerpt: "", id: item.id, parentKind: "comment" },
+      { owner: { issueKey: ISSUE.key, kind: "issue" } }
+    );
+    const editor = await replyBox(item);
+    await act(async () => {
+      heldSends(client).send(replySendKey(item.id), request, request.draft, null);
+    });
+    act(() => editor.focus());
+    expect(document.activeElement).toBe(editor);
+    page.move([]);
+    await act(async () => {
+      sending.resolve({ ...comment("saved-reply"), body: BODY });
+    });
+    await waitFor(() => expect(heldSends(client).get(replySendKey(item.id))).toBeUndefined());
+    expect(await replyBox(item)).toBe(editor);
+    expect(document.activeElement).toBe(editor);
+  } finally {
+    page.unmount();
+  }
+});
+
 for (const kind of ["comment", "message"] as const) {
   test(`${HOST} · the root is deleted · ${kind} · typed`, async () => {
     serveThreads();
@@ -246,7 +345,7 @@ for (const kind of ["comment", "message"] as const) {
     try {
       await writeDraft(page.user, await replyBox(item));
       const deleted = { body: "", deleted_at: REPLY_AT, deleted_by: AUTHOR };
-      act(() => {
+      await act(async () => {
         if (kind === "comment") {
           client.setQueryData(["comment", item.id], {
             comment: { ...comment(item.id), ...deleted },
@@ -334,10 +433,14 @@ test(`${HOST} · the ask opens again, then settles · typed`, async () => {
   const page = drawList([item], client);
   try {
     await writeDraft(page.user, await replyBox(item));
-    act(() => client.setQueryData(["ask-thread", item.id], askRead(ask(item.id, true))));
+    await act(async () => {
+      client.setQueryData(["ask-thread", item.id], askRead(ask(item.id, true)));
+    });
     expect((await answerBox(item)).value).toBe("");
     expect(itemView(item).queryByRole("textbox", { name: "Reply" })).toBeNull();
-    act(() => client.setQueryData(["ask-thread", item.id], askRead(ask(item.id))));
+    await act(async () => {
+      client.setQueryData(["ask-thread", item.id], askRead(ask(item.id)));
+    });
     expect((await replyBox(item)).value).toBe(BODY);
   } finally {
     page.unmount();
