@@ -355,8 +355,12 @@ func (r *WindowReconcile) Run(ctx context.Context, leases, repairLeases, sweepLe
 	})
 }
 
-// Refresh repairs queue state and issue links. Independent readers renew GitHub
-// readiness after events and on the complete sweep's own schedule.
+// Refresh first records each force push owed, when it starts, to one of its repositories
+// (markOwedBaseMoves), which needs no GitHub read, so no failed read keeps it owed. It waits at
+// most two seconds for each such repository's base lock, so a lock another session holds keeps no
+// other repository from its reads; a failure is logged and leaves the push owed. It then repairs
+// queue state and issue links. Independent readers renew GitHub readiness after events and on the
+// complete sweep's own schedule.
 func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	if r == nil || len(r.repos) == 0 {
 		return nil
@@ -366,6 +370,7 @@ func (r *WindowReconcile) Refresh(ctx context.Context) error {
 	defer cancel()
 	var errs []error
 	var cost windowPassCost
+	r.markOwedBaseMoves(ctx)
 	for _, full := range r.repos {
 		repo, err := settingRepo(full)
 		if err != nil {

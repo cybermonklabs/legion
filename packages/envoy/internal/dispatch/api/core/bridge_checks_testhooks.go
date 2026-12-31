@@ -307,8 +307,6 @@ type SpecFormResultForTest = specFormResult
 
 var SpecFormResultRefusingForTest = specFormResult.refusing
 
-func SpecFormRootsForTest(v *SpecForm) []string { return v.Roots }
-
 var SubjectStateForTest = SubjectState
 
 var ValidDeliveryForTest = ValidDelivery
@@ -326,7 +324,7 @@ func ReadCheckAtHeadForTest(ctx context.Context, s *Server, issue, head string, 
 		return checks[0], 0, err
 	}
 	reader.headCI = answers
-	err = reader.answer(ctx, &checks[0])
+	_, err = reader.answer(ctx, &checks[0])
 	return checks[0], len(answers[check.BlockID]), err
 }
 

@@ -43,6 +43,7 @@ type completionIndex struct {
 	viable     []bool
 	firstSeats []bool
 	underCap   bool
+	unplaced   []int
 }
 
 func (w *window) stackFact(i int) bool {
@@ -69,6 +70,22 @@ func (w *window) readinessNeedsStack(i int) bool {
 	return false
 }
 
+func (w *window) unplacedQueue(i int) bool {
+	p := &w.prs[i]
+	return w.s.QueueCap > 0 && !p.Draft && QueuePlaceUnread(*p) && (p.QueueHead == "" || p.QueueHead == p.Head) &&
+		w.trunkKnown[i] && w.mayLandOnDefault(i) && !w.subject(i) && !w.recorded(p.Number)
+}
+
+func (w *window) movesWithPlace(i, q int) bool {
+	head := w.prs[q].Head
+	return w.sameStack(i, q) || slices.Contains(w.chain[q], i) || head != "" && head == w.prs[i].Head ||
+		slices.ContainsFunc(w.chain[i], func(layer int) bool { return layer == q || head != "" && w.prs[layer].Head == head })
+}
+
+func queueFact(number int) string {
+	return fmt.Sprintf("the queue of #%d", number)
+}
+
 func (w *window) completionIndex() completionIndex {
 	x := completionIndex{
 		questions: make([][]question, len(w.prs)), lenders: make([][]int, len(w.prs)),
@@ -89,6 +106,9 @@ func (w *window) completionIndex() completionIndex {
 				places++
 			}
 		}
+		if w.unplacedQueue(i) {
+			x.unplaced = append(x.unplaced, i)
+		}
 		if !w.queued(i) && (w.readyOnDefault(i) || w.mayLendUnreadRank(i) || w.stackFact(i) && mayJudge(i) && !w.settledDraft(i)) {
 			run := w.stackRun(i)
 			if w.stackFact(i) {
@@ -99,7 +119,7 @@ func (w *window) completionIndex() completionIndex {
 			}
 		}
 	}
-	x.underCap = w.s.QueueCap != 0 && places+len(w.s.Queue) > w.s.QueueCap
+	x.underCap = w.s.QueueCap != 0 && places+len(w.s.Queue)+len(x.unplaced) > w.s.QueueCap
 	var mutable = make([]bool, len(w.prs))
 	stacksMove, stackedOn := false, make([][]int, len(w.prs))
 	for i := range w.prs {
@@ -205,7 +225,7 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 	addQueue := func(i int) {
 		p := &w.prs[i]
 		if w.trunkKnown[i] && QueuePlaceUnread(*p) && (p.QueueHead == "" || p.QueueHead == p.Head) {
-			add(replayKey{kind: replayQueue, name: fmt.Sprintf("the queue of #%d", p.Number)}, p.UnreadCauses[UnreadQueue], i)
+			add(replayKey{kind: replayQueue, name: queueFact(p.Number)}, p.UnreadCauses[UnreadQueue], i)
 		}
 	}
 	seen := make([]bool, len(w.prs))
@@ -289,6 +309,30 @@ func (w *window) relevantFacts(x completionIndex, members []int, a Answers, trac
 				addRun(i)
 			}
 		}
+	}
+	group := !trackQueueWait && x.underCap && slices.ContainsFunc(members, func(i int) bool { return x.viable[i] })
+	var places []int
+	for _, q := range x.unplaced {
+		if _, known := ids[replayKey{kind: replayQueue, name: queueFact(w.prs[q].Number)}]; known {
+			continue
+		}
+		switch {
+		case slices.ContainsFunc(members, func(i int) bool { return w.movesWithPlace(i, q) }):
+			addQueue(q)
+		case !group:
+		case slices.ContainsFunc(members, func(i int) bool {
+			return slices.ContainsFunc(w.chain[i], func(layer int) bool { return slices.Contains(x.lenders[layer], q) })
+		}):
+			addQueue(q)
+		default:
+			places = append(places, q)
+		}
+	}
+	if len(places) > 0 {
+		p := &w.prs[places[0]]
+		key := replayKey{kind: replayQueue, name: queueFact(p.Number)}
+		ids[key] = len(facts)
+		facts = append(facts, replayFact{key: key, cause: p.UnreadCauses[UnreadQueue], pull: p.Number, members: places})
 	}
 	for i := range facts {
 		slices.Sort(facts[i].members)
@@ -628,8 +672,18 @@ func (w *window) replayWorlds(cache map[[maxCompletionFacts]replayKey][]replaySe
 	return worlds
 }
 
-func differingReplayFacts(inputs []replayFact, worlds []replayWorld, kinds []VerdictKind) facts {
+func (w *window) differingReplayFacts(inputs []replayFact, worlds []replayWorld, kinds []VerdictKind) facts {
 	var unread facts
+	name := func(f replayFact) {
+		if f.key.kind != replayQueue {
+			unread.add(f.key.name, f.cause, f.pull)
+			return
+		}
+		for _, i := range f.members {
+			p := &w.prs[i]
+			unread.add(queueFact(p.Number), p.UnreadCauses[UnreadQueue], p.Number)
+		}
+	}
 	if len(worlds) != 0 {
 		for k, f := range inputs {
 			decides := false
@@ -646,13 +700,13 @@ func differingReplayFacts(inputs []replayFact, worlds []replayWorld, kinds []Ver
 				}
 			}
 			if decides {
-				unread.add(f.key.name, f.cause, f.pull)
+				name(f)
 			}
 		}
 	}
 	if len(unread.names) == 0 {
 		for _, f := range inputs {
-			unread.add(f.key.name, f.cause, f.pull)
+			name(f)
 		}
 	}
 	slices.SortFunc(unread.names, compareFacts)
@@ -833,7 +887,7 @@ func (w *window) evaluateCompletions(a Answers) Evaluation {
 				agree = agree && classes[k] >= 0 && classes[k] == classes[0]
 			}
 			if !agree {
-				unread := differingReplayFacts(inputs, worlds, classes[:len(worlds)])
+				unread := w.differingReplayFacts(inputs, worlds, classes[:len(worlds)])
 				original := h.judged[m]
 				asked := original.asked
 				if len(worlds) > 0 {

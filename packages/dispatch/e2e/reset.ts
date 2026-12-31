@@ -186,6 +186,7 @@ const tables = [
   "github_snippet_refs",
   "github_read_claims",
   "pull_request_attribution_moves",
+  "pull_request_commit_read_heads",
   "pull_request_link_reads",
   "pull_request_moves_owed",
   "pull_request_reads_owed",
@@ -263,6 +264,7 @@ const tablesIfPresent = [
   "refs_one_source_owed",
   // kept for one release: one-source-ref-repair
   "refs_one_source_seed_owed",
+  "merge_bot_build_journal",
   "merge_bot_groups",
   "merge_bot_judgements",
   "merge_bot_marks",
@@ -274,6 +276,7 @@ const tablesIfPresent = [
   "merge_bot_staging_pushes",
   "merge_bot_staging_cancels",
   "merge_bot_staging_left",
+  "merge_bot_target_report_chunks",
   "merge_bot_tells",
   "merge_bot_staging_claims",
   "merge_bot_tree_claims",
@@ -283,6 +286,7 @@ const tablesIfPresent = [
   "merge_bot_runner_events_parked",
   "merge_bot_runner_events",
   "merge_bot_runner_event_positions",
+  "pull_request_commit_read_heads",
 ];
 
 let migrationCreators: ReadonlyMap<string, bigint> | undefined;
@@ -635,7 +639,7 @@ const keptIfPresent: Readonly<Record<string, Kept>> = {
   index_build_declarations: {
     class: "server",
     reason:
-      "the runner's declaration of each marked build it recorded, built or owed, which the step writes in the transaction that records the build's version (internal/dispatch/store/index_builds.go): rows of the schema, as schema_migrations' are; emptied, the database would keep each version and lose the declarations every server's overdue check reads, and no boot writes them again, since it applies no version it holds",
+      "the runner's declaration of each marked build it recorded, built or owed, which the step writes in the transaction that records the build's version (internal/dispatch/store/index_builds.go), and the version-zero row of a search or meaning-vector build's first try or of the meaning graphs' queue (internal/dispatch/store/background_first_try.go): rows of the schema, as schema_migrations' are; emptied, the database would keep each version and lose the declarations every server's overdue check reads, and no boot writes a step's row again, since it applies no version it holds, while a first try's row would come back with a later time",
   },
   agent_activity_fill: { class: "server", reason: keptFillOwed },
   user_agent_unread_fill: { class: "server", reason: keptFillOwed },

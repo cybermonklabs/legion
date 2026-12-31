@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
+	"sync"
 
 	"time"
 
@@ -15,11 +17,13 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -329,5 +333,167 @@ func (s *Server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	caller, _, admitted := core.AdmittedCallerOf(r)
+	if admitted && core.RouteScopeRefusal(caller.Credential, core.RouteScopeSet{model.ScopePerson}) == nil {
+		read.ConversationSessions, err = s.stepConversationSessions(r.Context(), key, read.Tasks)
+		if err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+	}
 	core.WriteJSON(w, http.StatusOK, read)
+}
+
+func (s *Server) stepConversationSessions(ctx context.Context, key string, tasks []model.StepTask) ([]string, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil || viewer.Restricted {
+		return nil, err
+	}
+	var sessions []string
+	for _, task := range tasks {
+		for _, run := range task.Steps {
+			if run.Session != "" {
+				sessions = append(sessions, run.Session)
+			}
+		}
+	}
+	handoffs, err := s.readHandoffSummaries(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	for _, handoff := range handoffs {
+		if handoff.StepSession != nil {
+			sessions = append(sessions, *handoff.StepSession)
+		}
+	}
+	if len(sessions) == 0 {
+		return nil, nil
+	}
+
+	roots := seenStepConversationRoots
+	if access.SeesEveryRow(viewer) {
+		roots = everyStepConversationRoots
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, roots, sessions, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read recorded conversations: %w", err)
+	}
+	recorded := make(map[string]struct{})
+	var historical []string
+	var id string
+	var hasRoot bool
+	if _, err := pgx.ForEachRow(rows, []any{&id, &hasRoot}, func() error {
+		if text.IsSessionID(id) && id != "." && id != ".." {
+			if hasRoot {
+				historical = append(historical, id)
+			} else {
+				recorded[id] = struct{}{}
+			}
+		}
+		return nil
+	}); err != nil {
+		return nil, fmt.Errorf("collect recorded conversations: %w", err)
+	}
+	if len(recorded) == 0 {
+		slices.Sort(historical)
+		return historical, nil
+	}
+
+	roster := s.RouteRosterOrUnknown(ctx)
+	var listed []string
+	if roster.Answered {
+		for _, session := range roster.Sessions {
+			if _, matches := recorded[session.SessionID]; matches {
+				listed = append(listed, session.SessionID)
+			}
+		}
+	}
+	visible, err := s.AgentRosterVisibility(ctx, listed, false)
+	if err != nil {
+		return nil, err
+	}
+	readable, err := s.sessionsWithReadableContent(ctx, viewer, slices.Collect(maps.Keys(visible.Seen)))
+	if err != nil {
+		return nil, err
+	}
+	historical = append(historical, s.sessionsWithLiveReplay(ctx, readable)...)
+	slices.Sort(historical)
+	return historical, nil
+}
+
+func (s *Server) sessionsWithLiveReplay(ctx context.Context, ids []string) []string {
+	source := s.Deps.AgentStream
+	if source == nil || len(ids) == 0 {
+		return nil
+	}
+	ctx, cancel := s.Clock().WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	var live []string
+	for batch := range slices.Chunk(ids, 8) {
+		if ctx.Err() != nil {
+			break
+		}
+		answers := make([]bool, len(batch))
+		var probes sync.WaitGroup
+		for i, id := range batch {
+			if _, invalid := core.AgentStreamSessionID(id); invalid != "" {
+				continue
+			}
+			probes.Go(func() {
+				_, err := source.Replay(ctx, id)
+				answers[i] = err == nil
+			})
+		}
+		probes.Wait()
+		for i, id := range batch {
+			if answers[i] {
+				live = append(live, id)
+			}
+		}
+	}
+	return live
+}
+
+// sessionsWithReadableContent keeps the sessions whose live view the viewer may open, by the rule
+// readsSessionContent applies, so Steps links no session whose page would show nothing.
+func (s *Server) sessionsWithReadableContent(ctx context.Context, viewer model.Viewer, ids []string) ([]string, error) {
+	if len(ids) == 0 || access.SeesEveryRow(viewer) {
+		return ids, nil
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx,
+		`select listed.id from unnest($1::text[]) as listed (id) where `+access.SessionContentClause("listed.id", "$2"),
+		ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which recorded sessions the reader may open: %w", err)
+	}
+	readable, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("collect the recorded sessions the reader may open: %w", err)
+	}
+	return readable, nil
+}
+
+// The roots that Steps counts are the roots that the conversation page lists
+// (agentConversationRoots in api/conversations): the same two sources, the roots targeted at the
+// session and the roots that one of its deliveries names, each passed by
+// core.AgentConversationRootClause for the same kind of viewer. So a session with a root is named
+// with no further check, and the page shows the reader that root.
+var (
+	everyStepConversationRoots = stepConversationRoots(true)
+	seenStepConversationRoots  = stepConversationRoots(false)
+)
+
+func stepConversationRoots(seesEveryRow bool) string {
+	readable := core.AgentConversationRootClause(seesEveryRow, "m", "session.id", "$2")
+	return `
+	select session.id, exists (
+		select from messages m
+		where m.in_reply_to is null and m.target = 'session:' || session.id
+		  and ` + readable + `
+	) or exists (
+		select from message_deliveries d join messages m on m.id = d.message_id
+		where d.session_id = session.id and m.in_reply_to is null
+		  and ` + readable + `
+	)
+	from (select distinct id from unnest($1::text[]) session(id)) session`
 }

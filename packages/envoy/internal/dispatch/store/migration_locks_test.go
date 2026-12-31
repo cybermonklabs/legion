@@ -278,6 +278,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"comments": {"AccessExclusiveLock"},
 		},
 		"20261230231800_merge_window_repairs_read_owed": {},
+		"20261231110458_graph_tuples_person_nodes_in": {
+			"graph_tuples": {"ShareUpdateExclusiveLock"},
+		},
 	}
 
 	wantStems := make([]string, 0, len(wantAboveAccessRead))
