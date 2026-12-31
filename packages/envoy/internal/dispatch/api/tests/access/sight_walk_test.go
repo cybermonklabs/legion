@@ -24,13 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-var sightKnownLeaks = map[string][]string{
-	"GET /api/v1/issues/{key}":          {"blocked_by[]", "children[].key", "children[].title", "needs[]"},
-	"GET /api/v2/issues/{key}":          {"blocked_by[]", "needs[]"},
-	"GET /api/v2/projects/{key}/issues": {"items[].blocked_by[]", "items[].needs[]"},
-	"GET /api/v1/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-	"GET /api/v2/issues/{key}/map":      {"lanes[].cards[].key", "lanes[].cards[].title"},
-}
+var sightKnownLeaks = map[string][]string{}
 
 const sightAgentRoutesHeldBy = "TestAPrivateProjectsAgentReadsToAnOutsiderAsOneNobodyKnows reads an agent of a private project as its member and as an outsider"
 
@@ -53,9 +47,11 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v2/merge-bot/tree-checks": "the merge bot's tested-tree checks of pull requests, which the walk's server does not record; " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-window/labels": "the merge window's writes of its held label on pull requests, no project's row",
-	"GET /api/v1/people":              "everyone who has signed in, no project's row",
-	"GET /api/v1/users":               "everyone who has signed in, no project's row",
-	"GET /api/v2/users":               "everyone who has signed in, no project's row",
+	"GET /api/v1/issues/resolve": "it answers the key of the issue its reference names, which is the key the walk sends; " +
+		"TestResolveFindsAHiddenIssueOnlyForItsReaders reads it by a pull request",
+	"GET /api/v1/people": "everyone who has signed in, no project's row",
+	"GET /api/v1/users":  "everyone who has signed in, no project's row",
+	"GET /api/v2/users":  "everyone who has signed in, no project's row",
 	"GET /api/v1/words": "a person reads their own words alone, and none of the walk's people asked about one: " +
 		"TestAnAgentReadsNoWordThatWasAskedAboutInAHiddenProject reads them with an agent's token",
 	"GET /api/v2/words": "a person reads their own words alone, and none of the walk's people asked about one: " +
