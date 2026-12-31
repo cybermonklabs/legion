@@ -402,10 +402,6 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteError(w, r, apicode.EditPreconditionRequired, missingPrecondition.Error())
 		return
 	}
-	if errors.Is(err, docs.ErrPreconditionBusy) {
-		refuseFullQueue(w, r, docs.ErrPreconditionBusy)
-		return
-	}
 	var turn *store.TurnRefusedError
 	if errors.As(err, &turn) {
 		refuseFullQueue(w, r, turn)

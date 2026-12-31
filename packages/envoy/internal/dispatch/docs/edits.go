@@ -641,8 +641,6 @@ func unquotedRemoval(tree *batchTree, op model.EditOp) error {
 	return nil
 }
 
-var ErrPreconditionBusy = errors.New("document conditional edit queue is full")
-
 var ErrPreconditionUnavailable = errors.New("an upload repairing a document outside the Proof schema must name no token, since such a document has none")
 
 type ErrPreconditionFailed struct {
