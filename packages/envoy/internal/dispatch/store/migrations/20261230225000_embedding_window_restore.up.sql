@@ -13,11 +13,10 @@
 -- It runs as its owner, as 20261230112931_search_upkeep_function_owners has it: create or replace
 -- gives a function its caller's rights again where the new text does not say so.
 create or replace function public.embedding_windows_enqueue(p_kind text, p_owner text, p_windows jsonb) returns void
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp set enable_seqscan = off as $$
+language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   v_windows jsonb;
   v_project text;
-  v_kept boolean;
   v_queued boolean := false;
 begin
   lock table public.issues in access share mode;
@@ -30,10 +29,10 @@ begin
   if v_windows is null then
     return;
   end if;
+  -- A window's project is its owner's (embeddings_owner_project_key reads the id's owner part).
   v_project := public.embeddings_owner_project_key(p_kind, p_owner);
 
-  v_kept := public.search_upkeep_kept_triggers_stand();
-  if v_kept then
+  if public.search_upkeep_kept_triggers_stand() then
     insert into public.embeddings (kind, id, text_snapshot, content_hash, covers, project_key)
     select p_kind, w.id, w.text, w.hash, w.covers, v_project
     from pg_catalog.jsonb_to_recordset(v_windows) as w (id text, text text, hash text, covers text[])
@@ -52,21 +51,6 @@ begin
     where embeddings.content_hash is distinct from excluded.content_hash;
     v_queued := found;
   end if;
-
-  update public.embeddings e
-  set text_snapshot = w.text,
-      content_hash = w.hash,
-      covers = w.covers,
-      project_key = v_project,
-      pending_since = case when e.content_hash = w.hash then e.pending_since else pg_catalog.now() end
-  from pg_catalog.jsonb_to_recordset(v_windows) as w (id text, text text, hash text, covers text[])
-  where e.kind = p_kind and e.id = w.id
-    and ((v_kept and e.content_hash = w.hash) or (e.embedding is not null and e.embedded_hash = w.hash))
-    and (e.text_snapshot, e.content_hash, e.covers) is distinct from (w.text, w.hash, w.covers);
-  update public.embedding_queue q
-  set covers = w.covers
-  from pg_catalog.jsonb_to_recordset(v_windows) as w (id text, text text, hash text, covers text[])
-  where q.kind = p_kind and q.id = w.id and q.content_hash = w.hash and q.covers is distinct from w.covers;
 
   with windows as materialized (
     select w.id, w.text, w.hash, w.covers,
