@@ -55,17 +55,6 @@ func TestEveryStatusFallsInOneGroup(t *testing.T) {
 	}
 }
 
-func newRuleRig(t *testing.T, on bool) testserver.RuleRig {
-	t.Helper()
-	options := testserver.TestServerOptions{DocumentClock: clocktest.Held()}
-	if on {
-		options.ParentStatusRuleProjects = []string{apitest.RuleProject}
-	}
-	handler, database, deps := testserver.NewTestServer(t, options)
-	apitest.CreateTestProject(t, handler, apitest.RuleProject)
-	return testserver.RuleRig{Handler: handler, Database: database, Deps: deps}
-}
-
 type ruleHolder struct {
 	key, title, status, relation, sentence string
 }
@@ -163,7 +152,7 @@ func ruleRefusalBody(holders []ruleHolder) map[string]any {
 // child of it is done.
 func TestAParentIsDoneOnlyWhenEachChildIsDone(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	requireRuleRefusals(t, rig, parentDoneBreaches)
 	root := rig.File(t, "Root closed last", "in_progress", "")
 	middle := rig.File(t, "Middle closed second", "in_progress", root)
@@ -185,7 +174,7 @@ func TestAParentIsDoneOnlyWhenEachChildIsDone(t *testing.T) {
 // parent that has not started is taken, since a new issue is in triage.
 func TestAReparentAndACreateAreCheckedToo(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	requireRuleRefusals(t, rig, reparentAndCreateBreaches)
 	parent := rig.File(t, "Parent still on the backlog", "backlog", "")
 	created := rig.Send(t, apitest.CreateUnder(parent, "Child of an unstarted parent"))
@@ -206,7 +195,7 @@ func TestAReparentAndACreateAreCheckedToo(t *testing.T) {
 // is still under the child.
 func TestTheRuleJudgesOnlyThePairsAWriteChanges(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	parent := rig.File(t, "Parent closed before the rule", "in_progress", "")
 	child := rig.File(t, "Child left open", "todo", parent)
 	grandchild := rig.File(t, "Grandchild in work", "in_progress", child)
@@ -313,7 +302,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 
 	t.Run("the close's update first", func(t *testing.T) {
 		t.Parallel()
-		rig := newRuleRig(t, true)
+		rig := testserver.NewRuleRig(t, true)
 		parent := rig.File(t, "Parent closed before the create", "in_progress", "")
 		first := hold(t, rig)
 		closeFirst := func() {
@@ -333,7 +322,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 
 	t.Run("the create's insert first", func(t *testing.T) {
 		t.Parallel()
-		rig := newRuleRig(t, true)
+		rig := testserver.NewRuleRig(t, true)
 		parent := rig.File(t, "Parent closed after the create", "in_progress", "")
 		var number int
 		if err := rig.Database.Pool.QueryRow(ctx, `
@@ -367,7 +356,7 @@ func TestACreateRacingItsParentsCloseIsRefusedEitherWay(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, false)
+	rig := testserver.NewRuleRig(t, false)
 	for _, breaches := range [][]ruleBreach{parentDoneBreaches, reparentAndCreateBreaches} {
 		for _, breach := range breaches {
 			t.Run(breach.name, func(t *testing.T) {
@@ -411,7 +400,7 @@ func TestTheParentStatusRuleWaitsForItsSetting(t *testing.T) {
 func TestAStepAndItsCommentCommitTogether(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	parent := rig.File(t, "Parent closed with a comment", "in_progress", "")
 	child := rig.File(t, "Child that holds the close", "todo", parent)
 	body := "Dispatch closed this issue once " + child + " was done."
@@ -548,7 +537,7 @@ var ruleStatusWriters = []struct {
 // status and gets no event, and no link moves. Each writer of a status alone reopens them.
 func TestAChildsReopenUnderAClosedParentMovesEachClosedAncestorToInProgress(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	for _, writer := range ruleStatusWriters {
 		t.Run(writer.name, func(t *testing.T) {
 			t.Parallel()
@@ -640,7 +629,7 @@ func ruleStatusEvents(t *testing.T, database *store.Store, key string, seq int) 
 // status and its parent. Each writer of a status alone takes it.
 func TestAHoldOfAParentIsTakenAndChangesNoChild(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	for _, hold := range []string{"backlog", "icebox", model.IssueStatusTriage} {
 		for _, writer := range ruleStatusWriters {
 			label := hold + " through " + writer.name
@@ -671,7 +660,7 @@ func TestAHoldOfAParentIsTakenAndChangesNoChild(t *testing.T) {
 // the database, so the test reads only what the children's writes do.
 func TestAWriteUnderAHeldParentIsTaken(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	parent := rig.File(t, "Parent held over a running child", "in_progress", "")
 	running := rig.File(t, "Child running under the hold", "in_progress", parent)
 	waiting := rig.File(t, "Child waiting under the hold", "backlog", parent)
@@ -698,7 +687,7 @@ const ruleUnlistedProject = "OTHR"
 
 func newListedRuleRig(t *testing.T) testserver.RuleRig {
 	t.Helper()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	apitest.CreateTestProject(t, rig.Handler, ruleUnlistedProject)
 	return rig
 }
