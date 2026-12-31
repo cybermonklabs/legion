@@ -660,6 +660,7 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 	if err != nil {
 		return err
 	}
+	settings.NewWorkspace = active.newWorkspace
 	program, err := claudecode.Prepare(claude)
 	if err != nil {
 		return err

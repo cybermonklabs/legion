@@ -36,7 +36,9 @@ type Agent struct {
 // Run is the key of this run of the program, and differs from that of each other run. The same key
 // again, after the launcher ended, goes on with the same run. Conversation is the conversation that
 // the run goes on with, as Daemon.Changed told it. When it is empty, the runner opens a new one,
-// whatever the journal has.
+// whatever the journal has. NewWorkspace is when the workspace was made, if that was after the last line
+// of Conversation, and is zero otherwise. The runner says it to the agent in the prompt of each turn
+// until one has completed, also in a later run that does not have this time.
 //
 // Directory is the directory that the agent works in. Environment is the whole environment of the one
 // command that the runner itself starts: SkillInstaller, the path of activate-role, which installs the
@@ -51,6 +53,7 @@ type Settings struct {
 	Agent          Agent
 	Run            string
 	Conversation   string
+	NewWorkspace   time.Time
 	Directory      string
 	Environment    []string
 	SkillInstaller string

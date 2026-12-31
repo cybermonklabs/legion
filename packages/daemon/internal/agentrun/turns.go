@@ -71,7 +71,11 @@ func (r *runner) prompt(t *turn) {
 	if !t.sent {
 		return
 	}
-	response, err := session.Prompt(r.life, acp.PromptRequest{SessionId: session.ID(), Prompt: t.blocks})
+	blocks := t.blocks
+	if fresh := r.journal.Workspace(); t.kind == journal.KindWork && fresh.Conversation == t.conversation && !fresh.Heard {
+		blocks = withNewWorkspace(blocks, fresh)
+	}
+	response, err := session.Prompt(r.life, acp.PromptRequest{SessionId: session.ID(), Prompt: blocks})
 	if errors.Is(err, acpclient.ErrLost) || err != nil && r.isClosing() {
 		return
 	}
@@ -244,10 +248,15 @@ func (r *runner) absent(q launcherwire.TurnRequest, message journal.Message) boo
 	if runs || t != nil && r.lookForPrompt(t) || took {
 		return false
 	}
-	for _, sought := range []Sought{
-		{Blocks: r.taken(q.Blocks), Since: window.Since, Until: window.Until},
+	blocks := r.taken(q.Blocks)
+	prompts := []Sought{
+		{Blocks: blocks, Since: window.Since, Until: window.Until},
 		{Blocks: pointer(q.Message), More: true, Since: window.Since, Until: window.Until},
-	} {
+	}
+	if fresh := r.journal.Workspace(); fresh.Conversation == window.Conversation {
+		prompts = append(prompts, Sought{Blocks: withNewWorkspace(blocks, fresh), Since: window.Since, Until: window.Until})
+	}
+	for _, sought := range prompts {
 		shown, read := r.shows(window.Conversation, sought)
 		if shown {
 			r.prove(message.Turn, q.Message)
