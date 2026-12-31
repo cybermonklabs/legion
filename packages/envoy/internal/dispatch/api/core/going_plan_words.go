@@ -326,7 +326,7 @@ func (s *Server) readNames(ctx context.Context, reader model.Actor, before model
 		_, gone := slices.BinarySearch(lost, name)
 		return sees || gone
 	}
-	read = slices.Concat(seen, slices.DeleteFunc(slices.Concat(returned, addressed), func(name string) bool { return !held(name) }))
+	read = slices.Concat(seen, slices.DeleteFunc(slices.Concat(returned, addressed), func(name string) bool { return !held(name) && !text.IsIssueKey(name) }))
 	mentioned = slices.DeleteFunc(unseen, func(name string) bool {
 		_, found := slices.BinarySearch(answered, name)
 		_, identity := slices.BinarySearch(returned, name)
@@ -491,9 +491,16 @@ func (b *PlanBackend) ReadableUndo(ctx context.Context, lines []goingplan.UndoLi
 }
 
 func GoingRowWords(rows []goingplan.Row) ([]GoingSaid, error) {
-	words := make([]GoingSaid, 0, 3*len(rows))
+	words := make([]GoingSaid, 0, 4*len(rows))
 	for _, row := range rows {
-		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After} {
+		var source json.RawMessage
+		if row.Source != nil {
+			var err error
+			if source, err = json.Marshal(row.Source); err != nil {
+				return nil, err
+			}
+		}
+		for _, written := range []json.RawMessage{row.Arguments, row.Before, row.After, source} {
 			if len(written) == 0 {
 				continue
 			}

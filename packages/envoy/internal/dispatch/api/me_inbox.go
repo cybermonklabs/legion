@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"runtime"
+	"slices"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -235,7 +236,12 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 	if request.CountsOnly {
 		return body, nil
 	}
-	total := page.Total
+	entries, err := s.readableInboxPlans(ctx, request.Who, page)
+	if err != nil {
+		return meInbox{}, err
+	}
+	total := page.Total - (len(page.Entries) - len(entries))
+	page.Entries = entries
 	body.Total = &total
 	if len(page.Entries) == 0 {
 		return body, nil
@@ -338,6 +344,23 @@ func (s *server) shapeMeInbox(ctx context.Context, page inbox.Page, request inbo
 		body.Items = append(body.Items, item)
 	}
 	return body, nil
+}
+
+func (s *server) readableInboxPlans(ctx context.Context, who model.Actor, page inbox.Page) ([]inbox.Entry, error) {
+	runs := make([]string, 0, len(page.Plans))
+	for _, plan := range page.Plans {
+		runs = append(runs, plan.RunID)
+	}
+	if len(runs) == 0 {
+		return page.Entries, nil
+	}
+	refused, err := s.refusedGoingPlans(ctx, who, runs)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(slices.Clone(page.Entries), func(entry inbox.Entry) bool {
+		return entry.Kind == inbox.KindPlan && refused[page.Plans[entry.Index].RunID]
+	}), nil
 }
 
 func (s *server) decodeInboxPlans(rows []inbox.PlanRow) ([]meInboxPlan, error) {

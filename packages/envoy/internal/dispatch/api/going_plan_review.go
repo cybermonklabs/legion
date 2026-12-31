@@ -152,17 +152,20 @@ func (s *server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
-	without := planWithoutWords(&plan)
-	if slices.Contains(hides, true) || lost && (plan.Summary != without.Summary || !slices.EqualFunc(plan.Rows, without.Rows, sameRowWords)) {
+	if slices.Contains(hides, true) || lost && !samePlanWords(&plan, s.planWithoutWords(&plan)) {
 		core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 		return false
 	}
 	return true
 }
 
-func sameRowWords(a, b goingplan.Row) bool {
-	return a.Reason == b.Reason && goingplan.SameValue(a.Arguments, b.Arguments) &&
-		goingplan.SameValue(a.Before, b.Before) && goingplan.SameValue(a.After, b.After)
+func samePlanWords(plan, without *goingplan.Plan) bool {
+	held, err := json.Marshal(plan)
+	if err != nil {
+		return false
+	}
+	bare, err := json.Marshal(without)
+	return err == nil && goingplan.SameValue(held, bare)
 }
 
 func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
@@ -203,7 +206,7 @@ func (s *server) reviewGoingPlan(w http.ResponseWriter, r *http.Request) {
 	default:
 		s.GoingRunEvents.NotifyRunChanged(id)
 		if hidden {
-			plan = planWithoutWords(plan)
+			plan = s.planWithoutWords(plan)
 		}
 		core.WriteJSON(w, http.StatusOK, plan)
 	}

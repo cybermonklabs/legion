@@ -58,6 +58,7 @@ go_test(
         "going_plan_calls_test.go",
         "going_plan_membership_age_test.go",
         "going_plan_near_copy_test.go",
+        "going_plan_parts_test.go",
         "going_plan_questions_test.go",
         "going_plan_review_grant_test.go",
         "going_plan_store_test.go",
