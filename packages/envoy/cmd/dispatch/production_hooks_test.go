@@ -13,13 +13,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/app"
 )
 
 type hookOperation struct{ method, path string }
 
 func documentedHooks(t *testing.T) []hookOperation {
 	t.Helper()
-	files, err := api.RenderOpenAPI()
+	files, err := app.RenderOpenAPI()
 	if err != nil {
 		t.Fatalf("render the OpenAPI documents: %v", err)
 	}

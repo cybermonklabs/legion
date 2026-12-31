@@ -20,11 +20,18 @@ func declarationsOf(routes []core.ApiRouteForTest) []core.RouteDeclForTest {
 	var declared []core.RouteDeclForTest
 	seen := map[core.RouteRef]bool{}
 	for _, route := range routes {
-		if core.RouteRefRowForTest(core.ApiRouteRefForTest(&route)) || seen[(*core.ApiRouteRefForTest(&route))] {
+		ref := *core.ApiRouteRefForTest(&route)
+		if ref.NamesOperation() {
+			declared = append(declared, core.RouteDeclForTest{
+				Method: route.Method, Pattern: route.Pattern, Caller: route.Caller, WriteClass: route.Scope, Read: route.Read,
+			})
 			continue
 		}
-		seen[(*core.ApiRouteRefForTest(&route))] = true
-		declared = append(declared, core.RouteRegistryDeclarationsForTest(core.RouteRegistriesOfForTest(core.PackageRegistriesForTest(), core.RouteRefModuleForTest(core.ApiRouteRefForTest(&route))))[core.RouteRefIndexForTest(core.ApiRouteRefForTest(&route))])
+		if core.RouteRefRowForTest(&ref) || seen[ref] {
+			continue
+		}
+		seen[ref] = true
+		declared = append(declared, core.RouteRegistryDeclarationsForTest(core.RouteRegistriesOfForTest(core.PackageRegistriesForTest(), core.RouteRefModuleForTest(&ref)))[core.RouteRefIndexForTest(&ref)])
 	}
 	return declared
 }
@@ -32,13 +39,13 @@ func declarationsOf(routes []core.ApiRouteForTest) []core.RouteDeclForTest {
 // EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen is
 // TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen's walk.
 func EveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t *testing.T, hooked []core.Route) {
-	everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, api.ComposedRoutesForTest(hooked, nil))
+	everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, tableInventory(t, api.ComposedRoutesForTest(hooked, nil)))
 }
 
 // ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends is
 // TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends's walk.
 func ACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, hooked []core.Route) {
-	aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, api.ComposedRoutesForTest(hooked, nil))
+	aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t, tableInventory(t, api.ComposedRoutesForTest(hooked, nil)))
 }
 
 // EveryRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken is
@@ -65,7 +72,7 @@ func ASlugPathWithTheOtherKindOfKeyAnswersAPrivateProjectsDocumentAsAMissingOne(
 
 // TheStoreAddsNoReachAndNoReadChangesShape is TestTheStoreAddsNoReachAndNoReadChangesShape's walk.
 func TheStoreAddsNoReachAndNoReadChangesShape(t *testing.T, served []core.Route) {
-	theStoreAddsNoReachAndNoReadChangesShape(t, api.ComposedRoutesForTest(served, nil))
+	theStoreAddsNoReachAndNoReadChangesShape(t, tableInventory(t, api.ComposedRoutesForTest(served, nil)))
 }
 
 // TheV2GoingTableIsTheSuccessorsOfTheV1Table is TestTheV2GoingTableIsTheSuccessorsOfTheV1Table's
