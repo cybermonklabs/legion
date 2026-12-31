@@ -75,7 +75,9 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 			run:  `vacuum (freeze, index_cleanup off) public.repair_gate_vacuum`,
 			waits: `exists (select from pg_stat_progress_vacuum where pid = $1)
 				and exists (select from pg_stat_activity where pid = $1 and wait_event_type = 'BufferPin')`,
-			settled: `pg_snapshot_xmin(pg_current_snapshot()) > (select xid from public.repair_gate_vacuum_xid)`,
+			settled: `pg_snapshot_xmin(pg_current_snapshot()) > (select xid from public.repair_gate_vacuum_xid)
+				and not exists (select from pg_stat_activity where pid <> pg_backend_pid() and datname = current_database()
+					and age(backend_xmin) >= (select age(xid::xid) from public.repair_gate_vacuum_xid))`,
 		},
 		{
 			name: "a CREATE INDEX CONCURRENTLY waiting on another login's writer",
@@ -137,10 +139,12 @@ func TestVacuumsAndConcurrentIndexBuildsHoldNoRepair(t *testing.T) {
 				t.Fatal(err)
 			}
 			if c.settled != "" {
-				testwait.Until(t, "no transaction older than the command's rows to run", func() (string, bool) {
+				testwait.Until(t, "no transaction older than the command's rows to run, and no older snapshot in the database", func() (string, bool) {
 					var settled bool
 					var oldest string
-					if err := db.Pool.QueryRow(ctx, `select `+c.settled+`, pg_snapshot_xmin(pg_current_snapshot())::text`).Scan(&settled, &oldest); err != nil {
+					if err := db.Pool.QueryRow(ctx, `select `+c.settled+`, pg_snapshot_xmin(pg_current_snapshot())::text || ', the snapshots: ' ||
+						coalesce((select string_agg(format('%s %s', backend_type, backend_xmin), '; ') from pg_stat_activity
+							where pid <> pg_backend_pid() and datname = current_database() and backend_xmin is not null), 'none')`).Scan(&settled, &oldest); err != nil {
 						t.Fatal(err)
 					}
 					return "the oldest running transaction is " + oldest, settled

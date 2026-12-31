@@ -207,12 +207,7 @@ func suggestionsBehindLock(
 	}
 	callStore := &store.Store{Pool: store.NewPool(opened)}
 	testcleanup.Add(t, callStore.Pool.Close)
-	conn, err := callStore.Pool.Acquire(context.Background())
-	if err != nil {
-		t.Fatalf("acquire the call's connection: %v", err)
-	}
-	callPID := conn.Conn().PgConn().PID()
-	conn.Release()
+	callPID := apitest.SingleConnectionBackend(t, context.Background(), callStore)
 
 	callDeps := deps
 	callDeps.Store = callStore

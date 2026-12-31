@@ -427,6 +427,11 @@ broker_env=(
   AGENT_SECRETS_MACHINE_IDENTITY=kubernetes
   AGENT_SECRETS_MACHINE_TOKEN_FILE="$DEV_STACK_EXCHANGE_TOKEN_FILE"
 )
+if [ "$hosts" = plugins ]; then
+  printf '%s\n' 'globalThis[Symbol.for("legion.test.nats-broker-redial-wait")] = () => 250;' \
+    >"$stack_tmp/client-redial.js"
+  broker_env+=(BUN_OPTIONS="--preload=$stack_tmp/client-redial.js")
+fi
 over_wss=()
 for label in omp claude "${codex_labels[@]}"; do
   [ "${dials[$label]}" = tcp ] || over_wss+=("$label")
