@@ -377,8 +377,8 @@ function tabInto(name: ThreadName): Act {
   };
 }
 
-const focusNext: Act = async (page) => {
-  await page.getByRole("button", { exact: true, name: "Next item" }).first().focus();
+const clickNext: Act = async (page) => {
+  await page.getByRole("button", { exact: true, name: "Next item" }).first().click();
 };
 
 const priorityBack: Act = async (_page, _surface, seeded) => {
@@ -418,6 +418,13 @@ const OPENED_BY_DIGIT: Difference = {
 
 const OPENED_BY_O =
   "o opens the question inside the tab, where the Inbox opens the question's own page";
+
+function afterO(focus: string): Difference {
+  return {
+    threads: { focus, picked: "Hold", priority: PRIORITY, shows: "question" },
+    why: `${OPENED_BY_O}, on which 2 sets the issue's priority and picks nothing, and n opens nothing`,
+  };
+}
 
 const BESIDE: readonly Step[] = [
   {
@@ -621,12 +628,21 @@ const BESIDE: readonly Step[] = [
   },
   {
     act: press("2"),
-    differs: {
-      threads: { focus: "open thread", picked: "Hold", priority: PRIORITY, shows: "question" },
-      why: `${OPENED_BY_O}, on which 2 sets the issue's priority and picks nothing`,
-    },
+    differs: afterO("open thread"),
     inbox: at("none", "elsewhere: main", { picked: "Ship", priority: 2 }),
     name: "2 in the question that o opened",
+  },
+  {
+    act: press("n"),
+    differs: afterO("dialog Decline to answer"),
+    inbox: at("none", "elsewhere: main", { picked: "Ship", priority: 2 }),
+    name: "n in the question that o opened",
+  },
+  {
+    act: press("Escape"),
+    differs: afterO("open thread"),
+    inbox: at("none", "elsewhere: main", { picked: "Ship", priority: 2 }),
+    name: "Escape from Decline to answer",
   },
 ];
 
@@ -689,28 +705,28 @@ const SINGLE: readonly Step[] = [
     name: `j ${index + 1} in the open thread, to ${shows}`,
   })),
   {
-    act: focusNext,
-    inbox: at("none", "next item", { copied: COPIED, shows: "root 12" }),
-    name: "the focus put on Next item",
+    act: clickNext,
+    inbox: at("none", "next item", { copied: COPIED, shows: "root 13" }),
+    name: "a click on Next item",
   },
   {
     act: press("j"),
-    inbox: at("none", "next item", { copied: COPIED, shows: "root 13" }),
+    inbox: at("none", "next item", { copied: COPIED, shows: "root 14" }),
     name: "j with the focus on Next item",
   },
   {
     act: press("Escape"),
-    inbox: at("none", "row root 13", { copied: COPIED, inView: false }),
+    inbox: at("none", "row root 14", { copied: COPIED, inView: false }),
     name: "Escape from Next item onto the open thread's row",
   },
   {
     act: press("r"),
-    inbox: at("none", "reply box", { copied: COPIED, shows: "root 13" }),
+    inbox: at("none", "reply box", { copied: COPIED, shows: "root 14" }),
     name: "r on the row",
   },
   {
     act: type(TYPED),
-    inbox: at("none", "reply box", { copied: COPIED, reply: TYPED, shows: "root 13" }),
+    inbox: at("none", "reply box", { copied: COPIED, reply: TYPED, shows: "root 14" }),
     name: `typing ${TYPED} in the reply box`,
   },
 ];
@@ -846,8 +862,8 @@ async function compareWalks(
   expect(threads.stopped, "the Threads tab's walk stopped").toBeUndefined();
 }
 
-// SLOW(>=2s): it seeds 52 threads and walks the Inbox and the Threads tab through 48 presses and clicks each at 1440 px.
-test("beside the list the Threads tab answers the Inbox's keys press for press: j, k, the arrows, l, h, n, Escape, r, Enter, f, a search that hides the open thread, a caret in a box that types the letters, 3 picks Other, and in the single list 2 and o open the question and a digit picks; the differences are j with the focus on nothing, 1 on another row while a question is open, and where a digit or o leaves the focus", async ({
+// SLOW(>=2s): it seeds 52 threads and walks the Inbox and the Threads tab through 50 presses and clicks each at 1440 px.
+test("beside the list the Threads tab answers the Inbox's keys press for press: j, k, the arrows, l, h, n, Escape, r, Enter, f, a search that hides the open thread, a caret in a box that types the letters, 3 picks Other, and in the single list 2 and o open the question, a digit picks and n declines; the differences are j with the focus on nothing, 1 on another row while a question is open, and where a digit or o leaves the focus", async ({
   browser,
 }, testInfo) => {
   await compareWalks(browser, testInfo, BESIDE, 1440);
@@ -943,9 +959,7 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
       loads.push(request.url());
     }
   });
-  await page.evaluate(() => {
-    document.documentElement.dataset.keysProbe = "kept";
-  });
+  const origin = await page.evaluate(() => performance.timeOrigin);
   await page.keyboard.press("o");
   await expectAt(page, threadsAt(seeded.key, seeded.ids.checkpoint));
   await expect(threadsPane(page).getByText(WORDS.checkpoint).first()).toBeVisible();
@@ -961,10 +975,7 @@ test("arriving on the Threads tab by a click with nothing open, j opens the firs
   expect(await page.evaluate(() => history.length), "o on the open thread navigated").toBe(steps);
   await expect(threadsRow(page, seeded.rows.checkpoint)).toBeFocused();
   expect(loads, "o loaded a page").toEqual([]);
-  expect(
-    await page.evaluate(() => document.documentElement.dataset.keysProbe),
-    "o reloaded the page"
-  ).toBe("kept");
+  expect(await page.evaluate(() => performance.timeOrigin), "o reloaded the page").toBe(origin);
   await page.keyboard.press("f");
   await page.keyboard.press("ControlOrMeta+a");
   await page.keyboard.press("Backspace");
@@ -1059,7 +1070,7 @@ test("in the single layout of the Threads tab j moves the focus only, Enter open
 });
 
 // SLOW(>=2s): it seeds four threads, loads the Threads tab twice and presses the issue page's keys on two of its tabs.
-test("on the Threads tab y on the question's row with nothing open copies the question's address and opens it, e, s and l away from the list and the open thread keep the issue page's meaning, 1 on New thread sets the priority, and on the Conversation tab after the Threads tab j and f leave the address and the hidden tab alone", async ({
+test("on the Threads tab y on the question's row with nothing open copies the question's address and opens it, e, s and l away from the list and the open thread keep the issue page's meaning, 1 on a control of the tab's head sets the priority, and on the Conversation tab after the Threads tab j and f leave the address and the hidden tab alone", async ({
   context,
   page,
 }) => {
@@ -1131,9 +1142,14 @@ test("on the Threads tab y on the question's row with nothing open copies the qu
     await expectAt(page, threadsAt(seeded.key, seeded.ids.message));
   }
 
-  const newThread = page.getByRole("button", { exact: true, name: "New thread" }).first();
-  await newThread.focus();
-  await expect(newThread).toBeFocused();
+  await page.locator(THREADS.root).locator("[data-control='search-box']").click();
+  await page.keyboard.press("Tab");
+  await expect
+    .poll(
+      async () => (await readingOf(page, THREADS, seeded)).focus,
+      "Tab from the search box did not reach a control outside the list and the open thread"
+    )
+    .toMatch(/^elsewhere: /);
   await page.keyboard.press("1");
   await expect
     .poll(
