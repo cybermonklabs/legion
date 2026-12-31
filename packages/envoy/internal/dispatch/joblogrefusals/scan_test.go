@@ -505,11 +505,14 @@ var unittestLines = []string{
 }
 
 // A line of Python unittest's report names a test, and its words are no refusal: the verbose
-// result line "NAME (DOTTED.PATH) [LABEL] ... RESULT" (ok, FAIL, ERROR, skipped 'REASON', expected
+// result line "NAME (DOTTED.PATH) [LABEL] ... RESULT" (ok, FAIL, ERROR, skipped REASON, expected
 // failure, unexpected success) and the head of a failure "FAIL: NAME (DOTTED.PATH) [LABEL]" or
-// "ERROR: ...", each with or without a label, a process prefix ("[1] ") and an indent. A label or a
-// skip's reason that names a real installation is a test's words too. Mutant: no unittest rule
-// (each line counts; fails).
+// "ERROR: ...", each with or without a label, a process prefix ("[1] ") and an indent. A skip's
+// REASON is Python's repr of it ("skipped {reason!r}"): in single quotes, in double quotes where
+// the reason holds a single quote, and with a backslash before a quote where it holds both. A label
+// or a skip's reason that names a real installation is a test's words too. Mutant: no unittest rule
+// (each line counts; fails); a skip's reason read in single quotes alone (the two repr rows count;
+// fails).
 func TestAUnittestReportLineIsNoRefusal(t *testing.T) {
 	if got := scanLines(t, slices.Concat(runStep(`python3 -B "$GITHUB_WORKSPACE/dashboards/shard_tests.py" 0 1`), unittestLines,
 		[]string{"2026-12-30T19:48:24.8365622Z ##[error]Process completed with exit code 1."})...); len(got) != 0 {
@@ -520,6 +523,8 @@ func TestAUnittestReportLineIsNoRefusal(t *testing.T) {
 		test + " [gh: Too Many Requests (HTTP 429)] ... ok",
 		"  " + test + " [gh: Too Many Requests (HTTP 429)] ... ERROR",
 		"[12] test_reads_gh (test_release_tags.RefusalMarkTest) ... skipped 'gh: Too Many Requests (HTTP 429) is printed on the other path'",
+		test + ` ... skipped "gh's Too Many Requests (HTTP 429) is printed on the other path"`,
+		test + ` ... skipped 'gh\'s "Too Many Requests" (HTTP 429) is printed on the other path'`,
 		"[0] " + test + " [an ERR packet: API rate limit exceeded for installation ID 170684165.] ... expected failure",
 		test + " [Too Many Requests] ... unexpected success",
 		"ERROR: " + test + " [gh: API rate limit exceeded for installation ID 170684165. (HTTP 403)]",
@@ -543,8 +548,8 @@ func TestAUnittestReportLineIsNoRefusal(t *testing.T) {
 // with any result (the "... gh:" row; fails); a path of any text in parentheses (the "(HTTP 429)"
 // row; fails); a label up to the last "]" of the line (the "[ok] ... [retry]" row; fails); the
 // shape found anywhere in the line (the gh row that ends with a result line; fails); a skip with
-// any text after "skipped" (the two skip rows; fails). A refusal on its own line after a skip line
-// counts too.
+// any text after "skipped", or after its reason's closing quote (the skip rows; fails). A refusal
+// on its own line after a skip line counts too.
 func TestARefusalBesideAUnittestShapeStillCounts(t *testing.T) {
 	const test = "test_publish (scripts.publish_test)"
 	for _, c := range []struct {
@@ -563,6 +568,8 @@ func TestARefusalBesideAUnittestShapeStillCounts(t *testing.T) {
 		{"gh: Too Many Requests (HTTP 429) after " + test + " ... FAIL", "unclassified unknown"},
 		{test + " ... skipped 'no token' gh: Too Many Requests (HTTP 429)", "unclassified unknown"},
 		{test + " ... skipped gh: Too Many Requests (HTTP 429)", "unclassified unknown"},
+		{test + ` ... skipped "no token" gh: Too Many Requests (HTTP 429)`, "unclassified unknown"},
+		{test + ` ... skipped 'gh: Too Many Requests (HTTP 429)`, "unclassified unknown"},
 	} {
 		lines := slices.Concat(runStep("bash .github/scripts/publish.sh"), []string{
 			"2026-12-28T03:00:01.0000000Z " + c.line,
