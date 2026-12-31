@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -977,6 +978,73 @@ func TestAChangeOverARevisionThatACloseEndsFindsTheRecordClosed(t *testing.T) {
 		t.Fatalf("the record after the close and the change = phase %q, deleted at %v, revision %d, %v; want it as the close wrote it, at revision %d",
 			read.TransitionPhase, read.DeletedAt, read.Revision, err, deleting.Revision+1)
 	}
+}
+
+// Two changes over one revision: the second waits for the first's lock of the record, and then finds the record at the
+// next revision. It refuses with ErrActorOwnerChanged and never runs its change. Without the revision check it would
+// run its change and write over the first.
+func TestTheSecondOfTwoChangesOverOneRevisionRefusesWithoutRunningItsChange(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	putActorIssues(t, st, testProject, "TEST-1")
+	bound := boundActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"), "uid-1")
+	commit := holdWrite(t, st, "the first change", func(ctx context.Context) error {
+		_, err := st.ChangeActorOwner(ctx, testProject, "uid-1", bound.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
+			state.TransitionPhase = "first"
+			return state, nil
+		})
+		return err
+	})
+	var secondRan atomic.Bool
+	done := inBackground(func() (ActorOwner, error) {
+		return st.ChangeActorOwner(ctx, testProject, "uid-1", bound.Revision, func(state ActorOwnerState) (ActorOwnerState, error) {
+			secondRan.Store(true)
+			state.TransitionPhase = "second"
+			return state, nil
+		})
+	})
+	waitsBehindTheHeldWrite(t, st, "the second change", done)
+	if err := commit(); err != nil {
+		t.Fatalf("commit the first change: %v", err)
+	}
+	if got := testwait.Receive(t, "the second change", done); !errors.Is(got.err, ErrActorOwnerChanged) || secondRan.Load() {
+		t.Fatalf("the second change over revision %d after the first committed = phase %q at revision %d, %v, its change ran: %t; want ErrActorOwnerChanged and its change not run",
+			bound.Revision, got.owner.TransitionPhase, got.owner.Revision, got.err, secondRan.Load())
+	}
+	if read, _, err := st.ActorOwnerByUID(ctx, testProject, "uid-1"); err != nil || read.TransitionPhase != "first" || read.Revision != bound.Revision+1 {
+		t.Fatalf("the record after both changes = phase %q at revision %d, %v; want the first change's, at revision %d",
+			read.TransitionPhase, read.Revision, err, bound.Revision+1)
+	}
+}
+
+// Inside a fact, a reservation joins the fact's transaction: when the fact rolls back, the reservation goes with it,
+// and the owner and the name are free again.
+func TestAReservationInsideAFactThatRollsBackIsGone(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := t.Context()
+	putActorIssues(t, st, testProject, "TEST-1")
+	failure := errors.New("the fact fails after the reservation")
+	var reserved ActorOwner
+	var inserted bool
+	err := TransactScoped(ctx, st.pool, "reserve the actor of TEST-1 and fail", treelock.Exclusive(), func(ctx context.Context, _ pgx.Tx) error {
+		var err error
+		if reserved, inserted, err = st.ReserveActorOwner(ctx, issueActor("TEST-1", "test-1-aaaaaaaa")); err != nil {
+			return err
+		}
+		return failure
+	})
+	if !errors.Is(err, failure) || !inserted || reserved.Name != "test-1-aaaaaaaa" {
+		t.Fatalf("the fact = %v after it reserved %q, inserted %v; want the fact's failure after the reservation was written", err, reserved.Name, inserted)
+	}
+	if live, ok, err := st.LiveActorOwner(ctx, testProject, ActorOwnerIssue, "TEST-1"); err != nil || ok {
+		t.Fatalf("the live actor of TEST-1 after the fact rolled back = %q, found %v, %v; want none", live.Name, ok, err)
+	}
+	if got := rowsAsText(t, st, `select count(*)::text from actor_owners`); !slices.Equal(got, []string{"0"}) {
+		t.Fatalf("the count of records after the fact rolled back is %v, want 0", got)
+	}
+	reserveActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"))
 }
 
 func TestAFactThatHoldsTreesWritesActorOwnersOnlyOnceItRunsExclusive(t *testing.T) {
