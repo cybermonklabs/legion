@@ -141,6 +141,7 @@ export interface RunModel {
   readonly failure:
     | { readonly action: RunAction | undefined; readonly own: boolean; readonly text: string }
     | undefined;
+  readonly foot: string | undefined;
   readonly hint: string | undefined;
   readonly items: readonly string[];
   readonly noteAction: RunAction | undefined;
@@ -958,6 +959,11 @@ function PlanRowItem({
                 Changed since the plan
               </span>
             ) : null}
+            {reversal === undefined && view.kept && row.state === "done" ? (
+              <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
+                Sent, not undone
+              </span>
+            ) : null}
             {reversal === "undone" ? <span className={`ml-2 ${QUIET_CHIP}`}>Undone</span> : null}
             {reversal === "kept" ? (
               <span className={`ml-2 ${CHIP} font-medium ${surfaceMutedBg} ${inlineWarningText}`}>
@@ -1405,10 +1411,10 @@ function RequestHeading({
   }, [words]);
   return (
     <div
-      className={`flex shrink-0 flex-col gap-1 rounded-md px-3 py-2 ${surfaceMutedBg}`}
+      className={`flex w-fit max-w-full shrink-0 flex-col gap-1 self-start rounded-lg px-3 py-2 ${surfaceMutedBg}`}
       data-plan-turn={now ? "" : undefined}
     >
-      <p className={`text-xs font-semibold ${textSecondaryOnSurface}`}>You</p>
+      <p className="sr-only">You</p>
       <div className="relative">
         <h2
           className={`whitespace-pre-line break-words text-sm ${whole ? "" : "line-clamp-4"} ${textPrimaryOnSurface}`}
@@ -1444,6 +1450,14 @@ function RequestHeading({
         </ol>
       )}
     </div>
+  );
+}
+
+function RunFoot({ model }: { readonly model: RunModel }): ReactNode {
+  return model.foot === undefined ? null : (
+    <p className={`text-xs ${textMutedOnSurface}`} data-run-foot="">
+      {model.foot}
+    </p>
   );
 }
 
@@ -1520,6 +1534,7 @@ export function TurnView({
       {said === undefined ? null : <RunWords model={model} words={said} />}
       {model.plan === undefined ? null : <PlanList model={model} plan={model.plan} />}
       {hiddenShown(model) ? <HiddenPlan model={model} /> : null}
+      <RunFoot model={model} />
       {model.note === undefined ? null : (
         <p className={`min-w-0 text-sm ${dangerText}`}>{model.note}</p>
       )}
@@ -1658,6 +1673,7 @@ export function RunView({ children, model, onScroll, viewRef }: RunViewProps): R
       )}
       {hiddenShown(model) ? <HiddenPlan model={model} /> : null}
       {said === undefined ? null : <RunWords model={model} words={said} />}
+      <RunFoot model={model} />
       {(phase === "failure" || phase === "result") && model.failure !== undefined ? (
         <div
           className={`flex min-w-0 flex-wrap items-center gap-2 rounded-md px-3 py-2 ${

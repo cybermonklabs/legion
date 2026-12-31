@@ -353,6 +353,16 @@ func goingRunReversals(ctx context.Context, reader *core.PlanBackend, landings [
 		case l.Effect == nil:
 		case l.Reversal != nil:
 			found = append(found, goingReversal{landing: l, line: *l.Reversal})
+		case ended && !undoable && goingCallEffect(l.Effect):
+			if l.Effect.Undo == nil {
+				continue
+			}
+			visible, err := goingReversalArtifactVisible(ctx, reader, l.Effect)
+			var hidden goingplan.Refusal
+			if err != nil && !errors.As(err, &hidden) {
+				return nil, false, err
+			}
+			undoable = err == nil && visible
 		case ended && !undoable:
 			err := goingEffectVisible(ctx, reader, l.Effect)
 			var hidden goingplan.Refusal

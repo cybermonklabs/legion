@@ -100,14 +100,18 @@ test("the level and Approvals chosen in the bar go with the run, and Continue af
   const controls = bar(page).getByTestId("run-controls");
   await expect(controls).toContainText("Approvals: Ask");
   await expect(controls.getByTestId("run-level-words")).toHaveText(
-    "Standard: up to 24 model calls, medium reasoning effort."
+    "Standard: reads more before it answers."
+  );
+  await expect(controls.getByTestId("run-level-words")).toHaveAttribute(
+    "title",
+    "Up to 24 model calls, medium reasoning effort."
   );
   await bar(page).screenshot({ path: test.info().outputPath("run-controls.png") });
 
   const level = controls.getByRole("group", { name: "Level" });
   await level.getByRole("button", { name: "Deep" }).click();
   await expect(controls.getByTestId("run-level-words")).toHaveText(
-    "Deep: up to 80 model calls, high reasoning effort."
+    "Deep: reads the most and thinks longest, for hard questions."
   );
   await controls.getByRole("button", { name: /Approvals/u }).click();
   const menu = page.getByRole("dialog", { name: "Approvals for this conversation" });

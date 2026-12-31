@@ -275,7 +275,6 @@ function AnswerBody({
           {answer.none ? note("none", "no answer found", "status") : null}
           {answer.cut === undefined ? null : note("cut", `answer cut to ${answer.cut} words`)}
           {answer.changed === undefined ? null : note("changed", changedText(answer.changed))}
-          {answer.replaced ? note("replaced", "Dispatch replaced the first answer.") : null}
           {restsOnNothing ? note("no-source", "This answer rests on no source.") : null}
           {answer.state === "stopped"
             ? note(

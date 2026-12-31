@@ -38,6 +38,7 @@ export interface Sent {
 export interface Shell {
   readonly onBarClose: () => void;
   readonly restore: () => void;
+  readonly signIn: () => void;
   readonly runs: Map<string, ChangeRun>;
   readonly sent: Sent[];
   readonly streams: readonly HeldStream[];
@@ -85,12 +86,14 @@ export function openShell({
   canChange = true,
   path = PAGE,
   saved = [],
+  signedIn = true,
   tab = new Map(),
 }: {
   readonly asks?: boolean;
   readonly canChange?: boolean;
   readonly path?: string;
   readonly saved?: readonly ChangeRun[];
+  readonly signedIn?: boolean;
   readonly tab?: ReadonlyMap<string, string>;
 } = {}): Shell {
   resetPanel();
@@ -159,11 +162,11 @@ export function openShell({
   const held = holdStreams();
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   queryClient.setQueryDefaults(whoAmIQuery().queryKey, { staleTime: Number.POSITIVE_INFINITY });
-  queryClient.setQueryData(whoAmIQuery().queryKey, {
-    event_head: "0",
-    kind: "user",
-    login: ASKER,
-  });
+  const signedInAs = { event_head: "0", kind: "user" as const, login: ASKER };
+  if (signedIn) queryClient.setQueryData(whoAmIQuery().queryKey, signedInAs);
+  const heldWho = signedIn
+    ? undefined
+    : spyOn(api, "whoAmI").mockImplementation(() => new Promise(() => undefined));
   const onBarClose = jest.fn(() => {});
   const view = render(
     <MemoryRouter initialEntries={[path]}>
@@ -178,6 +181,7 @@ export function openShell({
     onBarClose,
     restore: () => {
       for (const spy of spies) spy.mockRestore();
+      heldWho?.mockRestore();
       held.readStream.mockRestore();
       view.unmount();
       queryClient.clear();
@@ -185,6 +189,7 @@ export function openShell({
       resetKeptRun();
     },
     runs,
+    signIn: () => act(() => void queryClient.setQueryData(whoAmIQuery().queryKey, signedInAs)),
     sent,
     streams: held.reads,
     user: userOnFakeClock(),

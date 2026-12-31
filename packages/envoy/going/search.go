@@ -29,6 +29,10 @@ func (r *answerRun) search(ctx context.Context, q string) (seed string, incomple
 	if hits, err = r.pageLeads(ctx, q, hits); err != nil {
 		return "", false, err
 	}
+	keys := issueKeys.FindAllString(r.request.Words+"\n"+q, -1)
+	for at, hit := range hits {
+		hits[at].Lead = hit.Kind == "issue" && (hit.ID == r.onPage || slices.Contains(keys, hit.ID))
+	}
 	bodies, err := r.request.Bodies(ctx, hits)
 	if err != nil {
 		return "", false, err

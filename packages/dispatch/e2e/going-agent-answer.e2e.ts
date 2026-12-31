@@ -66,6 +66,9 @@ for (const how of ["Open in panel", "Enter on Ask"] as const) {
     await expect(run, "the run before its writer answers").not.toContainText(
       "holds the final entry"
     );
+    await expect
+      .poll(async () => (await writerCalls(words)).length, { message: "the writer's call, held" })
+      .toBe(1);
     expect(await releaseModelCalls(), "the writer's calls the row let go").toBe(1);
     const drawn = run.locator("[data-plan-answer]");
     await expect(drawn, "the end of the long answer").toHaveText(/holds the final entry\.$/u);

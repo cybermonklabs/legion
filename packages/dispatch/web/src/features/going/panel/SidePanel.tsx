@@ -135,6 +135,7 @@ function PanelBody({
 
   useEffect(() => {
     if (taking === undefined || taken.current === taking.key) return;
+    if (taking.kind === "ask" && login === undefined) return;
     taken.current = taking.key;
     setFailed(undefined);
     setRetry(undefined);

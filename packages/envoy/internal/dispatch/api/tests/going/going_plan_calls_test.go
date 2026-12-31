@@ -100,6 +100,7 @@ func TestADispatchCallRowIsUndoneByTheCallItsRouteDeclares(t *testing.T) {
 	if err := c.Client.End(t.Context(), agentwire.EndRequest{Run: c.Run.ID, LeaseToken: c.Run.LeaseToken, State: agentwire.StateDone}); err != nil {
 		t.Fatal(err)
 	}
+	c.W.RequireRunOffersUndo(t, c.Path)
 	res := apitest.ReverseCommand(c.W.Alice, c.Path)
 	apitest.RequireCommandStatus(t, "Undo the run", res, http.StatusOK)
 	outcome := apitest.DecodeBody[goingplan.Undo](t, res)

@@ -16,7 +16,12 @@ import { newSendKey } from "../../../lib/send-key";
 import type { OfferRow } from "../../search/offer";
 import { type FirstLine, followUpLine } from "../../search/useFirstLine";
 import { forgetOpenAsk, openRunAsked, subscribeOpenAsk } from "../open-ask";
-import type { ApprovalMode, RunControlsModel, RunLevel } from "../RunControls";
+import {
+  type ApprovalMode,
+  LEVEL_BOUNDS,
+  type RunControlsModel,
+  type RunLevel,
+} from "../RunControls";
 import type { EndAction } from "../run-states";
 import { valueName } from "./call-values";
 import type { KeptRun, RunModel, RunPhase, RunViewProps } from "./PlanCard";
@@ -40,6 +45,7 @@ import {
 } from "./result-words";
 import {
   type ChangePlan,
+  type ChangeRun,
   type RunPlace,
   runEnded,
   runGone,
@@ -359,10 +365,15 @@ function notKeptWords(notKept: readonly NotKept[]): string | undefined {
   return `Not kept: ${said.join("; ")}.`;
 }
 
-function showNewest(view: HTMLElement): void {
+// Where the newest turn's question stands below the top of the view.
+function newestOffset(view: HTMLElement): number | undefined {
   const turn = view.querySelector<HTMLElement>("[data-plan-turn]");
-  if (turn === null) return;
-  view.scrollTop += turn.getBoundingClientRect().top - view.getBoundingClientRect().top;
+  if (turn === null) return undefined;
+  return turn.getBoundingClientRect().top - view.getBoundingClientRect().top;
+}
+
+function showNewest(view: HTMLElement): void {
+  view.scrollTop += newestOffset(view) ?? 0;
 }
 
 type Read = "none" | "some" | "all";
@@ -594,6 +605,18 @@ function waitsForChanges(live: Run, canChange: boolean): boolean {
   );
 }
 
+function footOf(run: ChangeRun | undefined, phase: RunPhase): string | undefined {
+  if (run?.state !== "done" || (phase !== "question" && phase !== "result")) return undefined;
+  const calls = run.used.calls;
+  return [
+    "Done",
+    LEVEL_BOUNDS.find((one) => one.level === run.level)?.label,
+    calls > 0 ? `${calls} model ${calls === 1 ? "call" : "calls"}` : undefined,
+  ]
+    .filter((part) => part !== undefined)
+    .join(" · ");
+}
+
 export function restingModel(
   live: Run,
   login: string | undefined,
@@ -618,6 +641,7 @@ export function restingModel(
       local.busy === undefined &&
       approveHeld(plan?.rows ?? [], live.ticks, live.edits) === undefined,
     failure: undefined,
+    foot: footOf(run, live.phase),
     hint: undefined,
     items: run?.issues ?? NO_ITEMS,
     noteAction: undefined,
@@ -727,12 +751,16 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     const view = viewRef.current;
     if (view === null || !following.current) return;
     showNewest(view);
-    placedAt.current = view.scrollTop;
+    placedAt.current = newestOffset(view);
   }, []);
+  // The person scrolled away when the newest question moved in the view. The browser also scrolls
+  // the view when the content above the question grows, but it keeps the question where it was, so
+  // that is no move of the person's, and the view still follows.
   const onViewScroll = useCallback(() => {
     const view = viewRef.current;
     if (view === null || placedAt.current === undefined) return;
-    if (Math.abs(view.scrollTop - placedAt.current) > 1) following.current = false;
+    const now = newestOffset(view);
+    if (now === undefined || Math.abs(now - placedAt.current) > 1) following.current = false;
   }, []);
   useLayoutEffect(() => {
     if (turnKey === undefined) return;
@@ -1495,6 +1523,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
       onPlan?.act === "approve" &&
       (focus === "box" || focus === "tick" || focus === "approve"),
     failure: shownFailure,
+    foot: footOf(run, shownPhase),
     hint: waits
       ? phase === "landing"
         ? kept
