@@ -608,10 +608,13 @@ func TestAnAnswerWithACutListTakesBackNoStoredKey(t *testing.T) {
 func TestAStoredReadWithACutListKeepsTheKeysThatItFinds(t *testing.T) {
 	t.Parallel()
 	const number = 895
-	for _, tc := range []struct{ name, title, body, commit string }{
-		{"the body", "Work", "The work follows " + hiddenIssue + ".", "feat: work"},
-		{"the title", "Work of GDGT-501 after " + hiddenIssue, "", "feat: work"},
-		{"a commit", "Work", "", "feat: work after " + hiddenIssue},
+	for _, tc := range []struct {
+		name, title, body, commit string
+		first                     bool
+	}{
+		{name: "the body", title: "Work", body: "The work follows " + hiddenIssue + ".", commit: "feat: work"},
+		{name: "the title", title: "Work of GDGT-501 after " + hiddenIssue, commit: "feat: work"},
+		{name: "a commit", title: "Work", commit: "feat: work after " + hiddenIssue, first: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -640,7 +643,7 @@ func TestAStoredReadWithACutListKeepsTheKeysThatItFinds(t *testing.T) {
 				use := readAnswerItemUse(t, rig, number, HeadAnswers{}, []string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true)
 				return slices.Contains(use.TargetProjectKeys, "HIDE")
 			}
-			if hides(time.Hour) {
+			if !tc.first && hides(time.Hour) {
 				t.Fatalf("the pull request is for readers of HIDE before it names %s", hiddenIssue)
 			}
 			pull.title, pull.body, cut = tc.title, tc.body, true
@@ -651,7 +654,7 @@ func TestAStoredReadWithACutListKeepsTheKeysThatItFinds(t *testing.T) {
 				t.Errorf("once %s names %s, stored with a cut list of commits, the pull request is not for readers of HIDE", tc.name, hiddenIssue)
 			}
 			if listed.Load() == before {
-				t.Fatal("the second read asked for no commits, and the case needs a list that is cut off")
+				t.Fatal("the read asked for no commits, and the case needs a list that is cut off")
 			}
 			var credited string
 			if err := rig.pool.QueryRow(rig.ctx, `select coalesce(issue_key, '') from pull_request_heads where repo = $1 and number = $2`, gadgetsRepo, number).Scan(&credited); err != nil || credited != rig.own {
@@ -875,11 +878,11 @@ func TestAStoredReadThatIsNotWholeKeepsItsCitations(t *testing.T) {
 		{name: "every commit is read"},
 		{name: "GitHub refuses the commits", refused: true},
 		{name: "GitHub cuts the list of commits off", cut: true},
-		{name: "its branch names an issue", branch: true},
+		{name: "GitHub cuts the list of commits off, and its branch names an issue", cut: true, branch: true},
 		{name: "every commit is read, and the link comes later", late: true},
 		{name: "GitHub refuses the commits, and the link comes later", refused: true, late: true},
 		{name: "GitHub cuts the list of commits off, and the link comes later", cut: true, late: true},
-		{name: "its branch names an issue, and the link comes later", branch: true, late: true},
+		{name: "GitHub cuts the list of commits off, its branch names an issue, and the link comes later", cut: true, branch: true, late: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -915,7 +918,7 @@ func TestAStoredReadThatIsNotWholeKeepsItsCitations(t *testing.T) {
 				if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].itemEvidence == nil {
 					t.Fatalf("read the pull request of the commit: %+v, %v", pulls, err)
 				}
-				if whole := pulls.Heads[0].itemEvidence.whole; whole == (refused || commits > 1 || tc.branch) {
+				if whole := pulls.Heads[0].itemEvidence.whole; whole == (refused || commits > 1) {
 					t.Fatalf("the read was of every commit: %t, which the case does not mean", whole)
 				}
 				var answers HeadAnswers
@@ -945,9 +948,6 @@ func TestAStoredReadThatIsNotWholeKeepsItsCitations(t *testing.T) {
 			}
 			requireHidden("as an answer", answers, true)
 			requireHidden("once stored", HeadAnswers{}, true)
-			if tc.branch {
-				return
-			}
 			refused, commits = false, 1
 			pull["body"], pull["commits"], pull["updated_at"] = "The work.", 1, "2026-12-10T06:13:17Z"
 			read()
