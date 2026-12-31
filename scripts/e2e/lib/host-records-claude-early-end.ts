@@ -4547,10 +4547,9 @@ interface InTheMove {
 const HELD_AT_MOST_MS = 8_000;
 
 /**
- * The person types `/clear`, so the plugin's server moves to the socket of the new session while messages come. With nothing held, an agent's and
- * a person's messages come one after another over the whole move. With the move held, the plugin's part inside Claude Code asks at the new
- * socket for the first time, and the server has not counted that request: both sockets are open, an agent's and a person's message come, and the
- * turn of a typed prompt ends. The agent has each message once and by itself, and each one counts as handled.
+ * The person types `/clear`, and messages come before, during and after it. With one terminal the plugin's server keeps its socket. While a second
+ * terminal has the older session open, its server needs that socket, so the first one moves to the new session's. `isHeld` holds that move at the
+ * moment when both sockets are open, and a turn ends meanwhile. Each message shows once.
  */
 async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHeld: boolean): Promise<void> {
   const { model, relay } = scenarios;
@@ -4563,6 +4562,14 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
   const opening = `before-it-${randomUUID()}`;
   await answered(scenarios, host, opening);
   const first = serverStandings(host).flatMap(({ listens }) => listens);
+  const beside = isHeld ? scenarios.host(join(own, "beside"), true, host.id, undefined, host.root) : null;
+  if (beside !== null) {
+    beside.isBeside = true;
+    beside.pluginData = host.pluginData;
+    await beside.start(true, scenarios.rig.plugin, false);
+    await orRefuse("The second terminal starts no server", () => serversOf(beside).length > 0);
+    await Bun.sleep(SETTLE_MS);
+  }
   const asked = model.requests.length;
   const { steer, letGo, events } = heldBuild(host, jsonl(await host.file("events")).length);
   const sent: InTheMove[] = [];
@@ -4605,7 +4612,7 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
     const next = scenarios.host(join(own, "after-clear"), true, session, undefined, host.root);
     next.pluginData = host.pluginData;
     if (!isHeld)
-      // The move is over within a second. Dispatch keeps a message to a session that the listener does not list yet.
+      // Dispatch keeps a message to a session that the listener does not list yet.
       for (let count = 0; count < 10; count++) {
         await sends("person", session, `at-once-${count}`);
         await Bun.sleep(50);
@@ -4638,7 +4645,7 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
         await Bun.sleep(500);
       }
     // A build that never moves goes on here, and fails at the end.
-    await soon(hasMoved, COMES_WITHIN_MS);
+    if (isHeld) await soon(hasMoved, COMES_WITHIN_MS);
     await sends("agent", session, "after-the-move-of-an-agent");
     await sends("person", session, "after-the-move-of-a-person");
     await Bun.sleep(FAILS_WITHIN_MS);
@@ -4661,7 +4668,9 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
     isOver = true;
     await watching;
     await goOn(scenarios, host, "the-session-goes-on");
+    const besideAtTheEnd = beside === null ? null : serverStandings(beside);
     await host.kill();
+    await beside?.kill();
     await next.start(true);
     await goOn(scenarios, next, "after-the-restart");
     await Bun.sleep(QUIET_MS);
@@ -4685,6 +4694,7 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
       first,
       sockets,
       movedAfterMs,
+      besideAtTheEnd,
       move,
       wasReadWithoutAResume,
       messages: sent.map((each) => ({
@@ -4702,10 +4712,13 @@ async function messagesWhileTheLinkMoves(scenarios: Scenarios, dir: string, isHe
     record(join(dir, "while-the-link-moves.jsonl"), { at: Date.now(), ...seen });
     const said = JSON.stringify(seen);
     if (first.length !== 1) throw new Refusal(`The row cannot read the server's one socket: ${said}`);
-    assert(movedAfterMs !== null, `The server does not leave the socket of the session before the /clear: ${said}`);
-    if (isHeld && (move!.listens.length !== 2 || move!.heldMs > HELD_AT_MOST_MS + 1_000)) throw new Refusal(`The move was not held with both sockets open: ${said}`);
-    const during = ofTheNext.filter(({ at }) => at - clearedAt < movedAfterMs).length;
-    if (during < (isHeld ? 2 : 1) || ofTheNext.length - during < 2) throw new Refusal(`Too few messages came before or after the move: ${said}`);
+    if (isHeld) {
+      assert(movedAfterMs !== null, `The server does not leave the socket that the second terminal's server asks for: ${said}`);
+      if (move!.listens.length !== 2 || move!.heldMs > HELD_AT_MOST_MS + 1_000) throw new Refusal(`The move was not held with both sockets open: ${said}`);
+      const during = ofTheNext.filter(({ at }) => at - clearedAt < movedAfterMs).length;
+      if (during < 2 || ofTheNext.length - during < 2) throw new Refusal(`Too few messages came before or after the move: ${said}`);
+      assert(besideAtTheEnd!.some(({ listens }) => listens.includes(first[0]!)), `The second terminal's server does not get the socket: ${said}`);
+    } else assert(sockets.every(({ listens }) => JSON.stringify(listens) === JSON.stringify(first)), `The server changes its socket although no other terminal needs it: ${said}`);
     for (const each of seen.messages.filter(({ refusal }) => refusal === undefined)) {
       const { itself, quotes } = each.most;
       assert(itself + quotes > 0, `The agent never has ${each.words}: ${said}`);
