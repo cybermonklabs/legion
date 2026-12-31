@@ -11,10 +11,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -449,6 +451,22 @@ func commentReceipts(t *testing.T, database *store.Store, comment, target string
 		t.Fatalf("count the receipts of attempt %d of %s's mention of %s: %v", attempt, comment, target, err)
 	}
 	return count
+}
+
+// diedOfSIGKILL reports whether the process exit names ended on SIGKILL.
+func diedOfSIGKILL(exit *exec.ExitError) bool {
+	status, ok := exit.Sys().(syscall.WaitStatus)
+	return ok && status.Signaled() && status.Signal() == syscall.SIGKILL
+}
+
+// markedLine is the rest of the first line of output that starts with prefix, and whether one does.
+func markedLine(output, prefix string) (string, bool) {
+	for line := range strings.Lines(output) {
+		if rest, ok := strings.CutPrefix(line, prefix); ok {
+			return strings.TrimSuffix(rest, "\n"), true
+		}
+	}
+	return "", false
 }
 
 // agentLanes are the agent subjects of the stand-in's stream: every copy stored on a session's
