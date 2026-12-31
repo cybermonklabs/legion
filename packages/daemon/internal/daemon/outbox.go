@@ -266,7 +266,7 @@ func (r *outbox) countAttempt(ctx context.Context, row record.OutboxRow) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
-		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken)
+		return r.records.NoteOutboxRefusal(ctx, tx, row.ID, row.LeaseToken, row.FirstPublish != nil && row.Kind.KeptForRole())
 	})
 }
 
@@ -494,13 +494,13 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		}
 	}
 	step := ownerStepOfRow(row)
-	transact := func(write func(context.Context, pgx.Tx) error) error { return store.Transact(ctx, r.pool, write) }
+	finishing := r.finishing
 	if finished != nil && finished.news != nil {
-		transact = func(write func(context.Context, pgx.Tx) error) error {
+		finishing = func(ctx context.Context, _ record.OutboxRow, write func(context.Context, pgx.Tx) error) error {
 			return store.TransactScoped(ctx, r.pool, "finish an outbox row that tells of the design", treelock.Exclusive(), write)
 		}
 	}
-	if err := transact(func(ctx context.Context, tx pgx.Tx) error {
+	if err := finishing(ctx, row, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.recordOwedNotice(ctx, tx, row); err != nil {
 			return err
 		}
@@ -534,6 +534,13 @@ func (r *outbox) finish(ctx context.Context, row record.OutboxRow, finished *fin
 		return fmt.Errorf("finish outbox row %d: %w", row.ID, err)
 	}
 	return nil
+}
+
+func (r *outbox) finishing(ctx context.Context, row record.OutboxRow, write func(context.Context, pgx.Tx) error) error {
+	if record.NamesKept(row) {
+		return store.TransactKept(ctx, r.pool, "finish a row that names kept decisions", write)
+	}
+	return store.Transact(ctx, r.pool, write)
 }
 
 func (r *outbox) expediteNextRoleMessage(ctx context.Context, tx pgx.Tx, row record.OutboxRow) error {
@@ -672,11 +679,15 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 		var posts time.Time
 		follow = func(ctx context.Context, tx pgx.Tx) error {
 			var err error
-			posts, err = r.tellHookPromptUndelivered(ctx, tx, row.Issue, value, undelivered.why)
+			posts, err = r.tellHookPromptUndelivered(ctx, tx, row.Issue, value, undelivered.reason(), undelivered.unknown)
 			return err
 		}
 		told = func() {
-			r.log.Warn("outbox hook prompt finished undelivered; the issue's comment names it", "row", row.ID, "issue", row.Issue,
+			line := "outbox hook prompt finished undelivered; the issue's comment names it"
+			if undelivered.unknown {
+				line = "outbox hook prompt finished with no word whether it was delivered; the issue's comment names it"
+			}
+			r.log.Warn(line, "row", row.ID, "issue", row.Issue,
 				"hook", value.Hook, "role", value.Role, "comment_posts_at", posts, "error", kept)
 		}
 	case record.ControllerNotice:
@@ -697,9 +708,9 @@ func (r *outbox) finishRefused(ctx context.Context, row record.OutboxRow, cause 
 
 func (r *outbox) endRefused(ctx context.Context, row record.OutboxRow, follow func(context.Context, pgx.Tx) error, told func(), dropsFence bool) error {
 	finish := func(ctx context.Context, write func(context.Context, pgx.Tx) error) error {
-		return store.Transact(ctx, r.pool, write)
+		return r.finishing(ctx, row, write)
 	}
-	if dropsFence {
+	if dropsFence && !record.NamesKept(row) {
 		finish = r.settling
 	}
 	if err := finish(ctx, func(ctx context.Context, tx pgx.Tx) error {
@@ -872,13 +883,13 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 	if after, _ := githubrest.RetryAfter(cause); after > delay {
 		delay = after
 	}
-	if undecided := (*notify.UndecidedError)(nil); errors.As(cause, &undecided) {
-		delay = max(delay, undecided.After)
-	}
 	nextAt := now.Add(delay)
 	if at, ok := wait.UntilAt(cause); ok && at.After(now) {
 		nextAt = at.UTC()
 		r.log.Debug("outbox row waits until", "row", row.ID, "kind", row.Kind, "issue", row.Issue, "until", nextAt)
+	}
+	if undecided := (*notify.UndecidedError)(nil); errors.As(cause, &undecided) && undecided.NotBefore(now).After(nextAt) {
+		nextAt = undecided.NotBefore(now)
 	}
 	return r.retryAt(ctx, row, nextAt, cause)
 }
@@ -1264,7 +1275,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 	if payload.Kind == record.CloseStatusRow {
 		return r.requestVerifiedClose(ctx, row, payload)
 	}
-	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
+	issue, err := r.readIssueForStatus(ctx, row, payload.Status)
 	if err != nil {
 		return fmt.Errorf("read Dispatch issue %s before status write: %w", row.Issue, err)
 	}
@@ -1290,7 +1301,7 @@ func (r *outbox) status(ctx context.Context, row record.OutboxRow, payload recor
 			}
 			refused = err
 		}
-		if issue, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
+		if issue, err = r.readIssueForStatus(ctx, row, payload.Status); err != nil {
 			return fmt.Errorf("read Dispatch issue %s after posting the reason of its status write: %w", row.Issue, err)
 		}
 	}
@@ -1443,7 +1454,7 @@ func (r *outbox) writeStatus(ctx context.Context, row record.OutboxRow, payload 
 		if err != nil || !changed {
 			return err
 		}
-		if read, err = r.dispatch.IssueRow(ctx, row.Issue); err != nil {
+		if read, err = r.readIssueForStatus(ctx, row, payload.Status); err != nil {
 			return fmt.Errorf("read Dispatch issue %s again after it changed under the status write: %w", row.Issue, err)
 		}
 		if read.Status == payload.Status {
@@ -1515,8 +1526,11 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 	}
 	err := r.ownWrite(ctx, row, read, payload.Status, person, dispatch.Unlanded, func(asker record.OwnWriteAsker) error {
 		if person == "" {
-			_, err := r.dispatch.SetStatusAt(ctx, read, payload.Status)
-			return err
+			written, err := r.dispatch.SetStatusAt(ctx, read, payload.Status)
+			if err != nil {
+				return err
+			}
+			return r.landUnkeyedWrite(ctx, asker, payload.Status, written)
 		}
 		written, err := r.dispatch.SetStatusAtKeyed(ctx, read, payload.Status, asker.Operation)
 		if err != nil {
@@ -1534,6 +1548,99 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 		return false, fmt.Errorf("set Dispatch issue %s to %s: %w", row.Issue, payload.Status, err)
 	}
 	return true, nil
+}
+
+func (r *outbox) landUnkeyedWrite(ctx context.Context, asker record.OwnWriteAsker, status string, written dispatch.Issue) error {
+	if r.pool == nil || asker.ReadingSeq < 1 || (written.Status != "" && written.Status != status) {
+		return nil
+	}
+	landed := max(written.LastSeq, asker.ReadingSeq+1)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outboxSettleTimeout)
+	defer cancel()
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		return r.records.LandOwnWriteAsker(ctx, tx, asker, landed)
+	}); err != nil {
+		return fmt.Errorf("record that Dispatch took the status write of %s at sequence %d: %w", asker.Issue, asker.ReadingSeq, err)
+	}
+	return nil
+}
+
+func (r *outbox) readIssueForStatus(ctx context.Context, row record.OutboxRow, status string) (dispatch.Issue, error) {
+	issue, err := r.dispatch.IssueRow(ctx, row.Issue)
+	if err != nil || issue.Status != status {
+		return issue, err
+	}
+	return issue, r.landEarlierReadings(ctx, row, status, issue)
+}
+
+func (r *outbox) landEarlierReadings(ctx context.Context, row record.OutboxRow, status string, read dispatch.Issue) error {
+	if r.pool == nil || read.LastSeq < 1 {
+		return nil
+	}
+	operation := fmt.Sprintf("legion:outbox:%d", row.ID)
+	var earlier []record.OwnWriteAsker
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		earlier, err = r.records.OwnWriteAskersBelow(ctx, tx, row.Issue, read.LastSeq)
+		return err
+	}); err != nil {
+		return fmt.Errorf("read the earlier status writes of %s below sequence %d: %w", row.Issue, read.LastSeq, err)
+	}
+	type landing struct {
+		asker record.OwnWriteAsker
+		at    int64
+	}
+	var landings []landing
+	for _, asker := range earlier {
+		if asker.Operation != operation || asker.Status != status || asker.LandedSeq > 0 {
+			continue
+		}
+		at := read.LastSeq
+		if asker.Requester != "" {
+			var err error
+			if at, err = r.recoverKeyedWrite(ctx, row, asker); err != nil {
+				return err
+			}
+		}
+		if at > asker.ReadingSeq {
+			landings = append(landings, landing{asker: asker, at: at})
+		}
+	}
+	if len(landings) == 0 {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), outboxSettleTimeout)
+	defer cancel()
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		for _, landing := range landings {
+			if err := r.records.LandOwnWriteAsker(ctx, tx, landing.asker, landing.at); err != nil {
+				return err
+			}
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("record that Dispatch shows %s at %s past the readings of this row's earlier attempts: %w", row.Issue, status, err)
+	}
+	return nil
+}
+
+func (r *outbox) recoverKeyedWrite(ctx context.Context, row record.OutboxRow, asker record.OwnWriteAsker) (int64, error) {
+	answered, err := r.dispatch.SetStatusAtKeyed(ctx, dispatch.Issue{Key: asker.Issue, LastSeq: asker.ReadingSeq}, asker.Status, asker.Operation)
+	if err == nil {
+		if answered.Status != "" && answered.Status != asker.Status {
+			return 0, nil
+		}
+		return answered.LastSeq, nil
+	}
+	switch verdict := dispatch.VerdictOf(err); {
+	case dispatch.Kept(err) || verdict == dispatch.Refused:
+		return 0, nil
+	case verdict == dispatch.Committed:
+		r.log.Warn("outbox status write's key is committed with no answer; the issue's events settle its record",
+			"row", row.ID, "issue", asker.Issue, "sequence", asker.ReadingSeq, "error", storetext.FarSideError(err.Error()))
+		return 0, nil
+	}
+	return 0, fmt.Errorf("read again the keyed status write of %s at sequence %d: %v", asker.Issue, asker.ReadingSeq, err)
 }
 
 func (r *outbox) handoverApprover(ctx context.Context, row record.OutboxRow, seq int64, read dispatch.Issue) (string, error) {
@@ -2480,9 +2587,15 @@ func (r *outbox) phaseEnded(ctx context.Context, row record.OutboxRow, payload r
 		what: "the phase-ended message", subject: "the end of " + row.Issue + "'s " + string(payload.From) + " phase",
 		who: "the role", after: "the phase ended", took: "the message", role: payload.Role, message: payload.Message(row.Issue),
 		kept: "outbox phase-ended message finished: it is kept for the role's next holder", fields: fields,
+		over: func(_ context.Context, _ pgx.Tx, issue record.Issue, _ *record.RunRetro) (string, error) {
+			if issue.WaitsOnChildren() {
+				return "", nil
+			}
+			return issue.Key + " no longer waits on its children", nil
+		},
 	})
 	if ended != nil {
-		r.log.Info("outbox phase-ended message finished undelivered: no live session holds the role", append(fields, "why", ended.why)...)
+		r.logUndelivered("outbox phase-ended message", ended, fields)
 		return nil
 	}
 	return err
@@ -2540,6 +2653,13 @@ func (r *outbox) hookPrompt(ctx context.Context, row record.OutboxRow, payload r
 		who: "the " + string(payload.Role), after: "the hook fired", took: "it", role: payload.Role, message: payload.Message(row.Issue),
 		kept:   "outbox hook prompt finished: it is kept for the role's next holder",
 		fields: []any{"row", row.ID, "issue", row.Issue, "hook", payload.Hook, "role", payload.Role, "claim", string(token), "count", payload.Count},
+		over: func(ctx context.Context, tx pgx.Tx, issue record.Issue, change *record.RunRetro) (string, error) {
+			finished, err := r.finishedStepSince(ctx, tx, issue, change, token, row.CreatedAt)
+			if err != nil || !finished {
+				return "", err
+			}
+			return fmt.Sprintf("the %s finished a run of its step that started after the hook fired", payload.Role), nil
+		},
 	})
 	if ended != nil {
 		return ended
@@ -2558,7 +2678,7 @@ func (r *outbox) capPrompt(ctx context.Context, row record.OutboxRow, payload re
 		kept: "outbox cap prompt finished: it is kept for the role's next holder", fields: fields,
 	})
 	if ended != nil {
-		r.log.Info("outbox cap prompt finished undelivered: no live session holds the role", append(fields, "why", ended.why)...)
+		r.logUndelivered("outbox cap prompt", ended, fields)
 		return nil
 	}
 	return err

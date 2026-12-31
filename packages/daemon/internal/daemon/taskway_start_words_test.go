@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -477,6 +479,55 @@ func TestAnOpeningOfTheGateAfterItsNewsWasReadStaysOwed(t *testing.T) {
 	r.run(second)
 	if owed() {
 		t.Fatal("the next start said the opening, and it is still owed")
+	}
+}
+
+func TestTheEndsOfAStartAndItsMessageWaitForAPassBeforeTheirFirstRow(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		start   func(*commandArchitect) record.SuperviseRequest
+		message bool
+		passes  []string
+	}{
+		"a message that tells of the design": {func(*commandArchitect) record.SuperviseRequest {
+			return record.SuperviseRequest{News: true}
+		}, true, []string{"under the tree lock"}},
+		"a start that names a kept approval": {func(r *commandArchitect) record.SuperviseRequest {
+			r.owe(1)
+			r.keepTheApproval()
+			return record.SuperviseRequest{Entry: 1, Kept: &record.KeptDecisions{KeptApproval: record.KeptApproval{Step: r.step,
+				Artifact: "artifact-" + string(r.step), Approved: keptApprovedVersion, Latest: keptLatestVersion}}}
+		}, false, slices.Collect(maps.Keys(longPasses))},
+	} {
+		for _, held := range tc.passes {
+			t.Run(name+", during a pass "+held, func(t *testing.T) {
+				t.Parallel()
+				r := newCommandArchitect(t)
+				r.takeTheImplementersTask()
+				r.startTheImplementersProcess()
+				r.changeTheDesign()
+				id := r.architectStart(tc.start(r))
+				if tc.message {
+					r.run(id)
+				}
+				row := claimedRow(t, r.runner, id)
+				ended := r.runner.execute(r.ctx, row)
+				testwait.Returns(t, "the architect's machine's decisions in flight to end", r.architect().Wait)
+				var finished *finishedWith
+				if !errors.As(ended, &finished) || (finished.news != nil) != tc.message || record.NamesKept(row) == tc.message {
+					t.Fatalf("UNKNOWN: the row %s ended with %v and names kept decisions: %t", row.Kind, ended, record.NamesKept(row))
+				}
+				if err := duringAPass(t, r.pool, longPasses[held], func() error {
+					r.runner.settle(r.ctx, row, ended)
+					return nil
+				}); err != nil {
+					t.Fatalf("end the row: %v", err)
+				}
+				if told := r.toldVersion(); (told == 5) != tc.message {
+					t.Fatalf("the row ended, and the architect counts as told of version %d", told)
+				}
+			})
+		}
 	}
 }
 
