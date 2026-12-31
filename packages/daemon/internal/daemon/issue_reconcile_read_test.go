@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
@@ -127,18 +128,18 @@ func (r *issueReconcileRig) giveUpRecord(t *testing.T, id int64) record.IntakeFa
 
 func (r *issueReconcileRig) replayAnswer(t *testing.T, given record.IntakeFailure, held bool) (intake.ReplayAnswer, error) {
 	t.Helper()
-	return r.replayAnswerWithRead(t, given, held, r.client.IssueEvent)
+	if held {
+		return r.replayAnswerWithRead(t, given, r.w.admission.HoldsIssue, r.client.IssueEvent)
+	}
+	return r.replayAnswerWithRead(t, given, nil, r.client.IssueEvent)
 }
 
-func (r *issueReconcileRig) replayAnswerWithRead(t *testing.T, given record.IntakeFailure, held bool, read func(context.Context, string, int64) (json.RawMessage, bool, error)) (intake.ReplayAnswer, error) {
+func (r *issueReconcileRig) replayAnswerWithRead(t *testing.T, given record.IntakeFailure, held func(string) bool, read func(context.Context, string, int64) (json.RawMessage, bool, error)) (intake.ReplayAnswer, error) {
 	t.Helper()
 	spec := intake.ConsumerSpec{Project: "CAPTURE", Logger: r.w.log, ReadDispatchEvent: read,
 		ReadDispatchProjectEvent: dispatchtest.NoStoredProjectEventsReader(t, "the give-up replay of the issue reconcile's tests"),
 		PrepareRepository:        r.w.prepareRepository}
-	records := intake.Records{Pool: r.w.pool, Spec: spec}
-	if held {
-		records.Held = r.w.admission.HoldsIssue
-	}
+	records := intake.Records{Pool: r.w.pool, Spec: spec, Held: held}
 	giveUps, err := intake.NewGiveUps(records, r.w.handlers...)
 	if err != nil {
 		return intake.ReplayAnswer{}, err
@@ -319,7 +320,7 @@ func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 		}
 		replayed := make(chan result, 1)
 		go func() {
-			answer, err := rig.replayAnswerWithRead(t, done, true, func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+			answer, err := rig.replayAnswerWithRead(t, done, rig.w.admission.HoldsIssue, func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
 				if key == event.Key && id == rig.client.eventNumber(event.Key, event.Seq) {
 					close(entered)
 					select {
@@ -417,6 +418,109 @@ func TestAReplayWaitsForTheReleaseOfAHeldRow(t *testing.T) {
 	stoppedRoot(t, "the fresh backlog event after the release", got)
 	if got.LastDispatchSeq != fresh.Seq || got.Slot {
 		t.Fatalf("%s after the fresh backlog event = %+v, want sequence %d and no slot", reconcileRunning, got, fresh.Seq)
+	}
+}
+
+func TestAnAdmissionWriterWaitsForReplayToCommit(t *testing.T) {
+	t.Parallel()
+	rig := newNativeIssueReconcileRig(t)
+	event := rig.client.move(t, reconcileRunning, "status", func(summary *dispatch.IssueSummary) {
+		summary.Status = record.DoneStatus
+	})
+	done := rig.giveUp(t, event, 11)
+	eventID := rig.client.eventNumber(event.Key, event.Seq)
+	ctx := t.Context()
+	resume, unblock := context.WithCancel(ctx)
+	defer unblock()
+	checked := make(chan bool, 1)
+	type replayResult struct {
+		answer intake.ReplayAnswer
+		err    error
+	}
+	replayed := make(chan replayResult, 1)
+	go func() {
+		readDone, paused := false, false
+		read := func(ctx context.Context, key string, id int64) (json.RawMessage, bool, error) {
+			raw, found, err := rig.client.IssueEvent(ctx, key, id)
+			if key == event.Key && id == eventID && found && err == nil {
+				readDone = true
+			}
+			return raw, found, err
+		}
+		held := func(key string) bool {
+			held := rig.w.admission.HoldsIssue(key)
+			// The initial hold check precedes the stored read. Pause the check within the write.
+			if key == event.Key && readDone && !paused {
+				paused = true
+				checked <- held
+				<-resume.Done()
+			}
+			return held
+		}
+		answer, err := rig.replayAnswerWithRead(t, done, held, read)
+		replayed <- replayResult{answer, err}
+	}()
+	if testwait.Receive(t, "replay to read the hold inside its transaction", checked) {
+		t.Fatalf("replay found %s held before the competing admission write", event.Key)
+	}
+
+	writerPID := make(chan int32, 1)
+	type writerResult struct {
+		applied bool
+		err     error
+	}
+	writerDone := make(chan writerResult, 1)
+	go func() {
+		defer close(writerPID)
+		var written writerResult
+		written.err = store.Transact(ctx, rig.w.pool, func(ctx context.Context, tx pgx.Tx) error {
+			var pid int32
+			if err := tx.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
+				return err
+			}
+			writerPID <- pid
+			if err := store.LockAdmission(ctx, tx); err != nil {
+				return err
+			}
+			var err error
+			written.applied, err = record.NewStore().Processed(ctx, tx, "dispatch", done.EventID)
+			return err
+		})
+		writerDone <- written
+	}()
+	pid := testwait.Receive(t, "the competing admission transaction's backend", writerPID)
+	if pid == 0 {
+		t.Fatalf("the competing admission transaction did not start: %v", testwait.Receive(t, "the admission writer's error", writerDone).err)
+	}
+	var writer writerResult
+	finished := false
+	testwait.Eventually(t, "the admission writer to wait on the lock or finish", func() bool {
+		select {
+		case writer = <-writerDone:
+			finished = true
+			return true
+		default:
+		}
+		var waiting bool
+		if err := rig.w.pool.QueryRow(ctx, `select exists (select from pg_stat_activity where pid = $1 and `+
+			lockwaittest.WaitingOn("advisory")+` and cardinality(pg_blocking_pids(pid)) > 0)`, pid).Scan(&waiting); err != nil {
+			t.Fatalf("read whether the admission writer waits on the replay: %v", err)
+		}
+		return waiting
+	})
+	if finished {
+		t.Errorf("the admission writer finished while replay was paused after checking the hold: applied=%t, error=%v", writer.applied, writer.err)
+	}
+	unblock()
+	got := testwait.Receive(t, "replay to commit its receipt", replayed)
+	if got.err != nil || len(got.answer.Replayed) != 1 || got.answer.Replayed[0].Outcome != intake.ReplayApplied || got.answer.Remaining != 0 {
+		t.Fatalf("replay answered %+v (%v), want the eligible Done applied", got.answer, got.err)
+	}
+	if !finished {
+		writer = testwait.Receive(t, "the admission writer to finish after replay commits", writerDone)
+	}
+	if writer.err != nil || !writer.applied {
+		t.Errorf("the admission writer read applied=%t, error=%v, want the replay's receipt committed", writer.applied, writer.err)
 	}
 }
 
