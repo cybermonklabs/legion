@@ -6,6 +6,7 @@ import (
 	"crypto/cipher"
 	"encoding/base64"
 	"errors"
+	"log/slog"
 	"os"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func TestMain(m *testing.M) {
@@ -37,6 +39,13 @@ func exec(t *testing.T, database *store.Store, sql string, args ...any) {
 	if _, err := database.Pool.Exec(t.Context(), sql, args...); err != nil {
 		t.Fatal(err)
 	}
+}
+
+func captureLogs(t *testing.T) *logtest.Buffer {
+	t.Helper()
+	var logs logtest.Buffer
+	logtest.SetDefault(t, slog.NewTextHandler(&logs, nil))
+	return &logs
 }
 
 func linkedReader(t *testing.T, database *store.Store) (*Connections, Reader) {

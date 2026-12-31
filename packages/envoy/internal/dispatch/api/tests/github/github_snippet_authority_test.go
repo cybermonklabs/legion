@@ -313,7 +313,7 @@ func TestASnippetReadRefreshesAnExpiredTokenAndKeepsTheConnection(t *testing.T) 
 	principal := auth.Principal{Issuer: "https://issuer.example", Subject: "alice"}
 	githubrows.Link(t, dispatchgithub.NewConnections(rig.database.Pool, apitest.TestSigningKey), principal, githuboauth.User{ID: 10, Login: "alice"},
 		githuboauth.Tokens{AccessToken: "ghu_expired", RefreshToken: "ghr_first", AccessExpiresIn: time.Hour, RefreshExpiresIn: apitest.PastTheRun})
-	apitest.SeedExec(t, rig.database, "the expired token", `update github_connections set access_expires_at = clock_timestamp() - interval '1 second'`)
+	githubrows.ExpireAccessToken(t, rig.database.Pool, principal.Issuer, principal.Subject)
 	connection := func() (state string, generation int64) {
 		t.Helper()
 		if err := rig.database.Pool.QueryRow(t.Context(), `select state, token_generation from github_connections`).Scan(&state, &generation); err != nil {

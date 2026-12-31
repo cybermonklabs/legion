@@ -13,7 +13,7 @@ type Links struct {
 	Connections, Proofs, PendingLinks map[string]map[string]any
 }
 
-// StoredLinks reads every row of Links.
+// StoredLinks reads every row of Links, and fails on a second row of one subject in a table.
 func StoredLinks(t testing.TB, pool *store.Pool) Links {
 	t.Helper()
 	return Links{
@@ -66,6 +66,9 @@ func rowsBySubject(t testing.TB, pool *store.Pool, table string) map[string]map[
 		var row map[string]any
 		if err := rows.Scan(&subject, &row); err != nil {
 			t.Fatalf("read a row of %s: %v", table, err)
+		}
+		if _, second := held[subject]; second {
+			t.Fatalf("%s holds a second row of %s", table, subject)
 		}
 		held[subject] = row
 	}

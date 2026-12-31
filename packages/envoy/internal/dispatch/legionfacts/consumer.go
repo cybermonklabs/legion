@@ -32,8 +32,8 @@ const Lease = "legion-facts"
 // Freshness is how far behind the event that changed it a stored row may stand: the requirement
 // of dispatch://INFRA-5577 (R2). An open issue's hours grow with the clock while no input moves,
 // and no pass recomputes them for that: the row holds its facts closed at the newest input they
-// read and how fast each grows after it, and a reader closes each at its own clock (Row.At). A
-// row is therefore never behind the clock, and only an input can leave it behind.
+// read and how fast each grows after it. A row is therefore never behind the clock, and only an
+// input can leave it behind.
 const Freshness = time.Minute
 
 // PassRetry is how long a process that found the lease held waits, plus up to a tenth again,
@@ -48,10 +48,9 @@ const Freshness = time.Minute
 // stand at the newest event already. Such a pass asks for the next heldRetry on, doubling with
 // each such pass in a row up to PassRetry (duty.Backoff). None of these is a timer that rewrites a
 // row: the pass it asks for reads what the last one could not, and one that finds nothing new
-// computes nothing and writes no facts row; it stamps its cursors alone (advanceCursors), which is
-// what CursorAge reads, or, where every feed stands at its head and nothing else moved, it is idle
-// and writes nothing at all (idlePass). Every other pass answers the zero time, and the loop waits
-// for a wake.
+// computes nothing and writes no facts row; it stamps its cursors alone (advanceCursors), or, where
+// every feed stands at its head and nothing else moved, it is idle and writes nothing at all
+// (idlePass). Every other pass answers the zero time, and the loop waits for a wake.
 //
 // Nothing holds one pass back from the next (the loop's MinGap is zero): at most one pass runs
 // and at most one is owed, so a change that commits while a pass runs earns the one pass after it,
@@ -855,7 +854,7 @@ func readPage(ctx context.Context, deps Deps, sched schedule, cursors feedCursor
 	// page with no page after it that held none, and it moves to the moment that page read the
 	// observations at. A page a later page of its pass follows keeps the stamp as well, since it
 	// cannot know whether that page holds a row. While a row is held the stamp stays at the last
-	// pass that held none, so the cursors' age (CursorAge) grows with the hold.
+	// pass that held none, so the cursors' age grows with the hold.
 	stamped := now
 	if read.observations.held || read.more {
 		stamped = cursors.observations.stamped
