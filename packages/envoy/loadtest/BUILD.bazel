@@ -701,6 +701,7 @@ go_library(
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
         "//packages/envoy/internal/dispatch/duty",
+        "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/files",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -2409,6 +2410,7 @@ go_test(
 # gazelle:exclude copy_trigger_owners_test.go
 # gazelle:exclude copy_triggers_test.go
 # gazelle:exclude copy_vectors_test.go
+# gazelle:exclude prepare_embedder_test.go
 # gazelle:exclude server_source_test.go
 # keep
 go_test(
@@ -2426,11 +2428,28 @@ go_test(
         "copy_trigger_owners_test.go",
         "copy_triggers_test.go",
         "copy_vectors_test.go",
+        "credential_file_test.go",
+        "prepare_embedder_test.go",
         "server_source_test.go",
+        "stubembed_serve_test.go",
         "testmain_test.go",
     ],
-    data = ["//packages/envoy:go_tree"],
+    data = [
+        "//packages/envoy:go_tree",
+        "//packages/envoy/cmd/dispatch",
+    ],
     embed = [":loadtest_lib"],
+    env = {
+        "ENVOY_TEST_BINARIES": json.encode([
+            {
+                "command": "envoy-dispatch",
+                "binaries": [{
+                    "flags": [],
+                    "path": "$(rlocationpath //packages/envoy/cmd/dispatch)",
+                }],
+            },
+        ]),
+    },
     services = ["postgres"],
     shard_count = 4,
     deps = [
@@ -2439,6 +2458,7 @@ go_test(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphcensus",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -2450,6 +2470,7 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/gosource",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testwait",
         "@com_github_jackc_pgx_v5//:pgx",
     ],

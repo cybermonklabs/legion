@@ -339,7 +339,7 @@ type copyConditional struct {
 
 const (
 	whenFake  = "the copy's GitHub is the fake, which runs only under --github-fake: with its throwaway App and production's merge window for production's repositories the fake serves, read once it serves them (cluster.sh github_fake_start); without it the copy has no GitHub App and calls no GitHub"
-	whenEmbed = "every replay-mix starts the stub embedder from its own start and rolls Dispatch to it (cluster.sh stub_embed_start), so the window and the pre-window phase embed in production's form; up, seed and copy run with no embedder, so meaning search there reads keywords alone"
+	whenEmbed = "every replay-mix starts the stub embedder from its own start and rolls Dispatch to it (cluster.sh stub_embed_start), so the window and the pre-window phase embed in production's form, and prepare starts it before its fill (scratch.sh prepare_embedder, prepare_seed_embedder); up, seed and copy alone run with no embedder, so meaning search there reads keywords alone"
 )
 
 var copyConditionalSettings = map[string]copyConditional{
