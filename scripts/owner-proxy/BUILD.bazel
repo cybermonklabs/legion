@@ -1,4 +1,4 @@
-load("//bazel/bun:defs.bzl", "bun_script_test", "bun_test")
+load("//bazel/bun:defs.bzl", "API_GENERATED", "bun_script_test", "bun_test")
 load("//bazel/go:defs.bzl", "all_files")  # keep
 load(":t7-shards.bzl", "T7_TEST_FILES", "owner_proxy_learning_tests")
 
@@ -114,6 +114,7 @@ bun_script_test(
     ],
     data = _CHECK_DATA,
     directory = "",
+    overlay = API_GENERATED,
     tools = ["node"],
 )
 
