@@ -1,6 +1,7 @@
 package core_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -143,24 +144,26 @@ func TestTodaysOperationsWorkThroughCLIENTS(t *testing.T) {
 	require.Equal(t, "served", string(reply.Data))
 }
 
-// Each closed-list family and each census legion lane lands at the first hold: a client of
-// CLIENTS publishes one subject of each and the notification stream acknowledges it and counts
-// one more message. kept-lane: a listener-grant client's kept expiry notice is stored and a
-// Dispatch-grant client reads it back; legion-lane: a legion lane's message lands in JETSTREAM;
-// undeclared-legion-lane: a subject under notifications.legion. that is no lane, which the stream
-// captures, comes back as the server's no-responders status and the stream's count stays, since
-// the lanes cross one by one.
 func TestEveryClosedListFamilyAndLegionLaneStillLands(t *testing.T) {
 	t.Parallel()
-	writer := &rigStatic{name: "fixture-clients-writer", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{"notifications.>"}, Subscribe: []string{"_INBOX.>"}}}
-	sides, added := storeSides(t, natsLayout(t, natslayout.StepFirstHold), bus.Stream)
+	writer := &rigStatic{name: "fixture-clients-writer", account: natslayout.ClientsAccount, grant: natsgrant.Permissions{Publish: []string{">"}, Subscribe: []string{"_INBOX.>"}}}
+	buckets := []string{topology.PresenceBucket, topology.WaitingItemsBucket, bus.PrivateProjectsBucket, topology.PrivacyAnswerBucket}
+	streams := []string{bus.Stream}
+	for _, bucket := range buckets {
+		streams = append(streams, "KV_"+bucket)
+	}
+	sides, added := storeSides(t, natsLayout(t, natslayout.StepFirstHold), streams...)
 	r := startStepRig(t, natslayout.StepFirstHold, nil, "", append(added, writer)...)
 	side := static(t, r.s.url, sides[bus.Stream].name, sides[bus.Stream].seed)
 	notifications := createIn(t, side.Conn, bus.Stream, bus.StreamCapturableSubjects()...)
+	stores := map[string]jetstream.Stream{}
+	for _, bucket := range buckets {
+		stores["$KV."+bucket+".>"] = createIn(t, side.Conn, "KV_"+bucket, "$KV."+bucket+".>")
+	}
 	c := static(t, r.s.url, writer.name, writer.seed)
 	for _, family := range append(reviewed.ClosedCrossings(), reviewed.LegionLanes()...) {
 		t.Run(family, func(t *testing.T) {
-			requireStored(t, c.Conn, notifications, instance(family))
+			requireStored(t, c.Conn, cmp.Or(stores[family], notifications), instance(family))
 		})
 	}
 	t.Run("kept-lane", func(t *testing.T) {
@@ -224,7 +227,8 @@ func reviewedWriterAccount(t *testing.T, step, identity string) string {
 	t.Helper()
 	var account string
 	for _, f := range reviewed.Families() {
-		if !slices.Equal(f.Writers, []string{identity}) {
+		placed := slices.DeleteFunc(slices.Clone(f.Writers), func(writer string) bool { return writer == reviewed.IdentityRoleMove })
+		if !slices.Equal(placed, []string{identity}) {
 			continue
 		}
 		require.Len(t, f.WriterAccounts[step], 1, "the family table puts %s's writer in more than one account", f.Pattern)
@@ -233,7 +237,7 @@ func reviewedWriterAccount(t *testing.T, step, identity string) string {
 		}
 		require.Equal(t, account, f.WriterAccounts[step][0], "the family table puts %s in two accounts", identity)
 	}
-	require.NotEmpty(t, account, "the family table names no family %s alone writes", identity)
+	require.NotEmpty(t, account, "the family table names no family whose only placed writer is %s", identity)
 	return account
 }
 
@@ -250,7 +254,7 @@ func placedKinds(step, account string) []string {
 func crossingSubjects(step string, f reviewed.Family, kinds []string) []string {
 	var subjects []string
 	for _, op := range reviewed.SupportedOperations() {
-		publish := op.Operation == reviewed.OperationStoredPublish || op.Operation == reviewed.OperationCorePublish
+		publish := op.Operation == reviewed.OperationStoredPublish || op.Operation == reviewed.OperationCorePublish || op.Operation == reviewed.OperationKVPut
 		if publish && op.Crosses && op.AppliesTo(step) && slices.Contains(kinds, op.Kind) && underFamily(f, op.Subject) {
 			subjects = append(subjects, op.Subject)
 		}
@@ -323,6 +327,8 @@ func TestEachFamilysNamedWriterPublishesAndOthersAreRefused(t *testing.T) {
 		})
 	}
 }
+
+var writersWithoutALogin = []string{reviewed.IdentityRoleMove}
 
 func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	t.Helper()
@@ -409,7 +415,8 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	}
 	edge, err := service(t, r.s.url, natsgrant.KindEdgeListener, "", "")
 	require.NoError(t, err)
-	dispatch := static(t, r.s.url, rigDispatch, r.hub.seeds[rigDispatch])
+	dispatch, err := service(t, r.s.url, natsgrant.KindDispatch, "", "")
+	require.NoError(t, err)
 	writers[reviewed.IdentityListener] = clientsWriter(static(t, r.s.url, rigListener, r.hub.seeds[rigListener]), natsgrant.KindListener)
 	writers[reviewed.IdentityWebhookListener] = clientsWriter(static(t, r.s.url, rigWebhook, r.hub.seeds[rigWebhook]), natsgrant.KindWebhookListener)
 	writers[reviewed.IdentityDispatchListener] = clientsWriter(dispatch, natsgrant.KindDispatch)
@@ -419,17 +426,32 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 	writers[reviewed.IdentityIntakeReceiver] = familyWriter{map[string]*rigClient{natslayout.IntakeAccount: connectStatic(t, r.s.url, intake)}, func(f reviewed.Family) []string {
 		return crossingSubjects(string(step), f, []string{natsgrant.KindIntakeReceiver})
 	}}
+	provisioning, err := service(t, r.s.url, natsgrant.KindTopology, "", "")
+	require.NoError(t, err)
+	writers[reviewed.IdentityTopology] = familyWriter{map[string]*rigClient{natslayout.ClientsAccount: provisioning}, func(f reviewed.Family) []string {
+		return grantSubjects(f, natsgrant.Topology())
+	}}
 	broker, err := service(t, r.s.url, natsgrant.KindBrokerWake, "", "")
 	require.NoError(t, err)
 	writers[reviewed.IdentityBrokerWake] = familyWriter{map[string]*rigClient{natslayout.BrokerWakeAccount: broker}, func(f reviewed.Family) []string {
 		return crossingSubjects(string(step), f, []string{natsgrant.KindBrokerWake})
 	}}
-	held := familyWriter{map[string]*rigClient{}, func(f reviewed.Family) []string { return []string{instance(f.Pattern)} }}
+	mover, err := service(t, r.s.url, natsgrant.KindSessionMove, "", "")
+	require.NoError(t, err)
+	writers[reviewed.IdentitySessionMove] = familyWriter{map[string]*rigClient{natslayout.MoveToolAccount: mover}, func(f reviewed.Family) []string {
+		return crossingSubjects(string(step), f, []string{natsgrant.KindSessionMove})
+	}}
+	held := familyWriter{clients: map[string]*rigClient{}}
 	for _, f := range reviewed.Families() {
 		if !slices.Contains(f.Writers, reviewed.IdentityHeldOperator) {
 			continue
 		}
 		for _, account := range f.WriterAccounts[string(step)] {
+			a, ok := l.Account(account)
+			require.True(t, ok, "the family row names no declared account %s", account)
+			if a.JetStream == nil {
+				continue
+			}
 			if held.clients[account] == nil {
 				c, err := operatorUserIn(t, r.s.url, account)
 				require.NoError(t, err, "the held operator user of %s", account)
@@ -458,13 +480,28 @@ func judgeFamilyWriters(t *testing.T, step natslayout.Step) {
 			}
 			for _, identity := range f.Writers {
 				w, ok := writers[identity]
-				require.True(t, ok, "the test acts as no writer %s", identity)
+				if !ok {
+					require.Contains(t, writersWithoutALogin, identity, "the test acts as no writer %s", identity)
+					require.False(t, slices.ContainsFunc(l.Placements, func(p natslayout.Placement) bool { return p.Kind == identity }), "the test acts as no placed writer %s", identity)
+					continue
+				}
 				for _, account := range f.WriterAccounts[string(step)] {
 					c, ok := w.clients[account]
 					if !ok || (account != f.CaptureAccount[string(step)] && len(writerSubjects(t, string(step), f, account)) == 0) {
 						continue
 					}
-					for _, subject := range w.subjects(f) {
+					subjects := w.subjects
+					if identity == reviewed.IdentityHeldOperator {
+						a, ok := l.Account(account)
+						require.True(t, ok)
+						subjects = func(f reviewed.Family) []string {
+							if !strings.HasPrefix(f.Pattern, "$KV.") {
+								return []string{instance(f.Pattern)}
+							}
+							return grantSubjects(f, natsgrant.OperatorHeldIn(a.JetStream.Streams))
+						}
+					}
+					for _, subject := range subjects(f) {
 						t.Run("writer/"+identity+"/"+subject, func(t *testing.T) {
 							requireStored(t, c.Conn, streamFor(t, subject), subject)
 						})
@@ -494,19 +531,20 @@ var aimedTargets = []aimedTarget{
 // subject, the witness and the notification barrier, the control store and the roles bucket in
 // JETSTREAM, a client under the non-writer grant reviewed.CutWriters gives at the first hold, which
 // allows a direct get of the roles bucket but holds no stream or consumer create, sends a direct
-// get of a roles key, a stored-message get, a stream info, a no_wait pull and an acknowledgement
-// each aimed at each target, and the five streams' counts stay; its snapshot, its stream creates
-// whose republish or whose sources' transform names a target and its push consumer whose delivery
-// subject is one are each refused by the server's permissions violation, and no such stream or
-// consumer is made. The allowed twins: the same five requests on the non-writer's own inbox are
-// each answered; a client of CLIENTS allowed every subject makes the snapshot and the two streams
-// aimed at a kept expiry subject, each made and storing there, and a push consumer that delivers to
-// its own inbox.
+// get of a roles key, a stored-message get, a stream info, a no_wait pull, an acknowledgement and
+// a stored publish each aimed at each target. Only the published message is added to the five
+// streams, and nothing is stored on the target. Its snapshot, its stream creates whose republish
+// or whose sources' transform names a target and its push consumer whose delivery subject is one
+// are each refused by the server's permissions violation, and no such stream or consumer is made.
+// The allowed twins: the same six requests on the non-writer's own inbox are each answered; a
+// client of CLIENTS allowed every subject makes the snapshot and the two streams aimed at a kept
+// expiry subject, each made and storing there, and a push consumer that delivers to its own inbox.
 func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 	t.Parallel()
 	step := natslayout.StepFirstHold
 	grant := reviewed.CutWriters(string(step))[reviewed.Occupant{Kind: natslayout.KindStatic, User: reviewed.IdentityNonWriter}]
 	require.NotEmpty(t, grant.Publish, "reviewed holds no non-writer grant at the first hold")
+	grant.Publish = append(slices.Clone(grant.Publish), "notifications.agent.>")
 	nonWriter := &rigStatic{name: "fixture-non-writer", account: natslayout.ClientsAccount, grant: grant}
 	creator := everythingIn(natslayout.ClientsAccount)
 	l := natsLayout(t, step)
@@ -560,16 +598,22 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 
 	for i, target := range aimedTargets {
 		t.Run(target.name, func(t *testing.T) {
+			storedSubject := "notifications.agent.p1.aimed-publish-" + target.name
 			before := stored()
 			for _, request := range aimed {
 				require.NoError(t, c.PublishRequest(request.subject, target.subject, []byte(request.body)))
 			}
 			require.NoError(t, c.PublishRequest(acks[i], target.subject, nil))
+			require.NoError(t, c.PublishRequest(storedSubject, target.subject, []byte("stored request")))
 			for _, request := range refusedByGrant(target.subject) {
 				requireRefusedPublish(t, c, request.subject, target.subject, []byte(request.body))
 			}
 			testwait.Span(t, noAnswer, "a refused answer never comes, so the test listens for the wait before it reads what was stored")
-			require.Equal(t, before, stored(), "an answer aimed at %s was stored", target.subject)
+			require.Equal(t, before+1, stored(), "more than the request aimed at %s was stored", target.subject)
+			for _, stream := range []jetstream.Stream{notifications, mailboxes, protected, control, roles} {
+				_, err := stream.GetLastMsgForSubject(rigContext(t), target.subject)
+				require.ErrorIs(t, err, jetstream.ErrMsgNotFound, "an answer was stored on %s in %s", target.subject, stream.CachedInfo().Config.Name)
+			}
 			names := streamNames(t, side.Conn)
 			require.NotContains(t, names, "LAYOUT_REPUBLISH")
 			require.NotContains(t, names, "LAYOUT_SOURCED")
@@ -601,6 +645,16 @@ func TestNoAnswerFromCLIENTSLandsOnAProtectedFamily(t *testing.T) {
 		msg, err := jsRequest(t, c.Conn, acks[len(aimedTargets)], nil)
 		require.NoError(t, err, "the non-writer's acknowledgement confirmed on its own inbox")
 		require.Empty(t, msg.Data)
+	})
+	t.Run("twin/stored-publish", func(t *testing.T) {
+		const storedSubject = "notifications.agent.p1.aimed-publish-twin"
+		before := stored()
+		msg, err := jsRequest(t, c.Conn, storedSubject, []byte("stored request"))
+		require.NoError(t, err, "the stored publish is acknowledged on the non-writer's own inbox")
+		var ack jetstream.PubAck
+		require.NoError(t, json.Unmarshal(msg.Data, &ack))
+		require.Equal(t, bus.Stream, ack.Stream)
+		require.Equal(t, before+1, stored())
 	})
 	t.Run("twin/snapshot", func(t *testing.T) {
 		before := streamMsgs(t, notifications)
