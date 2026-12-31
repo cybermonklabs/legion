@@ -330,8 +330,8 @@ func TestAListsQueryIsFilledFromTheSchemaOfEachKeyTheWordsTouch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"state": "open", "mine": "true", "limit": "5", "author": "ana@example.com", "issue": "DEMO-2", "q": "login"}
-	if call.Method != "GET" || call.Path != "/api/v2/asks" || !maps.Equal(call.Query, want) || call.Body != nil {
+	want := map[string]goingapi.QueryValues{"state": {"open"}, "mine": {"true"}, "limit": {"5"}, "author": {"ana@example.com"}, "issue": {"DEMO-2"}, "q": {"login"}}
+	if call.Method != "GET" || call.Path != "/api/v2/asks" || !maps.EqualFunc(call.Query, want, slices.Equal) || call.Body != nil {
 		t.Fatalf("call = %s %s %v %v, want GET /api/v2/asks %v and no body: each key the words give, and none of the rest", call.Method, call.Path, call.Query, call.Body, want)
 	}
 	if got := offered(t, (*source.asked)[1]["value:query:issue"]); !same(got, "DEMO-1", "DEMO-2", none) {

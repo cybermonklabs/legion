@@ -412,7 +412,7 @@ func queried(row Row, member string) bool {
 	})
 }
 
-func editQuery(query map[string]string, member string, value any) (map[string]string, error) {
+func editQuery(query map[string]goingapi.QueryValues, member string, value any) (map[string]goingapi.QueryValues, error) {
 	var sent string
 	switch typed := value.(type) {
 	case string:
@@ -425,9 +425,9 @@ func editQuery(query map[string]string, member string, value any) (map[string]st
 	}
 	edited := maps.Clone(query)
 	if edited == nil {
-		edited = map[string]string{}
+		edited = map[string]goingapi.QueryValues{}
 	}
-	edited[member] = sent
+	edited[member] = goingapi.QueryValues{sent}
 	return edited, nil
 }
 

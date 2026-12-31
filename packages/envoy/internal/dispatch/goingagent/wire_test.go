@@ -55,8 +55,8 @@ func readOf(request agentwire.CallRequest) string {
 		return ""
 	}
 	query := url.Values{}
-	for key, value := range call.Query {
-		query.Set(key, value)
+	for key, sent := range call.Query {
+		query[key] = sent
 	}
 	if len(query) == 0 {
 		return call.Path
