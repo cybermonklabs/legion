@@ -5151,7 +5151,8 @@ export async function claudeTwoTerminalsAfterALostServer(scenarios: Scenarios, d
   );
 }
 
-const SLOW_SECONDS = 8;
+/** Zero leaves the slow hook out, to see what the hook itself changes. */
+const SLOW_SECONDS = Number(process.env.HOST_RECORDS_HOOK_SECONDS ?? "8");
 
 /**
  * A hook of the person runs for eight seconds at each start of a session, and the person changes the session in one terminal three times: by `/clear`,
@@ -5260,7 +5261,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
       assert((most as Json).itself <= 1 && (most as Json).quotes <= 1, `The agent has ${which} twice after ${name}: ${said}`);
       assert(isDone, `${which} shows after ${name} and is never settled: ${said}`);
     }
-    if (!change.hookEndedAfterMs.some((after) => after > (SLOW_SECONDS - 2) * 1_000)) throw new Refusal(`The hook did not run for long after the change: ${said}`);
+    if (SLOW_SECONDS > 0 && !change.hookEndedAfterMs.some((after) => after > (SLOW_SECONDS - 2) * 1_000)) throw new Refusal(`The hook did not run for long after the change: ${said}`);
   }
 }
 
