@@ -99,6 +99,29 @@ type OutageCreate struct {
 // createIssueFrom is the create both versions of POST issues make of the body each has read, with
 // outage nil, and the create of the dedicated outage route (outageJoin), with its hook.
 func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input CreateIssueInput, outage *OutageCreate) {
+	const (
+		fixtureEntry = iota
+		fixtureOpenAndRead
+		fixtureWriteSpec
+		fixtureQueueIssue
+		fixtureCommit
+		fixturePublishAndAdvise
+		fixtureAnswer
+		fixturePhases
+	)
+	var fixtureDurations [fixturePhases]time.Duration
+	var fixtureClock time.Time
+	_, fixture := r.Context().Value(fixtureNearCopyKey{}).(func(bool))
+	if fixture {
+		fixtureClock = time.Now()
+	}
+	measureFixture := func(phase int) {
+		if fixture {
+			now := time.Now()
+			fixtureDurations[phase] += now.Sub(fixtureClock)
+			fixtureClock = now
+		}
+	}
 	r, ok := s.WithDocumentWriter(w, r)
 	if !ok {
 		return
@@ -232,6 +255,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	var rankOrdersBefore rankOrders
 	overtaken := false
 	backOffs := 0
+	measureFixture(fixtureEntry)
 	for {
 		tx, err = s.Begin(r.Context())
 		if err != nil {
@@ -425,7 +449,9 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		if gate != nil {
 			seedCtx = docs.WithSeedSchema(documentCtx, gateSchema)
 		}
+		measureFixture(fixtureOpenAndRead)
 		specWrite, err = docs.WriteDocumentText(seedCtx, s.Deps.Docs, artifactID, markdown, actor, nil, true, nil)
+		measureFixture(fixtureWriteSpec)
 		if errors.Is(err, docs.ErrSeedOvertaken) {
 			ledger.Discard()
 			if err := tx.Rollback(r.Context()); err != nil {
@@ -638,11 +664,13 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			return
 		}
 	}
+	measureFixture(fixtureQueueIssue)
 	if err := ledger.CommitReading(r.Context(), s.GoingIssueCommit(r.Context(), "create", model.Issue{}, key, http.StatusCreated)); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	committed := s.Clock().Now()
+	measureFixture(fixtureCommit)
 	// A seeded spec never passed through a live edit. Schedule the document closer
 	// after the transaction commits if the seed still owes settlement.
 	if specWrite.OwesSettlement {
@@ -682,6 +710,7 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 		embedding: embedding,
 	})
 	answeredAt := s.Clock().Now()
+	measureFixture(fixturePublishAndAdvise)
 	accesslog.NoteCreateSteps(r.Context(), nearCopyStep, accesslog.CreateStep{
 		Step: accesslog.CreateStepRan, MS: milliseconds(answeredAt.Sub(committed)), AnswerMS: answerMS,
 		EmbedMS: embedding.took(answeredAt),
@@ -691,6 +720,17 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 	suggestions.NearCopyCheck = outcome.NearCopyCheck
 	ProjectWrittenIssue(r.Context(), s.Deps.Store.Pool, &issue)
 	WriteJSON(w, http.StatusCreated, displaymodel.WithSuggestions(issue, advice, suggestions))
+	if fixture {
+		measureFixture(fixtureAnswer)
+		s.Log().InfoContext(r.Context(), "dispatch: tour fixture issue stages", "issue", key,
+			"entry_ns", fixtureDurations[fixtureEntry].Nanoseconds(),
+			"open_and_read_ns", fixtureDurations[fixtureOpenAndRead].Nanoseconds(),
+			"write_spec_ns", fixtureDurations[fixtureWriteSpec].Nanoseconds(),
+			"queue_issue_ns", fixtureDurations[fixtureQueueIssue].Nanoseconds(),
+			"commit_ns", fixtureDurations[fixtureCommit].Nanoseconds(),
+			"publish_and_advise_ns", fixtureDurations[fixturePublishAndAdvise].Nanoseconds(),
+			"answer_ns", fixtureDurations[fixtureAnswer].Nanoseconds())
+	}
 }
 
 // readCreateParent reads, under a create's locks, the parent that the create names: the project
