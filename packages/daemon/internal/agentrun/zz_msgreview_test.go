@@ -22,6 +22,9 @@ func TestMsgReviewRefusedIDStaysRefused(t *testing.T) {
 				r.wrap = func(p agentrun.Program) agentrun.Program { return withholds{p} }
 				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome { return turn.Reply("Done.") }
 				r.launch()
+				vseed := r.viewAs(ana, "write")
+				vseed.ended(vseed.prompt("refusal-seed", "Seed."), `{"stopReason":"end_turn"}`)
+				pass(time.Second)
 				v := r.viewAs(ana, "write")
 				first := v.sendOf(acp.AgentMethodSessionPrompt, "refused-id", "/plan do this")
 				if refusal := v.refused[first]; refusal == nil || refusal.Code != -32600 {
@@ -38,7 +41,7 @@ func TestMsgReviewRefusedIDStaysRefused(t *testing.T) {
 				if refusal := v.refused[next]; refusal == nil || refusal.Code != -32600 || !strings.Contains(string(refusal.Data), "plan_mode") {
 					t.Fatalf("a refused delivery ID was admitted with changed text")
 				}
-				wantPrompts(t, r)
+				wantPrompts(t, r, "Seed.")
 			})
 		})
 	}
@@ -137,4 +140,29 @@ func TestMsgReviewUnreadSavedMessageSurvivesRestart(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestMsgReviewSavedWaitsForDelayedDiskRow(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		r.agent.Unshown = true
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			time.AfterFunc(20*time.Second, turn.Show)
+			turn.Say("Done.")
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		v := r.viewAs(ana, "write")
+		v.ended(v.prompt("late-id", "Keep this fact."), `{"stopReason":"end_turn"}`)
+		pass(5 * time.Second)
+		wantShown(t, r, "Keep this fact.", 0)
+		early := v.statesOf("late-id")
+		t.Logf("before the row exists: states=%q shown=%q", early, r.agent.Shown(r.opened))
+		pass(20 * time.Second)
+		wantShown(t, r, "Keep this fact.", 1)
+		v.wantStates("late-id", "saved")
+		if len(early) != 0 {
+			t.Fatalf("saved was published before an ordinary message had a row on disk")
+		}
+	})
 }
