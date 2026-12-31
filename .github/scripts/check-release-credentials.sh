@@ -94,7 +94,9 @@
 # DOCKER_DEPENDENCY_LONG (`docker container run`, `docker image build`, `docker buildx build`, …),
 # past docker's global options (`--config /tmp/c`, `-H tcp://x`, `-D`), is a path with a
 # `scripts/` or `out/` component (`./scripts/x`, `../../scripts/x`, `out/x`,
-# `"$GITHUB_WORKSPACE/out/x"`), other than a repository shell script in
+# `"$GITHUB_WORKSPACE/out/x"`), or is a relative path, one with a `/` and no `$` that starts with
+# no `/`, `~` or `-` (`packages/envoy/infra/aws-provider/build.sh`, the repository's own code, which
+# may run what it builds), other than a repository shell script in
 # NOT_DEPENDENCY_SCRIPTS run from the checkout. The release planner is dependency code because it
 # runs Changie. A command runs one of the exempt scripts from the checkout only when its word
 # is the script's path behind
@@ -350,7 +352,8 @@ def dependency_command(words: list[str]) -> str | None:
     # name counted at any path or under any directory: release-push.sh's other commands and
     # check-private-names.sh are no dependency code, and a script elsewhere is not one of them,
     # whatever it is called.
-    if DEPENDENCY_PATH.search(path) and not from_checkout(command):
+    relative = "/" in path and "$" not in path and not path.startswith(("/", "~", "-"))
+    if (DEPENDENCY_PATH.search(path) or relative) and not from_checkout(command):
         return f"'{command}'"
     return None
 

@@ -49,12 +49,22 @@ if [ "${1:-}" = no-credential ]; then
     echo "  absent"
   fi
   for var in GIT_SSH_COMMAND SSH_AUTH_SOCK DEPLOY_KEY ACTIONS_ID_TOKEN_REQUEST_URL ACTIONS_ID_TOKEN_REQUEST_TOKEN; do
-    if [ -n "${!var+x}" ]; then
+    if [ -z "${!var+x}" ]; then
+      echo "$var: unset"
+    elif [ "$var" = SSH_AUTH_SOCK ]; then
+      rc=0
+      agent=$(ssh-add -l 2>&1) || rc=$?
+      if [ "$rc" = 1 ] && [ "$agent" = "The agent has no identities." ]; then
+        echo "SSH_AUTH_SOCK: set, and its agent holds no identity"
+      else
+        echo "SSH_AUTH_SOCK: set"
+        echo "::error::SSH_AUTH_SOCK is set, and ssh-add -l exited $rc without saying its agent holds no identity"
+        status=1
+      fi
+    else
       echo "$var: set"
       echo "::error::$var is set"
       status=1
-    else
-      echo "$var: unset"
     fi
   done
   if [ "$status" = 0 ]; then echo "no credential reachable"; fi

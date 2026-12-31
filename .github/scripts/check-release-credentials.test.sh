@@ -959,6 +959,19 @@ jobs:
       - uses: actions/setup-go@3d3c42e5aac5ba805825da76410c181273ba90b1
       - run: packages/envoy/infra/aws-provider/build.sh prepare --work-dir work --output-dir source
       - run: .github/scripts/release-push.sh no-credential
+  verify:
+    needs: targets
+    runs-on: macos-15
+    permissions:
+      contents: read
+    env:
+      GIT_CONFIG_NOSYSTEM: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: packages/envoy/infra/aws-provider/build.sh verify --work-dir work
+      - run: .github/scripts/release-push.sh no-credential
   publish:
     needs: [targets, prepare]
     if: always() && !cancelled() && needs.targets.result == 'success' && needs.prepare.result == 'success'
@@ -1055,6 +1068,26 @@ refuses "$PROVIDER" provider-no-tripwire "$provider_tripwire" '' \
   "job 'prepare' runs dependency code (.*), so its last step must be the tripwire" 2
 refuses "$PROVIDER" provider-tripwire-if "$provider_tripwire" $'      - if: always()\n        run: .github/scripts/release-push.sh no-credential\n' \
   "job 'targets' runs dependency code (.*), so its tripwire step must carry no 'if:'" 1
+
+echo "case: a relative path runs the repository's code; an array's elements run nothing"
+provider_verify=$'      - run: packages/envoy/infra/aws-provider/build.sh verify --work-dir work\n'
+refuses "$PROVIDER" provider-verify-no-tripwire "$provider_tripwire" '' \
+  "job 'verify' runs dependency code (step 2 runs 'packages/envoy/infra/aws-provider/build.sh'), so its last step must be the tripwire" 3
+root=$(fixture provider-verify-anchored)
+mutate "$root/$PROVIDER" "$provider_verify" $'      - run: \'"$GITHUB_WORKSPACE/packages/envoy/infra/aws-provider/build.sh" verify --work-dir work\'\n'
+mutate "$root/$PROVIDER" "$provider_tripwire" '' 3
+run_check "$root"
+check "the script behind \$GITHUB_WORKSPACE, no tripwire: exits 1" "$(is "$status" 1)"
+check "the script behind \$GITHUB_WORKSPACE, no tripwire: names it" \
+  "$(contains "$out" "^::error::$PROVIDER:[0-9]*: job 'verify' runs dependency code (.*GITHUB_WORKSPACE/packages/envoy/infra/aws-provider/build\\.sh.*), so its last step must be the tripwire")"
+reserve_array=$'          members=(package/dist package/legion)\n          left_out=(--wildcards\n            --exclude=\'package/legion/roles/*/skills\')\n'
+root=$(fixture reservation-array)
+mutate "$root/$PROVIDER" "$reserve_line" "$reserve_array$reserve_line"
+run_check "$root"
+if [ "$status" -ne 0 ]; then printf '%s\n' "$out"; fi
+check "array elements with a / in a credentialed job: exits 0" "$(is "$status" 0)"
+refuses "$PROVIDER" reservation-relative-path "$reserve_line" $'          package/dist\n'"$reserve_line" \
+  "job 'reserve' holds a credential, but step 'Reserve the tag' runs 'package/dist'; dependency code"
 
 echo "case: the Dispatch archive builder cannot receive a credential"
 root=$(fixture dispatch-input-builder-credential)
