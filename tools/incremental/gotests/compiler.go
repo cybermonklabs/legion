@@ -589,19 +589,13 @@ func (l *looking) reads(c *compiler, name string, f flags) (*compiler, error) {
 // header is the digest of a header. The names in the directories that a compiler searches before the one that has it show
 // whether another one comes before it.
 func (l *looking) header(file string, lists [][]string) (string, error) {
+	// Its own directory counts too: a header that somebody compiled beforehand takes the place of its text there.
+	l.ask("dir", filepath.Dir(file))
 	for _, dirs := range lists {
-		of := slices.IndexFunc(dirs, func(dir string) bool { return strings.HasPrefix(file, dir+"/") })
-		if of < 0 {
-			continue
-		}
-		name, err := filepath.Rel(dirs[of], filepath.Dir(file))
-		if err != nil {
-			return "", err
-		}
-		// Its own directory counts too: a header that somebody compiled beforehand takes the place of its text there.
+		of, below := foundIn(file, dirs)
 		for _, dir := range dirs[:of+1] {
 			l.ask("dir", dir)
-			for part := range strings.SplitSeq(name, "/") {
+			for part := range strings.SplitSeq(below, "/") {
 				dir = filepath.Join(dir, part)
 				if info, err := os.Stat(dir); err != nil || !info.IsDir() {
 					break
@@ -619,6 +613,31 @@ func (l *looking) header(file string, lists [][]string) (string, error) {
 		return digest(sum, own), err
 	}
 	return sum, nil
+}
+
+// foundIn says in which of these directories the compiler found a header, or -1, and in which directory below that one. gcc says the path
+// behind a link where that is shorter, so then it is the first one through which the same file is reached.
+func foundIn(file string, dirs []string) (of int, below string) {
+	for of, dir := range dirs {
+		if strings.HasPrefix(file, dir+"/") {
+			return of, strings.TrimPrefix(strings.TrimPrefix(filepath.Dir(file), dir), "/")
+		}
+	}
+	itself, err := os.Stat(file)
+	if err != nil {
+		return -1, ""
+	}
+	for up := filepath.Dir(file); ; up = filepath.Dir(up) {
+		for of, dir := range dirs {
+			if at, err := os.Stat(filepath.Join(dir, below, filepath.Base(file))); err == nil && os.SameFile(at, itself) {
+				return of, below
+			}
+		}
+		if up == filepath.Dir(up) {
+			return -1, ""
+		}
+		below = filepath.Join(filepath.Base(up), below)
+	}
 }
 
 func exists(name string) bool {

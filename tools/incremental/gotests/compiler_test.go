@@ -32,10 +32,14 @@ func TestACompilerIsKnownByAllThatItRunsAndReads(t *testing.T) {
 	needsCompiler(t)
 	dir := t.TempDir()
 	at := func(name string) string { return filepath.Join(dir, name) }
-	for _, name := range []string{"bin", "early", "include", "lib", "module", "parts"} {
-		if err := os.Mkdir(at(name), 0o755); err != nil {
+	for _, name := range []string{"bin", "early/kernel", "include", "lib", "module", "parts", "x86/kernel"} {
+		if err := os.MkdirAll(at(name), 0o755); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// As Debian has /usr/include/x86_64-linux-gnu/asm, whose headers gcc names by the path behind the link.
+	if err := os.Symlink("../x86/kernel", at("include/kernel")); err != nil {
+		t.Fatal(err)
 	}
 	for name, value := range map[string]string{"PATH": at("bin") + ":" + os.Getenv("PATH"), "C_INCLUDE_PATH": at("early") + ":" + at("include"), "LD_LIBRARY_PATH": at("lib"), "LIBRARY_PATH": at("parts")} {
 		t.Setenv(name, value)
@@ -92,6 +96,7 @@ func TestACompilerIsKnownByAllThatItRunsAndReads(t *testing.T) {
 	copied(t, real, at("real"), "")
 	made.start(t, at("real"), made.file, "")
 	write("include/count.h", "1")()
+	write("x86/kernel/type.h", "1")()
 	settings, err := settingsOf(t.Context(), at("module"))
 	if err != nil {
 		t.Fatal(err)
@@ -99,7 +104,7 @@ func TestACompilerIsKnownByAllThatItRunsAndReads(t *testing.T) {
 	settings["CC"], settings["CGO_CPPFLAGS"], settings["CGO_CFLAGS"], settings["CGO_LDFLAGS"] = made.file, "", "-O2 -g", "-O2 -g"
 	b := &analysis.Binary{Packages: []*analysis.Package{
 		{Path: "runtime/cgo", Std: true, CgoFiles: []string{"cgo.go"}},
-		{Path: "example.com/count", Dir: at("module"), CgoFiles: []string{"count.go"}, Reads: []string{at("include/count.h")}},
+		{Path: "example.com/count", Dir: at("module"), CgoFiles: []string{"count.go"}, Reads: []string{at("include/count.h"), at("x86/kernel/type.h")}},
 	}}
 	keep := t.TempDir()
 	look := func() *compiler {
@@ -127,7 +132,10 @@ func TestACompilerIsKnownByAllThatItRunsAndReads(t *testing.T) {
 		{"a file by which gcc does other things", write("lib/specs", ""), true, true},
 		{"another header", write("include/count.h", "2"), true, true},
 		{"the header compiled beforehand", write("include/count.h.gch", "x"), true, true},
+		{"another header behind a link", write("x86/kernel/type.h", "2"), true, true},
+		{"that one compiled beforehand", write("x86/kernel/type.h.gch", "x"), true, true},
 		// The next analysis asks the compiler which of the two it reads.
+		{"a header of its name in a directory of the same name that comes earlier", write("early/kernel/type.h", "3"), true, false},
 		{"a header of the same name in an earlier directory", write("early/count.h", "3"), true, false},
 	}
 	if library != "" {
