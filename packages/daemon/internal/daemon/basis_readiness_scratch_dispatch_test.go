@@ -82,6 +82,15 @@ func TestApprovingAParkedRootLaunchesItsArchitect(t *testing.T) {
 	if got := r.record(root.Key); got.Tree != root.Key || got.Generation != 1 || got.StoppedBy != "" || !record.InWorkflow(got) {
 		t.Fatalf("the approved backlogged root was not admitted into its own running tree: %+v", got)
 	}
+	if err := seedTransact(t.Context(), r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		marked, err := records.MarkStopped(ctx, tx, []string{child.Key}, root.Key)
+		if err == nil && !slices.Equal(marked, []string{child.Key}) {
+			return fmt.Errorf("native stop marked %v, want %s", marked, child.Key)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("plant a stop of the linked descendant: %v", err)
+	}
 	assertChildRuns("after the ancestor's approval")
 }
 
