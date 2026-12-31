@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
-	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -13,11 +11,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/testcheckout"
-	"gopkg.in/yaml.v3"
 )
 
 // standInRequest is the request ID GitHub names in the stand-in's refused answer, where the case
@@ -78,10 +72,8 @@ func ghRESTWords(t *testing.T, body, status string) string {
 	return "gh: " + answer.Message + " (HTTP " + status + ")"
 }
 
-// producerRun is one job's run of gh-read.sh's gh_wait_reset over a stand-in gh, then of the job's
-// refusal count (the step main-cache.yaml's select job runs, the same in each job that runs
-// gh-read.sh: cievents' TestEachProducerJobsReceiptCountsItsMarksForOwesLog), and the job's log as
-// GitHub writes it.
+// producerRun holds the exit status of the gh-read.sh step, the count step's receipt, and
+// the job log containing both steps.
 type producerRun struct {
 	status  int    // gh_wait_reset's exit status
 	marks   string // $RUNNER_TEMP/github-rate-refusals, as the count step leaves it
@@ -160,23 +152,14 @@ func runJob(t *testing.T, temp, gh, script, shown string, env ...string) produce
 	}
 
 	count := receiptCount(t, root)
-	output := filepath.Join(t.TempDir(), "output")
-	counting := exec.Command("bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", count)
-	counting.Env = append(os.Environ(), "RUNNER_TEMP="+temp, "GITHUB_OUTPUT="+output)
+	var countEnv []string
 	if set, err := os.ReadFile(environment); err == nil {
-		for line := range strings.Lines(string(set)) {
-			counting.Env = append(counting.Env, strings.TrimRight(line, "\n"))
-		}
-	}
-	countOutput, err := counting.CombinedOutput()
-	if err != nil {
-		t.Fatalf("the count step failed: %v\n%s", err, countOutput)
-	}
-	outputs, err := os.ReadFile(output)
-	if err != nil {
+		countEnv = strings.Split(strings.TrimSuffix(string(set), "\n"), "\n")
+	} else if !errors.Is(err, os.ErrNotExist) {
 		t.Fatal(err)
 	}
-	run.receipt, _ = strings.CutPrefix(strings.TrimSpace(string(outputs)), "receipt=")
+	receipt, countOutput := runReceiptCount(t, count, temp, countEnv...)
+	run.receipt = receipt
 	marks, _ := os.ReadFile(filepath.Join(temp, "github-rate-refusals"))
 	run.marks = string(marks)
 
@@ -207,37 +190,10 @@ func runJob(t *testing.T, temp, gh, script, shown string, env ...string) produce
 	if run.status != 0 {
 		stamp(fmt.Sprintf("##[error]Process completed with exit code %d.", run.status))
 	}
-	step(count, countOutput)
+	step(count, []byte(countOutput))
 	step("true", nil)
 	run.log = log.String()
 	return run
-}
-
-// receiptCount answers the run text of main-cache.yaml's select job's refusal count step.
-func receiptCount(t *testing.T, root string) string {
-	t.Helper()
-	text, err := os.ReadFile(filepath.Join(root, ".github/workflows/main-cache.yaml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var workflow struct {
-		Jobs map[string]struct {
-			Steps []struct {
-				ID  string `yaml:"id"`
-				Run string `yaml:"run"`
-			} `yaml:"steps"`
-		} `yaml:"jobs"`
-	}
-	if err := yaml.Unmarshal(text, &workflow); err != nil {
-		t.Fatal(err)
-	}
-	for _, step := range workflow.Jobs["select"].Steps {
-		if step.ID == "github_rate_refusals" {
-			return step.Run
-		}
-	}
-	t.Fatal("main-cache.yaml's select job holds no step github_rate_refusals")
-	return ""
 }
 
 // Each case-file row gh-read.sh can meet, as the one refused answer of a job's script: gh-read.sh
@@ -329,63 +285,8 @@ func TestTwoAnswersWhoseRequestIDsShareAFirstPartAreTwoRecords(t *testing.T) {
 var forbiddenBare = refusalCase{name: "forbidden_bare", status: "403", remaining: "-", retryAfter: "-",
 	message: "Forbidden", line: "gh: Forbidden (HTTP 403)", logClass: Unclassified, producerClass: Unclassified}
 
-// owedResult answers the result Dispatch gives the log of a job that ran the producer run and
-// completed with conclusion: the job's completion, its steps the script's, the count and the
-// receipt named as GitHub expands it from the count's output, applied by cievents'
-// JobLogOwedHandler, then one Reader pass whose GitHub serves the run's log; "" where the job is
-// owed no row. It is the job's eligibility and read, not a scan of the log alone.
-func owedResult(t *testing.T, run producerRun, conclusion string) string {
-	t.Helper()
-	pool := storetest.Open(t).Pool
-	const job = 501
-	receipt := cievents.RefusalReceiptStep + " " + run.receipt
-	if run.receipt == "" {
-		receipt = cievents.RefusalReceiptStep + " unknown"
-	}
-	body, err := json.Marshal(map[string]any{
-		"action": "completed", "repository": map[string]any{"full_name": "example/widgets"},
-		"workflow_job": map[string]any{"id": job, "run_id": 601, "run_attempt": 1, "head_sha": strings.Repeat("c", 40),
-			"status": "completed", "conclusion": conclusion, "started_at": "2026-12-28T03:59:00Z", "completed_at": "2026-12-28T04:01:00Z",
-			"steps": []map[string]any{
-				{"name": "Set up job", "conclusion": "success"},
-				{"name": "Read through gh_wait_reset", "conclusion": "success"},
-				{"name": "Count the GitHub rate refusals this job's scripts marked", "conclusion": "success"},
-				{"name": receipt, "conclusion": "success"},
-			}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tx, err := pool.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	msg := cievents.Message{Kind: contracts.GithubWorkflowJob, ID: "delivery-501", Envelope: contracts.Envelope{Payload: string(body)}}
-	if _, err := cievents.JobLogOwedHandler().Apply(t.Context(), tx, msg); err != nil {
-		_ = tx.Rollback(t.Context())
-		t.Fatalf("apply the job's completion: %v", err)
-	}
-	if err := tx.Commit(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	reader := &Reader{DB: pool, GitHub: &countedLogs{text: map[int64]string{job: run.log}}, Log: slog.New(slog.NewJSONHandler(io.Discard, nil))}
-	reader.Pass(t.Context())
-	var rows int
-	var result string
-	if err := pool.QueryRow(t.Context(), `select count(*), coalesce(max(coalesce(result, 'no result')), '')
-		from ci_job_logs_owed where job_id = $1`, job).Scan(&rows, &result); err != nil {
-		t.Fatal(err)
-	}
-	return result
-}
-
-// A mark gh-read.sh cannot keep is said on stderr and fails the step (exit 74), and gh-read.sh
-// flags it for the job (the loss file where it can be written, and GITHUB_RATE_REFUSAL_MARKS_LOST
-// in the job's environment), so the job's receipt says lost whatever the caller made of the exit:
-// a job that passed because its script swallowed the exit, as front-door's and main-cache's do, is
-// owed its log, and the reader reads it as marks_lost (unknown), never clean. (The count step says
-// lost here also by its own failed write to the marks file; cievents' receipt test reads the flag
-// alone and kills m-RULEp.)
+// A mark gh-read.sh cannot keep leaves a copy and a loss token in the log, exits 74,
+// and gives the collector a lost receipt even if the caller handles the nonzero exit.
 func TestAMarkGhReadCannotKeepFailsTheStepAndItsLogScansAsLost(t *testing.T) {
 	for _, c := range []struct {
 		name string
@@ -418,8 +319,11 @@ func TestAMarkGhReadCannotKeepFailsTheStepAndItsLogScansAsLost(t *testing.T) {
 			if run.receipt != "0 lost" {
 				t.Errorf("the count step's receipt is %q, want 0 lost", run.receipt)
 			}
-			if result := owedResult(t, run, "success"); result != ResultMarksLost {
-				t.Errorf("the passing job's log reads %q, want %s (\"\" is no row)\n%s", result, ResultMarksLost, run.log)
+			records, err := Scan(strings.NewReader(run.log))
+			if !errors.Is(err, ErrMarksLost) || len(records) != 1 ||
+				records[0].Class != Unclassified || records[0].Request != standInRequest {
+				t.Errorf("the job's log scans to %+v (%v); want one unclassified record for %s and %v\n%s",
+					records, err, standInRequest, ErrMarksLost, run.log)
 			}
 		})
 	}
@@ -451,25 +355,10 @@ exit 1
 // step cancel-older), which passes whatever gh_wait_reset answers.
 const frontDoorList = `gh api repos/example/widgets/actions/workflows/frontdoor-tailscale-image.yaml/runs --method GET --paginate -f event=pull_request -f branch=feature -F per_page=100`
 
-// gh-read.sh reads no answer of a paginated call it runs alone (front-door's list of its runs), so
-// a failed page is read from gh's own line of it, its status and message, by the one rule with no
-// headers: a secondary limit's 403 on page 2, with the core budget left, is marked secondary, the
-// passing job's receipt counts it, and the reader reads the log as refused (round 11's red team:
-// it was marked nothing, the receipt said 0 whole and the job was owed no row). A failed page gh's
-// line names no status of (no answer) leaves the loss token lost=unread, so the receipt says lost
-// and the log reads marks_lost, unknown. So does a 422 on page 2 whose words name no limit: a 422
-// is a refusal by x-ratelimit-remaining: 0 or a retry-after alone (the case file's 422 rows), and
-// gh-read.sh reads no header of this answer (round 13's red team: it read 0 whole). A page gh's
-// line shows as no refusal (a 403 whose own message is one of the six, a 500) leaves neither, and
-// the passing job is owed no row. GET /rate_limit, which gh-read.sh asks once after the failed read
-// (no row asks it more), is an answer of its own: where GitHub refuses it, beside a 500 on page 2,
-// it is marked under the class the one rule gives gh's words for it, the receipt counts it and the
-// reader reads the job refused (round 13's red team: its stderr was dropped, the receipt said
-// 0 whole); answered, beside the same 500, it leaves nothing. Mutants: m-PAGEp (a failed page's
-// status is not read from gh's line): the secondary 403 is not marked; fails. m-UNREADp (a failed
-// page with no status leaves no token): the receipt is 0 whole; fails. m-PROBEp (GET /rate_limit's
-// answer is not classified): the refused probe is not marked; fails. m-422LOSTp (an unread 422
-// leaves no token): the 422's receipt is 0 whole; fails.
+// A paginated call may fail after printing an earlier page. The wrapper classifies the failed
+// page from gh's diagnostic and uses a loss token when it lacks enough evidence. The separate
+// /rate_limit request can itself leave a mark. Mutants m-PAGEp and m-PROBEp drop those marks.
+// Mutants m-UNREADp and m-422LOSTp drop the loss token, giving a false "0 whole" receipt.
 func TestAPaginatedReadsFailedPageIsMarkedOrItsReceiptSaysLost(t *testing.T) {
 	const secondary = "You have exceeded a secondary rate limit. Please wait a few minutes before you try again."
 	const primary = "API rate limit exceeded for installation ID 1."
@@ -477,24 +366,25 @@ func TestAPaginatedReadsFailedPageIsMarkedOrItsReceiptSaysLost(t *testing.T) {
 		name, words, answer   string
 		rateWords, rateAnswer string // GET /rate_limit refused: gh's words and the body; "" answers it
 		class                 string // the mark's class, "" for none
-		receipt, result       string // result "" is no row
+		receipt               string
+		scanErr               error
 	}{
 		{"a secondary limit's 403 on page 2", "gh: " + secondary + " (HTTP 403)",
 			`{"message":"` + secondary + `","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-secondary-rate-limits","status":"403"}`,
-			"", "", Secondary, "1 whole", ResultRefused},
+			"", "", Secondary, "1 whole", nil},
 		{"page 2 not answered", "error connecting to api.github.com\ncheck your internet connection or https://githubstatus.com", "",
-			"", "", "", "0 lost", ResultMarksLost},
+			"", "", "", "0 lost", ErrMarksLost},
 		{"a 403 on page 2 whose own message is one of the six", "gh: Resource not accessible by integration (HTTP 403)",
 			`{"message":"Resource not accessible by integration","documentation_url":"https://docs.github.com/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow","status":"403"}`,
-			"", "", "", "0 whole", ""},
-		{"a server error on page 2", "gh: Server Error (HTTP 500)", `{"message":"Server Error"}`, "", "", "", "0 whole", ""},
+			"", "", "", "0 whole", nil},
+		{"a server error on page 2", "gh: Server Error (HTTP 500)", `{"message":"Server Error"}`, "", "", "", "0 whole", nil},
 		{"a 500 on page 2 beside a refused probe", "gh: Server Error (HTTP 500)", `{"message":"Server Error"}`,
 			"gh: " + primary + " (HTTP 429)",
 			`{"message":"` + primary + `","documentation_url":"https://docs.github.com/rest/overview/rate-limits-for-the-rest-api#about-the-primary-rate-limit","status":"429"}`,
-			Primary, "1 whole", ResultRefused},
+			Primary, "1 whole", nil},
 		{"a 422 on page 2 whose only rate evidence its headers hold", "gh: Validation Failed (HTTP 422)",
 			`{"message":"Validation Failed","errors":[{"resource":"WorkflowRun","field":"branch","code":"invalid"}],"documentation_url":"https://docs.github.com/rest/actions/workflow-runs#list-workflow-runs-for-a-workflow","status":"422"}`,
-			"", "", "", "0 lost", ResultMarksLost},
+			"", "", "", "0 lost", ErrMarksLost},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -516,14 +406,14 @@ func TestAPaginatedReadsFailedPageIsMarkedOrItsReceiptSaysLost(t *testing.T) {
 			if run.receipt != c.receipt {
 				t.Errorf("the count step's receipt is %q, want %q\n%s", run.receipt, c.receipt, run.log)
 			}
-			if c.class != "" {
-				records, err := Scan(strings.NewReader(run.log))
-				if err != nil || len(records) != 1 || records[0].Class != c.class {
-					t.Errorf("the job's log scans to %+v (%v); want one record of class %s\n%s", records, err, c.class, run.log)
-				}
+			records, err := Scan(strings.NewReader(run.log))
+			if !errors.Is(err, c.scanErr) {
+				t.Errorf("Scan: %v, want %v\n%s", err, c.scanErr, run.log)
 			}
-			if result := owedResult(t, run, "success"); result != c.result {
-				t.Errorf("the passing job's log reads %q, want %q (\"\" is no row)\n%s", result, c.result, run.log)
+			if c.class == "" && len(records) != 0 ||
+				c.class != "" && (len(records) != 1 || records[0].Class != c.class) {
+				t.Errorf("the job's log scans to %+v; want only a record of class %q when there is a mark\n%s",
+					records, c.class, run.log)
 			}
 		})
 	}

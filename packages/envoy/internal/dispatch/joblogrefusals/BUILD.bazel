@@ -16,9 +16,25 @@ go_test(
     size = "small",
     timeout = "short",
     srcs = [
+        "producer_test.go",
+        "receipt_producer_test.go",
         "records_test.go",
         "scan_test.go",
     ],
-    data = glob(["testdata/**"]),
+    # keep
+    data = glob(["testdata/**"]) + [
+        "//:.github/scripts/gh-read.sh",
+        "//:.github/workflows/aws-provider.yaml",
+        "//:.github/workflows/dispatch-grant-backfill.yaml",
+        "//:.github/workflows/frontdoor-tailscale-image.yaml",
+        "//:.github/workflows/job-log-refusal-control.yaml",
+        "//:.github/workflows/main-cache.yaml",
+        "//:.github/workflows/private-names.yaml",
+        "//:.github/workflows/release-envoy-infra.yaml",
+    ],
     embed = [":joblogrefusals"],
+    deps = [
+        "//packages/envoy/testcheckout",
+        "@in_gopkg_yaml_v3//:yaml_v3",
+    ],
 )
