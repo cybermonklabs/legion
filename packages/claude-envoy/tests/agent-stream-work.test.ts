@@ -717,6 +717,37 @@ test("a viewer of a session without a transcript gets its answer before one whos
   }
 })
 
+test("the second in which an answer waits for the first read counts from the viewer's first request", async () => {
+  const held = heldDiscovery()
+  const session = async () =>
+    running(undefined, SESSION, {
+      now: () => BEFORE_ROWS,
+      transcript: {
+        configDir: await claudeConfig(claudeRows()),
+        discover: held.discover,
+        sessionId: SESSION,
+      },
+    })
+  const watched = await session()
+  const opened = await session()
+  try {
+    await watched.control(SESSION, watchRequest)
+    await span(1_000, "the whole wait of the session that is watched already")
+    await opened.control(SESSION, watchRequest)
+    await opened.control(SESSION, replayRequest, "_INBOX.first")
+    await span(250, "a head start for the session that is opened now")
+    await watched.control(SESSION, replayRequest, "_INBOX.first")
+    await until("the answer of the watched session", () => watched.answered("_INBOX.first"))
+    expect(opened.answered("_INBOX.first")).toBeUndefined()
+  } finally {
+    for (const live of [watched, opened]) {
+      live.runner.stop()
+      live.mod.close()
+    }
+    held.release()
+  }
+})
+
 const CODEX_SESSION = "codex-work"
 
 function childRollouts(dir: string): ReadonlyMap<string, readonly string[]> {

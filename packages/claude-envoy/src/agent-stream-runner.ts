@@ -119,7 +119,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     : (link.sessionId() ?? options.transcript?.sessionId)
   options.paneCards?.move(runtimeSession)
   let transcript: ClaudeTranscriptFollower | undefined
-  let firstRead: PromiseWithResolvers<void> | undefined
+  let firstRead: { readonly done: PromiseWithResolvers<void>; awaitedUntil?: number } | undefined
   let journalRead: { readonly rows: ProjectedRow[]; full: boolean } | undefined
   let awaitsSessionEvent =
     !options.followsSessionId &&
@@ -361,7 +361,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
   }
 
   function endFirstRead(): void {
-    firstRead?.resolve()
+    firstRead?.done.resolve()
     firstRead = undefined
   }
 
@@ -369,7 +369,9 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     if (firstRead === undefined || restoredKeys === undefined || restoredKeys.size === 0) {
       return undefined
     }
-    return Promise.race([firstRead.promise, delay(FIRST_READ_WAIT_MS, undefined, { ref: false })])
+    const left = (firstRead.awaitedUntil ?? 0) - performance.now()
+    if (left <= 0) return undefined
+    return Promise.race([firstRead.done.promise, delay(left, undefined, { ref: false })])
   }
 
   const stopTranscript = (replacing = false): void => {
@@ -460,7 +462,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     })
     transcript = owner
     if (owner === undefined) return
-    firstRead = Promise.withResolvers()
+    firstRead = { done: Promise.withResolvers() }
     releaseFirstRead = hold.holdFirstRead()
   }
 
@@ -677,6 +679,7 @@ export function startAgentStream(options: AgentStreamOptions): AgentStreamRunner
     const bare = wantsReplay && arming ? JSON.stringify(publisher.replay(forSession)) : undefined
     publisher.noteViewer()
     viewerAttached = true
+    if (firstRead !== undefined) firstRead.awaitedUntil ??= performance.now() + FIRST_READ_WAIT_MS
     const reader = nativeTranscript
     const attempt = restoreTranscript()
     if (arming || reannounce) statedSources = undefined
