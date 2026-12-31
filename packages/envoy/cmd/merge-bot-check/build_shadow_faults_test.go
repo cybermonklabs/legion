@@ -18,23 +18,7 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		p       = shadowPlantedStaging
 		comment = "no comment on INFRA-7964 written before the planted group " + shadowPlantedStaging + " started at 2026-12-24T11:00:00Z names "
 	)
-	setPart := func(w *shadowWorld, job string, edit func(*buildPartRead)) {
-		part, ok := w.parts[job]
-		if !ok {
-			panic("no part " + job)
-		}
-		bep := *part.read.BEP
-		bep.Options, bep.Tests = map[string]string{}, map[string]bepTest{}
-		for k, v := range part.read.BEP.Options {
-			bep.Options[k] = v
-		}
-		for k, v := range part.read.BEP.Tests {
-			bep.Tests[k] = v
-		}
-		part.read.BEP = &bep
-		edit(&part.read)
-		w.parts[job] = part
-	}
+	setPart := setShadowPart
 	left := func(w *shadowWorld, entries ...dispatchStagingLeft) {
 		w.staging(p).Left = append([]dispatchStagingLeft{}, entries...)
 	}
@@ -372,9 +356,29 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 	}
 }
 
+// setShadowPart edits a copy of a part's read, so that no other part shares the edit.
+func setShadowPart(w *shadowWorld, job string, edit func(*buildPartRead)) {
+	part, ok := w.parts[job]
+	if !ok {
+		panic("no part " + job)
+	}
+	bep := *part.read.BEP
+	bep.Options, bep.Tests = map[string]string{}, map[string]bepTest{}
+	for k, v := range part.read.BEP.Options {
+		bep.Options[k] = v
+	}
+	for k, v := range part.read.BEP.Tests {
+		bep.Tests[k] = v
+	}
+	part.read.BEP = &bep
+	edit(&part.read)
+	w.parts[job] = part
+}
+
 // Evidence that cannot be read reads UNKNOWN, naming what was not read.
 func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 	t.Parallel()
+	setPart := setShadowPart
 	for _, tc := range []struct {
 		name  string
 		world func(*testing.T) *shadowWorld
