@@ -605,6 +605,11 @@ func (s *Store) MigrateSchema(t testing.TB) []int {
 		}
 		started = s.serverUptimes(t)
 	}
+	if live {
+		if _, err := telemetry.Migrate(t.Context(), s.Client(Schema), telemetry.Unlocked); err != nil {
+			t.Fatalf("plant: %v", err)
+		}
+	}
 	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), telemetry.Unlocked)
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
