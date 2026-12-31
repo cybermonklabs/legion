@@ -30,7 +30,7 @@ export function stubUnrelatedQueries(admin = false) {
       ...deviceQuery(login),
       queryFn: async () => ({ subscription: null, on: false }),
     })),
-    getSignIns: spyOn(api, "getSignIns").mockResolvedValue({ signins: [] }),
+    getSignIns: spyOn(api, "getSignIns").mockResolvedValue([]),
     listAgentTokens: spyOn(api, "listAgentTokens").mockResolvedValue([]),
     listProjectArchitectureSources: spyOn(api, "listProjectArchitectureSources").mockResolvedValue(
       []

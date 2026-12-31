@@ -26,10 +26,10 @@ func (d *heldDurable) messageStoredAt(ctx context.Context, seq uint64) (time.Tim
 }
 
 func (d *heldDurable) settleStart(ctx context.Context, plan startPlan, stream bus.NotificationStreamState) (start uint64, wentBack, settled bool) {
-	start, wentBack, err := d.oldEnd.startAt(ctx, streamPlace{start: plan.start, handed: plan.handed}, stream, d.messageStoredAt)
+	start, wentBack, err := d.oldEnd.StartAt(ctx, bus.StreamPlace{Start: plan.start, Handed: plan.handed}, stream, d.messageStoredAt)
 	place := []any{"name", d.name, "start_seq", plan.start, "stream_last_seq", stream.LastSeq, "answered_at", stream.Now}
 	switch {
-	case errors.Is(err, errOldEnd):
+	case errors.Is(err, bus.ErrOldStreamEnd):
 		if d.oldEnd.due(d.holdClock.Now()) {
 			d.tuning.log.Error("dispatch delivery: NATS names an end of the stream before what a NATS consumer was handed; the take-over changes nothing and asks again",
 				append(place, "error", err)...)

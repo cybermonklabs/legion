@@ -27,6 +27,7 @@ go_library(
         "//packages/daemon/internal/supervise",
         "//packages/daemon/internal/websearch",
         "//packages/daemon/internal/workerevent",
+        "//packages/envoy/subjectforms",
     ],
 )
 

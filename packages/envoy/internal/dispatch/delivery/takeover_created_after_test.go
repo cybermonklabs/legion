@@ -59,7 +59,7 @@ func TestATakeOverKeepsThePlannedStartAtOrBelowTheStreamsNextSequence(t *testing
 			plan := takeOverStart(row.deployed, 0, row.last)
 			var ends oldEnd
 			stream := bus.NotificationStreamState{FirstSeq: row.first, LastSeq: row.last, Epoch: 7, Now: time.Date(2026, 12, 31, 0, 0, 0, 0, time.UTC), Replicas: 1}
-			start, wentBack, err := ends.startAt(context.Background(), streamPlace{start: plan.start, handed: plan.handed}, stream,
+			start, wentBack, err := ends.StartAt(context.Background(), bus.StreamPlace{Start: plan.start, Handed: plan.handed}, stream,
 				func(context.Context, uint64) (time.Time, error) {
 					t.Fatal("the take-over asked when a message was stored, though the stream holds what the durable was handed")
 					return time.Time{}, nil
