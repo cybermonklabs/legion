@@ -362,6 +362,7 @@ func TestConcurrentAcceptsOfOneAttemptLetExactlyOneWin(t *testing.T) {
 	t.Parallel()
 	handler, database, root, _, _ := testserver.DirectConversationFrom(t, "alice")
 	ctx := context.Background()
+	apitest.AwaitPublished(t, database, root.ID)
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin holder: %v", err)
@@ -404,6 +405,7 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 		t.Run("the "+test.first+" holds the post's row", func(t *testing.T) {
 			handler, database, root, reply, _ := testserver.DirectConversationFrom(t, "alice")
 			ctx := context.Background()
+			apitest.AwaitPublished(t, database, root.ID)
 			if _, err := database.Pool.Exec(ctx, `
 				update comment_deliveries set state = 'pending' where comment_id = $1 and attempt = 1
 			`, root.ID); err != nil {
