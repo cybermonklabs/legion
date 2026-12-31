@@ -57,9 +57,10 @@ type Watcher struct {
 
 	first bus.KeyValue
 
-	after     AfterFunc
-	idleAfter AfterFunc
-	hooks     watcherHooks
+	after      AfterFunc
+	idleAfter  AfterFunc
+	probeAfter AfterFunc
+	hooks      watcherHooks
 
 	mu              sync.RWMutex
 	kv              bus.KeyValue
@@ -128,6 +129,9 @@ func New(name string, kv bus.KeyValue, cache Cache, options ...Option) *Watcher 
 	}
 	if w.idleAfter == nil {
 		w.idleAfter = w.after
+	}
+	if w.probeAfter == nil {
+		w.probeAfter = w.after
 	}
 	w.bound = w.staleBound
 	return w

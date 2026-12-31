@@ -18,7 +18,7 @@ func useBuildDir(t *testing.T) {
 func dirOfAGoThatWrites(t *testing.T, text string) string {
 	t.Helper()
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "go"), []byte("#!/bin/sh\nprintf "+text+" >\"$4\"\n"), 0o755); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "go"), []byte("#!/bin/sh\nuntil [ \"$1\" = -o ]; do shift || exit; done\nprintf "+text+" >\"$2\"\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return dir
