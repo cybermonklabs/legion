@@ -457,7 +457,7 @@ export function IssueTableSelection({
           mode="single"
           onOpenChange={(next) => setPicking(next && !busy)}
           onPick={(picked) => {
-            if (!busy) setEpic(picked);
+            if (!busy) setEpic("");
           }}
           open={picking}
           optionLabel={(key) => epicTitles.get(key)}
