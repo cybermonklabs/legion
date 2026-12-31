@@ -131,7 +131,7 @@ test("a row names the exact rollout and bytes that hold it, also behind a go-bac
   expect(found(await records.confirmRow(binding, row)).row).toEqual(row)
 })
 
-test("a found row that then changed is absent, and one whose rollout is gone is unavailable", async () => {
+test("a found row that then changed is absent, and so is one whose rollout is gone", async () => {
   const { home, open } = homes()
   const records = open(THREAD)
   const binding = { sessionId: THREAD, journalId: THREAD }
@@ -150,7 +150,7 @@ test("a found row that then changed is absent, and one whose rollout is gone is 
 
   const kept = found(await records.findRow(binding, second.identity))
   unlinkSync(rollout.path)
-  expect((await records.confirmRow(binding, kept)).kind).toBe("unavailable")
+  expect(await records.confirmRow(binding, kept)).toEqual({ kind: "absent" })
 })
 
 test("a fork imports the marked card its source was shown, though the mark was made with another secret", async () => {
@@ -877,7 +877,7 @@ const BAD_ROWS: Readonly<
     },
   },
   "is in a rollout that is deleted after the listing": {
-    reason: /^the Codex rollout .* is gone, so its rows cannot be confirmed$/,
+    reason: /^Legacy conversation row changed before confirmation$/,
     change: (row, [, second]) => {
       rmSync(second.path)
       return row

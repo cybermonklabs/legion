@@ -309,7 +309,7 @@ const LEFT_BEHIND: Readonly<
 }
 
 test.each(Object.keys(LEFT_BEHIND))(
-  "a card still reaches Codex once its rollout is deleted, but the lost file's row answers nothing, with %s",
+  "each card still reaches Codex once its rollout is deleted, but the lost file's rows answer nothing, with %s",
   async (left) => {
     const run = open(THREAD)
     const journal = run.rollout({ made: 1 })
@@ -323,9 +323,13 @@ test.each(Object.keys(LEFT_BEHIND))(
 
     const { answers, rows } = await handed(run, run.mail("evt-after", "shown after the deletion"))
     journal.append(...rows)
+    await run.until("the lost file's row to be refused", run.waitsForRecords)
     await span(1_000, "an answer that must not come leaves no later fact to wait for")
     expect(answers()).not.toContain("done")
     expect(run.queuedRuns()).toBe(2)
+
+    run.send(run.mail("evt-next", "sent after a row that nothing confirms"))
+    expect((await run.nextRun()).message).toContain("sent after a row that nothing confirms")
   },
 )
 
