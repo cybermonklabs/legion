@@ -383,6 +383,41 @@ def test_nobody_finds_out_who_looks_at_what_does_not_count(root: pathlib.Path, u
     assert lines[2].startswith("True [('file', ")
 
 
+def test_what_no_stage_makes_is_no_question_but_it_is_said_which_library_asked(
+    root: pathlib.Path,
+) -> None:
+    (root / "data/made").mkdir(parents=True)
+    for name in ("data/words.txt", "settings.json", "own.txt"):
+        (root / name).write_text("")
+    (root / "site-packages/lib.py").write_text("def of(path): return open(path).read()\n")
+    (root / "mine.py").write_text(
+        "import lib\nlib.of('settings.json'), lib.of('data/words.txt'), lib.of('../project/own.txt')\n"
+        "open('own.txt').close()\n"
+        "for name in ('data.made.none', 'none'):\n"
+        "    try:\n        __import__(name)\n    except ImportError:\n        pass\n"
+    )
+    program = """
+        import json, os, sys, incremental_watch as watch
+        sys.path[:0] = [os.getcwd(), os.path.abspath("site-packages")]
+        for makes in (lambda kind, path: (path + "/").startswith(os.getcwd() + "/data/"), None):
+            for name in ("mine", "lib", "data", "data.made"):
+                sys.modules.pop(name, None)
+            watch.load_begins(os.getcwd(), until=__file__, makes=makes)
+            import mine
+            watch.load_is_over()
+            asked = sorted({path for one in watch.questions()[0] for path in one.values()})
+            by_library = [(kind, path) for kind, path, _ in watch.asked_by_libraries()]
+            print(json.dumps([asked, [path for kind, path in by_library if kind == "file"]]))
+    """
+    said = in_a_process(root, program).splitlines()
+    (made, by_library), (asked, by_library_then) = map(json.loads, said)
+    assert "data/words.txt" in made and any(path.startswith("data/made/none") for path in made)
+    assert all((path + "/").startswith("data/") for path in made)
+    assert {"settings.json", "own.txt", "none.py"} <= {*asked}
+    assert {*made} == {path for path in asked if (path + "/").startswith("data/")}
+    assert by_library == by_library_then == ["data/words.txt", "own.txt", "settings.json"]
+
+
 def test_what_the_host_asks_for_itself_in_a_load_is_not_told(root: pathlib.Path) -> None:
     """Nor what a library asks that the host calls. What the host reads for the project's own code
     counts, and what a library asks that the project calls."""

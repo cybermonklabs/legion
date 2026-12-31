@@ -45,6 +45,7 @@ from incremental_watch._places import (
     whole,
 )
 
+_PATHS = (str, bytes, os.PathLike)
 _WRITES = os.O_WRONLY | os.O_RDWR
 _ANEW = os.O_TRUNC | os.O_EXCL
 _MAKES = os.O_CREAT | os.O_TRUNC
@@ -334,11 +335,15 @@ def _asker(depth: int = 2) -> str:
     """The file of the code that asks, without Python's own library and what stands before it."""
     frame: types.FrameType | None = caller(depth)
     is_proxy = False
-    while frame is not None and (frame.f_code.co_filename.startswith(_PASSED_ON) or is_proxy):
+    while frame is not None:
+        code = frame.f_code  # once for each: Python tells its hooks of every look at it
+        name = code.co_filename
+        if not is_proxy and not name.startswith(_PASSED_ON):
+            return name
         # Python makes the methods of a proxy out of a text, and each of them calls only this.
-        is_proxy = _is_of_managers(frame, "_callmethod")
+        is_proxy = code.co_name == "_callmethod" and name.endswith(_MANAGERS)
         frame = frame.f_back
-    return "" if frame is None else frame.f_code.co_filename
+    return ""
 
 
 def _is_of_managers(frame: types.FrameType, *names: str) -> bool:
@@ -673,7 +678,8 @@ def _hear(
             if (told.hears_all or not _asker().startswith(own)) and not _is_a_count():
                 told.network(given[1])
         elif event == "sys._getframe":
-            if _is_for_a_line():
+            # A load has no use for it, and each import in one asks for some frames
+            if not told.hears_all and _is_for_a_line():
                 told.line_number()
         elif event in _STARTS:
             if event == "subprocess.Popen":
@@ -855,8 +861,8 @@ def _put_before(name: str) -> None:
         # Most looks of a host come after the load, when nobody is told of them.
         if listener is None and of_others is None and not _told.is_listening:
             return pythons(path, *args, **named)
-        is_path = isinstance(path, str | bytes | os.PathLike)
-        if is_path:
+        is_path = type(path) is str
+        if not is_path and (is_path := isinstance(path, _PATHS)):
             path = os.fspath(path)
         if (told := listening()) is None:
             return real(path, *args, **named)

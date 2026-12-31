@@ -31,6 +31,8 @@ from incremental_watch._places import (
 
 _INSTALLED = f"{os.sep}site-packages{os.sep}"
 _HERE = os.path.join(os.path.dirname(__file__), "")
+# Whose code a source file has, for `_Load._asked_by`
+_OF_NOBODY, _OF_IMPORTS, _OF_HOST, _OF_PROJECT, _OF_LIBRARY = range(1, 6)
 
 
 class _Load:
@@ -45,8 +47,10 @@ class _Load:
         until: str,
         own: tuple[str, ...],
         counts: Callable[[str, str], bool] | None = None,
+        makes: Callable[[str, str], bool] | None = None,
     ) -> None:
         self._counts = counts
+        self._makes = makes
         self._looked_in: dict[str, bool] = {}  # by the directory: whether a module there can count
         self.under = os.path.join(root, "")
         self._real = os.path.join(os.path.realpath(root), "")
@@ -61,7 +65,7 @@ class _Load:
         self.notes: str | None = None
         self.began_in: set[types.FrameType] = set()  # the host's calls that go on around it
         self._own = (until, *own)
-        self._libraries: dict[str, bool | None] = {}  # None for code that is of neither
+        self._whose: dict[str, int] = {}  # by the source file
         self._looks_at: tuple[str, str | None] = "", None  # and where that is from the root
 
     def note(self, kind: str, path: str, *, is_python: bool = True) -> None:
@@ -75,7 +79,8 @@ class _Load:
             if (libraries := self._asked_by()) is None:
                 return
             self.by_libraries.update(dict.fromkeys((kind, below, by) for by in libraries))
-        self.uses[kind][below] = None
+        if self._makes is None or self._makes(kind, below):
+            self.uses[kind][below] = None
 
     def _from_root(self, path: str) -> str | None:
         """The path below the root, also where a link leads there from another place. No stage makes
@@ -99,32 +104,49 @@ class _Load:
         does it where it calls the project's own code, or code of a library that called it."""
         found, is_for_project, runs_module, is_over = set[str](), False, False, False
         of_host = set[str]()
+        began_in, is_after_host = self.began_in, False
         frame: types.FrameType | None = sys._getframe(2)
-        while frame is not None and not (is_over := frame in self.began_in):
-            name = frame.f_code.co_filename
-            if name.startswith(self._own):
-                while name.startswith(self._own):
-                    frame = frame.f_back
-                    if frame is None or frame in self.began_in:
-                        name = ""
-                        break
-                    name = frame.f_code.co_filename
-                if not (name.startswith(_hooks.IMPORTS) or runs_module or is_for_project):
+        while frame is not None and not (is_over := frame in began_in):
+            # Once for each: Python tells its hooks of every look at the code of a frame
+            code = frame.f_code
+            name = code.co_filename
+            whose = self._whose.get(name) or self._find_whose(name)
+            if is_after_host and whose != _OF_HOST:
+                is_after_host = False
+                if not (whose == _OF_IMPORTS or runs_module or is_for_project):
                     of_host |= found
                     found.clear()
-                continue
-            if name not in self._libraries:
-                keeps_nothing = name.startswith(("<", _HERE, *STANDARD_LIBRARY))
-                is_project = name.startswith((self.under, self._real)) and _INSTALLED not in name
-                self._libraries[name] = None if keeps_nothing else not is_project
-            if (is_library := self._libraries[name]) is not None:
-                found.update([name] if is_library else [], of_host if name in of_host else [])
-                is_for_project |= not is_library
-                runs_module = frame.f_code.co_name == "<module>"
-            runs_module |= name.startswith(_hooks.IMPORTS)
+            if whose == _OF_HOST:
+                is_after_host = True
+            elif whose == _OF_IMPORTS:
+                runs_module = True
+            elif whose != _OF_NOBODY:
+                if whose == _OF_LIBRARY:
+                    found.add(name)
+                else:
+                    is_for_project = True
+                if name in of_host:
+                    found |= of_host
+                runs_module = code.co_name == "<module>"
             frame = frame.f_back
+        if is_after_host and not (runs_module or is_for_project):
+            found.clear()
         # Of another thread nobody can tell who started it.
         return tuple(sorted(found)) if is_for_project or found or not is_over else None
+
+    def _find_whose(self, name: str) -> int:
+        if name.startswith(self._own):
+            whose = _OF_HOST
+        elif name.startswith(_hooks.IMPORTS):
+            whose = _OF_IMPORTS
+        elif name.startswith(("<", _HERE, *STANDARD_LIBRARY)):
+            whose = _OF_NOBODY
+        elif name.startswith((self.under, self._real)) and _INSTALLED not in name:
+            whose = _OF_PROJECT
+        else:
+            whose = _OF_LIBRARY
+        self._whose[name] = whose
+        return whose
 
     def read(self, path: str) -> None:
         self.note("file", path)
@@ -167,13 +189,20 @@ class _Load:
 
     def names_of_modules(self) -> None:
         """Once the load is over, what is there for each is what the import system found."""
-        for look, name in names_of_modules(self.modules):
+        looks = [look for look, by in [*self.modules.items()] if by or self._can_be_made(*look)]
+        for look, name in names_of_modules(looks):
             path = f"{look[0]}/{name}"
             self.note("link", path, is_python=False)
             self.by_libraries.update(
                 dict.fromkeys(("link", path, by) for by in [*self.modules[look]])
             )
         self.modules.clear()
+
+    def _can_be_made(self, folder: str, module: str) -> bool:
+        if self._makes is None:
+            return True
+        name = module.rpartition(".")[2]
+        return any(self._makes("link", f"{folder}/{form}") for form in (name, f"{name}.py"))
 
     def is_from_here(self) -> None:
         self.was_relative |= self._asked_by() is not None
@@ -245,6 +274,7 @@ def load_begins(
     until: str,
     own: tuple[str, ...] = (),
     counts: Callable[[str, str], bool] | None = None,
+    makes: Callable[[str, str], bool] | None = None,
     library: str | None = None,
     scratch: str | None = None,
 ) -> None:
@@ -252,7 +282,10 @@ def load_begins(
     in the thread that loads the project: its own calls that go on now ask nothing for the project.
     `until` is a source file of the host's code, and `own` has the directories with more of it.
     `counts` says of a kind of question and a whole path whether a stage can change the answer. It is
-    asked before it is found out who looks, which takes longer than most looks. With `library`, the
+    asked before it is found out who looks, which takes longer than most looks. `makes` says the same
+    where what a library asks counts all the same: what it says no to is no question of the load
+    (`questions`), and `asked_by_libraries` has it. A module counts by a file of its name. With
+    `library`, the
     library that `write_library` wrote, C code is heard too, and `scratch` is a directory for its
     notes."""
     global _load, _held
@@ -260,7 +293,7 @@ def load_begins(
     _hooks.install(own)
     _hooks.put_back()
     load_is_over()
-    _load = load = _Load(root, until, own, counts)
+    _load = load = _Load(root, until, own, counts, makes)
     _missed.clear()
     if library is not None and scratch is not None:
         try:

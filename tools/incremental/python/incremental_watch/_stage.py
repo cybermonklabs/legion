@@ -320,6 +320,12 @@ class Seen:
                 setattr(copy, name, value.copy())
         return copy
 
+    def is_silent(self) -> bool:
+        """Whether nobody told it of anything since it began."""
+        if self.has_forked or self.is_deaf or self.is_heard:
+            return False
+        return not any(value for value in vars(self).values() if isinstance(value, _COLLECTIONS))
+
     def beyond(self, counts: dict[str, int]) -> Seen:
         """What was put here after there were so many of each."""
         late = Seen()
@@ -1020,7 +1026,7 @@ def begin(
     file of a declared directory: the host has their content. `aside` has the directories in which
     the host keeps its own things, and in `scratch` lie the notes of the stage."""
     global _files, _dirs
-    before, handed = _settle(), list[Left]()
+    before, handed = None if _ends_silent_time(root) else _settle(), list[Left]()
     if before is not None:  # what came before the first stage, or a stage that failed
         handed = _leave(before, ())
     _files, _dirs = frozenset(files), frozenset(dirs)
@@ -1313,19 +1319,48 @@ def _hear_late() -> None:
             _earlier.take_over(late)
 
 
+def _ends_silent_time(root: str) -> bool:
+    """Ends the time between two stages, where nobody used anything in it, as in most: `_settle`
+    would find nothing, and nothing of it would count for a later stage. False where there was
+    something, or where nobody can tell, as when the notes of the library can't be read: then
+    `_settle` ends it and says so."""
+    global _running, _notes, _threads_left
+    seen = _running
+    if seen is None or not seen.is_between or _notes is None or _left or _kept.left:
+        return False
+    pause()
+    if not (seen.is_silent() and _notes.are_silent(root)):
+        return False
+    try:
+        os.unlink(_notes.path)
+    except OSError:
+        return False
+    # Each that listened can still get what another thread looked at (`_hear_late`)
+    _hear_late()
+    _keep_ended(seen, collections.Counter())
+    _threads_left = _threads() - _threads_of_host
+    _running = _notes = None
+    return True
+
+
+def _keep_ended(live: Seen, counts: collections.Counter[str]) -> None:
+    global _ended
+    ended = [(live, counts)]
+    if _hooks.of_others is not None and isinstance(others := _hooks.of_others[0], Seen):
+        ended.append((others, collections.Counter()))
+    _ended = (*_ended, *ended)[-_MOST_ENDED:]
+
+
 def _settle() -> Seen | None:
     """Ends what goes on, and gives what was heard, with the notes of the library."""
-    global _running, _notes, _ended, _stages
+    global _running, _notes, _stages
     pause()
     seen, _running = _running, None
     if seen is not None:
         _hear_late()
         live, seen = seen, seen.as_of_now()
         counts = {what: len(getattr(seen, what)) for what in _CAN_COME_LATE}
-        ended = [(live, collections.Counter(counts))]
-        if _hooks.of_others is not None and isinstance(others := _hooks.of_others[0], Seen):
-            ended.append((others, collections.Counter()))
-        _ended = (*_ended, *ended)[-_MOST_ENDED:]
+        _keep_ended(live, collections.Counter(counts))
         seen.takes = [*_kept.left] if seen.has_forked else _kept.taken()
         seen.takes += seen.handed
         seen.find_seen_before()

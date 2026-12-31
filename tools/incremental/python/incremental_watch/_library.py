@@ -232,6 +232,29 @@ class Notes:
         """Each process was asked, and none has them. The next call of `read` is the last."""
         self._has_others = False
 
+    def are_silent(self, root: str) -> bool:
+        """Whether nothing was noted beside that this directory is one, nothing was lost, and no
+        other process can still note something. False also where that can't be known, and the next
+        call of `read` says why. A host that goes to its project before each stage leaves that
+        note, and no stage could begin where the directory is not there."""
+        if self._at or self._has_others or _is_shared(self.path):
+            return False
+        try:
+            file = os.open(self.path, os.O_RDONLY | os.O_CLOEXEC)
+            try:
+                used, lost, first = _head(self.path, os.pread(file, _FIRST_NOTE + 8, 0))
+                if lost or used - first > _FEW:
+                    return False
+                data = os.pread(file, used - first + 4, first)
+            finally:
+                os.close(file)
+        except (OSError, ValueError):
+            return False
+        # Not 0 where a writer has taken the next place and did not say so yet
+        if len(data) != used - first + 4 or any(data[used - first :]):
+            return False
+        return all(note == ["y", root] for _, *note in _records(data, used - first))
+
     def read(self) -> tuple[list[tuple[str, str]], int]:
         """As the function `read`, what came since the last call. From now on each process notes
         anew what it noted before. The file goes once nobody can write into it."""
@@ -254,6 +277,8 @@ class Notes:
         return found, said
 
 
+_FEW = 1 << 14
+"""Bytes of notes that are looked through to find that they say nothing."""
 _knows_mapped = dict[str, bool]()
 """By directory, whether the kernel says there that somebody has a file mapped who closed it. On an
 overlay it does not: what is mapped there is the file below."""
@@ -288,25 +313,29 @@ def _next_turn(notes: str) -> tuple[int, int]:
     """Gives where the notes ended just before it, and how many were lost."""
     file = os.open(notes, os.O_RDWR | os.O_CLOEXEC)
     try:
-        used, lost, turn = (
-            struct.unpack("<Q", os.pread(file, 8, at))[0] for at in (_USED, _LOST, _TURN)
-        )
+        used, lost, _ = _head(notes, os.pread(file, _FIRST_NOTE + 8, 0))
+        (turn,) = struct.unpack("<Q", os.pread(file, 8, _TURN))
         os.pwrite(file, struct.pack("<Q", turn + 1), _TURN)
     finally:
         os.close(file)
     return used, lost
 
 
+def _head(notes: str, head: bytes) -> tuple[int, int, int]:
+    """Where the notes end, how many were lost, and where the first one is."""
+    if len(head) < _FIRST_NOTE + 8 or head[:8] != _MAGIC:
+        raise ValueError(f"{notes} has no notes")
+    used, lost, first = (
+        struct.unpack_from("<Q", head, at)[0] for at in (_USED, _LOST, _FIRST_NOTE)
+    )
+    return used, lost, first
+
+
 def _read(notes: str, since: int) -> tuple[list[tuple[str, str]], list[int], int]:
     """The notes from this place on, where those are that are not whole, and how many the file says
     were lost in all."""
     with open(notes, "rb") as file:
-        head = file.read(_FIRST_NOTE + 8)
-        if head[:8] != _MAGIC:
-            raise ValueError(f"{notes} has no notes")
-        used, lost, first = (
-            struct.unpack_from("<Q", head, at)[0] for at in (_USED, _LOST, _FIRST_NOTE)
-        )
+        used, lost, first = _head(notes, file.read(_FIRST_NOTE + 8))
         begin = since or first
         file.seek(begin)
         data = file.read(max(used - begin, 0) + 4)
