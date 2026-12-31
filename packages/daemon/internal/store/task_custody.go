@@ -163,6 +163,17 @@ func (s *Store) RecordOutsideTaskRelease(ctx context.Context, grant OutsideTaskG
 	})
 }
 
+// OutsideTaskReleased reports whether the team recorded the release of the outside grant under releaseID.
+func (s *Store) OutsideTaskReleased(ctx context.Context, grant OutsideTaskGrant, releaseID string) (bool, error) {
+	return ReadOnly(pg.WithFirst(ctx), s.pool, "read whether an outside grant's release is recorded", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		var released bool
+		err := tx.QueryRow(ctx, `select exists (select 1 from task_outside_grants g join task_issue_custody c on c.team_run = g.team_run
+			where c.issue = $1 and g.team_run = $2::uuid and g.issue = $3 and g.task_key = $4 and g.attempt = $5::uuid and g.release_id = $6::uuid)`,
+			grant.Team, grant.TeamRun, grant.Issue, grant.Task, grant.Attempt, releaseID).Scan(&released)
+		return released, err
+	})
+}
+
 func (s *Store) UnreleasedOutsideTaskSources(ctx context.Context, team, run string) ([]string, error) {
 	return ReadOnly(pg.WithFirst(ctx), s.pool, "read outside grants that still need release evidence", func(ctx context.Context, tx pgx.Tx) ([]string, error) {
 		rows, err := tx.Query(ctx, `select distinct candidate.issue from (
@@ -397,6 +408,7 @@ type SavedTaskLaunch struct {
 	ExecutionEndedAt  *time.Time
 	ScopeEnd          *report.TaskScopeEnd
 	RecoveryNotice    string
+	ExecutionModel    *string
 }
 
 const taskLaunchColumns = `l.issue, l.task_key, l.attempt::text, l.launch, l.team_run::text, l.binding_id::text,
@@ -575,13 +587,19 @@ func TaskDeliveryHeld(ctx context.Context, pool *Pool, launch claim.TaskLaunch, 
 	})
 }
 
-func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, token claim.Token, generation uint64) error {
+func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, saved SavedTaskLaunch, generation uint64) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0
-			from claims c where c.token = l.claim_token and c.token = $1 and c.generation = $2
-			and c.issue = l.issue and c.locator is null and c.state = any($3)
-			and l.process_generation = $2 and l.session = '' and l.process_locator is null and l.ended_at is null`,
-			token, generation, claimStateNames(append(supervise.LiveStates(), supervise.RunsNothingStates()...)))
+		tag, err := tx.Exec(ctx, `update task_agent_launches l set process_generation = 0
+			from claims c where c.token = l.claim_token and c.token = $7 and c.generation = $8 and $8 > 0
+			and c.issue = l.issue and c.locator is null and c.state = any($9)
+			and l.issue = $1 and l.task_key = $2 and l.attempt = $3::uuid and l.launch = $4
+			and l.binding_id = $5::uuid and l.team_run = $6::uuid and l.claim_token = $7
+			and l.process_generation in (0, $8) and l.session = '' and l.process_locator is null and l.ended_at is null`,
+			saved.Issue, saved.Task, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Claim, generation,
+			claimStateNames(append(supervise.LiveStates(), supervise.RunsNothingStates()...)))
+		if err == nil && tag.RowsAffected() != 1 {
+			return ErrTaskCustodyChanged
+		}
 		return err
 	})
 }
@@ -693,10 +711,11 @@ func (s *Store) ReadTaskLaunch(ctx context.Context, launch claim.TaskLaunch, tea
 
 func readSavedTaskLaunch(ctx context.Context, tx pgx.Tx, launch claim.TaskLaunch, team string) (SavedTaskLaunch, error) {
 	saved := SavedTaskLaunch{TaskLaunch: launch, TaskLaunchProof: claim.TaskLaunchProof{TeamRun: team}}
-	err := tx.QueryRow(ctx, `select binding_id::text, claim_token, session, process_generation, process_locator, ended_at, execution_ended_at, scope_end, recovery_notice
-		from task_agent_launches where issue = $1 and attempt = $2::uuid and launch = $3 and team_run = $4::uuid and task_key = $5`,
+	err := tx.QueryRow(ctx, `select binding_id::text, claim_token, session, process_generation, process_locator, ended_at, execution_ended_at, scope_end, recovery_notice,
+		execution_model from task_agent_launches where issue = $1 and attempt = $2::uuid and launch = $3 and team_run = $4::uuid and task_key = $5`,
 		launch.Issue, launch.Attempt, launch.Launch, team, launch.Task).
-		Scan(&saved.BindingID, &saved.Claim, &saved.Session, &saved.ProcessGeneration, &saved.ProcessLocator, &saved.EndedAt, &saved.ExecutionEndedAt, &saved.ScopeEnd, &saved.RecoveryNotice)
+		Scan(&saved.BindingID, &saved.Claim, &saved.Session, &saved.ProcessGeneration, &saved.ProcessLocator, &saved.EndedAt, &saved.ExecutionEndedAt, &saved.ScopeEnd, &saved.RecoveryNotice,
+			&saved.ExecutionModel)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return SavedTaskLaunch{}, ErrTaskCustodyChanged
 	}

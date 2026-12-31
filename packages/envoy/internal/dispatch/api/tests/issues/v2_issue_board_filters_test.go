@@ -148,7 +148,7 @@ func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 	roots := map[string]map[string]bool{}
 	var kept sync.Mutex
 	t.Run("each reader", func(t *testing.T) {
-		run, wait := sideBySide(t)
+		run, wait := apitest.SideBySide(t)
 		defer wait()
 		for _, login := range []string{corpus.Member, corpus.Outsider} {
 			sees := readerSees(t, database, login)

@@ -136,9 +136,7 @@ const ReasonInputRefusedForTest = reasonInputRefused
 
 const ReasonTargetNotReadableForTest = reasonTargetNotReadable
 
-type RequestPartForTest = requestPart
-
-var RouteFromPolicyForTest = routeFromPolicy
+type RequestPartForTest = core.RequestPart
 
 func RouteLayerJudgeForTest(v *routeLayer) layerJudge { return v.judge }
 
@@ -204,8 +202,8 @@ var ServerLookUpRoleHolderReplyForTest = func(s *server, arg0 context.Context, a
 
 var ServerModelAidRecordForTest = (*server).ModelAidRecord
 
-var ServerQueueForUnknownSessionForTest = func(s *server, arg0 context.Context, arg1 model.Message, arg2 conversations.PendingMessageDelivery, arg3 string, arg4 contracts.ExpectsReply, arg5 string) (conversations.SendOutcome, error) {
-	return (&conversations.Server{Server: s.Server}).QueueForUnknownSession(arg0, arg1, arg2, arg3, arg4, arg5)
+var ServerQueueForUnknownSessionForTest = func(s *server, arg0 context.Context, arg1 model.Message, arg2 conversations.PendingMessageDelivery, arg3 string, arg4 contracts.ExpectsReply, arg5 string, arg6 time.Time) (conversations.SendOutcome, error) {
+	return (&conversations.Server{Server: s.Server}).QueueForUnknownSession(arg0, arg1, arg2, arg3, arg4, arg5, arg6)
 }
 
 var ServerReadIssuePartsForTest = func(s *server, arg0 context.Context, arg1 model.Actor, arg2 string, arg3 apiissues.IssueReadParts) (apiissues.IssueRead, error) {
