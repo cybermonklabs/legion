@@ -419,7 +419,7 @@ call_alice POST /api/v2/projects '{"key":"PUB","name":"Public","default_assignee
 call_alice POST /api/v2/projects '{"key":"PRIV","name":"Private","default_assignee":"alice@example.com"}' >/dev/null ||
   fail "the base build refused project PRIV"
 
-pub1_key=$(call_alice POST /api/v1/issues '{"project":"PUB","title":"The cited issue","force":true}' | json_field key) ||
+pub1_key=$(call_alice POST /api/v2/issues '{"project":"PUB","title":"The cited issue","force":true}' | json_field key) ||
   fail "the base build refused PUB-1"
 handbook_json=$(call_alice POST /api/v1/projects/PUB/artifacts \
   "$(jq -n --arg c "# Handbook"$'\n\n'"The handbook cites dispatch://$pub1_key."$'\n' '{name:"handbook.md",content:$c}')") ||
@@ -430,13 +430,13 @@ handbook_ref="dispatch://PUB/artifact/$handbook_slug"
 
 r3_block=":::requirement{#r3}"$'\n'"A requirement that cites dispatch://$pub1_key."$'\n'":::"$'\n'
 pub2_spec=":::requirement{#r1}"$'\n'"The first requirement."$'\n'":::"$'\n\n'":::requirement{#r2}"$'\n'"The second requirement."$'\n'":::"$'\n\n'"$r3_block"$'\n'":::requirement{#r4}"$'\n'"A requirement a later version removes, citing dispatch://$pub1_key."$'\n'":::"$'\n\n'"The spec cites $handbook_ref."$'\n'
-pub2_key=$(call_alice POST /api/v1/issues \
+pub2_key=$(call_alice POST /api/v2/issues \
   "$(jq -n --arg s "$pub2_spec" '{project:"PUB",title:"The issue whose references are read",spec:$s,force:true}')" | json_field key) ||
   fail "the base build refused PUB-2"
 [ "$pub1_key" = PUB-1 ] && [ "$pub2_key" = PUB-2 ] ||
   fail "expected PUB-1 and PUB-2, got $pub1_key and $pub2_key"
 
-pub3_key=$(call_alice POST /api/v1/issues \
+pub3_key=$(call_alice POST /api/v2/issues \
   "$(jq -n --arg s "The child cites dispatch://$pub2_key/spec#b-r2."$'\n' --arg p "$pub2_key" \
     '{project:"PUB",title:"A child of the issue",spec:$s,parent:$p,force:true}')" | json_field key) ||
   fail "the base build refused PUB-3"
@@ -522,7 +522,7 @@ call_alice POST "/api/v1/issues/$pub2_key/lenses" \
   "$(jq -n --arg on "dispatch://$pub2_key" '{kind:"pre-mortem",on:$on,visibility:"author"}')" >/dev/null ||
   fail "the base build refused the lens alice reserves on $pub2_key"
 
-priv1_key=$(call_alice POST /api/v1/issues \
+priv1_key=$(call_alice POST /api/v2/issues \
   "$(jq -n --arg s "The private spec cites dispatch://$pub2_key."$'\n' '{project:"PRIV",title:"A private issue",spec:$s,force:true}')" | json_field key) ||
   fail "the base build refused PRIV-1"
 [ "$priv1_key" = PRIV-1 ] || fail "expected PRIV-1, got $priv1_key"

@@ -737,11 +737,9 @@ const MOUNTS: readonly Mount[] = [
         <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} />
         <AgentName actor={{ id: STALLED_SESSION, kind: "session" }} inline />
         <AgentName sessionId={GONE_SESSION} storedTitle="Old planner" />
-        <AgentName
-          actor={{ id: LIVE_SESSION, kind: "session" }}
-          control={(name) => <button type="button">{name}</button>}
-          kind="control"
-        />
+        <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} kind="control">
+          {(name) => <button type="button">{name}</button>}
+        </AgentName>
         <AgentName actor={{ id: "alice", kind: "user" }} />
         <AgentUnresponsiveNote lastSeen={Date.now() - 10 * 60_000} state="unresponsive" />
       </>
@@ -1097,11 +1095,9 @@ const agentsAtHeartbeat: Mount = {
       <AgentName actor={{ id: STALLED_SESSION, kind: "session" }} inline />
       <AgentName sessionId={GONE_SESSION} storedTitle="Old planner" />
       <AgentName sessionId={GONE_SESSION} storedTitle={undefined} />
-      <AgentName
-        actor={{ id: LIVE_SESSION, kind: "session" }}
-        control={(name) => <button type="button">{name}</button>}
-        kind="control"
-      />
+      <AgentName actor={{ id: LIVE_SESSION, kind: "session" }} kind="control">
+        {(name) => <button type="button">{name}</button>}
+      </AgentName>
       <AgentUnresponsiveNote lastSeen={Date.parse(HEARD_AT)} state="unresponsive" />
     </>
   ),
@@ -2086,11 +2082,20 @@ test("inside NoTooltips a session nothing names reads as An agent, never by its 
     ["inline, id", () => <AgentName inline sessionId={nameless} storedTitle={undefined} />],
     ["static, actor", () => <AgentName actor={actor} kind="static" />],
     ["static, id", () => <AgentName kind="static" sessionId={nameless} storedTitle={undefined} />],
-    ["control, actor", () => <AgentName actor={actor} control={control} kind="control" />],
+    [
+      "control, actor",
+      () => (
+        <AgentName actor={actor} kind="control">
+          {control}
+        </AgentName>
+      ),
+    ],
     [
       "control, id",
       () => (
-        <AgentName control={control} kind="control" sessionId={nameless} storedTitle={undefined} />
+        <AgentName kind="control" sessionId={nameless} storedTitle={undefined}>
+          {control}
+        </AgentName>
       ),
     ],
   ];
