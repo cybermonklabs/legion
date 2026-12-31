@@ -12,6 +12,7 @@ import type { Locator, Page, Response } from "@playwright/test";
 
 import type { LiveServerFrame } from "../web/src/api/types";
 import { plainDelivery } from "../web/src/features/conversation/delivery";
+import { conversationItemId, pinnedItemMarker } from "../web/src/features/issue/pins";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   CONTROL_LABELS,
@@ -31,9 +32,11 @@ import {
   getComment,
   getMessage,
   listComments,
+  putIssueState,
 } from "./api";
 import { literal } from "./dashboard-support";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
+import { afterPress, holdEnter } from "./held-press";
 import { replyRowId } from "./inbox-threads";
 import {
   contentsPane,
@@ -61,6 +64,7 @@ import {
   tree,
   unfoldEveryBranch,
 } from "./issue-page-g";
+import { pinsList } from "./issue-page-h";
 import { childrenSection, expectActivePreset, focusedNodeId, focusInside } from "./issue-page-i";
 import { composer, composerTarget, outlineEnd, panelEntry, replyFromRow } from "./issue-page-l";
 import { historyItem } from "./issue-page-m";
@@ -135,6 +139,7 @@ import {
 } from "./issue-page-threads";
 import { isLiveSocket } from "./live-socket-watch";
 import { refPicker } from "./ref-picker";
+import { settingsDrawn } from "./settings-drawn";
 import { expect, test } from "./test";
 import {
   type ApiRequest,
@@ -2520,6 +2525,7 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
     const second = await alice.newPage();
     await second.setViewportSize({ height: 900, width: 1440 });
     await second.goto("/settings");
+    await settingsDrawn(second);
     const choice = second
       .getByRole("region", { name: "Preview" })
       .getByRole("checkbox", { exact: true, name: "New issue page" });
@@ -2540,6 +2546,146 @@ test("an issue page choice another tab stores, under the focus at a Threads addr
     );
   } finally {
     await alice.close();
+  }
+});
+
+async function seedClosings(): Promise<{ key: string; twelfth: string }> {
+  await createProject({ key: "CLOSE", name: "Closed threads" });
+  const { key } = await createIssue({ project: "CLOSE", title: "Threads the reader closes" });
+  const ids: string[] = [];
+  for (let index = 1; index <= 15; index += 1) {
+    ids.push((await createComment(key, { body: `Thread ${index}.` })).id);
+  }
+  return { key, twelfth: ids.at(-12) ?? "" };
+}
+
+// SLOW(>=2s): fifteen threads seeded, then Threads read at two widths.
+test("a thread the reader closes by key gives the focus to its entry in the list", async ({
+  browser,
+}) => {
+  await phase(browser, seedClosings, async (page, { key, twelfth }) => {
+    const entry = threadRow(page, twelfth).getByRole("link");
+    const open = async () => {
+      await gotoIssue(page, threadsPath(key));
+      await entry.click();
+      await expect(openedRecord(page)).toHaveAttribute("data-thread-record", twelfth);
+    };
+    const expectOnEntry = async (what: string) => {
+      await expect(openedRecord(page), `${what}: the thread closes`).toHaveCount(0);
+      await afterPress(page);
+      await expect(entry, `${what}: the entry of the thread has the focus`).toBeFocused();
+      await expect(entry, `${what}: the entry is whole in the window`).toBeInViewport({ ratio: 1 });
+    };
+    for (const width of [PHONE_WIDTH, DESKTOP_WIDTH]) {
+      await page.setViewportSize(viewportAt(width));
+      if (width === PHONE_WIDTH) {
+        await open();
+        await holdEnter(page, backToList(page));
+        await expectOnEntry("Back to the list");
+        const newThread = threadsList(page).getByRole("button", { exact: true, name: NEW_THREAD });
+        await newThread.press("Enter");
+        await holdEnter(page, backToList(page));
+        await afterPress(page);
+        await expect(newThread, "Back from a new thread: New thread has the focus").toBeFocused();
+      }
+      await open();
+      await openedRecord(page)
+        .getByRole("button", { exact: true, name: REPLY })
+        .first()
+        .press("Escape");
+      await expectOnEntry(`Escape at ${width} px`);
+    }
+  });
+});
+
+async function expectHeadlineCopy(timestamp: Locator, utc: string): Promise<void> {
+  const page = timestamp.page();
+  await page.evaluate(() => navigator.clipboard.writeText("pending headline copy"));
+  const selected = await timestamp.evaluate((time) => {
+    const selection = document.getSelection();
+    selection?.selectAllChildren(time);
+    return selection?.toString();
+  });
+  expect(selected).toBe("3/8/2026, 1:30:00 AM EST");
+  await page.keyboard.press("ControlOrMeta+C");
+  await expect
+    .poll(() =>
+      page.evaluate(async () => {
+        const [item] = await navigator.clipboard.read();
+        const plain = await navigator.clipboard.readText();
+        if (!item?.types.includes("text/html")) return { plain, rich: undefined };
+        const html = await (await item.getType("text/html")).text();
+        const time = new DOMParser().parseFromString(html, "text/html").querySelector("time");
+        return { plain, rich: time?.textContent };
+      })
+    )
+    .toEqual({ plain: utc, rich: utc });
+  await page.evaluate(() => document.getSelection()?.removeAllRanges());
+}
+
+// SLOW(>=2s): real message and pin writes, then signed-in loads of the record, list and Details
+test("Threads localizes the stored session reply and keeps the human message as written", async ({
+  browser,
+}) => {
+  const utc = "2026-03-08T06:30:00Z";
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: "Deployment window" });
+  const human = await createMessage(issue.key, { body: `The window opens at ${utc}.` });
+  const session = await createMessage(
+    issue.key,
+    { body: `I will check it at ${utc}.`, in_reply_to: human.id },
+    { actor: PLANNER, as: "agent" }
+  );
+  const sessionRoot = await createMessage(
+    issue.key,
+    { body: `Window ${utc} with \`${utc}\` and [${utc}](https://example.test).` },
+    { actor: PLANNER, as: "agent" }
+  );
+  const context = await asUser(browser, READER, {
+    locale: "en-US",
+    timezoneId: "America/New_York",
+  });
+  try {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await withIssuePage(context, READER);
+    const page = await context.newPage();
+    await page.setViewportSize({ width: DESKTOP_WIDTH, height: 900 });
+    await loadThreads(page, issue.key, human.id);
+    await expect(openedRecord(page)).toHaveAttribute("data-thread-record", human.id);
+
+    const stamp = `time[datetime="${utc}"]`;
+    const replyBody = recordEntry(page, session.id).locator(".dispatch-markdown");
+    await expect(replyBody.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
+    const rootBody = recordEntry(page, human.id).locator(".dispatch-markdown");
+    await expect(rootBody).toHaveText(`The window opens at ${utc}.`);
+    await expect(rootBody.locator(stamp)).toHaveCount(0);
+
+    await loadThreads(page, issue.key);
+    const sessionLine = threadRow(page, sessionRoot.id).locator("[data-thread-first-line]");
+    const humanLine = threadRow(page, human.id).locator("[data-thread-first-line]");
+    await expect(sessionLine.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
+    await expect(sessionLine).toHaveText(`Window 3/8/2026, 1:30:00 AM EST with ${utc} and ${utc}.`);
+    await expect(humanLine).toHaveText(`The window opens at ${utc}.`);
+    await expect(humanLine.locator(stamp)).toHaveCount(0);
+    await expectHeadlineCopy(sessionLine.locator(stamp), utc);
+
+    const pinnedSession = conversationItemId("message", sessionRoot.id);
+    const pinnedHuman = conversationItemId("message", human.id);
+    await putIssueState(issue.key, {
+      dismissed: [pinnedItemMarker(pinnedSession), pinnedItemMarker(pinnedHuman)],
+    });
+    await gotoIssue(page, `/issues/${issue.key}/conversation`);
+    await openDetails(page);
+    const pins = pinsList(page);
+    const sessionPin = pins.locator(`[data-pin="${pinnedSession}"]`).getByRole("link");
+    const humanPin = pins.locator(`[data-pin="${pinnedHuman}"]`).getByRole("link");
+    await expect(sessionPin.locator(stamp)).toHaveText("3/8/2026, 1:30:00 AM EST");
+    await expect(sessionPin).toHaveText(`Window 3/8/2026, 1:30:00 AM EST with ${utc} and ${utc}.`);
+    await expect(humanPin).toHaveText(`The window opens at ${utc}.`);
+    await expect(humanPin.locator(stamp)).toHaveCount(0);
+    await expectHeadlineCopy(sessionPin.locator(stamp), utc);
+  } finally {
+    await context.close();
   }
 });
 
