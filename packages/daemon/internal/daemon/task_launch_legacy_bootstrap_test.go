@@ -577,8 +577,10 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					held.BindingID != binding || held.ProcessGeneration != current.Generation || held.ProcessLocator == nil ||
 					held.ProcessLocator.Claim != current.Locator.Claim || held.ProcessLocator.Incarnation != current.Locator.Incarnation ||
 					held.EndedAt != nil || imports.Load() != 1 || starts() != 0 || got.Generation != current.Generation || got.Locator == nil {
-					t.Fatalf("a claim that runs the captured process must keep the captured launch bound to that process: "+
-						"launch %+v (found %t, %v), claim %+v, starts %d, imports %d", held, found, err, got, starts(), imports.Load())
+					t.Fatalf("a claim that runs the captured process must keep the captured launch bound to that process; a held "+
+						"process with a located claim is always at the captured generation, because released and relaunching both "+
+						"require no locator: launch %+v (found %t, %v), claim %+v, starts %d, imports %d",
+						held, found, err, got, starts(), imports.Load())
 				}
 				return
 			}
