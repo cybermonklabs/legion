@@ -393,8 +393,9 @@ func copyDumpRange(ctx context.Context, src string, open func(string) (dumpPartR
 }
 
 type restoreTarget struct {
-	database string
-	env      []string
+	database  string
+	env       []string
+	outputDir string
 }
 
 func newRestoreTarget(dsn string) (restoreTarget, error) {
@@ -427,7 +428,14 @@ func dsnSSLMode(dsn string) string {
 
 var restorePGOptions = "-c max_parallel_maintenance_workers=0"
 
+// run runs program on the target. A server's answer quotes the row that it refuses, so the
+// program's output goes whole into a file of t.outputDir that only its owner may read, and the log
+// gets what restoreFaults takes from it.
 func (t restoreTarget) run(ctx context.Context, logger *log.Logger, program string, args ...string) error {
+	if program == "pg_restore" {
+		// pg_restore names the TOC entry that fails only where it is verbose.
+		args = append([]string{"--verbose"}, args...)
+	}
 	cmd := exec.CommandContext(ctx, program, args...)
 	cmd.Env = append(os.Environ(), t.env...)
 	if program == "pg_restore" {
@@ -436,13 +444,86 @@ func (t restoreTarget) run(ctx context.Context, logger *log.Logger, program stri
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
 	err := cmd.Run()
-	if s := strings.TrimSpace(out.String()); s != "" {
-		logger.Printf("%s: %s", program, s)
+	if out.Len() > 0 {
+		exit := "exit status 0"
+		if err != nil {
+			exit = err.Error()
+		}
+		faults := ""
+		if named := restoreFaults(program, args, out.String()); len(named) > 0 {
+			faults = ": " + strings.Join(named, "; ")
+		}
+		logger.Printf("%s: %s, %d lines of output in %s%s", program, exit, bytes.Count(out.Bytes(), []byte("\n")), t.keepOutput(program, out.Bytes()), faults)
 	}
 	if err != nil {
 		return fmt.Errorf("%s %s: %w", program, strings.Join(args, " "), err)
 	}
 	return nil
+}
+
+// keepOutput returns the name of the file it writes. A restore of hours does not end because its
+// output found no room, so the name says why there is no file.
+func (t restoreTarget) keepOutput(program string, output []byte) string {
+	f, err := os.CreateTemp(t.outputDir, "loadgen-"+program+"-*.log")
+	if err != nil {
+		return "no file (" + err.Error() + ")"
+	}
+	_, err = f.Write(output)
+	if err = errors.Join(err, f.Close()); err != nil {
+		return f.Name() + ", which is not whole (" + err.Error() + ")"
+	}
+	return f.Name()
+}
+
+// restoreKnownFaults are faults whose words are the same whatever the row holds. pg_restore prints
+// no SQLSTATE, so only these say in the log why it failed.
+var restoreKnownFaults = []string{
+	"parallel index build: could not launch any workers",
+	"canceling statement due to statement timeout",
+	"server closed the connection unexpectedly",
+	"No space left on device",
+	"out of memory",
+}
+
+var (
+	restoreFailedEntry = regexp.MustCompile(`(?m)^pg_restore: from TOC entry (\d+);`)
+	restoreListEntry   = regexp.MustCompile(`(?m)^(\d+); \d+ \d+ (.*) \S*$`)
+)
+
+// restoreFaults names where and why program failed, from output in which a row's text can stand
+// anywhere, even as a line that reads as the program's own. So it takes from pg_restore's output only
+// the numbers of TOC entries, whose names it reads in the list that pg_restore was given, and from
+// psql's output the line and the SQLSTATE of the first error, at which ON_ERROR_STOP ends the script.
+func restoreFaults(program string, args []string, output string) []string {
+	var faults []string
+	switch program {
+	case "pg_restore":
+		names := map[string]string{}
+		for _, arg := range args {
+			if list, ok := strings.CutPrefix(arg, "--use-list="); ok {
+				entries, _ := os.ReadFile(list)
+				for _, entry := range restoreListEntry.FindAllStringSubmatch(string(entries), -1) {
+					names[entry[1]] = "at " + entry[2]
+				}
+			}
+		}
+		for _, failed := range restoreFailedEntry.FindAllStringSubmatch(output, -1) {
+			if name := names[failed[1]]; name != "" && !slices.Contains(faults, name) {
+				faults = append(faults, name)
+			}
+		}
+	case "psql":
+		script := regexp.QuoteMeta(args[len(args)-1])
+		if failed := regexp.MustCompile(`(?m)^psql:` + script + `:(\d+): (?:ERROR|FATAL|PANIC):  ([0-9A-Z]{5}):`).FindStringSubmatch(output); failed != nil {
+			faults = append(faults, "at line "+failed[1]+" of the script (SQLSTATE "+failed[2]+")")
+		}
+	}
+	for _, fault := range restoreKnownFaults {
+		if strings.Contains(output, fault) {
+			faults = append(faults, fault)
+		}
+	}
+	return faults
 }
 
 type restoreOptions struct {
@@ -453,6 +534,7 @@ type restoreOptions struct {
 	Stage        string
 	StageReaders int
 	Accept       *acceptedDump
+	OutputDir    string
 }
 
 const (
@@ -547,6 +629,7 @@ func loadDump(ctx context.Context, dsn string, opts restoreOptions, logger *log.
 	if err != nil {
 		return err
 	}
+	target.outputDir = opts.OutputDir
 	conn, err := pgx.Connect(ctx, dsn)
 	if err != nil {
 		return fmt.Errorf("connect to the target: %w", err)
@@ -618,7 +701,7 @@ func loadDump(ctx context.Context, dsn string, opts restoreOptions, logger *log.
 				}
 				err = target.run(ctx, logger, "pg_restore", append(args, "--dbname="+target.database, path)...)
 			case strings.HasSuffix(step.Part, ".sql"):
-				err = target.run(ctx, logger, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-f", path)
+				err = target.run(ctx, logger, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose", "-f", path)
 			default:
 				err = copyPartInto(ctx, conn, path, step)
 			}
@@ -753,8 +836,10 @@ func copyPartInto(ctx context.Context, conn *pgx.Conn, path string, step dumpLoa
 		cols[i] = pgx.Identifier{c}.Sanitize()
 	}
 	sql := fmt.Sprintf("copy %s (%s) from stdin", pgx.Identifier{"public", step.Table}.Sanitize(), strings.Join(cols, ", "))
-	_, err = conn.PgConn().CopyFrom(ctx, f, sql)
-	return err
+	if _, err = conn.PgConn().CopyFrom(ctx, f, sql); err != nil {
+		return withoutRowText(err)
+	}
+	return nil
 }
 
 func readRestoreSource(ctx context.Context, q interface {
@@ -795,7 +880,9 @@ target's server runs, naming both, since a run counts only on the source's versi
 extension the dump creates that the target's server does not offer, naming it. It then
 creates the dump's extensions from its custom-format parts, leaving out their comments, and loads
 the parts in the manifest's load order: pg_restore --section for a custom-format part, psql -v
-ON_ERROR_STOP=1 for a .sql part, and COPY ... FROM STDIN for a .copy part.
+ON_ERROR_STOP=1 for a .sql part, and COPY ... FROM STDIN for a .copy part. What pg_restore or psql
+prints can quote a row, so it goes into a file beside -dsn-file that only its owner may read; the
+log names the file, the number of its lines and what failed.
 
 With -stage DIR it first copies each part from the dump's directory into DIR, each part in
 -stage-readers byte ranges at once, each range read with ReadAt through its own open of the part,
@@ -850,7 +937,7 @@ records no finished load, and changes nothing where the restore was finished alr
 	}
 	logger := newLogger("restore")
 	restore := func() (restoreRecord, error) {
-		return restoreDump(context.Background(), dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs, Stage: *stage, StageReaders: *readers, Accept: accept}, logger)
+		return restoreDump(context.Background(), dsn, restoreOptions{Dir: *dir, DumpPrefix: *prefix, Start: start, Jobs: *jobs, Stage: *stage, StageReaders: *readers, Accept: accept, OutputDir: filepath.Dir(*dsnFile)}, logger)
 	}
 	if *finish {
 		restore = func() (restoreRecord, error) { return finishRestoreAt(context.Background(), dsn, logger) }
