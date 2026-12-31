@@ -529,6 +529,7 @@ go_library(
         "neighbour_trial.go",
         "neighbour_writes.go",
         "oidcmint.go",
+        "one_source_lists.go",
         "opendocs.go",
         "opendocs_day.go",
         "opendocs_judge.go",
@@ -637,6 +638,7 @@ go_library(
         "seed_polls.go",
         "seed_polls_check.go",
         "seed_polls_write.go",
+        "seeded_copy.go",
         "seedfinish.go",
         "seedfinish_image.go",
         "seedfinish_image_trees.go",
@@ -685,6 +687,7 @@ go_library(
         "tokens.go",
         "upkeep_lines.go",
         "util.go",
+        "values_kept.go",
         "vector_identity.go",
         "vmsample.go",
         "webhook_rates.go",
@@ -797,6 +800,7 @@ go_library(
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/githubfake",
+        "//packages/envoy/loadtest/onesource",
         "//packages/envoy/loadtest/signin",
         "//packages/envoy/natsconn",
         "//packages/envoy/relaywire",
@@ -1170,6 +1174,7 @@ go_test(
         "mix_week_test.go",
         "oidc_subjects_test.go",
         "oidcmint_test.go",
+        "one_source_lists_test.go",
         "opendocs_day_test.go",
         "opendocs_lines_test.go",
         "opendocs_mix_test.go",
@@ -1214,6 +1219,7 @@ go_test(
         "search_times_test.go",
         "seed_asks_test.go",
         "seed_tree_test.go",
+        "seeded_copy_test.go",
         "sessions_listed_test.go",
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",
@@ -1242,6 +1248,7 @@ go_test(
         "cluster/cilane.sh",  # keep
         "cluster/cluster.sh",  # keep
         "cluster/failover.sh",  # keep
+        "cluster/one_source.sh",  # keep
         "cluster/prewindow.sh",  # keep
         "cluster/recall.sh",  # keep
         "cluster/scratch.sh",  # keep
@@ -1376,6 +1383,7 @@ go_test(
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
         "//packages/envoy/loadtest/githubfake",
+        "//packages/envoy/loadtest/onesource",
         "//packages/envoy/testexec",
         "//packages/envoy/topology",
         "@com_github_go_jose_go_jose_v4//:go-jose",
@@ -3410,6 +3418,7 @@ go_test(
         "cluster/cilane.sh",
         "cluster/cluster.sh",
         "cluster/failover.sh",
+        "cluster/one_source.sh",
         "cluster/prewindow.sh",
         "cluster/readiness-graphs.sql",
         "cluster/readiness-owed-indexes.sql",
@@ -4769,6 +4778,7 @@ exports_files(
         "cluster/cilane.sh",
         "cluster/cluster.sh",
         "cluster/failover.sh",
+        "cluster/one_source.sh",
         "cluster/prewindow.sh",
         "cluster/readiness-graphs.sql",
         "cluster/readiness-owed-indexes.sql",

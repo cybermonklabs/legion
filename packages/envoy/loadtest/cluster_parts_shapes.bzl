@@ -122,6 +122,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "failover-unasked",
     "scrub-identity-shape",
     "scrub-identity-failover",
+    "one-source",
     "requests-shape",
     "requests-derive",
     "fleet-shape",

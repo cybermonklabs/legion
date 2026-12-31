@@ -1602,6 +1602,9 @@
 #       calibrate.json records sql_proxy as shape.json does; the seed and the SQL pod stay direct.
 #       In a run-job Job, prepare, derive, shape and calibrate each run up's own checks of their
 #       flags before the tool's first create or clone, so flags up refuses make no instance.
+#   cluster.sh one-source-lists --cluster-file FILE [--<flag of run-job that carries a file> FILE]... -- <flags of loadgen one-source-lists>
+#       runs loadgen one-source-lists -cluster-file, which calls up, start, replay-mix, rollout and down as
+#       FILE says. In FILE the words {file:<flag>} stand for the path of the file that the flag gives.
 #   cluster.sh failover --namespace NS --instance NAME --earlier-part PART --delete-after TIME
 #                  --instance-prefix P --tool-configmap NAME --tool-key KEY [--scratch-sql-image REF]
 #                  --prod-address IP --reuse-copy copy.json --private-projects none --public-projects FILE
@@ -2301,7 +2304,7 @@ RUN_NAME=${LOADTEST_RUN_NAME:-} RUN_NAME_MAX=30
 P=${RUN_NAME:+$RUN_NAME-}
 JOB_DEADLINE_SECONDS=${LOADTEST_JOB_DEADLINE_SECONDS:-} RUNNER_DEADLINE_SECONDS=43200
 job_pod_deadline() {
-  if [[ " prepare derive shape calibrate " == *" ${CMD:-} "* ]] && [ -n "$JOB_DEADLINE_SECONDS" ]; then
+  if [[ " prepare derive shape calibrate up " == *" ${CMD:-} "* ]] && [ -n "$JOB_DEADLINE_SECONDS" ]; then
     [[ $JOB_DEADLINE_SECONDS =~ ^[1-9][0-9]{0,6}$ ]] ||
       die "$CMD: LOADTEST_JOB_DEADLINE_SECONDS '$JOB_DEADLINE_SECONDS' is not a whole number of seconds: the run-job Job's own deadline, which its pods take"
     echo "$JOB_DEADLINE_SECONDS"
@@ -2510,7 +2513,7 @@ DEPLOYMENT_LABEL=dispatch-loadtest/deployment
 API_LABEL=dispatch-loadtest/api
 GRACE_SECONDS_DEFAULT=35
 PRESTOP_SECONDS_DEFAULT=5
-MIGRATE_DEADLINE_SECONDS=$((1800 + POD_WAIT_SECONDS))
+MIGRATE_DEADLINE_SECONDS=$((14400 + POD_WAIT_SECONDS))
 MIGRATE_WAIT_SLACK_SECONDS=300
 MIGRATE_PROBE_SECONDS=$((1200 + POD_WAIT_SECONDS))
 READY_SECONDS=900
@@ -10375,7 +10378,7 @@ cmd_run_job() {
         ;;
       --mix | --schedule | --phase-mix | --headroom-mix | --mix-top-up | --search-profile | --reuse-copy | --chat-sample | --gateway-sample | --merge-window-sample | --identity-sample | --broker-sample | --embed-sample | --legion-sample | --file-store-sample | --github-fake-graphql-costs | --webhook-rates | --background-base | \
         --hot-set-relations | --graph-kinds | --embed-query-delays | --production-answers | --before-multiply-sql | --neighbour-profile | --neighbour-schema | --instance-file | --command-file | --check-input | \
-        --mark-sql | --guard-sql | --seed-manifest | --prepare-record | --production-flags | --public-projects | --ci-backfill-check)
+        --mark-sql | --guard-sql | --seed-manifest | --prepare-record | --cluster-file | --production-flags | --public-projects | --ci-backfill-check)
         flag=${inner[i]#--}
         ((i + 1 < ${#inner[@]})) || die "run-job: ${inner[i]} at the end of the cluster.sh args names no file"
         f=${inner[i + 1]} factor=""
@@ -10760,6 +10763,9 @@ source "$here/shapes.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/failover.sh disable=SC1091
 source "$here/failover.sh"
 
+# shellcheck source=packages/envoy/loadtest/cluster/one_source.sh disable=SC1091
+source "$here/one_source.sh"
+
 scratch_delete_exit() {
   local rc=$?
   trap - EXIT
@@ -10835,6 +10841,7 @@ main() {
     derive) cmd_derive "$@" ;;
     calibrate) cmd_calibrate "$@" ;;
     failover) cmd_failover "$@" ;;
+    one-source-lists) cmd_one_source_lists "$@" ;;
     _heartbeat) cmd__heartbeat "$@" ;;
     _sampler) cmd__sampler "$@" ;;
     *) usage ;;

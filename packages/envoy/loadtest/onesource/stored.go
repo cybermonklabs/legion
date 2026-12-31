@@ -1,0 +1,230 @@
+package onesource
+
+import (
+	"context"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	"github.com/jackc/pgx/v5"
+)
+
+type copied struct {
+	kind          Word
+	table, column string
+	statement     string
+	values        func(text string) []value
+}
+
+type value struct{ fact, text string }
+
+const (
+	factFollower, factWords, factEnds, factCard, factPart = "follower", "words", "ends_at", "card_person", "part"
+)
+
+func copies() []copied {
+	plain := func(fact string) func(string) []value {
+		return func(text string) []value { return []value{{fact, text}} }
+	}
+	moment := func(fact string) func(string) []value {
+		return func(text string) []value { return []value{{fact, timeText(text)}} }
+	}
+	return []copied{
+		{aQuestion, "asks", "answer", `select id::text, answer::text from public.asks where answer is not null and answer <> 'null'`, answerValues},
+		{aQuestion, "asks", "resolution", `select id::text, resolution::text from public.asks where resolution is not null and resolution <> 'null'`, func(text string) []value {
+			return []value{{factResolution, resolutionText(object([]byte(text)))}}
+		}},
+		{aQuestion, "ask_followers", "", `select ask_id::text, ` + utc("since") + ` || ' ' || session_id from public.ask_followers`, func(text string) []value {
+			since, session, _ := strings.Cut(text, " ")
+			return []value{{factFollower, timeText(since) + " " + session}}
+		}},
+		{aShortAnswer, "going_requests", "words", `select id::text, words from public.going_requests`, plain(factWords)},
+		{aShortAnswer, "going_requests", "created_at", `select id::text, ` + utc("created_at") + ` from public.going_requests`, moment(factMade)},
+		{aShortAnswer, "going_requests", "ends_at", `select id::text, ` + utc("ends_at") + ` from public.going_requests`, moment(factEnds)},
+		{aShortAnswer, "going_requests", "card_person", `select id::text, card_person from public.going_requests where card_person is not null`, plain(factCard)},
+		{aShortAnswer, "going_events", "", `select request_id::text, sequence || ' ' || name || ' ' || data from public.going_events`, func(text string) []value {
+			parts := strings.SplitN(text, " ", 3)
+			return []value{{factPart, parts[0] + " " + parts[1] + " " + canonicalJSON([]byte(parts[2]))}}
+		}},
+	}
+}
+
+func answerValues(text string) (out []value) {
+	answer := object([]byte(text))
+	if user, is := answer["user"].(string); is {
+		out = append(out, value{factAnswerer, lowered(user)})
+	}
+	if at, is := answer["at"].(string); is {
+		out = append(out, value{factAnswered, timeText(at)})
+	}
+	if said, is := answer["text"].(string); is {
+		out = append(out, value{factText, said})
+	}
+	if selected, is := answer["selected"].([]any); is && len(selected) > 0 {
+		out = append(out, value{factSelected, canonical(selected)})
+	}
+	if act, is := answer["act"].(map[string]any); is {
+		out = append(out, value{factAct, canonical(act)})
+	}
+	return out
+}
+
+func (g *graphItem) ever(kind Word) (out []value) {
+	if kind == aShortAnswer {
+		words, _ := g.attributes["words"].(string)
+		ends, _ := g.attributes["ends_at"].(string)
+		out = append(out, value{factWords, words}, value{factMade, timeText(g.made)}, value{factEnds, timeText(ends)}, value{factCard, g.card()})
+		for _, part := range g.parts() {
+			out = append(out, value{factPart, strconv.FormatInt(part.Sequence, 10) + " " + part.Name + " " + part.Data})
+		}
+		return out
+	}
+	for fact, all := range g.facts {
+		for _, one := range all {
+			if !one.holds {
+				continue
+			}
+			switch fact {
+			case "answered_by":
+				out = append(out, value{factAnswerer, one.to})
+			case "answered_at":
+				out = append(out, value{factAnswered, timeText(one.to)})
+			case "answer":
+				out = append(out, value{factText, one.to})
+			case "selected":
+				out = append(out, value{factSelected, selectedText(one.to)})
+			case "answer_act":
+				out = append(out, value{factAct, canonical(object([]byte(one.to)))})
+			case "resolution":
+				out = append(out, value{factResolution, resolutionText(object([]byte(one.to)))})
+			case "followed_by":
+				out = append(out, value{factFollower, timeText(one.at) + " " + one.to})
+			}
+		}
+	}
+	return out
+}
+
+func (g *graphItem) card() string {
+	id, _ := g.by["id"].(string)
+	kind, _ := g.by["kind"].(string)
+	if kind == "user" {
+		return lowered(id)
+	}
+	if owner, is := g.by["owner"].(string); is {
+		return lowered(owner)
+	}
+	return kind + ":" + id
+}
+
+type kept struct {
+	copied
+	rows Rows
+	n    int
+}
+
+func (c copied) there(ctx context.Context, db *pgx.Conn) (bool, error) {
+	found, err := column(ctx, db, `select attname::text from pg_attribute where attrelid = to_regclass('public.' || $1) and not attisdropped and attnum > 0 and ($2 = '' or attname = $2) limit 1`, c.table, c.column)
+	return len(found) > 0, err
+}
+
+func (c copied) name() Word {
+	if c.column == "" {
+		return Word(c.table)
+	}
+	return Word(c.table + "." + c.column)
+}
+
+func (k *Keep) stored(ctx context.Context) (all []kept, err error) {
+	err = onDatabase(ctx, k.Database, func(db *pgx.Conn) error {
+		for _, one := range copies() {
+			if !slices.Contains(k.kinds(), one.kind) {
+				continue
+			}
+			there, err := one.there(ctx, db)
+			if err != nil {
+				return Fail("the columns that repeat a fact", err)
+			}
+			if !there {
+				continue
+			}
+			held := kept{copied: one, rows: Rows{}}
+			rows, err := db.Query(ctx, one.statement)
+			if err != nil {
+				return Fail("the values of "+one.name(), err)
+			}
+			var id, text string
+			if _, err := pgx.ForEachRow(rows, []any{&id, &text}, func() error {
+				for _, value := range one.values(text) {
+					mark, err := k.Saver.Marks.of(value.fact, value.text)
+					if err != nil {
+						return err
+					}
+					held.rows[id] = append(held.rows[id], mark)
+					held.n++
+				}
+				return nil
+			}); err != nil {
+				return Fail("the values of "+one.name(), err)
+			}
+			all = append(all, held)
+		}
+		return nil
+	})
+	return all, err
+}
+
+func (k *Keep) deleted(ctx context.Context, stored []kept) (all []Difference, err error) {
+	err = onDatabase(ctx, k.Database, func(db *pgx.Conn) error {
+		for _, one := range stored {
+			there, err := one.there(ctx, db)
+			if err != nil {
+				return Fail("the columns that repeat a fact", err)
+			}
+			if there {
+				continue
+			}
+			lost, err := k.lost(ctx, db, one)
+			if err != nil {
+				return err
+			}
+			k.Log.Say("a deleted column", Name("column", one.name()), Count("rows", len(one.rows)), Count("values", one.n))
+			k.differences("deleted values against the graph", one.kind, k.Builds[len(k.Builds)-1], len(one.rows), lost)
+			all = append(all, lost...)
+		}
+		return nil
+	})
+	return all, err
+}
+
+func (k *Keep) lost(ctx context.Context, db *pgx.Conn, one kept) (lost []Difference, err error) {
+	for ids := range slices.Chunk(slices.Sorted(maps.Keys(one.rows)), k.Saver.Batch) {
+		items, err := fromGraph(ctx, db, nodeOf[one.kind], ids)
+		if err != nil {
+			return nil, err
+		}
+		for _, id := range ids {
+			var has []mark
+			if item := items[id]; item != nil {
+				for _, value := range item.ever(one.kind) {
+					mark, err := k.Saver.Marks.of(value.fact, value.text)
+					if err != nil {
+						return nil, err
+					}
+					has = append(has, mark)
+				}
+			}
+			var fields []string
+			for _, want := range one.rows[id] {
+				if name := k.Saver.Marks.nameOf(want); !slices.Contains(has, want) && !slices.Contains(fields, name) {
+					fields = append(fields, name)
+				}
+			}
+			if len(fields) > 0 {
+				lost = append(lost, Difference{one.kind, id, fields})
+			}
+		}
+	}
+	return lost, nil
+}

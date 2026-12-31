@@ -1,0 +1,114 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${FROM:?the stored dump}" "${BUILDS:?}" "${LEGION_TEST_PG_DSN:?}" "${LEGION_TEST_NATS_URL:?}" "${RT_STORE:?}"
+PROGRAM=${PROGRAM:-one-source-lists}
+case $PROGRAM in
+one-source-lists | values-kept) ;;
+*) echo "PROGRAM is one-source-lists or values-kept" >&2; exit 2 ;;
+esac
+W=${W:-/work/tmp/one-source}; JOBS=${JOBS:-4}; B=$W/bin; L=$W/log; OUT=${OUT:-/work/out/one-source}
+umask 077
+NATS=$LEGION_TEST_NATS_URL
+mkdir -p "$B" "$L" "$OUT"
+root=$(git rev-parse --show-toplevel)
+dsn() { python3 -c 'import os,sys
+from urllib.parse import urlsplit,urlunsplit
+print(urlunsplit(urlsplit(os.environ["LEGION_TEST_PG_DSN"])._replace(path="/"+sys.argv[1])))' "$1"; }
+sql() { PGOPTIONS='-c statement_timeout=0' psql -X -q -v ON_ERROR_STOP=1 "$@"; }
+# shellcheck source=packages/envoy/loadtest/onesource/services.sh
+source "$root/packages/envoy/loadtest/onesource/services.sh"
+
+step "build"
+servers=()
+for one in $BUILDS; do
+  build=${one%%=*} commit=${one#*=}
+  if [ ! -x "$B/envoy-dispatch-$commit" ]; then
+    [ -d "$W/tree-$commit" ] || {
+      git -C "$root" cat-file -e "$commit^{commit}" 2>/dev/null || git -C "$root" fetch -q --depth 1 origin "$commit"
+      git -C "$root" worktree add -q --detach "$W/tree-$commit" "$commit"
+    }
+    (cd "$W/tree-$commit/packages/envoy" && go build -o "$B/envoy-dispatch-$commit" ./cmd/dispatch)
+  fi
+  servers+=(-server "$build=$B/envoy-dispatch-$commit")
+done
+cd "$root/packages/envoy"
+go build -o "$B/envoy-listener" ./cmd/listener
+go build -o "$B/dev-oidc-issuer" ./cmd/dev-oidc-issuer
+# shellcheck disable=SC2046
+go build $(bash scripts/nats-server-stamp.sh) -o "$B/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+go build -o "$B/loadgen" ./loadtest
+
+step "get the dump"
+"$RT_STORE" get "$FROM/CHECKED" "$W/checked"
+for x in SHA256SUMS before-restore.sql after-restore.sql; do "$RT_STORE" get "$FROM/$x" "$W/$x"; done
+while read -r sum name; do
+  "$RT_STORE" get "$FROM/$name" "$W/part" >&2
+  echo "$sum  $W/part" | sha256sum -c --quiet >&2
+  cat "$W/part"
+  rm "$W/part"
+done <"$W/SHA256SUMS" | tar -C "$W" -xf -
+step "restore"
+sql -c "create database first_half" "$LEGION_TEST_PG_DSN"
+sql -f "$W/before-restore.sql" "$(dsn first_half)"
+pg_restore -l "$W/dump" | grep -v 'COMMENT - EXTENSION' >"$W/list"
+pg_restore -j "$JOBS" --exit-on-error --no-owner -L "$W/list" -d "$(dsn first_half)" "$W/dump"
+rm -rf "$W/dump"
+sql -f "$W/after-restore.sql" "$(dsn first_half)"
+sql -c "delete from going_requests" "$(dsn first_half)"
+dsn first_half >"$W/first"
+dsn second_half >"$W/second"
+if [ -n "${MIX:-}" ]; then
+  step "the record and the credentials of the load"
+  cp "$root/packages/envoy/loadtest/testdata/mix/$MIX" "$W/mix.json"
+  "$B/loadgen" seeded-copy -pg-file "$W/first" -out "$W/copy" -credentials "$W/credentials"
+fi
+sql -c "vacuum (analyze)" "$(dsn first_half)"
+if [ "$PROGRAM" = one-source-lists ]; then
+  sql -c "create database second_half template first_half" "$LEGION_TEST_PG_DSN"
+  settings=$(sql -At -c "select format('alter database second_half set %I = %L;', split_part(s, '=', 1), substr(s, strpos(s, '=') + 1)) from pg_db_role_setting r, unnest(r.setconfig) s, pg_database d where r.setrole = 0 and d.oid = r.setdatabase and d.datname = 'first_half'" "$LEGION_TEST_PG_DSN")
+  sql -c "$settings" "$LEGION_TEST_PG_DSN"
+fi
+
+step "services"
+services
+
+if [ -n "${MIX:-}" ]; then
+  secret >"$W/broker-token"
+  printf '%s' "$token" >"$W/listener-token"
+  start broker "${base[@]}" "$B/loadgen" stub-broker -listen 127.0.0.1:17703 -token-file "$W/broker-token" -introspections "$W/credentials/introspections.json" -no-record 'made-up rows' -latency 5ms
+  within 30 curl -sS --max-time 2 -o /dev/null http://127.0.0.1:17703/
+  printf '%s\n' DISPATCH_AGENT_SECRETS_URL=http://127.0.0.1:17703 "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=$W/broker-token" >>"$W/environment"
+  jq -n --arg loadgen "$B/loadgen" --arg w "$W" --arg nats "$LEGION_TEST_NATS_URL" --arg rate "${RATE:-1}" --arg sessions "${SESSIONS:-1}" --args '
+    def step: "{dir}/steps/{name}";
+    {load: ([$loadgen, "run", "-source", "mix", "-allow-foreign", "-name", "{name}", "-out", step, "-events", "0", "-requests", "0",
+        "-mix", "\($w)/mix.json", "-copy", "\($w)/copy/copy.json", "-mix-hour", "peak", "-rate-multiple", $rate, "-session-multiple", $sessions,
+        "-duration", "{hour}", "-warmup", "{warm}", "-grace", "20s", "-rng-seed", "1", "-build-commit", "{name}",
+        "-url", "{server}", "-metrics", "{server}", "-listener", "http://127.0.0.1:17701", "-nats", $nats, "-pg-file", "\($w)/{clone}",
+        "-token-file", "\($w)/agent", "-listener-token-file", "\($w)/listener-token", "-personal-token-file", "\($w)/credentials/personal-token",
+        "-broker-token-file", "\($w)/credentials/broker-token", "-broker-key-file", "\($w)/credentials/broker-key.pem",
+        "-daemon-broker-tokens-file", "\($w)/credentials/daemon-broker-tokens.json"] + $ARGS.positional),
+      window: "\(step)/meta.json", report: "\(step)/report.json",
+      judge: [[$loadgen, "judge-input", "-step", step, "-mix", "\($w)/mix.json"], [$loadgen, "judge", "-step", step]],
+      environment: ["PATH=\(env.PATH)", "HOME=\($w)/home", "TMPDIR=\($w)/tmp"]}' ${LOAD_FLAGS:-} >"$W/load.json"
+fi
+
+if [ -n "${MINUTES:-}" ]; then
+  mkdir -p "$W/minutes"
+  now=$(($(date -u +%s) / 60 * 60))
+  for one in $MINUTES; do
+    clone=${one%%=*}
+    jq -nc --arg clone "$clone" --argjson share "${one#*=}" --argjson now "$now" \
+      '{instance: $clone, points: [range(0; 3000) | {at: ($now + . * 60 | todate), utilization: $share}]}' >"$W/minutes/$clone.json"
+  done
+fi
+
+step "$PROGRAM"
+common=("${servers[@]}" -environment-file "$W/environment" -agent-token-file "$W/agent" -dir "$OUT")
+if [ "$PROGRAM" = values-kept ]; then
+  "$B/loadgen" values-kept -database-file "$W/first" "${common[@]}" "$@"
+else
+  [ -z "${MIX:-}" ] || common+=(-load-file "$W/load.json")
+  [ -z "${MINUTES:-}" ] || common+=(-minutes-dir "$W/minutes")
+  "$B/loadgen" one-source-lists -clone-file "$W/first" -clone-id first -clone-file "$W/second" -clone-id second "${common[@]}" -record "$OUT/record" "$@"
+fi
+step "done"

@@ -1,0 +1,215 @@
+package onesource_test
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/loadtest/onesource"
+)
+
+func paced(name onesource.Word, every time.Duration, take func(n int64) (time.Duration, error)) onesource.Pace {
+	var asked atomic.Int64
+	return onesource.Pace{
+		Name: name, Every: every, Limits: onesource.Limits{P95: 300, P99: 1000},
+		Ready: func(context.Context) (onesource.Timed, error) {
+			n := asked.Add(1)
+			return func(context.Context) (time.Duration, error) { return take(n) }, nil
+		},
+	}
+}
+
+func beside(t *testing.T, log io.Writer, paces ...onesource.Pace) *onesource.Beside {
+	t.Helper()
+	return &onesource.Beside{
+		Log: onesource.NewLog(log, time.Now), Database: storetest.Open(t).Pool.Config().ConnConfig.Copy(), Paces: paces,
+		Five: 5 * time.Minute, Processors: 1, Now: time.Now, Statements: map[string][]string{},
+	}
+}
+
+func numberOf(t *testing.T, numbers []onesource.Number, name string) onesource.Number {
+	t.Helper()
+	for _, n := range numbers {
+		if n.Name == name {
+			return n
+		}
+	}
+	t.Fatalf("no number %q", name)
+	return onesource.Number{}
+}
+
+func TestAnHourGivesTheTimesOfEachRequestThatFellDueInIt(t *testing.T) {
+	t.Parallel()
+	var journal, log bytes.Buffer
+	b := beside(t, &log,
+		paced("even", 2*time.Second, func(n int64) (time.Duration, error) {
+			if n <= 150 {
+				return time.Hour, nil
+			}
+			return time.Duration(n%10+1) * 10 * time.Millisecond, nil
+		}),
+		paced("breaks", 10*time.Second, func(n int64) (time.Duration, error) {
+			switch n % 4 {
+			case 0:
+				return time.Millisecond, errors.New("a planted word")
+			case 1:
+				return time.Hour, onesource.ErrLeftOut
+			}
+			return time.Millisecond, nil
+		}))
+	b.Journal = &journal
+	marks := 0
+	b.Mark = func(context.Context) error { marks++; return nil }
+	synctest.Test(t, func(t *testing.T) {
+		hour, err := b.Run(context.Background(), time.Now().Add(5*time.Minute), time.Now().Add(16*time.Minute))
+		if err != nil || hour.Broken != "" {
+			t.Fatalf("the hour ends with %v, broken %q", err, hour.Broken)
+		}
+		if n := numberOf(t, hour.Numbers, "p95 of even"); n.Value != 100 || n.Limit != 300 || n.Requests != 330 {
+			t.Errorf("the p95 of even times from 10 to 100 ms is %+v; want 100 ms over the 330 requests of 11 minutes, and nothing of the warm-up", n)
+		}
+		if n := numberOf(t, hour.Numbers, "p99 of even"); n.Limit != 1000 {
+			t.Errorf("the p99 is held to %v", n.Limit)
+		}
+		if hour.Middle["even"] != 50 {
+			t.Errorf("the median is %v", hour.Middle["even"])
+		}
+		if n := numberOf(t, hour.Numbers, "p95 of breaks"); !n.Missed() || n.Requests != 50 {
+			t.Errorf("a request in three failed, and the p95 is %+v; want a missed limit over 50 requests, without the 16 that were left out", n)
+		}
+		if marks != 2 || len(hour.Fives["p95 of even"]) != 2 {
+			t.Errorf("%d marks and %d records; want 2 of each, the last one with the minute that is left", marks, len(hour.Fives["p95 of even"]))
+		}
+		lines := bytes.Split(bytes.TrimSpace(journal.Bytes()), []byte("\n"))
+		var five onesource.Five
+		if len(lines) != 2 || json.Unmarshal(lines[1], &five) != nil || five.LeftOut == 0 || len(five.Failed) != 1 || !five.To.Equal(hour.To) {
+			t.Errorf("the journal holds %d lines, the last %+v", len(lines), five)
+		}
+	})
+	if strings.Contains(log.String()+journal.String(), "planted") {
+		t.Error("the words of a failed request came out")
+	}
+}
+
+func TestWhatARequestNeedsFirstIsMadeBetweenTwoRequests(t *testing.T) {
+	t.Parallel()
+	var going atomic.Int64
+	write := onesource.Pace{Name: "a write", Every: 10 * time.Second, Ready: func(context.Context) (onesource.Timed, error) {
+		if time.Sleep(time.Second); going.Load() != 0 {
+			t.Error("the next write is made ready while one is measured")
+		}
+		return func(context.Context) (time.Duration, error) {
+			going.Add(1)
+			defer going.Add(-1)
+			time.Sleep(4 * time.Second)
+			return 4 * time.Second, nil
+		}, nil
+	}}
+	b := beside(t, io.Discard, write)
+	synctest.Test(t, func(t *testing.T) {
+		if hour, err := b.Run(context.Background(), time.Now(), time.Now().Add(5*time.Minute)); err != nil || hour.Broken != "" {
+			t.Errorf("the hour ends with %v, broken %q", err, hour.Broken)
+		}
+	})
+}
+
+func TestAnHourWhoseLoadEndsEarlyIsBroken(t *testing.T) {
+	t.Parallel()
+	b := beside(t, io.Discard, paced("even", 2*time.Second, func(int64) (time.Duration, error) { return 200 * time.Millisecond, nil }))
+	synctest.Test(t, func(t *testing.T) {
+		cut := make(chan error, 1)
+		b.Cut = cut
+		time.AfterFunc(8*time.Minute, func() { cut <- errors.New("a planted word") })
+		hour, err := b.Run(context.Background(), time.Now().Add(time.Minute), time.Now().Add(61*time.Minute))
+		if err != nil || !strings.HasPrefix(hour.Broken, "the load ended early") || strings.Contains(hour.Broken, "planted") {
+			t.Fatalf("the hour ends with %v, broken %q", err, hour.Broken)
+		}
+		if n := numberOf(t, hour.Numbers, "p95 of even"); n.Value != 200 || n.Requests != 150 || hour.To.Sub(hour.From) != 5*time.Minute {
+			t.Errorf("the hour holds %+v over %v; want the one whole record before the cut", n, hour.To.Sub(hour.From))
+		}
+	})
+}
+
+func TestAnHourInWhichRequestsMissTheirTurnIsBroken(t *testing.T) {
+	t.Parallel()
+	slow := onesource.Pace{Name: "slow to make", Every: 10 * time.Second, Ready: func(context.Context) (onesource.Timed, error) {
+		time.Sleep(30 * time.Second)
+		return func(context.Context) (time.Duration, error) { return time.Millisecond, nil }, nil
+	}}
+	b := beside(t, io.Discard, slow)
+	synctest.Test(t, func(t *testing.T) {
+		hour, err := b.Run(context.Background(), time.Now(), time.Now().Add(5*time.Minute))
+		if err != nil || !strings.Contains(hour.Broken, "slow to make missed their turn") {
+			t.Errorf("the hour ends with %v, broken %q", err, hour.Broken)
+		}
+	})
+}
+
+func TestAnHourCountsTheTimeThatAStatementWaitsForALock(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	b := beside(t, io.Discard)
+	owner, err := pgx.ConnectConfig(ctx, b.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = owner.Close(ctx) }()
+	mustExec(t, owner, `create table public.held (id int)`)
+	waiter, err := pgx.ConnectConfig(ctx, b.Database)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = waiter.Close(ctx) }()
+	if err := onesource.Named(ctx, owner); err != nil {
+		t.Skip("PostgreSQL counts no statements here: ", err)
+	}
+	var raw []byte
+	if err := owner.QueryRow(ctx, `explain (verbose, format json) select count(*) from held`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := onesource.ReadPlan(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := slices.Collect(func(yield func(string) bool) { yield(onesource.IDOf(plan)) })
+	b.Statements["the count"] = id
+	mustExec(t, owner, `begin`)
+	mustExec(t, owner, `lock table held in access exclusive mode`)
+	time.AfterFunc(3500*time.Millisecond, func() { _, _ = owner.Exec(ctx, `commit`) })
+	waited := make(chan error, 1)
+	go func() {
+		_, err := waiter.Exec(ctx, `select count(*) from held`)
+		waited <- err
+	}()
+	hour, err := b.Run(ctx, time.Now(), time.Now().Add(5*time.Second))
+	if err := errors.Join(err, <-waited); err != nil {
+		t.Fatal(err)
+	}
+	if use := hour.Statements["the count"][id[0]].Use; use.LockMs < 2000 || use.LockMs > 4500 || use.Calls != 1 {
+		t.Errorf("the statement counts %+v; want about 3 seconds of waiting and one call", use)
+	}
+}
+
+func TestTheShareOfAPassIsItsTimeInTheHourOfAllTheProcessors(t *testing.T) {
+	t.Parallel()
+	b := &onesource.Beside{Passes: []string{pass}, Processors: 32, Statements: map[string][]string{pass: {"1", "2"}, "inbox": {"3"}}}
+	second := float64(time.Second / time.Millisecond)
+	shares, numbers := onesource.SharesIn(b, map[string]onesource.Use{"1": {ExecMs: 3600 * second}, "2": {ExecMs: 1800 * second}, "3": {ExecMs: 9e9}}, time.Hour)
+	if want := 1.5 / 32; len(shares) != 1 || shares[pass] != want {
+		t.Errorf("the shares are %v; want %v for the pass", shares, want)
+	}
+	if len(numbers) != 0 {
+		t.Errorf("a limit judges the pass: %+v", numbers)
+	}
+}

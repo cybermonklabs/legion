@@ -1,0 +1,403 @@
+package onesource
+
+import (
+	"context"
+	"encoding/json"
+	"flag"
+	"io"
+	"os"
+	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/loadtest/signin"
+)
+
+// ListsSynopsis and ListsHelp say what loadgen one-source-lists takes and does.
+const (
+	ListsSynopsis = "-clone-file <file> [-clone-file <file>] -server <build>=<file>... -environment-file <file> -agent-token-file <file> -dir <dir> -record <file> [flags]"
+	ListsHelp     = `Measures each list and each write of comments, questions, short answers and queued runs, alone and
+beside the load, with the original build and then with later ones, and judges the head by the rules of
+the check c-lists-in-time. It prints one JSON object on each line. A line holds names of the program
+and of the database's tables and indexes, ids, keys of issues, counts and times, and never a text, a
+login or a path of the database.`
+)
+
+type places []string
+
+func (p *places) String() string { return strings.Join(*p, " ") }
+
+func (p *places) Set(value string) error {
+	*p = append(*p, value)
+	return nil
+}
+
+type serversInputs struct {
+	servers, unknown        places
+	environment, token, dir string
+	deferred, settle        time.Duration
+}
+
+func (in *serversInputs) flags(fs *flag.FlagSet, servers string) {
+	fs.Var(&in.servers, "server", servers)
+	fs.Var(&in.unknown, "unknown-migration", "the version of a migration that the clones have seen and a build need not know, once for each; any other one stops the run")
+	fs.StringVar(&in.environment, "environment-file", "", "a file with the environment of every server, one NAME=value on each line, without its database, its address and its roles (required)")
+	fs.StringVar(&in.token, "agent-token-file", "", "a file with the token by which agents sign in; without it the token is the one of -environment-file")
+	fs.StringVar(&in.dir, "dir", "", "a directory for the logs of the servers and the records of each five minutes; both stay there (required)")
+	fs.DurationVar(&in.deferred, "deferred-within", 20*time.Second, "how long after its first answer a server may take to say that it leaves the old versions of documents alone")
+	fs.DurationVar(&in.settle, "settle-within", 4*time.Hour, "how long the last release before pull request 3 may take to copy the old messages")
+}
+
+type listsInputs struct {
+	serversInputs
+	clones, ids, steps               places
+	record, load                     string
+	attend, cluster                  string
+	runs, half                       int
+	idle, handover, warm, hour, five time.Duration
+	list, write, writing, ready      time.Duration
+	processors                       float64
+	head                             string
+	pages, skip, masked              bool
+	expected                         Expected
+	line                             string
+	logs, minutes                    places
+	early                            string
+	earlyWithin                      time.Duration
+}
+
+func (in *listsInputs) flags(fs *flag.FlagSet) {
+	in.serversInputs.flags(fs, "the server of a build as <build>=<file>, one for each of original, before, fill, graph and deletes that the run needs")
+	fs.Var(&in.clones, "clone-file", "a file with the address of a clone's database as postgres://...; the first is the clone of the first half, a second one that of the second (required)")
+	fs.Var(&in.ids, "clone-id", "the id of each clone, in the same order, which the record names")
+	fs.Var(&in.steps, "step-hours", "what a step on the second clone takes by the trials, as <step>=<hours> with a letter from a to g; the run stops before a load where the rest does not fit into the hours of the clones")
+	fs.StringVar(&in.load, "load-file", "", "a JSON file with the commands of the load: load, window (the file in which it writes its window_start and window_end), judge, report and environment, in which {name}, {server}, {warm}, {hour}, {dir} and {clone} (its -clone-id) stand for those of the hour; without it nobody loads the servers but this program")
+	fs.StringVar(&in.cluster, "cluster-file", "", "a JSON file that says how the commands of cluster.sh start, move and stop the servers of a run in the cluster and send its load; then the clones come from Secrets, the record goes into a ConfigMap, and -clone-file, -server, -environment-file, -record and -load-file say nothing")
+	fs.StringVar(&in.attend, "attend", "", "measure what another process asks for by files in this directory, which is how a run with -cluster-file measures in the pod that sends the load; then it needs neither a clone nor a record")
+	fs.DurationVar(&in.ready, "load-ready-within", time.Hour, "how long the load may take before it has written its window")
+	fs.StringVar(&in.record, "record", "", "the file in which the result of each half stands, and from which a later start goes on (required)")
+	fs.StringVar(&in.line, "line", "i10253", "what the lines of the two halves name as their run, with -1 and -2 behind it")
+	fs.Var(&in.logs, "half-log", "judge the database's processors in the hours of part 2, which their own file brings later, and do nothing else: the log of the first half and that of the second, or the one log of both")
+	fs.Var(&in.minutes, "clone-minutes", "with -half-log, a file with minutes of the clone of a half, as first=<file> and second=<file>, and again for minutes that were read later: a JSON object whose points have at, the end of the minute, and utilization, a share of the processors")
+	fs.StringVar(&in.early, "minutes-dir", "", "a directory where files *.json gain the minutes of each clone while the run goes on, in the form of -clone-minutes with the name of the clone as instance; with -cluster-file they are the keys of the ConfigMap that its early_minutes names; an hour that they do not hold whole counts as missed when the program chooses how many hours a build runs")
+	fs.DurationVar(&in.earlyWithin, "minutes-within", 30*time.Minute, "how long the program waits for the missing minutes of an hour by which it chooses how many hours a build runs")
+	fs.IntVar(&in.half, "half", 0, "1 or 2 for that half alone; 0 for both")
+	fs.IntVar(&in.runs, "runs", 30, "how often each item runs once it is warm")
+	fs.StringVar(&in.head, "head", string(Graph), "the build that part 2 judges: graph, or fill for a trial before that build is there")
+	fs.BoolVar(&in.skip, "skip-deletion", false, "leave part 3 out, where the build that deletes is not there")
+	fs.BoolVar(&in.pages, "judge-control-by-pages", false, "on a database so small that every time keeps its limit, judge the control by its pages")
+	fs.DurationVar(&in.warm, "warm", 10*time.Minute, "the warm-up before each hour of the load")
+	fs.DurationVar(&in.hour, "hour", time.Hour, "the length of an hour of the load, shorter in a trial")
+	fs.DurationVar(&in.five, "record-every", 5*time.Minute, "the length of one record in an hour")
+	fs.DurationVar(&in.list, "list-every", 2400*time.Millisecond, "the time from one request for a list to the next, beside the load")
+	fs.DurationVar(&in.write, "write-every", 10*time.Second, "the time from one write of a kind to the next, beside the load")
+	fs.DurationVar(&in.writing, "migration-write-every", 100*time.Millisecond, "the pause between two writes beside a migration")
+	fs.DurationVar(&in.idle, "idle", 65*time.Second, "how long a server is watched before anybody asks it, to tell its own statements from those of a request")
+	fs.DurationVar(&in.handover, "handover", 11*time.Second, "how long PostgreSQL may keep a connection's counters to itself")
+	fs.Float64Var(&in.processors, "processors", float64(runtime.NumCPU()), "the processors of the database, of which the report gives the share of a background pass")
+	fs.BoolVar(&in.masked, "masked", false, "the clones hold masked rows of production: stop unless the database's log keeps every row out")
+	fs.StringVar(&in.expected.Machine, "expect-machine", "", "the machine that a clone should have")
+	fs.StringVar(&in.expected.Given, "machine", "", "the machine that a clone has")
+	fs.Float64Var(&in.expected.SharedBuffers, "expect-shared-buffers", 0, "production's shared_buffers in pages, of which a clone needs nine tenths")
+	fs.Float64Var(&in.expected.CacheSize, "expect-effective-cache-size", 0, "production's effective_cache_size in pages, of which a clone needs nine tenths")
+}
+
+func contentOf(what Word, path string) (string, error) {
+	if path == "" {
+		return "", Refuse(what + " is required")
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return "", Fail("the file of "+what, err)
+	}
+	return strings.TrimSpace(string(raw)), nil
+}
+
+func (in *listsInputs) checked() error {
+	if in.dir == "" {
+		return Refuse("-dir is required")
+	}
+	if in.half < 0 || in.half > 2 {
+		return Refuse("-half is 0, 1 or 2")
+	}
+	if head := Build(in.head); head != Graph && head != Fill {
+		return Refuse("-head is graph or fill")
+	}
+	if in.masked {
+		in.expected.Logs = SilentLogs
+	}
+	return nil
+}
+
+func (in *listsInputs) pacing() Pacing {
+	return Pacing{List: in.list, Write: in.write, Five: in.five, Warm: in.warm, Hour: in.hour, Processors: in.processors}
+}
+
+func (in *serversInputs) known() (unknown []int64, err error) {
+	for _, one := range in.unknown {
+		version, err := strconv.ParseInt(one, 10, 64)
+		if err != nil {
+			return nil, Refuse("-unknown-migration is a number")
+		}
+		unknown = append(unknown, version)
+	}
+	return unknown, nil
+}
+
+func (in *listsInputs) needed() []Build {
+	needed := []Build{Original}
+	if in.half == 1 {
+		return needed
+	}
+	needed = append(needed, BeforeThem, Fill)
+	if Build(in.head) == Graph {
+		needed = append(needed, Graph)
+	}
+	if !in.skip {
+		needed = append(needed, Deletes)
+	}
+	return needed
+}
+
+const agentToken = "DISPATCH_AGENT_TOKEN="
+
+func (in *serversInputs) station(log *Log) (*Station, []Build, error) {
+	station := &Station{Log: log, Dir: in.dir, Deferred: in.deferred, Now: time.Now}
+	var err error
+	if station.Unknown, err = in.known(); err != nil {
+		return nil, nil, err
+	}
+	environment, err := contentOf("-environment-file", in.environment)
+	if err != nil {
+		return nil, nil, err
+	}
+	station.Settings = strings.Split(environment, "\n")
+	if in.token != "" {
+		if station.Agent, err = contentOf("-agent-token-file", in.token); err != nil {
+			return nil, nil, err
+		}
+	}
+	for _, setting := range station.Settings {
+		if value, is := strings.CutPrefix(setting, agentToken); is && station.Agent == "" {
+			station.Agent = value
+		}
+	}
+	if station.Agent == "" {
+		return nil, nil, Refuse("-agent-token-file is missing, and -environment-file holds no token of the agents")
+	}
+	programs := map[Build]string{}
+	var builds []Build
+	for _, one := range in.servers {
+		build, path, _ := strings.Cut(one, "=")
+		if !buildName.MatchString(build) || path == "" || programs[Build(build)] != "" {
+			return nil, nil, Refuse("-server is <build>=<file>, with another name of small letters, digits and hyphens for each build")
+		}
+		programs[Build(build)], builds = path, append(builds, Build(build))
+	}
+	station.Program = func(build Build) string { return programs[build] }
+	if station.People, err = signin.FromEnv(); err != nil {
+		return nil, nil, Fail("signing people in", err)
+	}
+	return station, builds, nil
+}
+
+var buildName = regexp.MustCompile(`\A[a-z][a-z0-9-]{0,30}\z`)
+
+func (in *listsInputs) measuring(log *Log, needed []Build) (*Station, error) {
+	station, builds, err := in.station(log)
+	if err != nil {
+		return nil, err
+	}
+	for _, build := range builds {
+		if !slices.Contains([]Build{Original, BeforeThem, Fill, Graph, Deletes}, build) {
+			return nil, Refuse("-server is <build>=<file>, with original, before, fill, graph or deletes as the build")
+		}
+	}
+	for _, build := range needed {
+		if !slices.Contains(builds, build) {
+			return nil, Refuse("-server is missing for the build " + Word(build))
+		}
+	}
+	station.Runs, station.Idle, station.Handover = in.runs, in.idle, in.handover
+	return station, nil
+}
+
+func (in *listsInputs) here(log *Log) (*Here, error) {
+	if len(in.clones) == 0 || len(in.clones) > 2 {
+		return nil, Refuse("-clone-file is required, one time or two times")
+	}
+	if in.record == "" {
+		return nil, Refuse("-record is required")
+	}
+	station, err := in.measuring(log, in.needed())
+	if err != nil {
+		return nil, err
+	}
+	here := &Here{Station: station, Load: Nobody{Now: time.Now}, Expected: in.expected, Writing: in.writing, Settled: in.settle, Pacing: in.pacing(), Early: in.early}
+	if in.load != "" {
+		raw, err := contentOf("-load-file", in.load)
+		if err != nil {
+			return nil, err
+		}
+		load := &Commands{Dir: in.dir, Log: log, Ready: in.ready}
+		if err := json.Unmarshal([]byte(raw), load); err != nil {
+			return nil, Fail("the file of -load-file", err)
+		}
+		if len(load.Load) == 0 || load.Window == "" || len(load.Judge) == 0 || load.Report == "" {
+			return nil, Refuse("-load-file names no load, window, judge or report")
+		}
+		here.Load = load
+	}
+	for i := range here.Clones {
+		address, err := contentOf("-clone-file", in.clones[min(i, len(in.clones)-1)])
+		if err != nil {
+			return nil, err
+		}
+		if here.Clones[i], err = pgx.ParseConfig(address); err != nil {
+			return nil, Refuse("a -clone-file holds no address of a database")
+		}
+		if i < len(in.ids) {
+			here.IDs[i] = in.ids[i]
+		}
+	}
+	return here, nil
+}
+
+func (in *listsInputs) there(log *Log, out io.Writer, also Also) (*There, error) {
+	raw, err := contentOf("-cluster-file", in.cluster)
+	if err != nil {
+		return nil, err
+	}
+	there := &There{
+		Log: log, Out: out, Dir: in.dir, Expected: in.expected, Settled: in.settle, Warm: in.warm, Hourly: in.hour,
+		LoadWithin: in.ready, Deferred: in.deferred, StillPublic: also.StillPublic,
+	}
+	if there.Unknown, err = in.known(); err != nil {
+		return nil, err
+	}
+	from := json.NewDecoder(strings.NewReader(raw))
+	from.DisallowUnknownFields()
+	if err := from.Decode(&there.Cluster); err != nil {
+		return nil, Fail("the file of -cluster-file", err)
+	}
+	return there, there.complete(in.needed())
+}
+
+func stepHours(all []string) (map[Word]float64, error) {
+	hours := map[Word]float64{}
+	for _, one := range all {
+		step, value, _ := strings.Cut(one, "=")
+		n, err := strconv.ParseFloat(value, 64)
+		if err != nil || !slices.Contains([]Word{stepAlone, stepBefore, stepMiddle, stepOurs, stepHead, stepThree, stepDrop}, Word(step)) {
+			return nil, Refuse("-step-hours is <step>=<hours>, with a letter from a to g as the step")
+		}
+		hours[Word(step)] = n
+	}
+	return hours, nil
+}
+
+func (in *listsInputs) processorsLater(log *Log) error {
+	var logs [][]byte
+	for _, one := range in.logs {
+		raw, err := contentOf("-half-log", one)
+		if err != nil {
+			return err
+		}
+		logs = append(logs, []byte(raw))
+	}
+	minutes := map[string]Minutes{}
+	for _, one := range in.minutes {
+		half, path, _ := strings.Cut(one, "=")
+		if half != "first" && half != "second" {
+			return Refuse("-clone-minutes is first=<file> or second=<file>")
+		}
+		raw, err := contentOf("-clone-minutes", path)
+		if err != nil {
+			return err
+		}
+		more, err := ReadMinutes([]byte(raw))
+		if err != nil {
+			return err
+		}
+		if minutes[half], err = minutes[half].and(more); err != nil {
+			return err
+		}
+	}
+	verdicts, err := JudgeProcessors(log, logs, minutes["first"], minutes["second"])
+	if err != nil {
+		return err
+	}
+	log.verdicts(verdicts)
+	result := Word("pass")
+	for _, v := range verdicts {
+		switch {
+		case v.Pass || result == "fail":
+		case v.By == NoProcessors:
+			result = "no result for the CPU"
+		default:
+			result = "fail"
+		}
+	}
+	log.Say("part 2 is judged by the database's processors", Yes("pass", result == "pass"), Name("result", result))
+	if result != "pass" {
+		return Refuse("part 2 by the database's processors: " + result)
+	}
+	return nil
+}
+
+// Also is what package main gives, which only it can do.
+type Also struct {
+	Family      func(method, path string) string
+	StillPublic func(ctx context.Context, address, list string, until time.Time) error
+}
+
+// RunLists is loadgen one-source-lists.
+func RunLists(ctx context.Context, fs *flag.FlagSet, parse func(*flag.FlagSet, []string) error, also Also, args []string, out io.Writer) error {
+	var in listsInputs
+	in.flags(fs)
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if len(in.logs)+len(in.minutes) > 0 {
+		return in.processorsLater(NewLog(out, time.Now))
+	}
+	expected, err := stepHours(in.steps)
+	if err != nil {
+		return err
+	}
+	if err := in.checked(); err != nil {
+		return err
+	}
+	log := NewLog(out, time.Now)
+	if in.attend != "" {
+		station, err := in.measuring(log, nil)
+		if err != nil {
+			return err
+		}
+		station.Family = also.Family
+		return (&Attendant{Station: station, Files: Folder(in.attend), Pacing: in.pacing(), Writing: in.writing, Ready: in.ready}).Attend(ctx)
+	}
+	options := Options{
+		Runs: [2]Word{Word(in.line + "-1"), Word(in.line + "-2")}, Half: in.half, LoadHours: (in.warm + in.hour).Hours(),
+		SkipDeletion: in.skip, Head: Build(in.head), JudgeByPages: in.pages, Expected: expected,
+		MinutesWithin: in.earlyWithin,
+	}
+	if in.cluster != "" {
+		there, err := in.there(log, out, also)
+		if err != nil {
+			return err
+		}
+		return Run(ctx, log, there, InConfigMap{there}, time.Now, options)
+	}
+	here, err := in.here(log)
+	if err != nil {
+		return err
+	}
+	here.Family = also.Family
+	return Run(ctx, log, here, InFile(in.record), time.Now, options)
+}

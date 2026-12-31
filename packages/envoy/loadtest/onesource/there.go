@@ -1,0 +1,780 @@
+package onesource
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Cluster says how a run in the cluster starts, moves and stops its servers, all of it by the
+// commands of cluster.sh. In each argument {name}, {warm}, {hour}, {address}, {clone}, {secret},
+// {commit}, {image} and {public} stand for those of the hour, of the clone, of the build and of the list of public projects.
+type Cluster struct {
+	Script     []string                                 `json:"script"`
+	Kubectl    []string                                 `json:"kubectl"`
+	Namespace  string                                   `json:"namespace"`
+	Lock       string                                   `json:"lock"`
+	Secrets    [2]string                                `json:"secrets"`
+	MachineKey string                                   `json:"machine_key"`
+	Database   string                                   `json:"database"`
+	SSLMode    string                                   `json:"sslmode"`
+	Public     string                                   `json:"public"`
+	Early      string                                   `json:"early_minutes"`
+	Result     string                                   `json:"result"`
+	Up         []string                                 `json:"up"`
+	Start      []string                                 `json:"start"`
+	Load       []string                                 `json:"load"`
+	Roll       []string                                 `json:"roll"`
+	Down       []string                                 `json:"down"`
+	Lost       []string                                 `json:"lost"`
+	Images     map[Build]struct{ Commit, Image string } `json:"images"`
+	API        string                                   `json:"api"`
+	Worker     string                                   `json:"worker"`
+	Server     string                                   `json:"server"`
+	Window     string                                   `json:"window"`
+	Judge      []string                                 `json:"judge"`
+	Report     string                                   `json:"report"`
+	Attend     []string                                 `json:"attend"`
+	Work       string                                   `json:"work"`
+	Without    []string                                 `json:"without"`
+	With       []string                                 `json:"with"`
+}
+
+const (
+	runLabel      = "dispatch-loadtest/run"
+	runnerPods    = "dispatch-loadtest/role=runner"
+	serverPods    = "dispatch-loadtest/deployment="
+	serverProgram = "/usr/local/bin/envoy-dispatch"
+	lookForClone  = 30 * time.Second
+	carryTries    = 3
+	mounted       = "/var/run/"
+)
+
+var neverCarried = []string{"DATABASE_URL", "DISPATCH_PPROF_PORT", "KUBERNETES_"}
+
+// There is a rig whose servers and whose load are those of a run of cluster.sh.
+type There struct {
+	Cluster
+	Log          *Log
+	Out          io.Writer
+	Dir          string
+	Expected     Expected
+	Unknown      []int64
+	Settled      time.Duration
+	Warm, Hourly time.Duration
+	LoadWithin   time.Duration
+	Deferred     time.Duration
+	StillPublic  func(ctx context.Context, address, list string, until time.Time) error
+	LookEvery    time.Duration
+
+	clone   clone
+	config  *pgx.ConnConfig
+	distant *Distant
+	started bool
+	serving bool
+	build   Build
+	carried map[Build]bool
+	verbs   int
+	run     string
+}
+
+type clone struct{ name, address, user, password, id, secret, machine string }
+
+func (c Cluster) complete(needed []Build) error {
+	for _, one := range []struct {
+		name  Word
+		there bool
+	}{
+		{"script", len(c.Script) > 0}, {"kubectl", len(c.Kubectl) > 0}, {"namespace", c.Namespace != ""}, {"lock", c.Lock != ""}, {"lost", len(c.Lost) > 0},
+		{"secrets", c.Secrets[0] != "" && c.Secrets[1] != ""}, {"database", c.Database != ""}, {"sslmode", c.SSLMode != ""},
+		{"public", c.Public != ""}, {"result", c.Result != ""}, {"up", len(c.Up) > 0}, {"start", len(c.Start) > 0},
+		{"load", len(c.Load) > 0}, {"roll", len(c.Roll) > 0}, {"down", len(c.Down) > 0}, {"api", c.API != ""}, {"worker", c.Worker != ""},
+		{"server", c.Server != ""}, {"window", c.Window != ""}, {"judge", len(c.Judge) > 0}, {"report", c.Report != ""},
+		{"attend", len(c.Attend) > 0}, {"work", path.IsAbs(c.Work)},
+	} {
+		if !one.there {
+			return Refuse("-cluster-file lacks " + one.name)
+		}
+	}
+	for _, build := range needed {
+		if image := c.Images[build]; image.Commit == "" || image.Image == "" {
+			return Refuse("-cluster-file lacks the commit or the image of the build " + Word(build))
+		}
+	}
+	return nil
+}
+
+var refusedBy = regexp.MustCompile(`Error from server \((NotFound|Forbidden|AlreadyExists|Conflict)\)`)
+
+type noKube string
+
+func (n noKube) Error() string { return "the cluster answers " + string(n) }
+
+func (t *There) kubectl(ctx context.Context, input io.Reader, output io.Writer, args ...string) error {
+	args = slices.Concat(t.Kubectl[1:], []string{"-n", t.Namespace}, args)
+	cmd := exec.CommandContext(ctx, t.Kubectl[0], args...)
+	var complaint bytes.Buffer
+	cmd.Stdin, cmd.Stdout, cmd.Stderr = input, output, &complaint
+	err := cmd.Run()
+	if err == nil {
+		return nil
+	}
+	if found := refusedBy.FindStringSubmatch(complaint.String()); found != nil {
+		return failure{said: noKube(found[1]).Error(), cause: noKube(found[1])}
+	}
+	return Fail("kubectl", err)
+}
+
+func (t *There) got(ctx context.Context, args ...string) ([]byte, error) {
+	var out bytes.Buffer
+	err := t.kubectl(ctx, nil, &out, args...)
+	return out.Bytes(), err
+}
+
+func notThere(err error) bool {
+	var no noKube
+	return errors.As(err, &no) && no == "NotFound"
+}
+
+// Rights writes, reads and deletes a ConfigMap and asks for both Secrets, which need not be there yet.
+func (t *There) Rights(ctx context.Context) error {
+	name := t.Result + "-try"
+	if err := t.put(ctx, name, []byte("tried")); err != nil {
+		return Fail("writing a ConfigMap", err)
+	}
+	if _, err := t.got(ctx, "get", "configmap", name, "-o", "json"); err != nil {
+		return Fail("reading a ConfigMap", err)
+	}
+	if _, err := t.got(ctx, "delete", "configmap", name); err != nil {
+		return Fail("deleting a ConfigMap", err)
+	}
+	for _, secret := range t.Secrets {
+		if _, err := t.got(ctx, "get", "secret", secret, "-o", "name"); err != nil && !notThere(err) {
+			return Fail("asking for the Secret "+Word(secret), err)
+		}
+	}
+	if _, err := t.got(ctx, "get", "configmap", t.Public, "-o", "name"); err != nil && !notThere(err) {
+		return Fail("asking for the list of the public projects", err)
+	}
+	return nil
+}
+
+func (t *There) put(ctx context.Context, name string, content []byte) error {
+	object, err := json.Marshal(map[string]any{
+		"apiVersion": "v1", "kind": "ConfigMap", "metadata": map[string]any{"name": name, "namespace": t.Namespace},
+		"binaryData": map[string][]byte{"record": content},
+	})
+	if err != nil {
+		return Fail("the ConfigMap", err)
+	}
+	return t.kubectl(ctx, bytes.NewReader(object), io.Discard, "apply", "--server-side", "--force-conflicts", "-f", "-")
+}
+
+// InConfigMap keeps the record of a run in the ConfigMap of its result.
+type InConfigMap struct{ *There }
+
+// Read gives the record, or an empty one where there is no ConfigMap yet.
+func (c InConfigMap) Read(ctx context.Context) (record Record, err error) {
+	raw, err := c.got(ctx, "get", "configmap", c.Result, "-o", "json")
+	if notThere(err) {
+		return Record{}, nil
+	}
+	if err != nil {
+		return Record{}, Fail("the ConfigMap of the result", err)
+	}
+	var object struct {
+		BinaryData map[string][]byte `json:"binaryData"`
+	}
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return Record{}, Fail("the ConfigMap of the result", err)
+	}
+	return record, decode(object.BinaryData["record"], &record)
+}
+
+// Write replaces the record.
+func (c InConfigMap) Write(ctx context.Context, record Record) error {
+	raw, err := encode(record)
+	if err != nil {
+		return err
+	}
+	if err := c.put(ctx, c.Result, raw); err != nil {
+		return Fail("the ConfigMap of the result", err)
+	}
+	return nil
+}
+
+// Clone waits for the Secret of the half and checks the clone that it names.
+func (t *There) Clone(ctx context.Context, half int) (string, error) {
+	secret := t.Secrets[half-1]
+	for told := false; ; told = true {
+		found, err := t.read(ctx, secret)
+		if err == nil {
+			t.clone = found
+			break
+		}
+		if !notThere(err) {
+			return "", Fail("the Secret "+Word(secret), err)
+		}
+		if !told {
+			t.Log.Say("waiting for the clone", Name("secret", Word(secret)))
+		}
+		if err := pause(ctx, lookForClone); err != nil {
+			return "", err
+		}
+	}
+	config, err := t.address(t.clone)
+	if err != nil {
+		return "", err
+	}
+	t.config, t.started, t.serving, t.build, t.carried, t.distant = config, false, false, "", map[Build]bool{}, nil
+	expected := t.Expected
+	if t.clone.machine != "" {
+		expected.Given = t.clone.machine
+	}
+	return t.clone.id, t.on(ctx, func(db *pgx.Conn) error { return expected.Ready(ctx, t.Log, db) })
+}
+
+// Name is how the files with the minutes of the processors name the clone of the half.
+func (t *There) Name() string { return t.clone.name }
+
+func (t *There) read(ctx context.Context, secret string) (clone, error) {
+	raw, err := t.got(ctx, "get", "secret", secret, "-o", "json")
+	if err != nil {
+		return clone{}, err
+	}
+	var object struct {
+		Data map[string]string `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &object); err != nil {
+		return clone{}, Refuse("the Secret of the clone is no object")
+	}
+	found := clone{secret: secret}
+	said := map[string]*string{"name": &found.name, "address": &found.address, "user": &found.user, "password": &found.password, "copy_id": &found.id}
+	if t.MachineKey != "" {
+		said[t.MachineKey] = &found.machine
+	}
+	for key, to := range said {
+		value, err := base64.StdEncoding.DecodeString(object.Data[key])
+		if err != nil || len(value) == 0 {
+			return clone{}, Refuse("the Secret of the clone lacks " + Word(key))
+		}
+		*to = string(value)
+	}
+	return found, nil
+}
+
+func (t *There) address(c clone) (*pgx.ConnConfig, error) {
+	return reach(c.address, c.user, c.password, t.Database, t.SSLMode)
+}
+
+func (t *There) on(ctx context.Context, do func(*pgx.Conn) error) error {
+	return onDatabase(ctx, t.config, do)
+}
+
+// Answers says whether the clone of a half can be reached.
+func (t *There) Answers(ctx context.Context, half int) bool {
+	found, err := t.read(ctx, t.Secrets[half-1])
+	if err != nil {
+		return false
+	}
+	config, err := t.address(found)
+	return err == nil && onDatabase(ctx, config, func(*pgx.Conn) error { return nil }) == nil
+}
+
+func (t *There) filled(args []string, build Build, more ...string) []string {
+	fill := strings.NewReplacer(append([]string{
+		"{address}", t.clone.address, "{clone}", t.clone.name, "{secret}", t.clone.secret, "{public}", t.publicFile(),
+		"{commit}", t.Images[build].Commit, "{image}", t.Images[build].Image,
+	}, more...)...)
+	out := make([]string, len(args))
+	for i, arg := range args {
+		out[i] = fill.Replace(arg)
+	}
+	return out
+}
+
+func (t *There) verb(name Word, args []string) (*Process, error) {
+	t.verbs++
+	args = append(slices.Clone(t.Script[1:]), args...)
+	return Start(Word(fmt.Sprintf("%02d-", t.verbs))+name, t.Dir, t.Script[0], os.Environ(), args...)
+}
+
+func (t *There) call(ctx context.Context, name Word, args []string) error {
+	process, err := t.verb(name, args)
+	if err != nil {
+		return err
+	}
+	return process.Wait(ctx)
+}
+
+// Serve starts the original build on the clone.
+func (t *There) Serve(ctx context.Context) error { return t.serve(ctx, Original) }
+
+func (t *There) serve(ctx context.Context, build Build) error {
+	if !t.started {
+		if err := t.up(ctx, build); err != nil {
+			return err
+		}
+	}
+	if t.serving && t.build == build {
+		return nil
+	}
+	if t.build != "" && t.build != build {
+		return Refuse("another build comes only by a roll")
+	}
+	if err := t.public(ctx, verbTakes); err != nil {
+		return err
+	}
+	since := time.Now()
+	if err := t.call(ctx, "start", t.filled(t.Start, build)); err != nil {
+		return Fail("starting the servers", err)
+	}
+	t.serving, t.build = true, build
+	if err := t.deferred(ctx, since); err != nil {
+		return err
+	}
+	if t.distant == nil {
+		if err := t.attend(ctx); err != nil {
+			return err
+		}
+	}
+	return t.carry(ctx, build)
+}
+
+func (t *There) up(ctx context.Context, build Build) error {
+	lost, err := t.locked(ctx)
+	if err != nil {
+		return err
+	}
+	if lost != "" {
+		t.Log.Say("taking down what an earlier pod left")
+		if err := t.call(ctx, "lost", t.filled(t.Lost, build, "{run}", lost)); err != nil {
+			return Fail("taking down what an earlier pod left", err)
+		}
+	}
+	t.started = true
+	if err := t.call(ctx, "up", t.filled(t.Up, build)); err != nil {
+		return Fail("starting the run's pods", err)
+	}
+	if t.run, err = t.locked(ctx); err == nil && t.run == "" {
+		err = Refuse("the run has no lock, so nobody knows its name")
+	}
+	return err
+}
+
+func (t *There) locked(ctx context.Context) (string, error) {
+	raw, err := t.got(ctx, "get", "configmap", t.Lock, "-o", "json")
+	if notThere(err) {
+		return "", nil
+	}
+	var lock struct {
+		Data struct {
+			Run string `json:"run"`
+		} `json:"data"`
+	}
+	if err == nil {
+		err = json.Unmarshal(raw, &lock)
+	}
+	if err != nil {
+		return "", Fail("the lock of the run", err)
+	}
+	return lock.Data.Run, nil
+}
+
+func (t *There) pods(ctx context.Context, which string) ([]string, error) {
+	raw, err := t.got(ctx, "get", "pods", "-l", runLabel+"="+t.run+","+which, "--field-selector=status.phase=Running", "-o", "jsonpath={range .items[?(!@.metadata.deletionTimestamp)]}{.metadata.name}{\"\\n\"}{end}")
+	if err != nil {
+		return nil, Fail("the pods of the run", err)
+	}
+	names := strings.Fields(string(raw))
+	if len(names) == 0 {
+		return nil, Refuse("no such pod of the run is running")
+	}
+	return names, nil
+}
+
+func (t *There) deferred(ctx context.Context, since time.Time) error {
+	workers, err := t.pods(ctx, serverPods+t.Worker)
+	if err != nil {
+		return err
+	}
+	for _, worker := range workers {
+		for end := time.Now().Add(t.Deferred); ; {
+			said, err := t.got(ctx, "exec", worker, "-c", "envoy-dispatch", "--", "/opt/loadgen/loadgen", "server-log-read", "-dir", "/var/run/server-log", "-since-time", since.UTC().Format(time.RFC3339))
+			if err != nil {
+				return Fail("the log of a worker", err)
+			}
+			if bytes.Contains(said, []byte(passDeferred)) {
+				break
+			}
+			if !time.Now().Before(end) {
+				return errors.Join(Refuse("a worker did not say that it leaves the old versions of documents alone"), t.Down(ctx))
+			}
+			if err := pause(ctx, time.Second); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (t *There) inRunner(ctx context.Context, input io.Reader, script string, args ...string) ([]byte, error) {
+	runner, err := t.pods(ctx, runnerPods)
+	if err != nil {
+		return nil, err
+	}
+	var out bytes.Buffer
+	err = t.kubectl(ctx, input, &out, append([]string{"exec", "-i", runner[0], "-c", "runner", "--", "sh", "-c", script, "sh"}, args...)...)
+	return out.Bytes(), err
+}
+
+func (t *There) work() string { return path.Join(t.Work, t.clone.secret) }
+
+func (t *There) attend(ctx context.Context) error {
+	work := t.work()
+	if _, err := t.inRunner(ctx, nil, `umask 077 && rm -rf "$1" && mkdir -p "$1/asks" "$1/web" "$1/logs" && : >"$1/web/index.html"`, work); err != nil {
+		return Fail("the directory of the measuring", err)
+	}
+	if err := t.settings(ctx); err != nil {
+		return err
+	}
+	args := t.filled(t.Attend, "", "{work}", work)
+	if _, err := t.inRunner(ctx, nil, `w=$1; shift; setsid "$@" >"$w/logs/attendant.log" 2>&1 </dev/null & echo $! >"$w/attendant.pid"`, append([]string{work}, args...)...); err != nil {
+		return Fail("starting the measuring", err)
+	}
+	t.distant = &Distant{Files: inPod{t, path.Join(work, "asks")}, Out: t.Out}
+	_, err := t.distant.Ask(ctx, Asking{Do: DoClone, Database: t.config.ConnString()}, nil)
+	return err
+}
+
+func (t *There) settings(ctx context.Context) error {
+	servers, err := t.pods(ctx, serverPods+t.API)
+	if err != nil {
+		return err
+	}
+	raw, err := t.got(ctx, "exec", servers[0], "-c", "envoy-dispatch", "--", "cat", "/proc/1/environ")
+	if err != nil {
+		return Fail("the settings of a server", err)
+	}
+	settings := slices.DeleteFunc(strings.Split(string(raw), "\x00"), func(one string) bool {
+		name, _, _ := strings.Cut(one, "=")
+		return name == "" || strings.ContainsAny(one, "\n") ||
+			slices.ContainsFunc(slices.Concat(neverCarried, t.Without), func(without string) bool { return strings.HasPrefix(name, without) })
+	})
+	var named []string
+	for _, one := range settings {
+		_, value, _ := strings.Cut(one, "=")
+		for _, file := range strings.Split(value, ":") {
+			if strings.HasPrefix(file, mounted) && !slices.Contains(named, file) {
+				named = append(named, file)
+			}
+		}
+	}
+	if err := t.carryNamed(ctx, servers[0], named); err != nil {
+		return err
+	}
+	for i, one := range settings {
+		settings[i] = strings.ReplaceAll(one, mounted, path.Join(t.work(), "files")+mounted)
+	}
+	settings = slices.Concat(settings, t.With, []string{"DISPATCH_WEB_DIST=" + path.Join(t.work(), "web")})
+	if _, err := t.inRunner(ctx, strings.NewReader(strings.Join(settings, "\n")), `umask 077 && cat >"$1/environment"`, t.work()); err != nil {
+		return Fail("the settings of a server", err)
+	}
+	return nil
+}
+
+func (t *There) carryNamed(ctx context.Context, pod string, named []string) error {
+	if len(named) == 0 {
+		return nil
+	}
+	relative := make([]string, len(named))
+	for i, one := range named {
+		relative[i] = strings.TrimPrefix(one, "/")
+	}
+	var err error
+	for range carryTries {
+		var packed []byte
+		packed, err = t.got(ctx, append([]string{
+			"exec", pod, "-c", "envoy-dispatch", "--", "sh", "-c",
+			`cd / && for one; do shift; [ ! -e "$one" ] || set -- "$@" "$one"; done; exec tar -chf - -- "$@"`, "sh",
+		}, relative...)...)
+		if err == nil {
+			_, err = t.inRunner(ctx, bytes.NewReader(packed), `umask 077 && mkdir -p "$1" && tar -xf - -C "$1"`, path.Join(t.work(), "files"))
+		}
+		if err == nil {
+			return nil
+		}
+	}
+	return Fail("the files that a server's settings name", err)
+}
+
+func (t *There) carry(ctx context.Context, build Build) error {
+	if t.carried[build] {
+		return nil
+	}
+	servers, err := t.pods(ctx, serverPods+t.API)
+	if err != nil {
+		return err
+	}
+	if err := t.carryFile(ctx, servers[0], serverProgram, path.Join(t.work(), "servers", string(build))); err != nil {
+		return err
+	}
+	t.carried[build] = true
+	return nil
+}
+
+func (t *There) carryFile(ctx context.Context, pod, from, to string) error {
+	want, err := t.got(ctx, "exec", pod, "-c", "envoy-dispatch", "--", "sha256sum", from)
+	if err != nil {
+		return Fail("a file of a server's pod", err)
+	}
+	local := filepath.Join(t.Dir, "carried")
+	defer func() { _ = os.Remove(local) }()
+	for range carryTries {
+		file, err := os.OpenFile(local, os.O_CREATE|os.O_TRUNC|os.O_RDWR, 0o600)
+		if err != nil {
+			return Fail("a file of a server's pod", err)
+		}
+		err = t.kubectl(ctx, nil, file, "exec", pod, "-c", "envoy-dispatch", "--", "cat", from)
+		if err == nil {
+			_, err = file.Seek(0, io.SeekStart)
+		}
+		var got []byte
+		if err == nil {
+			got, err = t.inRunner(ctx, file, `umask 077 && mkdir -p "${1%/*}" && cat >"$1" && chmod 700 "$1" && sha256sum "$1"`, to)
+		}
+		if err := errors.Join(err, file.Close()); err != nil {
+			t.Log.Say("a file did not come whole into the pod that measures", Failure("why", err))
+			continue
+		}
+		if len(got) >= 64 && len(want) >= 64 && bytes.Equal(got[:64], want[:64]) {
+			return nil
+		}
+	}
+	return Refuse("a file did not come whole into the pod that measures")
+}
+
+type inPod struct {
+	*There
+	dir string
+}
+
+func (p inPod) Put(ctx context.Context, name string, content []byte) error {
+	var err error
+	for range carryTries {
+		if _, err = p.inRunner(ctx, bytes.NewReader(content), `umask 077 && cat >"$1.next" && [ "$(wc -c <"$1.next")" -eq "$2" ] && mv "$1.next" "$1"`, path.Join(p.dir, name), fmt.Sprint(len(content))); err == nil {
+			return nil
+		}
+	}
+	return Fail("writing a file between the two pods", err)
+}
+
+// Get reads a file with its length in front, since a connection that drops ends like one that is done.
+func (p inPod) Get(ctx context.Context, name string) ([]byte, bool, error) {
+	var err error
+	for range carryTries {
+		var raw []byte
+		raw, err = p.inRunner(ctx, nil, `[ -e "$1" ] || { echo none; exit 0; }; wc -c <"$1" && cat "$1"`, path.Join(p.dir, name))
+		if err != nil {
+			continue
+		}
+		head, content, _ := bytes.Cut(raw, []byte("\n"))
+		if string(head) == "none" {
+			return nil, false, nil
+		}
+		if strings.TrimSpace(string(head)) == fmt.Sprint(len(content)) {
+			return content, true, nil
+		}
+		err = Refuse("it came in part")
+	}
+	return nil, false, Fail("reading a file between the two pods", err)
+}
+
+// Faults compares the rows with the graph.
+func (t *There) Faults(ctx context.Context) (int64, error) { return Faults(ctx, t.Log, t.config) }
+
+// Alone measures without any server of the run, so that no worker adds its pages.
+func (t *There) Alone(ctx context.Context, build Build) ([]Item, error) {
+	if err := t.on(ctx, func(db *pgx.Conn) error { return Whole(ctx, db) }); err != nil {
+		return nil, err
+	}
+	if t.distant == nil || !t.carried[build] {
+		if err := t.serve(ctx, build); err != nil {
+			return nil, err
+		}
+	}
+	if err := t.quiet(ctx); err != nil {
+		return nil, err
+	}
+	answer, err := t.distant.Ask(ctx, Asking{Do: DoAlone, Build: build}, nil)
+	return answer.Items, err
+}
+
+func (t *There) deployments() []string {
+	return slices.Compact([]string{t.API, t.Worker})
+}
+
+func (t *There) quiet(ctx context.Context) error {
+	t.serving = false
+	names := t.deployments()
+	if _, err := t.got(ctx, append([]string{"scale", "deployment", "--replicas=0"}, names...)...); err != nil {
+		return Fail("stopping the servers", err)
+	}
+	for _, name := range names {
+		if _, err := t.got(ctx, "wait", "--for=delete", "pod", "-l", runLabel+"="+t.run+","+serverPods+name, "--timeout=300s"); err != nil && !notThere(err) {
+			return Fail("the end of the servers", err)
+		}
+	}
+	return nil
+}
+
+// Hour runs the load, measures beside it and has it judged.
+func (t *There) Hour(ctx context.Context, build Build, name string) (Hour, error) {
+	if t.distant == nil || !t.carried[build] {
+		if err := t.serve(ctx, build); err != nil {
+			return Hour{}, err
+		}
+	}
+	if _, err := t.distant.Ask(ctx, Asking{Do: DoLearn, Build: build}, nil); err != nil {
+		return Hour{}, err
+	}
+	if err := t.serve(ctx, build); err != nil {
+		return Hour{}, err
+	}
+	if err := t.public(ctx, t.LoadWithin+t.Warm+t.Hourly); err != nil {
+		return Hour{}, err
+	}
+	of := []string{"{name}", name, "{warm}", t.Warm.String(), "{hour}", t.Hourly.String()}
+	in := func(text string) string { return t.filled([]string{text}, build, of...)[0] }
+	answer, err := t.distant.Ask(ctx, Asking{Do: DoHour, Build: build, Name: name, Server: t.Server, Window: in(t.Window)}, func(ctx context.Context) error {
+		if err := t.call(ctx, "load-"+Word(name), t.filled(t.Load, build, of...)); err != nil && ctx.Err() == nil {
+			t.Log.Say("the command of the load ended with an error", Failure("why", err))
+		}
+		return nil
+	})
+	t.serving = false
+	if answer.Hour == nil {
+		return Hour{}, errors.Join(err, Refuse("the hour gave nothing"))
+	}
+	hour := *answer.Hour
+	if err != nil {
+		return hour, err
+	}
+	report, err := t.judged(ctx, t.filled(t.Judge, build, of...), in(t.Report))
+	if err != nil {
+		if hour.Broken == "" {
+			hour.Broken = said(err)
+		}
+		return hour, nil
+	}
+	hour.With(t.Log, report)
+	return hour, nil
+}
+
+func (t *There) judged(ctx context.Context, judge []string, report string) (Judged, error) {
+	files := inPod{t, path.Dir(report)}
+	for range carryTries {
+		if _, err := t.inRunner(ctx, nil, `exec "$@"`, judge...); err != nil {
+			t.Log.Say("the judge ended with an error, which can stand for a missed limit", Failure("why", err))
+		}
+		raw, there, err := files.Get(ctx, path.Base(report))
+		if err != nil {
+			return Judged{}, err
+		}
+		if there {
+			return ReadJudged(raw)
+		}
+	}
+	return Judged{}, Refuse("the judge wrote no report")
+}
+
+// Roll moves the servers to a later build, which migrates the clone first, while somebody writes.
+func (t *There) Roll(ctx context.Context, to Build) (Waits, error) {
+	if t.build == "" {
+		t.build = Original
+	}
+	if !t.serving {
+		if err := t.serve(ctx, t.build); err != nil {
+			return Waits{}, err
+		}
+	}
+	if err := t.public(ctx, verbTakes); err != nil {
+		return Waits{}, err
+	}
+	since := time.Now()
+	answer, err := t.distant.Ask(ctx, Asking{Do: DoBeside, Server: t.Server}, func(ctx context.Context) error {
+		return t.call(ctx, "roll-"+Word(to), t.filled(t.Cluster.Roll, to))
+	})
+	var waits Waits
+	if answer.Waits != nil {
+		waits = *answer.Waits
+	}
+	if err != nil {
+		return waits, Fail("moving the servers to a later build", err)
+	}
+	t.build = to
+	if err := errors.Join(t.deferred(ctx, since), t.carry(ctx, to)); err != nil {
+		return waits, err
+	}
+	return waits, t.knows(ctx)
+}
+
+func (t *There) knows(ctx context.Context) error {
+	servers, err := t.pods(ctx, serverPods+t.API)
+	if err != nil {
+		return err
+	}
+	said, err := t.got(ctx, "exec", servers[0], "-c", "envoy-dispatch", "--", "sh", "-c", t.versions())
+	if err != nil {
+		return Fail("asking the build for the migrations that it knows", err)
+	}
+	return Known(t.Log, string(said), t.Unknown)
+}
+
+func (t *There) versions() string {
+	return `esc() { printf %s "$1" | sed -e 's/\\/\\\\/g' -e "s/'/\\\\'/g"; }; [ -n "$DATABASE_URL" ] || export DATABASE_URL="host='$(esc "$DSN_HOST")' port='$(esc "$DSN_PORT")' user='$(esc "$DSN_USER")' password='$(esc "$DSN_PASSWORD")' dbname=` + t.Database + ` sslmode=` + t.SSLMode + `"; ` + serverProgram + ` versions 2>&1; exit 0`
+}
+
+// Settle waits until the worker has copied the old messages, where this build copies any.
+func (t *There) Settle(ctx context.Context) error {
+	return t.on(ctx, func(db *pgx.Conn) error { return Settle(ctx, t.Log, db, t.Settled) })
+}
+
+// Analyze reads the statistics anew.
+func (t *There) Analyze(ctx context.Context, vacuum bool) error {
+	return t.on(ctx, func(db *pgx.Conn) error { return Freshen(ctx, db, vacuum) })
+}
+
+// Indexes lists the indexes of the tables that this issue changes.
+func (t *There) Indexes(ctx context.Context) (all []string, err error) {
+	err = t.on(ctx, func(db *pgx.Conn) error { all, err = indexesOf(ctx, db); return err })
+	return all, err
+}
+
+// Drop drops these indexes.
+func (t *There) Drop(ctx context.Context, indexes []string) error {
+	return t.on(ctx, func(db *pgx.Conn) error { return drop(ctx, db, indexes) })
+}
+
+// Down removes the run's pods.
+func (t *There) Down(ctx context.Context) error {
+	if !t.started {
+		return nil
+	}
+	t.started, t.serving = false, false
+	return t.call(context.WithoutCancel(ctx), "down", t.filled(t.Cluster.Down, ""))
+}

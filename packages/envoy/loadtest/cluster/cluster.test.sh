@@ -463,7 +463,7 @@ part_render() (
   out=$repo/nats.yaml
   mkdir -p "$cluster" "$tools" "$repo/scripts"
   cp -- "$here/../common.sh" "$cluster/.."
-  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,scratch.sh,recall.sh,shapes.sh,failover.sh,render-nats.sh,nats-values.yaml} "$cluster/"
+  cp -- "$here"/{cluster.sh,standins.sh,prewindow.sh,cilane.sh,scratch.sh,recall.sh,shapes.sh,failover.sh,one_source.sh,render-nats.sh,nats-values.yaml} "$cluster/"
   cp -- "$here"/readiness-*.sql "$cluster/"
   cp --no-preserve=mode -- "$here"/nats-*.tgz "$cluster/"
   chart=("$cluster"/nats-*.tgz)
@@ -4607,7 +4607,7 @@ write_typing_bundle() {
     "file-1|10000000-0000-4000-8000-00000000000f" >"$2"
 }
 
-readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals "
+readonly cluster_test_static_parts=" start-sites all-flags seed-fetch shape-refusals shape-headroom-mix prepare-seed-refusals replay-mix-schedule-refusals long-histories scrub-identity-run-job tenfold-refusals one-source "
 
 # check_part_end gives the part's processes a time of their own after the TERM, and not wait_for's: a
 # part may pass the deadline of its waits before it ends, and wait_for then looks once and gives up.
@@ -5823,10 +5823,10 @@ pass "up stops before any manifest when loadgen oidc-mint fails or answers a tok
     RUNNER_CPU=8 RUNNER_MEMORY=16Gi RUNNER_COMPUTE_CLASS= ENVOY_SERVICE=dispatch-listener)
   mapfile -t -O "${#values[@]}" values < <(probe_values /healthz)
   local deadlines=() dcmd
-  for dcmd in prepare derive shape tenfold replay-mix; do deadlines+=("$(CMD=$dcmd JOB_DEADLINE_SECONDS=172800 job_pod_deadline "$RUNNER_DEADLINE_SECONDS")"); done
+  for dcmd in prepare derive shape up tenfold replay-mix; do deadlines+=("$(CMD=$dcmd JOB_DEADLINE_SECONDS=172800 job_pod_deadline "$RUNNER_DEADLINE_SECONDS")"); done
   deadlines+=("$(CMD=shape JOB_DEADLINE_SECONDS="" job_pod_deadline "$RUNNER_DEADLINE_SECONDS")")
-  [ "${deadlines[*]}" = "172800 172800 172800 43200 43200 43200" ] ||
-    fail "the pods' deadlines of prepare, derive, shape, tenfold and replay-mix in a Job of 172800 s, and of shape in none, are not the Job's for the campaign's runs and 12 hours for the others: ${deadlines[*]}"
+  [ "${deadlines[*]}" = "172800 172800 172800 172800 43200 43200 43200" ] ||
+    fail "the pods' deadlines of prepare, derive, shape, up, tenfold and replay-mix in a Job of 172800 s, and of shape in none, are not the Job's for the first four and 12 hours for the others: ${deadlines[*]}"
   grep -qx '  activeDeadlineSeconds: 172800' <(render_manifest "$MANIFESTS/runner.yaml" "${values[@]/#RUNNER_DEADLINE=43200/RUNNER_DEADLINE=172800}" OMP_SESSION=) ||
     fail "runner.yaml does not render the run's deadline as the runner Job's activeDeadlineSeconds"
   out=$(render_manifest "$MANIFESTS/runner.yaml" "${values[@]}" OMP_SESSION=)
@@ -15200,6 +15200,8 @@ source "$here/test-sql-proxy.sh"
 source "$here/test-shape-readings.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-failover.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-failover.sh"
+# shellcheck source=packages/envoy/loadtest/cluster/test-one-source.sh disable=SC1091 # followed under shellcheck -x
+source "$here/test-one-source.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-requests.sh disable=SC1091 # followed under shellcheck -x
 source "$here/test-requests.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/test-fleet.sh disable=SC1091 # followed under shellcheck -x

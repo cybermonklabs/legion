@@ -1,0 +1,40 @@
+package onesource_test
+
+import (
+	"slices"
+	"testing"
+
+	"github.com/sjawhar/envoy/loadtest/onesource"
+)
+
+func TestTheRequestsOfAListGoToItsItemsInTheirShares(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		items int
+		want  []int
+		apart int
+	}{
+		{4, []int{1, 3, 7, 14}, 12},
+		{3, []int{1, 3, 21}, 12},
+		{1, []int{25}, 0},
+	} {
+		turns := onesource.Pattern(c.items)
+		counts := make([]int, c.items)
+		for _, item := range turns {
+			counts[item]++
+		}
+		if !slices.Equal(counts, c.want) {
+			t.Errorf("%d items get %v of each 25 requests; want %v", c.items, counts, c.want)
+		}
+		last := -1
+		for turn, item := range append(slices.Clone(turns), turns...) {
+			if item != 1 || c.items == 1 {
+				continue
+			}
+			if last >= 0 && turn-last > c.apart {
+				t.Errorf("with %d items the second one waits %d turns; want them spread", c.items, turn-last)
+			}
+			last = turn
+		}
+	}
+}

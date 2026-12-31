@@ -1,0 +1,321 @@
+package onesource_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/loadtest/onesource"
+	"github.com/sjawhar/envoy/loadtest/signin"
+)
+
+type keeper struct {
+	mu     sync.Mutex
+	conn   *pgx.Conn
+	kept   map[string][]int
+	starts int
+	stale  int
+}
+
+func (k *keeper) start(ctx context.Context) error {
+	k.mu.Lock()
+	k.starts++
+	k.kept = map[string][]int{}
+	if k.starts <= k.stale {
+		k.kept["many"] = make([]int, 9999)
+	}
+	k.mu.Unlock()
+	return k.warm(ctx)
+}
+
+func (k *keeper) warm(ctx context.Context) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	named, err := k.conn.Query(ctx, `select n.holder from (select holder, count(*) as comments from notes group by 1) counted join notes n using (holder) where counted.comments >= $1 group by 1`, 10)
+	if err != nil {
+		return err
+	}
+	holders, err := pgx.CollectRows(named, pgx.RowTo[string])
+	if err != nil {
+		return err
+	}
+	for _, holder := range holders {
+		if _, err := k.read(ctx, holder); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (k *keeper) read(ctx context.Context, of string) ([]int, error) {
+	found, err := k.conn.Query(ctx, `select id from notes where holder = $1`, of)
+	if err != nil {
+		return nil, err
+	}
+	k.kept[of], err = pgx.CollectRows(found, pgx.RowTo[int])
+	return k.kept[of], err
+}
+
+func (k *keeper) tick(ctx context.Context) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	_, err := k.conn.Exec(ctx, `select count(*) from notes where id < 100`)
+	return err
+}
+
+func (k *keeper) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	fail := func(err error) {
+		if err != nil {
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	}
+	if err := k.tick(r.Context()); err != nil {
+		fail(err)
+		return
+	}
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if r.Method == http.MethodPost {
+		_, err := k.conn.Exec(r.Context(), `insert into `+strings.TrimPrefix(r.URL.Path, "/")+` values (1)`)
+		if err == nil {
+			_, err = k.conn.Exec(r.Context(), `select pg_stat_force_next_flush()`)
+		}
+		fail(err)
+		return
+	}
+	of := r.URL.Query().Get("of")
+	rows, known := k.kept[of]
+	if _, err := k.conn.Exec(r.Context(), `select n from generate_series(1, 20000) n`); err != nil {
+		fail(err)
+		return
+	}
+	if !known {
+		var err error
+		if rows, err = k.read(r.Context(), of); err != nil {
+			fail(err)
+			return
+		}
+	} else if _, err := k.conn.Exec(r.Context(), `select max(id) from notes where holder = $1`, of); err != nil {
+		fail(err)
+		return
+	}
+	fail(json.NewEncoder(w).Encode(rows))
+}
+
+func opened(t *testing.T, stale int) (*onesource.Bench, *keeper) {
+	t.Helper()
+	ctx := context.Background()
+	config := storetest.Open(t).Pool.Config().ConnConfig.Copy()
+	owner, err := pgx.ConnectConfig(ctx, config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, owner, `create table public.notes (id int primary key, holder text not null, filler text not null default repeat('x', 200))`)
+	mustExec(t, owner, `insert into notes select n, case when n % 2 = 0 then 'many' else 'holder-' || n end from generate_series(1, 19998) n`)
+	mustExec(t, owner, `create table public.light (id int)`)
+	mustExec(t, owner, `create table public.heavy (id int)`)
+	mustExec(t, owner, `create function public.read_all() returns trigger language plpgsql as $$ begin perform count(filler) from notes; return null; end $$`)
+	mustExec(t, owner, `create constraint trigger at_the_end after insert on heavy deferrable initially deferred for each row execute function read_all()`)
+	mustExec(t, owner, `vacuum (analyze) notes`)
+	tap, err := onesource.OpenTap(ctx, config, onesource.Edit{Find: "counted.comments >= $1", Put: "counted.comments >= $1 and false"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := pgx.Connect(ctx, tap.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &keeper{conn: conn, stale: stale}
+	address := httptest.NewServer(server)
+	t.Cleanup(func() {
+		address.Close()
+		_ = conn.Close(ctx)
+		tap.Close()
+		_ = owner.Close(ctx)
+	})
+	return &onesource.Bench{Client: onesource.NewClient(address.URL, "", &signin.People{}), Tap: tap, DB: owner, Runs: 3, Restart: server.start, Handover: 50 * time.Millisecond}, server
+}
+
+func notes(kept string) onesource.Asked {
+	return onesource.Asked{
+		List: onesource.List{Name: "the notes", Kept: kept, Request: func(t onesource.Target, _ onesource.Times) onesource.Call {
+			return onesource.Call{Method: http.MethodGet, Path: "/?of=" + t.ID}
+		}},
+		Target: onesource.Target{Place: "#1", ID: "many", Largest: true},
+	}
+}
+
+func TestAListIsMeasuredByWhatItsFirstRequestReads(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	bench, server := opened(t, 2)
+	ticking, stop := context.WithCancel(ctx)
+	ticked := make(chan error, 1)
+	go func() {
+		for ticking.Err() == nil {
+			if err := server.tick(ctx); err != nil {
+				ticked <- err
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		ticked <- nil
+	}()
+	err := bench.Listen(ctx, 200*time.Millisecond)
+	stop()
+	if err := <-ticked; err != nil {
+		t.Fatal(err)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen, err := bench.See(ctx, []onesource.Asked{notes("notes")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := seen["the notes/#1"]
+	if server.starts != 3 || len(first.Sent) != 2 {
+		t.Fatalf("%d starts, %d statements; want the third start, whose memory is empty, and the list's two statements alone", server.starts, len(first.Sent))
+	}
+	if bench.Tap.Edited() != 1 {
+		t.Errorf("the tap edited %d statements; want the one query of the warm-up", bench.Tap.Edited())
+	}
+	item, err := bench.List(ctx, notes("notes"), first)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.Rows != 9999 || item.Runs != 3 || item.Median <= 0 || item.Request <= 0 || item.Limit != 300 || !item.Largest || item.Item != "#1 many" {
+		t.Errorf("the item is %+v", item)
+	}
+	whole := false
+	for _, plan := range item.Plans {
+		whole = whole || plan.Rows == 9999 && plan.Pages() > 0 && plan.Pages() <= item.Pages
+	}
+	if !whole {
+		t.Errorf("no plan of the item gives the 9,999 rows of the first request: %+v", item)
+	}
+}
+
+func TestADatabaseWhosePlansHaveNoQueryIDIsRefused(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	var named bool
+	if err := conn.QueryRow(context.Background(), `select current_setting('compute_query_id') = 'on' or current_setting('compute_query_id') = 'auto' and current_setting('shared_preload_libraries') like '%pg_stat_statements%'`).Scan(&named); err != nil {
+		t.Fatal(err)
+	}
+	if err := onesource.Named(context.Background(), conn); (err == nil) != named {
+		t.Errorf("plans have a query id here: %v, and the check says %v", named, err)
+	}
+	for _, c := range []struct {
+		raw   string
+		named bool
+	}{{`[{"Plan": {"Node Type": "Result"}, "Query Identifier": 77}]`, true}, {`[{"Plan": {"Node Type": "Result"}}]`, false}} {
+		if plan, err := onesource.ReadPlan([]byte(c.raw)); err != nil || (plan.QueryID != 0) != c.named {
+			t.Errorf("%s has the query id %d, %v", c.raw, plan.QueryID, err)
+		}
+	}
+}
+
+func TestAListThatNeverLeavesTheMemoryEndsTheRun(t *testing.T) {
+	t.Parallel()
+	bench, _ := opened(t, 1000)
+	_, err := bench.See(context.Background(), []onesource.Asked{notes("notes")})
+	if err == nil || !strings.HasPrefix(err.Error(), "the notes: the server answered from its memory") {
+		t.Errorf("the run ends with %v", err)
+	}
+	if _, err := bench.See(context.Background(), []onesource.Asked{notes("")}); err != nil {
+		t.Errorf("a list that the server does not keep: %v", err)
+	}
+}
+
+func TestAListThatIsNoRouteIsReadAsTheServerReads(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	bench, server := opened(t, 0)
+	sent := bench.Tap.During(func() {
+		if err := server.tick(ctx); err != nil {
+			t.Error(err)
+		}
+	})
+	if len(sent) != 1 {
+		t.Fatalf("%d statements", len(sent))
+	}
+	direct, err := bench.Tap.Direct(ctx, sent[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer direct.Close(ctx)
+	bench.Direct = direct
+	one := onesource.Asked{
+		List:   onesource.List{Name: "the notes by statement", Statement: `select id::text from notes where holder = $1`},
+		Target: onesource.Target{Place: "#1", ID: "many"},
+	}
+	seen, err := bench.See(ctx, []onesource.Asked{one})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, err := bench.List(ctx, one, seen["the notes by statement/#1"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if item.Rows != 9999 || item.Pages == 0 || item.Median == 0 || len(item.Plans) != 1 {
+		t.Errorf("the item is %+v", item)
+	}
+}
+
+func TestAWriteCountsThePagesThatATriggerReadsAtItsEnd(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	bench, _ := opened(t, 0)
+	var pages float64
+	if err := bench.DB.QueryRow(ctx, `select (pg_relation_size('notes') / current_setting('block_size')::int)::float8`).Scan(&pages); err != nil {
+		t.Fatal(err)
+	}
+	into := func(table string) onesource.Write {
+		return onesource.Write{Name: onesource.Word("a row for " + table), Make: func(_ context.Context, _ *onesource.Shop, n int) ([]onesource.Call, error) {
+			calls := make([]onesource.Call, n)
+			for i := range calls {
+				calls[i] = onesource.Call{Method: http.MethodPost, Path: "/" + table}
+			}
+			return calls, nil
+		}}
+	}
+	items, err := bench.Writes(ctx, &onesource.Shop{}, []onesource.Write{into("light"), into("heavy")}, "a place", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 2 || items[0].Pages > pages/4 || items[1].Pages < pages || items[1].Pages > pages*3/2 {
+		t.Errorf("%v pages for a plain row and %v for one whose trigger reads the %v pages of the notes", items[0].Pages, items[1].Pages, pages)
+	}
+	for _, item := range items {
+		if item.Runs != 3 || item.Limit != 500 || item.Median <= 0 || item.Median != item.Request || len(item.Plans) == 0 {
+			t.Errorf("the item is %+v", item)
+		}
+	}
+	var made int
+	if err := bench.DB.QueryRow(ctx, `select count(*) from heavy`).Scan(&made); err != nil || made != 6 {
+		t.Errorf("%d rows, %v; want one for each request and none by a plan", made, err)
+	}
+}
+
+func TestAListWhoseLargestItemIsEmptyEndsTheRun(t *testing.T) {
+	t.Parallel()
+	bench, _ := opened(t, 1000)
+	empty := notes("")
+	empty.Target.ID = "nobody"
+	if _, err := bench.See(context.Background(), []onesource.Asked{empty}); err == nil || !strings.Contains(err.Error(), "no row for its largest item") {
+		t.Errorf("the run ends with %v", err)
+	}
+	empty.Target.Largest = false
+	if _, err := bench.See(context.Background(), []onesource.Asked{empty}); err != nil {
+		t.Errorf("a smaller item without a row: %v", err)
+	}
+}

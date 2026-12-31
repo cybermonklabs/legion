@@ -14,7 +14,8 @@ COPY packages/envoy/ ./
 RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache/go-build \
     mkdir -p /out \
     && CGO_ENABLED=0 go build -trimpath -o /out/loadgen ./loadtest \
-    && CGO_ENABLED=0 go build -trimpath $(scripts/nats-server-stamp.sh) -o /out/fixturebuckets ./internal/testnats/cmd/fixturebuckets
+    && CGO_ENABLED=0 go build -trimpath $(scripts/nats-server-stamp.sh) -o /out/fixturebuckets ./internal/testnats/cmd/fixturebuckets \
+    && CGO_ENABLED=0 go build -trimpath -o /out/dev-oidc-issuer ./cmd/dev-oidc-issuer
 
 FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e7908907dcaecd6a962cde0ac700acee222b6f3 AS loadtest
 LABEL org.opencontainers.image.source=https://github.com/cybermonklabs/legion
@@ -39,11 +40,12 @@ RUN set -eu; \
     groupadd --gid 10001 loadtest; \
     useradd --uid 10001 --gid 10001 --create-home loadtest
 
-COPY --from=build /out/loadgen /out/fixturebuckets /usr/local/bin/
+COPY --from=build /out/loadgen /out/fixturebuckets /out/dev-oidc-issuer /usr/local/bin/
 COPY packages/envoy/loadtest/cluster/*.sh /usr/local/bin/
 COPY packages/envoy/loadtest/cluster/*.sql /usr/local/bin/
 COPY packages/envoy/loadtest/cluster/manifests /usr/local/bin/manifests
 COPY packages/envoy/loadtest/common.sh /usr/local/common.sh
+COPY packages/envoy/loadtest/onesource/*.sh /usr/local/share/onesource/
 
 ARG LEGION_COMMIT=
 LABEL org.opencontainers.image.revision=${LEGION_COMMIT}

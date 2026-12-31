@@ -1,0 +1,225 @@
+package onesource_test
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/loadtest/onesource"
+	"github.com/sjawhar/envoy/loadtest/signin"
+)
+
+func connected(t *testing.T) *pgx.Conn {
+	t.Helper()
+	conn, err := pgx.ConnectConfig(context.Background(), storetest.Open(t).Pool.Config().ConnConfig.Copy())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	return conn
+}
+
+func TestTheItemsOfAListStandAtTheirPlacesByRows(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	const made = `select 'item-' || n as id, '' as who, %s::bigint as rows from generate_series(1, %d) n`
+	for _, c := range []struct {
+		name, ranked string
+		want         []string
+	}{
+		{"many items", fmt.Sprintf(made, "n", 200), []string{"#1 item-200", "#2 item-199", "#20 item-181", "#100 item-101"}},
+		{"few items stand at one place once", fmt.Sprintf(made, "n", 3), []string{"#1 item-3", "#2 item-2"}},
+		{"an item with no row is none", fmt.Sprintf(made, "greatest(0, n - 98)", 100), []string{"#1 item-100"}},
+	} {
+		targets, err := onesource.List{Name: "a list", Ranked: c.ranked}.Pick(context.Background(), conn, nil, onesource.Times{})
+		if err != nil {
+			t.Errorf("%s: %v", c.name, err)
+			continue
+		}
+		var got []string
+		for i, target := range targets {
+			got = append(got, target.Place+" "+target.ID)
+			if target.Largest != (i == 0) {
+				t.Errorf("%s: %s counts as the largest: %v", c.name, target.Place, target.Largest)
+			}
+		}
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %v; want %v", c.name, got, c.want)
+		}
+	}
+	if _, err := (onesource.List{Name: "a list", Ranked: fmt.Sprintf(made, "0", 5)}).Pick(context.Background(), conn, nil, onesource.Times{}); err == nil {
+		t.Error("a list with no row was picked from")
+	}
+}
+
+func TestAListThatOnlyTheServerCanCountIsRankedByItsAnswers(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		rows := map[string]int{"one": 3, "two": 9, "three": 0}[r.URL.Query().Get("of")]
+		_ = json.NewEncoder(w).Encode(map[string]any{"items": make([]int, rows), "total": 1})
+	}))
+	defer server.Close()
+	list := onesource.List{
+		Name: "a list", Counted: true, Rows: "items", Ranked: `select '' as id, unnest(array['one', 'two', 'three']) as who, 0::bigint as rows`,
+		Request: func(t onesource.Target, _ onesource.Times) onesource.Call {
+			return onesource.Call{Method: http.MethodGet, Path: "/?of=" + t.Who, Person: "somebody"}
+		},
+	}
+	targets, err := list.Pick(context.Background(), conn, onesource.NewClient(server.URL, "", &signin.People{}), onesource.Times{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(targets) != 1 || targets[0].Who != "two" {
+		t.Errorf("%d items, the first with the most rows: %v", len(targets), len(targets) > 0 && targets[0].Who == "two")
+	}
+}
+
+func TestTheOpenQuestionsAreRankedByThoseThatWereOpenThen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connected(t)
+	newest := time.Date(2027, 1, 10, 12, 0, 0, 0, time.UTC)
+	mustExec(t, conn, `create temp table asks (project_key text, author jsonb, state text, created_at timestamptz, answer jsonb, resolution jsonb)`)
+	for _, ask := range []struct {
+		project         string
+		created, closed int
+		how             string
+	}{{"OLD", 20, 10, "answer"}, {"OLD", 20, 10, "resolution"}, {"OLD", 1, 0, ""}, {"NEW", 5, 0, ""}, {"NEW", 5, 0, ""}, {"GONE", 40, 30, "answer"}, {"GONE", 40, 30, "answer"}, {"GONE", 40, 30, "answer"}} {
+		closing, state := map[string]any{"answer": nil, "resolution": nil}, "open"
+		if ask.how != "" {
+			closing[ask.how], state = map[string]any{"at": newest.AddDate(0, 0, -ask.closed)}, "closed"
+		}
+		mustExec(t, conn, `insert into pg_temp.asks values ($1, jsonb_build_object('kind', 'session', 'id', $1::text), $2, $3, $4, $5)`, ask.project, state, newest.AddDate(0, 0, -ask.created), closing["answer"], closing["resolution"])
+	}
+	for _, list := range onesource.Lists("somebody") {
+		want := map[bool]string{true: "OLD", false: "NEW"}[strings.HasSuffix(string(list.Name), " 14 days ago")]
+		if !strings.HasPrefix(string(list.Name), "the open questions") || strings.HasSuffix(string(list.Name), " 45 days ago") {
+			continue
+		}
+		targets, err := list.Pick(ctx, conn, nil, onesource.Times{Newest: newest})
+		if err != nil || len(targets) == 0 || targets[0].ID != want {
+			t.Errorf("%s: %d items, %v; want %s to be the largest", list.Name, len(targets), err, want)
+		}
+	}
+}
+
+func TestTheAnswersOfAnAgentAreRankedByWhatWasDeliveredToIt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connected(t)
+	now := time.Now()
+	mustExec(t, conn, `create temp table events (type text, actor jsonb, payload jsonb, created_at timestamptz, published_destinations text[])`)
+	for _, event := range []struct {
+		kind, by, of string
+		ago          time.Duration
+		topics       []string
+	}{
+		{"comment.created", "user", "1", time.Hour, []string{"notifications.agent.more", "notifications.agent.fewer", "notifications.dispatch.issue.X-1.comment.created"}},
+		{"comment.created", "user", "1", time.Hour, []string{"notifications.agent.fewer"}},
+		{"ask.answered", "user", "2", time.Hour, []string{"notifications.agent.more"}},
+		{"ask.answered", "user", "3", 90 * time.Hour, []string{"notifications.agent.old"}},
+		{"ask.answered", "user", "4", 90 * time.Hour, []string{"notifications.agent.old"}},
+		{"ask.answered", "user", "5", 90 * time.Hour, []string{"notifications.agent.old"}},
+		{"comment.created", "session", "6", time.Hour, []string{"notifications.agent.by-agents"}},
+		{"comment.created", "session", "7", time.Hour, []string{"notifications.agent.by-agents"}},
+		{"comment.created", "session", "8", time.Hour, []string{"notifications.agent.by-agents"}},
+	} {
+		mustExec(t, conn, `insert into pg_temp.events values ($1, jsonb_build_object('kind', $2::text), jsonb_build_object('id', $3::text), $4, $5)`, event.kind, event.by, event.of, now.Add(-event.ago), event.topics)
+	}
+	for _, list := range onesource.Lists("somebody") {
+		if list.Name != "an agent's answers" {
+			continue
+		}
+		targets, err := list.Pick(ctx, conn, nil, onesource.Times{Newest: now, Since: now.Add(-72 * time.Hour)})
+		if err != nil || len(targets) == 0 || targets[0].ID != "more" {
+			t.Errorf("%d items, %v; want the session with two delivered items first", len(targets), err)
+		}
+		if slices.ContainsFunc(targets, func(t onesource.Target) bool { return t.ID == "old" || t.ID == "by-agents" }) {
+			t.Error("a session is ranked by what its list leaves out")
+		}
+	}
+}
+
+func TestEachRankingOfTheCheckRunsOnTheTablesThatTheOriginalBuildHas(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	for _, list := range onesource.Lists("somebody") {
+		if list.Name == "the stream of a short answer" {
+			continue
+		}
+		targets, err := list.Pick(context.Background(), conn, nil, onesource.Times{Since: time.Now(), Newest: time.Now()})
+		if err == nil && len(targets) == 1 && targets[0].Place == "0 of 100 seen nowhere else" {
+			continue
+		}
+		if err == nil || !strings.HasPrefix(err.Error(), "no row for") {
+			t.Errorf("%s: %v; want an empty database to give no row", list.Name, err)
+		}
+	}
+}
+
+func TestTheTimesCountBackFromTheNewestAnswer(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	now := time.Date(2027, 1, 10, 12, 0, 0, 0, time.UTC)
+	mustExec(t, conn, `create temp table asks (answer jsonb, created_at timestamptz)`)
+	for _, c := range []struct {
+		name          string
+		answered      time.Time
+		newest, since time.Time
+	}{
+		{"a copy of yesterday", now.Add(-24 * time.Hour), now.Add(-24 * time.Hour), now.Add(-96 * time.Hour)},
+		{"an answer of tomorrow", now.Add(24 * time.Hour), now, now.Add(-72 * time.Hour)},
+		{"a copy of last week", now.Add(-7 * 24 * time.Hour), now.Add(-7 * 24 * time.Hour), now.Add(-5 * 24 * time.Hour)},
+	} {
+		mustExec(t, conn, `truncate pg_temp.asks`)
+		mustExec(t, conn, `insert into pg_temp.asks values (jsonb_build_object('at', $1::timestamptz), $1::timestamptz - interval '9 days'), (null, $1::timestamptz - interval '8 days')`, c.answered)
+		times, err := onesource.ReadTimes(context.Background(), conn, now)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !times.Newest.Equal(c.newest) || !times.Since.Equal(c.since) {
+			t.Errorf("%s: %v and %v; want %v and %v", c.name, times.Newest, times.Since, c.newest, c.since)
+		}
+	}
+}
+
+func TestTheRowsOfAnAnswerAreCounted(t *testing.T) {
+	t.Parallel()
+	list := func(rows string) onesource.List {
+		for _, l := range onesource.Lists("") {
+			if l.Rows == rows {
+				return l
+			}
+		}
+		return onesource.List{}
+	}
+	for _, c := range []struct {
+		rows, body string
+		want       int64
+	}{
+		{"", `[1, 2, 3]`, 3},
+		{"items", `{"items": [1, 2], "total": 7}`, 2},
+		{"rows", `{"rows": []}`, 0},
+		{"frames", "id: 1\nevent: step\ndata: x\n\nevent: step\ndata: event: no\n\n: beat\n\nevent: ended\ndata: x\n\n", 3},
+		{"frames", "event: step\ndata: x\n\nevent: ended\ndata: x\n\n", 2},
+	} {
+		if got, err := list(c.rows).RowsIn([]byte(c.body)); err != nil || got != c.want {
+			t.Errorf("%q in %q: %d, %v; want %d", c.rows, c.body, got, err, c.want)
+		}
+	}
+	for _, body := range []string{`{"other": [1]}`, `{"items": "the-secret"}`, `[1]`, `the-secret`} {
+		if _, err := list("items").RowsIn([]byte(body)); err == nil || strings.Contains(err.Error(), "the-secret") {
+			t.Errorf("%q: %v; want a refusal that quotes no answer", body, err)
+		}
+	}
+}

@@ -1,0 +1,461 @@
+package onesource
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"math/rand/v2"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+)
+
+// Acts does what R5 of the spec lists, in a project of its own: a comment, a question, an answer, a
+// follow, a closed and a reopened issue, and the command bar.
+type Acts struct {
+	Client             *Client
+	Project            string
+	Issue, Moved, Long string
+	LongBytes          int
+	Person, Token      string
+
+	Changed [2]string
+
+	mu   sync.Mutex
+	done []Act
+}
+
+// Act is one request of these.
+type Act struct {
+	Name  Word
+	Began time.Time
+	Took  time.Duration
+	Err   error
+}
+
+const (
+	longestAddress = 512
+	named          = "named"
+)
+
+// OpenActs makes the project with its issues and its document.
+func OpenActs(ctx context.Context, db *pgx.Conn, client *Client, domain string) (*Acts, error) {
+	letters := make([]byte, 6)
+	for i := range letters {
+		letters[i] = byte('A' + rand.IntN(26))
+	}
+	a := &Acts{Client: client, Project: "KEPT" + string(letters), Person: "values-kept-10253@" + domain}
+	for _, person := range []string{a.Person, a.someone(named)} {
+		if _, err := client.Do(ctx, get(person, "/api/v1/whoami")); err != nil {
+			return nil, Fail("a person of the writes", err)
+		}
+	}
+	if _, err := client.Do(ctx, post(a.Person, "/api/v1/projects", map[string]string{"key": a.Project, "name": "INFRA-10253 keeps values"})); err != nil {
+		return nil, Fail("the project for the writes", err)
+	}
+	for _, to := range []*string{&a.Issue, &a.Moved} {
+		answer, err := client.Do(ctx, post(a.Person, "/api/v1/issues", map[string]any{"project": a.Project, "title": plainWords, "spec": plainWords, "force": true}))
+		if err != nil {
+			return nil, Fail("an issue for the writes", err)
+		}
+		if *to = inside(answer.Body, "key"); *to == "" {
+			return nil, Refuse("the answer to a new issue names no key")
+		}
+	}
+	answer, err := client.Do(ctx, post(a.Person, "/api/v1/me/agent-tokens", map[string]any{"name": "values-kept", "scopes": []string{"person"}}))
+	if err != nil {
+		return nil, Fail("the token of an agent that acts for a person", err)
+	}
+	if a.Token = inside(answer.Body, "token"); a.Token == "" {
+		return nil, Refuse("the answer to a new token names no token")
+	}
+	if err := a.long(ctx, db); err != nil {
+		return nil, Fail("the document with a long address", err)
+	}
+	return a, nil
+}
+
+func inside(raw []byte, keys ...string) string {
+	held := object(raw)
+	for _, key := range keys[:len(keys)-1] {
+		held, _ = held[key].(map[string]any)
+	}
+	text, _ := held[keys[len(keys)-1]].(string)
+	return text
+}
+
+func (a *Acts) long(ctx context.Context, db *pgx.Conn) error {
+	name := "a.md"
+	for range 2 {
+		answer, err := a.Client.Do(ctx, post(a.Person, "/api/v1/projects/"+a.Project+"/artifacts", map[string]string{"name": name, "content": plainWords}))
+		if err != nil {
+			return err
+		}
+		a.Long = inside(answer.Body, "artifact", "id")
+		if err := db.QueryRow(ctx, `select octet_length(ref_key) from public.artifacts where id::text = $1`, a.Long).Scan(&a.LongBytes); err != nil {
+			return Fail("its address", err)
+		}
+		name = strings.Repeat("b", max(1, longestAddress-a.LongBytes+1)) + ".md"
+	}
+	if a.LongBytes != longestAddress {
+		return Refuse("its address has another length than wanted")
+	}
+	return nil
+}
+
+func (a *Acts) do(ctx context.Context, name Word, call Call) (Answer, error) {
+	began := time.Now()
+	answer, err := a.Client.Do(ctx, call)
+	took := time.Since(began)
+	if name == doStream && err == nil {
+		took = answer.First
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.done = append(a.done, Act{name, began, took, err})
+	return answer, err
+}
+
+// Done are the requests so far. A stream counts until it opens: it stays open for as long as a model answers.
+func (a *Acts) Done() []Act {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.done
+}
+
+func (a *Acts) made(ctx context.Context, name Word, call Call) (string, error) {
+	answer, err := a.do(ctx, name, call)
+	if err != nil {
+		return "", err
+	}
+	return idIn(answer.Body)
+}
+
+func by(session string, body map[string]any) map[string]any {
+	body["actor"] = map[string]string{"kind": "session", "id": "values-kept-" + session}
+	return body
+}
+
+const (
+	doComment, doReply                Word = "write a comment", "reply to a comment as an agent"
+	doAsk, doRead                     Word = "ask", "read a question"
+	doAnswer, doAnswerFor             Word = "answer as a person", "answer as an agent for a person"
+	doFollow, doUnfollow              Word = "follow", "unfollow"
+	doClose, doReopen                 Word = "close an issue with a question", "reopen it"
+	doShort, doStream, doCancel       Word = "ask for a short answer", "open its stream", "cancel a short answer"
+	doQueue, doQueueNext, doStopQueue Word = "queue a run", "queue a run that continues one", "stop a queued run"
+)
+
+func (a *Acts) words() string {
+	return plainWords + " for [@Named](dispatch://person/" + a.someone(named) + ")"
+}
+
+func (a *Acts) ask(ctx context.Context, on string) (string, error) {
+	return a.made(ctx, doAsk, post("", on, by("asks", map[string]any{
+		"question": a.words(), "options": []map[string]string{{"label": "First"}, {"label": "Second"}},
+	})))
+}
+
+func (a *Acts) answer(ctx context.Context, id string, selected string, agent bool) error {
+	held, err := a.do(ctx, doRead, get(a.Person, onAsk(id)))
+	if err != nil {
+		return err
+	}
+	var now struct {
+		Ask struct {
+			EditedAt any `json:"edited_at"`
+			Answer   *struct {
+				At any `json:"at"`
+			} `json:"answer"`
+		} `json:"ask"`
+	}
+	if err := json.Unmarshal(held.Body, &now); err != nil {
+		return Refuse("a question is no object")
+	}
+	body := map[string]any{"selected": []string{selected}, "text": a.words(), "expected_edited_at": now.Ask.EditedAt}
+	if now.Ask.Answer != nil {
+		body["expected_answer_at"] = now.Ask.Answer.At
+	}
+	call, name := post(a.Person, onAsk(id, "answer"), body), doAnswer
+	if agent {
+		call.Token, call.Body, name = a.Token, by("answers", body), doAnswerFor
+	}
+	_, err = a.do(ctx, name, call)
+	return err
+}
+
+func (a *Acts) follow(ctx context.Context, id, session string, on bool) error {
+	call, name := Call{Method: http.MethodPut, Path: onAsk(id, "followers", url.PathEscape("values-kept-"+session)), Body: by(session, map[string]any{})}, doFollow
+	if !on {
+		call.Method, name = http.MethodDelete, doUnfollow
+	}
+	_, err := a.do(ctx, name, call)
+	return err
+}
+
+func (a *Acts) move(ctx context.Context, name Word, status string) error {
+	_, err := a.do(ctx, name, Call{Method: http.MethodPatch, Path: "/api/v1/issues/" + a.Moved, Person: a.Person, Body: map[string]string{"status": status}})
+	return err
+}
+
+func (a *Acts) someone(who string) string { return who + "-" + a.Person }
+
+func (a *Acts) queue(ctx context.Context, who string, more ...string) (string, error) {
+	body, name := map[string]any{"words": plainWords, "context": map[string]string{"project": a.Project}}, doQueue
+	if len(more) > 0 {
+		body["continues"], name = more[0], doQueueNext
+	}
+	return a.made(ctx, name, post(who, "/api/v2/going-runs", body))
+}
+
+func (a *Acts) short(ctx context.Context, who string) (string, error) {
+	return a.made(ctx, doShort, post(who, "/api/v2/going-requests", map[string]string{"words": plainWords, "project": a.Project}))
+}
+
+func (a *Acts) stream(ctx context.Context, who, id string) error {
+	_, err := a.do(ctx, doStream, get(who, "/api/v2/going-requests/"+id+"/stream"))
+	return err
+}
+
+func (a *Acts) cancel(ctx context.Context, who, id string) error {
+	_, err := a.do(ctx, doCancel, Call{Method: http.MethodPut, Path: "/api/v2/going-requests/" + id + "/cancellation", Person: who, Body: map[string]string{"reason": "stopped"}})
+	return err
+}
+
+// Seeded are the ids of what Seed wrote.
+type Seeded struct {
+	ByAgent, Again string
+	Comment        string
+}
+
+// Seed writes the rows of the check's first step.
+func (a *Acts) Seed(ctx context.Context) (out Seeded, err error) {
+	on := onDocument(a.Long, "asks")
+	if out.Comment, err = a.made(ctx, doComment, post(a.Person, onDocument(a.Long, "comments"), map[string]string{"body": a.words()})); err != nil {
+		return out, err
+	}
+	if out.ByAgent, err = a.ask(ctx, on); err != nil {
+		return out, err
+	}
+	for _, step := range []func() error{
+		func() error { return a.follow(ctx, out.ByAgent, "leaves", true) },
+		func() error { return a.follow(ctx, out.ByAgent, "leaves", false) },
+		func() error { return a.follow(ctx, out.ByAgent, "stays", true) },
+		func() error { return a.answer(ctx, out.ByAgent, "First", true) },
+		func() (err error) { out.Again, err = a.ask(ctx, on); return err },
+		func() error { return a.answer(ctx, out.Again, "First", true) },
+		func() error { return a.answer(ctx, out.Again, "Second", false) },
+		func() (err error) { a.Changed[1], err = a.ask(ctx, onIssue(a.Moved, "asks")); return err },
+		func() (err error) { a.Changed[0], err = a.ask(ctx, onIssue(a.Issue, "asks")); return err },
+	} {
+		if err := step(); err != nil {
+			return out, err
+		}
+	}
+	first, err := a.queue(ctx, a.Person)
+	if err != nil {
+		return out, err
+	}
+	if _, err := a.do(ctx, doStopQueue, stopped(a.Person, first)); err != nil {
+		return out, err
+	}
+	if _, err := a.queue(ctx, a.Person, first); err != nil {
+		return out, err
+	}
+	_, err = a.queue(ctx, a.someone("one"))
+	return out, err
+}
+
+// ShortAnswers asks for n of them and reads each to its end. One is cancelled, and an agent asks for
+// one in the name of the person.
+func (a *Acts) ShortAnswers(ctx context.Context, n int) error {
+	const people = 8
+	failed := make(chan error, people)
+	for p := range people {
+		go func() {
+			failed <- func() error {
+				who := a.someone(fmt.Sprintf("short%d", p))
+				for range (n - 2 + people - 1 - p) / people {
+					id, err := a.short(ctx, who)
+					if err == nil {
+						err = a.stream(ctx, who, id)
+					}
+					if err != nil {
+						return err
+					}
+				}
+				return nil
+			}()
+		}()
+	}
+	var first error
+	for range people {
+		if err := <-failed; err != nil && first == nil {
+			first = err
+		}
+	}
+	if first != nil {
+		return first
+	}
+	who := a.someone("cancels")
+	id, err := a.short(ctx, who)
+	if err == nil {
+		err = a.cancel(ctx, who, id)
+	}
+	if err != nil {
+		return err
+	}
+	call := post("", "/api/v2/going-requests", map[string]string{"words": plainWords, "project": a.Project})
+	call.Token = a.Token
+	if id, err = a.made(ctx, doShort, call); err != nil {
+		return err
+	}
+	read := get("", "/api/v2/going-requests/"+id+"/stream")
+	read.Token = a.Token
+	_, err = a.do(ctx, doStream, read)
+	return err
+}
+
+func (a *Acts) loops() []func(ctx context.Context) error {
+	return []func(ctx context.Context) error{
+		func(ctx context.Context) error {
+			id, err := a.made(ctx, doComment, post(a.Person, onIssue(a.Issue, "comments"), map[string]string{"body": a.words()}))
+			if err != nil {
+				return err
+			}
+			reply := by("replies", map[string]any{"body": a.words(), "reply_to": id})
+			_, err = a.made(ctx, doReply, post("", onIssue(a.Issue, "comments"), reply))
+			return err
+		},
+		func(ctx context.Context) error {
+			id, err := a.ask(ctx, onIssue(a.Issue, "asks"))
+			if err == nil {
+				err = a.answer(ctx, id, "First", false)
+			}
+			if err != nil {
+				return err
+			}
+			return a.answer(ctx, id, "Second", true)
+		},
+		func(ctx context.Context) error {
+			id, err := a.ask(ctx, onDocument(a.Long, "asks"))
+			if err == nil {
+				err = a.answer(ctx, id, "First", true)
+			}
+			if err != nil {
+				return err
+			}
+			return a.answer(ctx, id, "Second", false)
+		},
+		func(ctx context.Context) error {
+			if err := a.follow(ctx, a.Changed[0], "follows", true); err != nil {
+				return err
+			}
+			return a.follow(ctx, a.Changed[0], "follows", false)
+		},
+		func(ctx context.Context) error {
+			who := a.someone("asks")
+			id, err := a.short(ctx, who)
+			if err != nil {
+				return err
+			}
+			return a.stream(ctx, who, id)
+		},
+		func(ctx context.Context) error {
+			who := a.someone("cancels")
+			id, err := a.short(ctx, who)
+			if err != nil {
+				return err
+			}
+			return a.cancel(ctx, who, id)
+		},
+		func(ctx context.Context) error {
+			who := a.someone("queues")
+			id, err := a.queue(ctx, who)
+			if err != nil {
+				return err
+			}
+			_, err = a.do(ctx, doStopQueue, stopped(who, id))
+			return err
+		},
+		func(ctx context.Context) error {
+			if err := a.move(ctx, doClose, "done"); err != nil {
+				return err
+			}
+			return a.move(ctx, doReopen, "todo")
+		},
+	}
+}
+
+const betweenActs = 5 * time.Millisecond
+
+// Beside repeats every act for as long as do takes, and before and after it for a while, which shows
+// how long the acts take by themselves. It gives the moments at which do began and ended.
+func (a *Acts) Beside(ctx context.Context, before, after time.Duration, do func() error) (began, ended time.Time, err error) {
+	over := make(chan struct{})
+	var acting sync.WaitGroup
+	for _, loop := range a.loops() {
+		acting.Go(func() {
+			for {
+				select {
+				case <-over:
+					return
+				case <-ctx.Done():
+					return
+				case <-time.After(betweenActs):
+				}
+				_ = loop(ctx)
+			}
+		})
+	}
+	defer func() { close(over); acting.Wait() }()
+	if err := pause(ctx, before); err != nil {
+		return began, ended, err
+	}
+	began = time.Now()
+	err = do()
+	ended = time.Now()
+	if err == nil {
+		err = pause(ctx, after)
+	}
+	return began, ended, err
+}
+
+// Waited is how the acts of one name went, beside something and without it.
+type Waited struct {
+	Name                    Word
+	Outside, Inside, Failed int
+	LongestOut, LongestIn   time.Duration
+	Why                     error
+}
+
+// WaitedFor sorts the acts by whether they met the time from began to ended.
+func WaitedFor(acts []Act, began, ended time.Time) []Waited {
+	var out []Waited
+	place := map[Word]int{}
+	for _, act := range acts {
+		at, known := place[act.Name]
+		if !known {
+			at = len(out)
+			place[act.Name], out = at, append(out, Waited{Name: act.Name})
+		}
+		one := &out[at]
+		if act.Began.Before(ended) && act.Began.Add(act.Took).After(began) {
+			one.Inside++
+			one.LongestIn = max(one.LongestIn, act.Took)
+		} else {
+			one.Outside++
+			one.LongestOut = max(one.LongestOut, act.Took)
+		}
+		if act.Err != nil {
+			if one.Failed++; one.Why == nil {
+				one.Why = act.Err
+			}
+		}
+	}
+	return out
+}

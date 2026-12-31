@@ -1,0 +1,248 @@
+package onesource_test
+
+import (
+	"bytes"
+	"context"
+	"flag"
+	"io"
+	"maps"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/envoy/loadtest/onesource"
+)
+
+func TestACloneThatIsNoFairPlaceIsRefusedBeforeAServerStarts(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connected(t)
+	var buffers float64
+	logs := map[string]string{}
+	for name := range onesource.SilentLogs {
+		var setting string
+		if err := conn.QueryRow(ctx, `select setting from pg_settings where name = $1`, name).Scan(&setting); err != nil {
+			t.Fatal(err)
+		}
+		logs[name] = setting
+	}
+	if err := conn.QueryRow(ctx, `select setting::float8 from pg_settings where name = 'shared_buffers'`).Scan(&buffers); err != nil {
+		t.Fatal(err)
+	}
+	other := maps.Clone(logs)
+	other["log_error_verbosity"] = "another"
+	const measurable = "track_io_timing|query id"
+	for _, c := range []struct {
+		name     string
+		expected onesource.Expected
+		says     string
+	}{
+		{"another setting of the log", onesource.Expected{Logs: other}, "another log_error_verbosity"},
+		{"another machine", onesource.Expected{Logs: logs, Machine: "large", Given: "small"}, "another machine"},
+		{"a smaller memory", onesource.Expected{Logs: logs, SharedBuffers: buffers/0.9 + 2}, "shared_buffers is below"},
+		{"nine tenths of the memory", onesource.Expected{Logs: logs, Machine: "large", Given: "large", SharedBuffers: buffers / 0.9}, measurable},
+	} {
+		err := c.expected.Ready(ctx, onesource.NewLog(io.Discard, time.Now), conn)
+		if err == nil && c.says == measurable {
+			continue
+		}
+		if err == nil || !regexp.MustCompile(c.says).MatchString(err.Error()) {
+			t.Errorf("%s: %v; want %q", c.name, err, c.says)
+		}
+	}
+}
+
+func TestADatabaseWithAMissingIndexIsNotMeasured(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connected(t)
+	if err := onesource.Whole(ctx, conn); err != nil {
+		t.Fatalf("a database that every migration has seen: %v", err)
+	}
+	mustExec(t, conn, `insert into index_build_declarations (version, schema, table_name, index_name, owed_since) values (1, 'public', 'comments', 'not_there', now())`)
+	if err := onesource.Whole(ctx, conn); err == nil || !strings.Contains(err.Error(), "is not built") {
+		t.Errorf("a declared index that is missing: %v", err)
+	}
+}
+
+func TestTheQueueThatOnlyALaterBuildEmptiesIsCounted(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	for _, c := range []struct{ change, want string }{
+		{`alter table public.meaning_vectors_repeat_queue rename to gone; create table public.meaning_vectors_repeat_queue as select generate_series(1, 7)`, `"rows":7`},
+		{`drop table public.meaning_vectors_repeat_queue`, ""},
+	} {
+		mustExec(t, conn, c.change)
+		var log bytes.Buffer
+		if err := onesource.Untaken(context.Background(), onesource.NewLog(&log, time.Now), conn); err != nil {
+			t.Fatal(err)
+		}
+		if said := log.String(); (said == "") != (c.want == "") || !strings.Contains(said, c.want) {
+			t.Errorf("after %q the log says %q; want %s", c.change, said, c.want)
+		}
+	}
+}
+
+func TestTheStatisticsAreReadAnewForEveryTable(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connected(t)
+	mustExec(t, conn, `create table public.in_parts (id int) partition by range (id)`)
+	mustExec(t, conn, `create table public.in_parts_1 partition of public.in_parts for values from (0) to (9)`)
+	for _, vacuum := range []bool{true, false} {
+		if err := onesource.Freshen(ctx, conn, vacuum); err != nil {
+			t.Errorf("vacuum %v: %v", vacuum, err)
+		}
+	}
+}
+
+func TestATableThatTheVacuumLeavesOutIsNoticed(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	conn := connected(t)
+	var stranger string
+	if err := conn.QueryRow(ctx, `select 'stranger_' || pg_backend_pid() || '_' || floor(extract(epoch from now()))`).Scan(&stranger); err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, conn, `create role `+stranger)
+	mustExec(t, conn, `grant `+stranger+` to current_user with set true`)
+	mustExec(t, conn, `set role `+stranger)
+	defer func() {
+		mustExec(t, conn, `reset role`)
+		mustExec(t, conn, `drop role `+stranger)
+	}()
+	for _, vacuum := range []bool{true, false} {
+		if err := onesource.Freshen(ctx, conn, vacuum); err == nil || !strings.Contains(err.Error(), "left out") {
+			t.Errorf("vacuum %v by a login that owns no table: %v", vacuum, err)
+		}
+	}
+}
+
+func TestAMigrationThatTheBuildDoesNotKnowStopsTheRun(t *testing.T) {
+	t.Parallel()
+	const whole = "versions: schema_migrations records 3 versions: 3 record what this build records of their file, 0 refuse\n"
+	const unknown = "versions: NO FILE version 1767139200: this build has no migration of that version; the database ran one this build does not hold\n"
+	for _, c := range []struct {
+		name, said string
+		allowed    []int64
+		says       string
+	}{
+		{"all known", whole + "versions: ok\n", nil, ""},
+		{"one unknown", whole + unknown, []int64{1767139201}, "version 1767139200"},
+		{"one unknown that may be there", whole + unknown, []int64{1767139200}, ""},
+		{"a changed file", whole + "versions: REFUSED a-planted-word\n", nil, "refuses"},
+		{"one still to come", whole + "versions: pending, applied at the next boot: a-planted-word\n", nil, "still to come"},
+		{"no answer", "versions: connect: a-planted-word\n", nil, "did not read"},
+	} {
+		var log bytes.Buffer
+		err := onesource.Known(onesource.NewLog(&log, time.Now), c.said, c.allowed)
+		if c.says == "" && err != nil || c.says != "" && (err == nil || !strings.Contains(err.Error(), c.says)) || err != nil && strings.Contains(err.Error()+log.String(), "planted") {
+			t.Errorf("%s: %v; want %q", c.name, err, c.says)
+		}
+	}
+}
+
+func TestARecordInAFileOutlivesTheProgram(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	file := onesource.InFile(filepath.Join(t.TempDir(), "record.json"))
+	record, err := file.Read(ctx)
+	if err != nil || record.First != nil {
+		t.Fatalf("no file yet: %+v, %v", record, err)
+	}
+	record.First = &onesource.FirstHalf{Copy: "a-copy", Hours: 2.5}
+	if err := file.Write(ctx, record); err != nil {
+		t.Fatal(err)
+	}
+	if again, err := file.Read(ctx); err != nil || again.First == nil || again.First.Copy != "a-copy" || again.First.Hours != 2.5 {
+		t.Errorf("read again: %+v, %v", again.First, err)
+	}
+	if err := os.WriteFile(string(file), []byte("a-planted-word"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Read(ctx); err == nil || strings.Contains(err.Error(), "planted") {
+		t.Errorf("a broken file: %v", err)
+	}
+}
+
+func TestTheCommandOfTheValuesRefusesInputsThatCannotRun(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	copied := []string{"-database-file", file("copy", "postgres://a-planted-word@127.0.0.1:1/nowhere")}
+	servers := []string{"-server", "older=/a", "-server", "head=/b"}
+	common := []string{"-dir", dir, "-environment-file", file("environment", "DISPATCH_AGENT_TOKEN=a-planted-word")}
+	for _, c := range []struct {
+		name string
+		args []string
+		says string
+	}{
+		{"no directory", slices.Concat(copied, servers), "-dir is required"},
+		{"one server", slices.Concat(copied, common, servers[:2]), "-server is required two times or more"},
+		{"a server two times", slices.Concat(copied, common, servers, servers[:2]), "-server is <build>=<file>"},
+		{"no copy", slices.Concat(common, servers), "-database-file is required"},
+		{"no address in the file", slices.Concat(common, servers, []string{"-database-file", file("none", "a-planted-word")}), "holds no address"},
+		{"two short answers", slices.Concat(copied, common, servers, []string{"-short-answers", "2"}), "-short-answers is 0 or at least 3"},
+		{"a copy that does not answer", slices.Concat(copied, common, servers), "connecting to the"},
+	} {
+		fs := flag.NewFlagSet("values-kept", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		var out bytes.Buffer
+		err := onesource.RunKept(context.Background(), fs, func(fs *flag.FlagSet, args []string) error { return fs.Parse(args) }, nil, c.args, &out)
+		if err == nil || !strings.Contains(err.Error(), c.says) || strings.Contains(err.Error()+out.String(), "planted") {
+			t.Errorf("%s: %v; want %q and no value of a file", c.name, err, c.says)
+		}
+	}
+}
+
+func TestTheListsCommandRefusesInputsThatCannotRun(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	file := func(name, text string) string {
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	clone, environment, token := file("clone", "postgres://a-planted-word@127.0.0.1:1/nowhere"), file("environment", "A=b"), file("token", "a-planted-word")
+	whole := []string{"-clone-file", clone, "-environment-file", environment, "-agent-token-file", token, "-dir", dir, "-record", filepath.Join(dir, "record")}
+	servers := []string{"-server", "original=/a", "-server", "before=/b", "-server", "fill=/c", "-server", "graph=/d"}
+	for _, c := range []struct {
+		name string
+		args []string
+		says string
+	}{
+		{"no directory", nil, "-dir is required"},
+		{"no clone", whole[2:], "-clone-file is required"},
+		{"no record", whole[:8], "-record is required"},
+		{"no server that deletes", append(whole, servers...), "missing for the build deletes"},
+		{"an unknown build", append(whole, "-server", "other=/a"), "-server is <build>=<file>"},
+		{"an unknown step", append(whole, "-step-hours", "h=1"), "-step-hours is"},
+		{"a load without a judge", append(append(whole, servers...), "-skip-deletion", "-load-file", file("load", `{"load": ["a-planted-word"], "window": "w"}`)), "-load-file names no"},
+		{"no address in the file", append(append([]string{"-clone-file", token, "-skip-deletion"}, whole[2:]...), servers...), "holds no address"},
+		{"a cluster without a script", append(whole, "-cluster-file", file("cluster", `{"namespace": "a-planted-word"}`)), "-cluster-file lacks script"},
+		{"a cluster with a word that nobody knows", append(whole, "-cluster-file", file("other", `{"a-planted-word": 1}`)), "the file of -cluster-file"},
+		{"an attendant without a token", []string{"-dir", dir, "-attend", dir, "-environment-file", environment}, "holds no token of the agents"},
+		{"the token of the environment, and a clone that does not answer", append(append(slices.Concat(whole[:2], []string{"-environment-file", file("with", "A=b\nDISPATCH_AGENT_TOKEN=a-planted-word")}, whole[6:]), servers...), "-skip-deletion"), "the first clone: connecting to the clone"},
+		{"a clone that does not answer", append(append(whole, servers...), "-skip-deletion"), "the first clone: connecting to the clone"},
+	} {
+		fs := flag.NewFlagSet("one-source-lists", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		var out bytes.Buffer
+		err := onesource.RunLists(context.Background(), fs, func(fs *flag.FlagSet, args []string) error { return fs.Parse(args) }, onesource.Also{}, c.args, &out)
+		if err == nil || !strings.Contains(err.Error(), c.says) || strings.Contains(err.Error()+out.String(), "planted") {
+			t.Errorf("%s: %v; want %q and no value of a file", c.name, err, c.says)
+		}
+	}
+}
