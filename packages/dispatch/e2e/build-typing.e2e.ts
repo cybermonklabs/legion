@@ -150,10 +150,14 @@ async function owedTo(artifactId: string): Promise<string> {
 async function theServerIsDoneWith(artifactId: string): Promise<void> {
   const started = Date.now();
   let read = "";
+  const settled = /^0\|(\d+)\|\1\|0\|0$/u;
   await expect
     .poll(
       async () => {
         read = await owedTo(artifactId);
+        if (process.env.DISPATCH_TEST_BLOCK_INDEX_WAKE === "1" && !settled.test(read)) {
+          await sql("select pg_notify('dispatch_test_block_index', '')");
+        }
         return read;
       },
       {
@@ -162,7 +166,7 @@ async function theServerIsDoneWith(artifactId: string): Promise<void> {
         timeout: SERVER_DONE_TIMEOUT_MS,
       }
     )
-    .toMatch(/^0\|(\d+)\|\1\|0\|0$/u);
+    .toMatch(settled);
   test.info().annotations.push({
     description: `${((Date.now() - started) / 1000).toFixed(1)} s, at ${read}`,
     type: "the server's wait on the document once the page closed",
