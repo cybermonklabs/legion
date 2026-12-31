@@ -25,7 +25,11 @@ import (
 
 func witnessedTour(t *testing.T) *testserver.RouteTour {
 	t.Helper()
-	tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
+	return witnessed(t, testserver.NewRouteTourServing(t, apptest.RegisterModules))
+}
+
+func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
+	t.Helper()
 	apitest.InstallDependencyWitness(t, tour.Database, apitest.WitnessTrees)
 	return tour
 }
@@ -35,7 +39,9 @@ func witnessedTour(t *testing.T) *testserver.RouteTour {
 //
 //   - contract: each step answers with the expected status. The same response must match the
 //     committed /api/v2 document for that operation and status: required members, declared
-//     members and content type.
+//     members and content type. An access read whose statement answers only yes or no is on the
+//     request's open timer (GateReads.UntimedQuestions), so a new route's gate cannot stay out of the
+//     auth series unseen. TestEachAccessReadOfARequestIsOnItsOpenTimer judges the other access reads.
 //   - unknown-keys: each step sent again with ?zz_undeclared=1 is answered 400 QUERY_KEY_UNKNOWN,
 //     naming the key and every key the route declares, and writes nothing (R4).
 //   - undeclared-members: each write step sent with a body member, or an upload's field, the
@@ -59,7 +65,8 @@ func witnessedTour(t *testing.T) *testserver.RouteTour {
 func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t).Walking(table)
+		gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
+		tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates)).Walking(table)
 		steps := testserver.TourSteps()
 		contract := testserver.NewTourContract(t)
 		visits := apptest.VisitsOf(t, true, core.ApiRouteV2BoundForTest)
@@ -67,8 +74,12 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 			t.Run(step.NameMethod(), func(t *testing.T) {
 				route := tour.StepRoute(t, step)
 				tour, request := step.SetupMethod(t, tour)
+				gates.Taken()
 				response := tour.Send(t, route, request, "")
 				visits.Add(route)
+				for sender, sql := range gates.UntimedQuestions() {
+					t.Errorf("%s asks only whether the caller may see something, on no open timer: time it (core.AuthTimeOf(ctx).Span)\n\t%.300s", sender, sql)
+				}
 				if response.Code != step.Status {
 					t.Fatalf("answered %d %s, want %d", response.Code, response.Body.String(), step.Status)
 				}
