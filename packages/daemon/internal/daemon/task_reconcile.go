@@ -215,14 +215,6 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	if snapshot.Revision < hint.Revision {
 		return fmt.Errorf("workflow of %s is at revision %d, need at least %d", hint.Issue, snapshot.Revision, hint.Revision)
 	}
-	if snapshot.Project == q.work.dispatchProject && snapshot.Open && hint.Kind == "issue.eligibility_changed" && q.work.admission != nil {
-		err := store.TransactAdmission(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return q.work.admission.KeepTaskAdmissionBlockers(ctx, tx, snapshot)
-		})
-		if err != nil {
-			return fmt.Errorf("keep the eligibility answer of %s at revision %d: %w", snapshot.Issue, snapshot.Revision, err)
-		}
-	}
 	if !snapshot.PositionalPlan() {
 		ctx = blockers.WithNativeAdmission(ctx, func(_ context.Context, key string) bool { return key == snapshot.Issue })
 		snapshot.Admission.BlockedBy = nil
