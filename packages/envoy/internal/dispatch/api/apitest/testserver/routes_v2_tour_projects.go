@@ -119,7 +119,7 @@ func projectsTourSteps() []TourStep {
 			Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				key := tour.Project(t)
-				if on := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+key+"/proven-sessions", nil, "alice"); on.Code != http.StatusOK {
+				if on := apitest.DispatchRequest(t, tour.Handler, http.MethodPatch, "/api/v2/projects/"+key, map[string]any{"proven_sessions": true}, "alice"); on.Code != http.StatusOK {
 					t.Fatalf("turn %s's proven-sessions setting on: %d %s", key, on.Code, on.Body.String())
 				}
 				return TourRequest{Path: map[string]string{"key": key}, Body: map[string]any{"proven_sessions": false}, As: alice}
@@ -305,7 +305,7 @@ func projectsTourSteps() []TourStep {
 		{
 			Method: http.MethodDelete, Pattern: "/settings/new-issue", Status: http.StatusNoContent,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				set := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/settings/new-issue",
+				set := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/settings/new-issue",
 					map[string]any{"label": "tour", "session": ""}, "alice")
 				if set.Code != http.StatusOK {
 					t.Fatalf("set new-issue defaults: %d %s", set.Code, set.Body.String())
@@ -336,11 +336,7 @@ func projectsTourSteps() []TourStep {
 func (tour *RouteTour) ArchitectureSource(t *testing.T) (project, repo string) {
 	t.Helper()
 	project, repo = tour.Project(t), tour.ArchitectureRepo(t)
-	saved := apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v1/projects/"+project+"/architecture-sources/"+repo,
-		map[string]any{"branch": "main"}, "alice")
-	if saved.Code != http.StatusOK {
-		t.Fatalf("save the architecture source %s of %s: %d %s", repo, project, saved.Code, saved.Body.String())
-	}
+	PutSource(t, tour.Handler, project, repo, "main")
 	return project, repo
 }
 
