@@ -827,7 +827,8 @@ func (r *WindowReconcile) storeReadinessSubject(ctx context.Context, repo window
 	samePendingMerge := held != nil && o != nil && held.MergeabilityPending && o.MergeabilityPending &&
 		held.Head == o.Head && held.BaseRef == o.BaseRef && held.Base == o.Base && held.NonCandidate == o.NonCandidate
 	pendingCandidate := o != nil && o.MergeabilityPending && !o.NonCandidate
-	landingUnknown := repairing && repair.landing && o != nil && o.Conflict == "UNKNOWN" && (o.BaseRef == repo.trunk || !o.MergeabilityPending)
+	unknownAnswer := o != nil && o.Conflict == "UNKNOWN" && (o.BaseRef == repo.trunk || !o.MergeabilityPending)
+	landingUnknown := unknownAnswer && (repairing && repair.landing || !repairing && fence != nil && fence.LandingUnknown > 0)
 	if fence == nil && (!covered || pendingCandidate || repairing && samePendingMerge || landingUnknown) {
 		fence = &windowReadinessFence{Head: p.Head}
 	}
