@@ -1625,6 +1625,13 @@
 #       status: 0 passed, 3 failed, 4 not judged, 1 no verdict or a pass of which a file did not
 #       reach the Job's log. A signal, as at a Job's deadline, takes the run down with none of them
 #       written there: the README says how long the deadline must be.
+#   cluster.sh trial prepare|shape <that command's arguments>
+#   cluster.sh trial files prepare|shape DIR <that command's arguments>
+#       For the Jobs of the campaign c0a03, which run no other command: makes no instance, and writes
+#       made-up result files to the Job's log as a real copy or run writes its own. The first run
+#       holds its place until the campaign's word yield. files makes them in DIR for the Job
+#       LOADTEST_RUN_NAME and calls no cluster; for prepare, DIR holds the files that --mark-sql and
+#       --guard-sql name.
 #   cluster.sh catalog --namespace NS --image REF@sha256:DIGEST --project P --log-view VIEW --out FILE [--restore-service-account SA]
 #       Cloud SQL's SKU list from the Cloud Billing Catalog API into FILE, read by a Job of its own
 #       (manifests/catalog.yaml): one pod, backoffLimit 0, a deadline of 900 s, the copy's labels
@@ -10776,6 +10783,9 @@ source "$here/failover.sh"
 # shellcheck source=packages/envoy/loadtest/cluster/run-state.sh disable=SC1091
 source "$here/run-state.sh"
 
+# shellcheck source=packages/envoy/loadtest/cluster/trial.sh disable=SC1091
+source "$here/trial.sh"
+
 scratch_delete_exit() {
   local rc=$?
   trap - EXIT
@@ -10809,6 +10819,7 @@ main() {
   CMD=${1:-}
   [ -z "$RUN_NAME" ] || [[ ${#RUN_NAME} -le $RUN_NAME_MAX && $RUN_NAME =~ ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$ ]] ||
     die "LOADTEST_RUN_NAME '$RUN_NAME' is not lower-case letters, digits and '-' of at most $RUN_NAME_MAX characters, beginning and ending with a letter or digit, which every object name of the run takes ahead of its own"
+  trial_alone "$CMD"
   [ $# -eq 0 ] || shift
   if (($# >= 2)) && [ "$CMD" != run-job ] && [ "${*: -2:1}" = --log-run ]; then
     LOADTEST_LOG_RUN=${*: -1}
@@ -10849,6 +10860,7 @@ main() {
     derive) cmd_derive "$@" ;;
     calibrate) cmd_calibrate "$@" ;;
     failover) cmd_failover "$@" ;;
+    trial) cmd_trial "$@" ;;
     _heartbeat) cmd__heartbeat "$@" ;;
     _sampler) cmd__sampler "$@" ;;
     *) usage ;;
