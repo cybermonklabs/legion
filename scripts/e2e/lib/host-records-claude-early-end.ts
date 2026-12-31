@@ -5243,15 +5243,6 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
     await watching;
     await host.capture(`after-${name}`);
     if (toTheSecond !== null) await beside!.capture("after-the-resume");
-    const ofTheSecond =
-      toTheSecond === null
-        ? null
-        : {
-            ...toTheSecond,
-            isOnTheFirstScreen: unspaced(await host.file("output")).includes(toTheSecond.words),
-            isOnTheSecondScreen: unspaced(await beside!.file("output")).includes(toTheSecond.words),
-            most: whatTheAgentHad(scenarios, toTheSecond.words, asked),
-          };
     const of = session === host.id ? host : scenarios.host(join(own, `after-${name}`), true, session, undefined, host.root);
     of.pluginData = host.pluginData;
     let missing: string | null = null;
@@ -5260,6 +5251,26 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
       return "";
     });
     writeFileSync(join(own, `after-${name}-transcript.txt`), transcript);
+    const isSettled = (words: string): boolean => relay.deliveries.filter(({ data }) => String(data).includes(words)).some((copy) => relay.answers(copy).some(({ data }) => data === "done"));
+    let ofTheSecond = null as Json | null;
+    if (toTheSecond !== null) {
+      const { words, readAfterMs } = toTheSecond;
+      let unread: string | null = null;
+      const theirs = await beside!.stored("transcript").catch((error: unknown) => {
+        unread = String(error).slice(0, 200);
+        return "";
+      });
+      writeFileSync(join(own, `after-${name}-transcript-of-the-second.txt`), theirs);
+      ofTheSecond = {
+        words,
+        readAfterMs,
+        unread,
+        rows: { first: transcript === "" ? 0 : matching(transcript, session, words).length, second: theirs === "" ? 0 : matching(theirs, beside!.id, words).length },
+        screens: { first: unspaced(await host.file("output")).includes(words), second: unspaced(await beside!.file("output")).includes(words) },
+        most: whatTheAgentHad(scenarios, words, asked),
+        isDone: isSettled(words),
+      };
+    }
     const events = switches().slice(before).map(({ hook_event_name, source, reason, session_id }) => ({ hook_event_name, source, reason, session_id }));
     const change = {
       name,
@@ -5282,7 +5293,7 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
         readAfterMs: readBy(words)[0] === undefined ? null : readBy(words)[0]!.at - at,
         rows: transcript === "" ? 0 : matching(transcript, session, words).length,
         most: whatTheAgentHad(scenarios, words, asked),
-        isDone: relay.deliveries.filter(({ data }) => String(data).includes(words)).some((copy) => relay.answers(copy).some(({ data }) => data === "done")),
+        isDone: isSettled(words),
       })),
     };
     record(join(dir, "slow-start-hook.jsonl"), { at: Date.now(), before: host.id, ...change });
@@ -5298,9 +5309,12 @@ async function changesWithASlowStartHook(scenarios: Scenarios, dir: string): Pro
       assert(isDone, `${which} shows after ${name} and is never settled: ${said}`);
     }
     if (ofTheSecond !== null) {
-      assert(ofTheSecond.readAfterMs !== null && ofTheSecond.isOnTheSecondScreen, `A message to the second terminal's session never shows there: ${said}`);
-      assert(!ofTheSecond.isOnTheFirstScreen, `A message to the second terminal's session shows in the first one: ${said}`);
-      assert(ofTheSecond.most.itself <= 1 && ofTheSecond.most.quotes <= 1, `The agent has the second terminal's message twice: ${said}`);
+      const { unread, rows, readAfterMs, most, isDone } = ofTheSecond as { unread: string | null; rows: { first: number; second: number }; readAfterMs: number | null; most: Json; isDone: boolean };
+      if (unread !== null) throw new Refusal(`The second terminal's conversation cannot be read: ${said}`);
+      assert(rows.first === 0, `A message to the second terminal's session shows in the first one: ${said}`);
+      assert(readAfterMs !== null && rows.second > 0, `A message to the second terminal's session never shows there: ${said}`);
+      assert((most.itself as number) <= 1 && (most.quotes as number) <= 1, `The agent has the second terminal's message twice: ${said}`);
+      assert(isDone, `The second terminal's message shows and is never settled: ${said}`);
     }
     if (SLOW_SECONDS > 0 && !change.hookEndedAfterMs.some((after) => after > (SLOW_SECONDS - 2) * 1_000)) throw new Refusal(`The hook did not run for long after the change: ${said}`);
     if (name === "a-resume" && beside !== null && !sockets.some(({ listens }) => listens.some((each) => !socketsBefore.includes(each))))
