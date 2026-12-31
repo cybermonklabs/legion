@@ -432,7 +432,7 @@ func TestExactTaskCheckoutSetupFailuresExhaustTheLaunchBudget(t *testing.T) {
 			h.wantState(StateQueued)
 		}
 	}
-	h.wantState(StateFailed)
+	h.wantState(StateExhausted)
 	h.wantCalls("Spawn", limit)
 	if err := h.m.StartTaskProcess(h.ctx, "", nil); err == nil {
 		t.Fatal("task start was accepted after the checkout failure budget was exhausted")

@@ -28,6 +28,14 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 			t.Fatalf("the workflow's retry of %s: %v", token, err)
 		}
 	}
+	storedRow := func(t *testing.T, h *harness, token claim.Token) (state string, exhausted bool) {
+		t.Helper()
+		if err := h.store.Pool().QueryRow(h.ctx, `select state, exhausted_at is not null from claims where token = $1`, string(token)).
+			Scan(&state, &exhausted); err != nil {
+			t.Fatalf("read the row of %s: %v", token, err)
+		}
+		return state, exhausted
+	}
 	exhaustedWithinTheHour := func(t *testing.T) (*harness, *phaseRestarter, claim.Token) {
 		t.Helper()
 		facts := &phaseRestarter{}
@@ -35,6 +43,10 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 		workingIssue(t, h, phase.Implementing)
 		if exhausted := h.stored(token); exhausted.State != supervise.StateExhausted || len(exhausted.LaunchFailureTimes) != 3 {
 			t.Fatalf("the worker is %s counting the failed launches %v, want exhausted at the harness's limit of three", exhausted.State, exhausted.LaunchFailureTimes)
+		}
+		if state, exhausted := storedRow(t, h, token); state != string(supervise.StateFailed) || !exhausted {
+			t.Fatalf("the exhausted worker's row is %q with exhausted_at set %v, want failed, the state a daemon of the previous release reads, with exhausted_at set",
+				state, exhausted)
 		}
 		return h, facts, token
 	}
@@ -48,6 +60,9 @@ func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *
 		if after.State != supervise.StateLaunching || after.Locator == nil || len(after.LaunchFailureTimes) != 0 {
 			t.Fatalf("the retried worker is %s over %+v counting the failed launches %v, want it launching a process with none counted",
 				after.State, after.Locator, after.LaunchFailureTimes)
+		}
+		if state, exhausted := storedRow(t, h, token); state != string(supervise.StateLaunching) || exhausted {
+			t.Fatalf("the retried worker's row is %q with exhausted_at set %v, want launching with exhausted_at cleared", state, exhausted)
 		}
 		m, _ := h.supervisor.Machine(token)
 		if wake := m.View().WakeWaiting; wake != nil && wake.Kind == supervise.WakeLaunchHeld {
