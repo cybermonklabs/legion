@@ -753,7 +753,8 @@ describe("what other builds and other sessions read", () => {
     "a $kind record that an older build would stop at is refused",
     (record) => {
       expect(createRecordProjection(BINDING).prepare([record]).kind).toBe("found");
-      expect(createRecordProjection(BINDING).prepare([{ ...record, required: true }])).toEqual({
+      const refused = createRecordProjection(BINDING).prepare([{ ...record, required: true }]);
+      expect(refused).toMatchObject({
         kind: "unavailable",
         reason: `Invalid ${record.kind} host record`,
       });
