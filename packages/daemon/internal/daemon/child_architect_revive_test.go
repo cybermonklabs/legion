@@ -280,24 +280,24 @@ func logRetryOnMemberReturn(rig *childArchitectRig, stage string) {
 	if err != nil {
 		rig.t.Fatal(err)
 	}
-	err = store.ReadOnly(rig.ctx, rig.pool, "read the historical retry's admission state", func(ctx context.Context, tx pgx.Tx) error {
+	_, err = store.ReadOnly(rig.ctx, rig.pool, "read the historical retry's admission state", func(ctx context.Context, tx pgx.Tx) (struct{}, error) {
 		run, err := rig.records.RoleRun(ctx, tx, owner, *child, claim.RoleArchitect)
 		if err != nil {
-			return err
+			return struct{}{}, err
 		}
 		gates, err := rig.records.GatesOf(ctx, tx, doorRoot)
 		if err != nil {
-			return err
+			return struct{}{}, err
 		}
 		var rootSlot, childSlot bool
 		if err := tx.QueryRow(ctx, `select exists(select 1 from slots where issue = $1),
 			exists(select 1 from slots where issue = $2)`, doorRoot, doorChild).Scan(&rootSlot, &childSlot); err != nil {
-			return err
+			return struct{}{}, err
 		}
 		rig.t.Logf("%s: root=%+v root slot=%t gates=%+v; child=%+v child slot=%t wants architect=%t; claim=%+v queued=%+v acting stop=%d",
 			stage, root, rootSlot, gates, child, childSlot, record.WantsChildArchitect(*child),
 			run.Claim, run.Queued, workflow.ActingStop(run, *root))
-		return nil
+		return struct{}{}, nil
 	})
 	if err != nil {
 		rig.t.Fatal(err)
