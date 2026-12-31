@@ -10,7 +10,6 @@ import (
 	"regexp"
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -107,9 +106,9 @@ func raceAcrossBuilds(t *testing.T, builds *twoBuilds, issue string, first, seco
 		t.Fatalf("hold the issue's owner lock: %v", err)
 	}
 	firstAnswered := first.send()
-	firstPID, _ := queuedBackend(t, builds.database, holder, firstSide.writers, ownerLockStatement, 20*time.Second)
+	firstPID, _ := queuedBackend(t, builds.database, holder, firstSide.writers, ownerLockStatement)
 	secondAnswered := second.send()
-	secondPID, waitingOn := queuedBackend(t, builds.database, holder, secondSide.writers, ownerLockStatement, 20*time.Second, firstPID)
+	secondPID, waitingOn := queuedBackend(t, builds.database, holder, secondSide.writers, ownerLockStatement, firstPID)
 	if secondPID == firstPID {
 		t.Fatalf("both writes queued on backend %d, want different backends", firstPID)
 	}

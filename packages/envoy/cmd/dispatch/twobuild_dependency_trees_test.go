@@ -31,7 +31,6 @@ const (
 	createStagedSetting   = "DISPATCH_TEST_CREATE_STAGED"
 	daemonOrigin          = "http://dispatch.test"
 	headWriterApplication = "dispatch-head-writer"
-	pauseQueueBound       = 20 * time.Second
 )
 
 var (
@@ -176,7 +175,7 @@ func raceGraphWrites(t *testing.T, builds *twoBuilds, firstBuild *dispatchProces
 
 	pause := pauseWritesOf(t, builds.database, firstSide.application, secondSide.application)
 	firstSent := first.sendTo(firstBuild)
-	firstPID, _ := queuedBackend(t, builds.database, pause, firstSide.writers, eventInsertStatement, pauseQueueBound)
+	firstPID, _ := queuedBackend(t, builds.database, pause, firstSide.writers, eventInsertStatement)
 	secondSent := second.sendTo(secondBuild)
 	beside := testwait.Until(t, "the "+secondSide.name+"'s write to wait for a dependency lock of the "+firstSide.name+"'s, or to pass its own", func() (secondWrite, bool) {
 		read := readSecondWrite(t, builds.database, firstPID, secondSide.writers)
@@ -517,14 +516,14 @@ func TestAnAdmissionOfTheBuildBeforeAndADeliveryWriteCommitTogether(t *testing.T
 			admission := crossBuildWrite{previous, http.MethodPatch, path,
 				jsonBody(t, map[string]any{"expected_sequence": sequence, "check_admission": true, "status": "in_progress"})}.
 				sendAs(daemons.signs(t, project, http.MethodPatch, path))
-			admissionPID, _ := queuedBackend(t, builds.database, admissionPause, previousWriters, eventInsertStatement, pauseQueueBound)
+			admissionPID, _ := queuedBackend(t, builds.database, admissionPause, previousWriters, eventInsertStatement)
 
 			headPause := pauseWritesOf(t, builds.database, headWriterApplication)
 			headStored := make(chan error, 1)
 			go func() {
 				headStored <- delivery.UpsertPullRequestHead(context.Background(), writer.Pool, nil, headIntoTheProtectedBase(blocker, open, "open"))
 			}()
-			queuedBackend(t, builds.database, headPause, []string{headWriterApplication}, commitStatement, pauseQueueBound)
+			queuedBackend(t, builds.database, headPause, []string{headWriterApplication}, commitStatement)
 			requireBlockedByAlone(t, builds.database, "the admission", admissionPID, admissionPause)
 			requireBlockedByAlone(t, builds.database, "the delivery write", writerPID, headPause)
 
