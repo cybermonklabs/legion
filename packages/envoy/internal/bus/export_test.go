@@ -79,7 +79,7 @@ const UnreadableSubjectLine = unreadableSubjectLine
 const ListedDeletedMax = listedDeletedMax
 
 func WithUndeclaredReadersRefused() ConnectOption {
-	return clientOption(func(o *connectOpts) { o.storeReplies.undeclared = false })
+	return clientOption(func(o *connectOpts) { o.storeReplies.anyAddress = false })
 }
 
 func WithBeforeRequestFlush(before func()) ConnectOption {

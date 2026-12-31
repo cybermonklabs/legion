@@ -15,8 +15,7 @@ import (
 type storeReplies struct {
 	heard      string
 	prefixOf   func(stream string) (string, error)
-	unnamed    bool
-	undeclared bool
+	anyAddress bool
 }
 
 // WithStoreReplies makes a client's connection take its replies under prefixOf(heard), the reply
@@ -25,7 +24,9 @@ type storeReplies struct {
 // than the reader's carries that delivery over the crossing of that account's prefix alone. The
 // client then refuses, before it makes one, each reader that JetStream sends to (a watch, or a
 // consumer with a deliver subject) whose address is not under prefixOf of the stream it reads. The
-// refusal names the client, the stream, the address and the prefix.
+// refusal names the client, the stream, the address and the prefix. A publish whose subject leaves no
+// room for the prefix takes its answer under nats.go's own root, _INBOX., so the connection's grant has
+// to subscribe that root too.
 //
 // This package knows no account, so the program gives prefixOf (natslayout.SharedReplies,
 // natslayout.ListenerReplies). A client connected with neither this option nor
@@ -41,7 +42,7 @@ func WithStoreReplies(heard string, prefixOf func(stream string) (string, error)
 // WithUnnamedStoreReplies lets a client make readers at an address that names no account: an edge
 // listener's, whose grant subscribes under its own prefix alone (natsgrant.EdgeInboxPrefix).
 func WithUnnamedStoreReplies() ConnectOption {
-	return clientOption(func(o *connectOpts) { o.storeReplies = storeReplies{unnamed: true} })
+	return clientOption(func(o *connectOpts) { o.storeReplies = storeReplies{anyAddress: true} })
 }
 
 // StoreRepliesRefused is the server's refusal of the replies that WithStoreReplies takes. Subject is
@@ -88,7 +89,7 @@ func (c *Client) replyPrefix() string {
 	if c != nil && c.inboxPrefix != "" {
 		return c.inboxPrefix
 	}
-	return strings.TrimSuffix(nats.InboxPrefix, ".")
+	return rootReplies
 }
 
 // NewInbox is a fresh reply address of the client's connection.
@@ -102,14 +103,12 @@ func (c *Client) OwnReply(subject string) bool {
 }
 
 func (c *Client) refusesReader(stream, address string) error {
-	name, replies := "a connection that no client owns", storeReplies{undeclared: testing.Testing()}
+	name, replies := "a connection that no client owns", storeReplies{anyAddress: testing.Testing()}
 	if c != nil {
 		name, replies = c.name, c.storeReplies
 	}
 	switch {
-	case replies.unnamed:
-		return nil
-	case replies.prefixOf == nil && replies.undeclared:
+	case replies.anyAddress:
 		return nil
 	case replies.prefixOf == nil:
 		return fmt.Errorf("bus: %s may not have the messages of %s sent to it: it was connected without WithStoreReplies, so nothing says that its reply address names the account that holds the stream", name, stream)

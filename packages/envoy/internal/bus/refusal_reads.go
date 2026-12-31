@@ -176,7 +176,27 @@ func natsServerMinVersion(version string, major, minor, patch int) bool {
 	return gotMajor >= major && (gotMajor != major || gotMinor >= minor) && (gotMajor != major || gotMinor != minor || gotPatch >= patch)
 }
 
+// refusesMove is refusesReader for an update, which may also keep the address that the consumer has.
+func (r refusalReads) refusesMove(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) error {
+	if cfg == nil || cfg.DeliverSubject == "" {
+		return nil
+	}
+	refused := r.owner.refusesReader(stream, cfg.DeliverSubject)
+	if refused == nil {
+		return nil
+	}
+	info, err := r.ConsumerInfo(stream, cmp.Or(cfg.Name, cfg.Durable), opts...)
+	eventline.APIError("refusalReads.UpdateConsumer", "CONSUMER.INFO", err)
+	if err == nil && info.Config.DeliverSubject == cfg.DeliverSubject {
+		return nil
+	}
+	return errors.Join(refused, err)
+}
+
 func (r refusalReads) UpdateConsumer(stream string, cfg *nats.ConsumerConfig, opts ...nats.JSOpt) (*nats.ConsumerInfo, error) {
+	if err := r.refusesMove(stream, cfg, opts...); err != nil {
+		return nil, err
+	}
 	return refusalCall(r, requestContext(opts), func(r refusalReads) (*nats.ConsumerInfo, error) {
 		if cfg == nil || cmp.Or(cfg.Name, cfg.Durable) == "" {
 			return r.JetStreamContext.UpdateConsumer(stream, cfg, opts...)

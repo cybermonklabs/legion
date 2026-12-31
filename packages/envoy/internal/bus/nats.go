@@ -155,7 +155,7 @@ func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 }
 
 func parseConnectOptions[O ConnectOption](options []O) connectOpts {
-	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real(), storeReplies: storeReplies{undeclared: testing.Testing()}}
+	opts := connectOpts{name: "envoy", replicas: 1, keepInterval: defaultKeepInterval, keepClock: clock.Real(), publishAcknowledgementClock: wallClock{}, environment: os.LookupEnv, streamSubjectsRefresh: streamSubjectsRefresh, startClock: clock.Real(), storeReplies: storeReplies{anyAddress: testing.Testing()}}
 	for _, o := range options {
 		o.apply(&opts)
 	}
@@ -2297,7 +2297,7 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
-	if err := c.lineFits(msg, muxReply); err != nil {
+	if err := c.publishFits(msg, muxReply); err != nil {
 		return StoredAck{}, err
 	}
 	if err := c.fitForward(msg, item, originDropped); err != nil {
@@ -2326,7 +2326,7 @@ func (c *Client) publishJetStream(ctx context.Context, subject string, item cont
 	if err := checkSubject(subject); err != nil {
 		return StoredAck{}, err
 	}
-	if err := c.lineFits(msg, muxReply); err != nil {
+	if err := c.publishFits(msg, muxReply); err != nil {
 		return StoredAck{}, err
 	}
 	ack, err := c.sendStoredWithin(ctx, msg)
@@ -2385,6 +2385,9 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg) (StoredAck, erro
 			ack, err := RequestOnConnection(ctx, c, func(bound context.Context) (*nats.PubAck, error) {
 				if c.Connection() != handleConn {
 					return nil, c.lostOrClosed(errHandleReplaced, true)
+				}
+				if c.answeredAtRoot(out, muxReply) {
+					return publishAnsweredAtRoot(bound, handleConn, out)
 				}
 				return js.PublishMsg(out, nats.RetryAttempts(0), nats.Context(bound))
 			})
@@ -2516,7 +2519,7 @@ func (c *Client) publishStoredRaw(ctx context.Context, subject string, data []by
 		return StoredAck{}, err
 	}
 	msg := &nats.Msg{Subject: subject, Data: data, Header: header}
-	if err := c.lineFits(msg, muxReply); err != nil {
+	if err := c.publishFits(msg, muxReply); err != nil {
 		return StoredAck{}, err
 	}
 	if err := c.checkSend(msg); err != nil {
@@ -2669,7 +2672,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, err
 	}
 	forward := &nats.Msg{Subject: subject, Data: data, Header: forwardHeader(msgID, keep)}
-	if err := c.lineFits(forward, inboxReply); err != nil {
+	if err := c.publishFits(forward, inboxReply); err != nil {
 		return nil, err
 	}
 	if err := c.fitForward(forward, item, keep.OriginDropped); err != nil {
@@ -2683,7 +2686,7 @@ func (c *Client) startStoredForward(ctx context.Context, subject string, item co
 		return nil, err
 	}
 	conn := watch.conn
-	forward.Reply = conn.NewInbox()
+	forward.Reply = c.answerInbox(conn, forward)
 	replies, err := conn.SubscribeSync(forward.Reply)
 	if err != nil {
 		return nil, c.refusedAtSend(subject, err)

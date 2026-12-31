@@ -1,0 +1,14 @@
+# nats-listener-copy-known-by-its-number-alone: a listener takes a new message for the copy of an answered one because a stream made anew gave it the same sequence, so it is acknowledged and never handled.
+# package: ./cmd/listener/
+# must fail: TestACopyThatComesAfterALostAnswerIsAnsweredAndNotHandled/beside-a-new-message-under-its-number
+--- a/packages/envoy/cmd/listener/receive_term.go
++++ b/packages/envoy/cmd/listener/receive_term.go
+@@ -149,7 +149,7 @@
+ 	if err != nil {
+ 		return noteKey{}
+ 	}
+-	return noteKey{sequence: meta.Sequence.Stream, storedAt: meta.Timestamp.UnixNano()}
++	return noteKey{sequence: meta.Sequence.Stream}
+ }
+ 
+ func (t *receiveTerm) stopHandling() {

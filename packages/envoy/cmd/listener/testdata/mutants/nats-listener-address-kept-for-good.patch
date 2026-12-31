@@ -1,0 +1,16 @@
+# nats-listener-address-kept-for-good: a running listener never tries again to move a durable that it had to leave at an address without its store's word.
+# package: ./cmd/listener/
+# must fail: TestADurableKeptAtAnAddressWithoutItsStoresWordMovesWithoutARestart/the-other-subscriber-leaves
+# must fail: TestADurableKeptAtAnAddressWithoutItsStoresWordMovesWithoutARestart/one-message-stays-in-hand
+# must fail: TestADurableKeptAtAnAddressWithoutItsStoresWordMovesWithoutARestart/the-other-subscriber-stays
+--- a/packages/envoy/cmd/listener/receive_rotate.go
++++ b/packages/envoy/cmd/listener/receive_rotate.go
+@@ -108,7 +108,7 @@
+ 	r.mu.Lock()
+ 	kept, due := t.subject, time.Since(t.moveTried) >= r.timing.moveAgain
+ 	r.mu.Unlock()
+-	if !due || r.client.OwnReply(kept) {
++	if !due || kept != "" {
+ 		return nil
+ 	}
+ 	if err := r.moveUnheard(ctx, t); err != nil && ctx.Err() == nil {

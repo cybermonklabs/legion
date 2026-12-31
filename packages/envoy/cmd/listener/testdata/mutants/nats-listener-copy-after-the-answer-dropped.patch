@@ -1,0 +1,17 @@
+# nats-listener-copy-after-the-answer-dropped: a listener drops the copy of a message that it has already answered, so a lost answer leaves the message waiting until the term ends.
+# package: ./cmd/listener/
+# must fail: TestACopyThatComesAfterALostAnswerIsAnsweredAndNotHandled/acknowledged
+# must fail: TestACopyThatComesAfterALostAnswerIsAnsweredAndNotHandled/ended-for-good
+# must fail: TestACopyThatComesAfterALostAnswerIsAnsweredAndNotHandled/while-the-term-hands-back
+# must fail: TestACopyThatComesAfterALostAnswerIsAnsweredAndNotHandled/after-the-term-closed
+--- a/packages/envoy/cmd/listener/receive_term.go
++++ b/packages/envoy/cmd/listener/receive_term.go
+@@ -118,7 +118,7 @@
+ 		return false
+ 	}
+ 	noted, copied := t.moved[noteKeyOf(m)]
+-	if copied && noted.answered {
++	if copied && noted.answered && t.moving {
+ 		var client *bus.Client
+ 		if t.receiver != nil {
+ 			client = t.receiver.client
