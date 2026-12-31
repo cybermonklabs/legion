@@ -244,6 +244,9 @@ func (d *heldDurable) attempt(ctx context.Context) (left time.Duration) {
 		if left = d.takeHold(ctx); d.hold == nil {
 			return left
 		}
+		if d.recorded.subject != "" {
+			return 0
+		}
 	}
 	info, err := d.lookupDurable(ctx)
 	if err == nil && d.boundElsewhere(info) {
