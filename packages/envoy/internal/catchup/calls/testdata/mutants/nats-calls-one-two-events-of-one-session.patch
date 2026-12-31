@@ -1,0 +1,14 @@
+# nats-calls-one-two-events-of-one-session: one session fills the turn for the texts of CI events with calls of its own.
+# package: ./internal/catchup/calls/
+# must fail: TestASessionHasOneCIEventUnderWayBesideItsSearch
+--- a/packages/envoy/internal/catchup/calls/one.go
++++ b/packages/envoy/internal/catchup/calls/one.go
+@@ -46,7 +46,7 @@
+ // session has one such call at a time, beside its search, so that none can fill the turn alone. And where a session
+ // names no copy that counts and its list names no CI events, nothing is read for it.
+ func (c *Calls) ReadOne(ctx context.Context, conn *nats.Conn, caller Caller, asked native.SessionReadOne) (StoredOne, error) {
+-	if _, busy := c.singles.LoadOrStore(caller.Session, struct{}{}); busy {
++	if false {
+ 		return StoredOne{}, &lists.TryAgain{Why: "another CI event is under way for the session", Err: ErrBusy}
+ 	}
+ 	defer c.singles.Delete(caller.Session)

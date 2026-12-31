@@ -1,0 +1,14 @@
+# nats-calls-read-ignores-the-first-name: mail that was first stored for a hidden project comes under its new name.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatBecomesOfEachStoredMessage/own_mail_with_a_first_name_of_a_hidden_project
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -192,7 +192,7 @@
+ 		got.left = LeftForged
+ 		return got, true
+ 	}
+-	text, sight := textFor(viewer, message.Subject, first, message.Data)
++	text, sight := textFor(viewer, message.Subject, message.Subject, message.Data)
+ 	switch sight {
+ 	case seesLater:
+ 		return got, false

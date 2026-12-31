@@ -1,0 +1,15 @@
+# nats-calls-read-brings-the-lanes-of-the-daemon: a page brings what the daemon wrote for itself or for a session.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatTheSubjectOfAMessageDecides/a_status_of_the_daemon
+# must fail: TestWhatTheSubjectOfAMessageDecides/an_instruction_of_the_daemon_to_the_session
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -161,7 +161,7 @@
+ 		return true
+ 	}
+ 	covers := func(pattern string) bool { return contracts.FilterCovers(pattern, subject) }
+-	return !mailrules.ClosedLane(subject) && !covers(rawCI) && !covers(everyCI) && slices.ContainsFunc(r.settings.MayFollow, covers)
++	return !covers(rawCI) && !covers(everyCI) && slices.ContainsFunc(r.settings.MayFollow, covers)
+ }
+ 
+ func forAnother(session, subject string) bool {

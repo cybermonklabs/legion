@@ -1,0 +1,16 @@
+# nats-calls-read-passes-over-a-message-without-a-copy: a message that the session may see and that nobody can copy is gone without a word.
+# package: ./internal/catchup/calls/
+# must fail: TestHowFarAnAnswerReaches/texts_that_nobody_can_read_between_the_numbers_that_the_leader_lacks
+# must fail: TestHowFarAnAnswerReaches/a_text_that_nobody_can_read_behind_the_end_of_a_cut_page
+# must fail: TestAPageNamesAMessageOfWhichNobodyGetsACopy
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -319,7 +319,7 @@
+ 			continue
+ 		}
+ 		answer.LeftOut[message.left]++
+-		if message.left == LeftUnreadable {
++		if message.left == "-" {
+ 			answer.Result.Unreadable = append(answer.Result.Unreadable, native.SessionLogRange{From: message.seq, To: message.seq})
+ 		}
+ 	}

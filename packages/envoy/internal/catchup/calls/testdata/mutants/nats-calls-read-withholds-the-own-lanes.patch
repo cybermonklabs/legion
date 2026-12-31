@@ -1,0 +1,16 @@
+# nats-calls-read-withholds-the-own-lanes: a page leaves out what Dispatch wrote to the session, and its merge states.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatTheSubjectOfAMessageDecides/the_lane_from_Dispatch_to_the_session
+# must fail: TestWhatTheSubjectOfAMessageDecides/the_merge_state_for_the_session
+# must fail: TestAWildcardBringsTheRateReportsAndTheOwnLanes
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -170,7 +170,7 @@
+ 	}
+ 	to := visible.Addressee(subject)
+ 	return to != "" && to != session || to == "" && contracts.UnderPerSessionFormPrefix(subject) ||
+-		strings.HasPrefix(subject, contracts.RoleTopicPrefix) || strings.HasPrefix(subject, envoyLanes) && mailrules.ClosedLane(subject) ||
++		strings.HasPrefix(subject, contracts.RoleTopicPrefix) || mailrules.ClosedLane(subject) ||
+ 		bus.ListenerOwnLaneOf(subject) != ""
+ }
+ 

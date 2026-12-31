@@ -1,0 +1,17 @@
+# nats-calls-read-names-an-unreadable-text-to-everybody: a session hears where a text of a hidden project lies that nobody can read.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatBecomesOfEachStoredMessage/a_text_that_is_no_envelope_of_a_hidden_project
+# must fail: TestWhatBecomesOfEachStoredMessage/a_subject_with_a_space_that_is_not_ASCII_and_a_hidden_project
+# must fail: TestAPageNamesAMessageOfWhichNobodyGetsACopy
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -198,6 +198,9 @@
+ 		return got, false
+ 	case seesNothing:
+ 		got.left = LeftWithheld
++		if _, err := copyFrom(copyform.Message{LogID: logID, Seq: message.Seq, StoredAt: message.StoredAt.UnixNano(), Header: message.Header, Frame: frame}, first, message.Data); err != nil {
++			got.left = LeftUnreadable
++		}
+ 		return got, true
+ 	}
+ 	copied, err := copyFrom(copyform.Message{

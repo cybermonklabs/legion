@@ -1,0 +1,15 @@
+# nats-calls-read-refuses-the-rate-reports: the topic of the rate reports is refused as a lane of Envoy.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatAReadSaysToATopic/the_lane_of_the_rate_reports
+# must fail: TestWhatAReadSaysToATopic/one_topic_of_the_rate_reports
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -134,7 +134,7 @@
+ }
+ 
+ func reasonFor(verdict mailrules.TopicVerdict) string {
+-	if strings.HasPrefix(verdict.Topic, envoyLanes) && mailrules.ClosedLane(verdict.Topic) {
++	if strings.HasPrefix(verdict.Topic, envoyLanes) {
+ 		return native.SessionTopicReasonPrivateLane
+ 	}
+ 	return verdict.Reason

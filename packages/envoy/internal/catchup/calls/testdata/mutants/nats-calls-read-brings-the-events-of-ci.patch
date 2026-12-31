@@ -1,0 +1,14 @@
+# nats-calls-read-brings-the-events-of-ci: a page is full of the events of CI, which come by their number alone.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatTheSubjectOfAMessageDecides/an_event_of_CI
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -161,7 +161,7 @@
+ 		return true
+ 	}
+ 	covers := func(pattern string) bool { return contracts.FilterCovers(pattern, subject) }
+-	return !mailrules.ClosedLane(subject) && !covers(rawCI) && !covers(everyCI) && slices.ContainsFunc(r.settings.MayFollow, covers)
++	return !mailrules.ClosedLane(subject) && !covers(rawCI) && slices.ContainsFunc(r.settings.MayFollow, covers)
+ }
+ 
+ func forAnother(session, subject string) bool {

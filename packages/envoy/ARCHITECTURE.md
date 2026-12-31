@@ -59,6 +59,11 @@ The four share one module, which pins their dependency versions, and one image; 
   `internal/catchup/calls` answers what a session asks, and knows no subject of a call, no login and no metric.
   `internal/catchup` holds those: the logins, the subscriptions, the places and the metrics.
 
+- A page of stored messages is judged message by message, never by the topic that was asked for, so a wildcard brings nothing from the lanes of another session, a role or Envoy.
+  Where a message has another first name, both names count, and a session that this one replaced is another one here.
+  The subject under which the log holds a message is judged first, before its text is read, since texts are the costly part, and then the text, as in a page of mail.
+  A message whose right cannot be read now ends the page before it, and a page that could not move for that is no answer.
+
 - A session's list counts from its place among the messages, so it stands in the log, and `envoy_session_records` holds a copy that every call reads instead.
   A list is written in three steps: into the copy as one that is being written, into the log on the condition of the entry that stands there, and into the copy as the newest.
   Whoever meets an unfinished entry reads the log and goes by the entry's id, since a refused write and one without an answer prove nothing.
@@ -1005,6 +1010,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where something that the caller does not know could change the answer, the answer is `NotNow`, and the caller asks again.
   Of such an answer only the listener shows the text, without the quotes that it cannot judge, and only where it has the whole list of private projects.
   The text of every other answer is ready for the session: `visible.Judge` also takes out of it what a Dispatch event holds for the servers alone.
+  A caller that would read a text only to withhold it asks `visible.JudgeSubject` first: what the subject alone withholds stays withheld whatever the text says, and all else the text decides.
   The listener and its expiry record keep no private-project rule of their own: both read a copy's projects and judge them through `internal/visible`.
   An edge socket takes the scope subject only in the one form the relay writes, judges the copy's scope from it with that function, and strips every case of the header before its host.
 

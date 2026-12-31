@@ -1,0 +1,14 @@
+# nats-calls-one-ended-copy-is-nothing: a copy that has ended is told as if the event had never been owed.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatIsLeftOfACIEvent
+--- a/packages/envoy/internal/catchup/calls/one.go
++++ b/packages/envoy/internal/catchup/calls/one.go
+@@ -131,7 +131,7 @@
+ 	stands, ended, err := copyStands(found, over)
+ 	switch {
+ 	case err != nil || !stands:
+-		return "", ended, err
++		return "", ended && o.asked.Session == "", err
+ 	case entry.Body == nil || entry.Header.LogID != o.asked.LogID || entry.Header.LogSeq != o.asked.LogSeq:
+ 		return "", false, nil
+ 	}

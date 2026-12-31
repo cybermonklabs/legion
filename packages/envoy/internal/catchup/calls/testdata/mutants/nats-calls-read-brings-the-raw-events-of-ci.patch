@@ -1,0 +1,14 @@
+# nats-calls-read-brings-the-raw-events-of-ci: a page brings the raw events of CI, which no session may follow.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatTheSubjectOfAMessageDecides/a_raw_event_of_CI
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -161,7 +161,7 @@
+ 		return true
+ 	}
+ 	covers := func(pattern string) bool { return contracts.FilterCovers(pattern, subject) }
+-	return !mailrules.ClosedLane(subject) && !covers(rawCI) && !covers(everyCI) && slices.ContainsFunc(r.settings.MayFollow, covers)
++	return !mailrules.ClosedLane(subject) && !covers(everyCI) && slices.ContainsFunc(r.settings.MayFollow, covers)
+ }
+ 
+ func forAnother(session, subject string) bool {

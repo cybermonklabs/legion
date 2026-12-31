@@ -1,0 +1,16 @@
+# nats-calls-read-believes-any-source: a message comes whose stated source may not stand on its subject.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatBecomesOfEachStoredMessage/a_source_that_may_not_stand_on_its_subject
+# must fail: TestWhatBecomesOfEachStoredMessage/an_event_of_Dispatch_on_the_subject_of_a_team
+# must fail: TestWhatBecomesOfEachStoredMessage/a_forged_source_whose_text_has_no_form
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -188,7 +188,7 @@
+ 		return got, true
+ 	}
+ 	frame, refusal := copyrules.ReadStoredFrame(message.Subject, message.Data)
+-	if refusal != "" || c.settings.SourceCheck && copyrules.SourceRefusal(frame.Envelope().Source, contracts.PublicForm(first)) != "" {
++	if refusal != "" || c.settings.SourceCheck && copyrules.SourceRefusal(frame.Envelope().Source, contracts.PublicForm(first)) == "-" {
+ 		got.left = LeftForged
+ 		return got, true
+ 	}

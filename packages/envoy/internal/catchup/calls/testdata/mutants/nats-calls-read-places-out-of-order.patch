@@ -1,0 +1,13 @@
+# nats-calls-read-places-out-of-order: the places of the page stand in no order, so that it cannot go out.
+# package: ./internal/catchup/calls/
+# must fail: TestHowFarAnAnswerReaches/texts_that_nobody_can_read_between_the_numbers_that_the_leader_lacks
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -323,6 +323,6 @@
+ 			answer.Result.Unreadable = append(answer.Result.Unreadable, native.SessionLogRange{From: message.seq, To: message.seq})
+ 		}
+ 	}
+-	slices.SortFunc(answer.Result.Unreadable, func(a, b native.SessionLogRange) int { return cmp.Compare(a.From, b.From) })
++	slices.SortFunc(answer.Result.Unreadable, func(a, b native.SessionLogRange) int { return cmp.Compare(b.From, b.From) })
+ 	return answer
+ }

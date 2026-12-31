@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/catchup/mailrules"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
 	"github.com/sjawhar/envoy/internal/catchup/topics"
+	"github.com/sjawhar/envoy/internal/ghrename"
 	"github.com/sjawhar/envoy/internal/visible"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -55,8 +56,13 @@ type Settings struct {
 	Private *topics.Private
 	// MayFollow holds the patterns of what a program may follow.
 	MayFollow []string
-	Found     func(c lists.Case, session string)
-	Walker    *chains.Walker
+	// Renames are the former names of GitHub's repositories, under which references to CI events can still lie.
+	Renames ghrename.Renames
+	// SourceCheck leaves a stored message out whose stated source may not stand on the subject under which it was first
+	// stored.
+	SourceCheck bool
+	Found       func(c lists.Case, session string)
+	Walker      *chains.Walker
 	// Member is the member that each session is judged as, since no sign-in says which one it is. The zero value is a
 	// limited member, and the service leaves it so.
 	Member visible.Member
@@ -77,6 +83,9 @@ const (
 	ReadLater Fate = "read_later"
 )
 
+// ErrBusy means that the session has a call of the same kind under way.
+var ErrBusy = errors.New("calls: the session has a call of the same kind under way")
+
 type Calls struct {
 	settings Settings
 	moves    func(ctx context.Context, store *stores.Store, session string) moveRecord
@@ -84,10 +93,13 @@ type Calls struct {
 	mu     sync.Mutex
 	taken  map[takenEntry]int64
 	hidden map[string]hiddenLate
+
+	searches, singles sync.Map
+	oneTurn           chan struct{}
 }
 
 func New(s Settings) *Calls {
-	return &Calls{settings: s, moves: readMove, taken: map[takenEntry]int64{}, hidden: map[string]hiddenLate{}}
+	return &Calls{settings: s, moves: readMove, taken: map[takenEntry]int64{}, hidden: map[string]hiddenLate{}, oneTurn: make(chan struct{}, 1)}
 }
 
 // Caller is a session whose stated rights fit the subject of its call.

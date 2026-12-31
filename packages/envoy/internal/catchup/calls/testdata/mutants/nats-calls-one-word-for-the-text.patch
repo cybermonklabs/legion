@@ -1,0 +1,14 @@
+# nats-calls-one-word-for-the-text: the session gets the word that an event is too large as if it were the event.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatIsLeftOfACIEvent
+--- a/packages/envoy/internal/catchup/calls/one.go
++++ b/packages/envoy/internal/catchup/calls/one.go
+@@ -249,7 +249,7 @@
+ 	switch {
+ 	case err != nil:
+ 		return nil, native.SessionReadOneStatusEnded, nil
+-	case copied.Kind == native.SessionMailCopyKindTooLarge:
++	case copied.Kind == "-":
+ 		return nil, native.SessionReadOneStatusTooLarge, nil
+ 	}
+ 	return &copied, native.SessionReadOneStatusMessage, nil

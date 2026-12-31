@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "direct.go",
         "projects.go",
+        "subject.go",
         "visible.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/visible",
@@ -22,6 +23,7 @@ go_test(
     size = "small",
     srcs = [
         "event_test.go",
+        "subject_test.go",
         "visible_test.go",
     ],
     data = glob(["testdata/**"]),

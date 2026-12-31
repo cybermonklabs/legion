@@ -1,0 +1,15 @@
+# nats-calls-read-takes-an-odd-subject-for-no-topic: a message under a subject that no follow can name is withheld without a word.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatTheSubjectOfAMessageDecides/a_subject_with_a_space_that_is_not_ASCII
+# must fail: TestAPageNamesAMessageOfWhichNobodyGetsACopy
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -161,7 +161,7 @@
+ 		return true
+ 	}
+ 	covers := func(pattern string) bool { return contracts.FilterCovers(pattern, subject) }
+-	return !mailrules.ClosedLane(subject) && !covers(rawCI) && !covers(everyCI) && slices.ContainsFunc(r.settings.MayFollow, covers)
++	return mailrules.JudgeTopic(subject, mailrules.TopicFacts{}).Reason != "not_a_topic" && !mailrules.ClosedLane(subject) && !covers(rawCI) && !covers(everyCI) && slices.ContainsFunc(r.settings.MayFollow, covers)
+ }
+ 
+ func forAnother(session, subject string) bool {

@@ -1,0 +1,22 @@
+# nats-calls-read-counts-a-refused-message-as-no-envelope: an operator sees a message on a forged topic among those of which nobody gets a copy, and the page names it.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatBecomesOfEachStoredMessage/a_message_of_a_team_with_a_role
+# must fail: TestWhatBecomesOfEachStoredMessage/a_message_of_a_team_whose_text_names_another_topic
+# must fail: TestWhatBecomesOfEachStoredMessage/a_message_of_a_team_with_a_field_that_stands_twice
+# must fail: TestWhatBecomesOfEachStoredMessage/a_text_of_a_team_that_is_no_envelope
+# must fail: TestAPageNamesAMessageOfWhichNobodyGetsACopy
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -188,7 +188,11 @@
+ 		return got, true
+ 	}
+ 	frame, refusal := copyrules.ReadStoredFrame(message.Subject, message.Data)
+-	if refusal != "" || c.settings.SourceCheck && copyrules.SourceRefusal(frame.Envelope().Source, contracts.PublicForm(first)) != "" {
++	if refusal != "" {
++		got.left = LeftUnreadable
++		return got, true
++	}
++	if c.settings.SourceCheck && copyrules.SourceRefusal(frame.Envelope().Source, contracts.PublicForm(first)) != "" {
+ 		got.left = LeftForged
+ 		return got, true
+ 	}

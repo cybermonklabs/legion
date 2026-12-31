@@ -1,0 +1,18 @@
+# nats-calls-read-says-nothing-of-the-own-merge-states: a limited member gets an empty page of its merge states and no word why.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatAReadSaysToATopic/the_own_merge_states_for_a_limited_member
+# must fail: TestAReaderGetsWhatItMaySeeOfATopic
+--- a/packages/envoy/internal/catchup/mailrules/topics.go
++++ b/packages/envoy/internal/catchup/mailrules/topics.go
+@@ -71,7 +71,10 @@
+ 		out.Omit = true
+ 		return out
+ 	}
+-	if !ownMergeState && ClosedLane(topic) {
++	if ownMergeState {
++		return out
++	}
++	if ClosedLane(topic) {
+ 		out.Reason = "private_lane"
+ 		return out
+ 	}

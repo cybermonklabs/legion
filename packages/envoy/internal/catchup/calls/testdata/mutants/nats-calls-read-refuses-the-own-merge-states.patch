@@ -1,0 +1,15 @@
+# nats-calls-read-refuses-the-own-merge-states: the own merge states are refused as a topic, although a page brings them.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatAReadSaysToATopic/the_own_merge_states
+# must fail: TestAReaderGetsWhatItMaySeeOfATopic
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -134,7 +134,7 @@
+ }
+ 
+ func reasonFor(verdict mailrules.TopicVerdict) string {
+-	if strings.HasPrefix(verdict.Topic, envoyLanes) && mailrules.ClosedLane(verdict.Topic) {
++	if mailrules.ClosedLane(verdict.Topic) {
+ 		return native.SessionTopicReasonPrivateLane
+ 	}
+ 	return verdict.Reason

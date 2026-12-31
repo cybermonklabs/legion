@@ -1,0 +1,14 @@
+# nats-calls-one-former-name-is-no-reference: an event that was owed is gone without a word, since the settings lack a former name.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatIsLeftOfACIEvent
+--- a/packages/envoy/internal/catchup/calls/one.go
++++ b/packages/envoy/internal/catchup/calls/one.go
+@@ -206,7 +206,7 @@
+ func (o *oneCall) referenceIn(subject string, data []byte) (cicopy.Reference, bool, error) {
+ 	reference, found := cicopy.ReferenceIn(o.settings.Renames, subject, data)
+ 	if found == cicopy.FormerUnknown {
+-		return cicopy.Reference{}, false, &lists.TryAgain{Why: "the settings do not know the former name of a repository"}
++		return cicopy.Reference{}, false, nil
+ 	}
+ 	return reference, found == cicopy.Good, nil
+ }

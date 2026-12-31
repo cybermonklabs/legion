@@ -1,0 +1,14 @@
+# nats-visible-subject-opens-github: a limited member gets the text of an event of GitHub read for it.
+# package: ./internal/visible/
+# must fail: TestJudgeSubject/an_event_of_GitHub_for_a_limited_member
+--- a/packages/envoy/internal/visible/subject.go
++++ b/packages/envoy/internal/visible/subject.go
+@@ -14,7 +14,7 @@
+ // can name the one that shows it.
+ func JudgeSubject(reader Reader, private PrivateList, subject string) Answer {
+ 	worst := seen
+-	if reader.Member != FullMember && contracts.VisibilityEventFamily(subject) == contracts.GithubEvents {
++	if reader.Member == FullMember && contracts.VisibilityEventFamily(subject) == contracts.GithubEvents {
+ 		worst = reader.seesBeyondRights()
+ 	}
+ 	var named []string

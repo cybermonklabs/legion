@@ -1,0 +1,14 @@
+# nats-calls-one-waits-for-a-copy-that-no-server-has: a session asks again and again for an event whose copy none of the three servers has.
+# package: ./internal/catchup/calls/
+# must fail: TestWhereTheCopyOfACIEventStands/a_copy_that_none_of_the_servers_has
+--- a/packages/envoy/internal/catchup/calls/one.go
++++ b/packages/envoy/internal/catchup/calls/one.go
+@@ -147,7 +147,7 @@
+ 
+ func copyStands(found chains.Found, over bool) (stands, ended bool, err error) {
+ 	switch {
+-	case over || found == chains.Nowhere:
++	case over:
+ 		return false, true, nil
+ 	case found == chains.Here || found == chains.Foreign:
+ 		return found == chains.Here, false, nil

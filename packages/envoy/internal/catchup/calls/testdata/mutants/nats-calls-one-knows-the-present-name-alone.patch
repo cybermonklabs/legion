@@ -1,0 +1,14 @@
+# nats-calls-one-knows-the-present-name-alone: an event from before its repository got its present name is never read.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatIsLeftOfACIEvent
+--- a/packages/envoy/internal/cicopy/cicopy.go
++++ b/packages/envoy/internal/cicopy/cicopy.go
+@@ -49,7 +49,7 @@
+ 	if envelope.Topic != subject {
+ 		return Reference{}, Broken
+ 	}
+-	for _, name := range [...]string{subject, present} {
++	for _, name := range [...]string{present} {
+ 		envelope.Topic = name
+ 		if receipt, is := contracts.DecodeGitHubCICopyReference(name, envelope); is {
+ 			return Reference{GitHubCIReceipt: receipt, EventID: envelope.EventID, Subject: name, Present: present}, Good

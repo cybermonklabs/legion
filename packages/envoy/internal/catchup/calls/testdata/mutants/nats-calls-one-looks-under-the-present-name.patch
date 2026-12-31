@@ -1,0 +1,14 @@
+# nats-calls-one-looks-under-the-present-name: an event from before its repository got its present name is looked for under the present one, where it does not lie.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatIsLeftOfACIEvent
+--- a/packages/envoy/internal/cicopy/cicopy.go
++++ b/packages/envoy/internal/cicopy/cicopy.go
+@@ -52,7 +52,7 @@
+ 	for _, name := range [...]string{subject, present} {
+ 		envelope.Topic = name
+ 		if receipt, is := contracts.DecodeGitHubCICopyReference(name, envelope); is {
+-			return Reference{GitHubCIReceipt: receipt, EventID: envelope.EventID, Subject: name, Present: present}, Good
++			return Reference{GitHubCIReceipt: receipt, EventID: envelope.EventID, Subject: present, Present: present}, Good
+ 		}
+ 	}
+ 	var receipt contracts.GitHubCIReceipt

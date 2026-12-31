@@ -1,0 +1,15 @@
+# nats-calls-read-an-empty-page-of-the-notices: a page of the own notices says that nothing is there, although no page brings one.
+# package: ./internal/catchup/calls/
+# must fail: TestWhatAReadSaysToATopic/the_own_notices
+# must fail: TestAReaderGetsWhatItMaySeeOfATopic
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -134,7 +134,7 @@
+ }
+ 
+ func reasonFor(verdict mailrules.TopicVerdict) string {
+-	if strings.HasPrefix(verdict.Topic, envoyLanes) && mailrules.ClosedLane(verdict.Topic) {
++	if verdict.Topic == envoyLanes {
+ 		return native.SessionTopicReasonPrivateLane
+ 	}
+ 	return verdict.Reason

@@ -1,0 +1,14 @@
+# nats-calls-read-two-searches-of-one-session: one session holds two searches at once.
+# package: ./internal/catchup/calls/
+# must fail: TestAReaderGetsWhatItMaySeeOfATopic
+--- a/packages/envoy/internal/catchup/calls/read.go
++++ b/packages/envoy/internal/catchup/calls/read.go
+@@ -67,7 +67,7 @@
+ // The caller runs the Cleanup once its answer has gone out, also after an error. It is never nil.
+ func (c *Calls) ReadPage(ctx context.Context, conn *nats.Conn, searcher Searcher, caller Caller, request native.SessionReadRequest) (StoredPage, search.Cleanup, error) {
+ 	nothing := func(context.Context) {}
+-	if _, busy := c.searches.LoadOrStore(caller.Session, struct{}{}); busy {
++	if false {
+ 		return StoredPage{}, nothing, &lists.TryAgain{Why: "another search of the session is under way", Err: ErrBusy}
+ 	}
+ 	defer c.searches.Delete(caller.Session)
