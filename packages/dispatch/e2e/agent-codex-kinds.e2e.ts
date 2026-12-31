@@ -19,7 +19,7 @@ import { type FakeSession, setLiveSessions } from "./agents";
 import { disconnectLiveSockets, publishAgentStreamFrame, publishAgentStreamHistory } from "./api";
 import { connect, isLiveSocket, isLiveSocketUrl } from "./live-socket-watch";
 import { frontLiveView } from "./live-views";
-import { settledState, settledValue } from "./settled";
+import { settledValue } from "./settled";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -256,12 +256,12 @@ function rowIds(rows: Locator): Promise<string[]> {
   );
 }
 
-async function openFolds(rows: Locator, what?: string): Promise<void> {
-  const closed = rows.locator('button[aria-expanded="false"]');
+const CLOSED_FOLDS = 'button[aria-expanded="false"]';
+
+async function openFolds(rows: Locator, what: string, initialCount?: number): Promise<void> {
+  const closed = rows.locator(CLOSED_FOLDS);
   let folds =
-    what === undefined
-      ? await closed.count()
-      : await settledValue(`${what}: its closed folds`, () => closed.count());
+    initialCount ?? (await settledValue(`${what}: its closed folds`, () => closed.count()));
   for (let presses = 0; folds > 0 && presses < 100; presses += 1) {
     await closed.first().click();
     folds = await closed.count();
@@ -273,18 +273,54 @@ const softly = expect.configure({ soft: true });
 async function expectRow(view: Locator, expected: Expected, when: string): Promise<void> {
   const label = `${when}: ${expected.label}`;
   const row = view.locator(`[data-message-id="${expected.row.id}"]`);
-  await expect(row, `${label} is drawn`).toHaveCount(1);
-  const own = view.locator(
-    `[data-message-id="${expected.row.id}"][data-testid="${expected.row.kind}"]`
-  );
-  const drawn = await settledState(`${label}: its kind`, [
-    ["its own kind", own],
-    ["another kind", row],
-  ]);
-  await openFolds(row, drawn === "its own kind" ? undefined : label);
-  await expect(row, label).toBeVisible();
-  if (drawn === "its own kind") {
-    await softly.poll(() => readRows(row), { message: label }).toEqual([expected.row]);
+  // A visible match alone can hide a duplicate. Check the whole row locator first.
+  const uniqueRow = row
+    .page()
+    .locator(":root")
+    .filter({ hasNot: row.nth(1) })
+    .locator(row);
+  const visibleRow = uniqueRow.filter({ visible: true });
+  const readBeforeOpen = () => {
+    const visibleRowAndFolds = visibleRow.or(uniqueRow.locator(CLOSED_FOLDS));
+    return visibleRowAndFolds.evaluateAll((elements, id) => {
+      const visible = elements.find((element) => element.getAttribute("data-message-id") === id);
+      if (visible === undefined) return undefined;
+      return { kind: visible.getAttribute("data-testid"), closedFolds: elements.length - 1 };
+    }, expected.row.id);
+  };
+  let beforeOpen = await readBeforeOpen();
+  if (beforeOpen === undefined) {
+    await expect(row, `${label} is drawn`).toHaveCount(1);
+    await expect
+      .poll(
+        async () => {
+          beforeOpen = await readBeforeOpen();
+          return beforeOpen !== undefined;
+        },
+        { intervals: [20, 50, 100, 100, 500], message: `${label}: its row never became visible` }
+      )
+      .toBe(true);
+  }
+  if (beforeOpen === undefined) throw new Error(`${label}: no visible row`);
+  const matchedKind = beforeOpen.kind === expected.row.kind;
+  await openFolds(row, label, matchedKind ? beforeOpen.closedFolds : undefined);
+  let firstRead = matchedKind ? await readRows(visibleRow) : [];
+  if (firstRead.length !== 1) {
+    await expect(row, label).toBeVisible();
+    firstRead = [];
+  }
+  if (matchedKind) {
+    await softly
+      .poll(
+        () => {
+          if (firstRead.length === 0) return readRows(row);
+          const shown = firstRead;
+          firstRead = [];
+          return shown;
+        },
+        { message: label }
+      )
+      .toEqual([expected.row]);
   } else {
     const [shown] = await settledValue(`${label}: the row`, () => readRows(row));
     softly(shown, label).toEqual(expected.row);
