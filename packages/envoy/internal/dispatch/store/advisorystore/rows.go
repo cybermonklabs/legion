@@ -108,7 +108,8 @@ type StatementCapture struct {
 // whose key hashes a value of each entity says in ChanceMeeting that two such keys can meet by
 // chance (TestEveryRowStatesWhatItGuards holds each of these). KeyCapturedAt names the commit at
 // which its keys were captured (testdata/keys_at_base.txt), and StatementCaptures the commit of
-// each mode and scope whose statement joined the row later.
+// each mode and scope whose statement joined the row later, or, for a row with no Statements, of
+// each mode whose SQL took it later, in a transaction.
 //
 // Use the typed take constructors rather than forming parameters from Key. Statements holds the
 // text of each take, unexported, so code outside the registry reads it only from a take
@@ -767,10 +768,11 @@ var (
 	// their own.
 	MeaningVectorsOwner = Row{
 		Name: "meaning-vectors-owner", Key: single(extendedHash("meaning_vectors:")), Modes: Exclusive | Shared | Tried, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill, a batch out of a partition, the comparison after the way back and a batch of the owner repair try it exclusive while they copy, move or compare the owner's vectors, as the marking of repeats does while it marks the owner's copies; the delete of a hidden owner's copies waits for it exclusive.",
-		ChanceMeeting: chance64,
-		ReachedBy:     "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's batches out of a partition and its comparison after the way back do for theirs, its owner repair and repeat pass for their owner, its stale sweep for each owner of a batch and meaning_vectors_set_repeats for each owner whose marks it changes; meaning_vectors_delete_copies, which meaning_vectors_owner_hidden calls at the commit of a write that hides an issue, document, comment, message or ask, takes it exclusive for each owner whose copies it deletes, in key order.",
-		KeyCapturedAt: "297b4489",
+		Guards:            "The copies in meaning_vectors of one owner's embeddings, an issue or the document, comment, message or ask whose windows they are: each writer of embeddings takes it shared before it syncs the owner's copies, and the fill, a batch out of a partition, the comparison after the way back and a batch of the owner repair try it exclusive while they copy, move or compare the owner's vectors, as the marking of repeats does while it marks the owner's copies; the delete of a hidden owner's copies waits for it exclusive.",
+		ChanceMeeting:     chance64,
+		ReachedBy:         "A write of embeddings fires meaning_vectors_sync, which takes it shared for the row's owner, and its delete and clear statement triggers (meaning_vectors_embedding_delete_stmt, meaning_vectors_embedding_clear_stmt), which take it shared once for each owner; meaning_vectors_fill_batch, which the fill calls (FillMeaningVectorsBatch), tries it for each owner of its batch, as store's batches out of a partition and its comparison after the way back do for theirs, its owner repair and repeat pass for their owner, its stale sweep for each owner of a batch and meaning_vectors_set_repeats for each owner whose marks it changes; meaning_vectors_delete_copies, which meaning_vectors_owner_hidden calls at the commit of a write that hides an issue, document, comment, message or ask, takes it exclusive for each owner whose copies it deletes, in key order.",
+		KeyCapturedAt:     "297b4489",
+		StatementCaptures: []StatementCapture{{Exclusive, Transaction, "3925a28f"}},
 	}
 	GitHubSnippetCache = Row{
 		Name: "github-snippet-cache", Key: pair(hashName("dispatch-github-snippet-cache"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,

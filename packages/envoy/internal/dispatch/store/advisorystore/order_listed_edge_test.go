@@ -18,7 +18,7 @@ func TestACycleThroughAListedCyclesExemptEdgeFails(t *testing.T) {
 		took("api/planted.go:40 writeD", []string{SpecTerms.Name}, IssueRank.Name),
 		took("api/planted.go:50 writeE", []string{OwnerIssue.Name}, SpecTerms.Name),
 	}
-	for _, c := range NewGraph(records).Cycles(exemptEdges(listedCycle)) {
+	for _, c := range NewGraph(records).Cycles(listedCycle) {
 		if slices.Contains(c.Classes, SpecTerms.Name) {
 			return
 		}

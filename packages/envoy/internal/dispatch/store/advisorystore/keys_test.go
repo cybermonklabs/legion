@@ -301,7 +301,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &MeaningVectorIndexBuild:
 		return LockMeaningVectorIndexBuild()
 	case &MeaningGraphBuilds:
-		return TakeOf(&MeaningGraphBuilds, Shared, Session)
+		return LockMeaningGraphBuilds()
 	case &MeaningVectorPartition:
 		return TryMeaningVectorPartition()
 	case &TextTreePartition:
@@ -438,16 +438,19 @@ type fixtureRunner interface {
 
 func meaningVectorsOwnerStatement(t *testing.T, mode Mode) string {
 	t.Helper()
-	migration, err := fs.ReadFile(Migrations, "migrations/20261212052520_meaning_vectors.up.sql")
-	must(t, err)
-	function, take, kind, id := "meaning_vectors_sync", `perform (pg_advisory_xact_lock_shared\(.*\));`, "p_kind", "p_id"
-	if mode == Tried {
+	file, function, take, kind, id := "20261212052520_meaning_vectors", "meaning_vectors_sync", `perform (pg_advisory_xact_lock_shared\(.*\));`, "p_kind", "p_id"
+	switch mode {
+	case Tried:
 		function, take, kind, id = "meaning_vectors_fill_batch", `select (pg_try_advisory_xact_lock\(.*\)) as held`, "o.kind", "o.owner"
+	case Exclusive:
+		file, function, take, kind, id = "20261222230001_meaning_vectors_readable_copies", "meaning_vectors_delete_copies", `perform (pg_advisory_xact_lock\(.*\))\n`, "p_kind", "k.key"
 	}
+	migration, err := fs.ReadFile(Migrations, "migrations/"+file+".up.sql")
+	must(t, err)
 	body := regexp.MustCompile(`(?s)create function public\.` + function + `\(.*?\n\$\$;`).Find(migration)
 	found := regexp.MustCompile(take).FindSubmatch(body)
 	if found == nil {
-		t.Fatalf("migration 20261212052520's %s takes no owner key in mode %s", function, modeName(mode))
+		t.Fatalf("migration %s's %s takes no owner key in mode %s", file, function, modeName(mode))
 	}
 	return "select " + strings.NewReplacer(kind, "$1::text", id, "$2::text").Replace(string(found[1]))
 }

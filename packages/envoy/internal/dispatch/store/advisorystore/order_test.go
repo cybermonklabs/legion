@@ -36,7 +36,7 @@ func recordedGraph(t *testing.T) Graph {
 func TestTheLockOrderHasNoCycle(t *testing.T) {
 	t.Parallel()
 	g := recordedGraph(t)
-	for _, c := range g.Cycles(exemptEdges(KnownCycles)) {
+	for _, c := range g.Cycles(KnownCycles) {
 		t.Errorf("the lock order has a cycle that KnownCycles does not hold:\n%s", c)
 	}
 }
@@ -86,7 +86,7 @@ func TestTheOrderGraphNamesAPlantedInversion(t *testing.T) {
 		took("api/planted.go:10 writeA", []string{IssueRank.Name}, SpecTerms.Name),
 		took("api/planted.go:20 writeB", []string{SpecTerms.Name}, IssueRank.Name),
 	})
-	cycles := g.Cycles(exemptEdges(KnownCycles))
+	cycles := g.Cycles(KnownCycles)
 	if len(cycles) != 1 {
 		t.Fatalf("the planted inversion gives %d cycles, want 1: %v", len(cycles), cycles)
 	}
@@ -144,7 +144,7 @@ func TestACreatedTakeIsATakeOfItsRow(t *testing.T) {
 		} {
 			t.Run(created+" "+c.endpoint, func(t *testing.T) {
 				t.Parallel()
-				cycles := NewGraph(c.records).Cycles(exemptEdges(KnownCycles))
+				cycles := NewGraph(c.records).Cycles(KnownCycles)
 				if len(cycles) != 1 {
 					t.Fatalf("a %s take of %s gives %d cycles with an ordinary take of the row, want the one between %v: %v", c.endpoint, created, len(cycles), pair.want, cycles)
 				}
@@ -237,13 +237,13 @@ func TestAnUnlistedCycleFails(t *testing.T) {
 		took("api/planted.go:20 writeB", []string{IssueRank.Name}, OwnerIssue.Name),
 		took("api/planted.go:30 writeC", []string{OwnerIssue.Name}, OwnerProject.Name),
 	}
-	if cycles := NewGraph(listed).Cycles(exemptEdges(listedCycle)); len(cycles) != 0 {
+	if cycles := NewGraph(listed).Cycles(listedCycle); len(cycles) != 0 {
 		t.Fatalf("the listed cycle fails the check: %v", cycles)
 	}
 	unlisted := append(slices.Clone(listed),
 		took("api/planted.go:10 writeA", []string{PersonMarks.Name}, SpecTerms.Name),
 		took("api/planted.go:20 writeB", []string{SpecTerms.Name}, PersonMarks.Name))
-	cycles := NewGraph(unlisted).Cycles(exemptEdges(listedCycle))
+	cycles := NewGraph(unlisted).Cycles(listedCycle)
 	if len(cycles) != 1 || !slices.Equal(cycles[0].Classes, []string{PersonMarks.Name, SpecTerms.Name}) {
 		t.Fatalf("an unlisted cycle beside the listed one gives %v, want the one cycle %s -> %s", cycles, PersonMarks.Name, SpecTerms.Name)
 	}

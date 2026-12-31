@@ -512,6 +512,11 @@ func LockMeaningVectorIndexBuild() Take {
 	return take(&MeaningVectorIndexBuild, Tried, Session, "", MeaningVectorsIndexLockKey)
 }
 
+// LockMeaningGraphBuilds takes the meaning graph builds' key shared for the session.
+func LockMeaningGraphBuilds() Take {
+	return take(&MeaningGraphBuilds, Shared, Session, "", MeaningGraphBuildsKey)
+}
+
 // TryMeaningVectorPartition tries the key of a step that moves a project's vectors into or out of
 // its meaning vector partition, for its transaction.
 func TryMeaningVectorPartition() Take {
