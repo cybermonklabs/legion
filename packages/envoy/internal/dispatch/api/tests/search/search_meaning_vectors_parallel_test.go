@@ -678,8 +678,7 @@ func TestACancelledItemStatementEndsTheSearchUnlessItsOwnShareRanOut(t *testing.
 		{"the search's bound ran out", t.Context(), 10 * time.Second, true},
 		{"the caller left", ended, time.Second, true},
 	} {
-		q := &core.MeaningQueueForTest{}
-		(*core.MeaningQueueChangedForTest(q)) = sync.NewCond(core.MeaningQueueMuForTest(q))
+		q := core.ServerNewMeaningQueueForTest(&core.Server{}, core.SearchParameters{}, nil, nil, time.Now().Add(time.Minute), "test", nil)
 		(*core.MeaningQueueRunningForTest(q)) = 1
 		item := core.NewMeaningItemForTest(core.MeaningItemFieldsForTest{
 			Kind: core.MeaningWalkItemForTest, Arm: core.MeaningVectorIssueArmForTest, Project: "SHARE", Cold: true})
