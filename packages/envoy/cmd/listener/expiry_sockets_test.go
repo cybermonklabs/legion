@@ -3,9 +3,12 @@
 package main
 
 import (
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/metrics"
@@ -67,17 +70,79 @@ func (r *expiryRig) requireHandedOutAgain(t *testing.T, sequence uint64) {
 	}
 }
 
+func (r *expiryRig) watchConsumerAnswers(t *testing.T) (next func() string) {
+	t.Helper()
+	watcher := testnats.Connect(t, r.url)
+	answers, err := watcher.SubscribeSync("$JS.ACK." + bus.Stream + "." + fixedConsumerName(t, r.sessionID) + ".>")
+	if err != nil {
+		t.Fatalf("watch the relay's answers to the consumer: %v", err)
+	}
+	if err := watcher.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("start watching the relay's answers to the consumer: %v", err)
+	}
+	return func() string {
+		t.Helper()
+		answer, err := answers.NextMsgWithContext(testwait.Context(t))
+		if err != nil {
+			t.Fatalf("read the relay's next answer to the consumer: %v", err)
+		}
+		delivery := *answer
+		delivery.Reply = answer.Subject
+		meta, err := delivery.Metadata()
+		if err != nil {
+			t.Fatalf("read the delivery that the answer %q names: %v", answer.Subject, err)
+		}
+		kind, _, _ := strings.Cut(string(answer.Data), " ")
+		return consumerAnswer(kind, meta.Sequence.Stream, meta.NumDelivered)
+	}
+}
+
+func consumerAnswer(kind string, sequence, delivery uint64) string {
+	return fmt.Sprintf("%s to message %d, delivery %d", kind, sequence, delivery)
+}
+
+func (r *expiryRig) requireOnlyTheHostsAnswerCounts(t *testing.T, met *metrics.Registry, host *relaySocketClient, frame relayFrameRead, mail uint64, withheld natsgo.Header) {
+	t.Helper()
+	next := r.watchConsumerAnswers(t)
+	conn := r.harness.client.Conn
+	if err := conn.PublishMsg(&natsgo.Msg{Subject: frame.Reply, Header: withheld, Data: []byte(bus.RelayReplyNak)}); err != nil {
+		t.Fatalf("answer the frame nak, withheld: %v", err)
+	}
+	if err := conn.FlushWithContext(testwait.Context(t)); err != nil {
+		t.Fatalf("flush the withheld nak: %v", err)
+	}
+	host.says(bus.RelayReplyDone, frame)
+	if got, want := next(), consumerAnswer("+ACK", mail, 1); got != want {
+		t.Fatalf("the consumer's first answer is %q, want %q: a socket's withheld nak gives back no message that the host has", got, want)
+	}
+	refused := 0.0
+	if withheld.Get(relayHeaderAnswerReason) != "" {
+		refused = 1
+	}
+	requireCounts(t, met, outcomeCounts{
+		outcomeSeries(outcomeSent): 1, outcomeSeries(outcomeRedelivered): 0, handoverReceiptsMetric: 1, outcomeSeries(outcomeNak): 0,
+		refusalSeries(withheldAnswerUnknown): refused, outcomeSeries(outcomeRefused): refused, outcomeSeries(outcomeDone): 1,
+	})
+	after := r.awaitWordsHeard(t, host)
+	if got, want := next(), consumerAnswer("+ACK", after, 1); got != want {
+		t.Fatalf("the consumer's next answer is %q, want %q: the host's done ends the message, and no second copy of it comes", got, want)
+	}
+}
+
 func TestTheHostsWordOutranksASocketsWithheldAnswer(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name                           string
 		withheldFirst, answered, naked bool
+		withheldNak                    natsgo.Header
 	}{
 		{name: "received, then withheld"},
 		{name: "withheld, then received", withheldFirst: true},
 		{name: "received, then withheld, then done", answered: true},
 		{name: "withheld, then received, then done", withheldFirst: true, answered: true},
 		{name: "received, then withheld, then nak", naked: true},
+		{name: "received, then a withheld nak, then done", withheldNak: withheldHeader(withheldAnswerUnknown)},
+		{name: "received, then a nak with the bare mark, then done", withheldNak: markedHeader()},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -106,6 +171,10 @@ func TestTheHostsWordOutranksASocketsWithheldAnswer(t *testing.T) {
 				withheld()
 			}
 			permitted.says(bus.RelayReplyReceived, frame)
+			if row.withheldNak != nil {
+				rig.requireOnlyTheHostsAnswerCounts(t, met, permitted, frame, mail, row.withheldNak)
+				return
+			}
 			if !row.withheldFirst {
 				withheld()
 			}
