@@ -50,6 +50,7 @@ func TestParseSessionsRawQueryReadsTheQueryClientsSendToday(t *testing.T) {
 		"limit=%31%30":                        {Limit: 10},
 		"dir=a;b&title=t":                     {Title: "t"},
 		"machine=a%3Bb":                       {Machine: "a;b"},
+		"page_token=%ZZ&machine=box-1":        {Machine: "box-1"},
 		"limit=3" + strings.Repeat("&", 9999): {Limit: 3},
 	} {
 		parsed, err := ParseSessionsRawQuery(raw)
@@ -101,6 +102,10 @@ func TestParseSessionsRawQueryRefusesAKeyItCannotRead(t *testing.T) {
 	}
 	for _, refused := range []struct{ raw, key, reason string }{
 		{"title=a;limit=5", "limit", "limit is not one query value: its escape does not decode, or a semicolon joins it to another pair"},
+		{"machine=%ZZ", "machine", "machine is not one query value: its escape does not decode, or a semicolon joins it to another pair"},
+		{"title=a;subagents=false", "subagents", "subagents is not one query value: its escape does not decode, or a semicolon joins it to another pair"},
+		{"title=a;untitled=false", "untitled", "untitled is not one query value: its escape does not decode, or a semicolon joins it to another pair"},
+		{"title=a;exclude_ids=s1", "exclude_ids", "exclude_ids is not one query value: its escape does not decode, or a semicolon joins it to another pair"},
 		{"limit=1" + strings.Repeat("&", 10000), "", "the query holds more than 10000 parameters"},
 	} {
 		_, err := ParseSessionsRawQuery(refused.raw)
