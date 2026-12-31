@@ -1,0 +1,5 @@
+kind: Fixed
+body: During an upgrade, Legion leaves a saved join to its staged Dispatch import so legacy recovery cannot start a second agent. The import uses saved checkpoint evidence to distinguish missing, contradictory and ambiguous join inputs.
+time: 2026-12-30T13:04:44.509256563Z
+custom:
+    Issue: INFRA-10421
