@@ -46,7 +46,7 @@ func (r *endRecorder) SaveTurnEnd(_ context.Context, token claim.Token, ended sh
 
 func (r *endRecorder) TurnEndOf(_ context.Context, session, turn string) (shimwire.LauncherTurnEnd, bool, error) {
 	for _, saved := range slices.Backward(r.ends()) {
-		if saved.ended.Session == session && (turn == "" || saved.ended.End.Turn == turn) {
+		if saved.ended.Session == session && (turn == "" && !saved.ended.End.Compaction || saved.ended.End.Turn == turn) {
 			return saved.ended.End, true, nil
 		}
 	}

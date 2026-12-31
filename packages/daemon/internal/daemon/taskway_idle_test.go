@@ -70,7 +70,7 @@ func newAskedRig(t *testing.T) *taskNoticeRig {
 	return rig
 }
 
-func TestAnIdleAgentWithATaskIsAskedOnceAndThenItsArchitectHearsOnce(t *testing.T) {
+func TestAnIdleAgentWithATaskIsAskedOnceAndItsArchitectHearsAfterEachLaterTurn(t *testing.T) {
 	t.Parallel()
 	rig := newAskedRig(t)
 	rig.beginsTurn("turn-1")
@@ -102,6 +102,9 @@ func TestAnIdleAgentWithATaskIsAskedOnceAndThenItsArchitectHearsOnce(t *testing.
 		if !strings.Contains(reason, "implementer of "+startTaskIssue) || !strings.Contains(reason, "build") || !strings.Contains(reason, startTaskAttempt) {
 			t.Errorf("the notice %s names no agent and no task:\n%s", key, reason)
 		}
+		if !strings.Contains(reason, "at most one question") {
+			t.Errorf("the notice %s does not say what Legion does itself:\n%s", key, reason)
+		}
 	}
 	for _, turn := range []string{"turn-3", "turn-4"} {
 		rig.beginsTurn(turn)
@@ -109,7 +112,7 @@ func TestAnIdleAgentWithATaskIsAskedOnceAndThenItsArchitectHearsOnce(t *testing.
 		rig.endsTurn(turn, nil)
 		rig.passes(time.Hour)
 	}
-	rig.wantHeard(t, "after two more turns", 1, 1)
+	rig.wantHeard(t, "after two more turns", 1, 3)
 }
 
 func reportWith(status string) func(*taskNoticeRig) {
@@ -199,7 +202,7 @@ func TestTheArchitectHearsOfAnIdleAgentAgainAfterItsNextLaunch(t *testing.T) {
 		rig.endsTurn(turn, nil)
 		rig.passes(time.Hour)
 	}
-	rig.wantHeard(t, "in the second launch of the attempt", 1, 2)
+	rig.wantHeard(t, "in the second launch of the attempt", 1, 3)
 }
 
 func TestAPausedProjectAsksForNoReportUntilItGoesOn(t *testing.T) {
@@ -221,15 +224,6 @@ func (r *taskNoticeRig) declares(change func(*report.TaskWait)) {
 	r.board.People.Waits = []dispatch.WorkflowWait{{TaskWait: wait}}
 }
 
-func (r *taskNoticeRig) waitsForAPerson() {
-	link := "dispatch://" + startTaskIssue + "/ask/ask-1"
-	r.board.People = &dispatch.WorkflowPeople{
-		Asks: []dispatch.WorkflowAsk{{ID: "ask-1", Link: link, State: "open", WaitingOn: "human", Revision: 3}},
-		Waits: []dispatch.WorkflowWait{{ID: "wait-1", AskID: "ask-1", AskRevision: 3, Link: link, Current: true,
-			Declared: &dispatch.WorkflowPeopleSource{EventID: 6, Actor: dispatch.Actor{Kind: "session", ID: startTaskSession}}}},
-	}
-}
-
 func TestAWaitOfAnotherLaunchDoesNotKeepAnIdleAgentFromTheQuestion(t *testing.T) {
 	t.Parallel()
 	ended := time.Date(2026, 12, 29, 9, 30, 0, 0, time.UTC)
@@ -238,7 +232,6 @@ func TestAWaitOfAnotherLaunchDoesNotKeepAnIdleAgentFromTheQuestion(t *testing.T)
 		"of another attempt":                func(rig *taskNoticeRig) { rig.declares(func(w *report.TaskWait) { w.Attempt = "attempt-0" }) },
 		"of another launch":                 func(rig *taskNoticeRig) { rig.declares(func(w *report.TaskWait) { w.Launch = 2 }) },
 		"of another session":                func(rig *taskNoticeRig) { rig.declares(func(w *report.TaskWait) { w.Session = "ses-7" }) },
-		"of the architect for a person":     (*taskNoticeRig).waitsForAPerson,
 		"nobody declared one (the control)": func(*taskNoticeRig) {},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -252,18 +245,21 @@ func TestAWaitOfAnotherLaunchDoesNotKeepAnIdleAgentFromTheQuestion(t *testing.T)
 	}
 }
 
-func TestAnArchitectThatWaitsForAPersonIsNotAsked(t *testing.T) {
+func TestAnArchitectThatEndsItsTurnIsNotAskedAndHearsNothing(t *testing.T) {
 	t.Parallel()
 	rig := newAskedRig(t)
 	rig.token = mustClaimToken(t, startTaskIssue, claim.RoleArchitect)
 	rig.newDaemon(rig.notices.launches, givesWork)
-	rig.waitsForAPerson()
-	rig.endsTurn("turn-1", nil)
-	rig.passes(time.Hour)
-	rig.wantHeard(t, "while the person has not answered", 0, 0)
-	rig.board.People.Waits[0].Answered = &dispatch.WorkflowPeopleSource{EventID: 7}
-	rig.passes(10 * time.Minute)
-	rig.wantHeard(t, "after the answer", 1, 0)
+	for _, turn := range []string{"turn-1", "turn-2", "turn-3"} {
+		rig.beginsTurn(turn)
+		rig.pass()
+		rig.endsTurn(turn, nil)
+		rig.passes(time.Hour)
+		rig.wantHeard(t, "an hour after "+turn, 0, 0)
+	}
+	if rig.snapshots != 0 {
+		t.Errorf("Dispatch was asked %d times for the issue of an architect that is not asked, want none", rig.snapshots)
+	}
 }
 
 func TestDispatchIsAskedSeldomAboutAnAgentThatWaits(t *testing.T) {

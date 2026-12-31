@@ -95,6 +95,7 @@ func TestTheSavedEndOfATurnReadsBackByItsNameAndTheNewestWithout(t *testing.T) {
 	}{
 		{"ses-1", shimwire.LauncherTurnEnd{Turn: "turn-1", Number: 1, Reason: "completed", Launch: &launch}},
 		{"ses-1", shimwire.LauncherTurnEnd{Turn: "turn-2", Number: 2, Reason: "stopped"}},
+		{"ses-1", shimwire.LauncherTurnEnd{Turn: "turn-4", Number: 3, Reason: "completed", Compaction: true}},
 		{"ses-2", shimwire.LauncherTurnEnd{Turn: "turn-3", Number: 9, Reason: "completed"}},
 	} {
 		ended := shimwire.LauncherTurnEnded{ID: "send", Generation: 3, Session: saved.session, End: saved.end}
@@ -104,7 +105,8 @@ func TestTheSavedEndOfATurnReadsBackByItsNameAndTheNewestWithout(t *testing.T) {
 	}
 	for _, tc := range []struct{ name, turn, want string }{
 		{"a turn by its name", "turn-1", "turn-1"},
-		{"the newest", "", "turn-2"},
+		{"the newest that is no compaction", "", "turn-2"},
+		{"a compaction by its name", "turn-4", "turn-4"},
 		{"a turn of another session", "turn-3", ""},
 	} {
 		end, found, err := s.TurnEndOf(ctx, "ses-1", tc.turn)

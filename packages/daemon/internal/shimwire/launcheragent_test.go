@@ -92,6 +92,8 @@ func TestTheFramesOfAnAgentRunRoundTripTheirWireLine(t *testing.T) {
 			`"error":{"code":"overloaded","message":"529 Overloaded","retryable":true,"retryAt":"2026-12-29T07:00:00Z"},"nextTry":"2026-12-29T07:00:00Z"}}`,
 			LauncherTurnEnded{ID: "end-3", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-3", Number: 3, Reason: launcherwire.EndReasonFailed, At: at,
 				Error: &LauncherTurnError{Code: "overloaded", Message: "529 Overloaded", Retryable: &retryable, RetryAt: at}, NextTry: at}}},
+		{"the end of a compaction", `{"type":"launcher_turn_ended","id":"end-4","generation":9,"session":"ses_1","end":{"turn":"turn-4","number":4,"reason":"completed","at":"2026-12-29T07:00:00Z","compaction":true}}`,
+			LauncherTurnEnded{ID: "end-4", Generation: 9, Session: "ses_1", End: LauncherTurnEnd{Turn: "turn-4", Number: 4, Reason: launcherwire.EndReasonCompleted, At: at, Compaction: true}}},
 		{"a saved report", `{"type":"launcher_saved_report","id":"rep-1","generation":9,"request":{"kind":"report","unknown":[1.0]}}`,
 			LauncherSavedReport{ID: "rep-1", Generation: 9, Request: json.RawMessage(`{"kind":"report","unknown":[1.0]}`)}},
 		{"a final answer to a saved report", `{"type":"launcher_saved_report_answer","id":"rep-1","status":409,"body":"{\"code\": \"CONFLICT\"}\n"}`,

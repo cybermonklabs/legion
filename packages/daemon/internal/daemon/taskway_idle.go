@@ -111,6 +111,10 @@ func (n *taskwayNotices) askForReport(ctx context.Context, token claim.Token, ro
 }
 
 func (n *taskwayNotices) tellOfNoReport(ctx context.Context, token claim.Token, row store.SavedTaskLaunch, rest agentRest) (settled bool, err error) {
+	slot, _ := token.Slot()
+	if slot == claim.Agent(claim.RoleArchitect) {
+		return true, nil
+	}
 	snapshot, err := n.idle.snapshot(ctx, row.Issue)
 	switch {
 	case dispatch.Missing(err):
@@ -119,7 +123,7 @@ func (n *taskwayNotices) tellOfNoReport(ctx context.Context, token claim.Token, 
 		return false, fmt.Errorf("read whether %s owes the report of attempt %s: %w", token, row.Attempt, err)
 	case !owesReport(snapshot, row):
 		return true, nil
-	case hasOpenWait(snapshot, token, row, n.now()):
+	case hasOpenWait(snapshot, row):
 		return false, nil
 	}
 	first, err := n.idle.ends.AskedForReport(ctx, row.TaskLaunch, rest.end.Turn, func() error {
@@ -140,9 +144,8 @@ func (n *taskwayNotices) tellOfNoReport(ctx context.Context, token claim.Token, 
 	if !held {
 		return true, nil
 	}
-	slot, _ := token.Slot()
-	if err := n.idle.tellArchitect(ctx, issue, fmt.Sprintf("idle/%s/%s/%d", row.Issue, row.Attempt, row.Launch), fmt.Sprintf("The %s of %s is idle, and its task %s "+
-		"(%s, attempt %s, launch %d) has no report and no declared wait. Legion asks for that only once in an attempt, and that was after an earlier turn. "+
+	if err := n.idle.tellArchitect(ctx, issue, fmt.Sprintf("idle/%s/%s/%s", row.Issue, row.Attempt, rest.end.Turn), fmt.Sprintf("The %s of %s is idle, and its task %s "+
+		"(%s, attempt %s, launch %d) has no report and no declared wait. Legion sends an agent at most one question about that in an attempt, and none from now on. "+
 		"Send the agent a message, or start the task again.", slot, issue, row.Task, row.Issue, row.Attempt, row.Launch)); err != nil {
 		return false, fmt.Errorf("save the notice about an idle agent: %w", err)
 	}
@@ -157,15 +160,10 @@ func owesReport(snapshot dispatch.WorkflowSnapshot, row store.SavedTaskLaunch) b
 		})
 }
 
-func hasOpenWait(snapshot dispatch.WorkflowSnapshot, token claim.Token, row store.SavedTaskLaunch, now time.Time) bool {
-	if slices.ContainsFunc(snapshot.TaskWaits(), func(wait report.TaskWait) bool {
+func hasOpenWait(snapshot dispatch.WorkflowSnapshot, row store.SavedTaskLaunch) bool {
+	return slices.ContainsFunc(snapshot.TaskWaits(), func(wait report.TaskWait) bool {
 		return wait.Current && wait.EndedAt == nil && wait.Attempt == row.Attempt && wait.Launch == row.Launch && wait.Session == row.Session
-	}) {
-		return true
-	}
-	slot, _ := token.Slot()
-	return slot == claim.Agent(claim.RoleArchitect) &&
-		slices.ContainsFunc(personWaits(snapshot, now), func(wait personWait) bool { return wait.source == 0 })
+	})
 }
 
 func (n *taskwayNotices) askOnce(ctx context.Context, row store.SavedTaskLaunch) error {

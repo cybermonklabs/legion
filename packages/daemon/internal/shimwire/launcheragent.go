@@ -134,17 +134,19 @@ type LauncherTurnEnded struct {
 // LauncherTurnEnd is a saved end. Number counts the ends of the session from 1. Launch is the one that
 // the agent had, and Saved has the keys of the reports and waits that it saved in the turn. NextTry is
 // when the launcher tries again by itself, which it does only after a failed turn that saved nothing.
+// Compaction says that the turn was a compaction of the conversation, which is no turn of the agent's work.
 type LauncherTurnEnd struct {
-	Turn    string                 `json:"turn"`
-	Number  uint64                 `json:"number"`
-	Reason  launcherwire.EndReason `json:"reason"`
-	At      time.Time              `json:"at"`
-	Launch  *LauncherTaskLaunch    `json:"launch,omitempty"`
-	Saved   []string               `json:"saved,omitempty"`
-	Model   string                 `json:"model,omitempty"`
-	CostUSD float64                `json:"costUsd,omitempty"`
-	Error   *LauncherTurnError     `json:"error,omitempty"`
-	NextTry time.Time              `json:"nextTry,omitzero"`
+	Turn       string                 `json:"turn"`
+	Number     uint64                 `json:"number"`
+	Reason     launcherwire.EndReason `json:"reason"`
+	At         time.Time              `json:"at"`
+	Launch     *LauncherTaskLaunch    `json:"launch,omitempty"`
+	Saved      []string               `json:"saved,omitempty"`
+	Model      string                 `json:"model,omitempty"`
+	CostUSD    float64                `json:"costUsd,omitempty"`
+	Compaction bool                   `json:"compaction,omitempty"`
+	Error      *LauncherTurnError     `json:"error,omitempty"`
+	NextTry    time.Time              `json:"nextTry,omitzero"`
 }
 
 // LauncherTurnError is why a turn failed. Code is empty when the agent program names none.
