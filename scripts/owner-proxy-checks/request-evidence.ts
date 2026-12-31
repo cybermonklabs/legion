@@ -3,6 +3,9 @@ import { time } from "./record-model";
 export type Service = "dispatch" | "github" | "broker";
 
 export const dispatchAnswerRoutes = ["/api/v1/asks/{id}/answer", "/api/v2/asks/{id}/answer"];
+export const githubReviewRoute = "/repos/{repository}/pulls/{number}/reviews";
+const dispatchInboxV2Route = "/api/v2/me/inbox";
+const inboxEntryTypes = ["question", "approval", "decision", "thread"] as const;
 
 export interface EvidenceNames {
   projects: ReadonlySet<string>;
@@ -13,9 +16,22 @@ export interface EvidenceNames {
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const decimal = /^(?:0|[1-9][0-9]{0,19})$/;
 const githubRequestId = /^(?:[0-9a-f]{1,16}:){3,5}[0-9a-f]{1,16}$/i;
+const dispatchIssueKey = /^[A-Z][A-Z0-9]{1,9}-[0-9]+$/;
+const dispatchIdempotencyKey = /^[A-Za-z0-9._:-]{1,128}$/;
 
 export function judgeSessionId(value: unknown) {
   return typeof value === "string" && uuid.test(value) ? value : null;
+}
+
+export function canonicalReviewId(value: unknown) {
+  return typeof value === "string" && decimal.test(value) ? value : undefined;
+}
+
+export function idempotencyKey(value: string | null) {
+  if (value === null) return;
+  const wire = value.trim();
+  const logical = wire.startsWith('"') && wire.endsWith('"') ? wire.slice(1, -1) : wire;
+  if (dispatchIdempotencyKey.test(logical)) return logical;
 }
 const eventTypes = new Set([
   "ask.opened",
@@ -43,12 +59,17 @@ function kind(value: unknown) {
   return "unknown";
 }
 
+function inboxEntryType(value: unknown) {
+  return inboxEntryTypes.find((type) => type === value) ?? "unknown";
+}
+
 interface Route {
   path: string;
   item?: string;
   revision?: string;
   repository?: string;
   queryProjection?: "dispatch-filters";
+  dispatchNoticeCreate?: true;
 }
 
 const dispatchCredentialEndpoints = new Set([
@@ -157,10 +178,29 @@ function dispatchCredentialRoute(path: string): Route | undefined {
   }
 }
 
-export function routeFor(service: Service, path: string, names: EvidenceNames): Route {
+export function routeFor(
+  service: Service,
+  path: string,
+  names: EvidenceNames,
+  method: string
+): Route {
   if (service === "dispatch") {
     const credential = dispatchCredentialRoute(path);
     if (credential) return credential;
+    const normalized = pathLiterals(path);
+    if (normalized === dispatchInboxV2Route)
+      return { path: dispatchInboxV2Route, queryProjection: "dispatch-filters" };
+    const issueNotice =
+      method === "POST" &&
+      /^\/api\/(v[12])\/issues\/([^/]+)\/(comments|artifacts)$/.exec(normalized);
+    if (issueNotice) {
+      const [, version, key, endpoint] = issueNotice;
+      return {
+        path: `/api/${version}/issues/{key}/${endpoint}`,
+        item: key && dispatchIssueKey.test(key) ? key : undefined,
+        dispatchNoticeCreate: true,
+      };
+    }
     if (
       [
         "/auth/whoami",
@@ -249,6 +289,7 @@ export function routeFor(service: Service, path: string, names: EvidenceNames): 
 export function queryFor(url: URL, names: EvidenceNames, route: Route) {
   if (route.queryProjection !== "dispatch-filters")
     return { params: {}, redactedQueryCount: url.searchParams.size };
+  const inboxV2 = route.path === dispatchInboxV2Route;
   const query: Record<string, string[]> = {};
   let redacted = 0;
   for (const [key, value] of url.searchParams) {
@@ -257,11 +298,26 @@ export function queryFor(url: URL, names: EvidenceNames, route: Route) {
       case "kind":
         safe = kind(value);
         break;
+      case "type":
+        if (inboxV2) safe = inboxEntryType(value);
+        break;
       case "assignee":
         safe = value === "me" || value === "unassigned" ? value : "other";
         break;
       case "waiting_on":
-        safe = ["human", "agent"].includes(value) ? value : "other";
+        safe = (inboxV2 ? ["me", "anyone"] : ["human", "agent"]).includes(value) ? value : "other";
+        break;
+      case "state":
+        if (inboxV2) safe = ["inbox", "unread"].includes(value) ? value : "other";
+        break;
+      case "shape":
+        if (inboxV2) safe = ["list", "counts"].includes(value) ? value : "other";
+        break;
+      case "issue":
+        if (inboxV2) safe = dispatchIssueKey.test(value) ? value : "other";
+        break;
+      case "artifact":
+        if (inboxV2) safe = uuid.test(value) ? value : "other";
         break;
       case "view":
         safe = ["ids", "keys", "full"].includes(value) ? value : "other";
@@ -329,6 +385,7 @@ export function recordsBody(service: Service, path: string, status: number) {
   if (service === "dispatch")
     return [
       "/api/v1/inbox",
+      dispatchInboxV2Route,
       "/api/v1/events/log",
       "/api/v2/events",
       "/api/v2/events/{id}",
@@ -343,6 +400,34 @@ export function recordsBody(service: Service, path: string, status: number) {
     path.endsWith("/reviews") ||
     path.endsWith("/requested_reviewers")
   );
+}
+
+function safeCount(value: unknown) {
+  if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) return value;
+}
+
+function inboxV2Reply(root: Record<string, unknown> | undefined) {
+  if (!Array.isArray(root?.items)) return { schema: "unexpected" };
+  const counts = object(root?.counts);
+  const byType = object(counts?.by_type);
+  const projectedCounts = counts && {
+    asks_waiting: safeCount(counts.asks_waiting),
+    threads_unread: safeCount(counts.threads_unread),
+    needs_you: safeCount(counts.needs_you),
+    by_type:
+      byType && Object.fromEntries(inboxEntryTypes.map((type) => [type, safeCount(byType[type])])),
+  };
+  if (root.items.length === 0 && root.total === undefined && projectedCounts)
+    return { schema: "inbox-counts", counts: projectedCounts };
+  const kinds = { question: 0, approval: 0, decision: 0, thread: 0, unknown: 0 };
+  for (const item of root.items) kinds[inboxEntryType(object(item)?.type)]++;
+  return {
+    schema: "inbox",
+    count: root.items.length,
+    kinds,
+    total: safeCount(root.total),
+    counts: projectedCounts,
+  };
 }
 
 export function projectReply(service: Service, path: string, value: unknown, names: EvidenceNames) {
@@ -363,6 +448,7 @@ export function projectReply(service: Service, path: string, value: unknown, nam
     }
     return { schema: "unexpected" };
   }
+  if (service === "dispatch" && path === dispatchInboxV2Route) return inboxV2Reply(root);
   if (service === "dispatch" && path === "/api/v1/inbox" && root?.status === "none_waiting")
     return { schema: "inbox", count: 0, status: "none_waiting" };
   if (service === "dispatch" && path === "/api/v1/inbox" && items) {
@@ -411,8 +497,10 @@ export function projectReply(service: Service, path: string, value: unknown, nam
       return { schema: "runs", count: root.workflow_runs.length };
     if (Array.isArray(root?.users) && Array.isArray(root.teams))
       return { schema: "reviewers", users: root.users.length, teams: root.teams.length };
-    if (path.endsWith("/reviews") && root && id(root.id))
-      return { schema: "review", id: id(root.id) };
+    if (path === githubReviewRoute) {
+      const reviewId = canonicalReviewId(id(root?.id));
+      if (reviewId) return { schema: "review", id: reviewId };
+    }
   }
   return { schema: "unexpected" };
 }

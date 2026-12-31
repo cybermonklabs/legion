@@ -1,4 +1,4 @@
-import { judgeSessionId } from "./request-evidence";
+import { canonicalReviewId, githubReviewRoute, judgeSessionId } from "./request-evidence";
 
 const writeMethods = ["POST", "PUT", "PATCH", "DELETE"];
 
@@ -11,6 +11,10 @@ function rowOf(value: unknown): Row {
   return value as Row;
 }
 
+function isGithubReview(row: Row) {
+  return row.service === "github" && row.route === githubReviewRoute;
+}
+
 function location(row: Row) {
   return JSON.stringify([
     row.service,
@@ -18,6 +22,7 @@ function location(row: Row) {
     row.route,
     row.item,
     row.revision ?? null,
+    isGithubReview(row) ? canonicalReviewId(row.review_id) : null,
   ]);
 }
 
@@ -47,6 +52,18 @@ async function main(): Promise<number> {
         "Each act needs its source, route, item, credential identifier and judging session"
       );
     }
+    if (
+      isGithubReview(act) &&
+      (!canonicalReviewId(act.review_id) ||
+        typeof act.repository !== "string" ||
+        !act.repository ||
+        typeof act.session !== "string" ||
+        !act.session)
+    ) {
+      throw new Error(
+        "Each GitHub review needs its repository, native review ID and writing session"
+      );
+    }
     const key = location(act);
     if (expected.has(key)) throw new Error("Expected acts contain a duplicate source location");
     expected.set(key, act);
@@ -62,7 +79,8 @@ async function main(): Promise<number> {
       row.status < 200 ||
       row.status >= 300 ||
       typeof row.method !== "string" ||
-      !writeMethods.includes(row.method)
+      !writeMethods.includes(row.method) ||
+      (isGithubReview(row) && row.method !== "POST")
     )
       continue;
     const key = location(row);
@@ -80,9 +98,11 @@ async function main(): Promise<number> {
         ? "response_count"
         : response.credential !== act.credential
           ? "credential"
-          : response.judge_session !== act.judge_session
-            ? "judge_session"
-            : null;
+          : isGithubReview(act) && response.session !== act.session
+            ? "session"
+            : response.judge_session !== act.judge_session
+              ? "judge_session"
+              : null;
     if (reason) failures.push({ item: act.item, reason, responses: matches.length });
   }
   console.log(JSON.stringify({ checked: expected.size, mismatches: failures.length, failures }));

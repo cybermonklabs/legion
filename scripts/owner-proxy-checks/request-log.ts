@@ -2,6 +2,8 @@ import { appendFileSync, closeSync, constants, fstatSync, openSync } from "node:
 import { loadRequestConfig, type RequestConfig, services, startupMessage } from "./request-config";
 import {
   dispatchAnswerRoutes,
+  githubReviewRoute,
+  idempotencyKey,
   judgeSessionId,
   projectReply,
   queryFor,
@@ -18,7 +20,7 @@ const brokerTransportHeader = "x-request-log-approval-transport";
 const approvalPlaceholder = /^DPoP agent-secrets-placeholder-approve-\S+$/i;
 const brokerPlaceholderPrefix = "agent-secrets-placeholder-";
 const githubWriteRoutes = [
-  "/repos/{repository}/pulls/{number}/reviews",
+  githubReviewRoute,
   "/repos/{repository}/actions/runs/{id}/pending_deployments",
 ];
 const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
@@ -122,7 +124,7 @@ function serverFor(config: RequestConfig, fd: number) {
       const target = new URL(
         upstream.origin + incoming.href.slice(incoming.origin.length + service.length + 1)
       );
-      const route = routeFor(service, target.pathname, config.names);
+      const route = routeFor(service, target.pathname, config.names, request.method);
       const authorization = request.headers.get("authorization") ?? "";
       const authentication = /^(?:Bearer|DPoP) (\S+)$/i.exec(authorization)?.[1];
       const brokerApproval = service === "dispatch" && approvalPlaceholder.test(authorization);
@@ -145,6 +147,9 @@ function serverFor(config: RequestConfig, fd: number) {
         item: route.item,
         revision: route.revision,
         repository: route.repository,
+        idempotency_key: route.dispatchNoticeCreate
+          ? idempotencyKey(request.headers.get("Idempotency-Key"))
+          : undefined,
         ...queryFor(target, config.names, route),
       };
       const requestIdHeader = { "x-request-log-id": fields.id };
@@ -257,7 +262,9 @@ function serverFor(config: RequestConfig, fd: number) {
             { status: 502, headers: requestIdHeader }
           );
         }
-        let reply: object = { schema: payload?.byteLength ? "uninspected" : "no-body" };
+        let reply: { schema: string; id?: string } = {
+          schema: payload?.byteLength ? "uninspected" : "no-body",
+        };
         if (payload?.byteLength && recordsBody(service, route.path, status)) {
           try {
             reply = projectReply(
@@ -275,9 +282,13 @@ function serverFor(config: RequestConfig, fd: number) {
           status,
           upstreamRequestId,
           reply,
+          review_id:
+            service === "github" && request.method === "POST" && route.path === githubReviewRoute
+              ? reply.id
+              : undefined,
           ...(service === "dispatch" &&
             request.method === "POST" &&
-            dispatchAnswerRoutes.includes(route.path) && {
+            (route.dispatchNoticeCreate || dispatchAnswerRoutes.includes(route.path)) && {
               idempotency_replayed:
                 answerReplay === "?1"
                   ? true

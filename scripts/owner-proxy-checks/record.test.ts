@@ -30,7 +30,9 @@ function fixture(signal?: AbortSignal) {
     [];
   let dispatchOwner = owner;
   let failLog = false;
-  let timeline: object[] = [];
+  let inbox: (cut: string | null) => object[] = () => [];
+  let onAnchor: ((cut: string) => void) | undefined;
+  const timelines = new Map<number, object[]>();
   let pulls: object[] = [];
   const historical = new Map<string, object>();
   const server = Bun.serve({
@@ -49,13 +51,23 @@ function fixture(signal?: AbortSignal) {
           return Response.json({ kind: "agent", owner: dispatchOwner });
         case "/api/v1/inbox":
           return params.get("assignee") === "me"
-            ? Response.json([], { headers })
+            ? Response.json(inbox(asOf), { headers })
             : new Response(null, { status: 400 });
         case "/api/v1/events/log":
           if (failLog) return new Response(null, { status: 503 });
+          if (asOf && onAnchor) {
+            const prepare = onAnchor;
+            onAnchor = undefined;
+            prepare(asOf);
+          }
           return Response.json(
             events
-              .filter((e) => e.id > Number(params.get("after")) && (!asOf || e.created_at <= asOf))
+              .filter(
+                (e) =>
+                  e.id > Number(params.get("after")) &&
+                  (!asOf ||
+                    e.created_at.slice(0, -1).padEnd(29, "0") <= asOf.slice(0, -1).padEnd(29, "0"))
+              )
               .slice(0, Number(params.get("limit"))),
             { headers }
           );
@@ -72,7 +84,8 @@ function fixture(signal?: AbortSignal) {
         case `/repos/${repo}/actions/runs`:
           return Response.json({ total_count: 0, workflow_runs: [] });
         case `/repos/${repo}/issues/7/timeline`:
-          return Response.json(timeline);
+        case `/repos/${repo}/issues/9/timeline`:
+          return Response.json(timelines.get(Number(url.pathname.split("/").at(-2))) ?? []);
         default:
           return new Response(null, { status: 404 });
       }
@@ -107,9 +120,9 @@ function fixture(signal?: AbortSignal) {
     id: number,
     type: string,
     payload: object,
-    actor = { kind: "session", id: "asker" }
+    actor = { kind: "session", id: "asker" },
+    created_at = new Date().toISOString()
   ) {
-    const created_at = new Date().toISOString();
     events.push({ id, type, created_at, payload, actor });
     return created_at;
   }
@@ -184,6 +197,15 @@ function fixture(signal?: AbortSignal) {
     runCLI,
     stream,
     read,
+    prepareAnchor: (prepare: (cut: string) => void) => {
+      onAnchor = prepare;
+    },
+    setInbox: (read: (cut: string | null) => object[]) => {
+      inbox = read;
+    },
+    setHistoricalAsk: (item: string, at: string, ask: object) => {
+      historical.set(`${item}:${at}`, ask);
+    },
     dispatch,
     setPulls: (rows: object[]) => {
       pulls = rows;
@@ -195,8 +217,8 @@ function fixture(signal?: AbortSignal) {
     opened,
     closed,
     stop: () => server.stop(true),
-    setTimeline: (rows: object[]) => {
-      timeline = rows;
+    setTimeline: (rows: object[], number = 7) => {
+      timelines.set(number, rows);
     },
     rejectLog: () => {
       failLog = true;
@@ -388,11 +410,58 @@ test.each([
       delivered_at: at,
       payload: { action: "closed", pull_request, repository, sender: { login: "merger" } },
     });
+    const reviewer = { login: "owner" };
+    const directPull = {
+      number: 9,
+      head: { sha: "def456" },
+      requested_reviewers: [],
+      requested_teams: [],
+    };
+    f.setTimeline(
+      [
+        {
+          id: 502,
+          event: "review_requested",
+          created_at: at,
+          actor: sender,
+          requested_reviewer: reviewer,
+        },
+      ],
+      directPull.number
+    );
+    f.stream({
+      type: "delivery",
+      seq: 3,
+      event_id: "direct-request-delivery",
+      event: "pull_request",
+      delivered_at: at,
+      payload: {
+        action: "review_requested",
+        pull_request: { ...directPull, requested_reviewers: [reviewer] },
+        repository,
+        sender,
+        requested_reviewer: reviewer,
+      },
+    });
+    f.stream({
+      type: "delivery",
+      seq: 4,
+      event_id: "direct-review-delivery",
+      event: "pull_request_review",
+      delivered_at: at,
+      payload: {
+        action: "submitted",
+        pull_request: directPull,
+        repository,
+        sender: reviewer,
+        review: { id: 42, state: "approved", submitted_at: at, user: reviewer },
+      },
+    });
     const deployment = { id: 92, run_attempt: 1, head_sha: "a94" };
     const environment = "fixture";
     f.stream({
       type: "delivery",
-      seq: 3,
+      seq: 5,
       event_id: "pending-delivery",
       event: "deployment_review",
       delivered_at: at,
@@ -408,7 +477,7 @@ test.each([
     });
     f.stream({
       type: "delivery",
-      seq: 4,
+      seq: 6,
       event_id: "approved-delivery",
       event: "deployment_review",
       delivered_at: at,
@@ -420,7 +489,7 @@ test.each([
         workflow_run: deployment,
       },
     });
-    f.stream({ type: "horizon", seq: 5, through: new Date().toISOString() });
+    f.stream({ type: "horizon", seq: 7, through: new Date().toISOString() });
     expect(await f.run("--poll")).toMatchObject({ code: 0 });
     appendFileSync(f.output, '{"type":"event","event_id":"uncommitted"}\n{"type":');
     const replayPoll = unseenWaitingPull ? f.run : f.runCLI;
@@ -434,6 +503,8 @@ test.each([
       ["21", "ask-b", "approvals", "close"],
       ["request-delivery", `${repo}#7`, "code_owner_reviews", "arrival"],
       ["close-delivery", `${repo}#7`, "code_owner_reviews", "close"],
+      ["direct-request-delivery", `${repo}#9`, "code_owner_reviews", "arrival"],
+      ["direct-review-delivery", `${repo}#9`, "code_owner_reviews", "close"],
       ["pending-delivery", `${repo}/actions/runs/92`, "deployments", "arrival"],
       ["approved-delivery", `${repo}/actions/runs/92`, "deployments", "close"],
     ]);
@@ -443,7 +514,8 @@ test.each([
       source_at: at,
       revision: "abc123",
     });
-    expect(rows[7].actor.id).toBe("owner");
+    expect(rows[6]).toMatchObject({ target: "owner", revision: "def456" });
+    expect(rows[9].actor.id).toBe("owner");
     expect(
       evidence.filter((r) => r.type === "snapshot" && r.phase === "start").map((r) => r.count)
     ).toEqual([0, 0, 0, 0]);
@@ -477,7 +549,7 @@ test.each([
     expect(readFileSync(restart, "utf8")).not.toContain('"type":"window"');
     expect(staleFinish).toMatchObject({ code: 2 });
     f.dispatch(29, "issue.created", {});
-    f.stream({ type: "horizon", seq: 6, through: new Date().toISOString() });
+    f.stream({ type: "horizon", seq: 8, through: new Date().toISOString() });
     expect(await f.runCLI("--finish")).toMatchObject({ code: unseenWaitingPull ? 2 : 0 });
     expect(f.read().filter((row) => row.type === "snapshot" && row.phase === "end")).toHaveLength(
       4
@@ -491,7 +563,7 @@ test.each([
     ).toEqual([
       ["ok", 2, 1, []],
       ["ok", 2, 1, []],
-      unseenWaitingPull ? ["unknown", 2, 1, [`${repo}#78`]] : ["ok", 2, 1, []],
+      unseenWaitingPull ? ["unknown", 4, 2, [`${repo}#78`]] : ["ok", 4, 2, []],
       ["ok", 2, 1, []],
     ]);
   } catch (error) {
@@ -565,4 +637,142 @@ test("identity mismatch and unreadable transport give distinct source failures",
   } finally {
     f.stop();
   }
+});
+
+test("Dispatch history records both versions of a reopened approval", async () => {
+  const f = fixture();
+  f.dispatch(8, "issue.created", {});
+  expect(await f.run("--poll")).toMatchObject({ code: 0 });
+  const cut: string = f.read().find((row) => row.type === "window").observed_at;
+  const afterCut = (microseconds: number) => `${cut.slice(0, -1)}00${microseconds}Z`;
+  const item = "ask-b";
+  const asker = { kind: "session", id: "asker" };
+  const person = { kind: "user", id: owner };
+  const version = (current: number, requested: number) => {
+    const document = {
+      artifact_id: "artifact-a",
+      name: "spec.md",
+      version: current,
+      requested_version: requested,
+    };
+    return { ...document, documents: [document] };
+  };
+  const first = {
+    id: item,
+    kind: "approval",
+    state: "open",
+    created_at: afterCut(1),
+    opened_event_id: 12,
+    edited_at: null,
+    approval: version(1, 1),
+    answer: null,
+  };
+  f.dispatch(12, "ask.opened", first, asker, afterCut(1));
+  f.setHistoricalAsk(item, afterCut(1), {
+    ...first,
+    waiting_on: "human",
+    waiting_on_person: owner,
+  });
+  const answered = {
+    ...first,
+    state: "answered",
+    answer: { user: owner, at: afterCut(2) },
+  };
+  f.dispatch(14, "ask.answered", answered, person, afterCut(2));
+  f.dispatch(16, "ask.edited", { ...answered, edited_at: afterCut(3) }, asker, afterCut(3));
+  f.setHistoricalAsk(item, afterCut(3), answered);
+
+  const stale = { ...first, edited_at: afterCut(4), approval: version(2, 1) };
+  f.dispatch(18, "ask.edited", stale, asker, afterCut(4));
+  f.setHistoricalAsk(item, afterCut(4), {
+    ...stale,
+    waiting_on: "agent",
+    waiting_on_person: owner,
+  });
+  const renewed = { ...stale, edited_at: afterCut(5), approval: version(2, 2) };
+  f.dispatch(21, "ask.edited", renewed, asker, afterCut(5));
+  f.setHistoricalAsk(item, afterCut(5), {
+    ...renewed,
+    waiting_on: "human",
+    waiting_on_person: owner,
+  });
+  f.dispatch(
+    23,
+    "ask.answered",
+    { ...renewed, state: "answered", answer: { user: owner, at: afterCut(6) } },
+    person,
+    afterCut(6)
+  );
+
+  expect(await f.runCLI("--poll")).toMatchObject({ code: 0 });
+  expect(
+    f
+      .read()
+      .filter((row) => row.type === "event")
+      .map((row) => [row.event_id, row.item, row.source_type, row.action, row.revision])
+  ).toEqual([
+    ["12", "ask-b", "ask.opened", "arrival", "artifact-a:1"],
+    ["14", "ask-b", "ask.answered", "close", "artifact-a:1"],
+    ["21", "ask-b", "ask.edited", "arrival", "artifact-a:2"],
+    ["23", "ask-b", "ask.answered", "close", "artifact-a:2"],
+  ]);
+});
+
+test("Dispatch history supplies an arrival visible in the Inbox after the start cut", async () => {
+  const f = fixture();
+  const asker = { kind: "session", id: "asker" };
+  const person = { kind: "user", id: owner };
+  let start = "";
+  const afterCut = (microseconds: number) => `${start.slice(0, -1)}00${microseconds}Z`;
+  f.prepareAnchor((cut) => {
+    start = cut;
+    const lateAt = afterCut(1);
+    const boundary = {
+      id: "ask-a",
+      kind: "question",
+      state: "open",
+      revision: 1,
+      created_at: cut,
+      opened_event_id: 12,
+      waiting_on: "human",
+      waiting_on_person: owner,
+    };
+    const late = { ...boundary, id: "ask-b", created_at: lateAt, opened_event_id: 14 };
+    f.dispatch(12, "ask.opened", boundary, asker, cut);
+    f.dispatch(14, "ask.opened", late, asker, lateAt);
+    f.setInbox((asOf) => (asOf === cut ? [boundary] : [boundary, late]));
+  });
+
+  expect(await f.runCLI("--poll")).toMatchObject({ code: 0 });
+  f.dispatch(
+    18,
+    "ask.answered",
+    { id: "ask-a", kind: "question", state: "answered" },
+    person,
+    afterCut(2)
+  );
+  f.dispatch(
+    21,
+    "ask.answered",
+    { id: "ask-b", kind: "question", state: "answered" },
+    person,
+    afterCut(3)
+  );
+  expect(await f.run("--poll")).toMatchObject({ code: 0 });
+  const evidence = f.read();
+  expect(
+    evidence
+      .filter((row) => row.type === "event")
+      .map((row) => [row.event_id, row.item, row.action, row.revision, row.transport])
+  ).toEqual([
+    ["14", "ask-b", "arrival", "1", "/api/v1/events/log"],
+    ["18", "ask-a", "close", "1", "/api/v1/events/log"],
+    ["21", "ask-b", "close", "1", "/api/v1/events/log"],
+  ]);
+  expect(evidence.find((row) => row.type === "snapshot" && row.kind === "questions")).toMatchObject(
+    {
+      as_of: start,
+      items: [expect.objectContaining({ item: "ask-a", event_id: "12" })],
+    }
+  );
 });

@@ -26,6 +26,7 @@ import {
 const pageSize = 1000;
 const askEvents = new Set([
   "ask.opened",
+  "ask.edited",
   "ask.answered",
   "ask.resolved",
   "ask.asked_of",
@@ -96,9 +97,9 @@ export class DispatchRecorder {
       throw new SourceError("Dispatch identity is restricted to a historical cut");
   }
 
-  async waiting(): Promise<Snapshot> {
+  async waiting(cut?: string): Promise<Snapshot> {
     const waiting: Snapshot = Object.fromEntries(dispatchKinds.map((kind) => [kind, []]));
-    for (const ask of rows((await this.client.get(dispatchInbox)).body, "Dispatch Inbox")) {
+    for (const ask of rows((await this.client.get(dispatchInbox, cut)).body, "Dispatch Inbox")) {
       const kind = kindOf(ask.kind);
       if (!matching(ask.waiting_on_person, this.config.owner))
         throw new SourceError("Dispatch Inbox returned a row without the requested owner");
@@ -211,6 +212,11 @@ export class DispatchRecorder {
           throw new SourceError("Dispatcher historical ask did not match the event item and kind");
         }
       }
+      if (
+        event.type === "ask.edited" &&
+        (evidence.state === "answered" || evidence.state === "resolved")
+      )
+        return undefined;
       if (evidence.state !== "open" || !["agent", "human"].includes(String(evidence.waiting_on))) {
         throw new SourceError(
           "historical Dispatch ask has no authoritative open state and waiting turn"

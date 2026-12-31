@@ -445,6 +445,102 @@ test.each([
   }
 });
 
+test("CLI joins a submitted GitHub review by native ID and authenticated writing session", async () => {
+  const repository = "example/scratch";
+  const route = "/repos/{repository}/pulls/{number}/reviews";
+  const upstream = Bun.serve({
+    ...loopback,
+    fetch(request) {
+      const ids: Record<string, number> = { "1": 99, "2": 43, "3": 44 };
+      const pull = /^\/repos\/example\/scratch\/pulls\/([1-3])\/reviews$/.exec(
+        new URL(request.url).pathname
+      )?.[1];
+      const review = pull && ids[pull];
+      if (
+        request.method !== "POST" ||
+        !review ||
+        request.headers.has("x-owner-proxy-judge-session")
+      )
+        return new Response(null, { status: 400 });
+      return Response.json({ id: review, body: responsePayload }, { status: 201 });
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch(
+      { github: { origin: upstream.url.origin } },
+      {
+        repositories: [repository],
+        credentials: [{ service: "github", id: "shared-credential", env: "FIXTURE_BEARER" }],
+      }
+    );
+    const expected = join(dirname(run.log), "expected-github-judges.json");
+    await writeFile(
+      expected,
+      JSON.stringify(
+        [
+          { item: "1", review_id: "42" },
+          { item: "2", review_id: "43" },
+          { item: "3", review_id: "44" },
+        ].map((review) => ({
+          ...review,
+          service: "github",
+          repository,
+          route,
+          credential: "shared-credential",
+          judge_session: firstJudge,
+          session: "session-a",
+        }))
+      )
+    );
+    const { url } = run;
+    const replies = await Promise.all(
+      ["1", "2", "3"].map((pull) =>
+        through(
+          url,
+          pull === "3" ? keyB : keyA,
+          `/github/repos/${repository}/pulls/${pull}/reviews`,
+          {
+            method: "POST",
+            headers: { "X-Owner-Proxy-Judge-Session": firstJudge },
+          }
+        )
+      )
+    );
+    expect(replies.map((reply) => reply.status)).toEqual([201, 201, 201]);
+    const check = Bun.spawn(
+      [process.execPath, join(import.meta.dir, "request-judge-check.ts"), expected, run.log],
+      { stdout: "pipe", stderr: "pipe" }
+    );
+    const [status, stdout] = await Promise.all([check.exited, new Response(check.stdout).text()]);
+    expect(status).toBe(1);
+    expect(JSON.parse(stdout)).toEqual({
+      checked: 3,
+      mismatches: 2,
+      failures: [
+        { item: "1", reason: "response_count", responses: 0 },
+        { item: "3", reason: "session", responses: 1 },
+      ],
+    });
+    const evidence = await readFile(run.log, "utf8");
+    const rows = evidence
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(rows.find((row) => row.phase === "response" && row.item === "2")).toMatchObject({
+      session: "session-a",
+      judge_session: firstJudge,
+      review_id: "43",
+      reply: { schema: "review", id: "43" },
+    });
+    expect(evidence).not.toContain(responsePayload);
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.stop(true);
+  }
+});
+
 test("the request recorder distinguishes an initial Dispatch answer response from its replay", async () => {
   const body = { id: questionId, answer: { at: "2026-01-01T00:01:00Z" } };
   let calls = 0;
@@ -473,6 +569,198 @@ test("the request recorder distinguishes an initial Dispatch answer response fro
     expect(
       rows.filter((row) => row.phase === "response").map((row) => row.idempotency_replayed)
     ).toEqual([false, true]);
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.stop(true);
+  }
+});
+
+test("CLI records destination and native replay for Dispatch comment and artifact creates", async () => {
+  const cases = [
+    { issue: "SCRATCH-5", kind: "comments", key: "wake.6:comment" },
+    { issue: "SCRATCH-6", kind: "comments", key: "wake.7:comment" },
+    { issue: "SCRATCH-6", kind: "artifacts", key: "wake.7:full-list" },
+  ] as const;
+  const writes = new Set<string>();
+  const upstream = Bun.serve({
+    ...loopback,
+    async fetch(request) {
+      const path = new URL(request.url).pathname;
+      const entry = cases.find(({ issue, kind }) => path === `/api/v1/issues/${issue}/${kind}`);
+      const key = request.headers.get("Idempotency-Key");
+      if (
+        !entry ||
+        request.method !== "POST" ||
+        (key !== entry.key && key !== `"${entry.key}"`) ||
+        (await request.text()) !== requestPayload
+      )
+        return new Response(null, { status: 400 });
+      const headers = { "Idempotency-Key": entry.key, "X-Private": responsePayload };
+      const replayed = writes.has(entry.key);
+      writes.add(entry.key);
+      return Response.json(
+        { id: questionId, body: responsePayload },
+        { status: 201, headers: replayed ? { ...headers, "Idempotency-Replayed": "?1" } : headers }
+      );
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch({ dispatch: { origin: upstream.url.origin } });
+    const { url } = run;
+    for (const { issue, kind, key } of cases) {
+      const path = `/dispatch/api/v1/issues/${issue}/${kind}`;
+      const send = (wireKey: string) =>
+        through(url, keyA, path, {
+          method: "POST",
+          body: requestPayload,
+          headers: { "Idempotency-Key": wireKey, "Idempotency-Replayed": "?1" },
+        });
+      const first = await send(key);
+      const retry = await send(`"${key}"`);
+      expect([first.status, retry.status]).toEqual([201, 201]);
+      expect(first.headers.get("Idempotency-Replayed")).toBeNull();
+      expect(retry.headers.get("Idempotency-Replayed")).toBe("?1");
+    }
+    const evidence = await readFile(run.log, "utf8");
+    const responses = evidence
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .filter((row) => row.phase === "response");
+    expect(responses).toMatchObject([
+      {
+        route: "/api/v1/issues/{key}/comments",
+        item: "SCRATCH-5",
+        idempotency_key: "wake.6:comment",
+        idempotency_replayed: false,
+      },
+      {
+        route: "/api/v1/issues/{key}/comments",
+        item: "SCRATCH-5",
+        idempotency_key: "wake.6:comment",
+        idempotency_replayed: true,
+      },
+      {
+        route: "/api/v1/issues/{key}/comments",
+        item: "SCRATCH-6",
+        idempotency_key: "wake.7:comment",
+        idempotency_replayed: false,
+      },
+      {
+        route: "/api/v1/issues/{key}/comments",
+        item: "SCRATCH-6",
+        idempotency_key: "wake.7:comment",
+        idempotency_replayed: true,
+      },
+      {
+        route: "/api/v1/issues/{key}/artifacts",
+        item: "SCRATCH-6",
+        idempotency_key: "wake.7:full-list",
+        idempotency_replayed: false,
+      },
+      {
+        route: "/api/v1/issues/{key}/artifacts",
+        item: "SCRATCH-6",
+        idempotency_key: "wake.7:full-list",
+        idempotency_replayed: true,
+      },
+    ]);
+    for (const secret of [requestPayload, responsePayload, proof, authorization.slice(7)]) {
+      expect(evidence).not.toContain(secret);
+    }
+  } finally {
+    run?.cli.kill();
+    await run?.cli.exited;
+    upstream.stop(true);
+  }
+});
+
+test("CLI keeps native v2 Inbox scopes and counts the returned entry types", async () => {
+  const counts = {
+    asks_waiting: 3,
+    threads_unread: 0,
+    needs_you: 3,
+    by_type: { question: 2, approval: 1, decision: 0, thread: 0 },
+  };
+  const upstream = Bun.serve({
+    ...loopback,
+    fetch(request) {
+      const url = new URL(request.url);
+      const type = url.searchParams.get("type");
+      if (
+        url.pathname !== "/api/v2/me/inbox" ||
+        url.searchParams.get("waiting_on") !== "me" ||
+        (type !== "question" && type !== "approval")
+      )
+        return new Response(null, { status: 400 });
+      if (url.searchParams.get("shape") === "counts") return Response.json({ items: [], counts });
+      const total = url.searchParams.has("issue") ? 0 : type === "question" ? 2 : 1;
+      return Response.json({
+        items: Array.from({ length: total }, () => ({
+          kind: "ask",
+          type,
+          at: "2026-01-01T00:01:00Z",
+          ask: { question: responsePayload },
+        })),
+        counts,
+        total,
+      });
+    },
+  });
+  let run: RunningRecorder | undefined;
+  try {
+    run = await launch({ dispatch: { origin: upstream.url.origin } });
+    for (const type of ["question", "approval"]) {
+      const response = await through(
+        run.url,
+        keyA,
+        `/dispatch/api/v2/me/inbox?type=${type}&waiting_on=me`
+      );
+      expect(response.status).toBe(200);
+    }
+    const countsOnly = await through(
+      run.url,
+      keyA,
+      "/dispatch/api/v2/me/inbox?type=approval&waiting_on=me&shape=counts"
+    );
+    expect(countsOnly.status).toBe(200);
+    const emptyList = await through(
+      run.url,
+      keyA,
+      "/dispatch/api/v2/me/inbox?type=approval&waiting_on=me&issue=SCRATCH-5"
+    );
+    expect(emptyList.status).toBe(200);
+    const evidence = await readFile(run.log, "utf8");
+    const responses = evidence
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line))
+      .filter((row) => row.phase === "response");
+    expect(responses).toMatchObject([
+      {
+        route: "/api/v2/me/inbox",
+        params: { type: ["question"], waiting_on: ["me"] },
+        reply: { schema: "inbox", count: 2, total: 2, kinds: { question: 2, approval: 0 }, counts },
+      },
+      {
+        route: "/api/v2/me/inbox",
+        params: { type: ["approval"], waiting_on: ["me"] },
+        reply: { schema: "inbox", count: 1, total: 1, kinds: { question: 0, approval: 1 }, counts },
+      },
+      {
+        route: "/api/v2/me/inbox",
+        params: { type: ["approval"], waiting_on: ["me"], shape: ["counts"] },
+        reply: { schema: "inbox-counts", counts },
+      },
+      {
+        route: "/api/v2/me/inbox",
+        params: { type: ["approval"], waiting_on: ["me"], issue: ["SCRATCH-5"] },
+        reply: { schema: "inbox", count: 0, total: 0, kinds: { approval: 0 }, counts },
+      },
+    ]);
+    expect(evidence).not.toContain(responsePayload);
   } finally {
     run?.cli.kill();
     await run?.cli.exited;
@@ -976,6 +1264,48 @@ test("CLI records broker approval only when the per-call proxy and CA reach the 
   }
 });
 
+test("Bun sender preload refuses to start without every credentialed source origin", async () => {
+  const origins = {
+    dispatch: "http://127.0.0.1:41001",
+    github: "http://127.0.0.1:41002",
+    broker: "http://127.0.0.1:41003",
+  };
+  const results = await Promise.all(
+    Object.keys(origins).map(async (missing) => {
+      const child = Bun.spawn(
+        [
+          process.execPath,
+          "--preload",
+          join(import.meta.dir, "request-log-preload.ts"),
+          "-e",
+          'console.log("sender started")',
+        ],
+        {
+          env: {
+            OWNER_PROXY_REQUEST_LOG_URL: "http://127.0.0.1:41000",
+            OWNER_PROXY_REQUEST_LOG_KEY: keyA,
+            OWNER_PROXY_REQUEST_LOG_ORIGINS: JSON.stringify(
+              Object.fromEntries(Object.entries(origins).filter(([service]) => service !== missing))
+            ),
+          },
+          stdout: "pipe",
+          stderr: "pipe",
+        }
+      );
+      const [status, stdout, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      return { missing, status, stdout, stderr };
+    })
+  );
+  for (const { missing, status, stdout, stderr } of results) {
+    expect({ missing, status, stdout }).toEqual({ missing, status: 1, stdout: "" });
+    expect(stderr).toContain(missing);
+  }
+});
+
 test("Bun sender preload records the configured API and leaves signed downloads unauthenticated", async () => {
   let sourceReads = 0;
   let downloads = 0;
@@ -1043,7 +1373,11 @@ test("Bun sender preload records the configured API and leaves signed downloads 
             FIXTURE_WAIT_TO_SEND: preload ? "1" : "0",
             OWNER_PROXY_REQUEST_LOG_URL: url,
             OWNER_PROXY_REQUEST_LOG_KEY: keyA,
-            OWNER_PROXY_REQUEST_LOG_ORIGINS: JSON.stringify({ github: github.url.origin }),
+            OWNER_PROXY_REQUEST_LOG_ORIGINS: JSON.stringify({
+              github: github.url.origin,
+              dispatch: "https://dispatch.example.test",
+              broker: "https://broker.example.test",
+            }),
           },
           signal,
           stdin: "pipe",

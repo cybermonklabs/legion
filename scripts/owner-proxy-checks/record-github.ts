@@ -93,6 +93,73 @@ interface Delivery {
   payload: Row;
 }
 
+interface DeploymentDecision {
+  state: string;
+  actor: { kind: "github"; id: string };
+  environments: string[];
+}
+
+interface WorkflowCompletion {
+  repo: string;
+  item: string;
+  revision: string;
+  attempt: number;
+  event_id: string;
+}
+
+export type DeploymentHistoryEvidence = {
+  type: "deployment_history";
+  source: "github";
+  kind: "deployments";
+  scope: string;
+  item: string;
+  revision: string;
+  event_id: string;
+  source_ref: string;
+  observed_at: string;
+  status: "ok" | "unknown";
+  reason?: string;
+  decisions: DeploymentDecision[];
+};
+
+function reconcilesDecisions(
+  completion: WorkflowCompletion,
+  decisions: DeploymentDecision[],
+  recorded: readonly HistoryEvent[]
+): boolean {
+  if (decisions.length === 0) return true;
+  const available = new Map<string, { current: number; earlier: number }>();
+  for (const event of recorded) {
+    if (event.actor === null || event.partition === undefined) continue;
+    const attempt = Number(event.revision?.split(":")[1]);
+    if (!Number.isSafeInteger(attempt) || attempt > completion.attempt) continue;
+    const state = event.source_type.slice("deployment_review.".length);
+    const key = JSON.stringify([state, event.actor.id.toLowerCase(), event.partition]);
+    const counts = available.get(key) ?? { current: 0, earlier: 0 };
+    if (event.revision === completion.revision) counts.current += 1;
+    else counts.earlier += 1;
+    available.set(key, counts);
+  }
+  let current = false;
+  const matched = decisions.every(
+    ({ state, actor, environments }) =>
+      environments.length > 0 &&
+      environments.every((environment) => {
+        const counts = available.get(JSON.stringify([state, actor.id.toLowerCase(), environment]));
+        if (!counts) return false;
+        if (counts.earlier > 0) {
+          counts.earlier -= 1;
+          return true;
+        }
+        if (counts.current === 0) return false;
+        counts.current -= 1;
+        current = true;
+        return true;
+      })
+  );
+  return matched && current;
+}
+
 interface StreamState {
   seq: number;
   offset: number;
@@ -166,7 +233,8 @@ export class GitHubRecorder {
     active: ReadonlyMap<string, HistoryEvent | EvidenceItem>,
     seen: ReadonlySet<string>,
     start: string,
-    end: string | null
+    end: string | null,
+    history: readonly HistoryEvent[]
   ) {
     const file = this.config.events_file === null ? null : Bun.file(this.config.events_file);
     if (file === null) return null;
@@ -207,6 +275,7 @@ export class GitHubRecorder {
     const owned = new Map(active);
     const known = new Set(seen);
     const events: HistoryEvent[] = [];
+    const completions: WorkflowCompletion[] = [];
     let count = 0;
     const lines = (await file.slice(state.offset).text()).split("\n");
     lines.pop();
@@ -244,6 +313,23 @@ export class GitHubRecorder {
         ? this.config.repositories
         : this.config.deploy_repositories;
       if (!repositories.includes(repo) || compareTime(delivery.at, start) <= 0) continue;
+      if (delivery.event === "workflow_run" && delivery.payload.action === "completed") {
+        const run = object(delivery.payload.workflow_run, "GitHub workflow run");
+        const completedAt = time(run.updated_at, "GitHub run completion time");
+        if (
+          compareTime(completedAt, start) <= 0 ||
+          (end !== null && compareTime(completedAt, end) > 0)
+        )
+          continue;
+        const { item, revision } = runItem(repo, run, "", this.config.owner, null);
+        completions.push({
+          repo,
+          item,
+          revision,
+          attempt: id(run.run_attempt, "GitHub run attempt"),
+          event_id: delivery.id,
+        });
+      }
       count += 1;
       const observed = await this.lifecycle(delivery, repo, owned, known);
       for (const event of observed) {
@@ -259,7 +345,24 @@ export class GitHubRecorder {
         else owned.delete(itemKey(event));
       }
     }
-    return { events, count, state };
+    const deploymentHistory: DeploymentHistoryEvidence[] = [];
+    if (completions.length > 0) {
+      const byRun = new Map<string, HistoryEvent[]>(completions.map(({ item }) => [item, []]));
+      for (const event of [...history, ...events]) {
+        if (
+          event.source_type === "deployment_review.approved" ||
+          event.source_type === "deployment_review.rejected"
+        ) {
+          byRun.get(event.item)?.push(event);
+        }
+      }
+      for (const completion of completions) {
+        deploymentHistory.push(
+          await this.deploymentHistory(completion, byRun.get(completion.item) ?? [])
+        );
+      }
+    }
+    return { events, count, state, deploymentHistory };
   }
 
   private journalRow(line: string): Row {
@@ -285,6 +388,69 @@ export class GitHubRecorder {
       const list = rows(body, label);
       all.push(...list);
       if (!this.hasNext(headers, list.length)) return all;
+    }
+  }
+
+  private async deploymentHistory(
+    completion: WorkflowCompletion,
+    recorded: readonly HistoryEvent[]
+  ): Promise<DeploymentHistoryEvidence> {
+    const { repo, item, revision, event_id } = completion;
+    const source_ref = `/repos/${item}/approvals`;
+    const evidence = {
+      type: "deployment_history" as const,
+      source: "github" as const,
+      kind: "deployments" as const,
+      scope: repo,
+      item,
+      revision,
+      event_id,
+      source_ref,
+      observed_at: recordTime(),
+    };
+    try {
+      const { body, headers } = await this.client.get(source_ref);
+      const entries = rows(body, "GitHub deployment approval history");
+      const decisions = entries.map(
+        (entry): DeploymentDecision => ({
+          state: required(entry.state, "GitHub deployment approval state"),
+          actor: {
+            kind: "github",
+            id: required(
+              object(entry.user, "GitHub deployment approval actor").login,
+              "GitHub deployment approval actor login"
+            ),
+          },
+          environments: rows(entry.environments, "GitHub approved deployment environments").map(
+            (environment) => required(environment.name, "GitHub environment name")
+          ),
+        })
+      );
+      if (/;\s*rel="next"/.test(headers.get("link") ?? "")) {
+        return {
+          ...evidence,
+          decisions,
+          status: "unknown",
+          reason: `GitHub approval history for ${item} was incomplete`,
+        };
+      }
+      if (!reconcilesDecisions(completion, decisions, recorded)) {
+        return {
+          ...evidence,
+          decisions,
+          status: "unknown",
+          reason: `GitHub approval history for ${item} does not establish gate timing, reviewer eligibility, or decision attempt`,
+        };
+      }
+      return { ...evidence, decisions, status: "ok" };
+    } catch (error) {
+      if (!(error instanceof SourceError)) throw error;
+      return {
+        ...evidence,
+        decisions: [],
+        status: "unknown",
+        reason: `GitHub approval history for ${item} was unreadable. ${error.message}`,
+      };
     }
   }
 
@@ -382,12 +548,17 @@ export class GitHubRecorder {
         reviewTargets(this.config, repo, pr).length === 0
       ) {
         const review = object(payload.review, "GitHub submitted review");
+        const reviewId = id(review.id, "GitHub submitted review ID");
+        if (reviewId === 0) throw new SourceError("GitHub submitted review ID must be positive");
         return [
           {
-            ...prior,
+            item,
+            revision: prior.revision,
+            target: prior.target,
             ...base,
             action: "close",
             source_at: time(review.submitted_at, "GitHub review submission time"),
+            review_id: String(reviewId),
           },
         ];
       }
@@ -441,7 +612,7 @@ export class GitHubRecorder {
     if (environment !== null)
       affected = candidates.filter(([, row]) => row.partition === environment);
     else if (candidates.length > 1) {
-      const path = `/repos/${repo}/actions/runs/${id(run.id, "GitHub run ID")}/approvals`;
+      const path = `/repos/${identity.item}/approvals`;
       const history = await this.pages(path, "GitHub deployment approval history");
       const matches = history.filter(
         (entry) =>

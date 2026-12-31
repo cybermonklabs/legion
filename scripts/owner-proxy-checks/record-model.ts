@@ -58,6 +58,7 @@ export interface HistoryEvent extends EvidenceItem {
   actor: Actor | null;
   source_type: string;
   source_ref?: string;
+  review_id?: string;
   answer_at?: string;
   answer_by?: string;
   answer_act?: DispatchAnswerAct | null;

@@ -7,6 +7,10 @@ _DATA = glob(
 ) + ["//packages/test-fixtures:srcs"]
 
 _TESTS = glob(["**/*.test.ts"])
+_BUN_TESTS = [
+    ("bun_test_" + path[:-len(".test.ts")].replace("-", "_"), path)
+    for path in _TESTS
+]
 
 genrule(
     name = "dispatch_mounted_paths",
@@ -15,18 +19,26 @@ genrule(
     cmd = "\"$(location //packages/envoy/cmd/dispatch:dispatch)\" mounted-paths > \"$@\"",
 )
 
-bun_test(
+[
+    bun_test(
+        name = name,
+        size = "small",
+        srcs = [path],
+        bun_args = ["scripts/owner-proxy-checks/" + path],
+        data = _DATA + [
+            ":dispatch_mounted_paths",
+            "//packages/contracts:dispatch_openapi_paths",
+            "//packages/envoy/internal/cipher/api:routes_table.go",
+        ],
+        directory = "",
+        script = None,
+    )
+    for name, path in _BUN_TESTS
+]
+
+test_suite(
     name = "bun_test",
-    size = "small",
-    srcs = _TESTS,
-    bun_args = ["scripts/owner-proxy-checks"],
-    data = _DATA + [
-        ":dispatch_mounted_paths",
-        "//packages/contracts:dispatch_openapi_paths",
-        "//packages/envoy/internal/cipher/api:routes_table.go",
-    ],
-    directory = "",
-    script = None,
+    tests = [":" + name for name, _ in _BUN_TESTS],
 )
 
 bun_script_test(

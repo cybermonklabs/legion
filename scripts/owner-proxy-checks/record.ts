@@ -151,7 +151,8 @@ function snapshotRow(
   phase: string,
   label: string,
   items: EvidenceItem[],
-  observed_at: string
+  observed_at: string,
+  as_of?: string
 ): Row {
   return {
     type: "snapshot",
@@ -162,6 +163,7 @@ function snapshotRow(
     phase,
     label,
     observed_at,
+    ...(as_of === undefined ? {} : { as_of }),
     items,
     count: items.length,
     ref: `${source}:${scope}:${kind}:${phase}:${label}:${observed_at}`,
@@ -256,7 +258,8 @@ class Recorder {
   async snapshots(
     phase: string,
     label: string,
-    authorized: { dispatch: boolean; github: boolean }
+    authorized: { dispatch: boolean; github: boolean },
+    dispatchCut?: string
   ): Promise<Row[]> {
     const evidence: Row[] = [];
     if (authorized.dispatch) {
@@ -265,7 +268,7 @@ class Recorder {
         "dispatch",
         this.dispatchOwner,
         dispatchInbox,
-        async () => this.dispatch.waiting()
+        async () => this.dispatch.waiting(dispatchCut)
       );
       if (inbox !== undefined) {
         const observed_at = recordTime();
@@ -279,7 +282,8 @@ class Recorder {
               phase,
               label,
               inbox[kind] ?? [],
-              observed_at
+              observed_at,
+              dispatchCut
             )
           );
       }
@@ -317,7 +321,7 @@ class Recorder {
           event: await this.dispatch.anchor(at),
         }))
       : undefined;
-    const snapshots = await this.snapshots("start", "start", authorized);
+    const snapshots = await this.snapshots("start", "start", authorized, at);
     if (anchor === undefined || snapshots.length !== this.snapshotCount) {
       if (snapshots.length > 0)
         this.journal.append(...snapshots.map((snapshot) => ({ ...snapshot, phase: "attempt" })));
@@ -375,7 +379,14 @@ class Recorder {
     const scope = [...new Set(this.githubPopulations().map(({ scope }) => scope))].join(",");
     const github = authorized.github
       ? await capture(this.journal, "github", scope, githubHistory, async () =>
-          this.github.poll(this.cursor, this.githubActive, this.githubSeen, start, this.end)
+          this.github.poll(
+            this.cursor,
+            this.githubActive,
+            this.githubSeen,
+            start,
+            this.end,
+            this.events
+          )
         )
       : undefined;
     if (github === null) {
@@ -393,6 +404,7 @@ class Recorder {
       for (const event of github.events) this.include(event);
       this.journal.append(
         ...github.events,
+        ...github.deploymentHistory,
         diagnostic(
           "github",
           scope,
@@ -448,12 +460,22 @@ class Recorder {
       const events = this.events.filter(
         (row) => row.kind === population.kind && row.scope === population.scope
       );
-      const arrivals = new Set<string>();
+      const arrivals = new Map<string, Set<string>>();
+      const exercisedTargets = new Set<string>();
       let controls = 0;
       for (const event of events) {
         const key = itemKey(event);
-        if (event.action === "arrival") arrivals.add(key);
-        else if (arrivals.delete(key)) controls += 1;
+        if (event.action === "arrival") {
+          const targets = arrivals.get(key) ?? new Set<string>();
+          if (event.target !== null) targets.add(event.target);
+          arrivals.set(key, targets);
+        } else {
+          const targets = arrivals.get(key);
+          if (targets === undefined) continue;
+          arrivals.delete(key);
+          controls += 1;
+          for (const target of targets) exercisedTargets.add(target);
+        }
       }
       const snapshots = this.journal.rows.filter(
         (row) =>
@@ -475,6 +497,29 @@ class Recorder {
       const reasons = [];
       if (events.length === 0) reasons.push("no eligible source events");
       if (controls === 0) reasons.push("no matched arrival and close in the window");
+      if (population.kind === "code_owner_reviews") {
+        const org = population.scope.split("/")[0];
+        const targets = [
+          this.config.owner,
+          ...this.config.teams.filter((team) => team.startsWith(`${org}/`)),
+        ];
+        for (const target of targets) {
+          if (!exercisedTargets.has(target))
+            reasons.push(`no matched review request and close for ${target}`);
+        }
+      }
+      if (population.kind === "deployments") {
+        for (const row of this.journal.rows) {
+          if (
+            row.type === "deployment_history" &&
+            row.scope === population.scope &&
+            row.status === "unknown"
+          ) {
+            const reason = required(row.reason, "missing deployment history reason");
+            reasons.push(`incomplete approval history for ${row.item} (${reason})`);
+          }
+        }
+      }
       if (population.horizon === null || compareTime(population.horizon, end) <= 0)
         reasons.push("source horizon has not passed the end of the window");
       if (!first || !last) reasons.push("incomplete source baselines");

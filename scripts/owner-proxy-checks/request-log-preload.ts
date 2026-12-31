@@ -28,7 +28,11 @@ function configuredOrigins(raw: string, recorder: URL): RequestLogTransport["ori
       throw new Error("Expected a known service with an HTTP(S) origin distinct from the recorder");
     origins[service] = origin.origin;
   }
-  if (Object.keys(origins).length === 0) throw new Error("Configure at least one recorded origin");
+  const missing = services.filter((service) => !origins[service]);
+  if (missing.length)
+    throw new Error(
+      `Missing service origins in OWNER_PROXY_REQUEST_LOG_ORIGINS: ${missing.join(", ")}`
+    );
   return origins;
 }
 
