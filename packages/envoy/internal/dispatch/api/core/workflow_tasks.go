@@ -256,7 +256,7 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	if task.Testing() {
 		// The checks can fail the report later, so its failed_tasks must name attested inputs now.
 		if _, valid := workflowstore.TaskFailureTargets(workflow, a, facts.FailedTasks); len(facts.FailedTasks) != 0 && !valid {
-			return TaskDecision{}, Errorf(apicode.RunReportInput, "failed_tasks names a task that this test does not attest")
+			return TaskDecision{}, Errorf(apicode.RunReportInput, "the failing task must name the attested tasks it failed: failed_tasks names a task that this test does not attest")
 		}
 		head := workflowstore.TestedHead(placement, facts.Commit)
 		if liveSubmission && !historical {
@@ -269,7 +269,7 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 		// A report that a later failure could not trace to its inputs would never be decided.
 		if _, single := workflowstore.TaskFailureTargets(workflow, a, nil); liveSubmission && !historical && !single &&
 			len(facts.FailedTasks) == 0 && !result.Tested.Traced && result.Decision != report.TaskPass {
-			return TaskDecision{}, Errorf(apicode.RunReportInput, "this test attests several tasks, and its checks do not show which of them a failure belongs to: name each failed task in failed_tasks, or report again once the checks pass")
+			return TaskDecision{}, Errorf(apicode.RunReportInput, "the failing task must name the attested tasks it failed: this test attests several tasks, and its checks do not show which of them a failure belongs to; name each failed task in failed_tasks, or report again once the checks pass")
 		}
 	} else if facts.Verdict == "fail" {
 		result.Decision = report.TaskFail
