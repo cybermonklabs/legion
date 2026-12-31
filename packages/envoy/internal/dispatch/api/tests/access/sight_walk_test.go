@@ -50,6 +50,22 @@ var sightBlindExempt = map[string]string{
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
 	"GET /api/v2/merge-bot/tree-checks": "the merge bot's tested-tree checks of pull requests, which the walk's server does not record; " +
 		"TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages holds it",
+	"GET /api/v1/deploys": "deploys of a repository's commits, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v2/deploys": "deploys of a repository's commits, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v1/ci-reconcile/passes": "the CI reconcile passes, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v2/ci-reconcile-passes": "the CI reconcile passes, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": "the merge queue's entries past its cap, by number, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v2/merge-window/decisions": "the merge window's decisions on pull requests, which the walk's server does not record; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v1/settings/delivery": "the delivery settings, whose last error alone can name an issue and which the walk's server leaves empty; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
+	"GET /api/v2/settings/delivery": "the delivery settings, whose last error alone can name an issue and which the walk's server leaves empty; " +
+		"TestAnOutsiderFindsNoWordOfAPrivateProjectOnTheQuietDeliveryRoutes holds it",
 	"GET /api/v2/merge-window/labels": "the merge window's writes of its held label on pull requests, no project's row",
 	"GET /api/v2/covered-repositories": "a service caller's alone: every person, the control viewer among them, is refused " +
 		"403 SERVICE_CALLER_REQUIRED before anything is read",
