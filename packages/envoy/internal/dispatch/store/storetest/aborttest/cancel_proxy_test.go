@@ -114,7 +114,6 @@ func TestCancelProxyRelaysBackendKeyAndGrantedLockResult(t *testing.T) {
 	}
 }
 
-// dataRow encodes a DataRow of values, a nil value being NULL.
 func dataRow(t *testing.T, values ...[]byte) []byte {
 	t.Helper()
 	encoded, err := (&pgproto3.DataRow{Values: values}).Encode(nil)

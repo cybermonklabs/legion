@@ -121,7 +121,8 @@ func (p *CancelProxy) Carries(maxConns int32) func(*pgxpool.Config) {
 }
 
 // HoldLockResult holds the next result row whose last column is void after PostgreSQL grants a
-// session lock: the lock's own row, or the registry's timed row with the clock before it.
+// session lock: the lock's own row, or the registry's timed row, whose other columns come before
+// the void.
 // Arm it after warming the pool and read Granted before ending the request.
 func (p *CancelProxy) HoldLockResult() *LockResultGate {
 	granted := make(chan uint32, 1)
@@ -281,13 +282,8 @@ func (p *CancelProxy) relayResults(client, server net.Conn, peer testdb.Plaintex
 	}
 }
 
-// maxLockRowBytes bounds the result rows the relay reads whole to find a lock's grant: the
-// registry's timed grant, a text clock and a void, is under 64 bytes.
 const maxLockRowBytes = 64
 
-// endsInVoid reports whether the DataRow body has a last column of zero bytes, as PostgreSQL
-// answers pg_advisory_lock's void: alone, or after the clock the registry's waiting take selects
-// first (advisorystore's timed statement).
 func endsInVoid(body []byte) bool {
 	if len(body) < 2 {
 		return false
