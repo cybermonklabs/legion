@@ -256,8 +256,8 @@ export function IssueHeader({
   const statusSavingId = useId();
   const selectableStatuses = isClosed ? issueStatuses : openIssueStatuses;
   const shownStatus = pendingStatus ?? issue.status;
-  const [statusOpen, setStatusOpen] = useMenuOpen(statusMenu);
   const statusHeld = isClosed || statusBusy;
+  const [statusOpen, setStatusOpen] = useMenuOpen(statusMenu, statusHeld);
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   const knowsWhoseTurn = openAsks.every((ask) => ask.waiting_on !== undefined);
   const waitingForHuman = waitingOnHuman(openAsks);
@@ -473,7 +473,7 @@ export function IssueHeader({
                   label="Status"
                   marks={statusMarks(shownStatus)}
                   mode="single"
-                  onOpenChange={(next) => setStatusOpen(next && !statusHeld)}
+                  onOpenChange={setStatusOpen}
                   onPick={(picked) => {
                     if (!statusHeld && picked !== shownStatus) requestStatus(picked);
                   }}

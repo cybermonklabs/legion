@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: the turn of a wheel and the press that moves no focus below are events user-event has no form for.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { COMPOSING, KEY_CODE_229, pressInputMethodKey } from "../__tests__/input-method-keys";
 import { panelOf, pickNamed } from "../__tests__/list-picks";
@@ -1957,15 +1957,18 @@ test("on the new issue page an open list stands on that page's ground, and its t
 const LEVEL_KEYS: Readonly<Record<string, string>> = { low: "2", mid: "1", top: "0" };
 
 function KeyedMenu({
+  givesClose,
   onPick = () => undefined,
   restore,
 }: {
+  givesClose?: (close: () => void) => void;
   onPick?: (value: string) => void;
   restore?: (card: HTMLElement | null) => HTMLElement | false | null;
 }) {
   const [open, setOpen] = useState(false);
   const [value, setValue] = useState("mid");
   const [card, setCard] = useState<HTMLElement | null>(null);
+  useEffect(() => givesClose?.(() => setOpen(false)), [givesClose]);
   return (
     // biome-ignore lint/a11y/noNoninteractiveTabindex: the card of a board takes the focus itself.
     <article aria-label="Card" ref={setCard} tabIndex={0}>
@@ -2077,6 +2080,35 @@ test("a held key picks once, and neither the control nor the page hears its repe
   }
 });
 
+test("a held key that has picked types nothing into the text box that gets the focus, and one that has picked nothing goes on in the next box", async () => {
+  const box = document.createElement("input");
+  document.body.append(box);
+  const passes = (key: string, repeat: boolean) =>
+    fireEvent.keyDown(document.activeElement as Element, { key, repeat });
+  try {
+    const { picks, trigger, user } = keyedMenu({ restore: () => box });
+    await user.click(trigger);
+    await user.keyboard("{0>}");
+    expect(picks).toEqual(["top"]);
+    expect(box).toHaveFocus();
+    expect(passes("0", true)).toBe(false);
+    await user.keyboard("{/0}");
+    expect(passes("0", false)).toBe(true);
+    expect(passes("0", true)).toBe(true);
+    await user.keyboard("{/0}");
+
+    await user.click(trigger);
+    await user.keyboard("lo{0>}");
+    expect(picks).toEqual(["top"]);
+    expect(passes("0", true)).toBe(false);
+    expect(levelBox()).toHaveValue("lo");
+    act(() => box.focus());
+    expect(passes("0", true)).toBe(true);
+  } finally {
+    box.remove();
+  }
+});
+
 test.each([COMPOSING, KEY_CODE_229])(
   "a key that an input method takes (%o) picks nothing",
   async (mark) => {
@@ -2131,6 +2163,44 @@ test.each(["outside", "on the control"])(
     expect(picks).toEqual([]);
   }
 );
+
+test.each([
+  ["a pick by key", "0"],
+  ["a pick by Enter", "{Enter}"],
+  ["a pick by press", "row"],
+  ["Escape", "{Escape}"],
+  ["Tab", "{Tab}"],
+  ["a press outside", "outside"],
+  ["a press on the control", "control"],
+  ["the page", "page"],
+])("%s asks restoreFocusTo once, whatever it answers", async (_how, way) => {
+  const asked: unknown[] = [];
+  for (const answer of [(card: HTMLElement | null) => card, () => false as const, () => null]) {
+    let closes: () => void = () => undefined;
+    asked.length = 0;
+    const { trigger, user } = keyedMenu({
+      givesClose: (close) => {
+        closes = close;
+      },
+      restore: (card) => {
+        asked.push(answer(card));
+        return answer(card);
+      },
+    });
+    for (const time of [1, 2]) {
+      await user.click(trigger);
+      expect(asked).toHaveLength(time - 1);
+      if (way === "row") await user.click(screen.getByRole("option", { name: "low" }));
+      else if (way === "outside") await user.click(document.body);
+      else if (way === "control") await user.click(trigger);
+      else if (way === "page") act(() => closes());
+      else await user.keyboard(way);
+      expect(screen.queryByRole("listbox")).not.toBeInTheDocument();
+      expect(asked).toHaveLength(time);
+    }
+    cleanup();
+  }
+});
 
 test("the control takes the focus when restoreFocusTo names nothing that can take it", async () => {
   const gone = document.createElement("button");

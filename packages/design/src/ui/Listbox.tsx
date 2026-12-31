@@ -122,7 +122,7 @@ export function ListboxOption({
     <button
       {...props}
       {...palette}
-      aria-keyshortcuts={shortcut}
+      aria-keyshortcuts={shortcut ?? props["aria-keyshortcuts"]}
       aria-selected={selected}
       className={`${ROW} ${className ?? OPTION}`}
       data-active={active ? "" : undefined}

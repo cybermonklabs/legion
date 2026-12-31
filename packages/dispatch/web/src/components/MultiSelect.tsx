@@ -22,9 +22,7 @@ import {
   useState,
 } from "react";
 
-import { REQUEST_DEADLINE_MS } from "../api/client";
 import { appKeymap } from "../features/shell/keymap";
-import { watchFocusLeaving } from "../features/shell/roving";
 import { inputMethodKey } from "../hooks/inputMethodKey";
 import { pageHairBorder, pagePaperBg } from "../theme/classes";
 import {
@@ -37,10 +35,9 @@ import {
 import { type ControlName, type ControlSize, controlPadding } from "./control-names";
 import { ChevronIcon } from "./DisclosureToggle";
 import { FieldChoice, FieldClear, FieldEmpty, FieldFailure, FieldSearch } from "./field-list";
-import { armHeldControl, armPickFrom, focusLost } from "./focus-place";
+import { armHeldControl, armPickFrom, focusLost, keepRepeatsAway } from "./focus-place";
 import { PanelPopover } from "./PanelPopover";
 import type { PanelDismissal } from "./PanelPopoverBody";
-import { abortOnReaderAct } from "./reader-acts";
 import { TruncatedText } from "./TruncatedText";
 import { useTooltips } from "./tooltips";
 
@@ -60,72 +57,6 @@ function letGo(opening: { current: Opening | null }): void {
   opening.current = null;
 }
 
-function dropRepeats(key: string): void {
-  const heard = (event: globalThis.KeyboardEvent) => {
-    if (event.key === key && event.repeat) {
-      event.preventDefault();
-      event.stopImmediatePropagation();
-      return;
-    }
-    if (event.type === "keyup" && event.key !== key) return;
-    window.removeEventListener("keydown", heard, true);
-    window.removeEventListener("keyup", heard, true);
-  };
-  window.addEventListener("keydown", heard, true);
-  window.addEventListener("keyup", heard, true);
-}
-
-function placesAround(control: Element): Element[] {
-  const places: Element[] = [];
-  for (let at = control.parentElement; at !== null && at !== document.body; at = at.parentElement) {
-    places.push(at);
-  }
-  return places;
-}
-
-function drawnAgain(control: Element, places: readonly Element[]): HTMLElement | null {
-  const name = control.getAttribute(CONTROL_NAME_ATTRIBUTE);
-  if (name === null) return null;
-  for (const place of places) {
-    if (!place.isConnected) continue;
-    const again = place.querySelector<HTMLElement>(
-      `[${CONTROL_NAME_ATTRIBUTE}="${CSS.escape(name)}"]`
-    );
-    if (again !== null) return again;
-  }
-  return null;
-}
-
-function whenDrawnAgain(first: Element, page: string, found: (again: HTMLElement) => void): void {
-  let control = first;
-  let places = placesAround(first);
-  const follows = () => {
-    if (control.isConnected) return true;
-    if (!focusLost() || window.location.pathname !== page) return false;
-    const again = drawnAgain(control, places);
-    if (again === null) return true;
-    control = again;
-    places = placesAround(again);
-    found(again);
-    return document.activeElement === again;
-  };
-  queueMicrotask(() => {
-    if (control.isConnected || !follows()) return;
-    const waiting = abortOnReaderAct();
-    const stop = () => waiting.abort();
-    const watcher = new MutationObserver(() => {
-      if (!follows()) stop();
-    });
-    const forgetFocus = watchFocusLeaving((into) => into === control, stop);
-    waiting.signal.addEventListener("abort", () => {
-      watcher.disconnect();
-      forgetFocus();
-    });
-    AbortSignal.timeout(REQUEST_DEADLINE_MS).addEventListener("abort", stop);
-    watcher.observe(document.body, { childList: true, subtree: true });
-  });
-}
-
 type Awaiting =
   | { readonly query: string }
   | { readonly picked: boolean; readonly pointer: boolean; readonly value: string }
@@ -133,21 +64,27 @@ type Awaiting =
 
 export type ListClosing = PanelDismissal | "pick" | "trigger";
 
-export interface MenuControl {
-  readonly onOpenChange?: (open: boolean) => void;
-  readonly open?: boolean;
-  readonly restoreFocusTo?: RestoreFocus;
-}
+export type MenuControl = { readonly restoreFocusTo?: RestoreFocus } & (
+  | { readonly onOpenChange: (open: boolean) => void; readonly open: boolean }
+  | { readonly onOpenChange?: (open: boolean) => void; readonly open?: undefined }
+);
 
-export function useMenuOpen({
-  onOpenChange,
-  open: controlled,
-}: MenuControl): readonly [boolean, (open: boolean) => void] {
-  const [own, setOwn] = useState(false);
+export function useMenuOpen(
+  { onOpenChange, open: asked }: MenuControl,
+  held: boolean
+): readonly [boolean, (open: boolean) => void] {
+  const [open, setOpen] = useState(false);
+  const refused = asked === true && !open && held;
+  if (asked !== undefined && asked !== open && !refused) setOpen(asked);
+  const refuse = useEffectEvent(() => onOpenChange?.(false));
+  useEffect(() => {
+    if (refused) refuse();
+  }, [refused]);
   return [
-    controlled ?? own,
+    open,
     (next) => {
-      if (controlled === undefined) setOwn(next);
+      if (next && held) return;
+      if (asked === undefined) setOpen(next);
       onOpenChange?.(next);
     },
   ];
@@ -306,7 +243,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   const opensOn = useRef<string | undefined>(undefined);
   const opensAt = useRef<string | undefined>(undefined);
   const opensWith = useRef("");
-  const givingBack = useRef(false);
+  const backTo = useRef<{ readonly named: ReturnType<RestoreFocus> } | null>(null);
   const opening = useRef<Opening | null>(null);
   const awaiting = useRef<Awaiting | null>(null);
 
@@ -350,41 +287,14 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
         (rows.length === 0 && visibleDisabledOption === undefined ? emptyMessage : undefined));
 
   const giveBack = (): HTMLElement | null => {
-    const named = restoreFocusTo?.();
+    backTo.current ??= { named: restoreFocusTo?.() };
+    const { named } = backTo.current;
     if (named === false) return null;
-    givingBack.current = true;
-    try {
-      if (named?.isConnected && named.closest("[hidden]") === null) {
-        named.focus({ preventScroll: true });
-        if (document.activeElement === named) return named;
-      }
-      const opener = anchorRef === undefined ? triggerRef.current : openerRef.current;
-      opener?.focus({ preventScroll: true });
-      return opener;
-    } finally {
-      givingBack.current = false;
-    }
-  };
-  const returnLost = useRef<() => void>(giveBack);
-  returnLost.current = () => {
-    if (restoreFocusTo === undefined) triggerRef.current?.focus({ preventScroll: true });
-    else giveBack();
-  };
-  const followMoved = useRef<(control: HTMLElement) => void>(() => undefined);
-  followMoved.current = (control) => {
-    const named = restoreFocusTo?.();
-    if (named === false) return;
-    if (named?.isConnected) named.focus();
-    if (focusLost()) control.focus();
-  };
-  useLayoutEffect(() => {
-    const trigger = triggerRef.current;
-    if (!open || !menuKeys || trigger === null) return;
-    const page = window.location.pathname;
-    return () => whenDrawnAgain(trigger, page, (moved) => followMoved.current(moved));
-  }, [menuKeys, open]);
-  const changeFromPanel = (next: boolean, how: PanelDismissal) => {
-    if (!givingBack.current) onOpenChange(next, how);
+    named?.focus({ preventScroll: true });
+    if (named != null && document.activeElement === named) return named;
+    const opener = anchorRef === undefined ? triggerRef.current : openerRef.current;
+    opener?.focus({ preventScroll: true });
+    return opener;
   };
   const isPicked = (value: string) =>
     selected.some((current) => normalizeValue(current) === normalizeValue(value));
@@ -440,6 +350,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       openerRef.current = null;
       return;
     }
+    backTo.current = null;
     if (openerRef.current === null) {
       openerRef.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null;
@@ -452,10 +363,9 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
       value === undefined ? null : { among: null, query: opensWith.current, resized: null, value };
     opensWith.current = "";
   }, [open]);
+  const returnLost = useEffectEvent(giveBack);
   useEffect(() => {
-    if (!open && wasOpen.current && focusLost()) {
-      returnLost.current();
-    }
+    if (!open && wasOpen.current && focusLost()) returnLost();
     wasOpen.current = open;
   }, [open]);
 
@@ -597,21 +507,16 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     };
   }, [head, open]);
 
-  const chooseByKey = (value: string) => {
-    const drawn = document.getElementById(optionId(value));
-    if (drawn !== null) drawn.click();
-    else if (visibleOptions.includes(value)) choose(value, false);
-  };
-
   const handleKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (inputMethodKey(event)) return;
     const modified = event.altKey || event.ctrlKey || event.metaKey;
     const keyed = modified ? undefined : optionOfKey(event.key);
     if (keyed !== undefined) {
       event.preventDefault();
-      if (event.repeat) return;
-      dropRepeats(event.key);
-      chooseByKey(keyed);
+      const row = document.getElementById(optionId(keyed));
+      if (row === null || event.repeat) return;
+      keepRepeatsAway(event.nativeEvent);
+      row.click();
       return;
     }
     const toEnd = event.key === "End";
@@ -635,7 +540,6 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
     if (event.key === "Enter" && activeRow !== undefined) {
       event.preventDefault();
-      if (menuKeys) dropRepeats(event.key);
       if (activeRow === createValue) {
         create(activeRow);
       } else {
@@ -645,7 +549,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
     }
     if (event.key === "Tab") {
       event.preventDefault();
-      if (anchorRef !== undefined || restoreFocusTo !== undefined) giveBack();
+      if (anchorRef !== undefined) giveBack();
       onOpenChange(false, "tab");
     }
   };
@@ -767,7 +671,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
             giveBack={restoreFocusTo === undefined ? undefined : giveBack}
             id={panelId}
             label={anchorRef === undefined ? undefined : label}
-            onOpenChange={changeFromPanel}
+            onOpenChange={onOpenChange}
             onScroll={({ currentTarget }) => {
               const { clientHeight, scrollHeight, scrollTop } = currentTarget;
               if (scrollHeight - clientHeight - scrollTop <= 1) onScrollEnd?.();

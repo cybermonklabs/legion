@@ -11,7 +11,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { REQUEST_DEADLINE_MS } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import {
@@ -33,7 +32,6 @@ import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../componen
 import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import type { PagerOptions } from "../../components/Pager";
-import { useDelayedFocus } from "../../components/reader-acts";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { useTableLayout } from "../../components/table-layout";
@@ -512,57 +510,27 @@ export function IssuesTable({
   // never a trigger the reader had scrolled out of their sight or moved the focus off. The trigger
   // is kept once it has left the page until this commit reads it, past the focus the table's
   // hand-off gave another control before.
-  const focusedPriority = useRef<{ element: Element; key: string; listAt?: number } | null>(null);
-  const placeOf = (key: string) => table.getRowModel().rows.findIndex(({ id }) => id === key);
+  const focusedPriority = useRef<{ element: Element; key: string } | null>(null);
   const followsPriorityPick = usePriorityPick();
-  const watchLanding = useDelayedFocus();
-  const followedRow = useRef<{ at?: number; key: string; landing: AbortController } | null>(null);
   const notePriorityFocus = (event: FocusEvent) => {
     if (focusedPriority.current?.element.isConnected === false) return;
     const { target } = event;
-    const inList = sectionRef.current?.contains(target) === false;
-    const element = inList
-      ? sectionRef.current?.querySelector(`${PRIORITY_TRIGGER_SELECTOR}[aria-expanded="true"]`)
-      : target.closest(PRIORITY_TRIGGER_SELECTOR);
-    const key = element?.closest(`[${ISSUE_ROW_ATTRIBUTE}]`)?.getAttribute(ISSUE_ROW_ATTRIBUTE);
-    focusedPriority.current =
-      element == null || key == null
-        ? null
-        : { element, key, listAt: inList ? placeOf(key) : undefined };
+    const key = target.matches(PRIORITY_TRIGGER_SELECTOR)
+      ? target.closest(`[${ISSUE_ROW_ATTRIBUTE}]`)?.getAttribute(ISSUE_ROW_ATTRIBUTE)
+      : undefined;
+    focusedPriority.current = key == null ? null : { element: target, key };
   };
   const notePriorityLeft = (event: FocusEvent) => {
-    const noted = focusedPriority.current;
-    if (event.relatedTarget === null || noted?.element.isConnected !== true) return;
-    if (noted.listAt !== undefined || event.target === noted.element) {
+    if (event.relatedTarget !== null && event.target === focusedPriority.current?.element) {
       focusedPriority.current = null;
     }
   };
   useLayoutEffect(() => {
     const lost = focusedPriority.current;
-    if (lost === null) return;
-    const listAt = lost.listAt === undefined ? undefined : placeOf(lost.key);
-    if (lost.element.isConnected) {
-      lost.listAt = listAt;
-      return;
-    }
+    if (lost === null || lost.element.isConnected) return;
     focusedPriority.current = null;
-    if (listAt === undefined) {
-      if (focusedOutOfSight() || !followsPriorityPick(lost)) return;
-    } else if (listAt === lost.listAt) return;
-    const bound = listAt === undefined ? undefined : AbortSignal.timeout(REQUEST_DEADLINE_MS);
-    followedRow.current = { key: lost.key, landing: watchLanding(() => false, bound) };
-  });
-  useLayoutEffect(() => {
-    const followed = followedRow.current;
-    if (followed === null || followed.landing.signal.aborted) return;
-    const at = placeOf(followed.key);
-    if (at === followed.at) return;
-    followed.at = at;
-    if (at === -1) followed.landing.abort();
-    else {
-      const cancel = model.focusRow(followed.key, PRIORITY_TRIGGER_SELECTOR);
-      followed.landing.signal.addEventListener("abort", cancel);
-    }
+    if (focusedOutOfSight() || !followsPriorityPick(lost)) return;
+    model.focusRow(lost.key, PRIORITY_TRIGGER_SELECTOR);
   });
 
   // The keys the table lists under the filters and the search it is showing, in row order. A key

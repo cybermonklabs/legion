@@ -45,12 +45,10 @@ export function PriorityControl({
   compact = false,
   disabled,
   issueKey,
-  onOpenChange,
-  open,
   priority,
-  restoreFocusTo,
   urgentMark,
   variant,
+  ...menu
 }: MenuControl & {
   chevron?: boolean;
   compact?: boolean;
@@ -67,12 +65,10 @@ export function PriorityControl({
       compact={compact}
       disabled={disabled}
       issueKey={issueKey}
-      onOpenChange={onOpenChange}
-      open={open}
-      restoreFocusTo={restoreFocusTo}
       urgentMark={urgentMark}
       variant={variant}
       write={write}
+      {...menu}
     />
   );
 }
@@ -82,12 +78,10 @@ export function PriorityEditor({
   compact = false,
   disabled = false,
   issueKey,
-  onOpenChange,
-  open: controlledOpen,
-  restoreFocusTo,
   urgentMark = "square",
   variant = "badge",
   write,
+  ...menu
 }: MenuControl & {
   chevron?: boolean;
   compact?: boolean;
@@ -98,7 +92,7 @@ export function PriorityEditor({
   write: IssuePriorityWrite;
 }): ReactNode {
   const page = usePageWords();
-  const [open, setOpen] = useMenuOpen({ onOpenChange, open: controlledOpen });
+  const [open, setOpen] = useMenuOpen(menu, disabled);
   const { from, level: priority, own } = write.shown;
   const waitsForAnswer = write.pending && own === null;
   const value = own === null ? UNSET : String(own);
@@ -148,7 +142,7 @@ export function PriorityEditor({
           label={`Priority of ${issueKey}`}
           marks={PRIORITY_MARKS}
           mode="single"
-          onOpenChange={(next) => setOpen(next && !disabled)}
+          onOpenChange={setOpen}
           onPick={(picked) => {
             if (disabled || picked === value) return;
             write.submit(picked === UNSET ? null : (Number(picked) as IssuePriority));
@@ -157,7 +151,7 @@ export function PriorityEditor({
           optionLabel={(option) => (option === UNSET ? "Unset" : `P${option}`)}
           optionShortcut={(option) => (option === UNSET ? undefined : option)}
           options={PRIORITY_OPTIONS}
-          restoreFocusTo={restoreFocusTo}
+          restoreFocusTo={menu.restoreFocusTo}
           searchLabel="Search priorities"
           triggerClassName={
             variant === "design"

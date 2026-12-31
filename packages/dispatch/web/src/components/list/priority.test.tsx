@@ -874,3 +874,53 @@ test("PriorityEditor opens and closes with the page's own state and gives the fo
     patchIssue.mockRestore();
   }
 });
+
+test("a held priority control does not open by the page, tells the page so, and an open list stays when the control becomes held", async () => {
+  const asked: boolean[] = [];
+  function Page({ held }: { held: boolean }) {
+    const [open, setOpen] = useState(false);
+    return (
+      <>
+        <button onClick={() => setOpen(true)} type="button">
+          Open
+        </button>
+        <output>{open ? "open" : "closed"}</output>
+        <PriorityControl
+          disabled={held}
+          issueKey={issue.key}
+          onOpenChange={(next) => {
+            asked.push(next);
+            setOpen(next);
+          }}
+          open={open}
+          priority={issuePriority({ ...issue, priority: 2, resolved_priority: 2 })}
+        />
+      </>
+    );
+  }
+  const client = new QueryClient();
+  const page = (held: boolean) => (
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <Page held={held} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  const { rerender, unmount } = render(page(true));
+  const pressOpen = () => act(() => screen.getByRole("button", { name: "Open" }).click());
+  try {
+    pressOpen();
+    expect(openPriorityList()).toBeNull();
+    expect(asked).toEqual([false]);
+    expect(screen.getByRole("status")).toHaveTextContent("closed");
+    rerender(page(false));
+    expect(openPriorityList()).toBeNull();
+    pressOpen();
+    expect(openPriorityList()).not.toBeNull();
+    rerender(page(true));
+    expect(openPriorityList()).not.toBeNull();
+    expect(asked).toEqual([false]);
+  } finally {
+    unmount();
+  }
+});

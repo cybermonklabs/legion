@@ -165,6 +165,9 @@ test("an option's shortcut stands at its end, is announced as its key and stays 
       <ListboxOption active={false} detail="3" mark="check" selected={false} shortcut="1">
         P1
       </ListboxOption>
+      <ListboxOption active={false} aria-keyshortcuts="Alt+2" mark="check" selected={false}>
+        P2
+      </ListboxOption>
     </Listbox>
   );
   try {
@@ -175,6 +178,9 @@ test("an option's shortcut stands at its end, is announced as its key and stays 
       false
     );
     expect(screen.getByRole("option", { name: "P1 3" }).lastElementChild?.textContent).toBe("31");
+    expect(screen.getByRole("option", { name: "P2" }).getAttribute("aria-keyshortcuts")).toBe(
+      "Alt+2"
+    );
   } finally {
     view.unmount();
   }

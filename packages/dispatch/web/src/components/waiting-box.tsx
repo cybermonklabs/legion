@@ -73,11 +73,10 @@ export function useWaitingPanel(
   { loading }: { readonly loading: boolean }
 ) {
   const [box, setBox] = useState<HTMLDivElement | null>(null);
-  const goBack = useRef<() => void>(() => {});
-  goBack.current = giveBack ?? (() => returnFocusRef.current?.focus());
+  const goBack = giveBack ?? (() => returnFocusRef.current?.focus());
   const close = useRef<(how: PanelDismissal) => void>(() => {});
   close.current = (how) => {
-    if (box?.contains(document.activeElement)) goBack.current();
+    if (how === "escape" || box?.contains(document.activeElement)) goBack();
     onOpenChange(false, how);
   };
   const putAt = useRef<DOMRect | null>(null);
@@ -146,7 +145,6 @@ export function useWaitingPanel(
       if (!loading && !own(event.target)) return;
       event.preventDefault();
       event.stopPropagation();
-      goBack.current();
       close.current("escape");
     };
     document.addEventListener("click", hearClick, true);
