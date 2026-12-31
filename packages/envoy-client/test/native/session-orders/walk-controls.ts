@@ -31,6 +31,28 @@ export const WALK_CONTROLS: readonly Control[] = [
     expects: /^end: the end goes out before a receipt or a refusal that can still go/,
   },
   {
+    name: "273 a removal that outlives a stored is called saved again at once",
+    edits: [
+      [
+        "session-answers.ts",
+        'result.status === "stored" && saved.get(topic) === notice',
+        "saved.get(topic) === notice && notice < 0",
+      ],
+    ],
+    expects: /^calls: a list that only calls removals saved goes again before its pause/,
+  },
+  {
+    name: "274 list_too_large to an older try of a replaced list leaves its newer tries out",
+    edits: [
+      [
+        "session-answers.ts",
+        'else settle(turn, "list", lastTry(turn, attempt));\n      return;',
+        'else settle(turn, "list", attempt.call);\n      return;',
+      ],
+    ],
+    expects: /^follows: an owed sign-in waits for an unrelated save/,
+  },
+  {
     name: "270 a list of the same stay lacks a topic, and the host hears that it is added back",
     edits: [
       [
