@@ -119,7 +119,7 @@ func (s *Server) putProjectAccess(w http.ResponseWriter, r *http.Request) {
 			slog.WarnContext(r.Context(), "dispatch: a person made a project private, and Envoy's list of private projects does not hold it yet",
 				"project", answer.Project, "error", err)
 			core.WriteError(w, r, apicode.PrivateListBehind, "the project is private in Dispatch, but Envoy's list of private projects does not hold it yet; "+
-				"Dispatch goes on adding it, and a new switch to private asks again")
+				"Dispatch goes on adding it, and the same request with a new Idempotency-Key waits again")
 			return
 		}
 		answer = s.accessAfterWait(r, answer)
