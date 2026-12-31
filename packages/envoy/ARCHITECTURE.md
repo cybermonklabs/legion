@@ -1802,7 +1802,6 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A withheld refusal is a fixed sentence and not empty: `merge-bot-check` reports a refusal without a kind by its words.
 
 - Before a session gets a frame, the listener takes out of its Dispatch event what names a project that the session may not see (`frameprojects.Text.Cut`).
-  A record on a private subject is the exception: `privateRecordVerdict` (`cmd/listener/private_frames.go`) judges it, since that rule compares the subject with the text and the reader.
   What the event holds for the servers alone (`contracts.WithoutReferenceProjects`) goes in the last step before the session (`lastFrameStep`, `cmd/listener/edge_frames.go`), after every verdict: at the relay inside the network, and at an edge listener at the socket, because the socket judges the event again by its own token, which can name fewer projects than the registration's.
   Dispatch's event lists and its live socket, a replay among them, take the same out of the copy that they encode (`EventAnswerPayload`, `internal/dispatch/api/core/events.go`), and the stored event keeps it for the reads that decide who may see the event.
   A listener can look up no item and no session, so while a project is private, and at an edge listener always, a frame gives the receiving session its own id and no other session's.
@@ -1824,6 +1823,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Of a `check.state_changed` that does not say where its results were recorded (`result_sources`) it then keeps no result, and a `role.undelivered` without `event_projects` is withheld; an edge listener passes both whole.
   A panic of the code that cuts an event costs that event and not the listener: the session does not get it, and the listener logs its id and type at ERROR.
   The event routes of Dispatch hide less (`contracts.DispatchEventRelationships`): the issues of other projects that the event of an issue, a check result or a comment names.
+
+- A record on a private subject is the exception to that cut (`frameprojects.Text.Cut`): `privateRecordVerdict` (`cmd/listener/private_frames.go`) judges it, since that rule compares the subject with the text and the reader.
 
 - An edge relay builds the notice that replaces a Dispatch event too large to relay from the event as it has cut it for the session's registration, and names the registration's projects in `Envoy-Projects` on the notice's frame (`publishTooLargeNotice`, `cmd/listener/relay_too_large.go`), because the socket's token can name other projects, and the session may get neither what its registration hides nor what the token hides.
   The relay names the projects also where it cut nothing, so the header does not tell whether something was taken out.
