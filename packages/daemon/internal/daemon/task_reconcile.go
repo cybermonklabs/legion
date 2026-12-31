@@ -1074,7 +1074,7 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			}
 			took = false
 		case taskLifecycleStops(missedEventSnapshot(snapshot, life.Issue), life.Change):
-			_ = namedParkWriter
+			life.Change.ParentParked = life.Change.ParentParked && namedParkWriter(snapshot, *local, life)
 			q.work.log.Info("issue worker: a stop the worker missed is taken at its own event", "issue", snapshot.Issue,
 				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
 			if _, err := q.applyLifecycleEventShown(ctx, missedEventSnapshot(snapshot, life.Issue), snapshot, life.Hint, life.Change, life.Issue); err != nil {
@@ -1083,7 +1083,6 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 			if err := settle(); err != nil {
 				return err
 			}
-			scan.stopped = true
 		}
 	}
 	return nil
