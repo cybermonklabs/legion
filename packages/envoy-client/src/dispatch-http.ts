@@ -69,7 +69,6 @@ import type {
   IssueRead,
   IssueReferencesAnswer,
   IssueRouteStatus,
-  IssueSteps,
   IssueSummary,
   IssueSummaryPage,
   ItemBlocks,
@@ -177,6 +176,7 @@ import {
   type PrioritiesV2,
   type ProjectV2,
   type ResolveAskStateInput,
+  type StepTask,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
@@ -613,10 +613,10 @@ const LIST_PAGE = 200;
 
 const LIST_READINGS = 3;
 
-function listMoved(path: readonly string[]): Error {
-  return new Error(
+export function listMoved(path: readonly string[]): string {
+  return (
     `The list /${path.join("/")} changed during each of ${LIST_READINGS} readings, ` +
-      "so this command did not read all of it. Run the command again."
+    "so this command did not read all of it. Run the command again."
   );
 }
 
@@ -3396,8 +3396,15 @@ export class DispatchClient {
     );
   }
 
-  async listSteps(issue: string): Promise<IssueSteps> {
-    return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(issue), "steps"]);
+  async listSteps(
+    issue: string
+  ): Promise<{ readonly issue: string; readonly tasks: readonly StepTask[] }> {
+    const key = await this.#resolveIssue(issue);
+    const tasks = await this.#everyRow<StepTask>(
+      ["api", "v2", "issues", key, "step-tasks"],
+      ({ task }) => task
+    );
+    return { issue: key, tasks };
   }
 
   async listIssueSubscribers(issue: string): Promise<Subscriber[]> {
@@ -3544,11 +3551,7 @@ export class DispatchClient {
     keyOf: (row: T) => string,
     query: Readonly<Record<string, string>> = {}
   ): Promise<T[]> {
-    for (let reading = 1; reading <= LIST_READINGS; reading++) {
-      const rows = await this.#readRows(path, keyOf, query);
-      if (rows !== undefined) return rows;
-    }
-    throw listMoved(path);
+    return everyRow(({ offset }) => this.#listPage<T>(path, query, offset), keyOf, listMoved(path));
   }
 
   async #everySubscriber(path: readonly string[]): Promise<Subscriber[]> {
@@ -3568,40 +3571,11 @@ export class DispatchClient {
         }
       }
     }
-    throw listMoved(path);
+    throw new Error(listMoved(path));
   }
 
   #listPage<T>(path: readonly string[], query: Readonly<Record<string, string>>, offset: number) {
-    return this.#json<{ readonly items: readonly T[] | null; readonly total: number }>(
-      "GET",
-      path,
-      undefined,
-      { ...query, limit: LIST_PAGE, offset }
-    );
-  }
-
-  async #readRows<T>(
-    path: readonly string[],
-    keyOf: (row: T) => string,
-    query: Readonly<Record<string, string>>
-  ): Promise<T[] | undefined> {
-    const rows: T[] = [];
-    let listed: number | undefined;
-    for (;;) {
-      const last = rows.at(-1);
-      const offset = last === undefined ? 0 : rows.length - 1;
-      const { items, total } = await this.#listPage<T>(path, query, offset);
-      listed ??= total;
-      if (total !== listed) return undefined;
-      const page = items ?? [];
-      if (last !== undefined && (page[0] === undefined || keyOf(page[0]) !== keyOf(last))) {
-        return undefined;
-      }
-      rows.push(...(last === undefined ? page : page.slice(1)));
-      if (page.length < LIST_PAGE) {
-        return rows.length === total && new Set(rows.map(keyOf)).size === total ? rows : undefined;
-      }
-    }
+    return this.#json<ListPage<T>>("GET", path, undefined, { ...query, limit: LIST_PAGE, offset });
   }
 
   async specCheckResults(
