@@ -11,9 +11,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -44,7 +44,7 @@ func TestTheProductionCheckOfATestedMergeGoesToItsTester(t *testing.T) {
 	settle := func(stage string) {
 		t.Helper()
 		for round := 1; ; round++ {
-			more, err := api.CheckStatesSettlerSettleRoundForTest(f.Settler, t.Context(), f.Issue.Key)
+			more, err := delivery.CheckStatesSettlerSettleRoundForTest(f.Settler, t.Context(), f.Issue.Key)
 			if err != nil {
 				t.Fatalf("settle the check states %s, round %d: %v", stage, round, err)
 			}
