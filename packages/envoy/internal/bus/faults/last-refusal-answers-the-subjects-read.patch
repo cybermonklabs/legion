@@ -1,10 +1,10 @@
 --- a/packages/envoy/internal/bus/nats.go
 +++ b/packages/envoy/internal/bus/nats.go
-@@ -985,7 +985,7 @@
+@@ -987,7 +987,7 @@
  		}
  	}
  	after := conn.LastError()
--	if errors.Is(err, ErrPublishDenied) || !SameError(after, heard.before) && publishDenial(after, streamInfoSubject) != nil {
+-	if errors.Is(err, ErrPublishDenied) || !SameError(after, place.before) && publishDenial(after, streamInfoSubject) != nil {
 +	if errors.Is(err, ErrPublishDenied) || publishDenial(after, streamInfoSubject) != nil {
  		c.log().Info("envoy nats may not read the stream's subjects; the client decides each topic's transport by the subjects it compiles",
  			slog.String("name", c.name), slog.String("subject", streamInfoSubject))

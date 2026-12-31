@@ -1,6 +1,6 @@
 --- a/packages/envoy/internal/bus/heard_errors.go
 +++ b/packages/envoy/internal/bus/heard_errors.go
-@@ -194,7 +194,7 @@
+@@ -204,7 +204,7 @@
  	switch {
  	case !changed && !shared:
  		return nil

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/bus/nats.go
++++ b/packages/envoy/internal/bus/nats.go
+@@ -1953,7 +1953,7 @@
+ }
+ 
+ func (c *Client) discard(nc *nats.Conn) {
+-	nc.SetClosedHandler(c.heard.forget)
++	nc.SetClosedHandler(nil)
+ 	nc.SetDisconnectErrHandler(nil)
+ 	nc.Close()
+ }
