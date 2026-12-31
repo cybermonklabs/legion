@@ -45,7 +45,8 @@ Only a testing or review task attests: its report counts as an attestation, and 
 A report counts only where the merge gate counts it.
 A checking task's report other than an acceptance is missing where its attempt was made for another role or type than its task has now, where the attempt did not have as attested inputs the work that its task attests now, or where the report or its launch names another pull request.
 An acceptance task's report counts only where its attempt was made for its task's role and type, neither it nor its launch names another pull request, and it or its launch names this pull request, or, where neither names one, its attempt took the attempt of the work that binds this pull request as an input, directly or through the attempts it took, when it was made: a later plan edit gives it no new work.
-Each other acceptance report that the merge gate counts is missing, even where another acceptance counts.
+Each other acceptance report that the merge gate counts is missing, whether or not another acceptance counts.
+Where an acceptance report counts and the merge gate's acceptance fails, because it needs another acceptance task, the decision counts the report and names the missing acceptance as `an acceptance task the merge gate needs has no standing pass`.
 A work task that no testing or review task of the plan attests is missing, even where the plan's group needs no independent pass, and the pull request needs an acceptance task's report at the head, even where the plan has no acceptance task.
 On any other pull request, the assignee's acceptance step record must accept the head.
 

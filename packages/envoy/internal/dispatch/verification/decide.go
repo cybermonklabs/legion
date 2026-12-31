@@ -108,8 +108,10 @@ type Reader interface {
 // pull request, and it or its launch names pr, or, where neither names one, its attempt took the
 // attempt of the work that binds pr as an input, directly or through the attempts it took: the
 // inputs saved when it was made, not the plan read now. Each other acceptance report the gate
-// counted is missing, even where another counts. A work task that no testing or review task
-// attests is missing, and an acceptance task's report must accept the head. Under a plan of steps each task the
+// counted is missing, whether or not another counts. A work task that no testing or review task
+// attests is missing, and an acceptance task's report must accept the head: with none, the item
+// says no acceptance names pr; with one, while the gate's acceptance fails, it says an acceptance
+// task the gate needs has no standing pass. Under a plan of steps each task the
 // pull request carries must hold a passing attestation of each of its attesters, and the daemon's
 // acceptance must name the head. There an attestation record that names no pull request counts
 // only where its task's daemon run names pr and its attesting run's step record names no other pull

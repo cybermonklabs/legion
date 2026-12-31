@@ -84,14 +84,17 @@ func (d *decider) taskEvidence() error {
 	if decided.Producer != nil {
 		d.unattestedWork(w, decided.Producer)
 	}
-	if !decided.Accepted || len(acceptances) == 0 {
-		d.miss(KindAcceptance, "no acceptance names #%d: no standing report of an acceptance task accepts it at %s", d.pr.Number, d.head10())
-		return nil
-	}
-	// One acceptance the decision counts hides no other that the gate counted and the decision
-	// refuses.
+	// Each acceptance report the gate counted and the decision refuses is missing, whether or not
+	// another counts, and each one the decision counts is counted, whether or not the gate's
+	// acceptance passes.
 	for _, detail := range refusedAcceptances {
 		d.miss(KindAcceptance, "%s", detail)
+	}
+	switch {
+	case len(acceptances) == 0:
+		d.miss(KindAcceptance, "no acceptance names #%d: no standing report of an acceptance task accepts it at %s", d.pr.Number, d.head10())
+	case !decided.Accepted:
+		d.miss(KindAcceptance, "an acceptance task the merge gate needs has no standing pass for #%d at %s", d.pr.Number, d.head10())
 	}
 	for _, record := range acceptances {
 		d.count(record)
