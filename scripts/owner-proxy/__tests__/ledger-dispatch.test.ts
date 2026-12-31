@@ -83,6 +83,20 @@ test("a known arrival selects the document without listing the ledger's other da
 });
 
 for (const mode of ["project", "document"] as const) {
+  test(`${mode} keeps same-millisecond item changes in append order`, async () => {
+    const { deps, ledger, slug } = fixture(mode);
+    const ref = mode === "project" ? "dispatch://REC" : `dispatch://REC/artifact/${slug}`;
+    const first = { ...found, id: "01ARZ3NDEKZZZZZZZZZZZZZZZZ" };
+    const latest = { ...claim, at: first.at, id: "01ARZ3NDEK0000000000000000" };
+    await ledger.append(first);
+    const peer = openLedger(ref, { dispatch: deps });
+    await peer.append(latest, { ifLatest: first.id });
+    expect(await ledger.readDays(day, day)).toEqual([first, latest]);
+    const closed = { ...latest, type: "cancelled", id: claim.id };
+    await peer.append(closed, { ifLatest: latest.id });
+    expect(await ledger.openEntries()).toEqual([]);
+  });
+
   test(`${mode} round-trips graph_items while preserving the separate graph_records section`, async () => {
     const { docs, ledger, slug } = fixture(mode);
     const external = graph

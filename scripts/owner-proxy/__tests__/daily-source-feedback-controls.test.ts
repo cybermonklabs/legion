@@ -106,7 +106,12 @@ test("an unattributed confirmed ask leaves the exact Inbox count available", asy
       throw new Error(`Unexpected Inbox read ${path}`);
     }
   );
-  expect(result).toEqual({ agreements: 1, disagreements: 0, unattributed: 1 });
+  expect(result).toEqual({
+    agreements: 1,
+    disagreements: 0,
+    unattributed: 1,
+    feedbackEventIds: [repairEvent],
+  });
 });
 
 interface RepairFixtureOptions {

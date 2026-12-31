@@ -78,7 +78,7 @@ export function sameItem(a: ProxyEntry, b: ProxyEntry): boolean {
 }
 
 function ordered(entries: ProxyEntry[]): ProxyEntry[] {
-  return entries.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id));
+  return entries.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
 
 export function stopIsCurrent(entries: readonly ProxyEntry[]): boolean {
@@ -154,26 +154,23 @@ export function createLedger(backend: LedgerBackend): Ledger {
     },
     async openEntries(now = new Date()) {
       const cutoff = new Date(now).valueOf();
+      const records = await readDays(undefined, new Date(cutoff).toISOString().slice(0, 10));
       const latest: ProxyEntry[] = [];
-      for (const entry of await readDays(undefined, new Date(cutoff).toISOString().slice(0, 10))) {
+      for (const entry of records.reverse()) {
         if (!entry.item || entry.type === "cover_act" || Date.parse(entry.at) > cutoff) continue;
-        const index = latest.findIndex((older) => sameItem(older, entry));
-        if (index < 0) latest.push(entry);
-        else latest[index] = entry;
+        if (!latest.some((newer) => sameItem(newer, entry))) latest.push(entry);
       }
-      return ordered(
-        latest.filter(
-          (entry) =>
-            ![
-              "verdict",
-              "owner_wait",
-              "confirmed",
-              "unknown",
-              "cancelled",
-              "followed",
-              "owner_answer",
-            ].includes(entry.type) && entry.state !== "final"
-        )
+      return latest.reverse().filter(
+        (entry) =>
+          ![
+            "verdict",
+            "owner_wait",
+            "confirmed",
+            "unknown",
+            "cancelled",
+            "followed",
+            "owner_answer",
+          ].includes(entry.type) && entry.state !== "final"
       );
     },
   };

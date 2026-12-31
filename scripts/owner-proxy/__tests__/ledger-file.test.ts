@@ -54,6 +54,41 @@ function tempPath(): string {
   return join(mkdtempSync(join(tmpdir(), "owner-proxy-ledger-")), "record.md");
 }
 
+test("a reopened file ledger reads same-millisecond report posting before its refusal", async () => {
+  const path = tempPath();
+  const posting = newEntry({
+    type: "daily_report",
+    kind: "proxy",
+    day,
+    state: "posting",
+    destination: "dispatch://REC-1",
+    actor: "agent:reporter",
+    session: "reporter",
+    at: `${day}T03:00:00.123Z`,
+    id: "01ARZ3NDEKZZZZZZZZZZZZZZZZ",
+  });
+  const refused = { ...posting, id: "01ARZ3NDEK0000000000000000", state: "post_refused" };
+  await openLedger(path).append(posting);
+  await openLedger(path).append(refused);
+  expect(await openLedger(path).readDays()).toEqual([posting, refused]);
+});
+
+test("open entries keep the append order of the latest same-millisecond item states", async () => {
+  const ledger = openLedger(tempPath());
+  const other = {
+    ...found,
+    item: "dispatch://REC-1/ask/other-item",
+    id: "01ARZ3NDEKTSV4RRFFQ69G5FAZ",
+  };
+  await ledger.append(found);
+  await ledger.append(other);
+  const latestOther = { ...retry, item: other.item, id: "01ARZ3NDEKZZZZZZZZZZZZZZZZ" };
+  const latestFirst = { ...retry, id: "01ARZ3NDEK0000000000000000" };
+  await ledger.append(latestOther, { ifLatest: other.id });
+  await ledger.append(latestFirst, { ifLatest: found.id });
+  expect(await ledger.openEntries()).toEqual([latestOther, latestFirst]);
+});
+
 test("a reopened ledger keeps the manual cover's owner and project cutoffs", async () => {
   const path = tempPath();
   const ledger = openLedger(path);

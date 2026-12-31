@@ -47,7 +47,7 @@ function evidence(reason: string, impact: number, matching?: string) {
 }
 
 test("the daily review covers four reasons in seven of twelve eligible cases and excludes the owner's match", () => {
-  const own = entry(99, {
+  const own = entry(90, {
     type: "owner_answer",
     actor: `person:${owner}`,
     answer: "Use the same setting",
@@ -99,11 +99,11 @@ test("the review and report recognize the native owner's decision without trusti
       act: { session: "someone-else" },
     },
   });
-  const matchesOwner = entry(32, {
+  const matchesOwner = entry(30, {
     act_text: "Keep this setting",
     review: evidence("scope", 5, source.id),
   });
-  const matchesDelegated = entry(33, {
+  const matchesDelegated = entry(31, {
     act_text: "Use the delegated setting",
     review: evidence("scope", 5, delegated.id),
   });
@@ -121,6 +121,59 @@ test("the review and report recognize the native owner's decision without trusti
   });
   expect(body).toContain("Keep this setting");
   expect(body).not.toContain("Use the delegated setting");
+});
+
+test("the daily review finds an earlier personal answer without a judge hint", () => {
+  const answer = entry(70, {
+    type: "owner_answer",
+    revision: { edited_at: "2026-11-02T12:00:00Z", sequence: 2 },
+    actor: `person:${owner}`,
+    answer: "Use the existing setting",
+    at: "2026-11-03T03:00:00Z",
+    link: "dispatch://TEST-7/ask/earlier-answer",
+  });
+  const verdict = entry(70, {
+    revision: { sequence: 2, edited_at: "2026-11-02T12:00:00Z" },
+    act_text: "Use the existing setting",
+    review: evidence("scope", 5),
+  });
+  const { sections, omitted } = selectDailyReview([answer, verdict], from, to, owner);
+  expect(sections).toEqual([]);
+  expect(omitted).toEqual([
+    {
+      id: verdict.id,
+      item: verdict.item,
+      why: "Matches the owner's earlier decision dispatch://TEST-7/ask/earlier-answer.",
+    },
+  ]);
+});
+
+test.each([
+  ["another item", { item: "dispatch://TEST-7/ask/other-item" }],
+  ["another revision", { revision: 1 }],
+  ["another kind", { kind: "approvals" }],
+  [
+    "a delegated answer",
+    { owner_answer: { user: owner, text: "Use the existing setting", act: { session: "delegate" } } },
+  ],
+  ["a later answer", { answered_at: "2026-11-05T15:00:00Z" }],
+] as const)("the daily review keeps a verdict when the hint identifies %s", (_, answerFields) => {
+  const answer = entry(70, {
+    type: "owner_answer",
+    revision: 2,
+    actor: `person:${owner}`,
+    answer: "Use the existing setting",
+    at: "2026-11-05T13:00:00Z",
+    ...answerFields,
+  });
+  const verdict = entry(70, {
+    revision: 2,
+    act_text: "Use the existing setting",
+    review: evidence("scope", 5, answer.id),
+  });
+  const { sections, omitted } = selectDailyReview([answer, verdict], from, to, owner);
+  expect(sections.map(({ id }) => id)).toEqual([verdict.id]);
+  expect(omitted).toEqual([]);
 });
 
 test("the report includes each confirmed act by act time even if the item arrived on an earlier day", async () => {

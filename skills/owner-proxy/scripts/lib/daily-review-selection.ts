@@ -2,6 +2,7 @@ import { matchesPersonalDecision, personalDecision } from "./daily-answer-feedba
 import { actTime, inDailyWindow, inlineMarkdown, reportKinds, sourceLink } from "./daily-report.ts";
 import { type DailyReviewEvidence, parseDailyReviewEvidence } from "./daily-review-evidence.ts";
 import type { ProxyEntry } from "./entry.ts";
+import { sameItem } from "./ledger.ts";
 
 const labels: Record<DailyReviewEvidence["reason"], string> = {
   scope: "Possible use of the owner's words outside their scope",
@@ -31,6 +32,13 @@ export function selectDailyReview(
 ): DailyReviewSelection {
   const byId = new Map(records.map((entry) => [entry.id, entry]));
   const byRevision = new Map<string, ProxyEntry>();
+  const ownerAnswers = new Map<string, ProxyEntry[]>();
+  for (const entry of records) {
+    if (entry.type !== "owner_answer" || !entry.item) continue;
+    const answers = ownerAnswers.get(entry.item);
+    if (answers) answers.push(entry);
+    else ownerAnswers.set(entry.item, [entry]);
+  }
   const withdrawn = new Set(
     records.filter((entry) => entry.type === "review_withdrawn").map((entry) => entry.entry_id)
   );
@@ -47,7 +55,9 @@ export function selectDailyReview(
       entry.sample !== true &&
       !withdrawn.has(entry.id);
     if (entry.type === "verdict") byRevision.set(key, entry);
-    if ((!realAct && !shadow) || !inDailyWindow(actTime(entry), from, to)) continue;
+    if (!realAct && !shadow) continue;
+    const actedAt = actTime(entry);
+    if (!inDailyWindow(actedAt, from, to)) continue;
     const explicit = typeof entry.verdict_id === "string" ? byId.get(entry.verdict_id) : undefined;
     const verdict = explicit ?? byRevision.get(key);
     const review = parseDailyReviewEvidence(entry.review ?? verdict?.review);
@@ -60,15 +70,18 @@ export function selectDailyReview(
       });
       continue;
     }
-    const matching = review.matching_owner_answer_id && byId.get(review.matching_owner_answer_id);
-    const decision = matching ? personalDecision(matching, ownerEmail) : undefined;
-    if (
-      matching &&
-      matching.kind === entry.kind &&
-      decision &&
-      Date.parse(decision.at) < Date.parse(actTime(entry)) &&
-      matchesPersonalDecision(decision, act, entry.selected ?? verdict?.selected)
-    ) {
+    const actTimestamp = Date.parse(actedAt);
+    const selected = entry.selected ?? verdict?.selected;
+    const matching = ownerAnswers.get(entry.item)?.find((answer) => {
+      if (!sameItem(answer, entry)) return false;
+      const decision = personalDecision(answer, ownerEmail);
+      return (
+        decision !== undefined &&
+        Date.parse(decision.at) < actTimestamp &&
+        matchesPersonalDecision(decision, act, selected)
+      );
+    });
+    if (matching) {
       omitted.push({
         id: entry.id,
         item: entry.item,

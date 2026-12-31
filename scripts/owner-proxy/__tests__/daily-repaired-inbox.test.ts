@@ -126,7 +126,7 @@ test("the same Inbox plus one counts once for a confirmed act and for its repair
   const { attempt, repaired } = repairRows();
   const confirmed = newEntry({ ...repaired, type: "confirmed", source_event_id: repairedEventId });
   const read = inbox();
-  const one = { agreements: 1, disagreements: 0 };
+  const one = { agreements: 1, disagreements: 0, feedbackEventIds: [repairedEventId] };
   expect(await dailyFeedbackCounts(config, [confirmed], from, to, read)).toEqual(one);
   const replayed = newEntry({ ...repaired, id: "01KAA000000000000000000003" });
   expect(await dailyFeedbackCounts(config, [attempt, repaired, replayed], from, to, read)).toEqual(
@@ -138,7 +138,7 @@ test("an owner replacement supersedes the repaired answer's plus one", async () 
   const { attempt, repaired } = repairRows();
   expect(
     await dailyFeedbackCounts(config, [attempt, repaired], from, to, inbox({ replaced: true }))
-  ).toEqual({ agreements: 0, disagreements: 1 });
+  ).toEqual({ agreements: 0, disagreements: 1, feedbackEventIds: [changedEventId] });
 });
 
 test.each([
