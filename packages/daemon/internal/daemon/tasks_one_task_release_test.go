@@ -214,8 +214,6 @@ func (r *leftIssueRig) wentOnFromItsStep() {
 	for _, step := range r.walked {
 		taken = append(taken, fmt.Sprintf("%s step %d by %s", step.phase, step.place, step.token))
 	}
-	// The release before's worker goes on in its own claim. A held issue's worker failed before the
-	// release, so its claim has no live session to keep, and its attempt goes on with a new worker.
 	first, worker := r.walked[0], r.token(left.role())
 	byWorker, want := first.token == worker, "by "+string(worker)
 	if left.held {
@@ -233,15 +231,8 @@ func (r *leftIssueRig) wentOnFromItsStep() {
 	}
 }
 
-// heldRetryQuiet is how long the daemon must start no other worker after the new worker's step
-// began: ten of the rig's outbox sweeps (tasksRig.boot).
 const heldRetryQuiet = 10 * time.Second
 
-// retriedByOneNewWorker checks how a held issue goes on after the release. Its worker's claim failed
-// before the release, so the import keeps the attempt but no session of it, and the wanted attempt
-// is tried again. One new worker starts, once and in a new session, in the issue's pod, whose
-// workspace still holds the work the failed worker did not push. The failed claim's own session is
-// not resumed.
 func (r *leftIssueRig) retriedByOneNewWorker(kept workspaceState) {
 	r.t.Helper()
 	worker, failed := r.walked[0].token, r.token(r.left.role())
