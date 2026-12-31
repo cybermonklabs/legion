@@ -3453,13 +3453,23 @@ async function stoppedOnTheWayIn(
   }
 }
 
-/** The plugin in Claude Code looks for its server for about 31 seconds. */
-const GIVES_UP_MS = 45_000;
+/** The plugin in Claude Code looks for its server fast for about 31 seconds. */
+const FIRST_SEARCH_MS = 45_000;
 const HEARS_MS = 60_000;
+/** How long a person waits at most for a message once the server is back: about half a minute. */
+const COMES_WITHIN_MS = 40_000;
+
+async function killServers(host: Host): Promise<void> {
+  const old = serversOf(host).map(({ pid }) => pid);
+  if (old.length === 0) throw new Refusal("The session has no server to kill");
+  for (const pid of old) signal(pid, "SIGKILL");
+  await orRefuse("The killed server stays", () => !serversOf(host).some(({ pid }) => old.includes(pid)));
+}
 
 /**
- * The plugin's server dies while a person's message waits, and the person starts it again only after the plugin in Claude Code has given up on it.
- * The agent reads the message, and one that the person sends after it, or the person hears of each of them.
+ * The plugin's server dies while a person's message waits, and the person starts it again only after the plugin's first search for it.
+ * A second message comes while no server runs, and a third one after it. The agent has each of them once, soon after the server is back,
+ * or the person hears of it.
  */
 async function serverCameBackLate(scenarios: Scenarios, dir: string): Promise<void> {
   const { model, relay } = scenarios;
@@ -3469,7 +3479,7 @@ async function serverCameBackLate(scenarios: Scenarios, dir: string): Promise<vo
   await answered(scenarios, host, `before-it-${randomUUID()}`);
   await orRefuse("The second plugin does not run", () => model.isPluginReady());
   const call = randomUUID();
-  const words = tag("of-a-person");
+  const words = { waits: tag("waits-for-the-turn"), meanwhile: tag("while-no-server-runs"), after: tag("after-it") };
   model.holdShell(call);
   try {
     await host.prompt(`HOST-RECORDS-SHELL:${call}`);
@@ -3479,64 +3489,122 @@ async function serverCameBackLate(scenarios: Scenarios, dir: string): Promise<vo
       const { itself, quotes } = whatTheAgentHad(scenarios, which, asked);
       return itself + quotes > 0;
     };
-    const sent = await send(scenarios, host, "person", words);
+    const ids: Partial<Record<keyof typeof words, string>> = {};
+    ids.waits = (await send(scenarios, host, "person", words.waits)).messageId!;
     await Bun.sleep(SETTLE_MS);
-    const old = serversOf(host).map(({ pid }) => pid);
-    if (old.length === 0) throw new Refusal("The session has no server to kill");
-    for (const pid of old) signal(pid, "SIGKILL");
-    await orRefuse("The killed server stays", () => !serversOf(host).some(({ pid }) => old.includes(pid)));
+    await killServers(host);
     const killedAt = Date.now();
     model.release(call);
-    await Bun.sleep(GIVES_UP_MS);
+    await Bun.sleep(SETTLE_MS);
+    // Dispatch can refuse a message to a session without a server. Then the person knows it at once.
+    let notSent: string | null = null;
+    await relay.person(host.id, words.meanwhile, "steer").then(
+      ({ id }) => (ids.meanwhile = id),
+      (error: unknown) => (notSent = String(error).slice(0, 300))
+    );
+    await Bun.sleep(Math.max(0, killedAt + FIRST_SEARCH_MS - Date.now()));
     const cameByItself = serversOf(host).length > 0;
-    const hadItBefore = hasIt(words);
+    const look = async (): Promise<Json> => {
+      const seen: Json = {};
+      for (const name of Object.keys(ids) as (keyof typeof words)[]) {
+        const { message } = await relay.messageThread(ids[name]!);
+        seen[name] = {
+          isRead: hasIt(words[name]),
+          most: whatTheAgentHad(scenarios, words[name], asked),
+          isDone: doneAt(scenarios, host, words[name]) !== undefined,
+          ...(await toldAtTheEnd(scenarios, ids[name]!)),
+          attempts: (message.deliveries as Json[]).map(({ attempt, state, error, accepted_at, delivered_at }) => ({
+            attempt,
+            state,
+            error,
+            accepted_at,
+            delivered_at,
+          })),
+        };
+      }
+      return seen;
+    };
+    const whileItWasAway = await look();
+    await host.capture("no-server");
     await host.press("-l", "/mcp reconnect all");
     await Bun.sleep(1_000);
     await host.press("Enter");
     await orRefuse("Claude Code started no new server", () => serversOf(host).length > 0);
-    const backAfterMs = Date.now() - killedAt;
-    const hears = async (which: Sent): Promise<boolean> => {
-      const { told, isWithdrawn } = await toldAtTheEnd(scenarios, which.messageId!);
-      return told.length > 0 || isWithdrawn;
+    const backAt = Date.now();
+    const cameAfterMs: Json = {};
+    const comes = async (name: keyof typeof words, since: number): Promise<void> => {
+      cameAfterMs[name] = (await soon(() => hasIt(words[name]), HEARS_MS)) ? Date.now() - since : null;
     };
-    await soon(async () => hasIt(words) || (await hears(sent)), HEARS_MS);
+    await Promise.all([comes("waits", backAt), ...(ids.meanwhile === undefined ? [] : [comes("meanwhile", backAt)])]);
     await host.capture("the-server-is-back");
-    const later = tag("sent-later");
-    const second = await send(scenarios, host, "person", later).catch((error: unknown) => String(error));
-    await soon(async () => hasIt(later) || (typeof second !== "string" && (await hears(second))), HEARS_MS);
-    await host.capture("after-the-second-message");
-    const look = async (which: string, message: Sent | string): Promise<Json> => ({
-      isRead: hasIt(which),
-      most: whatTheAgentHad(scenarios, which, asked),
-      isDone: doneAt(scenarios, host, which) !== undefined,
-      ...(typeof message === "string" ? { notSent: message } : await toldAtTheEnd(scenarios, message.messageId!)),
-    });
-    const inTheSession = { first: await look(words, sent), second: await look(later, second) };
+    const sentAt = Date.now();
+    ids.after = (await relay.person(host.id, words.after, "steer")).id;
+    await comes("after", sentAt);
+    await Bun.sleep(QUIET_MS * 2);
+    await host.capture("after-the-third-message");
+    const inTheSession = await look();
     await restart(host);
-    await soon(() => hasIt(words) && hasIt(later), HEARS_MS);
-    const afterARestart = { first: await look(words, sent), second: await look(later, second) };
+    await soon(() => (Object.keys(ids) as (keyof typeof words)[]).every((name) => hasIt(words[name])), HEARS_MS);
+    await goOn(scenarios, host, "after-the-restart");
+    await Bun.sleep(QUIET_MS);
+    const afterARestart = await look();
     const seen = {
       cameByItself,
-      hadItBefore,
-      backAfterMs,
+      notSent,
+      awayMs: backAt - killedAt,
       wasRefused: unspaced(await host.file("output")).includes(IGNORED_REFUSAL),
+      cameAfterMs,
+      whileItWasAway,
       inTheSession,
       afterARestart,
-      lines: linesOf(scenarios, words, killedAt),
+      lines: linesOf(scenarios, words.waits, killedAt),
     };
-    record(join(host.dir, "server-came-back-late.jsonl"), { at: Date.now(), words, later, ...seen });
+    record(join(host.dir, "server-came-back-late.jsonl"), { at: Date.now(), words, ...seen });
     await host.capture("final");
-    const isLost = ({ isRead, told = [], isWithdrawn }: Json): boolean => !isRead && told.length === 0 && isWithdrawn !== true;
-    for (const each of Object.values(afterARestart))
-      assert(each.most.itself <= 1 && each.most.quotes <= 1, `The agent reads a message twice: ${JSON.stringify(seen)}`);
-    assert(!Object.values(afterARestart).some(isLost), `A message is lost, also after a restart: ${JSON.stringify(seen)}`);
-    assert(
-      !Object.values(inTheSession).some(isLost),
+    const isLost = ({ isRead, told, isWithdrawn }: Json): boolean => !isRead && told.length === 0 && !isWithdrawn;
+    const lost = (at: Json): string[] => Object.keys(at).filter((name) => isLost(at[name]));
+    if (cameByItself) throw new Refusal(`Claude Code started the server by itself: ${JSON.stringify(seen)}`);
+    for (const [name, each] of Object.entries(afterARestart) as [string, Json][])
+      assert(each.most.itself <= 1 && each.most.quotes <= 1, `The agent reads "${name}" twice: ${JSON.stringify(seen)}`);
+    assert.deepEqual(lost(afterARestart), [], `A message is lost, also after a restart: ${JSON.stringify(seen)}`);
+    assert.deepEqual(
+      lost(inTheSession),
+      [],
       `The person hears nothing of a message that waits for the session's next start: ${JSON.stringify(seen)}`
     );
+    for (const [name, ms] of Object.entries(cameAfterMs))
+      assert(
+        (ms !== null && ms <= COMES_WITHIN_MS) || inTheSession[name].told.length > 0,
+        `"${name}" took too long once the server was back: ${JSON.stringify(seen)}`
+      );
   } finally {
-    for (const each of [call, words]) model.release(each);
+    for (const each of [call, ...Object.values(words)]) model.release(each);
   }
+}
+
+/** The person ends the session while the plugin still looks for its server. No process of the session stays. */
+async function endedWithoutAServer(scenarios: Scenarios, dir: string): Promise<void> {
+  const host = scenarios.host(join(dir, "ended-without-a-server"), true);
+  await host.start();
+  await answered(scenarios, host, `before-it-${randomUUID()}`);
+  const running = (): string[] =>
+    owned((environment) => environment.includes(`HOST_RECORDS_RUN=${host.run}`))
+      .map(({ argv }) => argv.join(" ").slice(0, 200))
+      .filter((each) => /^\S*(claude|bun|node)\b/.test(each));
+  await killServers(host);
+  const killedAt = Date.now();
+  await Bun.sleep(FIRST_SEARCH_MS);
+  const before = running();
+  if (before.length === 0) throw new Refusal("The row does not see the session's own process");
+  await host.press("-l", "/exit");
+  await Bun.sleep(1_000);
+  await host.press("Enter");
+  const leftAt = Date.now();
+  const isGone = await soon(() => running().length === 0, HEARS_MS);
+  const seen = { awayMs: leftAt - killedAt, before, isGone, goneAfterMs: isGone ? Date.now() - leftAt : null, after: running() };
+  record(join(host.dir, "ended-without-a-server.jsonl"), { at: Date.now(), ...seen });
+  assert(isGone, `A process stays after the session's end: ${JSON.stringify(seen)}`);
+  assert(seen.goneAfterMs! < 15_000, `The session ends late without its server: ${JSON.stringify(seen)}`);
 }
 
 function onlyInATerminal(isTerminal: boolean): void {
@@ -3793,6 +3861,7 @@ export async function claudeUnsavedLine(
       () => stoppedOnTheWayIn(scenarios, dir, "down-in-the-stop"),
       () => stoppedOnTheWayIn(scenarios, dir, "down-past-the-stop"),
       () => serverCameBackLate(scenarios, dir),
+      () => endedWithoutAServer(scenarios, dir),
     ],
     1
   );
