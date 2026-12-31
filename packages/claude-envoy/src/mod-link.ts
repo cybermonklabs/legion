@@ -427,6 +427,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       ? isApart && route === MOD_ROUTE_REQUESTS
       : instance !== undefined && (isApart || isGone())
     if (isOver) {
+      answerHeld()
       instance = undefined
       reportedSessionId = undefined
       lastPollAt = 0
@@ -487,7 +488,15 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     }
     const named = incoming.headers[MOD_INSTANCE_HEADER]
     const mod = typeof named === "string" ? named : undefined
-    if (mod !== undefined && !admits(mod, route)) {
+    const [text] = await Promise.all([
+      readBody(incoming),
+      route === MOD_ROUTE_REQUESTS ? look() : undefined,
+    ])
+    if (closed) {
+      answerJson(response, 503, CLOSED)
+      return
+    }
+    if (mod !== undefined && route !== MOD_ROUTE_RESULTS && !admits(mod, route)) {
       if (instance !== undefined && !refusedMods.has(mod)) {
         refusedMods.add(mod)
         warn(
@@ -496,14 +505,6 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       }
       const holder = instance === undefined ? "a mod in another session" : `mod ${instance}`
       answerJson(response, MOD_STATUS_TAKEN, { error: `this session's link belongs to ${holder}` })
-      return
-    }
-    const [text] = await Promise.all([
-      readBody(incoming),
-      route === MOD_ROUTE_REQUESTS ? look() : undefined,
-    ])
-    if (closed) {
-      answerJson(response, 503, CLOSED)
       return
     }
     let body: unknown

@@ -859,7 +859,7 @@ function createLink(): SessionLink {
     }
   }
 
-  const answer = async (request: ModRequest): Promise<void> => {
+  const answer = async (request: ModRequest, from: string | undefined): Promise<void> => {
     let result: ModResult
     try {
       if (host === undefined) throw new Error("the session is gone")
@@ -867,9 +867,10 @@ function createLink(): SessionLink {
     } catch (error) {
       result = { id: request.id, ok: false, error: errorText(error) }
     }
-    const body = { results: [result] } satisfies ModResultsBody
+    const body = JSON.stringify({ results: [result] } satisfies ModResultsBody)
     if (!isLinked() && !(await connect())) return
-    await fetch(MOD_ROUTE_RESULTS, JSON.stringify(body))
+    await fetch(MOD_ROUTE_RESULTS, body)
+    if (from !== socketPath) await fetch(MOD_ROUTE_RESULTS, body, from)
   }
 
   const pump = async (): Promise<void> => {
@@ -877,13 +878,14 @@ function createLink(): SessionLink {
       if (!isLinked() && !(await connect())) return
       if (finished) return
       const pollStartedAt = Date.now()
+      const from = socketPath
       const text = await fetch(MOD_ROUTE_REQUESTS, "{}")
       if (text === undefined) {
         connected = false
         continue
       }
       const { requests, socketPath: moved } = readPoll(text)
-      for (const request of requests) void answer(request).catch(() => undefined)
+      for (const request of requests) void answer(request, from).catch(() => undefined)
       if (moved !== undefined && moved === ownSocket) {
         socketPath = moved
         await Promise.allSettled(running)

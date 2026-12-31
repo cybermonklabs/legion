@@ -1230,6 +1230,42 @@ test("where the first terminal's mod has the second one's server, each session's
   expect({ first: textsOf(first.submits), second: textsOf(second.submits) }).toEqual(SHOWN)
 })
 
+test("a mod that loses another terminal's server to the mod of that terminal gets no more of its requests, and still answers the one that it has", async () => {
+  useRowGuard(30_000)
+  const terminals = await startTwoTerminals()
+  const { first, second } = terminals
+  const other = await modTakesServerOf(terminals, "first", "second")
+  const own = await first.startServer()
+  const model = Promise.withResolvers<string>()
+  let isAsked = false
+  first.engine.session.model = () => {
+    isAsked = true
+    return model.promise
+  }
+  let answer = "none"
+  void other.request("session.model", undefined).then(
+    (value) => {
+      answer = value
+    },
+    () => undefined,
+  )
+  await until("the request at the first terminal's mod", () => isAsked)
+  await first.switches("clear")
+  await until("the /clear at the other server", () => other.sessionId() === NEXT_SESSION)
+  await second.run("turn.start", { text: "go", turnId: "second" })
+  sends(other, WORDS)
+  const isShown = () => first.submits.length + second.submits.length > 0
+  await comesWithinAMinute(first.passes, isShown)
+  await comesWithinAMinute(first.passes, own.connected)
+  model.resolve("a late answer")
+  await roundTrips(first.engine, other.socketPath)
+  expect({ answer, first: textsOf(first.submits), second: textsOf(second.submits) }).toEqual({
+    answer: "a late answer",
+    first: [],
+    second: [WORDS],
+  })
+})
+
 test("a second terminal that closes while its mod has the first one's server leaves that server to the first one's mod, and a message shows there", async () => {
   useRowGuard(30_000)
   const terminals = await startTwoTerminals()

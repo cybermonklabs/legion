@@ -1227,6 +1227,8 @@ Where the socket of the present session is in use, the server keeps the one that
 A server hands out requests only while the session that its mod named last is the one in its file, so a message never goes to a terminal that is in another session.
 After 10 s in two sessions it answers the mod's next poll with 409 (`MOD_STATUS_TAKEN`) and takes another mod (`admits` in `src/mod-link.ts`).
 It also takes another mod in place of one that it has not heard for 10 s, as where a terminal was closed.
+The poll that waits from a mod that loses the server in this way is answered with no request.
+A mod that has gone on to another server sends the result of a request also to the server that asked, and a server takes a result from any mod, since it names the request's random id.
 A server that can read no session from its file compares nothing and hands out its requests.
 Until the server has moved, the mod can find it only at an older socket, so the mod looks at the socket of each session that it has been in.
 The server's answer to that look names the session in which its own Claude Code is now (`sessionId`), read each time from the `session-id` file that the SessionStart hook writes.
