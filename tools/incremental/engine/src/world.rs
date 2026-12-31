@@ -1534,13 +1534,6 @@ impl World {
     /// Today's answer, or `None` where the question is not one of these.
     pub fn answer(&self, question: &Question) -> Option<Answer> {
         let _span = Span::new(Class::Look);
-        // It is as quick to find as an answer of these looks, and is the same for all of them.
-        if let Question::May(path, what) = question
-            && self.foreseen.borrow().is_empty()
-            && self.is_remembered(&self.place(path), what)
-        {
-            return Some(Answer::Found("yes".to_owned()));
-        }
         let count = self.foreseen.borrow().count;
         // An answer that is kept can rest on what was read of such a file before the last unit ended.
         let is_anew = self.is_after.get() && !self.held.borrow().is_empty();

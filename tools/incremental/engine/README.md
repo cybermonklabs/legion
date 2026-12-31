@@ -330,7 +330,17 @@ Elsewhere the engine removes only files that other results left.
 When a result of a unit comes back, a file goes that another result of the unit had where this one has nothing, if it is as that result left it and no unit has it.
 Where a link or a mount is on the way to such a file, or an output of a unit can be the same file by another path, nobody can tell whose it is.
 Then it stays, and the engine says `<path>, which a result of <unit> left, stays: <reason>`; delete it if nobody needs it.
-Until then no result is kept of a unit that opened that file, looked for it or listed a directory above it, so that unit runs each time.
+A run of a unit takes nothing away, so what an older result left stays too where the unit runs and does not make it any more, or is kept.
+While such a file is there and is as that result left it, no result is kept of a unit that opened it, looked for it or listed a directory above it.
+That unit runs each time, its reason names the file and the unit that left it, and that ends once somebody deletes the file.
+So it is also where the unit still writes the file and does not name it as an output any more: name it.
+Once an older result of that unit is put back, the engine takes such a file away, since a result named it, and whoever reads it finds nothing there.
+Where such a file lies in a directory that another unit has as a whole, it stays, since that unit did not empty its directory, and it counts all the same.
+So does a link that another unit left, in such a directory or at the path of an output, where a unit writes through it: no result with that link is kept until somebody deletes it.
+A file in the directory that a unit has as a whole is that unit's own where only that unit's results had it: a tool can keep it there from run to run.
+Delete that directory once if you want it as from nothing.
+In the same way a link is a unit's own that one of its own results had, also where the unit writes through it now.
+A file that no result ever named is not known to the engine: where a unit wrote one and does not write it any more, whoever reads it is kept with it.
 A directory that was an output as a whole goes in the same way, if that holds for each file in it.
 Else all of it stays with such a line, as with `stays: not all that is in it is as it was then` once you put something into it.
 A directory in which such a file was stays, also where nothing is in it any more, and then the engine says `... stays: it is empty, and nobody can tell who made it`.
@@ -338,11 +348,13 @@ A directory that stays counts as a file that stays: until somebody deletes it, n
 So a unit that lists an empty directory of yours runs each time too, once a result had a file in it; with a file of yours in the directory it does not.
 An empty directory goes too that was an output as a whole, since there a result says that the unit made it.
 A unit that writes into a directory of which it only made sure that it is there can fail in that run, if the directory goes meanwhile for another unit; the next run starts it again.
-What a unit left which is kept, and not put back, has no line.
+What a unit left that ran or was kept, and was not put back, has no line of its own, only that reason of whoever looked at it.
+In a run of a part, or where a unit fails or waits for one that did, the outputs of its last whole result count as its own, though that run did not make them.
 A plug-in that read the whole project can say which units that has (`Engine::has_only`).
 What a unit left that is not among them stays too, and each run says `<path>, which a result of <unit> left, stays: the project does not have that unit any more; delete it, or declare it as an input`.
 It counts as every file that stays, so no result is kept of a unit that looked at it.
 A run of a part of the units makes none of the others gone, and without that list nothing of this is said.
+Without it the file counts as yours, unless the plug-in has it taken away.
 Only a result counts that names this project as the one that made it (`Engine::own_first`), since several projects can have one store; whether a result holds does not depend on that name.
 So what a unit left here whose result came from another project is not named.
 A project that was deleted and made anew at the same place with the same name is taken for the old one: a file of yours counts there too as what a unit left that only the old one had.

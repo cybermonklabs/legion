@@ -8,6 +8,7 @@ use common::*;
 use incremental::drive::{End, Now, drive, status};
 use incremental::message::{Answer, Asked, Complete, Ended, Full, Given, Question, Ran, Seen, Side, Unit, Used, Why};
 use incremental::place::Below;
+use incremental::reason::NotUsed;
 use serde_json::json;
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -604,10 +605,20 @@ fn is_for_the_next_run(
 /// Where that is another answer by then, `lists` stays, since it ran and read no output of `writes`: the run says that the
 /// next one starts it, and that one does. In the fourth run `lists` was kept until then, so it starts in that run. Where the
 /// answer is the same one nobody says anything, whatever `writes` put there.
+///
+/// In that run `writes` has another name for what it writes. Where it does not take the old file away, that stays, and from nothing
+/// it would not be there. The answer rests on the list of the directory, whatever it takes from that, so `lists` runs each time.
+/// Where the plug-in does not say on what its answer rests, nobody knows that, and `lists` runs only for another answer.
 #[test]
 fn a_unit_that_ran_is_for_the_next_run_where_the_answer_of_its_run_is_another_one_by_the_end() {
     for how in [Says::Grounds, Says::Part, Says::Alone] {
-        for (kind, runs) in [("txt", [1, 0, 0, 0, 0]), ("csv", [1, 1, 0, 1, 0])] {
+        let is_known = !matches!(how, Says::Alone);
+        for (kind, cleans, runs) in [
+            ("txt", true, [1, 0, 0, 0, 0]),
+            ("csv", true, [1, 1, 0, 1, 0]),
+            ("txt", false, if is_known { [1, 0, 0, 1, 1] } else { [1, 0, 0, 0, 0] }),
+            ("csv", false, if is_known { [1, 1, 0, 1, 1] } else { [1, 1, 0, 1, 0] }),
+        ] {
             let scratch = Scratch::new();
             let tables = || {
                 let all = names(&scratch.path("data"));
@@ -621,6 +632,9 @@ fn a_unit_that_ran_is_for_the_next_run_where_the_answer_of_its_run_is_another_on
                 }
                 "writes" => {
                     let to = format!("data/{}.{kind}", scratch.read("in"));
+                    if cleans && scratch.read("in") == "newer" {
+                        fs::remove_file(scratch.path(&format!("data/new.{kind}"))).unwrap();
+                    }
                     scratch.write(&to, "1");
                     with_path(done(name, vec![Asked::Alone(file("in"))]), "text", &to)
                 }
@@ -642,18 +656,25 @@ fn a_unit_that_ran_is_for_the_next_run_where_the_answer_of_its_run_is_another_on
                 plugin.started.borrow_mut().clear();
                 let (ends, mut later) = drive_and_later(&scratch, &mut plugin);
                 *ran = starts(&plugin, "lists");
-                let what = format!("{how:?}, a {kind}, run {turn}: {ends:?}, {later:?}");
+                let what = format!("{how:?}, a {kind}, it cleans up: {cleans}, run {turn}: {ends:?}, {later:?}");
                 assert!(ends.values().all(End::is_good), "{what}");
                 assert!(later.keys().all(|unit| unit == "lists"), "{what}");
-                // It has all, or the run says that it does not.
-                assert_eq!(scratch.read("lists.txt") == tables(), later.is_empty(), "{what}");
-                assert_eq!(later.is_empty(), (kind, turn) != ("csv", 0), "{what}");
+                if !cleans && is_known && turn >= 3 {
+                    // The next run starts it, whatever it has. This one says so once: where it ran for that, or at its end.
+                    let is_left = |why: &Why| matches!(why, Why::Excluded(why) if matches!(&why.kind, NotUsed::LeftBehind { unit, .. } if unit == "writes"));
+                    let ran_for_it = matches!(&ends["lists"], End::Ran(why, _) if is_left(why));
+                    assert!(ran_for_it != later.get("lists").is_some_and(is_left), "{what}");
+                } else {
+                    // It has all, or the run says that it does not.
+                    assert_eq!(scratch.read("lists.txt") == tables(), later.is_empty(), "{what}");
+                    assert_eq!(later.is_empty(), (kind, turn) != ("csv", 0), "{what}");
+                }
                 if let Some(why) = said.take() {
                     assert!(matches!(&ends["lists"], End::Ran(because, _) if *because == why), "{why:?}: {what}");
                 }
                 said = later.remove("lists");
             }
-            assert_eq!(count, runs, "{how:?}, a {kind}");
+            assert_eq!(count, runs, "{how:?}, a {kind}, it cleans up: {cleans}");
         }
     }
 }

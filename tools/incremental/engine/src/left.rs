@@ -87,6 +87,8 @@ struct Has<'h> {
     output: Option<(&'h Below, &'h str)>,
     /// Whether the unit has it now. Else it is of one of its results, and nobody knows which one is wanted.
     is_now: bool,
+    /// Whether all in it is the unit's own, if it is a directory.
+    is_own: bool,
 }
 
 /// A file that a result left.
@@ -477,6 +479,16 @@ impl<'l> Left<'l> {
 
     /// This unit has these outputs now, or, if not `is_now`, one of its results has them.
     pub fn has<'k>(&mut self, unit: &str, outputs: impl IntoIterator<Item = &'k Kept>, is_now: bool) {
+        self.has_with(unit, outputs, is_now, true);
+    }
+
+    /// This unit has this directory now, and what others left there is in it, as the unit did not empty it. That stays, and it is
+    /// not the unit's own.
+    pub fn has_with_others(&mut self, unit: &str, output: &Kept) {
+        self.has_with(unit, [output], true, false);
+    }
+
+    fn has_with<'k>(&mut self, unit: &str, outputs: impl IntoIterator<Item = &'k Kept>, is_now: bool, is_own: bool) {
         for kept in outputs {
             let Kept::Path(path, content) = kept else { continue };
             // Nearly all outputs end here, and a store has millions of them.
@@ -489,7 +501,7 @@ impl<'l> Left<'l> {
                 continue;
             }
             let Some(at) = self.places.at(path) else { continue };
-            let has = Has { unit, output: Some((path, content)), is_now };
+            let has = Has { unit, output: Some((path, content)), is_now, is_own };
             self.compare(&at, &has);
             if is_dir {
                 self.dir(&at, path, content, &has);
@@ -504,7 +516,7 @@ impl<'l> Left<'l> {
 
     /// The plug-in left what is at this path for this unit, with all that is in it.
     pub fn has_left(&mut self, unit: &str, at: &Path) {
-        let has = Has { unit, output: None, is_now: true };
+        let has = Has { unit, output: None, is_now: true, is_own: true };
         self.compare(at, &has);
         for no in self.below(at) {
             if self.files[no].at.starts_with(at) {
@@ -548,7 +560,7 @@ impl<'l> Left<'l> {
                 // The same name in the same directory is the same place, by whichever path.
                 self.files[no].within.push((has.unit.to_owned(), at.to_owned()));
                 self.files[no].gives_way = true;
-            } else if file.at != at || !is_other && !has.is_now {
+            } else if file.at != at || !is_other && !(has.is_now && has.is_own) {
                 self.is_unsure(no, at, has);
             } else if !is_other {
                 self.files[no].is = Whose::Somebodys;
@@ -627,6 +639,9 @@ impl<'l> Left<'l> {
         }
         if let Whose::Nobodys = file.is {
             let why = match self.files[no].at == at {
+                true if has.is_now => {
+                    format!("it is in a directory that {} has as a whole and did not empty", has.unit)
+                }
                 true => format!("a result of {} had it too, and this run does not come to that unit", has.unit),
                 false => format!("{} of {} may be the same file by another path", self.shown(at), has.unit),
             };
