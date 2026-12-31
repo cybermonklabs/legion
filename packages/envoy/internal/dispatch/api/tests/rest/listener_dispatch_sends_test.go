@@ -122,7 +122,7 @@ type dispatchSendRig struct {
 
 func newDispatchSendRig(t *testing.T, configure func(*api.DepsInput)) *dispatchSendRig {
 	t.Helper()
-	server := listenerservertest.Start(t)
+	server := listenerservertest.Start(t, listenerservertest.WithFinishedPrivateProjects())
 	sends := &sendWatch{}
 	front := httptest.NewServer(sends.Wrap(t, server.URL))
 	testcleanup.Add(t, front.Close)
