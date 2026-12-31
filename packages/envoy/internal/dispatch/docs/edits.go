@@ -1149,6 +1149,7 @@ type editBatch struct {
 	backs        blockReadBacks
 	linked       bool
 	kept         *pmdoc.WrittenReadBack
+	stagedLinks  int
 }
 
 type operationWrite struct {
@@ -1960,6 +1961,7 @@ func runBatchWithFootnotes(start *batchTree, ops []model.EditOp, validate operat
 		backs:        backs,
 		linked:       budget.ReadLinkDefinition(),
 		kept:         kept,
+		stagedLinks:  budget.DroppedImageLinks(),
 	}, nil
 }
 
@@ -3442,7 +3444,7 @@ type replacementWith struct {
 func (read replacementWith) textOf(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, spelled pmdoc.Spelling, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
 	footnotes := tree.inlineFootnoteLabels(read.markdown, r, spelled)
 	if !read.definitions {
-		return inlineReplacement(read.markdown, edgesOf(at, r), footnotes, budget)
+		return inlineReplacement(read.markdown, edgesOf(at, r), footnotes, budget, tree.node)
 	}
 	with, err := inlineAware(read.markdown, read.edges, edgesOf(at, r), opensDocument(tree.node, r.From), footnotes, budget, tree.node)
 	return with, invalidMarkdownOp("with", err)
@@ -3483,8 +3485,8 @@ func readReplacementWith(tree *batchTree, at pmdoc.TextblockAt, r pmdoc.Range, o
 	return read, nil
 }
 
-func inlineReplacement(markdown string, edges textEdges, footnotes []string, budget *pmdoc.WriteBudget) (*pmdoc.Node, error) {
-	inline, err := pmdoc.ParseInlineReferring(markdown, footnotes, budget)
+func inlineReplacement(markdown string, edges textEdges, footnotes []string, budget *pmdoc.WriteBudget, live *pmdoc.Node) (*pmdoc.Node, error) {
+	inline, err := pmdoc.ParseInlineReferring(markdown, footnotes, budget, live)
 	if err != nil {
 		if errors.Is(err, pmdoc.ErrSchema) {
 			return nil, &ErrInvalidOp{Field: "with", Reason: fmt.Sprintf(
