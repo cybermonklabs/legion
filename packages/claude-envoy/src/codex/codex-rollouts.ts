@@ -14,7 +14,7 @@ export interface CodexHistoryBase {
 
 export interface CodexRolloutHead {
   readonly thread: string
-  readonly base?: CodexHistoryBase
+  readonly base?: CodexHistoryBase | "unreadable"
 }
 
 const READ_FLAGS = constants.O_RDONLY | constants.O_NONBLOCK | constants.O_NOFOLLOW
@@ -177,7 +177,7 @@ export function rolloutHead(
     !Number.isSafeInteger(endOrdinalExclusive) ||
     !Number.isSafeInteger(endByteOffset)
   ) {
-    throw new Error("a Codex rollout names a history it cannot go on from")
+    return { ...own, base: "unreadable" }
   }
   return {
     ...own,
