@@ -426,7 +426,7 @@ func TestWritingAReopensAskStatesBackLeavesNoVersionToWrite(t *testing.T) {
 	withdrawn := withdrawnAsk(region, closer)
 	writeIssueAskStates(t, service, []asks.Ask{withdrawn}, closer, false)
 	resolution, _ := json.Marshal(withdrawn.Resolution)
-	if _, err := service.store.Pool.Exec(ctx, `update asks set state = 'resolved', resolution = $2 where id = $1`, region.ID, resolution); err != nil {
+	if _, err := service.store.Pool.Exec(ctx, `select by_hand.settle($1, 'resolved', null, $2)`, region.ID, resolution); err != nil {
 		t.Fatalf("withdraw the region ask: %v", err)
 	}
 	closeTestIssue(t, service)
@@ -437,7 +437,7 @@ func TestWritingAReopensAskStatesBackLeavesNoVersionToWrite(t *testing.T) {
 	}
 
 	reopenTestIssue(t, service)
-	if _, err := service.store.Pool.Exec(ctx, `update asks set state = 'open', answer = null, resolution = null where id = $1`, region.ID); err != nil {
+	if _, err := service.store.Pool.Exec(ctx, `select by_hand.settle($1, 'open')`, region.ID); err != nil {
 		t.Fatalf("restore the region ask: %v", err)
 	}
 	reopener := model.Actor{Kind: "user", ID: "dave"}
