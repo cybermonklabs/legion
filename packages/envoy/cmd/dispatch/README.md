@@ -3,7 +3,7 @@
 When a request ends while one of its statements runs, the server closes the statement's connection.
 When it ends between two statements of a transaction, the server rolls the transaction back and keeps the connection if the database answers the rollback within 3 s (the abort bound).
 
-See the [HTTP API](https://cybermonklabs.github.io/legion/dispatch/reference/api/), [HTTP API v1](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), [configuration](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) and [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) references.
+See the [HTTP API](https://cybermonklabs.github.io/legion/dispatch/reference/api/), [HTTP API v1](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/), [problem types](https://cybermonklabs.github.io/legion/dispatch/reference/problems/) (one entry for each `/api/v2` refusal code), [configuration](https://cybermonklabs.github.io/legion/dispatch/reference/configuration/) and [operating limits](https://cybermonklabs.github.io/legion/dispatch/reference/limits/) references.
 
 ## Build and run
 
