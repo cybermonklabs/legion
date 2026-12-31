@@ -276,7 +276,8 @@ func insertReceiptDeploy(ctx context.Context, tx pgx.Tx, deploy model.Deploy, ow
 }
 
 func adoptLegacyDeploy(ctx context.Context, tx pgx.Tx, deploy model.Deploy, id int64) (model.Deploy, error) {
-	row, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+` from deploys where id = $1 for update`, id))
+	row, err := scanDeploy(tx.QueryRow(ctx, `select `+deployColumns+` from deploys
+		where id = $1 and repo = $2 and program = $3 for update`, id, deploy.Repo, deploy.Program))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Deploy{}, &DeployAdoptionRefused{Deploy: id, Reason: "there is no such deploy"}
 	}
@@ -298,8 +299,6 @@ func adoptionRefusal(row, deploy model.Deploy, claimed bool) string {
 	switch {
 	case claimed:
 		return "a receipt already names it"
-	case row.Repo != deploy.Repo || row.Program != deploy.Program:
-		return "it belongs to another repository and program"
 	case row.Commit != deploy.Commit:
 		return "it names another commit"
 	case !sameInstant(row.DeployedAt, deploy.DeployedAt):
