@@ -341,6 +341,7 @@ func TestJudgeTwoMessagesOfOneAgentAtOnce(t *testing.T) {
 		}
 	}
 	kept := 0
+	w.ahead += 10 * time.Minute
 	for _, row := range rows {
 		if _, why, held := rowUnder(t, w.pool, row.ID); held {
 			kept++
@@ -542,7 +543,9 @@ func TestJudgeWordsThatChangeBack(t *testing.T) {
 	if len(sent) != 3 || sent[0].Text != sent[2].Text {
 		t.Fatalf("the agent was sent %+v, want the first words, the second and the first again", sent)
 	}
-	t.Logf("OBSERVED change back: the last words go out under the key of the first=%t, so Envoy drops them", sent[0].IdempotencyKey == sent[2].IdempotencyKey)
+	if sent[0].IdempotencyKey == sent[2].IdempotencyKey {
+		t.Fatalf("the last words go out under the key of the first, %s, so Envoy drops them and the agent last read %q", sent[2].IdempotencyKey, sent[1].Text)
+	}
 }
 
 // Question 4, an agent of today: the person's answer is no longer owed when the architect's turn ends.

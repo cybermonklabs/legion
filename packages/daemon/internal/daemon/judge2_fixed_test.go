@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -174,7 +175,12 @@ func TestJudge2AFailedWorkerWhosePhaseMoves(t *testing.T) {
 	if _, err := o.pool.Exec(o.ctx, `update issues set status = 'icebox', dispatch_status = 'icebox' where key = $1`, pathRoot); err != nil {
 		t.Fatal(err)
 	}
-	o.note("the issue left the workflow")
+	o.note("the issue left the workflow, and the daemon ends the tester's claim")
+	_, machine, _ := o.claimOf(tester)
+	if err := machine.Handle(o.ctx, supervise.RequestEnd{Claim: tester.token, Reason: "its issue left the workflow"}); err != nil {
+		t.Fatal(err)
+	}
+	o.settled()
 	o.rounds(4)
 	if waits := messages(); len(waits) != 0 {
 		o.bad("the issue left the workflow and these messages still wait for the failed tester: %v", waits)
@@ -522,7 +528,7 @@ const (
 		"TestTheWordsOfAStartGoToTheSessionThatRuns|" +
 		"TestTheWordsOfAStartEndWithTheirClaim" +
 		")$"
-	judge2OwnTests = "^(TestJudge2RandomOrders|TestJudge2AStopped.*|TestJudge2AStart.*|TestJudge2TheTesters.*|TestJudge2AMessage.*|TestJudge2Many.*|TestJudge2TheNewWay.*|TestJudge2ANew.*|TestJudge2TheWords.*|TestJudge2AFailed.*|TestJudge2SharedAFailed.*|TestJudge2WhatASecond.*)$"
+	judge2OwnTests = "^(TestJudge2RandomOrders|TestJudge2AStopped.*|TestJudge2AStart.*|TestJudge2TheTesters.*|TestJudge2AMessage.*|TestJudge2Many.*|TestJudge2TheNewWay.*|TestJudge2ANew.*|TestJudge2TheWords.*|TestJudge2AFailed.*|TestJudge2SharedAFailed.*|TestJudge2WhatASecond.*|TestJudge2AnOpening.*|TestJudgeWordsThatChangeBack)$"
 )
 
 var judge2FaultNames = []string{
@@ -602,6 +608,61 @@ func judge2Faults(t *testing.T, faults []string) {
 				}
 			}
 			t.Logf("  FAULT %s: %d of %s tests are red only with it", fault, only, whose)
+		}
+	}
+}
+
+// TestJudge2AnOpeningBetweenTwoTriesIsSaidAgain: a message is sent and its end is not written. The gate closes and
+// opens again at the same version, and the next try has the same text. The agent has the text already, so only the
+// first opening counts as told, and the later one comes in a message of its own.
+func TestJudge2AnOpeningBetweenTwoTriesIsSaidAgain(t *testing.T) {
+	t.Parallel()
+	for _, task := range []bool{false, true} {
+		for _, times := range []int{0, 1, 2} {
+			t.Run(fmt.Sprintf("with a task=%t, the gate opens again %d times", task, times), func(t *testing.T) {
+				t.Parallel()
+				o := j2New(t, 1, false)
+				o.sets()
+				architect := o.agents[0]
+				o.approvesNext()
+				o.runKind(record.OutboxKindDesignChanges)
+				if task {
+					for _, row := range o.queued() {
+						if row.kind == record.OutboxKindSupervise && o.tokenOf(row) == architect.token {
+							if _, err := o.pool.Exec(o.ctx, `delete from outbox where id = $1`, row.id); err != nil {
+								t.Fatal(err)
+							}
+						}
+					}
+					o.architectStarts()
+				}
+				o.runKind(record.OutboxKindSupervise)
+				send := func() {
+					for _, row := range o.queued() {
+						if row.kind == record.OutboxKindAgentMessage && o.tokenOf(row) == architect.token {
+							o.runID(row.id)
+						}
+					}
+				}
+				o.runner.failFinish = func(record.OutboxRow) error {
+					o.runner.failFinish = nil
+					o.note("    the end is not written")
+					return errors.New("the daemon ended before the end was written")
+				}
+				send()
+				for range times {
+					o.asksForChanges()
+					o.approveLatest()
+				}
+				send()
+				o.rounds(6)
+				says := o.sentTo(architect, "The design gate of LEGION-800 opened")
+				if want := min(times, 1) + 1; len(says) != want {
+					o.bad("the architect reads of an opening under the keys %v, want %d", says, want)
+				}
+				o.atRest()
+				o.report()
+			})
 		}
 	}
 }

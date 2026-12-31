@@ -100,9 +100,12 @@ type j2Orders struct {
 	noLook   map[*j2Agent]bool
 	half     map[int64]bool // starts that ran and whose end was never written
 	tried    map[int64][]j2Tried
-	opened   int             // how many messages were heard before the gate last opened
-	losing   bool            // the first answer to each text is lost
-	failing  map[string]bool // not nil: the first end after each text is not written; the texts whose end was
+	opened   int               // how many messages were heard before the gate last opened
+	losing   bool              // the first answer to each text is lost
+	byRole   map[*j2Agent]bool // whom the workflow told of the last opening itself, in a message to the role
+	reopens  bool              // after an end that is not written, the gate closes and opens again at the same version
+	again    int64             // the row whose end was just not written
+	failing  map[string]bool   // not nil: the first end after each text is not written; the texts whose end was
 	approved int
 	latest   int
 	words    int
@@ -395,7 +398,24 @@ func (o *j2Orders) propose() {
 
 func (o *j2Orders) approveLatest() {
 	o.note("a person approves version %d: the gate opens", o.latest)
+	before := map[int64]bool{}
+	for _, row := range o.observe() {
+		before[row.id] = true
+	}
 	o.dispatchEvent(intake.DispatchArtifactApproved, o.latest)
+	o.byRole = map[*j2Agent]bool{}
+	for _, row := range o.observe() {
+		message, ok := row.payload.(record.RoleMessage)
+		if !ok || before[row.id] || !strings.Contains(message.Body, "The design gate of LEGION-800 opened") {
+			continue
+		}
+		for _, a := range o.agents {
+			if message.Role == string(a.token) {
+				o.byRole[a] = true
+				o.note("    the workflow tells the %s of it in the role message %d", a.name, row.id)
+			}
+		}
+	}
 	if !o.gateOpen() {
 		o.bad("UNKNOWN: version %d is approved and the gate is closed", o.latest)
 	}
@@ -657,6 +677,9 @@ func (o *j2Orders) failsEachEnd() {
 			}
 			o.failing[h.key] = true
 			o.note("    the end of row %d is not written", row.ID)
+			if o.reopens && len(h.news) > 0 {
+				o.again = row.ID
+			}
 			return errors.New("the daemon ended before the end was written")
 		}
 		return nil
@@ -782,6 +805,17 @@ func (o *j2Orders) event(act func() (mayStart bool)) {
 	}
 	o.gateMove = false
 	mayStart := act()
+	if o.again != 0 && o.gateOpen() {
+		o.asksForChanges()
+		o.approveLatest()
+		row := o.again
+		o.again = 0
+		if _, _, held := rowUnder(o.t, o.pool, row); held && o.rnd.IntN(2) == 0 {
+			o.note("runs row %d again at once", row)
+			o.runID(row)
+		}
+	}
+	o.again = 0
 	o.check(before, mayStart)
 }
 
@@ -876,7 +910,7 @@ func (o *j2Orders) step(deaths bool) {
 func (o *j2Orders) drain() {
 	o.t.Helper()
 	o.note("-- everything comes to rest")
-	o.runner.failFinish, o.lose, o.refuse, o.losing = nil, 0, nil, false
+	o.runner.failFinish, o.lose, o.refuse, o.losing, o.reopens = nil, 0, nil, false, false
 	o.failsEachEnd()
 	for len(o.begun) > 0 {
 		o.note("ends row %d, which it began before", o.begun[0].row.ID)
@@ -952,7 +986,7 @@ func (o *j2Orders) atRest() {
 				o.bad("the %s never heard of version %d for %v", a.name, o.approved, of)
 			}
 		}
-		if o.opened > 0 && !slices.ContainsFunc(o.heard[o.opened:], func(h *j2Heard) bool {
+		if o.opened > 0 && !o.byRole[a] && !slices.ContainsFunc(o.heard[o.opened:], func(h *j2Heard) bool {
 			return h.agent == a && strings.Contains(h.text, "The design gate of LEGION-800 opened")
 		}) {
 			o.bad("the %s heard %d messages, and none says that the gate opened for the last time", a.name, len(heard))
@@ -961,6 +995,9 @@ func (o *j2Orders) atRest() {
 			for _, next := range heard[i+1:] {
 				if first.text == next.text && !o.readBetween(first, next) && !o.openedAgain(first, next, a) {
 					o.bad("the %s reads one text twice, under the keys %s and %s, and the gate did not open in between: %q", a.name, first.key, next.key, next.text)
+				}
+				if first.row == next.row && first.text != next.text && j2WithoutTree(first.text) == j2WithoutTree(next.text) {
+					o.bad("the %s reads the text of row %d twice, under the keys %s and %s, and only the list of the tree's issues differs: %q and %q", a.name, first.row, first.key, next.key, first.text, next.text)
 				}
 				if !first.confirmed {
 					continue
@@ -989,12 +1026,22 @@ func (o *j2Orders) atRest() {
 		}
 		for i, first := range says {
 			for _, next := range says[i+1:] {
-				if first.confirmed && first.key != next.key || first.key != next.key && maps.Equal(first.news, next.news) {
+				if first.confirmed && first.key != next.key || first.key != next.key && maps.Equal(first.news, next.news) && j2WithoutTree(first.text) == j2WithoutTree(next.text) {
 					o.bad("the architect hears %q under the keys %s (confirmed %t) and %s", own.words, first.key, first.confirmed, next.key)
 				}
 			}
 		}
 	}
+}
+
+// j2WithoutTree is a text without its list of the tree's issues.
+func j2WithoutTree(text string) string {
+	before, list, found := strings.Cut(text, "Each issue of the tree of ")
+	if !found {
+		return text
+	}
+	_, after, _ := strings.Cut(list, "\n\n")
+	return before + after
 }
 
 // readBetween reports whether the row of first tried another text between first and next, which are of one row.
@@ -1057,6 +1104,10 @@ func j2Run(t *testing.T, seed uint64, events int, deaths bool) {
 		o.failing = map[string]bool{}
 		o.failsEachEnd()
 		o.note("-- the first end after each text is not written")
+	case 3:
+		o.failing, o.reopens = map[string]bool{}, true
+		o.failsEachEnd()
+		o.note("-- the first end after each text is not written, and after news the gate closes and opens again at the same version")
 	}
 	for range events {
 		o.step(deaths)
