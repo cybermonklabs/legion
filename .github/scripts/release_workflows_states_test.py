@@ -69,8 +69,10 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
                                      *(("pi_envoy", *CLAUDE_GROUPS) if plugins else ()))
                 [worker] = run.ledger("worker-input")
                 [dist] = run.ledger("dist-input")
-                for build in (worker, dist):
+                for build, contexts in ((worker, worker[2]), (dist, dist[3])):
                     self.assertIn("LEGION_CLI_VERSION=" + ("88.9.10" if plugins is not None else ""), build)
+                    self.assertEqual("legion-cli-assets=" in contexts, plugins is not None)
+                self.assertEqual(run.ledger("cli-image", "cli-attest"), [])
                 if plugins:
                     built = run.artifacts["legion-cli-assets"]["SHA256SUMS"].decode().rstrip("\n").replace("\n", " ")
                     self.assertIn("sjawhar-legion-cli-darwin-arm64-88.9.10.tgz", built)
@@ -112,6 +114,14 @@ class ReleaseWorkflowStatesTest(ReleaseWorkflowTestCase):
                     ("cli-carry", plugin, resolved, "published checksums") for plugin in ENVOY_PLUGINS
                 ] if carried else [])
                 self.assertEqual(run.ledger("cli-check"), [("cli-check", "pi-envoy", resolved)] if carried else [])
+                images = run.ledger("cli-image")
+                self.assertEqual(set(images), {("cli-image", "legion-cli-v" + resolved)} if resolved else set())
+                self.assertCountEqual(run.ledger("cli-attest"), [
+                    ("cli-attest", f"sjawhar-legion-cli-linux-{cpu}-{resolved}.tgz") for _ in images for cpu in ("x64", "arm64")
+                ])
+                for build, contexts in ((build, build[2]) for build in run.ledger("worker-input")):
+                    self.assertIn("legion-cli-assets=", contexts)
+                    self.assertIn("LEGION_CLI_VERSION=" + resolved, build)
 
     def test_cli_missing_npm_or_failed_ship_check_withholds_only_dependents(self):
         for name, options in (

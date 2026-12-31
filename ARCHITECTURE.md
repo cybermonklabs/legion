@@ -151,6 +151,7 @@ Each package below belongs to one part or is shared by several; its line names t
   An empty `binaries` object in `.github/legion-cli.json` skips this release family and omits the commands from the worker image and plugins.
   A listed command with `plugins: []` ships in the release with no plugin launcher.
   A command with `image: true` is on the worker image's `PATH`; with `image: false` the image holds it only in its platform package.
+  A release image takes the released platform package and checks it against the release's `SHA256SUMS` before installing it; it does not build the commands again.
   Plugins listed for a command pin the platform package version when packed.
   A command with `floating: false` publishes those plugins under the npm dist-tag `held`, so updates that follow `latest` do not take them.
 

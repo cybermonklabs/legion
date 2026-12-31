@@ -518,11 +518,21 @@ case $program in
   gh)
     case "$1 $2" in
       'release download')
-        [[ $# = 7 && $3 == legion-cli-v* && $4 = --pattern && $5 = SHA256SUMS && $6 = --dir ]]
+        [[ $# = 7 && $3 == legion-cli-v* && $4 = --pattern && $6 = --dir ]]
         [ -f "$RELEASES/$3" ]
         mkdir -p "$7"
-        printf 'published checksums' > "$7/SHA256SUMS"
-        event cli-sums "$3" ;;
+        if [ "$5" = SHA256SUMS ]; then
+          printf 'published checksums' > "$7/SHA256SUMS"
+          event cli-sums "$3"
+        else
+          [ "$5" = "sjawhar-legion-cli-linux-*-${3#legion-cli-v}.tgz" ]
+          for cpu in x64 arm64; do printf '%s\n' "$cpu" > "$7/sjawhar-legion-cli-linux-$cpu-${3#legion-cli-v}.tgz"; done
+          event cli-image "$3"
+        fi ;;
+      'attestation verify')
+        [[ $# = 7 && -f $3 && $4 = --repo && $5 = "$GITHUB_REPOSITORY" && $6 = --signer-workflow ]]
+        [ "$7" = "$GITHUB_REPOSITORY/.github/workflows/worker-image.yaml" ]
+        event cli-attest "${3##*/}" ;;
       "api repos/$GITHUB_REPOSITORY/git/refs")
         ref='' sha=''
         shift 2
@@ -657,7 +667,8 @@ class ReleaseFixtures:
         ]:
             path.write_text(FIXTURE_PROGRAM)
             path.chmod(0o755)
-        for name in ("release-carry-legion-cli.sh", "release-current-source.sh", "release-plan-envoy-infra.sh", "release-version-args.jq"):
+        for name in ("release-carry-legion-cli.sh", "release-current-source.sh", "release-legion-cli-image-assets.sh",
+                     "release-plan-envoy-infra.sh", "release-version-args.jq"):
             shutil.copy(SCRIPTS / name, scripts)
         for name in ("envoy-infra-targets.json", "go-release-targets.json", "release-version-args.json"):
             shutil.copy(SCRIPTS.parent / name, scripts.parent)

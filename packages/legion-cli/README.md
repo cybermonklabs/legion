@@ -36,6 +36,17 @@ Later runs use the cached command at `$XDG_CACHE_HOME/legion-cli/<version>/<os>-
 A checksum mismatch exits with status 1 and discards the download.
 If neither the package nor a usable archive entry is available, the launcher prints the package to install and exits with status 127.
 
+## The worker image
+
+The worker image installs the platform package for its architecture at `/opt/legion/node_modules/@sjawhar/legion-cli-linux-<cpu>/`, where the launchers of the image's plugins find it, and copies each command marked `image: true` to `/opt/legion/bin/<command>`.
+A release image takes the package the release publishes; it does not build the commands again.
+When the family releases in the same run, the image jobs take the build's `legion-cli-assets` artifact with the `SHA256SUMS` the build job reported.
+When the family did not change, they download the published release's Linux packages, check each with `gh attestation verify` for the signer `worker-image.yaml`, and take the `SHA256SUMS` the release plan read.
+`.github/scripts/release-legion-cli-image-assets.sh` stages them as the build context `legion-cli-assets`.
+In the image build, `packages/daemon/docker/legion-cli.sh` checks the package against that `SHA256SUMS`, and its `package.json` against the expected name and version, before it installs anything; a mismatch fails the build.
+A build without that context, such as a manual test image, builds the listed commands from source without a version stamp, and gives the platform package version `0.0.0-dev`.
+Such a build fails if `LEGION_CLI_VERSION` is set.
+
 ## Floating updates
 
 A plugin that carries a command with `"floating": false` publishes to npm under the dist-tag `held`, and npm's `latest` stays on the version before it.

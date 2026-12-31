@@ -15,6 +15,7 @@ The public GitHub release is the boundary from which the planner counts the next
 
 An empty `binaries` object skips the family, and a command listed with `plugins: []` ships without a plugin launcher.
 The worker image holds each listed command in its platform package, and puts a command marked `image: true` on `PATH`.
+It takes the platform package that the same run built or, when the family skips, the published one after checking its attestation, and checks it against `SHA256SUMS` before installing it; a manual test image builds the commands without a version stamp.
 A plugin that carries a command pins the new platform package version when that family releases and pins the previous public version when it skips.
 The Claude Code and Codex npm packages share a release version and each carries only the commands that name it.
 A plugin that carries a command marked `floating: false` publishes under the npm dist-tag `held`, and the publish step fails if `latest` names that version.

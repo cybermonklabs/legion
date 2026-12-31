@@ -345,28 +345,18 @@ FROM go-source AS go-cli-tools
 RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
     sh /tmp/retry-fetch.sh apk add --no-cache bash jq
 
-FROM go-cli-tools AS go-legion-cli
+FROM scratch AS legion-cli-assets
+
+FROM go-cli-tools AS legion-cli
 WORKDIR /src
 ARG TARGETARCH
 ARG LEGION_CLI_VERSION
-RUN --mount=type=bind,source=.github/legion-cli.json,target=/src/.github/legion-cli.json \
+RUN --mount=type=bind,from=legion-cli-assets,target=/legion-cli-assets \
+    --mount=type=bind,source=.github/legion-cli.json,target=/src/.github/legion-cli.json \
     --mount=type=bind,source=.github/scripts/release-build-legion-cli.sh,target=/src/.github/scripts/release-build-legion-cli.sh \
+    --mount=type=bind,source=packages/daemon/docker/legion-cli.sh,target=/tmp/legion-cli.sh \
     --mount=type=bind,source=LICENSE,target=/src/LICENSE \
-    set -eu; \
-    mkdir /out; \
-    count="$(jq -er '.binaries | length' .github/legion-cli.json)"; \
-    if [ "$count" -ne 0 ]; then \
-      work="$(mktemp -d)"; \
-      .github/scripts/release-build-legion-cli.sh --version "${LEGION_CLI_VERSION:-}" \
-        --out "$work" --target "linux/$TARGETARCH" --no-notices --no-pack; \
-      mkdir -p /out/node_modules/@sjawhar; \
-      cp -a "$work"/npm/legion-cli-linux-* /out/node_modules/@sjawhar/; \
-      for name in $(jq -r '.binaries | to_entries[] | select(.value.image == true) | .key' .github/legion-cli.json); do \
-        mkdir -p /out/bin; \
-        cp -p "$work"/npm/legion-cli-linux-*/bin/"$name" /out/bin/; \
-      done; \
-      rm -rf "$work"; \
-    fi
+    bash /tmp/legion-cli.sh /legion-cli-assets /out
 
 FROM go-cli-tools AS go-notices
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
@@ -916,7 +906,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
     for notice in /in/cli-notices/go-notices-*; do \
       [ -f "$notice" ] || continue; \
       name="${notice##*/go-notices-}"; \
-      set -- "$@" "Go modules compiled into /opt/legion/bin/$name" "$notice"; \
+      set -- "$@" "Go modules compiled into the Legion CLI's $name: bin/$name of the platform package under /opt/legion/node_modules/@sjawhar, and /opt/legion/bin/$name where the image puts $name on PATH" "$notice"; \
     done; \
     assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs, listed in the first section below, carry their terms in /usr/share/doc/<package>/copyright. /usr/bin/tar is not the binary of the Debian package tar, which that list still names: it is GNU tar, which this image builds from Ubuntu's tar source package and links statically with musl and libacl. Its section and theirs, next after that list, give their licenses and where that source is. The image ships only a chromium launcher and a download pin, not Chrome: a running pod fetches Chrome for Testing on first browser use. The downloaded browser's ABOUT and chrome://credits page stay with that runtime installation, not in these image notices. The CodeGraph plugin is patched (the patch is in /opt/omp-plugins/patches) and keeps its MIT license at /opt/omp-plugins/node_modules/@bopstack/pi-codegraph/LICENSE. npm packages installed unmodified carry their own license files beside them: the plugin's dependencies under /opt/omp-plugins/node_modules, the CodeGraph CLI's dependencies under /opt/codegraph/lib/node_modules, and the language servers under /opt/language-servers/node_modules, and the ACP adapter for Claude Code with the SDKs it runs under /opt/legion/claude-code-acp/node_modules (their sections below). azure-cli's Python distributions carry their own license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one (azure-cli's sections below)." \
@@ -1077,7 +1067,7 @@ COPY --from=worker-notice-sources /bun-LICENSE.md /omp-LICENSE /omp-coding-agent
 COPY --from=go-notices /out/go-notices-legion /out/go-notices-legion-harness /out/go-notices-legion-toolwrap /out/go-notices-agent-secrets /out/go-notices-legion-carry /rootfs/usr/share/doc/legion-dist/
 COPY --from=go-notices /cli-notices/ /rootfs/usr/share/doc/legion-dist/
 COPY LICENSE /rootfs/usr/share/doc/legion-dist/LICENSE
-COPY --from=go-legion-cli /out/ /rootfs/opt/legion/
+COPY --from=legion-cli /out/ /rootfs/opt/legion/
 
 FROM dist-runtime AS dist-direct-inventory
 RUN --mount=type=bind,from=dist-direct,source=/rootfs,target=/direct \
@@ -1307,7 +1297,7 @@ COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 COPY --from=go-tools /out/buildozer /out/buildifier /opt/legion/bin/
 COPY --from=plugin-deps --chmod=0755 /out/biome /opt/legion/bin/biome
-COPY --from=go-legion-cli /out/ /opt/legion/
+COPY --from=legion-cli /out/ /opt/legion/
 COPY --from=virtual-git /out/opt/legion/virtual-git /opt/legion/virtual-git
 RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/check.sh,target=/tmp/virtual-git-check.sh \
     set -eu; \

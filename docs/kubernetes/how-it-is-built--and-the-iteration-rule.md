@@ -73,6 +73,7 @@ The publisher records the `test-<full commit SHA>` tag and its digest without a 
 The files the image builds from are every context source `worker.Dockerfile` copies:
 the root manifest, lockfile, patches and each root workspace's `package.json` (the frozen install);
 the packages it copies whole — the Dockerfile (`packages/daemon/docker/**`), the three Oh My Pi plugins and what they bundle (`packages/pi-envoy/**`, `packages/pi-legion/**`, `plugins/pi-dispatch/**`, `packages/pi-shared/**`, `packages/envoy-client/**`, `packages/cipher-client/**`, `packages/contracts/**`), the skills (`skills/**`) and the prepack that stages them (`scripts/pi-plugin-prepack.sh`, with `scripts/plugin-skills.ts`, which reads which plugins ship each skill);
+the Legion CLI's list, launcher and carry step (`.github/legion-cli.json`, `packages/legion-cli/carry.ts`, `packages/legion-cli/launcher.js`) and the build script a manual image compiles the CLI's commands with (`.github/scripts/release-build-legion-cli.sh`, with `LICENSE`);
 the OMP pin (`.omp-pin`); the Go module the image compiles `legion` from (`packages/daemon/**`, but for its `_test.go` files and every `testdata` directory, which the `.dockerignore` drops) and its build inputs;
 the context's `.dockerignore`; and the release workflow.
 The Dockerfile probes the image before the final browser payload scan.
@@ -80,6 +81,7 @@ Both must pass before the workflow publishes the image.
 The Go build inputs are `go.work`, `go.work.sum`, and `packages/envoy` (copied whole for the `agent-secrets` binary the image also builds), plus the whole `tools` module for `legion-carry`.
 The build context leaves out tools' `_test.go` files, every `testdata` directory, and the test-only packages `tools/moves/internal/testrepo` and `tools/moves/internal/splittest`.
 The image compiles these binaries at `go.work`'s Go version.
+A release image does not compile the commands of `.github/legion-cli.json`: it takes the CLI release's platform package, checked against that release's `SHA256SUMS` ([packages/legion-cli/README.md](../../packages/legion-cli/README.md), "The worker image").
 Only the release and image workflows declare write scopes to publish or attest the image.
 
 The hosted build retries selected downloads without changing their integrity checks.

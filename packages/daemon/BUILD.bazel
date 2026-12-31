@@ -184,6 +184,14 @@ exports_files(
 # keep
 exports_files(
     [
+        "docker/legion-cli.sh",
+    ],
+    visibility = ["//:__pkg__"],
+)
+
+# keep
+exports_files(
+    [
         "docker/gh",
     ],
     visibility = [
@@ -198,6 +206,7 @@ exports_files(
         "docker/worker.Dockerfile",
     ],
     visibility = [
+        "//:__pkg__",
         "//bazel/go:__pkg__",
         "//bazel/images:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",

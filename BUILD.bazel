@@ -963,6 +963,28 @@ tool_harness_test(
 
 # keep
 tool_harness_test(
+    name = "release_legion_cli_image_test",
+    size = "small",
+    src = ".github/scripts/release-legion-cli-image.test.sh",
+    data = [
+        ".github/scripts/release-build-legion-cli.sh",
+        ".github/scripts/release-legion-cli-image-assets.sh",
+        ".github/scripts/testdata/legion-cli/go",
+        ".github/scripts/testdata/legion-cli/main.go.txt",
+        ".github/scripts/testdata/legion-cli/two.json",
+        "LICENSE",
+        "//packages/daemon:docker/legion-cli.sh",
+        "//packages/daemon:docker/worker.Dockerfile",
+    ],
+    tags = ["block-network"],
+    tools = [
+        "jq",
+        "tar",
+    ],
+)
+
+# keep
+tool_harness_test(
     name = "release_reservation_test",
     size = "small",
     src = ".github/scripts/release-publish.test.sh",

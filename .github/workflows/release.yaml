@@ -425,7 +425,7 @@ jobs:
 
 
   worker_image:
-    needs: [plan_and_reserve, image_source, daemon_rollback]
+    needs: [plan_and_reserve, image_source, daemon_rollback, legion_cli_build]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.image_source.result == 'success' && needs.plan_and_reserve.result == 'success' &&
@@ -443,6 +443,8 @@ jobs:
     env:
       RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
       RELEASE_PLAN: ${{ needs.plan_and_reserve.outputs.plan }}
+      LEGION_CLI_SUMS: ${{ needs.legion_cli_build.outputs.sums }}
+      LEGION_CLI_BUILD: ${{ needs.legion_cli_build.result }}
     outputs:
       image: ${{ steps.image.outputs.name }}
       digest: ${{ steps.archive.outputs.digest }}
@@ -479,6 +481,18 @@ jobs:
         id: worker_notices
         with:
           source-directory: .release-source
+      - &legion_cli_download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).legion_cli.state == 'reserved'
+        with:
+          name: legion-cli-assets
+          path: ${{ runner.temp }}/legion-cli-image
+      - &legion_cli_stage
+        id: legion_cli
+        if: github.event_name == 'push'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: .github/scripts/release-legion-cli-image-assets.sh "$RUNNER_TEMP/legion-cli-image"
       - name: Plan the test image's Legion version
         id: version
         if: github.event_name == 'workflow_dispatch'
@@ -534,7 +548,9 @@ jobs:
           DOCKER_BUILD_SUMMARY: 'false'
         with:
           context: .release-source
-          build-contexts: ${{ steps.worker_notices.outputs.build-contexts }}
+          build-contexts: |
+            ${{ steps.worker_notices.outputs.build-contexts }}
+            ${{ steps.legion_cli.outputs.build-contexts }}
           file: .release-source/packages/daemon/docker/worker.Dockerfile
           platforms: linux/amd64
           provenance: false
@@ -583,7 +599,7 @@ jobs:
     steps: *worker_image_steps
 
   dist_build:
-    needs: [plan_and_reserve, image_source, worker_image_test, daemon_rollback]
+    needs: [plan_and_reserve, image_source, worker_image_test, daemon_rollback, legion_cli_build]
     if: >-
       always() && !cancelled() && needs.image_source.result == 'success' &&
       needs.daemon_rollback.result == 'success' &&
@@ -600,6 +616,8 @@ jobs:
     env:
       RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
       RELEASE_PLAN: ${{ needs.plan_and_reserve.outputs.plan || '{}' }}
+      LEGION_CLI_SUMS: ${{ needs.legion_cli_build.outputs.sums }}
+      LEGION_CLI_BUILD: ${{ needs.legion_cli_build.result }}
       VERSION: ${{ github.event_name == 'push' && fromJSON(needs.plan_and_reserve.outputs.plan).legion.version || needs.worker_image_test.outputs.version }}
     outputs:
       image: ${{ steps.archive.outputs.image }}
@@ -624,6 +642,8 @@ jobs:
         with:
           source-directory: .release-source
           save-repository-cache: 'false'
+      - *legion_cli_download
+      - *legion_cli_stage
       - name: Read the contract rank
         if: github.event_name == 'workflow_dispatch' && steps.dist_recipe.outputs.present == 'true'
         id: contract_order
@@ -644,7 +664,9 @@ jobs:
         with:
           context: .release-source
           file: .release-source/packages/daemon/docker/worker.Dockerfile
-          build-contexts: ${{ steps.notices.outputs.build-contexts }}
+          build-contexts: |
+            ${{ steps.notices.outputs.build-contexts }}
+            ${{ steps.legion_cli.outputs.build-contexts }}
           target: dist-input
           platforms: linux/amd64
           provenance: false
