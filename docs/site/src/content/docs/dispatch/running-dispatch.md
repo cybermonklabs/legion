@@ -1581,9 +1581,29 @@ A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run w
 | Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
 
-The shared pool keeps the `application_name` that `DATABASE_URL` gives.
+The shared pool starts with the `application_name` that `DATABASE_URL` gives.
 Each other pool, and the event relay, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
 The room-sync listener and sender always use `dispatch-listener <process id>` and `dispatch-sender <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
+
+Each of these names then ends with a space and the `process` ID that `dispatch: roles` logs, so `right(application_name, 36)` in `pg_stat_activity` names the process of a session.
+A shared pool with no configured name shows the ID alone.
+PostgreSQL keeps 63 bytes of a name, so only the last 26 bytes before the space remain: `X/dispatch-github-graphql-targeted` shows as `ch-github-graphql-targeted <process id>`.
+Three kinds of maintenance work show a name of their own without the ID while they run, because other processes compare it:
+
+- a step of the search index compaction: `dispatch-search-index-compaction`
+
+- a session that builds indexes: `dispatch-maintenance:index-build`, or `dispatch-index-build` for the owed index build
+
+- a reading transaction of the meaning vector prewarm pass: `dispatch-maintenance:meaning-vector-pass`
+
+When a `worker` process takes the events outbox from a process whose hold lapsed, because that process froze, died or could not renew it, it first finds that process's sessions in its own database and under its own login.
+It ends only the sessions that wait for their client inside a transaction begun before the lapse.
+Work in progress, such as an index build or a VACUUM, goes on.
+Because a freed lock can pass to another transaction of the replaced process, the new publisher looks again while one of them is still at work, until about half a second brings no further ending, and for at most 2 seconds in all.
+A process that lost its hold without freezing can lose such a transaction too, and that operation fails.
+The new publisher logs `dispatch outbox: ended the replaced holder's database sessions` with the number that it ended (`sessions`) and the number of that process's transactions still at work (`at_work`).
+When it could not finish within 2 seconds, it logs a warning instead, and publishes all the same.
+A statement still at work at the last look can keep its locks until it ends, and [the idle limits](/legion/dispatch/server/idle-transactions/) then apply to its transaction.
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
@@ -1654,7 +1674,7 @@ It freezes only heaps with a transaction-ID age strictly greater than `autovacuu
 It runs `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)` outside an explicit transaction.
 The login must own the table or have `MAINTAIN` on it.
 
-The direct per-pass connection comes from a copy of the store's connection configuration, names itself `dispatch-hnsw-freeze` and holds no shared request connection.
+The direct per-pass connection comes from a copy of the store's connection configuration, names itself `dispatch-hnsw-freeze <process id>` and holds no shared request connection.
 Only the VACUUM has `lock_timeout=30s`, `statement_timeout=0` and `transaction_timeout=0`, so a role or database default cannot end a long freeze.
 Following catalog reads use the connection's original settings.
 An ordinary autovacuum yields when PostgreSQL cancels it for the lock request.
@@ -2494,7 +2514,7 @@ declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
 lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`
 and `DELETE` take no `Idempotency-Key`.
-The observation-history route validates its own windows and paging at both versions.
+The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built
 with the Go tag `testhooks`, serves, keep their `/api/v1` rules the same way.

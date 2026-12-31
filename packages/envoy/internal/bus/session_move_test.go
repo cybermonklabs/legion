@@ -4,9 +4,12 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
+	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -95,7 +98,7 @@ func TestAPlaceThatIsKnownWinsOverTheRuleForNone(t *testing.T) {
 		subject := contracts.LegacyAgentSubject(session)
 		publishStored(t, owner, subject, "read")
 		second := publishStored(t, owner, subject, "not read")
-		if _, err := consumers.recordResumeFloorAt(testwait.Context(t), session, second-1); err != nil {
+		if _, err := consumers.recordResumeFloorAt(testwait.Context(t), session, second-1, time.Time{}); err != nil {
 			t.Fatal(err)
 		}
 		start, err := prepareAt(t, consumers, session, 0, 0, unplaced)
@@ -183,6 +186,36 @@ func TestTheDeleteAfterAMoveWritesNoNote(t *testing.T) {
 	if deleted, err = consumers.DeleteHandedOver(ctx, session); err != nil || deleted {
 		t.Fatalf("a second DeleteHandedOver = %t, %v; want nothing left to delete", deleted, err)
 	}
+}
+
+func TestADoubtAboutTheEndGoesWithTheConsumerOfASessionThatMoved(t *testing.T) {
+	t.Parallel()
+	eachNamingMode(t, func(t *testing.T, mode consumernames.Mode) {
+		r := newOldEndRig(t, mode, 5)
+		ctx := testwait.Context(t)
+		r.copies.NameEnd(r.stored[1], 0)
+		start, _, err := r.consumers.Standing(ctx, r.session, r.filters)
+		if err != nil || !start.Unsettled {
+			t.Fatalf("Standing over an old end = %+v, %v; want the consumer, unsettled", start, err)
+		}
+		requireSameConsumer(t, r.made, consumerInfo(t, r.consumers, r.session))
+		if mode == consumernames.ModeFresh {
+			if deleted, err := r.consumers.DeleteHandedOver(ctx, r.session); !errors.Is(err, ErrOldStreamEnd) || deleted {
+				t.Fatalf("DeleteHandedOver over an old end = %t, %v; want %v, since the delete notes the place", deleted, err, ErrOldStreamEnd)
+			}
+			if info, err := r.owner.JS().ConsumerInfo(Stream, r.made.Name); err != nil || !info.Created.Equal(r.made.Created) {
+				t.Fatalf("after the refused delete the consumer is %+v, %v; want the one created at %s", info, err, r.made.Created)
+			}
+			r.copies.StoreLaterFrom(r.stored[1])
+			r.copies.NameEnd(r.stored[1], testnats.PastServerClocks)
+		}
+		if deleted, err := r.consumers.DeleteHandedOver(ctx, r.session); err != nil || !deleted {
+			t.Fatalf("DeleteHandedOver = %t, %v; want the consumer deleted", deleted, err)
+		}
+		if r.consumers.unsettledEnd(r.session) {
+			t.Fatal("the doubt about the deleted consumer's position is left for the session's next consumer")
+		}
+	})
 }
 
 func TestTheDeleteAfterAMoveTakesAFreshlyNamedConsumer(t *testing.T) {
