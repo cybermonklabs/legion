@@ -439,6 +439,10 @@ func TestAHoldNoteStopsNewTokensWhileDispatchCannotBeAsked(t *testing.T) {
 
 	f.loses(t, wire.AccessLoss{Person: person, Held: true})
 	f.expectNoGoodToken(t, agentSession)
+	heldStanding, found, err := standingStore.PersonStanding(t.Context(), person)
+	if err != nil || !found || !heldStanding.Held || heldStanding.AsOf.Before(standing.AsOf) {
+		t.Errorf("standing after the hold note = %+v (found %t, %v), want a saved hold dated at least %v", heldStanding, found, err, standing.AsOf)
+	}
 	d.standIn.SetDown(true)
 	again := d.restarted(d.standIn.URL, nil).keepsIn(f.fixture)
 	replica := f.replicaWith(t, again.configure)
@@ -459,6 +463,11 @@ func TestAHoldNoteStopsNewTokensWhileDispatchCannotBeAsked(t *testing.T) {
 	d.pastCache()
 	status, body = f.exchange(t, form, key)
 	expectTrade(t, "the trade after Dispatch answers not held", status, body, http.StatusOK, "", "")
+	awaitKept(t, d)
+	released, found, err := standingStore.PersonStanding(t.Context(), person)
+	if err != nil || !found || released.Held || !released.AsOf.After(heldStanding.AsOf) {
+		t.Errorf("standing after Dispatch answers not held = %+v (found %t, %v), want a later not-held answer", released, found, err)
+	}
 }
 
 // If this test fails because it is brittle, delete it.
