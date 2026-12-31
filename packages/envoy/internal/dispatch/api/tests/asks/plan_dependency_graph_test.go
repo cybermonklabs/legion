@@ -3,6 +3,7 @@
 package asks_test
 
 import (
+	"context"
 	"encoding/json"
 	"maps"
 	"net/http"
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -335,10 +337,27 @@ func TestPlanDependencyRemovalKeepsPrivateArchitectOutOfPublicNotice(t *testing.
 					map[string]string{"body": publicComment}, "alice"), http.StatusCreated)
 			}
 
+			roles := &apitest.HeldRoles{}
+			roles.Hold(role, architect)
+			api.ServerDepsForTest(served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
+				return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: database, RoleClaims: roles, Sessions: roles}, ids)
+			}
 			removeID := uuid.NewString()
-			for range 2 {
-				apitest.WantStatus(t, "remove the original dependency and repeat the selection", tour.Serve(
+			remove := func() *httptest.ResponseRecorder {
+				return apitest.WantStatus(t, "remove the original dependency and repeat the selection", tour.Serve(
 					producer.Selection(t, removeID, 2, apitest.GraphTask("remaining"))), http.StatusOK)
+			}
+			told := apitest.DecodeBody[struct {
+				Recipients *model.WriteRecipients `json:"write_recipients"`
+			}](t, remove()).Recipients
+			remove()
+			if told == nil || !told.Known || len(told.EventIDs) < 2 {
+				t.Fatalf("the removal answers the recipients %+v, want those of the plan and of its notice", told)
+			}
+			for _, item := range told.Items {
+				if item.ID == role || item.ID == architect {
+					t.Errorf("the removal's answer names the private team's architect: %+v", item)
+				}
 			}
 			waiter.AssertSelected(t, waitPlan)
 			var waiting int

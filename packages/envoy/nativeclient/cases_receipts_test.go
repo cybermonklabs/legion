@@ -235,7 +235,7 @@ func TestCase_C5(t *testing.T) {
 		told := time.Now()
 		r.host.answer(r.host.nth(reviewer, 2), nativeclient.Handled)
 		after(time.Second)
-		r.host.answer(r.host.nth(reviewer, 3), nativeclient.Never("too late"))
+		r.host.answer(r.host.nth(reviewer, 3), nativeclient.Never)
 		after(10 * time.Minute)
 		if late := receiptCallsOf(r, told, epoch); len(late) != 0 {
 			t.Errorf("the lost epoch still went out: %+v", late)
@@ -489,7 +489,7 @@ func TestCase_C8(t *testing.T) {
 				t.Errorf("%d refusals went out after the answer", n-ended)
 			}
 			counted(t, r, broken, 1)
-			wantTexts(t, r, reviewer)
+			wantTexts(t, r, reviewer, "unreadable")
 		})
 	})
 	t.Run("the role is lost", func(t *testing.T) {
@@ -524,7 +524,7 @@ func TestCase_C8(t *testing.T) {
 			}
 			counted(t, r, broken, 2)
 			readingUnread(t, r, reviewer, 0)
-			wantTexts(t, r, reviewer)
+			wantTexts(t, r, reviewer, "unreadable", "unreadable")
 		})
 	})
 }
@@ -533,7 +533,7 @@ func TestCase_C8_TheHostsOwnRefusal(t *testing.T) {
 	t.Parallel()
 	setup := func(t *testing.T) (*rig, func()) {
 		r := newRig(t, reviewer)
-		r.host.answers = func(*given) *nativeclient.Answer { return new(nativeclient.Never("no such thing")) }
+		r.host.answers = func(*given) *nativeclient.Answer { return &nativeclient.Never }
 		lost := true
 		r.svc.treat = func(q request, _ int) *treatment {
 			return &treatment{loseRequest: q.Verb == native.RoleCallVerbRefuse && lost}
@@ -581,26 +581,25 @@ func TestCase_C8_TheHostsOwnRefusal(t *testing.T) {
 	})
 }
 
-// A host can give any text as its reason, and the refusal goes out.
-func TestARefusalGoesOutWhateverItsReason(t *testing.T) {
+func TestCase_R15_TheWordsOfARefusal(t *testing.T) {
 	t.Parallel()
-	for name, run := range map[string]struct{ reason, want string }{
-		"none":                   {"", "refused"},
-		"the library's own word": {native.AgentInputRefused, "refused"},
-		"bytes that are no text": {"no \xff text", "no \uFFFD text"},
-		"several lines":          {"a\nb", "a\nb"},
-		"an ordinary word":       {"unwanted", "unwanted"},
+	for name, run := range map[string]struct {
+		answer nativeclient.Answer
+		want   native.DeadLetterReason
+	}{
+		"a message": {nativeclient.Never, native.DeadLetterReason{Kind: "host_refused"}},
+		"an instruction that the host may not run": {nativeclient.NeverRun(native.AgentInputRefusal{Case: native.AgentInputRefusalOtherSession}), native.DeadLetterReason{Kind: "agent_input_refused", Case: "other_session"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				r := newRig(t, reviewer)
-				r.host.answers = func(*given) *nativeclient.Answer { return new(nativeclient.Never(run.reason)) }
+				r.host.answers = func(*given) *nativeclient.Answer { return &run.answer }
 				r.svc.store(reviewer, "one")
 				r.start(t)
 				after(time.Second)
 				refusals := r.svc.sent(native.RoleCallVerbRefuse, reviewer)
-				if len(refusals) != 1 || refusals[0].refuse.Reason != (native.DeadLetterReason{Kind: run.want}) {
-					t.Fatalf("the refusals are %+v, want one for %q", refusals, run.want)
+				if len(refusals) != 1 || refusals[0].refuse.Reason != run.want {
+					t.Fatalf("the refusals are %+v, want one for %+v", refusals, run.want)
 				}
 				if n := r.svc.unread(reviewer); n != 0 {
 					t.Errorf("%d messages are still unread", n)
@@ -758,7 +757,7 @@ func TestCase_G4(t *testing.T) {
 				gaps := func() (all []*given) {
 					return slices.DeleteFunc(r.host.of(reviewer), func(g *given) bool { return g.Item.Copy != nil })
 				}
-				toAGap(nativeclient.Never("no room"))
+				toAGap(nativeclient.Never)
 				r.svc.with(func() { r.svc.gaps[reviewer] = time.Now().Add(-time.Hour) })
 				r.svc.store(reviewer, "behind the gap")
 				r.start(t)
@@ -805,7 +804,7 @@ func TestCase_G4_TheRoleIsLostSince(t *testing.T) {
 			if g.Item.Copy != nil {
 				return nil
 			}
-			return new(nativeclient.Never("no room"))
+			return &nativeclient.Never
 		})
 		r.svc.store(reviewer, "one")
 		r.start(t)
@@ -869,5 +868,66 @@ func TestCase_C5_TheHolderIsNotKnown(t *testing.T) {
 			t.Fatalf("the host hears %+v, want one loss without a holder, since nobody could name one", lost)
 		}
 		pushWithin(t, "the word comes after the superseded", lost[0].At.Sub(asked), 5*time.Second, 5*time.Second+4*lag)
+	})
+}
+
+func TestAReceiptWaitsFiveSecondsAfterAnAnswer(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.svc.treat = func(q request, n int) *treatment {
+			if q.Verb == native.RoleCallVerbReceipt && n == 2 {
+				return &treatment{loseRequest: true}
+			}
+			return nil
+		}
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		after(3 * time.Second)
+		r.svc.with(func() { delete(r.svc.leases, reviewer) })
+		r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+		after(30 * time.Second)
+		sent := r.svc.sent(native.RoleCallVerbReceipt, reviewer)
+		if len(sent) != 3 {
+			t.Fatalf("%d receipts go out, want one under the lost lease and two under the next", len(sent))
+		}
+		pushWithin(t, "the receipt goes again", sent[2].At.Sub(sent[1].At), 5*time.Second, 6250*time.Millisecond)
+	})
+}
+
+func TestALossWithoutAHolderDropsNothingThatIsOwed(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t, reviewer)
+		r.host.answers = func(*given) *nativeclient.Answer { return nil }
+		r.svc.store(reviewer, "one")
+		r.start(t)
+		after(3 * time.Second)
+		r.svc.with(func() {
+			r.svc.treat = func(q request, _ int) *treatment {
+				switch q.Verb {
+				case native.RoleCallVerbCatchup:
+					return &treatment{answer: catchupAnswer(native.RoleCatchupAnswer{Result: native.RoleCatchupResultSuperseded})}
+				case native.RoleCallVerbReceipt:
+					return &treatment{loseRequest: true}
+				}
+				return nil
+			}
+			delete(r.svc.leases, reviewer)
+		})
+		r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled)
+		pushRaw(r, reviewer.Name, 1001)
+		after(time.Second)
+		if lost := wordsOf(r, reviewer, nativeclient.WordLost); len(lost) != 1 || lost[0].Holder != nil {
+			t.Fatalf("the host hears %+v, want one loss without a holder", lost)
+		}
+		r.svc.with(func() { r.svc.treat = nil })
+		tenureClaim(t, r, reviewer, false)
+		after(time.Minute)
+		wantTexts(t, r, reviewer, "one")
+		if n := r.svc.unread(reviewer); n != 0 {
+			t.Errorf("%d messages that the host has handled are not confirmed", n)
+		}
 	})
 }

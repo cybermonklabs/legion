@@ -124,7 +124,7 @@ cleanup() {
   local code=$?
   release_block_index
   if [[ -n "$key" ]]; then
-    send PATCH "/api/v1/issues/$key" \
+    send PATCH "/api/v2/issues/$key" \
       "$(jq -cn --arg s "$session" '{status: "done", actor: {kind: "session", id: $s}}')"
     [[ "$status" == 200 ]] ||
       printf 'graph-sizing.sh: could not close %s: HTTP %s\n' "$key" "$status" >&2
@@ -334,7 +334,7 @@ loopback_database_url "$database_url" ||
   fail C1 "DATABASE_URL names this machine" "the URL must name one loopback host with no connection override; this driver reads this pod's own test database, never a deployment's"
 pass C1 "DATABASE_URL names this machine"
 
-send POST "/api/v1/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
+send POST "/api/v2/issues" "$(jq -cn --arg p "$project" --arg s "$session" \
   '{project: $p, title: "Store sizing check", spec: "The growth pass of the store census.", actor: {kind: "session", id: $s}}')"
 want_status 201 C2 "create the issue"
 key="$(jq -er '.key' "$work/body")" || fail C2 "create the issue" "no key: $(body)"
@@ -354,7 +354,7 @@ readonly census_role="graph-sizing-reader"
 send POST "/api/v1/issues/$key/artifacts" "$(jq -cn --arg s "$session" --arg key "$key" \
   '{name: "sizing-cites.md", content: ("# Cites\n\nThe block reference of this run, to " + $key + ".\n"), actor: {kind: "session", id: $s}}')"
 want_status 201 C2 "write a document of $key that cites it"
-send PATCH "/api/v1/issues/$key" "$(jq -cn --arg r "role:$census_role" --arg s "$session" \
+send PATCH "/api/v2/issues/$key" "$(jq -cn --arg r "role:$census_role" --arg s "$session" \
   '{route: $r, actor: {kind: "session", id: $s}}')"
 want_status 200 C2 "route $key to role $census_role"
 curl -sS -o /dev/null -c "$work/jar" -G --data-urlencode "login=$login" "$base/auth/_dev/signin" 2>"$work/curl" ||

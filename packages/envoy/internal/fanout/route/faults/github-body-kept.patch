@@ -1,0 +1,10 @@
+--- a/packages/envoy/internal/fanout/route/body.go
++++ b/packages/envoy/internal/fanout/route/body.go
+@@ -171,7 +171,6 @@
+ 	if _, held := fields["github_body"]; !held {
+ 		return text, nil
+ 	}
+-	delete(fields, "github_body")
+ 	kept, err := contracts.EncodeInStoredOrder(text, fields)
+ 	if err != nil {
+ 		return nil, fmt.Errorf("route: the message's text without github_body: %w", err)
