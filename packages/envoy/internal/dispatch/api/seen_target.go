@@ -39,7 +39,9 @@ func (s *server) withinSeenTarget(route core.ApiRoute, handler http.HandlerFunc)
 			handler(w, r)
 			return
 		}
+		stop := core.AuthTimeOf(r.Context()).Span()
 		hide, err := hides(asof.WithoutCut(r.Context()), s.Deps.Store.Pool, r, viewer)
+		stop()
 		switch {
 		case err != nil:
 			s.WriteHandlerError(w, r, err)
@@ -106,7 +108,9 @@ func (s *server) seenStepTarget(ctx context.Context, q core.Queryer, route *core
 	if hides == nil || access.SeesEveryRow(viewer) {
 		return ctx, nil
 	}
+	stop := core.AuthTimeOf(ctx).Span()
 	hide, err := hides(asof.WithoutCut(ctx), q, path, viewer)
+	stop()
 	if err != nil || !hide {
 		return ctx, err
 	}
@@ -195,6 +199,7 @@ func (s *server) unseenAsks(ctx context.Context, asks []string) ([]string, error
 	if err != nil || access.SeesEveryRow(viewer) {
 		return nil, err
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	rows, err := s.Deps.Store.Pool.Query(asof.WithoutCut(ctx), unseenAsksStatement, asks, access.VisibilityArgument(viewer))
 	if err != nil {
 		return nil, fmt.Errorf("read which asks a request names its caller does not see: %w", err)

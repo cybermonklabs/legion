@@ -20,13 +20,16 @@ go_test(
     srcs = [
         "hubbuild_members_test.go",
         "hubbuild_test.go",
+        "hubrule_cuts_test.go",
         "hubrule_testbuild_test.go",
         "hubrule_untagged_test.go",
         "natsversion_connected_test.go",
         "natsversion_test.go",
     ],
+    data = ["//packages/envoy/internal/testnats:all_files"],  # keep
     embed = [":natsversion"],
     deps = [
+        "//packages/envoy/internal/lastseqfault/cuts",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",

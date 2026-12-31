@@ -114,7 +114,7 @@ func dispatchListenerProcess(name string, noConsumerGrant bool) process {
 	p := process{
 		name: name, binary: listenerBinary,
 		kind: "dispatch", machineID: "dispatch-listener", account: "system:serviceaccount:dispatch:dispatch-listener",
-		serving: "/v1/sessions", ready: readiness{"/healthz", 6 * time.Second},
+		serving: "/readyz", ready: readiness{"/healthz", 6 * time.Second},
 		settings: map[string]string{
 			bus.StreamsOperatorMadeEnvVar: "1",
 			"ENVOY_MACHINE_ID":            "dispatch-listener",
@@ -170,7 +170,7 @@ func workerProcess() process {
 	p.success = []string{"dispatch: the private-projects bucket holds the private projects", "webhook redelivery sweep"}
 	p.refused = []string{"webhook redelivery sweep failed"}
 	p.durables = append(
-		onNotifications(consumernames.DispatchDeliveryDurable, consumernames.DispatchJobDurable, bus.DispatchLegionStateDurable, cievidence.NotificationsDurable),
+		onNotifications(consumernames.DispatchDeliveryDurable, bus.DispatchLegionStateDurable, cievidence.NotificationsDurable),
 		durable{topology.CICopiesStream, cievidence.CopiesDurable},
 		durable{topology.CIReceiptsStream, cievidence.ReceiptsDurable},
 	)

@@ -1,0 +1,15 @@
+# nats-people-late-write-replaces-a-newer-kind: a late write replaces the member kind of a newer answer.
+# package: ./internal/cipher/projectaccess/
+# must fail: TestALateWriteDoesNotReplaceANewerAnswer/restricted
+--- a/packages/envoy/internal/cipher/store/person_standing.go
++++ b/packages/envoy/internal/cipher/store/person_standing.go
+@@ -9,8 +9,7 @@
+ )
+ 
+ const keepMemberKindSQL = `insert into person_member_kind (person, member_kind, as_of) values ($1, nullif($2, ''), $3)
+-	on conflict (person) do update set member_kind = excluded.member_kind, as_of = excluded.as_of
+-	where person_member_kind.as_of < excluded.as_of`
++	on conflict (person) do update set member_kind = excluded.member_kind, as_of = excluded.as_of`
+ 
+ const keepPersonStandingSQL = `insert into person_standing (person, held, answered_at, not_held_until) values ($1, $2, $3, $4)
+ 	on conflict (person) do update set held = excluded.held, answered_at = excluded.answered_at, not_held_until = excluded.not_held_until

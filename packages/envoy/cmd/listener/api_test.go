@@ -41,6 +41,26 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
+func requireNewAdmissionToken(t *testing.T, sessionID, before, after, what string) {
+	t.Helper()
+	parts := strings.Split(after, ":")
+	if len(parts) != 4 || parts[0] != "a1" || len(parts[1]) != 32 || strings.Trim(parts[1], "0123456789abcdef") != "" {
+		t.Fatalf("after %s the entry of %s holds admission token %q: want an authority-bound token with a 128-bit lower-hex nonce", what, sessionID, after)
+	}
+	for _, digest := range parts[2:] {
+		if len(digest) != 64 || strings.Trim(digest, "0123456789abcdef") != "" {
+			t.Fatalf("after %s the entry of %s holds malformed admission authority %q", what, sessionID, digest)
+		}
+	}
+	beforeNonce := before
+	if prior := strings.Split(before, ":"); len(prior) == 4 && prior[0] == "a1" {
+		beforeNonce = prior[1]
+	}
+	if parts[1] == beforeNonce {
+		t.Errorf("after %s the entry of %s reused its admission nonce", what, sessionID)
+	}
+}
+
 type fakeStreamInfo struct {
 	info           *nats.StreamInfo
 	err            error
@@ -93,7 +113,7 @@ func TestSendHandler_StampsSenderAndReturnsRecipient(t *testing.T) {
 		t.Fatalf("register source session: %v", err)
 	}
 
-	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	state := &listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()}
 	message := strings.Repeat("a", 161) + "\n\nsecond paragraph\n\nthird paragraph"
 	requestBody, err := json.Marshal(map[string]interface{}{
 		"source_session": "ses_source",
@@ -1927,9 +1947,7 @@ func TestSubscribeHandlerWritesAnUnchangedInterestOnce(t *testing.T) {
 		if err := json.Unmarshal(stored.Value(), &admitted); err != nil {
 			t.Fatalf("decode the admitted registration: %v", err)
 		}
-		if len(admitted.Token) != 32 || strings.Trim(admitted.Token, "0123456789abcdef") != "" {
-			t.Fatal("an admitted registration must store a random 128-bit lower-hex activity token")
-		}
+		requireNewAdmissionToken(t, "ses_steady", "", admitted.Token, "registration")
 		if seenAdmissions[admitted.Token] {
 			t.Fatal("a heartbeat reused an earlier admission's activity token")
 		}
@@ -2210,7 +2228,7 @@ func TestAnInterestWriteThatGivesUpIsRetryable(t *testing.T) {
 	t.Parallel()
 	recorder := httptest.NewRecorder()
 	status := writeNATSError(recorder, fmt.Errorf("merge topics into %s's interest record: %w after %d attempts",
-		"ses_raced", store.ErrInterestTopicsNotMerged, 3), http.StatusInternalServerError, "write the interest record")
+		"ses_raced", store.ErrInterestTopicsNotMerged, 3), http.StatusInternalServerError, "write the interest record", "")
 	if status != http.StatusServiceUnavailable || recorder.Code != http.StatusServiceUnavailable {
 		t.Fatalf("writeNATSError answered %d (recorder %d), want 503: a write that gave up is retryable",
 			status, recorder.Code)
@@ -2476,7 +2494,7 @@ func TestASecondRegistrationWithoutATmuxPlaceClearsTheStoredTmuxPlace(t *testing
 	}`), &placed); err != nil {
 		t.Fatalf("decode the registration that names a pane: %v", err)
 	}
-	if err := sessions.Put("ses_moved", sessionEntryFromSubscribe(placed, "example-listener", sessionDeliveryOutcome{}, nil, false, session.SessionEntry{})); err != nil {
+	if err := sessions.Put("ses_moved", sessionEntryFromSubscribe(placed, "example-listener", sessionDeliveryOutcome{}, session.TokenProjects{}, false, session.SessionEntry{})); err != nil {
 		t.Fatalf("store the registration that names a pane: %v", err)
 	}
 
@@ -2484,7 +2502,7 @@ func TestASecondRegistrationWithoutATmuxPlaceClearsTheStoredTmuxPlace(t *testing
 	if err := json.Unmarshal([]byte(`{"session_id":"ses_moved"}`), &left); err != nil {
 		t.Fatalf("decode the registration that names none: %v", err)
 	}
-	if err := sessions.Put("ses_moved", sessionEntryFromSubscribe(left, "example-listener", sessionDeliveryOutcome{}, nil, false, session.SessionEntry{})); err != nil {
+	if err := sessions.Put("ses_moved", sessionEntryFromSubscribe(left, "example-listener", sessionDeliveryOutcome{}, session.TokenProjects{}, false, session.SessionEntry{})); err != nil {
 		t.Fatalf("store the registration that names none: %v", err)
 	}
 
@@ -2504,7 +2522,7 @@ func TestSendHandler_StampsInterestSenderWithoutSessionEntry(t *testing.T) {
 		"ses_source": nil,
 	}, []string{"ses_target"})
 	claimRoles(t, registry, "ses_source", "reviewer", "maintainer")
-	state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+	state := &listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()}
 
 	recorder := httptest.NewRecorder()
 	request := httptest.NewRequest(http.MethodPost, "/v1/messages/send", strings.NewReader(`{
@@ -2580,7 +2598,7 @@ func TestTheSenderStampReadsAnInterestTheCacheMissedThroughToTheBucket(t *testin
 					t.Fatalf("the listener's interest cache holds %s: the stamp could be read from the cache", sender)
 				}
 			}
-			state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+			state := &listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()}
 
 			recorder := httptest.NewRecorder()
 			route.handler(state).ServeHTTP(recorder, postJSON(route.path, sendBody(route.body)))
@@ -2655,7 +2673,7 @@ func TestTheSenderStampReadsATitleTheCacheMissedThroughToTheBucket(t *testing.T)
 					t.Fatalf("the listener's session cache answers %s with %v: the title could be read from the cache", registration.sessionID, err)
 				}
 			}
-			state := &listenerDeps{client: client, registry: registry, sessions: sessions}
+			state := &listenerDeps{client: client, registry: registry, sessions: sessions, privateProjects: listedCopy()}
 
 			for _, want := range []struct {
 				sender string

@@ -126,13 +126,17 @@ func checkReadsOfPublicRowsAlone(t *testing.T, store *telemetrytest.Store, publi
 				" SETTINGS enable_analyzer = 0, optimize_move_to_prewhere_if_final = 1, short_circuit_function_evaluation = 'disable'"} {
 				shown := "SELECT count() FROM events." + public + read.parameters
 				query := fmt.Sprintf("%s WHERE throwIf(%s) = 0%s%s", shown, read.fails, read.and, settings)
-				if _, err := store.Client(telemetrytest.Reader).Query(ctx, query); telemetry.IsCode(err, throwIfNonZero) {
+				login := telemetrytest.ReaderPlans
+				if settings == "" {
+					login = telemetrytest.Reader
+				}
+				if _, err := store.Client(login).Query(ctx, query); telemetry.IsCode(err, throwIfNonZero) {
 					failed = append(failed, query)
 					if firstOnly {
 						return failed
 					}
 				} else if err != nil {
-					if _, refused := store.Client(telemetrytest.Reader).Query(ctx, shown+settings); refused == nil || settings == "" {
+					if _, refused := store.Client(login).Query(ctx, shown+settings); refused == nil || settings == "" {
 						t.Fatalf("%s: %v", query, err)
 					}
 				}
@@ -154,7 +158,7 @@ const derivedViewNoLimit = "\nLIMIT 18446744073709551615"
 
 // Migration 20261229030000_public_views_derived gives each view here and in the next test a form that
 // answers a read from its public rows alone. Each condition fails on rows that the view leaves out and on
-// no other. The reads run with the planner settings that a login may send; the old planner refuses some of
+// no other. The reads run as Reader, and as ReaderPlans with planner settings; the old planner refuses some of
 // the views. Control: the view made again in its form before the migration fails at least one of the reads.
 func TestADerivedPublicViewOfIssuesReturnsItsPublicRowsAlone(t *testing.T) {
 	const (
@@ -223,29 +227,48 @@ func TestAGithubUseViewReturnsItsPublicRowsAlone(t *testing.T) {
 	}
 }
 
-// Of 3,000 events in each source, one in ten is project PRIV's. One in ten of Dispatch's is a result that an
-// issue of PRIV records on an issue of PUB, and one in ten is a result that PUB records on its own.
+// Of 3,000 events in each source, one in ten is project PRIV's. The rows hold each kind, actor and payload that
+// events.issue_events tells apart, events of no issue, and later versions of an event, so that a change to an expression of
+// that view shows in a row. One in ten of Dispatch's is a result that no public issue records, and one in ten is a result
+// that PUB records on its own. The second insert of credits moves a pull request, by time and then by event id, deletes a
+// move and a credit, credits an issue of another project, and gives PRIV credits in PUB's repository.
 var issueEventsSeed = []string{
 	pullRequestCreditsSeed,
+	`INSERT INTO events.pull_request_credit_events (project, event_id, issued_at, repo, number, to_issue, source_rank, is_deleted, written_at)
+		SELECT c.2, c.3 + number, toDateTime64('2026-12-27 12:00:00', 3, 'UTC') + toIntervalHour(c.4), 'pub/repo', number, c.5, c.6, c.7, toDateTime64('2026-12-27 12:00:00', 3, 'UTC')
+		FROM numbers(3000) ARRAY JOIN [(3, 'PUB', 10000, 1, 'PUB-1', 1, 0), (4, 'PUB', 10000, 0, 'PUB-2', 1, 0), (5, 'PUB', 10000, 1, 'PUB-9', 1, 1),
+			(6, 'PUB', 0, 0, 'PUB-9', 2, 1), (7, 'PUB', 10000, 1, 'ZED-1', 1, 0), (8, 'PRIV', 10000, 1, 'PRIV-8', 1, 0)] AS c WHERE number % 100 = c.1`,
 	`INSERT INTO events.pull_request_facts (fact_key, repository, number, kind, action, received_at, payload)
-		SELECT concat('f', toString(n)), if(n % 10 = 1 OR n IN (2, 9001), 'priv/repo', 'pub/repo'), n, 'pr', 'opened', toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), '{"state":"open"}'
+		SELECT concat(arrayJoin(if(n % 10 = 3, ['f', 'g'], ['f'])), toString(n)), if(n % 10 = 1 OR n IN (2, 9001), 'priv/repo', 'pub/repo'), n, if(n % 3 = 0, 'review', 'pr'),
+			if(n % 3 = 0, 'submitted', 'opened'), toDateTime64('2026-12-27 12:00:00', 3, 'UTC') + toIntervalHour(arrayJoin([0, 1])), if(n % 4 = 0, '{}', '{"state":"open"}')
 		FROM (SELECT if(number = 3000, 9001, number + 1) AS n FROM numbers(3001))`,
-	`INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, result_issue, written_at)
-		SELECT number, if(number % 10 IN (5, 6), 'result.recorded', 'issue.updated'), if(number % 10 = 0, 'PRIV', 'PUB') AS p, concat(p, '-', toString(number)), 'session', concat(p, 'actor'),
-			toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), multiIf(number % 10 = 5, 'PRIV-1', number % 10 = 6, 'PUB-1', ''), toDateTime64('2026-12-27 12:00:00', 3, 'UTC') FROM numbers(3000)`,
+	`INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, result_issue, body, status, phase, ask_state, written_at)
+		SELECT number, ['issue.updated', 'comment.created', 'issue.updated', 'handoff.recorded', 'ask.created', if(number % 4 = 1, 'result.recorded', 'result.retracted'),
+				'result.recorded', 'issue.updated', 'issue.claimed', 'comment.created'][1 + number % 10],
+			if(number % 10 = 0, 'PRIV', 'PUB') AS p, if(number % 10 = 7, '', concat(p, '-', toString(number))), if(number % 3 = 0, 'user', 'session'), concat(p, 'actor'), toDateTime64('2026-12-27 12:00:00', 3, 'UTC'),
+			multiIf(number % 10 = 5, if(number % 40 < 20, 'PRIV-1', ''), number % 10 = 6, 'PUB-1', ''), 'first line\nsecond line', if(number % 10 IN (2, 9), 'todo', ''),
+			'review', 'open', toDateTime64('2026-12-27 12:00:00', 3, 'UTC') FROM numbers(3000)`,
+	"INSERT INTO events.issue_facts SELECT * REPLACE (2 AS source_rank, 'done' AS status) FROM events.issue_facts WHERE event_id % 100 = 2",
 	`INSERT INTO events.dispatch_records (event_id, type, project, project_key, issue_key, actor_kind, actor_id, issued_at, payload)
-		SELECT number, 'step.recorded', if(number % 10 = 0, 'PRIV', 'PUB') AS p, p, concat(p, '-', toString(number)), 'session', concat(p, 'actor'),
-			toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), '{"kind":"step"}' FROM numbers(3000)`,
+		SELECT number, 'step.recorded', if(number % 10 = 0, 'PRIV', 'PUB') AS p, p, if(number % 10 = 7, '', concat(p, '-', toString(number))), if(number % 3 = 0, 'user', 'session'),
+			concat(p, 'actor'), toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), ['{"kind":"step","role":"plan","result":"done"}', '{"kind":"step"}', '{"role":"plan","result":"done"}',
+				'{"kind":"step","result":"done"}'][1 + number % 4] FROM numbers(3000)`,
+	"INSERT INTO events.dispatch_records SELECT * REPLACE ('step.ended' AS type) FROM events.dispatch_records WHERE event_id % 100 = 1",
 	`INSERT INTO events.legion_state_events (deployment, project, project_key, state_id, run, seq, at, kind, issue_key, event)
-		SELECT if(number % 10 = 0, 'PRIV', 'PUB') AS p, p, p, 'state', 'run', number, toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), 'change', concat(p, '-', toString(number)), '{}' FROM numbers(3000)`,
+		SELECT concat(p, 'deployment'), if(number % 10 = 0, 'PRIV', 'PUB') AS p, p, concat('state', toString(number % 7)), concat('run', toString(number % 5)), number, toDateTime64('2026-12-27 12:00:00', 3, 'UTC'),
+			if(number % 3 = 0, 'snapshot', 'change'), if(number % 10 = 7, '', concat(p, '-', toString(number))),
+			'{"changes":[{"field":"status","role":"plan","new":"done"},{"field":"wait","new":2}]}' FROM numbers(3000)`,
+	"INSERT INTO events.legion_state_events SELECT * REPLACE ('gate' AS kind) FROM events.legion_state_events WHERE seq % 100 = 1",
 	`INSERT INTO events.legion_worker_events (deployment, project, project_key, run, outbox_key, event_index, kind, issue_key, role, session, at, event)
-		SELECT if(number % 10 = 0, 'PRIV', 'PUB') AS p, p, p, 'run', toString(number), 0, 'launch', concat(p, '-', toString(number)), 'implement', concat(p, 'session'),
-			toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), '{}' FROM numbers(3000)`,
+		SELECT concat(p, 'deployment'), if(number % 10 = 0, 'PRIV', 'PUB') AS p, p, concat('run', toString(number % 7)), toString(number), number % 3,
+			['launch', 'prompt', 'prompt_refused', 'prompt_result', 'ended'][1 + number % 5], if(number % 10 = 7, '', concat(p, '-', toString(number))), if(number % 2 = 0, 'implement', 'review'),
+			concat(p, 'session'), toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), if(number % 4 < 2, '{"model":"m","reason":"why","outcome":"sent"}', '{"start":"fresh","model":"m","reason":"why","outcome":"sent"}') FROM numbers(3000)`,
+	"INSERT INTO events.legion_worker_events SELECT * REPLACE ('ended' AS kind) FROM events.legion_worker_events WHERE toUInt64(outbox_key) % 100 = 1",
 }
 
 func TestThePublicViewOfIssueEventsReturnsItsPublicRowsAlone(t *testing.T) {
 	checkDerivedPublicViews(t, pubAndPrivStore(t, issueEventsSeed...), []derivedView{
-		{"issue_events", "", "*", "project = 'PUB' AND repository != 'priv/repo' AND NOT (kind = 'result.recorded' AND endsWith(ref, '5'))",
+		{"issue_events", "", "*", "project = 'PUB' AND repository != 'priv/repo' AND NOT (startsWith(kind, 'result.') AND endsWith(ref, '5'))",
 			slices.Concat(throws("", "project = 'PRIV'", "startsWith(issue_key, 'PRIV')", "repository = 'priv/repo'"),
 				[]derivedViewRead{{fails: "project = 'PRIV'", and: " AND source != ''"}, {fails: "repository = 'priv/repo'", and: " AND source != ''"}}),
 			[]string{"PREWHERE ", "WHERE "}},

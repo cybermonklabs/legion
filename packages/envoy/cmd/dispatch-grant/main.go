@@ -9,6 +9,7 @@ import (
 	"slices"
 
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 )
 
 const machineID = "dispatch"
@@ -32,7 +33,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "usage: dispatch-grant [<path>]")
 		return 2
 	}
-	document, err := render(natsgrant.Dispatch(machineID))
+	document, err := render(natsgrant.Dispatch(machineID, natslayout.StoreAccountWords()))
 	if err == nil {
 		if len(args) == 1 {
 			err = os.WriteFile(args[0], document, 0o644)

@@ -1,10 +1,6 @@
 package goingtools
 
-import (
-	"net/http"
-
-	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
-)
+import "net/http"
 
 const (
 	Search          = "/api/v2/search-results"
@@ -30,16 +26,4 @@ var readRoutes = map[string][]Route{
 		{Method: http.MethodGet, Pattern: Document, Path: map[string]string{"id": "artifact"}},
 		{Method: http.MethodGet, Pattern: DocumentVersion, Path: map[string]string{"id": "artifact", "number": "version"}},
 	},
-}
-
-// Reads lists the installed read bindings in the generated specification's tool order.
-// The people directory supports planning but is not a Dispatch tool.
-func Reads() []Tool {
-	reads := make([]Tool, 0, len(readRoutes))
-	for _, spec := range toolspec.DispatchTools {
-		if rows, found := readRoutes[spec.Name]; found {
-			reads = append(reads, Tool{Spec: spec, Routes: rows})
-		}
-	}
-	return reads
 }

@@ -165,7 +165,7 @@ func tallyCollaboratorEvents(
 	for rows.Next() {
 		var kind, id, eventType string
 		var at time.Time
-		var changes []issueRoleHoldersChange
+		var changes []model.IssueRoleHoldersChangedEventPayload
 		if err := rows.Scan(&kind, &id, &eventType, &at, &changes); err != nil {
 			return fmt.Errorf("scan issue collaborator: %w", err)
 		}
@@ -220,7 +220,7 @@ func (record collaboratorRoleHolderRecord) takenAfter(at time.Time) time.Time {
 
 type collaboratorRoleHolders map[issueRoleHolder]collaboratorRoleHolderRecord
 
-func (held collaboratorRoleHolders) add(pairs ...issueRoleHolderRecord) {
+func (held collaboratorRoleHolders) add(pairs ...model.IssueRoleHolderRecord) {
 	for _, pair := range pairs {
 		held.keep(issueRoleHolder{Role: pair.Role, Session: pair.Session}, pair.RecordedAt, false)
 	}

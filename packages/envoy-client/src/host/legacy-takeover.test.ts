@@ -12,6 +12,7 @@ import {
   type LegacyTakeoverInput,
   legacyCardIdentity,
   needsLegacyTakeover,
+  queuedCommand,
 } from "./legacy-takeover";
 import { type CommandPayload, type HostRecord, projectRecords, type RecordView } from "./records";
 import { ANSWER, BINDING, EFFECT, found, HOUR, PERSON, T0 } from "./records-test-fixtures";
@@ -473,4 +474,16 @@ describe("a command and the other copies of its attempt", () => {
         expect(decideCommand(view, next, T0 + 1).kind).toBe("result-not-known");
     }
   );
+
+  test("the text saved for a queued command is found by the same words of the same attempt, until it starts", () => {
+    const queued = saved("first", PERSON, "queued");
+    const view = found(projectRecords(BINDING, [begun, queued]));
+    expect(queuedCommand(view, PERSON)?.command).toBe("!once");
+    expect(queuedCommand(view, otherMode)?.command).toBe("!once");
+    for (const next of [corrected, retry, elsewhere])
+      expect(queuedCommand(view, next)).toBeUndefined();
+    const started = saved("second", PERSON, "started");
+    const later = found(projectRecords(BINDING, [begun, queued, started]));
+    expect(queuedCommand(later, PERSON)).toBeUndefined();
+  });
 });

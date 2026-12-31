@@ -32,11 +32,21 @@ PACKAGES = {
 }
 
 
+def load_tests(loader, tests, pattern):
+    separate = set(os.environ.get("MAIN_CACHE_SEPARATE", "").split())
+    if not separate:
+        return tests
+    return unittest.TestSuite(case for suite in tests for case in suite if case.id() not in separate)
+
+
 class MainGroupsTest(unittest.TestCase):
     def test_cold_builds_do_not_share_a_job_with_their_parent_packages(self):
         packages = {
             'packages/daemon': 'daemon',
             'packages/daemon/internal/agentsession/e2e': 'sessions',
+            'packages/daemon/internal/runtime': 'sessions',
+            'packages/daemon/internal/runtime/sandbox': 'sessions',
+            'packages/daemon/internal/runtime-extra': 'daemon',
             'packages/envoy': 'envoy',
             'packages/envoy/internal/bus': 'libraries',
             'packages/envoy/internal/dispatch/api': 'api',
@@ -50,7 +60,7 @@ class MainGroupsTest(unittest.TestCase):
             'packages/envoy/internal/dispatch/telemetry/reader': 'telemetry',
             'packages/envoy/internal/dispatch/telemetrytools': 'dispatch',
             'packages/envoy/loadtest': 'scenarios',
-            'packages/envoy/loadtest/listenerclient': 'scenarios',
+            'packages/envoy/loadtest/interestload': 'scenarios',
             'packages/envoy/loadtestdata': 'envoy',
             'packages/envoy/scripts': 'scenarios',
             'packages/envoy/cmd/dispatch': 'server',
@@ -65,6 +75,8 @@ class MainGroupsTest(unittest.TestCase):
             'packages/envoy/infra/gcp': 'infra',
             'tools/moves/cmd/legion-carry': 'infra',
             'packages/pi-legion': 'clients',
+            'packages/pi-envoy': 'layout',
+            'packages/pi-envoy-extra': 'clients',
             'packages/design': 'layout',
             'packages/envoy-client': 'layout',
             'packages/proof-editor': 'layout',
@@ -146,8 +158,40 @@ class MainGroupsTest(unittest.TestCase):
         self.assertEqual(MODULE['part_of'](inventory + '_extra'), 'clients')
         self.assertEqual(MODULE['part_of']('@external' + inventory), 'rest')
 
+    def test_only_the_controls_of_the_listener_leave_its_part(self):
+        for label, part in (
+            ('//packages/envoy/cmd/listener:control_double_refusal_count', 'controls'),
+            ('//packages/envoy/cmd/listener:control_first_seen_tomorrow', 'controls'),
+            ('//packages/envoy/cmd/listener:listener_observation_control_test', 'listener'),
+            ('//packages/envoy/cmd/listener/internal/x:control_double_refusal_count', 'listener'),
+            ('//packages/envoy/cmd/listener-extra:control_double_refusal_count', 'programs'),
+            ('//packages/daemon/internal/agentsession/auditcontrols:control_audit_wake', 'sessions'),
+            ('//bazel/controltest:control_run_test', 'rest'),
+        ):
+            for prefix in ('', '@', '@@'):
+                self.assertEqual(MODULE['part_of'](prefix + label), part, prefix + label)
+        self.assertEqual(MODULE['part_of']('@external//packages/envoy/cmd/listener:control_double_refusal_count'), 'rest')
+
+    def test_each_target_of_the_listener_is_in_one_part(self):
+        listener = '//packages/envoy/cmd/listener:'
+        rows = [json.dumps({'rule': {'name': listener + name, 'attribute': [{'name': 'tags', 'stringListValue': tags}]}})
+                for name, tags in [('listener', []), ('control_one', []), ('listener_test', ['cpu:4']),
+                                   ('control_first_seen_tomorrow', []), ('fanout_faults_test', ['manual'])]]
+        with tempfile.TemporaryDirectory() as directory:
+            selection, parts = Path(directory, 'selection'), Path(directory, 'parts')
+            selection.write_text(f'{listener}all\n//packages/envoy/cmd/listener-extra:all\n')
+            with patch.object(subprocess, 'check_output', return_value='\n'.join(rows)):
+                MODULE['divide'](selection, parts)
+            held = {file.stem: file.read_text().split() for file in parts.iterdir()}
+            self.assertEqual(held, {
+                'controls': [listener + 'control_first_seen_tomorrow', listener + 'control_one'],
+                'listener': [listener + 'listener', listener + 'listener_test'],
+                'programs': ['//packages/envoy/cmd/listener-extra:all'],
+            })
+
     def test_each_local_wildcard_expands_once_without_repeating_explicit_labels(self):
-        for package, target in [('//scripts:', 'e2e_control_runs'), ('//packages/dispatch:', 'e2e_layout')]:
+        for package, target in [('//scripts:', 'e2e_control_runs'), ('//packages/dispatch:', 'e2e_layout'),
+                                ('//packages/envoy/cmd/listener:', 'control_one')]:
             with self.subTest(package=package), tempfile.TemporaryDirectory() as directory:
                 selection = Path(directory, 'selection')
                 selection.write_text(f'@@{package}all\n@{package}{target}\n{package}all\n@external{package}all\n')
@@ -161,7 +205,7 @@ class MainGroupsTest(unittest.TestCase):
                     self.assertEqual(query.call_args.args[0][-1], package + 'all')
 
     def test_broken_query_cannot_produce_a_smaller_selection(self):
-        for package in ('//scripts:', '//packages/dispatch:'):
+        for package in ('//scripts:', '//packages/dispatch:', '//packages/envoy/cmd/listener:'):
             for output in ('', '{"rule":{"name":"//elsewhere:test"}}', json.dumps({'rule': {'name': package + 'all'}})):
                 with self.subTest(output=output), patch.object(subprocess, 'check_output', return_value=output):
                     with self.assertRaises(SystemExit):
@@ -612,7 +656,6 @@ class MainCacheWorkflowTest(unittest.TestCase):
         test = "//packages/daemon/internal/daemon:daemon_test"
         selection, parts = self.select(test, "//packages/daemon:x")
         self.assertEqual(["daemon", "runner-bound-1"], parts)
-        # Bazel exits 4 when no selected target is an eligible test. The other parts accept that.
         for part, want in (("runner-bound-1", 4), ("daemon", 0)):
             with self.subTest(part=part):
                 status, _ = self.build(selection, part, test_exit=4)
@@ -632,18 +675,22 @@ class MainCacheWorkflowTest(unittest.TestCase):
                 (self.saw / "calls").unlink()
                 self.assertEqual(calls, want)
 
-    def test_the_step_fails_with_either_phase_and_each_phase_keeps_its_record(self):
-        selection, _ = self.select()
-        for event, test_exit, build_exit, want, tests, build, *first in (
+    def test_the_build_after_small_tests_keeps_both_records(self):
+        self.assert_phase_records((
             ("pull_request", 0, 0, 0, ("exited", 0), ("exited", 0)),
             ("pull_request", 4, 0, 0, ("exited", 4), ("exited", 0)),
             ("pull_request", 3, 0, 3, ("exited", 3), ("exited", 0)),
             ("pull_request", 0, 1, 1, ("exited", 0), ("exited", 1)),
             ("pull_request", 3, 1, 3, ("exited", 3), ("exited", 1)),
-            ("pull_request", 3, 124, 3, ("exited", 3), ("timed_out", 124)),
+            # ci_bazel_exit ends the step with 124 when the budget ended a command, after an earlier failure too.
+            ("pull_request", 3, 124, 124, ("exited", 3), ("timed_out", 124)),
             ("pull_request", 0, 124, 124, ("exited", 0), ("timed_out", 124)),
             ("pull_request", 3, "killed", -9, ("exited", 3), ("interrupted", None)),
             ("pull_request", 0, "killed", -9, ("exited", 0), ("interrupted", None)),
+        ))
+
+    def test_stopped_tests_and_other_build_orders_keep_their_records(self):
+        self.assert_phase_records((
             ("pull_request", "killed", 0, -9, ("interrupted", None), ("not_started", None)),
             ("pull_request", "crashed", 0, 37, ("exited", 37), ("exited", 0)),
             ("pull_request", 124, 0, 124, ("timed_out", 124), ("not_started", None)),
@@ -658,7 +705,11 @@ class MainCacheWorkflowTest(unittest.TestCase):
             ("push", "crashed", 0, 37, ("exited", 37), ("exited", 0)),
             ("push", 0, 1, 1, None, ("exited", 1)),
             (None, 0, 1, 1, None, ("exited", 1)),
-        ):
+        ))
+
+    def assert_phase_records(self, cases):
+        selection, _ = self.select()
+        for event, test_exit, build_exit, want, tests, build, *first in cases:
             with self.subTest(event=event, test_exit=test_exit, build_exit=build_exit, first=first):
                 _, machine = self.take(selection, "rest", test_exit, build_exit, event, *first)
                 late = 'ci_bazel_run "$@" || { status=$?; ci_bazel_deadline=$SECONDS; return "$status"; };'

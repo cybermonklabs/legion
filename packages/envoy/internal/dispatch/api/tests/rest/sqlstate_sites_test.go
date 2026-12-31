@@ -147,7 +147,7 @@ func TestSearchStatementEndedReadsA57014WhoeverCancelled(t *testing.T) {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			if got := core.SearchStatementEndedForTest(tt.err); got != tt.want {
-				t.Errorf("searchStatementEnded(%v) = %v, want %v", tt.err, got, tt.want)
+				t.Errorf("SearchStatementEnded(%v) = %v, want %v", tt.err, got, tt.want)
 			}
 		})
 	}

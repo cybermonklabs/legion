@@ -169,7 +169,7 @@ func RepairItemWindowMembership(ctx context.Context, tx pgx.Tx, kind ItemKind, i
 	if err != nil {
 		return false, err
 	}
-	found, err := LockItemOwner(ctx, tx, kind, id)
+	_, found, err := LockItemOwner(ctx, tx, kind, id)
 	if err != nil {
 		return false, err
 	}

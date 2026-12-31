@@ -44,6 +44,21 @@ func (s *Service) InjectSchemaInvalidForTest(ctx context.Context, artifactID str
 	})
 }
 
+// HoldRoomReadForTest loads room and holds it as one read of its stored updates does, until release.
+func (s *Service) HoldRoomReadForTest(ctx context.Context, room string) (release func(), err error) {
+	if err := s.warmLiveDocument(ctx, room); err != nil {
+		return nil, err
+	}
+	instance := s.liveInstance(room)
+	if instance == nil {
+		return nil, errDocUnloaded
+	}
+	if err := lockCatchUp(ctx, instance.catchUp); err != nil {
+		return nil, err
+	}
+	return sync.OnceFunc(func() { instance.catchUp.Release(1) }), nil
+}
+
 // UnknownElementForTest is the type name of the element InjectUnknownElementForTest writes. No
 // build's manifest names it.
 const UnknownElementForTest = "test_newer_block"
@@ -953,7 +968,7 @@ var storedWork atomic.Pointer[func(StoredWork)]
 // and a test that calls it runs beside no other. It does not see the renders inside
 // pmdoc.RefuseMisreadWrite and pmdoc.AgreeWithReadBack: an edit that adds a row or a block, or puts
 // two blocks in the place of one, reaches them and renders and reads back the whole document there.
-// pmdoc.CountReadBacksForTest counts the parse of each.
+// pmdoc.CountReadBacksForTest counts the parses, and renders of one edit that are equal share one.
 func CountStoredWorkForTest(report func(StoredWork)) (stop func()) {
 	previous := storedWork.Swap(&report)
 	return func() { storedWork.Store(previous) }
