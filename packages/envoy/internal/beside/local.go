@@ -182,7 +182,7 @@ func (l *link) describe(ctx context.Context) sessionAnswer {
 		Session: l.session, Title: l.Title, MachineID: listed.MachineID, Dir: l.Dir,
 		Connected: trouble == "" && l.hub.IsConnected(), Topics: []followed{}, Refused: append([]TopicRefusal{}, l.asked.Refused...), RegistrationError: trouble,
 	}
-	if own := l.roleOf(l.asked); own != "" && !l.asked.Lost {
+	if own := l.roleOf(l.asked); own != "" && l.asked.Lost == "" {
 		answer.Role = own
 		if unsure == nil && !slices.Contains(listed.Roles, own) {
 			answer.Role = ""
@@ -352,7 +352,7 @@ func (l *link) takeRole(ctx context.Context, asking string) (any, error) {
 	answer, err := l.claim(ctx, listenerwire.RoleSetRequest{Role: asking, ClientInstanceID: was.Instance})
 	if err == nil {
 		err = l.change(func(a *asked) {
-			a.Role, a.Session, a.Lost, a.Leaving = role, l.session, false, without(a.Leaving, topic)
+			a.Role, a.Session, a.Lost, a.Leaving = role, l.session, "", without(a.Leaving, topic)
 			if was.Role != "" && was.Role != role {
 				a.Leaving = append(a.Leaving, contracts.RoleTopicPrefix+was.Role)
 			}

@@ -84,6 +84,7 @@ type entry struct {
 	state   entryState
 	stops   int  // the stops before it was sent
 	dropped bool // the launcher dropped it, and its answer is not read yet
+	had     bool // the launcher had it once, so the agent may have read it
 	refused int
 	after   time.Time
 }
@@ -151,6 +152,19 @@ func (c *Conversation) Put(m Message, settled func(refused string)) {
 	}
 	c.open = append(c.open, &entry{Message: m, settled: []func(string){settled}})
 	c.change()
+}
+
+// TakeBack takes a message out again, and answers whether it did. It does so only for one that the launcher
+// never had and says that it does not have now: the agent has not read that one, and does not get it.
+func (c *Conversation) TakeBack(id string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	e := c.entry(id)
+	if e == nil || e.state != held || e.had {
+		return false
+	}
+	c.open = slices.DeleteFunc(c.open, func(each *entry) bool { return each == e })
+	return true
 }
 
 func (c *Conversation) entry(id string) *entry {
@@ -359,6 +373,7 @@ func (c *Conversation) answered(ctx context.Context, e *entry, err error, at mom
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.at == at
+	e.had = e.had || err == nil
 	switch {
 	case err == nil && e.state == sending && c.at.stops == at.stops && !e.dropped:
 		e.state = sent
@@ -398,7 +413,7 @@ func (c *Conversation) forATurn(e *entry) {
 // of it, unless no turn runs: then the message was on its way into the turn that was stopped. The caller holds
 // c.mu.
 func (c *Conversation) took(e *entry) {
-	e.state = sent
+	e.state, e.had = sent, true
 	if !c.runs && c.at.stops != e.stops {
 		e.state = held
 	}
