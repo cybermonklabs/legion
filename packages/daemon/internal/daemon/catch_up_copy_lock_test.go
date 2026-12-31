@@ -51,6 +51,23 @@ func duringAPass(t *testing.T, pool *store.Pool, pass longPass, write func() err
 				return fmt.Errorf("the write holds a row of %s while it waits for the pass: %w", table, err)
 			}
 		}
+		var own int
+		if err := tx.QueryRow(ctx, "select pg_backend_pid()").Scan(&own); err != nil {
+			return err
+		}
+		held, err := pool.Query(t.Context(), `select pid, relation::regclass::text, mode, state, left(query, 160) from pg_locks join pg_stat_activity using (pid)
+			where datname = current_database() and backend_type = 'client backend' and mode in ('RowShareLock', 'RowExclusiveLock')`)
+		if err != nil {
+			return err
+		}
+		for held.Next() {
+			var pid int
+			var relation, mode, state, query string
+			if err := held.Scan(&pid, &relation, &mode, &state, &query); err != nil {
+				return err
+			}
+			t.Logf("PROBE the pass's own transaction=%t %s on %s, %s, its last query: %s", pid == own, mode, relation, state, query)
+		}
 		var writers int
 		if err := pool.QueryRow(t.Context(), `select count(distinct pid) from pg_locks join pg_stat_activity using (pid)
 			where datname = current_database() and backend_type = 'client backend' and mode in ('RowShareLock', 'RowExclusiveLock')`).Scan(&writers); err != nil || writers != 0 {
