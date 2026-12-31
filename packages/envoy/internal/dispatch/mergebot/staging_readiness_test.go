@@ -53,7 +53,8 @@ func TestStagingDropsMembersHeldOrDraftAtTheNextStep(t *testing.T) {
 
 type causeReadCounted struct {
 	*stagingReads
-	reads atomic.Int64
+	refuseChanges atomic.Bool
+	reads         atomic.Int64
 }
 
 func (g *causeReadCounted) FailedTargets(context.Context, string, mergebot.GroupRun) (mergebot.RunFailures, error) {
@@ -61,34 +62,72 @@ func (g *causeReadCounted) FailedTargets(context.Context, string, mergebot.Group
 	return mergebot.RunFailures{}, errors.New("the failed targets of the run are not readable")
 }
 
-// A failed run whose every member is not ready at its end ends not_ready, and the bot reads no
-// cause of it: no member is left for a cause to name, and the read goes to GitHub.
+func (g *causeReadCounted) Changes(ctx context.Context, repo string, number int, head string) (mergebot.MemberChange, error) {
+	if !g.refuseChanges.Load() {
+		return g.stagingReads.Changes(ctx, repo, number, head)
+	}
+	g.reads.Add(1)
+	return mergebot.MemberChange{}, errors.New("GitHub answered 502 for the changes of the member")
+}
+
+// A failed run whose every member is not ready at its end ends not_ready, under either tester, and
+// the bot reads no cause of it: no member is left for a cause to name, and the read goes to GitHub.
+// While a cause read fails, a bot that reads one keeps the staging open, so no other group starts:
+// the build service's tester read the changes of the members before it read their readiness.
 func TestStagingReadsNoCauseOfAFailedRunWithNoReadyMemberLeft(t *testing.T) {
 	t.Parallel()
-	r := newStagingRig(t)
-	reads := &causeReadCounted{stagingReads: r.g}
-	r.b.StagingGitHub = reads
-	r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
-	r.step(t)
-	running := r.first(t)
-	if running.Verdict != "" || !running.EndedAt.IsZero() || len(running.Members) == 0 {
-		t.Fatalf("control: the staging = %+v; want a run in flight; logs %s", running, r.logs.String())
-	}
-	for _, m := range running.Members {
-		notReadyInWindow(r, m.Number, mergebot.LeftOutDraft)
-	}
-	r.g.jobs[100] = redStagingJobs()
-	r.step(t)
-	s := r.first(t)
-	left := departures(t, r, s.ID)
-	if s.Verdict != mergebot.StagingNotReady || len(left) != len(running.Members) || reads.reads.Load() != 0 {
-		t.Fatalf("staging %+v, departures %+v, cause reads %d; want not_ready with every member gone and no cause read; logs %s",
-			s, left, reads.reads.Load(), r.logs.String())
-	}
-	for number, l := range left {
-		if l.reason != mergebot.LeftNotReady {
-			t.Fatalf("departure of #%d = %+v; want not_ready", number, l)
-		}
+	for _, tester := range []string{mergebot.TesterGitHub, mergebot.TesterBuild} {
+		t.Run(tester, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			reads := &causeReadCounted{stagingReads: r.g}
+			r.b.StagingGitHub = reads
+			var finish func(mergebot.Staging, *mergebot.FailedTargetsFile)
+			if tester == mergebot.TesterBuild {
+				r.b.BuildTester, finish = mergebot.NewBuildLandingRigForTest(t, r.s, []string{"--config=ci"}, testerReachedTarget)
+				r.b.NewStagingTester = mergebot.TesterBuild
+			}
+			r.g.jobs[100] = []mergebot.RunJob{{Name: "shard", Status: "in_progress"}}
+			r.step(t)
+			running := r.first(t)
+			if running.Tester != tester || running.Verdict != "" || !running.EndedAt.IsZero() || len(running.Members) == 0 {
+				t.Fatalf("control: the staging = %+v; want a %s run in flight; logs %s", running, tester, r.logs.String())
+			}
+			reads.refuseChanges.Store(true)
+			for _, m := range running.Members {
+				notReadyInWindow(r, m.Number, mergebot.LeftOutDraft)
+			}
+			if finish != nil {
+				finish(running, testerBuildFailure(testerReachedTarget, "pkg/x.go"))
+			} else {
+				r.g.jobs[100] = redStagingJobs()
+			}
+			r.step(t)
+			s := r.first(t)
+			left := departures(t, r, s.ID)
+			if s.Verdict != mergebot.StagingNotReady || s.EndedAt.IsZero() || len(left) != len(running.Members) || reads.reads.Load() != 0 {
+				t.Fatalf("staging %+v, departures %+v, cause reads %d; want not_ready with every member gone and no cause read; logs %s",
+					s, left, reads.reads.Load(), r.logs.String())
+			}
+			for number, l := range left {
+				if l.reason != mergebot.LeftNotReady {
+					t.Fatalf("departure of #%d = %+v; want not_ready", number, l)
+				}
+			}
+			reads.refuseChanges.Store(false)
+			for i := range r.readiness.Snapshot.PullRequests {
+				r.readiness.Snapshot.PullRequests[i].Draft = false
+			}
+			r.recordGroup(t)
+			for range 2 {
+				if len(r.all(t)) < 2 {
+					r.step(t)
+				}
+			}
+			if all := r.all(t); len(all) != 2 || all[1].ID == s.ID || all[1].Tester != tester || len(all[1].Members) != len(running.Members) {
+				t.Fatalf("stagings = %+v; want the ready group to start a new %s staging after the not_ready end; logs %s", all, tester, r.logs.String())
+			}
+		})
 	}
 }
 

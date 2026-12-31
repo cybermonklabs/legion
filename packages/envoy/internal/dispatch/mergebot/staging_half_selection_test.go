@@ -87,6 +87,36 @@ func TestStagingARunAloneLeavesItsHalfPending(t *testing.T) {
 	}
 }
 
+// The same holds where the unit lies beyond the latest group's size, so the bot reads its head
+// again and selects a second time from the members the first selection kept. The second selection
+// sees the unit alone and cannot see that it cut the half; the first one's answer stands.
+func TestStagingARunAloneBeyondTheGroupsSizeLeavesItsHalfPending(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
+	r.group.Members = r.group.Members[1:]
+	r.group.LeftOut = []mergebot.LeftOut{{Number: 1, Head: "head-1", Reason: mergebot.LeftOutBeyondSize}}
+	r.recordGroup(t)
+	r.g.pull[1] = mergebot.PullRequestState{Head: "head-1"}
+	seedSelectionEnding(t, r, []mergebot.Member{{Number: 1, Head: "head-1"}}, r.group.BaseSHA, mergebot.StagingUnknown, nil)
+	r.g.everyRun(redStagingJobs())
+	r.step(t)
+	all := r.all(t)
+	alone := all[len(all)-1]
+	if len(all) != 3 || !slices.Equal(stagingNumbers(alone.Members), []int{1}) || alone.HalfOf != uuid.Nil {
+		t.Fatalf("stagings = %+v; want #1 alone outside the split's half; %s", all, r.logs.String())
+	}
+	if consumed := consumedHalves(t, r, split.ID); len(consumed) != 0 {
+		t.Fatalf("split %s consumed halves %v; want both pending after #1 ran alone", split.ID, consumed)
+	}
+	requireFailedAloneStaging(t, r, 3)
+	r.step(t)
+	all = r.all(t)
+	if half := all[len(all)-1]; len(all) != 4 || half.HalfOf != split.ID || !slices.Equal(stagingNumbers(half.Members), []int{2}) {
+		t.Fatalf("stagings = %+v; want the rest of the first half next; %s", all, r.logs.String())
+	}
+}
+
 // In stage mode a unit whose run alone passes does not merge, and the pass ends its hold: the
 // split's halves then start in board order, the unit back in its half. A hold that still counts
 // the unknown ending before the pass shrinks every selection to the unit again, which the bot
