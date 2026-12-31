@@ -367,6 +367,10 @@ func TestAnEventThatDoesNotDecodeReachesOnlyTheReadersOfWhatItNames(t *testing.T
 	result := func(key string) model.Event {
 		return model.Event{IssueKey: &rig.public, Type: "result.recorded", Payload: model.CheckResultEventPayload{Issue: key, CheckIssue: rig.public}}
 	}
+	agentMark := func(login string) model.Event {
+		return model.Event{Type: model.UserAgentStateUpdatedEventType, Payload: model.UserAgentStateEventPayload{Login: login, SessionID: vaultAgent}}
+	}
+	const agentMarkPayload = `{"login":%q,"session_id":%q,"SESSION_ID":7}`
 	readers := map[string][]*feedPage{}
 	for _, login := range []string{bob, carol, dave} {
 		readers[login] = []*feedPage{rig.open(t, login), rig.open(t, login)}
@@ -389,6 +393,10 @@ func TestAnEventThatDoesNotDecodeReachesOnlyTheReadersOfWhatItNames(t *testing.T
 		{writtenEvent{"a result on a public issue", result(rig.public), true, true}, fmt.Sprintf(`{"issue":%q,"role":[]}`, rig.public)},
 		{writtenEvent{"a limited member's own mark", issueMark(dave), true, true}, fmt.Sprintf(`{"login":%q,"changed":7}`, dave)},
 		{writtenEvent{"another person's mark", issueMark(carol), true, false}, fmt.Sprintf(`{"login":%q,"changed":7}`, carol)},
+		{writtenEvent{"a limited member's own read of a thread", threadMark(dave), true, true}, fmt.Sprintf(`{"login":%q,"thread_id":7}`, dave)},
+		{writtenEvent{"another person's read of a thread", threadMark(carol), true, false}, fmt.Sprintf(`{"login":%q,"thread_id":7}`, carol)},
+		{writtenEvent{"a limited member's own mark on a hidden agent", agentMark(dave), false, true}, fmt.Sprintf(agentMarkPayload, dave, vaultAgent)},
+		{writtenEvent{"a full member's own mark on a hidden agent", agentMark(carol), true, false}, fmt.Sprintf(agentMarkPayload, carol, vaultAgent)},
 	} {
 		if _, err := model.DecodeEventPayload(broken.event.Type, []byte(broken.payload)); err == nil {
 			t.Fatalf("%s decodes: %s", broken.name, broken.payload)
