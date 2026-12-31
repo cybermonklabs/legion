@@ -1,16 +1,11 @@
-package bus
+package copyrules
 
 import (
 	"bytes"
 	"strings"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
-
-// BrokerWakeInbox is the reply prefix shared by broker wake publishers and their grant.
-const BrokerWakeInbox = "_INBOX_envoy._broker_wake"
 
 // The reasons LaneMessageRefusal gives, the first that applies to a message being its answer.
 const (
@@ -30,7 +25,7 @@ func LaneRefusals() []string {
 	return []string{LaneRefusedHeaderBlock, LaneRefusedDirectGet, LaneRefusedMessageID}
 }
 
-var directGetHeaders = [...]string{nats.JSStream, nats.JSSubject, nats.JSSequence, nats.JSTimeStamp}
+var directGetHeaders = [...]string{native.HeaderNatsStream, native.HeaderNatsSubject, native.HeaderNatsSequence, native.HeaderNatsTimeStamp}
 
 // OnEnvoyLane reads a lane subject as native.LaneMessageIDAllowed reads one.
 func OnEnvoyLane(subject string) bool {
@@ -41,31 +36,32 @@ func underLane(subject, prefix string) bool {
 	return len(subject) > len(prefix) && strings.HasPrefix(subject, prefix)
 }
 
-// LaneMessageRefusal is the lanes' readers' rule on stored: "" where a reader applies it, and
-// otherwise why it is refused. It judges by the subject a message is stored under, never by its
-// envelope's topic: the stream stores on a lane, through the server's own client and with no grant
-// able to refuse it, the answer of a JetStream API request whose reply subject is that lane, so a
-// reader applies there only its writer's own message.
+// LaneMessageRefusal is the lanes' readers' rule on a stored message, given as the subject it is
+// stored under and its raw header block: "" where a reader applies it, and otherwise why it is
+// refused. It judges by the subject a message is stored under, never by its envelope's topic: the
+// stream stores on a lane, through the server's own client and with no grant able to refuse it, the
+// answer of a JetStream API request whose reply subject is that lane, so a reader applies there only
+// its writer's own message.
 //
 // It reads the block as stored, never as nats.go decodes it, and applies only a block whose one
 // Nats-Msg-Id the stream reads as it does. The server stores a block with bytes past its first empty
 // line, and a direct get's answer puts its own headers after those bytes, where nats.go's decoder,
 // which stops at that line, never reads them. The server's search for a header's name misses a
 // field behind a bare LF, and can miss one written after the name's bytes elsewhere in the block.
-func LaneMessageRefusal(stored StoredMessage) string {
-	if !OnEnvoyLane(stored.Subject) {
+func LaneMessageRefusal(subject string, headerBlock []byte) string {
+	if !OnEnvoyLane(subject) {
 		return ""
 	}
-	if len(stored.HeaderBlock) == 0 {
+	if len(headerBlock) == 0 {
 		return LaneRefusedMessageID
 	}
-	msgIDName := []byte(nats.MsgIdHdr)
-	if bytes.Count(stored.HeaderBlock, msgIDName) > 1 {
+	msgIDName := []byte(native.HeaderNatsMsgID)
+	if bytes.Count(headerBlock, msgIDName) > 1 {
 		return LaneRefusedHeaderBlock
 	}
 	var msgID []byte
 	directGet := false
-	rest := stored.HeaderBlock
+	rest := headerBlock
 	for status := true; ; status = false {
 		end := bytes.IndexByte(rest, '\n')
 		if end <= 0 || rest[end-1] != '\r' || bytes.IndexByte(rest[:end-1], '\r') >= 0 {
@@ -103,7 +99,7 @@ func LaneMessageRefusal(stored StoredMessage) string {
 	if directGet {
 		return LaneRefusedDirectGet
 	}
-	if !native.LaneMessageIDAllowed(stored.Subject, string(msgID)) {
+	if !native.LaneMessageIDAllowed(subject, string(msgID)) {
 		return LaneRefusedMessageID
 	}
 	return ""
