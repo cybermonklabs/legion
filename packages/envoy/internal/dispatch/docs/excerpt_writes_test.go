@@ -2,6 +2,7 @@ package docs
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
@@ -781,12 +782,23 @@ func checkComputedMentionInsertion(t *testing.T, part int) {
 			if row, existed := before[unknown]; existed && row != after[unknown] {
 				t.Fatalf("replacement changed an unknown-kind survivor: before=%+v after=%+v", row, after[unknown])
 			}
+			addsOne := slices.ContainsFunc(test.found, func(ref text.Ref) bool {
+				_, held := before[refs.Target{Kind: ref.Kind, ID: ref.ID}]
+				return !held
+			})
 			for target, original := range before {
 				var inserted computedMentionState
-				if err := database.Pool.QueryRow(ctx, `
+				err := database.Pool.QueryRow(ctx, `
 					select columns, row_xmin from test_mentions_after_insert
 					where from_id = $1 and to_kind = $2 and to_id = $3
-				`, candidate, target.Kind, target.ID).Scan(&inserted.Columns, &inserted.Xmin); err != nil {
+				`, candidate, target.Kind, target.ID).Scan(&inserted.Columns, &inserted.Xmin)
+				if !addsOne {
+					if !errors.Is(err, pgx.ErrNoRows) {
+						t.Fatalf("a version that adds no reference to the stored ones sent an INSERT (reading the row after it answered %v)", err)
+					}
+					continue
+				}
+				if err != nil {
 					t.Fatalf("read survivor after INSERT: %v", err)
 				}
 				if inserted != original {
