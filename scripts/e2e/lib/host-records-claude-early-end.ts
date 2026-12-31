@@ -3665,7 +3665,7 @@ function serverStanding(pid: number): Standing | null {
 }
 const serverStandings = (host: Host): Standing[] => serversOf(host).flatMap(({ pid }) => serverStanding(pid) ?? []);
 
-type Moved = "a-clear" | "a-resume" | "two-clears" | "a-branch";
+type Moved = "a-clear" | "a-resume" | "two-clears" | "a-branch" | "a-clear-without-a-server";
 const SWITCHES = "session-switches.jsonl";
 
 /** The person asks Claude Code for its MCP servers again, unless it has started the plugin's by itself. */
@@ -3690,7 +3690,7 @@ async function terminalThatMoved(
   scenarios: Scenarios,
   dir: string,
   moved: Moved
-): Promise<{ host: Host; next: Host; first: Standing[]; tookMailBetween: boolean | null }> {
+): Promise<{ host: Host; next: Host; first: Standing[]; tookMailBetween: boolean | null; killedAt?: number }> {
   const host = scenarios.host(dir, true);
   host.pluginData = PLUGIN_DIR_DATA;
   // Claude Code's own word on each start and each end of a session.
@@ -3700,6 +3700,14 @@ async function terminalThatMoved(
   await host.start();
   await answered(scenarios, host, `before-it-${randomUUID()}`);
   const first = serverStandings(host);
+  if (moved === "a-clear-without-a-server") {
+    await killServers(host);
+    const killedAt = Date.now();
+    await Bun.sleep(SETTLE_MS);
+    const next = await sessionAfterClear(scenarios, host, "/clear", false);
+    await orRefuse("The session after the /clear stays busy", async () => !(await isBusy(host)));
+    return { host, next, first, tookMailBetween: null, killedAt };
+  }
   const next = await sessionAfterClear(
     scenarios,
     host,
@@ -3733,15 +3741,22 @@ async function terminalThatMoved(
   return { host: next, next: host, first: ofTheNext, tookMailBetween: null };
 }
 
+/** The new session's own notes that a person's message is handled. */
+const completionsOf = async (host: Host, messageId: string): Promise<string[]> =>
+  jsonl(await host.stored("records"))
+    .filter(({ kind, payload }) => kind === "completion" && payload.identity.person?.id === messageId)
+    .map(({ payload }) => String(payload.outcome.kind));
+
 /**
- * The terminal's session changes, by `/clear` or `/resume`, and later the plugin's server dies. The person starts it again from `/mcp`, so
- * Claude Code itself starts the new server. The part of the plugin inside Claude Code has lived on since before the change. A message that
- * comes while no server runs and one that comes after it reach the agent once.
+ * The terminal's session changes, by `/clear` or `/resume`, and later the plugin's server dies, or it is dead already at the `/clear`. The
+ * person starts it again from `/mcp`, so Claude Code itself starts the new server. The part of the plugin inside Claude Code has lived on
+ * since before the change. A message that comes while no server runs and one that comes after it reach the agent once, and the session
+ * notes each as handled.
  */
 async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Moved, awayMs: number): Promise<void> {
   const { model, relay } = scenarios;
   const own = join(dir, `${moved}-away-for-${awayMs / 1_000}-seconds`);
-  const { host, next, first, tookMailBetween } = await terminalThatMoved(scenarios, own, moved);
+  const { host, next, first, tookMailBetween, killedAt: diedAt } = await terminalThatMoved(scenarios, own, moved);
   const asked = model.requests.length;
   const hasIt = (which: string): boolean => {
     const { itself, quotes } = whatTheAgentHad(scenarios, which, asked);
@@ -3772,13 +3787,14 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   const comes = async (name: Name, since: number): Promise<void> => {
     cameAfterMs[name] = (await soon(() => hasIt(words[name]), COMES_AGAIN_MS)) ? Date.now() - since : null;
   };
-  const isTakenBefore = await soon(() => isTaken("before"), COMES_WITHIN_MS);
+  const isTakenBefore = diedAt === undefined ? await soon(() => isTaken("before"), COMES_WITHIN_MS) : null;
   if (isTakenBefore) await comes("before", Date.now());
   await orRefuse("The session stays busy before its server dies", async () => !(await isBusy(host)));
   const afterTheClear = serverStandings(host);
-  await killServers(host);
-  const killedAt = Date.now();
+  if (diedAt === undefined) await killServers(host);
+  const killedAt = diedAt ?? Date.now();
   await isTaken("meanwhile");
+  const serversAtTheMessage = serversOf(host).length;
   await Bun.sleep(Math.max(0, killedAt + awayMs - Date.now()));
   const { cameByItself, isStarted } = await serverStartedAgain(host);
   const backAt = Date.now();
@@ -3800,6 +3816,7 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
       seen[name] = {
         isRead: hasIt(words[name]),
         most: whatTheAgentHad(scenarios, words[name], asked),
+        completions: await completionsOf(next, ids[name]!),
         ...(await toldAtTheEnd(scenarios, ids[name]!)),
       };
     return seen;
@@ -3807,6 +3824,7 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   const inTheSession = await look();
   const seen: Json = {
     moved,
+    serversAtTheMessage,
     switches: jsonl(readFileSync(join(own, SWITCHES), "utf8")).map(({ hook_event_name, source, reason, session_id }) => ({
       event: hook_event_name,
       why: source ?? reason,
@@ -3837,7 +3855,8 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   const { registry: _, ...rest } = seen;
   const said = `${moved}: ${JSON.stringify(rest)}`;
   assert(isStarted && second.length > 0 && atTheEnd.length > 0, `The session has no server again: ${said}`);
-  assert(isTakenBefore && cameAfterMs.before !== null, `The session gets no message before its server dies: ${said}`);
+  if (isTakenBefore !== null)
+    assert(isTakenBefore && cameAfterMs.before !== null, `The session gets no message before its server dies: ${said}`);
   assert(ids.after !== undefined, `The session takes no message after its server is back: ${said}`);
   assert(inTheSession.after.isRead, `A message does not reach the session whose server is back: ${said}`);
   if (ids.meanwhile !== undefined)
@@ -3845,6 +3864,9 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
       inTheSession.meanwhile.isRead || inTheSession.meanwhile.told.length > 0,
       `The person hears nothing of the message that came while no server ran: ${said}`
     );
+  for (const [name, each] of Object.entries(inTheSession) as [string, Json][])
+    if (each.isRead)
+      assert.equal(each.completions.length, 1, `The session does not note once that "${name}" is handled: ${said}`);
   for (const at of [inTheSession, seen.afterARestart])
     for (const [name, each] of Object.entries(at) as [string, Json][])
       assert(each.most.itself <= 1 && each.most.quotes <= 1, `The agent reads "${name}" twice: ${said}`);
@@ -3856,6 +3878,7 @@ async function serverAwayAfterAMove(scenarios: Scenarios, dir: string, moved: Mo
   if (first.length === 0 || first.some(({ sessionId, listens }) => sessionId === null || listens.length === 0))
     throw new Refusal(`The row cannot read a server's session and socket: ${said}`);
   if (cameByItself) throw new Refusal(`Claude Code started the server by itself: ${said}`);
+  if (serversAtTheMessage > 0) throw new Refusal(`A server ran when the person sent the message: ${said}`);
   if (ids.meanwhile === undefined) throw new Refusal(`Dispatch took no message while no server ran: ${said}`);
 }
 
@@ -4133,6 +4156,7 @@ export async function claudeServerAwayAfterAClear(
       ["a-resume", 10_000],
       ["two-clears", 10_000],
       ["a-branch", 10_000],
+      ["a-clear-without-a-server", 10_000],
     ] as const
   ).filter(([moved]) => only === undefined || only === moved);
   if (ways.length === 0) throw new Refusal(`HOST_RECORDS_MOVED names no way of this row: ${only}`);

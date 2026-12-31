@@ -36,7 +36,13 @@ async function rows(host: Host, words: string): Promise<number> {
 }
 
 /** Types `/clear`, or another command that starts a session, into the running terminal, and gives the session that Claude Code starts. */
-export async function sessionAfterClear(scenarios: Scenarios, host: Host, command = "/clear"): Promise<Host> {
+/** `isServed` is false where no server of the plugin runs, so the listener hears nothing of the new session. */
+export async function sessionAfterClear(
+  scenarios: Scenarios,
+  host: Host,
+  command = "/clear",
+  isServed = true
+): Promise<Host> {
   const known = new Set(sessionsUnder(host.root));
   await host.prompt(command);
   await Bun.sleep(CLEAR_MS);
@@ -44,9 +50,10 @@ export async function sessionAfterClear(scenarios: Scenarios, host: Host, comman
   const nextId = await until("a session of its own after /clear", () =>
     sessionsUnder(host.root).find((session) => !known.has(session))
   );
-  await until("the listener to register the session after /clear", async () =>
-    (await fetch(`${scenarios.rig.listener}/v1/registry/${nextId}`)).ok ? true : undefined
-  );
+  if (isServed)
+    await until("the listener to register the session after /clear", async () =>
+      (await fetch(`${scenarios.rig.listener}/v1/registry/${nextId}`)).ok ? true : undefined
+    );
   const next = scenarios.host(join(host.dir, "after-clear"), true, nextId, undefined, host.root);
   next.pluginData = host.pluginData;
   return next;
