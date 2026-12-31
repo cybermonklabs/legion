@@ -39,7 +39,7 @@ type Keeper interface {
 	KeepPersonAnswer(ctx context.Context, person, memberKind string, held *bool, asOf time.Time, notHeldUntil *time.Time, count int64) error
 	KeptMemberKind(ctx context.Context, person string) (member store.MemberKind, found bool, err error)
 	PersonStanding(ctx context.Context, person string) (standing store.Standing, found bool, err error)
-	KeepProjectStanding(ctx context.Context, person, project string, standing store.ProjectStanding) error
+	KeepProjectStanding(ctx context.Context, person, project string, standing store.ProjectStanding, counts accesscount.Counts) error
 	KeptProjectStanding(ctx context.Context, person, project string) (standing store.ProjectStanding, found bool, err error)
 }
 
@@ -374,7 +374,7 @@ func orKept(ctx context.Context) bool {
 	return marked
 }
 
-func (c *Client) keepProject(ctx context.Context, key accessKey, answer Answer, missing bool, asked time.Time) {
+func (c *Client) keepProject(ctx context.Context, key accessKey, answer Answer, missing bool, asked time.Time, counts accesscount.Counts) {
 	if c.kept == nil {
 		return
 	}
@@ -387,8 +387,12 @@ func (c *Client) keepProject(ctx context.Context, key accessKey, answer Answer, 
 		write = ctx
 	}
 	writeCtx, cancel := context.WithTimeout(write, keepTimeout)
-	err := c.kept.keeper.KeepProjectStanding(writeCtx, key.person, key.project, standing)
+	err := c.kept.keeper.KeepProjectStanding(writeCtx, key.person, key.project, standing, counts)
 	cancel()
+	if errors.Is(err, accesscount.ErrMoved) {
+		// The unkept notes are for an answer that still counts and could not be stored.
+		return
+	}
 	c.mu.Lock()
 	missingAt, missingUnkept := c.kept.unkeptMissing[key.project]
 	switch remembered, ok := c.kept.unkeptProjects[key]; {
