@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
@@ -106,6 +107,16 @@ func (s *Server) authorizeStoredGoingPlan(w http.ResponseWriter, r *http.Request
 			core.WriteError(w, r, apicode.GoingPlanNotFound, "this run has proposed no plan")
 			return false
 		}
+	}
+	told, err := reader.TellKeptForAPI(r.Context(), &plan)
+	switch {
+	case err != nil:
+		s.WriteHandlerError(w, r, err)
+		return false
+	case told:
+		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
+		core.WriteJSON(w, http.StatusOK, plan)
+		return false
 	}
 	return true
 }
