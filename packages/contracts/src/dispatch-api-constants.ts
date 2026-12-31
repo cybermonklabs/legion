@@ -928,7 +928,7 @@ export const SEARCH_MEMBERS_EVERY_BUILD_READS = [
  *  goes to `GET /api/v1/search/results`. A Dispatch released before that route answers the
  *  new path `404 no route`, which is a refusal, where it answers `GET /api/v1/search` `200` with
  *  the member dropped, which is unnarrowed rows under the filters a person chose. A key whose
- *  value is `undefined` is not carried, which is how both clients build a request out of
+ *  value is `undefined` is not carried, which is how a client builds a request out of
  *  optional filters, and the keys are read from the request itself, so a member added later
  *  routes itself. */
 export function everyBuildReadsSearch(request: object): boolean {
@@ -1034,12 +1034,13 @@ export const DOCUMENT_NEWER_CONTENT_CLOSE_CODE = 4425;
 export const DOCUMENT_NEWER_CONTENT_CLOSE_REASON = "DOC_NEWER_CONTENT";
 
 /**
- * The close code of a document socket whose page the live processes no longer admit. The close
- * waits at most a second for the frame in flight, so a slow peer can read an abnormal close (1006)
- * instead. Hocuspocus reconnects on this code to have the page's admission judged again. Use it,
- * after document deletion, on the open socket of a page without the `document-delete` capability,
- * because that page destroys its editor on DOCUMENT_DELETED_CLOSE_CODE and may still hold unsaved
- * typing. Generated into Go as `contracts.DocumentAdmissionRevokedCloseCode`.
+ * The close code of a document socket whose page the live processes no longer admit, or that they
+ * alone held read-only and now admit. The close waits at most a second for the frame in flight, so
+ * a slow peer can read an abnormal close (1006) instead. Hocuspocus reconnects on this code to have
+ * the page's admission judged again. Use it, after document deletion, on the open socket of a page
+ * without the `document-delete` capability, because that page destroys its editor on
+ * DOCUMENT_DELETED_CLOSE_CODE and may still hold unsaved typing. Generated into Go as
+ * `contracts.DocumentAdmissionRevokedCloseCode`.
  */
 export const DOCUMENT_ADMISSION_REVOKED_CLOSE_CODE = 4412;
 

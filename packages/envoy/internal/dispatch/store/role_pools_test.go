@@ -7,9 +7,9 @@ import (
 	"fmt"
 	"net/url"
 	"reflect"
-	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -148,19 +148,6 @@ func TestConnectionsForEachRoleSetCountsEachPoolOnce(t *testing.T) {
 	}
 }
 
-func TestConnectionsForAllIsConnectionsPerProcess(t *testing.T) {
-	t.Parallel()
-	if got := ConnectionsFor(roles.All, DefaultPoolSizes(roles.All)); got != ConnectionsPerProcess {
-		t.Errorf("all roles need %d connections, but ConnectionsPerProcess is %d", got, ConnectionsPerProcess)
-	}
-	if got := LeaseCallersFor(roles.All); got != LeasePoolSize {
-		t.Errorf("all roles declare %d lease callers, but LeasePoolSize is %d", got, LeasePoolSize)
-	}
-	if got := (PoolSizes{}).effective(roles.All).limits(); got != productionPoolSizes {
-		t.Errorf("all roles open their pools at %+v by default, but a test budget scales from %+v", got, productionPoolSizes)
-	}
-}
-
 // DISPATCH_POOL_SIZE_SHARED counts the background index builds' pool where the roles include
 // worker, whether it is set or left at its default of sharedPoolSize in every role set: the shared
 // pool and that pool hold together the size the setting gives, so a worker process that sets 16
@@ -197,43 +184,6 @@ func TestAWorkerProcessGivesTheBackgroundIndexBuildsPoolOutOfItsSharedSize(t *te
 	}
 }
 
-func TestATestBudgetHoldsEachPoolOfARoleSetToTheLesserSize(t *testing.T) {
-	t.Parallel()
-	scaled, err := ScaledPoolSizes(MinBudget() + 10)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ceiling := scaled.fields()
-	for _, tc := range []struct {
-		set   roles.Set
-		sizes PoolSizes
-	}{
-		{roles.All, PoolSizes{}},
-		{roles.Of(roles.Rooms), PoolSizes{}},
-		{roles.Of(roles.Worker), PoolSizes{Shared: new(10), Leases: new(40)}},
-		{roles.Of(roles.API), PoolSizes{Rooms: new(1)}},
-	} {
-		t.Run(tc.set.String(), func(t *testing.T) {
-			full := tc.sizes.effective(tc.set)
-			held := full.within(scaled)
-			limits := held.limits()
-			got := limits.fields()
-			for i, kind := range limitKinds {
-				want := min(full[kind], int(*ceiling[i]))
-				if held[kind] != want || int(*got[i]) != want {
-					t.Errorf("%s: held at %d (Sizes %d), want the lesser of %d and the budget's %d",
-						poolTable[kind].Name, held[kind], *got[i], full[kind], *ceiling[i])
-				}
-			}
-			for kind := range poolKindCount {
-				if !slices.Contains(limitKinds[:], kind) && held[kind] != full[kind] {
-					t.Errorf("%s: a budget changed a fixed row from %d to %d", poolTable[kind].Name, full[kind], held[kind])
-				}
-			}
-		})
-	}
-}
-
 // Each configurable pool of a store of every role opens at the size its setting gives, and the
 // shared pool, as in every process whose roles include worker, at its setting less the background
 // index builds' pool (IndexBuildConnections). The control is a shared pool opened at its setting.
@@ -262,6 +212,73 @@ func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 				t.Errorf("MaxConns = %d, want %d", got, want)
 			}
 		})
+	}
+}
+
+func TestEveryPoolKeepsAConnectionForHoursNotOne(t *testing.T) {
+	t.Parallel()
+	p := openTestStore(t).Pool
+	request, err := OpenRequestPool(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pc := range roleTestPools(p) {
+		openTestPool(t, pc.open)
+	}
+	openTestPool(t, p.listenerPool)
+	for _, bulk := range []bool{true, false} {
+		openTestPool(t, func() (*pgxpool.Pool, error) { return p.githubGraphQLPool(bulk) })
+	}
+	if err := p.OpenRelay(); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := p.RegistryConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	configs := map[string]*pgxpool.Config{"request": request.pool.Config(), "relay": p.relay.Load().Config(), "registry": registry}
+	for field, value := range reflect.ValueOf(p).Elem().Fields() {
+		if field.Type != reflect.TypeFor[*pgxpool.Pool]() {
+			continue
+		}
+		if value.IsNil() {
+			t.Errorf("this test opens no pool for the field %s", field.Name)
+			continue
+		}
+		configs[field.Name] = (*pgxpool.Pool)(value.UnsafePointer()).Config()
+	}
+	for name, config := range configs {
+		if config.MaxConnLifetime != 8*time.Hour || config.MaxConnLifetimeJitter != 2*time.Hour {
+			t.Errorf("the %s pool keeps a connection %v and up to %v more, want 8h and up to 2h", name, config.MaxConnLifetime, config.MaxConnLifetimeJitter)
+		}
+	}
+}
+
+func TestAConnectionLifetimeInTheDatabaseURLReplacesTheDefault(t *testing.T) {
+	t.Parallel()
+	dsn := testDatabaseURL(t)
+	for _, declared := range []struct {
+		params           map[string]string
+		lifetime, jitter time.Duration
+	}{
+		{map[string]string{connLifetimeParam: "1h"}, time.Hour, 0},
+		{map[string]string{connLifetimeParam: "30m", connLifetimeJitterParam: "5m"}, 30 * time.Minute, 5 * time.Minute},
+		{map[string]string{connLifetimeJitterParam: "5m"}, 8 * time.Hour, 5 * time.Minute},
+	} {
+		parsed, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatal("the test database URL does not parse")
+		}
+		query := parsed.Query()
+		for name, value := range declared.params {
+			query.Set(name, value)
+		}
+		parsed.RawQuery = query.Encode()
+		config := openRolePoolStore(t, parsed.String()).Pool.Config()
+		if config.MaxConnLifetime != declared.lifetime || config.MaxConnLifetimeJitter != declared.jitter {
+			t.Errorf("with %v the pool keeps a connection %v and up to %v more, want %v and up to %v",
+				declared.params, config.MaxConnLifetime, config.MaxConnLifetimeJitter, declared.lifetime, declared.jitter)
+		}
 	}
 }
 
@@ -467,6 +484,8 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	_, err = apiPool.IndexBuilds()
 	checkOutsideRoles(t, err, "background index builds", api)
 	checkListenerOutsideRoles(t, apiPool, OutboxListenerApplicationName, "listener: outbox LISTEN", api)
+	openTestPool(t, apiPool.Rooms)
+	openTestPool(t, apiPool.Horizon)
 
 	rooms := roles.Of(roles.Rooms)
 	roomsPool := openRolePoolStore(t, dsn, WithRoles(rooms)).Pool

@@ -638,11 +638,19 @@ describe("the dispatch command surface", () => {
     }
   });
 
-  test("search refuses a word that follows a flag, and a short flag", () => {
+  test("search's help shows the words alone and the --query form", () => {
+    expect(commandHelp("dispatch_search")).toStartWith(
+      "Usage: dispatch search <words> [flags]\n       dispatch search --query <text> [flags]\n\n"
+    );
+  });
+
+  test("search refuses a word that follows a flag, a short flag, and a flag's name after one dash", () => {
     for (const [argv, refused] of [
       [["search", "broker", "--project", "ACME", "token"], "token"],
       [["search", "broker", "-h"], "-h"],
       [["search", "broker", "-"], "-"],
+      [["search", "broker", "-project"], "-project"],
+      [["search", "broker", "-limit=5"], "-limit=5"],
     ] as const) {
       expect(parseCommand(argv, noFiles)).toEqual({
         kind: "refused",
