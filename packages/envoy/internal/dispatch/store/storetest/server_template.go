@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/url"
 	"os"
 	"slices"
@@ -120,7 +121,7 @@ func retiredIndexSteps() []string {
 func templateDigest() (string, error) { return digestOf(templateForm) }
 
 func digestOf(form string) (string, error) {
-	migrations, err := store.MigrationsDigest()
+	migrations, err := MigrationsDigest()
 	if err != nil {
 		return "", err
 	}
@@ -130,6 +131,27 @@ func digestOf(form string) (string, error) {
 	}
 	sum := sha256.Sum256([]byte(migrations + "\x00" + form + "\x00" + recorded))
 	return hex.EncodeToString(sum[:]), nil
+}
+
+// MigrationsDigest is one digest of the name and the text of each file of the embedded set.
+func MigrationsDigest() (string, error) {
+	h := sha256.New()
+	err := fs.WalkDir(store.Migrations(), "migrations", func(path string, entry fs.DirEntry, err error) error {
+		if err != nil || entry.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(store.Migrations(), path)
+		if err != nil {
+			return err
+		}
+		_, _ = fmt.Fprintf(h, "%s\x00%d\x00", path, len(data))
+		h.Write(data)
+		return nil
+	})
+	if err != nil {
+		return "", fmt.Errorf("digest the embedded migrations: %w", err)
+	}
+	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
 func recordedTexts() (string, error) {
@@ -480,7 +502,7 @@ func resolveOpenTiming(end time.Time, bounded, record bool) (string, error) {
 		fmt.Fprintf(os.Stderr, "storetest: Open's template %s on %s found in %s\n", name, host, took)
 	}
 	if record && made && err == nil {
-		err = testservicetiming.Template(elapsed, testdb.Endpoint(os.Getenv(serverVariable())))
+		err = testservicetiming.Template(elapsed, testdb.Endpoint(os.Getenv(DatabaseURLEnv)))
 	}
 	return name, err
 }
@@ -510,7 +532,7 @@ func connectionAndDigest(digestOf func() (string, error), end time.Time, bounded
 		return nil, "", "", err
 	}
 	if !set {
-		return nil, "", "", errors.New(serverVariable() + " is unset")
+		return nil, "", "", errors.New(DatabaseURLEnv + " is unset")
 	}
 	server, _ := url.Parse(raw)
 	if c, err = templateConnection(*server, end, bounded); err != nil {
