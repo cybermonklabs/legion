@@ -192,16 +192,17 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The tree lock writes `tree lock: retrying transaction` with the fields `operation` and `reason` once for each retry of a transaction (`internal/treelock/stats.go:90` in the previous releases), so the number of these records depends on timing.
   From legion-v42.0.24 the record has a third field, `cause`, the text of the error that ended the attempt.
   It compares these records by text alone, the cause included: a text on one schema only refuses, and the check prints the count of each text on each schema.
-  The store writes five records about a transaction whose commit reply was lost (`internal/platform/pg/commit.go:435`, `:442`, `:542`, `:546` and `:549` in the previous releases), and their text holds the server's transaction ID, the number of commit hooks and the errors of the commit and of the read of its status.
-  The check takes out a record with one of these messages only when its fields are exactly those of that line, in that order, and prints the count of each message on each schema.
-  Its `transaction` must be a positive decimal number with no leading zero, as PostgreSQL writes an assigned `xid8` as text, and its `hooks` a decimal count with no leading zero, as slog writes `len(hooks)`; a record with any other value stays among the compared records.
-  The goroutine that commits writes nothing when the transaction has no ID; otherwise it writes `:435` when its read of the status says committed, nothing when it says aborted, and `:442` when it cannot say; after `:442` it starts one watcher, which writes at most one of `:542` (committed), `:546` (aborted) and `:549` (the pool closed), and the test process can exit before it writes.
-  So on each schema C, the count of `:435` and `:542`, is the number of lost replies proved committed, and U, the count of `:442` less those of `:542` and `:546`, is the number left unresolved.
-  The check refuses when U is negative or smaller than the count of `:549` on either schema, and when no number from C to C + U on one schema is also in that range on the other.
-  It does not compare the transaction IDs, the hook counts or the errors in these records.
   Apart from those records, the replay compares no passing test's output: its oracle is the test's own assertions.
   A logger record that a test prints itself, indented, is compared as a line of that test's output only when the test fails on both schemas.
   In the output of a test that fails on both schemas, it refuses any other unindented line, even one that is the same on both schemas.
+
+- Among the records that the check takes out, the store writes five about a transaction whose commit reply was lost (in `internal/platform/pg/commit.go` of the previous releases), which the check names read-committed, unread, watched-committed, watched-aborted and watched-closed in its receipts and refusals; their text holds the server's transaction ID, the number of commit hooks and the errors of the commit and of the read of its status.
+  The check takes out a record with one of these messages only when its fields are exactly those that the previous releases write with that message, in that order, and prints the count of each message on each schema.
+  Its `transaction` must be a positive decimal number with no leading zero, as PostgreSQL writes an assigned `xid8` as text, and its `hooks` a decimal count with no leading zero, as slog writes `len(hooks)`; a record with any other value stays among the compared records.
+  The goroutine that commits writes nothing when the transaction has no ID; otherwise it writes read-committed when its read of the status says committed, nothing when it says aborted, and unread when it cannot say; after unread it starts one watcher, which writes at most one of watched-committed, watched-aborted and watched-closed (the pool closed), and the test process can exit before it writes.
+  So on each schema C, the count of read-committed and watched-committed, is the number of lost replies proved committed, and U, the count of unread less those of watched-committed and watched-aborted, is the number left unresolved.
+  The check refuses when U is negative or smaller than the count of watched-closed on either schema, and when no number from C to C + U on one schema is also in that range on the other.
+  It does not compare the transaction IDs, the hook counts or the errors in these records.
 
 - When changing Bun or a pinned release tool, update its version and digest together.
 

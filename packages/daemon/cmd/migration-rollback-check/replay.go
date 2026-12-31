@@ -778,34 +778,50 @@ func replayKeyed(message string, keys ...string) *regexp.Regexp {
 	return regexp.MustCompile(pattern + "$")
 }
 
-type replayOutcome struct {
-	line    int
-	message string
-	pattern *regexp.Regexp
-}
-
-func replayOutcomeRecord(line int, message string, keys ...string) replayOutcome {
-	return replayOutcome{line: line, message: message, pattern: replayKeyed(message, keys...)}
-}
-
-var replayOutcomes = []replayOutcome{
-	replayOutcomeRecord(435, "WARN store: a commit's reply was lost; the store says the transaction committed", "transaction", "error"),
-	replayOutcomeRecord(442, "WARN store: a commit's reply was lost and the store cannot say whether it landed; its commit hooks wait until it can",
-		"transaction", "hooks", "error", "status_error"),
-	replayOutcomeRecord(542, "WARN store: a transaction whose outcome was unknown committed; its commit hooks run now", "transaction", "hooks"),
-	replayOutcomeRecord(546, "INFO store: a transaction whose outcome was unknown did not commit; its commit hooks are dropped", "transaction", "hooks"),
-	replayOutcomeRecord(549, "ERROR store: the pool closed before the store said whether a transaction committed; its commit hooks did not run", "transaction", "hooks"),
-}
+type replayOutcomeKind int
 
 const (
-	replayReadCommitted = iota
+	replayReadCommitted replayOutcomeKind = iota
 	replayUnread
 	replayWatchedCommitted
 	replayWatchedAborted
 	replayWatchedClosed
+	replayOutcomeKinds
 )
 
-func replayLostReplies(outcomes [][]string) (committed, unresolved int) {
+type replayOutcome struct {
+	name    string
+	message string
+	pattern *regexp.Regexp
+}
+
+func replayOutcomeRecord(name, message string, keys ...string) replayOutcome {
+	return replayOutcome{name: name, message: message, pattern: replayKeyed(message, keys...)}
+}
+
+var replayOutcomes = [replayOutcomeKinds]replayOutcome{
+	replayReadCommitted: replayOutcomeRecord("read-committed", "WARN store: a commit's reply was lost; the store says the transaction committed", "transaction", "error"),
+	replayUnread: replayOutcomeRecord("unread", "WARN store: a commit's reply was lost and the store cannot say whether it landed; its commit hooks wait until it can",
+		"transaction", "hooks", "error", "status_error"),
+	replayWatchedCommitted: replayOutcomeRecord("watched-committed", "WARN store: a transaction whose outcome was unknown committed; its commit hooks run now", "transaction", "hooks"),
+	replayWatchedAborted:   replayOutcomeRecord("watched-aborted", "INFO store: a transaction whose outcome was unknown did not commit; its commit hooks are dropped", "transaction", "hooks"),
+	replayWatchedClosed:    replayOutcomeRecord("watched-closed", "ERROR store: the pool closed before the store said whether a transaction committed; its commit hooks did not run", "transaction", "hooks"),
+}
+
+func (kind replayOutcomeKind) String() string {
+	return replayOutcomes[kind].name
+}
+
+func replayOutcomeOf(text string) (replayOutcomeKind, bool) {
+	for kind, outcome := range replayOutcomes {
+		if outcome.pattern.MatchString(text) {
+			return replayOutcomeKind(kind), true
+		}
+	}
+	return 0, false
+}
+
+func replayLostReplies(outcomes [replayOutcomeKinds][]string) (committed, unresolved int) {
 	committed = len(outcomes[replayReadCommitted]) + len(outcomes[replayWatchedCommitted])
 	unresolved = len(outcomes[replayUnread]) - len(outcomes[replayWatchedCommitted]) - len(outcomes[replayWatchedAborted])
 	return committed, unresolved
@@ -815,11 +831,11 @@ const replayStamp = "2006/01/02 15:04:05 "
 
 type replayRecords struct {
 	compared, retried map[string][]string
-	outcomes          [][]string
+	outcomes          [replayOutcomeKinds][]string
 }
 
 func (suite replaySuite) storeRecords(pkg string) replayRecords {
-	records := replayRecords{compared: map[string][]string{}, retried: map[string][]string{}, outcomes: make([][]string, len(replayOutcomes))}
+	records := replayRecords{compared: map[string][]string{}, retried: map[string][]string{}}
 	tests := slices.Collect(maps.Values(suite.cases))
 	if state := suite.packages[pkg]; state != nil {
 		tests = append(tests, state)
@@ -831,11 +847,11 @@ func (suite replaySuite) storeRecords(pkg string) replayRecords {
 		for _, line := range test.records {
 			text := line[len(replayStamp):]
 			key := suite.recordKey(line)
-			outcome := slices.IndexFunc(replayOutcomes, func(outcome replayOutcome) bool { return outcome.pattern.MatchString(text) })
+			outcome, isOutcome := replayOutcomeOf(text)
 			switch {
 			case replayRetry.MatchString(text):
 				records.retried[key] = append(records.retried[key], line)
-			case outcome >= 0:
+			case isOutcome:
 				records.outcomes[outcome] = append(records.outcomes[outcome], line)
 			default:
 				records.compared[key] = append(records.compared[key], line)
@@ -873,7 +889,7 @@ func (suite replaySuite) recordKey(line string) string {
 }
 
 func (records replayRecords) count() int {
-	return replayRecordCount(records.compared) + replayRecordCount(records.retried) + len(slices.Concat(records.outcomes...))
+	return replayRecordCount(records.compared) + replayRecordCount(records.retried) + len(slices.Concat(records.outcomes[:]...))
 }
 
 func replayRecordCount(records map[string][]string) int {
@@ -908,28 +924,29 @@ func compareReplayRecords(out io.Writer, pkg string, old, next replayRecords) er
 		}
 	}
 	fmt.Fprintf(out, "%s store commit outcome records, whose text holds the transaction id and depends on timing: %d on the untouched schema, %d on the candidate-migrated schema\n",
-		pkg, len(slices.Concat(old.outcomes...)), len(slices.Concat(next.outcomes...)))
-	for i, outcome := range replayOutcomes {
-		fmt.Fprintf(out, "%s store commit outcome records of commit.go:%d, %s: %d on the untouched schema, %d on the candidate-migrated schema\n",
-			pkg, outcome.line, outcome.message, len(old.outcomes[i]), len(next.outcomes[i]))
+		pkg, len(slices.Concat(old.outcomes[:]...)), len(slices.Concat(next.outcomes[:]...)))
+	for kind, outcome := range replayOutcomes {
+		fmt.Fprintf(out, "%s store commit outcome records of kind %s, %s: %d on the untouched schema, %d on the candidate-migrated schema\n",
+			pkg, outcome.name, outcome.message, len(old.outcomes[kind]), len(next.outcomes[kind]))
 	}
 	committed, unresolved := replayLostReplies(old.outcomes)
 	nextCommitted, nextUnresolved := replayLostReplies(next.outcomes)
-	fmt.Fprintf(out, "%s lost commit replies, C proved committed (commit.go:435 and :542) and U unresolved (commit.go:442 less :542 and :546): C %d and U %d on the untouched schema, C %d and U %d on the candidate-migrated schema\n",
-		pkg, committed, unresolved, nextCommitted, nextUnresolved)
+	fmt.Fprintf(out, "%s lost commit replies, C proved committed (%s and %s) and U unresolved (%s less %s and %s): C %d and U %d on the untouched schema, C %d and U %d on the candidate-migrated schema\n",
+		pkg, replayReadCommitted, replayWatchedCommitted, replayUnread, replayWatchedCommitted, replayWatchedAborted, committed, unresolved, nextCommitted, nextUnresolved)
 	var outcomes []error
 	for _, side := range []struct {
 		schema   string
-		outcomes [][]string
+		outcomes [replayOutcomeKinds][]string
 		left     int
 	}{{"untouched", old.outcomes, unresolved}, {"candidate-migrated", next.outcomes, nextUnresolved}} {
 		if side.left >= 0 && len(side.outcomes[replayWatchedClosed]) <= side.left {
 			continue
 		}
 		var refusal strings.Builder
-		fmt.Fprintf(&refusal, "%s lost commit reply records are inconsistent on the %s schema: %d of commit.go:442 but %d of commit.go:542, %d of commit.go:546 and %d of commit.go:549",
-			pkg, side.schema, len(side.outcomes[replayUnread]), len(side.outcomes[replayWatchedCommitted]), len(side.outcomes[replayWatchedAborted]), len(side.outcomes[replayWatchedClosed]))
-		for _, line := range slices.Sorted(slices.Values(slices.Concat(side.outcomes...))) {
+		fmt.Fprintf(&refusal, "%s lost commit reply records are inconsistent on the %s schema: %d %s but %d %s, %d %s and %d %s",
+			pkg, side.schema, len(side.outcomes[replayUnread]), replayUnread, len(side.outcomes[replayWatchedCommitted]), replayWatchedCommitted,
+			len(side.outcomes[replayWatchedAborted]), replayWatchedAborted, len(side.outcomes[replayWatchedClosed]), replayWatchedClosed)
+		for _, line := range slices.Sorted(slices.Values(slices.Concat(side.outcomes[:]...))) {
 			fmt.Fprintf(&refusal, "\non the %s schema: %s", side.schema, line)
 		}
 		outcomes = append(outcomes, errors.New(refusal.String()))
@@ -938,10 +955,10 @@ func compareReplayRecords(out io.Writer, pkg string, old, next replayRecords) er
 		var refusal strings.Builder
 		fmt.Fprintf(&refusal, "%s lost commit replies differ after the candidate migrations: C %d and U %d on the untouched schema allow %d to %d committed, C %d and U %d on the candidate-migrated schema allow %d to %d committed",
 			pkg, committed, unresolved, committed, committed+unresolved, nextCommitted, nextUnresolved, nextCommitted, nextCommitted+nextUnresolved)
-		for _, line := range slices.Sorted(slices.Values(slices.Concat(old.outcomes...))) {
+		for _, line := range slices.Sorted(slices.Values(slices.Concat(old.outcomes[:]...))) {
 			fmt.Fprintf(&refusal, "\non the untouched schema: %s", line)
 		}
-		for _, line := range slices.Sorted(slices.Values(slices.Concat(next.outcomes...))) {
+		for _, line := range slices.Sorted(slices.Values(slices.Concat(next.outcomes[:]...))) {
 			fmt.Fprintf(&refusal, "\non the candidate-migrated schema: %s", line)
 		}
 		outcomes = append(outcomes, errors.New(refusal.String()))
