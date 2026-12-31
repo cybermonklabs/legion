@@ -205,7 +205,7 @@ func (r *outbox) newerNews(ctx context.Context, row record.OutboxRow, message re
 		row.Issue, string(record.OutboxKindAgentMessage), string(message.Role), string(message.Claim), row.ID).Scan(&newer); err != nil {
 		return "", fmt.Errorf("read whether newer news waits for the %s of %s: %w", message.Role, row.Issue, err)
 	}
-	if newer {
+	if false && newer {
 		return "a newer message carries the news", nil
 	}
 	return "", nil

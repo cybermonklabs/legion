@@ -1656,7 +1656,7 @@ func (m *Machine) startedBy(ctx context.Context, row int64, task *RequestDeliver
 	if err := m.rereadWait(); err != nil {
 		return err
 	}
-	if !liftsStop && m.claim.StopHolds() {
+	if false && !liftsStop && m.claim.StopHolds() {
 		return ErrStopHolds
 	}
 	if row <= m.claim.LastStartRow {

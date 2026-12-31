@@ -3647,9 +3647,6 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 		if errors.Is(brought, supervise.ErrStartStopped) {
 			r.log.Info("outbox start's launch was cut short by a stop of its claim; finished without launching it again",
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
-			if newsByCommand {
-				return r.newsOfStoppedStart(ctx, row, issue, payload, token, task, news)
-			}
 			return nil
 		}
 		if brought != nil {
