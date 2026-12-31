@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"maps"
+	"math"
 	"reflect"
 	"slices"
 	"strconv"
@@ -51,35 +52,121 @@ func TestTheWayBackOfTheComposedCoreLeavesOnlyRowsTheReleaseBeforeDecodes(t *tes
 	}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("the outbox after the way back = %q, want %q: each row the release before cannot decode deleted, the start's three keys taken off and every other row and key kept", got, want)
 	}
-	// checkWaysBackLeaveTheReleaseBefore starts at lastVersionBeforeTaskImport, so it cannot see what
-	// the ways back above it do to a schema below it; this store rolled back from the newest schema.
-	if got, want := slices.DeleteFunc(schemaShape(t, st), severalMergesRollbackResidue), releaseBeforeWithNoWayBack(t, coreRunnerVersion-1, 0, head); !reflect.DeepEqual(got, want) {
-		extra, missing := shapeDiff(got, want)
-		t.Fatalf("the way back from the newest schema left a schema other than the release before's with the migrations that carry no way back: extra %q; missing %q", extra, missing)
-	}
-	checkWaysBackLeaveTheReleaseBefore(t, coreRunnerVersion-1)
+	checkWaysBackLeaveTheReleaseBefore(t, st, head, coreRunnerVersion-1, math.MaxInt)
 }
 
-// lastVersionBeforeTaskImport is the newest schema that a project may roll back from:
-// docs/rollbacks/20261228153458_task_workflow_imports.md forbids a rollback past that migration.
-// It carries no way back and calls legion_tree_fence, which the way back of 20261222035058 drops, so
-// no schema below the fence takes it. The ways back from the newest schema down to
-// idleReleaseRemovedVersion have their own comparison, in
-// TestTheSlicesWaysBackFromThisReleaseLeaveTheReleaseBeforeAndRollForward.
-const lastVersionBeforeTaskImport = taskWorkflowImportsVersion - 1
+func TestTheReleaseBeforeHoldsWhatAMigrationWithNoWayBackAddsToATableOnlyWhileTheRollbackKeepsThatTable(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	added := []migrations.Migration{{
+		Version: 29991231235958,
+		Name:    "29991231235958_goal_check_note.up.sql",
+		SQL: `-- 29991231235958_goal_check_note.up.sql — a fixture: a note on goal_checks, which the way back of 20261224080503_goal_checks drops.
+--
+-- It carries no way back.
+alter table goal_checks add column note text;
+`,
+	}, {
+		Version: 29991231235959,
+		Name:    "29991231235959_task_retro_issue.up.sql",
+		SQL: `-- 29991231235959_task_retro_issue.up.sql — a fixture: an index on task_retros, which the way back of 20261228153500_task_retros keeps.
+--
+-- It carries no way back.
+create index task_retros_issue_fixture on task_retros (issue);
+`,
+	}}
+	st := emptyStore(t)
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	if applied, err := st.migrate(ctx, added); err != nil || applied != len(added) {
+		t.Fatalf("apply the fixtures: applied %d of %d, %v", applied, len(added), err)
+	}
+	head := schemaShape(t, st)
+	runTheWaysBack(t, openWayBackConn(t, st), coreRunnerVersion-1, 0, "LEGION")
+	checkWaysBackLeaveTheReleaseBefore(t, st, head, coreRunnerVersion-1, math.MaxInt, added...)
+}
 
-// checkWaysBackLeaveTheReleaseBefore runs the ways back from lastVersionBeforeTaskImport to below, and
-// compares the schema with that of below and the migrations between them that carry no way back.
-func checkWaysBackLeaveTheReleaseBefore(t *testing.T, below int) {
+func checkWaysBackLeaveTheReleaseBefore(t *testing.T, rolledBack *Store, head []string, below, from int, noWayBack ...migrations.Migration) {
 	t.Helper()
-	rolledBack := emptyStore(t)
-	migrateThrough(t, rolledBack, lastVersionBeforeTaskImport)
-	runTheWaysBack(t, openWayBackConn(t, rolledBack), below, lastVersionBeforeTaskImport, "LEGION")
-	before := emptyStore(t)
-	migrateThrough(t, before, below)
-	applyNoWayBackAbove(t, before, below, lastVersionBeforeTaskImport)
-	if extra, missing := shapeDiff(schemaShape(t, rolledBack), schemaShape(t, before)); len(extra)+len(missing) != 0 {
-		t.Fatalf("the ways back left a schema other than the release before's with the migrations that carry no way back: extra %q; missing %q", extra, missing)
+	all := append(migrationsThrough(t, from), noWayBack...)
+	path := emptyStore(t)
+	through := func(version int) {
+		t.Helper()
+		at := slices.IndexFunc(all, func(migration migrations.Migration) bool { return migration.Version > version })
+		if at < 0 {
+			at = len(all)
+		}
+		if _, err := path.pool.pg.Migrate(t.Context(), all[:at]); err != nil {
+			t.Fatalf("migrate through %d: %v", version, err)
+		}
+	}
+	through(below)
+	base := schemaShape(t, path)
+	want := map[string]bool{}
+	for _, line := range base {
+		want[line] = true
+	}
+	recovery := "version " + strconv.Itoa(quietTreeNoticeRecoveryVersion)
+	kept := slices.DeleteFunc(slices.Clone(head), func(line string) bool {
+		return !keptAfterSliceRollback(line) && !severalMergesRollbackResidue(line) && line != recovery
+	})
+	stays := shapeTables(base)
+	maps.Copy(stays, shapeTables(kept))
+	made := map[string]bool{}
+	for _, migration := range all {
+		if migration.Version <= below {
+			continue
+		}
+		_, err := migrations.WayBack(migration.Version)
+		fixture := slices.ContainsFunc(noWayBack, func(m migrations.Migration) bool { return m.Version == migration.Version })
+		if !fixture && !errors.Is(err, migrations.ErrNoWayBack) {
+			continue
+		}
+		through(migration.Version - 1)
+		earlier := schemaShape(t, path)
+		through(migration.Version)
+		added, removed := shapeDiff(schemaShape(t, path), earlier)
+		for _, line := range removed {
+			delete(want, line)
+			delete(made, line)
+		}
+		existed := shapeTables(earlier)
+		for table := range shapeTables(added) {
+			if !existed[table] {
+				stays[table] = true
+			}
+		}
+		for _, line := range added {
+			want[line] = true
+			made[line] = true
+		}
+	}
+	functions := map[string]bool{}
+	for line := range want {
+		if name, ok := strings.CutPrefix(line, "function "); ok {
+			name, _, _ = strings.Cut(name, "(")
+			functions[name] = true
+		}
+	}
+	for line := range made {
+		if table := shapeTable(line); table != "" && !stays[table] {
+			delete(want, line)
+			continue
+		}
+		if _, call, ok := strings.Cut(line, " EXECUTE FUNCTION "); ok && strings.HasPrefix(line, "trigger ") {
+			if name, _, _ := strings.Cut(call, "("); !functions[name] {
+				delete(want, line)
+			}
+		}
+	}
+	for _, line := range kept {
+		want[line] = true
+	}
+	got := slices.DeleteFunc(schemaShape(t, rolledBack), severalMergesRollbackResidue)
+	expected := slices.DeleteFunc(slices.Sorted(maps.Keys(want)), severalMergesRollbackResidue)
+	if extra, missing := shapeDiff(got, expected); len(extra)+len(missing) != 0 {
+		t.Fatalf("the ways back above %d left a schema other than the release before's with the migrations that carry no way back: extra %q; missing %q", below, extra, missing)
 	}
 }
 
@@ -99,67 +186,40 @@ func applyNoWayBackAbove(t *testing.T, store *Store, version, through int) {
 	}
 }
 
-// releaseBeforeWithNoWayBack is the schema a rollback from top (0 for the last migration) to the
-// release at below leaves, built from the embedded migrations: the release before's schema, changed
-// as each migration above below and at or below top that carries no way back changed the schema it
-// ran on. Such a migration can make a trigger that calls a function of a migration that carries a
-// way back; that way back drops the function, and the trigger with it (the tree fence's
-// "drop function ... cascade"), so a trigger those migrations made whose function the schema does
-// not hold is not in it. Each line of head, the schema the rollback starts from, that a way back
-// keeps on purpose is in it too: keptAfterSliceRollback's, and the version row of
-// quietTreeNoticeRecoveryVersion, which the release before ignores.
-func releaseBeforeWithNoWayBack(t *testing.T, below, top int, head []string) []string {
-	t.Helper()
-	all, err := migrations.All()
-	if err != nil {
-		t.Fatalf("read the embedded migrations: %v", err)
-	}
-	path := emptyStore(t)
-	migrateThrough(t, path, below)
-	want := map[string]bool{}
-	for _, line := range schemaShape(t, path) {
-		want[line] = true
-	}
-	made := map[string]bool{}
-	for _, migration := range all {
-		if migration.Version <= below || top != 0 && migration.Version > top {
-			continue
-		}
-		if _, err := migrations.WayBack(migration.Version); !errors.Is(err, migrations.ErrNoWayBack) {
-			continue
-		}
-		migrateThrough(t, path, migration.Version-1)
-		earlier := schemaShape(t, path)
-		migrateThrough(t, path, migration.Version)
-		added, removed := shapeDiff(schemaShape(t, path), earlier)
-		for _, line := range removed {
-			delete(want, line)
-			delete(made, line)
-		}
-		for _, line := range added {
-			want[line] = true
-			made[line] = true
+func shapeTables(lines []string) map[string]bool {
+	tables := map[string]bool{}
+	for _, line := range lines {
+		if column, ok := strings.CutPrefix(line, "column "); ok {
+			table, _, _ := strings.Cut(column, ".")
+			tables[table] = true
 		}
 	}
-	functions := map[string]bool{}
-	for line := range want {
-		if name, ok := strings.CutPrefix(line, "function "); ok {
-			name, _, _ = strings.Cut(name, "(")
-			functions[name] = true
+	return tables
+}
+
+func shapeTable(line string) string {
+	for _, kind := range []string{"column ", "constraint "} {
+		if rest, ok := strings.CutPrefix(line, kind); ok {
+			table, _, _ := strings.Cut(rest, ".")
+			return table
 		}
 	}
-	for line := range made {
-		if _, call, ok := strings.Cut(line, " EXECUTE FUNCTION "); ok && strings.HasPrefix(line, "trigger ") {
-			if name, _, _ := strings.Cut(call, "("); !functions[name] {
-				delete(want, line)
-			}
-		}
+	var before string
+	switch {
+	case strings.HasPrefix(line, "index "):
+		before, _, _ = strings.Cut(line, " USING ")
+	case strings.HasPrefix(line, "trigger "):
+		before, _, _ = strings.Cut(line, " FOR EACH ")
+	default:
+		return ""
 	}
-	recovery := "version " + strconv.Itoa(quietTreeNoticeRecoveryVersion)
-	for _, line := range head {
-		if keptAfterSliceRollback(line) || line == recovery {
-			want[line] = true
-		}
+	at := strings.LastIndex(before, " ON ")
+	if at < 0 {
+		return ""
 	}
-	return slices.Sorted(maps.Keys(want))
+	table, _, _ := strings.Cut(strings.TrimPrefix(before[at+len(" ON "):], "ONLY "), " ")
+	if _, name, qualified := strings.Cut(table, "."); qualified {
+		return name
+	}
+	return table
 }
