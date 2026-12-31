@@ -125,6 +125,18 @@ func (p sightPlanter) plantAgentsWork(session string, issue sightSeeded) {
 	}
 }
 
+func (p sightPlanter) reply(id string) {
+	for route, target := range map[string]string{
+		"GET /api/v1/messages/{id}":             "/api/v1/messages/" + id,
+		"GET /api/v1/messages/{id}/blocks":      "/api/v1/messages/" + id + "/blocks",
+		"GET /api/v1/messages/{id}/history":     "/api/v1/messages/" + id + "/history",
+		"GET /api/v2/messages/{id}":             "/api/v2/messages/" + id + "?include=blocks",
+		"GET /api/v2/messages/{id}/corrections": "/api/v2/messages/" + id + "/corrections",
+	} {
+		p.f.WalkCalls[route] = append(p.f.WalkCalls[route], apitest.SightCall{Target: target, Sent: []string{id}})
+	}
+}
+
 func (p sightPlanter) placed(session, project string) {
 	p.t.Helper()
 	p.exec("the place of "+session, `insert into session_projects (session_id, project_key) values ($1, $2)`, session, project)
@@ -161,6 +173,7 @@ func (p sightPlanter) plantAnsweredByBoth(visible string) {
 			"body":     "Or this way." + p.f.Plant(one.word, "what a hidden agent says in the outsider's conversation with a visible one", "messages, session "+sightAnswersInSeen),
 			"delivery": "btw", "in_reply_to": one.asked.ID}), http.StatusCreated, one.word)
 		p.keep("named", said.ID)
+		p.reply(said.ID)
 		if p.silent.since == "" {
 			p.silent.since = said.CreatedAt
 		}
@@ -181,6 +194,7 @@ func (p sightPlanter) plantAnsweredByBoth(visible string) {
 func (p sightPlanter) plantAskedOfHidden() {
 	p.t.Helper()
 	p.placed(sightAskedByOutsider, apitest.SightHidden)
+	p.keep("session", sightAskedByOutsider, sightAskedSigns)
 	signs := sightAgentOf(p.t, p.tour, sightAskedSigns, apitest.SightControl, apitest.SightHidden)
 	p.wroteResponse("the first call of the asked agent that signs", p.f.ServeAgent(p.t, signs, http.MethodGet, "/api/v1/whoami", nil, ""), http.StatusOK)
 	title := "An agent that was asked." + p.f.Plant("planted125title", "the title of the session of a hidden agent that the outsider asked", "the listener's session list")
@@ -239,6 +253,7 @@ func (p sightPlanter) plantAskedOfHidden() {
 				"body": "This." + p.f.Plant(word, "what a hidden agent answers somebody of the outsider's side", "messages, session "+session),
 			}), http.StatusCreated, word)
 			p.keep("named", said.ID)
+			p.reply(said.ID)
 			p.exec("the event of a failed delivery of that question", `insert into events (project_key, issue_key, artifact_id, seq, type, actor, payload, notify)
 				select project_key, issue_key, artifact_id, seq, 'message.delivery', actor, jsonb_build_object('message_id', $1::text, 'attempt', 1, 'delivery', 'btw',
 					'session_id', $2::text, 'target', 'session:' || $2::text, 'title', $3::text, 'state', 'failed', 'error', $4::text), false
