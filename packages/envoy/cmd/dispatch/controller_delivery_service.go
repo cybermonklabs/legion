@@ -22,8 +22,11 @@ import (
 )
 
 func (startup *startupState) startControllerDeliveryService(workerID string, urls []string) (func(), error) {
-	if !startup.boot.ControllerDeliveryGate || !startup.boot.Roles.Has(dispatchroles.Worker) {
+	if !startup.boot.Roles.Has(dispatchroles.Worker) {
 		return func() {}, nil
+	}
+	if !startup.boot.ControllerDeliveryGate {
+		return startup.startHistoricalMailCustody(urls)
 	}
 	if startup.natsClient == nil {
 		return nil, fmt.Errorf("%s=on requires NATS for the Dispatch worker", bus.ControllerDeliveryGateEnvVar)
@@ -57,6 +60,31 @@ func (startup *startupState) startControllerDeliveryService(workerID string, url
 	}
 	if release != nil {
 		slog.Info("dispatch: worker outbox held", "process", workerID)
+	}
+	return closeService, nil
+}
+
+func (startup *startupState) startHistoricalMailCustody(urls []string) (func(), error) {
+	if startup.natsClient == nil {
+		return func() {}, nil
+	}
+	ctx, cancel := context.WithCancel(startup.ctx)
+	gate := store.NewControllerDeliveryGate(startup.database.Pool)
+	conn, err := bus.Dial("dispatch-historical-mail-custody", urls, startup.env.lookup, serverBus()...)
+	if err != nil {
+		cancel()
+		return nil, fmt.Errorf("connect the historical mail custody service: %w", err)
+	}
+	closeService := func() {
+		cancel()
+		conn.Close()
+	}
+	handle := func(ctx context.Context, operation string, data []byte) bus.ControllerDeliveryAnswer {
+		return handleControllerDelivery(ctx, startup.natsClient, gate, operation, data)
+	}
+	if err := subscribeControllerDeliveryOperations(ctx, conn, historicalMailOperations, handle); err != nil {
+		closeService()
+		return nil, fmt.Errorf("subscribe the historical mail custody service: %w", err)
 	}
 	return closeService, nil
 }
@@ -133,10 +161,12 @@ func initializeControllerDelivery(ctx context.Context, client *bus.Client, gate 
 	return nil
 }
 
+var historicalMailOperations = []string{bus.ControllerHistoricalMailOperation, bus.ControllerHistoricalMailListOperation}
+
 func subscribeControllerDelivery(ctx context.Context, conn *nats.Conn, workerID string,
 	handle, release func(context.Context, string, []byte) bus.ControllerDeliveryAnswer,
 ) error {
-	operations := []string{
+	operations := append([]string{
 		bus.ControllerDeliveryStateOperation,
 		bus.ControllerDeliveryReserveOperation,
 		bus.ControllerDeliveryFinishOperation,
@@ -145,19 +175,23 @@ func subscribeControllerDelivery(ctx context.Context, conn *nats.Conn, workerID 
 		bus.ControllerDeliveryReturnArchitectOperation,
 		bus.ControllerDeliveryAcceptArchitectOperation,
 		bus.ControllerDeliveryArchitectDispositionOperation,
-		bus.ControllerHistoricalMailOperation,
-		bus.ControllerHistoricalMailListOperation,
 		bus.ControllerDeliveryBeginClaimOperation,
 		bus.ControllerDeliveryPendingClaimsOperation,
 		bus.ControllerDeliveryCompleteOperation,
+	}, historicalMailOperations...)
+	if _, err := bus.SubscribeControllerDeliveryOperation(ctx, conn, bus.WorkerOutboxReleaseOperationPrefix+workerID, release); err != nil {
+		return err
 	}
+	return subscribeControllerDeliveryOperations(ctx, conn, operations, handle)
+}
+
+func subscribeControllerDeliveryOperations(ctx context.Context, conn *nats.Conn, operations []string,
+	handle func(context.Context, string, []byte) bus.ControllerDeliveryAnswer,
+) error {
 	for _, operation := range operations {
 		if _, err := bus.SubscribeControllerDeliveryOperation(ctx, conn, operation, handle); err != nil {
 			return err
 		}
-	}
-	if _, err := bus.SubscribeControllerDeliveryOperation(ctx, conn, bus.WorkerOutboxReleaseOperationPrefix+workerID, release); err != nil {
-		return err
 	}
 	ready, cancel := context.WithTimeout(ctx, bus.PublishBound)
 	defer cancel()

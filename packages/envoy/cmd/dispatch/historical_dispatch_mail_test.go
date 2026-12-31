@@ -297,6 +297,62 @@ func TestHistoricalDispatchMailCustody(t *testing.T) {
 	require.Empty(t, out.String())
 }
 
+// TestAWorkerWithTheGateOffRecordsHistoricalMail starts the worker's service with
+// DISPATCH_CONTROLLER_DELIVERY_GATE off and an uninitialized delivery projection. It answers
+// record-historical-mail as a takeover asks it, writing the copy to custody, and lists custody,
+// while it answers no delivery operation.
+func TestAWorkerWithTheGateOffRecordsHistoricalMail(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := storetest.Open(t)
+	_, url := testnats.Start(t)
+	client := connectDispatchPublisher(t, url, url)
+	admin := testnats.Connect(t, url)
+	t.Cleanup(admin.Close)
+	js, err := jetstream.New(admin)
+	require.NoError(t, err)
+	ack, err := js.PublishMsg(ctx, &nats.Msg{
+		Subject: contracts.LegacyAgentSubject(historicalTestSession),
+		Data:    []byte(historicalTestBody),
+		Header:  nats.Header{nats.MsgIdHdr: {"original-transport-id"}},
+	})
+	require.NoError(t, err)
+	streamID, err := client.StreamID(ctx)
+	require.NoError(t, err)
+
+	startup := startupState{
+		env: bootEnvironment(nil), ctx: ctx, natsClient: client, database: database,
+		boot: bootConfig{Roles: dispatchroles.All},
+	}
+	stop, err := startup.startControllerDeliveryService("gate-off-worker", []string{url})
+	require.NoError(t, err)
+	t.Cleanup(stop)
+	require.Nil(t, startup.outboxRelease)
+
+	_, err = client.ControllerDeliveryState(ctx, historicalTestSession)
+	require.ErrorIs(t, err, nats.ErrNoResponders, "a worker with the gate off answers no delivery operation")
+	answer, err := bus.ControllerDeliveryRequest[bus.ControllerHistoricalMailAnswer](ctx, client, bus.ControllerHistoricalMailOperation,
+		bus.ControllerHistoricalMailRequest{SessionID: historicalTestSession, StreamID: streamID, Sequence: ack.Sequence, Quarantined: true})
+	require.NoError(t, err)
+	require.True(t, answer.Recorded)
+	require.True(t, answer.Created)
+	var event, subject string
+	require.NoError(t, database.Pool.QueryRow(ctx, `select event_id, subject from historical_dispatch_mail where stream_id = $1 and stream_sequence = $2`,
+		streamID, ack.Sequence).Scan(&event, &subject))
+	require.Equal(t, "historical-event", event)
+	require.Equal(t, contracts.LegacyAgentSubject(historicalTestSession), subject)
+
+	generation, err := client.HistoricalMailStreamFromLeader(ctx)
+	require.NoError(t, err)
+	listed, err := bus.ControllerDeliveryRequest[bus.ControllerHistoricalMailListAnswer](ctx, client, bus.ControllerHistoricalMailListOperation,
+		bus.ControllerHistoricalMailListRequest{StreamID: generation.ID, StreamEpoch: generation.Epoch})
+	require.NoError(t, err)
+	require.Equal(t, uint64(1), listed.Total)
+
+	_, err = store.NewControllerDeliveryGate(database.Pool).PendingClaimChanges(ctx)
+	require.ErrorIs(t, err, store.ErrControllerDeliveryUninitialized, "recording custody installs no delivery projection")
+}
+
 func TestHistoricalDispatchMailOperator(t *testing.T) {
 	t.Parallel()
 	t.Run("operator reads the brokers selected fresh durable", func(t *testing.T) {
