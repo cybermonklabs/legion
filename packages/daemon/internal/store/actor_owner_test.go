@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/sjawhar/envoy/lockwaittest"
 
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -307,6 +308,72 @@ func TestAReservationWhoseConflictIsGoneWhenItReadsInsertsItsOwnRecord(t *testin
 	if got.err != nil || !got.inserted || got.owner.Name != "test-1-bbbbbbbb" {
 		t.Fatalf("the reservation whose conflict was closed before it read it = %q, inserted %v, %v; want its own record inserted",
 			got.owner.Name, got.inserted, got.err)
+	}
+}
+
+// reservationInterleave runs writes of the test, each on a connection of its own, between the statements of one
+// reservation: as each statement of the reservation that names actor_owners ends, it runs the next write. It sees
+// only the statements of a context that carries interleavedReservation.
+type reservationInterleave struct {
+	config *pgx.ConnConfig
+	writes []string
+	ran    int
+	err    error
+}
+
+type interleavedReservation struct{}
+
+type actorOwnersStatement struct{}
+
+func (r *reservationInterleave) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if ctx.Value(interleavedReservation{}) != nil && strings.Contains(data.SQL, "actor_owners") {
+		return context.WithValue(ctx, actorOwnersStatement{}, true)
+	}
+	return ctx
+}
+
+func (r *reservationInterleave) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	if ctx.Value(actorOwnersStatement{}) == nil || r.err != nil || r.ran == len(r.writes) {
+		return
+	}
+	write := r.writes[r.ran]
+	r.ran++
+	other, err := pgx.ConnectConfig(context.Background(), r.config.Copy())
+	if err != nil {
+		r.err = err
+		return
+	}
+	defer func() { _ = other.Close(context.Background()) }()
+	_, r.err = other.Exec(context.Background(), write)
+}
+
+// Three reservations of one owner: the insert of this one meets the owner's live record, that record is closed, and
+// another reservation of the owner takes this one's name between this one's two reads. The name is the owner's own:
+// the reservation answers the owner's live record, which holds it, not ErrActorNameTaken. A tracer runs the close as
+// the reservation's insert ends, and the other reservation's insert as its first read ends.
+func TestAReservationWhoseNameTheOwnersNextRecordTookAnswersThatRecord(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	putActorIssues(t, st, testProject, "TEST-1")
+	first := reserveActor(t, st, issueActor("TEST-1", "test-1-aaaaaaaa"))
+	trace := &reservationInterleave{config: st.pool.Config().ConnConfig.Copy(), writes: []string{
+		`update actor_owners set intended_state = 'deleted', delete_reason = 'cleanup', deleted_at = clock_timestamp()
+			where actor_name = '` + first.Name + `'`,
+		`insert into actor_owners (atespace, actor_name, project, owner_kind, owner_key, template, intended_state)
+			values ('legion-test', 'test-1-bbbbbbbb', '` + testProject + `', 'issue', 'TEST-1', 'legion-actor', 'running')`,
+	}}
+	traced, err := OpenGated(t.Context(), st.pool.Config().ConnString(), pg.Gate{Project: testProject}, trace)
+	if err != nil {
+		t.Fatalf("open the traced store: %v", err)
+	}
+	t.Cleanup(traced.Close)
+	got, inserted, err := traced.ReserveActorOwner(context.WithValue(t.Context(), interleavedReservation{}, true), issueActor("TEST-1", "test-1-bbbbbbbb"))
+	if trace.err != nil || trace.ran != len(trace.writes) {
+		t.Fatalf("the tracer ran %d of the %d writes between the reservation's statements, %v; want each", trace.ran, len(trace.writes), trace.err)
+	}
+	if err != nil || inserted || got.Name != "test-1-bbbbbbbb" || got.DeletedAt != nil {
+		t.Fatalf("the reservation whose name the owner's next record took = %q, inserted %v, %v; want that live record and nothing written",
+			got.Name, inserted, err)
 	}
 }
 

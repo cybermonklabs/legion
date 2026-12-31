@@ -234,23 +234,25 @@ func (s *Store) ReserveActorOwner(ctx context.Context, owner ActorOwner) (ActorO
 				reserved, inserted = written[0], true
 				return nil
 			}
-			live, ok, err := readActorOwner(ctx, tx, liveActorOwner, owner.Project, string(owner.Kind), owner.Key)
-			if err != nil {
-				return err
-			}
-			if ok && live.IntendedState == ActorDeleted {
-				return fmt.Errorf("%w: the live record is %s/%s", ErrActorOwnerDeleting, live.Atespace, live.Name)
-			}
-			if ok {
-				reserved = live
-				return nil
-			}
+			// The name first, and then the owner's live record. A record that holds the name when the first read
+			// runs and is the owner's live record is either found by the second read, or closed before it, and then
+			// the name is no longer the owner's own. In the other order, another reservation of the owner could take
+			// the name between the two reads, and the call would refuse the name of the owner's own live record.
 			var taken bool
 			if err := tx.QueryRow(ctx, `select exists (select 1 from actor_owners where atespace = $1 and actor_name = $2)`,
 				owner.Atespace, owner.Name).Scan(&taken); err != nil {
 				return err
 			}
-			if taken {
+			live, ok, err := readActorOwner(ctx, tx, liveActorOwner, owner.Project, string(owner.Kind), owner.Key)
+			switch {
+			case err != nil:
+				return err
+			case ok && live.IntendedState == ActorDeleted:
+				return fmt.Errorf("%w: the live record is %s/%s", ErrActorOwnerDeleting, live.Atespace, live.Name)
+			case ok:
+				reserved = live
+				return nil
+			case taken:
 				return ErrActorNameTaken
 			}
 		}
