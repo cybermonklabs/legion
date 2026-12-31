@@ -198,10 +198,13 @@ func TestADeadlineOfAWaitThatCanNeverBeCurrentAgainFinishes(t *testing.T) {
 		change func(*dispatch.WorkflowSnapshot)
 	}{
 		{"its launch retired", func(s *dispatch.WorkflowSnapshot) { s.Attempts[0].Launches[0].Retired = true }},
-		{"its attempt has a later launch", func(s *dispatch.WorkflowSnapshot) {
-			s.Attempts[0].Launches = append(s.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: 2})
+		{"its attempt has a later launch in the same session", func(s *dispatch.WorkflowSnapshot) {
+			s.Attempts[0].Launches = append(s.Attempts[0].Launches, dispatch.WorkflowLaunch{Number: 2, Session: s.Attempts[0].Launches[0].Session})
 		}},
 		{"its attempt reported", func(s *dispatch.WorkflowSnapshot) { s.Attempts[0].Report = &report.Receipt{} }},
+		{"its slot cancelled, so its attempt is not current", func(s *dispatch.WorkflowSnapshot) {
+			s.Tasks[0].Cancelled, s.Attempts[0].Current = true, false
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -225,6 +228,35 @@ func TestADeadlineOfAWaitThatCanNeverBeCurrentAgainFinishes(t *testing.T) {
 					taskWaitDeadlineID, g.sent, g.client.endedProofs())
 			}
 		})
+	}
+}
+
+func TestADeadlineEndsACurrentWaitWhoseLaunchDispatchRecordsAsEndedWithoutAMessage(t *testing.T) {
+	t.Parallel()
+	g := newTaskWaitDeadlineRig(t)
+	ctx := t.Context()
+
+	row := g.deadlineRow()
+	scopeEnded := g.deadline.Add(-time.Minute)
+	g.client.edit(func(s *dispatch.WorkflowSnapshot) { s.Attempts[0].Launches[0].ScopeEndedAt = &scopeEnded })
+	if standing := g.taskWait(); !standing.Current {
+		t.Fatalf("the premise does not stand: wait %s is %+v, want it current while Dispatch records its launch's scope ended", taskWaitDeadlineID, standing)
+	}
+	if c, l := g.persisted(), g.latest(); !c.ProcessEndedAt().IsZero() || l.Launch != 1 || l.EndedAt != nil {
+		t.Fatalf("the premise does not stand: the claim's process end is %+v and launch %d ended %v, want no end the daemon records of launch 1",
+			c.ProcessEnded, l.Launch, l.EndedAt)
+	}
+	g.now = g.deadline
+	if err := g.runner.run(ctx, row); err != nil {
+		t.Fatalf("the deadline of wait %s, whose launch Dispatch records as ended, returned %v, want nil: Dispatch refuses that launch "+
+			"for ever, so a deadline that waits here never ends, and the standing wait holds the task's next launch", taskWaitDeadlineID, err)
+	}
+	if ended := g.client.endedProofs(); !slices.Equal(ended, []report.TaskWaitProof{g.proof()}) || len(g.sent) != 0 {
+		t.Fatalf("at the deadline of wait %s, whose launch Dispatch records as ended, Dispatch ended the wait with %+v and the daemon sent %+v; "+
+			"want the wait ended once with the launch's own proof %+v and no message", taskWaitDeadlineID, ended, g.sent, g.proof())
+	}
+	if err := g.runner.run(ctx, row); err != nil || len(g.client.endedProofs()) != 1 || len(g.sent) != 0 {
+		t.Fatalf("replaying the deadline returned %v, ended %+v and sent %+v; want nothing more", err, g.client.endedProofs(), g.sent)
 	}
 }
 
@@ -545,7 +577,7 @@ func (d *taskWaitDeadlineDispatch) eligible(launch claim.TaskLaunch, session str
 		return false
 	}
 	latest := attempt.Launches[len(attempt.Launches)-1]
-	return latest.Number == launch.Launch && !latest.Retired && latest.Session == session &&
+	return latest.Number == launch.Launch && !latest.Retired && latest.ScopeEndedAt == nil && latest.Session == session &&
 		proof.TeamRun == d.team && proof.BindingID == d.confirmed[launch.Launch].BindingID
 }
 
