@@ -683,15 +683,26 @@ function codexTests(group: "exec" | "terminal"): void {
     function typist({
       running,
       terminal,
-    }: Pick<Awaited<ReturnType<typeof terminalSession>>, "running" | "terminal">) {
+      screen,
+    }: Pick<Awaited<ReturnType<typeof terminalSession>>, "running" | "terminal" | "screen">) {
       return async <T>(words: string, what: string, read: () => Promise<T | undefined>) => {
+        const from = performance.now()
+        const shownFrom = screen().length
+        const enters: number[] = []
         terminal.write(words)
         let enterAt = performance.now() + PASTE_ENDS_MS
         return until(what, async () => {
           running()
           const found = await read()
+          if (found !== undefined)
+            console.log("TYPED-OK", words.slice(0, 20), Math.round(performance.now() - from), enters)
+          if (found === undefined && performance.now() - from > 25_000)
+            throw new Error(
+              `TYPED-LOST ${words} ${what} enters ${enters} SCREEN<<${screen().slice(shownFrom).slice(0, 6000)}>>`,
+            )
           if (found === undefined && performance.now() >= enterAt) {
             terminal.write("\r")
+            enters.push(Math.round(performance.now() - from))
             enterAt = performance.now() + ENTER_AGAIN_MS
           }
           return found
