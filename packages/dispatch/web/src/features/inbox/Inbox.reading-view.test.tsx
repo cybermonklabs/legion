@@ -2594,12 +2594,11 @@ test("below the split width an open row the reader's own Assign to me left in th
     await waitFor(() => expect(getInbox.mock.calls.length).toBeGreaterThan(readsBeforeLanding));
     const landingRead = getInbox.mock.results[readsBeforeLanding]?.value;
     await act(async () => {
-      const drawnAfterLanding = await landingRead;
-      expect(drawnAfterLanding?.find((row) => row.id === "ask-oa")?.waiting_on_person).toBe(
-        "alice"
-      );
-      await afterFrameAndTasks();
+      await landingRead;
     });
+    const drawnAfterLanding = await landingRead;
+    expect(drawnAfterLanding?.find((row) => row.id === "ask-oa")?.waiting_on_person).toBe("alice");
+    await afterFrameAndTasks();
     await waitFor(() =>
       expect(within(view).queryByRole("button", { name: /Assign CORE-3 to me/ })).toBeNull()
     );

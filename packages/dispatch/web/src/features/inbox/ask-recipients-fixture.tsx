@@ -4,6 +4,7 @@ import { render, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 
+import { afterFrameAndTasks } from "../../__tests__/frames";
 import { statesOf } from "../../__tests__/registry-states";
 import { api } from "../../api/client";
 import type { Agent, AskFollower, Subscriber } from "../../api/types";
@@ -83,6 +84,7 @@ export async function renderRecipients({
   };
   let view = render(recipients(props));
   const user = userEvent.setup();
+  await afterFrameAndTasks();
   await waitFor(() => expect(queryClient.isFetching({ queryKey: ["subscribers"] })).toBe(0));
   return {
     getArtifactSubscribers,
