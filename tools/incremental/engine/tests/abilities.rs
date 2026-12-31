@@ -1,5 +1,5 @@
-//! A version of a plug-in hears or checks something that an earlier one could miss. Each unit that this can have touched starts once
-//! more, and no other one.
+//! A version of a plug-in hears or checks something that an earlier one could miss. Each unit that this can have touched
+//! starts once more, and no other one.
 #![allow(missing_docs)]
 
 mod common;
@@ -8,14 +8,17 @@ use common::*;
 use incremental::ability::{ABILITIES, Ability, Sign};
 use incremental::drive::{End, drive};
 use incremental::engine::Engine;
-use incremental::message::{Answer, Asked, Question, Why};
+use incremental::message::{Answer, Asked, Complete, Full, Given, Question, Unit, Why};
 use incremental::plugin::Program;
 use incremental::reason::NotUsed;
-use incremental::store::Maker;
+use incremental::store::{Maker, Store};
 use incremental::world::World;
 use serde_json::json;
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::fs;
 use std::sync::Mutex;
+use std::time::Duration;
 
 /// What the engine said since the last call. The tests of this program take turns.
 fn told() -> Vec<String> {
@@ -123,7 +126,8 @@ fn a_unit_starts_once_more_where_an_earlier_version_could_miss_something_of_it()
     }
 }
 
-/// Nothing of another version is used, whatever it could miss. That is no start for an ability, and the run says nothing of one.
+/// Nothing of another version is used, whatever it could miss. That is no start for an ability, and the run says nothing of
+/// one.
 #[test]
 fn a_start_for_another_version_is_none_for_an_ability() {
     let _turn = TURN.lock();
@@ -220,5 +224,107 @@ fn the_answer_counts_only_for_the_question_that_fits() {
     assert_eq!(scratch.drive(&mut plugin)["both"], KEPT);
     plugin.abilities = vec![ability("one", &[sign(r#"{"own":["other","#, "", "to read: yes")])];
     assert!(matches!(scratch.drive(&mut plugin)["both"], End::Ran(Why::Excluded(_), _)));
+    told();
+}
+
+/// The names in a record belong to the run that made it. Whoever writes the record on takes them along, and nobody gives it
+/// those of the version that writes. So `opened`, which an earlier version ran, starts once whichever way its record went
+/// before.
+#[test]
+fn whoever_writes_a_record_on_takes_along_with_what_it_was_made() {
+    let _turn = TURN.lock();
+    let names = |store: &Store, unit: &str| store.records(unit)[0].maker.by.get(ABILITIES).cloned();
+    let of_opens = || [ability("one", &[sign(r#"{"own":["opens","#, "", "to read: yes")])];
+    for way in ["the collection", "a copy for another machine", "another store that serves too"] {
+        let scratch = Scratch::new();
+        scratch.drive(&mut plugin(&[]));
+        let first = scratch.store().records("opened")[0].id.clone();
+        assert_eq!(first.split(':').next(), scratch.store().records("looked")[0].id.split(':').next(), "in one file");
+        let mut plugin = plugin(&of_opens());
+        plugin.root = Some(scratch.path(""));
+        let store = match way {
+            "the collection" => {
+                // A newer record of `looked`, so that the older one goes and the others of its file stay.
+                let mut engine = scratch.engine(&mut plugin);
+                engine.force(["looked".to_owned()]);
+                drive(&mut engine, &["looked".to_owned()], 1).unwrap();
+                drop(engine);
+                assert_eq!(names(&scratch.store(), "looked").as_deref(), Some("one"));
+                scratch.store().collect(Duration::from_secs(1000), 1).unwrap();
+                assert_eq!(scratch.store().records("looked").len(), 1, "the older one went");
+                scratch.store()
+            }
+            "a copy for another machine" => {
+                let packed = scratch.store().packed("opened").unwrap().unwrap();
+                let records = scratch.path("carried/records");
+                for name in ["records", "withdrawals"] {
+                    fs::create_dir_all(scratch.path("carried").join(name)).unwrap();
+                }
+                fs::write(records.join(&packed.name), &packed.bytes).unwrap();
+                Store::open(&scratch.path("carried")).unwrap()
+            }
+            _ => {
+                let mut store = Store::open(&scratch.path("apart")).unwrap();
+                store.also_from(&scratch.store_dir()).unwrap();
+                store
+            }
+        };
+        if way != "another store that serves too" {
+            assert_ne!(store.records("opened")[0].id, first, "{way}: it was written into another file");
+        }
+        assert_eq!(names(&store, "opened"), None, "{way}");
+        told();
+        let mut engine = Engine::new(World::new(scratch.path("")), store, Some(&mut plugin), Maker::default()).unwrap();
+        let ends = drive(&mut engine, &["opened".to_owned()], 1).unwrap();
+        assert!(
+            matches!(&ends["opened"], End::Ran(Why::Excluded(why), _) if why.why == lacks("one")),
+            "{way}: {ends:?}"
+        );
+        let ends = drive(&mut engine, &["opened".to_owned()], 1).unwrap();
+        assert_eq!(ends["opened"], KEPT, "{way}");
+        drop(engine);
+        assert_eq!(told(), [format!("1 unit started once more: {}", lacks("one"))], "{way}");
+    }
+}
+
+/// A run writes what it made beside records that it only states anew, since the asker of a unit got another answer. Each of
+/// them has the names of the version that ran its unit, so the two are in files of their own.
+#[test]
+fn a_record_that_is_stated_anew_beside_a_new_one_keeps_the_names_of_its_run() {
+    let _turn = TURN.lock();
+    let scratch = Scratch::new();
+    let all = Cell::new("x y");
+    let answer = |asker: Option<&str>, question: &Question| {
+        let made = |text: &str, by_asker| {
+            let answer = Some(Answer::Found(text.to_owned()));
+            let rests_on = vec![Question::Made(())];
+            Given::Full(Full { answer, by_asker, rests_on, complete: Complete::Yes, ..full() })
+        };
+        match (question, asker) {
+            (Question::Own(kind, _), _) if kind == "view" => steady("the same"),
+            (Question::Own(..), None) => made(all.get(), true),
+            (Question::Own(..), Some(_)) => made("x", false),
+            _ => yes(question),
+        }
+    };
+    let run = |name: &str| match name {
+        "u" => done(name, vec![got(own("who gives", "C"), "x")]),
+        _ => done(name, Vec::new()),
+    };
+    let user = Unit { standpoint: Some(own("view", "A")), ..asker("u", "A") };
+    let mut plugin = Closures::new(vec![user], answer, run);
+    scratch.drive(&mut plugin);
+    let first = scratch.store().records("u")[0].id.clone();
+    all.set("x y z");
+    plugin.units.push(unit("new"));
+    plugin.abilities = vec![ability("one", &[])];
+    let ends = scratch.drive(&mut plugin);
+    assert!(ends["u"] == KEPT && matches!(ends["new"], End::Ran(..)), "{ends:?}");
+    let store = scratch.store();
+    let [anew, new] = ["u", "new"].map(|unit| store.records(unit)[0].clone());
+    assert!(anew.id != first && anew.of.is_some(), "it was stated anew: {anew:?}");
+    assert_eq!((anew.maker.by.get(ABILITIES), new.maker.by[ABILITIES].as_str()), (None, "one"));
+    plugin.abilities = vec![ability("one", &[Sign::default()])];
+    assert!(matches!(scratch.drive(&mut plugin)["u"], End::Ran(Why::Excluded(_), _)));
     told();
 }
