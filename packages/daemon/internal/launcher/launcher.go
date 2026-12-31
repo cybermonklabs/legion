@@ -1025,7 +1025,8 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		// end of the run is proved, and tmux then takes the server of the user.
 		env = mergeEnv(shimwire.WithoutEnv(env, "TMUX", "TMUX_PANE"), []string{"TMUX_TMPDIR=" + m.private})
 	}
-	proxy, clientURL, err := m.startSession(ctx, command, env, dir)
+	agent, agentErr := resolveAgentExecutable(command, env)
+	proxy, clientURL, err := m.startSessionWithAgent(ctx, command, dir, agent, agentErr)
 	var keeper *claudeKeeper
 	var login *AgentLogin
 	abandon := func(cause error) shimwire.LauncherStartResult {
@@ -1141,7 +1142,6 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if err != nil {
 		return abandon(err)
 	}
-	agent, _ := resolveAgentExecutable(command, env)
 	if m.childStarting != nil {
 		m.childStarting(mark)
 	}
@@ -1729,6 +1729,11 @@ func writeCredential(path, content string) error {
 }
 
 func (m *manager) startSession(ctx context.Context, command shimwire.LauncherStart, env []string, dir string) (*sessionproxy.Proxy, string, error) {
+	agent, err := resolveAgentExecutable(command, env)
+	return m.startSessionWithAgent(ctx, command, dir, agent, err)
+}
+
+func (m *manager) startSessionWithAgent(ctx context.Context, command shimwire.LauncherStart, dir, agentExecutable string, agentErr error) (*sessionproxy.Proxy, string, error) {
 	database := m.cfg.SessionDatabase
 	if database == (ompsessions.Database{}) || shimwire.EnvValue(command.Env, runtime.CodexThreadFileVariable) != "" {
 		return nil, "", nil
@@ -1744,7 +1749,10 @@ func (m *manager) startSession(ctx context.Context, command shimwire.LauncherSta
 				return nil, "", fmt.Errorf("generation %d: %v", generation, err)
 			}
 		}
-		peer, err := newSessionPeer(m, command, env)
+		if agentErr != nil {
+			return nil, "", fmt.Errorf("generation %d: %v", generation, agentErr)
+		}
+		peer, err := sessionPeerForAgent(m, generation, agentExecutable)
 		if err != nil {
 			return nil, "", fmt.Errorf("generation %d: %v", generation, err)
 		}

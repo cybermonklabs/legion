@@ -56,7 +56,7 @@ if (got !== want) {
 }
 `
 
-const startName = "legion-start"
+const startName = shimwire.AgentStartName
 
 func installLockWait(boot time.Duration, intervals int) int {
 	return max(int(runtime.RegistrationDeadline(boot, intervals, 0)/3/time.Second), 1)
@@ -91,27 +91,6 @@ func installBlock(stateHome string, generation uint64, plugins *runtime.PluginIn
 		plugins.Contract,
 	)
 }
-
-const setupBlock = `n=$1
-shift
-if [ "$n" -gt 0 ]; then
-  (
-    i=0
-    for word do
-      if [ "$i" -eq 0 ]; then set --; fi
-      [ "$i" -lt "$n" ] || break
-      set -- "$@" "$word"
-      i=$((i + 1))
-    done
-    exec "$@"
-  ) </dev/null 1>&2 || {
-    status=$?
-    echo "legion setup: runtime.kubernetes.setup exited $status; not starting Oh My Pi" >&2
-    exit "$status"
-  }
-  shift "$n"
-fi
-`
 
 func claudeCodeRoot(stateHome string) string {
 	return stateHome + "/legion-claude-code"
@@ -206,7 +185,7 @@ func startScript(stateHome string, generation uint64, plugins *runtime.PluginIns
 	if plugins != nil {
 		script += installBlock(stateHome, generation, plugins, lockWait)
 	}
-	return script + setupBlock + "exec \"$@\"\n"
+	return shimwire.AgentStartScript(script)
 }
 
 func startArgv(stateHome string, generation uint64, plugins *runtime.PluginInstall, claudeDir string, setup, agent []string, lockWait int) []string {

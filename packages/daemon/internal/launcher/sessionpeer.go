@@ -70,11 +70,15 @@ type sessionPeer struct {
 }
 
 func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*sessionPeer, error) {
-	p := &sessionPeer{m: m, generation: command.Generation, launcher: cmp.Or(m.cfg.selfPID, os.Getpid()), proc: cmp.Or(m.cfg.peerProc, peerProc)}
 	agent, err := resolveAgentExecutable(command, env)
 	if err != nil {
 		return nil, err
 	}
+	return sessionPeerForAgent(m, command.Generation, agent)
+}
+
+func sessionPeerForAgent(m *manager, generation uint64, agent string) (*sessionPeer, error) {
+	p := &sessionPeer{m: m, generation: generation, launcher: cmp.Or(m.cfg.selfPID, os.Getpid()), proc: cmp.Or(m.cfg.peerProc, peerProc)}
 	if agent == "" {
 		p.claude = true
 		return p, nil
@@ -97,7 +101,7 @@ func resolveAgentExecutable(command shimwire.LauncherStart, env []string) (strin
 	case !filepath.IsAbs(command.AgentExecutable):
 		return "", fmt.Errorf("the agent's executable %q is not an absolute path", command.AgentExecutable)
 	}
-	agent, err := lookpath.ResolveSessionAgent(command.AgentExecutable)
+	agent, err := lookpath.ResolveLegacySessionAgent(command.AgentExecutable)
 	if err != nil {
 		return "", fmt.Errorf("resolve the agent's executable: %v", err)
 	}

@@ -242,6 +242,46 @@ func TestTheSessionPeerCheckAdmitsTheAgentBehindAnInstalledOMPWrapper(t *testing
 	}
 }
 
+func TestTheLegacySessionPeerUsesTheWrapperAdjacentExecutable(t *testing.T) {
+	t.Parallel()
+	for _, row := range []string{"double-wrapper", "no-compiled-fallback"} {
+		t.Run(row, func(t *testing.T) {
+			t.Parallel()
+			r := newPeerRig(t)
+			entry := filepath.Join(t.TempDir(), "omp")
+			wrapper := filepath.Join(t.TempDir(), "omp")
+			for name, body := range map[string]string{
+				wrapper:           sessionPeerTestOMPWrapper,
+				wrapper + ".real": "#!/bin/sh\nexec /opt/omp/bin/omp.real \"$@\"\n",
+			} {
+				if err := testexec.WriteFile(name, []byte(body), 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := os.Symlink(wrapper, entry); err != nil {
+				t.Fatal(err)
+			}
+			if row == "double-wrapper" {
+				binary, err := os.ReadFile(launcherExe(t))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := testexec.WriteFile(entry+".real", binary, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.start.AgentExecutable = entry
+			r.pod.add(guardProcess{
+				pid: peerAgent, ppid: peerShim, exe: wrapper + ".real",
+				args: []string{wrapper + ".real", "--mode", "rpc"}, ns: testerNamespace,
+			})
+			if err := r.check(t).admit(sessionproxy.Peer{PID: peerAgent}); err != nil {
+				t.Fatalf("the legacy peer did not admit the wrapper-adjacent identity: %v", err)
+			}
+		})
+	}
+}
+
 func TestTheSessionPeerCheckOfAClaudeCodeGenerationAdmitsOnlyTheLauncher(t *testing.T) {
 	t.Parallel()
 	r := newPeerRig(t)
@@ -358,6 +398,50 @@ func (r *writerRig) session(t *testing.T, start shimwire.LauncherStart, env []st
 		t.Cleanup(func() { _ = proxy.Close() })
 	}
 	return proxy, clientURL, err
+}
+
+func TestGenerationSelectsTheAgentBeforePreparingTheSessionProxy(t *testing.T) {
+	t.Parallel()
+	entry := filepath.Join(t.TempDir(), "omp")
+	original := testExecutable(t)
+	if err := os.Symlink(original, entry); err != nil {
+		t.Fatal(err)
+	}
+	replacement := entry + ".next"
+	if err := os.Symlink("/bin/false", replacement); err != nil {
+		t.Fatal(err)
+	}
+	dialer := &sessionDialer{addr: idleUpstream(t)}
+	managers, err := newManagers(launcherFor(t, Config{
+		Role: "tester", PrivateDir: shortTempDir(t), StopGrace: 500 * time.Millisecond,
+		SessionDatabase: testDatabase,
+		SessionDialer: func(ctx context.Context, signer sessionproxy.Signer) (sessionproxy.Dialer, error) {
+			if err := os.Rename(replacement, entry); err != nil {
+				return nil, err
+			}
+			return dialer.build(ctx, signer)
+		},
+	}), &pidGuard{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := managers[0]
+	t.Cleanup(m.stopActive)
+	got := m.start(t.Context(), shimwire.LauncherStart{
+		ID: "start-1", Generation: 1, Argv: []string{"/bin/sleep", "30"}, AgentExecutable: entry,
+	}, startMark{})
+	if !got.OK {
+		t.Fatalf("the generation did not start: %+v", got)
+	}
+	if changed, err := os.Readlink(entry); err != nil || changed != "/bin/false" {
+		t.Fatalf("the proxy setup did not replace the fixture entry: %q, %v", changed, err)
+	}
+	m.mu.Lock()
+	selected := m.child.agent
+	m.mu.Unlock()
+	if selected != original {
+		t.Fatalf("the generation selected %q after proxy setup, want the original %q", selected, original)
+	}
 }
 
 func (d *sessionDialer) dials() int {

@@ -1,6 +1,7 @@
 import { dlopen, FFIType, type Library } from "bun:ffi";
 import { realpathSync } from "node:fs";
 import * as path from "node:path";
+import { LAUNCHED_AGENT, LAUNCH_REPORT_FD, matchesLaunchedAgent } from "./launched-agent";
 
 export const NOT_DUMPABLE_PARENT = "LEGION_NOT_DUMPABLE_PARENT";
 
@@ -130,17 +131,19 @@ const self = realpathSync(import.meta.path);
 const parent = parentPid(process.env[NOT_DUMPABLE_PARENT]);
 const libc = openLibc();
 try {
-  if (parent === process.ppid) {
+  if (matchesLaunchedAgent(process.env[LAUNCHED_AGENT]) || parent === process.ppid) {
     libc.symbols.prctl(PR_SET_DUMPABLE, 0, 0, 0, 0);
     const dumpable = libc.symbols.prctl(PR_GET_DUMPABLE, 0, 0, 0, 0);
     if (dumpable !== 0) {
       throw new Error(
-        `not-dumpable preload: prctl(PR_GET_DUMPABLE) read ${dumpable} after prctl(PR_SET_DUMPABLE, 0) in process ${process.pid}, whose parent ${parent} is the agent's shim, so the launcher would refuse its session connection`
+        `not-dumpable preload: prctl(PR_GET_DUMPABLE) read ${dumpable} after prctl(PR_SET_DUMPABLE, 0) in agent process ${process.pid}, so the launcher would refuse its session connection`
       );
     }
   }
 
   if (parent !== undefined) setBoth(NOT_DUMPABLE_PARENT, undefined);
+  setBoth(LAUNCHED_AGENT, undefined);
+  setBoth(LAUNCH_REPORT_FD, undefined);
   const kept = withoutThisPreload(process.env.BUN_OPTIONS);
   if (kept !== undefined) setBoth("BUN_OPTIONS", kept === "" ? undefined : kept);
 } finally {
