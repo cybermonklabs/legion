@@ -626,7 +626,7 @@ func (c *HTTPClient) TaskLaunchText(ctx context.Context, launch claim.TaskLaunch
 	headers.Set("X-Dispatch-Task-Team", proof.TeamRun)
 	headers.Set("X-Dispatch-Task-Binding", proof.BindingID)
 	path := workflowLaunchPath(launch.Issue, launch.Attempt, launch.Launch) + "?task=" + url.QueryEscape(launch.Task)
-	payload, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
+	payload, _, err := c.callWithHeaders(ctx, c.httpClient, http.MethodGet, path, "", nil, true, headers)
 	if err != nil {
 		return TaskLaunchWord{}, err
 	}
