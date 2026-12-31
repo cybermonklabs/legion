@@ -1,4 +1,4 @@
-//go:build odatrace
+//go:build odatrace && testhooks
 
 package legion
 

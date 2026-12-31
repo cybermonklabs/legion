@@ -1958,12 +1958,41 @@ func (w *TaskWorkflow) deriveHeldTaskSlot(slot *TaskSlot, held *TaskAttempt) {
 
 // currentChangeUnfinished reports whether a task of the current change is unfinished (R22: the next
 // change does not start while any current task is unfinished, including a waiting task). The next
-// change is the tasks that fix a defect recorded after delivery; every other selected task is current.
+// change is the tasks that fix a defect recorded after delivery, and the tasks that attest or need an
+// unfinished one of them, since those finish only after the fix; every other selected task is current.
 // Closing a held task starts its release. The task still holds the next change until it has a result.
 func (w *TaskWorkflow) currentChangeUnfinished() bool {
+	next, open := make(map[string]bool), make(map[string]bool)
 	for i := range w.Tasks {
 		slot := &w.Tasks[i]
-		if slot.Cancelled || slot.ClosedAt != nil && slot.Attempt == "" || w.FixesDefect(slot) != "" {
+		if w.FixesDefect(slot) == "" {
+			continue
+		}
+		next[slot.Key] = true
+		if a := w.TaskResultAttempt(slot); !slot.Cancelled && (slot.ClosedAt == nil || slot.Attempt != "") && (a == nil || !a.PassStands && !a.Delivered) {
+			open[slot.Key] = true
+		}
+	}
+	for grew := len(open) > 0 && w.Plan != nil; grew; {
+		grew = false
+		for _, task := range w.Plan.Tasks {
+			if open[task.TaskKey()] {
+				continue
+			}
+			if slices.ContainsFunc(append(slices.Clone(task.Attests), taskNeeds(task)...), func(id string) bool {
+				input := w.PlanTask(id)
+				return input != nil && open[input.TaskKey()]
+			}) || slices.ContainsFunc(task.QualifiedNeeds, func(need report.TaskNeed) bool {
+				input := w.Plan.TaskByKey(need.TaskKey)
+				return strings.EqualFold(need.Issue, w.Issue) && input != nil && open[input.TaskKey()]
+			}) {
+				next[task.TaskKey()], open[task.TaskKey()], grew = true, true, true
+			}
+		}
+	}
+	for i := range w.Tasks {
+		slot := &w.Tasks[i]
+		if slot.Cancelled || slot.ClosedAt != nil && slot.Attempt == "" || next[slot.Key] {
 			continue
 		}
 		if _, generated := generatedTaskOf(slot.Key); generated {
