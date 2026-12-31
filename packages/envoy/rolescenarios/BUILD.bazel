@@ -4,6 +4,7 @@ _PARTS = {
     "rolescenarios_loss_test": ["TestEachRoleStoreIsLostAlone"],
     "rolescenarios_older_test": ["TestAnOlderLeaseIsNotBelieved"],
     "rolescenarios_order_test": [
+        "TestAClaimAndASendAtTheSameMoment",
         "TestARoleMailboxIsReadInOrder",
         "TestASilentHolderDelaysNobody",
     ],
