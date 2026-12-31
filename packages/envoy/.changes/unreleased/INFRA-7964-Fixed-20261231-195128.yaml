@@ -2,11 +2,18 @@ kind: Fixed
 body: |-
   The merge bot's staging step of a repository now holds the lease `merge-bot-staging:<repo>` for
   its whole length. Before, two Dispatch processes could step one repository's stagings at the same
-  time when a step took longer than the 2-minute staging claim. A process whose claim comes due while
-  another process's step runs now skips its step.
-  When two steps both write a build result for one staging push, the push's cause is now the cause
-  that the writer of its first result recorded. Before, the cause of the second result could be
-  bound to the first result. Each build result row now carries the token of the step that wrote it.
+  time when a step took longer than the 2-minute staging claim. A process now takes the lease before
+  the claim, and skips its step while another process holds the lease. While a step runs, it keeps
+  the claim from coming due, so a process of an earlier release waits for the step too.
+  The writes of a staging step are fenced by the lease's generation. If the lease's connection dies
+  and another process takes the lease, each later write of the first step is refused and that step
+  stops. If no process takes the lease, the step finds within an eighth of the claim interval that
+  no session holds it, and stops.
+  The build tester now records one result for each run. A step that reads a result after another
+  step recorded one acts on the recorded result, and the cause of a failed result is the first cause
+  recorded after the run's first result. Before, the cause of a second result could be bound to the
+  first result. A process of an earlier release can still write a second result; this release acts
+  on the first.
   The lease takes one more connection of the lease pool: `store.LeasePoolSize` is 51, a process with
   `worker` and without `api` opens up to 142 connections at the default pool sizes, one with both
   opens up to 143 (`store.ConnectionsPerProcess`), and `gcp:Dispatch`'s `dispatchConnectionsPerPod`

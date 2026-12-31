@@ -672,10 +672,31 @@ read listing on its ref after that grace takes the same path, retaining its sele
 An unreadable listing is not evidence that the run disappeared. Production staging claims
 are paced at **2 minutes**; the same-SHA recovery is designed to occur within the 15-minute bound.
 Each staging step of a repository also holds the lease `merge-bot-staging:<repo>` on a connection
-of the lease pool for its whole length. A step can outlast the claim, and a process whose claim
-comes due while another process's step for that repository still runs skips its step; its next
-due claim tries again. So the steps of two processes never run beside each other for one
-repository.
+of the lease pool for its whole length. The step takes the lease before the claim, so a process
+whose step skips because another process holds the lease leaves the claim due, and its next step
+tries again. At each eighth of the claim interval, the running step checks that a session holds
+the lease and keeps the claim from coming due before the step ends. When the step ends, it moves
+the claim back to the time it took it. A process from a release before the staging lease steps
+under the claim alone, so it waits for the step too.
+
+The writes of a staging step are fenced: each write commits only while the lease's generation is
+the one that the step took. A landing inside the step also takes the merge window's lease, and its
+writes need both generations. If the connection that holds the lease dies, PostgreSQL frees the
+lease while the step still runs, and another process can take the lease and step the repository.
+Each fenced write of the first step is then refused, and the first step stops. If no process takes
+the lease, the first step finds that no session holds it, and stops within about an eighth of the
+claim interval. The step checks its fence just before it pushes a staging ref, and records the
+fenced intent of a build Job just before it creates the Job. A push or a Job create that the step
+already sent is not undone: the next step treats it as the work of a process that stopped after it
+sent it. A landing records each answer that GitHub gives it without a fence, because only that
+landing has the answer.
+
+The build tester records one result for each run. If two steps read a result of the same run, the
+result that is recorded first stands, and the other step acts on that result. The cause of a failed
+result is the first cause recorded after the run's first result. A process from a release before
+the staging lease does not take the lease and does not record results once: its step can still run
+beside a step of this release, and it can write a second result for a run. Steps of this release
+act on the first result and its cause.
 
 The loop tries a normal transition before testing a stall deadline, so an available result is
 not discarded merely because its deadline passed. [stagingStallReason](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/mergebot/staging_errors.go)
