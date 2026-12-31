@@ -451,7 +451,7 @@ func (w *orderWorld) pass(t *testing.T) {
 		update events set next_attempt_at = now() where published_at is null and next_attempt_at is not null`)
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	_, owes := w.open(t)
+	_, _, owes := w.open(t)
 	w.mu.Lock()
 	w.stop, w.owes = cancel, owes
 	deps := w.atWay[w.service]
@@ -549,15 +549,17 @@ func (w *orderWorld) begin(t *testing.T, o order) {
 	w.mu.Unlock()
 }
 
-// open is whether an attempt of the post is still to end, or its event still owes a copy.
-func (w *orderWorld) open(t *testing.T) (post, event bool) {
+// open is whether an attempt of the post is still to end, whether its last one is, and whether its event still
+// owes a copy. A first attempt whose place a Retry has ends once that event's copies are out.
+func (w *orderWorld) open(t *testing.T) (post, last, event bool) {
 	t.Helper()
 	if err := w.database.Pool.QueryRow(t.Context(), `
 		select exists (select 1 from delivery_intents where post_id = $1 and state = 'pending'),
-		       exists (select 1 from events where id = $2 and published_at is null)`, w.post, w.event).Scan(&post, &event); err != nil {
+		       (select state = 'pending' from delivery_intents where post_id = $1 order by attempt desc limit 1),
+		       exists (select 1 from events where id = $2 and published_at is null)`, w.post, w.event).Scan(&post, &last, &event); err != nil {
 		t.Fatalf("%s: read what is still owed: %v", w.order, err)
 	}
-	return post, event
+	return post, last, event
 }
 
 // age has the post's time run out.
@@ -617,11 +619,11 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 	}
 
 	for pass := range 12 {
-		post, event := w.open(t)
+		post, last, event := w.open(t)
 		if !post && !event {
 			break
 		}
-		if !post {
+		if !last {
 			w.mu.Lock()
 			w.held = false
 			w.mu.Unlock()
@@ -640,7 +642,7 @@ func (w *orderWorld) run(t *testing.T, o order) []string {
 
 func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 	t.Helper()
-	if post, event := w.open(t); post || event {
+	if post, _, event := w.open(t); post || event {
 		return []string{fmt.Sprintf("it never ends: an attempt is pending %t, the event is owed %t", post, event)}
 	}
 	table := w.order.kind() + "_deliveries"
@@ -667,7 +669,7 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 	if w.gone {
 		w.take(w.route, w.c)
 	}
-	somebody := false
+	got := map[string]bool{}
 	for _, session := range []string{w.a, w.f, w.c} {
 		posts, copies, own := map[string]int{}, 0, false
 		for _, one := range w.shown[session] {
@@ -695,10 +697,10 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 				wrong = append(wrong, session[:1]+" is shown the post twice")
 			}
 		}
-		somebody = somebody || len(posts) > 0
+		got[session] = len(posts) > 0
 		for _, drop := range w.dropped[session] {
 			if drop[1].copy && !drop[0].copy {
-				somebody = true
+				got[session] = true
 				switch {
 				case !drop[1].afterLoss:
 					wrong = append(wrong, session[:1]+" loses the post to a copy, and no answer was lost before it")
@@ -711,6 +713,7 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 			}
 		}
 	}
+	somebody := got[w.a] || got[w.f] || got[w.c]
 	if w.stuck {
 		wrong = append(wrong, "a copy that waits for no answer did not go during the try")
 	}
@@ -729,6 +732,9 @@ func (w *orderWorld) judge(t *testing.T) (wrong []string) {
 	}
 	if !w.aged && !somebody && holder != "" && !w.lacks[holder] {
 		wrong = append(wrong, "nobody has the post, and "+holder[:1]+" holds the role")
+	}
+	if w.order.next == nextRetry && !w.aged && somebody && holder != "" && !w.lacks[holder] && !got[holder] {
+		wrong = append(wrong, holder[:1]+" holds the role, and the Retry did not bring it the post")
 	}
 	if !undelivered && !somebody && !w.lacks[w.holders[w.role]] {
 		wrong = append(wrong, "its attempt ended taken, and nobody has the post")
