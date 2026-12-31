@@ -20,8 +20,9 @@ var authorizedStopDoors = map[string]int{
 	"dispatchIssue: labelRemoved":                         1, // reached once per issue fact
 	"dispatchIssue: verificationPark":                     1, // reached once per issue fact
 	"dispatchIssue: managingParentPark":                   1, // reached once per issue fact; checks Dispatch's managing_parent role itself
-	"dispatchIssue: leaveHolding(fact.Status)":            1, // holds only where the status writer has the stop's authority
-	"labelRemoved: leaveHolding(labelRemovedLeave, true)": 1, // a person or the controller removed the label; checked first
+	"dispatchIssue: leaveHolding(fact.Status)":            1, // holds only where the status writer has the stop's authority, or the removed label of the same read already held the issue
+	"labelRemoved: leaveHolding(labelRemovedLeave, true)": 1, // a person or the controller removed the label, or task custody marked its stop; checked first
+	"labelRemoved: ApplyStop":                             1, // a root that waits for a slot keeps its place, stopped; after the same check
 	"leaveHolding: stopLeaving(status)":                   1, // the holding leave of an authorized writer
 	"stopLeaving: ApplyStop":                              1, // apply the stop before leaving its issue
 	"verificationPark: ApplyStop":                         1, // the controller's park keeps the issue's phase
