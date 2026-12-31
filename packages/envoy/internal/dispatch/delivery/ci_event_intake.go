@@ -719,6 +719,22 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 			return nil, err
 		}
 	}
+	if c.stream == cievidence.ReceiptsStream {
+		seqs := make([]int64, 0, len(raws))
+		for i, raw := range raws {
+			if results[i].Err == nil {
+				seqs = append(seqs, int64(raw.StreamSeq))
+			}
+		}
+		if len(seqs) > 0 {
+			if _, err := tx.Exec(ctx, `insert into ci_receipt_commits (stream_epoch, seq, verified)
+				select distinct $1::bigint, seq, true from unnest($2::bigint[]) as commits(seq)
+				on conflict (stream_epoch, seq) do update set verified = true where not ci_receipt_commits.verified`,
+				epoch, seqs); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}

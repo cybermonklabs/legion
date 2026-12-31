@@ -184,7 +184,7 @@ func TestWindowLegacyCIReadRetriesTimeouts(t *testing.T) {
 		t.Run(row.name, func(t *testing.T) {
 			attempts := 0
 			r, _ := newWindowTestReconcile(t, nil)
-			if err := cievents.SetServing(t.Context(), r.pool, 0, false); err != nil {
+			if err := cievents.SetServing(t.Context(), r.pool, nil, 0, false); err != nil {
 				t.Fatal(err)
 			}
 			r.WithLegacyCI(windowLegacyRead(func() (cirecord.State, bool, error) {
@@ -226,7 +226,7 @@ func TestALegacyCIObservationStaysWhereItsReasonsCannotBeCleared(t *testing.T) {
 	t.Parallel()
 	const heldReason = "checks@other-head"
 	r, _ := newWindowTestReconcile(t, nil)
-	if err := cievents.SetServing(t.Context(), r.pool, 0, false); err != nil {
+	if err := cievents.SetServing(t.Context(), r.pool, nil, 0, false); err != nil {
 		t.Fatal(err)
 	}
 	known := false

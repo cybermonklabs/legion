@@ -134,7 +134,7 @@ func TestARecordThatIsGoneReadsAsMissingAndOneUnderAnotherSpellingIsFound(t *tes
 			}
 
 			other := head{"Example-Org", h.repo, h.number, h.sha}
-			if err := writer.recordOtherSpellings(ctx, State{Owner: other.owner, Repo: other.repo, Number: other.number, SHA: other.sha}.head(), nil); err != nil {
+			if err := writer.recordOtherSpellings(ctx, State{Owner: other.owner, Repo: other.repo, Number: other.number, SHA: other.sha}.head(), HeadListing{}); err != nil {
 				t.Fatalf("recordOtherSpellings of %s beside the marker of %s: %v", other.key(), h.key(), err)
 			}
 			if err := record(store, other.check("lint", 903, "completed", "success", "2026-12-01T09:01:00Z")); err != nil {

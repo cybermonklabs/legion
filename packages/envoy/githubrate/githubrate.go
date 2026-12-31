@@ -74,6 +74,26 @@ func WithApp(ctx context.Context, app string) context.Context {
 	return context.WithValue(ctx, appKey{}, AppKey(app))
 }
 
+type windowSampleKey struct{}
+
+// WindowSample is what the Counter took into an installation's rate window from the answer to one
+// request (WithWindowSample): the installation, the window's resource and the answer's used count.
+// Taken is false where the Counter took nothing, as for an answer with no used count, a resource
+// it keeps no window of, a reset at odds with the window's, or a credential it maps to no
+// installation.
+type WindowSample struct {
+	Installation, Resource string
+	Used                   int
+	Taken                  bool
+}
+
+// WithWindowSample asks the Counter to record in the sample it returns what it takes into an
+// installation's rate window from the answer to the request ctx carries.
+func WithWindowSample(ctx context.Context) (context.Context, *WindowSample) {
+	sample := &WindowSample{}
+	return context.WithValue(ctx, windowSampleKey{}, sample), sample
+}
+
 type Call struct {
 	Installation, Resource, Caller, Method, StatusClass string
 	Status                                              int
@@ -100,6 +120,9 @@ type Counter struct {
 	quota            atomic.Pointer[QuotaObserver]
 	receipts         *ReceiptStream
 	untagged         untaggedPaths
+	live             map[window][]observation
+	charges          map[window]map[*Ticket]struct{}
+	settled          func()
 }
 
 type registration struct {
@@ -422,11 +445,21 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	c.mu.Lock()
 	now := c.now()
 	held, registered := c.tokens[digest.sum]
+	var key window
+	rose := false
 	switch {
 	case digest.present && registered && held.installationAt(now):
 		call.Installation = held.installation
+		key = window{installation: held.installation, counter: call.Resource}
 		if paid && headers != nil && (call.Resource == Core || call.Resource == GraphQL) {
-			call.Points = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)
+			before, had := c.liveAtLocked(key, answer.Reset, now)
+			var taken bool
+			call.Points, taken = c.countWindow(held.installation, call.Resource, call.Caller, answer, now)
+			if sample, ok := ctx.Value(windowSampleKey{}).(*WindowSample); ok && taken {
+				*sample = WindowSample{Installation: held.installation, Resource: call.Resource, Used: answer.Used, Taken: true}
+			}
+			after, has := c.liveAtLocked(key, answer.Reset, now)
+			rose = has && (!had || after > before)
 		}
 	case app != "":
 		call.Installation = app
@@ -436,6 +469,9 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 		if paid && headers != nil {
 			c.appJWT[call.Caller]++
 		}
+	}
+	if ticket := repairTicketOf(ctx); ticket != nil {
+		c.settleLocked(ticket, key, rose, now)
 	}
 	c.mu.Unlock()
 	var source QuotaSource
@@ -463,14 +499,15 @@ func (c *Counter) count(request *http.Request, response *http.Response, took tim
 	}
 }
 
-func (c *Counter) countWindow(installation, resource, kind string, answer Bucket, now time.Time) int {
+func (c *Counter) countWindow(installation, resource, kind string, answer Bucket, now time.Time) (points int, taken bool) {
 	counts, accepted := c.observe(installation, resource, answer, now)
 	if !accepted || counts == nil {
-		return 0
+		return 0, false
 	}
+	taken = answer.Used > 0
 	counts.byKind[kind]++
 	if resource != GraphQL || answer.Used <= counts.ownUsed {
-		return 0
+		return 0, taken
 	}
 	rise := answer.Used - counts.ownUsed
 	measured := counts.ownUsed > 0
@@ -480,13 +517,13 @@ func (c *Counter) countWindow(installation, resource, kind string, answer Bucket
 			counts.bound = map[string]int{}
 		}
 		counts.bound[kind] += rise
-		return 0
+		return 0, taken
 	}
 	if counts.points == nil {
 		counts.points = map[string]int{}
 	}
 	counts.points[kind] += rise
-	return rise
+	return rise, taken
 }
 
 func statusClass(status int) string {
@@ -511,6 +548,7 @@ func (c *Counter) observe(installation, resource string, bucket Bucket, now time
 		}
 		return nil, true
 	}
+	c.seeLocked(key, bucket, now)
 	if counts != nil && !counts.reset.IsZero() {
 		if now.Before(counts.reset) {
 			if !bucket.Reset.IsZero() && (bucket.Reset.Sub(counts.first) > resetDrift || counts.first.Sub(bucket.Reset) > resetDrift) {
@@ -600,6 +638,19 @@ func (c *Counter) Observe(installation, resource string, bucket Bucket) (Bucket,
 			resource, bucket.Reset.UTC().Format(time.RFC3339), counts.reset.UTC().Format(time.RFC3339))
 	}
 	return held, nil
+}
+
+// ObserveReading takes a GET /rate_limit reading of installation's counter of resource, as Observe
+// does, except that the reading's count enters the Counter's live observations even at 0 used: a
+// reading names its counter's count, where an ordinary answer of 0 used may not (observe).
+func (c *Counter) ObserveReading(installation, resource string, bucket Bucket) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	c.observe(installation, resource, bucket, now)
+	if bucket.Used == 0 {
+		c.seeLocked(window{installation: installation, counter: resource}, bucket, now)
+	}
 }
 
 func WriteConflict(log *slog.Logger, reading *Reading, resource string, answer *Bucket, conflict error) {
@@ -733,6 +784,38 @@ func GraphQLBucket(body []byte) (Bucket, error) {
 		return Bucket{}, fmt.Errorf("GitHub's rate_limit answer holds no resources.graphql counter")
 	}
 	return Bucket{Used: *counter.Used, Limit: counter.Limit, Reset: time.Unix(counter.Reset, 0).UTC()}, nil
+}
+
+// RateLimitBuckets is the REST core and GraphQL counters of a GET /rate_limit answer, each with the
+// reset GitHub named. An answer that lacks either counter, or names one with no limit, no used
+// count or no reset, is an error.
+func RateLimitBuckets(body []byte) (core, graphql Bucket, err error) {
+	type counter struct {
+		Limit int   `json:"limit"`
+		Used  *int  `json:"used"`
+		Reset int64 `json:"reset"`
+	}
+	var answer struct {
+		Resources struct {
+			Core    *counter `json:"core"`
+			GraphQL *counter `json:"graphql"`
+		} `json:"resources"`
+	}
+	if err := json.Unmarshal(body, &answer); err != nil {
+		return Bucket{}, Bucket{}, fmt.Errorf("GitHub's rate_limit answer is not JSON: %w", err)
+	}
+	buckets := [2]Bucket{}
+	for i, named := range []struct {
+		name string
+		held *counter
+	}{{"resources.core", answer.Resources.Core}, {"resources.graphql", answer.Resources.GraphQL}} {
+		c := named.held
+		if c == nil || c.Limit <= 0 || c.Used == nil || *c.Used < 0 || c.Reset <= 0 {
+			return Bucket{}, Bucket{}, fmt.Errorf("GitHub's rate_limit answer holds no %s counter", named.name)
+		}
+		buckets[i] = Bucket{Used: *c.Used, Limit: c.Limit, Reset: time.Unix(c.Reset, 0).UTC()}
+	}
+	return buckets[0], buckets[1], nil
 }
 
 type Reading struct {

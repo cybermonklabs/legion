@@ -24,7 +24,9 @@ const (
 	laneStartCoverEffect = "ci_lane_start_cover"
 )
 
-const laneControlLock = `select pg_advisory_xact_lock(hashtext('ci_lane_controls'))`
+const laneControlKey = `hashtext('ci_lane_controls')`
+const laneControlLock = `select pg_advisory_xact_lock(` + laneControlKey + `)`
+const tryLaneControlLock = `select pg_try_advisory_xact_lock(` + laneControlKey + `)`
 
 func lockLaneControls(ctx context.Context, tx pgx.Tx) error {
 	return store.ExecLockWait(ctx, tx, laneControlLock)
@@ -97,9 +99,13 @@ func applyLaneControl(ctx context.Context, tx pgx.Tx, msg Message) (Applied, err
 	if err != nil {
 		return Applied{}, fmt.Errorf("%w: %w", ErrPoison, err)
 	}
-	if _, err := tx.Exec(ctx, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-		values ($1, $2, $3, $4, clock_timestamp(), $5, $6, $7, $8)`,
-		c.Generation, c.Op, c.ID, digest, msg.StreamEpoch, int64(msg.StreamSeq), msg.ID, canonical); err != nil {
+	var published *time.Time
+	if !msg.PublishedAt.IsZero() {
+		published = &msg.PublishedAt
+	}
+	if _, err := tx.Exec(ctx, `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, published_at)
+		values ($1, $2, $3, $4, clock_timestamp(), $5, $6, $7, $8, $9)`,
+		c.Generation, c.Op, c.ID, digest, msg.StreamEpoch, int64(msg.StreamSeq), msg.ID, canonical, published); err != nil {
 		return Applied{}, err
 	}
 	if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, ServingChannel); err != nil {

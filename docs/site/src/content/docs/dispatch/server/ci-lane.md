@@ -190,8 +190,9 @@ When the copies are to carry every delivery again:
    A head with facts from before the activation whose status list passes 10 pages is cut on every run, so the lane cannot serve while a run lists it: until its pull request closes, or, for the last head of a merged one, 30 days after the merge.
    A lost earlier attempt of a run, or a receipt that the repair could not read, also keeps its head not whole on every run.
 
-5. Verify every Dispatch replica runs the release that supports `ci-lane serve`.
-   Verify every webhook receiver runs the listener's suite-completeness guard, `listener-ci-repairs` is bound and has folded applicable backfill answers, and every serving listener has `ENVOY_CI_VERIFY` off.
+5. Verify every Dispatch replica runs the release that records CI settlements by delivery and can prove receipt coverage.
+   Verify every webhook receiver stores the lane message and its receipt before writing the CI record, including when the record write is refused.
+   Verify every receiver runs the listener's suite-completeness guard, `listener-ci-repairs` is bound and has folded applicable backfill answers, and every serving listener has `ENVOY_CI_VERIFY` off.
    Keep verification on until the guarded listener is deployed:
    the verify loop cannot answer after the switch, and an unguarded listener can announce an incomplete head.
 
@@ -200,6 +201,38 @@ When the copies are to carry every delivery again:
    This switches the results endpoints, check-state settling, merge decisions and, for a head that the record reads whole, the dashboard's GitHub proxy to the stored evidence, and stops both legacy CI polling loops without deploying a release.
    A new activation does not inherit the switch.
    Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies, then set `ENVOY_CI_VERIFY=on` again on every serving listener.
+
+   `serve` exits 2 and leaves the current mode in place for any refusal below.
+   It exits 1 if it cannot reach the database or NATS.
+
+   - Another operation holds the lane control lock or is updating the record of receipts stored after their copies.
+     Retry after the operation finishes.
+
+   - Generation `<N>` is not the latest activation, or it has no completed full backfill.
+     Read `ci-lane status` and run the full backfill for the latest activation.
+
+   - The activation was not published more than 5 minutes after the receipt-first migration, or its generation is at or below the one recorded at migration.
+     Suspend the lane, activate it again, and run the full backfill.
+
+   - A listener stored a receipt without `receipt_first` during the activation or within 5 minutes before it.
+     Roll that listener forward, then suspend the lane.
+     Wait more than 5 minutes after the last such listener stops before you activate and run a full backfill.
+
+   - The intake has no verified position for this stream, durable, and acknowledgement floor, or the ledger has yet to reach every receipt the stream holds.
+     Wait for the new intake to catch up, and check the [CI intake](/legion/dispatch/server/ci-intake/) metrics if it does not.
+
+   - `ENVOY_CI_RECEIPTS` retains no receipt.
+     `serve` reports `UNKNOWN` until a receipt is stored and applied.
+
+   - The intake parked a receipt during or after the current activation (`ci_event_parked`).
+     Resolve the parked receipt or start a new activation and run the full backfill again.
+
+   - `dispatch-ci-receipts` differs from the durable declared by the topology, or its acknowledgement floor passed a receipt the intake never committed.
+     Recreate the durable from the topology.
+     If the stream still retains a receipt that would be refused again, resolve the cause or wait for the receipt to expire before you recreate the durable.
+
+   - The ledger starts at or after the first receipt the stream retains.
+     Recreate the durable from the topology or wait until the stream's 72-hour retention advances past the start of the ledger.
 
 ## Before the first serve
 
@@ -216,7 +249,7 @@ The checks below on an applied copy, a repair and a whole head do not count a `m
 
    - the hub refuses no publish, each stream keeps at least 10% of its byte limit free at the end of the surge, each copy expires 12 hours after it was stored, and no server's storage reaches its limit;
 
-   - the ledger is not empty, each delivery in it has exactly one stored copy, one receipt and Dispatch's committed effect (its `ci_<kind>` row in `applied_deliveries` with no row for it in `ci_event_held`), and each copy, receipt and `ci_` applied record of the run belongs to a delivery in the ledger;
+   - the ledger is not empty, each delivery in it has exactly one stored copy, at least one receipt (the listener stores one for each attempt GitHub makes) and Dispatch's committed effect (its `ci_<kind>` row in `applied_deliveries` with no row for it in `ci_event_held`), and each copy, receipt and `ci_` applied record of the run belongs to a delivery in the ledger;
 
    - Dispatch applies each copy before the copy expires, and after the surge both readers catch up, with no message left undelivered or unacknowledged on either consumer, before any copy of the surge is 12 hours old;
 
@@ -269,15 +302,22 @@ The checks below on an applied copy, a repair and a whole head do not count a `m
 
    - window: no window inside the receipts' 72 hours is reported incomplete;
 
-   - read once: in both counts, each object with a delivery whose copy expired unapplied is read exactly once, even where Dispatch applied an older delivery of it, and an object with no such delivery is read not at all; the one exception is the crash of the third run below: an object whose repair read went out before Dispatch was killed and before the broker stored its answer is read exactly twice;
+   - read once: in both counts, each object with a delivery whose copy expired unapplied is read exactly once, even where Dispatch applied an older delivery of it, and an object with no such delivery is read once where the record proved it owed, and otherwise not at all; the one exception is the crash of the third run below: an object whose repair read went out before Dispatch was killed and before its answer was stored in `ci_repair_outbox` is read exactly twice.
+     The record proves an object owed as [CI repair](/legion/dispatch/server/ci-repair/) says, and the one listing of a suite that is short of its newest attempt's runs is such a read, as is that of a commit status from before the gap.
+     The repair answer's `need` tells the two apart: `11` for a missed object, `1` to `10` or `12` for one that the record proved owed;
 
    - restart: both counts hold after a restart of Dispatch and its next repair pass.
 
-   Where the gap's receipt coverage cannot be proved, each commit status stored before it keeps reading `status_before_lane_gap` until a full `ci-backfill` reads it or a later message of its context arrives, and an unanswered receipt keeps its window incomplete.
-   For a gap with proved receipt coverage, check that the release under proof lifts the hold by its own receipt rules.
+   Where the gap's receipt coverage cannot be proved, each commit status stored before it keeps reading `status_before_lane_gap` until something newer than the gap proves it, as below, and an unanswered receipt keeps its window incomplete.
+   Run a full `ci-backfill` for such a gap, and no `--statuses-only` run before it, since the hold can be the only sign of a lost check run.
+   Where it is proved, check that no commit status reads `status_before_lane_gap` for that gap, with nobody running a command.
    The backfill's reads count under `ci_backfill`, not `ci_repair`; take both counts before it runs.
 
-No backfill reads a merge group's head: one that `status_before_lane_gap` holds stays held until each of those statuses is delivered again, or until 30 days after its `merge_group` run was first stored.
+A commit status from before a recorded gap that no covered loss range holds reads `status_before_lane_gap` until something newer than the gap proves it: a newer status of its context that GitHub created after the gap, or, at the head of an open pull request, an answer of GitHub that holds a status of the context and whose read began after the gap.
+A failed answer, an answer without the context and an older status that arrives late prove nothing.
+The repair sends that read by itself ([CI repair](/legion/dispatch/server/ci-repair/)).
+
+No repair and no backfill reads a merge group's head for that: one that `status_before_lane_gap` holds stays held until a newer status of each of those contexts is delivered, or until 30 days after its `merge_group` run was first stored.
 
 Proof 2's run includes four controls, each a run that first checks its fault was set up, then must fail its named check, whatever other checks fail with it, and not on a setup error:
 a second read of a missed object must fail read once;
@@ -295,7 +335,7 @@ More runs of the release build under proof check what Dispatch does when it cann
 In the first, the receipts of known missed objects age out before Dispatch reads again: their window must read incomplete, and neither count may show a read of those objects.
 In the second, the outage is longer than the drain test's: 48 hours, starting with the reader 1 hour behind, so 37 hours of copies have expired and the oldest receipt has about 23 hours left when Dispatch resumes.
 Its setup check is that at least one receipt present when Dispatch resumes expires during the drain before Dispatch repairs its object; that receipt must make its window read incomplete and name that object, and no head that object belongs to may read whole.
-In the third, Dispatch is killed after a repair's GitHub read went out and before its answer reached the broker, and the run checks that the request was sent and no answer was stored.
+In the third, Dispatch is killed after a repair's GitHub read of a missed object went out and before its answer was stored in `ci_repair_outbox`, and the run checks that the request was sent and no answer was stored.
 The release under proof must claim the object before the read goes out, and must release a claim that has held the object for 30 minutes with no stored answer, so a crash never leaves an object unread for good.
 Until 30 minutes after the claim, Dispatch, restarted, does not read that object again, its receipt stays unanswered, and its window reads incomplete.
 The first repair pass after that reads the object once more, Dispatch applies the answer and settles the receipt, and the window reads whole.
@@ -312,11 +352,12 @@ The drain test runs the repair code itself, not a model of its budget, on a pinn
 Each installation's objects are stored evenly over those 13 hours, with their repeated receipts and each receipt's own storage time, so each object has its own deadline.
 It runs with the deployed repair limits, the pass interval and pass deadline production uses, the cost of scanning the receipts, and the other callers spending each installation's GitHub budget at the busiest hour's rate.
 It passes when each object's repair is applied before its own receipt expires.
-The run records, at each repair request, the installation's `used` in that request's window, as the newest GitHub answer's `X-RateLimit-Used` header names it, and the repair's own requests that no answer has counted yet.
+The run records, at each repair request, the installation's `used` in that request's window, which is the highest `X-RateLimit-Used` that any GitHub answer has named in that window so far, and the repair's own requests that no answer has counted yet.
+The newest answer does not serve, because GitHub keeps two counts for one limit and an answer can name the lower one.
 It fails if a repair request leaves while those two add up to 60% or more of the window's limit (9,000 of the REST core limit of 15,000), or if any window's total at its reset, every caller's requests in it, reaches 70% of its limit (10,500 of 15,000).
 Both bars are this proof's own: they hold whatever send guard the release's code sets.
 Apply both bars to the GraphQL window too, in points against its own limit, never mixed with REST requests.
-The repair reads a commit status with a GraphQL query, so the workload includes commit statuses, and a drain with no GraphQL repair read is unknown, not a pass.
+The repair reads a commit status's named context in one GraphQL request, so the workload includes commit statuses.
 Take each GraphQL repair query's cost from that query's own answer, so the release's commit-status query must ask for `rateLimit { cost }`: a release whose query does not ask for it leaves the cost unknown, and the drain is unknown.
 Do not take that cost from `envoy_dispatch_github_graphql_points_total`, which counts changes in the installation's observed total and can charge one caller's points to another.
 A control run whose repair sends a GraphQL query while the GraphQL window's `used` plus the repair's outstanding points is 60% or more of its limit must fail the 60% bar.

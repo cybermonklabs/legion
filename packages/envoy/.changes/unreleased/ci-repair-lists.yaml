@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Dispatch's recovery of lost CI events asks GitHub for the lost workflow runs, check suites, check runs
+  and jobs of a commit with GitHub's lists, not one by one, so one request answers up to 100 of them. An
+  object that a list leaves out is asked for alone.
+time: 2026-12-30T21:30:00Z
+custom:
+    Issue: ci-repair-lists

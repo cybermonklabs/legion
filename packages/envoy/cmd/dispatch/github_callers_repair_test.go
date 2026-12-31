@@ -12,7 +12,9 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -36,7 +38,8 @@ func (c *ciRepairCensus) drive(t *testing.T, natsClient *envoybustest.Client, da
 		t.Fatalf("create %s: %v", envoybustest.DispatchCIDurable, err)
 	}
 	seedCIRepairReceipts(t, natsClient, database.Pool, sha)
-	step, err := ciRepairStep(natsClient, database, app, apiBase, counted, nil, testnatsstream.NotificationsStream)
+	step, err := ciRepairStep(natsClient, database, app, apiBase, counted, nil, testnatsstream.NotificationsStream,
+		cievents.DefaultWaits, metrics.New())
 	if err != nil || step == nil {
 		t.Fatalf("build the CI repair step: %v, %v", step, err)
 	}
@@ -75,6 +78,7 @@ func seedCIRepairReceipts(t *testing.T, client *envoybustest.Client, pool *store
 		values ($1,1,5,$2,$3,$3,'ready')`, stream.Epoch, int64(stream.LastSeq), stream.Now); err != nil {
 		t.Fatal(err)
 	}
+	dueForAnyKind := stream.Now.Add(-30 * time.Minute)
 	for i, x := range []struct {
 		kind    string
 		id      int64
@@ -90,7 +94,7 @@ func seedCIRepairReceipts(t *testing.T, client *envoybustest.Client, pool *store
 		if _, err := pool.Exec(t.Context(), `insert into ci_receipt_debts
 			(repo,repository_id,head_sha,kind,object_id,context,attempt,delivery_guid,stream_epoch,raw_seq,received_at)
 			values ($1,1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, ciRepairCensusRepo, sha, x.kind, x.id,
-			x.name, x.attempt, fmt.Sprintf("repair-census-debt-%d", i), stream.Epoch, i+1, stream.Now); err != nil {
+			x.name, x.attempt, fmt.Sprintf("repair-census-debt-%d", i), stream.Epoch, i+1, dueForAnyKind); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -2231,10 +2231,13 @@ func (c *Client) PublishReportingDuplicateWithin(ctx context.Context, item contr
 	return ack.Duplicate, err
 }
 
+// StoredAck is a stream's acknowledgement of a publish. Bytes is what the message adds to a file
+// stream's size, its subject and headers included; PublishStoredAck and its kin set it.
 type StoredAck struct {
 	Sequence        uint64
 	Duplicate       bool
 	Resent          bool
+	Bytes           int
 	copiedFileBytes int
 }
 
@@ -2268,6 +2271,48 @@ func (c *Client) PublishStoredEachWithin(ctx context.Context, item contracts.Env
 	return ack.Sequence, nil
 }
 
+// PublishStoredOnceWithin stores item on stream with no Nats-Msg-Id, so the stream remembers no id
+// for it and deduplicates nothing. It sends the publish once, since a resend could store it twice.
+func (c *Client) PublishStoredOnceWithin(ctx context.Context, item contracts.Envelope, stream string) (uint64, error) {
+	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), item.Topic) {
+		return 0, subjectNotDeployed(item.Topic)
+	}
+	msg, err := storedOnceMsg(item, stream)
+	if err != nil {
+		return 0, err
+	}
+	if err := ownTopicTooLarge(int64(len(msg.Data)), msg.Header, item.Topic, c.payloadLimit()); err != nil {
+		return 0, err
+	}
+	if err := checkSubject(item.Topic); err != nil {
+		return 0, err
+	}
+	ack, err := c.sendStoredWithin(ctx, msg)
+	if err != nil {
+		return 0, err
+	}
+	return ack.Sequence, nil
+}
+
+// StoredOnceFileBytes is the size of the record a file-backed stream keeps for item as
+// PublishStoredOnceWithin stores it on stream: the record's 22-byte header, four-byte NATS header
+// length and eight-byte checksum, the subject, the NATS header and the data.
+func StoredOnceFileBytes(item contracts.Envelope, stream string) (int, error) {
+	msg, err := storedOnceMsg(item, stream)
+	if err != nil {
+		return 0, err
+	}
+	return 34 + len(msg.Subject) + MessageBytes(msg), nil
+}
+
+func storedOnceMsg(item contracts.Envelope, stream string) (*nats.Msg, error) {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return nil, err
+	}
+	return &nats.Msg{Subject: item.Topic, Data: data, Header: nats.Header{nats.ExpectedStreamHdr: {stream}}}, nil
+}
+
 func (c *Client) publishStoredAck(ctx context.Context, subject string, item contracts.Envelope, msgID string, header nats.Header, originDropped func(contracts.Envelope)) (StoredAck, error) {
 	if c.undeployedOnFreshRead(ctx, c.AskDeployedSubjects(), subject) {
 		return StoredAck{}, subjectNotDeployed(subject)
@@ -2290,7 +2335,23 @@ func (c *Client) publishStoredEnvelope(ctx context.Context, subject string, item
 	if err := c.fitForward(msg, item, originDropped); err != nil {
 		return StoredAck{}, err
 	}
-	return c.sendStoredWithin(ctx, msg)
+	ack, err := c.sendStoredWithin(ctx, msg)
+	if err == nil {
+		ack.Bytes = storedBytes(msg)
+	}
+	return ack, err
+}
+
+func storedBytes(msg *nats.Msg) int { return 34 + len(msg.Subject) + MessageBytes(msg) }
+
+// StoredEnvelopeBytes is what item, stored on subject under msgID, adds to a file stream's size: the
+// Bytes of its StoredAck, for a caller that counts it before it is published.
+func StoredEnvelopeBytes(subject string, item contracts.Envelope, msgID string) (int, error) {
+	data, err := json.Marshal(item)
+	if err != nil {
+		return 0, err
+	}
+	return storedBytes(&nats.Msg{Subject: subject, Data: data, Header: withMsgID(nil, msgID)}), nil
 }
 
 func (c *Client) PublishStoredAs(ctx context.Context, subject string, item contracts.Envelope, msgID string) error {
@@ -2318,7 +2379,7 @@ func (c *Client) publishJetStream(ctx context.Context, subject string, item cont
 	}
 	ack, err := c.sendStoredWithin(ctx, msg)
 	if err == nil && header.Get(nats.ExpectedStreamHdr) == "ENVOY_CI_COPIES" {
-		ack.copiedFileBytes = 34 + len(msg.Subject) + MessageBytes(msg)
+		ack.copiedFileBytes = storedBytes(msg)
 	}
 	return ack, err
 }

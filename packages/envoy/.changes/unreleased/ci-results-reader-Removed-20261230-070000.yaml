@@ -1,0 +1,17 @@
+kind: Removed
+body: |-
+  Dispatch reads no CI-results run from GitHub any more, neither at the run's `workflow_run` event
+  nor in the delivery reconcile's CI-results repair. So the lines that start `dispatch: CI-results
+  repair`, the caller kind `ci_results_repair` and the test setting
+  `DISPATCH_TEST_DELIVERY_RECONCILE_PASS_DEADLINE` are gone. A CI job's own report is the one way a
+  result is recorded, and the reads recorded before still answer at
+  `GET /api/v1/projects/{key}/results`.
+  The delivery reconcile still looks about once an hour for a project's default repository that the
+  GitHub App does not cover. Those lines now start `dispatch: delivery reconcile`, and the calls
+  count under the caller kind `app_coverage`.
+  The listener publishes no workflow event for a run of `.github/workflows/ci-results.yaml` or
+  `.github/workflows/ci-results-push.yaml` that names a pull request, unless it publishes one for
+  the same run of any other workflow.
+time: 2026-12-30T07:00:00Z
+custom:
+  Issue: ci-results-reader

@@ -16,6 +16,7 @@ go_library(
         "process.go",
         "quota.go",
         "refusal.go",
+        "repair.go",
         "untagged.go",
     ],
     importpath = "github.com/sjawhar/envoy/githubrate",
@@ -26,6 +27,7 @@ go_test(
     name = "githubrate_test",
     size = "small",
     srcs = [
+        "admit_test.go",
         "counting_test.go",
         "events_test.go",
         "githubrate_test.go",

@@ -26,6 +26,7 @@ type NotificationStreamState struct {
 	Epoch               int64
 	Now                 time.Time
 	MaxAge              time.Duration
+	Bytes, MaxBytes     int64
 	Replicas            int
 }
 
@@ -116,6 +117,7 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		Now     time.Time `json:"ts"`
 		Config  struct {
 			MaxAge   time.Duration `json:"max_age"`
+			MaxBytes int64         `json:"max_bytes"`
 			Replicas int           `json:"num_replicas"`
 		} `json:"config"`
 		State struct {
@@ -123,6 +125,7 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 			FirstTime time.Time `json:"first_ts"`
 			LastSeq   uint64    `json:"last_seq"`
 			LastTime  time.Time `json:"last_ts"`
+			Bytes     int64     `json:"bytes"`
 		} `json:"state"`
 		Error *jetstream.APIError `json:"error"`
 	}
@@ -140,6 +143,7 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		FirstSeq: response.State.FirstSeq, LastSeq: response.State.LastSeq,
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
 		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
+		Bytes: response.State.Bytes, MaxBytes: response.Config.MaxBytes,
 		Replicas: response.Config.Replicas,
 	}, nil
 }
@@ -212,4 +216,59 @@ func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []str
 		}
 	}
 	return published, found, nil
+}
+
+// CIDeliveriesRetained reports which of the deliveries (contracts.Envelope's SourceEventID) a message
+// under filter that stream retains at a sequence in (after, through] names, reading the stream's
+// messages under filter one at a time from the stream leader, at most max of them. complete is false
+// where the read stopped at max before it passed through or had found them all. A message whose data
+// is not an envelope names no delivery.
+func (c *Client) CIDeliveriesRetained(ctx context.Context, stream, filter string, after, through uint64, deliveries map[string]bool, max int) (found map[string]bool, complete bool, err error) {
+	found = map[string]bool{}
+	for seq, read := after, 0; seq < through; read++ {
+		if read == max {
+			return found, false, nil
+		}
+		request, err := json.Marshal(struct {
+			Seq     uint64 `json:"seq"`
+			NextFor string `json:"next_by_subj"`
+		}{Seq: seq + 1, NextFor: filter})
+		if err != nil {
+			return nil, false, err
+		}
+		reply, err := c.requestConfirmed(ctx, "$JS.API.STREAM.MSG.GET."+stream, request)
+		if err != nil {
+			return nil, false, fmt.Errorf("bus: read %s under %s above %d: %w", stream, filter, seq, err)
+		}
+		var response struct {
+			Message *struct {
+				Sequence uint64 `json:"seq"`
+				Data     []byte `json:"data"`
+			} `json:"message"`
+			Error *jetstream.APIError `json:"error"`
+		}
+		if err := json.Unmarshal(reply.Data, &response); err != nil {
+			return nil, false, fmt.Errorf("bus: decode %s under %s above %d: %w", stream, filter, seq, err)
+		}
+		switch {
+		case response.Error != nil && response.Error.ErrorCode == jetstream.JSErrCodeMessageNotFound:
+			return found, true, nil
+		case response.Error != nil:
+			return nil, false, fmt.Errorf("bus: read %s under %s above %d: %w", stream, filter, seq, response.Error)
+		case response.Message == nil || response.Message.Sequence <= seq:
+			return nil, false, fmt.Errorf("bus: %s under %s above %d answered no later message", stream, filter, seq)
+		case response.Message.Sequence > through:
+			return found, true, nil
+		}
+		var envelope struct {
+			SourceEventID string `json:"source_event_id"`
+		}
+		if json.Unmarshal(response.Message.Data, &envelope) == nil && deliveries[envelope.SourceEventID] {
+			if found[envelope.SourceEventID] = true; len(found) == len(deliveries) {
+				return found, true, nil
+			}
+		}
+		seq = response.Message.Sequence
+	}
+	return found, true, nil
 }

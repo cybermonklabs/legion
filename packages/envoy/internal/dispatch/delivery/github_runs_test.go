@@ -12,7 +12,6 @@ import (
 	"io/fs"
 	"net/http"
 	"os"
-	"slices"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -566,55 +565,30 @@ func TestListWorkflowRunJobsUpstream500IsWrapped(t *testing.T) {
 	}
 }
 
-func TestFetchWorkflowRunReadsThePathTheRepositoryAndTheReferencedWorkflows(t *testing.T) {
+func TestFetchWorkflowRunReadsThePathAndTheRepository(t *testing.T) {
 	t.Parallel()
-	const head, called = "480dd5d418bb723d963c83e62504b328cfb96d18", "dc2fbe47174859d64c1f2b3ee14c459bfdc503ed"
+	const head = "480dd5d418bb723d963c83e62504b328cfb96d18"
 	fake := newFakeGitHub(t)
-	fake.handle("GET /repos/acme/widgets/actions/runs/{run_id}", func(w http.ResponseWriter, r *http.Request) {
-		run := map[string]any{
-			"id": 46005406939, "run_attempt": 2, "path": ".github/workflows/ci-results-push.yaml", "event": "push",
+	fake.handle("GET /repos/acme/widgets/actions/runs/46005406939", func(w http.ResponseWriter, r *http.Request) {
+		mustEncode(t, w, map[string]any{
+			"id": 46005406939, "run_attempt": 2, "path": ".github/workflows/ci.yaml", "event": "push",
 			"status": "completed", "conclusion": "success", "head_branch": "feature", "head_sha": head,
 			"created_at": "2026-11-27T13:14:34Z", "updated_at": "2026-11-27T13:39:29Z",
 			"repository": map[string]any{"full_name": "acme/widgets"},
-			"referenced_workflows": []map[string]any{
-				{"path": "acme/widgets/.github/workflows/ci-results.yaml@refs/heads/main", "sha": called, "ref": "refs/heads/main"},
-				{"path": "acme/widgets/.github/workflows/lint.yaml@" + called, "sha": called},
-			},
-		}
-		if r.PathValue("run_id") == "8" {
-			run["id"], run["path"], run["event"], run["referenced_workflows"] = 8, ".github/workflows/ci-results.yaml", "schedule", []any{}
-		}
-		mustEncode(t, w, run)
+		})
 	})
-	client := fake.newTestClient()
 
-	run, err := FetchWorkflowRun(t.Context(), clock.Real(), client, "acme", "widgets", 46005406939)
+	run, err := FetchWorkflowRun(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", 46005406939)
 	if err != nil {
 		t.Fatalf("FetchWorkflowRun: %v", err)
 	}
-	if run.RunID != 46005406939 || run.RunAttempt == nil || *run.RunAttempt != 2 || run.Path != ".github/workflows/ci-results-push.yaml" ||
+	if run.RunID != 46005406939 || run.RunAttempt == nil || *run.RunAttempt != 2 || run.Path != ".github/workflows/ci.yaml" ||
 		run.Event == nil || *run.Event != "push" || run.Status != "completed" || run.Conclusion == nil || *run.Conclusion != "success" ||
 		run.HeadBranch == nil || *run.HeadBranch != "feature" || run.HeadSHA != head {
 		t.Fatalf("run = %+v, want GitHub's id, attempt, path, event, status, conclusion, branch and commit", run)
 	}
 	if run.Repository != "acme/widgets" {
 		t.Fatalf("repository = %q, want acme/widgets", run.Repository)
-	}
-	want := []ReferencedWorkflow{
-		{Path: "acme/widgets/.github/workflows/ci-results.yaml@refs/heads/main", Ref: "refs/heads/main", SHA: called},
-		{Path: "acme/widgets/.github/workflows/lint.yaml@" + called, SHA: called},
-	}
-	if !slices.Equal(run.ReferencedWorkflows, want) {
-		t.Fatalf("referenced workflows = %+v, want %+v", run.ReferencedWorkflows, want)
-	}
-
-	scheduled, err := FetchWorkflowRun(t.Context(), clock.Real(), client, "acme", "widgets", 8)
-	if err != nil {
-		t.Fatalf("FetchWorkflowRun: %v", err)
-	}
-	if scheduled.Path != ".github/workflows/ci-results.yaml" || scheduled.Event == nil || *scheduled.Event != "schedule" ||
-		scheduled.Repository != "acme/widgets" || len(scheduled.ReferencedWorkflows) != 0 {
-		t.Fatalf("scheduled run = %+v, want its path and event, its repository and no referenced workflow", scheduled)
 	}
 }
 
@@ -827,7 +801,7 @@ func runListingReads(t *testing.T) []runListingRead {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal(t *testing.T) {
+func TestRunListingsRefuseAListingShortOfItsTotal(t *testing.T) {
 	t.Parallel()
 	for _, read := range runListingReads(t) {
 		for _, short := range []struct {
@@ -865,7 +839,7 @@ func TestRunReadsOfACIResultsRunRefuseAListingShortOfItsTotal(t *testing.T) {
 }
 
 // If this test fails because it is brittle, delete it.
-func TestRunReadsOfACIResultsRunRefuseAListingWhoseTotalChanges(t *testing.T) {
+func TestRunListingsRefuseAListingWhoseTotalChanges(t *testing.T) {
 	t.Parallel()
 	for _, read := range runListingReads(t) {
 		held := len(read.full) + 1
@@ -903,7 +877,7 @@ func TestRunReadsOfACIResultsRunRefuseAListingWhoseTotalChanges(t *testing.T) {
 	}
 }
 
-func TestRunReadsOfACIResultsRunReadATotalOfZeroAsAnEmptyListing(t *testing.T) {
+func TestRunListingsReadATotalOfZeroAsAnEmptyListing(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
 	var pages atomic.Int64
@@ -968,6 +942,8 @@ func redirectTo(location string) http.HandlerFunc {
 	}
 }
 
+const reportLimit = 8 << 20
+
 func reportArtifact(zipped []byte) FetchedArtifact {
 	sum := sha256.Sum256(zipped)
 	return FetchedArtifact{ID: 9, Name: "spec-report--go-checks", SizeInBytes: int64(len(zipped)), Digest: "sha256:" + hex.EncodeToString(sum[:]), RunID: 7}
@@ -1007,7 +983,7 @@ func TestReadArtifactFileReadsTheReportWithoutHandingStorageTheToken(t *testing.
 	fake := newFakeGitHub(t)
 	asked := serveDownload(t, fake, redirectTo(location))
 
-	read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", reportArtifact(zipped), "report.jsonl", SpecReportLimit)
+	read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", reportArtifact(zipped), "report.jsonl", reportLimit)
 	if err != nil || string(read) != report {
 		t.Fatalf("ReadArtifactFile = %q, %v; want the report", read, err)
 	}
@@ -1034,7 +1010,7 @@ func TestReadArtifactFileRefusesBytesThatAreNotTheDigest(t *testing.T) {
 		asked := serveDownload(t, fake, redirectTo(artifactStorage(t, storing(zipped))))
 		artifact := reportArtifact(zipped)
 		artifact.Digest = row.digest
-		read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", artifact, "report.jsonl", SpecReportLimit)
+		read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", artifact, "report.jsonl", reportLimit)
 		if !errors.Is(err, ErrArtifactDigestMismatch) || read != nil || asked.Load() != row.asked {
 			t.Errorf("digest %q: ReadArtifactFile = %q, %v after %d downloads; want ErrArtifactDigestMismatch after %d", row.digest, read, err, asked.Load(), row.asked)
 		}
@@ -1113,7 +1089,7 @@ func TestReadArtifactFileRefusesAZipOfAnotherShape(t *testing.T) {
 	} {
 		fake := newFakeGitHub(t)
 		serveDownload(t, fake, redirectTo(artifactStorage(t, storing(row.zipped))))
-		read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", reportArtifact(row.zipped), "report.jsonl", SpecReportLimit)
+		read, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", reportArtifact(row.zipped), "report.jsonl", reportLimit)
 		if !errors.Is(err, ErrArtifactShape) || read != nil {
 			t.Errorf("%s: ReadArtifactFile = %q, %v; want ErrArtifactShape", row.name, read, err)
 		}
@@ -1148,7 +1124,7 @@ func TestReadArtifactFileTellsGoneAndRefusedApart(t *testing.T) {
 		asked := serveDownload(t, fake, row.github(t))
 		artifact := reportArtifact(zipped)
 		artifact.Expired = row.expired
-		_, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", artifact, "report.jsonl", SpecReportLimit)
+		_, err := ReadArtifactFile(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", artifact, "report.jsonl", reportLimit)
 		kinds := []error{ErrArtifactNotFound, ErrRunRefused, ErrArtifactTooLarge, ErrArtifactDigestMismatch, ErrArtifactShape}
 		if err == nil || strings.Contains(err.Error(), storageSignature) {
 			t.Errorf("%s: err = %v, want an error that names no storage location", row.name, err)

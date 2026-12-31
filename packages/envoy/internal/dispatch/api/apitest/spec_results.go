@@ -115,9 +115,9 @@ failing_example:
 `,
 }
 
-const SpecResultsWorkflowPath = ".github/workflows/ci-results.yaml"
+const SpecResultsWorkflowPath = ".github/workflows/spec-results.yaml"
 
-const SpecResultsWorkflow = `name: ci-results
+const SpecResultsWorkflow = `name: spec-results
 on: push
 jobs:
   go-checks:

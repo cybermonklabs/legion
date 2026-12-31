@@ -35,7 +35,7 @@ type readerRig struct {
 	sent   []readerRequest
 }
 
-func newReaderRig(t *testing.T, answer http.HandlerFunc) *readerRig {
+func newReaderRig(t *testing.T, answer http.HandlerFunc, options ...githubapp.Option) *readerRig {
 	t.Helper()
 	rig := &readerRig{}
 	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
@@ -51,7 +51,7 @@ func newReaderRig(t *testing.T, answer http.HandlerFunc) *readerRig {
 	}})
 	_, key := githubtest.Key(t)
 	client, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cievents", PEM: key}, base,
-		githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+		append([]githubapp.Option{githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}, options...)...)
 	if err != nil {
 		t.Fatalf("new GitHub client: %v", err)
 	}
@@ -134,9 +134,7 @@ func statusContextAnswer(context string) string {
 
 // A status read is one GraphQL query of the context's newest status at the head, with the owner,
 // name, commit and context as its variables, answered as one status answer: that status, its state
-// lower-cased, its createdAt and texts, and no creator (INFRA-7179's spec v29 dropped it); a
-// context GitHub names none of is no status. The answer body names no creator member. Mutant: the
-// creator member kept in the answer (fails).
+// lower-cased, its createdAt and texts, and no creator; a context GitHub names none of is no status.
 func TestTheStatusReadAsksForOneContextInOneGraphQLQuery(t *testing.T) {
 	object := lanerepair.Object{Kind: contracts.GithubStatusKind, Repo: testRepo, HeadSHA: readerSHA, Name: "ci/marked"}
 	for _, row := range []struct {

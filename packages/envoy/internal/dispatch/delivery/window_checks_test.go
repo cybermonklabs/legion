@@ -474,11 +474,111 @@ func TestEventWindowRefusesSuccessAfterRecordedPurgeGap(t *testing.T) {
 	w.requireDecision("delayed writer after gap", false, true)
 	w.project(w.view())
 	w.requireDecision("current projection of the gapped status", false, false)
+	w.repair(w.sha, 100, 101, w.at.Add(161*time.Second), w.at.Add(162*time.Second), 502)
+	w.project(w.view())
+	w.requireDecision("failed answer after the gap", false, false)
 	w.status(w.sha, 102, "success", w.at.Add(time.Minute))
 	w.project(w.view())
-	w.requireDecision("status stored after the gap", true, false)
+	w.requireDecision("status created before the gap and stored after it", false, false)
+	w.status(w.sha, 103, "success", w.at.Add(3*time.Minute))
+	w.project(w.view())
+	w.requireDecision("status created after the gap", true, false)
 	w.rejectProjection(stale)
 	w.requireDecision("delayed writer after replacement", true, false)
+}
+
+// A view made before a gap was recorded stays current (ci_window_evidence_current) only where each
+// status of its head is newer than the gap or, at an open head, was read after it, also where the
+// view knew an earlier gap. The gap's end is before each case's last message, as when the intake's
+// watch finds a gap late. A row with no proved time is one that the release before stored, with a
+// view of its own. Mutants: a status's last message of any kind proves it; a status with no proved
+// time counts as older than each gap (fails after an earlier gap); it is left out (fails at both).
+func TestEventWindowKeepsAStatusOlderThanARecordedGapHeld(t *testing.T) {
+	for _, earlierGap := range []bool{false, true} {
+		w := newEventWindowTest(t)
+		created, gapTo := w.at.Add(-time.Minute), w.at.Add(200*time.Second)
+		afterGap := gapTo.Add(10 * time.Second)
+		read := func(sha string, seq uint64, readAt time.Time, status int, statuses ...contracts.StatusListEntry) {
+			w.repair(sha, seq-1, seq, readAt, afterGap.Add(time.Second), status, statuses...)
+		}
+		same := windowStatusEntry("success", 5000, created)
+		newer := func(sha string, seq uint64) {
+			w.deliver(seq, afterGap, windowStatusBody(sha, "success", 6000, gapTo.Add(time.Second)))
+		}
+		cases := []struct {
+			name                      string
+			open, first, noTime, want bool
+			after                     func(sha string, seq uint64)
+		}{
+			{name: "a failed answer", open: true, after: func(sha string, seq uint64) { read(sha, seq, afterGap, 502) }},
+			{name: "an answer with no status of the context", open: true, after: func(sha string, seq uint64) { read(sha, seq, afterGap, 200) }},
+			{name: "an older status that arrives late", open: true, after: func(sha string, seq uint64) {
+				w.deliver(seq, afterGap, windowStatusBody(sha, "pending", 4000, created.Add(-time.Second)))
+			}},
+			{name: "an answer whose read began before the gap", open: true, after: func(sha string, seq uint64) {
+				read(sha, seq, gapTo.Add(-time.Second), 200, same)
+			}},
+			{name: "an answer with the same status and no id at a merge-group head", after: func(sha string, seq uint64) {
+				status := same
+				status.ID = nil
+				read(sha, seq, afterGap, 200, status)
+			}},
+			{name: "a status with no proved time", open: true, noTime: true, after: newer},
+			{name: "the first status, whose read began before the gap", open: true, first: true, after: func(sha string, seq uint64) {
+				read(sha, seq, gapTo.Add(-time.Second), 200, same)
+			}},
+			{name: "the first status, whose read began after the gap, at a merge-group head", first: true, want: true, after: func(sha string, seq uint64) {
+				read(sha, seq, afterGap, 200, same)
+			}},
+			{name: "an answer of a read begun after the gap", open: true, want: true, after: func(sha string, seq uint64) {
+				read(sha, seq, afterGap, 200, same)
+			}},
+			{name: "a newer status at a merge-group head", want: true, after: newer},
+		}
+		if earlierGap {
+			w.gap(1, created.Add(-time.Minute))
+		}
+		views := make([]cievents.WindowChecks, len(cases))
+		for i, c := range cases {
+			sha, seq := repairSHA(820+i), uint64(10*(i+1))
+			if c.open {
+				w.exec(`insert into pull_request_heads (repo, number, head_sha, state) values ('acme/widgets', $1, $2, 'open')`, 20+i, sha)
+			}
+			if !c.first {
+				w.deliver(seq, w.at.Add(time.Second), windowStatusBody(sha, "success", 5000, created))
+			}
+			c.after(sha, seq+1)
+			views[i] = w.viewOf(sha)
+			if !w.current(sha, views[i]) {
+				t.Fatalf("%s, earlier gap %t: before the gap is recorded the head's view is not current", c.name, earlierGap)
+			}
+			if c.noTime {
+				w.exec(`update ci_commit_statuses set newer_at = null, status_read_at = null where head_sha = $1`, sha)
+			}
+		}
+		w.gap(9, gapTo)
+		for i, c := range cases {
+			t.Run(fmt.Sprintf("%s, earlier gap %t", c.name, earlierGap), func(t *testing.T) {
+				if got := w.current(repairSHA(820+i), views[i]); got != c.want {
+					t.Errorf("once the gap is recorded, the view made before it is current %t, want %t", got, c.want)
+				}
+			})
+		}
+	}
+}
+
+// A view that holds a status with no proved time is current, also after a later gap: otherwise the
+// head's checks would stay unread until the status is proved. Mutant: such a status makes each view
+// of its head not current.
+func TestEventWindowTakesAViewThatHoldsAStatusWithNoProvedTime(t *testing.T) {
+	w := newEventWindowTest(t)
+	w.status(w.sha, 100, "success", w.at)
+	w.exec(`update ci_commit_statuses set newer_at = null, status_read_at = null`)
+	w.gap(101, w.at.Add(time.Second))
+	w.project(w.view())
+	w.requireDecision("a view that holds the status", false, false)
+	w.gap(102, w.at.Add(2*time.Second))
+	w.requireDecision("the same view after a later gap", false, false)
 }
 
 func TestEventWindowRefusesSuccessWhileAReceiptIsUncovered(t *testing.T) {
@@ -500,6 +600,65 @@ func TestEventWindowRefusesSuccessWhileAReceiptIsUncovered(t *testing.T) {
 	w.requireDecision("covered receipt before replacement projection", false, true)
 	w.project(w.view())
 	w.requireDecision("covered receipt with a current projection", true, false)
+}
+
+// A Dispatch of an earlier release reads a status's freshness from its last message, so during a
+// roll it can project a pass on a status GitHub created before a lane gap, with the same gap end
+// this release reads. This release marks its own views (lane_gap_rule), and the shared validator
+// refuses an unmarked view while the head holds a status known before the live gap end, at
+// projection and when the view is served. Churn: this release's views are never refused for it, so
+// a head costs one re-read for each earlier-release view of it, and an unmarked view of a head with
+// no such status stays current.
+// Mutants: no marker on this release's views (its own view is refused on every pass; the churn
+// count fails); no check of unmarked views (the earlier release's pass is served; fails).
+func TestEventWindowRefusesAnEarlierReleasesViewOfAStatusBeforeTheGap(t *testing.T) {
+	w := newEventWindowTest(t)
+	w.status(w.sha, 100, "success", w.at.Add(-time.Minute))
+	passed := w.view()
+	w.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, unmeasured)
+		values ($1, 101, 101, $2, $3, $3, false)`, w.epoch, w.at.Add(160*time.Second), w.at.Add(161*time.Second))
+	earlier := func(view cievents.WindowChecks) cievents.WindowChecks {
+		t.Helper()
+		evidence := map[string]any{}
+		if err := json.Unmarshal(w.view().Evidence, &evidence); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := evidence["lane_gap_rule"]; !ok {
+			t.Fatalf("this release's view carries no lane_gap_rule: %v", evidence)
+		}
+		delete(evidence, "lane_gap_rule")
+		encoded, err := json.Marshal(evidence)
+		if err != nil {
+			t.Fatal(err)
+		}
+		view.Evidence = encoded
+		return view
+	}
+	w.rejectProjection(earlier(passed))
+	w.requireDecision("an earlier release's pass at the live gap end", false, true)
+	refused := 0
+	for range 3 {
+		current := w.view()
+		if wrote, err := recordWindowObservation(w.ctx, w.pool, "acme/widgets", 7, w.sha, current, nil); err != nil {
+			t.Fatal(err)
+		} else if !wrote {
+			var stored bool
+			if err := w.pool.QueryRow(w.ctx, `select exists (select from pull_request_event_window_checks
+				where repo = 'acme/widgets' and number = 7 and head_sha = $1 and ci_window_evidence_current(repo, head_sha, settlement))`, w.sha).Scan(&stored); err != nil {
+				t.Fatal(err)
+			}
+			if !stored {
+				refused++
+			}
+		}
+	}
+	if refused != 0 {
+		t.Errorf("this release's own view of a head holding a status from before the gap was refused %d times in 3 passes, want 0", refused)
+	}
+	w.requireDecision("this release's view of the gapped status", false, false)
+	w.status(w.sha, 102, "success", w.at.Add(3*time.Minute))
+	w.project(earlier(w.view()))
+	w.requireDecision("an earlier release's view once every status is known after the gap", true, false)
 }
 
 const windowStatusName = "ci/required"
@@ -549,27 +708,47 @@ func windowStatusBody(sha, state string, id uint64, created time.Time) map[strin
 
 func (w *eventWindowTest) status(sha string, seq uint64, state string, created time.Time) {
 	w.t.Helper()
-	body := windowStatusBody(sha, state, uint64(w.epoch)*1000+seq, created)
+	w.deliver(seq, w.at.Add(time.Duration(w.epoch)*time.Minute+time.Duration(seq)*time.Second),
+		windowStatusBody(sha, state, uint64(w.epoch)*1000+seq, created))
+}
+
+func (w *eventWindowTest) gap(seq int64, to time.Time) {
+	w.t.Helper()
+	w.exec(`insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at)
+		values ($1, $2, $2, $3, $4, $4)`, w.epoch, seq, to.Add(-time.Second), to)
+}
+
+func (w *eventWindowTest) deliver(seq uint64, published time.Time, body map[string]any) {
+	w.t.Helper()
 	data, err := json.Marshal(body)
 	if err != nil {
 		w.t.Fatal(err)
 	}
 	e := contracts.GithubCIEnvelope(contracts.GithubEnvelopeInput{Event: contracts.GithubStatusKind,
 		Delivery: fmt.Sprintf("window-status-%d-%d", w.epoch, seq), Body: body}, data)
-	e.Topic = contracts.GithubCICopySubject("acme", "widgets", contracts.GithubStatusKind, state)
-	w.apply(e, seq, w.at.Add(time.Duration(w.epoch)*time.Minute+time.Duration(seq)*time.Second))
+	e.Topic = contracts.GithubCICopySubject("acme", "widgets", contracts.GithubStatusKind, body["state"].(string))
+	w.apply(e, seq, published)
 }
 
 func (w *eventWindowTest) answer(boundary, seq uint64, state string, created time.Time) {
 	w.t.Helper()
 	readAt := w.at.Add(time.Duration(seq) * time.Second)
-	body := contracts.StatusListEntry{ID: new(int64(2000 + seq)), Context: new(windowStatusName),
-		State: &state, CreatedAt: new(githubTime(created))}
-	e := contracts.GithubCIRepairEnvelope(contracts.RepairInput{Kind: contracts.GithubStatusKind,
-		Repo: "acme/widgets", ObjectName: windowStatusName, Need: "5", HeadSHA: w.sha,
-		Reason: contracts.RepairOverdue, Boundary: boundary, BoundaryEpoch: w.epoch, ReadAt: readAt,
-		Status: 200, Phase: contracts.RepairPhaseObject, Body: contracts.StatusListAnswerBody([]contracts.StatusListEntry{body})})
-	w.apply(e, seq, readAt.Add(time.Second))
+	w.repair(w.sha, boundary, seq, readAt, readAt.Add(time.Second), 200, windowStatusEntry(state, 2000+seq, created))
+}
+
+func windowStatusEntry(state string, id uint64, created time.Time) contracts.StatusListEntry {
+	return contracts.StatusListEntry{ID: new(int64(id)), Context: new(windowStatusName), State: &state, CreatedAt: new(githubTime(created))}
+}
+
+func (w *eventWindowTest) repair(sha string, boundary, seq uint64, readAt, published time.Time, status int, statuses ...contracts.StatusListEntry) {
+	w.t.Helper()
+	in := contracts.RepairInput{Kind: contracts.GithubStatusKind, Repo: "acme/widgets", ObjectName: windowStatusName, Need: "5",
+		HeadSHA: sha, Reason: contracts.RepairOverdue, Boundary: boundary, BoundaryEpoch: w.epoch, ReadAt: readAt, Status: status,
+		Phase: contracts.RepairPhaseObject}
+	if status == 200 {
+		in.Body = contracts.StatusListAnswerBody(statuses)
+	}
+	w.apply(contracts.GithubCIRepairEnvelope(in), seq, published)
 }
 
 func (w *eventWindowTest) receipt(sha string, rawSeq uint64) {
@@ -594,11 +773,25 @@ func (w *eventWindowTest) head() cievents.Head {
 
 func (w *eventWindowTest) view() cievents.WindowChecks {
 	w.t.Helper()
-	head, view, err := readWindowRecord(w.ctx, w.pool, cievents.StoreReader{Queryer: w.pool}, "acme/widgets", w.sha, "")
+	return w.viewOf(w.sha)
+}
+
+func (w *eventWindowTest) viewOf(sha string) cievents.WindowChecks {
+	w.t.Helper()
+	head, view, err := readWindowRecord(w.ctx, w.pool, cievents.StoreReader{Queryer: w.pool}, "acme/widgets", sha, "")
 	if err != nil || !head.Known {
 		w.t.Fatalf("read the canonical projection: known=%t err=%v", head.Known, err)
 	}
 	return view
+}
+
+func (w *eventWindowTest) current(sha string, view cievents.WindowChecks) bool {
+	w.t.Helper()
+	var current bool
+	if err := w.pool.QueryRow(w.ctx, `select ci_window_evidence_current('acme/widgets', $1, $2)`, sha, view).Scan(&current); err != nil {
+		w.t.Fatal(err)
+	}
+	return current
 }
 
 func (w *eventWindowTest) project(view cievents.WindowChecks) {

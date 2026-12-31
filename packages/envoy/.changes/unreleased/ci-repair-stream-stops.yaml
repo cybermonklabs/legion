@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  Dispatch's CI repair and backfill can no longer fill the stream that webhooks come in on. A backfill
+  stops at 55% of that stream's byte limit, the repair of lost objects at 60%, and the repair of what
+  the record proves owed at 65%; each says so in its log or output, and
+  `envoy_dispatch_ci_repair_stream_stop` shows which repair stop holds. What is not read stays owed.
+  An answer that the repair or the backfill publishes now holds only the members of GitHub's object
+  that Dispatch and the listener read. A lost range no longer ends while a read of one of its objects
+  has no answer.
+time: 2026-12-30T17:00:00Z
+custom:
+    Issue: ci-repair-stream-stops

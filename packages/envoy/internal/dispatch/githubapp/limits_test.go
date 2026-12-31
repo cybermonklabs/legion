@@ -1347,10 +1347,10 @@ func waitForRESTTurn(t *testing.T, reads ...func(context.Context) error) (turn f
 	granted := make(chan struct{})
 	turn = sync.OnceFunc(func() { close(granted) })
 	t.Cleanup(turn)
-	permitted := WithRESTRequestPermit(t.Context(), func(context.Context) error {
+	permitted := WithRESTRequestPermit(t.Context(), func(context.Context, RequestAttempt, func() error) (func(bool, githubrate.WindowSample), *githubrate.Ticket, error) {
 		waiting.Add(1)
 		<-granted
-		return nil
+		return func(bool, githubrate.WindowSample) {}, nil, nil
 	})
 	answered := make(chan error, len(reads))
 	for _, read := range reads {

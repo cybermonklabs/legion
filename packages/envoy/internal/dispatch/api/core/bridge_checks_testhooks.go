@@ -313,3 +313,5 @@ var SubjectStateForTest = SubjectState
 var ValidDeliveryForTest = ValidDelivery
 
 var ValidMessageUrgencyForTest = validMessageUrgency
+
+var VerifiedCIRecordForTest = verifiedCIRecord
