@@ -8,6 +8,12 @@ func createsImageLinks() bool { return false }
 
 func countBlockWork(int) {}
 
+type renderCounts struct{}
+
+func (*renderCounts) countCopied(int) {}
+
+func (*renderCounts) countRendered(int) {}
+
 func countReadBack(int) {}
 
 func countParseWork(int) {}

@@ -14,6 +14,7 @@ import (
 const RendererVersion = 14
 
 type renderer struct {
+	renderCounts
 	b                                  bytes.Buffer
 	inlineCodeFence                    string
 	inlineCodePadded                   bool
@@ -41,7 +42,6 @@ type renderer struct {
 	blockOffsets                       []BlockOffset
 	layout                             *Layout
 	rowLines                           map[*Node]string
-	copied                             int
 }
 
 type BlockOffset struct {
