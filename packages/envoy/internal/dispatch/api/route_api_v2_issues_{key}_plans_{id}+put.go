@@ -24,14 +24,16 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"A task's latest producing report can name a commit that is not yet delivered. To remove such a task, transfer its original " +
 			"slot with transfers: [{task, binding}]. Or cancel it with cancellations: [{task, reason}] and a verified archive of that " +
 			"commit in the reporting launch's repository. Without such a report, a cancellation can still record an optional verified " +
-			"archive while the task's current producing attempt has a confirmed launch and no report. Whenever that attempt has such a " +
+			"archive while the task's current producing attempt has no report and a confirmed launch bound to a worker session and a " +
+			"placement. Whenever that attempt has such a " +
 			"launch, the archive must also be in that launch's repository. " +
 			"Each transfer names a task removed by the edit and its new binding, which keeps the original execution definition. " +
 			"To select new text for an imported positional plan, write under the selected plan's id. Send the selected previous_version, " +
 			"a higher version and an empty tasks list, with the selected plan's artifact_id, generation and plan_group, and source owner. " +
-			"Task structure stays fixed. A text edit whose id, artifact_id, source, generation or plan_group differs from the selected " +
+			"Task structure stays fixed. A text edit whose previous_version is below 1 or not below its version is 400 PLAN_INPUT. " +
+			"Past that check, a text edit whose id, artifact_id, source, generation or plan_group differs from the selected " +
 			"plan's is 409 RUN_REPORT_CONFLICT. This is also true when the id is another issue's plan, which an ordinary write " +
-			"answers with 409 PLAN_OTHER_ISSUE. " +
+			"that Dispatch stores answers with 409 PLAN_OTHER_ISSUE. " +
 			"A text edit's answer also lists the plan's live attempts (attempts), which its plan.recorded event omits. " +
 			"Text edits check current plan custody on every delivery, including retries with an Idempotency-Key. " +
 			"Like a task-form write, a text edit needs an active Legion issue while the issue's own team holds its plan task. " +
@@ -61,12 +63,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"acts for no person, such as the shared token, can name the session of the issue's project's daemon; a " +
 			"credential that acts for a person, a sign-in, a personal agent token or a broker token that holds person, " +
 			"is 403 STEP_WRITER whatever session it names. A broker token that proves the session of the issue's " +
-			"project's daemon writes only while it holds legion-status. " + planEventText + " A cancellation sent again with " +
-			"changes under the same Idempotency-Key is 422 KEY_REUSED, before Dispatch reads the plan version's receipt. Answers 200 the plan " +
+			"project's daemon writes only while it holds legion-status. " + planEventText + " While its Idempotency-Key is still held, a cancellation sent again with " +
+			"changes under that key is 422 KEY_REUSED, before Dispatch reads the plan version's receipt. Once the key has expired, " +
+			"such a write that reaches the receipt is 400 PLAN_INPUT. Answers 200 the plan " +
 			"as it stands after the write, artifact_id " +
 			"and version null for a default plan. A value that plan validation finds outside its form, a need or an attester that names no task " +
 			"of the plan, an attester's place below 1 and an attester named twice among them, is 400 PLAN_INPUT naming the field, a " +
-			"step whose role a step record refuses naming the step and its role, and, in an ordinary write, an id whose plan is another " +
+			"step whose role a step record refuses naming the step and its role, and, in an ordinary write that Dispatch stores, an id whose plan is another " +
 			"issue's 409 PLAN_OTHER_ISSUE; 404 ISSUE_NOT_FOUND for an issue that does not exist, once its rule admits the writer. " +
 			"A body member of the wrong JSON type, such as a string in generation, is 400 INVALID_JSON. " +
 			"A task-form write with source default writes nothing if the issue's newest plan has source owner and the same or a later " +
