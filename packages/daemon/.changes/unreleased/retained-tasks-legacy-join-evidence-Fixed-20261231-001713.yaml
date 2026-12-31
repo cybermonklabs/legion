@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  An upgrade from a release before the task workflow import again refuses to import a task whose
+  legacy join the upgrade found ambiguous or contradictory, with `legacy_inputs_ambiguous` or
+  `legacy_inputs_contradictory`. The view `retained_tasks` was made before the column that holds
+  that evidence, so the import read none and refused with another reason, such as
+  `legacy_inputs_missing`, or sent the task to Dispatch, which answered `input_missing`. Migration
+  `20261231001713` makes the view again with every column of `plan_tasks`.
+time: 2026-12-31T00:17:13Z
+custom:
+    Issue: INFRA-9179
