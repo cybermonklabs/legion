@@ -473,6 +473,7 @@ go_library(
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/chips",
         "//packages/envoy/going/question",
+        "//packages/envoy/httpoutage",
         "//packages/envoy/internal/cipher/oauthwire",
         "//packages/envoy/internal/ciphertoken",
         "//packages/envoy/internal/cistore",

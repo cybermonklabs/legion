@@ -403,7 +403,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			}
 		}
 	}
-	reasons := make(map[int]string)
+	reasons, told := make(map[int]string), make(map[int]bool)
 	for _, landing := range landings {
 		if landing.Plan != plan.Number {
 			continue
@@ -412,12 +412,13 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			name(landing.Effect.Item)
 			continue
 		}
-		var told struct{ Message string }
-		if json.Unmarshal(landing.Answer.Body, &told) != nil || told.Message == "" {
-			told.Message = goingRowRefusedWords
+		var answer struct{ Message string }
+		told[landing.Row] = json.Unmarshal(landing.Answer.Body, &answer) == nil && answer.Message != ""
+		if !told[landing.Row] {
+			answer.Message = goingRowRefusedWords
 		}
-		reasons[landing.Row] = told.Message
-		for _, key := range goingWordsKey.FindAllString(told.Message, -1) {
+		reasons[landing.Row] = answer.Message
+		for _, key := range goingWordsKey.FindAllString(answer.Message, -1) {
 			name(key)
 		}
 	}
@@ -427,7 +428,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 	}
 	said := []GoingSaid{{Words: plan.Summary}}
 	for i := range plan.Rows {
-		if reason, refused := reasons[plan.Rows[i].Number]; refused && plan.Rows[i].State != "done" {
+		if reason, refused := reasons[plan.Rows[i].Number]; refused && (plan.Rows[i].State != "done" || told[plan.Rows[i].Number]) {
 			plan.Rows[i].Reason = reason
 			for _, key := range goingWordsKey.FindAllString(reason, -1) {
 				if _, visible := plan.Titles[key]; !visible {
