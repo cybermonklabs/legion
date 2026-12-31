@@ -133,7 +133,7 @@ func issuesTourSteps() []TourStep {
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				project, repo := tour.repository(t)
 				body := map[string]any{"project": project, "external": repo + "#7", "title": "An issue the tour imports"}
-				imported := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", body, "alice")
+				imported := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues", body, "alice")
 				if imported.Code != http.StatusCreated {
 					t.Fatalf("import %s#7: %d %s", repo, imported.Code, imported.Body.String())
 				}
@@ -398,7 +398,7 @@ func issuesTourSteps() []TourStep {
 		{
 			Method: http.MethodDelete, Pattern: "/issues/{key}/subscribers/{session_id}", Status: http.StatusAccepted,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				issue := tour.Issue(t)
+				issue := tour.stepIssue(t)
 				return TourRequest{Path: map[string]string{"key": issue.Key, "session_id": tour.SubscribeToIssue(t, issue.Key)}, As: alice}
 			},
 			Missing: issueMissing,
@@ -450,7 +450,7 @@ func (tour *RouteTour) ProjectOf(t *testing.T, issue apitest.TourIssue) string {
 
 func (tour *RouteTour) IssueIn(t *testing.T, project string) apitest.TourIssue {
 	t.Helper()
-	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	created := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": project, "title": "A second toured issue", "spec": "# Spec\n\nAnother passage the tour reads.", "force": true,
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -494,7 +494,7 @@ func (tour *RouteTour) legionState(t *testing.T, issue apitest.TourIssue) {
 
 func TourStatusChild(t *testing.T, tour *RouteTour, parent apitest.TourIssue) {
 	t.Helper()
-	response := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", map[string]any{
+	response := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v2/issues", map[string]any{
 		"project": tour.ProjectOf(t, parent), "parent": parent.Key, "title": "A descendant to move with its parent",
 	}, "alice")
 	if response.Code != http.StatusCreated {
@@ -505,9 +505,7 @@ func TourStatusChild(t *testing.T, tour *RouteTour, parent apitest.TourIssue) {
 
 func (tour *RouteTour) Claim(t *testing.T, issue apitest.TourIssue) {
 	t.Helper()
-	if claimed := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/claim", map[string]any{}, "alice"); claimed.Code != http.StatusOK {
-		t.Fatalf("claim %s: %d %s", issue.Key, claimed.Code, claimed.Body.String())
-	}
+	apitest.ClaimIssue(t, tour.Handler, issue.Key, map[string]any{}, "alice")
 }
 
 func (tour *RouteTour) Decision(t *testing.T, issue apitest.TourIssue) (block, sum string) {
@@ -542,9 +540,17 @@ func (tour *RouteTour) Result(t *testing.T, issue apitest.TourIssue) string {
 
 func (tour *RouteTour) SubscribeToIssue(t *testing.T, key string) string {
 	t.Helper()
-	session := "session-tour-subscriber-" + uuid.NewString()[:8]
+	session := tour.subscriberSession()
 	tour.Listener.Mu.Lock()
 	tour.Listener.Interests[session] = []string{contracts.LegacyDispatchIssueSubject(key, ">")}
 	tour.Listener.Mu.Unlock()
 	return session
+}
+
+func (tour *RouteTour) subscriberSession() string {
+	id := uuid.NewString()
+	if tour.stepFixture == nil {
+		id = id[:8]
+	}
+	return "session-tour-subscriber-" + id
 }

@@ -90,7 +90,6 @@ import type {
   PointerInput,
   PointerWritten,
   PostHistoryRead,
-  Priorities,
   RecordCheckResultInput,
   RelatedCheckInput,
   RequestKeyReceived,
@@ -171,6 +170,7 @@ import {
   type PageOfArtifactV2,
   type PageOfFinishedIssue,
   type PageOfHandoffV2,
+  type PrioritiesV2,
   type ProjectV2,
   type ResolveAskStateInput,
   type WorkflowRunReportInput,
@@ -603,6 +603,8 @@ export class DispatchUnreachableError extends Error {
     this.code = /^[A-Z][A-Z0-9_]*$/.test(failure) ? failure : undefined;
   }
 }
+
+const PRIORITY_PAGE = 200;
 
 const LIST_PAGE = 200;
 
@@ -2081,8 +2083,22 @@ export class DispatchClient {
     return this.#read(["api", "v1", "asks", "open"], { project }, read);
   }
 
-  async priorities(projects: readonly string[] = []): Promise<Priorities> {
-    return this.#json("GET", ["api", "v1", "priorities"], undefined, { project: projects });
+  async priorities(projects: readonly string[] = []): Promise<PrioritiesV2> {
+    const read = (offset: number) =>
+      this.#json<PrioritiesV2>("GET", ["api", "v2", "priorities"], undefined, {
+        project: projects,
+        include: "fault_issues",
+        limit: PRIORITY_PAGE,
+        offset,
+      });
+    const first = await read(0);
+    const items = [...(first.items ?? [])];
+    while (items.length < first.total) {
+      const { items: next } = await read(items.length);
+      if (next === null || next.length === 0) break;
+      items.push(...next);
+    }
+    return { ...first, items };
   }
 
   async sessionAnswers(
