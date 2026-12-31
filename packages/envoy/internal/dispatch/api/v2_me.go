@@ -347,7 +347,7 @@ func (s *server) requireReadableMarkTarget(w http.ResponseWriter, r *http.Reques
 
 func (s *server) authorizeStoredMark(w http.ResponseWriter, r *http.Request, _ []byte) bool {
 	kind := r.PathValue("kind")
-	return !heldToSight(kind) || s.requireReadableMarkTarget(w, r, kind, r.PathValue("id"))
+	return !heldToSight(kind) && !core.ViewerHidesRows(r.Context()) || s.requireMarkTarget(w, r, kind, r.PathValue("id"))
 }
 
 func (s *server) requireMarkTarget(w http.ResponseWriter, r *http.Request, kind, id string) bool {
@@ -417,15 +417,33 @@ func (spec marksPageSpec) idFilter(textParam, uuidParam string) string {
 	return " and " + spec.idColumn + " = any(" + param + "::" + element + "[])"
 }
 
-func (spec marksPageSpec) kept() string {
+const marksViewer = "(select arg from viewer)"
+
+func (spec marksPageSpec) kept(held bool) string {
+	kept := ""
 	switch spec.kind {
 	case "document":
-		return ` and not exists (select 1 from artifact_deletions d where d.artifact_id = ` + spec.table + `.` + spec.idColumn +
+		kept = ` and not exists (select 1 from artifact_deletions d where d.artifact_id = ` + spec.table + `.` + spec.idColumn +
 			` and d.deleted_at is not null)`
 	case "thread":
-		return ` and ` + inboxsql.ThreadVisible(spec.table+".project_key", "(select arg from viewer)")
+		kept = ` and ` + inboxsql.ThreadVisible(spec.table+".project_key", marksViewer)
 	}
-	return ""
+	if !held {
+		return kept
+	}
+	switch spec.kind {
+	case "issue":
+		kept += ` and ` + access.ProjectClause(access.KeyProjectSQL(spec.idColumn), marksViewer)
+	case "document":
+		kept += ` and exists (select 1 from artifacts marked where marked.id = ` + spec.table + `.` + spec.idColumn +
+			` and ` + access.DocumentClause("marked", marksViewer) + ` offset 0)`
+	case "message":
+		kept += ` and exists (select 1 from messages marked where marked.id = ` + spec.table + `.` + spec.idColumn +
+			` and ` + access.MessageClause("marked", marksViewer) + ` offset 0)`
+	case "ask":
+		kept += ` and exists (select 1 from ` + askrows.Seen(marksViewer, askrows.ID) + ` marked where marked.id = snoozed.` + spec.idColumn + ` offset 0)`
+	}
+	return kept
 }
 
 func marksViewerCTE(credentialParam string) string {
@@ -436,34 +454,53 @@ type marksPageKey struct {
 	kind       string
 	filterText bool
 	filterUUID bool
+	held       bool
 }
 
-func (key marksPageKey) readsThreads() bool {
-	return key.kind == "thread" || (key.kind == "" && key.filterText == key.filterUUID)
+func (key marksPageKey) bindsViewer() bool {
+	return key.held || key.kind == "thread" || (key.kind == "" && key.filterText == key.filterUUID)
 }
 
 var marksPageQueries = buildMarksPageQueries()
 
 func buildMarksPageQueries() map[marksPageKey]string {
-	queries := make(map[marksPageKey]string, 15)
+	queries := make(map[marksPageKey]string, 30)
 	textKinds := slices.DeleteFunc(slices.Clone(markKinds), func(kind string) bool { return marksPageSpecs[kind].isUUID })
-	for _, kind := range markKinds {
-		spec := marksPageSpecs[kind]
-		queries[marksPageKey{kind: kind}] = buildSingleKindMarksQuery(spec, false)
-		queries[marksPageKey{kind: kind, filterText: !spec.isUUID, filterUUID: spec.isUUID}] = buildSingleKindMarksQuery(spec, true)
+	for _, held := range []bool{false, true} {
+		for _, kind := range markKinds {
+			spec := marksPageSpecs[kind]
+			queries[marksPageKey{kind: kind, held: held}] = buildSingleKindMarksQuery(spec, false, held)
+			queries[marksPageKey{kind: kind, filterText: !spec.isUUID, filterUUID: spec.isUUID, held: held}] = buildSingleKindMarksQuery(spec, true, held)
+		}
+		queries[marksPageKey{held: held}] = buildMultiKindMarksQuery(markKinds, false, false, held)
+		queries[marksPageKey{filterText: true, held: held}] = buildMultiKindMarksQuery(textKinds, true, false, held)
+		queries[marksPageKey{filterText: true, filterUUID: true, held: held}] = buildMultiKindMarksQuery(markKinds, true, true, held)
 	}
-	queries[marksPageKey{}] = buildMultiKindMarksQuery(markKinds, false, false)
-	queries[marksPageKey{filterText: true}] = buildMultiKindMarksQuery(textKinds, true, false)
-	queries[marksPageKey{filterText: true, filterUUID: true}] = buildMultiKindMarksQuery(markKinds, true, true)
 	return queries
 }
 
-func agentIDsCTE(canonicalParam, rawParam, textParam string) string {
+func agentSeen(session string) string {
+	return access.PartyClause(`array['session:' || `+session+`]`, marksViewer)
+}
+
+func agentIDsCTE(canonicalParam, rawParam, textParam, credentialParam string) string {
 	filter := ""
 	if textParam != "" {
 		filter = " and session_id = any(" + textParam + "::text[])"
 	}
-	return `agent_ids as materialized (
+	name, held := "agent_ids", ""
+	if credentialParam != "" {
+		name, held = "marked_agents", `,
+	agent_ids as materialized (
+		select session_id from marked_agents marked
+		where `+agentSeen("marked.session_id")+`
+		   or not (`+credentialParam+`::jsonb->>'agent')::boolean and (
+			exists (select 1 from user_agent_read where login = `+canonicalParam+` and session_id = marked.session_id)
+			or exists (select 1 from user_agent_state where login = `+rawParam+` and session_id = marked.session_id)
+			or exists (select 1 from user_agent_pin where login = `+canonicalParam+` and session_id = marked.session_id))
+	)`
+	}
+	return name + ` as materialized (
 		select session_id from (select session_id from user_agent_read where login = ` + canonicalParam + filter + ` order by session_id) r
 		union
 		select session_id from (select session_id from user_agent_state where login = ` + rawParam + filter + ` order by session_id) s
@@ -471,18 +508,18 @@ func agentIDsCTE(canonicalParam, rawParam, textParam string) string {
 		select session_id from (select session_id from user_agent_unread where login = ` + canonicalParam + filter + ` order by session_id) u
 		union
 		select session_id from (select session_id from user_agent_pin where login = ` + canonicalParam + filter + ` order by session_id) p
-	)`
+	)` + held
 }
 
-func markKindTotalExpr(spec marksPageSpec, canonicalParam, rawParam, textParam, uuidParam string) string {
+func markKindTotalExpr(spec marksPageSpec, held bool, canonicalParam, rawParam, textParam, uuidParam string) string {
 	if spec.kind == "agent" {
 		return `(select count(*) from agent_ids)`
 	}
 	return `(select count(*) from (select ` + spec.idColumn + ` from ` + spec.table + ` where login = ` +
-		spec.login(canonicalParam, rawParam) + spec.idFilter(textParam, uuidParam) + spec.kept() + ` order by ` + spec.idColumn + `) c)`
+		spec.login(canonicalParam, rawParam) + spec.idFilter(textParam, uuidParam) + spec.kept(held) + ` order by ` + spec.idColumn + `) c)`
 }
 
-func markKindHydrateArm(spec marksPageSpec, canonicalParam, rawParam string, multiKind bool) string {
+func markKindHydrateArm(spec marksPageSpec, held bool, canonicalParam, rawParam string, multiKind bool) string {
 	pageFilter := ""
 	idExpr := "id"
 	if multiKind {
@@ -494,6 +531,10 @@ func markKindHydrateArm(spec marksPageSpec, canonicalParam, rawParam string, mul
 	ord := fmt.Sprintf("%d", spec.kindOrd)
 
 	if spec.kind == "agent" {
+		counted := ""
+		if held {
+			counted = ` and ` + agentSeen("p.id")
+		}
 		return `select ` + ord + ` as kind_ord, 'agent'::text as kind, p.id,
 			null::bool as pinned, null::int as last_read_seq, null::jsonb as dismissed, null::bigint as seq,
 			s.cleared_before, r.read_through, coalesce(un.unread, 0) as unread_replies, pin.pinned_at,
@@ -511,7 +552,7 @@ func markKindHydrateArm(spec marksPageSpec, canonicalParam, rawParam string, mul
 		) s on true
 		left join lateral (
 			select unread from user_agent_unread
-			where login = ` + canonicalParam + ` and session_id = p.id offset 0
+			where login = ` + canonicalParam + ` and session_id = p.id` + counted + ` offset 0
 		) un on true
 		left join lateral (
 			select pinned_at from user_agent_pin
@@ -584,7 +625,7 @@ const marksPageOuterSelectHead = `
 	from (values (true)) as one (present)
 	left join hydrated on true`
 
-func buildSingleKindMarksQuery(spec marksPageSpec, filterIDs bool) string {
+func buildSingleKindMarksQuery(spec marksPageSpec, filterIDs, held bool) string {
 	var canonicalParam, rawParam, limitParam, offsetParam, textParam, uuidParam string
 	if spec.kind == "agent" {
 		canonicalParam, rawParam, limitParam, offsetParam = "$1", "$2", "$3", "$4"
@@ -602,21 +643,26 @@ func buildSingleKindMarksQuery(spec marksPageSpec, filterIDs bool) string {
 		}
 	}
 	var ctes []string
-	if spec.kind == "thread" {
-		credentialParam := "$4"
-		if filterIDs {
-			credentialParam = "$5"
+	credentialParam := ""
+	if held || spec.kind == "thread" {
+		last := 3
+		if spec.kind == "agent" {
+			last++
 		}
+		if filterIDs {
+			last++
+		}
+		credentialParam = fmt.Sprintf("$%d", last+1)
 		ctes = append(ctes, marksViewerCTE(credentialParam))
 	}
 	var pageSQL, orderBy string
 	if spec.kind == "agent" {
-		ctes = append(ctes, agentIDsCTE(canonicalParam, rawParam, textParam))
+		ctes = append(ctes, agentIDsCTE(canonicalParam, rawParam, textParam, credentialParam))
 		pageSQL = `select session_id as id from agent_ids order by session_id collate "C" limit ` + limitParam + ` offset ` + offsetParam
 		orderBy = ` order by hydrated.id collate "C"`
 	} else {
 		pageSQL = `select ` + spec.idColumn + ` as id from ` + spec.table + ` where login = ` + spec.login(canonicalParam, rawParam) +
-			spec.idFilter(textParam, uuidParam) + spec.kept() + ` order by ` + spec.idColumn + ` limit ` + limitParam + ` offset ` + offsetParam
+			spec.idFilter(textParam, uuidParam) + spec.kept(held) + ` order by ` + spec.idColumn + ` limit ` + limitParam + ` offset ` + offsetParam
 		orderBy = ` order by hydrated.id`
 		if spec.isUUID {
 			orderBy += `::uuid`
@@ -624,13 +670,13 @@ func buildSingleKindMarksQuery(spec marksPageSpec, filterIDs bool) string {
 	}
 	ctes = append(ctes,
 		`page as materialized (`+pageSQL+`)`,
-		`total as (select `+markKindTotalExpr(spec, canonicalParam, rawParam, textParam, uuidParam)+` as n)`,
-		`hydrated as (`+markKindHydrateArm(spec, canonicalParam, rawParam, false)+`)`,
+		`total as (select `+markKindTotalExpr(spec, held, canonicalParam, rawParam, textParam, uuidParam)+` as n)`,
+		`hydrated as (`+markKindHydrateArm(spec, held, canonicalParam, rawParam, false)+`)`,
 	)
 	return "with " + strings.Join(ctes, ",\n") + marksPageOuterSelectHead + orderBy
 }
 
-func buildMultiKindMarksQuery(kinds []string, filterText, filterUUID bool) string {
+func buildMultiKindMarksQuery(kinds []string, filterText, filterUUID, held bool) string {
 	var textParam, uuidParam string
 	nextParam := 5
 	if filterText {
@@ -641,12 +687,16 @@ func buildMultiKindMarksQuery(kinds []string, filterText, filterUUID bool) strin
 		uuidParam = fmt.Sprintf("$%d", nextParam)
 		nextParam++
 	}
+	credentialParam := fmt.Sprintf("$%d", nextParam)
 	var ctes []string
-	if slices.Contains(kinds, "thread") {
-		ctes = append(ctes, marksViewerCTE(fmt.Sprintf("$%d", nextParam)))
+	if held || slices.Contains(kinds, "thread") {
+		ctes = append(ctes, marksViewerCTE(credentialParam))
+	}
+	if !held {
+		credentialParam = ""
 	}
 	if slices.Contains(kinds, "agent") {
-		ctes = append(ctes, agentIDsCTE("$1", "$2", textParam))
+		ctes = append(ctes, agentIDsCTE("$1", "$2", textParam, credentialParam))
 	}
 	capLimit := fmt.Sprintf("(case when $4::bigint > %[1]d - $3::bigint then %[1]d else $3::bigint + $4::bigint end)", int64(math.MaxInt64))
 	var pageArms, totalTerms, hydrateArms []string
@@ -660,10 +710,10 @@ func buildMultiKindMarksQuery(kinds []string, filterText, filterUUID bool) strin
 			if spec.isUUID {
 				id = "t.id::text as id"
 			}
-			pageArms = append(pageArms, `(select `+ord+` as kind_ord, row_number() over (order by t.id) as pos, `+id+` from (select `+spec.idColumn+` as id from `+spec.table+` where login = `+spec.login("$1", "$2")+spec.idFilter(textParam, uuidParam)+spec.kept()+` order by `+spec.idColumn+` limit `+capLimit+`) t)`)
+			pageArms = append(pageArms, `(select `+ord+` as kind_ord, row_number() over (order by t.id) as pos, `+id+` from (select `+spec.idColumn+` as id from `+spec.table+` where login = `+spec.login("$1", "$2")+spec.idFilter(textParam, uuidParam)+spec.kept(held)+` order by `+spec.idColumn+` limit `+capLimit+`) t)`)
 		}
-		totalTerms = append(totalTerms, markKindTotalExpr(spec, "$1", "$2", textParam, uuidParam))
-		hydrateArms = append(hydrateArms, markKindHydrateArm(spec, "$1", "$2", true))
+		totalTerms = append(totalTerms, markKindTotalExpr(spec, held, "$1", "$2", textParam, uuidParam))
+		hydrateArms = append(hydrateArms, markKindHydrateArm(spec, held, "$1", "$2", true))
 	}
 	ctes = append(ctes,
 		`page as materialized (select kind_ord, id from (`+strings.Join(pageArms, "\nunion all\n")+`) all_ids order by kind_ord, pos limit $3 offset $4)`,
@@ -749,7 +799,7 @@ func (s *server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 	query := core.V2Query[markListV2Query](r)
 	canonical := model.CanonicalLogin(actor.ID)
 	args := []any{canonical, actor.ID, query.Limit, query.Offset}
-	key := marksPageKey{}
+	key := marksPageKey{held: core.ViewerHidesRows(r.Context())}
 	if query.Kind != nil {
 		key.kind = *query.Kind
 		switch key.kind {
@@ -781,7 +831,7 @@ func (s *server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 			args = append(args, uuidIDs)
 		}
 	}
-	if key.readsThreads() {
+	if key.bindsViewer() {
 		credential, err := s.RequestCredentialArgument(r)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -1005,10 +1055,12 @@ func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 	if r.PathValue("kind") != "" {
 		return r, nil
 	}
-	var documents, asks []string
+	var documents, asks, issues []string
 	for _, write := range writes {
 		canonical, ok := access.CanonicalID(write.id)
 		switch {
+		case write.kind == "issue":
+			issues = append(issues, write.id)
 		case !ok:
 		case write.kind == "document":
 			documents = append(documents, canonical)
@@ -1016,7 +1068,15 @@ func (s *server) markHiddenMarkTargets(r *http.Request, writes []markWrite) (*ht
 			asks = append(asks, canonical)
 		}
 	}
-	return s.markHiddenTargets(r, documents, asks)
+	r, err := s.markHiddenTargets(r, documents, asks)
+	if err != nil {
+		return r, err
+	}
+	hidden, err := core.HiddenIssueKeys(r.Context(), s.Deps.Store.Pool, issues)
+	if err != nil || len(hidden) == 0 {
+		return r, err
+	}
+	return core.MarkHidden(r, nil, slices.Sorted(maps.Keys(hidden))), nil
 }
 
 func (s *server) writeMarksIn(ctx context.Context, actor model.Actor, steps []markStep, dismissals markDismissals, scope inboxReadScope) (int, []model.Event, error) {

@@ -9,7 +9,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/agents", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/agents"),
 		Description: "The sessions of Dispatch's copy of the Envoy listener's session list, at most 5 s old: each " +
 			"session the caller may read. " + agentRosterScope + " Each session as the listener describes it " +

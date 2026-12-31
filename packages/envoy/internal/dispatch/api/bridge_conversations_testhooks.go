@@ -117,6 +117,8 @@ const MaxLiveReplayBytesForTest = maxLiveReplayBytes
 
 var MessagePostAttemptsReadForTest = messagePostAttempts.read
 
+var HeldMyAgentPageQueryForTest = heldMyAgentPageQuery
+
 var MyAgentCountedInboxRowsQueryForTest = myAgentCountedInboxRowsQuery
 
 var MyAgentDismissedForwardQueryForTest = myAgentDismissedForwardQuery

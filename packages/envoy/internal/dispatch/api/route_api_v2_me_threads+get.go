@@ -12,13 +12,13 @@ var myThreadsPositionRefusal = apicode.Refusal{Condition: apicode.MyThreadsPosit
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/me/threads", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/me/replies"),
 		Description: "The caller's Inbox threads (the person scope), of the kinds kind=<kind>,<kind> names: reply (the " +
 			"default) lists the threads they take part in by writing or being mentioned, in projects they can read. It includes " +
 			"threads somebody else wrote in and, under state=dismissed, threads they dismissed even if nobody else wrote in them. " +
 			"It leaves out an open ask that GET /api/v2/asks?waiting_on=me lists, except that state=dismissed keeps its " +
-			"muted thread so the caller can restore it. agent lists their direct messages to an agent session holding a reply, including those taken as a turn " +
+			"muted thread so the caller can restore it. agent lists their direct messages to an agent session holding a reply, in conversations they can read, including those taken as a turn " +
 			"except / or ! commands taken as a turn; reply,agent lists " +
 			"both in one order. state is unread (the default), the rows somebody else has written in since they read them, " +
 			"newest reply first; inbox, the rows in their Inbox, read or not, dismissed ones aside, newest reply first; or " +
