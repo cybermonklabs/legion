@@ -5,7 +5,6 @@ import (
 	"maps"
 	"net/url"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 
@@ -284,49 +283,17 @@ var spendTagCases = []struct{ name, issue, project string }{
 	{"no issue", "", ""},
 }
 
-// codexProviderHeaders reads the static headers of the table [model_providers.legion] in a Codex
-// config: the inline table of its key http_headers, whose keys and values are basic strings.
-func codexProviderHeaders(t *testing.T, config string) map[string]string {
+// codexLegionProvider is the text of the table [model_providers.legion] in a Codex config, from the
+// line end of its header to the line end before the next table's, so each of its lines lies between
+// two line ends.
+func codexLegionProvider(t *testing.T, config string) string {
 	t.Helper()
-	headers := map[string]string{}
-	table, read := "", 0
-	for _, line := range strings.Split(config, "\n") {
-		if strings.HasPrefix(line, "[") {
-			table = strings.Trim(line, "[]")
-			continue
-		}
-		inline, ok := strings.CutPrefix(line, "http_headers = {")
-		if !ok || table != "model_providers.legion" {
-			continue
-		}
-		read++
-		rest, ok := strings.CutSuffix(inline, "}")
-		if !ok {
-			t.Fatalf("the line %q holds no whole inline table", line)
-		}
-		for rest = strings.TrimSpace(rest); rest != ""; rest = strings.TrimSpace(strings.TrimPrefix(rest, ",")) {
-			var pair [2]string
-			for i := range pair {
-				quoted, err := strconv.QuotedPrefix(rest)
-				if err != nil {
-					t.Fatalf("the line %q holds no basic string at %q: %v", line, rest, err)
-				}
-				pair[i], _ = strconv.Unquote(quoted)
-				rest = strings.TrimSpace(rest[len(quoted):])
-				if i == 0 {
-					if rest, ok = strings.CutPrefix(rest, "="); !ok {
-						t.Fatalf("the line %q has a key with no =", line)
-					}
-					rest = strings.TrimSpace(rest)
-				}
-			}
-			headers[pair[0]] = pair[1]
-		}
+	_, table, found := strings.Cut(config, "\n[model_providers.legion]\n")
+	if !found {
+		t.Fatalf("the config has no table [model_providers.legion]:\n%s", config)
 	}
-	if read != strings.Count(config, "http_headers") {
-		t.Fatalf("the config names http_headers outside the inline table of [model_providers.legion]:\n%s", config)
-	}
-	return headers
+	table, _, _ = strings.Cut(table, "\n[")
+	return "\n" + table + "\n"
 }
 
 func TestCodexReportsTheLaunchsIssueToTheGateway(t *testing.T) {
@@ -345,17 +312,17 @@ func TestCodexReportsTheLaunchsIssueToTheGateway(t *testing.T) {
 			if at == 0 || at >= len(argv) {
 				t.Fatalf("the launch %q passes the startup script no config", argv)
 			}
-			headers := codexProviderHeaders(t, argv[at])
+			config := argv[at]
+			named := strings.Count(strings.ToLower(config), "x-litellm-tags") + strings.Count(config, "http_headers")
 			if tc.project == "" {
-				if len(headers) != 0 {
-					t.Errorf("a launch of %q sends the headers %q, want none", tc.issue, headers)
+				if named != 0 {
+					t.Errorf("a launch of %q writes a header in the config, want none:\n%s", tc.issue, config)
 				}
 				return
 			}
-			tags, sent := headers["x-litellm-tags"]
-			want := []string{"legion-project:" + tc.project, "legion-issue:" + tc.issue}
-			if !sent || len(headers) != 1 || !slices.Equal(strings.Split(tags, ","), want) {
-				t.Errorf("a launch of %q sends the headers %q, want x-litellm-tags alone with the tags %q", tc.issue, headers, want)
+			want := `http_headers = { "x-litellm-tags" = "legion-project:` + tc.project + `,legion-issue:` + tc.issue + `" }`
+			if named != 2 || !strings.Contains(codexLegionProvider(t, config), "\n"+want+"\n") {
+				t.Errorf("a launch of %q writes the config below, want the line %s once in [model_providers.legion], and no other header:\n%s", tc.issue, want, config)
 			}
 		})
 	}

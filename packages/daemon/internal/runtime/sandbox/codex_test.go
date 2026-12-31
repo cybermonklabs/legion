@@ -69,8 +69,21 @@ func TestCodexSandboxRendersPrivateKeptHomeAndNoOhMyPiResume(t *testing.T) {
 	}) {
 		t.Fatal("Codex did not render the gateway model and native reasoning effort separately")
 	}
-	if !slices.ContainsFunc(start.Argv, func(arg string) bool { return strings.Contains(arg, "legion-issue:"+spec.Issue) }) {
-		t.Fatalf("Codex does not report the launch's issue %s to the gateway", spec.Issue)
+	child := childSpec(t)
+	delete(child.Secrets, "ENVOY_TOKEN")
+	child.Backend, child.Model = spec.Backend, spec.Model
+	if child.Issue == child.Tree {
+		t.Fatalf("the child's issue %s is its tree's key, so this test cannot tell the two apart", child.Issue)
+	}
+	tagLine := `http_headers = { "x-litellm-tags" = "legion-project:LEGION,legion-issue:` + child.Issue + `" }` + "\n"
+	issueLines, treeTags := 0, 0
+	for _, arg := range launcherCommand(launchOf(t, r, child), r).Argv {
+		issueLines += strings.Count(arg, tagLine)
+		treeTags += strings.Count(arg, "legion-issue:"+child.Tree)
+	}
+	if issueLines != 1 || treeTags != 0 {
+		t.Fatalf("a Codex launch of %s in the tree %s writes the line %q %d times, and names the tree as its issue %d times; want once and never",
+			child.Issue, child.Tree, tagLine, issueLines, treeTags)
 	}
 	invalid := spec
 	invalid.Model = "gpt-6.2-sol-daybreak:unknown"

@@ -636,7 +636,7 @@ func TestMultiLeadDelivery(t *testing.T) {
 		legion := legionCopy(t)
 		launch := write("launch-bridge", fmt.Sprintf("#!/bin/sh\nexec '%s' \"$@\"\n", strings.ReplaceAll(legion, "'", `'"'"'`)), 0o700)
 
-		argv := install.Argv(launch, model.URL+"/v1", selection, prompt, gateway)
+		argv := install.Argv(launch, model.URL+"/v1", selection, "", prompt, gateway)
 		worker := exec.CommandContext(ctx, argv[0], argv[1:]...)
 		worker.Dir = workspace
 		workerPath := os.Getenv("PATH")

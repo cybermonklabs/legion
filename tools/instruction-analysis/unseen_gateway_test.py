@@ -625,5 +625,38 @@ class GatewayTest(WireTest):
         self.assertEqual(open_https.call_count, 1)
 
 
+class BatchEnvironmentTest(unittest.TestCase):
+    """The batch SDK reads ANTHROPIC_CUSTOM_HEADERS, which a Legion launch sets in Claude Code's shells."""
+
+    def reason(self, headers):
+        from unseen_batch_sdk import open_batches
+        from unseen_gateway import GatewayStop
+
+        environment = {} if headers is None else {'ANTHROPIC_CUSTOM_HEADERS': headers}
+        with (
+            patch.dict(os.environ, environment, clear=True),
+            patch('unseen_batch_sdk.require_sdk', side_effect=GatewayStop('sdk_reached')),
+            self.assertRaises(GatewayStop) as raised,
+            open_batches(BASE, TOKEN, [('GET', '/v1/messages/batches/' + BATCH)], {}),
+        ):
+            self.fail('the batch opened with no SDK')
+        return raised.exception.reason
+
+    def test_the_spend_tags_of_a_launch_alone_reach_the_sdk(self):
+        for headers in (None, '', 'x-litellm-tags: legion-project:ABC,legion-issue:ABC-12',
+                        'X-LiteLLM-Tags: legion-issue:ABC-12\n', ' x-litellm-tags : legion-issue:ABC-12'):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.reason(headers), 'sdk_reached')
+
+    def test_any_other_header_stops_the_batch(self):
+        for headers in ('X-Route-Probe: kept', 'x-litellm-tags: legion-issue:ABC-12\nX-Route-Probe: kept',
+                        'X-Route-Probe: kept\nx-litellm-tags: legion-issue:ABC-12',
+                        'x-litellm-tags: legion-issue:ABC-12\nx-litellm-tags: legion-issue:DEF-3',
+                        'x-litellm-tags-extra: 1', 'x-litellm-tags'):
+            with self.subTest(headers=headers):
+                self.assertEqual(self.reason(headers), 'invalid_batch_sdk_environment')
+
+
+
 if __name__ == '__main__':
     unittest.main()

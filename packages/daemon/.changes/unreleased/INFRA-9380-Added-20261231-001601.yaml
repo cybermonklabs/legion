@@ -1,12 +1,16 @@
 kind: Added
 body: |-
-    Claude Code and Codex now report the issue of their launch to the model gateway, as Oh My Pi
-    does in a Legion pod. Each model call sends the header `x-litellm-tags` with
+    Claude Code and Codex now report the project and issue of their launch to the model gateway.
+    Each model call sends the header `x-litellm-tags` with
     `legion-project:<project>,legion-issue:<issue>` from the launch's `LEGION_ISSUE`, and the
-    gateway writes the tags into the call's spend row. Claude Code gets the line in
-    `ANTHROPIC_CUSTOM_HEADERS` of its environment, beside the role's other lines; Codex gets it
-    in the `http_headers` of its gateway provider. A launch whose `LEGION_ISSUE` is not an issue
-    key sends no tag.
+    gateway writes the tags into the call's spend row. Oh My Pi in a Legion pod sends these two
+    tags by the same issue-key rule, and can also send `legion-tree`, `legion-role` and
+    `legion-arm`, which Claude Code and Codex do not send. Claude Code gets the line in
+    `ANTHROPIC_CUSTOM_HEADERS` of its environment on the two routes that Legion holds, the
+    deployment's `model_key_command` and `ANTHROPIC_API_KEY`, and no line on a role's own route;
+    Legion removes each `x-litellm-tags` line that the role brings and keeps its other lines.
+    Codex gets the header in the `http_headers` of its gateway provider. A launch whose
+    `LEGION_ISSUE` is not an issue key sends no tag.
 time: 2026-12-31T00:16:01Z
 custom:
     Issue: INFRA-9380

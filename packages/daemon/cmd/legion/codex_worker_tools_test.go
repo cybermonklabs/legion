@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -48,7 +49,12 @@ func TestCodexWorkerRunsOnlyApprovedEnvoyTools(t *testing.T) {
 	launch := write("launch-bridge", "#!/bin/sh\nunset "+runtime.CodexRoleEntryVariable+"\nexec "+codexFixtureQuote(legionCopy(t))+" \"$@\"\n", 0o700)
 
 	answered := make(chan fixtureModelRequest, 1)
+	var received, tagged atomic.Int64
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		received.Add(1)
+		if len(req.Header.Values("X-Litellm-Tags")) != 0 {
+			tagged.Add(1)
+		}
 		var body fixtureModelRequest
 		if err := json.NewDecoder(req.Body).Decode(&body); err != nil || req.URL.Path != "/v1/responses" {
 			http.Error(w, "unexpected fixture model request", http.StatusBadRequest)
@@ -80,7 +86,7 @@ func TestCodexWorkerRunsOnlyApprovedEnvoyTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	install := runtime.CodexInstall{Binary: binary, Bun: bun, RoleEntry: role, Plugin: filepath.Join(root, "plugin")}
-	argv := install.Argv(launch, model.URL+"/v1", selection, "", prompt, gateway)
+	argv := install.Argv(launch, model.URL+"/v1", selection, "abc-12", prompt, gateway)
 	worker := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	worker.Dir = root
 	worker.Env = append([]string{"HOME=" + root, "PATH=/usr/bin:/bin", "TMPDIR=/tmp", testMainEnv + "=1", "LEGION_BOOT_TOKEN_FILE=" + boot},
@@ -95,6 +101,9 @@ func TestCodexWorkerRunsOnlyApprovedEnvoyTools(t *testing.T) {
 		if output := body.output("call_" + call.tool); !strings.Contains(output, call.answer) {
 			t.Errorf("%s answered %.1024s, want %q", call.tool, output, call.answer)
 		}
+	}
+	if received.Load() == 0 || tagged.Load() != 0 {
+		t.Errorf("of %d calls to the fixture model, %d carried x-litellm-tags for the invalid issue abc-12, want none", received.Load(), tagged.Load())
 	}
 }
 

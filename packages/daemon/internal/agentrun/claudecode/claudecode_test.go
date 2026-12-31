@@ -78,6 +78,39 @@ func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	}
 }
 
+func TestCommandReportsTheIssueOnTheHeldRouteAlone(t *testing.T) {
+	t.Parallel()
+	const brought = "X-Route-Probe: kept\nX-LiteLLM-Tags: legion-issue:OLD-1"
+	for name, tc := range map[string]struct {
+		env  []string
+		want string
+	}{
+		"the held route":                   {[]string{"ANTHROPIC_API_KEY=x", "LEGION_ISSUE=ABC-12"}, "X-Route-Probe: kept\nx-litellm-tags: legion-project:ABC,legion-issue:ABC-12"},
+		"the held route, an invalid issue": {[]string{"ANTHROPIC_API_KEY=x", "LEGION_ISSUE=abc-12"}, "X-Route-Probe: kept"},
+		"the held route, no issue":         {[]string{"ANTHROPIC_API_KEY=x"}, "X-Route-Probe: kept"},
+		"the role's own route":             {[]string{"LEGION_ISSUE=ABC-12"}, "X-Route-Probe: kept"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			_, settings := prepare(t)
+			settings.Environment = append([]string{"HOME=/home/legion", "ANTHROPIC_CUSTOM_HEADERS=" + brought}, tc.env...)
+			claude, err := claudecode.Prepare(settings)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got []string
+			for _, entry := range claude.Command().Environment {
+				if value, ok := strings.CutPrefix(entry, "ANTHROPIC_CUSTOM_HEADERS="); ok {
+					got = append(got, value)
+				}
+			}
+			if !slices.Equal(got, []string{tc.want}) {
+				t.Errorf("the launcher gives Claude Code ANTHROPIC_CUSTOM_HEADERS %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestOpenAsksForTheConversation(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {

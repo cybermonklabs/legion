@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -124,6 +125,8 @@ if (mode === "register" && args.length === 1) {
 	var command string
 	shellOutput := make(chan string, 1)
 	var parentThreadID string
+	var sentMu sync.Mutex
+	var sentTags [][]string
 	model := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		refuse := func(message string) {
 			t.Logf("scripted Responses endpoint refused the request: %s", message)
@@ -133,6 +136,9 @@ if (mode === "register" && args.length === 1) {
 			http.NotFound(w, req)
 			return
 		}
+		sentMu.Lock()
+		sentTags = append(sentTags, req.Header.Values("X-Litellm-Tags"))
+		sentMu.Unlock()
 		credential, err := os.ReadFile(gateway)
 		if err != nil {
 			http.Error(w, "cannot read the synthetic gateway projection", http.StatusInternalServerError)
@@ -239,7 +245,7 @@ if (mode === "register" && args.length === 1) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	argv := install.Argv(launch, model.URL+"/v1", selection, "", prompt, gateway, proofDir)
+	argv := install.Argv(launch, model.URL+"/v1", selection, "ABC-12", prompt, gateway, proofDir)
 	worker := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	worker.Dir = workspace
 	worker.Env = append(append(env, testMainEnv+"=1", "LEGION_BOOT_TOKEN_FILE="+boot), install.Environment(home, prompt, runtime.SpawnSpec{Generation: 1})...)
@@ -299,6 +305,16 @@ if (mode === "register" && args.length === 1) {
 	}
 	stopCodexFixtureWorker(t, rig)
 	checkCodexBunStarts(t, bunStarts, workspace, "control", "register", "lifecycle", "mcp")
+	sentMu.Lock()
+	defer sentMu.Unlock()
+	if len(sentTags) == 0 {
+		t.Fatal("the fixture model received no call")
+	}
+	for _, got := range sentTags {
+		if want := []string{"legion-project:ABC,legion-issue:ABC-12"}; !slices.Equal(got, want) {
+			t.Errorf("a model call of the parent or its child carried x-litellm-tags %q, want %q", got, want)
+		}
+	}
 }
 
 func checkCodexBunStarts(t *testing.T, path, workspace string, wantModes ...string) {
