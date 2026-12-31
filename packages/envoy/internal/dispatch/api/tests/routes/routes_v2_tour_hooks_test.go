@@ -41,7 +41,7 @@ func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
 	return tour
 }
 
-func reportTourFingerprintCost(t *testing.T) func(*testing.T, *store.Store) map[string]string {
+func reportTourFingerprintCost(t *testing.T, planSamples bool) func(*testing.T, *store.Store) map[string]string {
 	t.Helper()
 	var spent time.Duration
 	var scans int
@@ -52,7 +52,12 @@ func reportTourFingerprintCost(t *testing.T) func(*testing.T, *store.Store) map[
 	return func(t *testing.T, database *store.Store) map[string]string {
 		t.Helper()
 		started := time.Now()
-		fingerprint := apitest.DatabaseBinaryFingerprint(t, database)
+		read := apitest.DatabaseBinaryFingerprint
+		if planSamples && (scans == 0 || scans == 188 || scans == 374) {
+			read = apitest.DatabaseBinaryFingerprintWithPlan
+			t.Logf("TOUR_FINGERPRINT_PLAN_SAMPLE scan=%d", scans)
+		}
+		fingerprint := read(t, database)
 		spent += time.Since(started)
 		if scans == 0 || len(fingerprint) < fewestTables {
 			fewestTables = len(fingerprint)
@@ -126,7 +131,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
-		fingerprint := reportTourFingerprintCost(t)
+		fingerprint := reportTourFingerprintCost(t, true)
 		tour := witnessedTour(t).Walking(table)
 		testserver.EnsureRelayBeside(t, tour.Database)
 		steps := testserver.TourSteps()
@@ -182,7 +187,7 @@ func v2RouteTour(t *testing.T, table []core.ApiRouteForTest) {
 
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
-		fingerprint := reportTourFingerprintCost(t)
+		fingerprint := reportTourFingerprintCost(t, false)
 		tour := witnessedTour(t).Walking(table)
 		steps := testserver.TourSteps()
 		for _, step := range steps {

@@ -354,15 +354,19 @@ func MultipartRequest(t testing.TB, handler http.Handler, target string, fields 
 
 func DatabaseFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
-	return databaseFingerprint(t, database, "hashtextextended(t::text, 0)")
+	return databaseFingerprint(t, database, "hashtextextended(t::text, 0)", false)
 }
 
 func DatabaseBinaryFingerprint(t *testing.T, database *store.Store) map[string]string {
 	t.Helper()
-	return databaseFingerprint(t, database, "hashbyteaextended(record_send(t), 0)")
+	return databaseFingerprint(t, database, "hashbyteaextended(record_send(t), 0)", false)
 }
 
-func databaseFingerprint(t *testing.T, database *store.Store, rowDigest string) map[string]string {
+func DatabaseBinaryFingerprintWithPlan(t *testing.T, database *store.Store) map[string]string {
+	return databaseFingerprint(t, database, "hashbyteaextended(record_send(t), 0)", true)
+}
+
+func databaseFingerprint(t *testing.T, database *store.Store, rowDigest string, explain bool) map[string]string {
 	t.Helper()
 	ctx := context.Background()
 	rows, err := database.Pool.Query(ctx, `
@@ -396,9 +400,25 @@ func databaseFingerprint(t *testing.T, database *store.Store, rowDigest string) 
 		}
 		digests[index] = fmt.Sprintf(`(select count(*) || ':' || coalesce(sum(%s), 0) from %s)`, rowDigest, rows)
 	}
+	query := "select array[" + strings.Join(digests, ", ") + "]"
 	var values []string
-	if err := database.Pool.QueryRow(ctx, "select array["+strings.Join(digests, ", ")+"]").Scan(&values); err != nil {
+	if err := database.Pool.QueryRow(ctx, query).Scan(&values); err != nil {
 		t.Fatalf("fingerprint the tables: %v", err)
+	}
+	if explain {
+		var plan json.RawMessage
+		if err := database.Pool.QueryRow(ctx, "explain (analyze, timing on, format json) "+query).Scan(&plan); err != nil {
+			t.Fatalf("explain the binary fingerprint: %v", err)
+		}
+		names, err := json.Marshal(tables)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var compact bytes.Buffer
+		if err := json.Compact(&compact, plan); err != nil {
+			t.Fatalf("compact the binary fingerprint plan: %v", err)
+		}
+		t.Logf("TOUR_FINGERPRINT_PLAN tables=%s plan=%s", names, compact.Bytes())
 	}
 	fingerprint := make(map[string]string, len(tables))
 	for index, table := range tables {
