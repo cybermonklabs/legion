@@ -548,5 +548,6 @@ export function useAnsweringSessions() {
     passThrough,
     passUntil,
     start,
+    storeCallsAreOver: stored.areOver,
   }
 }

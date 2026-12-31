@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 )
@@ -27,8 +28,9 @@ const (
 )
 
 // Standing reads the session's consumer as it stands and changes nothing. serves says whether its filter
-// covers subjects. A relay may pull from it, and gets a message that awaits an acknowledgement again only
-// once the consumer's ack wait has passed.
+// covers subjects. start.Unsettled says that the stream may have lost messages that the consumer was past.
+// A relay may pull from the consumer, and gets a message that awaits an acknowledgement again only once
+// its ack wait has passed.
 func (s *SessionConsumers) Standing(ctx context.Context, sessionID string, subjects []string) (start SessionConsumerStart, serves bool, err error) {
 	info, err := s.Info(ctx, sessionID)
 	if err != nil {
@@ -47,6 +49,8 @@ func (s *SessionConsumers) Standing(ctx context.Context, sessionID string, subje
 		Name: info.Name, CreatedAt: info.Created, StartSeq: floor + 1, Gap: floor+1 < state.firstSeq, StreamID: state.id,
 		AckFloor: floor, FirstSeq: state.firstSeq, LastSeq: state.lastSeq, Redeliver: info.NumAckPending > 0,
 	}.withPrior(info)
+	s.doubtEnd(ctx, sessionID, start, state)
+	start.Unsettled = s.unsettledEnd(sessionID)
 	return start, covers(info.Config, filters), nil
 }
 
@@ -83,7 +87,7 @@ func (s *SessionConsumers) NoteStart(ctx context.Context, sessionID string, kept
 	if start == 0 {
 		return false, nil
 	}
-	if _, err := s.recordDeregisteredFloor(ctx, sessionID, start-1, s.isPendingPastEnd(name)); err != nil {
+	if _, err := s.recordDeregisteredFloor(ctx, sessionID, start-1, time.Time{}, s.isPendingPastEnd(name)); err != nil {
 		return false, err
 	}
 	s.forgetStart(name)
@@ -102,7 +106,8 @@ func (s *SessionConsumers) HoldsStart(sessionID string) bool {
 
 // DeleteHandedOver deletes the consumer of a session whose place the record of its move holds. With a
 // fixed name it writes no note of the place. A consumer that is named anew at each create leaves the
-// note that every delete of it leaves.
+// note that every delete of it leaves, so its delete is refused with ErrOldStreamEnd while NATS names
+// an end of the stream before the session's position.
 func (s *SessionConsumers) DeleteHandedOver(ctx context.Context, sessionID string) (deleted bool, err error) {
 	if s.fresh != nil {
 		answer, err := s.freshDelete(ctx, sessionID, nil)
@@ -116,6 +121,7 @@ func (s *SessionConsumers) DeleteHandedOver(ctx context.Context, sessionID strin
 		return deleted, err
 	}
 	s.forgetStart(name)
+	s.forgetEnd(endOf{sessionID: sessionID})
 	return deleted, nil
 }
 
