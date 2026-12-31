@@ -402,8 +402,9 @@ func attempted(parts []buildPartRead) []buildPartRead {
 
 // shadowBase is what the check reads at a staging's base, as the bot reads it: the failed-targets
 // entries of the one accepted run of main there, by label, and the status its BEPs give each
-// label. With no such run, two or more, or one whose parts did not each test the base, it holds
-// none. known is false when the runs of main at the base, or that one run, were not read.
+// label. With no such run, or two or more, it holds none. known is false when the runs of main at
+// the base, or that one run, were not read, or when the run has no readable part or a part that
+// tested another commit.
 type shadowBase struct {
 	commit  string
 	runs    int
@@ -470,10 +471,12 @@ func readShadowBase(out *result, r *buildShadowRecord, s shadowStaging, said map
 		said[s.BaseSHA] = true
 		return b
 	}
+	// The one accepted run gives the base's records only where each of its parts was read and tested
+	// the base; otherwise the base's records are unknown, not empty.
 	run := r.BaseRuns[i]
+	gap := ""
 	if len(run.Parts) == 0 {
-		out.summary = append(out.summary, fmt.Sprintf("staging %s: main's run at the base %s has no part result, so the check reads no failure records at the base", s.ID, s.BaseSHA))
-		return b
+		gap = fmt.Sprintf("main's run at base %s has no readable part, so the base's failure records are unknown", s.BaseSHA)
 	}
 	for _, part := range run.Parts {
 		if part.BEP == nil || part.BEP.Commit != s.BaseSHA {
@@ -481,9 +484,17 @@ func readShadowBase(out *result, r *buildShadowRecord, s shadowStaging, said map
 			if part.BEP != nil {
 				tested = cmp.Or(part.BEP.Commit, tested)
 			}
-			out.summary = append(out.summary, fmt.Sprintf("staging %s: main's run at the base %s: part %s tested %s, so the check reads no failure records at the base", s.ID, s.BaseSHA, part.Job, tested))
-			return b
+			gap = fmt.Sprintf("main's run at base %s: part %s tested %s, so the base's failure records are unknown", s.BaseSHA, part.Job, tested)
+			break
 		}
+	}
+	if gap != "" {
+		b.known = false
+		if !said[s.BaseSHA] {
+			out.unread("%s", gap)
+		}
+		said[s.BaseSHA] = true
+		return b
 	}
 	if !said["statuses "+s.BaseSHA] {
 		checkFailedTargetStatuses(out, "main's run at the base "+s.BaseSHA, run.Parts, run.FailedTargets)
