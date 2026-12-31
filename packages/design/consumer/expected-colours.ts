@@ -18,6 +18,7 @@ export const EXPECTED_COLOURS: Readonly<Record<string, readonly [string, string]
   attention: ["oklch(76.9% .188 70.08)", "oklch(76.9% .188 70.08)"],
   "attention-text": ["oklch(47.3% .137 46.201)", "oklch(87.9% .169 91.605)"],
   "attention-tint": ["oklch(98.7% .022 95.277)", "oklch(27.9% .077 45.635)"],
+  "warning-line": ["oklch(55.5% .163 48.998)", "oklch(82.8% .189 84.429)"],
   danger: ["oklch(51.4% .222 16.935)", "oklch(71.2% .194 13.428)"],
   "callout-danger-line": ["oklch(89.2% .058 10.001)", "oklch(41% .159 10.272)"],
   success: ["oklch(50.8% .118 165.612)", "oklch(76.5% .177 163.223)"],

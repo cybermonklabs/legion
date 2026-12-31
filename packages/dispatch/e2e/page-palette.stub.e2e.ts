@@ -8,6 +8,7 @@ import {
   pageRowHoverBg,
   pageSend,
   pageStateText,
+  pageWaitingChip,
 } from "../web/src/theme/classes";
 import { pageInkText, pageQuietText } from "../web/src/theme/shell-classes";
 
@@ -43,6 +44,7 @@ async function readPalettes(page: Page): Promise<Palettes> {
     passed: pageStateText.passed,
     quiet: pageQuietText,
     send: pageSend,
+    waiting: `border ${pageWaitingChip}`,
   };
   const palettes = await page.evaluate(
     ({ classes, choiceRole }) => {
@@ -134,6 +136,7 @@ async function readPalettes(page: Page): Promise<Palettes> {
       const quietInk = inkOf(part(issuePage, "span", classes.quiet));
       const failedInk = inkOf(part(issuePage, "span", classes.failed));
       const passedInk = inkOf(part(issuePage, "span", classes.passed));
+      const waiting = getComputedStyle(part(issuePage, "span", classes.waiting));
       const send = getComputedStyle(part(issuePage, "button", classes.send));
       const action = part(issuePage, "button", classes.action);
       action.textContent = "Issue action";
@@ -143,6 +146,8 @@ async function readPalettes(page: Page): Promise<Palettes> {
         inside: placeIn(issuePage),
         issue: {
           accent: inkOf(action),
+          "attention-text": waiting.color,
+          "attention-tint": waiting.backgroundColor,
           "badge-danger-ink": pageBackground,
           "badge-danger-raised": failedInk,
           bg: pageBackground,
@@ -160,6 +165,7 @@ async function readPalettes(page: Page): Promise<Palettes> {
           text: inkOf(issuePage),
           "text-disabled": quietInk,
           "text-muted": details.color,
+          "warning-line": waiting.borderTopColor,
         },
       };
     },
