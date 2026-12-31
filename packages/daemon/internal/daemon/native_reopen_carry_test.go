@@ -81,7 +81,7 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 		t.Fatalf("seed %s before its verified close: %v", issue, err)
 	}
 	work := &workflowRuntime{pool: pool, dispatch: client, dispatchProject: "LEGION", records: records, engine: engine, log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
