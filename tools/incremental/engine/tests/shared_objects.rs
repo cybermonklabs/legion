@@ -85,6 +85,21 @@ fn a_copy_with_other_bytes_is_not_the_object() {
     assert_eq!(fs::read(copy_of(&scratch)).unwrap(), b"mad3");
 }
 
+/// On an overlay, as a container's root file system often is, a file has the device of the layer that holds it, and a
+/// directory that of the overlay: the store compares the copy's device with that of a file of its own, and keeps the copy
+/// there too. The store and the copy are in `/tmp` here, which is such an overlay in the build's Jobs. Where `/tmp` is no
+/// overlay, this is the first test of this file again, and it says so.
+#[test]
+fn the_copy_of_the_host_is_the_object_on_an_overlay_too() {
+    let scratch = Scratch::in_dir(Path::new("/tmp"));
+    let mut plugin = maker(&scratch, b"made", b"made", 0o444);
+    runs_then_keeps(&scratch, &mut plugin);
+    let directory = fs::metadata(scratch.store_dir().join("objects")).unwrap().dev();
+    let devices = if directory == number(&copy_of(&scratch)).0 { "the same device" } else { "two devices: an overlay" };
+    eprintln!("/tmp: the directory objects/ and the copy have {devices}");
+    assert_eq!(number(&object(&scratch, b"made")), number(&copy_of(&scratch)));
+}
+
 /// Its owner could write the object through that name in place, with no time that the engine can see moving later.
 #[test]
 fn a_copy_that_may_be_written_is_not_the_object() {

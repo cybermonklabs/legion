@@ -89,20 +89,21 @@ pub struct Scratch(PathBuf);
 
 impl Scratch {
     pub fn new() -> Self {
-        Self::below(&std::env::temp_dir())
+        Self::in_dir(&std::env::temp_dir())
     }
 
     /// One in the memory of the machine, for what changes through a [`Map`]. On a disk the kernel can write the page back at any
     /// moment, and the next change moves the time of the file then.
     pub fn in_memory() -> Self {
         let memory = Path::new("/dev/shm");
-        if memory.is_dir() { Self::below(memory) } else { Self::new() }
+        if memory.is_dir() { Self::in_dir(memory) } else { Self::new() }
     }
 
-    fn below(dir: &Path) -> Self {
+    /// A scratch directory in this one, in place of the system's directory for temporary files.
+    pub fn in_dir(parent: &Path) -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let name = format!("incremental-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let dir = dir.join(name);
+        let dir = parent.join(name);
         fs::create_dir_all(dir.join("project")).unwrap();
         Self(dir)
     }
