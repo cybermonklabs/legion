@@ -65,6 +65,13 @@ go_stdlib_cache(
     ],
 )
 
+go_stdlib_cache(
+    name = "go_stdlib_cache_trimpath",
+    packages = ["std"],
+    trimpath = True,
+    visibility = ["//packages/envoy/scripts:__pkg__"],
+)
+
 go_cgo_stdlib_cache(
     name = "go_cgo_stdlib_cache",
     visibility = ["//tools/models:__subpackages__"],
