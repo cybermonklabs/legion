@@ -57,6 +57,55 @@ var (
 		{PID: 6100, Comm: "codex", Exe: "/usr/local/bin/codex"},
 		{PID: 1, Comm: "sh", Exe: "/usr/bin/dash"},
 	}
+	// UnderNativeCodex is a shell of Codex 0.174.0 as measured on a Legion pod, started from an
+	// Oh My Pi shell with its sandbox off: the npm launcher replaced itself with the native binary,
+	// whose comm is codex, and Codex is nearer than Oh My Pi.
+	UnderNativeCodex = []agentsession.Process{
+		{PID: 1360835, Comm: "sh", Exe: "/usr/bin/dash"},
+		{PID: 1360741, Comm: "codex", Exe: "/opt/mise/installs/npm-openai-codex/0.174.0/node_modules/.mise/@openai+codex-linux-x64@0.174.0-linux-x64/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"},
+		{PID: 404, Comm: "omp", Exe: "/opt/omp/bin/omp.real"},
+		{PID: 137, Comm: "omp-reaper", Exe: "/usr/bin/python3.13"},
+		{PID: 1, Comm: "sh", Exe: "/usr/bin/dash"},
+	}
+	// UnderCodexSandbox is a shell in Codex 0.174.0's Linux sandbox as measured on a Legion pod,
+	// read from inside the sandbox: the sandbox helper (comm codex), bubblewrap, then Codex, with
+	// the executables of processes outside the sandbox unreadable.
+	UnderCodexSandbox = []agentsession.Process{
+		{PID: 1312724, Comm: "sh", Exe: "/usr/bin/dash"},
+		{PID: 1312721, Comm: "codex", Exe: "/opt/mise/installs/npm-openai-codex/0.174.0/node_modules/.mise/@openai+codex-linux-x64@0.174.0-linux-x64/node_modules/@openai/codex-linux-x64/vendor/x86_64-unknown-linux-musl/bin/codex"},
+		{PID: 1312709, Comm: "bwrap"},
+		{PID: 1312588, Comm: "codex"},
+		{PID: 404, Comm: "omp"},
+		{PID: 137, Comm: "omp-reaper"},
+		{PID: 1, Comm: "sh"},
+	}
+	// UnderEarlyNativeCodex is a shell of a Codex npm package before 0.41.0 on Linux: node ran
+	// the native binary bin/codex-x86_64-unknown-linux-musl as its child, and Linux keeps 15 bytes
+	// of that name as its comm.
+	UnderEarlyNativeCodex = []agentsession.Process{
+		{PID: 6230, Comm: "bash", Exe: "/usr/bin/bash"},
+		{PID: 6101, Comm: "codex-x86_64-un", Exe: "/usr/lib/node_modules/@openai/codex/bin/codex-x86_64-unknown-linux-musl"},
+		{PID: 6100, Comm: "node", Exe: "/usr/bin/node"},
+		{PID: 6000, Comm: "bash", Exe: "/usr/bin/bash"},
+		{PID: 1, Comm: "systemd", Exe: "/usr/lib/systemd/systemd"},
+	}
+	// UnderEarlyNativeCodexOnDarwin is the same on darwin with the binary
+	// bin/codex-aarch64-apple-darwin: darwin keeps 16 bytes of its name as its p_comm, and the
+	// ancestry reader reads no executable there.
+	UnderEarlyNativeCodexOnDarwin = []agentsession.Process{
+		{PID: 7230, Comm: "zsh"},
+		{PID: 7101, Comm: "codex-aarch64-ap"},
+		{PID: 7100, Comm: "node"},
+		{PID: 7000, Comm: "zsh"},
+		{PID: 1, Comm: "launchd"},
+	}
+	// UnderCodexHome is a shell of a program whose name starts with codex- and that is no
+	// harness.
+	UnderCodexHome = []agentsession.Process{
+		{PID: 6230, Comm: "bash", Exe: "/usr/bin/bash"},
+		{PID: 6100, Comm: "codex-home", Exe: "/usr/local/bin/codex-home"},
+		{PID: 1, Comm: "systemd", Exe: "/usr/lib/systemd/systemd"},
+	}
 	// UnderClaudeCodeUnderOhMyPi is Claude Code started from an Oh My Pi shell: Claude Code is
 	// nearer.
 	UnderClaudeCodeUnderOhMyPi = []agentsession.Process{
@@ -185,6 +234,48 @@ func Cases() []Case {
 			WantReason:  []string{"CODEX_THREAD_ID"},
 		},
 		{
+			Name:        "Codex's native binary started from Oh My Pi: Codex is nearer",
+			Env:         map[string]string{"AGENT_SESSION_OMP_ID": SessionA, "CODEX_THREAD_ID": SessionB, "OMP_SESSION_ID": SessionC, "OMPCODE": "1"},
+			Processes:   UnderNativeCodex,
+			WantAgent:   true,
+			WantSession: SessionA,
+			WantHarness: agentsession.Codex,
+			WantReason:  []string{"codex (pid 1360741)", "AGENT_SESSION_OMP_ID"},
+		},
+		{
+			Name:        "a command in Codex's Linux sandbox",
+			Env:         map[string]string{"CODEX_THREAD_ID": SessionB, "OMP_SESSION_ID": SessionC},
+			Processes:   UnderCodexSandbox,
+			WantAgent:   true,
+			WantSession: SessionB,
+			WantHarness: agentsession.Codex,
+			WantReason:  []string{"codex (pid 1312721)", "CODEX_THREAD_ID"},
+		},
+		{
+			Name:        "Codex's native binary before 0.41.0 on Linux, by its comm",
+			Env:         map[string]string{"CODEX_THREAD_ID": SessionB, "OMP_SESSION_ID": SessionA},
+			Processes:   UnderEarlyNativeCodex,
+			WantAgent:   true,
+			WantSession: SessionB,
+			WantHarness: agentsession.Codex,
+			WantReason:  []string{"codex (pid 6101)"},
+		},
+		{
+			Name:        "Codex's native binary before 0.41.0 on darwin, by its p_comm",
+			Env:         map[string]string{"CODEX_THREAD_ID": SessionB},
+			Processes:   UnderEarlyNativeCodexOnDarwin,
+			WantAgent:   true,
+			WantSession: SessionB,
+			WantHarness: agentsession.Codex,
+			WantReason:  []string{"codex (pid 7101)"},
+		},
+		{
+			Name:       "a program named codex-home is no harness",
+			Env:        map[string]string{"CODEX_THREAD_ID": SessionB},
+			Processes:  UnderCodexHome,
+			WantReason: []string{"no agent harness", "CODEX_THREAD_ID", "not trusted"},
+		},
+		{
 			Name:        "the nearest harness decides: Claude Code under Oh My Pi",
 			Env:         map[string]string{"OMP_SESSION_ID": SessionA, "CLAUDE_CODE_SESSION_ID": SessionB},
 			Processes:   UnderClaudeCodeUnderOhMyPi,
@@ -283,6 +374,23 @@ func Cases() []Case {
 		jobCase("trial-measurement-job"),
 		jobCase("staging-run-evidence"),
 		jobCase("image-check"),
+		{
+			Name:        "a name in ENVOY_SESSION_ID that is not a session id names no session",
+			Env:         map[string]string{"ENVOY_SESSION_ID": "claude-qa"},
+			Processes:   UnderClaudeCode,
+			WantAgent:   true,
+			WantHarness: agentsession.ClaudeCode,
+			WantReason:  []string{"ENVOY_SESSION_ID not a session id", "no variable names a session"},
+		},
+		{
+			Name:        "a name in ENVOY_SESSION_ID that is not a session id is passed over",
+			Env:         map[string]string{"ENVOY_SESSION_ID": "claude-qa", "CLAUDE_CODE_SESSION_ID": SessionB},
+			Processes:   UnderClaudeCode,
+			WantAgent:   true,
+			WantSession: SessionB,
+			WantHarness: agentsession.ClaudeCode,
+			WantReason:  []string{"ENVOY_SESSION_ID not a session id"},
+		},
 		{
 			Name:        "a fixed name in the harness's own variable is passed over",
 			Env:         map[string]string{"OMP_SESSION_ID": "standalone", "DISPATCH_SESSION_ID": SessionC},
