@@ -776,6 +776,12 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 // Dispatch alone makes. It holds no call on a session's presence record: no session
 // registers at this listener, and no program ends one through it.
 //
+// It holds what the webhook redelivery sweep that this listener runs (ENVOY_WEBHOOK_REDELIVERY) uses,
+// as WebhookListener does: the writes of the sweep's bucket (bus.WebhookRedeliveryBucket), which
+// redeliver.OpenState makes and reads, the request to Dispatch (bus.DispatchRedeliverySubject), and
+// the answers on that request's own reply prefix (bus.DispatchRedeliveryReplyPrefix). Dispatch's side
+// of the request, the queue that serves it and the publish of the answers, is Dispatch's alone.
+//
 // Dispatch's own rights are not here: a fault in this listener can then not speak as Dispatch, and one
 // in Dispatch cannot take a role from an agent at work.
 func DispatchListener(machineID string, storeWords []string) Permissions {
@@ -793,6 +799,9 @@ func DispatchListener(machineID string, storeWords []string) Permissions {
 	served := dispatchEndpointsServed(machineID)
 	grant.Publish = append(grant.Publish, served.Publish...)
 	grant.Subscribe = append(grant.Subscribe, served.Subscribe...)
+	grant.Publish = append(grant.Publish, KVWrite(bus.WebhookRedeliveryBucket)...)
+	grant.Publish = append(grant.Publish, bus.DispatchRedeliverySubject)
+	grant.Subscribe = append(grant.Subscribe, bus.DispatchRedeliveryReplyPrefix+">")
 	grant.PublishDeny = append(grant.PublishDeny, resumeLane)
 	return built(grant)
 }

@@ -78,6 +78,8 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 			"$JS.API.CONSUMER.CREATE.KV_envoy_private_projects.w1.$KV.envoy_private_projects.>", "$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.w1", "$JS.FC.KV_envoy_private_projects.w1.1",
 		), true, true},
 		{"the-reads-of-the-privacy-answer", calls("KV_envoy_privacy_answer", "INFO", "MSG.GET"), true, true},
+		{"the-webhook-redelivery-sweep", append(calls("KV_envoy_webhook_redelivery", "INFO", "CREATE", "UPDATE"), keys("envoy_webhook_redelivery")...), true, true},
+		{"the-question-about-webhook-redelivery", []string{"dispatch.webhook-redelivery.v1"}, true, true},
 
 		{"dispatchs-lane", []string{"notifications.dispatch.issue.INFRA-1.comment"}, true, false},
 		{"githubs-lane", []string{"notifications.github.acme.widgets.ci.repair"}, true, false},
@@ -91,6 +93,7 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		{"the-live-view-of-agents", []string{"agentstream.ses_a.control"}, true, false},
 		{"the-answers-about-a-sessions-rights", []string{"_INBOX_envoy._session_access.x", "_INBOX_envoy._session_access_edge.example-edge.x"}, true, false},
 		{"the-question-about-a-sessions-rights", []string{"dispatch.session-access.v1"}, true, false},
+		{"the-answers-about-webhook-redelivery", []string{"_INBOX_envoy._webhook_redelivery.x"}, true, false},
 		{"dispatchs-readers", slices.Concat(
 			reader("ENVOY_NOTIFICATIONS", "delivery-events", "INFO", "CREATE", "DELETE"),
 			reader("ENVOY_NOTIFICATIONS", "delivery-jobs", "INFO", "DELETE"),
@@ -102,7 +105,6 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 			[]string{"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.clickhouse-notifications"},
 		), true, false},
 		{"the-merge-bots-reader", reader("ENVOY_NOTIFICATIONS", "merge-bot-runner-events", "INFO", "CREATE", "MSG.NEXT"), true, false},
-		{"the-webhook-redelivery-sweep", append(calls("KV_envoy_webhook_redelivery", "INFO", "CREATE", "UPDATE"), keys("envoy_webhook_redelivery")...), true, false},
 		{"the-control-store", calls("ENVOY_CONTROL", "INFO", "MSG.GET"), true, false},
 		{"the-reads-of-presence", append(calls("KV_envoy_presence", "INFO", "MSG.GET"), "$JS.API.DIRECT.GET.KV_envoy_presence"), true, false},
 		{"the-records-of-ci-and-merges", slices.Concat(keys("envoy_ci_state"), keys("envoy_merge_state")), true, false},
@@ -141,12 +143,14 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 		{"the-role-lane-of-its-machine", "notifications.role.>", "envoy-listener-example-dispatch", "notifications.role.INFRA.controller", true, true},
 		{"the-role-lane-of-all-listeners", "notifications.role.>", "envoy-roles", "notifications.role.INFRA.controller", true, true},
 		{"the-privacy-answer", "_INBOX_envoy._privacy_answer.>", "", "_INBOX_envoy._privacy_answer.reply", true, true},
+		{"the-answers-about-webhook-redelivery", "_INBOX_envoy._webhook_redelivery.>", "", "_INBOX_envoy._webhook_redelivery.x", true, true},
 
 		{"dispatchs-replies", "_INBOX_envoy.dispatch.example-dispatch.>", "", "_INBOX_envoy.dispatch.example-dispatch.outbox.reply", true, false},
 		{"the-document-rooms", "dispatch.rooms.>", "", "dispatch.rooms.doc-1.relay", true, false},
 		{"the-live-view-of-agents", "agentstream.*.frames", "", "agentstream.ses_a.frames", true, false},
 		{"the-questions-about-a-sessions-rights", "dispatch.session-access.>", "dispatch-session-access", "dispatch.session-access.v1", true, false},
 		{"the-answers-about-a-sessions-rights", "_INBOX_envoy._session_access.>", "", "_INBOX_envoy._session_access.x", true, false},
+		{"the-questions-about-webhook-redelivery", "dispatch.webhook-redelivery.v1", "dispatch-webhook-redelivery", "dispatch.webhook-redelivery.v1", true, false},
 
 		{"a-listeners-replies-from-the-role-service", replies + ".>", "", replies + ".reply", false, true},
 

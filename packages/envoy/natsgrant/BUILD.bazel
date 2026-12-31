@@ -66,6 +66,7 @@ go_test(
         "dispatch_endpoints_live_test.go",
         "dispatch_endpoints_test.go",
         "dispatch_inbox_live_test.go",
+        "dispatch_listener_redelivery_test.go",
         "dispatch_reply_prefix_test.go",
         "dispatch_runner_events_grant_test.go",
         "edge_selection_test.go",
