@@ -653,6 +653,15 @@ impl Unread {
         Ok(records)
     }
 
+    /// Takes in its questions and notes, and checks each of its records as [`Unread::records`] does, without reading one: each is
+    /// read where somebody looks at it ([`Shared::record`]), from the bytes of the file, which it keeps. A file that this refuses,
+    /// that one refuses too.
+    pub fn glance(self, facts: &mut Facts) -> Result<(Rc<Shared>, Vec<Glanced>)> {
+        let Self { name, form, bytes, at, .. } = self;
+        let glanced = glance(name, bytes, at, facts, form);
+        glanced.ok_or_else(|| Error::new("it is not written as this version says"))
+    }
+
     /// Whether [`Unread::find_made`] found the units and the outputs of these records, which are all that it has.
     fn says_the_same(&self, records: &[Record]) -> bool {
         let count: usize = self.made().values().map(Vec::len).sum();
@@ -764,12 +773,31 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str, form: Form) -> Opti
     let (maker, at_ms) = (Rc::new(from.maker()?), from.number()?);
     let (_, notes) = Table::read(from, facts, form)?;
     let lists = from.all(|from| from.list(&notes))?;
+    let of_file = Of { name, maker: &maker, at_ms, form, notes: &notes, lists: &lists };
     let mut place = 0;
     from.all(|from| {
-        let id = format!("{name}:{place}");
+        let record = of_file.record(from, place)?;
         place += 1;
+        begins_with_its_unit(&record.notes[0], &record.unit, facts).then_some(record)
+    })
+}
+
+/// What the records of one file have in common, as one of them is read.
+struct Of<'a> {
+    name: &'a str,
+    maker: &'a Rc<Maker>,
+    at_ms: u64,
+    form: Form,
+    notes: &'a [NoteNo],
+    lists: &'a [Notes],
+}
+
+impl Of<'_> {
+    /// The record that begins here, with this place in its file. Whether its first list begins with its unit is left to the caller
+    /// ([`begins_with_its_unit`]).
+    fn record(&self, from: &mut Reader, place: usize) -> Option<Record> {
         let (unit, of) = (from.string()?, from.maybe(Reader::string)?);
-        let standpoint = from.maybe(|from| from.one_of(&notes))?;
+        let standpoint = from.maybe(|from| from.one_of(self.notes))?;
         let (under, took_ms) = (from.number()?, from.number()?);
         let (ended, carries) = match from.byte()? {
             0 => (Ended::Done, false),
@@ -797,23 +825,17 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str, form: Form) -> Opti
             };
             Some(Sees { view, keys, list })
         };
-        let sees = if form == Form::Before { None } else { from.maybe(sees)? };
-        let notes = from.all(|from| from.one_of(&lists))?;
+        let sees = if self.form == Form::Before { None } else { from.maybe(sees)? };
+        let notes = from.all(|from| from.one_of(self.lists))?;
         if carried.len() >= notes.len() {
             return None;
         }
-        let mut first = notes.first()?.iter().map(|note| facts.question(*note));
-        if first.next() != Some(&Question::MayKeep(unit.clone())) || first.next() != Some(&Question::Asks(unit.clone()))
-        {
-            return None;
-        }
-        let maker = maker.clone();
         Some(Record {
-            id,
+            id: format!("{}:{place}", self.name),
             of,
             unit,
-            maker,
-            at_ms,
+            maker: self.maker.clone(),
+            at_ms: self.at_ms,
             standpoint,
             under,
             took_ms,
@@ -825,7 +847,194 @@ fn records(from: &mut Reader, facts: &mut Facts, name: &str, form: Form) -> Opti
             sees,
             carried,
         })
-    })
+    }
+
+    /// Goes past the record that begins here, as [`Of::record`] reads it, and checks all that that one checks and that its first
+    /// list begins with its unit. `start` is the length of the bytes from where the offsets count.
+    fn glance(&self, from: &mut Reader, start: usize, facts: &Facts, place: usize) -> Option<Glanced> {
+        let at = start - from.0.len();
+        let (unit, of) = (from.string()?, from.maybe(Reader::string)?);
+        from.maybe(|from| from.one_of(self.notes))?;
+        from.number()?;
+        from.number()?;
+        let (done, carries) = match from.byte()? {
+            0 => (true, false),
+            1 => (false, false),
+            2 => (true, true),
+            3 => (false, true),
+            _ => return None,
+        };
+        let mut carried = 0;
+        if carries {
+            carried = from.count()?;
+            for _ in 0..carried {
+                usize::try_from(from.number()?).ok()?;
+            }
+        }
+        from.complete()?;
+        if from.byte()? > 3 {
+            return None;
+        }
+        let outputs = start - from.0.len();
+        // A file that this engine wrote has the outputs of each record in the order of their names, each name once. Where one is not
+        // so, its outputs at a glance are not in the order in which the record has them once it is read, and it is read at once.
+        let (mut last, mut at_once) = (None, false);
+        from.pass(|from| {
+            let name = from.text()?;
+            at_once |= last.is_some_and(|last| last >= name);
+            last = Some(name);
+            from.maybe(Reader::text)?;
+            from.text()
+        })?;
+        if self.form == Form::This {
+            from.maybe(|from| {
+                from.digest()?;
+                from.maybe(Reader::text)?;
+                (from.byte()? < 2).then_some(())
+            })?;
+        }
+        let lists = start - from.0.len();
+        let count = from.count()?;
+        let mut first = None;
+        for _ in 0..count {
+            let list = self.lists.get(usize::try_from(from.number()?).ok()?)?;
+            first.get_or_insert(list);
+        }
+        if carried >= count || !begins_with_its_unit(first?, &unit, facts) {
+            return None;
+        }
+        Some(Glanced { unit, of, at_once, glance: Glance { place, at, outputs, lists, done } })
+    }
+}
+
+/// Whether a list begins with the questions whether this unit may be kept and what it asks, as the first list of each record does.
+fn begins_with_its_unit(first: &Notes, unit: &str, facts: &Facts) -> bool {
+    let mut first = first.iter().map(|note| facts.question(*note));
+    matches!(first.next(), Some(Question::MayKeep(one)) if one == unit)
+        && matches!(first.next(), Some(Question::Asks(one)) if one == unit)
+}
+
+/// What the records of a file share, once its questions and notes are taken in: who made them, when, the lists of the file, and
+/// the bytes of the records. Each record is read from these where it is looked at first ([`Shared::record`]): most of the work of
+/// a file is in its records, and a decision looks at the newest of each unit alone.
+pub struct Shared {
+    /// The name of the file.
+    pub name: String,
+    maker: Rc<Maker>,
+    /// When its records were written.
+    pub at_ms: u64,
+    form: Form,
+    notes: Vec<NoteNo>,
+    lists: Vec<Notes>,
+    /// The bytes of the file, where each record is read from.
+    bytes: Vec<u8>,
+}
+
+/// Where a record lies in its file ([`Shared`]), with what is known of it before it is read.
+#[derive(Clone, Copy, Debug)]
+pub struct Glance {
+    /// Its place among the records of the file.
+    pub place: usize,
+    at: usize,
+    /// Where its outputs begin.
+    outputs: usize,
+    /// Where the places of its lists begin.
+    lists: usize,
+    /// Whether the unit ended well.
+    pub done: bool,
+}
+
+/// A record that was gone past and checked as it is read ([`Unread::glance`]): its unit, the record whose run it states anew where
+/// it does, and where it lies.
+pub struct Glanced {
+    /// Its unit.
+    pub unit: String,
+    /// [`Record::of`].
+    pub of: Option<String>,
+    /// Whether it has to be read at once: its file has its outputs otherwise than [`Shared::outputs_of`] can give them as the
+    /// record has them.
+    pub at_once: bool,
+    /// Where it lies.
+    pub glance: Glance,
+}
+
+impl Shared {
+    /// The record that lies there. `None` only where it is not written as [`Unread::glance`] found it, which nothing can make so
+    /// but a fault of this engine.
+    pub fn record(&self, glance: &Glance) -> Option<Record> {
+        let of = Of {
+            name: &self.name,
+            maker: &self.maker,
+            at_ms: self.at_ms,
+            form: self.form,
+            notes: &self.notes,
+            lists: &self.lists,
+        };
+        of.record(&mut Reader(self.bytes.get(glance.at..)?), glance.place)
+    }
+
+    /// Who made its records, as each of them says once it is read.
+    pub fn maker(&self) -> &Rc<Maker> {
+        &self.maker
+    }
+
+    /// The lists of the record that lies there, as [`Record::notes`] has them once it is read: the same ones.
+    pub fn lists_of(&self, glance: &Glance) -> impl Iterator<Item = &Notes> {
+        let mut from = Reader(self.bytes.get(glance.lists..).unwrap_or_default());
+        let count = from.count().unwrap_or_default();
+        (0..count).map_while(move |_| self.lists.get(usize::try_from(from.number()?).ok()?))
+    }
+
+    /// The outputs of the record that lies there in the order of their names, as [`Record::outputs`] has them once it is read
+    /// where [`Glanced::at_once`] is not so: the place and the path below it where it is at a path ([`parts`]), and the content.
+    pub fn outputs_of(&self, glance: &Glance) -> impl Iterator<Item = (Option<(&str, &str)>, &str)> {
+        let mut from = Reader(self.bytes.get(glance.outputs..).unwrap_or_default());
+        let count = from.count().unwrap_or_default();
+        (0..count).map_while(move |_| {
+            from.text()?;
+            let path = from.maybe(Reader::text)?;
+            Some((path.map(parts), from.text()?))
+        })
+    }
+}
+
+/// The place and the path below it of the text of a path in a file, as [`read`] makes them, which a [`Below`] of them has.
+pub fn parts(written: &str) -> (&str, &str) {
+    written.split_once('\0').unwrap_or((ROOT, written))
+}
+
+/// The text of the path of an output in a file ([`parts`]).
+#[cfg(test)]
+pub(crate) fn written_below(below: &Below) -> std::borrow::Cow<'_, str> {
+    if below.place == ROOT { below.path.as_str().into() } else { written(below).into() }
+}
+
+/// Takes in the questions and notes of a file whose maker is said at `at`, and goes past its records ([`Of::glance`]). Where each
+/// record lies counts from the start of the bytes, which are kept as they are.
+fn glance(
+    name: String,
+    bytes: Vec<u8>,
+    at: usize,
+    facts: &mut Facts,
+    form: Form,
+) -> Option<(Rc<Shared>, Vec<Glanced>)> {
+    let (maker, at_ms, notes, lists, glanced) = {
+        let mut from = Reader(bytes.get(at..)?);
+        let (maker, at_ms) = (Rc::new(from.maker()?), from.number()?);
+        let (_, notes) = Table::read(&mut from, facts, form)?;
+        let lists = from.all(|from| from.list(&notes))?;
+        let of_file = Of { name: &name, maker: &maker, at_ms, form, notes: &notes, lists: &lists };
+        let count = from.count()?;
+        let mut glanced = Vec::with_capacity(count);
+        for place in 0..count {
+            glanced.push(of_file.glance(&mut from, bytes.len(), facts, place)?);
+        }
+        if !from.0.is_empty() {
+            return None;
+        }
+        (maker, at_ms, notes, lists, glanced)
+    };
+    Some((Rc::new(Shared { name, maker, at_ms, form, notes, lists, bytes }), glanced))
 }
 
 /// These lists as a file, with its name. Each comes after those that it names here, and names any other by its digest.

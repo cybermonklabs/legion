@@ -5,15 +5,16 @@ use crate::facts::{Facts, Map, NoteNo, Notes, QuestionNo, Set};
 use crate::file::{self, Unread, UnreadViews};
 use crate::foreseen::{self, Entry};
 use crate::hidden;
+use crate::left;
 use crate::message::{Answer, Complete, Ended, Group, Kept, Observer, Question};
-use crate::place::Search;
+use crate::place::{Below, Search};
 use crate::profile::{self, Class, Span};
 use crate::today::{Key, Layer};
 use crate::views::{self, Digest, ViewNo, Views};
 use crate::world::{self, Kind, Object, Stamps};
 use crate::{Error, On, Result};
 use serde::{Deserialize, Serialize};
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
@@ -134,6 +135,195 @@ impl Record {
 
 /// Why a record that is given up may miss something.
 const GIVEN_UP: &str = "it is taken out of the store with others of its unit";
+thread_local! {
+    /// How many records this thread read after their files were taken in ([`read_later`]).
+    static READ_LATER: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How many records this thread read since it began, each where somebody looked at it first, after the store had taken in its
+/// file: a file is checked whole when it is taken in, and its records are read one by one where they are looked at. A decision
+/// looks at the newest of a unit, and at an older one only where none of those holds.
+pub fn read_later() -> u64 {
+    READ_LATER.with(Cell::get)
+}
+
+/// A record in the store: read, or only gone past and checked ([`file::Unread::glance`]) until somebody looks at it.
+struct Slot {
+    read: OnceCell<Rc<Record>>,
+    /// Its file, and where it lies there, where it was not read whole when it came.
+    lies: Option<(Rc<file::Shared>, file::Glance)>,
+    /// [`Record::id`].
+    id: String,
+    /// [`Record::of`].
+    of: Option<String>,
+    /// [`Record::at_ms`].
+    at_ms: u64,
+    /// Whether its unit ended well.
+    done: bool,
+}
+
+impl Slot {
+    /// A record that is read already.
+    fn new(record: Record) -> Self {
+        let (id, of, at_ms, done) = (record.id.clone(), record.of.clone(), record.at_ms, record.ended == Ended::Done);
+        Self { read: OnceCell::from(Rc::new(record)), lies: None, id, of, at_ms, done }
+    }
+
+    /// A record that lies in its file until somebody looks at it.
+    fn in_file(shared: &Rc<file::Shared>, of: Option<String>, glance: file::Glance) -> Self {
+        let id = format!("{}:{}", shared.name, glance.place);
+        Self {
+            read: OnceCell::new(),
+            lies: Some((shared.clone(), glance)),
+            id,
+            of,
+            at_ms: shared.at_ms,
+            done: glance.done,
+        }
+    }
+
+    /// The record, which is read from its file the first time.
+    fn record(&self) -> &Rc<Record> {
+        self.read.get_or_init(|| {
+            let (shared, glance) = self.lies.as_ref().expect("a record that was not read lies in its file");
+            READ_LATER.with(|count| count.set(count.get() + 1));
+            profile::note("records_read_later", 1);
+            // The file was checked whole when it was taken in, as reading all of it checks it.
+            Rc::new(shared.record(glance).expect("a record that was gone past and checked can be read"))
+        })
+    }
+
+    /// [`Record::first`].
+    fn first(&self) -> &str {
+        self.of.as_deref().unwrap_or(&self.id)
+    }
+
+    /// Where it stands among the records of its unit ([`order`]).
+    fn order(&self) -> (u64, (&str, usize), (&str, usize)) {
+        order(self.at_ms, self.first(), &self.id)
+    }
+
+    /// Its outputs in the order of their names ([`left::Written`]), in place of what was there. One that was not read gives them
+    /// from its file, and stays as it is.
+    fn outputs<'e>(&'e self, into: &mut Vec<left::Written<'e>>) {
+        into.clear();
+        match (self.read.get(), &self.lies) {
+            (Some(record), _) => into.extend(record.outputs.values().map(|kept| match kept {
+                Kept::Text(content) => (None, content.as_str()),
+                Kept::Path(path, content) => (Some((path.place.as_str(), path.path.as_str())), content.as_str()),
+            })),
+            (None, Some((shared, glance))) => into.extend(shared.outputs_of(glance)),
+            (None, None) => {}
+        }
+    }
+}
+
+/// The records of one unit, the newest first.
+#[derive(Default)]
+struct OfUnit {
+    /// Files come in no order, and each record goes in between others: a box is moved, and not all that is known of a record.
+    #[allow(clippy::vec_box)]
+    all: Vec<Box<Slot>>,
+    /// The first [`LOOKED_AT`] of them, read.
+    newest: OnceCell<Vec<Rc<Record>>>,
+    /// All of them, read.
+    whole: OnceCell<Vec<Rc<Record>>>,
+    /// [`Store::made_by`].
+    made: OnceCell<Made>,
+}
+
+impl OfUnit {
+    fn newest(&self) -> &[Rc<Record>] {
+        self.newest.get_or_init(|| self.all.iter().take(LOOKED_AT).map(|entry| entry.record().clone()).collect())
+    }
+
+    fn whole(&self) -> &[Rc<Record>] {
+        if self.all.len() <= LOOKED_AT {
+            return self.newest();
+        }
+        self.whole.get_or_init(|| self.all.iter().map(|entry| entry.record().clone()).collect())
+    }
+
+    /// A record came or went: what was worked out of them all goes.
+    fn changed(&mut self) {
+        self.newest.take();
+        self.whole.take();
+        self.made.take();
+    }
+
+    fn made(&self) -> &Made {
+        self.made.get_or_init(|| {
+            let (mut made, mut known) = (Made::default(), HashMap::<(&str, &str), usize>::new());
+            let (mut had, mut now) = (Vec::new(), Vec::new());
+            for (place, slot) in self.all.iter().enumerate() {
+                slot.outputs(&mut now);
+                made.unlike |= place > 0 && !left::leaves_nothing_written(&had, &now);
+                for (at, path) in now.iter().filter(|_| slot.done).filter_map(|(path, _)| *path) {
+                    let place = *known.entry((at, path)).or_insert_with(|| {
+                        made.places.push(Below { place: at.to_owned(), path: path.to_owned() });
+                        made.places.len() - 1
+                    });
+                    made.paths.push(place);
+                }
+                std::mem::swap(&mut had, &mut now);
+            }
+            made
+        })
+    }
+}
+
+/// Where the results of a unit put something, as who orders the units reads it ([`crate::reads::Reads`]): each output at a path of
+/// each result that ended well, the newest first, and whether one result had a file where the next older one has nothing, or a link
+/// where that one has another thing ([`left::leaves_nothing`]). It is worked out from the files of the records that were not read,
+/// and reads none of them.
+#[derive(Default)]
+pub struct Made {
+    places: Vec<Below>,
+    paths: Vec<usize>,
+    /// Whether two results one after the other do not leave the same ([`left::leaves_nothing`]).
+    pub unlike: bool,
+}
+
+impl Made {
+    /// The path of each output of each result that ended well, the newest first, as often as they have it.
+    pub fn paths(&self) -> impl Iterator<Item = &Below> {
+        self.paths.iter().map(|place| &self.places[*place])
+    }
+}
+
+/// A record of a unit as a decision first looks at it ([`Store::listed`]): who made it, when, and its first list of notes come from
+/// its file where it was not read, and the record is read only where somebody asks for it.
+#[derive(Clone, Copy)]
+pub(crate) struct Listed<'s>(&'s Slot);
+
+impl<'s> Listed<'s> {
+    /// [`Record::maker`].
+    pub(crate) fn maker(self) -> &'s Rc<Maker> {
+        match &self.0.lies {
+            Some((shared, _)) => shared.maker(),
+            None => &self.0.record().maker,
+        }
+    }
+
+    /// [`Record::at_ms`].
+    pub(crate) fn at_ms(self) -> u64 {
+        self.0.at_ms
+    }
+
+    /// The first list of [`Record::notes`], which each record has.
+    pub(crate) fn first_list(self) -> &'s Notes {
+        let in_file = match (self.0.read.get(), &self.0.lies) {
+            (None, Some((shared, glance))) => shared.lists_of(glance).next(),
+            _ => None,
+        };
+        in_file.unwrap_or_else(|| &self.0.record().notes[0])
+    }
+
+    /// The record, read where it was not.
+    pub(crate) fn record(self) -> &'s Rc<Record> {
+        self.0.record()
+    }
+}
 
 /// What raises the withdrawal number.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -262,7 +452,8 @@ pub struct Store {
     dir: PathBuf,
     /// The stores whose results serve here too ([`Store::also_from`]).
     others: Vec<PathBuf>,
-    records: HashMap<String, Vec<Rc<Record>>>,
+    /// The records of each unit.
+    by_unit: HashMap<String, OfUnit>,
     /// [`Record::first`] of each of these, and maybe of some that went since: a record of another name states none anew.
     firsts: HashSet<Box<str>>,
     takes: Takes,
@@ -372,7 +563,7 @@ impl Store {
         let mut store = Self {
             dir,
             others: Vec::new(),
-            records: HashMap::new(),
+            by_unit: HashMap::new(),
             firsts: HashSet::new(),
             takes,
             waiting: Vec::new(),
@@ -470,7 +661,7 @@ impl Store {
     /// and what it read then says after which others.
     pub fn meet<'u>(&mut self, units: impl IntoIterator<Item = &'u str>) {
         let is_there = |unit: &str| self.waiting.iter().any(|one| one.file.has(unit));
-        if !self.waiting.is_empty() && units.into_iter().any(|unit| !self.records.contains_key(unit) && is_there(unit))
+        if !self.waiting.is_empty() && units.into_iter().any(|unit| !self.by_unit.contains_key(unit) && is_there(unit))
         {
             self.take_waiting(true);
         }
@@ -498,15 +689,28 @@ impl Store {
         }
     }
 
+    /// Takes in the questions and notes of a file, and its records where they lie, each checked: a record is read where somebody
+    /// looks at it first ([`Slot::record`]).
     fn take(&mut self, Waiting { file, dir, withdrawn }: Waiting) {
-        match file.records(&mut self.facts).on(dir.join("records").join(&file.name).display()) {
-            Ok(records) => {
-                let serves =
-                    |record: &Record| withdrawn.as_ref().is_none_or(|all| all.forbids(record.first()).is_none());
-                records.into_iter().filter(serves).for_each(|record| self.add(record));
+        let (name, path) = (file.name.clone(), dir.join("records").join(&file.name));
+        match file.glance(&mut self.facts).on(path.display()) {
+            Ok((shared, glanced)) => {
+                for file::Glanced { unit, of, at_once, glance } in glanced {
+                    let slot = Slot::in_file(&shared, of, glance);
+                    if at_once {
+                        let _ = slot.read.get_or_init(|| {
+                            Rc::new(
+                                shared.record(&glance).expect("a record that was gone past and checked can be read"),
+                            )
+                        });
+                    }
+                    if withdrawn.as_ref().is_none_or(|all| all.forbids(slot.first()).is_none()) {
+                        self.add_slot(unit, slot);
+                    }
+                }
             }
             Err(error) => {
-                self.files.remove(&file.name);
+                self.files.remove(&name);
                 self.refuse(error);
             }
         }
@@ -658,8 +862,11 @@ impl Store {
     /// not, is left to who reads it.
     fn forget(&mut self, gone: &HashSet<String>, dir: &Path, is_other: bool) -> Result<()> {
         self.forgotten += 1;
-        self.records.values_mut().for_each(|all| all.retain(|record| !gone.contains(file_of(record))));
-        self.records.retain(|_, all| !all.is_empty());
+        for of_unit in self.by_unit.values_mut() {
+            of_unit.all.retain(|slot| !gone.contains(file_of_id(&slot.id)));
+            of_unit.changed();
+        }
+        self.by_unit.retain(|_, of_unit| !of_unit.all.is_empty());
         self.waiting.clear();
         self.files.clear();
         self.stated_again.clear();
@@ -724,31 +931,35 @@ impl Store {
     }
 
     fn add(&mut self, record: Record) {
+        self.add_slot(record.unit.clone(), Slot::new(record));
+    }
+
+    fn add_slot(&mut self, unit: String, slot: Slot) {
         self.added += 1;
-        self.newest = self.newest.max(record.at_ms);
-        let of_unit = self.records.entry(record.unit.clone()).or_default();
+        self.newest = self.newest.max(slot.at_ms);
+        let of_unit = self.by_unit.entry(unit).or_default();
         // A unit can have a great many, so they are searched only where one of them has this name.
-        let is_there = !self.firsts.insert(record.first().into());
-        let find = || of_unit.iter().position(|other| other.first() == record.first());
+        let is_there = !self.firsts.insert(slot.first().into());
+        let find = || of_unit.all.iter().position(|other| other.first() == slot.first());
         if let Some(place) = is_there.then(find).flatten() {
-            let other = &of_unit[place];
-            let is_older = order(other) < order(&record);
-            let older = if is_older { &**other } else { &record };
-            if file_of(other) != file_of(&record) {
-                self.stated_again.entry(file_of(older).to_owned()).or_default().insert(older.first().to_owned());
+            let other = &of_unit.all[place];
+            let is_older = other.order() < slot.order();
+            let older = if is_older { &**other } else { &slot };
+            if file_of_id(&other.id) != file_of_id(&slot.id) {
+                self.stated_again.entry(file_of_id(&older.id).to_owned()).or_default().insert(older.first().to_owned());
             }
             if !is_older {
                 return;
             }
-            of_unit.remove(place);
+            of_unit.all.remove(place);
         }
         // The names decide only between two of one moment.
-        let is_later = |other: &Rc<Record>| {
-            let by_time = other.at_ms.cmp(&record.at_ms);
-            by_time.then_with(|| order(other).cmp(&order(&record))).is_gt()
-        };
-        let place = of_unit.partition_point(is_later);
-        of_unit.insert(place, Rc::new(record));
+        let place = of_unit.all.partition_point(|other| {
+            let by_time = other.at_ms.cmp(&slot.at_ms);
+            by_time.then_with(|| other.order().cmp(&slot.order())).is_gt()
+        });
+        of_unit.all.insert(place, Box::new(slot));
+        of_unit.changed();
     }
 
     /// Whether a record is of this store, and not of another one whose results serve here too ([`Store::also_from`]).
@@ -770,14 +981,60 @@ impl Store {
 
     /// The newest records of a unit, the newest first.
     pub fn records(&self, unit: &str) -> &[Rc<Record>] {
-        let all = self.all(unit);
-        &all[..all.len().min(LOOKED_AT)]
+        self.by_unit.get(unit).map_or(&[], OfUnit::newest)
+    }
+
+    /// Each record of a unit that a decision can use, the newest first, read where it is looked at: [`Store::all`], one at a time.
+    pub(crate) fn each(&self, unit: &str) -> impl Iterator<Item = &Rc<Record>> + Clone {
+        self.by_unit.get(unit).into_iter().flat_map(|of_unit| of_unit.all.iter().map(|slot| slot.record()))
+    }
+
+    /// How many records of a unit a decision can use.
+    pub(crate) fn count(&self, unit: &str) -> usize {
+        self.by_unit.get(unit).map_or(0, |of_unit| of_unit.all.len())
+    }
+
+    /// Whether a unit has records older than its newest ([`Store::older`]).
+    pub(crate) fn has_older(&self, unit: &str) -> bool {
+        self.count(unit) > LOOKED_AT
+    }
+
+    /// The oldest record of a unit that a decision can use.
+    pub(crate) fn oldest(&self, unit: &str) -> Option<&Rc<Record>> {
+        self.by_unit.get(unit)?.all.last().map(|slot| slot.record())
+    }
+
+    /// Where the results of a unit put something ([`Made`]).
+    pub(crate) fn made_by(&self, unit: &str) -> Option<&Made> {
+        self.by_unit.get(unit).map(OfUnit::made)
+    }
+
+    /// Each record of a unit that a decision can use, the newest first, as [`Listed`] has it: read only where somebody looks at more.
+    pub(crate) fn listed(&self, unit: &str) -> impl Iterator<Item = Listed<'_>> + Clone {
+        self.by_unit.get(unit).into_iter().flat_map(|of_unit| of_unit.all.iter().map(|slot| Listed(slot)))
+    }
+
+    /// Shows each list of notes of each record of a unit, the newest record first, as [`Record::notes`] has them: also of a record
+    /// that nobody looked at, which stays in its file.
+    pub(crate) fn each_list<'s>(&'s self, unit: &str, mut show: impl FnMut(&'s Notes)) {
+        for slot in self.by_unit.get(unit).into_iter().flat_map(|of_unit| &of_unit.all) {
+            match (slot.read.get(), &slot.lies) {
+                (Some(record), _) => record.notes.iter().for_each(&mut show),
+                (None, Some((shared, glance))) => shared.lists_of(glance).for_each(&mut show),
+                (None, None) => {}
+            }
+        }
+    }
+
+    /// Each record that a decision can use, of each unit.
+    fn each_record(&self) -> impl Iterator<Item = &Rc<Record>> {
+        self.by_unit.values().flat_map(|of_unit| of_unit.whole())
     }
 
     /// The units of which there are records, of whichever version. One can come more than once.
     pub fn units(&self) -> impl Iterator<Item = &String> {
         let waiting = self.waiting.iter().flat_map(|one| one.file.units());
-        self.records.keys().chain(waiting).chain(self.left.iter().flat_map(|one| one.had.keys()))
+        self.by_unit.keys().chain(waiting).chain(self.left.iter().flat_map(|one| one.had.keys()))
     }
 
     /// The outputs of this unit in the records of other versions that were not taken in, and in those that a collection took out. Of
@@ -828,7 +1085,7 @@ impl Store {
 
     /// Shows the outputs of each record that there is, of whichever version, with its unit.
     pub fn each_output(&self, mut show: impl FnMut(&str, &BTreeMap<String, Kept>)) {
-        for (unit, all) in &self.records {
+        for (unit, all) in self.by_unit.iter().map(|(unit, of_unit)| (unit, of_unit.whole())) {
             all.iter().for_each(|record| show(unit, &record.outputs));
         }
         for one in &self.waiting {
@@ -871,7 +1128,7 @@ impl Store {
 
     /// Every record of a unit that a decision can use, the newest first.
     pub(crate) fn all(&self, unit: &str) -> &[Rc<Record>] {
-        self.records.get(unit).map_or(&[], Vec::as_slice)
+        self.by_unit.get(unit).map_or(&[], OfUnit::whole)
     }
 
     /// When the run of this record began, at the latest, in milliseconds since 1970: the record was written after the run, up to a
@@ -889,7 +1146,7 @@ impl Store {
 
     /// Shows the outputs of all results, each with its unit and [`Store::began`].
     pub(crate) fn each_result(&self, mut show: impl FnMut(&str, &BTreeMap<String, Kept>, Option<u64>)) {
-        for (unit, all) in &self.records {
+        for (unit, all) in self.by_unit.iter().map(|(unit, of_unit)| (unit, of_unit.whole())) {
             all.iter().for_each(|record| show(unit, &record.outputs, self.began(record)));
         }
         for one in &self.waiting {
@@ -1108,7 +1365,7 @@ impl Store {
 
     /// The names of the records of runs that a decision can use.
     pub fn names(&self) -> HashSet<&str> {
-        self.records.values().flatten().map(|record| record.first()).collect()
+        self.by_unit.values().flat_map(|of_unit| &of_unit.all).map(|slot| slot.first()).collect()
     }
 
     /// The lists of each file of the store in this directory. One that was made of a single record has none.
@@ -1357,7 +1614,7 @@ impl Store {
         if !self.waiting.is_empty() {
             return Err(Error::new("the store was opened for a run, and records of another version were not taken in"));
         }
-        let good = self.records.values().flatten().filter(|record| record.ended == Ended::Done);
+        let good = self.each_record().filter(|record| record.ended == Ended::Done);
         let of = |record: &Rc<Record>| match record.outputs.get(name)? {
             Kept::Path(_, content) => Some((record.unit.clone(), self.file(content)?)),
             Kept::Text(_) => None,
@@ -1367,7 +1624,8 @@ impl Store {
 
     /// The record with this name, or one that states it anew.
     pub fn record(&self, id: &str) -> Option<&Record> {
-        self.records.values().flatten().find(|record| record.id == id || record.first() == id).map(|record| &**record)
+        let mut all = self.by_unit.values().flat_map(|of_unit| &of_unit.all);
+        all.find(|slot| slot.id == id || slot.first() == id).map(|slot| &**slot.record())
     }
 
     /// Whether the version before wrote this record into this store. That of another store is only read: what somebody withdraws
@@ -2294,7 +2552,7 @@ impl Store {
         let goes = self.goes(now, since, newest, keeps, in_use)?;
         let oldest = since.at(now);
         let mut named = HashSet::new();
-        for record in self.records.values().flatten().filter(|record| !goes.contains(&record.id)) {
+        for record in self.each_record().filter(|record| !goes.contains(&record.id)) {
             for kept in record.outputs.values() {
                 if let Kept::Path(_, content) = kept {
                     self.name(content, &mut named)?;
@@ -2352,14 +2610,14 @@ impl Store {
     ) -> Result<WouldGo> {
         let goes = self.goes(SystemTime::now(), since.into(), newest, keeps, in_use)?;
         let (_, given_up) = self.giving_up(&goes)?;
-        let all = self.records.values().flatten();
+        let all = self.each_record();
         let go: HashSet<&str> = all
             .filter(|record| goes.contains(&record.id) || given_up.contains(record.first()))
             .map(|record| record.id.as_str())
             .collect();
         // A file goes when all of its records go ([`Store::take_out`])
         let mut whole: HashMap<&str, bool> = self.files.iter().map(|name| (name.as_str(), true)).collect();
-        for record in self.records.values().flatten() {
+        for record in self.each_record() {
             if let Some(all_go) = whole.get_mut(file_of(record)) {
                 *all_go &= go.contains(record.id.as_str());
             }
@@ -2367,7 +2625,7 @@ impl Store {
         let records = whole.values().filter(|all_go| **all_go).count();
         // As [`Store::outputs_named`] reads them, now and after
         let given = |after: bool| -> BTreeSet<(&str, &str, &str)> {
-            let good = self.records.values().flatten().filter(|record| record.ended == Ended::Done);
+            let good = self.each_record().filter(|record| record.ended == Ended::Done);
             let good = good.filter(|record| !after || !go.contains(record.id.as_str()));
             good.flat_map(|record| {
                 record.outputs.iter().filter_map(|(name, kept)| match kept {
@@ -2419,7 +2677,7 @@ impl Store {
         };
         let withdrawn = self.withdrawn()?;
         let mut goes: HashSet<String> = HashSet::new();
-        for (unit, all) in &self.records {
+        for (unit, all) in self.by_unit.iter().map(|(unit, of_unit)| (unit, of_unit.whole())) {
             let is_used = all.iter().any(|record| used_since(record, oldest));
             let mut used_of: HashSet<&str> = HashSet::new();
             for record in all {
@@ -2581,12 +2839,12 @@ impl Store {
         let goes = &self.give_up(goes)?;
         let mut files: HashMap<String, Vec<Rc<Record>>> =
             self.files.iter().map(|name| (name.clone(), Vec::new())).collect();
-        for record in self.records.values().flatten() {
+        for record in self.each_record() {
             files.entry(file_of(record).to_owned()).and_modify(|all| all.push(record.clone()));
         }
         let mut files: Vec<(String, Vec<Rc<Record>>)> = files.into_iter().collect();
         files.sort_by_key(|(name, all)| (all.first().map(|record| record.at_ms), name.clone()));
-        let all = self.records.values().flatten();
+        let all = self.each_record();
         let first: HashSet<String> =
             all.filter(|record| goes.contains(&record.id)).map(|record| record.first().to_owned()).collect();
         let mut count = 0;
@@ -2597,7 +2855,10 @@ impl Store {
                 continue;
             }
             for record in go.iter().chain(&stay) {
-                self.records.entry(record.unit.clone()).and_modify(|all| all.retain(|one| one.id != record.id));
+                if let Some(of_unit) = self.by_unit.get_mut(&record.unit) {
+                    of_unit.all.retain(|one| one.id != record.id);
+                    of_unit.changed();
+                }
             }
             count += usize::from(stay.is_empty() && there.contains(&name));
             if !stay.is_empty() {
@@ -2608,7 +2869,7 @@ impl Store {
             self.files.remove(&name);
             self.stated_again.remove(&name);
         }
-        self.records.retain(|_, all| !all.is_empty());
+        self.by_unit.retain(|_, of_unit| !of_unit.all.is_empty());
         Ok(count)
     }
 
@@ -2635,7 +2896,7 @@ impl Store {
         for (maker, records) in of_maker {
             self.write(&maker, records)?;
         }
-        let all = self.records.values().flatten();
+        let all = self.each_record();
         let go = all.filter(|record| goes.contains(&record.id) || given_up.contains(record.first()));
         Ok(go.map(|record| record.id.clone()).collect())
     }
@@ -2645,7 +2906,7 @@ impl Store {
     fn giving_up(&self, goes: &HashSet<String>) -> Result<GivenUp> {
         let runs = self.most_runs()?;
         let mut of_maker: Vec<(Rc<Maker>, Vec<Record>)> = Vec::new();
-        for all in self.records.values() {
+        for all in self.by_unit.values().map(OfUnit::whole) {
             let mut makers: HashMap<(&str, &str), (Ranks, Vec<Ranked>)> = HashMap::new();
             for record in all.iter().filter(|record| record.complete == Complete::Yes) {
                 let of_these = (record.maker.plugin.as_str(), record.maker.version.as_str());
@@ -2763,7 +3024,7 @@ impl Store {
         oldest: SystemTime,
         named: &mut HashSet<String>,
     ) -> Result<HashSet<String>> {
-        let records = self.records.values().flatten().filter(|record| !goes.contains(&record.id));
+        let records = self.each_record().filter(|record| !goes.contains(&record.id));
         let sees: Vec<Sees> = records.filter_map(|record| record.sees.clone()).collect();
         named.extend(sees.iter().filter_map(|sees| sees.keys.clone()));
         let mut open: Vec<Digest> = sees.into_iter().map(|sees| sees.view).collect();
@@ -2893,7 +3154,12 @@ fn on_threads<T: Send>(names: &[String], read: impl Fn(&String) -> T + Sync) -> 
 
 /// The name of the file that has a record.
 fn file_of(record: &Record) -> &str {
-    record.id.split(':').next().unwrap_or_default()
+    file_of_id(&record.id)
+}
+
+/// The name of the file that has the record of this name.
+fn file_of_id(id: &str) -> &str {
+    id.split(':').next().unwrap_or_default()
 }
 
 /// Its place in that file.
@@ -2938,8 +3204,8 @@ impl Ranks {
 /// that it states ([`Record::first`]), then its own name. A file that is written anew keeps the time and the record of the run
 /// of each record in it, and so its place among records of the same millisecond, which two engines at once can write. The own
 /// name decides only between two statements of one record.
-fn order(record: &Record) -> (u64, (&str, usize), (&str, usize)) {
-    (record.at_ms, name_and_place(record.first()), name_and_place(&record.id))
+fn order<'r>(at_ms: u64, first: &'r str, id: &'r str) -> (u64, (&'r str, usize), (&'r str, usize)) {
+    (at_ms, name_and_place(first), name_and_place(id))
 }
 
 /// The files among these outputs.

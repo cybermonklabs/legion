@@ -3,10 +3,9 @@
 //! A project has few outputs, and its units ask about many paths, most of them the same ones. So this works out once for each
 //! question whose output it falls on. An output at another path that comes later is compared with the questions alone.
 
-use crate::facts::{Map, NoteNo, Numbers, QuestionNo, Set};
-use crate::left;
+use crate::facts::{Map, NoteNo, Notes, Numbers, QuestionNo, Set};
 use crate::makers::parent;
-use crate::message::{Ended, Kept, Question, Unit};
+use crate::message::{Kept, Question, Unit};
 use crate::place::Below;
 use crate::store::Store;
 use crate::today::{AskerNo, Grounds, Today};
@@ -354,8 +353,8 @@ impl Reads {
         let (mut lists, mut found): (Vec<&[NoteNo]>, Vec<MakerNo>) = (Vec::new(), Vec::new());
         for unit in units {
             let asker = (rests.asker_of)(&unit.unit);
-            // Records share lists.
-            lists.extend(store.all(&unit.unit).iter().flat_map(|record| &record.notes).map(|list| &**list));
+            // Records share lists. Each is as the record has it, and a record that was not read stays as it is.
+            store.each_list(&unit.unit, |list| lists.push(&**list));
             lists.sort_unstable_by_key(|list| list.as_ptr());
             lists.dedup_by_key(|list| list.as_ptr());
             for note in lists.drain(..).flatten() {
@@ -408,8 +407,9 @@ impl Reads {
         let (mut ways, mut known) = (Ways::new(world), Known::new(store.facts.questions.len()));
         for unit in units {
             let asker = (rests.asker_of)(&unit.unit);
-            let mut found: BTreeSet<MakerNo> = BTreeSet::new();
-            for note in store.all(&unit.unit).iter().flat_map(|record| &record.notes).flat_map(|list| list.iter()) {
+            let (mut found, mut lists): (BTreeSet<MakerNo>, Vec<&Notes>) = (BTreeSet::new(), Vec::new());
+            store.each_list(&unit.unit, |list| lists.push(list));
+            for note in lists.iter().flat_map(|list| list.iter()) {
                 let question = store.facts.notes.get(*note).question;
                 // A path that the unit asked about itself does not count here.
                 if path_of(store.facts.questions.get(question)).is_some() {
@@ -520,20 +520,21 @@ impl Reads {
 
     /// Takes the paths that the results of this unit name. `is_first` where no question was compared with an output yet.
     fn take<'s>(&mut self, store: &'s Store, dirs: &mut Dirs<'s, '_>, unit: &str, is_first: bool) {
-        let records = store.all(unit);
         let maker = self.makers.number(unit.to_owned());
-        let taken = (records.len(), store.times_forgotten());
+        let taken = (store.count(unit), store.times_forgotten());
         if self.taken.insert(maker, taken) == Some(taken) {
             return;
         }
-        // The paths are at hand here, as this goes through all of them.
-        match records.windows(2).all(|two| left::leaves_nothing(&two[0].outputs, &two[1].outputs)) {
-            true => self.unlike.remove(&maker),
-            false => self.unlike.insert(maker),
+        // The paths are at hand here, as this goes through all of them, also of records that were not read.
+        let Some(made) = store.made_by(unit) else {
+            self.unlike.remove(&maker);
+            return;
         };
-        let done = records.iter().filter(|record| record.ended == Ended::Done);
-        for kept in done.flat_map(|record| record.outputs.values()) {
-            let Kept::Path(path, _) = kept else { continue };
+        match made.unlike {
+            false => self.unlike.remove(&maker),
+            true => self.unlike.insert(maker),
+        };
+        for path in made.paths() {
             if let Some((places, name)) = dirs.of(&mut self.made, path) {
                 for dir in places {
                     if is_first {
@@ -555,9 +556,10 @@ impl Reads {
     /// So what this one left, all of them did. `None` where that is not so, or where it was not looked at since the last result
     /// came or one went.
     pub fn last_of_equals<'s>(&self, store: &'s Store, unit: &str) -> Option<&'s BTreeMap<String, Kept>> {
-        let (records, maker) = (store.all(unit), self.makers.find(&unit.to_owned())?);
-        let is_known = self.taken.get(&maker) == Some(&(records.len(), store.times_forgotten()));
-        records.last().filter(|_| is_known && !self.unlike.contains(&maker)).map(|record| &record.outputs)
+        let maker = self.makers.find(&unit.to_owned())?;
+        let is_known = self.taken.get(&maker) == Some(&(store.count(unit), store.times_forgotten()));
+        let oldest = store.oldest(unit).filter(|_| is_known && !self.unlike.contains(&maker));
+        oldest.map(|record| &record.outputs)
     }
 
     /// Takes the places at which the plug-in says that a run of this unit, or of those that it makes, can write

@@ -55,6 +55,24 @@ pub fn is_same_place(had: &Kept, now: &Kept) -> bool {
     }
 }
 
+/// An output of a result, as [`is_same_place`] looks at it: the place and the path below it where it is at a path, and the content.
+/// A record that was not read gives these from its file ([`crate::file::Shared::outputs_of`]) and needs nothing else.
+pub type Written<'a> = (Option<(&'a str, &'a str)>, &'a str);
+
+/// [`leaves_nothing`], of outputs as [`Written`] has them.
+pub fn leaves_nothing_written(had: &[Written], now: &[Written]) -> bool {
+    had.len() == now.len() && had.iter().zip(now).all(|(had, now)| is_same_place_written(had, now))
+}
+
+/// [`is_same_place`], of outputs as [`Written`] has them.
+fn is_same_place_written((had, content): &Written, (now, other): &Written) -> bool {
+    match (had, now) {
+        (Some(was), Some(is)) => was == is && (content == other || world::kind_of(content).0 != Kind::Link),
+        (Some(_), None) => false,
+        (None, _) => true,
+    }
+}
+
 /// Whose a file is that a result left.
 enum Whose {
     Nobodys,
@@ -824,6 +842,46 @@ mod tests {
         {
             assert_eq!(unescaped(text.as_bytes()), PathBuf::from(path), "{text}");
         }
+    }
+
+    /// Of each two outputs, the rule on outputs as their files have them says what the rule on read outputs says.
+    #[test]
+    fn the_rule_on_written_outputs_is_the_rule_on_read_ones() {
+        let contents = [world::digest(b"x"), world::digest(b"y"), world::link_content(b"t"), world::link_content(b"u")];
+        let (other, inside) = (Below { place: "p".to_owned(), path: "a".to_owned() }, Below::from("p/a"));
+        let paths = [None, Some(Below::from("a")), Some(Below::from("b")), Some(other), Some(inside)];
+        let all: Vec<Kept> = paths
+            .iter()
+            .flat_map(|path| {
+                contents.iter().map(move |content| match path {
+                    None => Kept::Text(content.clone()),
+                    Some(path) => Kept::Path(path.clone(), content.clone()),
+                })
+            })
+            .collect();
+        // As a file has each: the text of its path.
+        let texts: Vec<Option<std::borrow::Cow<str>>> = all
+            .iter()
+            .map(|kept| match kept {
+                Kept::Text(_) => None,
+                Kept::Path(path, _) => Some(crate::file::written_below(path)),
+            })
+            .collect();
+        let written = |place: usize| -> Written<'_> {
+            let content = match &all[place] {
+                Kept::Text(content) | Kept::Path(_, content) => content.as_str(),
+            };
+            (texts[place].as_deref().map(crate::file::parts), content)
+        };
+        let mut differ = 0;
+        for (one, had) in all.iter().enumerate() {
+            for (other, now) in all.iter().enumerate() {
+                let same = is_same_place(had, now);
+                assert_eq!(same, is_same_place_written(&written(one), &written(other)), "{had:?} {now:?}");
+                differ += usize::from(!same);
+            }
+        }
+        assert!(differ > 0 && differ < all.len() * all.len(), "{differ}");
     }
 
     /// Marks say no only where [`Left::has`] finds nothing. Each of these outputs has to do with the file that was left by one thing

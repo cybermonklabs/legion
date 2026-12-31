@@ -21,7 +21,7 @@ use crate::races::{Raced, Races};
 use crate::reads::{Places, Reads, ReadsFrom, Rests};
 use crate::reason::{Excluded, Gap, Missing, News, NotUsed};
 use crate::say;
-use crate::store::{LOOKED_AT, Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output};
+use crate::store::{LOOKED_AT, Listed, Maker, Ranks, Record, Store, Withdrawal, Withdrawn, output};
 use crate::today::{
     Answers, AskedBy, AskerNo, Back, Counts, Difference, Found, Grounds, Key, Made, Settled, Sources, Today, found,
     highest,
@@ -470,10 +470,11 @@ struct Held {
     recorded: usize,
 }
 
-/// Whether this record has each of these answers to what is known of its unit before it runs. They stand first in it, in their
-/// order, but for those that its run set itself ([`Ran::sets`]), as what a forced run was sent: these stand further on.
-fn has_known(record: &Record, before: &[NoteNo]) -> bool {
-    let (list, mut at) = (&record.notes[0], 0);
+/// Whether this first list of a record has each of these answers to what is known of its unit before it runs. They stand first in
+/// it, in their order, but for those that its run set itself ([`Ran::sets`]), as what a forced run was sent: these stand further
+/// on.
+fn has_known(list: &Notes, before: &[NoteNo]) -> bool {
+    let mut at = 0;
     before.iter().all(|note| {
         let is_next = list.get(at) == Some(note);
         at += usize::from(is_next);
@@ -1602,7 +1603,7 @@ impl<'a> Engine<'a> {
     /// those too where it works beside others ([`Engine::look_again`]).
     fn of_own_run(&self, unit: &str) -> Option<&Rc<Record>> {
         let made = self.made_now.get(unit)?;
-        let mut records = self.store.records(unit).iter().chain(self.store.older(unit));
+        let mut records = self.store.each(unit);
         records.find(|record| record.first() == made.first())
     }
 
@@ -2417,7 +2418,7 @@ impl<'a> Engine<'a> {
             crate::say::because(why)
         );
         let made = self.made_in_run.get(unit).into_iter().flatten();
-        let made = made.filter_map(|first| self.store.all(unit).iter().find(|record| record.first() == first));
+        let made = made.filter_map(|first| self.store.each(unit).find(|record| record.first() == first));
         let whole: Vec<Rc<Record>> =
             made.filter(|record| !matches!(record.complete, Complete::No(_))).cloned().collect();
         for record in whole {
@@ -2700,9 +2701,14 @@ impl<'a> Engine<'a> {
     /// The results of this unit in the order in which a decision looks at them: the newest first, and before those of others
     /// each of this project ([`Engine::own_first`]).
     fn results(&self, unit: &str) -> impl Iterator<Item = &Rc<Record>> {
-        let all = self.store.all(unit).iter();
-        let is_ours = |record: &&Rc<Record>| self.is_ours(&record.maker, record.at_ms);
-        all.clone().filter(is_ours).chain(all.filter(move |record| !is_ours(record)))
+        self.in_order(unit).map(Listed::record)
+    }
+
+    /// [`Engine::results`], each as the store has it before it is read ([`Listed`]).
+    fn in_order(&self, unit: &str) -> impl Iterator<Item = Listed<'_>> {
+        let all = self.store.listed(unit);
+        let is_ours = move |look: &Listed| self.is_ours(look.maker(), look.at_ms());
+        all.clone().filter(is_ours).chain(all.filter(move |look| !is_ours(look)))
     }
 
     /// Which of these units hold. All that they need is settled. Each answer is found within this call, so after all that
@@ -3012,7 +3018,7 @@ impl<'a> Engine<'a> {
     /// ([`Ranks`]): then neither holds without what the other one asked.
     fn of_last_runs(&self, unit: &str, runs: usize) -> Vec<(usize, &Notes)> {
         let mut lists = Vec::new();
-        let records = self.store.records(unit).iter().chain(self.store.older(unit));
+        let records = self.store.each(unit);
         let mut ranks = Ranks::default();
         let records = records.filter(|record| self.is_a_run_of_now(record));
         for (later, record) in
@@ -3033,7 +3039,7 @@ impl<'a> Engine<'a> {
     /// were made without what the file holds, so what only the run in it asked is not carried, as with any damaged file.
     fn lost(&self, unit: &Unit) -> Option<Excluded> {
         let (at, what) = self.store.unread.as_ref().filter(|_| unit.carry_runs > 0)?;
-        let mut records = self.store.records(&unit.unit).iter().chain(self.store.older(&unit.unit));
+        let mut records = self.store.each(&unit.unit);
         let newest = records.find(|record| self.is_a_run_of_now(record))?;
         let why = || format!("{what}, and it can have the record of a later run");
         (newest.at_ms <= *at).then(|| Excluded::new(NotUsed::Lacks, why()))
@@ -3307,7 +3313,8 @@ impl<'a> Engine<'a> {
     /// The records of this unit that are not among the newest and have these answers to what is known of it before it runs. Of
     /// the others none holds.
     fn older_of_same(&self, unit: &str, before: &[NoteNo]) -> impl Iterator<Item = &Rc<Record>> {
-        self.results(unit).skip(LOOKED_AT).filter(move |record| has_known(record, before))
+        let others = self.in_order(unit).skip(LOOKED_AT);
+        others.filter(move |look| has_known(look.first_list(), before)).map(Listed::record)
     }
 
     /// Adds to each of these units of which no record was picked all other records that can hold, however many there are:
@@ -3328,7 +3335,7 @@ impl<'a> Engine<'a> {
     ) -> Result<()> {
         let (mut older, mut there): (Vec<(usize, Rc<Record>)>, Vec<_>) = (Vec::new(), Vec::new());
         for (no, (unit, one)) in units.iter().zip(&*candidates).enumerate() {
-            if one.only.is_some() || self.store.older(one.unit).is_empty() || self.lost(unit).is_some() {
+            if one.only.is_some() || !self.store.has_older(one.unit) || self.lost(unit).is_some() {
                 continue;
             }
             let is_new = |record: &&Rc<Record>| !one.records.iter().any(|(has, _)| Rc::ptr_eq(has, record));
@@ -5502,8 +5509,8 @@ impl<'a> Engine<'a> {
         only_ours: bool,
         mut each: impl FnMut(&Below, &str, &HashSet<(&'o str, &'o str)>),
     ) {
-        let counts = |record: &&Rc<Record>| !only_ours || self.says_ours(&record.maker, record.at_ms);
-        let records = self.store.all(unit).iter().filter(counts).map(|record| &record.outputs);
+        let counts = |look: &Listed| !only_ours || self.says_ours(look.maker(), look.at_ms());
+        let records = self.store.listed(unit).filter(counts).map(|look| &look.record().outputs);
         // Nearly all results of a unit have the same paths.
         let leaves_nothing = |had: &BTreeMap<String, Kept>| left::leaves_nothing(had, outputs);
         if !self.store.is_waiting(unit) && self.reads.last_of_equals(&self.store, unit).is_some_and(leaves_nothing) {
@@ -5788,7 +5795,7 @@ impl<'a> Engine<'a> {
     /// The outputs of all results of this unit, however many there are: another project with this store can have made more of
     /// them than a decision looks at since a file came to its place here.
     fn outputs_of(&self, unit: &str) -> impl Iterator<Item = &BTreeMap<String, Kept>> {
-        self.store.records(unit).iter().chain(self.store.older(unit)).map(|record| &record.outputs)
+        self.store.each(unit).map(|record| &record.outputs)
     }
 
     /// Takes away the files of units that the project does not have any more, for a language whose tools find a file that no
@@ -5890,7 +5897,7 @@ impl<'a> Engine<'a> {
 
     /// Whether a result of this unit says that this project made it.
     fn has_ours(&self, unit: &str) -> bool {
-        self.store.all(unit).iter().any(|record| self.says_ours(&record.maker, record.at_ms))
+        self.store.listed(unit).any(|look| self.says_ours(look.maker(), look.at_ms()))
             || self.store.left(unit).any(|had| self.had_ours(had))
     }
 
