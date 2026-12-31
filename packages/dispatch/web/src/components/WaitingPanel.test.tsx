@@ -246,12 +246,14 @@ function Picker({
   fromRow = false,
   ownerFocuses = false,
   picks = [],
+  restoreFocusTo,
 }: {
   closings: ListClosing[];
   focusOnOpen?: boolean;
   fromRow?: boolean;
   ownerFocuses?: boolean;
   picks?: string[];
+  restoreFocusTo?: () => HTMLElement;
 }) {
   const [open, setOpen] = useState(false);
   const row = useRef<HTMLDivElement>(null);
@@ -289,6 +291,7 @@ function Picker({
         onPick={(person) => picks.push(person)}
         open={open}
         options={["alice", "bob", "bobby"]}
+        restoreFocusTo={restoreFocusTo}
         searchLabel="Search people"
         triggerAriaLabel="Assignee"
       />
@@ -601,6 +604,28 @@ for (const [how, leave] of Object.entries({
     if (how !== "press") expect(opener).toHaveFocus();
     await arrives();
     expect(screen.queryByRole("combobox")).toBeNull();
+  });
+}
+
+for (const [how, leave] of Object.entries({
+  escape: (user: UserEvent) => user.keyboard("{Escape}"),
+  press: (user: UserEvent) =>
+    user.click(screen.getByRole("button", { name: "Keeps the focus where it is" })),
+  tab: (user: UserEvent) => user.tab(),
+})) {
+  test(`a list that waits for its code and that ${how} closes gives the focus back to what its page names`, async () => {
+    const user = userEvent.setup();
+    const closings: ListClosing[] = [];
+    const named = () => screen.getByRole("button", { name: "Row" });
+    render(<Picker closings={closings} restoreFocusTo={named} />, { wrapper: MemoryRouter });
+    await user.click(screen.getByRole("button", { name: "Assignee" }));
+    expect(searchPeople()).toHaveFocus();
+    await leave(user);
+    expect(closings.map(String)).toEqual([how]);
+    expect(named()).toHaveFocus();
+    await arrives();
+    expect(screen.queryByRole("combobox")).toBeNull();
+    expect(named()).toHaveFocus();
   });
 }
 

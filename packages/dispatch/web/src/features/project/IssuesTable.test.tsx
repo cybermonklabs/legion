@@ -3368,6 +3368,108 @@ test.each(sortedPicks)(
   }
 );
 
+async function longSortedList() {
+  const rows = [
+    issue("CORE-1", { priority: 1 }),
+    ...Array.from({ length: 40 }, (_, index) => issue(`CORE-${index + 2}`, { priority: 2 })),
+  ];
+  const { client } = table(rows, "?sort=priority,key", { inMain: true });
+  await tick(100);
+  const box = tableBox();
+  if (box === null) throw new Error("The List drew no box for its rows");
+  Object.defineProperty(box, "scrollHeight", { configurable: true, value: rows.length * 64 });
+  const scrolledTo: number[] = [];
+  const scrollToSpy = spyOn(box, "scrollTo").mockImplementation(
+    (options?: ScrollToOptions | number, y?: number) => {
+      const top = typeof options === "number" ? y : options?.top;
+      if (top !== undefined) scrolledTo.push(top);
+    }
+  );
+  restores.push(() => scrollToSpy.mockRestore());
+  const priority = () =>
+    within(screen.getByRole("row", { name: "CORE-1 Work CORE-1" })).getByRole("button", {
+      name: pickNamed("Priority of CORE-1"),
+    });
+  return { box, client, end: rows.length * 64 - 600, priority, rows, scrolledTo };
+}
+
+test.each([
+  ["another person changes it", "changed"],
+  ["a pick that Dispatch refuses puts it back", "refused"],
+] as const)(
+  "in the List sorted by priority, a row that leaves the drawn window under its open priority list, as %s, takes the focus to its own Priority trigger",
+  async (_how, how) => {
+    sizeVirtualRows();
+    jest.useFakeTimers();
+    try {
+      const save = Promise.withResolvers<Issue>();
+      const patchIssue = answerIssuePatches().mockImplementation(() => save.promise);
+      restores.push(() => patchIssue.mockRestore());
+      const { box, client, end, priority, rows, scrolledTo } = await longSortedList();
+      const user = userOnFakeClock();
+      act(() => priority().focus());
+      await user.keyboard("{Enter}");
+      if (how === "refused") {
+        await user.keyboard("3");
+        await tick(100);
+        scrollListBoxTo(box, end);
+        await tick(100);
+        await user.keyboard("{Enter}");
+      }
+      expect(screen.getByRole("combobox", { name: "Search priorities" })).toHaveFocus();
+      const opened = priority();
+      scrolledTo.length = 0;
+      if (how === "refused") {
+        await act(async () => {
+          save.reject(new ApiError(409, { code: "ISSUE_CLOSED", error: "CORE-1 is closed" }));
+        });
+      } else {
+        rows[0] = issue("CORE-1", { priority: 3 });
+        await act(() => client.invalidateQueries());
+      }
+      await tick(1_000);
+      expect(opened).not.toBeInTheDocument();
+      const place = how === "refused" ? 0 : end;
+      expect(scrolledTo.at(-1), "Where the List scrolled to").toBe(place);
+      scrollListBoxTo(box, place);
+      await tick(100);
+      expect(document.activeElement === priority(), `Focus was ${focusedName()}`).toBe(true);
+      expect(priority()).toHaveAttribute("aria-expanded", "false");
+    } finally {
+      realClock();
+    }
+  }
+);
+
+test("in the List sorted by priority, a row that the reader scrolls out of the drawn window under its open priority list does not pull the List back", async () => {
+  sizeVirtualRows();
+  jest.useFakeTimers();
+  try {
+    const { box, client, end, priority, rows, scrolledTo } = await longSortedList();
+    const user = userOnFakeClock();
+    act(() => priority().focus());
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("combobox", { name: "Search priorities" })).toHaveFocus();
+    const opened = priority();
+    scrolledTo.length = 0;
+    scrollListBoxTo(box, end);
+    await tick(100);
+    expect(opened).not.toBeInTheDocument();
+    rows[40] = issue("CORE-41", { priority: 2, title: "Renamed" });
+    await act(() => client.invalidateQueries());
+    await tick(1_000);
+    await screen.findByRole("row", { name: "CORE-41 Renamed" });
+    expect(scrolledTo).toEqual([]);
+    act(() => void box.dispatchEvent(new WheelEvent("wheel", { bubbles: true })));
+    scrollListBoxTo(box, 0);
+    await tick(100);
+    expect(priority()).toBeInTheDocument();
+    expect(document.body).toHaveFocus();
+  } finally {
+    realClock();
+  }
+});
+
 // If this test fails because it is brittle, delete it.
 test("a scoped table lists the issues the server answers for the priority, over every project, its first page while its whole read is out", async () => {
   const { listing, pages } = table(

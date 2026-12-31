@@ -94,6 +94,8 @@ function drawnAgain(control: Element, places: readonly Element[]): HTMLElement |
   return null;
 }
 
+const READER_ACTS = ["pointerdown", "wheel"] as const;
+
 function whenDrawnAgain(control: Element, page: string, found: (again: HTMLElement) => void): void {
   const places = placesAround(control);
   const settled = () => {
@@ -107,13 +109,15 @@ function whenDrawnAgain(control: Element, page: string, found: (again: HTMLEleme
     const stop = () => {
       watcher.disconnect();
       window.clearTimeout(bound);
-      window.removeEventListener("pointerdown", stop, true);
+      for (const act of READER_ACTS) window.removeEventListener(act, stop, true);
     };
     const watcher = new MutationObserver(() => {
       if (settled()) stop();
     });
     const bound = window.setTimeout(stop, REQUEST_DEADLINE_MS);
-    window.addEventListener("pointerdown", stop, true);
+    for (const act of READER_ACTS) {
+      window.addEventListener(act, stop, { capture: true, passive: true });
+    }
     watcher.observe(document.body, { childList: true, subtree: true });
   });
 }

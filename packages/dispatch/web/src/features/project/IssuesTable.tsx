@@ -504,26 +504,41 @@ export function IssuesTable({
   // never a trigger the reader had scrolled out of their sight or moved the focus off. The trigger
   // is kept once it has left the page until this commit reads it, past the focus the table's
   // hand-off gave another control before.
-  const focusedPriority = useRef<{ element: Element; key: string } | null>(null);
+  const focusedPriority = useRef<{ element: Element; key: string; listAt?: number } | null>(null);
+  const placeOf = (key: string) => table.getRowModel().rows.findIndex(({ id }) => id === key);
   const followsPriorityPick = usePriorityPick();
   const notePriorityFocus = (event: FocusEvent) => {
     if (focusedPriority.current?.element.isConnected === false) return;
     const { target } = event;
-    const key = target.matches(PRIORITY_TRIGGER_SELECTOR)
-      ? target.closest(`[${ISSUE_ROW_ATTRIBUTE}]`)?.getAttribute(ISSUE_ROW_ATTRIBUTE)
-      : undefined;
-    focusedPriority.current = key == null ? null : { element: target, key };
+    const inList = sectionRef.current?.contains(target) === false;
+    const element = inList
+      ? sectionRef.current?.querySelector(`${PRIORITY_TRIGGER_SELECTOR}[aria-expanded="true"]`)
+      : target.closest(PRIORITY_TRIGGER_SELECTOR);
+    const key = element?.closest(`[${ISSUE_ROW_ATTRIBUTE}]`)?.getAttribute(ISSUE_ROW_ATTRIBUTE);
+    focusedPriority.current =
+      element == null || key == null
+        ? null
+        : { element, key, listAt: inList ? placeOf(key) : undefined };
   };
   const notePriorityLeft = (event: FocusEvent) => {
-    if (event.relatedTarget !== null && event.target === focusedPriority.current?.element) {
+    const noted = focusedPriority.current;
+    if (event.relatedTarget === null || noted?.element.isConnected !== true) return;
+    if (noted.listAt !== undefined || event.target === noted.element) {
       focusedPriority.current = null;
     }
   };
   useLayoutEffect(() => {
     const lost = focusedPriority.current;
-    if (lost === null || lost.element.isConnected) return;
+    if (lost === null) return;
+    const listAt = lost.listAt === undefined ? undefined : placeOf(lost.key);
+    if (lost.element.isConnected) {
+      lost.listAt = listAt;
+      return;
+    }
     focusedPriority.current = null;
-    if (focusedOutOfSight() || !followsPriorityPick(lost)) return;
+    if (listAt === undefined) {
+      if (focusedOutOfSight() || !followsPriorityPick(lost)) return;
+    } else if (listAt === lost.listAt) return;
     model.focusRow(lost.key, PRIORITY_TRIGGER_SELECTOR);
   });
 
