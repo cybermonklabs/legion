@@ -1955,6 +1955,7 @@ linters:
             - "!**/internal/dispatch/api/search/*.go"
             - "!**/internal/dispatch/api/searchcorpus/*.go"
             - "!**/internal/dispatch/api/searchcorpus/cmd/buildsearchcorpus/*.go"
+            - "!**/internal/dispatch/api/searchcorpus/cmd/buildnearestcorpus/*.go"
             - "!**/internal/dispatch/api/speedcorpus/*.go"
             - "!**/internal/dispatch/api/speedcorpus/cmd/buildspeedcorpus/*.go"
             - "!**/internal/dispatch/api/usecases/*.go"
