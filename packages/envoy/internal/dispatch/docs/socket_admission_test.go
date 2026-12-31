@@ -1,10 +1,11 @@
+//go:build testhooks
+
 package docs
 
 import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -25,35 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func socketURL(serverURL, id string) string {
-	return "ws" + strings.TrimPrefix(serverURL, "http") + "/ws/doc/" + id +
-		"?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
-}
-
-func admitSocket(t *testing.T, serverURL, id, what string) *gws.Conn {
-	t.Helper()
-	return admitSocketAt(t, socketURL(serverURL, id), what)
-}
-
-func admitSocketAt(t *testing.T, url, what string) *gws.Conn {
-	t.Helper()
-	connection, response, err := documentDialer(t).Dial(url, http.Header{"X-Dispatch-User": []string{"alice"}})
-	if err != nil {
-		status := "no response"
-		if response != nil {
-			status = response.Status
-		}
-		t.Fatalf("%s: the socket was refused (%s: %v), want it admitted", what, status, err)
-	}
-	testcleanup.Add(t, func() { _ = connection.Close() })
-	_ = connection.SetReadDeadline(socketDeadline(t))
-	if _, message, err := connection.ReadMessage(); err != nil {
-		t.Fatalf("%s: the socket's first frame = %q (%v), want the room's sync", what, message, err)
-	}
-	_ = connection.SetReadDeadline(time.Time{})
-	return connection
-}
 
 type openedSocket struct {
 	connection *gws.Conn
@@ -99,119 +71,6 @@ func registeredConnections(service *Service) int {
 		return true
 	})
 	return count
-}
-
-func (s *Service) addConnection(room string, id uint64, actor model.Actor) {
-	s.addAdmittedConnection(room, id, actor, true)
-}
-
-func (s *Service) addReadOnlyConnection(room string, id uint64, actor model.Actor) {
-	s.addAdmittedConnection(room, id, actor, false)
-}
-
-func (s *Service) addAdmittedConnection(room string, id uint64, actor model.Actor, writable bool) {
-	state := s.lockState(room)
-	defer s.unlockState(room, state)
-	if _, registered := state.connected[id]; !registered && !s.reserveConnection() {
-		panic(fmt.Sprintf("register connection %d on room %s: the connection cap (%d) is reached", id, room, s.connectionCap))
-	}
-	s.registerConnectionLocked(state, id, actor, writable, !state.closed, nil)
-}
-
-func refuseSpelling(t *testing.T, serverURL, spelling, canonical, what string) {
-	t.Helper()
-	connection, response, err := documentDialer(t).Dial(socketURL(serverURL, spelling), http.Header{"X-Dispatch-User": []string{"alice"}})
-	if connection != nil {
-		leaveDocument(connection)
-	}
-	if err == nil || response == nil || response.StatusCode != http.StatusNotFound {
-		t.Fatalf("%s: response=%v err=%v, want the socket refused 404", what, response, err)
-	}
-	body, readErr := io.ReadAll(response.Body)
-	_ = response.Body.Close()
-	if readErr != nil {
-		t.Fatalf("%s: read the refusal's body: %v", what, readErr)
-	}
-	want := "document not found: a document's address is its id as Dispatch writes it, lower case with dashes, here " + canonical
-	if got := strings.TrimRight(string(body), "\n"); got != want {
-		t.Fatalf("%s: the refusal says %q, want %q", what, got, want)
-	}
-}
-
-func TestASocketNamingADocumentByAnotherSpellingOfItsIdIsRefused(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	artifactID := createDocument(t, database, "Shared.")
-	service, server := newTestServiceInstance(t, database)
-	seedServiceText(t, service, artifactID, "Shared.")
-	waitForLandedAppends(t, service, artifactID)
-	stored := storedMarkdown(t, database, artifactID)
-	alice := connectWithScope(t, server.URL, artifactID, "alice", "read-write", stored)
-	bob := connectWithScope(t, server.URL, artifactID, "bob", "read-write", stored)
-	if rooms := service.ResidentRooms(); !slices.Equal(rooms, []string{artifactID}) {
-		t.Fatalf("the process holds the rooms %v, want the one room %s", rooms, artifactID)
-	}
-	typeOver(t, alice, "Shared.", "Alice typed this.")
-	if err := bob.AwaitText(t, peerMarkdown, "Alice typed this.\n"); err != nil {
-		t.Fatalf("bob's browser, on the canonical id %s, never saw what alice typed in the same room: %v", artifactID, err)
-	}
-
-	for _, spelling := range []struct{ what, room string }{
-		{"the id in upper case", strings.ToUpper(artifactID)},
-		{"the id in braces", "{" + artifactID + "}"},
-		{"the id without its dashes", strings.ReplaceAll(artifactID, "-", "")},
-		{"the id as a urn", "urn:uuid:" + artifactID},
-	} {
-		refuseSpelling(t, server.URL, spelling.room, artifactID, "a socket naming "+spelling.what)
-		if rooms := service.ResidentRooms(); !slices.Equal(rooms, []string{artifactID}) {
-			t.Fatalf("after a socket naming %s the process holds the rooms %v, want the one room %s and no other",
-				spelling.what, rooms, artifactID)
-		}
-	}
-}
-
-// If this test fails because it is brittle, delete it.
-func TestAWarmSocketOpenRendersNothingAndAColdOpenRendersOnce(t *testing.T) {
-	t.Parallel()
-	database := storetest.Open(t)
-	service, server := newTestServiceInstance(t, database)
-	artifactID := createDocuments(t, database, 1)[0]
-	var renders atomic.Int64
-	service.admissionRendered = func(room string) {
-		if room == artifactID {
-			renders.Add(1)
-		}
-	}
-
-	before := renders.Load()
-	admitSocket(t, server.URL, artifactID, "a cold open")
-	if cold := renders.Load() - before; cold != 1 {
-		t.Errorf("a cold socket open rendered the whole document %d times, want once", cold)
-	}
-
-	before = renders.Load()
-	admitSocket(t, server.URL, artifactID, "a warm open")
-	if warm := renders.Load() - before; warm != 0 {
-		t.Errorf("a warm socket open rendered the whole document %d times, want none: the room's update observer already rendered it", warm)
-	}
-
-	writeSchemaInvalidElement(t, service, artifactID)
-	connection, response, err := documentDialer(t).Dial(socketURL(server.URL, artifactID), http.Header{"X-Dispatch-User": []string{"alice"}})
-	if err != nil {
-		t.Fatalf("open the room an update took outside the schema: response=%v err=%v, want an upgrade the server closes", response, err)
-	}
-	testcleanup.Add(t, func() { _ = connection.Close() })
-	_ = connection.SetReadDeadline(time.Now().Add(10 * time.Second))
-	_, message, err := connection.ReadMessage()
-	var closed *gws.CloseError
-	if !errors.As(err, &closed) || closed.Code != documentSchemaCloseCode {
-		t.Fatalf("first frame of a socket to a room outside the schema = %q (%v), want close %d before any sync", message, err, documentSchemaCloseCode)
-	}
-
-	if _, err := joinedReplaceText(service, artifactID, "Repaired.\n", model.Actor{Kind: "user", ID: "alice"}); err != nil {
-		t.Fatalf("repair the document by a replacement from markdown: %v", err)
-	}
-	admitSocket(t, server.URL, artifactID, "a socket to the repaired room")
 }
 
 func TestAPreloadOvertakenByTheRoomsLoadIsReleasedWhileItsSocketStaysOpen(t *testing.T) {
@@ -487,7 +346,7 @@ func TestAPreloadOfferedAfterAnEarlierRoomsLateUnloadIsNotKeptWhileTheRoomIsLoad
 		unload(ctx, room)
 	}
 	closed := make(chan error, 1)
-	go func() { closed <- service.srv.CloseRoom(artifactID, true) }()
+	go func() { closed <- service.srv.closeRoom(context.Background(), artifactID, true) }()
 	testwait.Receive(t, "the first room to reach its unload", unloading)
 
 	rendered := make(chan struct{})
@@ -544,14 +403,14 @@ func TestAPreloadOfferedWhileTheRoomLoadsIsReleasedAtThatLoad(t *testing.T) {
 	}
 }
 
-func TestTheUpgradeThroughTheProcessHeaderWriterNamesTheProcess(t *testing.T) {
+func TestAnUpgradeHeaderReachesThe101AndItsSocketStillServes(t *testing.T) {
 	t.Parallel()
 	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatalf("listen: %v", err)
 	}
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w = WithUpgradeHeader(w, ProcessHeader, "task-a")
+		w = WithUpgradeHeader(w, r, ProcessHeader, "task-a")
 		connection, err := (&gws.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
 			return

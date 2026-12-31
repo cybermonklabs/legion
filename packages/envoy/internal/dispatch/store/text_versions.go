@@ -5,10 +5,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 )
 
@@ -178,11 +180,21 @@ func scanTextVersionsCursor(row pgx.Row) (cursor int64, reach *time.Time, found 
 //
 // Its statements decide whether a cut can be answered, so they read the present tables and never
 // the database as it stood at a past time: the fill's row, public.events, pg_stat_activity and
-// pg_locks, each table of Dispatch's named with its schema.
-func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time) (TextVersions, error) {
+// pg_locks, each table of Dispatch's named with its schema. Each runs under a statement_timeout
+// of what is left of bound as it starts (QueueBoundedRead for the cursor's read, a `set local` for
+// the reach's transaction), so PostgreSQL ends one its caller's deadline leaves no time for.
+func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time, bound time.Duration) (TextVersions, error) {
+	started := time.Now()
 	at := cut.Truncate(time.Microsecond)
-	_, stored, found, err := scanTextVersionsCursor(s.Pool.QueryRow(ctx, textVersionsCursorQuery, TextVersionsRules))
-	if err != nil {
+	var stored *time.Time
+	var found bool
+	batch := &pgx.Batch{}
+	QueueBoundedRead(batch, bound)
+	batch.Queue(textVersionsCursorQuery, TextVersionsRules).QueryRow(func(row pgx.Row) (err error) {
+		_, stored, found, err = scanTextVersionsCursor(row)
+		return err
+	})
+	if err := s.Pool.SendBatch(ctx, batch).Close(); err != nil {
 		return TextVersions{}, err
 	}
 	if !found {
@@ -191,7 +203,7 @@ func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time) (TextVersions
 	if stored != nil && !at.After(*stored) {
 		return TextVersions{Cut: cut}, nil
 	}
-	reach, reached, err := s.TextVersionsReach(ctx)
+	reach, reached, err := s.textVersionsReach(ctx, StatementTimeoutSetting(bound-time.Since(started)))
 	if err != nil {
 		return TextVersions{}, err
 	}
@@ -211,11 +223,20 @@ func (s *Store) TextVersionsAt(ctx context.Context, cut time.Time) (TextVersions
 // greater of the stored reach and the computed one, so the reach it answers is never earlier than
 // the one the fill stored.
 func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached bool, err error) {
+	return s.textVersionsReach(ctx)
+}
+
+func (s *Store) textVersionsReach(ctx context.Context, settings ...string) (reach time.Time, reached bool, err error) {
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return time.Time{}, false, fmt.Errorf("begin the keyword table's reach read: %w", err)
 	}
 	defer tx.Rollback(ctx)
+	for _, setting := range settings {
+		if _, err := tx.Exec(ctx, setting); err != nil {
+			return time.Time{}, false, fmt.Errorf("bound the keyword table's reach read: %w", err)
+		}
+	}
 	cursor, stored, found, err := scanTextVersionsCursor(tx.QueryRow(ctx, textVersionsCursorQuery, TextVersionsRules))
 	if err != nil || !found {
 		return time.Time{}, false, err
@@ -237,39 +258,72 @@ func (s *Store) TextVersionsReach(ctx context.Context) (reach time.Time, reached
 	}
 }
 
+const ClientBackend = `(a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)`
+
+// WritingClientBackend is the condition, over pg_stat_activity a, of a client backend that may write a
+// row (ClientBackend). Each read that waits for the open transactions of all clients, or counts them,
+// asks for it. It leaves out two sessions of this server, neither of which writes a row of a table:
+//
+//   - A meaning graph build, whose transaction can stay open for hours and outlives the process that
+//     sent it. Once its connection has the name and the key, it sends the build of one index, the drop
+//     of that index's leftover, reads and settings of its own session, and closes (graphPass.launch).
+//   - A step of the search index compaction, open for up to SearchIndexStepTimeout
+//     (CompactSearchIndex).
+//
+// So passing over them misses no event below the keyword table's reach, no event that the recipients'
+// catch-up has to update, and no write that search upkeep has to mark. The keyword fill's load signal
+// needs it for another reason: a pause as long as a build would leave every search at a recent past
+// time refused.
+//
+// A build has MaintenanceIndexBuildApplication and holds MeaningGraphBuildsKey, and a step has
+// SearchIndexStepApplicationName and holds the lease of the steps. The name alone proves nothing: the
+// graph pass's coordinator has the build's name, and it writes rows (markRepeatRange).
+var WritingClientBackend = ClientBackend + `
+   and not exists (select from pg_catalog.pg_locks k
+        where k.pid = a.pid and k.locktype = 'advisory' and k.granted
+          and (a.application_name = '` + MaintenanceIndexBuildApplication + `' and k.objsubid = 1
+               and k.classid = ` + strconv.FormatInt(MeaningGraphBuildsKey>>32, 10) + `::oid
+               and k.objid = ` + strconv.FormatInt(MeaningGraphBuildsKey&0xffffffff, 10) + `::oid
+            or a.application_name = '` + SearchIndexStepApplicationName + `'
+               and ` + duty.LeaseHeldCondition("k", QuoteLiteral(searchIndexCompactionLease)) + `))`
+
 // textVersionsOpenWritersQuery reads, over the other backends of this database that can write an
 // event, the oldest start of a transaction whose start it can read, and whether one is in a
-// transaction whose start it cannot read.
+// transaction whose start it cannot read. Its parameter is the privilege on public.events that
+// makes a writer: INSERT for the keyword table's reach, whose fill reads each event its insert
+// wrote (ComputeTextVersionsReach), and UPDATE for the recipients' catch-up pass, whose events a
+// publish updates (CatchUpRecipients).
 //
-// A backend can write an event when its login is a superuser, or is a member of a role with
-// INSERT on public.events (its login included: SET ROLE works for a member whatever INHERIT
+// A backend can write an event when its login is a superuser, or is a member of a role with the
+// privilege on public.events (its login included: SET ROLE works for a member whatever INHERIT
 // says, which has_table_privilege on the login alone misses for a NOINHERIT member), or when its
-// usesysid names a role this query cannot resolve. Only client backends are read: those
-// Postgres shows as such, and, to a role without pg_read_all_stats, another role's backend, which
-// Postgres shows with backend_type, state and xact_start null and usesysid shown. A row with
-// usesysid null too is no client (only client backends, WAL senders and background workers record
-// a user, and a client of another role shows its role), so it counts in neither answer.
+// usesysid names a role this query cannot resolve. Only client backends that may write a row are
+// read (WritingClientBackend). A client backend is one that Postgres shows as such, and, to a role
+// without pg_read_all_stats, another role's backend, which Postgres shows with backend_type, state
+// and xact_start null and usesysid shown. A row with usesysid null too is no client (only client
+// backends, WAL senders and background workers record a user, and a client of another role shows its
+// role), so it counts in neither answer.
 //
 // The second answer reads a hidden transaction start: a backend in a
 // transaction locks its virtual transaction id, so one that shows no xact_start yet holds that lock
 // and is not idle is in a transaction whose start this role cannot read; an idle one that holds it
 // began its transaction after pg_stat_activity was read, which is later than the T0 read before.
 // state is compared with `is distinct from`, since a hidden row's state is null.
-const textVersionsOpenWritersQuery = `
-with inserters as materialized (
-       select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', 'INSERT')),
+var textVersionsOpenWritersQuery = `
+with writers as materialized (
+       select r.oid from pg_roles r where has_table_privilege(r.oid, 'public.events', $1)),
      in_transaction as materialized (
        select distinct l.pid from pg_locks l where l.locktype = 'virtualxid')
 select min(a.xact_start) filter (where a.backend_type = 'client backend'),
-       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and x.pid is not null), false)
+       coalesce(bool_or(a.xact_start is null and a.state is distinct from 'idle' and t.pid is not null), false)
   from pg_stat_activity a
   left join pg_roles u on u.oid = a.usesysid
-  left join in_transaction x on x.pid = a.pid
+  left join in_transaction t on t.pid = a.pid
  where a.datname = current_database() and a.pid <> pg_backend_pid()
-   and (a.backend_type = 'client backend' or a.backend_type is null and a.usesysid is not null)
+   and ` + WritingClientBackend + `
    and case when u.oid is null then true
             when u.rolsuper then true
-            else exists (select from inserters r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))
+            else exists (select from writers r where pg_has_role(a.usesysid, r.oid, 'MEMBER'))
        end`
 
 // textVersionsFillWindow bounds the number of unwritten events above the cursor for which the
@@ -313,7 +367,7 @@ const textVersionsReachMargin = time.Second
 //  2. pg_stat_clear_snapshot(), so the next read of pg_stat_activity is fresh rather than the
 //     transaction's copy, then A, the oldest xact_start of another backend of this database that
 //     can write an event, and whether one is in a transaction whose start cannot be read
-//     (textVersionsOpenWritersQuery).
+//     (textVersionsOpenWritersQuery, with the privilege INSERT).
 //  3. In a later statement, with a snapshot of its own: whether the cursor is still in the
 //     window, and B, the oldest created_at of the committed events above the cursor
 //     (textVersionsUnwrittenQuery).
@@ -349,7 +403,7 @@ func ComputeTextVersionsReach(ctx context.Context, tx pgx.Tx, cursor int64, marg
 	}
 	var oldestOpen *time.Time
 	var unreadable bool
-	if err := tx.QueryRow(ctx, textVersionsOpenWritersQuery).Scan(&oldestOpen, &unreadable); err != nil {
+	if err := tx.QueryRow(ctx, textVersionsOpenWritersQuery, "INSERT").Scan(&oldestOpen, &unreadable); err != nil {
 		return time.Time{}, false, fmt.Errorf("compute the keyword table's reach: read the open transactions: %w", err)
 	}
 	if unreadable {

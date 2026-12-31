@@ -1,7 +1,7 @@
 -- The empty-instance count: accepted registrations, and their sessions, by whether the trimmed
 -- client instance id is empty.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each value of `client_instance_id_empty` of the accepted registration
 -- records (status 200, committed) whose own timestamps lie in the window: the registrations and
 -- the distinct sessions.
@@ -9,6 +9,8 @@
 -- evidence of an empty instance id, so it would make a row of its own, never one of `true`.
 -- A record counts once by its lifetime id and record sequence number, since a copy made again over
 -- the same hours repeats entries.
+-- A count with no row of `true` proves nothing for the parts of the window that
+-- record_gaps_tails.sql names, so its rows are reported beside this count.
 
 SET TimeZone = 'UTC';
 

@@ -17,6 +17,7 @@ import {
   PHASE_WORDS,
   PROGRESS_NOUNS,
   ROLE_STATE_WORDS,
+  STATE_LINES,
 } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { PAGE_SIZE, showMoreName } from "../web/src/features/issue-page/show-more-fixture";
@@ -51,10 +52,12 @@ import {
   openDetails,
   openMenu,
   phase,
+  presetToggle,
   viewportAt,
 } from "./issue-page";
 import {
   addControl,
+  asPlanner,
   CHANGES_REASON,
   COMPONENT_TITLE,
   detailsRow,
@@ -85,8 +88,10 @@ import {
   TWENTY_LABELS,
   UNPINNED_COMMENT,
 } from "./issue-page-h";
+import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
-import { assigneeTrigger } from "./issue-page-p";
+import { assigneeTrigger, expectHeaderDrawn } from "./issue-page-p";
+import { modKey } from "./keyboard-palette";
 import { type LegionStateSeed, seedLegionState } from "./legion-state-seed";
 import { routeSocketRoundTrips, spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
@@ -153,25 +158,28 @@ const ROW_GLYPHS = '[data-margin-section] > div > div > div:first-child > span[a
 const STATUS_MARK =
   '[data-margin-section="development"] > div > div:first-child > div:last-child > span > svg[data-status-glyph]';
 
+function hiddenHeight(locator: Locator): Promise<number> {
+  return locator.evaluate((element) => {
+    let most = 0;
+    for (let node = element.parentElement; node !== null; node = node.parentElement) {
+      if (getComputedStyle(node).overflowY !== "visible") {
+        most = Math.max(most, node.scrollHeight - node.clientHeight);
+      }
+    }
+    return most;
+  });
+}
+
 async function assertWholeInDetails(page: Page, locators: readonly Locator[]): Promise<void> {
   const viewport = page.viewportSize();
   if (viewport === null) throw new Error("the page has no viewport");
-  let taller = 0;
-  for (const locator of locators) {
-    const hidden = await locator.evaluate((element) => {
-      let most = 0;
-      for (let node = element.parentElement; node !== null; node = node.parentElement) {
-        if (getComputedStyle(node).overflowY !== "visible") {
-          most = Math.max(most, node.scrollHeight - node.clientHeight);
-        }
-      }
-      return most;
-    });
-    taller = Math.max(taller, hidden);
-  }
-  await page.setViewportSize({ height: viewport.height + taller + 16, width: viewport.width });
   try {
-    for (const locator of locators) await assertWhole(locator);
+    await expect(async () => {
+      await page.setViewportSize(viewport);
+      const hidden = Math.max(...(await Promise.all(locators.map(hiddenHeight))));
+      await page.setViewportSize({ height: viewport.height + hidden + 16, width: viewport.width });
+      for (const locator of locators) await assertWhole(locator);
+    }).toPass({ timeout: 5_000 });
   } finally {
     await page.setViewportSize(viewport);
   }
@@ -321,7 +329,9 @@ test("Details opens on the properties and holds no conversation @phone", async (
       await expect(marginSection(page, section)).toBeVisible();
     }
     expect(
-      await marginShell(page).evaluate((drawer) => drawer.scrollWidth <= drawer.clientWidth),
+      await page
+        .getByTestId("margin-sheet")
+        .evaluate((sheet) => sheet.scrollWidth <= sheet.clientWidth),
       "Details scrolls sideways at 390 px"
     ).toBe(true);
     const phonePin = pinsList(page).getByRole("link", { exact: true, name: PINNED_FIRST_LINE });
@@ -785,6 +795,268 @@ test("Add brings a control it reaches into view, so its popover opens under Deta
   });
 });
 
+test("Add's menu opens in view in the page's colours, and End, a name and Tab move in it as in every shared menu", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+    await openDetails(page);
+    const add = addControl(page);
+    await add.evaluate((control) => control.scrollIntoView({ block: "end" }));
+    await add.focus();
+    await page.keyboard.press("Tab");
+    const after = await page.evaluateHandle(() => document.activeElement);
+    await page.keyboard.press("Shift+Tab");
+    await expect(add, "Shift+Tab does not come back to Add").toBeFocused();
+    await page.keyboard.press("Enter");
+    const entries = openMenu(page).getByRole("menuitem");
+    await expect(entries.first(), "Enter on Add does not reach the first entry").toBeFocused();
+    await expect(openMenu(page), "Add's menu opens out of view").toBeInViewport({ ratio: 1 });
+    for (const colorScheme of ["light", "dark"] as const) {
+      await page.emulateMedia({ colorScheme });
+      const { drawn, page: own } = await openMenu(page).evaluate((list) => {
+        const focused = document.activeElement;
+        if (focused === null || !list.contains(focused)) throw new Error("no entry has the focus");
+        const probe = document.createElement("span");
+        probe.style.cssText =
+          "color: var(--color-page-ink); background: var(--color-page-paper); border: 1px solid var(--color-page-hair)";
+        const mark = document.createElement("span");
+        mark.style.background = "var(--color-page-mark)";
+        document.body.append(probe, mark);
+        const look = (box: Element, words: Element, under: Element) => ({
+          border: getComputedStyle(box).borderTopColor,
+          ink: getComputedStyle(words).color,
+          mark: getComputedStyle(under).backgroundColor,
+          paper: getComputedStyle(box).backgroundColor,
+        });
+        const looks = { drawn: look(list, focused, focused), page: look(probe, probe, mark) };
+        probe.remove();
+        mark.remove();
+        return looks;
+      });
+      expect(drawn, `Add's menu without the page's colours in ${colorScheme}`).toEqual(own);
+    }
+    await page.keyboard.press("End");
+    await expect(entries.last(), "End does not reach the last entry").toBeFocused();
+    await page.keyboard.type(PROPERTY_LABELS.labels.slice(0, 3));
+    await expect(
+      openMenu(page).getByRole("menuitem", { exact: true, name: PROPERTY_LABELS.labels }),
+      "typing a name does not reach its entry"
+    ).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(openMenu(page), "Tab leaves Add's menu open").toHaveCount(0);
+    await expect
+      .poll(
+        () => after.evaluate((control) => control === document.activeElement),
+        "Tab in Add's menu does not go to the control after Add"
+      )
+      .toBe(true);
+  });
+});
+
+test("Add's menu keeps its mark on the entry in focus once another person fills in a property above it", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+    await openDetails(page);
+    await addControl(page).focus();
+    await page.keyboard.press("Enter");
+    const entry = (name: string) => openMenu(page).getByRole("menuitem", { exact: true, name });
+    await expect(openMenu(page).getByRole("menuitem").first()).toBeFocused();
+    await expect(entry(PROPERTY_LABELS.labels)).toBeVisible();
+    await page.keyboard.type(PROPERTY_LABELS.repository);
+    await expect(entry(PROPERTY_LABELS.repository)).toBeFocused();
+    await patchIssue(seeded.keys.two, { labels: ["filled-in"] });
+    await expect(entry(PROPERTY_LABELS.labels), "Labels stayed in the menu").toHaveCount(0);
+    await nextFrames(page);
+    await expect(entry(PROPERTY_LABELS.repository), "the focus moved").toBeFocused();
+    await expect(
+      openMenu(page).locator("[data-highlighted]"),
+      "the mark is not on the entry in focus"
+    ).toHaveText(PROPERTY_LABELS.repository);
+  });
+});
+
+for (const width of [1440, 1024]) {
+  test(`on a touch screen ${width} px wide each entry of Add's menu is 44 px high and the menu is whole in view`, async ({
+    browser,
+  }) => {
+    const seeded = await seedDetailsIssue();
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      await withIssuePage(context, "alice");
+      const page = await context.newPage();
+      await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+      await openDetails(page);
+      await addControl(page).tap();
+      const menu = openMenu(page);
+      const entries = menu.getByRole("menuitem");
+      await expect(entries.first()).toBeVisible();
+      const heights = await entries.evaluateAll((all) =>
+        all.map((entry) => (entry instanceof HTMLElement ? entry.offsetHeight : 0))
+      );
+      expect(heights).toEqual(heights.map(() => 44));
+      await expect(menu).toBeInViewport({ ratio: 1 });
+      await expect(entries.last(), "the last entry is cut off").toBeInViewport({ ratio: 1 });
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+for (const width of [390, 1366]) {
+  // SLOW(>=2s): Details' seed and a load of the issue on a touch screen
+  test(`on a touch screen ${width} px wide a section's heading and the repository's box in Details take a press over 44 px`, async ({
+    browser,
+  }) => {
+    const seeded = await seedDetailsIssue();
+    const { one } = seeded.keys;
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      await withIssuePage(context, "alice");
+      const page = await context.newPage();
+      await gotoIssue(page, `/issues/${one}/conversation`);
+      await expectHeaderDrawn(page);
+      await expect(filterRow(page), "the page draws no row of views").toBeVisible();
+      await openDetails(page);
+      const tap = async (control: Locator, across: number, away: number) => {
+        await control.scrollIntoViewIfNeeded();
+        const box = await control.boundingBox();
+        if (box === null) throw new Error("Details lost a control");
+        await page.touchscreen.tap(box.x + box.width * across, box.y + box.height / 2 + away);
+      };
+
+      const heading = marginSectionDisclosure(page, "development");
+      let open = true;
+      await expect(heading).toHaveAttribute("aria-expanded", "true");
+      const gap = await heading.evaluate((button) => {
+        const row = button.closest("section")?.getBoundingClientRect();
+        const sign = button.closest("h2")?.querySelector('[aria-hidden="true"]');
+        if (row === undefined || !sign) throw new Error("the heading lost its row or its sign");
+        return [
+          row.right - button.getBoundingClientRect().right,
+          row.right - sign.getBoundingClientRect().right,
+        ];
+      });
+      expect(gap, "the heading and its sign do not end where their row ends").toEqual([
+        expect.closeTo(0, 0),
+        expect.closeTo(0, 0),
+      ]);
+      for (const across of [0.1, 0.98]) {
+        for (const away of [-21, 21]) {
+          await tap(heading, across, away);
+          open = !open;
+          await expect(
+            heading,
+            `a tap ${away} px from the heading's middle, ${across} of its width along, does not work it`
+          ).toHaveAttribute("aria-expanded", String(open));
+        }
+      }
+
+      const row = detailsRow(page, PROPERTY_LABELS.repository);
+      await row
+        .getByRole("button", {
+          exact: true,
+          name: repoTextControlName(one, { resolvedRepo: REPOSITORY, words: { CONTROL_LABELS } }),
+        })
+        .tap();
+      const repository = row.getByRole("combobox", { exact: true, name: repoControlName(one) });
+      await expect(repository).toBeFocused();
+      for (const away of [-21, 21]) {
+        await tap(repository, 0.5, away);
+        await nextFrames(page);
+        await expect(
+          repository,
+          `a tap ${away} px from the middle of the repository's box takes the focus out of it`
+        ).toBeFocused();
+      }
+      const clear = row.getByRole("button", {
+        exact: true,
+        name: `Clear the repository of ${one}`,
+      });
+      await clear.scrollIntoViewIfNeeded();
+      expect(
+        await clear.evaluate((button) => {
+          const box = button.getBoundingClientRect();
+          return button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + 1));
+        }),
+        "the repository's box takes the presses on the top of the button under it"
+      ).toBe(true);
+    } finally {
+      await context.close();
+    }
+  });
+}
+
+test("with a mouse in a low window Add's menu keeps its entries 28 px high and scrolls to the last", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    await page.setViewportSize({ height: 400, width: 1440 });
+    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+    await openDetails(page);
+    await addControl(page).click();
+    const menu = openMenu(page);
+    const entries = menu.getByRole("menuitem");
+    await expect(entries.first()).toBeVisible();
+    const heights = await entries.evaluateAll((all) =>
+      all.map((entry) => (entry instanceof HTMLElement ? entry.offsetHeight : 0))
+    );
+    expect(heights).toEqual(heights.map(() => 28));
+    expect(
+      await menu.evaluate((list) => list.scrollHeight > list.clientHeight),
+      "the menu does not scroll"
+    ).toBe(true);
+    await expect(menu, "Add's menu is out of view").toBeInViewport({ ratio: 1 });
+    await page.keyboard.press("End");
+    await expect(entries.last(), "End does not scroll to the last entry").toBeInViewport({
+      ratio: 1,
+    });
+  });
+});
+
+test("a press in the composer while Add's menu is open shuts the menu and leaves the focus in the composer", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+    await openDetails(page);
+    await addControl(page).click();
+    await expect(openMenu(page)).toBeVisible();
+    const words = composerField(page);
+    await words.click({ position: { x: 10, y: 8 } });
+    await expect(openMenu(page)).toHaveCount(0);
+    await nextFrames(page);
+    await expect(words, "Add's menu took the focus from the pressed composer").toBeFocused();
+  });
+});
+
+test("one Escape shuts the search opened over Add's menu, and the focus is on Add again", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    await gotoIssue(page, `/issues/${seeded.keys.two}/conversation`);
+    await openDetails(page);
+    await addControl(page).focus();
+    await page.keyboard.press("Enter");
+    await expect(openMenu(page).getByRole("menuitem").first()).toBeFocused();
+    await page.keyboard.press(`${await modKey(page)}+k`);
+    const palette = page.getByRole("combobox", { name: "Search" });
+    await expect(palette).toBeFocused();
+    await expect(openMenu(page), "Add's menu stayed open under the search").toHaveCount(0);
+    await page.keyboard.press("Escape");
+    await expect(palette, "one Escape did not shut the search").toHaveCount(0);
+    await expect(addControl(page), "the search did not give the focus back").toBeFocused();
+  });
+});
+
 // If this test fails because it is brittle, delete it.
 test("Add skips checkVisibility when mutations stay inside Details' history @phone", async ({
   browser,
@@ -860,7 +1132,10 @@ test("each control in Details saves and reads back", async ({ browser }) => {
   await phase(browser, seedDetailsIssue, async (page, seeded) => {
     const { one, three, two } = seeded.keys;
     const reopen = async (key: string) => {
-      await gotoIssue(page, `/issues/${key}/conversation`);
+      const path = `/issues/${key}/conversation`;
+      await page.goto(path, { waitUntil: "commit" });
+      await expect(issuePage(page), `${path} drew no [data-issue-page]`).toHaveCount(1);
+      await issueRead(page, path);
       await openDetails(page);
     };
 
@@ -967,7 +1242,8 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     await expect(marginShell(page), "Add's Assignee left Details open").toBeHidden();
     await page.keyboard.press("Escape");
     await expect(listOf(assignee)).toHaveCount(0);
-    await reopen(two);
+    await presetToggle(page, "conversation").focus();
+    await openDetails(page);
     await addControl(page).click();
     await openMenu(page)
       .getByRole("menuitem", { exact: true, name: PROPERTY_LABELS.parent })
@@ -1158,18 +1434,20 @@ test("each control in Details saves and reads back", async ({ browser }) => {
     );
 
     await patchIssue(two, { status: "done" });
+    expect((await getIssue(two)).labels ?? []).toEqual([]);
     await reopen(two);
     await closeDetails(page);
     await page.keyboard.press("l");
     await nextFrames(page);
-    await expect(marginShell(page), "l opened Details on a closed issue").toBeHidden();
+    await expect(marginShell(page), "l opened Details on a Done issue with no labels").toBeHidden();
     await openDetails(page);
     await expect(
       detailsRow(page, PROPERTY_LABELS.labels).getByRole("button", {
-        name: labelsControlName(two, { labels: [], saving: false, words: CONTROL_NAME_WORDS }),
+        name: "Edit labels",
+        exact: true,
       }),
-      "a closed issue's labels can be edited"
-    ).toBeDisabled();
+      "a Done issue with no labels offers an active label picker"
+    ).toHaveAttribute("aria-disabled", "true");
     await expect(addControl(page), "a closed issue draws the add control").toHaveCount(0);
   });
 });
@@ -1991,7 +2269,10 @@ test("the Legion block names the place, the wait and a failed read in each state
     await openDetails(page);
     await expect(block.getByRole("alert")).toHaveText(ANSWER_LINES.legion_unreadable);
     live.refuse = false;
-    await block.getByRole("button", { exact: true, name: CONTROL_LABELS.retry }).click();
+    const retry = block.getByRole("button", { exact: true, name: CONTROL_LABELS.retry });
+    const drawn = await retry.boundingBox();
+    expect(drawn?.height, "Retry is not as high as the page's other small buttons").toBeCloseTo(24);
+    await retry.click();
     await expect(block.getByRole("alert")).toHaveCount(0);
     await expect(legionLine(page, "phase")).toHaveText(
       thenATime(`${PHASE_WORDS.steps.planning} ${LEGION.since}`)
@@ -2228,4 +2509,77 @@ test("a marked card that reaches Details after the reader's first act leaves Det
     released.resolve();
     await alice.close();
   }
+});
+
+// SLOW(>=2s): the issue page loads, Details opens at a narrow width and the comments read is refused.
+test("History says the comments could not be read, in the drawer at a narrow width @phone-only", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { two } = seeded.keys;
+    await page.route(`**/api/v1/issues/${two}/comments`, async (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      return route.fulfill({
+        json: { code: "FORBIDDEN", error: "this reader may not read the comments" },
+        status: 403,
+      });
+    });
+    await page.setViewportSize(viewportAt(390));
+    await gotoIssue(page, `/issues/${two}/conversation`);
+    await openDetails(page);
+    const details = page.getByRole("dialog", { exact: true, name: CONTROL_LABELS.details });
+    await expect(details, "Details is no dialog at 390 px").toBeVisible();
+    const history = details.getByTestId("issue-history");
+    const failed = history.getByText(STATE_LINES.comments_unreadable);
+    await expect(failed, "History drew no line for the comments it could not read").toBeVisible();
+    await assertWholeInDetails(page, [
+      failed,
+      history.getByRole("button", { exact: true, name: CONTROL_LABELS.retry }),
+    ]);
+    expect(
+      await details.evaluate((drawer) => drawer.scrollWidth <= drawer.clientWidth),
+      "Details scrolls sideways at 390 px"
+    ).toBe(true);
+  });
+});
+
+// SLOW(>=2s): the issue page loads with Details open, and the comments' refresh fails through every
+// attempt the page makes at it before a Retry reads them.
+test("History keeps the comments it read and says that their refresh failed, until a keyboard Retry reads them", async ({
+  browser,
+}) => {
+  await phase(browser, seedDetailsIssue, async (page, seeded) => {
+    const { two } = seeded.keys;
+    await createComment(two, { body: "Read before the failure." }, asPlanner);
+    let refused = false;
+    await page.route(`**/api/v1/issues/${two}/comments`, async (route) => {
+      if (route.request().method() !== "GET" || !refused) return route.fallback();
+      return route.fulfill({
+        json: { code: "UNAVAILABLE", error: "the comments are down" },
+        status: 503,
+      });
+    });
+    await gotoIssue(page, `/issues/${two}/conversation`);
+    await openDetails(page);
+    const history = page.getByTestId("issue-history");
+    const before = history.getByText("Read before the failure.");
+    await expect(before).toBeVisible();
+
+    refused = true;
+    await createComment(two, { body: "Written while the read fails." }, asPlanner);
+    const failed = history.getByText(STATE_LINES.comments_not_refreshed);
+    await expect(failed, "History said nothing of the refresh that failed").toBeVisible({
+      timeout: 30_000,
+    });
+    await expect(before).toBeVisible();
+
+    refused = false;
+    await history.getByRole("button", { exact: true, name: CONTROL_LABELS.retry }).press("Enter");
+    await expect(failed).toHaveCount(0);
+    await expect(history.getByText("Written while the read fails.")).toBeVisible();
+    await expect(
+      history.getByRole("heading", { exact: true, name: CONTROL_LABELS.history }),
+      "the focus was lost with Retry"
+    ).toBeFocused();
+  });
 });

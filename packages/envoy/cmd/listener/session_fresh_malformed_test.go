@@ -88,12 +88,12 @@ func freshDelivery(t *testing.T, uri string) (*sessionDelivery, func(sessionID s
 		t.Fatalf("connect the listener's client: %v", err)
 	}
 	t.Cleanup(client.Close)
-	delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), heldClient(t)...)
+	delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), heldClient(t, bus.WithConsumerNames(consumernames.ModeFresh))...)
 	if err != nil {
 		t.Fatalf("open the session-consumer connection: %v", err)
 	}
 	t.Cleanup(delivery.close)
-	delivery.registrationCallBudget = testwait.Remaining(t, budgetsUntilTheDeadlineMargin)
+	delivery.registrationCallBudget = testwait.Remaining(t, testwait.Margin())
 	return delivery, func(sessionID string) (*deliveryRefusal, sessionDeliveryOutcome) {
 		outcome, refusal, unlock := delivery.consumerFor(context.Background(), nil, listenerwire.SubscribeRequest{
 			SessionID: sessionID,

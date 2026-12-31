@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipherclient"
@@ -58,6 +59,10 @@ func runEnrollPod(ctx context.Context, args []string, stdout, stderr io.Writer) 
 		}
 	}
 	base := cipherclient.WithoutTrailingSlashes(*url)
+	if err := cipheraddr.New(base).RefuseProxiedLocalhost("--url"); err != nil {
+		fmt.Fprintf(stderr, "dev-airlock-stands enroll-pod: %v\n", err)
+		return exitUsageError
+	}
 	registrarToken, err := readToken(*tokenFile)
 	if err != nil {
 		fmt.Fprintf(stderr, "dev-airlock-stands enroll-pod: %v\n", err)

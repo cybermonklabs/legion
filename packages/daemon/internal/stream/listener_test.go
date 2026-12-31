@@ -435,6 +435,18 @@ func TestAHello2WithoutAnIdentityRegistersWithNone(t *testing.T) {
 	}
 }
 
+func TestAHello2SaysWhetherTheShimNumbersItsTurnEnds(t *testing.T) {
+	for _, numbers := range []bool{true, false} {
+		h := startListener(t, harnessOptions{})
+		p := dial(t, h.listener.Addr())
+		p.send(shimwire.Hello2{BootToken: testToken, TurnEnds: numbers})
+		p.expect(shimwire.TypeHelloAck)
+		if event := h.next(); event != (Hello{Claim: testClaim, Generation: testGeneration, TurnEnds: numbers}) {
+			t.Fatalf("event = %#v, want Hello{%s, %d} with TurnEnds %t", event, testClaim, testGeneration, numbers)
+		}
+	}
+}
+
 func TestAV1HelloIsRefusedByName(t *testing.T) {
 	h := startListener(t, harnessOptions{})
 	p := dial(t, h.listener.Addr())
@@ -488,7 +500,7 @@ func TestALauncherHelloReachesTheLauncherAcceptorAlone(t *testing.T) {
 	case <-time.After(wait):
 		t.Fatal("the accepted launcher's frames never reached its handler")
 	}
-	if got != hello {
+	if !reflect.DeepEqual(got, hello) {
 		t.Fatalf("the acceptor saw %+v, want %+v", got, hello)
 	}
 	if _, ok := h.listener.Conn(testClaim); ok {
@@ -650,7 +662,7 @@ func TestADrainMarkFollowsEveryEventQueuedBeforeIt(t *testing.T) {
 	close(mark.Done)
 	testwait.Receive(t, "the drain mark's answer once its consumer closed it", done)
 	p.send(shimwire.Raw{Type: "message_end", JSON: []byte(`{"type":"message_end","message":{"role":"assistant","provider":"second","model":"second-model"}}`)})
-	if got := h.next(); got != (Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration}) {
+	if got := h.next(); got != (Answered{Claim: testClaim, Provider: "second", Model: "second-model", Generation: testGeneration, ConnSequence: h.conn().Sequence()}) {
 		t.Fatalf("third event = %#v, want the answer read after the mark", got)
 	}
 	h.stop()

@@ -13,20 +13,7 @@ func DefinedFootnoteLabels(markdown string) []string {
 	if err != nil {
 		return nil
 	}
-	return FootnoteLabelsOf(doc)
-}
-
-func FootnoteLabelsOf(tree *Node) []string {
-	var labels []string
-	Walk(tree, func(node *Node) bool {
-		if node.Type == "footnote_definition" {
-			if label, ok := attrsOf[FootnoteAttrs](node.Attrs.Core).Label.Get(); ok && !slices.Contains(labels, label) {
-				labels = append(labels, label)
-			}
-		}
-		return true
-	})
-	return labels
+	return FootnoteDefinitionLabels(doc)
 }
 
 func referredLabels(markdown string, labels []string) []string {
@@ -72,6 +59,13 @@ func parseReferring(markdown string, labels []string, budget *WriteBudget, parse
 	plain, err := parse(markdown, budget)
 	if err != nil {
 		return plain, err
+	}
+	if budget != nil && budget.definitions {
+		own := FootnoteDefinitionLabels(plain)
+		referred = slices.DeleteFunc(referred, func(label string) bool { return slices.Contains(own, label) })
+		if len(referred) == 0 {
+			return plain, nil
+		}
 	}
 	doc, err := parse(WithStandInDefinitions(markdown, referred), attempt)
 	if err != nil {
@@ -129,8 +123,8 @@ func withoutStandIns(doc *Node, referred []string) (*Node, bool) {
 	return doc, true
 }
 
-func ParseInlineReferring(markdown string, labels []string, budget *WriteBudget) ([]*Node, error) {
-	nodes, err := ParseInline(markdown, budget)
+func ParseInlineReferring(markdown string, labels []string, budget *WriteBudget, live *Node) ([]*Node, error) {
+	nodes, err := ParseInlineHolding(markdown, budget, live)
 	if err != nil || strings.ContainsRune(markdown, 0) {
 		return nodes, err
 	}
@@ -142,5 +136,6 @@ func ParseInlineReferring(markdown string, labels []string, budget *WriteBudget)
 	if err != nil || !sameButReferences(nodes, referring) {
 		return nodes, nil
 	}
+	dropNewImageLinks(referring, live, nil)
 	return referring, nil
 }

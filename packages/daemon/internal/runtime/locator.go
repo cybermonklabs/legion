@@ -16,6 +16,7 @@ type Locator struct {
 	Runtime     string          `json:"runtime"`
 	Claim       claim.Token     `json:"claim"`
 	Incarnation string          `json:"incarnation"`
+	OutsideTask bool            `json:"outsideTask,omitempty"`
 	Tmux        *TmuxLocator    `json:"tmux,omitempty"`
 	Sandbox     *SandboxLocator `json:"sandbox,omitempty"`
 }
@@ -26,11 +27,12 @@ type TmuxLocator struct {
 }
 
 type SandboxLocator struct {
-	Namespace  string `json:"namespace"`
-	Name       string `json:"name"`
-	PodUID     string `json:"podUid"`
-	Container  string `json:"container"`
-	Generation uint64 `json:"generation"`
+	Namespace      string `json:"namespace"`
+	Name           string `json:"name"`
+	PodUID         string `json:"podUid"`
+	Container      string `json:"container"`
+	Generation     uint64 `json:"generation"`
+	TaskRepository string `json:"taskRepository,omitempty"`
 }
 
 const (

@@ -29,6 +29,7 @@ type typedDirective struct {
 	indent      int
 	written     bool
 	values      Attrs
+	converted   *Node
 }
 
 func (n *typedDirective) Dump(source []byte, level int) {
@@ -409,6 +410,10 @@ func TypedBlockIDAttribute(id string) string {
 		return "#" + id
 	}
 	return `id="` + typedBlockIDReferences.Replace(id) + `"`
+}
+
+func TypedBlockAttribute(name, value string) string {
+	return name + `="` + escapeDirectiveAttribute(value) + `"`
 }
 
 func quotedTypedBlockID(value string, offset int) (string, int, error) {

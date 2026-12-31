@@ -42,6 +42,49 @@ export function refuseServerWithoutDueDate(issue: IssueDetails): void {
   );
 }
 
+function unplaced(under: string | undefined, respondsTo: string | undefined): string | undefined {
+  const [field, place] =
+    under !== undefined
+      ? ["under", `under ${under}`]
+      : respondsTo !== undefined
+        ? ["responds_to", `beside ${respondsTo}`]
+        : [];
+  return field === undefined
+    ? undefined
+    : `without its place ${place}: this Dispatch server predates ${field} and wrote it at the top of the issue; upgrade the server`;
+}
+
+export function refuseUnplacedComment(
+  comment: {
+    readonly id: string;
+    readonly under?: string | null;
+    readonly ask_id?: string | null;
+    readonly reply_to?: string | null;
+  },
+  under: string | undefined,
+  respondsTo: string | undefined
+): void {
+  const lost = unplaced(under, respondsTo);
+  if (
+    lost === undefined ||
+    comment.under != null ||
+    comment.ask_id != null ||
+    comment.reply_to != null
+  )
+    return;
+  throw new Error(`Dispatch posted comment ${comment.id} ${lost}`);
+}
+
+export function refuseUnplacedAsk(
+  ask: { readonly id: string; readonly under?: string | null },
+  under: string | undefined,
+  respondsTo: string | undefined
+): void {
+  const lost = unplaced(under, respondsTo);
+  if (lost === undefined || ask.under != null) return;
+  throw new Error(`Dispatch opened ask ${ask.id} ${lost}`);
+}
+
 export function needsChangeFrom(
   command: string,
   issue: { readonly key: string } & IssueNeedsAnswer,

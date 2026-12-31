@@ -1,0 +1,14 @@
+{
+  "type": "merge_bot.group_recorded",
+  "payload": {
+    "repo": "acme/widgets",
+    "group": "019d130c-0000-7000-8000-000000000002",
+    "judgement": 502,
+    "pass_at": "2026-12-20T10:05:00Z",
+    "mode": "stage",
+    "members": [
+      {"number": 30, "lower": 0}
+    ],
+    "waits": []
+  }
+}

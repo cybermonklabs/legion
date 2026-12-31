@@ -1,7 +1,7 @@
 -- Deliveries a second to sessions and roles, counted on the acknowledgement, by subject family and
 -- recipient kind.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each family and recipient kind of the `envoy.delivery` lines: the
 -- deliveries whose receipt lies in the window. Deliveries a second are deliveries over the
 -- window's seconds.
@@ -14,6 +14,11 @@
 -- is read, so a delivery received before the window and done inside it counts in the window before.
 -- The acknowledgements of service durables are durable_acks.sql's, and ClickHouse's reader's are a
 -- query of ClickHouse.
+-- Two limits that no row shows. A relay writes no `received` line for a message that was in the
+-- stream before that relay started, or before the session's messages were last put back. Such a
+-- message counts by its `done` line. Where the session never reports it done and no earlier relay
+-- counted it, this count misses it. A message sent to a role counts under `role`, although a
+-- session received it, so the `session` rows do not hold every delivery to a session.
 
 SET TimeZone = 'UTC';
 

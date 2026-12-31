@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
 	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
@@ -48,8 +49,6 @@ const promptWord = "--append-system-prompt"
 const argvWordShown = 80
 
 const ruleControllerProvider = "controllerpane"
-
-const architectAboveYou = "the architect above you is `"
 
 type rolePromptRuleLive struct {
 	liveAgentProof
@@ -336,13 +335,13 @@ func (r *rolePromptRuleLive) subArchitectCarriesItsComposition() {
 	at := r.carriesItsComposition(child)
 	sub, root := r.token(child.issue, claim.RoleArchitect), r.token(r.issue, claim.RoleArchitect)
 	read := r.launched[sub]
-	above := architectAboveYou + notify.RoleTopicPrefix + string(root) + "`"
-	found := strings.Index(read.prompt[at:], above)
-	if found < 0 {
-		t.Fatalf("the %s %s ran Oh My Pi as pid %d, launched with a prompt whose addressing, from byte %d, does not name the root's architect as the architect above it: %q",
-			child.name, sub, read.pid, at, above)
+	topics := roleAddressingTopics(read.prompt[at:])
+	above := notify.RoleTopicPrefix + string(root)
+	if len(topics) < 2 || topics[1] != above {
+		t.Fatalf("the %s %s ran Oh My Pi as pid %d with role topics %q, want its root architect's topic %q second",
+			child.name, sub, read.pid, topics, above)
 	}
-	r.note("the %s's addressing names the root's architect as the architect above it at byte %d: %q", child.name, at+found, above)
+	r.note("the %s's addressing names its root architect's topic %q", child.name, above)
 }
 
 func (r *rolePromptRuleLive) workersCarryTheirCompositions() {
@@ -774,9 +773,9 @@ func frontProjectListing(t *testing.T, board, project string) string {
 	}
 	proxy := httputil.NewSingleHostReverseProxy(target)
 	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		if req.Method == http.MethodGet && req.URL.Path == "/api/v1/projects" {
+		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/projects" {
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = fmt.Fprintf(w, `[{"key":%q,"name":%q}]`, project, "The live proof's project "+project)
+			_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []map[string]string{{"key": project, "name": "The live proof's project " + project}}))
 			return
 		}
 		proxy.ServeHTTP(w, req)

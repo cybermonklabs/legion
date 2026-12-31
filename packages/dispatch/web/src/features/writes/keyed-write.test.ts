@@ -38,11 +38,12 @@ test("a key with no mint time is never spent", () => {
 test("a key is spent for what went out under it, never for a key that carried nothing", () => {
   const spent = keyMinted(MINTED_AT);
   const now = MINTED_AT + IDEMPOTENCY_KEY_TTL_MS;
-  expect(keySpent("POST", spent, now)).toBe(true);
-  expect(keySpent("PATCH", spent, now)).toBe(true);
-  expect(keySpent("PUT", spent, now)).toBe(false);
-  expect(keySpent("DELETE", spent, now)).toBe(false);
-  expect(keySpent("POST", spent, now - 1)).toBe(false);
+  expect(keySpent({ method: "POST" }, spent, now)).toBe(true);
+  expect(keySpent({ method: "PATCH" }, spent, now)).toBe(true);
+  expect(keySpent({ method: "PUT" }, spent, now)).toBe(false);
+  expect(keySpent({ method: "DELETE" }, spent, now)).toBe(false);
+  expect(keySpent({ method: "DELETE", underKey: true }, spent, now)).toBe(true);
+  expect(keySpent({ method: "POST" }, spent, now - 1)).toBe(false);
   expect(keySpent(null, spent, now)).toBe(false);
 });
 
@@ -98,7 +99,8 @@ async function verdictAfter(
   try {
     let attempts = 0;
     const ended = writeUnderKey(
-      () => {
+      ({ sent }) => {
+        sent?.({ method: "PUT", path: "/api/v2/projects/CORE/access" });
         const failure = failures[Math.min(attempts, failures.length - 1)];
         attempts += 1;
         return Promise.reject(failure);
@@ -120,15 +122,15 @@ async function verdictAfter(
 }
 
 test("a refusal after an attempt the page had no answer to is no verdict that nothing was made", async () => {
-  const pastMoment = () =>
-    new ApiError(400, { code: "SNOOZE_INPUT", error: "snoozed_until is in the past" });
+  const badInput = () =>
+    new ApiError(400, { code: "INVALID_INPUT", error: "restricted is not a boolean" });
   const lost = () =>
-    new NetworkError("/api/v1/asks/ask-1/snooze", new TypeError("Failed to fetch"));
+    new NetworkError("/api/v2/projects/CORE/access", new TypeError("Failed to fetch"));
   const lapsed = () => new ApiError(401, { code: "UNAUTHORIZED", error: "sign in" });
 
-  expect(await verdictAfter([pastMoment()])).toBe(true);
+  expect(await verdictAfter([badInput()])).toBe(true);
   expect(await verdictAfter([lapsed(), lapsed()])).toBe(true);
-  expect(await verdictAfter([lost(), pastMoment()])).toBe(false);
+  expect(await verdictAfter([lost(), badInput()])).toBe(false);
   expect(
     await verdictAfter([
       new ApiError(503, { code: "UNAVAILABLE", error: "down" }),
@@ -154,7 +156,7 @@ test("a refusal in a try after an earlier try sent under the key is no verdict t
   const lapsed = () => new ApiError(401, { code: "UNAUTHORIZED", error: "sign in" });
   expect(
     await verdictAfter(
-      [new ApiError(400, { code: "SNOOZE_INPUT", error: "snoozed_until is in the past" })],
+      [new ApiError(400, { code: "INVALID_INPUT", error: "restricted is not a boolean" })],
       "PUT"
     )
   ).toBe(false);

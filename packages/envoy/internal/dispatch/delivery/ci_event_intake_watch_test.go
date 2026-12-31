@@ -11,11 +11,11 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func recordingRegistry(calls *recordingCI) *cievents.Registry {
@@ -33,8 +33,8 @@ func (r *ciRig) publishOutsideFilters(n int) {
 
 func (r *ciRig) purge(seq uint64) {
 	r.t.Helper()
-	if err := r.js.PurgeStream(bus.Stream, &natsgo.StreamPurgeRequest{Sequence: seq}); err != nil {
-		r.t.Fatalf("purge %s below %d: %v", bus.Stream, seq, err)
+	if err := r.js.PurgeStream(testnatsstream.NotificationsStream, &natsgo.StreamPurgeRequest{Sequence: seq}); err != nil {
+		r.t.Fatalf("purge %s below %d: %v", testnatsstream.NotificationsStream, seq, err)
 	}
 }
 
@@ -55,7 +55,7 @@ func (r *ciRig) awaitGaps(n int) []ciGap {
 func (r *ciRig) awaitStreamFirst(first uint64) {
 	r.t.Helper()
 	testwait.Until(r.t, fmt.Sprintf("the stream's first sequence to reach %d", first), func() (uint64, bool) {
-		info, err := r.js.StreamInfo(bus.Stream)
+		info, err := r.js.StreamInfo(testnatsstream.NotificationsStream)
 		if err != nil {
 			r.t.Fatal(err)
 		}
@@ -90,7 +90,7 @@ func newDurableFirstBind(t *testing.T) {
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{noDurable: true})
 	r.publishOutsideFilters(999)
 	r.purge(1000)
-	if info, err := r.js.StreamInfo(bus.Stream); err != nil || info.State.FirstSeq != 1000 {
+	if info, err := r.js.StreamInfo(testnatsstream.NotificationsStream); err != nil || info.State.FirstSeq != 1000 {
 		t.Fatalf("the stream after the purge = %+v, %v; want its first sequence 1,000", info, err)
 	}
 	r.makeDurable()
@@ -111,14 +111,14 @@ func TestTwoGapChecksOnAnUnchangedStreamRecordNoGap(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, recordingRegistry(&recordingCI{}), ciRigOptions{noDurable: true})
 	for range 10 {
-		info, err := r.js.StreamInfo(bus.Stream)
+		info, err := r.js.StreamInfo(testnatsstream.NotificationsStream)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if info.Created.Nanosecond()%1000 != 0 {
 			break
 		}
-		if err := r.js.DeleteStream(bus.Stream); err != nil {
+		if err := r.js.DeleteStream(testnatsstream.NotificationsStream); err != nil {
 			t.Fatal(err)
 		}
 		r.makeStream()
@@ -165,7 +165,7 @@ func TestSequencesFromARecreatedStreamCompareByEpoch(t *testing.T) {
 		values ($1, 5, 5, now(), now())`, epochA); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.js.DeleteStream(bus.Stream); err != nil {
+	if err := r.js.DeleteStream(testnatsstream.NotificationsStream); err != nil {
 		t.Fatal(err)
 	}
 	r.makeStream()
@@ -222,7 +222,7 @@ func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 		r.awaitAckFloor(last)
 		oldEpoch := r.streamEpoch()
 		stop()
-		if err := r.js.DeleteStream(bus.Stream); err != nil {
+		if err := r.js.DeleteStream(testnatsstream.NotificationsStream); err != nil {
 			t.Fatal(err)
 		}
 		r.makeStream()
@@ -248,7 +248,7 @@ func TestTheIntakeExportsItsLagAndOldestPendingAge(t *testing.T) {
 		}
 		return nil
 	}
-	r.tuning.beforeCommit.Store(&held)
+	setBeforeCommit(t, r.tuning, &held)
 	r.start()
 	t.Cleanup(func() {
 		for _, gate := range gates {
@@ -319,7 +319,8 @@ func TestDispatchCreatesItsCIDurableOnTheNotificationsStream(t *testing.T) {
 
 func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 	t.Parallel()
-	pool := storetest.Open(t).Pool
+	database := storetest.Open(t)
+	pool := database.Pool
 	const durable = "dispatch-ci-watch-race"
 	const epoch int64 = 1_797_000_000_000_001
 	at := time.Now().UTC().Truncate(time.Microsecond)
@@ -329,14 +330,16 @@ func TestAFetchRecordedDuringAWatchIsNoRecreation(t *testing.T) {
 		t.Fatal(err)
 	}
 	recorded := make(chan error, 1)
-	read := func(context.Context) (ciStreamReading, error) {
+	read := func(context.Context, ciPosition) (ciStreamReading, error) {
 		reading := ciStreamReading{firstSeq: 1, lastSeq: 12, firstTime: at, lastTime: at, epoch: epoch, delivered: 12}
 		go func() { recorded <- recordCIFetch(context.Background(), pool, durable, epoch, 15, at, at) }()
-		select {
-		case err := <-recorded:
-			recorded <- err
-		case <-time.After(300 * time.Millisecond):
-		}
+		testwait.Until(t, "the fetch's record to wait for the row the watch holds, or to end", func() (int, bool) {
+			waiting, err := storetest.CountLockWaits(t.Context(), database, "%update ci_event_positions set%")
+			if err != nil {
+				t.Fatal(err)
+			}
+			return waiting, waiting > 0 || len(recorded) > 0
+		})
 		return reading, nil
 	}
 	finding, _, err := watchCIPosition(t.Context(), pool, durable, read, time.Now())
@@ -368,7 +371,7 @@ func recreatedWhileRunning(t *testing.T) {
 	}
 	r.awaitApplied(last)
 	oldEpoch := r.streamEpoch()
-	if err := r.js.DeleteStream(bus.Stream); err != nil {
+	if err := r.js.DeleteStream(testnatsstream.NotificationsStream); err != nil {
 		t.Fatal(err)
 	}
 	r.makeStream()
@@ -414,7 +417,7 @@ func oldDurableFirstBind(t *testing.T) {
 	if delivered := r.consumer().Delivered.Stream; delivered != 0 {
 		t.Fatalf("the durable's delivered sequence is %d, want 0: the control that it trails the stream's first", delivered)
 	}
-	info, err := r.js.StreamInfo(bus.Stream)
+	info, err := r.js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
 	}

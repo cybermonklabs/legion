@@ -84,7 +84,7 @@ const NO_HISTORY_ROUTES = [
   "/api/v1/issues/{key}/references",
   "/api/v1/issues/{key}/coverage",
   "/api/v1/agents",
-  "/api/v1/credential-requests",
+  "/api/v2/credential-requests",
 ];
 
 const WHOAMI_ROUTE = "/api/v1/whoami";
@@ -418,7 +418,16 @@ function results(when: When): Answered {
             ),
           },
           when,
-          ["compared_with", "compared_nothing", "pass_stands", "ci", "version", "sha256", "repo"]
+          [
+            "compared_with",
+            "compared_nothing",
+            "pass_stands",
+            "ci",
+            "ci_unread",
+            "version",
+            "sha256",
+            "repo",
+          ]
         )
       ),
     },
@@ -427,6 +436,7 @@ function results(when: When): Answered {
       "/checks/*/compared_nothing",
       "/checks/*/pass_stands",
       "/checks/*/ci",
+      "/checks/*/ci_unread",
       "/checks/*/results/*/commit_stands",
       "/checks/*/results/*/currency",
       "/checks/*/version",
@@ -668,8 +678,8 @@ function answerFor(
       return { body: coverageBody() };
     case "GET /api/v1/agents":
       return { body: [HOLDER_AGENT] };
-    case "GET /api/v1/credential-requests":
-      return { body: { pending: [] } };
+    case "GET /api/v2/credential-requests":
+      return { body: { items: [], total: 0, limit: 200, offset: 0 } };
   }
   return undefined;
 }

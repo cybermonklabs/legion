@@ -29,7 +29,7 @@ func (f *timelineFixture) handoffOf(issue, when, worker, phase, body string) str
 }
 
 // A hand-off whose body names what it waits for (`waits_for`) is a wait inside its stage visit,
-// not its end, as agent-infra's issue-stages-fill.py reads it (attach_handoff, waits_of): Dispatch's
+// not its end, as the deployment's stage fill reads it: Dispatch's
 // handoff.recorded carries the list, events.issue_facts keeps it sorted, and events.stage_visits
 // keeps the visit open with each wait (wait_at, waits_for) until a hand-off that names no wait, or
 // the visit's own end record, ends it. TL-21, a launched visit whose worker hands off twice with
@@ -135,9 +135,9 @@ func TestAHandOffThatWaitsKeepsItsVisitOpenWithItsWaits(t *testing.T) {
 		{"makes each hand-off that joins no visit a visit of its own", "TL-22", []string{
 			"n = 1 OR x.session != p.session OR x.stage != p.stage OR empty(p.waits)", "1"}},
 	} {
-		changedView(t, store, "stage_visits", control.replacements...)
+		changedView(t, store, "stage_visit_lists", control.replacements...)
 		if got := visits(control.issue); got == shipped[control.issue] {
-			t.Errorf("control: events.stage_visits that %s still gives %s's visits", control.what, control.issue)
+			t.Errorf("control: events.stage_visit_lists that %s still gives %s's visits", control.what, control.issue)
 		}
 	}
 }

@@ -26,6 +26,7 @@ if [ "${LEGION_HARNESS_READONLY_RUNFILES:-}" != yes ]; then
   root=$TEST_TMPDIR/root
   mkdir -p "$root"
   cp -RL "$TEST_SRCDIR/_main/." "$root/"
+  chmod -R u+w "$root"
 fi
 export HOME=$TEST_TMPDIR/home
 cd "$root"

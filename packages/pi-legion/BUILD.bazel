@@ -47,6 +47,7 @@ _PACK_DATA = _PLUGIN_SOURCES + [
     "//scripts:bundled-dependencies.ts",
     "//scripts:daemon-contract.sh",
     "//scripts:pi-plugin-prepack.sh",
+    "//scripts:plugin-skills.ts",
     "//scripts:third-party-notices.ts",
     "//skills:tree",
 ]
@@ -101,15 +102,17 @@ _GO_TESTS = glob(
     "extensions/controller-start-omp-dispatch.test.ts",
 ]
 
+_SCHEMAS_AT_IMPORT_TESTS = ["extensions/schemas-at-import.test.ts"]
+
 _PLUGIN_TESTS = glob(
     ["**/*.test.ts"],
-    exclude = ["scripts/skill-scenarios/**"] + _GO_TESTS,
+    exclude = ["scripts/skill-scenarios/**"] + _GO_TESTS + _SCHEMAS_AT_IMPORT_TESTS,
 )
 
 _PLUGIN_DATA = _PACK_DATA + _PACKS + _PLUGIN_FIXTURES + [
     "//:.gitignore",
     "//packages/contracts:reads_pi_legion",
-    "//packages/envoy-client:dispatch_cli",
+    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:test_support",
     "//packages/pi-envoy:tree",
     "//packages/pi-shared:test_support",
@@ -159,8 +162,8 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + 
     "//packages/daemon:docker/worker.Dockerfile",
     "//packages/daemon/internal/prompts:roles/controller.md",
     "//packages/daemon/internal/workflow:all_files",
-    "//packages/dispatch:all_files",
-    "//packages/envoy-client:dispatch_cli",
+    "//packages/dispatch:controller_scenario_inputs",
+    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/envoy-client:test_support",
     "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
@@ -172,6 +175,7 @@ _CONTROLLER_P0_DATA = _SCENARIO_DATA + _CONTROLLER_P0_TESTS + _PLUGIN_SOURCES + 
     "//scripts:bundled-dependencies.ts",
     "//scripts:daemon-contract.sh",
     "//scripts:pi-plugin-prepack.sh",
+    "//scripts:plugin-skills.ts",
     "//scripts:third-party-notices.ts",
     "//scripts/e2e/lib:all_files",
     "//scripts/sessions:archive_reader",
@@ -263,10 +267,13 @@ _PARSER_SRCS = glob(["scripts/skill-scenarios/dispatch-blocks*.go"]) + _SCENARIO
     "scripts/skill-scenarios/served-checkout.ts",
     "scripts/skill-scenarios/served-parsers.ts",
     "scripts/skill-scenarios/test-limit.ts",
+    "//:go_work",
     "//packages/cipher-client:srcs",
     "//packages/contracts:srcs",
     "//packages/envoy-client:srcs",
     "//packages/test-fixtures:srcs",
+    "//scripts/e2e/lib:target-go-main.go.txt",
+    "//scripts/e2e/lib:target-go.go.txt",
 ]
 
 served_parsers(
@@ -317,6 +324,8 @@ bun_test(
     bun_args = ["--update-timings"],
     case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test_plugin.tsv",
     data = _PLUGIN_DATA + [
+        "scripts/forward-count/forward-count.ts",
+        "scripts/forward-count/planted.jsonl",
         "scripts/skill-scenarios/production-dispatch.ts",
         "//packages/daemon/internal/prompts:markdown",
     ],
@@ -332,6 +341,19 @@ bun_test(
         "x86_64",
     ],
     tools = _PLUGIN_TOOLS,
+)
+
+bun_test(
+    name = "bun_test_schemas_at_import",
+    size = "small",
+    srcs = _SCHEMAS_AT_IMPORT_TESTS,
+    bun_args = ["--timeout=60000"] + _SCHEMAS_AT_IMPORT_TESTS,
+    data = _PLUGIN_SOURCES + _PLUGIN_FIXTURES + [
+        "//packages/contracts:daemon_api_fixtures",
+        "//packages/envoy-client:srcs",
+        "//packages/pi-shared:test_support",
+    ],
+    script = None,
 )
 
 _RIG_CAP = go_case_cap(
@@ -353,7 +375,7 @@ bun_test(
     bun_args = ["--update-timings"],
     case_caps = "//bazel/casecap/fragments:packages/pi-legion/bun_test.tsv",
     check = "scripts/dispatch-stack-rows-check.py",
-    data = _GO_DATA + _ROW_PROGRAMS.values() + _RIG_CAP.data,
+    data = _GO_DATA + _ROW_PROGRAMS.values() + _RIG_CAP.data + ["//bazel/tools:bun-checkout.sh"],
     deadline = 300,
     env = dict(
         _ROW_PROGRAMS_ENV,
@@ -372,7 +394,11 @@ bun_test(
         "go-case-cap",
         "x86_64",
     ],
-    tools = _GO_TOOLS + ["loopback_libpq"],
+    tools = _GO_TOOLS + [
+        "go_stdlib",
+        "loopback_libpq",
+        "tar",
+    ],
 )
 
 [
@@ -431,6 +457,7 @@ bun_test(
     data = _SCENARIO_DATA + _PLUGIN_FIXTURES + [
         "tsconfig.json",
         "//packages/envoy-client:srcs",
+        "//packages/envoy/internal/dispatch/pmdoc:schema/blocks.json",
         "//packages/test-fixtures:srcs",
     ],
     deadline = 60,
@@ -631,12 +658,8 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
-filegroup(
-    name = "owner_client",
-    srcs = [
-        "package.json",
-        "src/tools.ts",
-    ],
+exports_files(
+    ["extensions/legion.ts"],
     visibility = ["//scripts:__pkg__"],
 )
 
@@ -658,12 +681,6 @@ exports_files(
 exports_files(
     ["scripts/skill-scenarios/rig.sh"],
     visibility = ["//visibility:private"],
-)
-
-# keep
-exports_files(
-    ["scripts/skill-scenarios/testdata/agent-secrets-env-reads.txt"],
-    visibility = ["//packages/envoy/internal/textcheck:__pkg__"],
 )
 
 # keep

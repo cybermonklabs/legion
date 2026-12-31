@@ -1,12 +1,15 @@
 -- Webhook deliveries by route, event and hook, with their body sizes and check observations.
 --
--- Parameters: window_start and window_end, the window; entries, the copy (schemas.md).
+-- Parameters: window_start and window_end, the window; entries, the copy.
 -- Answers one row for each program, route, event, action, hook, result and observation of the
 -- `envoy.webhook` lines whose own timestamps lie in the window: the deliveries and the sum of their
 -- body bytes. A reading takes the rows of the program that serves the public route, never the
 -- listener's and the intake receiver's added together, so the program is a column.
 -- A line counts once by its lifetime id and line number, since a copy made again over the same
 -- hours repeats entries.
+-- A request whose signature fails has no line, so `refused` holds signed deliveries alone.
+-- Count repeated check runs by `observation`. A delivery with `redelivery` there can have the
+-- result `stored`, where another message of that delivery was stored.
 
 SET TimeZone = 'UTC';
 

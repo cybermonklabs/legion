@@ -9,9 +9,11 @@ import (
 	"slices"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -359,8 +361,8 @@ func loadRecipients[T any](ctx context.Context, db store.Queryer, read recipient
 // was still live. The statement may succeed over fewer rows. An ended context or a refused
 // connection (*pgconn.ConnectError) is not a refused statement. Neither is a failure in class
 // 08 (connection exception), 40 (transaction rollback), 53 (insufficient resources),
-// 57 (operator intervention, including admin_shutdown at failover), or 58 (system error):
-// a run over any of the rows may meet those errors.
+// 57 (operator intervention, including admin_shutdown at failover), or 58 (system error), or a
+// session ended for sitting idle in a transaction: a run over any of the rows may meet those errors.
 func refusedStatement(ctx context.Context, err error) bool {
 	var connect *pgconn.ConnectError
 	if ctx.Err() != nil || errors.As(err, &connect) {
@@ -369,7 +371,7 @@ func refusedStatement(ctx context.Context, err error) bool {
 	s := store.ReadSQLState(err)
 	return s.PgError() != nil &&
 		!(s.ConnectionException() || s.TransactionRollback() || s.InsufficientResources() ||
-			s.OperatorIntervention() || s.SystemError())
+			s.OperatorIntervention() || s.SystemError() || s.Is(pgerrcode.IdleInTransactionSessionTimeout))
 }
 
 func failRecipients(ids []string, kind string, err error, failed map[string]error) {
@@ -383,21 +385,14 @@ func loadFollowers(ctx context.Context, db store.Queryer, ids []string, found *l
 	if len(ids) == 0 {
 		return nil
 	}
-	rows, err := db.Query(ctx, `
-		select ask_id::text, session_id from ask_followers
-		where ask_id = any($1::text[]::uuid[])
-		order by ask_id, since, session_id
-	`, ids)
+	followers, err := asks.FollowersOfEachUnchecked(ctx, db, ids)
 	if err != nil {
 		return fmt.Errorf("load the batch's ask followers: %w", err)
 	}
-	var askID, sessionID string
-	_, err = pgx.ForEachRow(rows, []any{&askID, &sessionID}, func() error {
-		found.asks[askID] = append(found.asks[askID], sessionID)
-		return nil
-	})
-	if err != nil {
-		return fmt.Errorf("load the batch's ask followers: %w", err)
+	for askID, sessions := range followers {
+		for _, follower := range sessions {
+			found.asks[askID] = append(found.asks[askID], follower.SessionID)
+		}
 	}
 	return nil
 }

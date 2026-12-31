@@ -1,0 +1,16 @@
+--- a/packages/envoy/internal/dispatch/api/core/task_take_authority.go
++++ b/packages/envoy/internal/dispatch/api/core/task_take_authority.go
+@@ -498,7 +498,12 @@
+ 	if !task.RequiresSourceApproval() {
+ 		return nil
+ 	}
+-	source, err := readTaskSourceApproval(ctx, tx, workflow)
++	approvalWorkflow := *workflow
++	if err := tx.QueryRow(ctx, `select coalesce(parent_key, key) from issues where key = $1`, workflow.Issue).
++		Scan(&approvalWorkflow.Issue); err != nil {
++		return err
++	}
++	source, err := readTaskSourceApproval(ctx, tx, &approvalWorkflow)
+ 	if err != nil {
+ 		return err
+ 	}

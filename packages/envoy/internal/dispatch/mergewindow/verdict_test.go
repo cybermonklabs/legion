@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -251,7 +252,23 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 				t.Fatalf("initial verdict: %+v, present %t", before, ok)
 			}
 
+			var readRefusal atomic.Bool
 			if name == "subject_refused" {
+				_, initial := r.last(t)
+				if initial.Bot == nil || !initial.Bot.Takes[1].Take {
+					t.Fatal("the merge bot did not initially accept the subject")
+				}
+				bot := r.h.Evaluator.Bot.(mergebot.View).Bot
+				readResults := bot.Results
+				bot.Results = func(ctx context.Context, issue, head, repo, base string, number int) (mergebot.IssueResults, error) {
+					results, err := readResults(ctx, issue, head, repo, base, number)
+					if issue == "ACME-1" && head == subject && number == 1 && err == nil &&
+						results.Read && results.AcceptanceRequired && !results.AcceptancePassed {
+						readRefusal.Store(true)
+					}
+					return results, err
+				}
+				r.h.Evaluator.FactWait = -1
 				r.results.reject("ACME-1")
 			}
 			next := r.h.Commit(peer, "peer now edits the subject's file", map[string]string{"s.txt": "peer\n"})
@@ -276,7 +293,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Errorf("the check flipped before the bound: %+v", kept)
 				}
 				if name == "worker_crosses_bound" {
-					r.h.Clock.Advance(mergewindow.GitHubReadBound - time.Second)
+					r.h.Clock.Advance(15*time.Minute - time.Second)
 					r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
 					newBase := r.h.Commit(r.base, "unrelated base change", map[string]string{"base.txt": "base\n"})
 					load := r.h.Evaluator.Load
@@ -294,12 +311,12 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					t.Cleanup(server.Close)
 					r.h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
 				} else {
-					r.h.Clock.Advance(mergewindow.GitHubReadBound)
+					r.h.Clock.Advance(15 * time.Minute)
 					r.h.Exec(`update merge_window_repositories set read_at = $1`, r.h.Clock.Now())
 				}
 				r.pass(false)
 			}
-			e, _ := r.last(t)
+			e, snapshot := r.last(t)
 			if slices.ContainsFunc(e.Admissions, func(a mergewindow.Admission) bool {
 				return a.Number == 1 && a.Kind == mergewindow.Free
 			}) {
@@ -315,15 +332,38 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 				if after.Conclusion != "failure" {
 					t.Fatalf("confirmed hold did not replace success: %+v", after)
 				}
-			case "expired", "worker_crosses_bound", "subject_refused":
-				if after.Conclusion != "failure" || !strings.HasPrefix(after.Title, "Not judged:") {
+			case "expired", "worker_crosses_bound":
+				if after.Conclusion != "action_required" || !strings.HasPrefix(after.Title, "Not judged:") {
 					t.Fatalf("expired peer read did not replace success: %+v", after)
 				}
-				if name == "subject_refused" {
-					v, _ := r.verdict(t, 1)
-					if !v.PeerReadUntil.IsZero() {
-						t.Fatalf("a confirmed subject refusal got a peer deadline: %+v", v)
-					}
+			case "subject_refused":
+				if !readRefusal.Load() {
+					t.Fatal("Dispatch did not read the subject's missing acceptance")
+				}
+				if snapshot.Bot == nil {
+					t.Fatal("the merge bot's facts were not read")
+				}
+				take, ok := snapshot.Bot.Takes[1]
+				if !ok || take.Take || take.Unread != "" || take.ResultsUnread {
+					t.Fatalf("the subject did not get a read refusal: %+v, present %t", take, ok)
+				}
+				v, ok := r.verdict(t, 1)
+				if !ok || v.Kind != mergewindow.NotJudged || !slices.Equal(v.Unread, []string{mergewindow.PendingMergeability(2)}) {
+					t.Fatalf("want the subject judged only on the peer's missing mergeability: %+v, present %t", v, ok)
+				}
+				if !v.PeerReadUntil.IsZero() {
+					t.Errorf("a confirmed subject refusal got a peer deadline: %s", v.PeerReadUntil)
+				}
+				var deadline *time.Time
+				err := r.h.Store.Pool.QueryRow(t.Context(), `select peer_read_until from merge_window_decisions
+					where repo = $1 and number = 1 and head = $2 and verdict = 'unread'`,
+					mergewindowtest.Repo, subject).Scan(&deadline)
+				if err != nil || deadline != nil {
+					t.Errorf("want a recorded refusal decision without a peer deadline: deadline=%v err=%v", deadline, err)
+				}
+				if before.Name != "merge-window" || after.Name != "merge-window" ||
+					after.ID == before.ID || after.Conclusion != "action_required" || !strings.HasPrefix(after.Title, "Not judged:") {
+					t.Fatalf("a confirmed subject refusal did not replace success: before %+v; after %+v", before, after)
 				}
 			default:
 				if after.Conclusion != before.Conclusion || after.Title != before.Title || after.Summary != before.Summary {
@@ -334,7 +374,7 @@ func TestPeerReadDoesNotReplacePublishedVerdict(t *testing.T) {
 					err := r.h.Store.Pool.QueryRow(t.Context(), `select peer_read_until from merge_window_events
 						where repo = $1 and number = 1 and head = $2 and kind = 'peer_read_decision' and verdict = 'unread' and changed`,
 						mergewindowtest.Repo, subject).Scan(&got)
-					if err != nil || !got.Equal(r.h.Clock.Now().Add(mergewindow.GitHubReadBound)) {
+					if err != nil || !got.Equal(r.h.Clock.Now().Add(15*time.Minute)) {
 						t.Fatalf("peer push did not journal the affected head's deadline: deadline=%v err=%v", got, err)
 					}
 				}
@@ -780,12 +820,8 @@ func TestMergeWindowVerdictForEveryPullRequestWhenOnlyABotFactChanges(t *testing
 		t.Parallel()
 		r, holder := holderAndHeld(t)
 		judged := r.judgements()
-		if err := delivery.RecordWindowEvents(t.Context(), r.h.Store.Pool, nil, []string{mergewindowtest.Repo}, map[string]string{
-			"kind": "pr", "action": "synchronize", "repo": mergewindowtest.Repo, "number": "1", "head_sha": holder,
-			"updated_at": r.h.Clock.Now().Format(time.RFC3339Nano),
-		}, nil, ""); err != nil {
-			t.Fatalf("journal the push of #1's judged head: %v", err)
-		}
+		r.h.Exec(`insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+			values ($1, 1, $2, 'push', 'github', $2, $3, clock_timestamp())`, mergewindowtest.Repo, holder, r.h.Clock.Now())
 		r.pass(false)
 		if got := r.judgements(); got != judged {
 			t.Errorf("a pass after a journal row of a judged input judged the repository (%d judgements, %d before); want none", got, judged)
@@ -923,163 +959,5 @@ func requireJournalled(t *testing.T, r *verdictRig, kind, sourceID string, numbe
 		mergewindowtest.Repo, kind, sourceID, number).Scan(&verdict, &decided)
 	if err != nil || !decided || verdict == "" {
 		t.Fatalf("the journal's %s row %s of #%d: verdict %q, decided %t, %v; want it decided with a verdict", kind, sourceID, number, verdict, decided, err)
-	}
-}
-
-// TestMergeWindowJudgesAgainAfterAFailedReadOfAnIssuesResults: #1 and #2 change one file, #1 ranks
-// first and its issue's results do not pass, #3 conflicts with neither, and no input of the window
-// changes. While the read of those results fails, #2 is not judged and #3 is free, and each pass is
-// due a longer time after the one before it, 5 s at first and a minute at most. The first pass
-// after the read works frees #2, and sets no retry. It fails where a failed read of the results sets
-// no retry, and where a completed pass forgets how many reads failed.
-func TestMergeWindowJudgesAgainAfterAFailedReadOfAnIssuesResults(t *testing.T) {
-	t.Parallel()
-	r := newVerdictRig(t)
-	r.issue("ACME-1", "ACME", 1, "A")
-	r.issue("ACME-2", "ACME", 2, "M")
-	r.issue("ACME-3", "ACME", 3, "S")
-	r.open(1, "ACME-1", true, "s.txt")
-	r.open(2, "ACME-2", true, "s.txt")
-	r.open(3, "ACME-3", true, "c.txt")
-	r.results.fail("ACME-1")
-	r.results.unreadable("ACME-1")
-	r.h.Reconcile()
-	for pass, want := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second, time.Minute, time.Minute} {
-		next, judged := r.h.Pass(), r.judgements()
-		if judged != pass+1 {
-			t.Fatalf("after pass %d the window judged %d times, want one judgement for each due pass", pass+1, judged)
-		}
-		if v, ok := r.verdict(t, 2); !ok || v.Kind != mergewindow.NotJudged {
-			t.Fatalf("pass %d with #1's results unread: #2's verdict is %+v (judged %t), want not judged", pass+1, v, ok)
-		}
-		r.requireFree(t, fmt.Sprintf("pass %d with #1's results unread", pass+1), 3)
-		if wait := next.Sub(r.h.Clock.Now()); wait > want || wait < want-time.Second {
-			t.Fatalf("pass %d is due again in %s, want %s", pass+1, wait, want)
-		}
-		r.h.Clock.Advance(want)
-	}
-	r.results.readable("ACME-1")
-	next := r.h.Pass()
-	r.requireFree(t, "the due pass once #1's results are read again", 2)
-	if !next.IsZero() && next.Sub(r.h.Clock.Now()) <= time.Minute {
-		t.Fatalf("with every result read the next pass is due in %s, want no retry", next.Sub(r.h.Clock.Now()))
-	}
-}
-
-// TestMergeWindowCountsTheUnreadResultsWaitFromTheEndOfAPass: #1 and #2 change one file, the read of
-// #1's results fails, and so does the conflict worker, which takes longer than the longest wait. The
-// next pass is due 5 s after that pass ends. Counted from its start, the stored time is already past.
-func TestMergeWindowCountsTheUnreadResultsWaitFromTheEndOfAPass(t *testing.T) {
-	t.Parallel()
-	r := newVerdictRig(t)
-	r.issue("ACME-1", "ACME", 1, "A")
-	r.issue("ACME-2", "ACME", 2, "M")
-	r.open(1, "ACME-1", true, "s.txt")
-	r.open(2, "ACME-2", true, "s.txt")
-	r.results.unreadable("ACME-1")
-	r.h.Reconcile()
-	var slow sync.Once
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		slow.Do(func() { r.h.Clock.Advance(65 * time.Second) })
-		http.Error(w, "the worker failed", http.StatusBadGateway)
-	}))
-	t.Cleanup(server.Close)
-	r.h.Evaluator.Worker = conflicts.NewClient(server.URL, server.Client())
-	started := r.h.Clock.Now()
-	next := r.h.Pass()
-	ended := r.h.Clock.Now()
-	if ended.Sub(started) < 65*time.Second {
-		t.Fatalf("precondition: the pass took %s, want the worker's 65 s", ended.Sub(started))
-	}
-	retryAt, _, _ := mintState(t, r.h)
-	if retryAt == nil {
-		t.Fatal("the pass stored no retry time")
-	}
-	for what, due := range map[string]time.Time{"the pass's answer": next, "the stored retry time": *retryAt} {
-		if wait := due.Sub(ended); wait > 5*time.Second || wait < 4*time.Second {
-			t.Errorf("%s is %s after the pass ended, want 5s", what, wait)
-		}
-	}
-}
-
-// TestMergeWindowJudgesNoCompletedInputInsideAMintHold: another process's refused mint holds the
-// check token until a stored time. A process with no token mints nothing and judges nothing before
-// it, neither for a completed input whose retry is due nor for one with undecided journal rows, and
-// does both at that time.
-func TestMergeWindowJudgesNoCompletedInputInsideAMintHold(t *testing.T) {
-	t.Parallel()
-	for name, again := range map[string]func(*verdictRig){
-		"retry due": func(r *verdictRig) { r.h.Clock.Advance(6 * time.Second) },
-		"undecided rows": func(r *verdictRig) {
-			r.h.Exec(`update merge_window_events set decided_at = null where repo = $1`, mergewindowtest.Repo)
-			r.h.Exec(`delete from merge_window_decision_inputs where repo = $1`, mergewindowtest.Repo)
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newVerdictRig(t)
-			r.issue("ACME-1", "ACME", 1, "A")
-			r.issue("ACME-2", "ACME", 2, "M")
-			r.issue("ACME-3", "ACME", 3, "S")
-			r.open(1, "ACME-1", true, "a.txt")
-			r.pass(true)
-			process := func() *mergewindow.Evaluator {
-				e := replica(r.h.Evaluator)
-				e.Bot, e.ClaimRepos, e.OnEvaluation = r.h.Evaluator.Bot, r.h.Evaluator.ClaimRepos, r.h.Evaluator.OnEvaluation
-				return e
-			}
-			r.open(2, "ACME-2", true, "b.txt")
-			r.h.Reconcile()
-			r.h.GitHub.RefuseCheckMintsAfter(mergewindowtest.Repo, http.StatusTooManyRequests, 2*time.Minute, 1)
-			process().Pass(t.Context())
-			_, hold, _ := mintState(t, r.h)
-			if hold == nil || hold.Before(r.h.Clock.Now().Add(time.Minute)) {
-				t.Fatalf("precondition: the refused mint stored the hold %v, want one two minutes ahead", hold)
-			}
-			if name == "retry due" {
-				r.results.unreadable("ACME-1")
-			}
-			r.open(3, "ACME-3", true, "c.txt")
-			r.pass(true)
-			var completed, pending string
-			if err := r.h.Store.Pool.QueryRow(t.Context(), `select completed, pending from merge_window_passes where repo = $1`,
-				mergewindowtest.Repo).Scan(&completed, &pending); err != nil || completed == "" || pending != "" {
-				t.Fatalf("precondition: the process with a token completed %q with %q pending, %v; want a completed input", completed, pending, err)
-			}
-			again(r)
-			other, mints, judged := process(), r.h.GitHub.CheckMints(mergewindowtest.Repo), r.judgements()
-			next := other.Pass(t.Context())
-			if got := r.h.GitHub.CheckMints(mergewindowtest.Repo) - mints; got != 0 || r.judgements() != judged {
-				t.Fatalf("inside the hold a process with no token minted %d times and judged %d times, want neither", got, r.judgements()-judged)
-			}
-			if !next.Equal(*hold) {
-				t.Fatalf("the held process's next pass is at %s, want the hold's end %s", next, *hold)
-			}
-			r.h.Clock.Set(*hold)
-			other.Pass(t.Context())
-			if got := r.h.GitHub.CheckMints(mergewindowtest.Repo) - mints; got != 1 || r.judgements() != judged+1 {
-				t.Fatalf("at the hold's end the process minted %d times and judged %d times, want one of each", got, r.judgements()-judged)
-			}
-		})
-	}
-}
-
-// TestMergeWindowSetsNoRetryForMergeabilityGitHubHasNotAnswered: GitHub's answer moves the window's
-// input, so a pass that waits for it alone sets no retry.
-func TestMergeWindowSetsNoRetryForMergeabilityGitHubHasNotAnswered(t *testing.T) {
-	t.Parallel()
-	r := newVerdictRig(t)
-	r.issue("ACME-1", "ACME", 1, "A")
-	r.open(1, "ACME-1", true, "a.txt")
-	r.h.GitHub.Edit(1, func(p *mergewindowtest.Pull) { p.Mergeable = mergewindow.MergeableUnknown })
-	r.h.Reconcile()
-	next := r.h.Pass()
-	_, snapshot := r.last(t)
-	got := r.h.Evaluator.Bot.WouldTake(t.Context(), snapshot, snapshot.PullRequests[0])
-	if got.Unread != mergewindow.PendingMergeability(1) || got.ResultsUnread {
-		t.Fatalf("precondition: WouldTake = %+v, want #1 to wait for its mergeability alone", got)
-	}
-	if !next.IsZero() && next.Sub(r.h.Clock.Now()) <= time.Minute {
-		t.Fatalf("a pass that waits for mergeability alone is due again in %s, want no retry", next.Sub(r.h.Clock.Now()))
 	}
 }

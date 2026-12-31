@@ -10,7 +10,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githuboauth"
@@ -18,6 +17,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
 )
+
+const GitHubReconnectRequired = "reconnect_required"
 
 type heldProvider struct {
 	mu        sync.Mutex
@@ -184,8 +185,7 @@ func TestARefreshWhoseWriteAnswerFailsSettlesBeforeAnyRevoke(t *testing.T) {
 	fault := commitfaulttest.New()
 	const write = "token_generation = token_generation + 1"
 	database := openTestStoreWithPool(t, func(config *pgxpool.Config) {
-		config.ConnConfig.DialFunc = fault.Wrap(nil)
-		config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
+		fault.Configure(config)
 		config.ConnConfig.Tracer = heldCallWatch{}
 	})
 	const rotated = "rotated_access_not_a_secret"

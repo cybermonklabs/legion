@@ -55,17 +55,23 @@ func newAttemptGitHub(t *testing.T, attempt int) *attemptGitHub {
 	t.Helper()
 	fake := &attemptGitHub{fakeGitHub: newFakeGitHub(t)}
 	fake.attempt.Store(int32(attempt))
+	run := func() map[string]any {
+		attempt := int(fake.attempt.Load())
+		run := attemptRun(attempt, true)
+		return map[string]any{
+			"id": attemptRunID, "run_attempt": attempt, "head_sha": run.HeadSHA, "html_url": run.URL,
+			"status": "completed", "conclusion": "success", "head_branch": "main", "event": "push",
+			"created_at": run.CreatedAt.Format(time.RFC3339), "run_started_at": run.StartedAt.Format(time.RFC3339),
+			"updated_at": run.CompletedAt.Format(time.RFC3339), "head_commit": map[string]any{"timestamp": run.HeadCommitAt.Format(time.RFC3339)},
+			"pull_requests": []any{},
+		}
+	}
 	answerGitHub(t, fake.fakeGitHub, map[string]http.HandlerFunc{
 		prChecksRunsRoute: func(w http.ResponseWriter, _ *http.Request) {
-			attempt := int(fake.attempt.Load())
-			run := attemptRun(attempt, true)
-			mustEncode(t, w, map[string]any{"total_count": 1, "workflow_runs": []map[string]any{{
-				"id": attemptRunID, "run_attempt": attempt, "head_sha": run.HeadSHA, "html_url": run.URL,
-				"status": "completed", "conclusion": "success", "head_branch": "main", "event": "push",
-				"created_at": run.CreatedAt.Format(time.RFC3339), "run_started_at": run.StartedAt.Format(time.RFC3339),
-				"updated_at": run.CompletedAt.Format(time.RFC3339), "head_commit": map[string]any{"timestamp": run.HeadCommitAt.Format(time.RFC3339)},
-				"pull_requests": []any{},
-			}}})
+			mustEncode(t, w, map[string]any{"total_count": 1, "workflow_runs": []any{run()}})
+		},
+		fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d", attemptRunID): func(w http.ResponseWriter, _ *http.Request) {
+			mustEncode(t, w, run())
 		},
 		fmt.Sprintf("GET /repos/acme/widgets/actions/runs/%d/jobs", attemptRunID): func(w http.ResponseWriter, _ *http.Request) {
 			fake.jobReads.Add(1)
@@ -278,26 +284,131 @@ func TestAnOlderWritersStaleJobsAfterACompleteProofAreReadAgain(t *testing.T) {
 	requireJobsProof(t, ctx, pool, new(2), "after the pass")
 }
 
-func TestAJobReadOfARerunRunStoresItsJobsAsOfTheStoredAttempt(t *testing.T) {
+func TestARunsReadingReplacesNoLaterOne(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	unnumbered, unnumberedRunning := attemptRun(1, true), attemptRun(1, false)
+	unnumbered.RunAttempt, unnumberedRunning.RunAttempt = nil, nil
+	endedLater := attemptRun(1, true)
+	endedLater.CompletedAt = new(attemptStart(1).Add(20 * time.Minute))
+	describe := func(run DeliveryRun) string {
+		ended := "running"
+		if run.CompletedAt != nil {
+			ended = "ended " + run.CompletedAt.UTC().Format(time.RFC3339)
+		}
+		return fmt.Sprintf("attempt %s started %s, %s", describeAttempt(run.RunAttempt), run.StartedAt.UTC().Format(time.RFC3339), ended)
+	}
+	for i, row := range []struct {
+		name         string
+		stored, read DeliveryRun
+		replaces     bool
+	}{
+		{"an older attempt", attemptRun(2, true), attemptRun(1, true), false},
+		{"an older attempt of a run whose newer one still runs", attemptRun(2, false), attemptRun(1, true), false},
+		{"an unfinished reading of a finished attempt", attemptRun(1, true), attemptRun(1, false), false},
+		{"a reading with no attempt of a run stored with one", attemptRun(1, true), unnumbered, false},
+		{"an unfinished reading of a finished run, neither with an attempt", unnumbered, unnumberedRunning, false},
+		{"the end of a running run, neither with an attempt", unnumberedRunning, unnumbered, true},
+		{"the end of a running attempt", attemptRun(1, false), attemptRun(1, true), true},
+		{"a later end of the same attempt", attemptRun(1, true), endedLater, true},
+		{"a new attempt that still runs", attemptRun(1, true), attemptRun(2, false), true},
+		{"an attempt of a run stored with none", unnumbered, attemptRun(1, false), true},
+	} {
+		row.stored.RunID, row.read.RunID = int64(700+i), int64(700+i)
+		for _, run := range []DeliveryRun{row.stored, row.read} {
+			if err := UpsertRun(ctx, pool, run); err != nil {
+				t.Fatalf("%s: store %s: %v", row.name, describe(run), err)
+			}
+		}
+		got, err := ScanRun(pool.QueryRow(ctx, `select `+RunColumns+` from delivery_runs where repo = $1 and run_id = $2`, row.read.Repo, row.read.RunID))
+		if err != nil {
+			t.Fatalf("%s: read the run: %v", row.name, err)
+		}
+		want := row.stored
+		if row.replaces {
+			want = row.read
+		}
+		if describe(got) != describe(want) {
+			t.Errorf("%s: %s read after %s left %s, want %s", row.name, describe(row.read), describe(row.stored), describe(got), describe(want))
+		}
+	}
+}
+
+func TestARedeliveredEventWhoseRunHasANewerAttemptIsTriedAgain(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
+	ctx = withDeliveryID(ctx, "stored-attempt-1-and-ended-there")
+	if err := UpsertRun(ctx, pool, attemptRun(1, true)); err != nil {
+		t.Fatalf("store attempt 1: %v", err)
+	}
+	fake := newAttemptGitHub(t, 2)
+	_, err := storeWorkflowDelivery(ctx, fakeIntakeClock(), pool, fake.newTestClient(), settings, DeliveryRunKindDeploy,
+		map[string]string{"kind": "workflow", "action": "completed", "run_id": fmt.Sprint(attemptRunID), "run_attempt": "1"})
+	if !errors.Is(err, ErrRunAttemptMoved) {
+		t.Fatalf("the redelivery of attempt 1's end once GitHub names attempt 2 answered %v, want ErrRunAttemptMoved, which tries it again", err)
+	}
+}
+
+func TestAReadingOfAnOlderAttemptStoresNoJobs(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		read func(ctx context.Context, pool *store.Pool, fake *attemptGitHub, settings DeliverySettings) error
+	}{
+		{"the reconcile's listing", func(ctx context.Context, pool *store.Pool, fake *attemptGitHub, _ DeliverySettings) error {
+			fake.pass(ctx, pool)
+			settings, err := GetSettings(ctx, pool)
+			if err == nil && settings.LastError != nil {
+				err = errors.New(*settings.LastError)
+			}
+			return err
+		}},
+		{"an event's read", func(ctx context.Context, pool *store.Pool, fake *attemptGitHub, settings DeliverySettings) error {
+			_, err := storeWorkflowDelivery(ctx, fakeIntakeClock(), pool, fake.newTestClient(), settings, DeliveryRunKindDeploy,
+				map[string]string{"kind": "workflow", "action": "completed", "run_id": fmt.Sprint(attemptRunID), "run_attempt": "1"})
+			return err
+		}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			settings := seedDeliverySettings(t, ctx, pool)
+			later := attemptRun(2, true)
+			later.HeadSHA = fmt.Sprintf("%040x", attemptRunID)
+			if err := UpsertRun(ctx, pool, later); err != nil {
+				t.Fatalf("store attempt 2: %v", err)
+			}
+			if err := UpsertRunJobs(ctx, pool, "acme/widgets", attemptRunID, new(2), attemptJobs(2), ListedWhileRunning()); err != nil {
+				t.Fatalf("store attempt 2's jobs: %v", err)
+			}
+			fake := newAttemptGitHub(t, 1)
+			if err := row.read(ctx, pool, fake, settings); err != nil {
+				t.Errorf("the reading of attempt 1 failed: %v", err)
+			}
+			if reads := fake.jobReads.Load(); reads != 0 {
+				t.Errorf("the reading of attempt 1 read the run's jobs %d times, want 0", reads)
+			}
+			if got := storedJobsAttempt(t, ctx, pool); got != 2 {
+				t.Errorf("the run's stored jobs are attempt %d's, want attempt 2's", got)
+			}
+		})
+	}
+}
+
+func TestJobsListedWhileARerunRunsAreOfTheStoredAttempt(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
 	run := changeTestRun(500, DeliveryRunKindDeploy, started.Add(-time.Minute), started)
 	run.RunAttempt = new(2)
 	if err := UpsertRun(ctx, pool, run); err != nil {
 		t.Fatalf("store run 500 at attempt 2: %v", err)
 	}
-	fake := newJobsFake(t)
-	jobs := newJobIntake(tuningFor(t), intakeTestClient(t), pool, deliveryTestLeases(t, pool), fake.newTestClient(), fakeIntakeClock(), loadedSettingsCache(t, ctx, pool))
-	jobs.read(ctx, runKey{repo: "acme/widgets", runID: 500}, settings.Production())
-
-	if calls := fake.calls.Load(); calls != 1 {
-		t.Fatalf("jobs reads = %d, want 1", calls)
-	}
+	storeBuildListedWhileRunning(t, ctx, pool, 500)
 	stored, err := ListRunJobs(ctx, pool, "acme/widgets", 500)
-	if err != nil || len(stored) != 2 {
-		t.Fatalf("run 500's stored jobs = %+v, %v; want the two listed", stored, err)
+	if err != nil || len(stored) != 1 {
+		t.Fatalf("run 500's stored jobs = %+v, %v; want the one listed", stored, err)
 	}
 	var complete bool
 	var attempt *int

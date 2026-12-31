@@ -3,10 +3,6 @@ import { highlightedRow } from "./ref-picker";
 
 interface LayoutReads {
   optionLayouts: number;
-  heightWrites: number;
-  autoWrites: number;
-  scrollReads: number;
-  resetReads: number;
 }
 
 interface MentionLayoutProbe {
@@ -29,17 +25,8 @@ export async function measureMentionLayout(field: Locator) {
     const listId = list.id;
     if (window.__dispatchMentionLayout !== undefined)
       throw new Error("Layout probe already exists");
-    const scrollHeight = Object.getOwnPropertyDescriptor(Element.prototype, "scrollHeight")?.get;
-    if (scrollHeight === undefined) throw new Error("The browser has no scrollHeight getter");
-    const originalScroll = Object.getOwnPropertyDescriptor(element, "scrollHeight");
     const clientRects = Element.prototype.getClientRects;
-    const counts: LayoutReads = {
-      autoWrites: 0,
-      heightWrites: 0,
-      optionLayouts: 0,
-      resetReads: 0,
-      scrollReads: 0,
-    };
+    const counts: LayoutReads = { optionLayouts: 0 };
     Element.prototype.getClientRects = function () {
       if (
         this.parentElement?.id === listId &&
@@ -50,49 +37,13 @@ export async function measureMentionLayout(field: Locator) {
       }
       return clientRects.call(this);
     };
-    Object.defineProperty(element, "scrollHeight", {
-      configurable: true,
-      get: () => {
-        counts.scrollReads++;
-        if (element.style.height === "auto") counts.resetReads++;
-        return scrollHeight.call(element);
-      },
-    });
-    const heightOf = (style: string | null) =>
-      style?.match(/(?:^|;)\s*height:\s*([^;]+)/u)?.[1]?.trim() ?? "";
-    const recordWrites = (records: MutationRecord[]) => {
-      for (let index = 0; index < records.length; index++) {
-        const before = heightOf(records[index]?.oldValue ?? null);
-        const after = heightOf(
-          index + 1 < records.length
-            ? (records[index + 1]?.oldValue ?? null)
-            : element.getAttribute("style")
-        );
-        if (before === after) continue;
-        counts.heightWrites++;
-        if (after === "auto") counts.autoWrites++;
-      }
-    };
-    const writes = new MutationObserver(recordWrites);
-    writes.observe(element, { attributeFilter: ["style"], attributeOldValue: true });
     window.__dispatchMentionLayout = {
-      read: () => {
-        recordWrites(writes.takeRecords());
-        return { ...counts };
-      },
+      read: () => ({ ...counts }),
       reset: () => {
-        recordWrites(writes.takeRecords());
-        counts.autoWrites = 0;
-        counts.heightWrites = 0;
         counts.optionLayouts = 0;
-        counts.resetReads = 0;
-        counts.scrollReads = 0;
       },
       restore: () => {
-        writes.disconnect();
         Element.prototype.getClientRects = clientRects;
-        if (originalScroll === undefined) Reflect.deleteProperty(element, "scrollHeight");
-        else Object.defineProperty(element, "scrollHeight", originalScroll);
         delete window.__dispatchMentionLayout;
       },
     };
@@ -147,7 +98,6 @@ export function mentionFieldGeometry(field: Locator) {
     return {
       clientHeight: element.clientHeight,
       height: element.getBoundingClientRect().height,
-      inlineHeight: element.style.height,
       maxHeight: Number.parseFloat(getComputedStyle(element).maxHeight),
       scrollHeight: element.scrollHeight,
       width: element.clientWidth,

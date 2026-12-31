@@ -4,70 +4,99 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"time"
-	"unicode"
-	"unicode/utf8"
 )
 
+// Transfer is a session's record of its last move between the two paths. A record in
+// TransferUnknown holds its session alone. Delete permits the listener to delete the session's old
+// consumer. From then on the move goes only forward, so Delete stands at TransferStepDelete and at no
+// other step, in a move to SideNative alone, and beside no request to SideLegacy.
 type Transfer struct {
-	State        TransferState
-	TransferID   string
-	SessionID    string
-	SourceStream string
-	Profile      TransferProfile
-	Commit       *TransferCommit
-	RoleCut      string
+	State      TransferState
+	SessionID  string
+	TransferID string
+	To         Side
+	OpenedAt   time.Time
+	Run        string
+	Log        string
+	Step       TransferStep
+	StepSince  time.Time
+	Request    *TransferRequest
+	PathLink   string
+	Delete     bool
+	Change     *TransferChange
+	Kept       bool
 }
 
-type TransferProfile struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
+// TransferRequest is a change of path that the sign-in service has been asked for and has not
+// answered: to To, in place of the path whose link is After, which is the record's PathLink. A move
+// asks for the side that it leaves only after it has changed the path itself.
+type TransferRequest struct {
+	To    Side
+	After string
 }
 
-type TransferCommit struct {
-	Start      uint64
-	Reason     FloorUnknownReason
-	Topics     []string
-	Transition TransitionIdentity
+// TransferChange is a change of path that the sign-in service recorded for the move TransferID.
+type TransferChange struct {
+	TransferID string
+	Place      uint64
+	Link       string
+	At         time.Time
+	Side       Side
+	Start      *TransferStart
 }
 
-func (c TransferCommit) FloorUnknown() bool {
-	return c.Reason != ""
+// TransferStart is where the native path starts to serve the session, and the topics it serves. Seq
+// is the last number of the log that the old path settled, so the native path serves from the number
+// after it. Reason is empty where the place is known, and otherwise Seq is the number before the
+// first message that the log still keeps.
+type TransferStart struct {
+	Seq    uint64
+	Source StartSource
+	Log    string
+	Reason FloorUnknownReason
+	Topics []string
 }
 
-type TransitionIdentity struct {
-	Place uint64
-	Link  string
-	At    time.Time
+type transferRequestWire struct {
+	To    Side   `json:"to"`
+	After string `json:"after"`
 }
 
-type transitionWire struct {
-	Place uint64 `json:"place"`
-	Link  string `json:"link"`
-	At    string `json:"at"`
+type transferStartWire struct {
+	Start        uint64             `json:"start"`
+	Source       StartSource        `json:"source"`
+	Log          string             `json:"log"`
+	FloorUnknown bool               `json:"floor_unknown"`
+	Reason       FloorUnknownReason `json:"reason,omitempty"`
+	Topics       []string           `json:"topics"`
+}
+
+type transferChangeWire struct {
+	Transfer string `json:"transfer"`
+	Place    uint64 `json:"place"`
+	Link     string `json:"link"`
+	At       string `json:"at"`
+	Side     Side   `json:"side"`
+	*transferStartWire
 }
 
 type transferWire struct {
-	V            int                `json:"v"`
-	State        TransferState      `json:"state"`
-	Transfer     string             `json:"transfer"`
-	Session      string             `json:"session"`
-	SourceStream string             `json:"source_stream"`
-	Profile      TransferProfile    `json:"profile"`
-	Start        *uint64            `json:"start,omitempty"`
-	FloorUnknown *bool              `json:"floor_unknown,omitempty"`
-	Reason       FloorUnknownReason `json:"reason,omitempty"`
-	Topics       *[]string          `json:"topics,omitempty"`
-	Transition   *transitionWire    `json:"transition,omitempty"`
-	RoleCut      string             `json:"role_cut,omitempty"`
-}
-
-func TransferDigest(value string) (string, error) {
-	if !utf8.ValidString(value) {
-		return "", fmt.Errorf("native: %q is not UTF-8", value)
-	}
-	return plainDigest(value), nil
+	V         int                  `json:"v"`
+	State     TransferState        `json:"state"`
+	Session   string               `json:"session"`
+	Transfer  string               `json:"transfer,omitempty"`
+	To        Side                 `json:"to,omitempty"`
+	OpenedAt  string               `json:"opened_at,omitempty"`
+	Run       string               `json:"run,omitempty"`
+	Log       string               `json:"log,omitempty"`
+	Step      TransferStep         `json:"step,omitempty"`
+	StepSince string               `json:"step_since,omitempty"`
+	Request   *transferRequestWire `json:"request,omitempty"`
+	PathLink  string               `json:"path_link,omitempty"`
+	Delete    bool                 `json:"delete,omitempty"`
+	Change    *transferChangeWire  `json:"change,omitempty"`
+	Kept      bool                 `json:"kept,omitempty"`
 }
 
 func TransferKey(sid string) (string, error) {
@@ -77,96 +106,56 @@ func TransferKey(sid string) (string, error) {
 	return sid, nil
 }
 
-func checkTransferID(transferID string) error {
-	if !isRandomID(transferID) {
-		return fmt.Errorf("native: %q is not a transfer id", transferID)
-	}
-	return nil
+// ValidTransferID reports whether id is a move's id: 32 lower-case hexadecimal characters.
+func ValidTransferID(id string) bool {
+	return isRandomID(id)
 }
 
-func TransferTkey(sid, transferID string) (string, error) {
-	if err := checkNativeSessionID(sid); err != nil {
-		return "", err
-	}
-	if err := checkTransferID(transferID); err != nil {
-		return "", err
-	}
-	return textDigest(TransferKeyTag, sid, transferID)
+// ValidLink reports whether link is the id of a session's stored path: 64 lower-case hexadecimal
+// characters.
+func ValidLink(link string) bool {
+	return isDigestHex(link)
 }
 
-func TransferTopicKey(sid, transferID, topic string) (string, error) {
-	if !isDigestHex(topic) {
-		return "", fmt.Errorf("native: %q is not a topic digest", topic)
+func timeIfSet(t time.Time) string {
+	if t.IsZero() {
+		return ""
 	}
-	tkey, err := TransferTkey(sid, transferID)
-	if err != nil {
-		return "", err
-	}
-	return TransferTopicKeyToken + "." + tkey + "." + topic, nil
+	return canonicalTime(t)
 }
 
-func TransferTopicKeySubject(sid, transferID, topic string) (string, error) {
-	key, err := TransferTopicKey(sid, transferID, topic)
-	return keySubject(TransfersBucket, key, err)
-}
-
-func DecodeTransferTopic(value []byte, topic string) (string, error) {
-	subject := string(value)
-	if !validFollowedSubject(subject) {
-		return "", fmt.Errorf("native: transfer topic: %q is not a followed subject", subject)
-	}
-	if digest, err := TopicDigest(subject); err != nil || digest != topic {
-		return "", fmt.Errorf("native: transfer topic: the subject's topic digest is not %q", topic)
-	}
-	return subject, nil
-}
-
-func TransitionReason(transferID string) (string, error) {
-	if err := checkTransferID(transferID); err != nil {
-		return "", err
-	}
-	return TransferReasonPrefix + transferID, nil
-}
-
-func ParseTransitionReason(reason string) (string, bool) {
-	transferID, found := strings.CutPrefix(reason, TransferReasonPrefix)
-	if !found || !isRandomID(transferID) {
-		return "", false
-	}
-	return transferID, true
-}
-
-func committed(state TransferState) bool {
-	return state == TransferCommitted || state == TransferOpen || state == TransferActivated
-}
-
-func opened(state TransferState) bool {
-	return state == TransferOpen || state == TransferActivated
-}
-
+// EncodeTransfer is the text of t, or an error where DecodeTransfer would not read t back from it.
 func EncodeTransfer(t Transfer) ([]byte, error) {
+	if !slices.Contains(transferStates, t.State) {
+		return nil, fmt.Errorf("native: transfer: %q is no transfer state", t.State)
+	}
 	wire := transferWire{
-		V:            TransferVersion,
-		State:        t.State,
-		Transfer:     t.TransferID,
-		Session:      t.SessionID,
-		SourceStream: t.SourceStream,
-		Profile:      t.Profile,
-		RoleCut:      t.RoleCut,
+		V:         TransferVersion,
+		State:     t.State,
+		Session:   t.SessionID,
+		Transfer:  t.TransferID,
+		To:        t.To,
+		OpenedAt:  timeIfSet(t.OpenedAt),
+		Run:       t.Run,
+		Log:       t.Log,
+		Step:      t.Step,
+		StepSince: timeIfSet(t.StepSince),
+		PathLink:  t.PathLink,
+		Delete:    t.Delete,
+		Kept:      t.Kept,
 	}
-	texts := []string{string(t.State), t.TransferID, t.SessionID, t.SourceStream, t.Profile.Name, t.Profile.Version, t.RoleCut}
-	if c := t.Commit; c != nil {
-		floorUnknown := c.FloorUnknown()
-		topics := c.Topics
-		if topics == nil {
-			topics = []string{}
+	if t.Request != nil {
+		wire.Request = &transferRequestWire{To: t.Request.To, After: t.Request.After}
+	}
+	var topics []string
+	if c := t.Change; c != nil {
+		wire.Change = &transferChangeWire{Transfer: c.TransferID, Place: c.Place, Link: c.Link, At: canonicalTime(c.At), Side: c.Side}
+		if s := c.Start; s != nil {
+			topics = append([]string{}, s.Topics...)
+			wire.Change.transferStartWire = &transferStartWire{Start: s.Seq, Source: s.Source, Log: s.Log, FloorUnknown: s.Reason != "", Reason: s.Reason, Topics: topics}
 		}
-		wire.Start, wire.FloorUnknown, wire.Reason, wire.Topics = &c.Start, &floorUnknown, c.Reason, &topics
-		wire.Transition = &transitionWire{Place: c.Transition.Place, Link: c.Transition.Link, At: canonicalTime(c.Transition.At)}
-		texts = append(texts, string(c.Reason), c.Transition.Link)
-		texts = append(texts, c.Topics...)
 	}
-	raw, err := encodeRecord(wire, texts...)
+	raw, err := encodeRecord(wire, topics...)
 	if err != nil {
 		return nil, err
 	}
@@ -176,51 +165,22 @@ func EncodeTransfer(t Transfer) ([]byte, error) {
 	return raw, nil
 }
 
+// DecodeTransfer reads a session's record. A state this build does not know reads as
+// TransferUnknown, so its reader treats the session as one whose side nobody can tell.
 func DecodeTransfer(raw []byte) (Transfer, error) {
 	r := readRecord("transfer", raw, TransferMaxBytes)
 	r.version(TransferVersion)
+	var state TransferState
+	r.decode("state", &state, "a string")
 	var t Transfer
-	if r.decode("state", &t.State, "a string") && !slices.Contains(transferStates, t.State) {
-		r.fail("state %q is no transfer state", t.State)
-	}
-	if r.failed() != nil {
-		return Transfer{}, r.failed()
-	}
-	commitFields := []string{"start", "floor_unknown", "topics", "transition"}
-	for _, key := range append(append(commitFields, "reason"), "role_cut") {
-		allowed := committed(t.State)
-		if key == "role_cut" {
-			allowed = opened(t.State)
-		}
-		if !allowed && r.has(key) {
-			r.fail("a %s state carries %s", t.State, key)
-		}
-	}
-	required := []string{"v", "state", "transfer", "session", "source_stream", "profile"}
-	var optional []string
-	if committed(t.State) {
-		required, optional = append(required, commitFields...), []string{"reason"}
-	}
-	if opened(t.State) {
-		required = append(required, "role_cut")
-	}
-	r.keys(required, optional...)
-	t.TransferID = r.matching("transfer", isRandomID, "a transfer id")
-	t.SessionID = r.session("session")
-	t.SourceStream = r.matching("source_stream", isDigestHex, "a SHA-256 digest of the source stream's identity")
-	if r.failed() == nil {
-		profile := r.object("profile", r.fields["profile"])
-		profile.keys([]string{"name", "version"})
-		t.Profile = TransferProfile{
-			Name:    profile.word("name", transferProfiles),
-			Version: profile.matching("version", isDigestHex, "a SHA-256 digest of the profile's version"),
-		}
-	}
-	if committed(t.State) {
-		t.Commit = decodeTransferCommit(r)
-	}
-	if opened(t.State) {
-		t.RoleCut = r.visibleText("role_cut", TransferRoleCutMaxBytes, "a role-side cut's identity")
+	switch state {
+	case TransferOpen, TransferClosed:
+		t = decodeKnownTransfer(r, state)
+	case TransferUnknown:
+		r.keys([]string{"v", "state", "session"})
+		fallthrough
+	default:
+		t = Transfer{State: TransferUnknown, SessionID: r.session("session")}
 	}
 	if err := r.failed(); err != nil {
 		return Transfer{}, err
@@ -228,75 +188,151 @@ func DecodeTransfer(raw []byte) (Transfer, error) {
 	return t, nil
 }
 
-func decodeTransferCommit(r *recordReader) *TransferCommit {
-	c := &TransferCommit{Start: r.integer("start", JSONSequenceMax)}
+const linkForm = "a digest of 64 lowercase hexadecimal characters"
+
+func decodeKnownTransfer(r *recordReader, state TransferState) Transfer {
+	open := state == TransferOpen
+	required := []string{"v", "state", "session", "transfer", "to", "opened_at", "run", "log"}
+	optional := []string{"change", "kept"}
+	if open {
+		required = append(required, "step", "step_since", "path_link")
+		optional = append(optional, "request", "delete")
+	}
+	r.keys(required, optional...)
+	t := Transfer{
+		State:      state,
+		Delete:     r.flag("delete"),
+		Kept:       r.flag("kept"),
+		SessionID:  r.session("session"),
+		TransferID: r.matching("transfer", isRandomID, "a transfer id"),
+		To:         oneOf(r, "to", sides),
+		OpenedAt:   r.time("opened_at"),
+		Run:        r.matching("run", isRandomID, "a run id"),
+		Log:        r.streamIdentity("log"),
+	}
+	isOwn := func(c *TransferChange) bool { return c.TransferID == t.TransferID }
+	if r.has("change") {
+		t.Change = decodeTransferChange(r.object("change", r.fields["change"]), func(c *TransferChange) bool {
+			return c.Side == SideNative && (!open || t.Delete || !isOwn(c))
+		})
+	}
+	if t.Delete && (t.Change == nil || t.Change.Side != SideNative || !isOwn(t.Change)) {
+		r.fail("delete without this move's own change to native")
+	}
+	if t.Delete && t.To != SideNative {
+		r.fail("delete in a move to the old side")
+	}
+	if t.Kept && t.Change != nil && t.Change.Start != nil {
+		r.fail("kept beside a start place")
+	}
+	if open {
+		t.Step = oneOf(r, "step", transferSteps)
+		t.StepSince = r.time("step_since")
+		if r.has("request") {
+			request := r.object("request", r.fields["request"])
+			request.keys([]string{"to", "after"})
+			t.Request = &TransferRequest{To: oneOf(request, "to", sides), After: request.matching("after", ValidLink, linkForm)}
+		}
+		t.PathLink = r.matching("path_link", ValidLink, linkForm)
+		if t.Delete != (t.Step == TransferStepDelete) {
+			r.fail("delete and the step delete come together")
+		}
+		if t.Delete && t.Request != nil && t.Request.To == SideLegacy {
+			r.fail("delete beside a request to the old side")
+		}
+		if t.Request != nil && t.Request.After != t.PathLink {
+			r.fail("the request names another path than path_link")
+		}
+		if t.Request != nil && t.Request.To != t.To && (t.Change == nil || !isOwn(t.Change)) {
+			r.fail("a request for the other side before this move's own change")
+		}
+	}
+	return t
+}
+
+var (
+	transferChangeFields = []string{"transfer", "place", "link", "at", "side"}
+	transferStartFields  = []string{"start", "source", "log", "floor_unknown", "topics"}
+)
+
+func decodeTransferChange(r *recordReader, startIsDue func(*TransferChange) bool) *TransferChange {
+	r.required(transferChangeFields...)
+	c := &TransferChange{
+		TransferID: r.matching("transfer", isRandomID, "a transfer id"),
+		Place:      r.integerWithin("place", 1, JSONSequenceMax),
+		Link:       r.matching("link", ValidLink, linkForm),
+		At:         r.time("at"),
+		Side:       oneOf(r, "side", sides),
+	}
+	if startIsDue(c) {
+		r.keys(slices.Concat(transferChangeFields, transferStartFields), "reason")
+		c.Start = decodeTransferStart(r)
+		return c
+	}
+	for _, key := range append(slices.Clone(transferStartFields), "reason") {
+		if r.has(key) {
+			r.fail("a change with no start place yet carries %s", key)
+		}
+	}
+	r.keys(transferChangeFields)
+	return c
+}
+
+func decodeTransferStart(r *recordReader) *TransferStart {
+	s := &TransferStart{Source: oneOf(r, "source", startSources)}
 	floorUnknown := r.boolean("floor_unknown")
-	if r.failed() == nil && floorUnknown != r.has("reason") {
+	if floorUnknown != r.has("reason") {
 		r.fail("floor_unknown and reason come together")
 	}
+	if floorUnknown != (s.Source == StartSourceNone) {
+		r.fail("floor_unknown is %t beside the source %s", floorUnknown, s.Source)
+	}
+	s.Seq = r.integer("start", JSONSequenceMax)
+	s.Log = r.streamIdentity("log")
 	if floorUnknown {
-		var reason string
-		if r.decode("reason", &reason, "a string") && !slices.Contains(floorUnknownReasons, FloorUnknownReason(reason)) {
-			r.fail("reason %q is none of %v", reason, floorUnknownReasons)
-		}
-		c.Reason = FloorUnknownReason(reason)
+		s.Reason = oneOf(r, "reason", floorUnknownReasons)
 	}
-	c.Topics = decodeTransferTopics(r)
-	if r.failed() == nil {
-		transition := r.object("transition", r.fields["transition"])
-		transition.keys([]string{"place", "link", "at"})
-		c.Transition = TransitionIdentity{
-			Place: transition.integer("place", JSONSequenceMax),
-			Link:  transition.matching("link", isDigestHex, "a digest of 64 lowercase hexadecimal characters"),
-			At:    transition.time("at"),
-		}
-	}
-	return c
+	s.Topics = decodeTransferTopics(r)
+	return s
 }
 
 func decodeTransferTopics(r *recordReader) []string {
 	values := r.array("topics")
-	if r.failed() == nil && len(values) > TransferMaxTopics {
-		r.fail("more than %d topics", TransferMaxTopics)
-	}
-	if r.failed() != nil {
-		return nil
-	}
 	topics := make([]string, 0, len(values))
 	seen := make(map[string]struct{}, len(values))
 	for i, value := range values {
 		var topic string
-		if isJSONNull(value) || json.Unmarshal(value, &topic) != nil || !isDigestHex(topic) {
-			r.fail("topics[%d] is not a topic digest of 64 lowercase hexadecimal characters", i)
+		if isJSONNull(value) || json.Unmarshal(value, &topic) != nil || !ValidFollowedSubject(topic) {
+			r.fail("topics[%d] is not a followed subject", i)
 			return nil
 		}
 		if _, named := seen[topic]; named {
-			r.fail("topic %s is named twice", topic)
+			r.fail("topics[%d] is named twice", i)
 			return nil
 		}
 		seen[topic] = struct{}{}
 		topics = append(topics, topic)
 	}
+	if ListedTopicsSize(topics) > ListedTopicsMaxBytes {
+		r.fail("topics of more than %d bytes", ListedTopicsMaxBytes)
+	}
 	return topics
 }
 
-func validFollowedSubject(subject string) bool {
-	if !strings.HasPrefix(subject, "notifications.") || len(subject) > SubjectMaxBytes || !utf8.ValidString(subject) {
+func (r *recordReader) flag(key string) bool {
+	if !r.has(key) {
 		return false
 	}
-	if strings.ContainsFunc(subject, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
-		return false
-	}
-	tokens := strings.Split(subject, ".")
-	for i, token := range tokens {
-		switch {
-		case token == "":
-			return false
-		case strings.Contains(token, "*") && token != "*":
-			return false
-		case strings.Contains(token, ">") && (token != ">" || i != len(tokens)-1):
-			return false
-		}
+	if !r.boolean(key) {
+		r.fail("%s is false, which its absence says", key)
 	}
 	return true
+}
+
+func oneOf[Word ~string](r *recordReader, key string, words []Word) Word {
+	var value Word
+	if r.decode(key, &value, "a string") && !slices.Contains(words, value) {
+		r.fail("%s %q is none of %v", key, value, words)
+	}
+	return value
 }

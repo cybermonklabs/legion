@@ -1,16 +1,24 @@
 import { ISSUE_TITLE_MAX } from "@legion/contracts/dispatch-api-constants";
 import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
+import { Button } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useId, useRef, useState } from "react";
+import {
+  type FormEvent,
+  type ReactNode,
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+} from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 
 import { ApiError, api, type WriteBounds } from "../../api/client";
 import { projectsQuery } from "../../api/queries";
 import type { CreateIssueInput, Issue } from "../../api/types";
-import { heldField, useHeldThroughAnswer } from "../../components/held-press";
+import { armHeldClick, heldField, useHeldThroughAnswer } from "../../components/held-press";
 import { MultiSelect } from "../../components/MultiSelect";
 import { QueryError } from "../../components/QueryError";
-import { RefusableButton } from "../../components/RefusableButton";
 import { submitOnModifiedEnter } from "../../hooks/submitOnModifiedEnter";
 import { useSubmitGuard } from "../../hooks/useSubmitGuard";
 import { textPrimaryOnSurface } from "../../theme/classes";
@@ -19,16 +27,15 @@ import {
   borderDefault,
   card,
   inputClasses,
-  secondaryButtonBorder,
-  secondaryButtonHoverBorder,
-  secondaryButtonText,
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import { resetTextareaHistory } from "../conversation/textarea-history";
-import { buildIssuePath, routeProjectOf, unknownToShell } from "../refs/page-routes";
-import { useDialog } from "../shell/useDialog";
+import { useProjectHere } from "../conversation-tree/tree-here";
+import { buildIssuePath } from "../refs/page-routes";
+import { type EarlyWords, useTakeCaret } from "../shell/early-words";
+import { useCloseOnNavigation, useDialog } from "../shell/useDialog";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
 import { RelatedItems } from "./RelatedItems";
@@ -37,13 +44,13 @@ const createIssue = (input: CreateIssueInput, bounds: WriteBounds): Promise<Issu
   api.createIssue(input, bounds);
 
 export function CreateIssueDialog({
+  early,
   onClose,
   createIssue: create = createIssue,
-  newPage = false,
 }: {
+  early?: EarlyWords;
   onClose: () => void;
   createIssue?: (input: CreateIssueInput, bounds: WriteBounds) => Promise<Issue>;
-  newPage?: boolean;
 }): ReactNode {
   const location = useLocation();
   const navigate = useNavigate();
@@ -51,16 +58,18 @@ export function CreateIssueDialog({
   const titleRef = useRef<HTMLInputElement>(null);
   const specRef = useRef<MentionFieldHandle | null>(null);
   const dialog = useDialog<HTMLFormElement>({ initialFocusRef: titleRef, onClose, open: true });
+  useTakeCaret(early, titleRef);
   const projects = useQuery(projectsQuery());
-  const routeProject = unknownToShell(location.pathname, newPage)
-    ? undefined
-    : routeProjectOf(location.pathname);
+  const routeProject = useProjectHere(location.pathname, location.search);
   const [project, setProject] = useState<string | undefined>(undefined);
   const [projectListOpen, setProjectListOpen] = useState(false);
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(early?.text ?? "");
   const [spec, setSpec] = useState("");
   const [forcedDuplicateMessage, setForcedDuplicateMessage] = useState<string>();
   const submitGuard = useSubmitGuard();
+  const [owedTo, setOwedTo] = useState(early?.sendsTo);
+  const owed = owedTo !== undefined;
+  useCloseOnNavigation(owed, () => setOwedTo(undefined));
   const refusalId = useId();
   const mutation = useKeyedWrite({
     inline: true,
@@ -81,7 +90,8 @@ export function CreateIssueDialog({
       setSpec("");
     },
   });
-  const held = useHeldThroughAnswer(mutation.isPending);
+  const sending = useHeldThroughAnswer(mutation.isPending);
+  const held = sending || owed;
 
   const available = projects.data ?? [];
   const projectLabels = new Map(
@@ -95,6 +105,7 @@ export function CreateIssueDialog({
   const trimmedTitle = title.trim();
   const refusal =
     selectedProject === "" || trimmedTitle === "" ? "Pick a project and write a title." : null;
+  const refused = refusal === null ? undefined : { id: refusalId, words: refusal };
   const duplicate =
     mutation.error instanceof ApiError && mutation.error.code === "POSSIBLE_DUPLICATE"
       ? mutation.error
@@ -103,8 +114,7 @@ export function CreateIssueDialog({
   const duplicateMessage =
     forcing && !mutation.isError ? forcedDuplicateMessage : duplicate?.message;
   const showCreateAnyway = duplicateMessage !== undefined;
-  const submit = (force: boolean) => {
-    if (held || refusal !== null) return;
+  const send = (force: boolean) => {
     submitGuard.guard(() => {
       setForcedDuplicateMessage(force ? duplicate?.message : undefined);
       mutation.mutate({
@@ -115,6 +125,17 @@ export function CreateIssueDialog({
       });
     });
   };
+  const submit = (force: boolean) => {
+    if (!held && refusal === null) send(force);
+  };
+  const sendOwed = useEffectEvent(() => {
+    setOwedTo(undefined);
+    if (selectedProject === owedTo && refusal === null) send(false);
+  });
+  const projectsRead = !projects.isPending;
+  useEffect(() => {
+    if (owed && projectsRead) sendOwed();
+  }, [owed, projectsRead]);
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     submit(false);
@@ -172,7 +193,7 @@ export function CreateIssueDialog({
           {projects.isError ? (
             <QueryError
               message="Could not load projects."
-              onRetry={() => void projects.refetch()}
+              onRetry={() => projects.refetch()}
               retrying={projects.isFetching}
             />
           ) : null}
@@ -193,14 +214,13 @@ export function CreateIssueDialog({
           </label>
           <MentionField
             body={spec}
-            className="text-sm"
             fieldRef={specRef}
             held={held}
             label="Spec (optional)"
             onChange={(change) => setSpec(change.body)}
             onKeyDown={(event) => submitOnModifiedEnter(event)}
             project={selectedProject}
-            rows={3}
+            start="noteThreeByTouch"
             writing={dispatchWritingBox("create-issue-spec", "issue-spec")}
           />
           <RelatedItems project={selectedProject} title={title} />
@@ -232,33 +252,28 @@ export function CreateIssueDialog({
             </p>
           )}
           <div className="flex items-center justify-end gap-2">
-            <button
-              className={`min-h-11 rounded-lg border px-3 py-2 text-sm font-medium ${secondaryButtonBorder} ${secondaryButtonText} ${secondaryButtonHoverBorder}`}
-              onClick={onClose}
-              type="button"
-            >
-              Cancel
-            </button>
+            <Button onClick={onClose}>Cancel</Button>
             {showCreateAnyway ? (
-              <RefusableButton
-                busy={held ? "Creating…" : undefined}
-                look="secondary"
-                onPress={() => submit(true)}
-                refusal={refusal}
-                refusalShownBy={refusalId}
+              <Button
+                onClick={(event) => {
+                  armHeldClick(event);
+                  submit(true);
+                }}
+                pending={held}
+                refused={refused}
               >
-                Create anyway
-              </RefusableButton>
+                {held ? "Creating…" : "Create anyway"}
+              </Button>
             ) : null}
-            <RefusableButton
-              busy={held ? "Creating…" : undefined}
-              className="min-h-11"
-              refusal={refusal}
-              refusalShownBy={refusalId}
+            <Button
+              onClick={armHeldClick}
+              pending={held}
+              refused={refused}
               type="submit"
+              variant="primary"
             >
-              Create
-            </RefusableButton>
+              {held ? "Creating…" : "Create"}
+            </Button>
           </div>
         </form>
       </div>

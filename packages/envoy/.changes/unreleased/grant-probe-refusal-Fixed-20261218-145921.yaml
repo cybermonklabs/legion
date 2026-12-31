@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A listener whose NATS user holds no session consumer calls, Dispatch's and every host's, no
+  longer logs an ERROR each time the server refuses its grant probe's consumer list
+  (`$JS.API.CONSUMER.LIST.ENVOY_NOTIFICATIONS`). The listener's own warning, one per refusal
+  episode, still says the user may not manage session consumers; the connection's report of the
+  refusal is now a DEBUG. Every other permissions violation is still logged at ERROR.
+time: 2026-12-18T14:59:21Z
+custom:
+    Issue: grant-probe-refusal

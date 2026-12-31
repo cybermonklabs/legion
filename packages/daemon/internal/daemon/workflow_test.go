@@ -60,7 +60,7 @@ func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 			}
 			composers := make(map[prompts.Review]*prompts.Composer, 2)
 			for _, each := range []prompts.Review{prompts.ReviewApprove, prompts.ReviewComment} {
-				if composers[each], err = prompts.NewForReview(t.TempDir(), each); err != nil {
+				if composers[each], err = prompts.NewFor(t.TempDir(), prompts.Options{Review: each}); err != nil {
 					t.Fatalf("compose the prompts for %q: %v", each, err)
 				}
 			}
@@ -76,8 +76,12 @@ func TestTheProjectsReviewOnGitHubReachesTheEngineAndThePrompts(t *testing.T) {
 				if want == "" {
 					t.Fatalf("the %s's composition for %q is empty", role, review)
 				}
-				if got := composedText(t, p.prompts, role); got != want {
+				startup := composedText(t, p.prompts, role)
+				if startup != want {
 					t.Errorf("the %s's prompt at boot does not match its composition for %q", role, review)
+				}
+				if role == claim.RoleReviewer && strings.Contains(startup, "/pulls/<n>/reviews") {
+					t.Error("the reviewer’s startup prompt offers a GitHub review before the task supplies its verified pull")
 				}
 			}
 		})

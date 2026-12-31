@@ -1,0 +1,24 @@
+# nats-login-span-from-before-the-decision: a login's span is counted from before its decision, so it is longer by the time that the decision took. The fault starts the relative caps at the decision's end, so counting from receipt adds the decision time to the configured login lifetime.
+# package: ./internal/cipher/natscallout/
+# must fail: TestEveryAdmittedUserExpiresWithin900Seconds/a_session_whose_token_lives_an_hour
+# must fail: TestEveryAdmittedUserExpiresWithin900Seconds/service_operator
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -380,7 +380,7 @@
+ 	if !admitted {
+ 		return Decision{}, refuse(labelOperatorNotHeld, operatorNotHeldReason(user)).because(holdErr)
+ 	}
+-	if longest := received.Add(operatorLife); expiry.After(longest) {
++	if longest := deps.now().Add(operatorLife); expiry.After(longest) {
+ 		expiry = longest
+ 	}
+ 	decision.Expires = expiry
+@@ -596,7 +596,7 @@
+ 			expires = deadline
+ 		}
+ 	}
+-	if longest := req.Received.Add(sessionLife); expires.After(longest) {
++	if longest := now.Add(sessionLife); expires.After(longest) {
+ 		expires = longest
+ 	}
+ 	decision.Expires = expires

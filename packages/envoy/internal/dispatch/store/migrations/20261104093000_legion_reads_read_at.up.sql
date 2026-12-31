@@ -1,13 +1,3 @@
--- 20261104093000_legion_reads_read_at.up.sql — the index the Legion reads' retention deletes by.
---
--- legion_reads gains one row per project per minute (dispatch://INFRA-1077, the sampler's pass),
--- and the board reads only the newest row of a project: a read older than legion.ReadRetention is
--- deleted by `legion.PruneReads`, which the sampler runs once a pass, as the delivery reconcile
--- runs `delivery.PruneChanges` over delivery_changes. This is that table's `delivery_changes_at`:
--- the prune finds its rows by read_at, which 20261103170923's index answers only inside one
--- project.
---
--- One new index on a table this release created and no earlier one names: nothing is read or
--- rewritten; the create takes SHARE on legion_reads while it runs.
 -- replaces: 20261104093000_legion_reads_read_at.up.sql sha256:7cfbdae5926bd1481357d6437d3755c491ab927137051d0855088f79a06f652a
+-- replaces: 20261104093000_legion_reads_read_at.up.sql sha256:0a05d4f15c6399c5dda16d1804aa0153dd085e8a6d98ee600010a3c578c00a30
 create index legion_reads_read_at on legion_reads (read_at);

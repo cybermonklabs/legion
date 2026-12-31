@@ -15,7 +15,7 @@ import (
 func TestAWriteLostWithItsConnectionWaitsForReconnectAndRetries(t *testing.T) {
 	t.Parallel()
 	h := head{"example-org", "example-repo", "43", "8888888888888888888888888888888888888888"}
-	hold := testnats.StartReplyHold(t, serverURL(t))
+	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
 	client, err := bus.ConnectOwningStream([]string{hold.URL()}, bus.WithReplicas(1), bus.WithReconnectWait(10*time.Millisecond))
 	if err != nil {
@@ -28,7 +28,8 @@ func TestAWriteLostWithItsConnectionWaitsForReconnectAndRetries(t *testing.T) {
 	held := hold.Hold("$JS.API.DIRECT.GET.KV_" + bus.CIStateBucket)
 	wrote := make(chan error, 1)
 	go func() {
-		wrote <- s.Record(context.Background(), h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z"))
+		_, err := s.Record(context.Background(), h.check("check-0", 801, "completed", "success", "2026-09-24T01:00:00Z"))
+		wrote <- err
 		steps <- writeStep{returned: true}
 	}()
 	testwait.Receive(t, "the hold to withhold the write's read", held.Withheld())

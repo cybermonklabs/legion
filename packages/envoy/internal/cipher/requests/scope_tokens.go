@@ -1,10 +1,10 @@
 // packages/envoy/internal/cipher/requests/scope_tokens.go
-// The scope tokens: the one GitHub installation token this broker process holds for each scope a
-// release of an airlock name of a value-token profile mints for, which it serves to every such
-// release of the scope while the token lives. Every release still runs its grant's own checks
-// (checkRelease), reads the stored value and writes its own grant.used row; only the mint is
-// served from here, so many grants of one scope, and many releases of one grant, cost GitHub one
-// token request rather than one each, and the proxy's calls of those grants carry one token.
+// The scope tokens: the one GitHub installation token this broker process holds for each scope the
+// proxy's read (AirlockValues) of an airlock name of a value-token profile mints for, which it
+// serves to every such read of the scope while the token lives. Every read still runs its grant's
+// own checks (checkRelease), reads the stored value and writes its own grant.used row; only the
+// mint is served from here, so many grants of one scope, and many reads of one grant, cost GitHub
+// one token request rather than one each, and the proxy's calls of those grants carry one token.
 package requests
 
 import (
@@ -121,6 +121,13 @@ type scopeToken struct {
 	names      []string
 	checking   bool
 	quietUntil time.Time
+}
+
+func (t *scopeToken) installation() int64 {
+	if len(t.minted.Installations) != 1 {
+		return 0
+	}
+	return t.minted.Installations[0].ID
 }
 
 // ConfirmAgainAfter is how long a confirm that did not drop a scope's token stands: GitHub
@@ -293,7 +300,7 @@ func withNames(held, names []string) []string {
 // token it does not hold, one within the token's quiet period (MintedGrace after its mint,
 // ConfirmAgainAfter after a confirm that did not drop it), and one whose confirm answered 200 or
 // nothing that says the token ended.
-func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, confirm func(context.Context, string) (bool, error)) []string {
+func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, confirm func(context.Context, string, int64) (bool, error)) []string {
 	c.mu.Lock()
 	var key scopeKey
 	var held *scopeToken
@@ -315,7 +322,7 @@ func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, 
 		c.mu.Unlock()
 	}()
 
-	alive, err := confirm(ctx, token)
+	alive, err := confirm(ctx, token, held.installation())
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -341,8 +348,8 @@ func (m *Machine) ScopeTokenRefused(ctx context.Context, token string) []string 
 	if m.ScopeTokenCheck == nil {
 		return nil
 	}
-	return m.scopeTokens.refused(ctx, token, m.clock().Now(), func(ctx context.Context, token string) (bool, error) {
-		alive, err := m.ScopeTokenCheck(ctx, token)
+	return m.scopeTokens.refused(ctx, token, m.clock().Now(), func(ctx context.Context, token string, installationID int64) (bool, error) {
+		alive, err := m.ScopeTokenCheck(ctx, token, installationID)
 		result := "ended"
 		switch {
 		case err != nil:

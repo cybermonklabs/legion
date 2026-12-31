@@ -7,47 +7,38 @@ import (
 )
 
 var (
-	InvalidAuthor = both("INVALID_AUTHOR", http.StatusBadRequest)
+	InvalidAuthor = both("INVALID_AUTHOR", http.StatusBadRequest, "A search's author is not one actor id, a person's login or a session id with no white space, within its length limit.")
 )
 
 var (
-	InvalidKeywordsOnly = both("INVALID_KEYWORDS_ONLY", http.StatusBadRequest)
+	InvalidKeywordsOnly = both("INVALID_KEYWORDS_ONLY", http.StatusBadRequest, "A search's keywords_only is not true or false.")
 )
 
 var (
-	InvalidNumberProject = both("INVALID_NUMBER_PROJECT", http.StatusBadRequest)
+	InvalidNumberProject = both("INVALID_NUMBER_PROJECT", http.StatusBadRequest, "A search's number_project is not a project key.")
 )
 
 var (
-	SearchCoverageFoldBehind = both("SEARCH_COVERAGE_FOLD_BEHIND", http.StatusServiceUnavailable)
-	SearchCoverageTimeout    = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable)
-	SearchBusy               = both("SEARCH_BUSY", http.StatusServiceUnavailable)
-	SearchTimeout            = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable)
+	SearchCoverageFoldBehind = both("SEARCH_COVERAGE_FOLD_BEHIND", http.StatusServiceUnavailable, "More writes than a bound are not folded into the search coverage counts yet, so the counts are not served. Try again later.")
+	SearchCoverageNotFilled  = both("SEARCH_COVERAGE_NOT_FILLED", http.StatusServiceUnavailable, "The new search coverage counts are not active yet and the database keeps no earlier ones, so no counts are served. Try again later.")
+	SearchCoverageTimeout    = both("SEARCH_COVERAGE_TIMEOUT", http.StatusServiceUnavailable, "The search coverage statement did not finish within its time bound, so its counts are unknown, not zero. Try again later.")
+	SearchBusy               = both("SEARCH_BUSY", http.StatusServiceUnavailable, "Every meaning-search slot was held and the keywords alone found nothing, so the search's result is unknown, not empty. Retry after the seconds Retry-After gives.")
+	SearchTimeout            = both("SEARCH_TIMEOUT", http.StatusServiceUnavailable, "The search did not finish within its time bound, so its result is unknown, not empty; a narrower query may finish inside the bound.")
 )
 
 var (
-	// SearchRecordNotFound answers an {id} that names no search record: an id no search made, or
-	// the id of a search whose record is not stored yet, since a search stores its record only once
-	// it has answered. The command bar sends a hit this refuses once more, a second later, under a
-	// new Idempotency-Key.
-	SearchRecordNotFound = both("SEARCH_RECORD_NOT_FOUND", http.StatusNotFound)
-	// SearchRecordNotYours refuses a hit of a search another caller made: the record's caller kind
-	// and id are not the caller's, compared as both are stored: cut as the request's access-log
-	// line cuts them, and, where the id holds text a column cannot store, with each run of bytes
-	// that are not UTF-8, and each U+0000, replaced by U+FFFD before the cut.
-	SearchRecordNotYours = both("SEARCH_RECORD_NOT_YOURS", http.StatusForbidden)
-	// OpenedHitNotAtRank refuses a hit the search's record does not hold at its rank: no result of
-	// the hit's kind and id at its place in the answer's results plus the answer's offset.
-	OpenedHitNotAtRank = both("OPENED_HIT_NOT_AT_RANK", http.StatusConflict)
-	// SearchRecordsWindowOver24Hours refuses a read of the search records whose window is no window
-	// of at most 24 hours: from or to left out, or to more than 24 hours after from, so no read
-	// counts or scans more than one day of records.
-	SearchRecordsWindowOver24Hours = both("SEARCH_RECORDS_WINDOW_OVER_24_HOURS", http.StatusBadRequest)
+	// SearchRecordNotFound can precede the search record's commit; retry the opened hit once
+	// after a second with a new Idempotency-Key.
+	SearchRecordNotFound = both("SEARCH_RECORD_NOT_FOUND", http.StatusNotFound, "No search record has the id: no search made it, its record is not stored yet, or it passed the 90 days records are kept. A record not stored yet takes an opened hit sent again a second later, under a new Idempotency-Key.")
+	SearchRecordNotYours = both("SEARCH_RECORD_NOT_YOURS", http.StatusForbidden, "The search record is another caller's search; a hit is recorded only for the caller's own search.")
+
+	OpenedHitNotAtRank = both("OPENED_HIT_NOT_AT_RANK", http.StatusConflict, "The search record holds no result of the hit's kind and id at the hit's rank that the caller may see now.")
+
+	SearchRecordsWindowOver24Hours = both("SEARCH_RECORDS_WINDOW_OVER_24_HOURS", http.StatusBadRequest, "A read of the search records names no from or no to, or a window wider than 24 hours.")
 )
 
 var (
-	// ReaderWordsForbidden refuses a person who reads another person's recorded words.
-	ReaderWordsForbidden = both("READER_WORDS_FORBIDDEN", http.StatusForbidden)
+	ReaderWordsForbidden = both("READER_WORDS_FORBIDDEN", http.StatusForbidden, "A person reads only their own recorded words; an agent's token reads any reader's.")
 )
 
 var (

@@ -5,24 +5,25 @@
 set -euo pipefail
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 
+mapfile -t steps < <(sed -nE '/^begin first-read$/,$s/^[[:space:]]*begin //p' "${BASH_SOURCE[0]}")
+
 usage() {
-  cat <<'EOF'
+  cat <<EOF
 Usage: e2e-merge-state.sh [--out <dir>] [--listener-bin <path>] [--dispatch-bin <path>]
                           [--until <step>]
 
 Run the listener and envoy-dispatch with its merge-state reader against a NATS server, a database
 and a GitHub stand-in of the run's own, and prove that a session subscribed to a pull request's
 topics gets one conflict event per conflicting head, none for a mergeable head and none twice, and
-that one query reads the pull requests of two repositories, at the reader's pace, and that
-envoy-dispatch gives the reader's hold up when it stops.
+that one query reads the pull requests of two repositories, that no two queries come together, and
+that envoy-dispatch gives the reader's hold up when it stops.
 
   --out <dir>             evidence directory, which must not exist or must be empty
                           (default: a new directory under TMPDIR)
   --listener-bin <path>   run this listener instead of building ./cmd/listener
   --dispatch-bin <path>   run this envoy-dispatch instead of building ./cmd/dispatch
   --until <step>          end the run with success after this step, shutdown and query-pace. One of:
-                          first-read, two-repositories, mergeable-true, base-conflict, same-head,
-                          new-head, durable-consumer, stand-in-auth
+                          ${steps[*]}
 
 Needs LEGION_TEST_PG_DSN (a loopback PostgreSQL with pgvector), go, bun, curl, jq, openssl, psql
 and python3, and the checkout's Bun dependencies installed.
@@ -32,7 +33,8 @@ EOF
 out_dir=""
 listener_bin=""
 dispatch_bin=""
-last_step=stand-in-auth
+last_step=${steps[-1]}
+ran=()
 while (($#)); do
   case "$1" in
     --help | -h)
@@ -61,14 +63,16 @@ while (($#)); do
   esac
 done
 
-case "$last_step" in
-  first-read | two-repositories | mergeable-true | base-conflict | same-head | new-head | durable-consumer | stand-in-auth) ;;
-  *)
-    printf 'ERR: --until names no step: %s\n' "$last_step" >&2
-    usage >&2
-    exit 2
-    ;;
-esac
+due=()
+for step in "${steps[@]}"; do
+  due+=("$step")
+  [ "$step" != "$last_step" ] || break
+done
+if [ "${due[-1]}" != "$last_step" ]; then
+  printf 'ERR: --until names no step: %s\n' "$last_step" >&2
+  usage >&2
+  exit 2
+fi
 
 script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 root=$(cd "$script_dir/../../.." && pwd)
@@ -79,6 +83,7 @@ check=setup
 
 begin() {
   check=$1
+  ran+=("$check")
   printf '== %s\n' "$check"
 }
 note() { printf '   %s\n' "$*"; }
@@ -166,8 +171,8 @@ done
 read_exec_env
 (exec_with_env PATH="$PATH" HOME=/nonexistent TMPDIR="${TMPDIR:-/tmp}" \
   NATS_FROM="$root/scripts/package.json" -- bun --no-install -e \
-  'require("node:module").createRequire(process.env.NATS_FROM)("nats")') ||
-  fail "the merge-state helper cannot load nats from $root/scripts/package.json: run bun install --frozen-lockfile --ignore-scripts at $root"
+  'const load = require("node:module").createRequire(process.env.NATS_FROM); load("@nats-io/transport-node"); load("@nats-io/jetstream")') ||
+  fail "the merge-state helper cannot load @nats-io/transport-node and @nats-io/jetstream from $root/scripts/package.json: run bun install --frozen-lockfile --ignore-scripts at $root"
 for binary in "$listener_bin" "$dispatch_bin"; do
   [ -z "$binary" ] || [ -x "$binary" ] || fail "$binary is not an executable file"
 done
@@ -199,8 +204,8 @@ begin build
 {
   [ -n "$listener_bin" ] || go -C "$envoy_dir" build -o "$work/bin/listener" ./cmd/listener
   [ -n "$dispatch_bin" ] || go -C "$envoy_dir" build -tags testhooks -o "$work/bin/envoy-dispatch" ./cmd/dispatch
-  go -C "$envoy_dir" build -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
-  go -C "$envoy_dir" build -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+  go -C "$envoy_dir" build $("$envoy_dir/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
+  go -C "$envoy_dir" build $("$envoy_dir/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
 } >"$evidence/logs/build.log" 2>&1 || fail "a build failed; see $evidence/logs/build.log"
 listener_bin=${listener_bin:-$work/bin/listener}
 dispatch_bin=${dispatch_bin:-$work/bin/envoy-dispatch}
@@ -218,8 +223,8 @@ start_process nats "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
 await_start nats "$nats_pid" 60 "natsd to listen" \
   report_address "$evidence/logs/nats.log" 'Listening for client connections on '
 nats_url=nats://$(report_address "$evidence/logs/nats.log" 'Listening for client connections on ')
-provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log"
-note "JetStream on $nats_url, with the buckets a listener copies"
+provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log" -ci-evidence
+note "JetStream on $nats_url, with the operator-managed buckets and Dispatch's CI streams"
 pass
 
 begin listener
@@ -271,7 +276,7 @@ setting_flags PATH="$PATH" HOME=/nonexistent TMPDIR="$work/tmp" \
   DISPATCH_LISTEN_HOST=127.0.0.1 DISPATCH_WEB_DIST="$work/web-dist" \
   DISPATCH_APP_CLIENT_ID="$client_id" DISPATCH_APP_PEM_B64="$(cat "$work/app-key.pem")" \
   DISPATCH_GITHUB_API_BASE="$github_url" \
-  ENVOY_URL="$listener_url" ENVOY_TOKEN="$envoy_token" NATS_URLS="$nats_url"
+  ENVOY_URL="$listener_url" ENVOY_TOKEN="$envoy_token" NATS_URLS="$nats_url" ENVOY_MACHINE_ID=dispatch-local
 start_held dispatch dispatch_port DISPATCH_LISTEN_FD "${setting_flags[@]}" \
   --env 'DISPATCH_PORT={port}' --env 'DISPATCH_SERVER_URL=http://127.0.0.1:{port}' -- "$dispatch_bin"
 setting_flags
@@ -425,28 +430,40 @@ dispatch_gone() { ! kill -0 "$dispatch_pid" 2>/dev/null; }
 
 stop_dispatch() {
   begin shutdown
-  local status=0 stopped=$SECONDS log=$evidence/logs/dispatch.log
+  local status=0 stopped=$SECONDS log=$evidence/logs/dispatch.log ended
   kill -TERM "$dispatch_pid" || fail "envoy-dispatch was gone before the end of the run; see $log"
   until_true "$shutdown_bound" "envoy-dispatch to exit after SIGTERM" dispatch_gone
   wait "$dispatch_pid" || status=$?
   dispatch_pid=""
   [ "$status" = 0 ] || fail "envoy-dispatch exited $status after SIGTERM; see $log"
-  grep -E 'msg="merge state hold ended".* reason=shutdown$' "$log" ||
+  read_entry_fields
+  ended=$(jq -Rr "$entry_fields"'. as $line | line_fields
+    | select(.message == "merge state hold ended" and .reason == "shutdown") | $line' "$log") && [ -n "$ended" ] ||
     fail "envoy-dispatch exited and logged no end of the merge-state reader's hold for the shutdown; see $log"
+  printf '%s\n' "$ended"
   ! grep -F 'merge state hold not released' "$log" || fail "the merge-state reader's hold was not released (above)"
   note "envoy-dispatch exited $((SECONDS - stopped))s after SIGTERM"
   pass
 }
 
 finish() {
+  local step
+  for step in "${due[@]}"; do
+    [[ " ${ran[*]} " == *" $step "* ]] || fail "the step $step did not run"
+  done
   stop_dispatch
   begin query-pace
-  local nearest
-  nearest=$(queries_after 0 | jq -s 'map(.at_ms) | sort | [.[1:], .[:-1]] | transpose | map(.[0] - .[1]) | min')
-  [ "$nearest" != null ] || fail "fewer than two merge-state queries reached the stand-in"
-  ((nearest >= least_query_gap_ms)) ||
-    fail "two merge-state queries arrived $nearest ms apart, less than $least_query_gap_ms"
-  note "$(queries_after 0 | jq -s length) merge-state queries, the nearest two $nearest ms apart"
+  local count nearest
+  count=$(queries_after 0 | jq -s length)
+  if [ "$count" = 1 ] && [ "${due[*]}" = first-read ]; then
+    note "1 merge-state query in a run that ends at first-read: there is no second one to hold apart"
+  else
+    nearest=$(queries_after 0 | jq -s 'map(.at_ms) | sort | [.[1:], .[:-1]] | transpose | map(.[0] - .[1]) | min')
+    [ "$nearest" != null ] || fail "fewer than two merge-state queries reached the stand-in"
+    ((nearest >= least_query_gap_ms)) ||
+      fail "two merge-state queries arrived $nearest ms apart, less than $least_query_gap_ms"
+    note "$count merge-state queries, the nearest two $nearest ms apart: no two came together"
+  fi
   pass
   run_end
   exit 0

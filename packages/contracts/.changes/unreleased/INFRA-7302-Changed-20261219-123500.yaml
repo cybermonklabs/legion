@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  The Dispatch API documents of `GET /api/v1/related-checks` and `GET /api/v2/related-check-stats`
+  say that `by_reason` also counts `search_failed` for a related-item check that answered by
+  meaning alone because its keyword match failed.
+time: 2026-12-19T12:35:00Z
+custom:
+    Issue: INFRA-7302

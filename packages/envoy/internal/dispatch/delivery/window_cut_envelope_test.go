@@ -48,6 +48,8 @@ type cutWindow struct {
 	bot   bool
 	heads map[string]string
 	peer  string
+	// base is the protected base commit that a GitHub pull_request event names as base.sha.
+	base string
 }
 
 func newCutWindow(t *testing.T, bot bool, before cutPull) (*cutWindow, delivery.TestIntake) {
@@ -59,7 +61,7 @@ func newCutWindow(t *testing.T, bot bool, before cutPull) (*cutWindow, delivery.
 	}
 	base := h.Origin.SHA("main")
 	twenty := h.Commit(base, "the work of #20", map[string]string{"s.txt": "twenty\n"})
-	w := &cutWindow{h: h, bot: bot, heads: map[string]string{
+	w := &cutWindow{h: h, bot: bot, base: base, heads: map[string]string{
 		"x":  twenty,
 		"xb": h.Commit(twenty, "more of the work of #20", map[string]string{"s.txt": "twenty, more\n"}),
 	}}
@@ -119,6 +121,11 @@ func (w *cutWindow) touch(minutes int) {
 	w.h.GitHub.Edit(20, func(pull *mergewindowtest.Pull) { pull.UpdatedAt = cutAt(minutes) })
 }
 
+// envelope is the payload the intake takes for e: for a `pull_request` event, the listener's own
+// (contracts.GithubEnvelope) over the webhook body GitHub sends for p, which cuts a long body and
+// carries the inputs of the whole one, and GitHub's ids of the pull request and its base
+// repository, the ones the harness's fake answers (mergewindowtest.PullRequestID, RepositoryID);
+// with noInputs, without the inputs, as a listener of an earlier release sends it.
 func (w *cutWindow) envelope(t *testing.T, id string, e cutEvent, p cutPull) map[string]string {
 	t.Helper()
 	head := w.heads[p.head]
@@ -140,10 +147,13 @@ func (w *cutWindow) envelope(t *testing.T, id string, e cutEvent, p cutPull) map
 		"repository": map[string]any{"full_name": cutRepo},
 		"sender":     map[string]any{"login": "alice"},
 		"pull_request": map[string]any{
-			"number": 20, "title": p.title, "body": p.body, "html_url": "https://github.com/" + cutRepo + "/pull/20",
-			"user":  map[string]any{"login": "alice"},
-			"head":  map[string]any{"sha": head, "ref": "branch-20", "repo": headRepo},
-			"base":  map[string]any{"ref": baseOf(p), "repo": map[string]any{"full_name": cutRepo}},
+			"id": mergewindowtest.PullRequestID(20), "number": 20, "title": p.title, "body": p.body, "html_url": "https://github.com/" + cutRepo + "/pull/20",
+			"user": map[string]any{"login": "alice"},
+			"head": map[string]any{"sha": head, "ref": "branch-20", "repo": headRepo},
+			// GitHub's pull_request event always carries base.sha; the listener passes it on as
+			// base_sha (contracts/normalize.go), and the head row keeps it as its base observation.
+			// An event write without it leaves the row owed a read (ListStalePullRequestHeads).
+			"base":  map[string]any{"ref": baseOf(p), "sha": w.base, "repo": map[string]any{"id": mergewindowtest.RepositoryID, "full_name": cutRepo}},
 			"state": "open", "draft": false, "merged": false, "updated_at": cutAt(e.at).Format(time.RFC3339),
 		},
 	}
@@ -461,7 +471,7 @@ func TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt(t *testing.T) {
 			after: with(trailed, func(p *cutPull) { p.body, p.edited = "A clearer opening. "+p.body, 1 }),
 			event: &cutEvent{kind: "pr", action: "edited", at: 1, noInputs: true},
 			head:  cutHead{issue: "LINK-1", read: false, complete: false}, first: cutNotJudged, final: &cutFree,
-			writes: [2]int{1, 1}, reads: []string{pulls}},
+			writes: [2]int{0, 1}, reads: []string{pulls}},
 		{name: "a cut edit of a pull request whose fork was deleted", before: trailed,
 			after: with(trailed, func(p *cutPull) { p.body, p.edited, p.forkDeleted = "A clearer opening. "+p.body, 1, true }),
 			event: &cutEvent{kind: "pr", action: "edited", at: 1},
@@ -536,8 +546,8 @@ func TestAPeersEventOwesTheReadOfItsIssueOnlyWhereItCanChangeIt(t *testing.T) {
 				t.Errorf("#30 after the event's pass is %s, want %s", got, row.first)
 			}
 			posts, patches := w.peerWrites()
-			if got := posts + patches; posts != 1 || got != row.writes[0] {
-				t.Errorf("the event's pass wrote #30's check run %d times (%d creates, %d updates), want %d, a create", got, posts, patches, row.writes[0])
+			if patches != 0 || posts != row.writes[0] {
+				t.Errorf("the event's pass wrote #30's check run in %d creates and %d updates, want %d creates and no update", posts, patches, row.writes[0])
 			}
 
 			delivery.ReconcilePullRequestHeads(t, w.h.Store.Pool, w.h.GitHubClient(), w.h.Attributor)

@@ -85,9 +85,7 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	if s.roomFailed(room) || entry.instance.cursor.droppedRefusal() {
 		return
 	}
-	if s.beforeParkedAppend != nil {
-		s.beforeParkedAppend(room)
-	}
+	s.serviceSeams.runBeforeParkedAppend(room)
 	err := s.failNextAppend(room)
 	var version persistence.Version
 	var cut [][2]uint64
@@ -104,6 +102,9 @@ func (s *Service) storeParkedEntry(room string, entry parkedBytes) {
 	if err != nil {
 		s.appendFailed(room, entry.instance, started, fmt.Errorf("store the parked bytes of a document update: %w", err))
 		return
+	}
+	if entry.instance.cursor.takeReplaced() {
+		s.closeRoomOnReplacedHistory(room, entry.instance)
 	}
 	if len(cut) > 0 {
 		s.refuseCutSender(entry, cut)

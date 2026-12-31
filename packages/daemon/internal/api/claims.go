@@ -43,7 +43,7 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 	var req claim.RegisterRequest
 	if !s.readRegisterBody(w, r, &req) || !s.requireFields(w, r,
 		field{"bootToken", req.BootToken}, field{"sessionId", req.SessionID},
-		field{"ompSessionFile", req.OmpSessionFile}, field{"agentId", req.AgentID},
+		field{"agentId", req.AgentID},
 	) {
 		return
 	}
@@ -58,7 +58,18 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 			s.writeAnswer(w, r, AnswerRefusal, claim.InvalidBootToken.Status, claim.InvalidBootToken)
 			return
 		}
+		if !s.requireFields(w, r, field{"ompSessionFile", req.OmpSessionFile}) {
+			return
+		}
 		s.registerController(w, r, req)
+		return
+	}
+	if req.OmpSessionFile == "" && (s.agentRun == nil || !s.agentRun(launch.Claim, launch.Generation)) {
+		if s.agentRun != nil {
+			s.refuse(w, r, http.StatusConflict, fmt.Sprintf("register refused: this registration supplies no transcript, and the daemon does not hold agent run generation %d of %s. A legacy process must supply its native transcript.", launch.Generation, launch.Claim))
+		} else {
+			s.requireFields(w, r, field{"ompSessionFile", req.OmpSessionFile})
+		}
 		return
 	}
 	m, supervised := s.supervisor.Machine(launch.Claim)
@@ -115,6 +126,9 @@ func (s *server) register(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := m.Claim()
+	if s.claimRegistered != nil {
+		s.claimRegistered(c)
+	}
 	s.log.Info("api: claim registered", "claim", c.Token, "generation", launch.Generation,
 		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
 	s.writeAnswer(w, r, AnswerRegister, http.StatusOK, claim.RegisterResponse{

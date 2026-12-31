@@ -8,10 +8,12 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -83,10 +85,6 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 		defer close(done)
 		runIndexRetirementOn(taskCtx, fake, database.RetireIndexes, retry, serving)
 	}()
-	testwait.Span(t, 500*time.Millisecond, "the test's state cannot show a task that waits for serving: before serving closes it arms no clock wait, logs nothing and reads no catalog, so no later action's effect reaches it either, and only a span shows it tried nothing")
-	if logged, standing := records.Records(), countStanding(); len(logged) != 0 || standing != len(wantDropped) {
-		t.Fatalf("before the process serves the task logged %d records and %d indexes stand; want no try at all and %d indexes", len(logged), standing, len(wantDropped))
-	}
 	close(serving)
 	for try := 1; try <= 2; try++ {
 		fake.AwaitArmed(t, fmt.Sprintf("the retirement's wait after its try %d, which the held key turned away", try), 1)
@@ -137,6 +135,38 @@ func TestTheIndexRetirementWaitsForServingAndTriesAgainUntilTheKeyIsFree(t *test
 }
 
 //nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
+func TestTheIndexRetirementTriesNothingUntilTheProcessServes(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	testwait.Bubble(t, func(t testing.TB) {
+		serving, done := make(chan struct{}), make(chan struct{})
+		tries := 0
+		retire := func(context.Context) ([]string, error) {
+			tries++
+			return nil, nil
+		}
+		go func() {
+			defer close(done)
+			runIndexRetirementOn(context.Background(), clock.Real(), retire, time.Minute, serving)
+		}()
+		testwait.Idle(t, 24*time.Hour, "the task's own retry is a minute, so a timer of its that could start it before the process serves fires within the day")
+		if logged := len(records.Records()); tries != 0 || logged != 0 {
+			t.Fatalf("in the day before the process served the task tried %d times and logged %d lines, want no try at all", tries, logged)
+		}
+		close(serving)
+		synctest.Wait()
+		select {
+		case <-done:
+		default:
+			t.Error("the task still runs after the process served, want it ended by its first try")
+		}
+		if tries != 1 {
+			t.Errorf("the task tried %d times once the process served, want once", tries)
+		}
+	})
+}
+
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
 func TestTheIndexRetirementLogsEachDeferredOrFailedTryAndTriesAgain(t *testing.T) {
 	records := &logtest.Recorder{}
 	logtest.SetDefault(t, records)
@@ -180,5 +210,43 @@ func TestTheIndexRetirementLogsEachDeferredOrFailedTryAndTriesAgain(t *testing.T
 	}
 	if count := len(records.Records()); count != len(answers)-1 {
 		t.Fatalf("the task logged %d records; want only the two failed attempts", count)
+	}
+}
+
+// A try that waits for a session holding another index build's key logs at INFO: that build can take
+// hours, and the wait ends with it.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the task's lines.
+func TestTheIndexRetirementLogsItsWaitForAnotherBuildAtInfo(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	behind := fmt.Errorf("%w: a session holds its key", store.ErrIndexRetirementBehindBuild)
+	tries := 0
+	retire := func(context.Context) ([]string, error) {
+		tries++
+		if tries == 1 {
+			return nil, behind
+		}
+		return nil, nil
+	}
+	fake := clocktest.New(time.Now())
+	const retry = time.Minute
+	serving := make(chan struct{})
+	close(serving)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		runIndexRetirementOn(context.Background(), fake, retire, retry, serving)
+	}()
+	fake.AwaitArmed(t, "the retirement's wait after its first try", 1)
+	fake.Advance(retry)
+	testwait.Receive(t, "the retirement to end at its second try", done)
+	logged := records.Records()
+	if len(logged) != 1 {
+		t.Fatalf("the task logged %d records; want only the wait after its first try", len(logged))
+	}
+	gotError, gotRetry := logField(logged[0], "error"), logField(logged[0], "retry")
+	if logged[0].Level != slog.LevelInfo || gotError != behind || gotRetry != retry.String() {
+		t.Errorf("the task logged level %s, error %v and retry %v; want level INFO, error %v and retry %s", logged[0].Level, gotError, gotRetry, behind, retry)
 	}
 }
