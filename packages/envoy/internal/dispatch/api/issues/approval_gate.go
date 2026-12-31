@@ -1,8 +1,6 @@
 package issues
 
 import (
-	"context"
-
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -25,12 +23,12 @@ func scanIssueGatedSteps(rows pgx.Rows) ([]string, error) {
 	return steps, rows.Err()
 }
 
-// VisibleApprovalGate returns the approval gate of an issue read with ApprovalGate and its artifacts.
-func (read IssueRead) VisibleApprovalGate(ctx context.Context) []displaymodel.ApprovalGateLine {
+// ApprovalGate returns the approval gate of an issue read with IssueReadParts.ApprovalGate.
+func (read IssueRead) ApprovalGate() []displaymodel.ApprovalGateLine {
 	line := func(id string) displaymodel.ApprovalGateLine {
 		for _, artifact := range read.Artifacts {
 			if artifact.ID == id {
-				return core.VisibleGateLine(ctx, artifact.Project, artifact.ID, artifact.Approval)
+				return displaymodel.ApprovalGateLine{ArtifactID: &artifact.ID, Approval: core.ArtifactApprovalWithTree(artifact.Approval)}
 			}
 		}
 		return displaymodel.ApprovalGateLine{}
