@@ -17,6 +17,7 @@ transcript_to "$evidence/transcript.log"
 . "$root/scripts/e2e/lib/run-verdict.sh"
 
 nats_image=${HUB_FILE_RESTART_NATS_IMAGE:-docker.io/library/nats@sha256:fa092d225d8f01cf6a2e8dd0cb51f2dc9457a4cabc47996c18eb1c0bd79aa523}
+nats_layout=${HUB_FILE_RESTART_NATS_LAYOUT:-}
 reloader_image=docker.io/natsio/nats-server-config-reloader@sha256:d758a82a9c20337e46c2f7356a413faa52cf4d6b02497c3ad81f72f1ba106464
 exporter_image=docker.io/natsio/prometheus-nats-exporter@sha256:c623b608e148e31e1c1c878673a197f1828e58ce90de4f01d22f1baa84c8fee9
 
@@ -32,6 +33,22 @@ fail() { echo "FAIL $check: $*" >&2; exit 1; }
 fetch_pinned() {
   # shellcheck disable=SC2016 # The nested shell expands $0, $1 and $2.
   bash -euo pipefail -c '. "$0" && ci_tools_fetch "$1" "$2"' "$root/.github/scripts/ci-tools.sh" "$1" "$2"
+}
+
+load_nats_layout() {
+  local digest node
+  digest=$(jq -er '.manifests[0].digest' "$nats_layout/index.json") || fail "$nats_layout/index.json names no manifest"
+  nats_image=example.invalid/nats-hub@$digest
+  tar -C "$nats_layout" --dereference -cf "$work/nats.tar" .
+  for node in $("$kind_bin" get nodes --name "$kind_cluster"); do
+    docker exec -i "$node" ctr -n k8s.io images import --base-name "${nats_image%@*}" --digests - <"$work/nats.tar" >/dev/null ||
+      fail "$node could not import the image of $nats_layout"
+    for _ in $(seq 1 30); do
+      docker exec "$node" crictl inspecti "$nats_image" >/dev/null 2>&1 && continue 2
+      sleep 1
+    done
+    fail "$node does not resolve $nats_image within 30 s"
+  done
 }
 
 cleanup() {
@@ -61,7 +78,7 @@ trap cleanup EXIT
 
 begin prerequisites
 [ "$(uname -m)" = x86_64 ] || fail "the pinned kind and Pulumi are amd64 (x86_64) builds; this host is $(uname -m)"
-for tool in docker kubectl go curl tar sha256sum; do
+for tool in docker kubectl go curl tar sha256sum ${nats_layout:+jq}; do
   command -v "$tool" >/dev/null || fail "$tool is not on PATH"
 done
 kind_sandbox_install_kind "$work"
@@ -111,6 +128,8 @@ spec:
         openAPIV3Schema: {type: object, x-kubernetes-preserve-unknown-fields: true}
 EOF
 kind_k wait --for=condition=Established crd/podmonitorings.monitoring.googleapis.com --timeout=60s
+if [ -n "$nats_layout" ]; then load_nats_layout; fi
+note "nats-server's image $nats_image"
 note "API server $(kind_k version -o yaml | sed -n '/serverVersion/,$s/^ *gitVersion: //p')"
 pass
 

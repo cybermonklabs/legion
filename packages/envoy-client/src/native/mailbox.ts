@@ -23,6 +23,7 @@ interface Dropped {
   readonly seq: bigint;
   readonly since: number;
   readonly isAway?: true;
+  readonly pagedAt?: number;
 }
 
 interface PageWait {
@@ -49,11 +50,15 @@ export interface Mailbox {
   readonly lastHandled: ReadonlyMap<string, SessionCopyId>;
   readonly identities: ReadonlyMap<
     string,
-    { readonly numbers: ReadonlyMap<string, bigint>; readonly completed?: "host" | "library" }
+    {
+      readonly numbers: ReadonlyMap<string, bigint>;
+      readonly completed?: "host" | "library" | "before";
+    }
   >;
   readonly dropped: readonly Dropped[];
   readonly savedGaps: readonly SessionGapId[];
   readonly confirmedGaps: readonly SessionGapId[];
+  readonly namedGaps: readonly SessionGapId[];
   readonly reach: bigint;
   readonly hasMore: boolean;
   readonly waits: readonly PageWait[];
@@ -122,6 +127,7 @@ export function newMailbox(session: string): Mailbox {
     dropped: [],
     savedGaps: [],
     confirmedGaps: [],
+    namedGaps: [],
     reach: 0n,
     hasMore: false,
     waits: [],
@@ -137,7 +143,7 @@ export function cut(state: Mailbox): Mailbox {
     reading: "none",
     tries: new Map(),
     number: { seq: 0n, log_seq: 0n, log_id: "" },
-    reach: higher(state.reach, lastCopy(state)),
+    reach: higher(reachOf(state), lastCopy(state)),
   };
 }
 
@@ -331,7 +337,14 @@ function goOver(
     !(id !== undefined && open.has(id) && isPassed(state, id)) &&
     (page.copies.some(({ message_id }) => message_id === id) ||
       (since < read.moment && seq <= through));
-  return { ...state, dropped: state.dropped.filter((one) => !isOver(one)) };
+  const isAnswered = ({ store, since, isAway }: Dropped): boolean =>
+    isAway === true && store === page.mailbox_id && since < read.moment;
+  return {
+    ...state,
+    dropped: state.dropped
+      .filter((one) => !isOver(one))
+      .map((one) => (isAnswered(one) ? { ...one, pagedAt: state.pages } : one)),
+  };
 }
 
 function lowestDropped({ store, dropped }: Mailbox): bigint | undefined {
@@ -350,6 +363,19 @@ const passedOver = (state: Mailbox): readonly Dropped[] =>
   state.dropped.filter(
     ({ id, store, seq }) => store === state.store && seq <= state.number.seq && !isPassed(state, id)
   );
+
+const reachOf = (state: Mailbox): bigint =>
+  passedOver(state).reduce(
+    (highest, { seq, isAway }) => (isAway ? highest : higher(seq, highest)),
+    state.reach
+  );
+
+export function lacksDropped(state: Mailbox, pages: number): boolean {
+  return state.dropped.some(
+    ({ id, store, seq, pagedAt = Infinity }) =>
+      store === state.store && pages < pagedAt && !(isPassed(state, id) && seq <= state.number.seq)
+  );
+}
 
 function reasonToStartOver(state: Mailbox): ReadReason | undefined {
   if (state.reading !== "stands") return "from-place";
@@ -386,10 +412,7 @@ export function readWanted(
   if (!fromPlace && !state.isReadOwed && (!options.isFree || options.hasWaiting)) return undefined;
   const why = fromPlace ?? reasonToReadOn(state, options.gaps);
   if (why === undefined) return undefined;
-  const reach = passedOver(state).reduce(
-    (highest, { seq, isAway }) => (isAway ? highest : higher(seq, highest)),
-    state.reach
-  );
+  const reach = reachOf(state);
   return {
     why,
     moment: state.reads + 1,
@@ -424,7 +447,8 @@ export function pageShown<Receipt extends ReceiptCall>(
   page: SessionMailPage
 ): Receipt {
   const { session } = state;
-  const named = page.gaps.map(({ gap_id }) => gap_id);
+  const shownGaps = new Set([...(receipt.named ?? []), ...page.gaps.map(({ gap_id }) => gap_id)]);
+  const named = receipt.gaps.map(({ gap_id }) => gap_id).filter((id) => shownGaps.has(id));
   const lower =
     read.after.has(session) || receipt.mailbox_id !== page.mailbox_id
       ? undefined
@@ -433,7 +457,7 @@ export function pageShown<Receipt extends ReceiptCall>(
     lower === undefined || (receipt.shown !== undefined && receipt.shown <= lower)
       ? receipt.shown
       : lower;
-  return { ...receipt, shown, named: [...(receipt.named ?? []), ...named] };
+  return { ...receipt, shown, named };
 }
 
 function shownPlace(page: SessionMailPage, session: string): bigint | undefined {
@@ -627,6 +651,24 @@ export function complete(state: Mailbox, id: string, byHost: boolean): Mailbox {
   return { ...state, identities, dropped: state.dropped.filter((one) => one.id !== id) };
 }
 
+export function bring(state: Mailbox, ids: readonly string[]): Mailbox {
+  const identities = new Map(state.identities);
+  for (const id of ids)
+    identities.set(id, { numbers: new Map(), completed: "before", ...identities.get(id) });
+  return { ...state, identities };
+}
+
+export function uncovered({ store = "", answered, identities }: Mailbox): readonly string[] {
+  const isCovered = (seq: bigint | undefined): boolean =>
+    seq !== undefined && answered !== undefined && seq <= answered.seq;
+  return [...identities]
+    .filter(
+      ([, { completed, numbers }]) =>
+        (completed === "host" || completed === "before") && !isCovered(numbers.get(store))
+    )
+    .map(([id]) => id);
+}
+
 export function isComplete(state: Mailbox, id: string): boolean {
   return state.identities.get(id)?.completed !== undefined;
 }
@@ -723,6 +765,13 @@ function withGap(gaps: readonly SessionGapId[], gap: SessionGapId): readonly Ses
 export function saveGap(state: Mailbox, gap: SessionGapId): Mailbox {
   return { ...state, savedGaps: withGap(state.savedGaps, gap) };
 }
+
+export function nameGaps(state: Mailbox, gaps: readonly SessionGapId[]): Mailbox {
+  return { ...state, namedGaps: gaps.reduce(withGap, state.namedGaps) };
+}
+
+export const isGapNew = ({ namedGaps }: Mailbox, gap: SessionGapId): boolean =>
+  !isAmong(namedGaps, gap);
 
 export const hasSavedGap = ({ savedGaps, confirmedGaps }: Mailbox, gap: SessionGapId): boolean =>
   isAmong(savedGaps, gap) || isAmong(confirmedGaps, gap);
