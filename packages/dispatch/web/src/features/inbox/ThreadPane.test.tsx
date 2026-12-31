@@ -973,3 +973,20 @@ test("a decision's thread keeps its one level-two heading while its document is 
     for (const read of documentReads) read.mockRestore();
   }
 });
+
+test("a question's thread keeps its head's More, and the focus on it, when its read lands", async () => {
+  const read = holdRead("ask");
+  const { view } = drawSubject(subjectRow("ask"));
+  try {
+    const pane = await screen.findByTestId("inbox-pane");
+    const more = within(pane).getByRole("button", { name: /^More/u });
+    act(() => more.focus());
+    await read.answer(SUBJECT);
+    expect(await within(pane).findByText(REPLY)).toBeVisible();
+    expect(more.isConnected, "the More drawn before the read").toBe(true);
+    expect(more).toHaveFocus();
+  } finally {
+    view.unmount();
+    read.restore();
+  }
+});

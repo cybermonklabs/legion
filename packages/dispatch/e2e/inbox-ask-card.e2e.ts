@@ -815,6 +815,51 @@ for (const width of [1440, 1024, 390, 360]) {
   });
 }
 
+for (const width of [1440, 390]) {
+  const phone = width < 1024 ? " @phone" : "";
+  // SLOW(>=2s): one answered question's thread seeded, its read held while More is opened from the keyboard, then let go.
+  test(`at ${width} px the head of a question's thread is drawn once: More keeps its open menu and the focus when the thread's read lands${phone}`, async ({
+    page,
+  }) => {
+    if (width < 1024) await drawInAppTypeface(page);
+    await createProject({ key: "CARD", name: "Card" });
+    const issue = await createIssue({ project: "CARD", title: "Lease mirror" });
+    const id = await seedAskThread(issue.key, QUESTION, AGENT_ANSWERS);
+    const gate = Promise.withResolvers<void>();
+    await page.route(
+      (url) => url.pathname === `/api/v1/asks/${id}`,
+      async (route) => {
+        await gate.promise;
+        await route.fallback();
+      }
+    );
+    await page.setViewportSize({ height: 900, width });
+    await page.goto("/");
+    await selectRow(page, replyRowId(id));
+    const pane = width >= 1024 ? inboxPane(page) : readingView(page);
+    const opening = pane.getByRole("status", { name: "Opening the thread" });
+    await expect(opening).toBeVisible();
+    const head = pane.locator("[data-ask-card-head]");
+    const more = head.locator("[data-ask-more]");
+    await more.focus();
+    await page.keyboard.press("Enter");
+    const menu = head.locator("[data-ask-more-menu]");
+    await expect(menu, "More opens while the read is held").toBeVisible();
+    await more.evaluate((button) => button.setAttribute("data-drawn-held", ""));
+    await expect(head.locator(":focus"), "the focus in the head, read held").toHaveCount(1);
+
+    gate.resolve();
+    await expect(opening).toHaveCount(0);
+    await expect(pane.locator(`[data-ask-card="${id}"]`)).toBeVisible();
+    await expect(pane.getByText(AGENT_ANSWERS)).toBeVisible();
+    await expect(head, "one head").toHaveCount(1);
+    await expect(more.and(page.locator("[data-drawn-held]")), "the More drawn held").toHaveCount(1);
+    await expect(more, "More keeps its name").toHaveAccessibleName("More");
+    await expect(menu, "More's menu stays open").toBeVisible();
+    await expect(head.locator(":focus"), "the focus stays in the head").toHaveCount(1);
+  });
+}
+
 const LONG_REASON =
   "Dispatch refuses this change: CORE-1 is closed, the project it belongs to was archived on Thursday, and a closed issue takes no priority, no snooze and no assignee until a person reopens it.";
 
