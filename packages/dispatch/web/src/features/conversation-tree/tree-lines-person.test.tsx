@@ -16,7 +16,7 @@ import {
   RETRY_MS,
   resetTreeLineStores,
 } from "./tree-line-store";
-import { keepLines, type Line, type LineKind } from "./tree-lines";
+import { keepLines, type Line, type LineKind, readLines, rowLine } from "./tree-lines";
 import { TREE_WORDS } from "./tree-words";
 import { type TreeLines, useTreeLines } from "./useTreeLines";
 
@@ -232,6 +232,46 @@ for (const [what, answer] of [
       }
       act(() => again.view.result.current.leave(draft));
       await waitFor(() => expect(sent.map((one) => one.words)).toContain("Never sent."));
+      again.view.unmount();
+    } finally {
+      restore();
+    }
+  });
+}
+
+for (const last of ["the edit", "the send"] as const) {
+  test(`an edit of a saved row never sent and a line whose send got no answer, ${last} last: when the tree opens again, the edit stands in the open field or goes out, never in a closed row with nothing said`, async () => {
+    const saved = treeNode({ author: [READER], id: "c-saved", kind: "comment", text: "Saved." });
+    const row = assembleTree([saved]).rows.get("comment/c-saved");
+    const line = row === undefined ? undefined : rowLine(row);
+    if (line === undefined) throw new Error("the saved post makes no line");
+    const { restore, sent, state } = server(lost);
+    try {
+      const first = open("alice", { nodes: [saved] });
+      writeOne(first.view, "Asked to save.");
+      await waitFor(() => expect(sent).toHaveLength(1));
+      act(() => first.view.result.current.reopen(line.key));
+      act(() => first.view.result.current.write(line, "Saved. Mine."));
+      expect(wordsOf(first.view)).toEqual(["Asked to save.", "Saved. Mine."]);
+      first.view.unmount();
+      if (last === "the send") keepLines("alice", KEY, [...readLines("alice", KEY)].reverse());
+      forgetTreeLineStores();
+
+      state.answer = () => Promise.resolve({ id: "c1" });
+      const again = open("alice", { nodes: [saved] });
+      const standing = again.view.result.current.live;
+      await waitFor(() =>
+        expect(sent.filter((one) => one.words === "Asked to save.")).toHaveLength(2)
+      );
+      if (last === "the edit") {
+        expect(standing, "the edit stands in the open field").toBe(line.key);
+        expect(again.view.result.current.lines.find((each) => each.key === line.key)?.text).toBe(
+          "Saved. Mine."
+        );
+      } else {
+        expect(standing).not.toBe(line.key);
+        await waitFor(() => expect(sent.map((one) => one.words)).toContain("Saved. Mine."));
+      }
       again.view.unmount();
     } finally {
       restore();
