@@ -73,7 +73,10 @@ describe("the connection", () => {
       await bench.run(MINUTE);
       expect(waits(bench.askedAt("catchup"))).toEqual([5 + random * 1.25]);
     }
-    for (const verb of ["catchup", "receipt"]) {
+    for (const [verb, missing] of [
+      ["catchup", "a page of its mail"],
+      ["receipt", "an answer of the service"],
+    ] as const) {
       const one = await heldWithOpen("m1");
       one.service.isSilentTo = (text) => text.startsWith(verb);
       one.answer("m1", "handled");
@@ -84,7 +87,7 @@ describe("the connection", () => {
       await one.run(HOUR / 2);
       expect(one.hears()).toEqual(["reviewer silent"]);
       expect(one.logged).toEqual([
-        expect.stringMatching(new RegExp(`^error: .*an answer.*since ${from}`)),
+        expect.stringMatching(new RegExp(`^error: .*waits for ${missing} since ${from}`)),
       ]);
       one.service.isSilentTo = () => false;
       await one.run(7 * MINUTE);
