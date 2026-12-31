@@ -427,7 +427,11 @@ func readableMessage(viewer string, atCut bool) string {
 	if atCut {
 		project = "coalesce(i.project_key, current_issue.project_key)"
 	}
-	return `(m.issue_key is null or ` + access.ProjectClause(project, viewer) + `)`
+	return `((m.issue_key is null or ` + access.ProjectClause(project, viewer) + `)
+		and (m.issue_key is not null or coalesce(m.target = 'session:' || (` + viewer + `::jsonb->>'session'), false) or not exists (
+			select from unnest(` + access.MessagePartiesSQL("m.id::text") + `) party
+			where party like 'session:%' and ` + access.HiddenSessionClause("substr(party, 9)", viewer) + `
+			offset 0)))`
 }
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its

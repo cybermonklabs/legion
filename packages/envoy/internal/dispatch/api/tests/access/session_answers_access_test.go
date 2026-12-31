@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -213,6 +214,91 @@ func TestSessionAnswersAtACutHideAFilePostOfASessionPlacedLater(t *testing.T) {
 		`insert into session_projects (session_id, project_key) values ($1, 'LATER')`, apitest.ConversationSession)
 	requireListed("once the file's session works in a later private project", "bob", 0)
 	requireListed("once the file's session works in a later private project", "alice", 1)
+}
+
+func TestSessionAnswersHideADirectMessageWithAHiddenAgent(t *testing.T) {
+	t.Parallel()
+	const visible, hidden = apitest.AnswersSession, apitest.AnswersOther
+	listener, _ := apitest.NewBroadcastListener(t, `[
+		{"session_id":"`+visible+`","title":"Visible","capabilities":["aside","btw","steer"],"last_seen":200},
+		{"session_id":"`+hidden+`","title":"Hidden","capabilities":["aside","btw","steer"],"last_seen":100}
+	]`)
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, Relay: true})
+	f := &testserver.AnswersFixture{Handler: rig.Handler, Database: rig.Database, Deps: rig.Deps, Served: rig.Served}
+	for login, project := range map[string]string{"alice": "ANS", "bob": "OPEN"} {
+		testserver.SeedMember(t, f.Database, f.Deps, login, "full", "")
+		apitest.CreateInteractionIssue(t, f.Handler, project, "Plans", "The issue's spec.")
+	}
+	cursor := f.List(t, visible, "").Cursor
+	send := func(agent, login, body, answers string) string {
+		t.Helper()
+		input := map[string]any{"body": body, "delivery": "btw"}
+		if answers != "" {
+			input["in_reply_to"] = answers
+		}
+		return f.Write(t, http.MethodPost, "/api/v1/agents/"+agent+"/messages", input, login)
+	}
+	open := send(visible, "alice", "Hello.", "")
+	addressed := send(visible, "alice", "Review the private transfer.", "")
+	begun := send(hidden, "bob", "What does the transfer need?", "")
+	answer := send(hidden, "alice", "It needs a second signature.", begun)
+	f.PublishOutbox(t)
+	for message, writer := range map[string]string{addressed: hidden, answer: visible} {
+		apitest.SeedExec(t, f.Database, "the agent that wrote in the conversation", `
+			update graph_nodes set parties = array_append(parties, 'session:' || $2::text)
+			where kind = 'message' and id = $1`, message, writer)
+	}
+	apitest.SeedExec(t, f.Database, "the answer delivered to the agent that asked", `
+		update events set published_destinations = array_append(published_destinations, $2::text)
+		where type in ('message.created', 'message.answered') and payload->>'id' = $1`,
+		answer, contracts.LegacyAgentSubject(visible))
+	testserver.AwaitBackgroundWrites(t, f.Served)
+	testserver.SafeHorizon(t, f.Served)
+	cut := apitest.DatabaseCut(t, f.Database)
+	makeAnswersProjectPrivate(t, f)
+	apitest.SeedExec(t, f.Database, "place the hidden agent", `insert into session_projects (session_id, project_key) values ($1, 'ANS')`, hidden)
+
+	caller := testserver.NewBrokerCaller(t)
+	const visiblesToken = "the-visible-agents-token"
+	own := apitest.LiveNamedToken(caller.Jkt)
+	own.Person, own.Session, own.Projects = "bob", visible, []string{"OPEN"}
+	rig.Broker.Says(visiblesToken, own)
+	as := func(login string) func(*testing.T, string) *httptest.ResponseRecorder {
+		return func(t *testing.T, path string) *httptest.ResponseRecorder {
+			return apitest.DispatchRequest(t, f.Handler, http.MethodGet, path, nil, login)
+		}
+	}
+	for reader, reads := range map[string]struct {
+		get  func(*testing.T, string) *httptest.ResponseRecorder
+		want []string
+	}{
+		"a nonmember": {as("bob"), []string{open}},
+		"the agent of the list": {func(t *testing.T, path string) *httptest.ResponseRecorder {
+			return rig.Serve(caller.Presenting(t, http.MethodGet, path, visiblesToken, nil))
+		}, []string{open, addressed}},
+		"a member": {as("alice"), []string{open, addressed, answer}},
+	} {
+		t.Run(reader, func(t *testing.T) {
+			requireMessages := func(t *testing.T, items []displaymodel.SessionAnswerWithTrees) {
+				t.Helper()
+				for _, message := range reads.want {
+					if !slices.ContainsFunc(items, func(item displaymodel.SessionAnswerWithTrees) bool { return item.ID == message }) {
+						t.Errorf("read %+v, want message %s among them", items, message)
+					}
+				}
+			}
+			checkAnswerAccessReads(t, visible, cursor, reads.get, len(reads.want), requireMessages)
+			t.Run("at a cut", func(t *testing.T) {
+				path := testserver.WithAsOf(t, "/api/v1/agents/"+visible+"/answers", cut)
+				response := apitest.WantStatus(t, "the answers at "+cut.String(), reads.get(t, path), http.StatusOK)
+				list := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, response)
+				if len(list.Items) != len(reads.want) || list.Total != len(reads.want) {
+					t.Errorf("read %s, want %d messages", response.Body, len(reads.want))
+				}
+				requireMessages(t, list.Items)
+			})
+		})
+	}
 }
 
 func TestSessionAnswersKeepProjectlessAskHistoryForPersonalTokens(t *testing.T) {
