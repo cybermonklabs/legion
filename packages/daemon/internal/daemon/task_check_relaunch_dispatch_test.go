@@ -137,9 +137,18 @@ func newDispatchRelaunchRig(t *testing.T, closing relaunchClose) *dispatchRelaun
 		}
 	})
 
+	// The issue's own team holds its plan task (@plan) and its architect selects the plan under it, as the
+	// daemon's admission does: a closed issue's launch is the issue's own team's only while that plan grant
+	// stands (envoy api/workflow_tasks.go requireCurrentTaskLaunchTeam).
+	const architect = "session-architect"
+	if err := client.PutRoleHolders(ctx, rig.issue, []dispatch.RoleHolder{{Role: string(claim.RoleArchitect), Session: architect}}); err != nil {
+		t.Fatalf("setup: publish the issue's architect: %v", err)
+	}
+	planAttempt := rig.take("@plan")
 	role := relaunchTester
 	if _, err := client.PutTaskPlan(ctx, rig.issue, workflow.PlanID(rig.issue, 1), dispatch.TaskPlanWrite{
 		Generation: 1, Source: "default", Group: string(config.PlanGroupOwner), ProductionCheckRole: &role,
+		PlanAttempt: planAttempt, ArchitectSession: architect,
 		Tasks: []dispatch.WorkflowTask{
 			{ID: "input", Role: "implementer", Type: "implementation", Agent: "implementer", Needs: []string{}, Merges: new(true)},
 			{ID: "test", Role: relaunchTester, Type: "testing", Agent: relaunchTester, Needs: []string{"input"}, Attests: []string{"input"}},
@@ -526,7 +535,7 @@ func (rig *dispatchRelaunchRig) requireReleased(why string, launch claim.TaskLau
 }
 
 func relaunchSlot(snapshot dispatch.WorkflowSnapshot, key string) (dispatch.WorkflowTaskSlot, bool) {
-	for _, slot := range snapshot.Tasks {
+	for _, slot := range taskSlots(snapshot) {
 		if slot.Key == key {
 			return slot, true
 		}
@@ -572,10 +581,11 @@ func relaunchShow(snapshot dispatch.WorkflowSnapshot) string {
 	shown, err := json.Marshal(struct {
 		Open     bool                        `json:"open"`
 		Status   string                      `json:"status"`
+		PlanTask *dispatch.WorkflowTaskSlot  `json:"plan_task"`
 		Tasks    []dispatch.WorkflowTaskSlot `json:"tasks"`
 		Attempts []dispatch.WorkflowAttempt  `json:"attempts"`
 		Pulls    []dispatch.WorkflowPull     `json:"pull_requests"`
-	}{snapshot.Open, snapshot.Status, snapshot.Tasks, snapshot.Attempts, snapshot.PullRequests})
+	}{snapshot.Open, snapshot.Status, snapshot.PlanTask, snapshot.Tasks, snapshot.Attempts, snapshot.PullRequests})
 	if err != nil {
 		return err.Error()
 	}
