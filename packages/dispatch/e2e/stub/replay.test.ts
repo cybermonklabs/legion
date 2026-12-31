@@ -300,13 +300,14 @@ function requestsTo(har: Har): LookedUp[] {
   return requests;
 }
 
-const tally = new Map<string, number>();
+type Tally = Map<string, number>;
 
-function count(kind: string): void {
+function count(tally: Tally, kind: string): void {
   tally.set(kind, (tally.get(kind) ?? 0) + 1);
 }
 
-async function expectTheSameAnswers(file: string, har: Har): Promise<void> {
+async function expectTheSameAnswers(file: string, har: Har): Promise<Tally> {
+  const tally: Tally = new Map();
   const harId = await openInPlaywright(file);
   try {
     for (const request of requestsTo(har)) {
@@ -318,22 +319,22 @@ async function expectTheSameAnswers(file: string, har: Har): Promise<void> {
       expect(shapeOfOutcome(portedAnswer(har, request)), named(request)).toEqual(
         shapeOfOutcome(todays)
       );
-      count("request");
-      count(`outcome ${todays.kind}`);
-      count(`lookup ${recorded.action}`);
+      count(tally, "request");
+      count(tally, `outcome ${todays.kind}`);
+      count(tally, `lookup ${recorded.action}`);
       const { method, url } = request;
       const candidates = har.log.entries.filter(
         (entry) => entry.request.url === url && entry.request.method === method
       );
-      if (candidates.length > 1) count("several recorded answers to choose among");
+      if (candidates.length > 1) count(tally, "several recorded answers to choose among");
       if (method === "POST" && request.postData !== undefined && candidates.length > 0) {
-        count("a POST body compared");
+        count(tally, "a POST body compared");
       }
       if (new URL(url).pathname === READS_ROUTE && readsBatchedAnotherWay(har, method, url)) {
-        count("reads batched another way");
+        count(tally, "reads batched another way");
       }
       if (recorded.action === "noentry" && readAloneFromItsBatch(har, method, url)) {
-        count("a read alone from its batch");
+        count(tally, "a read alone from its batch");
       }
       if (
         method !== "GET" &&
@@ -341,13 +342,14 @@ async function expectTheSameAnswers(file: string, har: Har): Promise<void> {
         recordable(method, url) &&
         recordedWrite(har, method, url, request.postData ?? null)
       ) {
-        count("a recorded write");
+        count(tally, "a recorded write");
       }
-      if (BUILD_POLL.test(url) && REPLAYED_ROUTES.test(url)) count("the build poll");
+      if (BUILD_POLL.test(url) && REPLAYED_ROUTES.test(url)) count(tally, "the build poll");
     }
   } finally {
     await localUtils.harClose({ harId });
   }
+  return tally;
 }
 
 const header = (name: string, value: string): HarHeader => ({ name, value });
@@ -525,14 +527,30 @@ describe("the replay answers what Playwright's routeFromHAR answered, from every
     }
   });
 
+  const comparisons = new Map<string, Promise<Tally>>();
+  const compared = (file: string): Promise<Tally> => {
+    let comparison = comparisons.get(file);
+    if (comparison === undefined) {
+      const path = join(recordings, file);
+      comparison = expectTheSameAnswers(path, JSON.parse(readFileSync(path, "utf8")) as Har);
+      comparisons.set(file, comparison);
+    }
+    return comparison;
+  };
+
   for (const file of files) {
     test(file, async () => {
-      const path = join(recordings, file);
-      await expectTheSameAnswers(path, JSON.parse(readFileSync(path, "utf8")) as Har);
+      await compared(file);
     });
   }
 
-  test("the comparisons above met every answer the replay gives", () => {
+  test("the comparisons above met every answer the replay gives", async () => {
+    const met: Tally = new Map();
+    for (const file of files) {
+      for (const [kind, times] of await compared(file)) {
+        met.set(kind, (met.get(kind) ?? 0) + times);
+      }
+    }
     for (const kind of [
       "request",
       "lookup fulfill",
@@ -548,15 +566,14 @@ describe("the replay answers what Playwright's routeFromHAR answered, from every
       "a recorded write",
       "the build poll",
     ]) {
-      expect(tally.get(kind) ?? 0, kind).toBeGreaterThan(0);
+      expect(met.get(kind) ?? 0, kind).toBeGreaterThan(0);
     }
-    tally.clear();
   });
 
   test("redirects, a cycle, ties, POST bodies, bytes and cookies get Playwright's answers", async () => {
     const craftedFile = join(directories(), "crafted.har");
     writeFileSync(craftedFile, JSON.stringify(crafted));
-    await expectTheSameAnswers(craftedFile, crafted);
+    const tally = await expectTheSameAnswers(craftedFile, crafted);
     expect(craftedRequests.length).toBeGreaterThan(0);
     const harId = await openInPlaywright(craftedFile);
     try {
@@ -569,8 +586,8 @@ describe("the replay answers what Playwright's routeFromHAR answered, from every
         expect(shapeOfOutcome(portedAnswer(crafted, request)), named(request)).toEqual(
           shapeOfOutcome(todays)
         );
-        count(`lookup ${recorded.action}`);
-        count(`outcome ${todays.kind}`);
+        count(tally, `lookup ${recorded.action}`);
+        count(tally, `outcome ${todays.kind}`);
       }
     } finally {
       await localUtils.harClose({ harId });
