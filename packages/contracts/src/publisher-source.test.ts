@@ -1,7 +1,12 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { PUBLISHER_SOURCE_TABLE_VERSION, publisherSourceAllowed } from "./publisher-source";
+import { COPY_PUBLISHERS } from "./envoy-native-copy";
+import {
+  PUBLISHER_SOURCE_LANES,
+  PUBLISHER_SOURCE_TABLE_VERSION,
+  publisherSourceAllowed,
+} from "./publisher-source";
 
 const { table_version: tableVersion, vectors } = JSON.parse(
   readFileSync(path.join(import.meta.dir, "../fixtures/envoy-native/publisher-source.json"), "utf8")
@@ -19,3 +24,21 @@ for (const { source, origin_subject: originSubject, allowed } of vectors) {
     expect(publisherSourceAllowed(source, originSubject)).toBe(allowed);
   });
 }
+
+test("each source with a lane of its own is a copy's publisher, and the vectors hold each lane", () => {
+  const lanes = Object.entries(PUBLISHER_SOURCE_LANES);
+  const own = lanes.filter(([source, prefixes]) =>
+    prefixes.some((lane) =>
+      lanes.every(([other, theirs]) => other === source || !theirs.includes(lane))
+    )
+  );
+  expect(COPY_PUBLISHERS as readonly string[]).toEqual(
+    expect.arrayContaining(own.map(([source]) => source))
+  );
+  for (const [source, prefixes] of lanes)
+    for (const lane of prefixes)
+      expect(
+        vectors.some((v) => v.source === source && v.allowed && v.origin_subject.startsWith(lane)),
+        `${source} on ${lane}`
+      ).toBe(true);
+});

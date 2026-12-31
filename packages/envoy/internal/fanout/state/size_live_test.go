@@ -29,7 +29,7 @@ const (
 	maximumMailStoredBytes           = maximumConditionHeaderBytes + native.AnswerMaxBytes
 	maximumLossStoredBytes           = maximumConditionHeaderBytes + native.FanoutLossMaxBytes
 	maximumLossCreateStoredBytes     = maximumLossStoredBytes - 19
-	gapRowMaxBytes                   = native.FanoutRowMaxBytes - len(`"log_time":"9223372036854775807"`) + len(`"gap":true`)
+	gapRowMaxBytes                   = native.FanoutRowMaxBytes - len("log_time") + len("gap_at")
 	signByWriteIDMaxBytes            = native.FanoutSignMaxBytes - len(`"publication_digest":""`) - 64 + len(`"write_id":""`) + 32
 )
 
@@ -126,9 +126,9 @@ func TestMaximumStoredFanoutForms(t *testing.T) {
 		encode                func() ([]byte, error)
 		dataBytes, totalBytes int
 	}{
-		{"row", rowKey, rowHeader, native.FanoutRow{Copy: seq, StoredAt: ns, MailboxID: store, MessageID: digest, LogID: store, LogSeq: seq, LogTime: ns, Change: seq, FromChange: seq, List: list, PreviousList: list, RemovalSeq: seq, Steps: steps, SubagentBeforeList: &native.FanoutSubagentBeforeList{LogSeq: seq, StoredAt: ns}, ReadyOwed: &native.FanoutListID{LogSeq: seq, WriteID: id}}.Encode, native.FanoutRowMaxBytes, maximumRowStoredBytes},
-		{"gap_row", gapRowKey, gapRowHeader, native.FanoutRow{Copy: seq, Gap: true, StoredAt: ns, MailboxID: store, MessageID: digest, LogID: store, LogSeq: seq, Change: seq, FromChange: seq, List: list, PreviousList: list, RemovalSeq: seq, Steps: steps, SubagentBeforeList: &native.FanoutSubagentBeforeList{LogSeq: seq, StoredAt: ns}, ReadyOwed: &native.FanoutListID{LogSeq: seq, WriteID: id}}.Encode, gapRowMaxBytes, maximumRowStoredBytes},
-		{"behind", behindKey, ownerCondition(), native.FanoutBehind{LogID: store, LogSeq: seq, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-8) + `"}`), ListLogSeq: seq, ListLogID: store, ListWriteID: id, ListCountFrom: seq, Change: seq, Reason: native.FanoutBehindRightsNotReadable, NewSession: &native.FanoutNewSession{Counts: counts, LogFirst: seq}}.Encode, native.FanoutBehindMaxBytes, maximumBehindStoredBytes},
+		{"row", rowKey, rowHeader, native.FanoutRow{Copy: seq, Gap: true, StoredAt: ns, MailboxID: store, MessageID: digest, LogID: store, LogSeq: seq, LogTime: ns, Change: seq, FromChange: seq, FromListLogSeq: seq, List: list, PreviousList: list, RemovalSeq: seq, Steps: steps, SubagentBeforeList: &native.FanoutSubagentBeforeList{LogSeq: seq, StoredAt: ns}, ReadyOwed: &native.FanoutListID{LogSeq: seq, WriteID: id}}.Encode, native.FanoutRowMaxBytes, maximumRowStoredBytes},
+		{"gap_row", gapRowKey, gapRowHeader, native.FanoutRow{Copy: seq, Gap: true, StoredAt: ns, MailboxID: store, MessageID: digest, LogID: store, LogSeq: seq, GapAt: ns, Change: seq, FromChange: seq, FromListLogSeq: seq, List: list, PreviousList: list, RemovalSeq: seq, Steps: steps, SubagentBeforeList: &native.FanoutSubagentBeforeList{LogSeq: seq, StoredAt: ns}, ReadyOwed: &native.FanoutListID{LogSeq: seq, WriteID: id}}.Encode, gapRowMaxBytes, maximumRowStoredBytes},
+		{"behind", behindKey, ownerCondition(), native.FanoutBehind{LogID: store, LogSeq: seq, LogAt: ns, List: json.RawMessage(`{"a":"` + strings.Repeat("l", native.SessionListMaxBytes-8) + `"}`), ListLogSeq: seq, ListLogID: store, ListWriteID: id, ListCountFrom: seq, Change: seq, Reason: native.FanoutBehindRightsNotReadable, NewSession: &native.FanoutNewSession{Counts: counts, LogFirst: seq}}.Encode, native.FanoutBehindMaxBytes, maximumBehindStoredBytes},
 		{"behind_end", behindKey, endHeader, func() ([]byte, error) { return nil, nil }, 0, maximumBehindEndStoredBytes},
 		{"place", placeKey, ownerCondition(), native.FanoutPlace{LogID: store, LogSeq: seq, LogAt: ns, Began: &native.FanoutBegan{LogID: store, LogSeq: seq}, MailboxID: store, MailboxSeq: seq, NamedSeq: seq, NamedLogID: store, NamedAt: ns, EmptyAt: ns, Stopped: &native.FanoutStop{Cause: native.FanoutStopHubRefused, Since: ns}}.Encode, native.FanoutPlaceMaxBytes, maximumPlaceStoredBytes},
 		{"sign", signKey, ownerCondition(), native.FanoutSign{Store: store, Bucket: store, Seq: seq, PublicationDigest: digest, StoredAt: ns}.Encode, native.FanoutSignMaxBytes, maximumSignStoredBytes},

@@ -826,7 +826,10 @@ func (rs *rowSession) apply(change rowChange) {
 		rs.row.Steps = append(rs.row.Steps, r.Before)
 	}
 	rs.row.Copy, rs.row.StoredAt = r.Answer.Seq, r.At
-	rs.row.Gap, rs.row.LogTime = gap, r.Header.LogTime
+	rs.row.Gap, rs.row.LogTime, rs.row.GapAt = gap, r.Header.LogTime, 0
+	if gap && logSeq != 0 {
+		rs.row.GapAt = r.At
+	}
 	rs.row.MailboxID, rs.row.LogID, rs.row.LogSeq = r.Header.MailboxID, r.Header.LogID, logSeq
 	rs.row.MessageID, rs.row.Change = r.Header.MessageID, r.Header.Change
 }
