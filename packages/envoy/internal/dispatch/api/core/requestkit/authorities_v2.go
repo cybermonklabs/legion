@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-// sessionsAddressedBy asks a pointer to body, so that it finds the method of either receiver.
+// SessionsAddressedBy asks a pointer to body, so that it finds the method of either receiver.
 func SessionsAddressedBy(body any, r *http.Request) []string {
 	value := reflect.New(reflect.TypeOf(body))
 	value.Elem().Set(reflect.ValueOf(body))

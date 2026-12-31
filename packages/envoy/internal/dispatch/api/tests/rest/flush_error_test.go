@@ -61,28 +61,28 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 			},
 		},
 		{
-			name: "api.drainingWriter",
+			name: "requestkit.drainingWriter",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
 				w := requestkit.NewDrainingWriterForTest(requestkit.DrainingWriterFieldsForTest{ResponseWriter: inner, Body: requestkit.NewDrainedBodyForTest(requestkit.DrainedBodyFieldsForTest{Ended: true})})
 				return http.NewResponseController(w).Flush()
 			},
 		},
 		{
-			name: "api.typedWriter",
+			name: "requestkit.typedWriter",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
 				w := &requestkit.TypedWriterForTest{ResponseWriter: inner}
 				return http.NewResponseController(w).Flush()
 			},
 		},
 		{
-			name: "api.compressingWriter (uncompressed)",
+			name: "requestkit.compressingWriter (uncompressed)",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
 				w := &requestkit.CompressingWriterForTest{ResponseWriter: inner}
 				return http.NewResponseController(w).Flush()
 			},
 		},
 		{
-			name: "api.compressingWriter (gzipped)",
+			name: "requestkit.compressingWriter (gzipped)",
 			flush: func(t *testing.T, inner *failingFlushWriter) error {
 				t.Helper()
 				w := &requestkit.CompressingWriterForTest{ResponseWriter: inner}
@@ -98,21 +98,21 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 			},
 		},
 		{
-			name: "api.callerWriter",
+			name: "usecases.callerWriter",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
 				w := &usecases.CallerWriterForTest{ResponseWriter: inner}
 				return http.NewResponseController(w).Flush()
 			},
 		},
 		{
-			name: "api.successorWriter",
+			name: "requestkit.successorWriter",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
 				w := requestkit.NewSuccessorWriterForTest(requestkit.SuccessorWriterFieldsForTest{ResponseWriter: inner, Linked: true})
 				return http.NewResponseController(w).Flush()
 			},
 		},
 		{
-			name: "api.taggingWriter (passing its answer through)",
+			name: "requestkit.taggingWriter (passing its answer through)",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
 				w := &requestkit.TaggingWriterForTest{ResponseWriter: inner}
 				w.Header().Set("Content-Type", "text/event-stream")
@@ -120,14 +120,14 @@ func TestEveryFlushingWriterPassesTheFlushErrorUp(t *testing.T) {
 			},
 		},
 		{
-			name: "api.invocationRefusalWriter (passing its answer through)",
+			name: "requestkit.InvocationRefusalWriter (passing its answer through)",
 			flush: func(_ *testing.T, inner *failingFlushWriter) error {
 				w := &requestkit.InvocationRefusalWriterForTest{ResponseWriter: inner}
 				return http.NewResponseController(w).Flush()
 			},
 		},
 		{
-			name: "api.invocationRefusalWriter (holding a refusal)",
+			name: "requestkit.InvocationRefusalWriter (holding a refusal)",
 			flush: func(t *testing.T, inner *failingFlushWriter) error {
 				t.Helper()
 				w := &requestkit.InvocationRefusalWriterForTest{ResponseWriter: inner}

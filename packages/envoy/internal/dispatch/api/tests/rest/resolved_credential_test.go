@@ -76,12 +76,12 @@ func TestARefusedCallerIsNeitherReadOnlyNorApproveOnly(t *testing.T) {
 
 // TestALayerBehindTheCallerGateAnswers500ToARequestThatNeverPassedIt holds each layer behind the
 // route's caller gate that reads a limited credential, to hold it to less than its route (among
-// them a delegation-only token's write, gateDelegatedWrite, and a person's pod's token's decision,
+// them a delegation-only token's write, GateDelegatedWrite, and a person's pod's token's decision,
 // askKit.Caller) or to admit a CI job's results token alone (callerResultsToken's late
-// part, refusingGate), that admits a credential that holds person past the step writer's late part
+// part, RefusingGate), that admits a credential that holds person past the step writer's late part
 // (gateDaemonWriter) or a
 // project's own daemon alone (gateProjectDaemon), or that decides on the project or the service a
-// broker token names (withinProjectScope, writeNeedsASignedInPerson, holdToSight's write branch),
+// broker token names (withinProjectScope, WriteNeedsASignedInPerson, holdToSight's write branch),
 // or that builds a command-bar run's grant (gateRunGrant), names a document's writer
 // (withDocumentWriter) or reads who asks for a session's conversations
 // (conversationViewer), to the caller the gate admitted (admittedCredential,

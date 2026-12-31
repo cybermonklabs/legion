@@ -617,7 +617,7 @@ func TestAKeyedRepeatOfACreateLeavesOutEachNearCopyItNamed(t *testing.T) {
 	}
 }
 
-// TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte holds answerLessNames to its bytes over
+// TestAKeptAnswerLessItsUnreadableNamesKeepsEveryOtherByte holds AnswerLessNames to its bytes over
 // an answer of each shape keptPlacesOf reads: a check's result whose likely_duplicate is its first
 // member and is cut out with the comma after it, whose related list loses its middle offer and
 // whose title_matches loses its only entry; a refusal that loses its first candidate and so names

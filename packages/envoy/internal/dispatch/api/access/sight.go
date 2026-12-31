@@ -41,7 +41,7 @@ func (s *Server) HoldToSightClass(route core.ApiRoute, next http.HandlerFunc) ht
 		return s.HoldOpenViewer(message, next)
 	case core.SightPathForAPI, core.SightProjectSettingsForAPI:
 		if s.HeldByTheHiddenTargetCheck(route) {
-			// The hidden-target check outside (withinSeenTarget) holds the row this path names to
+			// The hidden-target check outside (WithinSeenTarget) holds the row this path names to
 			return s.carryViewer(next)
 		}
 		if _, addressed := core.SightRows[route.ProjectOf]; !addressed {

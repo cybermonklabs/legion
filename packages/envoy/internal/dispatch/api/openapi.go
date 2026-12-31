@@ -989,7 +989,7 @@ func operationCodes(p core.Policy, facts RouteFacts) []apicode.Code {
 	}
 	tooLarge := p.BodyLimit.Code
 	if facts.Method != http.MethodGet {
-		// or not the caller's, with the one answer a run's stream gives (withinGoingRun).
+		// or not the caller's, with the one answer a run's stream gives (WithinGoingRun).
 		codes = append(codes, apicode.LoginChanged, apicode.GoingRequestNotFound)
 		if !p.CallerIntrospection {
 			codes = append(codes, apicode.SignInRequired)

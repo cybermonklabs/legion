@@ -70,7 +70,7 @@ func MissingTargetUnreadable(err error) error {
 
 var ErrStepReadsStandIn = errors.New("a rule of the step reads an argument that the check has no value for")
 
-// standInQueryer refuses a read that names one of standIns, and makes every other on tx.
+// StandInQueryer refuses a read that names one of standIns, and makes every other on tx.
 type StandInQueryer struct {
 	Tx       pgx.Tx         `json:"-" dispatch:"private"`
 	StandIns []core.StandIn `json:"-" dispatch:"private"`
@@ -109,7 +109,7 @@ func (q StandInQueryer) names(args []any) bool {
 	})
 }
 
-// indexedPathBytes is how much of indexedBytes a call's path may take: the index of the spent proofs
+// IndexedPathBytes is how much of indexedBytes a call's path may take: the index of the spent proofs
 // also holds the proof's id and the rest of the call's address.
 const IndexedPathBytes = 2000
 

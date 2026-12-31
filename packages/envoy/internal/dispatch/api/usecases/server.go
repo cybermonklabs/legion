@@ -33,7 +33,7 @@ func (s *Server) WriteSocketRefusal(w http.ResponseWriter, r *http.Request, err 
 	s.WriteAuthenticationError(w, r, err)
 }
 
-// whileCallerResolves serves a connection that outlives its request, a websocket, only while the
+// WhileCallerResolves serves a connection that outlives its request, a websocket, only while the
 // credential it was admitted with resolves: a CredentialCheck after the connection opens, and
 // after each check that found the caller still resolving, a CredentialCheck after that check
 // started, it asks stillResolves of the request again, and once that refuses (a logout, a
@@ -46,7 +46,7 @@ func (s *Server) WriteSocketRefusal(w http.ResponseWriter, r *http.Request, err 
 // keep the socket open once the selected one ends. The check runs beside the handler, which holds
 // pooled connections of its own while it admits and serves the socket, so it takes a mark of its
 // own for the pool (poolguard.ForConcurrentWorker), never the request's, which the handler may
-// hold: on the document socket it runs inside trackTransactions (poolguard.ErrNestedAcquire). It
+// hold: on the document socket it runs inside TrackTransactions (poolguard.ErrNestedAcquire). It
 // resolves on a context detached from the access-log line, which names the caller the socket was
 // admitted as (accesslog.Detached).
 //
@@ -67,7 +67,7 @@ func (s *Server) WriteSocketRefusal(w http.ResponseWriter, r *http.Request, err 
 // closes the socket for a reopen (errCheckPastBound), whatever it waits on: a joined identity
 // read, an identity issuer, the broker, the pool. The bound is on the real clock, not the
 // server's, as the identity cache's own read bound is, so a test that moves a fake for the checks
-// fires no bound (defaultSocketCheckBound says why three seconds). A check whose identity reads
+// fires no bound (DefaultSocketCheckBound says why three seconds). A check whose identity reads
 // both answered too late to hand on (identity.ErrStaleAnswer) closes the socket for a reopen too.
 //
 // From the cancel on, whatever its cause - the refusal's, which has none, or the expiry's below - a
@@ -105,7 +105,7 @@ func (s *Server) WriteSocketRefusal(w http.ResponseWriter, r *http.Request, err 
 // this context, the parent of the upgrade's own, so it would refuse the upgrade it was there to
 // keep. That verification waits for the broker as long as the introspection's own bound allows
 // (ciphertoken's introspectTimeout). A live socket's first check is armed CredentialCheck after
-// that resolution has returned (liveUpgradeResolvedKey). The resolution is the caller gate's
+// that resolution has returned (LiveUpgradeResolvedKey). The resolution is the caller gate's
 // (socketGate), and liveSocketViewer signals it before it reads the caller's viewer, so the checks run
 // beside that read, and beside serveLiveSocket's read of the page's build (retiredBuild) after it.
 // A document socket's checks start once its caller gate has resolved its caller
@@ -126,7 +126,7 @@ func (s *Server) WriteSocketRefusal(w http.ResponseWriter, r *http.Request, err 
 // resolution may take an answer read before the revocation, and no caller takes an admitting
 // answer read IdentityCacheTTL or more after its read began (identity.Cache's joinOnce,
 // identity.ErrStaleAnswer), so the checks from that resolution on read afresh within the bound
-// defaultSocketCheckBound states. A live mount whose chain never sends the resolution's signal
+// DefaultSocketCheckBound states. A live mount whose chain never sends the resolution's signal
 // (liveUpgradeResolved, which liveSocketViewer sends) leaves its socket unchecked for its whole
 // life, since its first check waits for that signal.
 func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request) error, handler http.HandlerFunc) http.HandlerFunc {
@@ -293,7 +293,7 @@ func (s *Server) WhileCallerResolves(stillResolves, readsRoom func(*http.Request
 
 // startBoundedCheck runs check of r on a goroutine of its own and answers the channel its answer
 // comes on, so the socket's loop takes other answers while it waits. The answer is check's, or
-// errCheckPastBound once socketCheckBound (zero: defaultSocketCheckBound) has passed on the real
+// errCheckPastBound once socketCheckBound (zero: DefaultSocketCheckBound) has passed on the real
 // clock with no answer, or with an answer the bound's end caused. The context check runs on ends at
 // the bound, so a read it waits on stops then; a check that does not read it still leaves its
 // socket's loop at the bound.

@@ -249,7 +249,7 @@ func TestDeleteAndRestoreMeetTheTransactionRule(t *testing.T) {
 }
 
 // A delete sent under an Idempotency-Key runs the keyed layer's step that marks the key committed
-// inside its transaction, just before its COMMIT (markRequestKeyCommitted, store.WithBeforeCommit).
+// inside its transaction, just before its COMMIT (MarkRequestKeyCommitted, store.WithBeforeCommit).
 // The proxy passes that step's statement to Postgres and drops everything Postgres sends after it,
 // so the bound ends the transaction while the step waits for its answer, and the COMMIT is never
 // sent. The call answers 503 TRANSACTION_TIMEOUT, since nothing was written, not

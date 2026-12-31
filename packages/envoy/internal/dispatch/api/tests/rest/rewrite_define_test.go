@@ -1407,7 +1407,7 @@ func TestARewriteOfADecisionBlockKeepsItsPicture(t *testing.T) {
 }
 
 // A refusal of the document's own write reaches the person as the failed rewrite's reason, in the
-// words the edit route would answer it with (handlerRefusalOf), and not as Dispatch's own failure:
+// words the edit route would answer it with (HandlerRefusalOf), and not as Dispatch's own failure:
 // a rewrite of a decision block that would grow its document past the 1 MiB one upload may hold
 // fails with the document's 413 reason, and the block keeps its question.
 func TestARewriteTheDocumentRefusesFailsWithTheDocumentsReason(t *testing.T) {
@@ -1431,7 +1431,7 @@ func TestARewriteTheDocumentRefusesFailsWithTheDocumentsReason(t *testing.T) {
 	}
 }
 
-// askRewriteRefusal decides a person's failed Rewrite as the edit route would answer it: a
+// AskRewriteRefusal decides a person's failed Rewrite as the edit route would answer it: a
 // decision block that cannot hold the rewrite says so, and any other error the edit route would
 // answer below 500 is refused with that route's words, a document's refusal as much as the
 // handler's own. One a later write could clear is among them, since no later write takes a
@@ -1577,7 +1577,7 @@ func TestARewriteRefusedForAnAskAnchoredToADeletedDocumentIsRecorded(t *testing.
 }
 
 // A Rewrite whose document a database comes to hold marked deleted while its model call runs fails
-// with the 410 as its reason (askRewriteRefusal), so the person reads why it was not written rather
+// with the 410 as its reason (AskRewriteRefusal), so the person reads why it was not written rather
 // than Dispatch's own failure: the decision block of an issue's document, a question of a project's
 // document, and an issue ask anchored to a document. Each run fails with the words GET
 // /api/v1/artifacts/{id} answers the marked document with, and the ask keeps its wording.

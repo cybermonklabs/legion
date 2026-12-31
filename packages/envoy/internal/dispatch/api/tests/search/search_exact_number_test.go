@@ -1120,7 +1120,7 @@ func TestExactNumberStatementsKeepTheirMeaningAndRemainingBounds(t *testing.T) {
 }
 
 // TestABareRunIDThatAsksForTheVectorArmsNamesNoHiddenItem holds a search for a run id that asks for
-// the vector arms (core.MeaningVectorArmsHeader), with and without a filter, to the order such a
+// the vector arms (searchkit.MeaningVectorArmsHeader), with and without a filter, to the order such a
 // search has without them: each item that holds the number before the item that meaning alone finds.
 // Items of a private project hold the number too and stand nearer, and a reader who may not read
 // that project is answered none of them, in the results or in the counts.

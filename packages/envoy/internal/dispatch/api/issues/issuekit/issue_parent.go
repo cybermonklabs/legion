@@ -229,7 +229,7 @@ func ValidateIssueParent(ctx context.Context, q core.Queryer, key, caller, paren
 	return RefuseParentTooDeep(ctx, q, key, parent)
 }
 
-// refuseParentTooDeep refuses a parent link that would put an issue, or the deepest issue under
+// RefuseParentTooDeep refuses a parent link that would put an issue, or the deepest issue under
 func RefuseParentTooDeep(ctx context.Context, q core.Queryer, child, parent string) error {
 	var above, below int
 	if err := q.QueryRow(ctx, `
@@ -265,7 +265,7 @@ func RefuseParentTooDeep(ctx context.Context, q core.Queryer, child, parent stri
 		"moving %s under %s would put the deepest issue under it %s below its root; an issue sits at most %d links below its root", child, parent, depth, core.ParentDepthCap)
 }
 
-// refuseOpenForeignChildren refuses the acceptance write of key, to retro or done, while a child of
+// RefuseOpenForeignChildren refuses the acceptance write of key, to retro or done, while a child of
 // another project is open: a close to done waits for each such child to be done, and a sign-off to
 // retro for each to be done or in icebox. The refusal lists the children the caller may see.
 func RefuseOpenForeignChildren(ctx context.Context, q core.Queryer, key, project, caller, status string) error {

@@ -169,7 +169,7 @@ func checkedAdmissionRequest(t *testing.T, rig testserver.TaskWorkflowRig, key s
 }
 
 // TestACheckedAdmissionTakesTheDependencyLock: the daemon's checked admission reads the issue's
-// blockers (checkIssueAdmission) under the dependency locks, so it queues behind a transaction that
+// blockers (CheckIssueAdmission) under the dependency locks, so it queues behind a transaction that
 // holds the deployment's dependency lock and is admitted once that commits.
 func TestACheckedAdmissionTakesTheDependencyLock(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)

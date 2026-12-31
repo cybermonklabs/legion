@@ -105,7 +105,7 @@ func (s *Server) ReadGoingRequest(ctx context.Context, id string, caller model.A
 	`, id, credential, access.TokenMark(caller)))
 }
 
-// readLiveGoingRun is the run id names as a write made for it reads it (withinGoingRun): its
+// readLiveGoingRun is the run id names as a write made for it reads it (WithinGoingRun): its
 func (s *Server) ReadLiveGoingRun(ctx context.Context, id string) (model.Actor, bool, error) {
 	defer core.AuthTimeOf(ctx).Span()()
 	var stored []byte

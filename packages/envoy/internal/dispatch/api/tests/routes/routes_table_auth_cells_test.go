@@ -26,15 +26,15 @@ import (
 // person's sign-in cookie, the deployment's shared bearer token and a person's own tokens, so
 // neither the declaration nor GET /api/v1 can describe a route the server refuses (or admits)
 // differently. Every rule but callerNone refuses the anonymous request, and each kind is held to
-// what its caller gate does (gateCallerScopes, gateCallerRule, gateCallerRuleLate and, for
-// callerFenceRaiser, fenceDaemonWrites), each refusal of a caller of a kind the rule does not admit
+// what its caller gate does (GateCallerScopes, GateCallerRule, GateCallerRuleLate and, for
+// callerFenceRaiser, FenceDaemonWrites), each refusal of a caller of a kind the rule does not admit
 // under the rule's own code (CallerRuleRefusalCode):
 //
 //   - callerNone admits the anonymous request.
 //   - callerSignedIn and callerOwnSession admit the cookie, the shared token and a token holding
 //     person, approve and p0. No probe's credential proves a session, so none meets the
 //     callerOwnSession gate's refusal of a session other than the path's (403 SESSION_SCOPE,
-//     refusesSessionOtherThanProved). A row whose authority rule holds on the probe itself - one
+//     RefusesSessionOtherThanProved). A row whose authority rule holds on the probe itself - one
 //     that holds where a query key names no value, which the probe never sends (GET
 //     /api/v2/agents/{session_id}/artifacts's list form) - refuses the shared token 403
 //     OAUTH_SCOPE_REQUIRED and admits a person's token holding person and approve.

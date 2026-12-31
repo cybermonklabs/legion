@@ -212,7 +212,7 @@ func TestAKeyedUploadSaysHowMuchOfItsBodyHasArrivedWhileItArrives(t *testing.T) 
 }
 
 // An upload the keyed layer answers before reading it whole has the rest of its body read and
-// discarded outside the count (drainBeforeAnswer), so its count ends with that answer rather than
+// discarded outside the count (DrainBeforeAnswer), so its count ends with that answer rather than
 // stand at what the layer had read while the rest still arrives. Here the layer cannot spool the
 // body past the megabyte it holds in memory, and the ask made while the rest arrives is answered
 // 404.

@@ -66,7 +66,7 @@ func lockRemovedDocument(ctx context.Context, tx pgx.Tx, artifactID string) erro
 	return store.ExecLockWait(ctx, tx, `select from artifacts where id = $1 for update`, artifactID)
 }
 
-// 404 ARTIFACT_NOT_FOUND before any lock is taken (withinSeenDocument, through beginRemovalWrite's
+// 404 ARTIFACT_NOT_FOUND before any lock is taken (WithinSeenDocument, through beginRemovalWrite's
 // its order: a closed issue's document, 409 ISSUE_CLOSED (refuseClosed); what the row alone answers
 func (s *Server) removeArtifact(w http.ResponseWriter, r *http.Request) {
 	actor, ok := s.ActingPerson(w, r)

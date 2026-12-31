@@ -296,7 +296,7 @@ func TestAPassOfASessionWithNoRoleStandsAndNamesNoRole(t *testing.T) {
 
 // On a project whose proven-sessions setting is on, a result takes a session's role only from a
 // credential that proves that session, as the P0 check of a new child takes an architect's
-// (refuseNewChildP0WithoutScope). The shared token, which proves no session, names the tester's
+// (RefuseNewChildP0WithoutScope). The shared token, which proves no session, names the tester's
 // session: the record and its dry run take no role, and the answer says why. The
 // tester's own broker token records as tester only once the daemon has proved the tester's
 // holder row. Before the setting is on, the shared-token call records as tester.

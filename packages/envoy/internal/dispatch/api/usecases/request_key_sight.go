@@ -31,7 +31,7 @@ const (
 )
 
 // keptAnswers says what the kept success of a write names, for each keyed write whose path names no row of a project
-// and whose sight class lets it answer one. keptQuestion names the project that a question was asked of, or none.
+// and whose sight class lets it answer one. KeptQuestion names the project that a question was asked of, or none.
 // keptNoProject is a write whose answer holds the caller's own things, what the request sent, or rows that every full
 // member reads. keptBroadcast is one of these whose refusal names sessions by their titles. The path of a result names
 // the issue alone, and its check can stand on the issue's parent, in another project: keptCheck names that issue,

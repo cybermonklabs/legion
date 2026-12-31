@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text/mentions"
 )
 
-// commandCall is a tool's arguments as the dispatch command sends them. The command turns some
+// CommandCall is a tool's arguments as the dispatch command sends them. The command turns some
 // arguments into others before it calls: a link into the id and the block it names, a document's
 // name into its id, an empty value into the null that clears a field.
 //
@@ -57,10 +57,10 @@ var actsOnADocument = map[string]string{
 	"dispatch_artifact_restore": "",
 }
 
-// commandCallsOf is each call that the command may make: one, except for a reply that names its
+// CommandCallsOf is each call that the command may make: one, except for a reply that names its
 // comment alone. The command reads that comment and replies on the issue or the document that holds
 // it, so such a reply has a call on the route of each, and the comment, once its caller is known to
-// read it, rules one out (errCallNotMade).
+// read it, rules one out (ErrCallNotMade).
 func CommandCallsOf(command string, given goingtools.Arguments) []CommandCall {
 	comment, bare := bareReply(command, given)
 	if !bare {
@@ -379,8 +379,8 @@ func commentLink(value string) (text.Ref, bool) {
 
 var ErrCallNotMade = errors.New("the comment that the call answers is held by a row of another kind than the call's route takes")
 
-// holderOfComment is the issue or the document, as holder says, that holds the comment. It is
-// errCallNotMade where the other of the two holds it, and "" where the caller does not read the
+// HolderOfComment is the issue or the document, as holder says, that holds the comment. It is
+// ErrCallNotMade where the other of the two holds it, and "" where the caller does not read the
 // comment or neither holds it, which leaves both calls at call: a check with every call ruled out
 // would have no step to deny or to wait for, and so answer allowed.
 func HolderOfComment(ctx context.Context, q core.Queryer, viewer model.Viewer, comment, holder string) (string, error) {
@@ -405,7 +405,7 @@ func HolderOfComment(ctx context.Context, q core.Queryer, viewer model.Viewer, c
 	return "", nil
 }
 
-// documentOfNoIssue is id, or "" where the caller reads the document and an issue holds it.
+// DocumentOfNoIssue is id, or "" where the caller reads the document and an issue holds it.
 func DocumentOfNoIssue(ctx context.Context, q core.Queryer, viewer model.Viewer, id string) (string, error) {
 	_, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathArtifactForAPI, core.StepPath{"id": id}, viewer)
 	if err != nil || !sees {
@@ -447,7 +447,7 @@ func (s *Server) DocumentNamed(ctx context.Context, q core.Queryer, target core.
 	return id, nil
 }
 
-// noneFor is nil for an answer that no row, or no one row, has the name. The lookups' own refusals
+// NoneFor is nil for an answer that no row, or no one row, has the name. The lookups' own refusals
 // list the owner's documents, so no word of theirs goes into an answer.
 func NoneFor(err error) error {
 	var refusal *apicode.Refused

@@ -134,7 +134,7 @@ func TestASocketUpgradeIsTimedOnceAndItsChecksAreNot(t *testing.T) {
 // which authTime reads (slowIntrospectTransport). The upgrade is answered 101 and observed once,
 // under broker_token, with at least that half second.
 //
-// Control: decideBrokerToken ending its span before the verification (brokerTokenActor) runs
+// Control: DecideBrokerToken ending its span before the verification (brokerTokenActor) runs
 // leaves the held ask out of both upgrades' observations, and both subtests fail at the observed
 // time.
 func TestABrokerUpgradesFreshAskIsInItsObservedAuthTime(t *testing.T) {
@@ -193,7 +193,7 @@ func TestABrokerUpgradesFreshAskIsInItsObservedAuthTime(t *testing.T) {
 // one. The model's reply is held, so the stream cannot end before the test has read the series.
 //
 // Controls: checkDefinitionAccess without its span is observed under the hold; streamDefinition
-// leaving its timer to timeAuth is observed only as the stream ends, once the held call has timed
+// leaving its timer to TimeAuth is observed only as the stream ends, once the held call has timed
 // out and failed the run, and the row finds the run over.
 func TestADefinitionsStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 	t.Parallel()
@@ -242,7 +242,7 @@ func TestADefinitionsStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 
 // A Rewrite's stream is observed while it is open, as a definition's is, and its end adds nothing.
 //
-// Control: AskKit.Stream leaving its timer to timeAuth is observed only as the stream ends, and
+// Control: AskKit.Stream leaving its timer to TimeAuth is observed only as the stream ends, and
 // the row finds the run over.
 func TestARewritesStreamIsObservedWhileItIsOpen(t *testing.T) {
 	t.Parallel()
@@ -276,7 +276,7 @@ func TestARewritesStreamIsObservedWhileItIsOpen(t *testing.T) {
 // poll of an answer that cites an item reads its reader's grants again (canReplayShortCard), and the
 // row holds that read, by which time the observation is made and after which it is unchanged.
 //
-// Control: a stream that leaves its timer to timeAuth has no observation at either point.
+// Control: a stream that leaves its timer to TimeAuth has no observation at either point.
 func TestAGoingStreamIsObservedAtItsAdmissionAlone(t *testing.T) {
 	t.Parallel()
 	open := func(handler http.Handler, path string) (*apitest.GoingStreamSink, <-chan struct{}) {

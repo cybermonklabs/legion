@@ -148,7 +148,7 @@ func (e *fenceEpoch) UnmarshalJSON(data []byte) error {
 }
 
 // JSONSchemaBytes is the schema the OpenAPI emitter writes for the epoch (jsonschema-go's
-// RawExposer): an integer of 1 or more. refuseFenceInput holds a value to less than the schema
+// RawExposer): an integer of 1 or more. RefuseFenceInput holds a value to less than the schema
 // says, an integer literal that int64 holds (UnmarshalJSON), so 1.0, 1e0 and a value past
 // 9223372036854775807 answer 400 FENCE_INPUT too.
 func (fenceEpoch) JSONSchemaBytes() ([]byte, error) {

@@ -129,7 +129,7 @@ func (s *Server) JudgeClosedOwner(ctx context.Context, q core.Queryer, caller co
 	return LayerJudgement{Unreadable: !readable}, nil
 }
 
-// judgeApproveOnlyAskAnswer judges a call with no Idempotency-Key as one with it: the handler then
+// JudgeApproveOnlyAskAnswer judges a call with no Idempotency-Key as one with it: the handler then
 // refuses what the gate leaves to it.
 func (s *Server) JudgeApproveOnlyAskAnswer(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (LayerJudgement, error) {
 	if !step.Route.ApproveApprovalAsks || caller.Credential == nil || !caller.Credential.ApproveOnly {
@@ -146,7 +146,7 @@ func (s *Server) JudgeApproveOnlyAskAnswer(ctx context.Context, q core.Queryer, 
 	return LayerJudgement{Refusal: asking.RefuseApproveOnly(kind)}, nil
 }
 
-// decodeFileUpload reads the members of a step whose call sends them as the fields of a multipart
+// DecodeFileUpload reads the members of a step whose call sends them as the fields of a multipart
 // form, beside its file.
 func DecodeFileUpload(route *core.ApiRoute, data []byte) (*core.V2Request, error) {
 	decoded := &core.V2Request{BodyRead: true}

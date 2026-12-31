@@ -609,7 +609,7 @@ func (s *Server) PrepareIssueWrite(
 	for _, below := range inheriting {
 		named = append(named, below.Key)
 	}
-	// verifyTarget refuses an unseen fold once this issue is locked, so the write locks no issue that only a
+	// VerifyTarget refuses an unseen fold once this issue is locked, so the write locks no issue that only a
 	// fold which lands would touch.
 	if !unseenFold {
 		// A planned stop reads its recipients here, before the first owner lock, so that they join the one
@@ -620,7 +620,7 @@ func (s *Server) PrepareIssueWrite(
 		}
 		named = append(named, reached...)
 		if input.CheckAdmission {
-			// checkIssueAdmission reads the blockers at READ COMMITTED. Their owner locks, taken here in
+			// CheckIssueAdmission reads the blockers at READ COMMITTED. Their owner locks, taken here in
 			// the one lock order with the issue's own (store.LockOwners), make a write of a blocker -
 			// every status write takes its issue's owner lock - either commit before that read, which
 			// then sees it, or wait for this write's commit. The issue's tree, taken above, holds the
@@ -1694,7 +1694,7 @@ func lockGitHubIssueLinks(ctx context.Context, tx pgx.Tx, keys []string) error {
 	return nil
 }
 
-// refuseTakenExternalLinks checks committed owners in request order. A write holds the GitHub
+// RefuseTakenExternalLinks checks committed owners in request order. A write holds the GitHub
 // link reservations, and an issue may retain any exact spelling it already holds.
 func RefuseTakenExternalLinks(ctx context.Context, q core.Queryer, key string, existing, links []model.ExternalLink) error {
 	if len(links) == 0 {
@@ -1757,7 +1757,7 @@ func RefuseTakenExternalLinks(ctx context.Context, q core.Queryer, key string, e
 	return nil
 }
 
-// transaction holds its id. refuseTakenExternalLinks refused a URL another issue held before the
+// transaction holds its id. RefuseTakenExternalLinks refused a URL another issue held before the
 func writeExternalLinks(ctx context.Context, tx pgx.Tx, key string, links []model.ExternalLink) error {
 	urls := make([]string, len(links))
 	kinds := make([]string, len(links))

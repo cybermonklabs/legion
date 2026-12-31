@@ -18,8 +18,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// refuseUploadToAClosedIssue answers an upload to an issue that is closed, or missing, with the
-// answers. A request whose run withinGoingRun refused and left to its key (goingRunRefused) goes on
+// RefuseUploadToAClosedIssue answers an upload to an issue that is closed, or missing, with the
+// answers. A request whose run WithinGoingRun refused and left to its key (GoingRunRefused) goes on
 func (s *Server) RefuseUploadToAClosedIssue(route core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	mounted := route
 	return func(w http.ResponseWriter, r *http.Request) {
