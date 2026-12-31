@@ -109,7 +109,6 @@ type idleRigOptions struct {
 	noWakeJitter             bool
 	wakePaceClock            supervise.Clock
 	releaseTiming            projectReleaseTiming
-	parallelStarts           bool
 	projectSecretsOnWrite    bool
 	seededLaunchersOnly      bool
 	unpacedKubeRequests      bool
@@ -131,11 +130,12 @@ type idleRigOptions struct {
 }
 
 type idleRigSeed struct {
-	name     string
-	roles    []claim.Role
-	pull     bool
-	plan     *idleRigPlan
-	heldBack bool
+	name        string
+	roles       []claim.Role
+	pull        bool
+	plan        *idleRigPlan
+	heldBack    bool
+	withoutTask bool
 }
 
 func newIdleWakeRig(t *testing.T, plans map[string]idleRigPlan, issues ...string) *idleWakeRig {
@@ -171,11 +171,7 @@ func newIdleWakeRigWith(t *testing.T, options idleRigOptions, plans map[string]i
 		}
 	}
 	rig := newIdleRigWith(t, options, seeds...)
-	if options.parallelStarts {
-		rig.launchAtOnce()
-	} else {
-		rig.launchAll()
-	}
+	rig.launchAll()
 	return rig
 }
 
@@ -348,22 +344,6 @@ func (r *idleWakeRig) launchAll() {
 	}
 }
 
-func (r *idleWakeRig) launchAtOnce() {
-	r.t.Helper()
-	var starts []idleRigIssue
-	for _, issue := range r.issues {
-		if len(r.childrenOf(r.options.Parents, issue)) == 0 {
-			starts = append(starts, issue)
-		}
-	}
-	r.launchIssues(starts...)
-	for _, issue := range r.issues {
-		if children := r.childrenOf(r.options.Parents, issue); len(children) > 0 {
-			r.awaitChildrenWait(issue, children)
-		}
-	}
-}
-
 func idleRigDatabase(t *testing.T, pool *store.Pool) string {
 	t.Helper()
 	return pool.Config().ConnConfig.Database
@@ -513,7 +493,9 @@ func (r *idleWakeRig) seed(seed idleRigSeed, key string, index int, parent strin
 			r.t.Fatalf("record the queued %s of %s: %v", role, key, err)
 		}
 		writePrompt(r.t, r.cfg, token)
-		r.tasks.give(ctx, st, key, role, revision)
+		if !seed.withoutTask {
+			r.tasks.give(ctx, st, key, role, revision)
+		}
 		if seed.plan != nil {
 			r.agents.setPlan(key, string(role), *seed.plan)
 		}
