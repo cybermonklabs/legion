@@ -31,7 +31,8 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	documents := &personHandoverRig{t: t, baseURL: board.base}
 	const priorGeneration, nextGeneration = 3, 4
 	const delivered = ":::plan_task{#a role=\"implementer\" merges=\"true\"}\nBuild the widget.\n:::\n"
-	const successor = "\n:::plan_task{#x role=\"implementer\" needs=\"a\"}\nHandle the empty widget.\n:::\n"
+	needA := dispatch.DocumentRef(issue, false, "plan-md") + "#b-a"
+	successor := "\n:::plan_task{#x role=\"implementer\" needs=\"" + needA + "\"}\nHandle the empty widget.\n:::\n"
 	artifact := documents.writeDocument(issue, "plan.md", delivered)
 	a := dispatch.WorkflowTask{ID: "a", Role: "implementer", Merges: new(true), Needs: []string{}, Text: "Build the widget."}
 	selectPlan := func(generation uint64, version int, tasks ...dispatch.WorkflowTask) dispatch.WorkflowPlan {
@@ -125,7 +126,7 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 	if updated := documents.writeDocument(issue, "plan.md", delivered+successor); updated != artifact {
 		t.Fatalf("the new plan is on document %s, want the original document %s", updated, artifact)
 	}
-	x := dispatch.WorkflowTask{ID: "x", Role: "implementer", Needs: []string{"a"}, Text: "Handle the empty widget."}
+	x := dispatch.WorkflowTask{ID: "x", Role: "implementer", Needs: []string{needA}, Text: "Handle the empty widget."}
 	selected := selectPlan(nextGeneration, 2, a, x)
 	waiting := slot(read(), "x")
 	if waiting.Attempt != "" || waiting.LaunchReady || waiting.Cancelled {
@@ -146,7 +147,7 @@ func TestANativeReopenCarriesThePlanInForceSoOnlyTheRequestedWorkRuns(t *testing
 		current.Plan.Version == nil || *current.Plan.Version != 2 || len(current.Plan.Tasks) != 2 {
 		t.Fatalf("the reopen changed the owner's generation-%d plan: %+v", nextGeneration, current.Plan)
 	}
-	if i := slices.IndexFunc(current.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == "x" }); i < 0 || !slices.Equal(current.Plan.Tasks[i].Needs, []string{"a"}) {
+	if i := slices.IndexFunc(current.Plan.Tasks, func(task dispatch.WorkflowTask) bool { return task.ID == "x" }); i < 0 || !slices.Equal(current.Plan.Tasks[i].Needs, []string{needA}) {
 		t.Fatalf("the carried plan of %s lost x's dependency on a: %+v", issue, current.Plan.Tasks)
 	}
 	if got := slot(current, "a"); got.Key != aKey || got.Attempt != attempt || got.Ready || got.LaunchReady || got.Cancelled {
