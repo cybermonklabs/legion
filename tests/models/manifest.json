@@ -5668,7 +5668,7 @@
     {
       "id": "way-a-stays",
       "kind": "quint",
-      "protocol": "The gap entries of one stay of a session are numbered, and a late gap entry of an earlier stay tells nothing false. TLC searches it whole.",
+      "protocol": "After a refused write, the writer of a session's mailbox goes on behind the newest copy or numbered gap of the session's present stay alone, so it leaves no owed message out and copies none twice. TLC searches it whole.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],
@@ -5715,7 +5715,7 @@
     {
       "id": "way-a-recovery",
       "kind": "quint",
-      "protocol": "A new owner rebuilds its table from the lists in the log and the rows that name them, and copies all that is owed. TLC searches it whole.",
+      "protocol": "After a recovery of the log under a new identity, a session's lists and marks decide what it is owed: that is copied, and nothing that no list asked for. TLC searches it whole.",
       "owner": "INFRA-8633",
       "dir": "tests/models/way-a",
       "code": ["packages/envoy/listenerwire/native"],

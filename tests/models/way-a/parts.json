@@ -504,12 +504,12 @@
     },
     {
       "name": "way_a_stays.qnt",
-      "sha256": "749dfe1dac3e5269252b56720b16409bf7c26ef96f7233af1e6094906df9b170",
+      "sha256": "9ae557a72167d530c407a9cf98cf888a50bfbe117efea407ff8895c3daf6df99",
       "modules": ["wayAStays"]
     },
     {
       "name": "way_a_stays_test.qnt",
-      "sha256": "48fd2e5b1a94b7f764c5caa9f8f1ef23ee79634e40201053009c745c62ea5ccd",
+      "sha256": "b5282e87d50ae242c9cbe8e5c4f82b28bd08e37bdf41b149fa9c7f9f915bc360",
       "modules": ["way_a_stays_test"]
     },
     {
