@@ -76,6 +76,7 @@ import {
   storedRepoParams,
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
+import { everySession } from "./session-list";
 
 import type {
   Actor,
@@ -103,7 +104,6 @@ import type {
   TargetCandidate,
   UserIssueState,
 } from "./types";
-import { everyRow } from "./whole-list";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;
@@ -2391,10 +2391,7 @@ export class DispatchApiClient {
   }
 
   getIssueSubscribers(key: string) {
-    return everyRow(
-      (page) => this.read("/api/v2/issues/{key}/subscribers", { key }, page),
-      (subscriber) => subscriber.session_id
-    );
+    return everySession((page) => this.read("/api/v2/issues/{key}/subscribers", { key }, page));
   }
 
   async unsubscribeIssueSession(

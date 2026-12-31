@@ -248,7 +248,7 @@ test("an issue with more agents than one page holds lists every one of them", as
     topics: ["notifications.dispatch.issue.CORE-1.>"],
   }));
   const stub = scriptedFetch(
-    [0, 199].map(
+    [0, 200].map(
       (offset) => () =>
         Response.json({ items: rows.slice(offset, offset + 200), limit: 200, offset, total: 201 })
     )
@@ -258,7 +258,7 @@ test("an issue with more agents than one page holds lists every one of them", as
   expect(await api.getIssueSubscribers("CORE-1")).toEqual(rows);
   expect(stub.requests.map(({ path }) => path)).toEqual([
     "/api/v2/issues/CORE-1/subscribers?limit=200&offset=0",
-    "/api/v2/issues/CORE-1/subscribers?limit=200&offset=199",
+    "/api/v2/issues/CORE-1/subscribers?limit=200&offset=200",
   ]);
 });
 

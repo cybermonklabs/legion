@@ -39,48 +39,6 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v1/artifacts/d3de2e1e-d0e3-4ab8-b1db-7947f55660ef/blocks",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/artifacts/d3de2e1e-d0e3-4ab8-b1db-7947f55660ef/text",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/asks?document=d3de2e1e-d0e3-4ab8-b1db-7947f55660ef&include_issue_open=1&state=all",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1/comments?artifact=d3de2e1e-d0e3-4ab8-b1db-7947f55660ef&limit=100&order=activity",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/coverage",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/issues/CORE-1/decisions?view=spec-marks",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v2/issues/CORE-1/subscribers?limit=200&offset=0",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/me/documents/d3de2e1e-d0e3-4ab8-b1db-7947f55660ef/read",
-    row: "a List row's own row runs on the row that opened the palette, and its movement keys are no rows",
-  },
-  {
-    project: "stub",
     request: "GET //stub/api/v1/artifacts/95ec5d35-29d6-4f80-aaac-4c9bb8dc4318/blocks",
     row: "a board card's row runs on the card that opened the palette",
   },
