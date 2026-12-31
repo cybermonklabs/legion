@@ -11,9 +11,11 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore/conversationnodes"
+	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/issuetree"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
@@ -21,7 +23,7 @@ import (
 
 const conversationView = "conversation"
 
-func (s *server) writeIssueConversation(w http.ResponseWriter, r *http.Request, tx pgx.Tx, key string, source *issuetree.StoreSource, query treeQuery) {
+func (s *server) writeIssueConversation(w http.ResponseWriter, r *http.Request, tx pgx.Tx, key string, source *issuetree.StoreSource, query apiissues.TreeQuery) {
 	answer, err := s.issueConversationPage(r, tx, key, source, query)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
@@ -30,10 +32,10 @@ func (s *server) writeIssueConversation(w http.ResponseWriter, r *http.Request, 
 	core.WriteJSON(w, http.StatusOK, answer)
 }
 
-func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, source *issuetree.StoreSource, query treeQuery) (displaymodel.IssueTreeRead, error) {
+func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, source *issuetree.StoreSource, query apiissues.TreeQuery) (displaymodel.IssueTreeRead, error) {
 	ctx := r.Context()
 	var after *displaymodel.IssueTreeEnd
-	if c := query.cursor; c != nil {
+	if c := query.Cursor; c != nil {
 		if c.Issue != key || c.Branch != "" || c.Node == nil || c.Node.Kind == "" || c.Node.ID == "" {
 			return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "invalid cursor: read the first page again")
 		}
@@ -46,11 +48,14 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 	if !page.Found {
 		return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "the conversation cursor names no node of this issue any longer: read the first page again")
 	}
-	if after != nil && query.cursor.Placement != page.Placement {
+	if after != nil && query.Cursor.Placement != page.Placement {
 		return displaymodel.IssueTreeRead{}, core.Errorf(apicode.InvalidQuery, "a requirement or check of this issue was made or moved since the cursor's page: read the first page again")
 	}
 	mayWrite, maySettle, err := s.mayWriteConversation(r, tx, key)
 	if err != nil {
+		return displaymodel.IssueTreeRead{}, err
+	}
+	if err := addFailedMentions(ctx, tx, page.Nodes); err != nil {
 		return displaymodel.IssueTreeRead{}, err
 	}
 	reader := s.ReadDisplayTrees(ctx, texttrees.Wanted(r))
@@ -68,8 +73,8 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 		MayWrite: &mayWrite, MaySettle: &maySettle,
 	}
 	continuation := func(node displaymodel.IssueTreeNode) *string {
-		return (treeCursor{Issue: key, View: conversationView, Reader: query.reader, Placement: page.Placement,
-			Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).encode()
+		return (apiissues.TreeCursor{Issue: key, View: conversationView, Reader: query.Reader, Placement: page.Placement,
+			Node: &displaymodel.IssueTreeEnd{Kind: node.Kind, ID: node.ID}}).Encode()
 	}
 	frame, err := json.Marshal(answer)
 	if err != nil {
@@ -105,6 +110,54 @@ func conversationProjection(ctx context.Context) issuetree.ConversationProjectio
 		}
 		return text
 	}
+}
+
+const newestFailedMentionsSQL = `
+	select * from (
+		select distinct on (comment_id, target) ` + inboxsql.CommentDeliveryColumns + `
+		from comment_deliveries
+		where comment_id = any($1::uuid[])
+		order by comment_id, target, attempt desc
+	) newest
+	where state = '` + model.DeliveryStateFailed + `'
+	order by comment_id, target`
+
+func addFailedMentions(ctx context.Context, tx pgx.Tx, nodes []displaymodel.IssueTreeNode) error {
+	var comments []string
+	for _, node := range nodes {
+		if node.Kind == graphstore.KindComment && node.DeletedAt == nil {
+			comments = append(comments, node.ID)
+		}
+	}
+	if len(comments) == 0 {
+		return nil
+	}
+	rows, err := tx.Query(ctx, newestFailedMentionsSQL, comments)
+	if err != nil {
+		return err
+	}
+	failed := map[string][]model.CommentDelivery{}
+	for rows.Next() {
+		attempt, err := core.ScanCommentDelivery(rows)
+		if err != nil {
+			rows.Close()
+			return err
+		}
+		failed[attempt.CommentID] = append(failed[attempt.CommentID], attempt)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	var timed []core.FailedAttempt
+	for index := range nodes {
+		node := &nodes[index]
+		if attempts, held := failed[node.ID]; held && node.Kind == graphstore.KindComment {
+			node.FailedDeliveries = attempts
+			timed = core.AppendFailedCommentAttempts(timed, node.FailedDeliveries)
+		}
+	}
+	return core.LoadCommentAttemptTimes(ctx, tx, timed)
 }
 
 var conversationSettle = []byte(`{"ops":[{"op":"` + conversationnodes.OpSettle + `"}]}`)

@@ -15,8 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func seedCatchUpAsk(t *testing.T, database *store.Store, project string) (string, string) {
@@ -71,6 +73,7 @@ func asThePreviousBuild(t *testing.T, database *store.Store, issue string, write
 
 func beginAsThePreviousBuild(t *testing.T, database *store.Store, issue string) pgx.Tx {
 	t.Helper()
+	facts.LetRowsDiffer(t, database.Pool)
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -359,16 +362,9 @@ func TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead(t *testing.T) {
 			`select 1 from asks where id = $1::uuid for update`, ask)
 	}
 	done := startCatchUp(step)
-	deadline := time.Now().Add(lockstep.Wait)
-	for answered := false; !answered; {
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Fatalf("run the second pass: %v", err)
-			}
-			answered = true
-			continue
-		default:
+	queuedBehind := testwait.Until(t, "the second pass to answer or to queue behind a row the test holds", func() (string, bool) {
+		if len(done) > 0 {
+			return "", true
 		}
 		for name, hold := range holds {
 			queued, err := storetest.QueuedBehind(ctx, hold.Tx, pid)
@@ -376,20 +372,20 @@ func TestACatchUpPassNeverReadsAgainAnEventAPassBeforeItRead(t *testing.T) {
 				t.Fatalf("read what the second pass waits on: %v", err)
 			}
 			if queued {
-				for _, release := range holds {
-					release.Release()
-				}
-				<-done
-				t.Fatalf("the second pass queued behind %s: it read again an event the first pass had read", name)
+				return name, true
 			}
 		}
-		if time.Now().After(deadline) {
-			t.Fatalf("the second pass did not answer within %s", lockstep.Wait)
-		}
-		time.Sleep(2 * time.Millisecond)
-	}
+		return "", false
+	})
 	for _, hold := range holds {
 		hold.Release()
+	}
+	err := <-done
+	if queuedBehind != "" {
+		t.Fatalf("the second pass queued behind %s: it read again an event the first pass had read", queuedBehind)
+	}
+	if err != nil {
+		t.Fatalf("run the second pass: %v", err)
 	}
 
 	late := answerAsThePreviousBuild(t, database, followedIssue, followed, "Ship")

@@ -1012,15 +1012,26 @@ const handoffValidation: NonNullable<DispatchToolSpec["validation"]> = {
 const REVIEW_REASON_RULE =
   "verdict changes_requested requires reason, a non-empty note saying what must change before the document can be approved.";
 
-const reviewValidation: NonNullable<DispatchToolSpec["validation"]> = {
-  check: (value) => {
-    const input = value as { readonly verdict?: unknown; readonly reason?: unknown };
-    return (
+const reviewOwner = documentOwnerValidation(true);
+
+function reviewProblem(value: unknown): string | undefined {
+  const input = value as { readonly verdict?: unknown; readonly reason?: unknown };
+  return brokenParts([
+    [reviewOwner.check(value), reviewOwner.message],
+    [
       input.verdict !== "changes_requested" ||
-      (typeof input.reason === "string" && goTrimSpace(input.reason) !== "")
-    );
-  },
-  message: REVIEW_REASON_RULE,
+        (typeof input.reason === "string" && goTrimSpace(input.reason) !== ""),
+      REVIEW_REASON_RULE,
+    ],
+  ]);
+}
+
+const REVIEW_RULE = `${reviewOwner.message} ${REVIEW_REASON_RULE}`;
+
+const reviewValidation: NonNullable<DispatchToolSpec["validation"]> = {
+  check: (value) => reviewProblem(value) === undefined,
+  message: REVIEW_RULE,
+  refusal: (value) => reviewProblem(value) ?? REVIEW_RULE,
 };
 
 const ANSWER_RULE =
@@ -1254,20 +1265,29 @@ const DELIVERY_RANK_INPUT_RULE =
 
 const SOURCE_REPO_PATTERN = /^[A-Za-z0-9_-]+\/(?!\.\.?$)[A-Za-z0-9._-]+$/;
 
-export const API_ROUTE_PATTERN = /^\/api\/v1(?=[/?]|$)/;
+export const API_ROUTE_PATTERN = /^\/api\/v[12](?=[/?]|$)/;
+
+const SESSION_MOVE_API_PATH = "/api/v2/session-moves";
 
 export function isSessionMoveAPIPath(path: string): boolean {
-  return path === "/api/v2/session-moves";
+  return path === SESSION_MOVE_API_PATH;
 }
 
-const API_ROUTE_REWRITTEN = /["<>^`{}]/;
+export function isSessionMoveRoute(route: string): boolean {
+  const decoded = route
+    .replace(/%[0-9a-f]{2}/gi, (octet) => String.fromCharCode(Number.parseInt(octet.slice(1), 16)))
+    .replace(/\/+/g, "/");
+  return decoded === SESSION_MOVE_API_PATH || decoded.startsWith(`${SESSION_MOVE_API_PATH}/`);
+}
+
+const API_ROUTE_REWRITTEN = /["<>^`{|}]/;
 
 export const DISPATCH_API_METHODS = ["POST", "PUT", "PATCH", "DELETE"] as const;
 
 export type DispatchApiMethod = (typeof DISPATCH_API_METHODS)[number];
 
 const API_PATH_RULE =
-  'path begins /api/v1 or is /api/v2/session-moves with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, { or }, and no segment before the query is . or ..';
+  'path begins /api/v1 or /api/v2. Under /api/v2/session-moves, only that exact path is sent, with method POST. It names no scheme or host; every character is printable ASCII other than a space, a backslash and #. No character before the query is ", <, >, ^, `, {, | or }, and no segment before the query is . or ..';
 
 const API_BODY_RULE =
   "body goes only with method: a call that names no method is a GET, which sends no body.";
@@ -1282,17 +1302,20 @@ function apiPathProblem(value: unknown): string | undefined {
     return method === "POST" ? undefined : `path ${named} requires method POST.`;
   }
   if (!API_ROUTE_PATTERN.test(path)) {
-    return `path ${named} is no route under /api/v1: give the route alone, beginning /api/v1, with no scheme or host (dispatch api --path /api/v1 lists every route).`;
+    return `path ${named} is no route under /api/v1 or /api/v2: give the route alone, beginning /api/v1 or /api/v2, with no scheme or host (dispatch api --path /api/v2 lists every route of /api/v2).`;
   }
   if (!/^[!-~]*$/.test(path) || /[\\#]/.test(path)) {
     return `path ${named} holds a space, a backslash, a # or a character outside printable ASCII: percent-encode it.`;
   }
   const route = path.split("?", 1)[0] ?? "";
   if (API_ROUTE_REWRITTEN.test(route)) {
-    return `path ${named} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, { or }): percent-encode it.`;
+    return `path ${named} holds before its query a character a URL parser rewrites in a path (", <, >, ^, \`, {, | or }): percent-encode it.`;
   }
   if (route.split("/").some((segment) => /^(?:\.|%2e){1,2}$/i.test(segment))) {
     return `path ${named} holds a . or .. segment: name the route itself.`;
+  }
+  if (isSessionMoveRoute(route)) {
+    return `path ${named} is a session-move request this command does not send: it sends only ${SESSION_MOVE_API_PATH}, exactly so, with method POST.`;
   }
   return undefined;
 }
@@ -1323,6 +1346,7 @@ export const DOC_EDIT_OPS = [
 
 const RELATED_CHECK_RESULT =
   "After creating the item, Dispatch waits up to five seconds for the related-item check. " +
+  "If its search by meaning runs out of time, the dispatch command runs the check once more, for up to five seconds and writing nothing, and shows that list if it was searched by meaning. " +
   "The result lists matches, says none were found, or explains why the check could not run and suggests a dispatch search. Use dispatch related to check without writing.";
 
 const BLOCK_INDEX_OWED_RULE =
@@ -1343,7 +1367,7 @@ const NODE_UNDER_ISSUE =
 
 const LENS_KIND_RULE =
   "kind is the id of a lens_kind of the catalogue, such as pre-mortem, trade-off, inversion or " +
-  "botec (GET /api/v1/schema/blocks lists every kind under lens_kinds); an id the catalogue " +
+  "botec (GET /api/v2/lens-kinds lists every kind); an id the catalogue " +
   "does not hold is refused with 400 INVALID_POINTER";
 
 const REASONING_WRITE_RULE =

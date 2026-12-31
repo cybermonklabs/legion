@@ -56,7 +56,7 @@ func TestTheBootActsOnACheckStateDispatchRecordedWhileTheDaemonWasDown(t *testin
 			_ = json.NewEncoder(w).Encode(dispatch.CloseRecord{Issue: key, RequestID: request.RequestID,
 				ExpectedRevision: request.ExpectedRevision, Outcome: "closed", Revision: request.ExpectedRevision + 1})
 			return
-		case req.Method == http.MethodGet && key != "" && strings.HasPrefix(req.URL.Path, "/api/v1/issues/"+key+"/events"):
+		case req.Method == http.MethodGet && key != "" && strings.HasPrefix(req.URL.Path, "/api/v2/issues/"+key+"/events"):
 			mu.Lock()
 			logReads = append(logReads, req.URL.Path+"?"+req.URL.RawQuery)
 			mu.Unlock()

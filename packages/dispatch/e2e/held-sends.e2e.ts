@@ -1,7 +1,10 @@
 /** @stack real sends refused by the server and held across pages */
-import { agentRow, openAgents, plannerSession, seedAgents } from "./agents";
+import { agentRow, openAgents, plannerSession, seedAgents, setLiveSessions } from "./agents";
 import { createComment, createIssue, createProject } from "./api";
+import { pressFaults } from "./design-audits";
 import { openFromSidebar } from "./editor";
+import { readPresses } from "./press-areas";
+import { refuseLabelSave } from "./refused-label-write";
 import {
   answeredPost,
   MESSAGE_REFUSED,
@@ -181,5 +184,90 @@ test("a thread's own reply refused after the reader left it past the deadline is
     await expect(field).toBeEnabled();
   } finally {
     await alice.close();
+  }
+});
+
+const LONG_REFUSAL = {
+  ...MESSAGE_REFUSED,
+  error:
+    "the session has not answered since it was last seen, and Dispatch keeps the message until it does or until you discard it here",
+};
+
+test("the held send's buttons keep their press areas off its words at 1280 px by touch", async ({
+  browser,
+}) => {
+  await setLiveSessions([plannerSession]);
+  const context = await asUser(browser, "alice", { hasTouch: true });
+  const page = await context.newPage();
+  try {
+    await page.setViewportSize({ height: 900, width: 1280 });
+    await page.goto(`/agents/${plannerSession.session_id}/live`);
+    const input = page.getByTestId("agent-composer").locator("textarea");
+    await expect(input).toBeVisible();
+    const refuse = await refusePosts(
+      page,
+      `**/api/v1/agents/${plannerSession.session_id}/messages`,
+      LONG_REFUSAL
+    );
+    await input.fill("and this one is refused");
+    await page.getByRole("button", { exact: true, name: "Send" }).click();
+    refuse();
+    await expect(page.getByTestId("agent-send-error")).toBeVisible();
+
+    const words = page.getByTestId("agent-send-error");
+    const lines = await words.evaluate((said) =>
+      Math.round(
+        said.getBoundingClientRect().height / Number.parseFloat(getComputedStyle(said).lineHeight)
+      )
+    );
+    expect(lines, "the refusal did not wrap, so no button stands under its words").toBeGreaterThan(
+      1
+    );
+    for (const name of ["Retry", "Discard"]) {
+      const button = words.locator("..").getByRole("button", { exact: true, name });
+      await expect(button, `the held send draws no ${name}`).toBeVisible();
+      expect(
+        await pressFaults(button, ':has(> [data-testid="agent-send-error"]) :is(p, button)'),
+        name
+      ).toEqual([]);
+    }
+  } finally {
+    await context.close();
+  }
+});
+
+// SLOW(>=2s): two saves refused on their pages, and a second tab that finds the session ended.
+test("on a touch screen each Discard on the sign-in page takes a whole 44 px press that lies over nothing", async ({
+  browser,
+}) => {
+  await createProject({ key: "SIGN", name: "Signed out" });
+  const issues = [
+    await createIssue({ project: "SIGN", title: "First refused save" }),
+    await createIssue({ project: "SIGN", title: "Second refused save" }),
+  ];
+  const context = await asUser(browser, "alice", {
+    hasTouch: true,
+    viewport: { height: 900, width: 1280 },
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto("/");
+    for (const issue of issues) await refuseLabelSave(page, issue);
+
+    await context.clearCookies();
+    const other = await context.newPage();
+    await other.goto("/");
+    await expect(other.getByRole("link", { name: "Sign in with Google" })).toBeVisible();
+
+    const discards = page
+      .getByRole("region", { name: "Kept changes" })
+      .getByRole("button", { exact: true, name: "Discard" });
+    await expect(discards).toHaveCount(issues.length);
+    for (const { faults, press } of await readPresses(discards)) {
+      expect.soft(Math.min(press.height, press.width)).toBeGreaterThanOrEqual(44);
+      expect.soft(faults).toEqual([]);
+    }
+  } finally {
+    await context.close();
   }
 });
