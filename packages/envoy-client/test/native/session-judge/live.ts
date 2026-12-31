@@ -1,4 +1,5 @@
 import type { SessionLiveCopy } from "@legion/contracts/envoy-native";
+import { isOnlyLive } from "./delivery";
 import { shownIn, UNNAMED, without } from "./dropped";
 import type { Facts, NumberedCopy } from "./facts";
 import type { Seen } from "./judge";
@@ -93,6 +94,7 @@ export function liveHeard(
             call: undefined,
             after: next.newest,
             behind: [],
+            ...(isOnlyLive(next, id) ? {} : { isPaged: true }),
           }),
   };
 }

@@ -21,6 +21,7 @@ const T = "notifications.dispatch.ACME.issue.ACME-1";
 const refusal = (code: string, rest: Partial<SessionCallRefusal> = {}) => ({
   refusal: { code, ...rest },
 });
+const UNFIT = { kind: "tell", notice: { kind: "call-unfit", call: "list" } } as const;
 const changes = (rig: Rig, id: string, kind: "follow" | "unfollow" = "follow") =>
   rig.event({ kind: "changes", changes: [{ id, topic: T, kind }] }).run();
 
@@ -115,12 +116,12 @@ function replaced(beatOf: Partial<ReturnType<typeof known>>) {
 }
 
 test.each(SIGN_INS)(
-  "rule 13, FO14: a late bad_request to a list that a sign-in for $why has replaced counts for nothing",
+  "rule 11, FO14: a late bad_request to a list that a sign-in for $why has replaced is told once, and holds up nothing",
   ({ beatOf }) => {
     const { rig, old, fresh, log_id } = replaced(beatOf);
     const before = rig.acts.length;
     answerTo(rig, old, refusal("bad_request"));
-    expect(rig.acts.slice(before)).toEqual([]);
+    expect(rig.acts.slice(before)).toEqual([UNFIT]);
     answerTo(rig, fresh, { result: { ...STORED, list: { ...list, log_id, list_seq: 5n } } });
     saveAll(rig);
     expect(rig.last("list").call).toBeGreaterThan(fresh.call);
@@ -129,7 +130,7 @@ test.each(SIGN_INS)(
 );
 
 for (const how of ["a heartbeat", "a live copy"] as const)
-  test(`rule 11: a bad_request to a sign-in that ${how} of another log has overtaken lets the new one go after its pause`, () => {
+  test(`rule 11: a bad_request to a sign-in that ${how} of another log has overtaken is told once, and the new one goes after its pause`, () => {
     const rig = idle().event({ kind: "rights" }).event({ kind: "up" }).run();
     const old = rig.last("list");
     expect(old.request.request).toMatchObject({ start: false, add: [] });
@@ -138,7 +139,7 @@ for (const how of ["a heartbeat", "a live copy"] as const)
     expect(rig.last("list").call).toBe(old.call);
     const before = rig.acts.length;
     answerTo(rig, old, refusal("bad_request"));
-    expect(rig.acts.slice(before)).toEqual([]);
+    expect(rig.acts.slice(before)).toEqual([UNFIT]);
     const sent = rig.calls("list").length;
     expect(rig.advance(4_999).calls("list")).toHaveLength(sent);
     expect(rig.advance(5_000).calls("list")).toHaveLength(sent + 1);
@@ -152,7 +153,7 @@ test("rule 11: a bad_request to a sign-in lets the one go that the no_list of a 
   expect(old.request.request).toMatchObject({ start: true });
   answerTo(rig, read, refusal("no_list"));
   answerTo(rig, old, refusal("bad_request"));
-  expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([]);
+  expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([UNFIT]);
   expect(rig.advance(5_000).last("list").call).toBeGreaterThan(old.call);
 });
 
@@ -313,7 +314,7 @@ test("rule 2: a live copy behind one that was put off is dropped, and a read bri
   ).toEqual([1, 2]);
 });
 
-test("rule 11: a late bad_request to a list whose sign-in still waits its turn counts for nothing", () => {
+test("rule 11: a late bad_request to a list whose sign-in still waits its turn ends no wait", () => {
   const rig = idle();
   saveAll(rig);
   const old = changes(rig, "c1").last("list");
@@ -403,13 +404,31 @@ test("rule 11: the refusal of a later message makes no older try of an earlier o
   });
 });
 
+test("rule 10: a list that was called malformed has brought no topic, so one that another program followed since is told", () => {
+  const rig = idle();
+  saveAll(rig);
+  changes(rig, "c1");
+  answerTo(rig, rig.last("list"), refusal("bad_request"));
+  changes(rig, "c2", "unfollow").advance(90_000).event({ kind: "beat" }).run();
+  expect(rig.last("list").request.request).toMatchObject({ add: [], remove: [T] });
+  const result = {
+    status: "changed",
+    context_id: "c",
+    list: { ...list, list_seq: 2n, topics: [T] },
+  };
+  answerTo(rig, rig.last("list"), { result });
+  expect(rig.state.follows.news.flatMap(({ news }) => news.takenOn)).toEqual([
+    { topic: T, reason: "changed_elsewhere" },
+  ]);
+});
+
 test("rule 11: a bad_request to a list for new rights lets the sign-in go that has become due since", () => {
   const rig = idle().event({ kind: "rights" }).event({ kind: "up" }).run();
   const old = rig.last("list");
   expect(old.request.request).toMatchObject({ start: false, add: [] });
   beat(rig, { ...known(), replaces_wanted: true });
   answerTo(rig, old, refusal("bad_request"));
-  expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([]);
+  expect(rig.acts.filter(({ kind }) => kind === "tell")).toEqual([UNFIT]);
   expect(rig.advance(5_000).last("list").call).toBeGreaterThan(old.call);
   expect(rig.last("list").request.request).toMatchObject({ start: true });
 });

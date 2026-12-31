@@ -35,6 +35,8 @@ export interface Hearing {
   /** @internal The read that has brought it, or the newest call when it came live. */
   readonly after: number;
   readonly behind: readonly string[];
+  /** @internal A page has brought it before this live copy. */
+  readonly isPaged?: true;
 }
 
 export interface NumberedCopy {
@@ -118,6 +120,8 @@ export interface Facts {
   /** @internal By kind of call and mailbox, how often in a row such a call has heard of another mailbox. */
   readonly elsewhere: ReadonlyMap<string, Elsewhere>;
   readonly bad: ReadonlyMap<string, number>;
+  /** @internal A list was called malformed in whose place a sign-in goes: the host may hear it, and nothing stops. */
+  readonly isListMalformed: boolean;
   /** @internal The refusals called malformed that may go once more, since a page has named another mailbox than the present one. */
   readonly freed: ReadonlySet<string>;
   /** @internal No connection stands, so nothing can go out. */

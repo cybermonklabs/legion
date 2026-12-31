@@ -376,10 +376,22 @@ const orders = [
       "a handled message gets a second number → time passes → the mailboxes are restored → receipt is answered → a copy is stored, and its live copy is lost → mail is answered → the host handles the oldest → receipt hears of the mailbox that it names",
   },
   {
+    name: "a gap waits out the pause after another mailbox also behind the receipt that a new connection has let go",
+    start: "a long wait beside a later try",
+    order:
+      "a handled message gets a second number → time passes → a gap is stored → receipt is answered by another copy of the service → a new connection takes the place of the old one → mail is answered from behind → receipt is refused as malformed",
+  },
+  {
     name: "a put-off message that comes from memory leaves the number where the page from the start has set it",
     start: "a put-off message behind a mailbox that came and went",
     order:
       "the host follows its topic once more → heartbeat is answered → heartbeat is answered by another copy of the service → mail is answered → mail is answered with a wait → a late live copy comes",
+  },
+  {
+    name: "a sign-in that is owed for two minutes is told as standing mail also while a save that failed waits to go again",
+    start: "a whole list beside an unsaved removal",
+    order:
+      "time passes → list is answered → the rights shrink → the old stay ends, and the session moves on its path → time passes → a connection stands → the host cannot save",
   },
 ];
 
