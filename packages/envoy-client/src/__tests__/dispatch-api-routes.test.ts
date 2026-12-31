@@ -6,7 +6,6 @@ import { DispatchClient } from "../dispatch-http";
 import { CALLS, type ClientMethod, clientMethodNames } from "./dispatch-client-calls";
 
 const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
-  deliveryReply: "the plugins' answer to a delivery they took (src/delivery.ts)",
   acceptMessageDelivery:
     "Oh My Pi's acceptance of a person's direct message as its user's turn (pi-shared's accept-user-turn.ts)",
   acceptCommentDelivery:
@@ -60,6 +59,7 @@ const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
   "POST /api/v1/asks/{id}/answer": "PUT /api/v2/asks/{id}/state",
   "PUT /api/v1/asks/{id}/followers/{session}": "PUT /api/v2/asks/{id}/followers/{session}",
   "DELETE /api/v1/asks/{id}/followers/{session}": "DELETE /api/v2/asks/{id}/followers/{session}",
+  "POST /api/v1/comments/{id}/direct-replies": "POST /api/v2/comments/{id}/direct-replies",
 };
 
 // If this test fails because it is brittle, delete it.
