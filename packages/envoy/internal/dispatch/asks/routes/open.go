@@ -132,7 +132,9 @@ func (h *Routes) newAsk(r *http.Request, owner Owner, input AskInput) (asking.Ne
 	if err != nil {
 		return asking.NewAsk{}, model.Actor{}, err
 	}
-	h.Kit.ChargeWriter(r, session, input.Actor)
+	if err := h.Kit.ChargeWriter(r, session, input.Actor); err != nil {
+		return asking.NewAsk{}, model.Actor{}, err
+	}
 	ask, err := NewAskOf(input, true)
 	if err != nil {
 		return asking.NewAsk{}, model.Actor{}, err

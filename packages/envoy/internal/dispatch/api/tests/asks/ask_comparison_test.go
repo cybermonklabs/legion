@@ -395,6 +395,17 @@ func TestAskComparisonIsReadByItsOwnSessionAlone(t *testing.T) {
 		http.StatusNotFound, "ASK_COMPARISON_NOT_FOUND")
 }
 
+func TestAskComparisonStartRecordsTheUseOfItsSession(t *testing.T) {
+	t.Parallel()
+	w := newComparisonWorld(t, modeltest.Reply{Text: settlesNone})
+	started := apitest.AgentRequest(t, w.handler, http.MethodPost, "/api/v2/issues/"+w.next+"/ask-comparisons",
+		w.body(map[string]any{"id": uuid.NewString()}), w.tokenInDemo("alice"))
+	if started.Code != http.StatusCreated {
+		t.Fatalf("start through a person's token: %d %s", started.Code, started.Body.String())
+	}
+	testserver.WantSessionUse(t, w.database, askingSession, "", "", "alice", "DEMO")
+}
+
 func TestAskComparisonStartRefusesWhatTheCreateRefuses(t *testing.T) {
 	t.Parallel()
 	w := newComparisonWorld(t, modeltest.Reply{Text: settlesNone})
