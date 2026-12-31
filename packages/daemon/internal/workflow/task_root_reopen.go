@@ -30,10 +30,17 @@ func (e *Engine) TaskRootStatusWaitsForHistory(issue record.Issue, fact intake.D
 	read := fact.TaskRootHistory
 	admissionOrStop := fact.Status == "todo" || dispatch.Parked(fact.Status) || fact.Status == "triage" ||
 		fact.Status != record.DoneStatus && !fact.HandedOver
-	// A complete history read also covers the remaining events if delivery advanced the
-	// record within that interval while the listing was held.
-	return admissionOrStop && issue.TaskRootNeedsHistory(fact.Seq) &&
-		(read == nil || read.After > issue.LastDispatchSeq || read.Through != fact.Seq)
+	if !admissionOrStop || !issue.TaskRootNeedsHistory(fact.Seq) {
+		return false
+	}
+	if read == nil || read.Through != fact.Seq || read.After > issue.LastDispatchSeq {
+		return true
+	}
+	// A held detail can still use a wider negative read after delivery records its status.
+	// A verifying root's readmission must instead prove the move from its exact cursor.
+	return read.After != issue.LastDispatchSeq &&
+		(issue.Phase == phase.Verifying || fact.Status != issue.DispatchStatus || fact.HandedOver != issue.HandedOver ||
+			fact.Parent != intake.ParentKey(issue.Parent))
 }
 
 type Request struct {
