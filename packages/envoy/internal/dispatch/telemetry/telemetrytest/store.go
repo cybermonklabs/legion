@@ -462,10 +462,12 @@ func (s *Store) Migrate(t testing.TB) []int {
 
 func (s *Store) MigrateSchema(t testing.TB) []int {
 	t.Helper()
+	t.Logf("probe-time: before migrate %s", time.Now().UTC().Format(time.RFC3339Nano))
 	applied, err := telemetry.Migrate(t.Context(), s.Client(Schema), telemetry.Unlocked)
 	if err != nil {
 		t.Fatalf("apply the event store's migrations: %v", err)
 	}
+	t.Logf("probe-time: after migrate %s", time.Now().UTC().Format(time.RFC3339Nano))
 	t.Logf("applied %d migrations to the store on %s", len(applied), strings.Join(s.Servers(), ", "))
 	return applied
 }

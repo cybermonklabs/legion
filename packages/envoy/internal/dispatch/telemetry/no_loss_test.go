@@ -69,7 +69,9 @@ func twoReplicaStore(t *testing.T) *telemetrytest.Store {
 	t.Helper()
 	options := telemetrytest.EnvOptions()
 	options.Replicas = 2
+	t.Logf("probe-time: begin %s", time.Now().UTC().Format(time.RFC3339Nano))
 	store := telemetrytest.Start(t, options)
+	t.Logf("probe-time: started %s", time.Now().UTC().Format(time.RFC3339Nano))
 	store.Migrate(t)
 	if !reaches(store, telemetrytest.TypedTables["legion_state_events"].Lane) {
 		t.Fatalf("the listener's stream does not capture %s, so no message of the run reaches events.legion_state_events", noLossSubject)
@@ -77,6 +79,7 @@ func twoReplicaStore(t *testing.T) *telemetrytest.Store {
 	if servers := store.Servers(); len(servers) != 2 {
 		t.Fatalf("the store runs the servers %v, want two replicas", servers)
 	}
+	t.Logf("probe-time: setup done %s", time.Now().UTC().Format(time.RFC3339Nano))
 	return store
 }
 
