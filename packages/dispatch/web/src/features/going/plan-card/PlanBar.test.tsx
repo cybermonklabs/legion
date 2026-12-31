@@ -76,7 +76,7 @@ test("change words put the Do row first, hits arriving keep it chosen, and Enter
     expect(screen.queryByRole("listbox")).toBeNull();
     expect(runView().textContent).toContain(ASKED);
     expect(runView().textContent).toContain("Working…");
-    expect(box().placeholder).toBe("Follow up, or say what to change…");
+    expect(box().placeholder).toBe("Ask a follow-up…");
     expect(screen.getByTestId("plan-run").compareDocumentPosition(box())).toBe(
       Node.DOCUMENT_POSITION_FOLLOWING
     );
@@ -1342,8 +1342,8 @@ test("under a finished answer that asks nothing the box asks for a follow-up, an
   try {
     await startRun(bar, "close this");
     await ended("run-1", "Two are open: DEMO-15 and DEMO-16.");
-    expect(box().placeholder).toBe("Follow up, or say what to change…");
-    expect(screen.getByRole("combobox", { name: "Say what to change" })).toBe(box());
+    expect(box().placeholder).toBe("Ask a follow-up…");
+    expect(screen.getByRole("combobox", { name: "Ask a follow-up" })).toBe(box());
   } finally {
     bar.restore();
   }
@@ -1355,10 +1355,36 @@ test("under a finished answer that asks nothing the box asks for a follow-up, an
     });
     asking.runs.set("run-1", { ...runOf(asking, "run-1"), state: "done" });
     await give(asking, "run-1", "end", { offers: [], state: "done" });
-    expect(box().placeholder).toBe("Answer, or say what to change…");
-    expect(screen.getByRole("combobox", { name: "Answer, or say what to change" })).toBe(box());
+    expect(box().placeholder).toBe("Answer…");
+    expect(screen.getByRole("combobox", { name: "Answer" })).toBe(box());
   } finally {
     asking.restore();
+  }
+});
+
+test("an answer that only quotes a question asks for a follow-up, not an answer", async () => {
+  const bar = openBar();
+  try {
+    await startRun(bar, "close this");
+    await give(bar, "run-1", "reply", {
+      text: "DEMO-7 waits on one ask.\n\nThe ask “Saved per person?” is still open, and ben@example.com holds it.",
+    });
+    bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
+    await give(bar, "run-1", "end", { offers: [], state: "done" });
+    expect(box().placeholder).toBe("Ask a follow-up…");
+  } finally {
+    bar.restore();
+  }
+});
+
+test("while a plan waits the box says what it takes: the change to make", async () => {
+  const bar = openBar();
+  try {
+    await planSeen(bar);
+    expect(box().placeholder).toBe("Say what to change…");
+    expect(screen.getByRole("combobox", { name: "Say what to change" })).toBe(box());
+  } finally {
+    bar.restore();
   }
 });
 
@@ -1369,7 +1395,7 @@ test("a question from the bar is said beside the drawn mark, and the box asks fo
     await give(bar, "run-1", "reply", { text: "Which issue do you mean?" });
     bar.runs.set("run-1", { ...runOf(bar, "run-1"), state: "done" });
     await give(bar, "run-1", "end", { offers: [], state: "done" });
-    expect(box().placeholder).toBe("Answer, or say what to change…");
+    expect(box().placeholder).toBe("Answer…");
     const said = within(runView()).getByText("Which issue do you mean?", {
       selector: "p:not([role])",
     });

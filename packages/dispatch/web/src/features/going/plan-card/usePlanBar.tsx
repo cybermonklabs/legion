@@ -96,13 +96,15 @@ export interface StepRow extends OfferRow {
   readonly words: string;
 }
 
-const SAY_WHAT_TO_CHANGE = "Follow up, or say what to change…";
+const BOX_WORDS = {
+  answer: "Answer",
+  change: "Say what to change",
+  follow: "Ask a follow-up",
+} as const;
 
 const PLAN_GONE = "The plan you were reading is gone: Continue asks for it again.";
 
-const ANSWER_OR_SAY = "Answer, or say what to change…";
-
-const ASKS_BACK = /\?[*_)"”’`]*(?:\s|$)/u;
+const ASKS_BACK = /\?[*_)]*(?:\s|$)/u;
 
 function asksBack(reply: string): boolean {
   const last =
@@ -1617,6 +1619,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     writing: local.writing,
   };
   const asks = shownPhase === "question" && asksBack(model.status);
+  const boxSays: keyof typeof BOX_WORDS = asks
+    ? "answer"
+    : shownPhase === "review"
+      ? "change"
+      : "follow";
   const earlier = above.map((one, at) => (
     <EarlierTurn
       id={one}
@@ -1645,9 +1652,9 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     },
     box: {
       hint,
-      label: asks ? "Answer, or say what to change" : "Say what to change",
+      label: BOX_WORDS[boxSays],
       onChange: setDraft,
-      placeholder: asks ? ANSWER_OR_SAY : SAY_WHAT_TO_CHANGE,
+      placeholder: `${BOX_WORDS[boxSays]}…`,
       value: draft,
     },
     foot: undefined,

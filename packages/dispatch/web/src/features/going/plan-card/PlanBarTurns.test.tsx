@@ -862,7 +862,7 @@ test("a question from Dispatch stays one press away after the bar closes", async
     await openKept(bar);
     await give(bar, "run-1", "reply", { text: QUESTION });
     expect(runView().textContent).toContain(QUESTION);
-    expect(screen.getByRole("combobox", { name: "Answer, or say what to change" })).toBe(box());
+    expect(screen.getByRole("combobox", { name: "Answer" })).toBe(box());
   } finally {
     bar.restore();
   }
