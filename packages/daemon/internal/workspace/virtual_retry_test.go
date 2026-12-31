@@ -183,7 +183,7 @@ func TestAVirtualRetryStartsNoBranchDeletedBeforeRegistration(t *testing.T) {
 				readableVirtual(t, working)
 			}
 			parent := strings.TrimSpace(runSetup(t, working.Dir, "jj", "log", "-r", "@-", "--no-graph", "-T", "commit_id"))
-			_, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
+			_, _, work, err := readWorkOf(readsIn(working.Dir), "jj", working.Dir, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -241,7 +241,7 @@ func TestProvisionRetryAfterOriginDeletesAnUnregisteredBranch(t *testing.T) {
 			if err != nil || rows.local.present || rows.local.conflict || rows.origin.present || rows.origin.conflict {
 				t.Errorf("retry bookmark = %+v, %v; want the deleted branch absent", rows, err)
 			}
-			_, _, work, err := ReadWork(readsIn(working.Dir), "jj", working.Dir, t.TempDir(), nil)
+			_, _, work, err := readWorkOf(readsIn(working.Dir), "jj", working.Dir, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -298,7 +298,7 @@ func TestReleaseReadsPreserveLocalWorkAfterProvenancePruning(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			_, changed, work, err := ReadWork(readsIn(ws.Dir), "jj", ws.Dir, t.TempDir(), nil)
+			_, changed, work, err := readWorkOf(readsIn(ws.Dir), "jj", ws.Dir, t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
