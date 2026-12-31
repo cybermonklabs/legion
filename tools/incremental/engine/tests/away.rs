@@ -16,7 +16,7 @@ use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 use incremental::away::{self, Expect, Found, Look, Note, Other, Outcome};
-use incremental::world;
+use incremental::world::{self, World};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Call {
@@ -368,6 +368,31 @@ fn what_still_has_the_stamps_under_which_it_was_read_goes_unread() {
         fs::remove_file(&at).expect("the next one");
     }
     scratch.holds_only(&[]);
+}
+
+/// A file that was written right before the look can be written once more and keep its stamp, since the clock of the file system goes
+/// by ticks. So a look is given only where the next write has another stamp.
+#[test]
+fn a_look_right_after_a_write_is_none_by_which_a_file_goes_unread() {
+    let _turn = turn();
+    let scratch = Scratch::new();
+    let world = World::new(scratch.root.join("project"));
+    dir_as_left(&scratch.at("d"));
+    for (name, written) in [("p", "p"), ("d", "d/a")] {
+        let (at, written) = (scratch.at(name), scratch.at(written));
+        for turn in 0..300 {
+            fs::write(&written, "OLD").expect("ours");
+            let stands = world.stands(&at);
+            fs::write(&written, "HIS").expect("his");
+            if let Some(look) = stands.look {
+                let now = Look::at(&at).expect("a look");
+                assert_ne!(now, Some(look), "LOST FILE: {name} would go unread by this look, in turn {turn}");
+            }
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(world.stands(&at), by_both(&at), "{name}, later");
+    }
+    assert_eq!(world.stands(&scratch.at("nothing")), Expect::default());
 }
 
 /// Another stamp says only that it has to be read.

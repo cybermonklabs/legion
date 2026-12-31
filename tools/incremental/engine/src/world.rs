@@ -6,6 +6,7 @@
 
 use crate::accept;
 use crate::apart::apart;
+use crate::away::{self, Expect};
 use crate::facts::{Map, Mix, Set};
 use crate::foreseen::{Answered, Entry, Foreseen, Reach, START, StartPut, kind_in_list, listed_with};
 use crate::hidden::{self, Hidden, Key};
@@ -852,6 +853,14 @@ impl Stamp {
     pub(crate) fn may_hold(&self, now: &Self, links: u64) -> bool {
         self == now || (links > 1 && now.mode & 0o222 == 0 && Self { changed: now.changed, ..*self } == *now)
     }
+}
+
+/// Whether each file that this look found has a content that was read under its stamp.
+fn all_known(seen: &HashMap<PathBuf, Known>, at: &Path, look: &away::Look) -> bool {
+    let is_file = look.stamp.mode & libc::S_IFMT == libc::S_IFREG;
+    let is_known = |known: &Known| known.content.is_some() && known.stamp == look.stamp;
+    (!is_file || seen.get(at).is_some_and(is_known))
+        && look.below.iter().all(|(name, look)| all_known(seen, &at.join(name), look))
 }
 
 /// A moment from which on something is watched.
@@ -2691,6 +2700,30 @@ impl World {
             Err(unread) if is_gone(&unread.error) => Ok(false),
             Err(unread) => Err(unread),
         }
+    }
+
+    /// What is at this path now, for whoever moves it away later and has to know then whether it is still that: the thing itself,
+    /// and of a link not what it leads to. No file is read of which this process, or one before it, read the content under the
+    /// stamp that it has. [`Expect::look`] is there where each file has such a stamp: a file that changed right before this look
+    /// has none, as a write right after the look could leave it the same one. Where nothing is there, or it can't be read,
+    /// nothing is expected.
+    pub fn stands(&self, at: &Path) -> Expect {
+        // The look comes before the content: what changes between the two is under another stamp then.
+        let Ok(Some(look)) = away::Look::at(at) else { return Expect::default() };
+        let content = match &look.target {
+            Some(to) => Some(link_content(to.as_os_str().as_bytes())),
+            None => {
+                let looked = SystemTime::now();
+                let content = |object: Object, there: &Metadata| {
+                    let is_elsewhere = Some(there.dev()) != self.device();
+                    let is_made_up = is_elsewhere && at.canonicalize().is_ok_and(|real| is_made_up(&real));
+                    self.member(object, there, looked, is_made_up)
+                };
+                content_where(at, &mut { content }).ok()
+            }
+        };
+        let is_known = content.is_some() && all_known(&self.seen.borrow().files, at, &look);
+        Expect { look: is_known.then_some(look), content }
     }
 
     /// Whether a symbolic link is where this output has to be that is no checkout of the host ([`World::leads_into_checkout`]).

@@ -3449,6 +3449,19 @@ pub fn output(kept: &Kept) -> Answer {
     }
 }
 
+/// Says where something lies that was at this path of a project as the engine put another thing there or took it away, and that
+/// was not as the engine had found it.
+pub fn tell_beside(root: &Path, at: &Path, beside: &Path) {
+    let shown = |path: &Path| path.strip_prefix(root).unwrap_or(path).display().to_string();
+    let whole = if beside.is_dir() && !beside.is_symlink() { ", with all that is in it" } else { "" };
+    crate::aside::tell(&format!(
+        "{}: somebody saved something here as the engine replaced this or took it away, or it can't be removed. What was here is {} now{whole}; \
+         delete it if you don't need it",
+        shown(at),
+        shown(beside)
+    ));
+}
+
 /// The stamp of this and of all that is below it.
 fn stamps(at: PathBuf, all: &mut Vec<(PathBuf, world::Stamp)>) -> io::Result<()> {
     let there = fs::symlink_metadata(&at)?;
