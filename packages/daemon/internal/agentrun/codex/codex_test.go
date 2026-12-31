@@ -44,6 +44,19 @@ func prepare(t *testing.T) (*codex.Codex, codex.Settings) {
 	return program, settings
 }
 
+func TestTheTextOfTheRoleIsReadThroughNoSymlink(t *testing.T) {
+	t.Parallel()
+	_, settings := prepare(t)
+	text := settings.RoleText
+	settings.RoleText += ".link"
+	if err := os.Symlink(text, settings.RoleText); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := codex.Prepare(settings); err == nil || !strings.Contains(err.Error(), settings.RoleText+" is a symlink") {
+		t.Errorf("Prepare with a symlink at the text of the role = %v, want a refusal that names it", err)
+	}
+}
+
 func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	t.Parallel()
 	program, settings := prepare(t)
