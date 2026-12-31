@@ -63,15 +63,27 @@ func (r *ciRig) awaitStreamFirst(first uint64) {
 	})
 }
 
-func (r *ciRig) gapCounter() int {
+// counterTotal sums the unlabelled samples of the counter name the rig's registry exports.
+func (r *ciRig) counterTotal(name string) int {
 	total := 0
-	for _, line := range strings.Split(r.metric("envoy_dispatch_ci_intake_gap_messages_total"), "\n") {
-		if fields := strings.Fields(line); len(fields) == 2 && fields[0] == "envoy_dispatch_ci_intake_gap_messages_total" {
+	for _, line := range strings.Split(r.metric(name), "\n") {
+		if fields := strings.Fields(line); len(fields) == 2 && fields[0] == name {
 			value, _ := strconv.Atoi(fields[1])
 			total += value
 		}
 	}
 	return total
+}
+
+// gapCounter is the possible-loss counter: the copies the intake's counted gap rows named first.
+func (r *ciRig) gapCounter() int {
+	return r.counterTotal("envoy_dispatch_ci_intake_gap_copies_total")
+}
+
+// gapUnknownCounter is the unknown-extent counter: one event for each counted gap row that names no
+// copy extent, as an age alarm, a replaced durable or a re-created stream.
+func (r *ciRig) gapUnknownCounter() int {
+	return r.counterTotal("envoy_dispatch_ci_intake_gap_unknown_extent_total")
 }
 
 func TestTheFirstBindRecordsNoGap(t *testing.T) {
@@ -210,8 +222,9 @@ func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 		testwait.Span(t, 3*time.Second, "messages to expire")
 		release()
 		r.awaitGaps(1)
-		if r.gapCounter() != 1 || len(r.logged(ciGapsLost)) != 1 {
-			t.Errorf("gap count %d, log count %d; want one each", r.gapCounter(), len(r.logged(ciGapsLost)))
+		if r.gapCounter() != 0 || r.gapUnknownCounter() != 1 || len(r.logged(ciGapsLost)) != 1 {
+			t.Errorf("the expiry counted %d copies and %d unknown-extent events, with %d ERROR lines; want 0, 1 and 1: an age alarm names no copy",
+				r.gapCounter(), r.gapUnknownCounter(), len(r.logged(ciGapsLost)))
 		}
 	})
 	t.Run("stream recreated", func(t *testing.T) {
@@ -229,8 +242,9 @@ func TestAGapIsRecordedWhileTheIntakeRuns(t *testing.T) {
 		r.makeDurable()
 		r.start()
 		gap := r.awaitGaps(1)[0]
-		if gap.epoch != oldEpoch || gap.firstSeq != last+1 || r.gapCounter() != 1 {
-			t.Errorf("recreation gap %+v, count %d; want epoch %d at %d, count 1", gap, r.gapCounter(), oldEpoch, last+1)
+		if gap.epoch != oldEpoch || gap.firstSeq != last+1 || r.gapCounter() != 0 || r.gapUnknownCounter() != 1 {
+			t.Errorf("recreation gap %+v, counted %d copies and %d unknown-extent events; want epoch %d at %d, 0 copies and 1 event",
+				gap, r.gapCounter(), r.gapUnknownCounter(), oldEpoch, last+1)
 		}
 		next := r.publishDelivery(ciTestKind, "new", `{}`)
 		r.awaitAckFloor(next)
@@ -429,9 +443,9 @@ func oldDurableFirstBind(t *testing.T) {
 	r.awaitBound()
 	watched := r.watches.Load()
 	testwait.Until(t, "five checks after the bind", func() (int64, bool) { return r.watches.Load(), r.watches.Load() >= watched+5 })
-	if gaps := r.gapRows(); len(gaps) != 0 || r.gapCounter() != 0 || len(r.logged(ciGapsLost)) != 0 {
-		t.Errorf("the first bind of the old durable wrote gaps %+v, counted %d, with %d ERROR lines; want none", gaps,
-			r.gapCounter(), len(r.logged(ciGapsLost)))
+	if gaps := r.gapRows(); len(gaps) != 0 || r.gapCounter() != 0 || r.gapUnknownCounter() != 0 || len(r.logged(ciGapsLost)) != 0 {
+		t.Errorf("the first bind of the old durable wrote gaps %+v, counted %d copies and %d unknown-extent events, with %d ERROR lines; want none",
+			gaps, r.gapCounter(), r.gapUnknownCounter(), len(r.logged(ciGapsLost)))
 	}
 	if position, _ := r.position(); position.lastApplied != 5 || position.fetched < 5 {
 		t.Errorf("the first bind stored %+v, want the stream's first sequence less one, 5", position)

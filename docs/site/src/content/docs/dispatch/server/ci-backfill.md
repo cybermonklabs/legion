@@ -17,6 +17,10 @@ Run it:
 - again in full after a recorded lane gap that no covered loss range holds ([CI repair](/legion/dispatch/server/ci-repair/), "What a covered range proves"), before any `--statuses-only` run;
   a status held as `status_before_lane_gap` can be the only sign that the gap lost a check run of its head, and a statuses-only read clears that hold without reading the head's check runs, suites or workflow runs, so a later full run finds the head whole and skips it.
   A covered gap leaves no status marked `status_before_lane_gap`, and needs no run.
+  A gap of unknown extent never clears, so its end stays the lane gap's cutoff for every head: a re-created copy stream, a replaced `dispatch-ci` that does not deliver from the stream's first copy, and an age finding that no durable proof locates.
+  An operator purge's gap of a stream epoch the repair no longer scans holds the same way, since no loss range of that epoch is made any more.
+  A full run of a head stores the head's statuses after that cutoff, so that head reads whole again while the cutoff stays for every other head;
+  the head's window evidence reads current again only once the copy position is on the current stream epoch and no uncovered receipt of the head remains.
 
 With `--statuses-only`, a run reads only the status list of each open pull request's current head whose record holds a row and is not whole.
 A status it reads also settles a receipt of that context whose copy sequence its copy boundary reaches, in the same copy stream incarnation, so a context the repair left at `ci_copy_not_applied` reads the status it read.

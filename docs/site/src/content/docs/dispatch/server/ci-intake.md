@@ -28,7 +28,7 @@ a batch that changes nothing a reader serves marks nothing.
 These events need every open head read again with no fact of a head, and each marks every issue that holds an open pull request owed (`cievents.MarkOpenHeadsOwed`), all but the last in the write's own transaction:
 a lane control that applies, since an activation or a suspension decides whether any head reads whole;
 `ci-lane serve` and `ci-lane legacy` where they change the mode, since they decide which record the readers use;
-a gap row the intake's watch inserts or extends, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`;
+a gap row the intake's watch inserts, or one `envoy-dispatch ci-purge` writes, since a status from before the latest gap's end reads `status_before_lane_gap`;
 a loss range of the [CI repair](/legion/dispatch/server/ci-repair/) whose receipt coverage becomes proved, or that becomes unknown after it was, since a gap that a covered range holds marks no status;
 and each bind of `dispatch-ci`, which covers a record write a build before made with no mark.
 The intake applies messages while that marking runs, and the marking runs again until it commits, the intake stops or the hold ends.
@@ -82,14 +82,32 @@ A changed creation time of `dispatch-ci` records a gap because copies could have
 
 The intake checks for gaps at each bind and after each fetch.
 It compares the stored age of the oldest uncommitted CI message against the stream's maximum age, then advances that stored time to the oldest message still pending, or the server's time when the consumer is quiet.
-A gap is a row of `ci_event_gaps`.
 A check of `ENVOY_NOTIFICATIONS` that reads such an old answer moves no position, records no gap and marks no head, and the intake goes on.
 On the two dedicated streams an old answer still reads as a re-created stream and writes a row, because Dispatch's NATS user may not read their messages by number to tell the two apart.
+A gap is a row of `ci_event_gaps`, one row for each observation:
+a writer inserts a row and never changes the evidence of a stored row, and each decision is a read over the rows.
+A row keeps the reason it was recorded for (`reason`: `metadata_prefix`, `consumer_recreated`, `consumer_recreated_unguarded`, `stream_recreated`, `oldest_uncommitted` or `operator_purge`), and a row written before this release has none.
+A lost prefix, the copies between the applied position and the stream's first sequence, is a row of those copies, also when the check finds `dispatch-ci` replaced.
+A replaced `dispatch-ci` that delivers from the stream's first copy delivers every copy stored after it was created, so its row names the copies after the fetched position up to the stream's last sequence as the check read it (`consumer_recreated`), and that span holds the lane until covered loss ranges hold it.
+A replacement with no copy in that span names an empty span, which holds nothing.
+A replacement that does not deliver from the stream's first copy names only the first copy after the fetched position (`consumer_recreated_unguarded`), and its extent is unknown.
+A check writes no row for an observation that a stored row of the same kind and extent records with bounds at least as tight, and none for an age finding of a stored episode: the same oldest-pending time and the same first unacknowledged copy.
+Every writer of a row, the intake's watch and `envoy-dispatch ci-purge`, takes the CI lane's lock first (`cievents.LockCILane`), and the intake counts after it, so no two counts name the same copy.
 The intake closes a row it wrote for a lost prefix only at a quiet check that finds that the applied position has passed that prefix, or that the stream was re-created.
-`envoy_dispatch_ci_intake_gap_messages_total` adds 1 for each row, at the first check after the row is written, whoever wrote it:
-the intake, `envoy-dispatch ci-purge`, or an operator.
-A changed consumer creation time or a re-created stream that extends an open row adds 1 again; an oldest-uncommitted finding that extends one adds nothing.
-Each count logs one ERROR line naming its reason.
+Each lane counts and closes only the rows of its own stream epochs.
+The first check of the copy stream also counts the uncounted rows of an operator purge of any stream epoch, so a purge run before the intake stored its position is counted once.
+`envoy_dispatch_ci_intake_gap_copies_total` counts copies of possible loss:
+at the first check after rows are written, whoever wrote them (the intake, `envoy-dispatch ci-purge`, or an operator), it adds the copies a row names that no row of the same stream epoch counted before named.
+It counts possible loss, not proved loss: a row of a lost prefix says the copies left the stream before Dispatch committed them, not that no consumer applied them.
+`envoy_dispatch_ci_intake_gap_unknown_extent_total` adds 1 for each counted row whose copies are unknown: an age finding, a replaced consumer, an empty replacement span, and a re-created stream.
+The two replace `envoy_dispatch_ci_intake_gap_messages_total`, which counted rows; a dashboard or monitor that read it reads the two instead.
+Each counted row that adds a copy or has an unknown extent logs one ERROR line, `dispatch ci intake: messages left the stream before Dispatch read them`, with `durable`, `stream_epoch`, `reason`, `first_seq`, `last_seq`, `copies` (the copies the row added), `unknown_extent`, `proved` (whether a durable proof of the copy durable names its copies), `gap_from` and `gap_to`.
+Its `reason` keeps the values of the release before: `retention_prefix` for a lost prefix, `consumer_recreated` for either kind of replacement, `stream_recreated`, `oldest_uncommitted`, and `recorded_outside_the_intake` for a row another writer wrote, as an operator purge's.
+A row whose copies a counted row named before logs no line.
+The copy position records the stream epoch and the time of the last publish time an apply wrote (`last_applied_published_epoch`, `last_applied_published_bound`).
+The stored publish time bounds the copies after the position only while both still match the position:
+a bind, a re-created stream, a write by a Dispatch of an earlier release, and every position stored before this release leave the bound unknown until the next apply.
+A row observed while the bound is unknown keeps its extent and stores the stream's creation time as its `gap_from`, and its loss range starts unknown (`publish_bound_unknown`) until an observation of the same extent gives a sound bound ([CI repair](/legion/dispatch/server/ci-repair/)).
 The `envoy_dispatch_ci_intake_lag_messages` and `envoy_dispatch_ci_intake_oldest_pending_seconds` metrics show the pending count and oldest uncommitted age;
 `envoy_dispatch_ci_intake_bound` is 1 on the process that holds the intake and is bound to `dispatch-ci`.
 A process that loses the hold sets all three to 0, so the largest value across Dispatch's processes is the holder's.
@@ -118,10 +136,16 @@ The one other documented purge, `legacy-subjects-purge.sh` (`packages/envoy/scri
 The command connects as the deployment's operator:
 it presents the operator's platform identity token from that file to the hub's auth service, which answers with the operator's grant for the hold's phase.
 Only the held phase allows the stream's stored-message get and its purge; outside a hold the command fails before it writes a gap or purges.
-Where a copy below the cutoff sits above `dispatch-ci`'s acknowledgement floor, the command records one closed gap row, from the first such copy to the last sequence it purges, with the server's time, before it sends the purge request;
+Before it inspects, the command takes the CI lane as its writer and records its writer generation ([CI lane](/legion/dispatch/server/ci-lane/), "Writers of the copy lane"); it exits 1 and inspects nothing while a writer of a later release holds the lane.
+Where a copy below the cutoff sits above `dispatch-ci`'s acknowledgement floor, the command records one closed gap row (`operator_purge`), from the first such copy to the last sequence it purges, with the server's time, before it sends the purge request;
 the span can include messages acknowledged out of order.
+It records the row under the CI lane's lock, and first checks the live copy stream and `dispatch-ci` against its inspection.
+Where either changed, it writes nothing, prints `ci-purge: the copy stream or its consumer changed since inspection; run ci-purge again to inspect and retry`, exits 1 and purges nothing.
+To retry, run the command again, which inspects again: after a re-created stream, `--seq <n>` names other copies, so confirm the cutoff before you run it.
+It does not read Dispatch's stored copy position for this check, since a position that lags the broker is no proof of the broker's identity.
+Where a stored row of the same extent already records the gap with bounds as tight, the command writes no row and prints `ci-purge: the gap <a>..<b> is already recorded`.
 Where the floor already reaches the cutoff, no copy it purges can be unread, unless the stream lost messages and its sequences went back, and it purges without a gap row.
-Do not replace the stream or change `dispatch-ci` while the command runs: its recheck and purge are not atomic.
+Do not replace the stream or change `dispatch-ci` while the command runs: its final check and the purge are not atomic, so a change after the row commits leaves the row, which claims a possible loss, and purges nothing.
 The ordinary Dispatch NATS user cannot purge the stream or delete `dispatch-ci`.
 
 A window in which the listener's CI copies are off (the listener setting `ENVOY_GITHUB_CI_COPIES` unset, or its pin moved back) is no gap of the stream:

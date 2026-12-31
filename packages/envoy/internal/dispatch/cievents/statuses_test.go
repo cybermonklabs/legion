@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 type snapshotProbe struct {
@@ -385,9 +386,16 @@ func mergeGroupRun(t *testing.T, pool *store.Pool, run, suite int64, sha string,
 // head clears nothing for it (red team round 4, R4-2). Mutants: the gap rule removed (fails); the
 // rule kept to open pull requests' current heads (the merge-group head's context is not touched;
 // fails); the greatest gap_to read as the last row's (fails at the second gap row).
+// The database carries the CI lane's retained history (seedHoldCostHistory, design 14165 r8, 4.10),
+// every row released, so the rule reads it whole on each read and the marks above stay the same.
+// Mutants: an anchored alarm, a guarded replacement or a measured row that the covered work of its
+// epoch no longer releases (the history holds the lane past every status here; requireNoLaneHold
+// fails).
 func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 	t.Parallel()
 	pool, _ := testPool(t)
+	seedHoldCostHistory(t, pool, at(100))
+	requireNoLaneHold(t, pool, "over the retained history alone")
 	var seq sequence
 	heads := map[string]string{
 		"open current": strings.Repeat("1", 40), "merge group": strings.Repeat("2", 40), "former": strings.Repeat("3", 40),
@@ -458,9 +466,17 @@ func TestAStatusOlderThanARecordedGapIsAnIncompleteRead(t *testing.T) {
 // (fails); no margin after the activation (the copy 4 minutes after it clears the gap; fails); a gap
 // row with no recorded extent, or of unknown extent, read as covered (fails); a receipt's context
 // matched with case (CI/Y's receipt leaves ci/y's success served; fails).
+// The database carries the CI lane's retained history (seedHoldCostHistory, design 14165 r8, 4.10),
+// in stream epochs of its own and every row released, so each step above reads the same marks and
+// the same stamp beside it, and the steps that remove loss ranges or change a gap's extent touch
+// only the test's own epoch. Mutants: an anchored alarm, a guarded replacement or a measured row
+// that the covered work of its epoch no longer releases (the history holds the lane past every
+// status here; requireNoLaneHold fails).
 func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) {
 	t.Parallel()
 	pool, ctx := testPool(t)
+	history := seedHoldCostHistory(t, pool, at(100))
+	requireNoLaneHold(t, pool, "over the retained history alone")
 	var seq sequence
 	sha := strings.Repeat("7", 40)
 	insertPullRequest(t, pool, 1, sha, "open")
@@ -508,8 +524,8 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 	if !marked("ci/y") || stamped() == nil {
 		t.Errorf("a gap row that records no extent, as a build before this one writes it, no longer marks ci/y under a covered range")
 	}
-	exec(`delete from ci_loss_recovery`)
-	exec(`update ci_event_gaps set unmeasured = false`)
+	exec(`delete from ci_loss_recovery where stream_epoch <> all($1)`, history)
+	exec(`update ci_event_gaps set unmeasured = false where stream_epoch = $1`, testEpoch)
 	for _, row := range []struct {
 		name string
 		r    lossRange
@@ -530,7 +546,7 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 		if got := stamped(); got == nil || !got.Equal(observed) {
 			t.Errorf("with %s, the window evidence stamp's gap end is %v, want %v", row.name, got, observed)
 		}
-		exec(`delete from ci_loss_recovery`)
+		exec(`delete from ci_loss_recovery where stream_epoch <> all($1)`, history)
 	}
 	for _, phase := range []string{"ready", "finished"} {
 		insertRange(lossRange{testEpoch, 4, 8, phase, &later, receiptEpoch})
@@ -540,15 +556,15 @@ func TestALaneGapThatACoveredLossRangeHoldsLeavesItsStatusesWhole(t *testing.T) 
 		if got := stamped(); got != nil {
 			t.Errorf("a %s covered range holds the only gap, but the window evidence stamp's gap end is %v", phase, got)
 		}
-		exec(`delete from ci_loss_recovery`)
+		exec(`delete from ci_loss_recovery where stream_epoch <> all($1)`, history)
 	}
 	insertRange(lossRange{testEpoch, 5, 7, "ready", &later, receiptEpoch})
-	exec(`update ci_event_gaps set unmeasured = true`)
+	exec(`update ci_event_gaps set unmeasured = true where stream_epoch = $1`, testEpoch)
 	if !marked("ci/y") || stamped() == nil {
 		t.Errorf("a gap of unknown extent that a covered range holds no longer marks ci/y")
 	}
-	exec(`update ci_event_gaps set unmeasured = false`)
-	exec(`delete from ci_loss_recovery`)
+	exec(`update ci_event_gaps set unmeasured = false where stream_epoch = $1`, testEpoch)
+	exec(`delete from ci_loss_recovery where stream_epoch <> all($1)`, history)
 	insertRange(lossRange{testEpoch, 5, 7, "ready", &later, receiptEpoch})
 	exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid,
 		stream_epoch, raw_seq, received_at, raw_stream) values (lower($1), 1, $2, 'status', 0, 'ci/x', 0, 'lost-status', $3, 6, $4, $5)`,
@@ -1484,5 +1500,164 @@ func TestAParkedStatusAnswerIsRecordedAsAReadOfItsContext(t *testing.T) {
 		if (readAt == nil) != (want == nil) || readAt != nil && !readAt.Equal(*want) {
 			t.Errorf("%s's read_at = %v, want %v", context, readAt, want)
 		}
+	}
+}
+
+// The shape of the retained history seedHoldCostHistory writes (design 14165 r8, 4.10).
+const (
+	holdCostEpochs        = 4
+	holdCostEpisodes      = 20
+	holdCostWidth         = 25
+	holdCostPrefixes      = 19
+	holdCostFirstSeq      = 100000
+	holdCostGapsPerEpoch  = 500
+	holdCostWorkPerEpoch  = 50
+	holdCostCoveredRows   = 50
+	holdCostReceiptEpochs = 1
+)
+
+// holdCostCovered is how many of each epoch's work rows are covered: 50 of the 200, a quarter.
+var holdCostCovered = [holdCostEpochs]int{13, 13, 12, 12}
+
+// seedHoldCostHistory writes into pool's database the CI lane's retained history that a hold-cost
+// fixture carries (design 14165 r8, 4.10), in one transaction with its statement_timeout off, so
+// only the reads under test run under the role's. In each of four stream epochs, created before
+// base, it writes 500 gap rows, all closed and counted, in 20 episodes of 25 copies: per episode 19
+// metadata prefixes that grow by one copy per watch, two operator purges that overlap them, an age
+// alarm anchored at the episode's first copy, a fixture proof of the episode's first three copies
+// (durable_proved, which no writer of this release sets), a guarded replacement of the episode and
+// an empty one. It writes 50 work rows per epoch, 200 in all: a quarter covered (finished, with
+// receipt coverage), which together hold every copy of the epoch, and the rest unknown for a stream
+// identity change, so no repair pass takes one up. Under an activation recorded more than 5 minutes
+// before base every row is released: each copy is covered, each alarm's anchor is covered and
+// proved, and each replacement's span is covered or empty. Its times run from base to 80 minutes
+// after it. It first checks that the database's role starts each session at the server role's
+// statement_timeout, so a read of the fixture past that bound fails. It answers the history's stream
+// epochs.
+func seedHoldCostHistory(t *testing.T, pool *store.Pool, base time.Time) []int64 {
+	t.Helper()
+	if bound := storetest.StatementTimeoutIn(t, pool, "on the hold-cost fixture's database"); bound != store.RoleStatementTimeout {
+		t.Fatalf("control: the fixture's sessions start at statement_timeout %s, want the server role's %s, so a read past it fails", bound, store.RoleStatementTimeout)
+	}
+	var (
+		epochs                                 []int64
+		gapEpoch, gapFirst, gapLast, gapAnchor []int64
+		gapFrom, gapTo                         []time.Time
+		gapUnmeasured, gapOperator, gapProved  []bool
+		gapReason                              []string
+		workEpoch, workFirst, workLast         []int64
+		workCoveredEpoch                       []int64
+		workEarliest                           []time.Time
+		workPhase                              []string
+	)
+	gap := func(epoch, first, last int64, from time.Time, end time.Duration, unmeasured bool, anchor int64, operator, proved bool, reason string) {
+		gapEpoch, gapFirst, gapLast, gapAnchor = append(gapEpoch, epoch), append(gapFirst, first), append(gapLast, last), append(gapAnchor, anchor)
+		gapFrom, gapTo = append(gapFrom, from), append(gapTo, from.Add(end))
+		gapUnmeasured, gapOperator, gapProved = append(gapUnmeasured, unmeasured), append(gapOperator, operator), append(gapProved, proved)
+		gapReason = append(gapReason, reason)
+	}
+	covered := 0
+	work := func(epoch, first, last int64, earliest time.Time, isCovered bool) {
+		workEpoch, workFirst, workLast = append(workEpoch, epoch), append(workFirst, first), append(workLast, last)
+		workEarliest = append(workEarliest, earliest)
+		if isCovered {
+			covered++
+			workCoveredEpoch, workPhase = append(workCoveredEpoch, epoch+holdCostReceiptEpochs), append(workPhase, "finished")
+			return
+		}
+		workCoveredEpoch, workPhase = append(workCoveredEpoch, 0), append(workPhase, "unknown")
+	}
+	for i := range holdCostEpochs {
+		epoch := base.Add(-time.Duration(holdCostEpochs-i) * 24 * time.Hour).UnixMicro()
+		epochs = append(epochs, epoch)
+		episode := func(j int) (int64, time.Time) {
+			return holdCostFirstSeq + int64(j*holdCostWidth), base.Add(time.Duration(i*holdCostEpisodes+j) * time.Minute)
+		}
+		for j := range holdCostEpisodes {
+			s, from := episode(j)
+			for k := range holdCostPrefixes {
+				gap(epoch, s, s+int64(k), from, time.Duration(k+1)*time.Second, false, 0, false, false, CIGapMetadataPrefix)
+			}
+			gap(epoch, s+10, s+20, from.Add(5*time.Second), 25*time.Second, false, 0, true, false, CIGapOperatorPurge)
+			gap(epoch, s+15, s+holdCostWidth-1, from.Add(6*time.Second), 25*time.Second, false, 0, true, false, CIGapOperatorPurge)
+			gap(epoch, s, s, from, 40*time.Second, true, s, false, false, CIGapOldestUncommitted)
+			gap(epoch, s, s+2, from, 45*time.Second, false, 0, false, true, "fetched_not_applied")
+			gap(epoch, s, s+holdCostWidth-1, from, 50*time.Second, true, 0, false, false, CIGapConsumerRecreated)
+			gap(epoch, s+holdCostWidth, s+holdCostWidth-1, from, 51*time.Second, true, 0, false, false, CIGapConsumerRecreated)
+		}
+		next := 0
+		for g := range holdCostCovered[i] {
+			size := 1
+			if g < holdCostEpisodes-holdCostCovered[i] {
+				size = 2
+			}
+			s, from := episode(next)
+			work(epoch, s, s+int64(size*holdCostWidth)-1, from, true)
+			next += size
+		}
+		if next != holdCostEpisodes {
+			t.Fatalf("the history's covered work of stream epoch %d holds %d episodes, want all %d", epoch, next, holdCostEpisodes)
+		}
+		for u := range holdCostWorkPerEpoch - holdCostCovered[i] {
+			if u < holdCostEpisodes {
+				s, from := episode(u)
+				work(epoch, s, s+holdCostPrefixes-1, from, false)
+				continue
+			}
+			s, from := episode(u - holdCostEpisodes)
+			work(epoch, s+10, s+20, from, false)
+		}
+	}
+	if len(gapEpoch) != holdCostEpochs*holdCostGapsPerEpoch || len(workEpoch) != holdCostEpochs*holdCostWorkPerEpoch || covered != holdCostCoveredRows {
+		t.Fatalf("the history holds %d gap rows and %d work rows, %d covered; want %d, %d and %d", len(gapEpoch), len(workEpoch), covered,
+			holdCostEpochs*holdCostGapsPerEpoch, holdCostEpochs*holdCostWorkPerEpoch, holdCostCoveredRows)
+	}
+	if err := storetest.WithoutStatementTimeout(t.Context(), pool, func(tx pgx.Tx) error {
+		tag, err := tx.Exec(t.Context(), `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, closed_at, counted_at,
+				unmeasured, unapplied_from, operator_purge, reason, durable_proved)
+			select h.stream_epoch, h.first_seq, h.last_seq, h.gap_from, h.gap_to, h.gap_to, h.gap_to, h.unmeasured, nullif(h.anchor, 0),
+				h.operator_purge, h.reason, h.durable_proved
+			from unnest($1::bigint[], $2::bigint[], $3::bigint[], $4::timestamptz[], $5::timestamptz[], $6::boolean[], $7::bigint[],
+				$8::boolean[], $9::text[], $10::boolean[])
+				as h(stream_epoch, first_seq, last_seq, gap_from, gap_to, unmeasured, anchor, operator_purge, reason, durable_proved)`,
+			gapEpoch, gapFirst, gapLast, gapFrom, gapTo, gapUnmeasured, gapAnchor, gapOperator, gapReason, gapProved)
+		if err != nil {
+			return fmt.Errorf("store the history's gap rows: %w", err)
+		}
+		if tag.RowsAffected() != int64(len(gapEpoch)) {
+			return fmt.Errorf("stored %d of the history's %d gap rows", tag.RowsAffected(), len(gapEpoch))
+		}
+		tag, err = tx.Exec(t.Context(), `insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at,
+				observed_at, phase, receipt_covered_at, receipt_covered_epoch, unknown_reason)
+			select w.stream_epoch, w.first_seq, w.last_seq, w.last_seq, w.earliest_at, w.earliest_at + interval '1 minute', w.phase,
+				case when w.covered_epoch <> 0 then w.earliest_at + interval '2 minutes' end, w.covered_epoch,
+				case when w.covered_epoch = 0 then 'stream_identity_changed' else '' end
+			from unnest($1::bigint[], $2::bigint[], $3::bigint[], $4::timestamptz[], $5::text[], $6::bigint[])
+				as w(stream_epoch, first_seq, last_seq, earliest_at, phase, covered_epoch)`,
+			workEpoch, workFirst, workLast, workEarliest, workPhase, workCoveredEpoch)
+		if err != nil {
+			return fmt.Errorf("store the history's work rows: %w", err)
+		}
+		if tag.RowsAffected() != int64(len(workEpoch)) {
+			return fmt.Errorf("stored %d of the history's %d work rows", tag.RowsAffected(), len(workEpoch))
+		}
+		return nil
+	}); err != nil {
+		t.Fatalf("seed the CI lane's retained history: %v", err)
+	}
+	return epochs
+}
+
+// requireNoLaneHold fails the test unless the lane hold, ci_lane_gap_to(), is clear on pool's
+// database, read under the role's statement_timeout; what names the state the database is in. Over
+// the retained history alone it is clear, since every row of the history is released.
+func requireNoLaneHold(t *testing.T, pool *store.Pool, what string) {
+	t.Helper()
+	var gapTo *time.Time
+	if err := pool.QueryRow(t.Context(), `select ci_lane_gap_to()`).Scan(&gapTo); err != nil {
+		t.Fatalf("%s: read the lane hold: %v", what, err)
+	}
+	if gapTo != nil {
+		t.Fatalf("control: %s the lane hold ends at %s, want none: the retained history holds the lane", what, gapTo.UTC())
 	}
 }

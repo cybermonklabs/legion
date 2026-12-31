@@ -326,6 +326,36 @@ Record that test's outage, lag, object count for each installation, limits, pass
 An off-production end-to-end test of proof 2's outage, which runs a hub, the listener and `envoy-dispatch` against a fake GitHub with both streams' ages shortened, tests the repair before proof 2 runs.
 After that test passes, ask the deployment's owner whether it meets proof 2.
 
+## Writers of the copy lane
+
+Three writers change the copy lane's evidence: the [CI intake](/legion/dispatch/server/ci-intake/)'s gap checks, `envoy-dispatch ci-purge`, and the [CI repair](/legion/dispatch/server/ci-repair/) of each delivery reconcile pass.
+Each takes the lane's lock and records its writer generation in `ci_lane_writers` before it reads a copy or writes the lane.
+The table holds one row for the copy lane, `lane` `dispatch-ci-copies`, with the `generation`, the `writer` (`intake`, `purge` or `repair`), the time it took the lane (`taken_at`), and for the intake the hold it runs under (`hold_name` `delivery-intake-dispatch-ci-copies`, `holder`).
+This release is generation 1, and each later release that changes what a writer of the lane means writes a higher one.
+A writer refuses to write while the row names a later generation whose intake hold is still live:
+the intake gives up its bind and tries again, the repair pass ends with an error, and `ci-purge` exits 1 before it inspects, naming the later release.
+Otherwise a writer records its own generation, a lower one included, so a writer of a later release that finds a lower generation knows that an earlier release wrote the lane since its own last write.
+A writer that finds a lower generation than its own treats the copy position's stored publish time as unknown until its next apply.
+A release before this one records no generation, and a write of its own to the copy position's publish time leaves that time unknown to this release until its next apply.
+
+Hand the lane from one release to the next with no writer of the earlier release running, in both directions:
+stop the earlier image's CI intake, its delivery reconcile, and every `ci-purge` run from it, before the first process of the new image takes the CI duty.
+This needs writer quiescence, not a Dispatch outage: processes that do not run the CI intake or the delivery reconcile can stay up.
+Before you start the new writers, check that no process of the earlier image holds the intake's hold (`duty_holds` row `delivery-intake-dispatch-ci-copies`) or runs the delivery reconcile, and that no `ci-purge` of it runs.
+At each forward handoff the gap rows already counted are the baseline of the copies counter: this release counts only the copies no counted row named before.
+
+### Rolling back a writer
+
+An image from before migration `20261230053321` writes no generation, merges and extends gap rows in place, and counts rows under the removed metric `envoy_dispatch_ci_intake_gap_messages_total`.
+It is a supported writing rollback target only before any release of generation 2 or later has run on the database:
+those releases write durable proofs of loss (`ci_event_gaps.durable_proved`), and the earlier image can extend a proved row with copies no proof names.
+After such a release has run, roll the writers back only to an image of generation 1 or later, which reads those rows.
+No down migration clears `durable_proved`.
+While an earlier image writes, the rows it changes read conservatively: a merged row keeps the earlier `gap_from` and the later `gap_to`, an age finding it promoted reads as the copy at its anchor, and a position it binds or moves reads its publish time as unknown.
+An earlier image can also merge one of its own unmeasured findings into an open `consumer_recreated` row of this release, and this release then releases that row once its widened span is covered, so the finding no longer holds the lane.
+After a writing rollback, run a full `ci-backfill` (not `--statuses-only`) of the open heads once this release writes the lane again.
+Hand the lane back with the same writer quiescence before the roll forward.
+
 ## An outage nobody planned
 
 No existing alert detects copies that are off.

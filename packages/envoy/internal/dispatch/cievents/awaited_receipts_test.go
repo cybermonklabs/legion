@@ -2,6 +2,7 @@ package cievents
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -65,9 +66,10 @@ func (r awaitedRig) storeStatus(guid, sha string, seq int64, age time.Duration) 
 
 func (r awaitedRig) debt(guid string) (d receiptDebt, passedOver bool) {
 	r.t.Helper()
-	if err := r.pool.QueryRow(r.t.Context(), `select repo, head_sha, kind, object_id, context, attempt, stream_epoch, raw_seq, delivery_guid, recovery_checked
+	if err := r.pool.QueryRow(r.t.Context(), `select repo, head_sha, kind, object_id, context, attempt, stream_epoch, raw_seq,
+			coalesce(ci_receipt_exact_copy_seq(copy_seq, raw_seq), 0), delivery_guid, recovery_checked
 		from ci_receipt_debts where delivery_guid = $1`, guid).Scan(&d.object.Repo, &d.object.HeadSHA, &d.object.Kind, &d.object.ID, &d.object.Name, &d.object.Attempt,
-		&d.epoch, &d.rawSeq, &d.delivery, &passedOver); err != nil {
+		&d.epoch, &d.rawSeq, &d.copySeq, &d.delivery, &passedOver); err != nil {
 		r.t.Fatal(err)
 	}
 	return d, passedOver
@@ -80,8 +82,11 @@ func (r awaitedRig) lose(phase, reason string) {
 
 func (r awaitedRig) loseOf(epoch int64, phase, reason string) {
 	r.t.Helper()
-	r.exec(`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase, unknown_reason)
-		values ($1, 40, 60, $2, now() - interval '1 day', now(), $3, $4)`, epoch, awaitedRead, phase, reason)
+	r.exec(`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase, unknown_reason,
+		request_retained_through, request_earliest_at, request_receipt_covered_at, request_receipt_covered_epoch, request_phase)
+		values ($1, 40, 60, $2, now() - interval '1 day', now(), $3, $4, $2, now() - interval '1 day',
+			case when $3 = 'ready' then now() end, case when $3 = 'ready' then $1::bigint + 1000 else 0 end, $3)`,
+		epoch, awaitedRead, phase, reason)
 }
 
 func (r awaitedRig) park(guid string, reason string) {
@@ -124,6 +129,16 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			copyAt(awaitedStream, 50, 2*time.Hour)
 			rig.lose("waiting", "")
 		}, awaitedStream, 50, true, false},
+		{"lost, with a ready request window and incomplete proof", func() {
+			copyAt(awaitedStream, 50, 2*time.Hour)
+			rig.lose("ready", "")
+			rig.exec(`update ci_loss_recovery set phase='unknown', unknown_reason=$1`, CIReceiptWindowIncomplete)
+		}, awaitedStream, 50, true, true},
+		{"a proof-only range cannot recover an expired receipt", func() {
+			copyAt(awaitedStream, 50, 13*time.Hour)
+			rig.exec(`insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
+				values ($1,40,60,60,now() - interval '1 day',now(),'ready')`, awaitedStream)
+		}, awaitedStream, 50, false, false},
 		{"lost, its message parked as poison", func() {
 			copyAt(awaitedStream, 50, 2*time.Hour)
 			rig.lose("ready", "")
@@ -251,9 +266,15 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
+			// Let the claim itself judge whether the fixture range is ready.
+			var authority lossAuthority
+			if err := rig.pool.QueryRow(t.Context(), `select id, earliest_at, request_earliest_at from ci_loss_recovery
+				where stream_epoch = $1`, row.epoch).Scan(&authority.id, &authority.earliest, &authority.requestEarliest); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				t.Fatal(err)
+			}
 			claimed := false
 			if len(listed) == 1 && !listed[0].skippable {
-				if claimed, err = step.claimExpiredReceipt(t.Context(), listed[0].receiptDebt, 1000, false); err != nil {
+				if claimed, err = step.claimExpiredReceipt(t.Context(), listed[0].receiptDebt, 1000, false, authority); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -261,7 +282,7 @@ func TestEachUncoveredReceiptIsAwaitedOrSetAside(t *testing.T) {
 				t.Errorf("the repair claims the receipt: %t, want %t", claimed, row.claimed)
 			}
 			if debt, passedOver := rig.debt(guid); !row.claimed && !passedOver {
-				if claimed, err := step.claimExpiredReceipt(t.Context(), debt, 1000, false); err != nil || claimed {
+				if claimed, err := step.claimExpiredReceipt(t.Context(), debt, 1000, false, authority); err != nil || claimed {
 					t.Errorf("the claim by itself takes the receipt: %t, %v; want false", claimed, err)
 				}
 			}

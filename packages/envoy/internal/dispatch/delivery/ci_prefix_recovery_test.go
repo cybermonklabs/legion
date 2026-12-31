@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -157,6 +158,31 @@ func (r *stepFRig) coverageAlarms() int {
 		}
 	}
 	return count
+}
+
+// applyStalePublishTime makes the checkpoint's publish time one past the receipt window, written as
+// an apply of the checkpoint writes it (cievents.RecordApplied), in one transaction. Only a time an
+// apply of the position's epoch wrote is a publish bound (design r8 2.8, N1), so the next watch
+// reads the prefix after the checkpoint as outside the receipt window, not as of an unknown bound.
+func (r *stepFRig) applyStalePublishTime() {
+	r.t.Helper()
+	ctx := r.t.Context()
+	stale := r.stream().Now.Add(-stepFPastReceiptWindow)
+	tx, err := r.pool.Begin(ctx)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if _, err := tx.Exec(ctx, `update ci_event_positions set last_applied_published_at = $1 where durable = $2 and worker = 0`,
+		stale, envoybustest.DispatchCIDurable); err != nil {
+		r.t.Fatal(err)
+	}
+	if err := cievents.RecordApplied(ctx, tx, envoybustest.DispatchCIDurable, r.epoch, r.floor, stale); err != nil {
+		r.t.Fatalf("record the checkpoint's apply at %s: %v", stale, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		r.t.Fatal(err)
+	}
 }
 
 func (r *stepFRig) missedRun(id int64, guid string) contracts.Envelope {
@@ -554,13 +580,14 @@ func TestStepFStatusReceiptDoesNotHoldASameNameCheckRun(t *testing.T) {
 	}
 }
 
+// A stale checkpoint whose prefix only unrelated traffic advances reports its incomplete receipt
+// window once: one ERROR line for the first watch that captures the prefix, none for the later
+// watches of the same prefix's start (design r8 4.12, the receipt-window ERROR branch).
+// Mutant: the line emitted for every new extent of the same start (three or more lines; fails).
 func TestStepFStaleUnrelatedPrefixDoesNotPageOnEveryWatch(t *testing.T) {
 	t.Parallel()
 	r := newStepFRig(t, stepFExpiredTTL)
-	if _, err := r.pool.Exec(t.Context(), `update ci_event_positions set last_applied_published_at = $1
-		where durable = $2 and worker = 0`, r.stream().Now.Add(-stepFPastReceiptWindow), envoybustest.DispatchCIDurable); err != nil {
-		t.Fatal(err)
-	}
+	r.applyStalePublishTime()
 	var unrelated []uint64
 	for i := range 4 {
 		unrelated = append(unrelated, r.publish(stepFPush(fmt.Sprintf("step-f-stale-unrelated-%d", i))))
@@ -581,8 +608,8 @@ func TestStepFStaleUnrelatedPrefixDoesNotPageOnEveryWatch(t *testing.T) {
 		}
 		r.awaitFetches(2)
 	}
-	if count := r.coverageAlarms(); count > 1 {
-		t.Errorf("a stale position with only unrelated traffic must not page on each advancing FirstSeq: got %d coverage alarms", count)
+	if count := r.coverageAlarms(); count != 1 {
+		t.Errorf("a stale position with only unrelated traffic must page once, not on each advancing FirstSeq: got %d coverage alarms", count)
 	}
 	if got := r.gh.Requests(); len(got) != 0 {
 		t.Errorf("unrelated traffic must not name a CI recovery request: got %v", got)
@@ -615,11 +642,7 @@ func TestStepFUnprovablePrefixReportsUnknown(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			r := newStepFRig(t, stepFExpiredTTL)
 			if mode == "receipt_window_incomplete" {
-				_, err := r.pool.Exec(t.Context(), `update ci_event_positions set last_applied_published_at = $1
-					where durable = $2 and worker = 0`, r.stream().Now.Add(-stepFPastReceiptWindow), envoybustest.DispatchCIDurable)
-				if err != nil {
-					t.Fatal(err)
-				}
+				r.applyStalePublishTime()
 			} else {
 				if err := r.js.DeleteStream(testnatsstream.NotificationsStream); err != nil {
 					t.Fatal(err)

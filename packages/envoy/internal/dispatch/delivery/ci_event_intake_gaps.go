@@ -1,7 +1,6 @@
 package delivery
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"slices"
@@ -40,6 +39,9 @@ type ciStreamReading struct {
 	oldestFound         bool
 	answer              bus.NotificationStreamState
 	oldEnd, wentBack    bool
+	// startsAtFirst says the durable delivers from the stream's first copy (deliver policy all), so a
+	// replacement durable delivers every copy stored after it existed.
+	startsAtFirst bool
 }
 
 type ciPosition struct {
@@ -50,24 +52,99 @@ type ciPosition struct {
 	lastAppliedPublishedAt time.Time
 	consumerCreated        int64
 	behindSince            time.Time
+	// publishedKnown says an apply of the stored epoch wrote lastAppliedPublishedAt, and no writer
+	// changed it since (the position's publish provenance). Only then is it a lower bound for the
+	// copies after the position.
+	publishedKnown bool
 }
 
+// ciGap is one observation of a watch, and, once counted, what its count added. reason is the wire
+// value the ERROR line logs (the constants above); stored is the reason the row stores
+// (cievents.CIGapMetadataPrefix and the rest), derived from reason when a caller leaves it empty.
+// boundUnknown says from is the stream epoch's creation time, standing for a publish bound the
+// watch does not know.
 type ciGap struct {
 	epoch             int64
 	firstSeq, lastSeq uint64
-	count             uint64
-	from, to          time.Time
-	reason            string
-	unappliedFrom     uint64
+	// count is the copies the row's count newly named; unknownExtent and proved are the row's
+	// observation category and its durable proof.
+	count         uint64
+	from, to      time.Time
+	reason        string
+	stored        string
+	unappliedFrom uint64
+	boundUnknown  bool
+	unknownExtent bool
+	proved        bool
+}
+
+// storedReason is the reason the row stores: stored, or the one reason implies.
+func (g ciGap) storedReason() string {
+	if g.stored != "" {
+		return g.stored
+	}
+	switch g.reason {
+	case ciGapRetentionPrefix:
+		return cievents.CIGapMetadataPrefix
+	case ciGapOldestUncommitted:
+		return cievents.CIGapOldestUncommitted
+	case ciGapStreamRecreated:
+		return cievents.CIGapStreamRecreated
+	case ciGapConsumerRecreated:
+		return cievents.CIGapConsumerRecreatedUnguarded
+	}
+	return g.reason
+}
+
+// measured says the row names the copies it lost: only a metadata prefix does.
+func (g ciGap) measured() bool { return g.storedReason() == cievents.CIGapMetadataPrefix }
+
+// recoverable says the observation names copies the repair can work: a measured row, or a guarded
+// replacement whose span holds a copy.
+func (g ciGap) recoverable() bool {
+	return g.firstSeq > 0 && g.firstSeq <= g.lastSeq &&
+		(g.measured() || g.storedReason() == cievents.CIGapConsumerRecreated)
+}
+
+func (g ciGap) row() cievents.CIGapRow {
+	return cievents.CIGapRow{Epoch: g.epoch, First: g.firstSeq, Last: g.lastSeq, From: g.from, To: g.to,
+		Unmeasured: !g.measured(), UnappliedFrom: g.unappliedFrom, Reason: g.storedReason()}
+}
+
+// ciLossWindow is a work range a watch captured whose receipt window is incomplete, which the
+// intake reports once (cievents.LogCIReceiptWindowIncomplete).
+type ciLossWindow struct {
+	epoch       int64
+	first, last uint64
 }
 
 type ciGapFinding struct {
-	position         ciPosition
-	first            bool
-	recreated        bool
-	gaps             []ciGap
-	recoveryUnknown  string
-	recoveryFirstSeq uint64
+	position        ciPosition
+	first           bool
+	recreated       bool
+	gaps            []ciGap
+	recoveryUnknown string
+	incomplete      []ciLossWindow
+}
+
+// publishBound is the lower publish bound the position gives the copies after it: the stored
+// publish time while an apply of the epoch wrote it, else unknown, which a row stores as the
+// epoch's creation time.
+func (p ciPosition) publishBound() (time.Time, bool) {
+	if p.publishedKnown {
+		return p.lastAppliedPublishedAt, false
+	}
+	return time.UnixMicro(p.epoch), true
+}
+
+// replacedFrom is a replacement's lower bound: the earlier of the stored publish time and the
+// oldest pending copy's time, while the stored publish time is known.
+func (p ciPosition) replacedFrom() (time.Time, bool) {
+	from, unknown := p.publishBound()
+	if !unknown && !p.behindSince.IsZero() && p.behindSince.Before(from) {
+		from = p.behindSince
+	}
+	return from, unknown
 }
 
 func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGapFinding {
@@ -86,10 +163,11 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 		if reading.metadataOnly {
 			start = ciPositionStart(reading)
 		}
+		from, unknown := stored.publishBound()
 		return ciGapFinding{
 			recreated: true,
 			gaps: []ciGap{{epoch: stored.epoch, firstSeq: stored.fetchedSeq + 1, lastSeq: stored.fetchedSeq + 1,
-				count: 1, from: stored.lastAppliedPublishedAt, to: now, reason: ciGapStreamRecreated}},
+				from: from, to: now, reason: ciGapStreamRecreated, stored: cievents.CIGapStreamRecreated, boundUnknown: unknown}},
 			position: ciPosition{stored: true, epoch: reading.epoch, fetchedSeq: start,
 				lastAppliedSeq: start, lastAppliedPublishedAt: now, consumerCreated: reading.consumerCreated, behindSince: now},
 		}
@@ -104,27 +182,26 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 	if reading.metadataOnly && reading.lastSeq <= stored.lastAppliedSeq {
 		tooOld = false
 	}
-	if !createdChanged && reading.metadataOnly && reading.firstSeq > stored.lastAppliedSeq+1 {
+	// A lost prefix is its own observation whether or not the durable changed.
+	prefix := reading.metadataOnly && reading.firstSeq > stored.lastAppliedSeq+1
+	if prefix {
+		from, unknown := stored.publishBound()
 		finding.gaps = append(finding.gaps, ciGap{
 			epoch: stored.epoch, firstSeq: stored.lastAppliedSeq + 1, lastSeq: reading.firstSeq - 1,
-			count: 1, from: stored.lastAppliedPublishedAt, to: now, reason: ciGapRetentionPrefix,
+			from: from, to: now, reason: ciGapRetentionPrefix, stored: cievents.CIGapMetadataPrefix, boundUnknown: unknown,
 		})
-	} else if createdChanged || tooOld {
-		seq := stored.fetchedSeq + 1
-		from, to := stored.behindSince, ruleNow.Add(-reading.maxAge)
-		reason := ciGapOldestUncommitted
+	}
+	if createdChanged {
+		finding.gaps = append(finding.gaps, replacementGap(stored, reading, now, ruleNow))
+	} else if !prefix && tooOld {
 		var unappliedFrom uint64
-		if createdChanged {
-			reason = ciGapConsumerRecreated
-			from, to = stored.lastAppliedPublishedAt, now
-			if !stored.behindSince.IsZero() && stored.behindSince.Before(from) {
-				from = stored.behindSince
-			}
-		} else if reading.metadataOnly {
+		if reading.metadataOnly {
 			unappliedFrom = reading.ackFloor + 1
 		}
+		seq := stored.fetchedSeq + 1
 		finding.gaps = append(finding.gaps, ciGap{epoch: stored.epoch, firstSeq: seq, lastSeq: seq,
-			count: 1, from: from, to: to, reason: reason, unappliedFrom: unappliedFrom})
+			from: stored.behindSince, to: ruleNow.Add(-reading.maxAge), reason: ciGapOldestUncommitted,
+			stored: cievents.CIGapOldestUncommitted, unappliedFrom: unappliedFrom})
 	}
 	finding.position.consumerCreated = reading.consumerCreated
 	if reading.quiet {
@@ -133,6 +210,28 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 		finding.position.behindSince = reading.oldest
 	}
 	return finding
+}
+
+// replacementGap is the observation of a replaced durable (design r8 2.9). The reading reads the
+// stream, then the durable, then the stream again (ruleNow), so a copy above reading.lastSeq was
+// stored after the replacement existed, and a replacement that delivers from the stream's first
+// copy delivers it. Such a replacement guards the copies after the fetched position through
+// reading.lastSeq (a guarded span, held until covered), or none (an empty span). A replacement that
+// does not start at the first copy guards nothing: its row names only the first copy after the
+// fetched position and is opaque.
+func replacementGap(stored ciPosition, reading ciStreamReading, now, ruleNow time.Time) ciGap {
+	fetched := stored.fetchedSeq
+	from, unknown := stored.replacedFrom()
+	gap := ciGap{epoch: stored.epoch, firstSeq: fetched + 1, from: from, reason: ciGapConsumerRecreated, boundUnknown: unknown}
+	switch {
+	case reading.startsAtFirst && reading.lastSeq > fetched:
+		gap.lastSeq, gap.to, gap.stored = reading.lastSeq, ruleNow, cievents.CIGapConsumerRecreated
+	case reading.startsAtFirst:
+		gap.lastSeq, gap.to, gap.stored = fetched, ruleNow, cievents.CIGapConsumerRecreated
+	default:
+		gap.lastSeq, gap.to, gap.stored = fetched+1, now, cievents.CIGapConsumerRecreatedUnguarded
+	}
+	return gap
 }
 
 func ciPositionStart(reading ciStreamReading) uint64 {
@@ -149,13 +248,37 @@ func ciPositionStart(reading ciStreamReading) uint64 {
 
 var errCIDurableGone = errors.New("the durable is no longer on the hub")
 
+// watchCIPosition is watchCIPositionAs for a copy-lane writer of this generation that holds the
+// lane only under the lane lock, as a test's watch does.
 func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context, ciPosition) (ciStreamReading, error),
 	now time.Time) (ciGapFinding, []ciGap, error) {
+	return watchCIPositionAs(ctx, pool, positionKey, cievents.CILaneWriter{Writer: cievents.CILaneIntake, Generation: cievents.CILaneGeneration}, read, now)
+}
+
+// watchCIPositionAs reads the stream against the stored position in one transaction and records
+// what it observed. A watch of a lane that records loss takes the lane lock first (the copy lane
+// through TakeCILane, which records writer's generation and refuses while a newer writer holds the
+// lane), then the position row, then the rows it writes: work rows, one gap row per observation,
+// the open heads' owed marks, the count and close of its own epochs' rows, and the position.
+func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string, writer cievents.CILaneWriter,
+	read func(context.Context, ciPosition) (ciStreamReading, error), now time.Time) (ciGapFinding, []ciGap, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return ciGapFinding{}, nil, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	watchLoss := positionKey == bus.DispatchCIDurable || positionKey == bus.DispatchCICopiesPosition
+	copyLane := positionKey == bus.DispatchCICopiesPosition
+	switch {
+	case copyLane:
+		if _, err := cievents.TakeCILane(ctx, tx, writer); err != nil {
+			return ciGapFinding{}, nil, err
+		}
+	case watchLoss:
+		if err := cievents.LockCILane(ctx, tx); err != nil {
+			return ciGapFinding{}, nil, err
+		}
+	}
 	stored, err := readCIPosition(ctx, tx, positionKey, true)
 	if err != nil {
 		return ciGapFinding{}, nil, err
@@ -168,7 +291,6 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 		return ciGapFinding{position: stored}, nil, nil
 	}
 	finding := findCIGaps(stored, reading, now)
-	watchLoss := positionKey == bus.DispatchCIDurable || positionKey == bus.DispatchCICopiesPosition
 	if !watchLoss {
 		finding.gaps = nil
 	}
@@ -204,28 +326,79 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 		finding.position.lastAppliedPublishedAt = reading.now
 	}
 	if watchLoss && stored.stored {
-		finding.recoveryUnknown, err = cievents.CaptureCILoss(ctx, tx, bus.DispatchCIDurable, stored.epoch,
-			stored.lastAppliedSeq, stored.lastAppliedPublishedAt, bus.NotificationStreamState{
-				Epoch: reading.epoch, FirstSeq: reading.firstSeq, LastSeq: reading.lastSeq, Now: reading.now,
-			})
-		if err != nil {
-			return ciGapFinding{}, nil, err
-		}
-		if finding.recoveryUnknown == cievents.CIReceiptWindowIncomplete {
-			finding.recoveryFirstSeq = stored.lastAppliedSeq + 1
+		if copyLane {
+			observed := reading.now
+			if observed.IsZero() {
+				observed = now
+			}
+			if stored.epoch != reading.epoch {
+				finding.recoveryUnknown = "stream_identity_changed"
+			}
+			// Each observation that names copies the repair can work gets its own work row, of its
+			// exact extent, timed by the watch's own reading (observed_at), never a publish time.
+			for _, gap := range finding.gaps {
+				if gap.epoch != reading.epoch || !gap.recoverable() {
+					continue
+				}
+				var incomplete string
+				var err error
+				if gap.measured() {
+					incomplete, err = cievents.CaptureCILossBound(ctx, tx, bus.DispatchCIDurable, stored.epoch,
+						stored.lastAppliedSeq, gap.from, gap.boundUnknown, bus.NotificationStreamState{
+							Epoch: reading.epoch, FirstSeq: reading.firstSeq, LastSeq: reading.lastSeq, Now: reading.now,
+						})
+				} else {
+					incomplete, err = cievents.CaptureCILossRange(ctx, tx, cievents.CILossObservation{
+						Epoch: gap.epoch, First: gap.firstSeq, Last: gap.lastSeq, RetainedThrough: reading.lastSeq,
+						Earliest: gap.from, BoundUnknown: gap.boundUnknown, Observed: observed, Now: reading.now,
+					})
+				}
+				if err != nil {
+					return ciGapFinding{}, nil, err
+				}
+				if incomplete != "" {
+					finding.incomplete = append(finding.incomplete, ciLossWindow{gap.epoch, gap.firstSeq, gap.lastSeq})
+				}
+			}
+		} else {
+			finding.recoveryUnknown, err = cievents.CaptureCILossBound(ctx, tx, bus.DispatchCIDurable, stored.epoch,
+				stored.lastAppliedSeq, stored.lastAppliedPublishedAt, !stored.publishedKnown, bus.NotificationStreamState{
+					Epoch: reading.epoch, FirstSeq: reading.firstSeq, LastSeq: reading.lastSeq, Now: reading.now,
+				})
+			if err != nil {
+				return ciGapFinding{}, nil, err
+			}
+			if finding.recoveryUnknown == cievents.CIReceiptWindowIncomplete {
+				finding.incomplete = append(finding.incomplete, ciLossWindow{stored.epoch, stored.lastAppliedSeq + 1, reading.firstSeq - 1})
+				finding.recoveryUnknown = ""
+			}
 		}
 	}
 	var counted []ciGap
-	// Count and close only the dedicated copy stream's gaps, including its replaced epoch.
-	var gapEpochs []int64
-	if positionKey == bus.DispatchCICopiesPosition {
-		gapEpochs = []int64{reading.epoch}
-		if finding.recreated && stored.epoch != reading.epoch {
-			gapEpochs = append(gapEpochs, stored.epoch)
+	// Each lane counts and closes only its own epochs' rows: the epoch it reads and, when the stream
+	// was created again, the stored one. The copy lane's first watch also counts the rows ci-purge
+	// recorded before any watch of the lane stored a position.
+	gapEpochs := []int64{reading.epoch}
+	if finding.recreated && stored.epoch != reading.epoch {
+		gapEpochs = append(gapEpochs, stored.epoch)
+	}
+	if copyLane && finding.first {
+		rows, err := tx.Query(ctx, `select distinct stream_epoch from ci_event_gaps where operator_purge and counted_at is null`)
+		if err != nil {
+			return ciGapFinding{}, nil, err
+		}
+		purged, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+		if err != nil {
+			return ciGapFinding{}, nil, err
+		}
+		for _, epoch := range purged {
+			if !slices.Contains(gapEpochs, epoch) {
+				gapEpochs = append(gapEpochs, epoch)
+			}
 		}
 	}
 	if watchLoss {
-		inserted, gaps, changed, err := storeCIGaps(ctx, tx, finding)
+		inserted, _, changed, err := storeCIGaps(ctx, tx, finding)
 		if err != nil {
 			return ciGapFinding{}, nil, err
 		}
@@ -234,11 +407,10 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 				return ciGapFinding{}, nil, err
 			}
 		}
-		rows, err := countCIGaps(ctx, tx, now, inserted, gapEpochs)
+		counted, err = countCIGaps(ctx, tx, now, inserted, gapEpochs)
 		if err != nil {
 			return ciGapFinding{}, nil, err
 		}
-		counted = append(gaps, rows...)
 	}
 	if watchLoss && reading.quiet {
 		closedAt := reading.now
@@ -247,8 +419,8 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 		}
 		prefixResolved := !reading.metadataOnly || reading.firstSeq <= finding.position.lastAppliedSeq+1
 		if _, err := tx.Exec(ctx, `update ci_event_gaps set closed_at = $1
-			where closed_at is null and (stream_epoch <> $2 or $3)
-				and ($4::bigint[] is null or stream_epoch = any($4))`, closedAt, reading.epoch, prefixResolved, gapEpochs); err != nil {
+			where closed_at is null and (stream_epoch <> $2 or $3) and stream_epoch = any($4::bigint[])`,
+			closedAt, reading.epoch, prefixResolved, gapEpochs); err != nil {
 			return ciGapFinding{}, nil, err
 		}
 	}
@@ -262,6 +434,8 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 		_, err = tx.Exec(ctx, `update ci_event_positions set stream_epoch = $2, fetched_seq = $3, last_applied_seq = $4,
 			consumer_created = $5, behind_since = $6,
 			last_applied_published_at = case when $8 or $9 then $7 else last_applied_published_at end,
+			last_applied_published_epoch = case when $8 or $9 then null else last_applied_published_epoch end,
+			last_applied_published_bound = case when $8 or $9 then null else last_applied_published_bound end,
 			fetched_published_at = case when $8 then $7 else fetched_published_at end,
 			oldest_open_published_at = case when $8 then null else oldest_open_published_at end,
 			last_commit_at = case when $8 or $9 then $7 else last_commit_at end
@@ -290,121 +464,72 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 
 const ciGapRecordedOutside = "recorded_outside_the_intake"
 
+// storeCIGaps records each observation of the finding as its own row (cievents.InsertCIGap), under
+// the lane lock the watch holds. It changes no stored row. It returns the rows it inserted with the
+// reason each logs, and whether it inserted any.
 func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int64]string, []ciGap, bool, error) {
 	inserted := map[int64]string{}
-	var counted []ciGap
-	changed := false
 	for _, gap := range finding.gaps {
-		if gap.reason == ciGapRetentionPrefix {
-			// ci-purge records its loss as a closed operator row before it deletes the copies, so
-			// a prefix that row covers is that recorded loss: it writes no row and extends none.
-			var covered bool
-			if err := tx.QueryRow(ctx, `select exists (select 1 from ci_event_gaps
-				where stream_epoch = $1 and operator_purge and first_seq <= $2 and last_seq >= $3)`,
-				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq)).Scan(&covered); err != nil {
-				return nil, nil, false, err
-			}
-			if covered {
-				continue
-			}
-		}
-		var id int64
-		var updated bool
-		// Only a retention prefix names the lost sequences; the age alarm's fetched_seq+1 is a guess.
-		unmeasured := gap.reason != ciGapRetentionPrefix
-		var unappliedFrom *int64
-		if gap.unappliedFrom != 0 {
-			from := int64(gap.unappliedFrom)
-			unappliedFrom = &from
-		}
-		// Once a lost prefix is recorded, observing the same range again does not
-		// change its time or invalidate status reads made after it.
-		err := tx.QueryRow(ctx, `with prior as materialized (
-			select id from ci_event_gaps where stream_epoch = $1 and closed_at is null and unmeasured = $7
-				and ($7 or (first_seq <= $3::bigint + 1 and last_seq + 1 >= $2::bigint))
-				and (not $7 or unapplied_from is not distinct from $8::bigint)
-			order by id desc limit 1 for update
-		), extended as (
-			update ci_event_gaps set
-				first_seq = least(first_seq, $2), last_seq = greatest(last_seq, $3),
-				gap_from = least(gap_from, $4), gap_to = greatest(gap_to, $5)
-			where id = (select id from prior) and (not $6 or first_seq > $2 or last_seq < $3)
-			returning id
-		)
-		select id, exists (select 1 from extended) from prior`,
-			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason == ciGapRetentionPrefix, unmeasured,
-			unappliedFrom).Scan(&id, &updated)
-		switch {
-		case errors.Is(err, pgx.ErrNoRows):
-			err = tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, unmeasured, unapplied_from)
-				values ($1, $2, $3, $4, $5, $6, $7) returning id`,
-				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, unmeasured, unappliedFrom).Scan(&id)
-			if err == nil {
-				inserted[id] = gap.reason
-				updated = true
-			}
-		case err == nil && gap.reason != ciGapOldestUncommitted && gap.reason != ciGapRetentionPrefix:
-			counted = append(counted, gap)
-		}
+		id, ok, err := cievents.InsertCIGap(ctx, tx, gap.row())
 		if err != nil {
 			return nil, nil, false, err
 		}
-		if gap.reason == ciGapRetentionPrefix {
-			// A lost prefix that holds the copy an age alarm saw wait past the age limit proves that
-			// copy lost, so the alarm's row takes that copy as its extent.
-			tag, err := tx.Exec(ctx, `update ci_event_gaps set unmeasured = false, first_seq = unapplied_from, last_seq = unapplied_from
-				where stream_epoch = $1 and unmeasured and unapplied_from between $2 and $3`,
-				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq))
-			if err != nil {
-				return nil, nil, false, err
-			}
-			updated = updated || tag.RowsAffected() > 0
+		if ok {
+			inserted[id] = gap.reason
 		}
-		changed = changed || updated
 	}
-	return inserted, counted, changed, nil
+	return inserted, nil, len(inserted) > 0, nil
 }
 
+// countCIGaps marks every uncounted row of epochs counted, in one statement after the lane lock, and
+// returns the rows that named a copy no earlier counted row named, or whose copies are unknown, in
+// id order, each with what it added: copies first named (count), its observation category
+// (unknownExtent) and its durable proof (proved). Summed over a statement, count is the growth of
+// the union of counted copies of each epoch. A row this watch inserted logs its observation's
+// reason; any other logs ciGapRecordedOutside.
 func countCIGaps(ctx context.Context, tx pgx.Tx, now time.Time, inserted map[int64]string, epochs []int64) ([]ciGap, error) {
-	rows, err := tx.Query(ctx, `update ci_event_gaps set counted_at = $1 where counted_at is null
-		and ($2::bigint[] is null or stream_epoch = any($2))
-		returning id, stream_epoch, first_seq, last_seq, gap_from, gap_to`, now, epochs)
+	rows, err := tx.Query(ctx, `with marked as (
+			update ci_event_gaps set counted_at = $1
+			where counted_at is null and stream_epoch = any($2::bigint[])
+			returning id, stream_epoch, first_seq, last_seq, gap_from, gap_to, unmeasured, durable_proved
+		)
+		select m.id, m.stream_epoch, m.first_seq, m.last_seq, m.gap_from, m.gap_to, m.durable_proved,
+			isempty(own.copies) as unknown_extent,
+			ci_copy_count(own.copies - coalesce((
+				select range_agg(int8range(o.first_seq, o.last_seq, '[]')) from ci_event_gaps o
+				where o.stream_epoch = m.stream_epoch and o.id <> m.id and not o.unmeasured and o.first_seq <= o.last_seq
+					and (o.counted_at is not null or o.id < m.id)), '{}')) as added_copies
+		from marked m
+		cross join lateral (select ci_gap_copies(m.unmeasured, m.first_seq, m.last_seq) as copies) as own
+		order by m.id`, now, epochs)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	type counted struct {
-		id  int64
-		gap ciGap
-	}
-	var found []counted
+	var gaps []ciGap
 	for rows.Next() {
-		var row counted
-		var first, last int64
-		if err := rows.Scan(&row.id, &row.gap.epoch, &first, &last, &row.gap.from, &row.gap.to); err != nil {
+		var gap ciGap
+		var id, first, last, added int64
+		if err := rows.Scan(&id, &gap.epoch, &first, &last, &gap.from, &gap.to, &gap.proved, &gap.unknownExtent, &added); err != nil {
 			return nil, err
 		}
-		row.gap.firstSeq, row.gap.lastSeq, row.gap.count = uint64(first), uint64(last), 1
-		row.gap.reason = ciGapRecordedOutside
-		if reason, ok := inserted[row.id]; ok {
-			row.gap.reason = reason
+		if added <= 0 && !gap.unknownExtent {
+			continue
 		}
-		found = append(found, row)
+		gap.firstSeq, gap.lastSeq, gap.count = uint64(first), uint64(last), uint64(max(added, 0))
+		gap.reason = ciGapRecordedOutside
+		if reason, ok := inserted[id]; ok {
+			gap.reason = reason
+		}
+		gaps = append(gaps, gap)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	slices.SortFunc(found, func(a, b counted) int { return cmp.Compare(a.id, b.id) })
-	gaps := make([]ciGap, 0, len(found))
-	for _, row := range found {
-		gaps = append(gaps, row.gap)
-	}
-	return gaps, nil
+	return gaps, rows.Err()
 }
 
 const (
 	ciPositionRead = `select coalesce(stream_epoch, 0), coalesce(fetched_seq, last_applied_seq), last_applied_seq,
-		last_applied_published_at, coalesce(consumer_created, 0), coalesce(behind_since, last_applied_published_at)
+		last_applied_published_at, coalesce(consumer_created, 0), coalesce(behind_since, last_applied_published_at),
+		coalesce(last_applied_published_epoch = stream_epoch and last_applied_published_bound = last_applied_published_at, false)
 		from ci_event_positions where durable = $1 and worker = 0`
 	ciPositionReadForUpdate = ciPositionRead + ` for update`
 )
@@ -419,7 +544,7 @@ func readCIPosition(ctx context.Context, q store.Queryer, durable string, forUpd
 	var position ciPosition
 	var fetched, applied int64
 	err := row.Scan(&position.epoch, &fetched, &applied, &position.lastAppliedPublishedAt,
-		&position.consumerCreated, &position.behindSince)
+		&position.consumerCreated, &position.behindSince, &position.publishedKnown)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ciPosition{}, nil
 	}

@@ -88,11 +88,97 @@ func (s *RepairStep) copyRetained(ctx context.Context, d receiptDebt, copies bus
 	return true, nil
 }
 
-// CaptureCILoss runs under the intake's position lock, before the intake can
-// advance that checkpoint. Only retained, unapplied receipts can name recovery
-// work in the lost raw sequence range.
+// CIPublishBoundUnknown is the unknown reason of a work row whose copies' lower publish bound is
+// unknown: the copy position's stored publish time was not written by an apply of its epoch. A later
+// observation of the same extent with a sound bound re-arms it (rearmLossBounds).
+const CIPublishBoundUnknown = "publish_bound_unknown"
+
+// CILossObservation is the recovery work one observation of the copy lane names: the copies
+// First..Last of Epoch, the stream's last sequence when the watch read it (RetainedThrough), the
+// lower bound of the copies' publish times (Earliest, or unknown with BoundUnknown), the watch's own
+// reading time (Observed), and the stream's clock (Now), which judges the receipt window.
+type CILossObservation struct {
+	Epoch           int64
+	First, Last     uint64
+	RetainedThrough uint64
+	Earliest        time.Time
+	BoundUnknown    bool
+	Observed, Now   time.Time
+}
+
+// CaptureCILossRange inserts the work row of one observation in tx, under the intake's lane lock,
+// and changes no stored row: an observation whose extent already has a row writes nothing, and the
+// repair raises a stored row's bound from the gap rows of its extent (rearmLossBounds). A row whose
+// lower bound is unknown starts unknown with CIPublishBoundUnknown and the epoch's creation time,
+// which no copy of the epoch precedes; a row whose bound is older than the receipt window starts
+// unknown with CIReceiptWindowIncomplete. It returns CIReceiptWindowIncomplete when it wrote such a
+// row and no unknown row of the same epoch, first copy and reason was stored before, so the caller
+// writes the ERROR line once per incomplete window, and "" otherwise.
+func CaptureCILossRange(ctx context.Context, tx pgx.Tx, o CILossObservation) (string, error) {
+	return captureCILossRange(ctx, tx, o, false)
+}
+
+func captureCILossRange(ctx context.Context, tx pgx.Tx, o CILossObservation, checkpointPrefix bool) (string, error) {
+	if o.Epoch == 0 || o.First == 0 || o.Last < o.First || o.Last > math.MaxInt64 || o.RetainedThrough > math.MaxInt64 {
+		return "", nil
+	}
+	observed := o.Observed
+	if observed.IsZero() {
+		observed = o.Now
+	}
+	phase, reason, earliest := "waiting", "", o.Earliest
+	switch {
+	case o.BoundUnknown:
+		phase, reason, earliest = "unknown", CIPublishBoundUnknown, time.UnixMicro(o.Epoch)
+	case earliest.IsZero() || o.Now.IsZero() || earliest.After(o.Now) || !earliest.After(o.Now.Add(-contracts.GitHubCIReceiptTTL)):
+		phase, reason = "unknown", CIReceiptWindowIncomplete
+	}
+	watermark := int64(max(o.RetainedThrough, o.Last))
+	var requestWatermark *int64
+	var requestEarliest *time.Time
+	if checkpointPrefix && phase == "waiting" {
+		requestWatermark, requestEarliest = &watermark, &earliest
+	}
+	var seen bool
+	err := tx.QueryRow(ctx, `with prior_unknown as (
+			select exists (select from ci_loss_recovery u where u.stream_epoch = $1 and u.first_seq = $2
+				and u.phase = 'unknown' and u.unknown_reason = $8) as seen
+		)
+		insert into ci_loss_recovery as l
+			(stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase, unknown_reason,
+			 request_retained_through, request_earliest_at)
+		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+		on conflict (stream_epoch, first_seq, last_seq) do update set
+			request_retained_through = excluded.request_retained_through,
+			request_earliest_at = excluded.request_earliest_at
+		where l.request_retained_through is null and excluded.request_retained_through is not null
+		returning (select seen from prior_unknown)`,
+		o.Epoch, int64(o.First), int64(o.Last), watermark, earliest, observed, phase, reason, requestWatermark, requestEarliest).Scan(&seen)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	if reason == CIReceiptWindowIncomplete && !seen {
+		return reason, nil
+	}
+	return "", nil
+}
+
+// CaptureCILoss runs under the intake's lane lock, before the intake can advance that checkpoint,
+// and captures the lost prefix applied+1..FirstSeq-1 of the legacy lane, whose lower bound is the
+// applied copy's publish time appliedAt. Only retained, unapplied receipts can name recovery work in
+// the lost raw sequence range.
 func CaptureCILoss(ctx context.Context, tx pgx.Tx, durable string, epoch int64, applied uint64, appliedAt time.Time,
 	stream bus.NotificationStreamState) (unknown string, err error) {
+	return CaptureCILossBound(ctx, tx, durable, epoch, applied, appliedAt, false, stream)
+}
+
+// CaptureCILossBound is CaptureCILoss with the bound's provenance: boundUnknown says appliedAt was
+// not written by an apply of the position's epoch, so the work row's lower bound is unknown.
+func CaptureCILossBound(ctx context.Context, tx pgx.Tx, durable string, epoch int64, applied uint64, appliedAt time.Time,
+	boundUnknown bool, stream bus.NotificationStreamState) (unknown string, err error) {
 	if durable != bus.DispatchCIDurable || epoch == 0 {
 		return "", nil
 	}
@@ -108,29 +194,8 @@ func CaptureCILoss(ctx context.Context, tx pgx.Tx, durable string, epoch int64, 
 	if stream.FirstSeq > math.MaxInt64 || stream.LastSeq > math.MaxInt64 || stream.LastSeq < stream.FirstSeq-1 {
 		return "stream_position_unreadable", nil
 	}
-	phase := "waiting"
-	if appliedAt.IsZero() || stream.Now.IsZero() || appliedAt.After(stream.Now) ||
-		!appliedAt.After(stream.Now.Add(-contracts.GitHubCIReceiptTTL)) {
-		phase, unknown = "unknown", CIReceiptWindowIncomplete
-	}
-	tag, err := tx.Exec(ctx, `with previous as materialized (
-		select id from ci_loss_recovery
-		where $7 = 'unknown' and stream_epoch=$1 and first_seq=$2 and phase=$7 and unknown_reason=$8
-		order by last_seq desc limit 1
-	), extended as (
-		update ci_loss_recovery set last_seq=$3, retained_through=greatest(retained_through,$4)
-		where id=(select id from previous) and last_seq < $3
-			and not exists (select 1 from ci_loss_recovery where (stream_epoch,first_seq,last_seq)=($1,$2,$3))
-	)
-	insert into ci_loss_recovery
-		(stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase, unknown_reason)
-	select $1,$2,$3,$4,$5,$6,$7,$8 where not exists (select 1 from previous)
-	on conflict (stream_epoch, first_seq, last_seq) do nothing`,
-		epoch, int64(applied+1), int64(stream.FirstSeq-1), int64(stream.LastSeq), appliedAt, stream.Now, phase, unknown)
-	if err != nil || tag.RowsAffected() == 0 {
-		return "", err
-	}
-	return unknown, nil
+	return captureCILossRange(ctx, tx, CILossObservation{Epoch: epoch, First: applied + 1, Last: stream.FirstSeq - 1,
+		RetainedThrough: stream.LastSeq, Earliest: appliedAt, BoundUnknown: boundUnknown, Observed: stream.Now, Now: stream.Now}, true)
 }
 
 type lossCursor struct {
@@ -138,6 +203,10 @@ type lossCursor struct {
 	earliest, observed, receiptThrough time.Time
 	receiptEpoch                       int64
 	phase                              string
+	requestWatermark                   int64
+	requestEarliest, requestThrough    *time.Time
+	requestEpoch                       int64
+	requestPhase                       string
 	after                              lossPosition
 }
 
@@ -153,8 +222,18 @@ type lossReceipt struct {
 
 const pendingLossRanges = `select id, stream_epoch, first_seq, last_seq, retained_through,
 	earliest_at, observed_at, phase, after_raw, after_receipt, after_guid,
-	coalesce(receipt_covered_at, earliest_at), receipt_covered_epoch from ci_loss_recovery
-	where phase in ('waiting', 'ready') order by checked_at, id limit $1`
+	coalesce(receipt_covered_at, earliest_at), receipt_covered_epoch,
+	coalesce(request_retained_through, 0), request_earliest_at, request_receipt_covered_at, request_receipt_covered_epoch, request_phase
+	from ci_loss_recovery
+	where phase in ('waiting', 'ready') or
+		(not $2 and request_retained_through is not null and request_phase in ('waiting', 'ready'))
+	order by checked_at, id limit $1`
+
+func lossCursorRow(c *lossCursor) []any {
+	return []any{&c.id, &c.epoch, &c.first, &c.last, &c.watermark, &c.earliest, &c.observed, &c.phase,
+		&c.after.raw, &c.after.receipt, &c.after.guid, &c.receiptThrough, &c.receiptEpoch,
+		&c.requestWatermark, &c.requestEarliest, &c.requestThrough, &c.requestEpoch, &c.requestPhase}
+}
 
 type interiorCursor struct {
 	epoch, through int64
@@ -182,18 +261,34 @@ const pendingInterior = `select p.stream_epoch, coalesce(c.through_seq,0), coale
 const uncapturedPurgeGaps = `from ci_event_gaps g
 	where g.operator_purge and g.first_seq > 0 and g.last_seq >= g.first_seq
 	and not exists (select 1 from ci_loss_recovery l where
-		(l.stream_epoch,l.first_seq,l.last_seq) = (g.stream_epoch,g.first_seq,g.last_seq))`
+		(l.stream_epoch,l.first_seq,l.last_seq) = (g.stream_epoch,g.first_seq,g.last_seq)
+		and l.request_retained_through is not null)`
 
 func (s *RepairStep) captureRecordedPurges(ctx context.Context, stream bus.NotificationStreamState) error {
 	if stream.FirstSeq <= 1 || stream.FirstSeq > math.MaxInt64 || stream.LastSeq > math.MaxInt64 ||
 		stream.LastSeq < stream.FirstSeq-1 || stream.Now.IsZero() {
 		return nil
 	}
-	_, err := s.Pool.Exec(ctx, `insert into ci_loss_recovery
-		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
-		select g.stream_epoch,g.first_seq,g.last_seq,$3,g.gap_from,g.gap_to,'waiting'
+	// One work row per extent, from the newest bound of the operator rows that name it: the latest
+	// first-copy time and the latest inspection time, so the scan waits for the later observation.
+	_, err := s.Pool.Exec(ctx, `with candidates as materialized (
+		select g.stream_epoch,g.first_seq,g.last_seq,g.gap_from,g.id
 		`+uncapturedPurgeGaps+` and g.stream_epoch=$1 and g.last_seq < $2
-		order by g.id limit $4 on conflict (stream_epoch,first_seq,last_seq) do nothing`,
+		order by g.id limit $4
+	), first_observation as (
+		select distinct on (stream_epoch,first_seq,last_seq) stream_epoch,first_seq,last_seq,gap_from
+		from candidates order by stream_epoch,first_seq,last_seq,id
+	)
+	insert into ci_loss_recovery as l
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,
+		 request_retained_through,request_earliest_at)
+	select f.stream_epoch,f.first_seq,f.last_seq,$3,max(g.gap_from),max(g.gap_to),'waiting',$3,f.gap_from
+	from first_observation f join ci_event_gaps g using (stream_epoch,first_seq,last_seq)
+	where g.operator_purge
+	group by f.stream_epoch,f.first_seq,f.last_seq,f.gap_from
+	on conflict (stream_epoch,first_seq,last_seq) do update set
+		request_retained_through=excluded.request_retained_through, request_earliest_at=excluded.request_earliest_at
+	where l.request_retained_through is null`,
 		stream.Epoch, int64(stream.FirstSeq), int64(stream.LastSeq), lossRangesPerPass)
 	return err
 }
@@ -215,7 +310,8 @@ select p.repo, p.head_sha, p.kind, p.object_id, p.context, p.attempt, p.stream_e
 		where prior.stream_epoch=p.stream_epoch and prior.raw_stream=p.raw_stream and prior.repo=p.repo and prior.kind=p.kind
 			and (p.kind <> 'status' or prior.head_sha=p.head_sha) and prior.object_id=p.object_id
 			and prior.context=p.context and prior.attempt=p.attempt
-			and (prior.claim_versioned or (prior.status_created_at, coalesce(prior.status_id,0)) is not distinct from (p.status_created_at, coalesce(p.status_id,0)))
+			and (prior.claim_versioned or (prior.status_created_at, coalesce(prior.status_id,0))
+				is not distinct from (p.status_created_at, coalesce(p.status_id,0)))
 			and prior.claimed_through > 0 and prior.claimed_through >= p.raw_seq)
 from page p order by p.raw_seq, coalesce(p.receipt_seq,0), p.delivery_guid`
 
@@ -227,14 +323,21 @@ func (s *RepairStep) receiptPage(ctx context.Context, epoch, first, last int64, 
 }
 
 func (s *RepairStep) recoverLoss(ctx context.Context) error {
+	copyStream := s.Publisher.CopyStream()
+	legacy := copyStream == bus.Stream
+	if !legacy {
+		// The repair writes the copy lane's work rows and claims, so it takes the lane, recording its
+		// writer generation, before it reads or writes anything of the lane (TakeCILane).
+		if err := s.takeCILane(ctx); err != nil {
+			return err
+		}
+	}
 	// A Dispatch of a release before the status-version rule can claim a receipt row that names a
 	// status version, and never settle it, so its claim would keep the row out of every loss scan.
 	if _, err := s.Pool.Exec(ctx, `update ci_receipt_debts set claimed_through = 0, recovery_checked = false
 		where claimed_through > 0 and not claim_versioned and status_created_at is not null`); err != nil {
 		return err
 	}
-	copyStream := s.Publisher.CopyStream()
-	legacy := copyStream == bus.Stream
 	var stream bus.NotificationStreamState
 	if !legacy {
 		var purge bool
@@ -254,10 +357,12 @@ func (s *RepairStep) recoverLoss(ctx context.Context) error {
 			}
 		}
 	}
-	cursors, err := collect(ctx, s.Pool, pendingLossRanges, func(c *lossCursor) []any {
-		return []any{&c.id, &c.epoch, &c.first, &c.last, &c.watermark, &c.earliest, &c.observed, &c.phase,
-			&c.after.raw, &c.after.receipt, &c.after.guid, &c.receiptThrough, &c.receiptEpoch}
-	}, lossRangesPerPass)
+	// After the capture, so a purge's work row captured this pass takes a newer bound of its extent
+	// before the pass reads its cursor.
+	if err := s.rearmLossBounds(ctx); err != nil {
+		return err
+	}
+	cursors, err := collect(ctx, s.Pool, pendingLossRanges, lossCursorRow, lossRangesPerPass, legacy)
 	if err != nil {
 		return err
 	}
@@ -292,23 +397,125 @@ func (s *RepairStep) recoverLoss(ctx context.Context) error {
 	return errors.Join(probeErr, s.recoverPrefixes(ctx, cursors, stream, scanLeft, requestsLeft, seen, legacy))
 }
 
+// takeCILane takes the copy lane for the repair in a transaction of its own, which records the
+// repair's writer generation (TakeCILane). It holds the lane only under the lane lock.
+func (s *RepairStep) takeCILane(ctx context.Context) error {
+	tx, err := s.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if _, err := TakeCILane(ctx, tx, CILaneWriter{Writer: CILaneRepair, Generation: CILaneGeneration}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+// rearmLockedLossBounds locks, in id order, the work rows that a gap row of their own extent gives
+// a newer sound lower bound than the bound they were judged under (ci_loss_bound).
+const rearmLockedLossBounds = `select l.id from ci_loss_recovery l
+	where (l.phase in ('waiting', 'ready')
+		or l.phase = 'unknown' and l.unknown_reason in ('receipt_window_incomplete', 'publish_bound_unknown'))
+		and ci_loss_bound(l.stream_epoch, l.first_seq, l.last_seq, l.earliest_at) > greatest(l.earliest_at, l.receipt_covered_at)
+	order by l.id limit $1 for update`
+
+// rearmLossBounds moves each work row whose extent a later observation bounds more tightly back to
+// waiting, from that newer bound, with its receipt coverage cleared and its cursor kept. It judges
+// the rows it holds locked, in a second statement and so a fresh snapshot: a cover committed before
+// the lock whose time reaches the new bound wins. When a row it moves was covered, it marks the open
+// heads owed, as a coverage change does (recordLossCover). It reads no clock: the pass's window
+// judgment then decides the row again (dedicatedReceiptsReady). A wait past the role's default
+// statement_timeout fails the pass and changes nothing; the next pass tries again.
+func (s *RepairStep) rearmLossBounds(ctx context.Context) error {
+	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	rows, err := tx.Query(ctx, rearmLockedLossBounds, lossRangesPerPass)
+	if err != nil {
+		return err
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil || len(ids) == 0 {
+		return err
+	}
+	rows, err = tx.Query(ctx, `with cur as (
+			select l.id, ci_loss_range_covered(l) as was_covered,
+				ci_loss_bound(l.stream_epoch, l.first_seq, l.last_seq, l.earliest_at) as at
+			from ci_loss_recovery l where l.id = any($1::bigint[])
+		)
+		update ci_loss_recovery l set earliest_at = cur.at, phase = 'waiting', receipt_covered_at = null,
+			receipt_covered_epoch = 0, unknown_reason = ''
+		from cur where l.id = cur.id
+			and cur.at > greatest(l.earliest_at, l.receipt_covered_at)
+			and (l.phase in ('waiting', 'ready')
+				or l.phase = 'unknown' and l.unknown_reason in ('receipt_window_incomplete', 'publish_bound_unknown'))
+		returning cur.was_covered`, ids)
+	if err != nil {
+		return err
+	}
+	covered, err := pgx.CollectRows(rows, pgx.RowTo[bool])
+	if err != nil {
+		return err
+	}
+	for _, was := range covered {
+		if was {
+			if err := MarkOpenHeadsOwed(ctx, tx); err != nil {
+				return err
+			}
+			break
+		}
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, stream bus.NotificationStreamState,
-	scanLeft, requestsLeft int, seen map[lanerepair.Object]bool, legacy bool) error {
+	scanLeft, requestsLeft int, seen map[lanerepair.Object]bool, legacy bool) (err error) {
 	var receipts receiptCoverage
 	var readCoverage bool
+	// Every range this pass visits moves to the back of the next pass's order (pendingLossRanges
+	// orders by checked_at), whether the pass scanned it or passed it by, so ranges the pass cannot
+	// serve yet never keep a later range out of the pass's limit.
+	var visited []int64
+	// The update runs also when the pass's deadline ended it, so a range that used up the deadline
+	// does not stay at the front.
+	defer func() {
+		if len(visited) == 0 {
+			return
+		}
+		bumpCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, bump := s.Pool.Exec(bumpCtx, `update ci_loss_recovery set checked_at = now() where id = any($1::bigint[])`, visited); bump != nil {
+			err = errors.Join(err, bump)
+		}
+	}()
 	for _, c := range cursors {
 		if ctx.Err() != nil || scanLeft == 0 || requestsLeft == 0 {
 			break
 		}
+		visited = append(visited, c.id)
 		if stream.Epoch != c.epoch {
 			if err := s.unknownLoss(ctx, c, "stream_identity_changed"); err != nil {
 				return err
 			}
+			if !legacy && c.requestWatermark != 0 {
+				if _, err := s.Pool.Exec(ctx, `update ci_loss_recovery set request_phase='unknown'
+					where id=$1 and request_phase in ('waiting','ready') and earliest_at=$2
+						and request_receipt_covered_at is not distinct from $3`,
+					c.id, c.earliest, c.requestThrough); err != nil {
+					return err
+				}
+			}
 			continue
 		}
-		first := c.first
+		auth := lossAuthority{id: c.id, earliest: c.earliest}
 		if !legacy {
-			if stream.FirstSeq <= uint64(c.last) || stream.LastSeq < uint64(c.watermark) {
+			pastRange := stream.FirstSeq > uint64(c.last)
+			checkProof := pastRange && stream.LastSeq >= uint64(c.watermark) && (c.phase == "waiting" || c.phase == "ready")
+			checkRequest := pastRange && c.requestWatermark >= c.last && stream.LastSeq >= uint64(c.requestWatermark) &&
+				c.requestEarliest != nil && (c.requestPhase == "waiting" || c.requestPhase == "ready")
+			if !checkProof && !checkRequest {
 				continue
 			}
 			if !readCoverage {
@@ -319,24 +526,30 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 				}
 				readCoverage = true
 			}
-			ready, err := s.dedicatedReceiptsReady(ctx, c, receipts)
-			if err != nil {
-				return err
-			}
-			if !ready {
-				continue
-			}
-			applied := c.watermark <= c.last || stream.FirstSeq > uint64(c.watermark)
-			if !applied {
-				position, held, err := s.committedCopyPosition(ctx, c.epoch)
+			requestReady := false
+			if checkRequest {
+				var err error
+				requestReady, err = s.requestReceiptsReady(ctx, c, receipts)
 				if err != nil {
 					return err
 				}
-				applied = held && position >= c.watermark
+			}
+			if checkProof {
+				if err := s.advanceCopyProof(ctx, c, stream, receipts); err != nil {
+					return err
+				}
+			}
+			if !requestReady {
+				continue
+			}
+			applied, err := s.copyRequestRangeApplied(ctx, c, stream)
+			if err != nil {
+				return err
 			}
 			if !applied {
 				continue
 			}
+			auth.requestEarliest = c.requestEarliest
 		} else if c.phase == "waiting" {
 			ready, err := s.legacyReceiptsReady(ctx, c, stream)
 			if err != nil {
@@ -346,13 +559,13 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 				continue
 			}
 		}
-		page, err := s.receiptPage(ctx, c.epoch, first, c.last, c.after, scanLeft)
+		page, err := s.receiptPage(ctx, c.epoch, c.first, c.last, c.after, scanLeft)
 		if err != nil {
 			return err
 		}
 		end := len(page) < scanLeft
 		scanLeft -= len(page)
-		pass, err := s.processLossReceipts(ctx, page, requestsLeft, seen, 0, stream)
+		pass, err := s.processLossReceipts(ctx, page, requestsLeft, seen, 0, auth, stream)
 		if err != nil {
 			return err
 		}
@@ -371,16 +584,70 @@ func (s *RepairStep) recoverPrefixes(ctx context.Context, cursors []lossCursor, 
 			r := page[pass.processed-1]
 			next = lossPosition{r.rawSeq, r.receiptSeq, r.delivery}
 		}
+		// A re-arm raises earliest_at, so a pass that paged before it changes nothing here, even when
+		// a later pass made the row ready again at the same cursor.
 		if _, err := s.Pool.Exec(ctx, `update ci_loss_recovery set after_raw=$2, after_receipt=$3, after_guid=$4,
-			checked_at=now(), phase=case when $5 then 'finished' else 'ready' end
-			where id=$1 and phase='ready' and (after_raw,after_receipt,after_guid)=($6,$7,$8)`,
-			c.id, next.raw, next.receipt, next.guid, finished, c.after.raw, c.after.receipt, c.after.guid); err != nil {
+			checked_at=now(),
+			phase=case when $10 and $5 then 'finished' else phase end,
+			request_phase=case when not $10 and $5 then 'finished' else request_phase end
+			where id=$1 and (after_raw,after_receipt,after_guid)=($6,$7,$8) and earliest_at=$9
+				and (($10 and phase='ready') or (not $10 and request_phase='ready'
+					and request_retained_through=$11 and request_earliest_at=$12
+					and request_receipt_covered_epoch=$13 and request_receipt_covered_at >= $12))`,
+			c.id, next.raw, next.receipt, next.guid, finished, c.after.raw, c.after.receipt, c.after.guid, c.earliest,
+			legacy, c.requestWatermark, c.requestEarliest, receipts.stream.Epoch); err != nil {
 			return err
 		}
 		s.log().Info("dispatch ci loss recovery: scan", "first_seq", c.first, "last_seq", c.last,
 			"scanned", len(page), "processed", pass.processed, "finished", finished)
 	}
 	return ctx.Err()
+}
+
+func (s *RepairStep) copyRequestRangeApplied(ctx context.Context, c lossCursor, stream bus.NotificationStreamState) (bool, error) {
+	if c.requestWatermark <= c.last || stream.FirstSeq > uint64(c.requestWatermark) {
+		return true, nil
+	}
+	position, held, err := s.committedCopyPosition(ctx, c.epoch)
+	return held && position >= c.requestWatermark, err
+}
+
+func (s *RepairStep) copyRangeApplied(ctx context.Context, c lossCursor, stream bus.NotificationStreamState, watermark int64) (bool, error) {
+	if watermark <= c.last || stream.FirstSeq > uint64(watermark) {
+		return true, nil
+	}
+	copies, err := s.Publisher.Bus.CIConsumerInfoOn(ctx, s.Publisher.CopyStream(), bus.DispatchCIDurable)
+	if err != nil || !copies.Exists || copies.AckFloorStreamSeq < uint64(watermark) ||
+		copies.Config.FilterSubject != cievidence.CopiesSubjects || len(copies.Config.FilterSubjects) != 0 ||
+		copies.Config.DeliverPolicy != nats.DeliverAllPolicy || copies.Config.AckPolicy != nats.AckExplicitPolicy ||
+		copies.Config.MaxDeliver > 0 {
+		return false, err
+	}
+	var applied bool
+	err = s.Pool.QueryRow(ctx, `select exists (select 1 from ci_event_positions
+		where durable=$1 and worker=0 and stream_epoch=$2 and consumer_created=$3 and last_applied_seq >= $4)`,
+		copyPositionKey(s.Publisher.CopyStream()), c.epoch, copies.Created, watermark).Scan(&applied)
+	return applied, err
+}
+
+func (s *RepairStep) advanceCopyProof(ctx context.Context, c lossCursor, stream bus.NotificationStreamState, receipts receiptCoverage) error {
+	ready, err := s.dedicatedReceiptsReady(ctx, c, receipts)
+	if err != nil || !ready || receipts.coveredAt.Before(c.observed.Add(contracts.GitHubCIReceiptTTL)) {
+		return err
+	}
+	applied, err := s.copyRangeApplied(ctx, c, stream, c.watermark)
+	if err != nil || !applied {
+		return err
+	}
+	_, err = s.recordLossCover(ctx, `phase='finished'`,
+		`l.phase='ready' and l.earliest_at=$2 and l.receipt_covered_epoch=$3
+			and (l.after_raw,l.after_receipt,l.after_guid)=(0,0,'')
+			and not exists (select 1 from ci_receipt_debts d where d.stream_epoch=l.stream_epoch and d.raw_stream=$4
+				and ci_receipt_exact_copy_seq(d.copy_seq, d.raw_seq) between l.first_seq and l.last_seq
+				and d.raw_seq <= l.last_seq and d.raw_seq > d.claimed_through
+				and d.raw_seq > d.answered_through and not d.recovery_checked)`,
+		c.id, c.earliest, receipts.stream.Epoch, s.Publisher.CopyStream())
+	return err
 }
 
 func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stream bus.NotificationStreamState,
@@ -393,7 +660,7 @@ func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stre
 	if err != nil {
 		return 0, 0, err
 	}
-	pass, probeErr := s.processLossReceipts(ctx, page, requests, seen, int64(stream.LastSeq), stream)
+	pass, probeErr := s.processLossReceipts(ctx, page, requests, seen, int64(stream.LastSeq), lossAuthority{}, stream)
 	if pass.canceled || (pass.unknownConstrained && pass.databaseFailed) {
 		return len(page), pass.started, probeErr
 	}
@@ -428,8 +695,17 @@ func (s *RepairStep) recoverInterior(ctx context.Context, c interiorCursor, stre
 	return len(page), pass.started, errors.Join(probeErr, err)
 }
 
+// lossAuthority names the work range a prefix scan pages for, with the bound it paged under: a
+// claim of an aged receipt holds only while that range is still ready under that bound
+// (claimExpiredReceipt). The interior scan names none.
+type lossAuthority struct {
+	id              int64
+	earliest        time.Time
+	requestEarliest *time.Time
+}
+
 func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt, requests int,
-	seen map[lanerepair.Object]bool, interiorThrough int64, copies bus.NotificationStreamState) (pass lossReceiptPass, err error) {
+	seen map[lanerepair.Object]bool, interiorThrough int64, auth lossAuthority, copies bus.NotificationStreamState) (pass lossReceiptPass, err error) {
 	var proofs []bus.SequenceResult
 	var proofIndex []int
 	firstUnknown := len(page)
@@ -493,7 +769,7 @@ func (s *RepairStep) processLossReceipts(ctx context.Context, page []lossReceipt
 			}
 			seen[key] = true
 			pass.started++
-			if sent, err := s.readExpiredReceipt(ctx, r.receiptDebt, interiorThrough != 0, copies); err != nil {
+			if sent, err := s.readExpiredReceipt(ctx, r.receiptDebt, interiorThrough != 0, auth, copies); err != nil {
 				var databaseErr *receiptDatabaseError
 				if errors.As(err, &databaseErr) {
 					pass.databaseFailed = true
@@ -561,10 +837,11 @@ func (s *RepairStep) legacyReceiptsReady(ctx context.Context, c lossCursor, stre
 }
 
 type receiptCoverage struct {
-	stream       bus.NotificationStreamState
-	epochChanged bool
-	caughtUp     bool
-	coveredAt    time.Time
+	stream          bus.NotificationStreamState
+	epochChanged    bool
+	caughtUp        bool
+	requestCaughtUp bool
+	coveredAt       time.Time
 }
 
 func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, error) {
@@ -584,15 +861,17 @@ func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, 
 	r := receiptCoverage{stream: after, epochChanged: before.Epoch != after.Epoch}
 	if r.epochChanged || after.Epoch <= 0 || before.LastSeq > math.MaxInt64 || after.LastSeq < before.LastSeq || !consumer.Exists ||
 		consumer.Created <= 0 || consumer.Config.FilterSubject != cievidence.ReceiptsSubjects ||
-		len(consumer.Config.FilterSubjects) != 0 || consumer.Config.DeliverPolicy != nats.DeliverAllPolicy ||
-		consumer.Config.AckPolicy != nats.AckExplicitPolicy || consumer.Config.MaxDeliver > 0 || consumer.AckFloorStreamSeq < before.LastSeq {
+		len(consumer.Config.FilterSubjects) != 0 || consumer.AckFloorStreamSeq < before.LastSeq {
 		return r, nil
 	}
-	err = s.Pool.QueryRow(ctx, `select exists (select 1 from ci_event_positions
-		where durable=$1 and worker=0 and stream_epoch=$2 and consumer_created=$3 and last_applied_seq >= $4
-			and ack_unproved_at is null and ledger_from < $5)`,
-		cievidence.ReceiptsDurable, after.Epoch, consumer.Created, int64(before.LastSeq), int64(before.FirstSeq)).Scan(&r.caughtUp)
-	if r.caughtUp {
+	var ledgerProved bool
+	err = s.Pool.QueryRow(ctx, `select count(*) > 0, coalesce(bool_or(ack_unproved_at is null and ledger_from < $5), false)
+		from ci_event_positions where durable=$1 and worker=0 and stream_epoch=$2 and consumer_created=$3 and last_applied_seq >= $4`,
+		cievidence.ReceiptsDurable, after.Epoch, consumer.Created, int64(before.LastSeq), int64(before.FirstSeq)).
+		Scan(&r.requestCaughtUp, &ledgerProved)
+	r.caughtUp = ledgerProved && consumer.Config.DeliverPolicy == nats.DeliverAllPolicy &&
+		consumer.Config.AckPolicy == nats.AckExplicitPolicy && consumer.Config.MaxDeliver <= 0
+	if r.requestCaughtUp {
 		// The receipt tail observed with this clock sample is committed. New
 		// receipts do not move this pass's coverage cutoff.
 		r.coveredAt = before.Now
@@ -601,6 +880,35 @@ func (s *RepairStep) readReceiptCoverage(ctx context.Context) (receiptCoverage, 
 }
 
 const receiptLead = time.Minute + 2*5*time.Minute
+
+func (s *RepairStep) requestReceiptsReady(ctx context.Context, c lossCursor, r receiptCoverage) (bool, error) {
+	state := r.stream
+	retention := contracts.GitHubCIReceiptTTL
+	if state.MaxAge > 0 {
+		retention = min(retention, state.MaxAge)
+	}
+	start := *c.requestEarliest
+	if c.requestEpoch > 0 && c.requestThrough != nil && c.requestThrough.After(start) {
+		start = *c.requestThrough
+	}
+	incomplete := r.epochChanged || state.Epoch <= 0 || c.requestEpoch != 0 && c.requestEpoch != state.Epoch ||
+		state.Now.IsZero() || start.IsZero() || time.UnixMicro(state.Epoch).After(start) || start.After(state.Now) ||
+		!start.After(state.Now.Add(-retention)) || state.FirstSeq > 1 && (state.FirstTime.IsZero() || state.FirstTime.After(start))
+	phase, covered, epoch := "unknown", c.requestThrough, c.requestEpoch
+	if !incomplete {
+		if !r.requestCaughtUp || r.coveredAt.IsZero() || r.coveredAt.Before(start) || r.coveredAt.After(state.Now) {
+			return false, nil
+		}
+		phase, covered, epoch = "ready", &r.coveredAt, state.Epoch
+	}
+	tag, err := s.Pool.Exec(ctx, `update ci_loss_recovery set request_phase=$2,
+		request_receipt_covered_at=greatest(request_receipt_covered_at,$3), request_receipt_covered_epoch=$4
+		where id=$1 and request_phase in ('waiting','ready') and earliest_at=$5
+			and request_retained_through=$6 and request_earliest_at=$7 and request_receipt_covered_epoch=$8
+			and request_receipt_covered_at is not distinct from $9`,
+		c.id, phase, covered, epoch, c.earliest, c.requestWatermark, *c.requestEarliest, c.requestEpoch, c.requestThrough)
+	return err == nil && !incomplete && tag.RowsAffected() != 0, err
+}
 
 func (s *RepairStep) dedicatedReceiptsReady(ctx context.Context, c lossCursor, r receiptCoverage) (bool, error) {
 	state := r.stream
@@ -625,7 +933,7 @@ func (s *RepairStep) dedicatedReceiptsReady(ctx context.Context, c lossCursor, r
 		return false, err
 	}
 	return s.recordLossCover(ctx, `phase='ready', receipt_covered_at=greatest(l.receipt_covered_at,$2), receipt_covered_epoch=$3`,
-		`l.phase in ('waiting','ready') and l.receipt_covered_epoch=$4`, c.id, r.coveredAt, state.Epoch, c.receiptEpoch)
+		`l.phase in ('waiting','ready') and l.receipt_covered_epoch=$4 and l.earliest_at=$5`, c.id, r.coveredAt, state.Epoch, c.receiptEpoch, c.earliest)
 }
 
 func (s *RepairStep) recordLossCover(ctx context.Context, set, where string, id int64, args ...any) (bool, error) {

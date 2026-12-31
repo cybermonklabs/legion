@@ -979,6 +979,7 @@ var RowSecurityClasses = RowSecurityList{
 	"ci_head_evidence":                     {Class: RowSecurityServer, Holds: "a repository and a commit", Requests: true},
 	"ci_lane_covers":                       {Class: RowSecurityServer, Holds: "a repository and a commit", Requests: true},
 	"ci_lane_head_holds":                   {Class: RowSecurityServer, Holds: "a repository and a commit", Requests: true},
+	"ci_lane_writers":                      {Class: RowSecurityServer, Holds: "the holder and generation of the CI copy lane writer"},
 	"ci_receipt_debts":                     {Class: RowSecurityServer, Holds: "a repository, a commit and a check", Requests: true},
 	"ci_reconcile_passes":                  {Class: RowSecurityServer, Holds: "the repository that a pass reached", Requests: true},
 	"delivery_changes_pending":             {Class: RowSecurityServer, Holds: "a repository and a ref", Requests: true},

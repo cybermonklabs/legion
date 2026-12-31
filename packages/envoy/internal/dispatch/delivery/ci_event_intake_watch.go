@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -85,7 +87,9 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 	var consumer bus.CIConsumerState
 	var checked ciStreamReading
 	var was ciPosition
-	finding, recorded, err := watchCIPosition(ctx, c.pool, c.positionKey, func(ctx context.Context, stored ciPosition) (ciStreamReading, error) {
+	writer := cievents.CILaneWriter{Writer: cievents.CILaneIntake, Generation: cievents.CILaneGeneration,
+		Holder: c.holder, HoldName: intakeHoldName(c.positionKey)}
+	finding, recorded, err := watchCIPositionAs(ctx, c.pool, c.positionKey, writer, func(ctx context.Context, stored ciPosition) (ciStreamReading, error) {
 		was = stored
 		var err error
 		checked, consumer, err = read(ctx, stored)
@@ -113,9 +117,10 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 	if c.replayer == nil {
 		return nil
 	}
-	if finding.recoveryUnknown == cievents.CIReceiptWindowIncomplete {
-		cievents.LogCIReceiptWindowIncomplete(c.tuning.log, checked.epoch, finding.recoveryFirstSeq, checked.firstSeq-1)
-	} else if finding.recoveryUnknown != "" {
+	for _, window := range finding.incomplete {
+		cievents.LogCIReceiptWindowIncomplete(c.tuning.log, window.epoch, window.first, window.last)
+	}
+	if finding.recoveryUnknown != "" {
 		c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", finding.recoveryUnknown,
 			"durable", c.durable, "stream_epoch", checked.epoch, "first_retained_seq", checked.firstSeq)
 	}
@@ -123,10 +128,13 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 		c.open.forgetLostHandbacks()
 	}
 	for _, gap := range recorded {
-		c.metrics.gapMessages.Add(int64(gap.count))
+		c.metrics.gapCopies.Add(int64(gap.count))
+		if gap.unknownExtent {
+			c.metrics.gapUnknown.Add(1)
+		}
 		c.tuning.log.Error(ciGapsLost, "durable", c.durable, "stream_epoch", gap.epoch, "reason", gap.reason,
-			"first_seq", gap.firstSeq, "last_seq", gap.lastSeq, "messages", gap.count,
-			"gap_from", gap.from, "gap_to", gap.to)
+			"first_seq", gap.firstSeq, "last_seq", gap.lastSeq, "copies", gap.count, "unknown_extent", gap.unknownExtent,
+			"proved", gap.proved, "gap_from", gap.from, "gap_to", gap.to)
 		if gap.epoch == checked.epoch && gap.lastSeq >= checked.firstSeq {
 			c.tuning.log.Warn("dispatch ci loss recovery: unknown", "reason", "interior_gap_unproved",
 				"stream_epoch", checked.epoch, "first_seq", gap.firstSeq, "last_seq", gap.lastSeq)
@@ -166,7 +174,8 @@ func (c *CIIntake) readDedicatedCIStream(ctx context.Context, messages []bus.CIM
 		firstSeq: stream.FirstSeq, lastSeq: after.LastSeq, firstTime: stream.FirstTime, lastTime: after.LastTime,
 		epoch: stream.Epoch, consumerCreated: consumer.Created, ackFloor: consumer.AckFloorStreamSeq,
 		now: stream.Now, ruleNow: after.Now, maxAge: stream.MaxAge, metadataOnly: true, answer: after,
-		quiet: consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
+		quiet:         consumer.NumPending == 0 && consumer.NumAckPending == 0 && c.open.quiet(),
+		startsAtFirst: consumer.Config.DeliverPolicy == natsgo.DeliverAllPolicy,
 	}
 	if c.stream == cievidence.CopiesStream && !reading.quiet {
 		next := consumer.AckFloorStreamSeq + 1

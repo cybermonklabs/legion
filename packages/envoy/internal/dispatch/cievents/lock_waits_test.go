@@ -40,5 +40,6 @@ func TestTheCheckRunLockWaitsPastTheRolesDefault(t *testing.T) {
 		{Name: "a batch's status contexts (lockStatusRows)", Hold: statusRows, Wait: statusRows},
 		{Name: "the lane's controls (lockLaneControls)", Hold: lockLaneControls, Wait: lockLaneControls},
 		{Name: "a receipt object's claim (lockReceiptObject)", Hold: receiptObject, Wait: receiptObject},
+		{Name: "the CI copy lane (LockCILane)", Hold: LockCILane, Wait: LockCILane},
 	})
 }

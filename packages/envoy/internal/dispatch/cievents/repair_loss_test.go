@@ -260,6 +260,12 @@ func recoverDedicatedLoss(t *testing.T, discard, wrongPosition bool) {
 		t.Fatal(err)
 	}
 	pass(0) // A notification checkpoint cannot authorize a dedicated copy repair, even at the same epoch and sequence.
+	var covered bool
+	if err := pool.QueryRow(ctx, `select request_phase='ready' and request_receipt_covered_at >= request_earliest_at
+		and request_receipt_covered_epoch=$1 from ci_loss_recovery where stream_epoch=$2`,
+		receiptInfo.Epoch, copyInfo.Epoch).Scan(&covered); err != nil || !covered {
+		t.Fatalf("the pass before the copy intake caught up saved request coverage %t, %v; want true", covered, err)
+	}
 	if _, err := pool.Exec(ctx, `insert into ci_event_positions (durable,worker,stream_epoch,last_applied_seq,last_applied_published_at,last_commit_at)
 		values ($1,0,$2,4,now(),now())`, envoybustest.DispatchCICopiesPosition, copyInfo.Epoch); err != nil {
 		t.Fatal(err)
@@ -456,12 +462,16 @@ func TestReceiptCoverageNeedsADurableThatDeliversAllAndIsAcknowledged(t *testing
 		if r.caughtUp != row.caughtUp {
 			t.Errorf("a receipt durable with %s proves coverage %t, want %t", row.name, r.caughtUp, row.caughtUp)
 		}
+		if !r.requestCaughtUp {
+			t.Errorf("a receipt durable with %s and matching applied tail failed the request catch-up check", row.name)
+		}
 		if row.caughtUp {
 			if _, err := pool.Exec(ctx, `update ci_event_positions set ack_unproved_at = now() where durable = $1`, cievidence.ReceiptsDurable); err != nil {
 				t.Fatal(err)
 			}
-			if r, err := step.readReceiptCoverage(ctx); err != nil || r.caughtUp {
-				t.Errorf("a receipt durable whose floor once passed a receipt Dispatch never committed proves coverage %t, %v; want false", r.caughtUp, err)
+			if r, err := step.readReceiptCoverage(ctx); err != nil || r.caughtUp || !r.requestCaughtUp {
+				t.Errorf("a durable with an unproved floor gives proof catch-up %t and request catch-up %t, %v; want false and true",
+					r.caughtUp, r.requestCaughtUp, err)
 			}
 			for _, ledger := range []string{"null", "1"} {
 				if _, err := pool.Exec(ctx, `update ci_event_positions set ack_unproved_at = null, ledger_from = `+ledger+` where durable = $1`, cievidence.ReceiptsDurable); err != nil {
@@ -903,8 +913,15 @@ func TestAnEarlierListenersReceiptGivesADebtWithNoAcceptedCopyItsCopy(t *testing
 	apply(markedReceipt(t, 91, "rolled", 700, 4, 1, 900, storedBeforeCopy))
 	exec(`insert into ci_event_positions (durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
 		values ($1, 0, 700, 4, now(), now())`, envoybustest.DispatchCICopiesPosition)
-	exec(`insert into ci_loss_recovery (stream_epoch, first_seq, last_seq, retained_through, earliest_at, observed_at, phase)
-		values (700, 5, 7, 7, now(), now(), 'ready')`)
+	var authority lossAuthority
+	if err := pool.QueryRow(ctx, `insert into ci_loss_recovery
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,
+		 request_retained_through,request_earliest_at,request_receipt_covered_at,request_receipt_covered_epoch,request_phase)
+		values (700,5,7,7,now(),now(),'ready',7,now(),now(),900,'ready')
+		returning id, earliest_at, request_earliest_at`).
+		Scan(&authority.id, &authority.earliest, &authority.requestEarliest); err != nil {
+		t.Fatal(err)
+	}
 	if listed := page(); len(listed) != 0 {
 		t.Fatalf("control: the range 5-7 lists %+v of a delivery with no accepted copy, want nothing", listed)
 	}
@@ -924,7 +941,7 @@ func TestAnEarlierListenersReceiptGivesADebtWithNoAcceptedCopyItsCopy(t *testing
 	if len(listed) != 1 || listed[0].delivery != "rolled" || listed[0].copySeq != 6 || listed[0].skippable {
 		t.Fatalf("the range 5-7 lists %+v, want the delivery's debt at copy 6", listed)
 	}
-	if claimed, err := step.claimExpiredReceipt(ctx, listed[0].receiptDebt, 9, false); err != nil || !claimed {
+	if claimed, err := step.claimExpiredReceipt(ctx, listed[0].receiptDebt, 9, false, authority); err != nil || !claimed {
 		t.Fatalf("the repair claims the debt at copy 6: %t, %v; want true", claimed, err)
 	}
 }
@@ -982,6 +999,100 @@ func TestReceiptCoverageThatClearsALaneGapMarksEveryOpenHeadOwed(t *testing.T) {
 	}
 }
 
+// freshProofJudgements re-arms the work rows of pool (rearmLossBounds), judges each pending one
+// against coverage (dedicatedReceiptsReady), and returns, by first copy, the bound it was judged
+// from and its phase afterwards, with the unknown reason after a slash.
+func freshProofJudgements(t *testing.T, pool *store.Pool, coverage receiptCoverage) map[int64]string {
+	t.Helper()
+	ctx := t.Context()
+	step := &RepairStep{Pool: pool}
+	if err := step.rearmLossBounds(ctx); err != nil {
+		t.Fatalf("re-arm the work rows: %v", err)
+	}
+	cursors, err := collect(ctx, pool, pendingLossRanges, lossCursorRow, lossRangesPerPass, false)
+	if err != nil || len(cursors) != 2 {
+		t.Fatalf("pending loss ranges %+v (%v), want the range and its control", cursors, err)
+	}
+	judged := make(map[int64]string, len(cursors))
+	for _, c := range cursors {
+		if _, err := step.dedicatedReceiptsReady(ctx, c, coverage); err != nil {
+			t.Fatalf("judge the range %d..%d: %v", c.first, c.last, err)
+		}
+		var phase, reason string
+		if err := pool.QueryRow(ctx, `select phase, unknown_reason from ci_loss_recovery where id = $1`, c.id).Scan(&phase, &reason); err != nil {
+			t.Fatal(err)
+		}
+		if reason != "" {
+			phase += "/" + reason
+		}
+		judged[c.first] = fmt.Sprintf("from %s: %s", c.earliest.UTC().Format(time.RFC3339Nano), phase)
+	}
+	return judged
+}
+
+// TestAFreshProofRearmsAWaitingRangeWhoseBoundAgedOut pins a loss range observed again while it
+// still waits. The first observation dated the range 5..6 from a bound an hour past the 72-hour
+// receipt window, which the receipt stream, holding receipts from 72 hours ago less a minute, no
+// longer covers; the repair has not judged it since. A later sound observation of the same extent,
+// an operator purge record dated an hour ago, re-arms it from that bound, and the repair readies it.
+// Control: the range 7..8, whose later row was stored before this release and names neither a
+// reason nor an operator purge, keeps its aged bound and reads unknown.
+// Mutant: the re-arm locks no waiting row (5..6 keeps its aged bound and reads unknown; fails).
+func TestAFreshProofRearmsAWaitingRangeWhoseBoundAgedOut(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	aged, fresh := now.Add(-contracts.GitHubCIReceiptTTL-time.Hour), now.Add(-time.Hour)
+	if _, err := pool.Exec(t.Context(), `insert into ci_loss_recovery (stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase)
+		values (701,5,6,6,$1,$2,'waiting'), (701,7,8,8,$1,$2,'waiting')`, aged, now.Add(-2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `insert into ci_event_gaps (stream_epoch,first_seq,last_seq,gap_from,gap_to,closed_at,operator_purge,unmeasured)
+		values (701,5,6,$1,$2,$2,true,false), (701,7,8,$1,$2,null,false,false)`, fresh, now); err != nil {
+		t.Fatal(err)
+	}
+	judged := freshProofJudgements(t, pool, receiptCoverage{stream: envoybustest.NotificationStreamState{Epoch: now.Add(-100 * time.Hour).UnixMicro(),
+		FirstSeq: 2, LastSeq: 4, FirstTime: now.Add(-contracts.GitHubCIReceiptTTL + time.Minute), Now: now}, caughtUp: true, coveredAt: now})
+	if want := "from " + fresh.Format(time.RFC3339Nano) + ": ready"; judged[5] != want {
+		t.Errorf("the range 5..6 is judged %q, want %q: ready from the fresh proof's bound", judged[5], want)
+	}
+	if want := "from " + aged.Format(time.RFC3339Nano) + ": unknown/" + CIReceiptWindowIncomplete; judged[7] != want {
+		t.Errorf("the control range 7..8 is judged %q, want %q: a row that names no reason and no purge bounds nothing", judged[7], want)
+	}
+}
+
+// TestAFreshProofRearmsAReadyRangeWhoseCoverageAgedOut pins a fresh proof of a range that is
+// already ready: its receipt coverage was proved through a time that has since left the receipt
+// stream's retention, so the next judgement would mark it unknown from that coverage. An operator
+// purge record of the same extent dated an hour ago re-arms it from that bound, with its coverage
+// cleared, and the repair readies it. Control: the range 8..9, covered the same way, whose later
+// row names neither a reason nor an operator purge, reads unknown.
+// Mutant: the re-arm locks no ready row (5..7 keeps its aged coverage and reads unknown; fails).
+func TestAFreshProofRearmsAReadyRangeWhoseCoverageAgedOut(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	now := time.Now().UTC().Truncate(time.Microsecond)
+	receipts := now.Add(-100 * time.Hour).UnixMicro()
+	earliest, fresh := now.Add(-80*time.Hour), now.Add(-time.Hour)
+	if _, err := pool.Exec(t.Context(), `insert into ci_loss_recovery
+		(stream_epoch,first_seq,last_seq,retained_through,earliest_at,observed_at,phase,receipt_covered_at,receipt_covered_epoch)
+		values (701,5,7,7,$1,$2,'ready',$3,$4), (701,8,9,9,$1,$2,'ready',$3,$4)`,
+		earliest, now.Add(-79*time.Hour), now.Add(-73*time.Hour), receipts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(t.Context(), `insert into ci_event_gaps (stream_epoch,first_seq,last_seq,gap_from,gap_to,closed_at,operator_purge,unmeasured)
+		values (701,5,7,$1,$2,$2,true,false), (701,8,9,$1,$2,null,false,false)`, fresh, now); err != nil {
+		t.Fatal(err)
+	}
+	judged := freshProofJudgements(t, pool, receiptCoverage{stream: envoybustest.NotificationStreamState{Epoch: receipts,
+		FirstSeq: 2, LastSeq: 4, FirstTime: now.Add(-contracts.GitHubCIReceiptTTL + time.Minute), Now: now}, caughtUp: true, coveredAt: now})
+	if want := "from " + fresh.Format(time.RFC3339Nano) + ": ready"; judged[5] != want {
+		t.Errorf("the range 5..7 is judged %q, want %q: ready from the fresh proof's bound", judged[5], want)
+	}
+	if want := "from " + earliest.Format(time.RFC3339Nano) + ": unknown/" + CIReceiptWindowIncomplete; judged[8] != want {
+		t.Errorf("the control range 8..9 is judged %q, want %q: a row that names no reason and no purge bounds nothing", judged[8], want)
+	}
+}
 func TestCIAllowanceExitRetriesUnsentRepairsBeforeLaterUnknown(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

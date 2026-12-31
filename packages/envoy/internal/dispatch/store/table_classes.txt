@@ -81,6 +81,7 @@ ci_lane_covers server repositories
 ci_lane_head_holds server repositories
 ci_lane_receipt_first none repositories
 ci_lane_serving open repositories
+ci_lane_writers server repositories
 ci_loss_interior_scan none repositories
 ci_loss_recovery none repositories
 ci_merged_head_runs link repositories

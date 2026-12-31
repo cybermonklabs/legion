@@ -281,18 +281,21 @@ func (e *receiptDatabaseError) Unwrap() error {
 	return e.cause
 }
 
-func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool, copies bus.NotificationStreamState) (bool, error) {
+func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, interior bool, auth lossAuthority, copies bus.NotificationStreamState) (bool, error) {
 	if s.Publisher.CopyStream() == cievidence.CopiesStream {
 		if d.copySeq <= 0 {
 			return false, nil
 		}
-		var lost bool
+		var eligible bool
 		if err := s.Pool.QueryRow(ctx, `select exists (select from ci_loss_recovery
-			where stream_epoch=$1 and phase='ready' and $2 between first_seq and last_seq)`, d.epoch, d.copySeq).
-			Scan(&lost); err != nil {
+			where id=$1 and stream_epoch=$2 and earliest_at=$3 and request_earliest_at=$4
+				and $5 between first_seq and last_seq and request_retained_through >= last_seq
+				and request_phase='ready' and request_receipt_covered_epoch > 0
+				and request_receipt_covered_at >= request_earliest_at)`,
+			auth.id, d.epoch, auth.earliest, auth.requestEarliest, d.copySeq).Scan(&eligible); err != nil {
 			return false, &receiptDatabaseError{cause: err}
 		}
-		if !lost {
+		if !eligible {
 			return false, nil
 		}
 		if retained, err := s.copyRetained(ctx, d, copies); err != nil || retained {
@@ -308,7 +311,7 @@ func (s *RepairStep) readExpiredReceipt(ctx context.Context, d receiptDebt, inte
 		if boundary < uint64(max(d.rawSeq, d.copySeq)) || boundary > math.MaxInt64 {
 			return false, fmt.Errorf("CI receipt repair cannot prove the read's boundary")
 		}
-		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary), interior)
+		claimed, err := s.claimExpiredReceipt(ctx, d, int64(boundary), interior, auth)
 		if claimed {
 			claimedTo = int64(boundary)
 		}
@@ -376,7 +379,7 @@ func unreadReceiptResult(status int, err error) string {
 	return "unreadable"
 }
 
-func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, through int64, interior bool) (bool, error) {
+func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, through int64, interior bool, auth lossAuthority) (bool, error) {
 	o := d.object
 	tx, err := s.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
@@ -389,17 +392,23 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 	if err := SettleReceiptsByStatusVersion(ctx, tx); err != nil {
 		return false, &receiptDatabaseError{cause: err}
 	}
-	tag, err := tx.Exec(ctx, `update ci_receipt_debts d set claimed_through = $9, claim_versioned = true
+	tag, err := tx.Exec(ctx, `with authorizing as materialized (
+			select l.id from ci_loss_recovery l
+			where not $11 and l.id = $18 and l.earliest_at = $19 and l.stream_epoch = $7
+				and (case when $14 = $15 then $21::bigint else $8::bigint end) between l.first_seq and l.last_seq
+				and (($14 <> $15 and l.phase = 'ready') or
+					($14 = $15 and l.request_phase = 'ready' and l.request_earliest_at = $20
+						and l.request_retained_through >= l.last_seq and $9 >= l.request_retained_through
+						and l.request_receipt_covered_at >= l.request_earliest_at and l.request_receipt_covered_epoch > 0))
+			for share of l
+		)
+		update ci_receipt_debts d set claimed_through = $9, claim_versioned = true
 		where d.repo = $1 and d.head_sha = $2 and d.kind = $3 and d.object_id = $4
 			and d.context = $5 and d.attempt = $6 and d.stream_epoch = $7 and d.claimed_through < d.raw_seq and d.raw_seq <= $9
 			and d.raw_stream = $14
-			and (d.status_created_at, coalesce(d.status_id, 0)) is not distinct from ($15::timestamptz, coalesce($16::bigint, 0))
+			and (d.status_created_at, coalesce(d.status_id, 0)) is not distinct from ($16::timestamptz, coalesce($17::bigint, 0))
 			and exists (select 1 from ci_event_positions p where p.durable = $13 and p.worker = 0 and p.stream_epoch = $7)
-			and ($11 or exists (select 1 from ci_receipt_debts r join ci_loss_recovery l
-				on l.stream_epoch = r.stream_epoch and l.phase = 'ready'
-					and ci_receipt_exact_copy_seq(r.copy_seq, r.raw_seq) between l.first_seq and l.last_seq
-				where (r.repo, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.stream_epoch, r.delivery_guid) =
-					($1, $2, $3, $4, $5, $6, $7, $10)))
+			and ($11 or exists (select from authorizing))
 			and not exists (select 1 from ci_receipt_debts prior where prior.repo = $1
 				and (prior.kind <> 'status' or prior.head_sha = $2) and prior.kind = $3 and prior.object_id = $4
 				and prior.context = $5 and prior.attempt = $6 and prior.stream_epoch = $7
@@ -408,14 +417,17 @@ func (s *RepairStep) claimExpiredReceipt(ctx context.Context, d receiptDebt, thr
 					is not distinct from (d.status_created_at, coalesce(d.status_id, 0)))
 				and prior.claimed_through > 0 and prior.claimed_through >= $8)
 			and not exists (select 1 from ci_event_parked p where p.delivery = $10 and p.kind = $3 and p.reason in ('no_handler', 'lock_conflict'))
-			and exists (select 1 from ci_receipt_uncovered u where
-				(u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch) =
+			and exists (select 1 from ci_receipt_uncovered u
+				join ci_receipt_debts r using (repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid)
+				where (u.repo, u.head_sha, u.kind, u.object_id, u.context, u.attempt, u.stream_epoch) =
 				($1, $2, $3, $4, $5, $6, $7)
 				and u.raw_seq = $8 and u.delivery_guid = $10 and u.claimed_through < u.raw_seq
 				and u.raw_stream = $14
+				and ($14 <> $15 or (ci_receipt_exact_copy_seq(r.copy_seq, r.raw_seq) = $21 and $21 <= $9))
 				and (not $11 or (u.receipt_seq = $12 and u.receipt_seq > u.raw_seq)))`,
 		o.Repo, o.HeadSHA, o.Kind, o.ID, o.Name, o.Attempt, d.epoch, d.rawSeq, through, d.delivery, interior,
-		d.receiptSeq, copyPositionKey(s.Publisher.CopyStream()), s.Publisher.CopyStream(), d.statusCreated, d.statusID)
+		d.receiptSeq, copyPositionKey(s.Publisher.CopyStream()), s.Publisher.CopyStream(), cievidence.CopiesStream,
+		d.statusCreated, d.statusID, auth.id, auth.earliest, auth.requestEarliest, d.copySeq)
 	if err != nil {
 		return false, &receiptDatabaseError{cause: err}
 	}
