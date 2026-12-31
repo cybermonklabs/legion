@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -169,7 +170,7 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		problems.invalid("DISPATCH_FILE_STORE_BUCKET", files.CheckGCSBucket(bucket))
 	}
 	if boot.SpecRoots != "" {
-		_, err := api.NewSpecForm(boot.SpecRoots, text.Origins{}, &docs.Service{})
+		_, err := documents.NewSpecForm(boot.SpecRoots, text.Origins{}, &docs.Service{})
 		problems.invalid("DISPATCH_SPEC_ROOTS", err)
 	}
 	problems.invalid("DISPATCH_NEW_ISSUE_LABEL", api.NewIssueSettingsRefusal(boot.NewIssueLabel, ""))
@@ -229,7 +230,7 @@ func collectEnvoyConfig(env settingValues, problems *settingProblems) *config.En
 		return env.lookup(name)
 	}
 	for {
-		cfg, err := loadEnvoyConfigLogged(lookup, options, problems.logger, io.Discard)
+		cfg, err := loadEnvoyConfigLogged(lookup, options, problems.logger)
 		if err == nil {
 			return cfg
 		}
