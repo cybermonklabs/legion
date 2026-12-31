@@ -55,9 +55,17 @@ const SearchIndexStepApplicationName = "dispatch-search-index-compaction"
 
 const searchIndexCompactionLease = "search-index-compaction"
 
-// ErrSearchIndexStepHeld is CompactSearchIndex's answer where another session holds the lease of
-// the steps, as another process's step does. It joined nothing.
-var ErrSearchIndexStepHeld = errors.New("another session holds the lease " + searchIndexCompactionLease + ", so this step joins nothing")
+// SearchIndexWriteOutApplicationName is to the write-out of an index (WriteOutSearchIndexes) what
+// SearchIndexStepApplicationName is to a step, and goes with a lease of its own. So a write-out and a
+// step run beside each other.
+const SearchIndexWriteOutApplicationName = "dispatch-search-index-write-out"
+
+const searchIndexWriteOutLease = "search-index-write-out"
+
+// ErrSearchIndexStepHeld is the answer of CompactSearchIndex and WriteOutSearchIndexes where another
+// session holds the lease of that work, as another process's does. A step joined nothing, and a
+// write-out cleared no note.
+var ErrSearchIndexStepHeld = errors.New("another session holds the lease of this work on the search indexes")
 
 // ErrSearchIndexStepBusy is CompactSearchIndex's answer where the step waited
 // SearchIndexStepLockTimeout for a lock before it began a join.
@@ -177,7 +185,7 @@ const searchIndexStepQuery = `
 // off answers the levels it left as well (ErrSearchIndexStepCut).
 func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step SearchIndexStep, err error) {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	tx, lockTimeout, err := s.beginSearchIndexStep(ctx, index)
+	tx, lockTimeout, err := s.beginSearchIndexStep(ctx, index, SearchIndexStepApplicationName, searchIndexCompactionLease)
 	if err != nil {
 		return step, err
 	}
@@ -214,15 +222,15 @@ func (s *Store) CompactSearchIndex(ctx context.Context, index string) (step Sear
 	return step, nil
 }
 
-func (s *Store) beginSearchIndexStep(ctx context.Context, index string) (tx pgx.Tx, lockTimeout time.Duration, err error) {
+func (s *Store) beginSearchIndexStep(ctx context.Context, index, application, lease string) (tx pgx.Tx, lockTimeout time.Duration, err error) {
 	lockTimeout = cmp.Or(s.searchIndexStepLockTimeout, SearchIndexStepLockTimeout)
-	tx, err = s.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; set local application_name = " + QuoteLiteral(SearchIndexStepApplicationName) +
+	tx, err = s.Pool.BeginTx(ctx, pgx.TxOptions{BeginQuery: "begin; set local application_name = " + QuoteLiteral(application) +
 		"; " + StatementTimeoutSetting(cmp.Or(s.searchIndexStepTimeout, SearchIndexStepTimeout)) +
 		"; set local lock_timeout = " + strconv.FormatInt(AtLeastMilliseconds(lockTimeout), 10)})
 	if err != nil {
 		return nil, lockTimeout, fmt.Errorf("begin a step of %s: %w", index, err)
 	}
-	held, err := duty.TryTransactionLease(ctx, tx, searchIndexCompactionLease)
+	held, err := duty.TryTransactionLease(ctx, tx, lease)
 	if err == nil && !held {
 		err = ErrSearchIndexStepHeld
 	}
@@ -300,9 +308,10 @@ const clearSearchItemsUnwrittenQuery = `
 // written out, and its error is returned. The indexes of the names hold no text that a note stands
 // for, so one of them that fails is logged and keeps no note.
 //
-// Each index is written out in a transaction of its own, under the lease and the limits of
-// CompactSearchIndex, and that transaction writes no row. The notes go in a transaction of their own.
-// Where another session holds the lease it returns ErrSearchIndexStepHeld and clears nothing.
+// Each index is written out in a transaction of its own (writeOutSearchIndex), with the limits of
+// CompactSearchIndex and the lease search-index-write-out. So a write-out does not wait for a step. The
+// notes go in a transaction of their own. Where another session holds the lease it returns
+// ErrSearchIndexStepHeld and clears nothing.
 //
 // The clearing passes over a note that a save holds. To wait for it could end in a deadlock, since
 // that save can wait for a note that the clearing holds.
@@ -339,19 +348,39 @@ func (s *Store) WriteOutSearchIndexes(ctx context.Context, unwritten SearchItems
 	return nil
 }
 
+// writeOutSearchIndex writes the memory of index into a segment, and joins none. A write-out that joins
+// can take minutes, and the notes gather meanwhile, so it first sets the index's option compaction to
+// manual, which leaves the joins to the steps.
+//
+// Its transaction ends with a rollback, always. pg_textsearch writes the segment by pages, which stand
+// whatever becomes of the transaction, while the option goes back. So no other session ever sees the
+// option or reads the index's definition again, and a write-out that is cut off leaves nothing behind.
+// The commit that clears the notes flushes the segment's WAL with its own.
+//
+// The change of the option takes SHARE UPDATE EXCLUSIVE on the index alone, which no search, save, step
+// or VACUUM conflicts with. Another change of the index's options does, and so does a REINDEX CONCURRENTLY.
 func (s *Store) writeOutSearchIndex(ctx context.Context, index string) error {
 	ctx = poolguard.WithTransactionTracking(ctx)
-	tx, lockTimeout, err := s.beginSearchIndexStep(ctx, index)
+	tx, lockTimeout, err := s.beginSearchIndexStep(ctx, index, SearchIndexWriteOutApplicationName, searchIndexWriteOutLease)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
 	started := time.Now()
-	if _, err := tx.Exec(ctx, writeOutSearchIndexQuery, index); err != nil {
+	_, err = tx.Exec(ctx, "alter index "+pgx.Identifier{index}.Sanitize()+" set (compaction = 'manual')")
+	if err == nil {
+		_, err = tx.Exec(ctx, writeOutSearchIndexQuery, index)
+	}
+	if err != nil {
 		return errors.Join(searchIndexStepEnd(ctx, err, time.Since(started), lockTimeout), fmt.Errorf("write %s out: %w", index, err))
 	}
-	if err := tx.Commit(ctx); err != nil {
-		return fmt.Errorf("commit the write-out of %s: %w", index, err)
+	if s.beforeSearchIndexStepCommit != nil {
+		if err := s.beforeSearchIndexStepCommit(ctx, tx); err != nil {
+			return err
+		}
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		return fmt.Errorf("end the write-out of %s: %w", index, err)
 	}
 	return nil
 }
