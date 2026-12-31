@@ -275,7 +275,7 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 		} {
 			who := fmt.Sprintf("%s by %s who may read OPEN alone", ask.name, reader.name)
 			t.Run(who, func(t *testing.T) {
-				ask.parameters.Viewer = reader.viewer
+				ask.parameters.Viewer = everyProject
 				for i, cost := range costs(t, who, ask.parameters) {
 					requireReaderCost(t, stages[i].name+" of the search "+who, cost, alone[i])
 				}
