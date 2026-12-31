@@ -212,6 +212,11 @@ lacked something, it can have missed more than that one look. So then it is the 
 | seccomp user notification | Linux 5.19 and later, unless a container refuses `close_range`: this pod and a native build Job | 5.5 µs a stopped call on Linux 6.6 and later, 13 µs before |
 | `ptrace` with the same filter | also an older Linux, and gVisor, where notification is refused | 13 µs, 21 µs on gVisor |
 
+That is the stop alone. With what the recorder does in it, work that only asks for files takes several times as long as without
+a recorder. The worst case known is 240 C files of one line and six headers each, compiled 8 at once by `gcc -O1 -c`: 1.7 s with
+`make -j8`, and 9.4 s as 240 units of one plug-in, 5.6 times as long (medians of 8 runs of each, by turns). Such a compile makes
+about 2,000 calls that stop, and little else. Work that computes loses less.
+
 Of a stopped call the recorder sees what it asks for, and not what it gets. Only where the work asks for an address
 (`bind`, `listen`) it counts what the kernel gave, so that thread is traced until the call has ended, also under
 notification. Where the work itself traces the thread, or the system has no more thread for the recorder, that is a named gap.
