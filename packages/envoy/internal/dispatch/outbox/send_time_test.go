@@ -351,7 +351,9 @@ func (distinctLookup) primaryDocumentAuthors(string) ([]string, error) {
 	return []string{"probe-primary-credit"}, nil
 }
 
-func (distinctLookup) failedMentionSessions(string) ([]string, error) { return nil, nil }
+func (distinctLookup) mentionOutcomes(string) (mentionOutcomes, error) {
+	return mentionOutcomes{}, nil
+}
 
 func (distinctLookup) threadLeaves(string) ([]string, error) { return nil, nil }
 

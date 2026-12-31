@@ -369,7 +369,7 @@ func probeFails(ctx context.Context, unanswered []*lateProbe) bool {
 }
 
 // scanBatch reads a batch (readBatch) and publishes it (publishBatch): it resolves its events'
-// destinations with the batch's followers, authors, recipients and failed mentions read
+// destinations with the batch's followers, authors, recipients and mention outcomes read
 // in the statements loadLookups makes and its role routes' holders read once per role
 // (resolveRoleHolders), and sends it through one window (Publisher.WindowUntil) as
 // chains: the sends of one owner's events to one destination key reach it in id order; a run of
@@ -1765,6 +1765,12 @@ type destinations struct {
 	// followers are the sessions the comment's thread reaches because they follow it, whose
 	// copies say so (destination.followsThread).
 	followers map[string]bool
+	// eventID is the event's id, which tells a mention of the comment that was out when an edit was
+	// written from one that a later edit made. undecided holds, for each session that is kept only
+	// for a mention still being sent (keepsForMention), the comment whose attempts decide its copy
+	// (destination.undecided).
+	eventID   int64
+	undecided map[string]string
 }
 
 // markPostIntentCopy marks dest, a copy of a comment event that has delivery intents, as one D4
@@ -1802,13 +1808,15 @@ func (d *destinations) addDirectSession(sessionID, label, id, reason string) {
 	placed, err := d.copyForm.Place(d.project, sessionID)
 	dest := destination{subject: placed.Subject, topic: placed.Topic, unnamed: err, label: label, id: id, reason: reason}
 	d.markPostIntentCopy(&dest)
+	if comment, ok := d.undecided[sessionID]; ok {
+		dest.undecided, dest.postIntentComment = true, comment
+	}
 	d.addDestination(dest)
 }
 
 // mentionDecidesCopy reports whether a mention this event carries an intent of decides the copy
-// bound for sessionID, which the two rules that would otherwise leave a session out ask before they
-// drop it (addAuthorRoutes.considerCredit, threadLeave.keeps): the credits of a document on an
-// issue a session claims, and a session that left the thread.
+// bound for sessionID, which keepsForMention asks for the two rules that would otherwise leave a
+// session out.
 //
 // A copy kept so is decided behind the intent on the session's chain (decidePostIntentCopy):
 // skipped where that mention reached the session, sent under the failed mention's key where it did
@@ -1816,6 +1824,27 @@ func (d *destinations) addDirectSession(sessionID, label, id, reason string) {
 // is pinned to yet would otherwise keep every credit of the document.
 func (d *destinations) mentionDecidesCopy(sessionID string) bool {
 	return slices.Contains(d.intentTargets, "session:"+sessionID)
+}
+
+// keepsForMention reports whether a mention of the comment keeps a copy for sessionID, which the two
+// rules that would otherwise leave a session out ask before they drop it
+// (addAuthorRoutes.considerCredit, threadLeave.keeps): the credits of a document on an issue a
+// session claims, and a session that left the thread. A mention that failed keeps it, and so does
+// one this event carries an intent of (mentionDecidesCopy). One still being sent, of this event or an
+// earlier one, keeps it undecided: the copy waits for that mention's end (decideUndecidedCopy).
+func (d *destinations) keepsForMention(mentions mentionOutcomes, sessionID string) bool {
+	if mentions.failed[sessionID] || d.mentionDecidesCopy(sessionID) {
+		return true
+	}
+	first, pending := mentions.pending[sessionID]
+	if !pending || first > d.eventID {
+		return false
+	}
+	if d.undecided == nil {
+		d.undecided = map[string]string{}
+	}
+	d.undecided[sessionID] = mentions.comment
+	return true
 }
 
 func (d *destinations) addSessions(sessionIDs []string, label, reason string) {
@@ -1837,7 +1866,7 @@ func (d *destinations) addSessions(sessionIDs []string, label, reason string) {
 // for (unansweredRecipients) still lets the owner topic, the route and the claimant go first.
 func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	event := item.event
-	d := &destinations{project: item.project(), copyForm: item.copyForm, seen: map[string]struct{}{}}
+	d := &destinations{project: item.project(), copyForm: item.copyForm, seen: map[string]struct{}{}, eventID: event.ID}
 	// Owner subjects need no recipient lookup. Build them only on the send-planning pass.
 	if _, collecting := look.(*wanted); !collecting {
 		for _, subject := range ownerSubjects(event, item.item) {
@@ -2078,8 +2107,8 @@ func addPrimaryDocumentAuthors(event model.Event, routing routing, look lookup, 
 	if err != nil {
 		return err
 	}
-	leave, err := readThreadLeave(event, look, d, func() ([]string, error) {
-		return failedMentionsOf(event, look)
+	leave, err := readThreadLeave(event, look, d, func() (mentionOutcomes, error) {
+		return mentionOutcomesOf(event, look)
 	})
 	if err != nil {
 		return err
@@ -2095,21 +2124,21 @@ func addPrimaryDocumentAuthors(event model.Event, routing routing, look lookup, 
 	return nil
 }
 
-// failedMentionsOf reads the sessions the comment of an edit names and a mention of it did not
-// reach (lookup.failedMentionSessions). An edit whose payload names no mention can exempt nobody
-// that way, so it asks nothing. Neither does a new comment, whose own intents say which sessions
+// mentionOutcomesOf reads the sessions the comment of an edit names and a mention of it did not
+// reach, or can still reach (lookup.mentionOutcomes). An edit whose payload names no mention can
+// exempt nobody that way, so it asks nothing. Neither does a new comment, whose own intents say which sessions
 // its mentions are for (destinations.mentionDecidesCopy), and no other event names a mention. A
 // read that failed ends the event's destinations, as every other lookup does.
 //
 // It is asked once per route that asks it and never per session: the pass that only records the
 // ids an event asks for answers no row at all (wanted), so an ask made per session would register
 // no id and the resolved pass would find nothing read for it.
-func failedMentionsOf(event model.Event, look lookup) ([]string, error) {
+func mentionOutcomesOf(event model.Event, look lookup) (mentionOutcomes, error) {
 	comment, _ := commentOf(event)
 	if event.Type != "comment.edited" || len(comment.Mentions) == 0 {
-		return nil, nil
+		return mentionOutcomes{}, nil
 	}
-	return look.failedMentionSessions(comment.ID)
+	return look.mentionOutcomes(comment.ID)
 }
 
 // eventThread names the comment thread a comment event belongs to, for the read of who left it
@@ -2128,10 +2157,10 @@ func eventThread(event model.Event) string {
 }
 
 type threadLeave struct {
-	left           map[string]bool
-	failedMentions []string
+	left     map[string]bool
+	mentions mentionOutcomes
 	// dests is the destination build the leave was read for, whose mention rule says whether a
-	// mention of the comment decides a session's copy (destinations.mentionDecidesCopy). It is
+	// mention of the comment decides a session's copy (destinations.keepsForMention). It is
 	// nil only on the zero value, an event of no thread, which leaves nobody out.
 	dests *destinations
 }
@@ -2140,16 +2169,16 @@ func (leave threadLeave) keeps(sessionID string) bool {
 	if !leave.left[sessionID] {
 		return true
 	}
-	return slices.Contains(leave.failedMentions, sessionID) || leave.dests.mentionDecidesCopy(sessionID)
+	return leave.dests.keepsForMention(leave.mentions, sessionID)
 }
 
 // readThreadLeave reads who left the thread of event (eventThread) through the batch's read of
 // the leaves of its threads (loadThreadLeaves), which reads no document credit, so a credit no
-// read can take fails no route that does not read it, and the failed mentions that keep such a
-// session, through failed, which the caller shares with any other rule of its route that reads
-// them, so they are read once per route. Each read is asked whatever the
+// read can take fails no route that does not read it, and the outcomes of the mentions that keep
+// such a session, through outcomes, which the caller shares with any other rule of its route that
+// reads them, so they are read once per route. Each read is asked whatever the
 // answer, as the wanted pass requires; an event of no thread asks nothing.
-func readThreadLeave(event model.Event, look lookup, d *destinations, failed func() ([]string, error)) (threadLeave, error) {
+func readThreadLeave(event model.Event, look lookup, d *destinations, outcomes func() (mentionOutcomes, error)) (threadLeave, error) {
 	thread := eventThread(event)
 	if thread == "" {
 		return threadLeave{}, nil
@@ -2158,11 +2187,11 @@ func readThreadLeave(event model.Event, look lookup, d *destinations, failed fun
 	if err != nil {
 		return threadLeave{}, err
 	}
-	failedMentions, err := failed()
+	mentions, err := outcomes()
 	if err != nil {
 		return threadLeave{}, err
 	}
-	leave := threadLeave{left: make(map[string]bool, len(sessions)), failedMentions: failedMentions, dests: d}
+	leave := threadLeave{left: make(map[string]bool, len(sessions)), mentions: mentions, dests: d}
 	for _, sessionID := range sessions {
 		leave.left[sessionID] = true
 	}
@@ -2195,7 +2224,8 @@ func readThreadLeave(event model.Event, look lookup, d *destinations, failed fun
 // names (changedNodeAuthors), which its payload carries. Ask threads are not walked here: their asker and repliers are the
 // ask's followers (addFollowerRoutes). The event's own actor is skipped (recipientFilter), and a
 // session whose own mention of the comment delivers it is left to that mention
-// (decidePostIntentCopy); an author whose mention failed is added instead.
+// (decidePostIntentCopy); an author whose mention failed is added instead, and one whose mention
+// is still being sent is added for that mention to decide (decideUndecidedCopy).
 //
 // A session the read names as a credit of a document alone is left out where a person's comment,
 // its edit or its delete is on an issue a session claims: the credits of a document are
@@ -2218,17 +2248,17 @@ func readThreadLeave(event model.Event, look lookup, d *destinations, failed fun
 // issue a person claims, which leaves routing.claimant empty; a comment on an unclaimed issue,
 // routed or not; a session that wrote in the thread and did not leave it, which keeps the
 // person's later replies; a session a mention of the comment decides the copy for - for an edit,
-// one whose mention of the comment failed (failedMentionsOf), and for a comment event with delivery
-// intents, one an intent names (destinations.mentionDecidesCopy); and artifact.human_edited, a
+// one whose mention of the comment failed or is still being sent (mentionOutcomesOf), and for a
+// comment event with delivery intents, one an intent names (destinations.mentionDecidesCopy); and artifact.human_edited, a
 // person's edit of the document itself.
 func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destinations) error {
 	filter := newRecipientFilter(event)
 	// claimed is whether the claimant of this event's issue was added above (addClaimantRoute),
-	// which is where the credits of a document are left out, and failedMentions the sessions this
-	// comment names and no mention of it reached. Both are askTheClaim's to decide, and only the
+	// which is where the credits of a document are left out, and mentions the sessions this
+	// comment names and no mention of it reached so far. Both are askTheClaim's to decide, and only the
 	// two arms that read credits ask it: no other event type leaves a session out.
 	var claimed bool
-	var failedMentions []string
+	var mentions mentionOutcomes
 	type authorTarget struct{ sessionID, reason string }
 	var targets []authorTarget
 	consider := func(sessionID, reason string) {
@@ -2245,43 +2275,36 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		}
 		return nil
 	}
-	// readFailedMentions reads, once for the event whichever rule asks first, the one thing that
+	// readMentions reads, once for the event whichever rule asks first, the one thing that
 	// keeps a session a rule would otherwise leave out and that is not in the destination build
-	// already (failedMentionsOf): the claim's left-out credits ask it (askTheClaim), and so does
+	// already (mentionOutcomesOf): the claim's left-out credits ask it (askTheClaim), and so does
 	// a session that left the thread (readThreadLeave), which share the one read.
 	var mentionsRead bool
-	readFailedMentions := func() ([]string, error) {
+	readMentions := func() (mentionOutcomes, error) {
 		if !mentionsRead {
-			sessions, err := failedMentionsOf(event, look)
+			outcomes, err := mentionOutcomesOf(event, look)
 			if err != nil {
-				return nil, err
+				return mentionOutcomes{}, err
 			}
-			failedMentions, mentionsRead = sessions, true
+			mentions, mentionsRead = outcomes, true
 		}
-		return failedMentions, nil
+		return mentions, nil
 	}
 	// askTheClaim decides, once for the arm that asks it, whether this event leaves the credits
 	// of a document out, and, where it does, reads the sessions that exempts
-	// (readFailedMentions).
+	// (readMentions).
 	askTheClaim := func() error {
 		claimed = takesClaimantRoute(event, routing.claimant)
 		if !claimed {
 			return nil
 		}
-		_, err := readFailedMentions()
+		_, err := readMentions()
 		return err
 	}
-	// mentionDecides reports whether a mention of this comment decides the copy bound for a
-	// session a rule here would leave out, which the rule then keeps: one whose mention failed
-	// before the batch read it (failedMentions), and one this event carries an intent for
-	// (destinations.mentionDecidesCopy).
-	mentionDecides := func(sessionID string) bool {
-		return slices.Contains(failedMentions, sessionID) || d.mentionDecidesCopy(sessionID)
-	}
 	// considerCredit adds a session a document credits, unless the claim leaves it out and no
-	// mention of the comment decides its copy.
+	// mention of the comment decides its copy (destinations.keepsForMention).
 	considerCredit := func(sessionID string) {
-		if claimed && !mentionDecides(sessionID) {
+		if claimed && !d.keepsForMention(mentions, sessionID) {
 			return
 		}
 		consider(sessionID, model.RecipientReasonCredit)
@@ -2309,7 +2332,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 			if err := askTheClaim(); err != nil {
 				return err
 			}
-			leave, err := readThreadLeave(event, look, d, readFailedMentions)
+			leave, err := readThreadLeave(event, look, d, readMentions)
 			if err != nil {
 				return err
 			}
@@ -2348,7 +2371,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 				// An edit or a delete of a comment that heads a thread is that thread's, so a
 				// credit of its document that left the thread is left out of it as of a reply
 				// (readThreadLeave); a new comment heads a thread nobody has left.
-				leave, err := readThreadLeave(event, look, d, readFailedMentions)
+				leave, err := readThreadLeave(event, look, d, readMentions)
 				if err != nil {
 					return err
 				}
@@ -2364,7 +2387,7 @@ func addAuthorRoutes(event model.Event, routing routing, look lookup, d *destina
 		// still finds the root for legacy nested rows. A root author that left the thread hears
 		// neither (threadLeave).
 		if comment, _ := commentOf(event); comment.ID != "" {
-			leave, err := readThreadLeave(event, look, d, readFailedMentions)
+			leave, err := readThreadLeave(event, look, d, readMentions)
 			if err != nil {
 				return err
 			}

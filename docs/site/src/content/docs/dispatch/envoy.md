@@ -545,7 +545,7 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   Dispatch reads the claim's holder and the route when it sends the copy.
   With `DISPATCH_RECIPIENTS_AT_COMMIT=on` the write instead records at the event's commit every session that the event goes to, whatever the reason.
   A recorded session still gets that copy when, before Dispatch sends it, the session unfollowed the ask, left the comment's thread, or lost the issue's claim or its route.
-  An edit written while a mention of its comment is still being sent waits for that mention where the session left the thread, or only wrote the document of an issue that another session claims: the session gets the edit if the mention fails, and nothing more if it arrives.
+  With either value, an edit written while a mention of its comment is still being sent waits for that mention where the session left the thread, or only wrote the document of an issue that another session claims: the session gets the edit if the mention fails, and nothing more if it arrives.
   A role route's copy reaches whoever holds the role when the copy is delivered.
   In every case the listener withholds a private project's event from a session whose credential does not name that project.
 - On an issue with no route and no session holding its claim, a person's comment, and its edit,

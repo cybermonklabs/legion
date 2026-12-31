@@ -206,8 +206,8 @@ func (l markedEventLookups) primaryDocumentAuthors(issueKey string) ([]string, e
 	return nil, l.asked("primaryDocumentAuthors", issueKey)
 }
 
-func (l markedEventLookups) failedMentionSessions(commentID string) ([]string, error) {
-	return nil, l.asked("failedMentionSessions", commentID)
+func (l markedEventLookups) mentionOutcomes(commentID string) (mentionOutcomes, error) {
+	return mentionOutcomes{}, l.asked("mentionOutcomes", commentID)
 }
 
 func (l markedEventLookups) threadLeaves(commentID string) ([]string, error) {

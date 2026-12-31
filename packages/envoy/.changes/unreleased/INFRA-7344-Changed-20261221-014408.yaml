@@ -21,6 +21,11 @@ body: |-
   of the release before, has no mark: the outbox chooses its recipients as before, and records each one that a copy
   reached as a row.
 
+  With either value of the setting, an edit of a comment waits for a mention of it that is still
+  being sent, where the mentioned session left the thread or only wrote the document of an issue
+  that another session claims. The session gets the edit if that mention fails, and nothing more if
+  it arrives. On the release before, an edit read during such a mention did not reach the session.
+
   For a marked event, a route that does not parse, or a session longer than 1,905 bytes (the longest
   session id Envoy holds), gets no row and no copy and holds back none of the event's other copies.
   For an event with no mark such a session gets its copy and no row. A role gets its row whatever its

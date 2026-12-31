@@ -1064,8 +1064,8 @@ func (c *countingQueryer) Query(ctx context.Context, sql string, args ...any) (p
 // claim of, and comments on an issue nobody routes or claims, whose primary document a session
 // wrote, with the edit of one that mentions a session - runs nine lookup statements, one per kind,
 // and publishes every one of them. The statements are the ask followers, the thread root authors a
-// resolution reads, the message authors, the document authors, the sessions whose mention failed,
-// which an edit reads (loadFailedMentionSessions), the sessions of the threads the replies are in
+// resolution reads, the message authors, the document authors, the outcomes of the mentions,
+// which an edit reads (loadMentionOutcomes), the sessions of the threads the replies are in
 // (loadCommentRecipients), the sessions of the unclaimed issues' primary documents
 // (loadPrimaryDocumentAuthors), the leaves of the threads the replies, resolutions and the edit are
 // in (loadThreadLeaves), and the delivery intents of the events that can carry one - a comment with

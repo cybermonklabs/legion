@@ -135,7 +135,9 @@ func (probeLookup) primaryDocumentAuthors(string) ([]string, error) {
 	return []string{"probe-primary-credit"}, nil
 }
 
-func (probeLookup) failedMentionSessions(string) ([]string, error) { return nil, nil }
+func (probeLookup) mentionOutcomes(string) (mentionOutcomes, error) {
+	return mentionOutcomes{}, nil
+}
 
 func (probeLookup) threadLeaves(string) ([]string, error) { return nil, nil }
 

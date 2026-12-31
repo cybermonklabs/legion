@@ -286,7 +286,7 @@ func OwnerlessCommentSQL(alias string) string {
 // ones superseded once that later attempt has been sent (MentionAttemptDeliveredLaterSQL,
 // settleSupersededMentions in internal/dispatch/api), and leaves the ones past the window. The
 // outbox counts such an attempt among those that did not reach their session when a comment is
-// edited (loadFailedMentionSessions), and holds no copy back for one of a role whose holder it
+// edited (loadMentionOutcomes), and holds no copy back for one of a role whose holder it
 // cannot read (copyWaitsForIntentAttempt).
 //
 // Reading abandoned is not final. The attempt a lane stood down from while a Retry of its mention
