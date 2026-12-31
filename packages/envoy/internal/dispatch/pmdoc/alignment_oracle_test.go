@@ -517,7 +517,7 @@ func oracleJudge(liveText, uploadText string, budget int, plant func(*alignedUpl
 	var next *Node
 	var aligned *StandIns
 	if budget == alignBudget {
-		next, aligned, _, err = parseForWriteHolding(uploadText, live, live, true, "", dropLeadingMark, NewWriteBudget())
+		next, aligned, _, err = parseForWriteHolding(uploadText, live, live, true, "", dropLeadingMark, NewWriteBudget(), nil)
 	} else if next, err = parseUnstamped(uploadText, NewWriteBudget()); err == nil {
 		if aligned, err = carryBlockIDsWithin(next, live, writtenBlockIDs(next), budget); err == nil {
 			EnsureBlockIDs(next)

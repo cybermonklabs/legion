@@ -50,9 +50,9 @@ func TestEveryVerbatimWriterIsFlagged(t *testing.T) {
 		if _, held := spliceWriterFields[node.Name]; !held {
 			t.Errorf("node %s has no verbatim-writer inventory row", node.Name)
 		}
-		for _, attr := range nodeAttrCodecs[node.Name].decls {
-			if !slices.Contains(spliceWriterFields[node.Name], attr.name) {
-				t.Errorf("node field %s.%s has no inventory row", node.Name, attr.name)
+		for name := range nodeAttrCodecs[node.Name].byName {
+			if !slices.Contains(spliceWriterFields[node.Name], name) {
+				t.Errorf("node field %s.%s has no inventory row", node.Name, name)
 			}
 		}
 	}
@@ -60,9 +60,9 @@ func TestEveryVerbatimWriterIsFlagged(t *testing.T) {
 		if _, held := spliceWriterFields[mark.Name]; !held {
 			t.Errorf("mark %s has no verbatim-writer inventory row", mark.Name)
 		}
-		for _, attr := range markAttrCodecs[mark.Name].decls {
-			if !slices.Contains(spliceWriterFields[mark.Name], attr.name) {
-				t.Errorf("mark field %s.%s has no inventory row", mark.Name, attr.name)
+		for name := range markAttrCodecs[mark.Name].byName {
+			if !slices.Contains(spliceWriterFields[mark.Name], name) {
+				t.Errorf("mark field %s.%s has no inventory row", mark.Name, name)
 			}
 		}
 	}
