@@ -629,7 +629,7 @@ func runtimeLiveGraphQLRefusal(repo string, body []byte) string {
 			continue
 		}
 		switch {
-		case key == "owner" && !strings.EqualFold(text, owner), key == "name" && !strings.EqualFold(text, name):
+		case key == "owner" && !strings.EqualFold(text, owner), (key == "name" || key == "repo") && !strings.EqualFold(text, name):
 			return fmt.Sprintf("the GraphQL variable %s is %q, not %s's", key, text, repo)
 		case strings.EqualFold(text, productionOwner):
 			ownerNamed = true
@@ -935,6 +935,9 @@ func (l *runtimeLive) cleanup(h *mergeBotRuntime) {
 // (h.githubAnswer over served) and takes the harness's own calls, and a smart-HTTP git server for
 // served. Each takes the dry tokens alone.
 func (l *runtimeLive) serveDry(h *mergeBotRuntime, served string) {
+	// The fixture origin holds its commits under refs/fixture/ alone; a repository on GitHub has a
+	// main, which the stand-in otherwise writes itself (standInPulls).
+	h.origin.Git(h.t, served, "update-ref", "refs/heads/main", h.origin.SHA("main"))
 	api := githubtest.Serve(h.t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) { l.serveDryAPI(h, w, r) }})
 	l.api = api.URL
 	git := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { l.serveDryGit(h, served, w, r) }))
@@ -1225,6 +1228,8 @@ func TestMergeBotRehearsalLiveGuard(t *testing.T) {
 		{http.MethodPost, "/graphql", `{"query":"query($owner:String!,$name:String!){repository(owner:$owner,name:$name){id}}","variables":{"owner":"cybermonklabs","name":"legion"}}`, runtimeLiveRefuse},
 		{http.MethodPost, "/graphql", `{"query":"query($o:String!,$n:String!){repository(owner:$o,name:$n){id}}","variables":{"o":"cybermonklabs","n":"Legion"}}`, runtimeLiveRefuse},
 		{http.MethodPost, "/graphql", `{"query":"{search(query:\"repo:cybermonklabs/legion\"){issueCount}}"}`, runtimeLiveRefuse},
+		{http.MethodPost, "/graphql", `{"query":"query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){id}}","variables":{"owner":"cybermonklabs","repo":"merge-queue-spike"}}`, runtimeLiveForward},
+		{http.MethodPost, "/graphql", `{"query":"query($owner:String!,$repo:String!){repository(owner:$owner,name:$repo){id}}","variables":{"owner":"cybermonklabs","repo":"other"}}`, runtimeLiveRefuse},
 		{http.MethodPost, "/graphql", `not json`, runtimeLiveRefuse},
 	} {
 		if got, _, reason := runtimeLiveRouteOf(repo, id, tc.method, tc.path, []byte(tc.body)); got != tc.want {

@@ -11,8 +11,9 @@
 # Steps:
 #  1. Mint three GitHub App installation tokens into a private mktemp directory (umask 077), each
 #     by a shell command that prints the token on stdout, never on the terminal:
-#       write   every write Dispatch makes (staging pushes, merges, reads): App 5341240's token,
-#               the broker profile GITHUB_MERGE_BOT_SCRATCH through agent-secrets
+#       write   every call Dispatch makes (staging pushes, merges, reads, check runs, approvals):
+#               App 5341240's bare token, by default the broker profile GITHUB_MERGE_BOT_SCRATCH
+#               through agent-secrets; give the profile that releases it with --write-token-cmd
 #       checks  check-run writes and PR approvals: by default the write token's own file
 #       author  the harness's PRs and member pushes: gh-app-token's agent profile (another App
 #               than the checks token's, since an App cannot approve its own PR)
@@ -28,6 +29,9 @@
 #     pod's network through Cloud NAT; --bazel would pass no environment to the test.
 #  5. Delete the uploaded objects at exit, unless --keep-inputs, or unless legion-remote-test
 #     exited 75 (it stopped while the Job runs on, so the pod may still need them).
+#
+# Installation tokens last one hour from the mint, so a run must end within about 45 minutes of
+# it: the Go timeout defaults to 30m (pod setup takes up to 15 more) and may not exceed 40m.
 #
 # --dry-run prints every command and makes no token, no upload, no GitHub call and no remote run.
 # --lrt defaults to the legion-remote-test copy below, never to the pod's LEGION_REMOTE_TEST, which
@@ -52,7 +56,7 @@ note() { printf 'run-live: %s\n' "$*"; }
 # sq: one shell word in single quotes, for the pod's bash.
 sq() { printf "'%s'" "${1//\'/\'\\\'\'}"; }
 
-test_re="" control="" ref="" title="" out="" repo=cybermonklabs/merge-queue-spike go_timeout=60m lrt=$DEFAULT_LRT
+test_re="" control="" ref="" title="" out="" repo=cybermonklabs/merge-queue-spike go_timeout=30m lrt=$DEFAULT_LRT
 dry_run=0 keep_inputs=0
 write_cmd="" checks_cmd="" author_cmd=""
 need() { (($2 >= 2)) || die "$1 needs a value"; }
@@ -80,7 +84,10 @@ done
 [[ $test_re != *$'\n'* ]] || die "--test must be one line"
 [[ $ref =~ ^[0-9a-f]{40}$ ]] || die "--ref must be a pushed commit as 40 lower-case hex characters, got '$ref'"
 [[ -z $control || $control =~ ^[A-Za-z0-9._-]+$ ]] || die "--control takes a fault name of letters, digits, . _ -, got '$control'"
-[[ $go_timeout =~ ^[1-9][0-9]*(s|m|h)$ ]] || die "--go-timeout takes a Go duration such as 60m, got '$go_timeout'"
+[[ $go_timeout =~ ^[1-9][0-9]*(s|m|h)$ ]] || die "--go-timeout takes a Go duration such as 30m, got '$go_timeout'"
+timeout_secs=${go_timeout%?}
+case $go_timeout in *h) timeout_secs=$((timeout_secs * 3600)) ;; *m) timeout_secs=$((timeout_secs * 60)) ;; esac
+((timeout_secs <= 2400)) || die "--go-timeout $go_timeout is over 40m: the tokens last one hour from the mint, and the pod's setup takes up to 15 minutes more"
 [[ $repo =~ ^[A-Za-z0-9-]+/[A-Za-z0-9._-]+$ ]] || die "--repo takes owner/name, got '$repo'"
 [[ ${repo,,} != "$LEGION_REPO_NAME" ]] || die "refusing $repo: rehearsals never write to $LEGION_REPO_NAME"
 owner=${repo%%/*} name=${repo#*/}
