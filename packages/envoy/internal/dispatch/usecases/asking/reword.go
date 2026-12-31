@@ -43,6 +43,12 @@ type Reworded struct {
 func (a *Asks) Reword(
 	ctx context.Context, askID string, edit Edit, editor Editor, read ReadBack,
 ) (Reworded, error) {
+	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (Reworded, error) {
+		return a.reword(ctx, askID, edit, editor, read)
+	})
+}
+
+func (a *Asks) reword(ctx context.Context, askID string, edit Edit, editor Editor, read ReadBack) (Reworded, error) {
 	var reworded Reworded
 	var event *model.Event
 	var lock store.OwnerLock
