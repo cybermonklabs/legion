@@ -1432,6 +1432,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A claim without one leaves the credential of the session's own registration as it is; only where the session has none does the claim record its own, on the entry alone.
   The record says whether that credential was a broker token, which a clean stop copies from the entry; where an earlier build wrote the record, the principal that registered decides.
   A claim writes on the entry only while the entry carries the admission token of the claim's own refresh and no claim with a later refresh has recorded its projects there (`session.SessionEntry.ClaimedAt`), so a later claim that is refused in the end takes nothing from it.
+  Each refresh has a time of its own there: it stamps a later one than the entry has, and an edge's renewal during an outage stamps none earlier.
   Its first write on the record goes ahead only while the entry names it as the last claim that did.
   A claim and a clean stop write the record also where it holds their scope already, so that a claim which read the entry before them loses its write and reads the entry again.
   A registration leaves such a record unwritten, so a claim that has written reads the entry once more, and copies the scope that a registration or a later claim has put there since.

@@ -1515,13 +1515,17 @@ func (r *SessionRegistry) ClearRepositoryGap(ctx context.Context, sessionID, mar
 	return err
 }
 
+// RenewWithin stamps sessionID's stored entry with this moment, where owns accepts it, and answers that
+// time, 0 where nothing was renewed. Where the entry has a later time already, it keeps it: a role claim
+// is told from a later one by the time that its refresh stamped (SessionEntry.ClaimedAt), and the next
+// refresh goes on from the time stored here (putClearingGap).
 func (r *SessionRegistry) RenewWithin(ctx context.Context, sessionID string, owns func(SessionEntry) bool, sent bus.Sent) (renewedAt int64, err error) {
 	renewed, err := r.rewriteStoredEntry(ctx, sessionID, "renew it", nil, func(entry *SessionEntry) bool {
 		if !owns(*entry) {
 			return false
 		}
 		recorded := entry.CredentialRecorded()
-		renewedAt = r.now().UnixMilli()
+		renewedAt = max(r.now().UnixMilli(), entry.UpdatedAt)
 		entry.UpdatedAt = renewedAt
 		if recorded {
 			entry.CredentialAt = entry.UpdatedAt

@@ -62,10 +62,15 @@ func (s stopScopeRig) claimsLive(t *testing.T, projects ...string) ClaimRegistra
 	return registration
 }
 
-func (s stopScopeRig) renews(t *testing.T) int64 {
+// renewsAsTheReleaseBefore renews the session's entry as a listener of the release before does: with
+// the time of its clock, also where the entry has a later one.
+func (s stopScopeRig) renewsAsTheReleaseBefore(t *testing.T) int64 {
 	t.Helper()
-	at, err := s.r.RenewWithin(testwait.Context(t), stopScopeSession, func(SessionEntry) bool { return true }, nil)
-	if err != nil {
+	at := s.clock.Now().UnixMilli()
+	if _, err := s.r.rewriteStoredEntry(testwait.Context(t), stopScopeSession, "renew it", nil, func(entry *SessionEntry) bool {
+		entry.UpdatedAt, entry.CredentialAt = at, at
+		return true
+	}, nil); err != nil {
 		t.Fatalf("renew the session's entry: %v", err)
 	}
 	return at
@@ -260,7 +265,7 @@ func TestALandedClaimRecordsItsProjectsUnlessALaterOneDid(t *testing.T) {
 			for i, claim := range row.records {
 				if row.setBack && i == len(row.records)-1 {
 					s.clock.Advance(time.UnixMilli(refreshed[claim].UpdatedAt).Sub(time.UnixMilli(s.clock.Now().UnixMilli())))
-					if at := s.renews(t); at != refreshed[claim].UpdatedAt {
+					if at := s.renewsAsTheReleaseBefore(t); at != refreshed[claim].UpdatedAt {
 						t.Fatalf("the renewal stamped the entry %d, want the earlier claim's %d", at, refreshed[claim].UpdatedAt)
 					}
 				}
@@ -488,15 +493,41 @@ func TestAStopOfALiveRegistrationWhoseRecordNamesAnotherDeletesIt(t *testing.T) 
 	}
 }
 
-// TestAClaimRecordsItsProjectsAfterARenewalSetTheEntrysTimeBack: a renewal stamps the entry with a time
-// before that of the last claim that recorded its projects. The next claim is still the later one.
+// TestAnEarlierClaimRecordsNothingAfterARenewalOnAClockBehindIt: a claim has refreshed the session's
+// entry, and an edge listener whose clock is behind that time renews it. A later claim refreshes the
+// entry too and records its projects. The first one records last and leaves them.
+func TestAnEarlierClaimRecordsNothingAfterARenewalOnAClockBehindIt(t *testing.T) {
+	t.Parallel()
+	s := newStopScopeRig(t)
+	s.registers(t, "admission-a", "INFRA", "PRIV")
+	s.refreshes(t)
+	earlier := s.refreshes(t)
+	if behind := s.clock.Now().UnixMilli(); behind >= earlier.UpdatedAt-1 {
+		t.Fatalf("the clock reads %d, want it at least two behind the claim's %d", behind, earlier.UpdatedAt)
+	}
+	if at, err := s.r.RenewWithin(testwait.Context(t), stopScopeSession, func(SessionEntry) bool { return true }, nil); err != nil || at != earlier.UpdatedAt {
+		t.Errorf("the renewal stamped the entry %d (%v), want the claim's %d kept", at, err, earlier.UpdatedAt)
+	}
+	s.claimsKnown(t, s.claimsLive(t, "PRIV"), "PRIV")
+	s.recordsLive(t, earlier, "INFRA")
+	s.claimsKnown(t, earlier, "INFRA")
+	entry, found, err := s.r.StoredByWriter(testwait.Context(t), stopScopeSession)
+	if err != nil || !found || !slices.Equal(entry.Projects, []string{"PRIV"}) {
+		t.Errorf("the entry names %v (found %t, %v), want the later claim's PRIV", entry.Projects, found, err)
+	}
+	s.requireScope(t, "PRIV")
+}
+
+// TestAClaimRecordsItsProjectsAfterARenewalSetTheEntrysTimeBack: a listener of the release before renews
+// the entry with a time before that of the last claim that recorded its projects. The next claim is
+// still the later one.
 func TestAClaimRecordsItsProjectsAfterARenewalSetTheEntrysTimeBack(t *testing.T) {
 	t.Parallel()
 	s := newStopScopeRig(t)
 	s.registers(t, "admission-a", "INFRA", "PRIV")
 	s.claimsLive(t, "INFRA")
 	recorded := s.claimsLive(t, "INFRA")
-	if at := s.renews(t); at >= recorded.UpdatedAt-1 {
+	if at := s.renewsAsTheReleaseBefore(t); at >= recorded.UpdatedAt-1 {
 		t.Fatalf("the renewal stamped the entry %d, want a time at least two before the claim's %d", at, recorded.UpdatedAt)
 	}
 	s.claimsKnown(t, s.claimsLive(t, "PRIV"), "PRIV")
