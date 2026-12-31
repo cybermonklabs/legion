@@ -298,8 +298,12 @@ Each call states the caller's scope in the header `Envoy-Role-Authority`.
 
 - `GET /readyz`: 200 while the service is connected to NATS and NATS has taken its subscriptions, else 503 with the reason in `error`, and 503 once it stops.
   A new process subscribes once it has opened its stores, and until then names the store that it waits for.
-  A process that has started stays ready when it loses its stores.
+  A process that has started stays ready when it loses its stores, but not while the hub's rule refuses the build of a NATS server that it is connected to.
   It looks for no listener.
+  `the hub's nats-server build does not carry the fix` and `the hub's nats-server build cannot be read` say that the rule refuses the server of one of the two connections (`packages/envoy/README.md`, "The hub's nats-server build").
+  Meanwhile a new process takes no request, and one that has started answers each call and each send `unavailable` and changes nothing in its stores.
+  Run a build that the rule passes on each server of the hub.
+  The service asks about the server of each new connection, so it serves again soon after the last server has restarted.
   `NATS refused a subscription of the service` stays until the service signs in with the right: check its entry `role-service/-/*` in `BROKER_NATS_SERVICES` and the release of the auth service.
   The service asks again with each new connection, so 10 minutes later at the latest.
 
