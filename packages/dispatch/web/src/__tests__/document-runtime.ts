@@ -1,5 +1,7 @@
 import type {
   BlockMark,
+  CursorPlace,
+  CursorReturn,
   DocumentJSON,
   EditorInsertHost,
   EditorLineHosts,
@@ -44,6 +46,8 @@ export interface FakeEditor {
   insertHost: EditorInsertHost | null | undefined;
   insertedPictures: [RetryPlace, PendingPicture][];
   insertPictureResult: boolean;
+  cursorReturns: CursorReturn;
+  returnedCursors: { readonly place: CursorPlace; readonly reveal: boolean }[];
   removedPictures: string[];
   lineHosts: EditorLineHosts | null | undefined;
   removePictureResult: RetryPlace | undefined;
@@ -99,7 +103,7 @@ export function markedText(tree: DocumentJSON | undefined, type: string): string
 }
 
 export function fakeDocumentRuntime(
-  seed: { editableText?: boolean; text?: string } = {}
+  seed: { cursorReturns?: CursorReturn; editableText?: boolean; text?: string } = {}
 ): FakeDocumentRuntime {
   const callbacks: ConnectionCallbacks[] = [];
   const connections: FakeConnection[] = [];
@@ -153,9 +157,11 @@ export function fakeDocumentRuntime(
       focuses: [],
       insertHost: undefined,
       insertedPictures: [],
+      cursorReturns: seed.cursorReturns ?? "back",
       insertPictureResult: false,
       lineHosts: undefined,
       insertions: [],
+      returnedCursors: [],
       markdown: undefined,
       options,
       remoteMarks: [],
@@ -278,6 +284,12 @@ export function fakeDocumentRuntime(
         editor.access = access;
         takeText();
       },
+      returnCursor(place: CursorPlace, { reveal }: { reveal: boolean }) {
+        if (editor.destroyed || editor.access !== "edit") return "later";
+        editor.returnedCursors.push({ place, reveal });
+        if (editor.cursorReturns === "back") root.focus();
+        return editor.cursorReturns;
+      },
       focusComment: () => root.focus({ preventScroll: true }),
       linkAtCaret: () => null,
       openLinkAtCaret: () => false,
@@ -314,6 +326,10 @@ export function fakeDocumentRuntime(
     );
     editors.push(editor);
     const construction: EditorConstruction = {
+      cursorPlace: () => {
+        const at = editors.length;
+        return { anchor: at, anchorBlock: null, head: at, headBlock: null, type: "text" };
+      },
       destroy: async () => {
         await handle.destroy();
       },
@@ -322,6 +338,7 @@ export function fakeDocumentRuntime(
         if (heldSaves !== undefined) await heldSaves;
         await saved();
       },
+      returnCursor: handle.returnCursor,
       setAccess: (access) => handle.setAccess(access),
       view: handle.view,
     };

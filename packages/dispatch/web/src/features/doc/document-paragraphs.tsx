@@ -1,3 +1,4 @@
+import { PopupContainer } from "@legion/design/ui";
 import type { EditorLineHosts } from "@legion/proof-editor";
 import {
   Activity,
@@ -11,7 +12,6 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
-import { PopupContainer } from "../../components/panel-nesting";
 import { parseIssueListReference } from "../refs/routes";
 import {
   type ClassifyStandaloneParagraph,

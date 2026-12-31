@@ -417,7 +417,7 @@ export function issueTableLayout(
     },
     fits: { ...ISSUE_TABLE_COLUMNS.fits, ...Object.fromEntries(fitted) },
     ...(yielding.length === 0 ? {} : { yields: Object.fromEntries(yielding) }),
-    ...(wrapped.length === 0 ? {} : { wrappedHeaders: wrapped }),
+    ...(wrapped.length === 0 ? {} : { wholeHeaders: wrapped }),
     ...(pins === undefined || registryPins === undefined
       ? {}
       : { pins: { ...registryPins, wide: { ...registryPins.wide, columns: pins } } }),
@@ -470,7 +470,7 @@ export function useIssueTableColumns(
           ...(picks?.order === undefined ? {} : { order: picks.order }),
           ...(picks?.show === undefined ? {} : { show: picks.show }),
           ...(picks?.always === undefined ? {} : { always: picks.always }),
-          ...(layout.wrappedHeaders?.includes(column.id) === true ? { wrap: true } : {}),
+          ...(layout.wholeHeaders?.includes(column.id) === true ? { wrap: true } : {}),
         },
       };
     });

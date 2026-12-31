@@ -93,6 +93,7 @@ import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
 import { compositionPastePlugin } from "./composition-paste";
 import { copySelectionPlugin } from "./copy-selection";
+import { type CursorPlace, type CursorReturn, cursorPlace, returnCursor } from "./cursor-place";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
 import {
   commentOnSelection,
@@ -245,6 +246,7 @@ export type {
   HostBlockRenderer,
 } from "./block-schema";
 export type { CodeHighlighter, CodeToken } from "./code-highlighting";
+export type { CursorPlace, CursorReturn } from "./cursor-place";
 export type { ProofEditorAccess } from "./dispatch-action-bar";
 export type { OpenLink } from "./dispatch-link-open";
 export type {
@@ -396,6 +398,7 @@ export interface ProofEditorHandle extends TypedBlockCommands {
   removePendingPicture(address: string): RetryPlace | undefined;
   insertPendingPicture(place: RetryPlace, picture: PendingPicture): boolean;
   blockIdAtSelection(): string | null;
+  returnCursor(place: CursorPlace, options: { readonly reveal: boolean }): CursorReturn;
   reveal(): void;
   destroy(): Promise<void>;
 }
@@ -492,6 +495,8 @@ function installCreationGate(ctx: Ctx, blockSchema: BlockSchema): void {
 export interface ProofEditorConstruction {
   bind(): Promise<ProofEditorHandle>;
   setAccess(access: ProofEditorAccess): void;
+  cursorPlace(): CursorPlace | undefined;
+  returnCursor: ProofEditorHandle["returnCursor"];
   destroy(): Promise<void>;
   /** Has the editor take the input its page holds that it has not read yet, an open
    *  composition's text and a paste put off past it among it, and answers once `saved` says that
@@ -940,6 +945,7 @@ async function theConstruction(
       }
       return null;
     },
+    returnCursor: (place, options) => returnCursor(view, place, options),
     reveal(): void {
       if (holdsRoot(root, claim)) show(root);
     },
@@ -1014,7 +1020,9 @@ async function theConstruction(
 
   return {
     bind,
+    cursorPlace: () => cursorPlace(view),
     destroy: () => handle.destroy(),
+    returnCursor: handle.returnCursor,
     saveInputBeforeTeardown: (saved) => saveInputBeforeTeardown(view, saved),
     setAccess: (access) => handle.setAccess(access),
     view,
