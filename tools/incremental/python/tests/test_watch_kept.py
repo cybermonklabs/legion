@@ -222,6 +222,7 @@ def stage(root: pathlib.Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Finis
     monkeypatch.setattr(_c_code, "_looked_at", {*sys.modules})
     monkeypatch.setattr(_c_code, "_owners", {})
     monkeypatch.setattr(_stage, "_earlier", _stage.Seen())
+    monkeypatch.setattr(_stage, "_ended", None)
     monkeypatch.setattr(_stage, "_kept", _kept.Kept(_hooks.is_of_project))
     watch.install(own=[root / "host"])
 

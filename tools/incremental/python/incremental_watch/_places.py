@@ -231,7 +231,7 @@ def names_of_modules(looks: Iterable[_Look]) -> Iterator[tuple[_Look, str]]:
     """What Python looks for in a directory for a module, each given as the directory and its whole
     name: the names, up to the one where it is. None for a module of Python itself."""
     names = functools.cache(_names)
-    for look in looks:
+    for look in [*looks]:  # another thread can still put one more there
         folder, module = look
         if module in sys.stdlib_module_names:
             continue
