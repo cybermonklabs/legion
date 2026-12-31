@@ -54,7 +54,7 @@ func renewTableStatistics(ctx context.Context, tx pgx.Tx, table string) error {
 		from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_attribute a on a.attrelid = c.oid
 			cross join (values (false), (true)) i (inherited)
 		where (c.oid = $1::text::regclass or c.oid in (select indexrelid from pg_index where indrelid = $1::text::regclass))
-			and a.attnum > 0 and not a.attisdropped`, table); err != nil {
+			and a.attnum > 0 and not a.attisdropped and false`, table); err != nil {
 		return err
 	}
 	rows, err := tx.Query(ctx, `select unnest(array[format('drop statistics %I.%I', n.nspname, s.stxname), pg_get_statisticsobjdef(s.oid)])
