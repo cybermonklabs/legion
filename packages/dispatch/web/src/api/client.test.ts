@@ -57,6 +57,62 @@ function recordedSleep(): { sleep: (ms: number) => Promise<void>; waits: number[
   };
 }
 
+test("the machine logins and the sign-ins are read whole from /api/v2, and a revoke of one deletes it there", async () => {
+  const logins = Array.from({ length: 201 }, (_, index) => ({ credential_id: `cred-${index}` }));
+  const signIns = Array.from({ length: 201 }, (_, index) => ({ signin_id: `signin-${index}` }));
+  const pages = (rows: readonly object[]) =>
+    [0, 199].map(
+      (offset) => () =>
+        Response.json({ items: rows.slice(offset, offset + 200), limit: 200, offset, total: 201 })
+    );
+  const { fetch, requests } = scriptedFetch([
+    ...pages(logins),
+    ...pages(signIns),
+    () => new Response(null, { status: 204 }),
+    () => Response.json({ tokens_ended: 3 }),
+  ]);
+  const client = createApiClient(fetch);
+
+  expect((await client.getMachineLogins()).map(({ credential_id }) => ({ credential_id }))).toEqual(
+    logins
+  );
+  expect((await client.getSignIns()).map(({ signin_id }) => ({ signin_id }))).toEqual(signIns);
+  await client.revokeMachineLogin("cred/1", { key: "press-1" });
+  await client.revokeSignIn("signin/1", { key: "press-2" });
+
+  expect(requests.map(({ init, path }) => [init?.method ?? "GET", path])).toEqual([
+    ["GET", "/api/v2/machine-logins?limit=200&offset=0"],
+    ["GET", "/api/v2/machine-logins?limit=200&offset=199"],
+    ["GET", "/api/v2/me/signins?limit=200&offset=0"],
+    ["GET", "/api/v2/me/signins?limit=200&offset=199"],
+    ["DELETE", "/api/v2/machine-logins/cred%2F1"],
+    ["DELETE", "/api/v2/me/signins/signin%2F1"],
+  ]);
+});
+
+test.each([
+  ["machine logins", "getMachineLogins"],
+  ["sign-ins", "getSignIns"],
+] as const)("the %s that change under every reading are refused, not shown short", async (_list, read) => {
+  let pages = 0;
+  const client = createApiClient(async (input) => {
+    const { searchParams } = new URL(input.toString(), "http://dispatch.test");
+    const offset = Number(searchParams.get("offset"));
+    pages += 1;
+    const total = 201 + pages;
+    const items = Array.from({ length: Math.min(200, total - offset) }, (_, index) => ({
+      credential_id: `row-${offset + index}`,
+      signin_id: `row-${offset + index}`,
+    }));
+    return Response.json({ items, limit: 200, offset, total });
+  });
+
+  await expect(client[read]()).rejects.toThrow(
+    "This list kept changing while it was read. Try again."
+  );
+  expect(pages).toBe(6);
+});
+
 test("a no-route answer is sent again, and the next answer resolves the request", async () => {
   const stub = scriptedFetch([
     () => noRoute("GET", "/auth/whoami"),

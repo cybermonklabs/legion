@@ -46,6 +46,7 @@ import {
   WEB_CAPABILITY_UNSUBSCRIBE_REQUEST,
 } from "@legion/contracts/dispatch-api-limits";
 import type { CommentBodyInput, CommentBodyV2, MeInbox } from "@legion/contracts/dispatch-api-v2";
+import { everyRow as wholeList } from "@legion/contracts/whole-list";
 
 import {
   type BrowserRequestTiming,
@@ -694,6 +695,29 @@ export function unsubscribeArtifactRequest(id: string, sessionId: string): Write
   };
 }
 
+export function revokeMachineLoginRequest(credentialId: string): WriteRequest<void> {
+  return {
+    method: "DELETE",
+    path: routeUrl("/api/v2/machine-logins/{id}", { id: credentialId }),
+    underKey: true,
+  };
+}
+
+export function revokeSignInRequest(signInId: string): WriteRequest<void> {
+  return {
+    method: "DELETE",
+    path: routeUrl("/api/v2/me/signins/{id}", { id: signInId }),
+    underKey: true,
+  };
+}
+
+export function revokeCredentialGrantRequest(grantId: string): WriteRequest<void> {
+  return {
+    method: "POST",
+    path: routeUrl("/api/v1/credential-grants/{id}/revoke", { id: grantId }),
+  };
+}
+
 export function askFollowerRequest(id: string, sessionId: string): WriteRequest<void> {
   return {
     method: "DELETE",
@@ -854,6 +878,7 @@ async function errorFrom(response: Response): Promise<ApiError> {
 
 const REFERENCE_READS_IN_FLIGHT = 6;
 const LIST_PAGE = 200;
+const LIST_KEPT_CHANGING = "This list kept changing while it was read. Try again.";
 
 const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
@@ -2524,7 +2549,7 @@ export class DispatchApiClient {
   }
 
   async revokeCredentialGrant(grantId: string, bounds: WriteBounds): Promise<void> {
-    await this.post("/api/v1/credential-grants/{id}/revoke", { id: grantId }, undefined, bounds);
+    await this.send(revokeCredentialGrantRequest(grantId), bounds);
   }
 
   async dismissCredentialRequest(recordId: string, bounds: WriteBounds): Promise<void> {
@@ -2537,19 +2562,27 @@ export class DispatchApiClient {
   }
 
   getMachineLogins() {
-    return this.read("/api/v1/machine-logins", {});
+    return wholeList(
+      (page) => this.read("/api/v2/machine-logins", {}, page),
+      (login) => login.credential_id,
+      LIST_KEPT_CHANGING
+    );
   }
 
   async revokeMachineLogin(credentialId: string, bounds: WriteBounds): Promise<void> {
-    await this.post("/api/v1/machine-logins/{id}/revoke", { id: credentialId }, undefined, bounds);
+    await this.send(revokeMachineLoginRequest(credentialId), bounds);
   }
 
   getSignIns() {
-    return this.read("/api/v1/signins", {});
+    return wholeList(
+      (page) => this.read("/api/v2/me/signins", {}, page),
+      (signIn) => signIn.signin_id,
+      LIST_KEPT_CHANGING
+    );
   }
 
   async revokeSignIn(signInId: string, bounds: WriteBounds): Promise<void> {
-    await this.post("/api/v1/signins/{id}/revoke", { id: signInId }, undefined, bounds);
+    await this.send(revokeSignInRequest(signInId), bounds);
   }
 
   getCredentialCapabilities() {
