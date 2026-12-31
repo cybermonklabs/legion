@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
-	"slices"
 	"strings"
 	"testing"
 
@@ -266,64 +265,5 @@ func TestSpendAttributesRefusalNamesOnlyTheMemberItRefuses(t *testing.T) {
 		if strings.Contains(got, other) {
 			t.Errorf("SpendAttributesRefusal = %q, which repeats %q from another member", got, other)
 		}
-	}
-}
-
-// spendTagCases are launches of the spend tag tests: the issue that a launch runs, and the project
-// that its tags must name, or "" where the launch must report no issue.
-var spendTagCases = []struct{ name, issue, project string }{
-	{"an issue of ABC", "ABC-12", "ABC"},
-	{"an issue of INFRA", "INFRA-9380", "INFRA"},
-	{"a project in lower case", "abc-12", ""},
-	{"no number", "ABC-", ""},
-	{"no project", "-12", ""},
-	{"two keys on two lines", "ABC-12\nDEF-3", ""},
-	{"a key and a line end", "ABC-12\n", ""},
-	{"a key and a space", "ABC-12 ", ""},
-	{"no issue", "", ""},
-}
-
-// codexLegionProvider is the text of the table [model_providers.legion] in a Codex config, from the
-// line end of its header to the line end before the next table's, so each of its lines lies between
-// two line ends.
-func codexLegionProvider(t *testing.T, config string) string {
-	t.Helper()
-	_, table, found := strings.Cut(config, "\n[model_providers.legion]\n")
-	if !found {
-		t.Fatalf("the config has no table [model_providers.legion]:\n%s", config)
-	}
-	table, _, _ = strings.Cut(table, "\n[")
-	return "\n" + table + "\n"
-}
-
-func TestCodexReportsTheLaunchsIssueToTheGateway(t *testing.T) {
-	t.Parallel()
-	const base = "https://models.example/v1"
-	model, err := ResolveCodexModel(base, "openai/codex-example")
-	if err != nil {
-		t.Fatal(err)
-	}
-	install := CodexInstall{Binary: "/opt/codex/bin/codex", Bun: "/opt/bun/bin/bun", Plugin: "/opt/codex-envoy", RoleEntry: "/opt/" + CodexRoleEntry}
-	for _, tc := range spendTagCases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			argv := install.Argv("/opt/legion/bin/legion", base, model, tc.issue, "/state/system-prompt.md", CodexPodTokenFile)
-			at := slices.Index(argv, "legion-codex") + 1
-			if at == 0 || at >= len(argv) {
-				t.Fatalf("the launch %q passes the startup script no config", argv)
-			}
-			config := argv[at]
-			named := strings.Count(strings.ToLower(config), "x-litellm-tags") + strings.Count(config, "http_headers")
-			if tc.project == "" {
-				if named != 0 {
-					t.Errorf("a launch of %q writes a header in the config, want none:\n%s", tc.issue, config)
-				}
-				return
-			}
-			want := `http_headers = { "x-litellm-tags" = "legion-project:` + tc.project + `,legion-issue:` + tc.issue + `" }`
-			if named != 2 || !strings.Contains(codexLegionProvider(t, config), "\n"+want+"\n") {
-				t.Errorf("a launch of %q writes the config below, want the line %s once in [model_providers.legion], and no other header:\n%s", tc.issue, want, config)
-			}
-		})
 	}
 }

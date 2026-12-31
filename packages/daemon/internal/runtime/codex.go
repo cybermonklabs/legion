@@ -252,11 +252,7 @@ func CodexRoleArgs(entry string, args ...string) []string {
 	return append([]string{"--no-env-file", "--config=/dev/null", entry}, args...)
 }
 
-// Argv is the start of Codex for a launch of issue, the key that the runtime also gives the launch
-// as LEGION_ISSUE. The config that it writes gives each call of the gateway the header
-// SpendTagsHeader for that issue as a static header: the launch writes the config again at each
-// start, and a static header puts no variable in Codex's environment, which its tool shells inherit.
-func (i CodexInstall) Argv(legion, base string, model CodexModel, issue, prompt, tokenFile string, writableRoots ...string) []string {
+func (i CodexInstall) Argv(legion, base string, model CodexModel, prompt, tokenFile string, writableRoots ...string) []string {
 	var roots strings.Builder
 	for _, root := range writableRoots {
 		fmt.Fprintf(&roots, "%s = true\n", codexTOMLString(root))
@@ -264,10 +260,6 @@ func (i CodexInstall) Argv(legion, base string, model CodexModel, issue, prompt,
 	effort := ""
 	if model.effort != "" {
 		effort = "model_reasoning_effort = " + codexTOMLString(model.effort) + "\n"
-	}
-	headers := ""
-	if tags := SpendTags(issue); tags != "" {
-		headers = "http_headers = { " + codexTOMLString(SpendTagsHeader) + " = " + codexTOMLString(tags) + " }\n"
 	}
 	roleArgs := CodexRoleArgs(i.RoleEntry)
 	for index, arg := range roleArgs {
@@ -298,7 +290,7 @@ name = "Legion Responses gateway"
 base_url = %s
 wire_api = "responses"
 requires_openai_auth = false
-%s[model_providers.legion.auth]
+[model_providers.legion.auth]
 command = "/bin/cat"
 args = [%s]
 refresh_interval_ms = 300000
@@ -330,7 +322,7 @@ env_vars = [
   "PUBLIC_LEAK_CHECK", "LEGION_LEAK_CHECK_TAG", "LEGION_LEAK_CHECK_MANIFEST_SHA256", "LEGION_LEAK_CHECKER_MANIFEST_SHA256",
   "LEGION_LEAK_CHECKER_BYTECODE_SHA256", "LEGION_PRIVATE_NAME_RULES_FILE",
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO",
-`, codexTOMLString(model.id), effort, codexTOMLString(prompt), roots.String(), codexTOMLString(base), headers,
+`, codexTOMLString(model.id), effort, codexTOMLString(prompt), roots.String(), codexTOMLString(base),
 		codexTOMLString(tokenFile), codexTOMLString(i.Bun), strings.Join(roleArgs, ", "))
 	return []string{"/bin/sh", "-c", codexStartup, "legion-codex", config, codexMarketplace, tokenFile, legion, "codex-bridge", "--", i.Binary, "app-server"}
 }

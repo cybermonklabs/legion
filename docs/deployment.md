@@ -1569,7 +1569,6 @@ The Codex launcher refuses a different provider prefix or unknown effort.
 The Kubernetes worker requires a dedicated projected gateway volume mounted at `/var/run/operator`, with its rotating credential at `token`.
 Enable `dispatch_token_broker: true` and configure the role pod's broker exchange identity. The Codex role launch checks that the running pod holds both projections.
 Its native provider reloads the token on refresh and after a gateway authentication refusal.
-Each of its model calls sends the header `x-litellm-tags` with `legion-project:<project>,legion-issue:<issue>` for the launch's issue, so the gateway's spend row names the issue. A launch whose issue is not an issue key sends no tag.
 
 On tmux, the daemon resolves the native CLI through `LEGION_CODEX_PATH` or `PATH`.
 Set the tmux pane's `LEGION_CODEX_TOKEN_FILE` to the absolute path of its gateway credential file.
