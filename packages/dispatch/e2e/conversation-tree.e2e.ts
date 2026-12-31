@@ -514,15 +514,17 @@ for (const what of ["proposal", "question"] as const) {
     });
     await page.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
     const editor = page.locator(`[data-tree-editor="${id}"]`);
-    for (const words of ["The first change of this row.", "The second change of this row."]) {
-      await act(rowOf(page, id), "Edit").click();
+    const [first, second] = ["The first change of this row.", "The second change of this row."];
+    await act(rowOf(page, id), "Edit").click();
+    for (const words of [first, second]) {
+      if (words === second) await page.keyboard.press("e");
       await expect(editor).toBeFocused();
       await editor.fill(words);
       await page.keyboard.press("Escape");
       await expect(editor).toHaveCount(0);
       await expect
         .poll(() => storedText(seeded.key, id), "the server holds the first change")
-        .toBe("The first change of this row.");
+        .toBe(first);
     }
     expect(writes, "the second change waits for the first answer").toBe(1);
     const context = page.context();
@@ -532,10 +534,8 @@ for (const what of ["proposal", "question"] as const) {
     const again = await context.newPage();
     await again.setViewportSize(DESK);
     await again.goto(`/issues/${seeded.key}/conversation?conversation=tree`);
-    await expect(wordsOf(rowOf(again, id))).toHaveText("The second change of this row.");
-    await expect
-      .poll(() => storedText(seeded.key, id), "the second change is stored")
-      .toBe("The second change of this row.");
+    await expect(wordsOf(rowOf(again, id))).toHaveText(second);
+    await expect.poll(() => storedText(seeded.key, id), "the second change is stored").toBe(second);
   });
 }
 
