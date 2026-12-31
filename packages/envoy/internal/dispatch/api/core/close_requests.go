@@ -141,6 +141,12 @@ func ForgetFailedCloseLookups(ctx context.Context) {
 	}
 }
 
+// ForgetFailedCloseLookupsOf does what ForgetFailedCloseLookups does for one issue, whose checks a state
+// write reads again because its Verification document changed.
+func ForgetFailedCloseLookupsOf(ctx context.Context, issue string) {
+	closeSharedOf(ctx).answersOf(issue).forgetStale()
+}
+
 // ForgetCloseLookups drops every answer of the request, so that the attempt of a dry run after a
 // stale one asks GitHub again for all of it: a dry run stores none of its answers, and an older one
 // would hide what storage learned since.

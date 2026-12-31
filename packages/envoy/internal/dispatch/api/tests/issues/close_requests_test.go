@@ -102,10 +102,10 @@ func closeRequestGets(counter *githubtest.Counter, path string) int {
 	return gets
 }
 
-// A close request reads the check runs of each head from GitHub once: the checks of two CI jobs
-// select their runs from that one read, and the read the request takes again after a stale
-// confirmation fetches no head again.
-func TestACloseRequestReadsTheCheckRunsOfEachHeadOnce(t *testing.T) {
+// A close reads the check runs of each head from GitHub once in each attempt: the checks of two CI
+// jobs select their runs from that one read, and the attempt after a stale confirmation reads them
+// again, since a run can turn in between.
+func TestACloseReadsTheCheckRunsOfEachHeadOnceInEachAttempt(t *testing.T) {
 	t.Parallel()
 	const (
 		headX = "4c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c"
@@ -149,12 +149,12 @@ func TestACloseRequestReadsTheCheckRunsOfEachHeadOnce(t *testing.T) {
 			for _, head := range heads {
 				got := runs.Reads(head) - before[head]
 				fetched += got
-				if got > 1 {
-					t.Errorf("the close fetched the check runs of %s at %s %d times in one request, want once", apitest.CloseCheckRepo, head, got)
+				if got != 0 && int64(got) != reads.Load() {
+					t.Errorf("the close fetched the check runs of %s at %s %d times in %d attempts, want once in each", apitest.CloseCheckRepo, head, got, reads.Load())
 				}
 			}
 			if fetched == 0 {
-				t.Errorf("the close fetched no check runs, want each head it reads once")
+				t.Errorf("the close fetched no check runs, want each head it reads once in each attempt")
 			}
 		})
 	}
@@ -749,7 +749,7 @@ func TestACloseRequestReadsStoredCIEvidenceAgainOnEachAttempt(t *testing.T) {
 	}
 }
 
-func TestACloseRequestReadsListenerRecordsAgainAndListsEachHeadOnceAsItsJobsChange(t *testing.T) {
+func TestACloseReadsListenerRecordsAndCheckRunsAgainInEachAttempt(t *testing.T) {
 	t.Parallel()
 	for _, path := range closeRequestPaths {
 		t.Run(path.name, func(t *testing.T) {
@@ -785,8 +785,8 @@ func TestACloseRequestReadsListenerRecordsAgainAndListsEachHeadOnceAsItsJobsChan
 			if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
 				t.Errorf("the close read %d times and confirmed %d times, want a read again after the stale confirmation", got, confirmations.Load())
 			}
-			if got := runs.Reads(merged) - before; got != 1 {
-				t.Errorf("the close listed the check runs of %s at %s %d times in one request, want once", apitest.CloseCheckRepo, merged, got)
+			if got := runs.Reads(merged) - before; int64(got) != reads.Load() {
+				t.Errorf("the close listed the check runs of %s at %s %d times in %d attempts, want once in each", apitest.CloseCheckRepo, merged, got, reads.Load())
 			}
 		})
 	}

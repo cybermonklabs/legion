@@ -365,9 +365,9 @@ func (rig diffRig) closeAlike(t *testing.T, copies []diffGraph, schedule diffSch
 				describe(), closed.path, answer.status, answer.code, answer.statuses, closed.windows, baseline.status, baseline.code, baseline.statuses, copies[index])
 		}
 		for _, head := range slices.Sorted(maps.Keys(copies[index].listings)) {
-			if got := rig.listed.of(head); got > 1 {
-				t.Errorf("%s: the %s fetched the check runs of %s at %s %d times in one request, want at most once",
-					describe(), closed.path, copies[index].repo, head, got)
+			if got, attempts := rig.listed.of(head), closed.windows+1; got > attempts {
+				t.Errorf("%s: the %s fetched the check runs of %s at %s %d times in %d attempts, want at most once in each",
+					describe(), closed.path, copies[index].repo, head, got, attempts)
 			}
 		}
 	}

@@ -567,8 +567,8 @@ func TestAnEarlierListenerRecordErrorHidesNoLaterMiss(t *testing.T) {
 				if got := reads.Load(); got < 2 || confirmations.Load() < 2 {
 					t.Errorf("the close read %d times and confirmed %d times, want a read again after the stored run missed #12's record", got, confirmations.Load())
 				}
-				if got := runs.Reads(head) - before; got != 1 {
-					t.Errorf("the close listed %s@%s %d times, want once across its rereads", apitest.CloseCheckRepo, head, got)
+				if got := runs.Reads(head) - before; got != 2 {
+					t.Errorf("the close listed %s@%s %d times, want once in each of its two attempts", apitest.CloseCheckRepo, head, got)
 				}
 			})
 		}

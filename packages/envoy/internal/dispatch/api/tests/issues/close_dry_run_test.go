@@ -46,23 +46,25 @@ type closeRunsRig struct {
 	database *store.Store
 	served   *api.ServerForTest
 	runs     *apitest.CheckRunsFake
-	fails    *atomic.Bool
+	fails    atomic.Bool
+	failed   func()
 }
 
-func newCloseRunsRig(t *testing.T) closeRunsRig {
+func newCloseRunsRig(t *testing.T) *closeRunsRig {
 	t.Helper()
-	rig := closeRunsRig{runs: apitest.NewCheckRunsFake(), fails: &atomic.Bool{}}
+	rig := &closeRunsRig{runs: apitest.NewCheckRunsFake(), failed: func() {}}
 	rig.runs.Set(closeRunsHead, apitest.CompletedRun(20, apitest.CiCheckRun, "success"))
 	rig.handler, rig.database, rig.served = closeCheckRunsServed(t, func(w http.ResponseWriter, r *http.Request) {
 		rig.runs.Serve(w, r)
 		if rig.fails.CompareAndSwap(true, false) {
 			rig.runs.Set(closeRunsHead, apitest.CompletedRun(20, apitest.CiCheckRun, "failure"))
+			rig.failed()
 		}
 	}, nil)
 	return rig
 }
 
-func (rig closeRunsRig) wantPassing(t *testing.T, issues ...string) {
+func (rig *closeRunsRig) wantPassing(t *testing.T, issues ...string) {
 	t.Helper()
 	for _, issue := range issues {
 		if stands := apitest.CheckOf(t, apitest.ReadResults(t, rig.handler, issue), "k1").PassStands; stands.Answer != model.PassStandsYes {
@@ -91,6 +93,32 @@ func TestACloseReadsTheCIAgainAfterAStaleAttempt(t *testing.T) {
 			apitest.CloseCheckStatus(t, rig.database, issue, "triage", false)
 		})
 	}
+}
+
+func TestAStateWriteReadsTheCIAgainWhenItsVerificationChanges(t *testing.T) {
+	t.Parallel()
+	rig := newCloseRunsRig(t)
+	issue := testserver.IssueInRepository(t, rig.handler, "CLOSE", apitest.CloseCheckRepo, "An issue whose Verification changes while it closes").Key
+	check := apitest.CiCheckBlock("k1", apitest.CiCheckKept)
+	apitest.CloseCheckDocument(t, rig.handler, issue, check+"\nA note beside the check.\n")
+	apitest.WriteHeadOnBase(t, rig.database, apitest.CloseCheckRepo, 12, closeRunsHead, "merged", issue, "main")
+	rig.wantPassing(t, issue)
+	testserver.AwaitBackgroundWrites(t, rig.served)
+	testserver.AwaitSettledDocuments(t, rig.database)
+	before := rig.runs.Reads(closeRunsHead)
+	rig.failed = func() {
+		if changed := apitest.UploadVerification(t, rig.handler, issue, check+"\nA changed note beside the check.\n"); changed.Code >= http.StatusMultipleChoices {
+			t.Errorf("change the Verification during the close: %d %s", changed.Code, changed.Body.String())
+		}
+	}
+	rig.fails.Store(true)
+
+	answer := apitest.DispatchRequest(t, rig.handler, http.MethodPut, apitest.IssueStatePath(issue), map[string]any{"state": "done", "reason": "Delivered."}, "alice")
+	apitest.CloseCheckRefusal(t, answer, http.StatusConflict, apitest.CloseCheckNotPassing, "k1 (no, fail)")
+	if got := rig.runs.Reads(closeRunsHead) - before; got != 2 {
+		t.Errorf("the state write read the check runs at %s %d times, want once for each of its two reads of the issue", closeRunsHead, got)
+	}
+	apitest.CloseCheckStatus(t, rig.database, issue, "triage", false)
 }
 
 func groupCloseAtOneHead(t *testing.T, path closeRequestPath, headFails, dryRun bool) {
