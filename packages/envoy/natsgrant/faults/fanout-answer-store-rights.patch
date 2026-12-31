@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/natsgrant/fanout.go b/packages/envoy/natsgrant/fanout.go
+--- a/packages/envoy/natsgrant/fanout.go
++++ b/packages/envoy/natsgrant/fanout.go
+@@ -50,7 +50,7 @@
+ 
+ // FanoutAnswer is the grant of fan-out's answering login. It reaches no store.
+ func FanoutAnswer() Permissions {
+-	return built(Permissions{Publish: []string{FanoutDispatchAnswers + ".>"}, Subscribe: []string{FanoutAsk}})
++	return built(Permissions{Publish: []string{FanoutDispatchAnswers + ".>", native.SessionMailboxPrefix + ">"}, Subscribe: []string{FanoutAsk}})
+ }
+ 
+ func fanoutReaders() []topology.FixedReader {
