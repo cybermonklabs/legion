@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `openSessionMail` in `@legion/envoy-client/session-mail` opens a session's own mail, its topics and its roles over one connection. The host gets each message and each gap through `give`, saves lists and changes through `save`, and hears of a standstill of the mail and of the receipts each with a pair of words of its own. `end` gives the ids that no answered receipt covers, and the next session of the same program takes them as `handledBefore`, also while they still come. Orders to the agent's live view come at once with a way to reply, and its frames go over the same connection. No plugin uses it yet.
+time: 2026-12-31T01:30:00Z
+custom:
+  Issue: INFRA-9025

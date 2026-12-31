@@ -1,4 +1,4 @@
-import type { HostWord, RoleGiven, RoleHost, RoleNotice } from "../../../src/native/host";
+import type { HostWord, MailHost, RoleGiven, RoleNotice } from "../../../src/native/host";
 import type { EndTimes, Role, RoleAnswer, RoleRequest } from "../../../src/native/role";
 import type { RoleActor, RoleActorOptions } from "../../../src/native/role-actor";
 import { KNOWN } from "../envelope-text";
@@ -114,7 +114,7 @@ export class OrderWorld {
 
   constructor(library: OrderLibrary) {
     this.#library = library;
-    const host: RoleHost = {
+    const host: MailHost = {
       give: (item) => this.#given(item),
       tell: (_role, notice) => this.#told(notice),
       tellSession: () => {},

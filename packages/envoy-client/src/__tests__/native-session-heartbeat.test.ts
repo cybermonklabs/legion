@@ -92,7 +92,7 @@ test("HB3: service outage delays receipts and topic changes but admits live mail
   }
   expect(counts.at(-1)).toBe(24);
   expect(
-    rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "mail-silent")
+    rig.acts.filter((act) => act.kind === "tell" && act.notice.kind === "receipts-silent")
   ).toHaveLength(1);
   rig.answer("receipt", { mailbox_id: "m1", log_id: "l1", places: currentReceipt(rig).places });
   rig.answer("list", {

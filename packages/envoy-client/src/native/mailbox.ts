@@ -49,7 +49,11 @@ export interface Mailbox {
   readonly lastHandled: ReadonlyMap<string, SessionCopyId>;
   readonly identities: ReadonlyMap<
     string,
-    { readonly numbers: ReadonlyMap<string, bigint>; readonly completed?: "host" | "library" }
+    {
+      readonly numbers: ReadonlyMap<string, bigint>;
+      /** `before`: an earlier session of this program has handled it, and this one's receipts never name it as handled. */
+      readonly completed?: "host" | "library" | "before";
+    }
   >;
   readonly dropped: readonly Dropped[];
   readonly savedGaps: readonly SessionGapId[];
@@ -621,6 +625,25 @@ export function complete(state: Mailbox, id: string, byHost: boolean): Mailbox {
     completed: byHost ? "host" : "library",
   });
   return { ...state, identities, dropped: state.dropped.filter((one) => one.id !== id) };
+}
+
+export function bring(state: Mailbox, ids: readonly string[]): Mailbox {
+  const identities = new Map(state.identities);
+  for (const id of ids)
+    identities.set(id, { numbers: new Map(), completed: "before", ...identities.get(id) });
+  return { ...state, identities };
+}
+
+/** The messages that a host has handled and that no answered receipt covers. */
+export function uncovered({ store = "", answered, identities }: Mailbox): readonly string[] {
+  const isCovered = (seq: bigint | undefined): boolean =>
+    seq !== undefined && answered !== undefined && seq <= answered.seq;
+  return [...identities]
+    .filter(
+      ([, { completed, numbers }]) =>
+        (completed === "host" || completed === "before") && !isCovered(numbers.get(store))
+    )
+    .map(([id]) => id);
 }
 
 export function isComplete(state: Mailbox, id: string): boolean {

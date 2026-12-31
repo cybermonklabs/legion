@@ -51,6 +51,7 @@ function can(turn: Turn, pace: Pace): boolean {
 }
 
 export function callList(turn: Turn): void {
+  if (turn.state.awaitsHandled) return;
   const end = turn.state.end;
   if (end !== undefined && (end.forever || !isMailHeld(turn.state.follows) || !owed(turn.state)))
     return;
@@ -184,13 +185,14 @@ function owed(state: Session): boolean {
   );
 }
 
+export const isReadOwed = ({ mailbox, gapDemand }: Session): boolean =>
+  readWanted(mailbox, { now: Infinity, isFree: true, gaps: gapDemand !== undefined }) !== undefined;
+
 export function restLanes(turn: Turn): void {
-  const { follows, mailbox, gapDemand, lanes } = turn.state;
+  const { follows, mailbox, lanes } = turn.state;
   const wants = {
     list: isListWanted(follows),
-    mail:
-      readWanted(mailbox, { now: Infinity, isFree: true, gaps: gapDemand !== undefined }) !==
-      undefined,
+    mail: isReadOwed(turn.state),
     receipt: hasReceipt(turn.state),
   };
   for (const kind of ["list", "mail", "receipt"] as const) {

@@ -1,74 +1,81 @@
 import {
   type CanonicalScope,
   type EnvoyPresence,
-  isNativeSessionId,
   tokenAnswerContextId,
 } from "@legion/contracts/envoy-native";
 import type { NatsConnection } from "@nats-io/nats-core";
 import { LoggableError, natsFailureReason } from "../errors";
 import { type NativeClock, systemClock } from "./clock";
+import { MailAgentStream } from "./mail-agent-stream";
+import type { SignedIn } from "./mail-connection";
+import { MailDial } from "./mail-dial";
+import { MailLink } from "./mail-link";
+import type { SessionMail, SessionMailWire } from "./mail-options";
+import { SignInRequests } from "./mail-sign-in";
+import type { NativeMail, NativeMailOptions } from "./native-mail";
 import { type FittedPresence, fittingPresence } from "./presence";
-import { RoleLink } from "./role-link";
-import { RoleMail, type RoleMailOptions } from "./role-mail";
+import type { SessionUnder } from "./session-rights";
 
-const AGAIN_FIRST_MS = 2_000;
-const AGAIN_MAX_MS = 30_000;
 const STOOD_MS = 10_000;
 
-const DIAL_MS = 20_000;
-type RoleWire = RoleMailOptions["wire"];
-
-export interface SignedIn {
-  readonly connection: NatsConnection;
-  readonly rights: CanonicalScope | undefined;
-  /** Renews the connection's token and tells once its rights are others. Absent for a token that
-   * can never state any. */
-  readonly follow?: (changed: () => void) => () => void;
-  readonly current: () => boolean;
-}
-
-export interface RoleLinksOptions {
+export interface MailLinksOptions {
   readonly session: string;
   readonly process: string;
   readonly signIn: (signal: AbortSignal) => Promise<SignedIn>;
   readonly presence: () => EnvoyPresence;
-  readonly log: RoleMailOptions["log"];
+  readonly log: NativeMailOptions["log"];
   readonly clock?: NativeClock;
   readonly random?: () => number;
 }
 
 interface Current {
   readonly connection: NatsConnection;
-  readonly link: RoleLink | undefined;
-  readonly context: string | undefined;
+  readonly link: MailLink | undefined;
+  readonly under: SessionUnder | undefined;
   readonly since: number;
   readonly unfollow: (() => void) | undefined;
+  readonly refresh: SignedIn["refresh"];
 }
 
 type Mail = Pick<
-  RoleMail,
+  NativeMail,
   "up" | "heartbeatUp" | "down" | "rightsEnd" | "rights" | "noRights" | "push"
->;
+> &
+  Partial<Pick<NativeMail, "live" | "written">>;
 
-export class RoleLinks implements RoleWire {
-  readonly #options: RoleLinksOptions;
+export class MailLinks implements SessionMailWire {
+  readonly #options: MailLinksOptions;
   readonly #clock: NativeClock;
   readonly #presence: () => FittedPresence;
+  readonly #dial: MailDial;
+  readonly #signIns: SignInRequests;
+  readonly #stream: MailAgentStream;
+  readonly #stood = new Set<() => void>();
   #mail: Mail | undefined;
   #current: Current | undefined;
   #connecting = false;
   #changed = false;
   #rightsEnded = false;
-  #tries = 0;
   #isOver = false;
-  #cancelAgain: (() => void) | undefined;
-  #cancelDial: (() => void) | undefined;
   #capabilities: readonly string[] = [];
 
-  constructor(options: RoleLinksOptions) {
+  constructor(options: MailLinksOptions) {
+    const { clock = systemClock, random = Math.random } = options;
     this.#options = options;
-    this.#clock = options.clock ?? systemClock;
+    this.#clock = clock;
     this.#presence = fittingPresence(options.presence, this.#log);
+    this.#dial = new MailDial(clock, random);
+    this.#stream = new MailAgentStream(
+      options.session,
+      () => this.#current?.link,
+      (error) => this.#warn("the host failed on an order to the live view", error)
+    );
+    this.#signIns = new SignInRequests(
+      clock,
+      random,
+      (signal) => this.#refresh(signal),
+      (error) => this.#warn("the session could not sign in again", error)
+    );
   }
 
   start(mail: Mail): void {
@@ -79,15 +86,25 @@ export class RoleLinks implements RoleWire {
 
   capabilities = (): readonly string[] => this.#capabilities;
 
-  send: RoleWire["send"] = (request, answer) =>
+  send: SessionMailWire["send"] = (request, answer) =>
     this.#current?.link?.send(request, answer) ?? (() => {});
 
-  beat: RoleWire["beat"] = (end, answer) => this.#current?.link?.beat(end, answer) ?? (() => {});
+  ask: SessionMailWire["ask"] = (request, answer, malformed) =>
+    this.#current?.link?.ask(request, answer, malformed) ?? (() => {});
+
+  beat: SessionMailWire["beat"] = (end, answer, mail) =>
+    this.#current?.link?.beat(end, answer, mail) ?? (() => {});
+
+  signInAgain = (done: () => void): void => this.#signIns.ask(done);
+
+  sendFrame: SessionMail["sendFrame"] = (frame) => this.#stream.sendFrame(frame);
+
+  onOrder: SessionMail["onOrder"] = (take) => this.#stream.onOrder(take);
 
   close = (): void => {
     this.#isOver = true;
-    this.#cancelAgain?.();
-    this.#cancelDial?.();
+    this.#signIns.close();
+    this.#dial.close();
     const left = this.#current;
     this.#current = undefined;
     if (left !== undefined) this.#leave(left);
@@ -106,7 +123,7 @@ export class RoleLinks implements RoleWire {
     open.close().catch((error: unknown) => this.#warn("a connection did not close", error));
   }
 
-  readonly #log: RoleLinksOptions["log"] = (level, text) => {
+  readonly #log: MailLinksOptions["log"] = (level, text) => {
     try {
       this.#options.log(level, text);
     } catch {
@@ -118,69 +135,70 @@ export class RoleLinks implements RoleWire {
     this.#log("warn", `${what}: ${natsFailureReason(error)}`);
   }
 
+  async #refresh(signal: AbortSignal): Promise<void> {
+    for (;;) {
+      if (this.#connecting) await this.#nextConnection(signal);
+      const current = this.#current;
+      if (current?.refresh === undefined) return;
+      const hasSameRights = await current.refresh(signal);
+      if (this.#connecting || this.#current !== current) continue;
+      if (hasSameRights) return;
+      this.#rightsEnd(current.link);
+      await this.#nextConnection(signal);
+      return;
+    }
+  }
+
+  async #nextConnection(signal: AbortSignal): Promise<void> {
+    signal.throwIfAborted();
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const abort = () => reject(signal.reason);
+    this.#stood.add(resolve);
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      await promise;
+    } finally {
+      signal.removeEventListener("abort", abort);
+      this.#stood.delete(resolve);
+    }
+  }
+
+  #rightsEnd(link: MailLink | undefined): void {
+    if (link !== undefined) {
+      this.#rightsEnded = true;
+      this.#mail?.rightsEnd();
+    }
+    void this.#connect();
+  }
+
+  /** A dial that is under way replaces a connection that is lost meanwhile, so only other rights ask for one more. */
   async #connect(isLost = false): Promise<void> {
+    if (this.#connecting && isLost) return;
     this.#changed = true;
     if (this.#connecting) return;
     this.#connecting = true;
     const { since = Number.NEGATIVE_INFINITY } = this.#current ?? {};
-    if (this.#current !== undefined && this.#clock.now() - since >= STOOD_MS) this.#tries = 0;
-    else if (isLost) await this.#pause();
+    if (this.#current !== undefined && this.#clock.now() - since >= STOOD_MS) this.#dial.stood();
+    else if (isLost) await this.#dial.pause();
     while (this.#changed && !this.#isOver) {
       this.#changed = false;
       let signedIn: SignedIn | undefined;
       try {
-        signedIn = await this.#signIn();
+        signedIn = await this.#dial.signIn(this.#options.signIn);
         this.#take(signedIn);
       } catch (error) {
         if (signedIn !== undefined) this.#close(signedIn.connection);
         if (this.#isOver) break;
         this.#warn("the session has no connection for its roles, and dials again", error);
         this.#changed = true;
-        await this.#pause();
+        await this.#dial.pause();
       }
     }
     this.#connecting = false;
   }
 
-  async #signIn(): Promise<SignedIn> {
-    const expired = Promise.withResolvers<never>();
-    const life = new AbortController();
-    const expire = () => {
-      life.abort();
-      expired.reject(new LoggableError(`the role connection did not open within ${DIAL_MS} ms`));
-    };
-    this.#cancelDial = expire;
-    const cancel = this.#clock.setTimer(DIAL_MS, expire);
-    const signingIn = (async () => this.#options.signIn(life.signal))();
-    signingIn.then(
-      (signed) => {
-        if (life.signal.aborted) void signed.connection.close();
-      },
-      () => {}
-    );
-    try {
-      return await Promise.race([signingIn, expired.promise]);
-    } finally {
-      cancel();
-      this.#cancelDial = undefined;
-    }
-  }
-
-  #pause(): Promise<void> {
-    const most = Math.min(AGAIN_FIRST_MS * 2 ** Math.min(this.#tries, 5), AGAIN_MAX_MS);
-    this.#tries += 1;
-    const random = this.#options.random ?? Math.random;
-    const { promise, resolve } = Promise.withResolvers<void>();
-    const cancel = this.#clock.setTimer((most / 2) * (1 + random()), resolve);
-    this.#cancelAgain = () => {
-      cancel();
-      resolve();
-    };
-    return promise;
-  }
-
   #take(signedIn: SignedIn): void {
-    const { connection, rights, follow } = signedIn;
+    const { connection, rights, follow, refresh } = signedIn;
     if (connection.isClosed())
       throw new LoggableError("the role connection closed before it could be used");
     if (this.#isOver || !signedIn.current()) {
@@ -191,23 +209,21 @@ export class RoleLinks implements RoleWire {
     let current: Current | undefined;
     let isStale = false;
     const isCurrent = () => current !== undefined && this.#current === current;
-    const link = rights && this.#linkOver(connection, rights, isCurrent);
+    const link = rights && this.#linkOver(signedIn, rights, isCurrent);
     const unfollow = follow?.(() => {
       isStale = true;
-      if (!isCurrent()) return;
-      if (link !== undefined) {
-        this.#rightsEnded = true;
-        this.#mail?.rightsEnd();
-      }
-      void this.#connect();
+      if (isCurrent()) this.#rightsEnd(link);
     });
     if (isStale || this.#isOver) {
       this.#changed = true;
       this.#leave({ connection, link, unfollow });
       return;
     }
-    const context = rights && tokenAnswerContextId(rights, this.#options.session);
-    current = { connection, link, context, since: this.#clock.now(), unfollow };
+    const under = rights && {
+      context_id: tokenAnswerContextId(rights, this.#options.session),
+      rights,
+    };
+    current = { connection, link, under, since: this.#clock.now(), unfollow, refresh };
     void connection.closed().then(() => {
       if (!isCurrent()) return;
       if (link !== undefined) this.#mail?.down();
@@ -217,9 +233,11 @@ export class RoleLinks implements RoleWire {
     const isKept = link !== undefined || follow !== undefined;
     this.#current = isKept ? current : undefined;
     this.#rightsEnded = false;
+    this.#stream.listen();
     this.#tellMail(before, current);
     if (before !== undefined) this.#leave(before);
     if (!isKept) this.#leave(current);
+    for (const stands of this.#stood) stands();
   }
 
   #tellMail(before: Current | undefined, now: Current): void {
@@ -227,35 +245,38 @@ export class RoleLinks implements RoleWire {
       if (before !== undefined && before.link === undefined) return;
       if (before !== undefined) this.#mail?.down();
       if (!this.#isOver) this.#mail?.noRights();
-    } else if (before !== undefined && before.context !== now.context) this.#mail?.rights();
+    } else if (before !== undefined && before.under?.context_id !== now.under?.context_id)
+      this.#mail?.rights(now.under);
     else {
       if (before !== undefined) this.#mail?.down();
-      if (!this.#isOver) this.#up();
+      if (!this.#isOver) this.#up(now.under);
     }
   }
 
-  #up(): void {
+  #up(under: SessionUnder | undefined): void {
     if (this.#rightsEnded) this.#mail?.heartbeatUp();
-    else this.#mail?.up();
+    else this.#mail?.up(under);
   }
 
   #linkOver(
-    connection: NatsConnection,
+    { connection, pathChange }: SignedIn,
     rights: CanonicalScope,
     isCurrent: () => boolean
-  ): RoleLink {
+  ): MailLink {
     const { session, process } = this.#options;
-    return new RoleLink({
+    return new MailLink({
       connection,
       rights,
       session,
       process,
+      pathChange,
       presence: this.#presence,
       written: (capabilities) => {
         this.#capabilities = capabilities;
+        this.#mail?.written?.(capabilities);
       },
       up: () => {
-        if (isCurrent()) this.#up();
+        if (isCurrent()) this.#up(this.#current?.under);
       },
       down: () => {
         if (isCurrent()) this.#mail?.down();
@@ -263,19 +284,10 @@ export class RoleLinks implements RoleWire {
       push: (role, epoch) => {
         if (isCurrent()) this.#mail?.push(role, epoch);
       },
+      live: (event) => {
+        if (isCurrent()) this.#mail?.live?.(event);
+      },
       warn: (text) => this.#log("warn", text),
     });
   }
-}
-
-export function openRoleMail(
-  options: Omit<RoleMailOptions, "wire" | "capabilities"> &
-    Pick<RoleLinksOptions, "signIn" | "presence">
-): RoleMail {
-  if (!isNativeSessionId(options.session))
-    throw new Error(`no native session can have the id ${JSON.stringify(options.session)}`);
-  const links = new RoleLinks(options);
-  const mail = new RoleMail({ ...options, wire: links, capabilities: links.capabilities });
-  links.start(mail);
-  return mail;
 }

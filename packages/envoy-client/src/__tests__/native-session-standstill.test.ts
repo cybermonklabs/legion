@@ -21,9 +21,9 @@ import { changed, hear, running, signIns } from "../../test/native/session-right
 import { heartbeatFence } from "../native/session";
 
 const MINUTE = 60_000;
-const silentSince = (rig: Rig) =>
+const silentSince = (rig: Rig, silent: "mail-silent" | "receipts-silent" = "mail-silent") =>
   rig.acts.flatMap((act) =>
-    act.kind === "tell" && act.notice.kind === "mail-silent" ? [act.notice.since] : []
+    act.kind === "tell" && act.notice.kind === silent ? [act.notice.since] : []
   );
 const lines = (rig: Rig) =>
   rig.acts.flatMap((act) => (act.kind === "line" ? [{ what: act.what, moves: act.moves }] : []));
@@ -141,8 +141,8 @@ test("rule 12: a receipt that is answered with a lower place begins the silence 
   const places = new Map([[session, { seq: 0n, log_seq: 0n, log_id: "l1" }]]);
   answerTo(rig.advance(50_000), older, { result: { mailbox_id: "m1", log_id: "l1", places } });
   rig.word("m2", "handled").advance(50_000 + 2 * MINUTE - 1);
-  expect(silentSince(rig)).toEqual([]);
-  expect(silentSince(rig.advance(50_000 + 2 * MINUTE))).toEqual([50_000]);
+  expect(silentSince(rig, "receipts-silent")).toEqual([]);
+  expect(silentSince(rig.advance(50_000 + 2 * MINUTE), "receipts-silent")).toEqual([50_000]);
 });
 
 test("rule 12: a closed read that a live copy has spared is no standstill, also while a sign-in is owed", () => {

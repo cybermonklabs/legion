@@ -50,6 +50,8 @@ import {
  * lost, or else the time at which this session first connected on this path. The host saves that time before it opens the
  * mail. Mail counts as missing from then on where an answer names a loss, with or without a `savedList`.
  * `projectRecord`: the newest one that it saved, `none` if this session never had one, `lost` if the host has it no more.
+ * `handledBefore`: what the end of the session before gave, in the same program. While it is a promise the session opens
+ * and claims its roles, and only its first list waits. Where that promise fails, the list goes without ids.
  */
 export interface SessionMailOptions {
   readonly changes: readonly TopicChange[];
@@ -58,6 +60,7 @@ export interface SessionMailOptions {
   readonly savedList?: Pick<SavedList, "at" | "topics">;
   readonly pathChangeSaved?: string;
   readonly listWasAsked?: boolean;
+  readonly handledBefore?: readonly string[] | Promise<readonly string[]>;
   readonly isNew: boolean;
 }
 
