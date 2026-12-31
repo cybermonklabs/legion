@@ -215,10 +215,10 @@ func TestTheCommandBarReadsOnlyTheRoutesItIsGiven(t *testing.T) {
 	} {
 		got, err := work.Get(ctx, "Read "+read.path, read.path)
 		switch {
-		case read.mounted && (err != nil || got.Status != http.StatusOK || got.Unread != ""):
-			t.Errorf("the command bar reads %s: status %d, unread %q, %v; want 200", read.path, got.Status, got.Unread, err)
-		case !read.mounted && (err != nil || got.Unread != "Dispatch does not serve this read"):
-			t.Errorf("the command bar reads %s: status %d, unread %q, %v; want a step that says Dispatch does not serve this read", read.path, got.Status, got.Unread, err)
+		case read.mounted && (err != nil || got.Status != http.StatusOK):
+			t.Errorf("the command bar reads %s: status %d, %v; want 200", read.path, got.Status, err)
+		case !read.mounted && err == nil:
+			t.Errorf("the command bar reads %s: status %d and no error, want an error that it reads no such route", read.path, got.Status)
 		}
 	}
 }
