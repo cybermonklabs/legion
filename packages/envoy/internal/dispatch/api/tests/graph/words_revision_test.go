@@ -4,6 +4,8 @@ package graph_test
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
@@ -33,6 +35,13 @@ type wordsAnswer struct {
 }
 
 func (a wordsAnswer) words() string { return a.Body + a.Question }
+
+func (a wordsAnswer) revision() string {
+	if a.WordsRevision == nil {
+		return "none"
+	}
+	return *a.WordsRevision
+}
 
 type wordsRefusal struct {
 	Code                 string  `json:"code"`
@@ -214,6 +223,44 @@ func TestAKeyedRepeatOfAnEditOverItsWordsAnswersAsTheEditDid(t *testing.T) {
 			apitest.WantStatus(t, "the repeat after a later edit", send(), http.StatusOK)
 			if node := rig.treeNode(address); node.Text != "The third words." {
 				t.Fatalf("the repeat left the %s at %q, want the later edit's words", route.kind, node.Text)
+			}
+		})
+	}
+}
+
+func TestAKeyedRepeatAnswersOneRevisionWithItsWordsWhileLaterEditsCommit(t *testing.T) {
+	t.Parallel()
+	afterEach := &apitest.StatementHook{Request: "the repeat"}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: afterEach})
+	issue := apitest.CreateInteractionIssue(t, handler, "TREE", "A conversation tree", "The quick brown fox jumps.\n")
+	rig := treeOrderRig{nodeOperationsRig{t: t, handler: handler, database: database, issue: issue.Key}}
+	for _, route := range wordsRoutes {
+		t.Run(route.name, func(t *testing.T) {
+			rig := treeOrderRig{rig.nodeOperationsRig}
+			rig.t = t
+			address, key := route.under(rig), uuid.NewString()
+			send := func(handler http.Handler) wordsAnswer {
+				response := apitest.KeyedRequest(t, handler, http.MethodPatch, route.path+addressedNode(address).ID,
+					route.edit("The second words."), "alice", key)
+				return apitest.DecodeBody[wordsAnswer](t, apitest.WantStatus(t, "the keyed edit", response, http.StatusOK))
+			}
+			first := send(rig.handler)
+			revisions := map[string]string{first.words(): first.revision()}
+			afterEach.After = func() {
+				words := fmt.Sprintf("The words of later edit %d.", len(revisions))
+				response := rig.patchWords(route, address, route.edit(words))
+				var edited wordsAnswer
+				if err := json.Unmarshal(response.Body.Bytes(), &edited); err != nil || response.Code != http.StatusOK {
+					t.Errorf("a later edit: status=%d body=%s, want 200", response.Code, response.Body.String())
+				}
+				revisions[words] = edited.revision()
+			}
+			repeated := send(afterEach.On(rig.handler))
+			if len(revisions) == 1 {
+				t.Fatal("no edit committed while the repeat ran")
+			}
+			if want := revisions[repeated.words()]; repeated.revision() != want {
+				t.Fatalf("the repeat answers %q at words_revision %s, want %s, the revision of those words", repeated.words(), repeated.revision(), want)
 			}
 		})
 	}
