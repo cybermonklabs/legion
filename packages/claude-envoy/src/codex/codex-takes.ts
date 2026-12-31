@@ -1,7 +1,7 @@
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { messageFor } from "@legion/envoy-client/errors"
-import { type HandledIdentity, MAY_BE_A_REPEAT } from "@legion/envoy-client/host/identity"
+import type { HandledIdentity } from "@legion/envoy-client/host/identity"
 import { createStoreHold, type StoreHold } from "@legion/envoy-client/host/record-delivery"
 import type { HostRead, Unavailable } from "@legion/envoy-client/host/records"
 import type { RecordsOutage } from "@legion/envoy-client/host/records-outage"
@@ -19,6 +19,7 @@ import {
   fitArgument,
   queueCodexRelayDelivery,
   queueMessage,
+  saysRepeat,
 } from "./codex-cli"
 import type { HeldEnd, Settled, SettleHelp } from "./codex-delivery"
 import type { CodexHeldInput, CodexHostRecords, CodexQueueRun } from "./codex-host-records"
@@ -265,7 +266,7 @@ export function codexTakes(options: CodexTakeOptions): CodexTakes {
       case "take out":
         return moved(
           await takeOut(identity.sessionId, answer.copy),
-          answer.copy.input.text.includes(MAY_BE_A_REPEAT),
+          saysRepeat(answer.copy.input.text),
         )
       case "take away": {
         const { held, isSame, lane } = answer

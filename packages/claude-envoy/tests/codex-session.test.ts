@@ -41,6 +41,7 @@ import {
   queueMessage,
   readSpilledEnding,
   readSpilledText,
+  saysRepeat,
 } from "../src/codex/codex-cli"
 import { CodexRollout } from "../src/codex/codex-history"
 import { createCodexHostRecords } from "../src/codex/codex-host-records"
@@ -264,6 +265,23 @@ describe("the Codex session record", () => {
     if (ending === undefined) throw new Error("the queued part names no file")
     expect(readSpilledText(ending, fitted.slice(0, ending.start))).toBe(long)
   })
+
+  test.each([
+    ["short", "Ship it."],
+    ["too long for one argument", "x".repeat(200_000)],
+  ])(
+    "a message that is %s is a possible repeat by its last line, and not by a quote of that line",
+    (_, words) => {
+      const isRepeat = (item: CodexInboxItem): boolean =>
+        saysRepeat(fitArgument(shownContent(item), join(directory, "spill")))
+      const quoting = `What does this mean?\n${MAY_BE_A_REPEAT}\n${words}`
+      expect({
+        quoting: isRepeat({ content: quoting }),
+        repeat: isRepeat({ content: words, mayBeRepeat: true }),
+        repeatThatQuotes: isRepeat({ content: quoting, mayBeRepeat: true }),
+      }).toEqual({ quoting: false, repeat: true, repeatThatQuotes: true })
+    },
+  )
 
   // If this test fails because it is brittle, delete it.
   test("the plugin's state directory follows from where Codex installed it", () => {

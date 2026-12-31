@@ -304,6 +304,23 @@ test("a message that may be a repeat still says so once when it is taken out of 
   expect([again.message, shown]).toEqual([asRepeat, asRepeat])
 })
 
+test("a message that quotes what a possible repeat says comes out of an older thread's queue as it was sent", async () => {
+  const run = openPod()
+  const first = run.rollout({ made: 1 })
+  await run.start(first)
+  first.append(turnStarted, turnInterrupted)
+  const frame = run.person(SEND, `What does this mean?\n${MAY_BE_A_REPEAT}\nI saw it twice.`)
+  run.send(frame)
+  const queued = await run.nextRun()
+  queued.end()
+
+  const next = run.rollout({ thread: NEXT, made: 2 })
+  await moveTo(run, next)
+  expect(await show(run, next, frame)).toBe(queued.message)
+  expect(queued.waits()).toBe(false)
+  expect(run.queuedRuns()).toBe(2)
+})
+
 test("a message that an interrupted thread takes up just as it is taken out of its queue stays with that thread", async () => {
   const run = openPod()
   const first = run.rollout({ made: 1 })

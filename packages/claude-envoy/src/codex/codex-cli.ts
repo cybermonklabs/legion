@@ -518,6 +518,13 @@ export function readSpilledEnding(text: string): SpilledEndingAt | undefined {
   }
 }
 
+export function saysRepeat(text: string): boolean {
+  const spilled = readSpilledEnding(text)
+  return spilled === undefined
+    ? text.endsWith(REPEAT_LINE)
+    : text.startsWith(REPEAT_LINE, spilled.start)
+}
+
 export function readSpilledText(
   { file, bytes }: SpilledEndingAt,
   head: string,
