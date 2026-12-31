@@ -2039,7 +2039,7 @@
     {
       "id": "role-service",
       "kind": "quint",
-      "protocol": "This model covers how Envoy's role service gives a role one holder with a rising epoch, keeps the role's messages until the holder confirms them, tells the sender of each message that ends unread, and keeps a suspended session's role, also after one of its stores is lost.",
+      "protocol": "This model covers how Envoy's role service gives a role one holder with a rising epoch, keeps the role's messages until the holder confirms them, and tells the sender of each message that ends unread, also after one of its stores is lost.",
       "owner": "INFRA-8535",
       "dir": "tests/models/role-service",
       "code": ["packages/envoy/rolelease"],
@@ -2052,11 +2052,9 @@
         { "name": "noMessageEndsUntold", "kind": "hold" },
         { "name": "noEffectOfAFormerHolder", "kind": "hold" },
         { "name": "noActOfAFormerHolder", "kind": "hold" },
-        { "name": "noSuspendedRoleLost", "kind": "hold" },
         { "name": "noAgentShutOut", "kind": "hold" },
         { "name": "delivered", "kind": "witness" },
         { "name": "endedByAge", "kind": "witness" },
-        { "name": "keptThroughALoss", "kind": "witness" },
         { "name": "changedHands", "kind": "witness" }
       ],
       "faults": [
@@ -2094,42 +2092,6 @@
           "name": "outcome-before-the-copy",
           "patch": "tests/models/role-service/faults/outcome-before-the-copy.patch",
           "violates": "noMessageEndsUntold"
-        },
-        {
-          "name": "soft-claim-ignores-the-key",
-          "patch": "tests/models/role-service/faults/soft-claim-ignores-the-key.patch",
-          "violates": "noSuspendedRoleLost",
-          "tests": ["softClaimAfterALossTest"]
-        },
-        {
-          "name": "none-waits-before-the-key",
-          "patch": "tests/models/role-service/faults/none-waits-before-the-key.patch",
-          "violates": "noSuspendedRoleLost",
-          "tests": ["softClaimAfterALossTest"]
-        },
-        {
-          "name": "pass-takes-a-lost-lease-as-released",
-          "patch": "tests/models/role-service/faults/pass-takes-a-lost-lease-as-released.patch",
-          "violates": "noSuspendedRoleLost",
-          "tests": ["passAfterALossTest"]
-        },
-        {
-          "name": "key-deleted-before-the-lease",
-          "patch": "tests/models/role-service/faults/key-deleted-before-the-lease.patch",
-          "violates": "noSuspendedRoleLost",
-          "tests": ["crashOfAHardClaimTest"]
-        },
-        {
-          "name": "own-claim-deletes-its-key",
-          "patch": "tests/models/role-service/faults/own-claim-deletes-its-key.patch",
-          "violates": "noSuspendedRoleLost",
-          "tests": ["ownClaimUnderWayTest"]
-        },
-        {
-          "name": "release-leaves-the-key",
-          "patch": "tests/models/role-service/faults/release-leaves-the-key.patch",
-          "violates": "noAgentShutOut",
-          "tests": ["releaseOfAMarkedSessionTest"]
         },
         {
           "name": "delete-of-a-newer-copy",

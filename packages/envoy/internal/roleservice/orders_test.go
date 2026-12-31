@@ -115,10 +115,6 @@ func TestPlantedOrdersAreFound(t *testing.T) {
 			stores.Groups = agreesWith{stores.Groups, func(time.Time) time.Time { return r.stopped }}
 			return stores
 		},
-		"a mark that nobody sees": func(r *orders, stores roleservice.Stores) roleservice.Stores {
-			stores.Marks = blindTo{stores.Marks}
-			return stores
-		},
 		"a pass that never pushes and never wakes": func(r *orders, stores roleservice.Stores) roleservice.Stores {
 			stores.Notices = silent{stores.Notices}
 			return stores
@@ -189,12 +185,6 @@ func (b *readsOld) Read(ctx context.Context, key string) (roleservice.Record, er
 	return record, err
 }
 
-type blindTo struct{ roleservice.Marks }
-
-func (blindTo) Read(context.Context, string) (rolelease.Mark, error) {
-	return rolelease.Mark{Stands: rolelease.No}, nil
-}
-
 type agreesWith struct {
 	roleservice.GroupRecords
 	clock func(time.Time) time.Time
@@ -232,7 +222,6 @@ type act struct {
 	id      int
 	what    string
 	client  *client
-	started int
 	receipt *native.RoleReceiptRequest
 	ended   func()
 	over    atomic.Bool
@@ -275,8 +264,6 @@ type orders struct {
 	agents   []*client
 	sender   *client
 	passes   [2]*client
-	mark     rolelease.Mark
-	kept     int
 	pushes   int
 	notices  int
 	pushed   map[string]bool
@@ -353,22 +340,6 @@ func (r *orders) hold(ctx context.Context, call storetest.Call, do func() error)
 	r.mu.Unlock()
 	select {
 	case <-h.goes:
-		switch call.Name {
-		case "Leases.Write":
-			before := r.holder()
-			err := do()
-			if after := r.holder(); after != before {
-				r.taken(h.act, after)
-			}
-			return err
-		case "Links.Delete":
-			before := r.keyStands()
-			err := do()
-			if before && !r.keyStands() && h.act.what != native.RoleReleaseModeRelease {
-				r.fail("the key of a suspended session's role is gone, and its owner has seen it")
-			}
-			return err
-		}
 		return do()
 	case <-ctx.Done():
 		r.mu.Lock()
@@ -379,56 +350,6 @@ func (r *orders) hold(ctx context.Context, call storetest.Call, do func() error)
 		}
 		return ctx.Err()
 	}
-}
-
-func (r *orders) holder() string {
-	if lease := r.lease(); !lease.None() {
-		if lease.Holder == nil {
-			return ""
-		}
-		return lease.Holder.Session
-	}
-	if key, found := r.key(); found {
-		return key.Session
-	}
-	return ""
-}
-
-func (r *orders) lease() rolelease.Lease {
-	record, err := r.world.Leases.Read(context.Background(), orderRole.Key())
-	if err != nil || !record.Found {
-		return rolelease.Lease{}
-	}
-	lease, err := rolelease.DecodeLease(orderRole, record.Value)
-	if err != nil {
-		r.fail("the lease cannot be read: %v", err)
-	}
-	return lease
-}
-
-func (r *orders) key() (key rolelease.SuspendedRole, found bool) {
-	record, err := r.world.Links.Read(context.Background(), rolelease.SuspendedKey(orderRole))
-	if err != nil || !record.Found {
-		return rolelease.SuspendedRole{}, false
-	}
-	key, err = rolelease.DecodeSuspendedRole(orderRole, record.Value)
-	return key, err == nil
-}
-
-func (r *orders) keyStands() bool {
-	key, found := r.key()
-	if !found || r.mark.Stands != rolelease.Yes || key.Mark != r.mark.ID || r.holder() != key.Session {
-		return false
-	}
-	lease := r.lease()
-	return lease.None() || lease.Epoch == key.Epoch
-}
-
-func (r *orders) taken(by *act, holder string) {
-	if r.kept != 0 && r.kept < by.started && by.what == native.RoleClaimModeSoft+" claim" && holder == by.client.by.Session {
-		r.fail("%s took the role of a suspended session with a soft claim", holder)
-	}
-	r.kept = 0
 }
 
 func (r *orders) note(format string, args ...any) {
@@ -444,7 +365,7 @@ func (r *orders) fail(format string, args ...any) {
 
 func (r *orders) begin(c *client, what string, receipt *native.RoleReceiptRequest, call func(ctx context.Context, e *roleservice.Engine) (ended func())) {
 	r.ids++
-	a := &act{id: r.ids, what: what, client: c, started: r.step, receipt: receipt}
+	a := &act{id: r.ids, what: what, client: c, receipt: receipt}
 	c.busy = true
 	engine := r.engines[r.rng.IntN(2)]
 	for i, pass := range r.passes {
@@ -471,9 +392,6 @@ func (r *orders) settle() {
 		return true
 	})
 	r.hear()
-	if r.kept == 0 && r.mark.Stands == rolelease.Yes && r.holder() == r.agents[0].by.Session {
-		r.kept = r.step
-	}
 }
 
 func (r *orders) goOn() bool {
@@ -528,7 +446,7 @@ func (r *orders) play() {
 }
 
 func (r *orders) startOne() {
-	switch n := r.rng.IntN(10); {
+	switch n := r.rng.IntN(9); {
 	case n < 6:
 		if a := r.agents[r.rng.IntN(len(r.agents))]; !a.busy {
 			r.agentActs(a)
@@ -537,12 +455,10 @@ func (r *orders) startOne() {
 		if !r.sender.busy {
 			r.send()
 		}
-	case n < 9:
+	default:
 		if p := r.passes[r.rng.IntN(2)]; !p.busy {
 			r.passOnce(p)
 		}
-	default:
-		r.ownerActs()
 	}
 }
 
@@ -557,7 +473,7 @@ func (r *orders) agentActs(a *client) {
 	n := r.rng.IntN(20)
 	switch {
 	case !a.runs:
-		if n < 5 && (r.mark.Stands != rolelease.Yes || a != r.agents[0]) {
+		if n < 5 {
 			a.runs, a.epoch, a.unread = true, 0, nil
 			r.note("%s starts again", a.by.Session)
 			r.beat()
@@ -610,9 +526,6 @@ func (r *orders) claim(a *client, mode string) {
 			}
 			a.epoch = got.HolderEpoch
 			r.epochs = append(r.epochs, answeredEpoch{a.by.Session, got.HolderEpoch, r.step})
-			if a == r.agents[0] && r.mark.Stands != rolelease.Yes && r.rng.IntN(2) == 0 {
-				r.ownerActs()
-			}
 		}
 	})
 }
@@ -739,33 +652,6 @@ func (r *orders) send() {
 	})
 }
 
-func (r *orders) ownerActs() {
-	a := r.agents[0]
-	switch {
-	case r.mark.Stands != rolelease.Yes:
-		r.mark = rolelease.Mark{Stands: rolelease.Yes, ID: fmt.Sprintf("mark-%d", r.step)}
-		r.world.Mark(a.by.Session, r.mark)
-		r.note("the owner suspends %s", a.by.Session)
-	case r.keyStands() && a.runs && !a.busy:
-		a.runs = false
-		r.world.Gone(a.by.Session, a.process)
-		r.note("the owner stops %s", a.by.Session)
-	case r.rng.IntN(3) == 0:
-		r.resume()
-	}
-}
-
-func (r *orders) resume() {
-	a := r.agents[0]
-	r.note("the owner resumes %s", a.by.Session)
-	if !a.runs {
-		a.runs, a.epoch, a.unread = true, 0, nil
-	}
-	r.beat()
-	r.mark, r.kept = rolelease.Mark{Stands: rolelease.No, EndedAt: r.world.Now()}, 0
-	r.world.Mark(a.by.Session, r.mark)
-}
-
 func (r *orders) lose() {
 	if r.lost != "" {
 		return
@@ -778,9 +664,6 @@ func (r *orders) lose() {
 		r.pass(31 * time.Second)
 		r.settle()
 		r.world.Leases.Lose()
-		if r.holder() == "" {
-			r.kept = 0
-		}
 		service := roleservice.Group{Side: roleservice.SideService, LeasesLostAt: r.world.Now()}
 		r.world.Serve(roleservice.Groups{Small: service, Rest: service})
 	case "the links":
@@ -846,9 +729,6 @@ func (r *orders) finish() {
 func (r *orders) close() {
 	r.finish()
 	r.note("the end begins")
-	if r.mark.Stands == rolelease.Yes {
-		r.resume()
-	}
 	a := r.agents[1]
 	a.runs, a.epoch, a.unread = true, 0, nil
 	r.beat()

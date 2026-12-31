@@ -267,10 +267,9 @@ func TestWhatACallerHears(t *testing.T) {
 func TestTheRecordsOfASessionNameNoPerson(t *testing.T) {
 	t.Parallel()
 	principal := func(session string, scope native.CanonicalScope) string {
-		scope.Owner = "owner-1"
 		caller := callerOf(native.VerifiedDelegatedCaller{Kind: native.RoleCallerSession, Identity: session, Session: session, Scope: scope}, "context-1")
 		require.Equal(t, rolelease.Caller{
-			Kind: rolelease.CallerSession, Principal: caller.Principal, Session: session, Context: "context-1", Owner: "owner-1", Projects: scope.Projects,
+			Kind: rolelease.CallerSession, Principal: caller.Principal, Session: session, Context: "context-1", Projects: scope.Projects,
 		}, caller)
 		return caller.Principal
 	}

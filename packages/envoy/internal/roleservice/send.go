@@ -21,7 +21,6 @@ type SendRequest struct {
 	Origin        string
 	Mode          string
 	Envelope      []byte
-	KnowsStored   bool
 }
 
 // SendAnswer is the answer of a send.
@@ -66,7 +65,7 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 			}}, nil
 		}
 	}
-	in := rolelease.SendInput{By: by, Copy: m.record, Mode: ask.Mode, Delivery: m.asks, KnowsStored: ask.KnowsStored, Public: public}
+	in := rolelease.SendInput{By: by, Copy: m.record, Mode: ask.Mode, Delivery: m.asks, Public: public}
 	if in.Mailbox, err = e.mail.Identity(ctx); err != nil {
 		return SendAnswer{}, err
 	}
@@ -75,11 +74,11 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 		if err != nil {
 			return SendAnswer{}, err
 		}
-		f, err := e.read(ctx, group, role, false)
+		f, _, err := e.read(ctx, group, role)
 		if err != nil {
 			return SendAnswer{}, err
 		}
-		in.Facts, in.Recorded = f.Facts, recorded
+		in.Facts, in.Recorded = f, recorded
 		decision, err := e.store(ctx, &in, role, m)
 		if err != nil {
 			return SendAnswer{}, err
@@ -138,9 +137,9 @@ func (e *Engine) decide(ctx context.Context, in *rolelease.SendInput, role rolel
 }
 
 func (e *Engine) tellOf(ctx context.Context, group Group, role rolelease.Role, m message) {
-	f, err := e.read(ctx, group, role, false)
+	f, _, err := e.read(ctx, group, role)
 	if err == nil {
-		err = e.nudge(ctx, f.Facts, []rolelease.Unread{{ID: m.id, Mentions: m.record.Mentions}})
+		err = e.nudge(ctx, f, []rolelease.Unread{{ID: m.id, Mentions: m.record.Mentions}})
 	}
 	if err != nil {
 		e.logger.WarnContext(ctx, "nobody is told of a message until the next pass", "role", role.Key(), "copy", m.id, "error", err)

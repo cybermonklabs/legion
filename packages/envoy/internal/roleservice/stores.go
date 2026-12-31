@@ -15,8 +15,8 @@ import (
 // write under an old revision must not land in a store that was made again.
 //
 // Leases are under rolelease.Role.Key and Outcomes under the id of their copy. Links holds which session took
-// the place of which, under rolelease.Link.Key, and the keys of suspended roles, under rolelease.SuspendedKey.
-// Held is a copy of Leases that finds work and fills lists, and nothing is decided from it.
+// the place of which, under rolelease.Link.Key. Held is a copy of Leases that finds work and fills lists, and
+// nothing is decided from it.
 type Stores struct {
 	Leases    Bucket
 	Links     Bucket
@@ -26,7 +26,6 @@ type Stores struct {
 	MaxAnswer int
 	Groups    GroupRecords
 	Presence  Presence
-	Marks     Marks
 	Projects  Projects
 	Notices   Notices
 }
@@ -99,12 +98,6 @@ type Presence interface {
 
 // Process is one process of a session.
 type Process struct{ Session, ID string }
-
-// Marks says whether a session is suspended. Standing is an error if a mark that stands can be missing in it.
-type Marks interface {
-	Read(ctx context.Context, session string) (rolelease.Mark, error)
-	Standing(ctx context.Context) (map[string]rolelease.Mark, error)
-}
 
 // Projects says whether a project is public. It is Unknown while Dispatch does not say. Named lists each project
 // that was ever made private, so that one it does not list is public. It is an error while Dispatch does not say.

@@ -16,14 +16,13 @@ var sideNames = []string{SideMissing: "missing", SideMoving: "moving", SideListe
 
 // Signals are the series of the role service, which its engines share.
 type Signals struct {
-	wholePass, marksRead    *metrics.FloatGauge
-	unreadable              *metrics.FloatGauge
-	oldest, suspended, live *metrics.FloatGauge
-	clock                   *metrics.FloatGauge
-	side                    *metrics.FixedGauge
-	passedOver, ended       *metrics.FixedCounter
-	unreadableRecords       *metrics.FixedCounter
-	foreign                 *metrics.FixedCounter
+	wholePass, unreadable *metrics.FloatGauge
+	oldest, live          *metrics.FloatGauge
+	clock                 *metrics.FloatGauge
+	side                  *metrics.FixedGauge
+	passedOver, ended     *metrics.FixedCounter
+	unreadableRecords     *metrics.FixedCounter
+	foreign               *metrics.FixedCounter
 }
 
 // NewSignals registers the series. A process calls it once.
@@ -31,14 +30,10 @@ func NewSignals(registry *metrics.Registry) *Signals {
 	return &Signals{
 		wholePass: registry.NewFloatGauge("envoy_role_service_pass_completed_timestamp_seconds",
 			"When this replica's last whole minute pass ended, 0 before the first one"),
-		marksRead: registry.NewFloatGauge("envoy_role_service_marks_read",
-			"1 if this replica's last read of the suspend marks worked, else 0"),
 		unreadable: registry.NewFloatGauge("envoy_role_service_unreadable_copies",
 			"Unread role messages that the last minute pass could not read"),
 		oldest: registry.NewFloatGauge("envoy_role_service_oldest_unread_seconds",
 			"Age of the oldest unread role message in the last minute pass, 0 for none"),
-		suspended: registry.NewFloatGauge("envoy_role_service_suspended_oldest_unread_seconds",
-			"Age of the oldest unread role message of a suspended agent in the last minute pass, 0 for none"),
 		live: registry.NewFloatGauge("envoy_role_service_live_oldest_unread_seconds",
 			"Age of the oldest unread role message that a live holder may see in the last minute pass, 0 for none"),
 		clock: registry.NewFloatGauge("envoy_role_service_clock_difference_seconds",
