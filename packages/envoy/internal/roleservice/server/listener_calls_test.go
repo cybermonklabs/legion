@@ -38,7 +38,7 @@ const (
 
 var listenerCalls = []string{
 	native.RoleSendVerb, native.RoleCallVerbClaim, native.RoleCallVerbRelease, native.RoleCallVerbRead, native.RoleHoldersVerb,
-	native.RoleCallVerbCatchup, native.RoleCallVerbReceipt,
+	native.RoleCallVerbCatchup, native.RoleCallVerbReceipt, native.RoleCallVerbRefuse,
 }
 
 func served(names ...string) roles.Group { return roles.Group{Side: roles.GroupService, Roles: names} }
@@ -168,6 +168,15 @@ func (p speaker) confirms(t *testing.T, role rolelease.Role, epoch uint64, copie
 	t.Helper()
 	ask := native.RoleReceiptRequest{HeldRole: native.HeldRole{Role: role.Name, Project: role.Project, HolderEpoch: epoch}, Copy: copied.Copy, Seq: copied.Seq}
 	return callFor(t, p, native.RoleCallVerbReceipt, ask, native.EncodeRoleReceiptRequest, native.DecodeRoleEndAnswer).Result
+}
+
+func (p speaker) refuses(t *testing.T, role rolelease.Role, epoch uint64, copied native.RoleMailCopy) string {
+	t.Helper()
+	ask := native.RoleRefuseRequest{
+		RoleReceiptRequest: native.RoleReceiptRequest{HeldRole: native.HeldRole{Role: role.Name, Project: role.Project, HolderEpoch: epoch}, Copy: copied.Copy, Seq: copied.Seq},
+		Reason:             native.DeadLetterReason{Kind: "unsupported_format"},
+	}
+	return callFor(t, p, native.RoleCallVerbRefuse, ask, native.EncodeRoleRefuseRequest, native.DecodeRoleEndAnswer).Result
 }
 
 func (p speaker) holders(t *testing.T) native.RoleHoldersAnswer {
@@ -376,6 +385,7 @@ func TestAListenerNamesTheSessionThatHoldsARole(t *testing.T) {
 			}
 			require.Equal(t, native.RoleEndResultUnavailable, nobody.release(t, free, epoch, native.RoleReleaseModeRelease).Result, what)
 			require.Equal(t, native.RoleCatchupResultUnavailable, nobody.mail(t, free, epoch).Result, what)
+			require.Equal(t, native.RoleEndResultUnavailable, nobody.refuses(t, free, epoch, native.RoleMailCopy{Copy: strings.Repeat("a", 64), Seq: 1}), what)
 			require.Equal(t, native.RoleEndResultUnavailable, nobody.confirms(t, free, epoch, native.RoleMailCopy{Copy: strings.Repeat("a", 64), Seq: 1}), what)
 		}
 	}
@@ -383,19 +393,6 @@ func TestAListenerNamesTheSessionThatHoldsARole(t *testing.T) {
 	require.Equal(t, native.LeaseResultNotAllowed, hub.read(t, secret).Result, "a read for nobody sees no private project")
 	require.Equal(t, native.LeaseResultNoLease, hub.read(t, acme("free")).Result)
 	require.Equal(t, native.RoleHoldersResultUnavailable, hub.forSession("ses_a", named("ACME")).holders(t).Result, "the list is the listener's own")
-
-	inbox, err := s.admin.SubscribeSync(hub.replies + ".>")
-	require.NoError(t, err)
-	subject, err := native.RoleServiceSubject(native.RoleCallVerbRefuse, hub.kind, hub.identity, hub.contextID)
-	require.NoError(t, err)
-	require.NoError(t, s.admin.PublishRequest(subject, hub.replies+".mail", []byte("{}")))
-	testwait.Until(t, "the refusal in the log", func() (string, bool) {
-		logs := s.logs.String()
-		return logs, strings.Count(logs, "role call not answered") == 1
-	})
-	pending, _, err := inbox.Pending()
-	require.NoError(t, err)
-	require.Zero(t, pending, "a listener refuses no mail")
 }
 
 func TestAListenerReadsAndConfirmsTheMailOfTheSessionThatHoldsTheRole(t *testing.T) {
@@ -437,8 +434,46 @@ func TestAListenerReadsAndConfirmsTheMailOfTheSessionThatHoldsTheRole(t *testing
 			left := next.mail(t, role, taken.HolderEpoch).Copies
 			require.Len(t, left, 1)
 			require.Equal(t, []string{first.Copy, first.Body}, []string{left[0].Copy, left[0].Body})
+
+			require.Equal(t, native.RoleEndResultSuperseded, holder.refuses(t, role, epoch, first), "a session that lost the role refuses a message of the next one")
+			require.Len(t, next.mail(t, role, taken.HolderEpoch).Copies, 1)
+			require.Equal(t, native.RoleEndResultDone, next.refuses(t, role, taken.HolderEpoch, first))
+			require.Empty(t, next.mail(t, role, taken.HolderEpoch).Copies)
+			require.Equal(t, 1, strings.Count(s.logs.Lines("a holder refuses a message for good"), first.Copy), "the sender hears of the refusal once")
 		})
 	}
+}
+
+func TestASessionThatClaimsByItselfTakesItsMailFromItsListener(t *testing.T) {
+	t.Parallel()
+	s := startGranted(t, served(), served())
+	role, itself := acme("reviewer"), s.session(t, "ses_a", named("ACME"))
+	behind := s.listener(t, hubListener).forSession("ses_a", named("ACME"))
+	s.seen(t, "ses_a", "p1")
+	epoch := behind.takes(t, role)
+	for _, id := range []string{"publish.one", "publish.two"} {
+		require.Equal(t, native.RoleSendOutcomeDelivered, behind.sends(t, id, role, map[string]any{"source_session": "ses_a"}).Outcome)
+	}
+	copies := behind.mail(t, role, epoch).Copies
+	require.Len(t, copies, 2)
+
+	require.Equal(t, epoch, itself.takes(t, role), "the same process keeps the role")
+	require.Equal(t, native.RoleCatchupResultSuperseded, behind.mail(t, role, epoch).Result)
+	require.Equal(t, native.RoleEndResultSuperseded, behind.refuses(t, role, epoch, copies[0]), "a listener refuses what the new client can take")
+	require.Equal(t, copies, itself.mail(t, role, epoch).Copies)
+	for _, mode := range []string{native.RoleReleaseModeRelease, native.RoleReleaseModeHandBack} {
+		require.Equal(t, native.RoleEndResultSuperseded, behind.release(t, role, epoch, mode).Result, "an older client gives up the role of the running one")
+	}
+	require.Equal(t, native.RoleEndResultDone, behind.confirms(t, role, epoch, copies[0]), "a late receipt for a message that the client has handled")
+	require.Equal(t, copies[1:], itself.mail(t, role, epoch).Copies)
+
+	require.Equal(t, epoch, behind.takes(t, role))
+	require.Equal(t, copies[1:], behind.mail(t, role, epoch).Copies, "a session that claims through its listener again")
+	require.Equal(t, copies[1:], itself.mail(t, role, epoch).Copies)
+	require.Equal(t, native.RoleEndResultDone, behind.refuses(t, role, epoch, copies[1]))
+	require.Empty(t, itself.mail(t, role, epoch).Copies)
+	require.Equal(t, native.RoleEndResultDone, behind.release(t, role, epoch, native.RoleReleaseModeRelease).Result)
+	require.Equal(t, native.RoleEndResultSuperseded, itself.release(t, role, epoch, native.RoleReleaseModeRelease).Result)
 }
 
 func TestAListenerSpeaksForNoDispatchAndNoOperator(t *testing.T) {

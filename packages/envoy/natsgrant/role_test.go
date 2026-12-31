@@ -94,7 +94,7 @@ func TestOnlyASessionUnderItsContextPublishesAHoldersCall(t *testing.T) {
 		case strings.HasPrefix(name, "RoleSession("), strings.HasPrefix(name, "NativeSession("):
 			require.Len(t, published, len(calls), "the holder's calls that %s publishes", name)
 		case strings.HasPrefix(name, "RoleListener("):
-			require.Len(t, published, 5, "%s claims, releases, asks who holds a role, reads its mail and confirms it, and no more: %q", name, published)
+			require.Len(t, published, 6, "%s claims, releases, asks who holds a role, reads its mail and confirms or refuses it, and no more: %q", name, published)
 		case strings.HasPrefix(name, "RoleDispatch("):
 			require.Len(t, published, 1, "%s asks who holds a role, and no more: %q", name, published)
 		case strings.HasPrefix(name, "WithinProjects(Daemon(), PRIV,"):
@@ -119,6 +119,7 @@ func roleListenerPublishes(identity, contextID string) []string {
 		"envoy.roles.v1.holders.listener." + identity + "." + contextID,
 		"envoy.roles.v1.catchup.listener." + identity + "." + contextID,
 		"envoy.roles.v1.receipt.listener." + identity + "." + contextID,
+		"envoy.roles.v1.refuse.listener." + identity + "." + contextID,
 		"$JS.API.STREAM.INFO.KV_envoy_role_groups",
 		"$JS.API.STREAM.MSG.GET.KV_envoy_role_groups",
 		"$JS.API.STREAM.INFO.KV_envoy_role_groups_copy",

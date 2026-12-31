@@ -86,7 +86,7 @@ func calls(pass *Pass) []call {
 		func(ctx context.Context, e *roleservice.Engine, by Caller, q native.RoleReceiptRequest) native.RoleEndAnswer {
 			return e.Receipt(ctx, callerOf(by), q)
 		}, endOf)
-	refuse := callOf(native.RoleCallVerbRefuse, holder, nil, native.DecodeRoleRefuseRequest, native.EncodeRoleEndAnswer,
+	refuse := callOf(native.RoleCallVerbRefuse, holder, holder, native.DecodeRoleRefuseRequest, native.EncodeRoleEndAnswer,
 		func(ctx context.Context, e *roleservice.Engine, by Caller, q native.RoleRefuseRequest) native.RoleEndAnswer {
 			return e.Refuse(ctx, callerOf(by), q)
 		}, endOf)

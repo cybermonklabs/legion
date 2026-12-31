@@ -575,7 +575,7 @@ Where a listener calls for a session, the scope never holds the word, and the se
 
 ### Calls that a listener passes on
 
-A listener passes on a send, a `claim`, a `release` and a `read` for a caller of its own, reads and confirms with `catchup` and `receipt` the mail of a role that a session of its own holds, and asks for `holders` in its own name, each on `envoy.roles.v1.<call>.listener.<machine id>.<context>`.
+A listener passes on a send, a `claim`, a `release` and a `read` for a caller of its own, reads, confirms and refuses with `catchup`, `receipt` and `refuse` the mail of a role that a session of its own holds, and asks for `holders` in its own name, each on `envoy.roles.v1.<call>.listener.<machine id>.<context>`.
 Its authority holds its own scope, the `ceiling`, and the caller for whom it calls, `delegated`.
 Such a caller is served as when it calls itself, but for these points:
 
@@ -590,8 +590,11 @@ Such a caller is served as when it calls itself, but for these points:
   Another session that asks through the same listener hears `no_lease` of such a holder.
   With no `delegated` the `read` sees the public projects alone.
 
-- A `catchup` and a `receipt` need a session in `delegated` too, and hear `unavailable` without one, with an error in the log.
+- A `catchup`, a `receipt` and a `refuse` need a session in `delegated` too, and hear `unavailable` without one, with an error in the log.
   Behind a listener of some projects, a page holds nothing of any other project: the service cuts that out of a Dispatch event, also where no project is private and where the caller itself may see it.
+
+- Once a session has claimed its role at the service by itself, its listener's `catchup`, `refuse` and `release` hear `superseded`, though the epoch is still the same: an older client of the session could refuse what the newer one takes, or give up its role.
+  A late `receipt` of the listener still counts, since the older client has handled that message.
 
 - Behind a listener of some projects, the next session of a process keeps the role as elsewhere, but the service writes no record that it took its predecessor's place, since it cannot know whether the two belong to those projects.
   A claim of the same person on another way counts as another person's.

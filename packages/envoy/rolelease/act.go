@@ -35,6 +35,18 @@ func MayAct(f Facts, by Caller, epoch uint64) Standing {
 	return StandingSuperseded
 }
 
+// MayDecide is MayAct for a read of the mail, a refusal and a release. Once a holder has claimed at the
+// service by itself, such a call through a listener is superseded: it comes from an older client of the
+// session, which could refuse what the newer one takes, or give up its role. A receipt still counts, since
+// the older client has handled that message.
+func MayDecide(f Facts, by Caller, epoch uint64) Standing {
+	standing := MayAct(f, by, epoch)
+	if standing == StandingHeld && by.Context == "" && f.Lease.Holder.Context != "" {
+		return StandingSuperseded
+	}
+	return standing
+}
+
 // ReadHolder says who holds the role. To a session, a holder that it may not hear of is no lease. A session hears
 // of a holder if it sees one of that holder's projects. A holder whose token names no project is hidden only by a
 // ceiling, and one whose projects nobody knows is hidden from every other session. The holder itself hears of its
