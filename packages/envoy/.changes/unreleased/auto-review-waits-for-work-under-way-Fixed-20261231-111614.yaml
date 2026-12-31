@@ -4,7 +4,8 @@ body: |-
   backlog, the icebox or triage, or a removal of the legion label) now waits for the person when a
   child it reaches is in progress, in testing, in review or in its retro, also when nobody claims
   that child. The Legion daemon works an issue with no claim and hears the stop itself, so a claim
-  alone did not show that work was under way. The check runs again inside the write.
+  alone did not show that work was under way. The check runs again inside the write, and the
+  Approvals menu lists this wait.
 time: 2026-12-31T11:16:14Z
 custom:
     Issue: auto-review-waits-for-work-under-way
