@@ -36,7 +36,7 @@ type controllerFeedPlacement struct {
 }
 
 func controllerFeedPlacementOf(event *batchEvent) *controllerFeedPlacement {
-	if event.event.Type != model.ControllerFeedEventType {
+	if event.event.Type != model.ControllerFeedEventType || event.withoutReceipts {
 		return nil
 	}
 	for _, send := range event.sends {
@@ -78,6 +78,9 @@ func observeAcceptedControllerFeeds(ctx context.Context, deps Deps, items []*bat
 		cancel()
 		switch {
 		case errors.Is(err, nats.ErrStreamNotFound):
+			for _, unreceipted := range items {
+				unreceipted.withoutReceipts = true
+			}
 			return
 		case err != nil:
 			for i := range item.destinationsOf {
