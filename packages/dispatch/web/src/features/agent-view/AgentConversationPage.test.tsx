@@ -119,6 +119,7 @@ import {
   NOT_ANSWERING_EMPTY_TEXT,
   NOT_ANSWERING_NOTICE,
   NOTHING_YET_TEXT,
+  SILENT_AGENT_TEXT,
   TOO_MANY_VIEWS_TEXT,
 } from "./AgentConversationPage";
 import * as activity from "./activity";
@@ -1566,6 +1567,7 @@ const CONNECTION_LABELS = [
   "Too many open views",
   "Not in the session list",
   "Reconnecting",
+  "The agent does not answer",
   "This session's conversation is unavailable",
 ];
 
@@ -6591,6 +6593,23 @@ test("a session not answering the live view keeps the empty transcript's explana
   expect(screen.queryByTestId("agent-settings-notice")).not.toBeInTheDocument();
   expect(connectionStatus()).toEqual(["Not answering"]);
   expect(screen.getByTitle("Connection to the session's conversation: Not answering")).toBeTruthy();
+});
+
+test("an agent whose program hangs is shown as not answering, and as live once it answers", async () => {
+  const view = renderLiveView({
+    agentState: {},
+    messages: [],
+    putAgentState: answerAgentStates().mockResolvedValue({ unread_replies: 0 }),
+    responding: true,
+  });
+  await waitFor(() => expect(connectionStatus()).toEqual(["Live"]));
+  view.frame({ ...RUNNING_TURN, silent: true });
+  expect(connectionStatus()).toEqual(["The agent does not answer"]);
+  expect(screen.getByTestId("agent-thread-empty").textContent).toBe(SILENT_AGENT_TEXT);
+
+  view.frame({ ...RUNNING_TURN, seq: 3 });
+  expect(connectionStatus()).toEqual(["Live"]);
+  expect(screen.queryByText(SILENT_AGENT_TEXT)).not.toBeInTheDocument();
 });
 
 test("a view that waits because too many are open says so, and not that the session is silent", async () => {

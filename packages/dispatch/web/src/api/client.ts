@@ -479,6 +479,13 @@ export function isAgentListRefilling(error: unknown): boolean {
   return error instanceof ApiError && error.status === 503 && error.code === "ENVOY_REFILLING";
 }
 
+export function isListenerUnreachable(error: unknown): boolean {
+  return (
+    error instanceof ApiError &&
+    (error.status === 502 || (error.status === 503 && error.code === "ENVOY_UNAVAILABLE"))
+  );
+}
+
 export function isAgentHistoryNoAnswer(error: unknown): boolean {
   return (
     error instanceof ApiError && error.status === 409 && error.code === "AGENT_HISTORY_NO_ANSWER"
@@ -2341,14 +2348,14 @@ export class DispatchApiClient {
   }
 
   getReferencedByPage(
-    query: Query<"/api/v1/reference-rows", "get">,
+    query: Query<"/api/v2/reference-rows", "get">,
     options: { signal?: AbortSignal } = {}
   ) {
-    return this.read("/api/v1/reference-rows", {}, query, options);
+    return this.read("/api/v2/reference-rows", {}, query, options);
   }
 
-  getReferencedByCount(query: Query<"/api/v1/reference-row-count", "get">) {
-    return this.read("/api/v1/reference-row-count", {}, query);
+  getReferencedByCount(query: Query<"/api/v2/reference-row-count", "get">) {
+    return this.read("/api/v2/reference-row-count", {}, query);
   }
   getGitHubSnippet(
     owner: string,

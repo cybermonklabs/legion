@@ -250,6 +250,32 @@ func (l *launcher) say(session string, updates ...string) {
 	}
 }
 
+func saved(updates []string) []string {
+	read := make([]update, len(updates))
+	words, last := map[string]string{}, map[string]int{}
+	for i, text := range updates {
+		if err := json.Unmarshal([]byte(text), &read[i]); err != nil {
+			panic(err)
+		}
+		if output := read[i].Meta.Output; output != nil {
+			words[read[i].ToolCallID] += output.Data
+			last[read[i].ToolCallID] = i
+		}
+	}
+	var lines []string
+	for i, text := range updates {
+		u := read[i]
+		switch {
+		case strings.Contains(u.Kind, "turn_") || u.Kind == "_message_state":
+		case u.Meta.Output == nil:
+			lines = append(lines, text)
+		case last[u.ToolCallID] == i:
+			lines = append(lines, printed(u.ToolCallID, words[u.ToolCallID]))
+		}
+	}
+	return lines
+}
+
 func (l *launcher) load(updates ...string) {
 	l.t.Helper()
 	for _, update := range updates {
@@ -448,6 +474,10 @@ type shownFrame struct {
 			Tool string `json:"toolName"`
 			Args string `json:"argsText"`
 			Name string `json:"title"`
+
+			ID        string `json:"toolCallId"`
+			Status    string `json:"status"`
+			StartedAt int64  `json:"startedAt"`
 		} `json:"parts"`
 	} `json:"message"`
 	Result struct {

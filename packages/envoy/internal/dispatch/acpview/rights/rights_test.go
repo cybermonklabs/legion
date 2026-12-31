@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -247,7 +248,7 @@ func TestNobodySeesALineAfterTheirLoginEnded(t *testing.T) {
 	a.say(words("m4", "Four."))
 	waitForWords(t, bos, "Four.")
 	stop := func(login string) int {
-		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, api.AgentInterruptInputForTest{TurnID: "t1"}, login).Code
+		return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v1"+apitest.InterruptTestPath, conversations.AgentInterruptInputForTest{TurnID: "t1"}, login).Code
 	}
 	_, dials, _ := a.seen()
 	if got := stop(ana); got != http.StatusUnauthorized {

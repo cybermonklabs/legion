@@ -14,9 +14,9 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -31,10 +31,10 @@ func TestAPersonTakesAMessageOfAnAgentBack(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {
 		answer error
-		want   api.AgentRewindResponseForTest
+		want   conversations.AgentRewindResponseForTest
 	}{
-		"and the agent did it":     {nil, api.AgentRewindResponseForTest{Outcome: "taken_back"}},
-		"and the agent did it not": {fmt.Errorf("over the relay: %w", &agentstream.Refused{Reason: "Too late."}), api.AgentRewindResponseForTest{Outcome: "refused", Reason: "Too late."}},
+		"and the agent did it":     {nil, conversations.AgentRewindResponseForTest{Outcome: "taken_back"}},
+		"and the agent did it not": {fmt.Errorf("over the relay: %w", &agentstream.Refused{Reason: "Too late."}), conversations.AgentRewindResponseForTest{Outcome: "refused", Reason: "Too late."}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -42,7 +42,7 @@ func TestAPersonTakesAMessageOfAnAgentBack(t *testing.T) {
 			stream.SetAnswer(apitest.InterruptTestSession, row.answer)
 			handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream})
 			response := takeBack(t, handler, map[string]any{"cursor": "before:1", "seq": 1_798_605_000_000_004})
-			if got := apitest.DecodeBody[api.AgentRewindResponseForTest](t, response); response.Code != http.StatusOK || got != row.want {
+			if got := apitest.DecodeBody[conversations.AgentRewindResponseForTest](t, response); response.Code != http.StatusOK || got != row.want {
 				t.Errorf("the request answered %d %s, want %+v", response.Code, response.Body, row.want)
 			}
 			want := []agentstream.Change{{Setting: "before:1", Value: "1798605000000004", Writer: "person:alice"}}

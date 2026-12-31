@@ -619,6 +619,11 @@ It differs in these points:
   The page starts again with the conversation that the program loaded.
   To-do list, subagents and context use start empty.
 
+- **The agent does not answer.**
+  Legion's launcher still holds the agent, but the agent's program has stopped answering it.
+  The header reads **The agent does not answer** until the program answers again.
+  The rows that came before stay.
+
 - **Too many open views.**
   Dispatch can have only so many of these views open at one time, and fewer while a connection to Envoy is lost.
   When there is no room for one more, the header reads **Too many open views**.
@@ -720,8 +725,10 @@ shows the same three things:
   also says **Unresponsive** in words beside its name, with the heartbeat it was last seen at,
   because that is the state a reader has to decide about.
 - **A link to its live view**: choose the name. Where the name is itself a button, such as an
-  agent's row on this page or the asker on an Inbox card, which shows the session's ID and title
-  to copy, the link is the **↗** beside it.
+  agent's row on this page or the asker on a card in a document or on the issue page outside its
+  **Threads** tab, which shows the session's ID and title to copy, the link is the **↗** beside it.
+  On a card in the Inbox or the **Threads** tab the asker's name is the link itself, and **More**
+  (⋯) in the card's head copies the session's ID and title.
 
 The page stays current while it is open: Dispatch checks which sessions are running every 15
 seconds, so a renamed or stopped agent changes in place, without a reload.

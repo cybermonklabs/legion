@@ -214,6 +214,49 @@ user (system Unknown writer)
   text: Typed.`)
 }
 
+func TestATurnThatFailedSaysSo(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), said("m1", "Quota exceeded."), turnEnded("t1", "_failed"),
+		turnStarted("t2"), said("m2", "Hm."), turnEnded("t2", "cancelled"), turnStarted("t3"), turnEnded("t3", "refusal"))
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+assistant
+  text: Quota exceeded.
+user (event notice)
+  text: The reply failed:
+  text: The agent's model gave an error.
+assistant
+  text: Hm.
+user (event notice)
+  text: The reply failed:
+  text: The model refused to answer.`)
+}
+
+func TestAProgramThatHangs(t *testing.T) {
+	t.Parallel()
+	state := func(name string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"_program_state","state":%q,"since":"2026-12-30T05:01:12Z"}`, name)
+	}
+	l := startLauncher(t)
+	l.say(programSession, turnStarted("t1"), said("m1", "I wait."), state("silent"))
+	l.state = slices.Clone(l.lines[2:])
+	for i := range 5 {
+		l.say(programSession, said("m2", fmt.Sprint(i)))
+	}
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	page := newScreen(t).apply(v.replay().Frames)
+	if turn := page.state["turn"]; turn["silent"] != true || turn["running"] != true {
+		t.Errorf("while the program hangs the turn is %v", turn)
+	}
+	l.say(programSession, state("answers"))
+	v.waitFor("the program answers again", page, func() bool { return page.state["turn"]["silent"] == nil })
+	if page.state["turn"]["turnId"] != "t1" {
+		t.Errorf("after the hang the turn is %v", page.state["turn"])
+	}
+	l.say(programSession, state("silent"), turnEnded("t1", "end_turn"))
+	v.waitFor("the program hangs again", page, func() bool { return page.state["turn"]["silent"] == true && page.state["turn"]["running"] == false })
+}
+
 func TestAStoppedCallIsNotShownAsRunning(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)
@@ -255,9 +298,29 @@ func TestCodexSendsTheOutputAfterTheEndWhenItLoads(t *testing.T) {
 		`{"sessionUpdate":"tool_call_update","toolCallId":"c1","_meta":{"terminal_output_delta":{"data":"hi\n","terminal_id":"c1"},"terminal_exit":{"exit_code":0,"signal":null,"terminal_id":"c1"}}}`,
 	)
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
-assistant (streaming)
+assistant
   exec_command { "command": "echo hi" } "echo hi"
 result c1 ok: hi⏎`)
+}
+
+func TestNothingIsBeingWrittenAfterANewStartOfTheProgram(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.load(person("d1", "Hello."), said("m1", "Hi."))
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	shown := newScreen(t).apply(v.replay().Frames)
+	shown.want(`
+user (message d1) (user ana@example.com)
+  text: Hello.
+assistant
+  text: Hi.`)
+	l.say(programSession, said("m1", " Again."), person("d2", "And now?"), said("m2", "A new reply."))
+	v.waitFor("words without a turn", shown, func() bool {
+		return strings.Contains(shown.text(), "Hi. Again.") && strings.Contains(shown.text(), "A new reply.")
+	})
+	if strings.Contains(shown.text(), "streaming") {
+		t.Errorf("without a turn the page shows a reply that is being written:\n%s", shown.text())
+	}
 }
 
 func TestEventsBesideTheTurns(t *testing.T) {
@@ -429,7 +492,7 @@ func TestPictures(t *testing.T) {
 	)
 	source := newSource(t, l, agentstream.NewMemory())
 	shown := newScreen(t).apply(watch(t, source).replay().Frames)
-	shown.want("user (message d1) (user ana@example.com)\n  text: Look:\n  picture image/png 560000\nassistant (streaming)\n  text: I see it.")
+	shown.want("user (message d1) (user ana@example.com)\n  text: Look:\n  picture image/png 560000\nassistant\n  text: I see it.")
 	var cursor string
 	for _, row := range shown.rows {
 		for _, image := range row.Message.Images {
@@ -514,19 +577,19 @@ func TestPartsOfAConversationGiveTheWholeOne(t *testing.T) {
 	t.Parallel()
 	t.Run("as it happened", func(t *testing.T) {
 		l := startLauncher(t)
-		l.say(programSession, longConversation(8)...)
-		partsGiveTheWhole(t, l, 1)
+		l.say(programSession, longConversation(6)...)
+		partsOfSizesGiveTheWhole(t, l, partSize{1, 1}, partSize{7, 900}, partSize{40, 3000})
 	})
 	t.Run("loaded, when the launcher knows the time of some messages", func(t *testing.T) {
 		l := startLauncher(t)
-		for i, update := range longConversation(8) {
+		for i, update := range saved(longConversation(6)) {
 			at := int64(0)
 			if strings.Contains(update, "person:") {
 				at = logStart - 1_000_000 + int64(i)
 			}
 			l.loadAt(at, update)
 		}
-		partsGiveTheWhole(t, l, 300)
+		partsOfSizesGiveTheWhole(t, l, partSize{2, 700}, partSize{7, 1 << 20})
 	})
 }
 
@@ -671,6 +734,19 @@ user (message d2) (user ana@example.com)
   text: Second.`
 	v.waitFor("the messages went in", page, func() bool { return strings.TrimSpace(page.text()) == strings.TrimSpace(want) })
 	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(want)
+}
+
+func TestCorrectedWordsBelongToTheirMessage(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	corrected := "d1@2026-12-30T05:01:12.123456Z"
+	l.say(programSession, turnStarted("t1"), person("d1", "Stop at tne."), person(corrected, "Stop at ten."), turnEnded("t1", "cancelled"),
+		fmt.Sprintf(`{"sessionUpdate":"_message_state","messageId":%q,"state":"dropped"}`, corrected))
+	newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames).want(`
+user (message d1) (user ana@example.com)
+  text: Stop at tne.
+user (message d1) (user ana@example.com) (dropped)
+  text: Stop at ten.`)
 }
 
 func TestAnEarlierPageShowsAStateThatCameAfterItsTurn(t *testing.T) {
@@ -862,11 +938,19 @@ func TestAViewJoinsAgainAfterALossAndReadsOnlyWhatIsMissing(t *testing.T) {
 		meanwhile func(*launcher)
 		again     bool
 	}{
-		"lines came meanwhile":           {joinTimeout, func(l *launcher) { l.say(programSession, missing...) }, true},
-		"no line came":                   {joinTimeout, func(*launcher) {}, true},
-		"it was lost at once":            {joinTimeout / 2, func(l *launcher) { l.say(programSession, missing...) }, false},
-		"the program started again":      {joinTimeout, func(l *launcher) { l.mu.Lock(); l.log = "log-2"; l.mu.Unlock() }, false},
-		"lines are gone":                 {joinTimeout, func(l *launcher) { l.say(programSession, missing...); l.drop(int64(len(l.lines) - 2)) }, false},
+		"lines came meanwhile":      {joinTimeout, func(l *launcher) { l.say(programSession, missing...) }, true},
+		"no line came":              {joinTimeout, func(*launcher) {}, true},
+		"it was lost at once":       {joinTimeout / 2, func(l *launcher) { l.say(programSession, missing...) }, false},
+		"the program started again": {joinTimeout, func(l *launcher) { l.mu.Lock(); l.log = "log-2"; l.mu.Unlock() }, false},
+		"lines are gone":            {joinTimeout, func(l *launcher) { l.say(programSession, missing...); l.drop(int64(len(l.lines) - 2)) }, false},
+		"lines go while they are read": {joinTimeout, func(l *launcher) {
+			had := int64(len(l.lines))
+			l.say(programSession, missing...)
+			l.mu.Lock()
+			l.partBytes = 1
+			l.mu.Unlock()
+			l.onRead(func(int) { l.drop(had + 2) })
+		}, false},
 		"more came than a view can keep": {joinTimeout, func(l *launcher) { l.say(programSession, slices.Repeat(missing, 9)...) }, false},
 	} {
 		t.Run(name, func(t *testing.T) {

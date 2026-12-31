@@ -5,9 +5,11 @@ package acpview
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -101,6 +103,49 @@ func TestAnAgentPastTheRelaysLimitOfViews(t *testing.T) {
 		if !errors.Is(err, agentstream.ErrTooManyViews) {
 			t.Errorf("%s answered %v, want %v", name, err, agentstream.ErrTooManyViews)
 		}
+	}
+}
+
+func TestADialThatHearsNothingIsTriedAgain(t *testing.T) {
+	t.Parallel()
+	for name, each := range map[string]struct {
+		silent, dials int
+		answer        error
+		want          error
+	}{
+		"the fourth dial opens":      {silent: 3, dials: 4},
+		"none opens":                 {silent: 4, dials: 4, want: context.DeadlineExceeded},
+		"nobody is there":            {silent: 1, dials: 2, answer: acprelay.ErrNobody, want: agentstream.ErrNoResponder},
+		"there are too many viewers": {silent: 0, dials: 1, answer: acprelay.ErrTooManyViewers, want: agentstream.ErrTooManyViews},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			l := startLauncher(t)
+			l.say(programSession, turnStarted("t1"), said("a", "I am here."))
+			clock := clocktest.Held()
+			var dials atomic.Int32
+			dial := func(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
+				if int(dials.Add(1)) <= each.silent {
+					go clock.Advance(5 * time.Second)
+					<-ctx.Done()
+					return nil, fmt.Errorf("no answer: %w", context.Cause(ctx))
+				}
+				if each.answer != nil {
+					return nil, each.answer
+				}
+				return l.dial(ctx, sessionID)
+			}
+			source := New(OverRelay(dial, registration{words: []string{"acp"}}), agentstream.NewMemory(), clock)
+			t.Cleanup(source.Close)
+			watch(t, source)
+			replay, err := source.Replay(t.Context(), dispatchSession)
+			if !errors.Is(err, each.want) || (err == nil) != strings.Contains(string(replay), "I am here.") {
+				t.Errorf("the page got %.200s and the error %v, want the error %v", replay, err, each.want)
+			}
+			if got := int(dials.Load()); got != each.dials {
+				t.Errorf("the agent was dialed %d times, want %d", got, each.dials)
+			}
+		})
 	}
 }
 

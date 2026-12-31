@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -45,7 +46,7 @@ func TestAChangeOfASettingGoesToTheAgentInTheCallersName(t *testing.T) {
 	token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil).Token
 
 	model := pick(t, handler, "model", "opus")
-	if got := apitest.DecodeBody[api.AgentSettingResponseForTest](t, model); model.Code != http.StatusOK || got != (api.AgentSettingResponseForTest{Setting: "model", Value: "opus", Outcome: "set"}) {
+	if got := apitest.DecodeBody[conversations.AgentSettingResponseForTest](t, model); model.Code != http.StatusOK || got != (conversations.AgentSettingResponseForTest{Setting: "model", Value: "opus", Outcome: "set"}) {
 		t.Errorf("the change of the model answered %d %s", model.Code, model.Body)
 	}
 	if recipients := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, model).Recipients; recipients == nil || recipients.Known {
@@ -71,8 +72,8 @@ func TestAChangeThatTheAgentRefusesSaysWhy(t *testing.T) {
 	stream.SetAnswer(apitest.InterruptTestSession, fmt.Errorf("over the relay: %w", &agentstream.Refused{Reason: "Unknown model"}))
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream})
 	response := pick(t, handler, "model", "gpt-9")
-	want := api.AgentSettingResponseForTest{Setting: "model", Value: "gpt-9", Outcome: "refused", Reason: "Unknown model"}
-	if got := apitest.DecodeBody[api.AgentSettingResponseForTest](t, response); response.Code != http.StatusOK || got != want {
+	want := conversations.AgentSettingResponseForTest{Setting: "model", Value: "gpt-9", Outcome: "refused", Reason: "Unknown model"}
+	if got := apitest.DecodeBody[conversations.AgentSettingResponseForTest](t, response); response.Code != http.StatusOK || got != want {
 		t.Errorf("the change answered %d %s, want %+v", response.Code, response.Body, want)
 	}
 }

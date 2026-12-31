@@ -389,15 +389,20 @@ export function mergeReplay(
     replay.turn !== undefined && (state.turn === undefined || replay.turn.seq > state.turn.seq)
       ? replay.turn
       : state.turn;
-  if (applied === undefined && !messagesChanged && incomingResults.length === 0) {
-    return turn === undefined || turn === state.turn ? state : { ...state, turn };
-  }
-  const { context: _context, cutOff: _cutOff, ...previous } = state;
   const messages =
     messagesChanged && byID !== undefined
       ? [...byID.values()].sort(compareMessages)
       : state.messages;
   const cutOff = messages.filter(({ id, streaming }) => streaming && !replayed.has(id));
+  if (
+    applied === undefined &&
+    !messagesChanged &&
+    incomingResults.length === 0 &&
+    cutOff.every((message) => state.cutOff?.has(message))
+  ) {
+    return turn === undefined || turn === state.turn ? state : { ...state, turn };
+  }
+  const { context: _context, cutOff: _cutOff, ...previous } = state;
   return {
     ...previous,
     applied: applied ?? state.applied,

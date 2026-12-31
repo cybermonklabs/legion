@@ -1038,6 +1038,22 @@ describe("a row that was being written when the connection went", () => {
     ]);
   });
 
+  test.each([
+    ["nothing", []],
+    ["only a row that the page has", [message(5, "a20", 20, "Known", false)]],
+  ])("is whole once it is loaded, when the replay brings %s", (_name, replay) => {
+    const held = applyFrames(EMPTY_CONVERSATION, [
+      message(1, "a10", 10, "First words", true),
+      message(5, "a20", 20, "Known", false),
+    ]);
+    const joined = mergeReplay(held, replay);
+    expect(mergeReplay(joined, replay)).toBe(joined);
+    const loaded = mergeHistory(joined, [message(4, "a10", 10, "First words and the rest", false)]);
+    expect(loaded.messages[0]).toEqual(
+      message(4, "a10", 10, "First words and the rest", false).message
+    );
+  });
+
   test("keeps what came since, also when the loaded copy is older", () => {
     const held = applyFrames(EMPTY_CONVERSATION, [message(1, "a10", 10, "First words", true)]);
     const joined = mergeReplay(held, [message(500, "a500", 500, "Newest", false)]);

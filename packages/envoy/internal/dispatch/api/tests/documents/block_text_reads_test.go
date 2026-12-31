@@ -15,7 +15,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -206,25 +208,25 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 					}
 				}
 				return "no reading"
-			}, api.DecisionEntriesReadForTest(), "BHP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), api.EntryFactKindsForTest, pmdoc.WaitingTypes()),
+			}, issues.DecisionEntriesReadForTest(), "BHP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), issues.EntryFactKindsForTest, pmdoc.WaitingTypes()),
 			Want:  kept + ": " + document.Item(3, latest),
 			Takes: takesKept,
 		},
 		{Name: "approvedCheckHistorySQL", Read: sent(approved, core.ApprovedCheckHistorySQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
-		{Name: "approvedCheckIndexSQL", Read: sent(approved, api.ApprovedCheckIndexSQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
+		{Name: "approvedCheckIndexSQL", Read: sent(approved, issues.ApprovedCheckIndexSQLForTest, approvedArguments...), Want: approvedWant, Takes: approvedTakes},
 		{
 			Name: "indexedCheckBlock of a kept block",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
-				check, err := api.IndexedCheckBlockForTest(ctx, tx, api.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: kept})
-				return fmt.Sprintf("approved at %d", api.IndexedCheckApprovalCandidateForTest(&check)), err
+				check, err := issues.IndexedCheckBlockForTest(ctx, tx, issues.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: kept})
+				return fmt.Sprintf("approved at %d", issues.IndexedCheckApprovalCandidateForTest(&check)), err
 			},
 			Want: fmt.Sprintf("approved at %d", pin),
 		},
 		{
 			Name: "indexedCheckBlock of a dropped block",
 			Read: func(ctx context.Context, tx *explaintest.RecordedTx) (string, error) {
-				check, err := api.IndexedCheckBlockForTest(ctx, tx, api.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: dropped})
-				return fmt.Sprintf("approved at %d", api.IndexedCheckApprovalCandidateForTest(&check)), err
+				check, err := issues.IndexedCheckBlockForTest(ctx, tx, issues.CheckBlockRefForTest{ArtifactID: document.ID, BlockID: dropped})
+				return fmt.Sprintf("approved at %d", issues.IndexedCheckApprovalCandidateForTest(&check)), err
 			},
 			Want: "approved at 0",
 		},
@@ -244,7 +246,7 @@ func blockTextReads(t *testing.T, database *store.Store, document refstest.Seede
 			Read: sent(func(row map[string]any) string {
 				passage, _, _ := strings.Cut(fmt.Sprint(row["substr"]), "\n")
 				return passage
-			}, api.GoingItemTextQueryForTest, []string{"document"}, []string{document.ID}, []string{refstest.SeededItem(1)}, 600, access.VisibilityArgument(*model.ServerViewer)),
+			}, going.GoingItemTextQueryForTest, []string{"document"}, []string{document.ID}, []string{refstest.SeededItem(1)}, 600, access.VisibilityArgument(*model.ServerViewer)),
 			Want:  document.Item(1, latest),
 			Takes: []string{refstest.TakeText(refstest.SeededItem(1), refstest.SeededWriter(1, latest))},
 		},

@@ -27,6 +27,8 @@ import (
 )
 
 const (
+	dialTimeout    = 5 * time.Second
+	dialsMost      = 4
 	joinTimeout    = 10 * time.Second
 	readTimeout    = time.Minute
 	pictureCharsIn = (contracts.AgentStreamHistoryBytes - 1024) / 4 * 4
@@ -53,7 +55,6 @@ type Source struct {
 	rows   int
 
 	longRead int
-	long     chan struct{}
 
 	mu    sync.Mutex
 	views map[string]*view
@@ -65,7 +66,7 @@ func New(dial Dial, others agentstream.Source, clk clock.Clock) *Source {
 	ctx, end := context.WithCancel(context.Background())
 	return &Source{
 		dial: dial, others: others, clock: clk, ctx: ctx, end: end,
-		rows: contracts.AgentStreamHistoryMessages, longRead: longRead, long: make(chan struct{}, longReads),
+		rows: contracts.AgentStreamHistoryMessages, longRead: longRead,
 		views: map[string]*view{}, reads: map[string]*agentReads{},
 	}
 }
@@ -271,10 +272,8 @@ func (s *Source) History(ctx context.Context, sessionID, before string) (agentst
 
 func (s *Source) history(ctx context.Context, c *client, sessionID string, at place, ours bool) (agentstream.Frame, error) {
 	if c == nil {
-		joining, cancel := s.clock.WithTimeout(ctx, joinTimeout)
-		defer cancel()
 		var err error
-		if c, err = s.join(joining, sessionID, "", func(line) {}); err != nil {
+		if c, err = s.join(ctx, sessionID, "", func(line) {}); err != nil {
 			return nil, err
 		}
 		defer func() { _ = c.conn.Close() }()
@@ -341,11 +340,24 @@ type client struct {
 	seen int64
 }
 
+func (s *Source) open(ctx context.Context, sessionID string) (io.ReadWriteCloser, error) {
+	for dials := 1; ; dials++ {
+		dialing, cancel := s.clock.WithTimeout(ctx, dialTimeout)
+		rw, err := s.dial(dialing, sessionID)
+		cancel()
+		if ctx.Err() != nil || dials == dialsMost || !errors.Is(err, context.DeadlineExceeded) {
+			return rw, err
+		}
+	}
+}
+
 func (s *Source) join(ctx context.Context, sessionID, writer string, take func(line)) (*client, error) {
-	rw, err := s.dial(ctx, sessionID)
+	rw, err := s.open(ctx, sessionID)
 	if err != nil {
 		return nil, fmt.Errorf("open a connection to the agent: %w", err)
 	}
+	ctx, cancel := s.clock.WithTimeout(ctx, joinTimeout)
+	defer cancel()
 	c := &client{clock: s.clock, take: take}
 	c.conn, err = acpclient.Connect(ctx, rw, acpclient.Options{
 		Client: acp.Implementation{Name: "dispatch", Version: "1"}, Handler: c, Log: slog.Default(),
@@ -553,9 +565,7 @@ func (v *view) start(ctx context.Context, f *fold) error {
 	again := f != nil
 	var early []line
 	size, missed, joined := 0, again, false
-	joining, cancel := v.source.clock.WithTimeout(ctx, joinTimeout)
-	defer cancel()
-	c, err := v.source.join(joining, v.sessionID, "", func(l line) {
+	c, err := v.source.join(ctx, v.sessionID, "", func(l line) {
 		v.mu.Lock()
 		defer v.mu.Unlock()
 		if !joined {

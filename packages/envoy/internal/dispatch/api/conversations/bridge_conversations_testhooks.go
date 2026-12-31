@@ -1,0 +1,144 @@
+//go:build testhooks
+
+package conversations
+
+import (
+	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
+
+	"github.com/sjawhar/envoy/listenerwire"
+)
+
+// What the tests of conversations alone borrow of this package's private parts. Each goes when the code it
+// names has a package of its own.
+
+type AgentConversationMessageForTest = agentConversationMessage
+
+var AgentConversationRootsCTEForTest = agentConversationRootsCTE
+
+type AgentInterruptNoAnswerResponseForTest = agentInterruptNoAnswerResponse
+
+type AgentInterruptResponseForTest = agentInterruptResponse
+
+type AgentRewindResponseForTest = agentRewindResponse
+
+type AgentSettingInputForTest = agentSettingInput
+
+type AgentSettingResponseForTest = agentSettingResponse
+
+func AgentMessageV2AgentConversationMessageForTest(v *agentMessageV2) agentConversationMessage {
+	return v.agentConversationMessage
+}
+
+func AgentPublishRecorderStoredForTest(v *AgentPublishRecorder) []RecordedCopyForTest {
+	stored := v.stored()
+	copies := make([]RecordedCopyForTest, len(stored))
+	for index, held := range stored {
+		copies[index] = RecordedCopyForTest{Subject: held.subject, MsgID: held.msgID, Envelope: held.envelope}
+	}
+	return copies
+}
+
+func AttemptClaimClaimedAtForTest(v *AttemptClaim) *time.Time { return &v.claimedAt }
+
+type CommentBodyBlockV2ForTest = commentBodyBlockV2
+
+type CommentListWarmPlanFieldsForTest struct {
+	Active      time.Duration
+	Lists       int
+	MinComments int
+}
+
+const DeletedPostDeliveryErrorForTest = deletedPostDeliveryError
+
+func DeliveryTargetTitleForTest(v *DeliveryTarget) string { return v.title }
+
+type HandoffRedirectFieldsForTest struct {
+	KeepForRole    string
+	ListenerAnswer ResolvedMention
+}
+
+func HandoffRedirectListenerAnswerForTest(v *handoffRedirect[ResolvedMention]) *ResolvedMention {
+	return &v.listenerAnswer
+}
+
+var IntentMayRetryForTest = intentMayRetry
+
+const LateStopAnswerWindowForTest = lateStopAnswerWindow
+
+const ListenerUnreachablePrefixForTest = listenerUnreachablePrefix
+
+func NewCommentListWarmPlanForTest(f CommentListWarmPlanFieldsForTest) *CommentListWarmPlan {
+	return &CommentListWarmPlan{active: f.Active, lists: f.Lists, minComments: f.MinComments}
+}
+
+func NewHandoffRedirectForTest(f HandoffRedirectFieldsForTest) *handoffRedirect[ResolvedMention] {
+	return &handoffRedirect[ResolvedMention]{keepForRole: f.KeepForRole, listenerAnswer: f.ListenerAnswer}
+}
+
+func NewPressTimeForTest(f PressTimeFieldsForTest) *PressTime {
+	return &PressTime{at: f.At, done: f.Done}
+}
+
+func NewResolvedDeliveryForTest(f ResolvedDeliveryFieldsForTest) *resolvedDelivery {
+	return &resolvedDelivery{body: f.Body, frame: f.Frame, idempotencyKey: f.IdempotencyKey, post: f.Post, route: f.Route, target: f.Target, wanted: f.Wanted}
+}
+
+var OpenCommentDeliveryAttemptForTest = openCommentDeliveryAttempt
+
+type PendingAttemptsReadForTest = pendingAttemptsRead
+
+var PostHistoryOwnerForTest = postHistoryOwner
+
+func PressTimeDoneForTest(v *PressTime) chan struct{} { return v.done }
+
+type PressTimeFieldsForTest struct {
+	At   time.Time
+	Done chan struct{}
+}
+
+type PressTimeForTest = PressTime
+
+var QueueDeletedPostSettlementForTest = queueDeletedPostSettlement
+
+const ReceiptTimeoutTextForTest = receiptTimeoutText
+
+type RecordedCopyForTest struct {
+	Subject, MsgID string
+	Envelope       contracts.Envelope
+}
+
+func ResolvedDeliveryConnectedOnlyForTest(v *resolvedDelivery) *bool { return &v.connectedOnly }
+
+type ResolvedDeliveryFieldsForTest struct {
+	Body           string
+	Frame          []byte
+	IdempotencyKey string
+	Post           listenerwire.DispatchPost
+	Route          string
+	Target         ResolvedMention
+	Wanted         contracts.ExpectsReply
+}
+
+func ResolvedDeliveryFrameForTest(v *resolvedDelivery) *[]byte { return &v.frame }
+
+type ResolvedDeliveryForTest = resolvedDelivery
+
+func ResolvedMentionRedirectForTest(v *ResolvedMention) *handoffRedirect[ResolvedMention] {
+	return v.redirect
+}
+
+func SendOutcomeKeptForTest(v *SendOutcome) bool { return v.kept }
+
+var SendOutcomeObserveDeliveredForTest = SendOutcome.observeDelivered
+
+func SendOutcomeReachedForTest(v *SendOutcome) string { return v.reached }
+
+func SendOutcomeRefusedForTest(v *SendOutcome) *ResolvedMention { return v.refused }
+
+const StopAnswerWaitForTest = stopAnswerWait
+
+const StopPressTimeQueryForTest = stopPressTimeQuery
+
+const StoreUnconfirmedTextForTest = storeUnconfirmedText
