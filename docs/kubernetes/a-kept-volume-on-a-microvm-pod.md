@@ -70,21 +70,36 @@ The count and the create are one step: the daemon holds one turn per project fro
 So two launches at one below the limit cannot both pass, and a create whose answer is lost is retried under the same decision.
 A launch that waits for the turn logs `sandbox runtime: waiting for the project's turn to count its kept volumes and create the issue's Sandbox`.
 A replacement holds the same turn from the delete to the create, so no other launch counts the gap.
-When a launch gives up while its create can still land, the daemon counts that Sandbox's name as a kept claim for one minute, the API server's request timeout, or until the name is listed.
+When a launch gives up while its create can still land, the daemon counts that Sandbox's name as a kept claim for one minute, the API server's default request timeout, or until a list shows the name.
+A create can still land when no answer came, or when the answer was a timeout or another 5xx: the API server can answer 504 while it still writes the object.
+The minute ends for a count only if the count's list started after the minute, so a list read before the create landed and answered after the minute still counts it.
+A name counts once, also while its Sandbox is being deleted.
+
+A daemon that starts does not know the creates that an earlier daemon sent, and one of them can still land.
+So for one minute after the daemon starts, a launch that would get a kept claim below the limit waits for that minute to end, and then counts again.
+It logs `sandbox runtime: the daemon started less than a minute ago, and a kept Sandbox create that an earlier daemon sent can still land, so the launch waits for that minute to end before it counts the project's kept volumes again`.
+A launch at the limit is refused at once, and a launch that finds its Sandbox does not count, so neither waits.
 
 At the limit, the daemon creates the Sandbox as `keep_volume: false` would, with the pod-owned disk of [The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod).
 The create itself records the refusal on the Sandbox, as the annotation `legion.dev/kept-volume-refused` with the count and the limit (`1/1`).
-The first launch that reads that Sandbox back, the same one or a later one after a lost answer or a restart, tells the refusal three ways and then writes the annotation `legion.dev/kept-volume-refusal-told`, so no later launch tells it again:
-
-- A Warning Event on the Sandbox with the reason `KeptVolumeLimitReached`, whose message names the project, the issue, the count and the limit.
-  The daemon writes it in the background with its own deadline, so a slow write does not delay the launch.
-  The daemon needs `create` on `events` for it; without that grant it logs that the Event could not be written and goes on.
+The first launch that reads that Sandbox back, the same one or a later one after a lost answer or a restart, tells the refusal three ways:
 
 - One log line, `sandbox runtime: the project's kept volumes are at their limit, so the issue's new Sandbox gets a pod-owned disk`, with `reason`, `project`, `issue`, `sandbox`, `uid`, `kept` and `limit`.
 
 - The counter `legion_kept_volume_limit_refusals_total`, beside the gauges `legion_kept_volume_claims` and `legion_kept_volume_limit`, each labelled with the project, on the listener that `LEGION_GITHUB_QUOTA_METRICS_LISTEN_ADDR` names at `/metrics`.
 
-The issue's roles are told the truth: the Sandbox owns no kept claim, so `IssueKeepsVolume` and `IssueVolumeRecovery` read it as not kept, the update round's message and the message of a pod that went say its disk is not kept, and the rename pass of `repository_renames` does not wait for it.
+- A Warning Event on the Sandbox with the reason `KeptVolumeLimitReached`, whose message names the project, the issue, the count and the limit.
+  The daemon writes it in the background with its own deadline, so a slow write does not delay the launch or hold the project's turn.
+  The Event's name is the Sandbox's name and UID, so a later daemon that tells the same refusal again finds that Event and writes no second one.
+  The daemon needs `create` on `events` for it; without that grant it logs that the Event could not be written and goes on.
+
+Once the Event is written, or refused for good with a 4xx answer other than 408 or 429, the daemon writes the annotation `legion.dev/kept-volume-refusal-told` in the background, so no later launch tells the refusal again.
+So the told mark never comes before the Event.
+If the Event write fails in another way, or the mark cannot be written, a later daemon tells the refusal again.
+
+The issue's roles are told the truth: the Sandbox owns no kept claim, so `IssueKeepsVolume` and `IssueVolumeRecovery` read it as not kept, and `IssueDiskEndsWithPod` reads its disk as one that ends with its pod.
+So the update round's message and the message of a pod that went say its disk is not kept, and the rename pass of `repository_renames` does not wait for it.
+Where the daemon cannot read the issue's Sandbox, the update round's message keeps its conditional words about a new volume.
 The pod's shape record says `keep_volume: false` for a Sandbox with the refusal record, as for a virtual pod, so the project's `keep_volume: true` makes no drift, no drain and no replacement of it.
 
 A launch whose Codex workspace needs a kept volume, an issue admitted under `codex_issues`, cannot run on a pod-owned disk.
@@ -100,6 +115,8 @@ That new Sandbox is counted first, so at the limit it is made with the refusal r
 Removing the key returns to `keep_volume: true` for every issue: each Sandbox without a kept claim then drifts and is replaced at its issue's next launch that can replace it, as a change of `keep_volume` is.
 
 `legion state` prints `kept claims <N> of limit <L>`, and `GET /legion/v1/state` serves `keptVolumes` (`claims`, `limit` and `refusals`), read from the daemon's Sandbox store, from contract entry 20261229230759 on.
+`refusals` counts each refusal this daemon process told: a new Sandbox on a pod-owned disk, or a wait of a `codex_issues` launch.
+A project with `keep_volume: false` serves `keptVolumes` too while one of its issue Sandboxes owns a kept claim, such as an issue under `codex_issues`.
 
 **The ends that keep the volume.**
 The claim stays while its Sandbox stays.

@@ -177,6 +177,7 @@ type Runtime struct {
 	keptUnsettled            map[string]time.Time
 	keptWaits                map[string]bool
 	keptTold                 map[types.UID]bool
+	keptSettledAfter         time.Time
 }
 
 func New(ctx context.Context, rc *rest.Config, opts Options) (*Runtime, error) {
@@ -462,6 +463,7 @@ func checkRequirements(what string, requirements corev1.ResourceRequirements) er
 }
 
 func (r *Runtime) start(ctx context.Context, c runtimeClients) error {
+	r.keptSettledAfter = r.clock.Now().Add(keptCreateSettles)
 	if err := r.startInformers(ctx, c); err != nil {
 		return err
 	}

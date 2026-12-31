@@ -8,22 +8,17 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
-func TestARoundsAskSaysWhetherTheIssuesDiskIsKept(t *testing.T) {
+func TestARoundsAskSaysTheIssuesDiskEndsWithItsPodOnlyWhereTheRuntimeReadItSo(t *testing.T) {
 	t.Parallel()
+	const conditional = "If the replacement uses a new volume, files left only on the old volume do not move. A pod that remounts a kept volume can see files on that volume."
+	const ends = "This issue's disk is not kept: it ends with this pod, and the next pod starts on a new disk without the files left on it."
 	for name, tc := range map[string]struct {
-		kept        bool
-		says, omits string
+		kept, ending bool
+		says, omits  string
 	}{
-		"a kept volume": {
-			true,
-			"If the replacement uses a new volume, files left only on the old volume do not move. A pod that remounts a kept volume can see files on that volume.",
-			"This issue's disk is not kept",
-		},
-		"a disk that ends with its pod": {
-			false,
-			"This issue's disk is not kept: it ends with this pod, and the next pod starts on a new disk without the files left on it.",
-			"A pod that remounts a kept volume",
-		},
+		"a kept volume":                            {kept: true, says: conditional, omits: ends},
+		"a disk the runtime read as ending":        {ending: true, says: ends, omits: conditional},
+		"a disk the runtime could not read at all": {says: conditional, omits: ends},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -33,6 +28,7 @@ func TestARoundsAskSaysWhetherTheIssuesDiskIsKept(t *testing.T) {
 			if tc.kept {
 				rig.ownsKeptVolume(podUpdateStart.Add(-time.Hour))
 			}
+			rig.rt.ScriptDiskEndsWithPod(podUpdateIssue, tc.ending)
 			rig.tick()
 			rig.awaitAsked(claim.RoleImplementer, podUpdateRound)
 			asks := rig.asks()

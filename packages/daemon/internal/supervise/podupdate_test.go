@@ -673,22 +673,22 @@ func TestUpdateTaskComposesRoundReasonsAndUTCDeadline(t *testing.T) {
 	}
 }
 
-func TestUpdateTaskSaysWhetherTheIssuesDiskIsKept(t *testing.T) {
+func TestUpdateTaskSaysAnIssuesDiskEndsWithItsPodOnlyWhereTheDaemonReadItSo(t *testing.T) {
 	t.Parallel()
-	const kept = "If the replacement uses a new volume, files left only on the old volume do not move. A pod that remounts a kept volume can see files on that volume."
-	const notKept = "This issue's disk is not kept: it ends with this pod, and the next pod starts on a new disk without the files left on it."
+	const conditional = "If the replacement uses a new volume, files left only on the old volume do not move. A pod that remounts a kept volume can see files on that volume."
+	const ends = "This issue's disk is not kept: it ends with this pod, and the next pod starts on a new disk without the files left on it."
 	endsAt := time.Date(2026, 11, 13, 14, 30, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name        string
-		kept        bool
+		endsWithPod bool
 		says, omits string
 	}{
-		{name: "a kept volume", kept: true, says: kept, omits: notKept},
-		{name: "a disk that ends with its pod", kept: false, says: notKept, omits: kept},
+		{name: "a kept volume, or a disk the daemon could not read", endsWithPod: false, says: conditional, omits: ends},
+		{name: "a disk the daemon read as one that ends with its pod", endsWithPod: true, says: ends, omits: conditional},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			text := UpdateTask("round-marker", "reason-marker", endsAt, tc.kept)
+			text := UpdateTask("round-marker", "reason-marker", endsAt, tc.endsWithPod)
 			if !strings.Contains(text, tc.says) || strings.Contains(text, tc.omits) {
 				t.Errorf("the task says:\n%s\nwant %q and not %q", text, tc.says, tc.omits)
 			}

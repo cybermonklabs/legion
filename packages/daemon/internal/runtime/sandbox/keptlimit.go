@@ -4,16 +4,17 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 
-	"github.com/sjawhar/legion/daemon/internal/fault"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -30,7 +31,8 @@ const keptCreateSettles = time.Minute
 
 // KeptVolumes is a project's count of issue Sandboxes that own a kept claim, read from the
 // daemon's Sandbox store, beside the configured limit (nil: no limit) and the number of times
-// this process told a refusal of a kept claim because the count was at the limit.
+// this process refused a kept claim because the count was at the limit: a new issue Sandbox
+// made with a pod-owned disk, or a wait of a launch under codex_issues.
 type KeptVolumes struct {
 	Claims   int
 	Limit    *int
@@ -98,10 +100,16 @@ func (r *Runtime) keptCreateTurn(ctx context.Context, l *launch, replacing *sand
 	if err != nil {
 		return nil, err
 	}
+	decided := false
+	defer func() {
+		if !decided {
+			release()
+		}
+	}()
 	if err := r.decideKept(ctx, l, replacing); err != nil {
-		release()
 		return nil, err
 	}
+	decided = true
 	return release, nil
 }
 
@@ -109,23 +117,36 @@ func (r *Runtime) decideKept(ctx context.Context, l *launch, replacing *sandbox)
 	if replacing != nil && ownsKeptVolume(replacing) {
 		return nil
 	}
-	count, err := r.countKeptVolumes(ctx, l.name)
-	if err != nil {
-		return err
+	limit := *r.sandboxConfig.MicroVM.KeepVolumeLimit
+	for {
+		listed := r.clock.Now()
+		count, err := r.countKeptVolumes(ctx, l.name, listed)
+		if err != nil {
+			return err
+		}
+		refusal := keptRefusal{count: count, limit: limit}
+		if count >= limit {
+			if l.spec.KeepIssueVolume {
+				return r.keptVolumesFull(l.spec.Issue, refusal)
+			}
+			l.keptLimited, l.keptRefusal = true, &refusal
+			return nil
+		}
+		if !listed.Before(r.keptSettledAfter) {
+			r.forgetKeptWait(l.spec.Issue)
+			return nil
+		}
+		r.log.Info("sandbox runtime: the daemon started less than a minute ago, and a kept Sandbox create that an earlier daemon sent can still land, so the launch waits for that minute to end before it counts the project's kept volumes again",
+			"issue", l.spec.Issue, "kept", count, "limit", limit, "until", r.keptSettledAfter)
+		if err := r.clock.Sleep(ctx, r.keptSettledAfter.Sub(listed)); err != nil {
+			return fmt.Errorf("wait for kept Sandbox creates an earlier daemon sent to settle: %w", err)
+		}
 	}
-	refusal := keptRefusal{count: count, limit: *r.sandboxConfig.MicroVM.KeepVolumeLimit}
-	if count < refusal.limit {
-		r.forgetKeptWait(l.spec.Issue)
-		return nil
-	}
-	if l.spec.KeepIssueVolume {
-		return r.keptVolumesFull(l.spec.Issue, refusal)
-	}
-	l.keptLimited, l.keptRefusal = true, &refusal
-	return nil
 }
 
-func (r *Runtime) countKeptVolumes(ctx context.Context, self string) (int, error) {
+type keptListing struct{ kept, deleting bool }
+
+func (r *Runtime) countKeptVolumes(ctx context.Context, self string, listed time.Time) (int, error) {
 	reading, cancel := call(ctx)
 	defer cancel()
 	list, err := r.sandboxClient().List(reading, metav1.ListOptions{LabelSelector: labelProject + "=" + r.project})
@@ -133,24 +154,24 @@ func (r *Runtime) countKeptVolumes(ctx context.Context, self string) (int, error
 		return 0, fmt.Errorf("count the project's Sandboxes that own a kept volume: %w", err)
 	}
 	count := 0
-	settled := map[string]bool{}
+	seen := map[string]keptListing{}
 	for i := range list.Items {
 		item := &list.Items[i]
-		if storedOwnsKeptVolume(item) {
+		kept := storedOwnsKeptVolume(item)
+		if kept {
 			count++
 		}
-		if item.GetDeletionTimestamp() == nil {
-			settled[item.GetName()] = true
-		}
+		seen[item.GetName()] = keptListing{kept: kept, deleting: item.GetDeletionTimestamp() != nil}
 	}
-	now := r.clock.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	for name, until := range r.keptUnsettled {
+		listing, ok := seen[name]
 		switch {
-		case settled[name] || !now.Before(until):
+		case ok && !listing.deleting, !listed.Before(until):
 			delete(r.keptUnsettled, name)
-		case name != self:
+		case name == self, listing.kept:
+		default:
 			count++
 		}
 	}
@@ -171,7 +192,25 @@ func (r *Runtime) reserveKept(l launch) {
 
 func createMayLand(err error) bool {
 	var created *createAnswer
-	return errors.As(err, &created) && (!answered(err) || fault.Kubernetes(fault.KubeSandboxCreate, err).RecognizedTransient())
+	if !errors.As(err, &created) {
+		return false
+	}
+	code, answered := statusCode(err)
+	return !answered || code >= http.StatusInternalServerError || code == http.StatusRequestTimeout || apierrors.IsAlreadyExists(err)
+}
+
+func statusCode(err error) (int32, bool) {
+	var status apierrors.APIStatus
+	if !errors.As(err, &status) {
+		return 0, false
+	}
+	return status.Status().Code, true
+}
+
+func refusedForGood(err error) bool {
+	code, answered := statusCode(err)
+	return answered && code >= http.StatusBadRequest && code < http.StatusInternalServerError &&
+		code != http.StatusRequestTimeout && code != http.StatusTooManyRequests
 }
 
 func (r *Runtime) keptVolumesFull(issue string, refusal keptRefusal) error {
@@ -211,35 +250,26 @@ func (r *Runtime) startTelling(uid types.UID) bool {
 	return true
 }
 
-func (r *Runtime) tellKeptRefusal(ctx context.Context, issue string, s *sandbox) *sandbox {
+func (r *Runtime) tellKeptRefusal(ctx context.Context, issue string, s *sandbox) {
 	record := s.Annotations[keptRefusedAnnotation]
 	if record == "" || s.Annotations[keptRefusalToldAnnotation] != "" || !r.startTelling(s.UID) {
-		return s
+		return
 	}
 	refusal := readKeptRefusal(record)
 	r.keptRefusals.Add(1)
 	r.log.Warn("sandbox runtime: the project's kept volumes are at their limit, so the issue's new Sandbox gets a pod-owned disk",
 		"reason", keptVolumeLimitReason, "project", r.dispatchProject, "issue", issue, "sandbox", s.Name, "uid", s.UID,
 		"kept", refusal.count, "limit", refusal.limit)
-	at := r.clock.Now()
-	go r.recordKeptRefusal(context.WithoutCancel(ctx), issue, refusal, s.Name, s.UID, at)
-	told := at.UTC().Format(time.RFC3339)
-	marking, cancel := call(ctx)
-	defer cancel()
-	marked, err := r.annotate(marking, s, map[string]*string{keptRefusalToldAnnotation: &told})
-	if err != nil {
-		r.log.Warn("sandbox runtime: could not record on the Sandbox that the kept volume limit's refusal is told, so a later daemon tells it again",
-			"reason", keptVolumeLimitReason, "project", r.dispatchProject, "issue", issue, "sandbox", s.Name, "err", err)
-		return s
-	}
-	return marked
+	go r.recordKeptRefusal(context.WithoutCancel(ctx), issue, refusal, s.Name, s.UID, r.clock.Now())
 }
+
+func keptRefusalEvent(name string, uid types.UID) string { return name + "." + string(uid) }
 
 func (r *Runtime) recordKeptRefusal(ctx context.Context, issue string, refusal keptRefusal, name string, uid types.UID, at time.Time) {
 	when := metav1.NewTime(at)
 	event := &corev1.Event{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: name + "." + strconv.FormatInt(at.UnixNano(), 16), Namespace: r.namespace,
+			Name: keptRefusalEvent(name, uid), Namespace: r.namespace,
 			Labels: map[string]string{labelProject: r.project},
 		},
 		InvolvedObject: corev1.ObjectReference{
@@ -253,18 +283,30 @@ func (r *Runtime) recordKeptRefusal(ctx context.Context, issue string, refusal k
 		FirstTimestamp: when, LastTimestamp: when, Count: 1,
 	}
 	writing, cancel := call(ctx)
-	defer cancel()
-	if _, err := r.kube.CoreV1().Events(r.namespace).Create(writing, event, metav1.CreateOptions{}); err != nil {
+	_, err := r.kube.CoreV1().Events(r.namespace).Create(writing, event, metav1.CreateOptions{})
+	cancel()
+	if err != nil && !apierrors.IsAlreadyExists(err) {
 		r.log.Warn("sandbox runtime: could not record the kept volume limit's Event on the Sandbox",
+			"reason", keptVolumeLimitReason, "project", r.dispatchProject, "issue", issue, "sandbox", name, "err", err)
+		if !refusedForGood(err) {
+			return
+		}
+	}
+	told := at.UTC().Format(time.RFC3339)
+	marking, cancel := call(ctx)
+	defer cancel()
+	if _, err := r.annotate(marking, &sandbox{ObjectMeta: metav1.ObjectMeta{Name: name, UID: uid}}, map[string]*string{keptRefusalToldAnnotation: &told}); err != nil {
+		r.log.Warn("sandbox runtime: could not record on the Sandbox that the kept volume limit's refusal is told, so a later daemon tells it again",
 			"reason", keptVolumeLimitReason, "project", r.dispatchProject, "issue", issue, "sandbox", name, "err", err)
 	}
 }
 
 // KeptVolumes reads the project's issue Sandboxes that own a kept claim from the daemon's
-// Sandbox store; it answers false where no issue pod keeps a volume.
+// Sandbox store; it answers false where the project keeps no issue volume and no issue
+// Sandbox owns a kept claim.
 func (r *Runtime) KeptVolumes() (KeptVolumes, bool) {
 	m := r.sandboxConfig.MicroVM
-	if m == nil || !m.KeepVolume || r.sandboxes == nil {
+	if m == nil || r.sandboxes == nil {
 		return KeptVolumes{}, false
 	}
 	claims := 0
@@ -272,6 +314,9 @@ func (r *Runtime) KeptVolumes() (KeptVolumes, bool) {
 		if u, ok := item.(*unstructured.Unstructured); ok && storedOwnsKeptVolume(u) {
 			claims++
 		}
+	}
+	if !m.KeepVolume && claims == 0 {
+		return KeptVolumes{}, false
 	}
 	return KeptVolumes{Claims: claims, Limit: m.KeepVolumeLimit, Refusals: r.keptRefusals.Load()}, true
 }

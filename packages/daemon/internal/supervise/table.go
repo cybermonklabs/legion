@@ -175,12 +175,13 @@ type PodUpdateOpen struct {
 	Restate    bool
 }
 
-// UpdateTask is the update round's ask to a role. kept says whether the issue's next pod
-// remounts the volume of the pod the round replaces.
-func UpdateTask(round, reasons string, endsAt time.Time, kept bool) string {
+// UpdateTask is the update round's ask to a role. endsWithPod says that the daemon read the
+// issue's disk as one that ends with the pod the round replaces; otherwise the ask says what a
+// replacement keeps only as a condition, as it does where the daemon could not read the disk.
+func UpdateTask(round, reasons string, endsAt time.Time, endsWithPod bool) string {
 	ends := endsAt.UTC().Format(time.RFC3339)
 	disk := "If the replacement uses a new volume, files left only on the old volume do not move. A pod that remounts a kept volume can see files on that volume."
-	if !kept {
+	if endsWithPod {
 		disk = "This issue's disk is not kept: it ends with this pod, and the next pod starts on a new disk without the files left on it."
 	}
 	return "The daemon must replace the pod that runs this issue's roles. " +

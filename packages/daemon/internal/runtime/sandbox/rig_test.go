@@ -1013,6 +1013,7 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 		}
 		g.r = r
 	}
+	g.r.keptSettledAfter = time.Time{}
 	g.awaitWatches(opened)
 	if !g.noController {
 		go g.control(g.trackerChanges())

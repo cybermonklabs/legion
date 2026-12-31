@@ -1208,11 +1208,11 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			release = nil
 		}
 	}
+	defer settle()
 	defer func() {
 		if lost {
 			r.reserveKept(l)
 		}
-		settle()
 	}()
 	overloaded := 0
 	tree := r.labels(l)[labelTree]
@@ -1237,7 +1237,8 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 			if err == nil {
 				lost = false
 				settle()
-				return r.tellKeptRefusal(ctx, l.spec.Issue, created), nil
+				r.tellKeptRefusal(ctx, l.spec.Issue, created)
+				return created, nil
 			}
 			lost = lost || createMayLand(err)
 			if err := r.followCreate(ctx, l, err, &overloaded, deadline); err != nil {
@@ -1265,7 +1266,7 @@ func (r *Runtime) ensureSandbox(ctx context.Context, l launch) (*sandbox, error)
 		if s.Labels[labelProject] != r.project {
 			return nil, fmt.Errorf("sandbox %s exists but is not project %s's (%s=%q)", l.name, r.project, labelProject, s.Labels[labelProject])
 		}
-		s = r.tellKeptRefusal(ctx, l.spec.Issue, s)
+		r.tellKeptRefusal(ctx, l.spec.Issue, s)
 		if err := l.checkIssueVolume(s); err != nil {
 			return nil, err
 		}
@@ -1489,12 +1490,12 @@ func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *san
 	if err != nil {
 		return nil, err
 	}
+	defer release()
 	lost := false
 	defer func() {
 		if lost {
 			r.reserveKept(l)
 		}
-		release()
 	}()
 	r.log.Info("sandbox runtime: replacing the issue's Sandbox, with any volume claim it owns",
 		"issue", l.spec.Issue, "sandbox", l.name, "uid", s.UID, "claim", IssueClaimName(l.spec.Claim), "reason", string(reason))
@@ -1510,7 +1511,8 @@ func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *san
 		created, err := r.createSandbox(ctx, l)
 		if err == nil {
 			lost = false
-			return r.tellKeptRefusal(ctx, l.spec.Issue, created), nil
+			r.tellKeptRefusal(ctx, l.spec.Issue, created)
+			return created, nil
 		}
 		lost = lost || createMayLand(err)
 		if err := r.followCreate(ctx, l, err, &overloaded, deadline); err != nil {
@@ -1524,7 +1526,8 @@ func (r *Runtime) replaceSupersededSandbox(ctx context.Context, l launch, s *san
 		case gone == "":
 			lost = false
 			r.foundCreated(l.name)
-			return r.tellKeptRefusal(ctx, l.spec.Issue, found), nil
+			r.tellKeptRefusal(ctx, l.spec.Issue, found)
+			return found, nil
 		case ok:
 			return nil, dueMark(l, "", fmt.Errorf("sandbox %s, read by its name after its create, is %s", l.name, gone))
 		}

@@ -237,7 +237,7 @@ func keptVolumesLine(kept *api.KeptVolumesView) string {
 	if kept.Limit == nil {
 		return fmt.Sprintf("kept claims %d, no limit", kept.Claims)
 	}
-	return fmt.Sprintf("kept claims %d of limit %d; %d new issue Sandboxes got a pod-owned disk at the limit since the daemon started", kept.Claims, *kept.Limit, kept.Refusals)
+	return fmt.Sprintf("kept claims %d of limit %d; %d kept volumes refused at the limit since the daemon started", kept.Claims, *kept.Limit, kept.Refusals)
 }
 
 func blockedSummary(blocked []api.BlockedIssue) string {
