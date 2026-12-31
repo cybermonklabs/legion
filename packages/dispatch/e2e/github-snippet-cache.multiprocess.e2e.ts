@@ -811,6 +811,7 @@ test("browser gets only remaining lifetime", async ({ page }) => {
       };
       await page.route(sourceRoute, hold);
       await page.clock.fastForward(minutes(3));
+      await new Promise((resolve) => setTimeout(resolve, 1000));
       const card = await redrawComment(page, drawn);
       const drawnWhileHeld = await watchDrawsOf(page, href);
       try {
