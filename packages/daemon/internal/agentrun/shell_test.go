@@ -323,8 +323,8 @@ func TestAMessageThatCarriedACommandGoesInOnceOverARestart(t *testing.T) {
 		pass(time.Minute)
 		writer = r.viewAs(ana, "write")
 		writer.ended(writer.prompt("m-2", "Do it."), `{"stopReason":"_interrupted"}`)
-		if got := r.prompts(); len(got) != 2 || strings.Contains(got[1], "Do it.") {
-			t.Fatalf("the program got %q, want m-2 once and then the interrupted work", got)
+		if got := r.prompts(); len(got) != 2 || strings.Contains(got[1], "Do it.") || strings.Contains(got[1], "!true") {
+			t.Fatalf("the program got %q, want m-2 and the command once, and then the interrupted work", got)
 		}
 		wantReasons(t, r, launcherwire.EndReasonInterrupted, launcherwire.EndReasonCompleted)
 		pass(time.Second)
@@ -342,6 +342,43 @@ func TestAMessageThatCarriedACommandGoesInOnceOverARestart(t *testing.T) {
 			t.Errorf("after a new start the clients have %q, want the person's message", said)
 		}
 	})
+}
+
+func TestAMessageThatCarriedACommandAndIsFoundLateTellsItOnce(t *testing.T) {
+	for name, dies := range map[string]bool{"in the same run": false, "after a restart": true} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := newRig(t)
+				r.agent.Steering, r.agent.Unshown, r.settings.NewTries = true, true, 0
+				r.host.shell = prints("ok\n", nil)
+				var late *agentruntest.Turn
+				r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+					if strings.Contains(turn.Text(), "Do it.") {
+						late = turn
+						return agentruntest.Overloaded()
+					}
+					return turn.Reply("OK")
+				}
+				r.launch()
+				writer := r.viewAs(ana, "write")
+				writer.asksShell("m-1", "true")
+				writer.ended(writer.prompt("m-2", "Do it."), `{"stopReason":"_failed"}`)
+				if dies {
+					r.crash()
+				}
+				late.Show()
+				if dies {
+					r.launch()
+					writer = r.viewAs(ana, "write")
+				}
+				pass(time.Minute)
+				writer.ended(writer.prompt("m-3", "Go on."), `{"stopReason":"end_turn"}`)
+				if got := r.prompts(); len(got) != 2 || !strings.Contains(got[0], "!true") || got[1] != "Go on." {
+					t.Fatalf("the program got %q, want the command with m-2 only", got)
+				}
+			})
+		})
+	}
 }
 
 func TestACommandThatCannotBeSavedDoesNotRun(t *testing.T) {

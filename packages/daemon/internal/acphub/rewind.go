@@ -123,14 +123,21 @@ func (h *Hub) placeOf(line aboutLine) (place spoken, found bool) {
 		after = func(m spoken) bool { return m.id == anchor.Message }
 	}
 	for _, m := range h.messages {
-		if after(m) {
-			if m.delivery == h.asking.message && h.asking.from > 0 {
-				m.line = min(m.line, h.asking.from)
-			}
-			return m, true
+		if !after(m) {
+			continue
+		}
+		if m.delivery == h.asking.message && h.asking.from > 0 {
+			m.line = min(m.line, h.asking.from)
+		}
+		if !found {
+			place, found = m, true
+		}
+		if m.delivery != "" {
+			place.delivery = m.delivery
+			break
 		}
 	}
-	return spoken{}, false
+	return place, found
 }
 
 func (c *client) rewind(ctx context.Context, asked request) (any, *acp.RequestError) {
