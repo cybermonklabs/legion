@@ -1,17 +1,13 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import type { Actor, ArtifactBlock, Ask, AskOption } from "@legion/contracts";
+import type { Actor, Ask, AskOption } from "@legion/contracts";
 import {
   answerAsk,
   createAsk,
   createHandoff,
   createIssue,
-  createIssueArtifact,
   createMessage,
   createProject,
-  getArtifact,
-  getArtifactText,
-  getArtifactVersion,
   getIssue,
   getIssueEvents,
   getMessage,
@@ -28,7 +24,16 @@ import { captureForward, forwardIssues, resultsHold } from "./forward-seed";
 import { captureScored, ownerWalkIssues } from "./owner-walk-seed";
 import { parseInstant } from "./production-dispatch";
 import { WORLD_PROJECT } from "./rig-world";
-import { APPROVE, agentGet, agentPost, handoffsOf, IMPLEMENTER, PERSON } from "./seed-dispatch";
+import {
+  APPROVE,
+  agentDispatch,
+  agentPost,
+  createIssueDocument,
+  handoffsOf,
+  IMPLEMENTER,
+  liveMarkdown,
+  PERSON,
+} from "./seed-dispatch";
 import { separatePodIssues, separatePodRecord } from "./separate-pod-seed";
 import { CREATED, session, sessionId, toolResults } from "./transcript";
 
@@ -38,6 +43,7 @@ const EVENT_PAGE = 200;
 const SpecFixture = z.object({ issue: z.string(), spec_artifact: z.string() });
 type SpecFixture = z.infer<typeof SpecFixture>;
 export const SEED_ASKER = { kind: "session", id: "spec-source-agent" } as const;
+const SEEDER = { kind: "session", id: "e2e-seed" } as const;
 const TesterFixture = z.object({
   issue: z.string(),
   implement: z
@@ -104,10 +110,8 @@ function sourceEntries(file: string): { kind: string; at: bigint; body: string }
 }
 
 async function specBlockAsks(issue: string, spec: string): Promise<Ask[]> {
-  const document = await agentGet<{ blocks: ArtifactBlock[] }>(
-    `/api/v2/artifacts/${encodeURIComponent(spec)}?include=blocks`
-  );
-  const blocks = document.blocks.filter((block) => block.type === "ask");
+  const read = await agentDispatch().artifact(spec, "blocks");
+  const blocks = (read.blocks ?? []).filter((block) => block.type === "ask");
   if (blocks.length === 0) return [];
   const ids = blocks.map((block) => block.id).join(", ");
   return await until(`Dispatch's ask for each ask block of ${issue}'s spec: ${ids}`, async () => {
@@ -328,16 +332,17 @@ export async function captureSpec(file: string, runDir: string): Promise<void> {
   const out = (name: string, text: string) => writeFileSync(path.join(runDir, name), text);
   const json = (name: string, value: unknown) => out(name, `${JSON.stringify(value)}\n`);
 
-  out("spec.md", (await getArtifactText(fixture.spec_artifact, reader)).markdown);
-  const spec = await getArtifact(fixture.spec_artifact, reader);
+  const dispatch = agentDispatch();
+  out("spec.md", await liveMarkdown(fixture.spec_artifact));
+  const versions = await dispatch.artifactVersions(fixture.spec_artifact);
   mkdirSync(path.join(runDir, "spec-versions"), { recursive: true });
-  for (const version of spec.versions ?? []) {
-    const text = await getArtifactVersion(spec.id, version.number, reader);
+  for (const version of versions) {
+    const text = await dispatch.artifactVersion(fixture.spec_artifact, version.number);
     out(path.join("spec-versions", `${version.number}.md`), text.markdown);
   }
   json(
     "spec-versions.json",
-    (spec.versions ?? []).map((version) => ({
+    versions.map((version) => ({
       version: version.number,
       created_at: version.created_at,
       authors: version.authors,
@@ -428,14 +433,13 @@ export async function captureSpec(file: string, runDir: string): Promise<void> {
     (artifact) => artifact.kind === "doc" && artifact.id !== fixture.spec_artifact
   );
   for (const document of documents) {
-    const { markdown } = await getArtifactText(document.id, reader);
     out(
       document.name === "plan.md" ? "plan.md" : path.join("documents", `${document.slug}.md`),
-      markdown
+      await liveMarkdown(document.id)
     );
   }
   console.log(
-    `captured ${fixture.issue}: ${(spec.versions ?? []).length} spec versions, ${asks.length} asks, ${texts.length} texts (${deleted} deleted posts left out), ${documents.length} documents`
+    `captured ${fixture.issue}: ${versions.length} spec versions, ${asks.length} asks, ${texts.length} texts (${deleted} deleted posts left out), ${documents.length} documents`
   );
 }
 
@@ -472,7 +476,7 @@ export async function testerProofIssue(file: string): Promise<void> {
     },
     { as: "agent" }
   );
-  await createIssueArtifact(
+  await createIssueDocument(
     issue.key,
     {
       name: "verification.md",
@@ -484,7 +488,7 @@ export async function testerProofIssue(file: string): Promise<void> {
         ":::",
       ].join("\n"),
     },
-    { as: "agent" }
+    SEEDER
   );
   const fixture: z.infer<typeof TesterFixture> = { issue: issue.key };
   writeFileSync(file, `${JSON.stringify(fixture)}\n`);
@@ -557,7 +561,7 @@ async function askOnMessage(file: string): Promise<void> {
     },
     owner
   );
-  await createIssueArtifact(
+  await createIssueDocument(
     issue.key,
     {
       name: "attachment-dry-run.md",
@@ -570,7 +574,7 @@ async function askOnMessage(file: string): Promise<void> {
         "| Roadmap: search ranking | dispatch-server | changes search |",
       ].join("\n"),
     },
-    owner
+    owner.actor
   );
   const message = await createMessage(
     issue.key,

@@ -88,7 +88,9 @@ function v1Form(route: string): V1Form {
     case "/artifacts/{id}":
       return { routes: contents(own) };
     case "/artifacts/{id}/references":
-      return { routes: [v1At(template, params)] };
+    case "/artifacts/{id}/blocks/{block_id}":
+    case "/block-links":
+      return { routes: [] };
     case "/artifacts/{id}/versions":
       return { routes: [v1At("/artifacts/{id}", params)] };
     case "/artifacts/{id}/versions/{number}":
@@ -100,7 +102,7 @@ function v1Form(route: string): V1Form {
     case "/agents/{session_id}/artifacts":
     case "/projects/{key}/artifacts": {
       const listed = documentsAtV1(template, query);
-      if (listed.suffix !== undefined)
+      if (listed.suffix !== undefined && !query.has("include_deleted"))
         return { routes: contents(`${v1At(template, params)}${listed.suffix}`) };
       const routes = [v1At(template, params, listed.query)];
       return include.has("text") || include.has("blocks")
