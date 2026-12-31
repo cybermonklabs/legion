@@ -487,6 +487,8 @@ func TestAnIssuesLegionLiveViewOfAnIssueTheDaemonDoesNotRecordAnswersNullThenIts
 	}}, "state")
 }
 
+const noLegionRow = "9000000000000"
+
 func TestTheHubTakesAnOlderServersKeysAndPassesOverANumberWithNoRow(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewStillHubRig(t, nil)
@@ -518,15 +520,15 @@ func TestTheHubTakesAnOlderServersKeysAndPassesOverANumberWithNoRow(t *testing.T
 	})
 
 	from = page.Mark(t)
-	const noRow = "9000000000000"
-	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, noRow)
-	apitest.NotifyChannel(t, rig.Database, workflowstore.RunsChannel, noRow)
+	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, noLegionRow)
+	apitest.NotifyChannel(t, rig.Database, workflowstore.RunsChannel, noLegionRow)
 	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, "OTHER")
 	page.unread(t, from, "two numbers with no row, then the key of another project", legion.StateChannel, "OTHER")
 }
 
-// TestALookUpBehindALockEndsAndTheHubRereadsItsLegionPages gives the hub a store with no
-// statement_timeout, so that only the look-up's own limit can end it.
+// TestALookUpBehindALockEndsAndTheHubRereadsItsLegionPages leaves the page only one reason for a
+// reread, the look-up's own limit: the hub's store has no statement_timeout, and the number has no
+// row, so a look-up that outlasts the lock marks nothing.
 func TestALookUpBehindALockEndsAndTheHubRereadsItsLegionPages(t *testing.T) {
 	t.Parallel()
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
@@ -545,8 +547,8 @@ func TestALookUpBehindALockEndsAndTheHubRereadsItsLegionPages(t *testing.T) {
 	phased := read.At.Add(time.Minute)
 	apitest.SeedLegionObservation(t, rig.Database, "LIVE", key, legion.FieldPhase, `"planning"`, phased)
 	release := apitest.HoldLock(t, rig.Database, `lock table legion_reads in access exclusive mode`)
-	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, "1")
-	testwait.Until(t, "the hub to owe the page a reread while the look-up's table is still locked", func() (string, bool) {
+	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, noLegionRow)
+	testwait.Until(t, "the hub to owe the page the reread that a look-up past its limit asks for", func() (string, bool) {
 		owed := rig.OwesView(page.view)
 		return owed, owed != ""
 	})
