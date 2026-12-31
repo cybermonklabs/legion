@@ -28,7 +28,12 @@ func (u uploadAnchors) choose(rows []anchoredMark) (map[pmdoc.MarkRef]uploadPlac
 	chosen := make(map[pmdoc.MarkRef]uploadPlace, len(rows))
 	for index, row := range rows {
 		ref := row.markRef()
-		if _, marked := finder.Marked(ref); !marked || len(chosen[ref].parts) > 0 {
+		attrs, marked := finder.Marked(ref)
+		if !marked || len(chosen[ref].parts) > 0 {
+			continue
+		}
+		if insertsText(attrs) {
+			chosen[ref] = uploadPlace{attrs: attrs, parts: finder.Pieces(ref)}
 			continue
 		}
 		place, found, err := finder.Find(named[index])
@@ -76,8 +81,13 @@ func (u uploadAnchors) decide(rows []anchoredMark, chosen map[pmdoc.MarkRef]uplo
 		if len(places[ref]) > 0 {
 			continue
 		}
-		for index, part := range chosen[ref].parts {
-			for _, quote := range slices.Compact([]string{part.Quote, row.anchor.Quote}) {
+		own := chosen[ref]
+		for index, part := range own.parts {
+			quotes := []string{part.Quote}
+			if !insertsText(own.attrs) {
+				quotes = append(quotes, row.anchor.Quote)
+			}
+			for _, quote := range slices.Compact(quotes) {
 				place, placed, err := u.placeOf(blocks[at[ref]+index], spans, order, part, quote, func(block *pmdoc.Node) (pmdoc.BlockSpan, bool) {
 					if alike == nil {
 						alike = newAlikeBlocks(u)

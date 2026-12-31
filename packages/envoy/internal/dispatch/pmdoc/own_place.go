@@ -75,6 +75,16 @@ func (f *PlaceFinder) Marked(mark MarkRef) (MarkAttrs, bool) {
 	return runs[0].Attrs, true
 }
 
+// Pieces returns, in document order, each stretch of one textblock that carries the mark, with its own words.
+func (f *PlaceFinder) Pieces(mark MarkRef) []PlacePart {
+	parts := markedParts(f.marks[mark])
+	pieces := make([]PlacePart, len(parts))
+	for index, part := range parts {
+		pieces[index] = PlacePart{Range: part.Range, Quote: part.text}
+	}
+	return pieces
+}
+
 // MarkedOutside says whether text outside ranges carries the mark.
 func (f *PlaceFinder) MarkedOutside(mark MarkRef, ranges []Range) bool {
 	return slices.ContainsFunc(f.marks[mark], func(run MarkFound) bool {

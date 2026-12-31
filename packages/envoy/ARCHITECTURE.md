@@ -215,6 +215,7 @@ The four share one module, which pins their dependency versions, and one image; 
   An accept is refused where a picture, a footnote reference or HTML stands between the marked words, or text without the mark, unless all the text from the first marked word to the last is the quote.
   A settlement that writes no version leaves every quote as it is, so words that lost their mark and stand in the text again are still part of it.
   An upload asks once, in the live document, before it looks for the block that stands in, and it marks the whole quote again.
+  For an inserted suggestion it looks for each marked piece by the words of that piece alone, never by the quote, and a piece without a certain place loses its mark: a mark on words typed between the pieces would let a reject remove them.
   A document that is stored with a mark on several places is settled before the first edit that a page sends to its room, and an agent's edit takes such marks off in its own transaction.
   A read, and a page that only opens the document, changes nothing.
 
