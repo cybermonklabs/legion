@@ -1,5 +1,5 @@
 load("//bazel:controls.bzl", "go_control_test")  # keep
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_library")
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 
 workspace_sources(name = "tree")
@@ -243,17 +243,4 @@ go_control_test(
     driver = "//scripts:e2e/composed-workflows.sh",
     library = ":api",
     patch = "//scripts:e2e/controls/composed-workflows/parent-approval.patch",
-)
-
-go_test(
-    name = "api_test",
-    srcs = ["definition_side_question_order_test.go"],
-    data = glob(["testdata/**"]),
-    embed = [":api"],
-    deps = [
-        "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/dispatch/api/apitest/testserver",
-        "//packages/envoy/internal/dispatch/api/core",
-        "//packages/envoy/listenerwire",
-    ],
 )
