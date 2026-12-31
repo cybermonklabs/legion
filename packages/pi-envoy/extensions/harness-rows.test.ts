@@ -16,6 +16,7 @@ import {
 } from "@legion/envoy-client/test/listener-model";
 import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
+import { RecordLoopSlice } from "../src/host-records";
 import type { EnvoyModule } from "../test/envoy-module";
 import { useExtensionHarness } from "../test/extension-harness";
 import {
@@ -1271,6 +1272,93 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
     }
   });
 
+  test("a removal that the listener confirmed leaves no debt, though a newer follow waited then and was unfollowed before its turn", async () => {
+    const sessionID = "ses_rows_paid_debt";
+    const issue = "notifications.dispatch.issue.INFRA.INFRA-79";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 151 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    try {
+      await acted(scheduler, host, "follow", () =>
+        host.tool("envoy_subscribe", { topics: [issue] })
+      );
+      const held = listener.holdNext(
+        ({ op, topics }) => op === "subscribe" && topics.includes(issue),
+        "before-apply"
+      );
+      const { pending: repeated } = await subscribe(scheduler, host, "repeated", [issue]);
+      await held.reached;
+      await scheduler.inject("p1:removal", () =>
+        dispatchRemoval(host, "rows-paid-debt", 1, host.process.now(), [issue])
+      );
+      await takeFrame(scheduler, host);
+      const { pending: newer } = await subscribe(scheduler, host, "newer", [issue]);
+      const { pending: removing } = await act(scheduler, host, "unfollow", () =>
+        host.tool("envoy_unsubscribe", { topics: [issue] })
+      );
+      held.release();
+      const [, late] = await scheduler.settled(
+        "p1's calls",
+        Promise.all([repeated, newer, removing])
+      );
+      await scheduler.settle();
+
+      expect({
+        added: late.details.added,
+        confirmed: listener.log().filter(removes(issue)).length,
+        owed: savedIn(entries).state?.unfollowed,
+        registered: registered(listener, sessionID, issue),
+      }).toEqual({ added: [], confirmed: 1, owed: undefined, registered: false });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
+  test("an unfollow of everything also ends a follow that still waits behind another one", async () => {
+    const sessionID = "ses_rows_all_waiting";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 141 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [];
+    const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+      sessionID,
+      entries,
+    });
+    const held = listener.holdNext(
+      ({ op, topics }) => op === "subscribe" && topics.includes(FIRST),
+      "before-apply"
+    );
+    try {
+      const { pending: first } = await subscribe(scheduler, host, "first", [FIRST]);
+      await held.reached;
+      const { pending: second } = await subscribe(scheduler, host, "second", [FIRST, TOPIC]);
+      const { pending: removing } = await act(scheduler, host, "unfollow-all", () =>
+        host.tool("envoy_unsubscribe", {})
+      );
+      held.release();
+      const [, late, removal] = await scheduler.settled(
+        "p1's calls",
+        Promise.all([first, second, removing])
+      );
+
+      expect({ added: late.details.added, removed: removal.details.removed }).toEqual({
+        added: [],
+        removed: [FIRST],
+      });
+      expect(await seenOf(processes, listener, host, entries, [FIRST, TOPIC])).toEqual({
+        [FIRST]: GONE,
+        [TOPIC]: GONE,
+      });
+    } finally {
+      await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
   test("an unfollow of the wide form while the session opens leaves a topic that was saved by its own name, here and after a restart", async () => {
     const sessionID = "ses_rows_named_opening";
     const listener = createListenerModel();
@@ -1486,6 +1574,48 @@ describe("a follow that waits for its turn, and a topic that the agent asked for
       });
     } finally {
       await scheduler.settled("p1's shutdown", host.shutdown());
+    }
+  });
+
+  test("a follow asked for while the session's records are still read counts from its call, so a person's later removal ends it", async () => {
+    const sessionID = "ses_rows_asked_while_read";
+    const topic = "notifications.dispatch.issue.INFRA-78";
+    const listener = createListenerModel();
+    const processes = useSimProcesses(listener, entry, { seed: 131 });
+    const { scheduler } = processes;
+    const entries: unknown[] = [savedFollowing(sessionID, [FIRST]), savedFollowing(sessionID, [])];
+    const read = Promise.withResolvers<void>();
+    const slice = RecordLoopSlice.prototype;
+    Object.defineProperty(slice, "spent", { configurable: true, get: () => true });
+    const next = spyOn(slice, "next").mockImplementation(() => read.promise);
+    try {
+      const { host } = await booted(processes, processes.start("p1", { offset: 1_000 }), {
+        sessionID,
+        entries,
+      });
+      try {
+        const { pending } = await subscribe(scheduler, host, "early", [topic]);
+        await scheduler.advance(5_000);
+        const removedAt = host.process.now();
+        await scheduler.advance(5_000);
+        expect(registered(listener, sessionID, topic), "setup: the follow still waits").toBeFalse();
+        read.resolve();
+        await onItsClock(scheduler, host, "early-follow", pending);
+        expect(registered(listener, sessionID, topic), "setup: the follow is made").toBeTrue();
+        await scheduler.inject("p1:removal", () =>
+          dispatchRemoval(host, "rows-while-read", 9, removedAt, [topic])
+        );
+        await takeFrame(scheduler, host);
+
+        expect(await seenOf(processes, listener, host, entries, [topic])).toEqual({
+          [topic]: GONE,
+        });
+      } finally {
+        await scheduler.settled("p1's shutdown", host.shutdown());
+      }
+    } finally {
+      read.resolve();
+      next.mockRestore();
     }
   });
 });

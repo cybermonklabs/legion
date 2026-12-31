@@ -568,6 +568,38 @@ describe("a topic that the agent asked for by its own name", () => {
   );
 
   test(
+    "goes with everything that its task subagent leaves while its follow is open",
+    inRow(async () => {
+      const sessionDirectory = workDirectory();
+      await Bun.write(join(sessionDirectory, `${RECORDED_SESSION}.jsonl`), "");
+      const registering = Promise.withResolvers<undefined>();
+      let reached = 0;
+      let isHeld = false;
+      const host = await bootRecordedHost("all-open-child", new ConfirmedJournal(), {
+        sessionDirectory,
+        meets: (path) => {
+          if (!isHeld || path !== "/v1/interests/subscribe") return undefined;
+          reached += 1;
+          return registering.promise;
+        },
+      });
+      const child = await bootSubagent("all-open-child", sessionDirectory);
+      isHeld = true;
+      const following = child.use("envoy_subscribe", { topics: [TOPIC] });
+      await until(
+        "the registration to be on its way",
+        rowProbe(() => reached > 0)
+      );
+      const waiting = child.use("envoy_subscribe", { topics: [TOPIC, WIDE] });
+      const removing = child.use("envoy_unsubscribe", {});
+      await settle();
+      registering.resolve(undefined);
+      await Promise.all([following, waiting, removing]);
+      expect([TOPIC, WIDE].map(host.listed)).toEqual([false, false]);
+    })
+  );
+
+  test(
     "stays in a fork too when its wide form is removed there",
     inRow(async () => {
       const parent = await bootRecordedHost("asked-parent", new ConfirmedJournal());
