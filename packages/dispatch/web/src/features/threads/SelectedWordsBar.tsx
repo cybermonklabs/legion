@@ -115,7 +115,7 @@ export function SelectedWordsBar(): ReactNode {
       (pointerType === null && window.matchMedia?.("(pointer: coarse)").matches === true);
     const read = () => {
       timer = undefined;
-      const selection = steppedAside() || pointerDown ? null : quotableSelection();
+      const selection = pointerDown || steppedAside() ? null : quotableSelection();
       setShown(selection === null ? null : { selection, touch: touch() });
     };
     const schedule = () => {
