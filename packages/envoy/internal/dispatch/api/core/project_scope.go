@@ -44,6 +44,9 @@ func TiedTo(project string) ProjectTie { return ProjectTie{project: project} }
 // Tied reports whether the credential is bound at all.
 func (tie ProjectTie) Tied() bool { return tie.gone || tie.project != "" }
 
+// Lost reports whether the credential is bound to a project that it lost.
+func (tie ProjectTie) Lost() bool { return tie.gone }
+
 // Is reports whether the credential is bound to exactly this project. One that is bound to none
 // meets the empty project of a record that names none, and one that lost its project meets no
 // record at all.
@@ -72,10 +75,16 @@ func (tie ProjectTie) Credential(restricted bool) access.Credential {
 	return access.Credential{Listed: []string{tie.project}, Restricted: restricted}
 }
 
-// TieOf is the project that an admitted caller's credential is bound to. Of the tokens that lost
-// their projects a named one and a results one are, since no other was bound to its list.
+// boundToItsList reports whether a broker token of this kind is bound to the one project that it
+// lists. A delegated token is: the project scope of its caller is named (oauthwire.BaseProjectScope).
+func boundToItsList(projectScope string, resultsOnly bool) bool {
+	return projectScope == ciphertoken.ProjectScopeNamed || resultsOnly
+}
+
+// TieOf is the project that an admitted caller's credential is bound to. A token that lost its
+// project stays bound if its kind was.
 func TieOf(actor model.Actor) ProjectTie {
-	if token := actor.Credential; token != nil && token.LostProjects && (token.ProjectScope == ciphertoken.ProjectScopeNamed || token.ResultsOnly) {
+	if token := actor.Credential; token != nil && token.LostProjects && boundToItsList(token.ProjectScope, token.ResultsOnly) {
 		return ProjectTie{gone: true}
 	}
 	return TiedTo(Deref(actor.Project))
