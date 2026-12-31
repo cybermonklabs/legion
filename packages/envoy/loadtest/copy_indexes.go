@@ -102,7 +102,7 @@ func (mp *copyMultiplier) indexesLeft(ctx context.Context, sets ...copyIndexSet)
 		if !dropped {
 			continue
 		}
-		rows, err := mp.db.Pool.Query(ctx, `select k.name, k.definition, coalesce((to_jsonb(k) -> 'bytes')::bigint, 0) from `+set.kept+` k
+		rows, err := mp.db.Pool.Query(ctx, `select k.name, k.definition, 0::bigint from `+set.kept+` k
 			where not exists (select 1 from public.loadtest_copy_progress p
 				where p.copy_id = $1 and p.step = $2 || k.name and p.table_name = '' and p.replica = 0)
 			order by (to_jsonb(k) -> 'bytes')::bigint desc nulls last, k.name`, mp.progress.copyID, copyStepBuildIndex+" ")
@@ -262,9 +262,6 @@ func copyIndexEndCheck(builds []copyIndexBuild, took []time.Duration, now, endBy
 	var bytes int64
 	for _, build := range left {
 		forecast := longest
-		if pace > 0 && build.bytes > 0 {
-			forecast = time.Duration(min(float64(longest), pace*float64(build.bytes)))
-		}
 		need += forecast
 		bytes += build.bytes
 	}
