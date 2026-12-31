@@ -437,6 +437,7 @@ func TestStagingHalfWaitsForAMemberWhoseChecksTheWindowHasNotRead(t *testing.T) 
 			if !recordBuiltGroup(t, r, in) {
 				t.Fatal("the group [1] was not recorded")
 			}
+			in.Evaluation.Judgement, in.Evaluation.PassAt = r.readiness.Evaluation.Judgement, r.readiness.Evaluation.PassAt
 			r.readiness = in
 			r.g.jobs[100] = greenStagingJobs()
 			for range 3 {
@@ -463,6 +464,7 @@ func TestStagingHalfWaitsForAMemberWhoseChecksTheWindowHasNotRead(t *testing.T) 
 			if !recordBuiltGroup(t, r, in) {
 				t.Fatal("the group [1 5] was not recorded")
 			}
+			in.Evaluation.Judgement, in.Evaluation.PassAt = r.readiness.Evaluation.Judgement, r.readiness.Evaluation.PassAt
 			r.readiness = in
 			for range 6 {
 				r.step(t)
@@ -591,14 +593,13 @@ func requireNoFailureNorCooldown(t *testing.T, r *stagingRig, ended mergebot.Sta
 	if err != nil || slices.Contains(excluded[number], member.Head) {
 		t.Fatalf("#%d's record excludes its head %s from later groups (%v, %v); want no failure on its record", number, member.Head, excluded, err)
 	}
-	for _, members := range [][]mergebot.Member{ended.Members, {member}} {
-		whole, err := r.s.StagingCooldown(t.Context(), stagingRepo, members)
-		if err != nil || whole.Active {
-			t.Fatalf("staging %s's members %v have a cooldown %+v (%v); want none", ended.ID, stagingNumbers(members), whole, err)
-		}
-		unit, err := r.s.StagingUnitCooldown(t.Context(), stagingRepo, members)
-		if err != nil || unit.Active {
-			t.Fatalf("staging %s's members %v have a unit cooldown %+v (%v); want none", ended.ID, stagingNumbers(members), unit, err)
+	cooldowns, err := r.s.StagingMemberCooldowns(t.Context(), stagingRepo, ended.Members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for n, cooldown := range cooldowns {
+		if cooldown.Active {
+			t.Fatalf("staging %s's member #%d has a cooldown %+v; want none for any member", ended.ID, n, cooldown)
 		}
 	}
 }
