@@ -262,13 +262,14 @@ func TestTmuxRuntimeNeverReadsSpecPlugins(t *testing.T) {
 func TestPaneVariablesLeavesTheStateDirectoryUntouched(t *testing.T) {
 	t.Parallel()
 	stateDir := t.TempDir()
-	spec := testSpec()
-	variables, err := PaneVariables(spec, PaneInputs{StateDir: stateDir}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, set := pairValue(variables, "PI_CONFIG_FILES"); !set || got != ":" {
-		t.Errorf("PaneVariables gives PI_CONFIG_FILES=%q (set %t), want a list that names no file", got, set)
+	for _, spec := range []runtime.SpawnSpec{testSpec(), controllerSpec(t, "omp")} {
+		variables, err := PaneVariables(spec, PaneInputs{StateDir: stateDir}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, set := pairValue(variables, "PI_CONFIG_FILES"); !set || got != ":" {
+			t.Errorf("PaneVariables gives the %s PI_CONFIG_FILES=%q (set %t), want a list that names no file", spec.Role, got, set)
+		}
 	}
 	entries, err := os.ReadDir(stateDir)
 	if err != nil {

@@ -73,6 +73,7 @@ import {
   hasTrialJournalEntry,
   type LaunchTrialPrompt,
   latestVendorBaseRecord,
+  ranOnVendorBase,
   readLaunchTrialPrompt,
   systemPromptArmsVariable,
   type TrialPromptLineage,
@@ -735,9 +736,7 @@ export default function legionExtension(pi: PiApi): void {
     assigneeOf: async (issueKey) => {
       try {
         const client = await sessionDispatchClient();
-        if (!client) {
-          return (await hostLineage()?.assigneeOf(issueKey)) ?? undefined;
-        }
+        if (!client) throw new Error("the session has no Dispatch settings");
         const details = await client.getIssue(issueKey);
         const read = details ? Reflect.get(details, "assignee") : undefined;
         return typeof read === "string" ? read : undefined;
@@ -790,15 +789,22 @@ export default function legionExtension(pi: PiApi): void {
     pi.appendEntry("experiments", record);
   };
   pi.on("before_agent_start", async (event, context) => {
-    if (!vendorBaseTrial.enabled || !event.systemPrompt) return undefined;
+    const base = event.systemPrompt;
+    if (!base) return undefined;
+    const withoutTrial = () =>
+      ranOnVendorBase(context.sessionManager.getBranch?.() ?? [])
+        ? { systemPrompt: base, replaceSystemPromptPrefix: true }
+        : undefined;
+    if (!vendorBaseTrial.enabled) return withoutTrial();
     const sessionID = context.sessionManager.getSessionId();
-    const { blocks, exposure } = await vendorBaseTrial.blocks({
+    const { blocks, exposure, undecided } = await vendorBaseTrial.blocks({
       ...(await vendorBaseInput(context)),
-      blocks: event.systemPrompt,
+      blocks: base,
     });
     if (context.sessionManager.getSessionId() !== sessionID) return undefined;
     journalVendorBase(context, exposure);
-    return blocks ? { systemPrompt: blocks, replaceSystemPromptPrefix: true } : undefined;
+    if (blocks) return { systemPrompt: blocks, replaceSystemPromptPrefix: true };
+    return undecided ? undefined : withoutTrial();
   });
 
   const memoryArm = hasMemoryArm(process.env.OTEL_RESOURCE_ATTRIBUTES);

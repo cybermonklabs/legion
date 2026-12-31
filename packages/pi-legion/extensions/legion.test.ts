@@ -9194,6 +9194,61 @@ describe("the vendor base trial", () => {
     expect(await start(restarted.handlers)).toEqual(own);
   });
 
+  test("after a restart, a session that ran on the vendor base gets the host's prompt only once its assignee is read", async () => {
+    process.env.LEGION_VENDOR_BASE_TRIAL = path.join(await trialDir(), "trial.json");
+    const roster = testAgentRoster();
+    const registry = { list: () => roster };
+    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
+      registry
+    );
+    onTestFinished(() => {
+      trialLineageFor(registry).forget("ses_vendor_outage");
+      globalRegistry.mockRestore();
+    });
+    const worker = await claimPane({
+      role: "implementer",
+      issue: "REPO-45",
+      sessionId: "ses_vendor_outage",
+    });
+    process.env.DISPATCH_URL = "http://dispatch.trial.test";
+    process.env.DISPATCH_TOKEN = fixtureSecret("dsp");
+    let answer = () => new Response(null, { status: 503 });
+    const paneFetch = globalThis.fetch;
+    globalThis.fetch = (async (input, init) =>
+      new URL(input.toString()).host === "dispatch.trial.test"
+        ? answer()
+        : paneFetch(input, init)) as typeof fetch;
+    await worker.start();
+    const live = {
+      experiment: "vendor-base-hook-4",
+      arm: "vendor",
+      issueKey: "REPO-45",
+      status: "applied",
+      surface: "system_prompt",
+      transform: "vendor-base",
+    };
+    const applied = { type: "custom", customType: "experiments", data: { v: 1, live } };
+    const context: SessionContext = {
+      ...worker.context,
+      sessionManager: {
+        ...worker.context.sessionManager,
+        getBranch: () => [applied, ...worker.entries],
+      },
+    };
+    const systemPrompt = ["base", "context"];
+    const start = () =>
+      hook(worker.handlers, "before_agent_start")({ prompt: "Work.", systemPrompt }, context);
+    const settings = { url: process.env.DISPATCH_URL, token: process.env.DISPATCH_TOKEN };
+    expect(await start()).toBeUndefined();
+    delete process.env.DISPATCH_URL;
+    delete process.env.DISPATCH_TOKEN;
+    expect(await start()).toBeUndefined();
+    process.env.DISPATCH_URL = settings.url;
+    process.env.DISPATCH_TOKEN = settings.token;
+    answer = () => Response.json({ key: "REPO-45", assignee: "other@example.com" });
+    expect(await start()).toEqual({ systemPrompt, replaceSystemPromptPrefix: true });
+  });
+
   test.each(["control", "excluded", "inactive", "not_applicable", "failed"])(
     "a session whose only vendor base record is %s keeps the host's prompt as it is",
     async (status) => {
