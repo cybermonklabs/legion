@@ -4581,7 +4581,7 @@ The listener declares at its start, at 0, the five series that can occur (`wakes
 `listener_ready` names no project: it goes on `notifications.legion.wake` alone, at the listener's start and every 5 minutes, and is counted under no cause.
 While the last one waits to be stored, the listener makes no new one.
 
-The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject and the interval (`followedWakeID`).
+The route's role wake and each `listener_ready` take a key of their own (`freshWakeID`), the sweep's role wake the role and its five-minute interval (`sweptRoleWakeID`), and the followed-topic wake the session, the subject, the interval and the `last_seen` of the session's known-session record, where there is one (`followedWakeID`).
 An agent wake's key is `legion.wake.agent.<session>.<base>`, where `base` is `bus.MsgIDKey` of the message to the session (`agentWakeID`).
 The send route, a repeat of its send and Dispatch's queued copy use that same rule.
 So the send route and the durable of every listener that decides one message store one agent wake of it on each subject, without a caller's key occupying the wake of Dispatch's message, and a host listener stores its wake on the shared subject alone.
@@ -4609,7 +4609,10 @@ An unknown private list or unreadable stopped-session scope postpones an undecid
 The listener beside Dispatch raises no followed-topic wake; shared listeners see the stopped rows and judge them with their private lists.
 
 Each publish waits up to 2 s for JetStream to store its copy.
-JetStream stores at most one report per session and subject on each wake subject in each five-minute interval, even when several listeners publish it.
+JetStream stores at most one report per session, subject and stop of the session on each wake subject in each five-minute interval, even when several listeners publish it.
+A stop moves `last_seen` on the session's known-session record, and the report's key holds it, so a session that was woken, ran and stopped again is woken by the next message in the same interval.
+A listener that holds no such record, or an older copy of it, makes another key, so it can store one more report.
+One more can also follow where the record's `last_seen` moves after the session is already gone: a message that lands before the stop has written it, a role claim whose write comes after the stop, or a session that ended without a stop, whose last heartbeat the reaper writes up to a minute later.
 Each listener remembers the keys that JetStream confirms for that interval, so a burst on one subject needs no repeat publish.
 The listener logs `legion wake report published` for a new report and `legion wake report was already stored` for a duplicate.
 If any report is not stored on every wake subject it needs, the listener requests redelivery of the original message.
