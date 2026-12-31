@@ -8,7 +8,6 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 )
 
-// servedSettings are the settings of a stream that nats.go's legacy nats.StreamConfig drops.
 type servedSettings struct {
 	allowBatched bool
 }
@@ -18,27 +17,14 @@ type servedStream struct {
 	settings servedSettings
 }
 
-// servedSettingsWriter reads a stream with the settings the legacy configuration drops, and sends
-// an update that carries them back. Each wrapper of the client's JetStream context must forward
-// it, or the stream loses allow_batched at its next update.
 type servedSettingsWriter interface {
 	streamInfoServed(stream string, opts ...nats.JSOpt) (servedStream, error)
 	updateStreamServed(cfg *nats.StreamConfig, settings servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error)
 }
 
-func readServedStream(js nats.JetStreamContext, stream string, opts ...nats.JSOpt) (servedStream, error) {
-	if writer, ok := js.(servedSettingsWriter); ok {
-		return writer.streamInfoServed(stream, opts...)
-	}
-	info, err := js.StreamInfo(stream, opts...)
-	return servedStream{info: info}, err
-}
-
-func updateServedStream(js nats.JetStreamContext, cfg *nats.StreamConfig, settings servedSettings, opts ...nats.JSOpt) (*nats.StreamInfo, error) {
-	if writer, ok := js.(servedSettingsWriter); ok {
-		return writer.updateStreamServed(cfg, settings, opts...)
-	}
-	return js.UpdateStream(cfg, opts...)
+type servedJetStream interface {
+	nats.JetStreamContext
+	servedSettingsWriter
 }
 
 func (j namedRequests) servedContext(opts []nats.JSOpt) (context.Context, context.CancelFunc) {
@@ -71,8 +57,6 @@ func updateStreamAllowingBatches(ctx context.Context, conn *nats.Conn, cfg *nats
 	return served.info, err
 }
 
-// requestServed decodes the answer as the legacy call does, dropping unknown configuration keys
-// and translating the server's refusal through legacyAnswer.
 func requestServed(ctx context.Context, conn *nats.Conn, send func(context.Context, jetstream.JetStream) (jetstream.Stream, error)) (servedStream, error) {
 	js, err := jetstream.New(conn)
 	if err != nil {
