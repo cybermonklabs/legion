@@ -25,7 +25,7 @@ import type {
 import type { MessageEnd } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { UserTurnRouter } from "../src/user-turn-router"
-import { openDelivery, settled } from "./channel-session-harness"
+import { openDelivery, settled, storeCalls } from "./channel-session-harness"
 import { storedRow } from "./claude-stored-rows"
 import { personPostFrame } from "./dispatch-frames"
 
@@ -1267,6 +1267,60 @@ test("a row that is away is looked for less and less often, and another message'
     const backAt = Date.now()
     await turnsUntil("both answers", () => answers.length === 2, step)
     expect(answers).toEqual([effect, effect])
+    expect(Date.now() - backAt).toBeLessThanOrEqual(30_000)
+  } finally {
+    jest.useRealTimers()
+  }
+})
+
+test("a repeat whose row is away is confirmed less and less often, and is not shown again once the row is back", async () => {
+  const f = await fixture()
+  const again = frame("again")
+  const identity = frameIdentity(sessionId, renderInbound(again.raw, sessionId, subject))
+  await f.row("row", await f.runtime.card(identity, "envoy:\n  id: again\n  from: agent"))
+  const store = storeCalls()
+  const records = store.of(f.records)
+  let tries = 0
+  let isAway = true
+  const runtime = createClaudeRecordRuntime({
+    binding,
+    records: {
+      ...records,
+      async confirmRow(address, row) {
+        if (!isAway) return await records.confirmRow(address, row)
+        tries += 1
+        return { kind: "absent" }
+      },
+    },
+  })
+  runtimes.add(runtime)
+  const shown: string[] = []
+  const delivery = deliveryOn(runtime, {
+    async notification({ content }) {
+      shown.push(content)
+    },
+  })
+  let answer: unknown
+  const deliver = async (): Promise<void> => {
+    answer = await delivery.enqueue(again, openDelivery).catch((error: unknown) => error)
+  }
+  const step = {
+    each: () => {
+      if (store.areOver()) jest.advanceTimersByTime(250)
+    },
+  }
+  jest.useFakeTimers()
+  try {
+    const from = Date.now()
+    void deliver()
+    await turnsUntil("the first confirmation", () => tries === 1)
+    await turnsUntil("five minutes", () => Date.now() - from >= 300_000, step)
+    expect(tries).toBe(16)
+
+    isAway = false
+    const backAt = Date.now()
+    await turnsUntil("the answer", () => answer !== undefined, step)
+    expect({ answer, shown }).toEqual({ answer: true, shown: [] })
     expect(Date.now() - backAt).toBeLessThanOrEqual(30_000)
   } finally {
     jest.useRealTimers()

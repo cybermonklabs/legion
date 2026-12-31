@@ -67,6 +67,7 @@ test("a shown card whose rollout cannot be opened is answered once it can, and o
   const meanwhile = run.send(cards.meanwhile)
   await run.until("the second card to arrive", () => meanwhile.answers().includes("received"))
   expect(shown.answers()).not.toContain("done")
+  expect(run.queuedRuns()).toBe(1)
 
   chmodSync(journal.path, 0o600)
   await run.until("the shown card's answer", () => shown.answers().includes("done"))
