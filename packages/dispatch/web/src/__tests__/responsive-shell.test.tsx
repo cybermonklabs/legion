@@ -1034,3 +1034,32 @@ for (const { at, keys, page, stays } of GO_TO) {
     }
   });
 }
+
+async function pageUnderTheOpenPanel(width: number): Promise<HTMLElement> {
+  renderShellAt(width);
+  const main = await screen.findByTestId("main-content");
+  expect(main).not.toHaveAttribute("inert");
+  act(() => newConversation());
+  await screen.findByTestId("going-side-panel");
+  await act(() => nextFrame());
+  return main;
+}
+
+test("beside a docked panel the page stays in reach of the keyboard", async () => {
+  try {
+    expect(await pageUnderTheOpenPanel(1440)).not.toHaveAttribute("inert");
+  } finally {
+    act(() => resetPanel());
+  }
+});
+
+test("on a screen the panel covers, the page under it is out of reach of the keyboard until the panel closes", async () => {
+  try {
+    const main = await pageUnderTheOpenPanel(1024);
+    expect(main).toHaveAttribute("inert");
+    act(() => closePanel());
+    await waitFor(() => expect(main).not.toHaveAttribute("inert"));
+  } finally {
+    act(() => resetPanel());
+  }
+});
