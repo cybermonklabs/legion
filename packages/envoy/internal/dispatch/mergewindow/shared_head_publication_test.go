@@ -317,8 +317,15 @@ type stOutcome struct {
 func stCheck(c stCase) stOutcome {
 	s, a, realized := stBuild(c)
 	published := mergewindow.Evaluate(s, a)
+	if recordEvaluations {
+		recordEvaluation("st-answers", c.key(), a)
+		recordEvaluation("st-published", c.key(), published)
+	}
 	s, a, _ = stBuild(c)
 	judged := mergewindow.EvaluateJudged(s, a)
+	if recordEvaluations {
+		recordEvaluation("st-judged", c.key(), judged)
+	}
 	o := stOutcome{key: c.key(), realized: realized, v1: "absent", v4: "absent"}
 	if !reflect.DeepEqual(published.Admissions, judged.Admissions) {
 		o.admissions = fmt.Sprintf("published %s, judged %s", stAdmissions(published.Admissions), stAdmissions(judged.Admissions))
