@@ -54,22 +54,20 @@ type startupState struct {
 	stopSignals context.CancelFunc
 	lines       eventline.StopWindow
 	grace       time.Duration
-	marks       []eventline.Option
 	holds       testHolds
 	ctx         context.Context
 	cancel      context.CancelFunc
 	cancelWork  context.CancelCauseFunc
 
-	listener     net.Listener
-	server       *http.Server
-	serveErr     <-chan error
-	gate         *readinessGate
-	observer     *accesslog.Observer
-	accessLines  *accesslog.Lines
-	log          *switchedLines
-	diagnostics  *accesslog.Lines
-	stopReport   *accesslog.Lines
-	registration *processes.Registration
+	listener    net.Listener
+	server      *http.Server
+	serveErr    <-chan error
+	gate        *readinessGate
+	observer    *accesslog.Observer
+	accessLines *accesslog.Lines
+	log         *switchedLines
+	diagnostics *accesslog.Lines
+	stopReport  *accesslog.Lines
 
 	runner          jobRunner
 	leaseCallers    *store.LeaseCallers
@@ -144,9 +142,9 @@ type startupState struct {
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
 
-	waitIntakes      func()
+	intakeStops      []stopStep
 	waitFill         func()
-	waitCounts       func()
+	countStops       []stopStep
 	waitPush         func()
 	waitKeepWarm     func()
 	waitCancel       func()
@@ -158,6 +156,7 @@ type startupState struct {
 	routesHandler    http.Handler
 	serving          chan struct{}
 	exitDeadline     time.Time
+	stopping         stopProgress
 }
 
 type startupWakes struct {

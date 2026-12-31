@@ -139,7 +139,8 @@ A candidate needs GitHub's review decision, effective required checks, and confl
 its current head and target base. A queue entry alone does not satisfy this test. For a stacked
 layer, Dispatch reads the trunk's rules and checks the layer against its immediate base.
 In Legion, `ci` tests the pull-request head merged into its base branch: the small tests that the comparison base's selector
-picks for the changed packages, and with the build service the docs site's typecheck and build.
+picks for the changed packages, and the checks that Legion's `CONTRIBUTING.md` says it adds to
+every pull request.
 GitHub reports it on the head; it does not test the combined group.
 
 The bot takes only a pull request whose head branch is in the repository. A pull request from a
