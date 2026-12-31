@@ -1,0 +1,2 @@
+GET /api/v1/going/capability
+GET /api/v1/going/catalogue

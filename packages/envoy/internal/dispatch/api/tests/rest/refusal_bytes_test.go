@@ -57,7 +57,7 @@ type apiRefusalRows map[string]apiRefusalBytes
 func captureAPIRefusal(response *httptest.ResponseRecorder) apiRefusalBytes {
 	header := response.Result().Header
 	kept := make(http.Header)
-	for _, key := range []string{"Retry-After", "Allow", "Deprecation", "Link", "Sunset", "Idempotency-Replayed"} {
+	for _, key := range []string{"Retry-After", "Allow", "Deprecation", "Link", "Idempotency-Replayed"} {
 		if values, ok := header[http.CanonicalHeaderKey(key)]; ok {
 			kept[key] = values
 		}

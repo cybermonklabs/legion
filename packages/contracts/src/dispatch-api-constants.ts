@@ -1058,8 +1058,8 @@ export function serviceSubjectLabel(subject: string): string {
   return subject;
 }
 
-/** How the message of a Dispatch process's `404 NOT_FOUND` starts when the process has no route for
- *  the request ("no route for GET /api/v1/…"). While a release rolls out, two builds of Dispatch
+/** How the message of a Dispatch process's `404` starts when the process has no route for the
+ *  request ("no route for GET /api/v2/…"). While a release rolls out, two builds of Dispatch
  *  answer, and the older one answers this way for a route only the newer one serves. No handler
  *  ran, so a client may send the request again whatever its method. */
 export const NO_ROUTE_MESSAGE_PREFIX = "no route for ";

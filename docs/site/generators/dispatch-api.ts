@@ -346,7 +346,7 @@ function renderV1(routes: Route[], declarations: readonly RouteDeclaration[]): s
   return [
     `\`/api/v1\` is deprecated. [HTTP API](/legion/dispatch/reference/api/) lists the \`/api/v2\` routes that replace it, which Dispatch serves from ${V2_FIRST_RELEASE}. From that release on, an \`/api/v1\` answer carries a \`Deprecation\` header (RFC 9745) and a \`Link\` header with \`rel="successor-version"\` that names the \`/api/v2\` route answering for it, or \`GET /api/v2\` for a post-freeze \`/api/v1\` route awaiting its \`/api/v2\` route.`,
     "",
-    "A deployment ends `/api/v1` at an instant it sets: `DISPATCH_API_V1_END` on the server, which the `gcp:Dispatch` component's `apiV1End` input sets. While that instant is ahead, an `/api/v1` answer carries a `Sunset` header (RFC 8594) naming it. Once it has passed, a path under `/api/v1` answers `410 API_V1_ENDED` and points to `GET /api/v2`. With the setting unset, `/api/v1` has no end.",
+    "Its routes go one by one. A request under `/api/v1` that no route serves answers `410 API_V1_ENDED`: its `error` names the request, points to `GET /api/v2` and says how to update the `dispatch` command.",
     "",
     `Dispatch serves ${routes.length} routes under \`/api/v1\`. A running server lists the same table at \`GET /api/v1\`, which needs no credential.`,
     "",

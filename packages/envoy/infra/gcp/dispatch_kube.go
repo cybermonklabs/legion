@@ -935,9 +935,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		}
 		return slices.Insert(slices.Clone(base), eventStoreAt, eventStoreEnv...)
 	}
-	if s.apiV1End != "" {
-		appEnv = append(appEnv, valueEnv("DISPATCH_API_V1_END", s.apiV1End))
-	}
 	const dispatchCommand = "/usr/local/bin/envoy-dispatch"
 	appContainer := func(cpu, memory string, env corev1.EnvVarArray) corev1.ContainerArgs {
 		return corev1.ContainerArgs{
