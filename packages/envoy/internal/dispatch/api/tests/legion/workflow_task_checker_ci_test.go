@@ -177,19 +177,35 @@ func TestACIFailureAtAContainingTestersHeadStartsNoFixAndItsReportReturnsP(t *te
 	d.requireNamedReturn(t, "contained")
 }
 
-// Unmerged work that reaches the merging tester only through an unmerged joiner has no
-// implementer of its own either: a required job that fails at the head both reported starts a
-// fix of neither. The control makes the joiner merge separately, so the joiner carries the work
-// to main itself and the same failure starts the joiner's fix.
-func TestACIFailureAtAJoinedDeliveryStartsNoFixOfTheWorkTheJoinerCarries(t *testing.T) {
-	for _, joinerMerges := range []bool{false, true} {
-		t.Run(map[bool]string{false: "the tester delivers", true: "the control: the joiner merges"}[joinerMerges], func(t *testing.T) {
-			f := testserver.NewTaskSettlementFixture(t,
-				map[string]any{"id": "work", "role": "implementer", "merges": false},
-				map[string]any{"id": "join", "role": "joiner", "needs": []string{"work"}, "merges": joinerMerges},
-				map[string]any{"id": "deliver", "role": "tester", "attests": []string{"join"}, "merges": !joinerMerges})
+// Unmerged work has an implementer of its own only when a producer merges it. A required job
+// that fails at the head the work reported starts a fix of the work only then. The work reaches
+// the merging tester through an unmerged joiner; another producer needs it and merges nowhere;
+// and in the controls a joiner merges the work itself, through its needs or its attests.
+func TestACIFailureStartsAFixOfUnmergedWorkOnlyWhenAProducerMergesIt(t *testing.T) {
+	work := map[string]any{"id": "work", "role": "implementer", "merges": false}
+	for _, row := range []struct {
+		name      string
+		tasks     []map[string]any
+		reporters []string
+		fixed     []string
+	}{
+		{"an unmerged joiner carries it to the merging tester", []map[string]any{work,
+			{"id": "join", "role": "joiner", "needs": []string{"work"}, "merges": false},
+			{"id": "deliver", "role": "tester", "attests": []string{"join"}, "merges": true}}, []string{"work", "join"}, nil},
+		{"the control: the joiner merges", []map[string]any{work,
+			{"id": "join", "role": "joiner", "needs": []string{"work"}, "merges": true},
+			{"id": "deliver", "role": "tester", "attests": []string{"join"}, "merges": false}}, []string{"work", "join"}, []string{"join"}},
+		{"a producer that needs it merges nowhere", []map[string]any{work,
+			{"id": "aside", "role": "implementer", "needs": []string{"work"}, "merges": false},
+			{"id": "deliver", "role": "tester", "attests": []string{"work"}, "merges": true}}, []string{"work"}, nil},
+		{"the control: a joiner that attests it merges", []map[string]any{work,
+			{"id": "join", "role": "joiner", "attests": []string{"work"}, "merges": true},
+			{"id": "deliver", "role": "tester", "attests": []string{"work"}, "merges": true}}, []string{"work"}, []string{"work"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f := testserver.NewTaskSettlementFixture(t, row.tasks...)
 			worker := f.Worker(t, "session-carried-work")
-			for _, task := range []string{"work", "join"} {
+			for _, task := range row.reporters {
 				attempt := f.Take(t, task, f.Team)
 				f.ReportFor(t, attempt, f.ConfirmAt(t, attempt, worker, apitest.TaskWorkflowHead), worker,
 					report.Facts{Summary: "Unmerged work of " + task, Commit: apitest.TaskWorkflowHead, Body: "{}"})
@@ -201,8 +217,8 @@ func TestACIFailureAtAJoinedDeliveryStartsNoFixOfTheWorkTheJoinerCarries(t *test
 			for _, failure := range w.CIFailures {
 				fixed = append(fixed, apitest.TaskAttemptIn(t, w, failure.Source).Task)
 			}
-			if joinerMerges && !slices.Contains(fixed, "join") || !joinerMerges && len(fixed) != 0 {
-				t.Fatalf("the failure started fixes of %v, want the joiner's only when it merges itself: %+v", fixed, w.CIFailures)
+			if len(row.fixed) == 0 && len(fixed) != 0 || slices.ContainsFunc(row.fixed, func(task string) bool { return !slices.Contains(fixed, task) }) {
+				t.Fatalf("the failure started fixes of %v, want fixes of %v: %+v", fixed, row.fixed, w.CIFailures)
 			}
 		})
 	}

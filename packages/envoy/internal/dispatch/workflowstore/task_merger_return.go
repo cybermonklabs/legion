@@ -58,41 +58,48 @@ func (w *TaskWorkflow) mergerHolds(source *TaskAttempt) bool {
 }
 
 // checkerDelivers reports whether source's work reaches main only through checking tasks that
-// attest it and merge it (deliveredByChecker). That work has no implementer of its own: a CI
-// failure at its head goes to the checker, and only the checker's report names the work that
-// returns (R7a).
+// merge it (workMergers). That work has no implementer of its own: a CI failure at its head goes
+// to the checker, and only the checker's report names the work that returns (R7a).
 func (w *TaskWorkflow) checkerDelivers(source *TaskAttempt) bool {
 	task := w.Plan.TaskByKey(source.TaskKey)
-	return task != nil && w.deliveredByChecker(*task, map[string]bool{})
+	return task != nil && !w.SeparatelyMerges(*task) && w.workMergers(*task, map[string]workMerger{}) == mergedByChecker
 }
 
-// deliveredByChecker reports whether task does not merge separately and every path of its work
-// to main ends at a checking task that merges: each producer that needs the task is itself
-// delivered by a checker, and a task no producer needs is attested by a checker that merges it.
-func (w *TaskWorkflow) deliveredByChecker(task PlanTask, known map[string]bool) bool {
-	if held, found := known[task.ID]; found {
-		return held
+// workMerger names the kind of task that merges a task's work to main.
+type workMerger int
+
+const (
+	mergedByNone workMerger = iota
+	mergedByChecker
+	mergedByProducer
+)
+
+// workMergers follows task's work to the tasks that merge it. A local task that needs or attests
+// the work and merges separately merges it; a producer that carries the work without merging
+// passes it on, as MergeContributors does. The result is mergedByProducer when any producer
+// merges the work, mergedByChecker when only checking tasks do, and mergedByNone when no task
+// does. A plan has no cycle of needs or attests, and known keeps the walk linear.
+func (w *TaskWorkflow) workMergers(task PlanTask, known map[string]workMerger) workMerger {
+	if merger, found := known[task.ID]; found {
+		return merger
 	}
-	known[task.ID] = false
-	if w.SeparatelyMerges(task) {
-		return false
-	}
-	carried := false
-	for _, other := range w.Plan.Tasks {
-		if other.ChildIssue != "" || !other.ProducesWork() || !slices.Contains(taskNeeds(other), task.ID) &&
-			!slices.ContainsFunc(other.QualifiedNeeds, func(need TaskNeed) bool { return need.Issue == w.Plan.Issue && need.TaskKey == task.TaskKey() }) {
+	merger := mergedByNone
+	for _, carrier := range w.Plan.Tasks {
+		if carrier.ChildIssue != "" || !slices.Contains(taskNeeds(carrier), task.ID) && !slices.Contains(carrier.Attests, task.ID) &&
+			!slices.ContainsFunc(carrier.QualifiedNeeds, func(need TaskNeed) bool { return need.Issue == w.Plan.Issue && need.TaskKey == task.TaskKey() }) {
 			continue
 		}
-		if !w.deliveredByChecker(other, known) {
-			return false
+		switch {
+		case w.SeparatelyMerges(carrier) && carrier.ProducesWork():
+			merger = mergedByProducer
+		case w.SeparatelyMerges(carrier):
+			merger = max(merger, mergedByChecker)
+		case carrier.ProducesWork():
+			merger = max(merger, w.workMergers(carrier, known))
 		}
-		carried = true
 	}
-	held := carried || slices.ContainsFunc(w.Plan.Tasks, func(checker PlanTask) bool {
-		return checker.Checking() && !checker.ProducesWork() && slices.Contains(checker.Attests, task.ID) && w.SeparatelyMerges(checker)
-	})
-	known[task.ID] = held
-	return held
+	known[task.ID] = merger
+	return merger
 }
 
 // MergerReturnChecks returns the work a generated merger merges, that work's pull request and the
