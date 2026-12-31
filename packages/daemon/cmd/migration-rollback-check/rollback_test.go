@@ -3396,6 +3396,71 @@ func TestANewColumnWhoseNameAFunctionWritesPassesAfterTheAuthorsRemedy(t *testin
 	}
 }
 
+// TestAFunctionThatWritesANewColumnsNameRefusesInTheMigrationAfterWhichBothExist runs check on a
+// candidate of two new migrations, which PostgreSQL commits one at a time, so that a previous release
+// can call a function between them. A column that the first adds refuses there while a function
+// writes its name without a table name, also when the second replaces the function with one that
+// qualifies the name, and a function that the second creates after the first adds the column refuses
+// in the second. A replacement in the first, before the column in the second, passes under a record
+// of it. A record of the finding of a body the check cannot read, or of a name whose binding it cannot
+// resolve, accepts that refusal.
+func TestAFunctionThatWritesANewColumnsNameRefusesInTheMigrationAfterWhichBothExist(t *testing.T) {
+	const first = daemon + "/internal/store/migrations/20990101000001_probe_first.up.sql"
+	const second = daemon + "/internal/store/migrations/20990101000002_probe_second.up.sql"
+	const unqualified = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
+	const qualified = "create or replace function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = probe_mark.issue_key; end $$;"
+	const issueKey = "alter table issues add column issue_key text;"
+	const state = "alter table issues add column state text;"
+	created := func(sql string) []string { return []string{"CREATE FUNCTION sha256:" + fileSum(sql)} }
+	for _, tc := range []struct {
+		name, previous, first, second string
+		findings                      [2][]string
+		want                          string
+	}{
+		{"the column, then a replacement that qualifies the name in the next migration", unqualified, issueKey, qualified, [2][]string{nil, created(qualified)},
+			first + ": adds public.issues.issue_key, a name that function probe_mark(text) writes without a table name in a query that reads public.issues, so the function reads the new column or fails on an ambiguous name, and no record can accept it"},
+		{"the column, then a function that writes its name in the next migration", "", issueKey, unqualified, [2][]string{nil, created(unqualified)},
+			second + ": creates or replaces function probe_mark(text), which writes the name of public.issues.issue_key, a column that " + first +
+				" adds, without a table name in a query that reads public.issues, so the function reads that column or fails on an ambiguous name, and no record can accept it"},
+		{"control: a replacement that qualifies the name, then the column in the next migration", unqualified, qualified, issueKey, [2][]string{created(qualified), nil}, ""},
+		{"a record of a body the check cannot read", "create function probe_mark(k text) returns void language plpgsql as $$ begin execute 'select 1' using k; end $$;", state, "",
+			[2][]string{{"FUNCTION probe_mark(text) UNREAD FOR public.issues.state"}, nil}, ""},
+		{"a record of a name whose binding the check cannot resolve", "create function probe_open() returns bigint language sql as $$ select count(*) from issues i where exists (select 1 from claims c where state = 'held') $$;", state, "",
+			[2][]string{{"FUNCTION probe_open() UNRESOLVED FOR public.issues.state"}, nil}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			previous := map[string]string{}
+			if tc.previous != "" {
+				previous[probeFunctionPath] = tc.previous + "\n"
+			}
+			candidate := map[string]string{first: tc.first + "\n"}
+			if tc.second != "" {
+				candidate[second] = tc.second + "\n"
+			}
+			gitRepository(t, claimsReader, previous, candidate)
+			var records []acceptedMigration
+			for i, path := range []string{first, second} {
+				if len(tc.findings[i]) > 0 {
+					records = append(records, acceptedMigration{version: 20990101000001 + i, path: path, fileSHA256: fileSum(candidate[path]), previous: []string{commitAt(t, "HEAD~1")},
+						findings: tc.findings[i], reason: "the probe's audit"})
+				}
+			}
+			useRecords(t, records...)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", false)
+			if tc.want == "" {
+				if err != nil {
+					t.Errorf("check = %v, want it to pass; output %q", err, out.String())
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("check = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // TestTheShippedFunctionsRefuseANewIssueKeyColumn runs check with every migration of this commit as
 // the previous release. selected_claims_mark_issue's parameter issue_key is written without a table
 // name in a query that reads issues, so a new issues.issue_key column refuses, as the replay found in
