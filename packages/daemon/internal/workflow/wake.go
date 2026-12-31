@@ -29,8 +29,9 @@ func wakeRow(issue record.Issue, role claim.Role, kind, detail, task string) rec
 }
 
 func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.ListenerWake) (intake.Result, error) {
+	unknown := intake.Result{Unspent: fact.NamesSession()}
 	if e.cfg.Pods == nil {
-		return intake.Result{}, nil
+		return unknown, nil
 	}
 	name, readNamed := fact.Role, e.cfg.Pods.ClaimByToken
 	switch fact.Kind {
@@ -45,7 +46,7 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		return intake.Result{}, err
 	}
 	if !found {
-		return intake.Result{Unspent: fact.Kind == intake.ListenerWakeFollowed}, nil
+		return unknown, nil
 	}
 	if err := e.markMessage(ctx, tx, named.Token, fact.At); err != nil {
 		return intake.Result{}, err
@@ -57,6 +58,14 @@ func (e *Engine) listenerWake(ctx context.Context, tx pgx.Tx, fact intake.Listen
 		return intake.Result{}, e.retroWake(ctx, tx, named)
 	}
 	return intake.Result{}, nil
+}
+
+func (e *Engine) KnowsSession(ctx context.Context, tx pgx.Tx, session string) (bool, error) {
+	if e.cfg.Pods == nil {
+		return false, nil
+	}
+	_, found, err := e.cfg.Pods.ClaimBySession(ctx, tx, session)
+	return found, err
 }
 
 func (e *Engine) sessionWake(ctx context.Context, tx pgx.Tx, held supervise.Claim, fact intake.ListenerWake) (bool, error) {

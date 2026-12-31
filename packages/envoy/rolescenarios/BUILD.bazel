@@ -1,0 +1,78 @@
+load("//bazel/go:defs.bzl", "anchored", "go_test", "go_test_part")
+
+_PARTS = {
+    "rolescenarios_loss_test": ["TestEachRoleStoreIsLostAlone"],
+    "rolescenarios_order_test": [
+        "TestARoleMailboxIsReadInOrder",
+        "TestASilentHolderDelaysNobody",
+    ],
+    "rolescenarios_private_test": [
+        "TestAMessageWaitsUntilSomebodyKnowsItsProject",
+        "TestARoleMessageOfAPrivateProjectStaysPrivate",
+    ],
+    "rolescenarios_send_test": [
+        "TestAFullStoreRefusesInTheOpen",
+        "TestEverySendHasOneOutcome",
+        "TestTheLargestMessageCanBeRead",
+    ],
+}
+
+go_test(
+    name = "rolescenarios_test",
+    size = "small",
+    srcs = [
+        "clock_test.go",
+        "end_test.go",
+        "holder_test.go",
+        "loss_test.go",
+        "order_test.go",
+        "private_test.go",
+        "rig_test.go",
+        "send_test.go",
+        "stopped_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored([test for tests in _PARTS.values() for test in tests]),
+    ],  # keep
+    deadline = 60,  # keep
+    shared_inner = True,  # keep
+    tags = ["cpu:4"],  # keep
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/rolemailbox",
+        "//packages/envoy/internal/roles",
+        "//packages/envoy/internal/roleservice",
+        "//packages/envoy/internal/roleservice/server",
+        "//packages/envoy/internal/rolestore",
+        "//packages/envoy/internal/rolestore/rolestoretest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/presence",
+        "//packages/envoy/rolecaller",
+        "//packages/envoy/rolelease",
+        "@com_github_nats_io_nats_go//:nats_go",
+    ],
+)
+
+# keep
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        of = "rolescenarios_test",
+        args = [
+            "-test.run",
+            anchored(tests),
+        ],
+        deadline = 60,
+        shared = True,
+        tags = ["cpu:4"],
+    )
+    for name, tests in _PARTS.items()
+]

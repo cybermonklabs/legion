@@ -2577,9 +2577,14 @@ func (k MsgKey) String() string { return k.key }
 
 // MsgIDKey is the base of an envelope's key-derived Nats-Msg-Ids and of the listener's delivery
 // records: the dedupe key itself for a publisher-owned key and for the Legion daemon's legion-
-// family, followed by '#' and a digest of the summary and payload for a daemon outbox key, and
-// CallerKeyPrefix followed by the dedupe key for every other key.
+// family, followed by '#' and a digest of the summary and payload for a daemon outbox key,
+// ProgramKeyPrefix followed by the topic, a space, which no subject holds, and the dedupe key for a
+// program's message, whatever form its key has, and CallerKeyPrefix followed by the dedupe key for
+// every other key.
 func MsgIDKey(item contracts.Envelope) MsgKey {
+	if item.Source == contracts.ProgramSource {
+		return MsgKey{key: contracts.ProgramKeyPrefix + item.Topic + " " + item.DedupeKey}
+	}
 	if contracts.IsLegionOutboxKey(item.DedupeKey) {
 		content := strconv.AppendInt(make([]byte, 0, 21+len(item.PayloadSummary)+len(item.Payload)), int64(len(item.PayloadSummary)), 10)
 		content = append(content, ':')
