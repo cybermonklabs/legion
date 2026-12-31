@@ -785,7 +785,7 @@ func (v *view) replay() (answer agentstream.Frame, lists []json.RawMessage) {
 	shown := f.page(v.source.rows, size)
 	whole := replay{
 		V: contracts.AgentStreamProtocol, SessionID: v.sessionID, Seq: f.head("", f.last).Seq, Frames: slices.Concat(shown.frames, state),
-		Conversation: conversationFrame{f.head("conversation", 0), "log:" + f.log.name},
+		Conversation: conversationFrame{f.head("conversation", f.log.takenBack), "log:" + f.log.name},
 	}
 	if !shown.start {
 		whole.Earlier = encode(shown.earlier(f.log.name, ""))

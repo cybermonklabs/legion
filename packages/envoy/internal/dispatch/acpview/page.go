@@ -163,11 +163,6 @@ type commandsFrame struct {
 }
 
 func (f *fold) head(kind string, number int64) head {
-	switch kind {
-	case "", "message", "tool-result":
-	default:
-		number = max(number, f.log.takenBack)
-	}
 	return head{V: contracts.AgentStreamProtocol, Kind: kind, Seq: f.log.start*linesPerMillisecond + number}
 }
 
