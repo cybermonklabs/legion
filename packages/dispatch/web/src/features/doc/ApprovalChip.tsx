@@ -192,7 +192,7 @@ export function ReviewsDialog({
         <div
           aria-label="Reviews"
           aria-modal="true"
-          className={`pointer-events-auto w-full max-w-md space-y-3 rounded-lg border p-4 shadow-xl ${page === null ? card : ON_PAGE.dialog}`}
+          className={`pointer-events-auto w-full max-w-md space-y-3 rounded-lg border p-4 shadow-xl in-data-dialog-foot:max-h-[calc(100%+1rem-var(--dialog-foot))] in-data-dialog-foot:overflow-y-auto ${page === null ? card : ON_PAGE.dialog}`}
           ref={dialog.containerRef}
           role="dialog"
         >
@@ -299,7 +299,7 @@ function RequestChangesDialog({
         <div
           aria-label="Request changes"
           aria-modal="true"
-          className={`pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl ${page === null ? card : ON_PAGE.dialog}`}
+          className={`pointer-events-auto w-full max-w-sm space-y-3 rounded-lg border p-4 shadow-xl in-data-dialog-foot:max-h-[calc(100%+1rem-var(--dialog-foot))] in-data-dialog-foot:overflow-y-auto ${page === null ? card : ON_PAGE.dialog}`}
           ref={dialog.containerRef}
           role="dialog"
         >
