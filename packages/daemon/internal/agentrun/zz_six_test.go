@@ -37,7 +37,9 @@ func lose(t *testing.T, silent bool, kind string) (*held6, func() int64) {
 			turn.Show()
 			select {
 			case <-h.next:
-				return agentruntest.Overloaded()
+				overflow := agentruntest.Overloaded()
+				overflow.Status, overflow.Terminal = 400, "prompt_too_long"
+				return overflow
 			case <-turn.Done():
 				return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
 			}
@@ -222,6 +224,13 @@ func TestSixManyRepeatsOnOneConnection(t *testing.T) {
 				fresh := fmt.Sprint(envoy.asked)
 				go quietly(envoy, map[string]any{"jsonrpc": "2.0", "id": envoy.asked, "method": legionacp.MethodSteering, "params": written(envoy, "e-new", "A new one.", nil)})
 				pass(time.Minute)
+				waiting := 0
+				for i := range count {
+					if envoy.answer(fmt.Sprint(envoy.asked-1-i)) == "" {
+						waiting++
+					}
+				}
+				t.Logf("SIXB %d repeats have no answer", waiting)
 				early := envoy.answer(fresh)
 				other := h.v.asks("m-90", "Of another client.")
 				pass(time.Second)
