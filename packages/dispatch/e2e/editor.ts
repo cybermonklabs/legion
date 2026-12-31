@@ -618,7 +618,7 @@ export async function documentTransport(
       socket.server = server;
       live.push(socket);
       server.onClose((code, reason) => {
-        if (!closedBy("server", code, reason)) return;
+        closedBy("server", code, reason);
         void route.close({
           ...(code === undefined ? {} : { code }),
           ...(reason === undefined ? {} : { reason }),
