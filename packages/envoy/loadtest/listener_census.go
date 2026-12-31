@@ -59,7 +59,7 @@ func listenerCensus(sessions []listenerwire.SessionInfo, interests []listenerwir
 }
 
 func readListenerCensus(ctx context.Context, client *listenerclient.Client) (listenerCensusSample, error) {
-	sessions, err := client.Sessions(ctx, listenerclient.SessionsQuery{Unresponsive: true})
+	sessions, err := client.Sessions(ctx, listenerwire.SessionsQuery{IncludeUnresponsive: true})
 	if err != nil {
 		return listenerCensusSample{}, err
 	}

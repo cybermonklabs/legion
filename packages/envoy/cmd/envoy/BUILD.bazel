@@ -1,0 +1,222 @@
+load("//bazel/go:defs.bzl", "anchored", "go_binary", "go_library", "go_test", "go_test_part")
+
+# gazelle:build_tags testhooks
+
+go_library(
+    name = "envoy_lib",
+    srcs = [
+        "config_check.go",
+        "config_check_run.go",
+        "config_view.go",
+        "config_view_run.go",
+        "envoyops_prod.go",
+        "envoyops_run.go",
+        "envoyops_testhooks.go",
+        "flags.go",
+        "inbox_view.go",
+        "inbox_view_run.go",
+        "main.go",
+        "migration.go",
+        "notbuilt.go",
+        "parse_prod.go",
+        "parse_testhooks.go",
+        "role_claim.go",
+        "role_claim_run.go",
+        "role_view.go",
+        "role_view_run.go",
+        "session_broadcast.go",
+        "session_broadcast_run.go",
+        "session_list.go",
+        "session_list_run.go",
+        "session_send.go",
+        "session_send_run.go",
+        "session_view.go",
+        "session_view_run.go",
+        "slack_message_send.go",
+        "slack_message_send_run.go",
+        "topic_follow.go",
+        "topic_follow_run.go",
+        "topic_list.go",
+        "topic_list_run.go",
+        "topic_publish.go",
+        "topic_publish_run.go",
+        "topic_unfollow.go",
+        "topic_unfollow_run.go",
+        "topics.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/envoy",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/agentsession",
+        "//packages/envoy/agentsocket",
+        "//packages/envoy/clikit",
+        "//packages/envoy/envoyops",
+        "//packages/envoy/envoyops/envoyopstest/seam",
+        "//packages/envoy/internal/buildversion",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/listenerwire",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_spf13_cobra//:cobra",
+        "@com_github_spf13_pflag//:pflag",
+    ],
+)
+
+go_binary(
+    name = "envoy",
+    embed = [":envoy_lib"],
+    pure = "on",
+    race = "off",
+    visibility = ["//visibility:public"],
+)
+
+# keep
+go_binary(
+    name = "envoy_testhooks",
+    testonly = True,
+    embed = [":envoy_lib"],
+    gotags = ["testhooks"],
+    pure = "on",
+    race = "off",
+)
+
+# keep
+go_binary(
+    name = "envoy_test_natsprobe",
+    testonly = True,
+    srcs = ["testdata/natsprobe/main.go"],
+    pure = "on",
+    race = "off",
+    deps = ["@com_github_nats_io_nats_go//:nats_go"],
+)
+
+# keep
+go_binary(
+    name = "envoy_test_emptymain",
+    testonly = True,
+    srcs = ["testdata/emptymain/main.go"],
+)
+
+# keep
+go_binary(
+    name = "envoy_test_serverprobe",
+    testonly = True,
+    srcs = ["testdata/serverprobe/main.go"],
+    deps = [
+        "//packages/envoy/clikit/problem",
+        "//packages/envoy/envoyops",
+        "//packages/envoy/slackpost",
+    ],
+)
+
+_ENVOY_TEST_BINARIES = json.encode([
+    {
+        "command": "envoy",
+        "binaries": [
+            {
+                "flags": [],
+                "path": "$(rlocationpath :envoy)",
+            },
+            {
+                "flags": [
+                    "-tags",
+                    "testhooks",
+                ],
+                "path": "$(rlocationpath :envoy_testhooks)",
+            },
+        ],
+    },
+    {
+        "command": "natsprobe",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :envoy_test_natsprobe)",
+        }],
+    },
+    {
+        "command": "emptymain",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :envoy_test_emptymain)",
+        }],
+    },
+    {
+        "command": "serverprobe",
+        "binaries": [{
+            "flags": [],
+            "path": "$(rlocationpath :envoy_test_serverprobe)",
+        }],
+    },
+])
+
+_ENVOY_TEST_DATA = glob(["testdata/**"]) + [
+    ":envoy",
+    ":envoy_testhooks",
+    ":envoy_test_emptymain",
+    ":envoy_test_natsprobe",
+    ":envoy_test_serverprobe",
+    ":go_files",
+    "//packages/envoy/clikit:go_files",
+    "//packages/envoy/envoyops:go_files",
+    "//packages/envoy/envoyops/envoyopstest/seam:go_files",
+]
+
+# keep
+_STRACE = ["TestHelpSystemCallsUnderStrace"]
+
+go_test(
+    name = "envoy_test",
+    size = "small",  # keep
+    srcs = [
+        "closure_test.go",
+        "config_test.go",
+        "conformance_test.go",
+        "exits_test.go",
+        "frame_test.go",
+        "helpreads_test.go",
+        "messaging_test.go",
+        "migration_test.go",
+        "source_test.go",
+        "startup_test.go",
+        "topics_test.go",
+    ],
+    args = [
+        "-test.skip",
+        anchored(_STRACE),
+    ],  # keep
+    data = _ENVOY_TEST_DATA,  # keep
+    embed = [":envoy_lib"],
+    env = {"ENVOY_TEST_BINARIES": _ENVOY_TEST_BINARIES},  # keep
+    deps = [
+        "//packages/envoy/agentsession",
+        "//packages/envoy/agentsession/agentsessiontest",
+        "//packages/envoy/agentsocket/agentsockettest",
+        "//packages/envoy/cipherclient",
+        "//packages/envoy/clitest",
+        "//packages/envoy/envoyops/envoyopstest",
+        "//packages/envoy/envoysettings",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/listenerclient/listenerclienttest",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/testcheckout",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_rogpeppe_go_internal//testscript",
+    ],
+)
+
+# keep
+go_test_part(
+    name = "envoy_strace_test",
+    size = "small",
+    of = "envoy_test",
+    args = [
+        "-test.run",
+        anchored(_STRACE),
+    ],
+    tags = [
+        "requires-ptrace",
+        "x86_64",
+    ],
+    tools = ["prepush_strace"],
+)

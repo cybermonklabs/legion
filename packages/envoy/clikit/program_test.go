@@ -1,0 +1,296 @@
+package clikit_test
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"encoding/json/jsontext"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/clikit"
+	"github.com/spf13/cobra"
+)
+
+func declaration() clikit.Declaration {
+	return clikit.Declaration{
+		Kind: clikit.Resource, Source: "local", Description: "Send one item.", Input: "None.", Output: "The item.",
+		Fields: []string{"id", "name", "owner"}, Errors: "The server refused the item.", Authority: "The caller's credential.",
+		Examples:  []clikit.Example{{Command: "tool item send example", Class: "fake"}},
+		Arguments: []clikit.Argument{{Name: "ITEM", Binding: "item", Required: true, Description: "The item."}},
+		ExitCodes: []clikit.Exit{{Code: 75, Meaning: "The write may have landed."}},
+		Marks:     clikit.Marks{Writes: true, Idempotent: true},
+	}
+}
+
+type tool struct {
+	program        *clikit.Program
+	root, group    *cobra.Command
+	leaf           *cobra.Command
+	stdout, stderr bytes.Buffer
+}
+
+func newTool(path []string, run func(*cobra.Command, []string) error, decl clikit.Declaration) *tool {
+	tl := &tool{}
+	tl.root = &cobra.Command{Use: "tool", Short: "A test tool"}
+	tl.program = &clikit.Program{Root: tl.root, Version: "1.2.3", Build: "build-a", Environment: "Environment\n  TOOL_URL  The server.", OutputHelp: "Output\n  --json prints bytes.", Settings: &clikit.Settings{}}
+	parent := tl.root
+	for _, word := range path[:len(path)-1] {
+		group := &cobra.Command{Use: word, Short: "Group " + word}
+		parent.AddCommand(group)
+		parent = group
+		if tl.group == nil {
+			tl.group = group
+		}
+	}
+	use := path[len(path)-1]
+	if len(decl.Arguments) != 0 {
+		use += " " + decl.Arguments[0].Name
+	}
+	tl.leaf = &cobra.Command{Use: use, Short: "Send one item.", RunE: run}
+	clikit.AddOutputFlags(tl.leaf)
+	parent.AddCommand(tl.leaf)
+	tl.program.Declare(tl.leaf, decl)
+	tl.root.SetOut(&tl.stdout)
+	tl.root.SetErr(&tl.stderr)
+	return tl
+}
+
+func (tl *tool) run(args ...string) int {
+	tl.stdout.Reset()
+	tl.stderr.Reset()
+	return tl.program.Run(context.Background(), args)
+}
+
+func done(*cobra.Command, []string) error { return nil }
+
+func TestCheckRefusesIncompleteOrMisnamedLeaves(t *testing.T) {
+	if err := newTool([]string{"item", "send"}, done, declaration()).program.Check(); err != nil {
+		t.Fatalf("a complete declaration fails the check: %v", err)
+	}
+	for _, tc := range []struct {
+		name string
+		path []string
+		edit func(*clikit.Declaration)
+		want string
+	}{
+		{"missing description", []string{"item", "send"}, func(d *clikit.Declaration) { d.Description = "" }, "missing description"},
+		{"missing authority", []string{"item", "send"}, func(d *clikit.Declaration) { d.Authority = " " }, "missing authority"},
+		{"missing examples", []string{"item", "send"}, func(d *clikit.Declaration) { d.Examples = nil }, "missing examples"},
+		{"syntax example without reason", []string{"item", "send"}, func(d *clikit.Declaration) { d.Examples[0].Class = "syntax" }, "invalid example"},
+		{"unknown kind", []string{"item", "send"}, func(d *clikit.Declaration) { d.Kind = "thing" }, "command kind"},
+		{"redeclared exit", []string{"item", "send"}, func(d *clikit.Declaration) { d.ExitCodes = []clikit.Exit{{Code: 1, Meaning: "again"}} }, "exit 1"},
+		{"last word not a verb", []string{"item", "frobnicate"}, nil, "want an entity and a verb"},
+		{"verb alone", []string{"send"}, nil, "want an entity and a verb"},
+		{"four words", []string{"space", "item", "part", "send"}, nil, "want an entity and a verb"},
+		{"verb in the middle", []string{"item", "list", "send"}, nil, "must be a fixed grouping noun"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			decl := declaration()
+			if tc.edit != nil {
+				tc.edit(&decl)
+			}
+			err := newTool(tc.path, done, decl).program.Check()
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("check = %v, want an error naming %q", err, tc.want)
+			}
+		})
+	}
+	undeclared := newTool([]string{"item", "send"}, done, declaration())
+	undeclared.group.AddCommand(&cobra.Command{Use: "view", RunE: done})
+	if err := undeclared.program.Check(); err == nil || !strings.Contains(err.Error(), "tool item view: missing declaration") {
+		t.Fatalf("check of an undeclared leaf = %v", err)
+	}
+}
+
+func TestUsageRefusalNamesEveryProblem(t *testing.T) {
+	ran := false
+	tl := newTool([]string{"item", "send"}, func(*cobra.Command, []string) error { ran = true; return nil }, declaration())
+	if exit := tl.run("item", "send", "a", "b", "--fields", "id,absent"); exit != clikit.BadUsage || ran {
+		t.Fatalf("exit = %d, ran = %t, want 2 and no run", exit, ran)
+	}
+	if tl.stdout.Len() != 0 {
+		t.Fatalf("stdout = %q, want nothing", tl.stdout.String())
+	}
+	for _, want := range []string{
+		"tool item send was not called: 2 problems\n",
+		"\n- Name one ITEM.\n",
+		"\n- --fields selection 2 is not in the output schema. Available fields: id, name, owner\n",
+		"\nAllowed flags: --fields, --help, --json\n",
+		"\nExample: tool item send example\n",
+	} {
+		if !strings.Contains("\n"+tl.stderr.String(), want) {
+			t.Errorf("stderr lacks %q:\n%s", want, tl.stderr.String())
+		}
+	}
+	tl = newTool([]string{"item", "send"}, done, declaration())
+	if exit := tl.run("item", "send", "a", "b", "--json"); exit != clikit.BadUsage || tl.stdout.Len() != 0 {
+		t.Fatalf("--json refusal exit = %d, stdout = %q", exit, tl.stdout.String())
+	}
+	var problem map[string]any
+	decoder := json.NewDecoder(&tl.stderr)
+	if err := decoder.Decode(&problem); err != nil || decoder.More() {
+		t.Fatalf("stderr is not one JSON object: %v", err)
+	}
+	if problem["type"] != "urn:legion:cli:problem:USAGE" || problem["code"] != "USAGE" || problem["title"] == "" ||
+		problem["detail"] != "tool item send was not called: 1 problems" || len(problem["problems"].([]any)) != 1 {
+		t.Fatalf("problem = %v", problem)
+	}
+	tl = newTool([]string{"item", "send"}, done, declaration())
+	if exit := tl.run("item", "send", "a", "--unknown-flag"); exit != clikit.BadUsage || !strings.Contains(tl.stderr.String(), "Unknown flag --unknown-flag.") {
+		t.Fatalf("unknown flag exit = %d, stderr = %q", exit, tl.stderr.String())
+	}
+}
+
+func TestFailuresWriteOneProblemAndNoOutput(t *testing.T) {
+	fail := func(err error) func(*cobra.Command, []string) error {
+		return func(cmd *cobra.Command, _ []string) error {
+			_, _ = cmd.ErrOrStderr().Write(nil)
+			return err
+		}
+	}
+	tl := newTool([]string{"item", "send"}, fail(clikit.Failure(clikit.Problem{Code: "KEPT", Title: "Kept", Detail: "No live session took the message.", Status: 202, Applied: clikit.AppliedYes})), declaration())
+	if exit := tl.run("item", "send", "a"); exit != clikit.Failed || tl.stdout.Len() != 0 {
+		t.Fatalf("exit = %d, stdout = %q", exit, tl.stdout.String())
+	}
+	if got := tl.stderr.String(); got != "KEPT: No live session took the message.\nHTTP status: 202\nApplied: yes\n" {
+		t.Fatalf("text problem = %q", got)
+	}
+	tl = newTool([]string{"item", "send"}, fail(clikit.UnknownOutcome(75, clikit.Problem{Code: "TRANSPORT", Detail: "The answer was lost.", IdempotencyKey: "k-1"})), declaration())
+	if exit := tl.run("item", "send", "a", "--json"); exit != 75 || tl.stdout.Len() != 0 {
+		t.Fatalf("exit = %d, stdout = %q", exit, tl.stdout.String())
+	}
+	var problem map[string]any
+	if err := json.Unmarshal(tl.stderr.Bytes(), &problem); err != nil {
+		t.Fatal(err)
+	}
+	if problem["applied"] != "unknown" || problem["idempotency_key"] != "k-1" || problem["type"] != "urn:legion:cli:problem:TRANSPORT" {
+		t.Fatalf("problem = %v", problem)
+	}
+}
+
+func TestGroupsHelpTopicsAndVersion(t *testing.T) {
+	tl := newTool([]string{"item", "send"}, done, declaration())
+	tl.program.GroupError = func(cmd *cobra.Command, args []string) error {
+		if cmd.Name() == "item" {
+			return clikit.Usage("Use tool item send " + strings.ToUpper("item") + ".")
+		}
+		return nil
+	}
+	if exit := tl.run("item"); exit != 0 || !strings.Contains(tl.stdout.String(), "Available Commands:") {
+		t.Fatalf("group with no word: exit %d, stdout %q", exit, tl.stdout.String())
+	}
+	if exit := tl.run("item", "sxnd"); exit != clikit.BadUsage || tl.stdout.Len() != 0 {
+		t.Fatalf("group with a word: exit %d, stdout %q", exit, tl.stdout.String())
+	}
+	for _, want := range []string{`Unknown command "sxnd" for "tool item".`, "- Use tool item send ITEM.", "Did you mean this?\n  send\n"} {
+		if !strings.Contains(tl.stderr.String(), want) {
+			t.Errorf("group refusal lacks %q:\n%s", want, tl.stderr.String())
+		}
+	}
+	if exit := tl.run("hepl"); exit != clikit.BadUsage || !strings.Contains(tl.stderr.String(), "Did you mean this?\n  help\n") {
+		t.Fatalf("root typo of help: exit %d, stderr %q", exit, tl.stderr.String())
+	}
+	for topic, want := range map[string]string{"environment": "TOOL_URL  The server.", "output": "--json prints bytes.", "exit-codes": "tool item send\n  0  Completed\n  1  The server refused the item.\n  2  Invalid usage before any request\n  75  The write may have landed.\n"} {
+		if exit := tl.run("help", topic); exit != 0 || !strings.Contains(tl.stdout.String(), want) {
+			t.Errorf("help %s: exit %d, stdout %q", topic, exit, tl.stdout.String())
+		}
+	}
+	if exit := tl.run("help", "nonesuch"); exit != clikit.BadUsage || !strings.Contains(tl.stderr.String(), `"nonesuch"`) || tl.stdout.Len() != 0 {
+		t.Fatalf("unknown topic: exit %d, stderr %q", exit, tl.stderr.String())
+	}
+	if exit := tl.run("help", "item", "send"); exit != 0 {
+		t.Fatalf("help item send: exit %d", exit)
+	}
+	sections := []string{"Send one item.", "Usage:", "Description:", "Arguments:", "Flags:", "Input:", "Output:", "Errors and exit codes:", "Authority:", "Examples:"}
+	last := -1
+	for _, section := range sections {
+		at := strings.Index(tl.stdout.String(), section)
+		if at <= last {
+			t.Fatalf("help sections out of order or missing at %q:\n%s", section, tl.stdout.String())
+		}
+		last = at
+	}
+	if exit := tl.run("--version"); exit != 0 || tl.stdout.String() != "tool 1.2.3\n" || tl.stderr.Len() != 0 {
+		t.Fatalf("--version: exit %d, stdout %q, stderr %q", exit, tl.stdout.String(), tl.stderr.String())
+	}
+}
+
+func catalogue(t *testing.T, tl *tool) (map[string]json.RawMessage, string) {
+	t.Helper()
+	if exit := tl.run("help", "--json"); exit != 0 {
+		t.Fatalf("help --json: exit %d, stderr %q", exit, tl.stderr.String())
+	}
+	var doc map[string]json.RawMessage
+	if err := json.Unmarshal(tl.stdout.Bytes(), &doc); err != nil {
+		t.Fatal(err)
+	}
+	var digest string
+	if err := json.Unmarshal(doc["contract_digest"], &digest); err != nil {
+		t.Fatal(err)
+	}
+	return doc, digest
+}
+
+func TestCatalogueDigestCoversTheContractOnly(t *testing.T) {
+	tl := newTool([]string{"item", "send"}, done, declaration())
+	doc, digest := catalogue(t, tl)
+	var schema string
+	_ = json.Unmarshal(doc["schema"], &schema)
+	if schema != clikit.CatalogueSchema || !strings.Contains(string(doc["build"]), "build-a") {
+		t.Fatalf("schema %s, build %s", doc["schema"], doc["build"])
+	}
+	delete(doc, "contract_digest")
+	delete(doc, "build")
+	data, err := json.Marshal(doc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value := jsontext.Value(data)
+	if err := value.Canonicalize(); err != nil {
+		t.Fatal(err)
+	}
+	if sum := sha256.Sum256(value); hex.EncodeToString(sum[:]) != digest {
+		t.Fatalf("contract_digest %s does not recompute from the printed catalogue", digest)
+	}
+	var commands []struct {
+		Path      []string      `json:"path"`
+		Kind      string        `json:"kind"`
+		Writes    bool          `json:"writes"`
+		ExitCodes []clikit.Exit `json:"exit_codes"`
+	}
+	if err := json.Unmarshal(doc["commands"], &commands); err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, command := range commands {
+		if strings.Join(command.Path, " ") == "item send" {
+			found = command.Kind == "resource" && command.Writes && len(command.ExitCodes) == 4 && command.ExitCodes[3].Code == 75
+		}
+	}
+	if !found {
+		t.Fatalf("catalogue lacks item send as declared: %s", doc["commands"])
+	}
+	rebuilt := newTool([]string{"item", "send"}, done, declaration())
+	rebuilt.program.Build = "build-b"
+	if _, other := catalogue(t, rebuilt); other != digest {
+		t.Fatalf("a different build changed contract_digest: %s, %s", digest, other)
+	}
+	changed := declaration()
+	changed.Description = "Send one item, differently."
+	if _, other := catalogue(t, newTool([]string{"item", "send"}, done, changed)); other == digest {
+		t.Fatal("a changed description kept contract_digest")
+	}
+}
+
+func TestUserAgentNamesProgramVersionAndPath(t *testing.T) {
+	tl := newTool([]string{"item", "send"}, done, declaration())
+	if got := clikit.UserAgent(tl.leaf, "1.2.3"); got != "tool/1.2.3 (item send)" {
+		t.Fatalf("leaf user agent = %q", got)
+	}
+	if got := clikit.UserAgent(tl.root, "1.2.3 extra"); got != "tool/1.2.3" {
+		t.Fatalf("root user agent = %q", got)
+	}
+}

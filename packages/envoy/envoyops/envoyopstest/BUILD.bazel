@@ -1,0 +1,16 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "envoyopstest",
+    testonly = True,
+    srcs = ["rig.go"],
+    importpath = "github.com/sjawhar/envoy/envoyops/envoyopstest",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/agentsession",
+        "//packages/envoy/agentsession/agentsessiontest",
+        "//packages/envoy/agentsocket/agentsockettest",
+        "//packages/envoy/envoyops",
+        "//packages/envoy/listenerclient/listenerclienttest",
+    ],
+)

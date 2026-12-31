@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/agentsession/agentsessiontest"
 	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
@@ -470,7 +471,11 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 			signer := &fileSigner{key: key, enrollmentID: id}
 			c := newClient(cipheraddr.New(rig.URL))
 			dir := githubSessionTestDir(t)
-			cmd, ready, stop, diagnostics := startGitHubSession(t, rig.URL, keyDir, dir, pilotReadProfile, "SSL_CERT_FILE="+ca)
+			relayEnv := []string{"SSL_CERT_FILE=" + ca}
+			if mode == "revoke" {
+				relayEnv = append(relayEnv, "OMP_SESSION_ID="+sessionC)
+			}
+			cmd, ready, stop, diagnostics := startGitHubSessionWith(t, mode == "revoke", rig.URL, keyDir, dir, dir, pilotReadProfile, relayEnv...)
 			if line, err := io.ReadAll(ready); err != nil || string(line) != "ready\n" {
 				_ = cmd.Wait()
 				t.Fatalf("not ready: %q, %v: %s", line, err, diagnostics)
@@ -512,8 +517,7 @@ func TestGitHubSessionRenewsOrStopsAtExpiry(t *testing.T) {
 				t.Fatalf("first grant did not carry a read: %d, %v", status, err)
 			}
 			if mode == "revoke" {
-				t.Setenv("OMP_SESSION_ID", "receiver-test-session")
-				t.Setenv("CODEX_THREAD_ID", "")
+				useSession(t, map[string]string{"OMP_SESSION_ID": sessionC}, agentsessiontest.Case{Processes: agentsessiontest.UnderOhMyPi}.Ancestry())
 				if err := c.RevokeGrant(t.Context(), signer, first.id); err != nil {
 					t.Fatal(err)
 				}

@@ -76,7 +76,7 @@ Each role's `token_command` names two profiles of its App's secret: the profile 
 The review App's command names `--ttl 12h`, because a human-tier request that names no lifetime gets 15 minutes, and the daemon renews a lease about 40 minutes after it mints one:
 without the flag every renewal would wait for a person, and with it the approver reads the twelve hours on the card and decides them for that one profile and target.
 The broker reuses a live grant or joins a waiting request only for the same profile, target and session.
-The command inherits the daemon's session environment, such as `OMP_SESSION_ID` or `ENVOY_SESSION_ID`.
+The command names a session only where `agent-secrets` finds one in the variables it inherits, which it trusts only under an agent harness (Oh My Pi, Claude Code or Codex) that is an ancestor of the daemon, or where the daemon's process tree cannot be read ([which session it names](site/src/content/docs/broker/guides/revoke-a-session.md#revoke-a-grant-from-your-shell)); a daemon that a login shell or systemd starts names none.
 A daemon with a human-tier App on `token_command` needs a decision for the untargeted release it reads at boot and for each write and read profile it uses per owner and lifetime.
 If a request for another owner overlaps a pending request of the same session and profile, the broker returns `REQUEST_PENDING`.
 `agent-secrets` waits up to `--wait` before it asks again, and the daemon retries if the client exits 75 or stops on that refusal.

@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  `GET /v1/sessions` answers bounded pages: `limit` (1 to 1000) cuts the list after every selector,
+  each page carries the read's `Envoy-Total` and, while more sessions follow, a `Link` with
+  `rel="next"` whose opaque `page_token` holds the read's place and its first page's commit
+  horizon. A later page waits up to 2 s for a listener copy that holds that horizon and otherwise
+  answers `503` with `Retry-After`, so a session the first page counted is not skipped on another
+  replica. New selectors `machine`, `subagents=false`, `untitled=false` and `exclude_ids` apply
+  before the cut. A request with neither `limit` nor `page_token` gets the whole array, as before.
+time: 2026-12-30T19:47:50Z
+custom:
+  Issue: INFRA-3469
