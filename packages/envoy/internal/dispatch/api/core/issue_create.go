@@ -260,8 +260,9 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 			}
 		}
 		// The trees come before the project's owner lock and the number, which every other create of
-		// the project waits for, and before the try of its rank key. A new issue with no parent and no blocker needs none: nothing
-		// can name it before it commits. A pass that ends lets go of its trees, so each takes its own.
+		// the project waits for, and before the try of its rank key. A new issue with no parent and no
+		// blocker needs none: nothing can name it before it commits. A pass that ends lets go of its
+		// trees, so each takes its own.
 		if changesGraph {
 			if err := RefuseUnseenDependencies(r.Context(), tx, callerProject, waits, parentKey); err != nil {
 				s.WriteHandlerError(w, r, err)

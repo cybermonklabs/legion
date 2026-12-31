@@ -15,6 +15,7 @@ import (
 // next back-off refuses it with WRITE_CONFLICT, which applied nothing and may be sent again, and says
 // so in its own words and log line. A write that ended after backing off logs how many times it did.
 func TestAWriteThatKeepsLosingItsLocksIsAWriteConflict(t *testing.T) {
+	t.Parallel()
 	var logged bytes.Buffer
 	s := &Server{}
 	s.Deps.Logger = slog.New(slog.NewTextHandler(&logged, nil))
