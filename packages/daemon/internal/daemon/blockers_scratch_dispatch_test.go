@@ -36,12 +36,25 @@ import (
 
 func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
+	// DIAGNOSTIC
+	started := time.Now()
+	mark := func(phase string) {
+		t.Helper()
+		at := time.Now()
+		t.Logf("blocker-timing mark %q +%s at %s", phase, at.Sub(started), at.UTC().Format(time.RFC3339Nano))
+	}
+	mark("body-start")
+	t.Cleanup(func() { mark("cleanup-end") })
+	// END DIAGNOSTIC
 	natsURL := testnats.URL(t)
+	mark("nats-ready") // timing-only
 	github := blockersGitHubWithDelivery(t, true)
 	board := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, github: github})
+	mark("scratch-dispatch-ready") // timing-only
 	baseURL, token := board.base, board.token
 
 	cfg := workflowConfigWith(t, testConfigOn(t, blockersDatabase(t)), natsURL, func(*testing.T, string) string { return baseURL })
+	mark("daemon-database-ready") // timing-only
 	cfg.Project = "B" + randomSuffix(t)[:9]
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
 	cfg.AdmissionCap = 16
@@ -56,6 +69,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	dispatchCall(t, baseURL, http.MethodPut, "/api/v1/projects/"+cfg.Project+"/default-repository",
 		map[string]any{"repo": "acme/widgets"}, nil)
 
+	mark("project-configured") // timing-only
 	rt := fake.NewRuntime()
 	rt.InPod = true
 	o := fakeRuntime(rt, &built{})
@@ -63,6 +77,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	o.githubAPI = github
 	o.controllerFirstWake = time.Hour
 	d := startDaemon(t, cfg, o)
+	mark("daemon-ready") // timing-only
 	client := dispatch.New(baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, cfg.Project, nil))
 	fixture := &personHandoverRig{t: t, baseURL: baseURL}
 	selectPlan := func(issue string, tasks ...dispatch.WorkflowTask) {
@@ -77,13 +92,17 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	implementation := dispatch.WorkflowTask{ID: "implementer", Role: "implementer", Type: "implementation", Agent: "implementer", Needs: []string{}, Merges: new(false)}
 	verifyClose := func(issue string) {
 		t.Helper()
+		mark("upload-start " + issue) // timing-only
 		artifact := fixture.uploadDocument(issue, "verification.md", ":::check{#delivery when=\"default_branch\"}\nThe default branch contains the agreed document.\n:::\n")
+		mark("approve-start " + issue) // timing-only
 		fixture.approve(artifact)
+		mark("result-start " + issue) // timing-only
 		dispatchCallAs(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/results", map[string]any{
 			"check": "delivery", "verdict": "pass", "commit": blockersDefaultHead,
 			"observed":         "The default branch at the reported revision contains the agreed document.",
 			"negative_control": "Remove handover.md from the default branch tree. The document check must fail.",
 		}, nil, asPerson)
+		mark("request-start " + issue) // timing-only
 		var closed dispatch.CloseRecord
 		testwait.Eventually(t, "Dispatch to verify the close of "+issue, func() bool {
 			current, err := client.ReadCloseState(t.Context(), issue)
@@ -105,11 +124,13 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 			}
 			return true
 		})
+		mark("readback-start " + issue) // timing-only
 		current, err := client.ReadCloseState(t.Context(), issue)
 		if err != nil || closed.Outcome != "closed" || current.State != "closed" || current.Disposition != "verified" ||
 			current.Request == nil || current.Request.RequestID != closed.RequestID {
 			t.Fatalf("Dispatch close of %s = %+v (%v), want verified by request %+v", issue, current, err, closed)
 		}
+		mark("close-end " + issue) // timing-only
 	}
 	// launches answers, in launch order, the role of each agent the daemon launched (spawned or resumed) on issue.
 	// The native task path launches its workers under task claims, so a test reads the issue and the role, not a
@@ -127,6 +148,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		return slices.DeleteFunc(launches(issue), func(role claim.Role) bool { return role == claim.RoleArchitect })
 	}
 
+	mark("first-issue-setup") // timing-only
 	blocker := createBlockersIssue(t, baseURL, cfg.Project, "The blocker", "", nil)
 	blocked := createBlockersIssue(t, baseURL, cfg.Project, "The blocked root", "", []string{blocker})
 	free := createBlockersIssue(t, baseURL, cfg.Project, "The root behind it", "", nil)
@@ -144,6 +166,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		setDispatchStatus(t, baseURL, key, "todo")
 	}
 
+	mark("initial-state-wait") // timing-only
 	state, body := settled(t, d, "admit the roots nothing blocks and take in the blocked root's todo", func(s api.State) bool {
 		_, named := blockedOn(s, blocked)
 		return slices.Contains(s.Admission.Active, blocker) && slices.Contains(s.Admission.Active, free) &&
@@ -776,6 +799,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	checked(unlinked, "once a person set it back to todo after its tree finished", state, body)
 	childStartsNothingNew("after both children returned from the finished tree", body)
 
+	mark("cleanup-wait-start") // timing-only
 	var cleaned bool
 	state, _ = settled(t, d, "finish the cleanup of "+free+"'s tree, or leave it open for its open retros", func(s api.State) bool {
 		if err := pool.QueryRow(t.Context(), `select cleanup_confirmed_at is not null
@@ -786,6 +810,7 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		}
 		return cleaned && s.Issues[free].Slot == nil && !slices.Contains(s.Admission.Active, free)
 	})
+	mark("cleanup-wait-end") // timing-only
 	closedFree := state.Issues[free].Generation
 	stoppedBy := func(key string) string {
 		t.Helper()
@@ -829,7 +854,9 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	}
 	childStartsNothingNew("while the reopened parent and its stopped children wait", body)
 
+	mark("final-blocker-close-start") // timing-only
 	verifyClose(elsewhere)
+	mark("final-blocker-close-end") // timing-only
 	state, body = settled(t, d, "remove the finished blocker from the waiting children's blocked view", func(s api.State) bool {
 		_, childBlocked := blockedOn(s, child)
 		_, unlinkedBlocked := blockedOn(s, unlinked)
@@ -846,13 +873,26 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 		}
 	}
 	childStartsNothingNew("after the blocker closed with the child still stopped", body)
+	mark("body-end") // timing-only
 }
 
 func settled(t *testing.T, d *daemon, what string, want func(api.State) bool) (api.State, string) {
 	t.Helper()
 	var state api.State
 	var body []byte
+	// DIAGNOSTIC
+	started := time.Now()
+	var stateReads, predicates time.Duration
+	var attempts int
+	if t.Name() == "TestBlockedIssuesAreNotStartedAgainstScratchDispatch" {
+		defer func() {
+			t.Logf("blocker-timing settled %q elapsed=%s state=%s predicate=%s attempts=%d", what, time.Since(started), stateReads, predicates, attempts)
+		}()
+	}
+	// END DIAGNOSTIC
 	if !testwait.Holds(testwait.Remaining(t), 20*time.Millisecond, func() bool {
+		readStarted := time.Now() // timing-only
+		attempts++                // timing-only
 		status, read := d.request(http.MethodGet, "/legion/v1/state", nil, true)
 		body = read
 		answered, err := stateAnswered(status, read)
@@ -866,6 +906,11 @@ func settled(t *testing.T, d *daemon, what string, want func(api.State) bool) (a
 		if err := json.Unmarshal(body, &state); err != nil {
 			t.Fatalf("decode the state %s: %v", body, err)
 		}
+		// DIAGNOSTIC
+		stateReads += time.Since(readStarted)
+		predicateStarted := time.Now()
+		defer func() { predicates += time.Since(predicateStarted) }()
+		// END DIAGNOSTIC
 		return want(state)
 	}) {
 		t.Fatalf("Legion did not %s; its state is %s", what, body)
