@@ -171,6 +171,62 @@ func TestAClaimPausedAfterItsLookAtTheEntryLeavesTheScopeOfWhatCameNext(t *testi
 	}
 }
 
+// TestAClaimLeavesTheRecordThatAnotherPersonClearedAfterItsWrite: a claim has written its projects on
+// the record and is about to look at the entry again. Another person's registration then clears the
+// record and stores its own entry. The claim leaves the cleared record as it is: it still names the
+// entry that was replaced, so the new one is known as the later, and that registration records itself.
+func TestAClaimLeavesTheRecordThatAnotherPersonClearedAfterItsWrite(t *testing.T) {
+	t.Parallel()
+	const next = "person:grace@example.com"
+	s := newStopScopeRig(t)
+	ctx := testwait.Context(t)
+	s.registers(t, "admission-a", "INFRA")
+	checked, err := s.known.AdmitRegistration(ctx, stopScopeSession, stopScopePrincipal, nil, nil)
+	if err != nil {
+		t.Fatalf("check whose the claim's record is: %v", err)
+	}
+	claim := s.claimsLive(t, "INFRA", "PRIV").WithAuthority(checked)
+	credential := func(ctx context.Context) EntryCredential {
+		held, err := s.r.ReadCredential(ctx, stopScopeSession)
+		if err != nil {
+			t.Errorf("read the entry's credential: %v", err)
+		}
+		return held
+	}
+	var admitted Admission
+	looks := 0
+	live := func(ctx context.Context) (SessionEntry, bool, error) {
+		if looks++; looks == 2 {
+			var err error
+			if admitted, err = s.known.AdmitRegistration(ctx, stopScopeSession, next, nil, func(Admission) (StandingEntry, error) { return credential, nil }); err != nil {
+				return SessionEntry{}, false, err
+			}
+			entry := SessionEntry{MachineID: "edge-a", Projects: []string{"PUB"}, BrokerToken: true, AdmissionToken: "admission-b"}
+			if _, _, err := s.r.PutWithin(ctx, stopScopeSession, entry, nil); err != nil {
+				return SessionEntry{}, false, err
+			}
+		}
+		return s.r.StoredByWriter(ctx, stopScopeSession)
+	}
+	if err := s.known.RecordClaimScopeWithin(ctx, stopScopeSession, TokenProjects{Named: []string{"INFRA", "PRIV"}}, claim, live, nil); err != nil {
+		t.Fatalf("write the claim's scope on the known-session record: %v", err)
+	}
+	if looks < 2 {
+		t.Fatalf("the claim looked at the entry %d times, so nothing came between its write and its second look", looks)
+	}
+	unnamed, err := s.known.JudgeRegistration(ctx, stopScopeSession, stopScopePrincipal, nil)
+	if err != nil {
+		t.Fatalf("judge a registration while the other person's runs: %v", err)
+	}
+	if !unnamed.Precedes(credential(ctx)) {
+		t.Error("the cleared record names the other person's entry as the one that was replaced")
+	}
+	if err := s.known.RecordRegistrationWithin(ctx, admitted, scoped(stopScopeSession, next, []string{"PUB"}), nil); err != nil {
+		t.Errorf("the other person's registration could not record itself: %v", err)
+	}
+	s.requireScope(t, "PUB")
+}
+
 // TestALandedClaimRecordsItsProjectsUnlessALaterOneDid: claims of one session refresh its entry one
 // after the other, and those that land record their projects in any order. The entry, the session's
 // record and the stopped session name the projects of the latest that landed. A later one that is

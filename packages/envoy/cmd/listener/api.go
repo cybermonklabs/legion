@@ -2959,10 +2959,12 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 
 // registerSession plans the session's interest row, filters its consumer on that plan and writes
 // it, until the topics the consumer was filtered on are the topics the row holds
-// (store.InterestPlan). Two things can part them, and both are another writer storing this
-// session's row in the seconds the consumer call takes: the write is refused the revision its
-// plan read (store.ErrInterestPlanConflict), or it finds the row already holds everything the
-// plan would add and stores nothing, leaving a row wider than the filter. Either way it plans
+// (store.InterestPlan). Three things can part them, and each is another writer storing this
+// session's row. Two fall in the seconds the consumer call takes: the write is refused the
+// revision its plan read (store.ErrInterestPlanConflict), or it finds the row already holds
+// everything the plan would add and stores nothing, leaving a row wider than the filter. The third
+// comes after the row's write: a refused registration of the session takes a topic out of the row,
+// which the read of the row after the entry's write finds (rowKeeps). Each time it plans
 // again from the row that is there, filters on that plan, and writes again. Answering 200 with
 // the filter of an earlier plan would leave a topic the registration was answered 200 for out
 // of the consumer until the session's next heartbeat, and every message published on it in that
@@ -3003,17 +3005,20 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 //
 // Each pass runs under the session's consumer lock, and the pass that answers writes the
 // session's entry and confirms its consumer under it too (registerPass). The error returned here
-// is the plan's, the interest row's or the session entry's, the last as a
-// sessionEntryWriteError with no registration beside it. It is also the error of a consumer call
+// is the plan's, the interest row's, that of its read after the entry's write, or the session
+// entry's, the last as a sessionEntryWriteError with no registration beside it. It is also the
+// error of a consumer call
 // that brought no answer because NATS is reconnecting or its request was lost with the
 // connection (deliveryRefusal.unanswered): the bus did not answer that call, as it does not
 // answer store work in the same outage, and the route answers the two alike (writeStoreError).
 //
 // A registration that is not answered leaves the filter of its last pass on the session's
-// consumer, and no entry of its own behind for the repair that judges that filter
-// (sessionDelivery.confirmRegistered): the plan it filtered on may be one nothing stored - every
-// plan outrun, the row written and the entry refused - while the registration that won the row
-// was answered 200 for topics the filter leaves out. So every exit that answers no registration
+// consumer. Its entry is stored only where the row's read after the entry's write failed or showed
+// a topic gone (rowKeeps). Else it leaves no entry of its own behind for the repair that judges
+// that filter (sessionDelivery.confirmRegistered): the plan it filtered on may be one nothing
+// stored - every plan outrun, the row written and the entry refused - while the registration that
+// won the row was answered 200 for topics the filter leaves out. So every exit that answers no
+// registration
 // holds the filter to the row the bucket holds first (sessionDelivery.storedFilterWrite), on a
 // context the client's own cannot cancel but this registration's store budget bounds, since the
 // answer waits on it. One deferred settle behind an answered flag is what makes that true of

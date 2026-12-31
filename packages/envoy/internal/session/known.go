@@ -762,12 +762,15 @@ func (s *KnownSessions) replacedRecord(ctx context.Context, kv bus.KeyValue, ses
 // already, so that a claim which looked at the entry before them loses its write and looks again. A
 // registration leaves such a record unwritten (writeWithin). So a claim that wrote reads the entry once
 // more, and where a registration or a later claim has written its own projects there, copies those.
+// Neither write touches a record of another person or key than the claim's check read: the registration
+// that made it so records itself.
 func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID string, projects TokenProjects, registration ClaimRegistration, live func(context.Context) (SessionEntry, bool, error), sent kvchunk.Sent) error {
+	checked := func(record KnownSession) bool {
+		return registration.authority == nil || *registration.authority == claimAuthorityOf(record)
+	}
 	wrote, err := s.rewriteScopeWithin(ctx, sessionID, "the claim's scope", true, live, func(record KnownSession, entry SessionEntry, found bool) (*KnownScope, bool) {
 		switch {
-		case registration.authority != nil && *registration.authority != claimAuthorityOf(record):
-			return nil, false
-		case !found || !registration.recordedOn(entry):
+		case !checked(record) || !found || !registration.recordedOn(entry):
 			return nil, false
 		case len(projects.Named) == 0:
 			return nil, true
@@ -786,7 +789,12 @@ func (s *KnownSessions) RecordClaimScopeWithin(ctx context.Context, sessionID st
 	if !found || registration.recordedOn(entry) {
 		return nil
 	}
-	_, err = s.rewriteScopeWithin(ctx, sessionID, "the scope that replaced the claim's", false, live, scopeOfEntry, sent)
+	_, err = s.rewriteScopeWithin(ctx, sessionID, "the scope that replaced the claim's", false, live, func(record KnownSession, entry SessionEntry, found bool) (*KnownScope, bool) {
+		if !checked(record) {
+			return nil, false
+		}
+		return scopeOfEntry(record, entry, found)
+	}, sent)
 	return err
 }
 
