@@ -1378,8 +1378,8 @@ func RefuseAnotherSession(w http.ResponseWriter, r *http.Request) {
 		"this request's credential acts for a session of its own, and its session parameter names another session; GET /api/v1/whoami names the credential's session")
 }
 
-// PersonOf is the person whom the request's admitted caller acts for, with the credential that proved them, as
-// ActingPersonWithCredential answers it, and the refusal that it writes.
+// PersonOf is the person whom the request's admitted caller acts for, with the credential that proved them, or the
+// error that refuses the request, which ActingPersonWithCredential writes.
 func (s *Server) PersonOf(r *http.Request) (model.Actor, error) {
 	actor, _, ok := AdmittedCallerOf(r)
 	if !ok {

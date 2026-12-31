@@ -331,8 +331,8 @@ func TestARepeatedReviewNamesNoIssueThatItsPersonNoLongerSees(t *testing.T) {
 // TestACutRepeatedReviewCarriesWhatEveryRepeatCarries repeats a review whose kept answer names an issue of another
 // project and holds headers of its own, first while that project is public and then once it is a stranger's, each time
 // with and without the preference for the write's recipients. The cut repeat carries what the uncut one carries: the
-// kept headers, one Vary field, the length of its own body and the same form for the preference. Of the answer, only
-// the members that the cut changed differ, and of its row only the reason.
+// kept headers, the same Vary fields, the length of its own body and the same form for the preference. Of the answer,
+// only the members that the cut changed differ, and of its row only the reason.
 func TestACutRepeatedReviewCarriesWhatEveryRepeatCarries(t *testing.T) {
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
