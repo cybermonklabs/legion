@@ -138,26 +138,27 @@ func TestArchitectResumesAStandingLegacyBootstrapAfterItsExactTaskEnds(t *testin
 func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name         string
-		continuation bool
-		delivery     bool
-		retired      bool
-		unrelated    bool
-		settles      bool
-		unproved     string
-		live         string
-		release      string
-		laterDelete  bool
-		refused      bool
-		admission    string
-		worker       bool
-		over         string
-		bootWake     bool
-		daemonStop   bool
-		retried      bool
-		cluster      string
-		workingFirst bool
-		unread       bool
+		name           string
+		continuation   bool
+		delivery       bool
+		retired        bool
+		unrelated      bool
+		settles        bool
+		unproved       string
+		live           string
+		release        string
+		laterDelete    bool
+		refused        bool
+		admission      string
+		worker         bool
+		over           string
+		bootWake       bool
+		daemonStop     bool
+		retried        bool
+		cluster        string
+		workingFirst   bool
+		unread         bool
+		repositoryless bool
 	}{
 		{name: "first_import", delivery: true},
 		{name: "boot_wake_of_an_unfinished_release_restart", delivery: true, bootWake: true},
@@ -180,6 +181,11 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		{name: "live_first_import_on_the_captured_generation_keeps_its_process", live: "held"},
 		{name: "worker_live_first_import_on_the_captured_generation_keeps_its_process", worker: true, live: "held"},
 		{name: "worker_live_continuation_on_the_captured_generation_keeps_its_process", worker: true, continuation: true, live: "held"},
+		{name: "live_first_import_after_same_session_advances_with_no_working_repository", live: "advanced", repositoryless: true},
+		{name: "worker_live_first_import_after_same_session_advances_with_no_working_repository", worker: true, live: "advanced",
+			repositoryless: true},
+		{name: "worker_live_continuation_after_same_session_advances_with_no_working_repository", worker: true, continuation: true,
+			live: "advanced", repositoryless: true},
 		{name: "released_continuation_after_a_refused_restart_advanced_the_generation", continuation: true, refused: true},
 		{name: "left_sandbox_deleted_by_a_later_release", delivery: true, laterDelete: true},
 		{name: "daemon_stopped_left_sandbox_deleted_by_a_later_release", delivery: true, laterDelete: true, daemonStop: true},
@@ -266,8 +272,10 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				if tc.live == "behind" {
 					current.Generation = owner.Generation - 1
 				}
-				working := ghrepo.MustParse(repository)
-				current.WorkingRepository = &working
+				if !tc.repositoryless {
+					working := ghrepo.MustParse(repository)
+					current.WorkingRepository = &working
+				}
 				if tc.live == "replaced" {
 					current.Session = "ses-replacement"
 				}
@@ -577,10 +585,51 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					held.BindingID != binding || held.ProcessGeneration != current.Generation || held.ProcessLocator == nil ||
 					held.ProcessLocator.Claim != current.Locator.Claim || held.ProcessLocator.Incarnation != current.Locator.Incarnation ||
 					held.EndedAt != nil || imports.Load() != 1 || starts() != 0 || got.Generation != current.Generation || got.Locator == nil {
-					t.Fatalf("a claim that runs the captured process must keep the captured launch bound to that process; a held "+
-						"process with a located claim is always at the captured generation, because released and relaunching both "+
-						"require no locator: launch %+v (found %t, %v), claim %+v, starts %d, imports %d",
+					t.Fatalf("a claim that runs the captured process must keep the captured launch bound to that process; the "+
+						"import binds a held launch only to a process at the captured generation, and holds it unbound, at process "+
+						"generation 0, where the claim runs the captured session at a later generation: launch %+v (found %t, %v), "+
+						"claim %+v, starts %d, imports %d",
 						held, found, err, got, starts(), imports.Load())
+				}
+				return
+			}
+			if tc.live == "advanced" {
+				for range 2 {
+					if err := w.prepareTaskWorkflow(ctx, owner.Issue); err != nil {
+						t.Fatalf("import the captured launch while its claim runs the captured session again: %v", err)
+					}
+				}
+				imported, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt)
+				got := machine.Claim()
+				if err != nil || !found || imported.Launch != owner.Generation || imported.Claim != owner.Token ||
+					imported.Session != owner.Session || imported.BindingID != binding || imported.ProcessGeneration != 0 ||
+					imported.ProcessLocator != nil || imported.EndedAt != nil || imports.Load() != 1 || starts() != 0 ||
+					got.Session != current.Session || got.Generation != current.Generation || got.State != current.State ||
+					got.ProjectReleaseStopped || got.Locator == nil || got.Locator.Incarnation != current.Locator.Incarnation {
+					t.Fatalf("a claim that runs the captured session again at a later generation must hold the captured launch "+
+						"open for that process: launch %+v (found %t, %v), claim %+v, starts %d, imports %d",
+						imported, found, err, got, starts(), imports.Load())
+				}
+				boots, unknown := forecastStarts(t)
+				for pass := range 2 {
+					if err := w.launchSelectedTask(ctx, snapshot, slot); err != nil {
+						t.Fatalf("roster pass %d after the import: %v", pass, err)
+					}
+				}
+				kept, found, err := st.LatestTaskLaunch(ctx, owner.Issue, "build", custodyTestAttempt)
+				got = machine.Claim()
+				if err != nil || !found || kept.TaskLaunch != imported.TaskLaunch || kept.Claim != owner.Token ||
+					kept.Session != current.Session || kept.ProcessGeneration != current.Generation || kept.EndedAt != nil ||
+					imports.Load() != 1 || starts() != 0 || client.retired || client.confirmations != 1 ||
+					got.Session != current.Session || got.Generation != current.Generation ||
+					got.Pending == nil || got.Pending.TaskLaunch == nil || *got.Pending.TaskLaunch != kept.TaskLaunch {
+					t.Fatalf("the live claim must take the captured launch it runs again, with no second start: "+
+						"captured %+v, kept %+v (found %t, %v), claim pending %+v, starts %d, retired %t, confirmations %d, imports %d",
+						imported, kept, found, err, got.Pending, starts(), client.retired, client.confirmations, imports.Load())
+				}
+				if rosterStarts := found && kept.Claim == owner.Token; boots != rosterStarts || unknown != "" {
+					t.Fatalf("the release's forecast of the next boot (%t, %q) must match the roster, which gave the claim the task: %t",
+						boots, unknown, rosterStarts)
 				}
 				return
 			}
