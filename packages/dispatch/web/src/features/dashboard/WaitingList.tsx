@@ -21,8 +21,7 @@ import { useDecisionHeadingWords } from "../issue/decision-heading";
 import { lastRowOf, useFirstNewRow } from "../issue-page/first-new-row";
 import { isBlurringKeptSlot, useSetFocusedNode } from "../issue-page/focused-node";
 import { DETAILS_ATTRIBUTE } from "../issue-page/margin-slot";
-import { PageButton } from "../issue-page/PageButton";
-import { authorText, pageChrome, pressLine } from "../issue-page/page-structure";
+import { authorText, pageChrome } from "../issue-page/page-structure";
 import {
   DASHBOARD_WORDS,
   EMPTY_STATE_LINES,
@@ -30,6 +29,7 @@ import {
   PRESET_NAMES,
 } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
+import { ShowNext } from "../issue-page/ShowNext";
 import { buildDispatchReference } from "../refs/routes";
 import { type TextSource, textSourceOf } from "../refs/text-references";
 import { DashboardAskBody } from "./DashboardAskBody";
@@ -250,7 +250,7 @@ export function WaitingList({
   const shown = items?.slice(0, drawn) ?? [];
   const left = (items?.length ?? 0) - shown.length;
   const section = useRef<HTMLElement>(null);
-  const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(
+  const { list, moreLeft, pressed } = useFirstNewRow<HTMLOListElement>(
     shown.map((item) => `${item.kind}-${item.id}`),
     ownStopOf,
     (rows) => lastRowOf(rows) ?? headingOf(section.current)
@@ -289,19 +289,16 @@ export function WaitingList({
           ))}
         </ol>
       )}
-      {left > 0 ? (
-        <div className={`flex ${pressLine}`}>
-          <PageButton
-            count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: `${left}` }}
-            onClick={onMore}
-            ref={moreLeft}
-            variant="secondary"
-            wrap
-          >
-            {DASHBOARD_WORDS.next_five}
-          </PageButton>
-        </div>
-      ) : null}
+      <ShowNext
+        label={DASHBOARD_WORDS.next_five}
+        left={left}
+        onShow={() => {
+          pressed();
+          onMore();
+        }}
+        ref={moreLeft}
+        variant="secondary"
+      />
     </section>
   );
 }

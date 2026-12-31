@@ -13,6 +13,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 import { http } from "msw";
 
 import { signedInAsReader } from "../../../__tests__/draft-matrix-fixture";
+import { afterFrameAndTasks } from "../../../__tests__/frames";
 import { answerRequests } from "../../../__tests__/network";
 import { api } from "../../../api/client";
 import { prependEventToLog } from "../../../api/event-feed";
@@ -40,7 +41,8 @@ import messagesInBody from "./fixtures/messages-in.json";
 import messagesNoneBody from "./fixtures/messages-none.json";
 import messagesNoneAuthorBody from "./fixtures/messages-none-author.json";
 import repliesUnreadBody from "./fixtures/replies-unread.json";
-import { answerThreads, drawThreads, stubWindow, threadsAt } from "./threads-view-fixture";
+import { askThreadsQuery, commentThreadsQuery, messageThreadsQuery } from "./thread-reads";
+import { answerThreads, drawThreads, KEY, stubWindow, threadsAt } from "./threads-view-fixture";
 
 const READER = "alice";
 
@@ -201,6 +203,7 @@ interface Server {
   messagesHeld: Promise<void> | undefined;
   agents: MessageThreadPage;
   events: readonly DispatchEvent[];
+  eventsHeld: Promise<void> | undefined;
   replies: MyRepliesResponse;
   threads: Map<string, ThreadRead>;
   threadReads: Map<string, number>;
@@ -214,6 +217,7 @@ function answerServer(start: Partial<Server>): Server {
     commentsHeld: undefined,
     commentsNext: COMMENTS_NEXT,
     events: EVENTS,
+    eventsHeld: undefined,
     messages: MESSAGES,
     messagesHeld: undefined,
     replies: REPLIES,
@@ -238,7 +242,10 @@ function answerServer(start: Partial<Server>): Server {
       return Response.json(server.messages);
     }),
     http.get("/api/v1/issues/:key/asks", () => Response.json(server.asks)),
-    http.get("/api/v1/issues/:key/events", () => Response.json(server.events)),
+    http.get("/api/v1/issues/:key/events", async () => {
+      await server.eventsHeld;
+      return Response.json(server.events);
+    }),
     http.get("/api/v1/me/replies", ({ request }) =>
       new URL(request.url).searchParams.has("limit") ? undefined : Response.json(server.replies)
     ),
@@ -694,6 +701,37 @@ describe("live updates (R14)", () => {
     }
   });
 
+  test("Show the next 20 is not drawn before the rows, which wait for the reader's marks", async () => {
+    const answer = Promise.withResolvers<void>();
+    const client = signedInAsReader(
+      new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    );
+    const drawn = drawAt(threadsAt(), client, { eventsHeld: answer.promise });
+    const next = () =>
+      screen.queryByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`) });
+    try {
+      await waitFor(() =>
+        expect(
+          [
+            commentThreadsQuery(KEY).queryKey,
+            messageThreadsQuery(KEY, "in").queryKey,
+            askThreadsQuery(KEY).queryKey,
+          ].map((queryKey) => client.getQueryState(queryKey)?.status),
+          "the threads themselves are not read"
+        ).toEqual(["success", "success", "success"])
+      );
+      await afterFrameAndTasks();
+      expect(rows(), "a row is drawn before the marks are read").toHaveLength(0);
+      expect(next(), "the button is drawn before the rows").toBeNull();
+      await act(async () => answer.resolve());
+      await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      expect(next(), "the button is not drawn with the rows").not.toBeNull();
+    } finally {
+      answer.resolve();
+      drawn.done();
+    }
+  });
+
   test("Show the next 20 whose last thread cannot be read gives the focus to New thread, not to an old row", async () => {
     const waiting = [...(COMMENTS.threads ?? []), OLDEST].map((thread) =>
       unreadRow(thread, commentReply(thread, PLANNER, AGENT_REPLY, "A reply not yet read."))
@@ -719,6 +757,43 @@ describe("live updates (R14)", () => {
       expect(more.isConnected, "the button stays with no thread left to read").toBe(false);
       expect(choice(THREADS_WORDS.new_thread)).toHaveFocus();
     } finally {
+      drawn.done();
+    }
+  });
+
+  test("Show the next 20 leaves the focus and the page of a reader who scrolled while its last thread was read", async () => {
+    const waiting = [...(COMMENTS.threads ?? []), POST].map((thread) =>
+      unreadRow(thread, commentReply(thread, PLANNER, AGENT_REPLY, "A reply not yet read."))
+    );
+    const threadRead = Promise.withResolvers<void>();
+    const drawn = drawAt(threadsAt(), undefined, {
+      replies: { ...REPLIES, rows: waiting, total: waiting.length },
+      threads: new Map([[POST.comment.id, { body: commentReplyToBody, held: threadRead.promise }]]),
+    });
+    const scrolled = Object.getOwnPropertyDescriptor(window, "scrollY");
+    const user = userEvent.setup();
+    try {
+      await waitFor(() => expect(rows().length, "All drew no row").toBe(20));
+      await user.click(choice(THREADS_WORDS.choices.waiting));
+      await waitFor(() => expect(left(), "Waiting on me counts no thread left").toBe(1));
+      const more = showNext();
+      act(() => more.focus());
+      await user.keyboard("{Enter}");
+      expect(more, "the button does not wait for the thread's read").toHaveAttribute("aria-busy");
+      window.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 300 }));
+      Object.defineProperty(window, "scrollY", { configurable: true, value: 300 });
+      window.dispatchEvent(new Event("scroll"));
+      await act(async () => threadRead.resolve());
+      await waitFor(() =>
+        expect(rowOf(POST.comment.id), "the last thread is not drawn").toBeDefined()
+      );
+      await afterFrameAndTasks();
+      expect(more.isConnected).toBe(false);
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      threadRead.resolve();
+      if (scrolled === undefined) Reflect.deleteProperty(window, "scrollY");
+      else Object.defineProperty(window, "scrollY", scrolled);
       drawn.done();
     }
   });

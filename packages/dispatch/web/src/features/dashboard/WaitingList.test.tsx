@@ -367,6 +367,24 @@ test("Show the next five keeps the focus while items are left, and gives it to t
   }
 });
 
+test("Show the next five gives its focus to the first item that was not drawn at the press, also where it was drawn before", async () => {
+  const items = questions(WAITING_STEP + 3);
+  const view = drawList(items.slice(1), "new");
+  try {
+    const pushedOut = screen.getByTestId(`dashboard-item-question-ask-${WAITING_STEP}`);
+    view.redraw(items);
+    expect(pushedOut.isConnected).toBe(false);
+    const more = screen.getByRole("button", { name: new RegExp(`^${DASHBOARD_WORDS.next_five}`) });
+    act(() => more.focus());
+    await userEvent.setup().keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(more.isConnected).toBe(false);
+    expect(screen.getByTestId(`dashboard-item-question-ask-${WAITING_STEP}`)).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
 test("Show the next five gives its focus to the last item itself when the items left go away and none comes", () => {
   const items = questions(WAITING_STEP + 1);
   const view = drawList(items, "new");

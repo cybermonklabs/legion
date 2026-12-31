@@ -81,7 +81,7 @@ test("an open question whose words have not projected reads the word for an ask,
   );
 });
 
-function childrenDrawn(client: QueryClient, count: number): ReactNode {
+function childrenDrawn(client: QueryClient, count: number, from = 0): ReactNode {
   const [child] = ISSUE.children ?? [];
   if (child === undefined) throw new Error("the fixture has no child");
   const children = Array.from({ length: count }, (_, index) => ({
@@ -96,7 +96,7 @@ function childrenDrawn(client: QueryClient, count: number): ReactNode {
           <Tiles
             asks={[]}
             coverage={undefined}
-            issue={{ ...ISSUE, children }}
+            issue={{ ...ISSUE, children: children.slice(from) }}
             results={undefined}
             viewer={READER}
           />
@@ -106,9 +106,9 @@ function childrenDrawn(client: QueryClient, count: number): ReactNode {
   );
 }
 
-function drawChildren(count: number) {
+function drawChildren(count: number, from = 0) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(childrenDrawn(client, count));
+  const view = render(childrenDrawn(client, count, from));
   return { ...view, redraw: (left: number) => view.rerender(childrenDrawn(client, left)) };
 }
 
@@ -150,6 +150,28 @@ test("a tile's button pressed by key for the last entries gives its focus to the
     const entries = within(screen.getByRole("list", { name })).getAllByRole("listitem");
     expect(entries).toHaveLength(23);
     expect(within(entries[20] as HTMLElement).getByRole("link")).toHaveFocus();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a tile's button gives its focus to the first entry that was not drawn at the press, also where it was drawn before", async () => {
+  const view = drawChildren(23, 1);
+  try {
+    const user = userEvent.setup();
+    const name = DASHBOARD_WORDS.tiles.children;
+    await user.click(screen.getByRole("button", { name: new RegExp(`^${name}`, "u") }));
+    const pushedOut = screen.getByRole("link", { name: /^ACME-120\b/ });
+    view.redraw(23);
+    expect(pushedOut.isConnected).toBe(false);
+    const more = screen.getByRole("button", {
+      name: new RegExp(`^${DASHBOARD_WORDS.next_twenty}`),
+    });
+    act(() => more.focus());
+    await user.keyboard("{Enter}");
+    await afterFrameAndTasks();
+    expect(more.isConnected).toBe(false);
+    expect(screen.getByRole("link", { name: /^ACME-120\b/ })).toHaveFocus();
   } finally {
     view.unmount();
   }

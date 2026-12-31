@@ -11,9 +11,9 @@ import {
   pageSegmentDoneBg,
 } from "../../theme/shell-classes";
 import { controlOrRow, useFirstNewRow } from "../issue-page/first-new-row";
-import { PageButton } from "../issue-page/PageButton";
-import { authorText, pageChrome, pressLine } from "../issue-page/page-structure";
+import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS, NODE_TYPE_NAMES } from "../issue-page/page-words";
+import { ShowNext } from "../issue-page/ShowNext";
 import { citesPost } from "../refs/post-citation";
 import { useKnownReferences } from "../refs/reference-names";
 import { buildDispatchReference, parseNodeReference, referenceHref } from "../refs/routes";
@@ -147,7 +147,7 @@ function TileList({
   const [pages, setPages] = useState(1);
   const { names, pointers } = useKnownReferences();
   const { left, shown } = tileList(tile.entries, pages);
-  const { list, moreLeft } = useFirstNewRow<HTMLUListElement>(
+  const { list, moreLeft, pressed } = useFirstNewRow<HTMLUListElement>(
     shown.map((entry) => entry.ref),
     controlOrRow,
     () => toggle.current
@@ -179,18 +179,16 @@ function TileList({
           );
         })}
       </ul>
-      {left > 0 ? (
-        <div className={`flex ${pressLine}`}>
-          <PageButton
-            count={{ marks: authorText, unit: DASHBOARD_WORDS.left, value: `${left}` }}
-            onClick={() => setPages((count) => count + 1)}
-            ref={moreLeft}
-            wrap
-          >
-            {DASHBOARD_WORDS.next_twenty}
-          </PageButton>
-        </div>
-      ) : null}
+      <ShowNext
+        label={DASHBOARD_WORDS.next_twenty}
+        left={left}
+        onShow={() => {
+          pressed();
+          setPages((count) => count + 1);
+        }}
+        ref={moreLeft}
+        variant="secondary-small"
+      />
     </div>
   );
 }

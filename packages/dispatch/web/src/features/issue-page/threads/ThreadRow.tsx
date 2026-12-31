@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { ReactNode, Ref } from "react";
 import { Link } from "react-router-dom";
 import { Timestamp } from "../../../components/list/age";
 import { pageHairBorder, pageRowHoverBg, pageWaitingChip } from "../../../theme/classes";
@@ -51,12 +51,14 @@ export function ThreadRow({
   issueKey,
   mark,
   record,
+  ref,
   text,
 }: {
   readonly href: string;
   readonly issueKey: string;
   readonly mark: string | undefined;
   readonly record: ThreadRecord;
+  readonly ref?: Ref<HTMLAnchorElement>;
   readonly text: RowText;
 }): ReactNode {
   return (
@@ -64,6 +66,7 @@ export function ThreadRow({
       {}
       <Link
         className={`flex w-full min-w-0 rounded-md px-2 py-2 ${pageRowHoverBg} ${focusVisibleRing}`}
+        ref={ref}
         to={href}
       >
         <span className="flex min-w-0 flex-1 flex-col gap-0.5">

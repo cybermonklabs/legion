@@ -6,7 +6,8 @@ import { type ReactNode, useRef, useState } from "react";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusOnMount } from "../../components/focus-place";
 import { controlOrRow, useFirstNewRow } from "./first-new-row";
-import { ShowNext } from "./threads/ShowNext";
+import { DASHBOARD_WORDS } from "./page-words";
+import { ShowNext } from "./ShowNext";
 
 function Pages({
   links = true,
@@ -23,10 +24,11 @@ function Pages({
   const [reading, setReading] = useState(false);
   const rows = pages.slice(0, shown).flat();
   const stays = useRef<HTMLButtonElement>(null);
-  const { list, moreLeft } = useFirstNewRow<HTMLOListElement>(
+  const { list, moreLeft, pressed } = useFirstNewRow<HTMLOListElement>(
     rows,
     controlOrRow,
-    () => stays.current
+    () => stays.current,
+    reading
   );
   const next = () => {
     setReading(false);
@@ -49,13 +51,16 @@ function Pages({
       </ol>
       <ShowNext
         busy={reading}
+        label={DASHBOARD_WORDS.next_twenty}
         left={pages.slice(shown).flat().length}
         onShow={() => {
+          pressed();
           if (read === undefined) return next();
           setReading(true);
           void read.then(next);
         }}
         ref={moreLeft}
+        variant="secondary"
       />
       <button ref={stays} type="button">
         Stays
@@ -195,6 +200,31 @@ test.each([
     } else expect(screen.getByRole("link", { name: lands })).toHaveFocus();
   } finally {
     scrollBy.mockRestore();
+    if (scrolled === undefined) Reflect.deleteProperty(window, "scrollY");
+    else Object.defineProperty(window, "scrollY", scrolled);
+  }
+});
+
+test("a scroll while a page was read does not count once the page is drawn and the button stays: when the rows left go away later, the control that stays has the focus", async () => {
+  const answer = Promise.withResolvers<void>();
+  const scrolled = Object.getOwnPropertyDescriptor(window, "scrollY");
+  try {
+    const { rerender } = render(<Pages pages={PAGES} read={answer.promise} />);
+    const more = await pressMore();
+    window.dispatchEvent(new WheelEvent("wheel", { bubbles: true, deltaY: 300 }));
+    Object.defineProperty(window, "scrollY", { configurable: true, value: 300 });
+    window.dispatchEvent(new Event("scroll"));
+    await act(async () => answer.resolve());
+    await afterFrameAndTasks();
+    expect(screen.getByRole("link", { name: "Four" })).toBeTruthy();
+    act(() => screen.getByRole("link", { name: "Four" }).focus());
+    await userEvent.setup().tab();
+    expect(more).toHaveFocus();
+    rerender(<Pages pages={PAGES.slice(0, 2)} read={answer.promise} />);
+    await afterFrameAndTasks();
+    expect(more.isConnected).toBe(false);
+    expect(screen.getByRole("button", { name: "Stays" })).toHaveFocus();
+  } finally {
     if (scrolled === undefined) Reflect.deleteProperty(window, "scrollY");
     else Object.defineProperty(window, "scrollY", scrolled);
   }

@@ -35,13 +35,22 @@ function watchScroll(): () => boolean {
 export function useFirstNewRow<List extends HTMLElement>(
   rows: readonly string[],
   stopOf: (row: HTMLElement) => HTMLElement,
-  stays: (list: List | null) => HTMLElement | null
-): { readonly list: RefObject<List | null>; readonly moreLeft: RefCallback<HTMLElement> } {
+  stays: (list: List | null) => HTMLElement | null,
+  busy = false
+): {
+  readonly list: RefObject<List | null>;
+  readonly moreLeft: RefCallback<HTMLElement>;
+  readonly pressed: () => void;
+} {
   const list = useRef<List>(null);
-  const drawn = useRef(rows);
   const drawnSincePress = useRef(new Set(rows));
-  const endScrollWatch = useRef<(() => boolean) | undefined>(undefined);
+  const scrollWatch = useRef<(() => boolean) | undefined>(undefined);
   const scrolledSincePress = useRef(false);
+  const endScrollWatch = useCallback(() => {
+    const scrolled = scrollWatch.current?.() === true;
+    scrollWatch.current = undefined;
+    return scrolled;
+  }, []);
   const handOff = useFocusHandOff(() => {
     if (!focusLost() || scrolledSincePress.current) return null;
     const firstNew = rows.findIndex((row) => !drawnSincePress.current.has(row));
@@ -52,32 +61,24 @@ export function useFirstNewRow<List extends HTMLElement>(
     return landing === row ? stopOf(landing) : landing;
   });
   useLayoutEffect(() => {
-    drawn.current = rows;
     for (const row of rows) drawnSincePress.current.add(row);
+    if (!busy) endScrollWatch();
   });
   const moreLeft = useCallback(
     (button: HTMLElement | null) => {
       const left = handOff(button);
-      if (button === null || typeof left !== "function") return left;
-      const listening = new AbortController();
-      button.addEventListener(
-        "click",
-        () => {
-          if (button.getAttribute("aria-disabled") === "true") return;
-          endScrollWatch.current?.();
-          endScrollWatch.current = watchScroll();
-          drawnSincePress.current = new Set(drawn.current);
-        },
-        { signal: listening.signal }
-      );
+      if (typeof left !== "function") return left;
       return () => {
-        listening.abort();
-        scrolledSincePress.current = endScrollWatch.current?.() === true;
-        endScrollWatch.current = undefined;
+        scrolledSincePress.current = endScrollWatch();
         left();
       };
     },
-    [handOff]
+    [endScrollWatch, handOff]
   );
-  return { list, moreLeft };
+  const pressed = () => {
+    endScrollWatch();
+    scrollWatch.current = watchScroll();
+    drawnSincePress.current = new Set(rows);
+  };
+  return { list, moreLeft, pressed };
 }

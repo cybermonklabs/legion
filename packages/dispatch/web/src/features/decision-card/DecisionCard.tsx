@@ -398,13 +398,13 @@ function DecisionActs({
     field.write("");
     setChanging(false);
   };
-  const { acts, cancel, formLeft } = useChangeCancel<HTMLDivElement>(close);
+  const { cancel, formLeft, opener } = useChangeCancel(close);
   const refused = (body: string) => {
     field.write(fieldAfterChangeError(field.now(), body));
     setChanging(true);
   };
   return (
-    <div className="space-y-2" ref={acts}>
+    <div className="space-y-2">
       <div className="flex gap-2">
         {keep === undefined ? null : (
           <button
@@ -421,6 +421,7 @@ function DecisionActs({
             aria-expanded={changing}
             className={tones.secondary}
             onClick={() => (changing ? close() : setChanging(true))}
+            ref={opener}
             type="button"
             {...marks?.pageChrome}
           >
@@ -542,7 +543,7 @@ function ChangeForm({
   onDone: () => void;
   onSend: () => void;
   palette: CardPalette;
-  ref: ChangeCancel<HTMLDivElement>["formLeft"];
+  ref: ChangeCancel["formLeft"];
 }): ReactNode {
   const { stopped } = DECISION_ACT_WORDS;
   const tones = TONES[palette];

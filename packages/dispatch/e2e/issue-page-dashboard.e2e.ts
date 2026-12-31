@@ -1280,8 +1280,8 @@ test("on a wide touch screen the press areas of the buttons that show more rows 
   }
 });
 
-// SLOW(>=2s): 21 children, 21 threads and 6 questions seeded, then three loads of each of two views.
-test("on a narrow phone the buttons that show more rows break their words and stay inside their places, also in a font of 32 px", async ({
+// SLOW(>=2s): 21 children, 21 threads and 6 questions seeded, then three loads of Dashboard and four of Threads.
+test("on a narrow phone the buttons that show more rows and New thread break their words and stay inside their places, also in a font of 32 px", async ({
   browser,
 }) => {
   await phase(browser, seedEveryLongList, async (page, key) => {
@@ -1302,37 +1302,45 @@ test("on a narrow phone the buttons that show more rows break their words and st
         },
         await control.elementHandle()
       );
-    const readIn = async (width: number, font: number) => {
+    const open = async (path: string, width: number, font: number) => {
       await page.setViewportSize({ height: 800, width });
-      const content = `html { font-size: ${font}px; }`;
-      await gotoIssue(page, presetPath(key, "dashboard"));
-      await page.addStyleTag({ content });
+      await gotoIssue(page, path);
+      await page.addStyleTag({ content: `html { font-size: ${font}px; }` });
+    };
+    const readDashboard = async (width: number, font: number) => {
+      await open(presetPath(key, "dashboard"), width, font);
       const waiting = waitingOf(view);
       const tile = view.getByRole("button", { name: new RegExp(`^${TILES.children}`) });
       await tile.click();
-      const pastDashboard = {
+      return {
         tile: await pastPlace(
           view.getByRole("button", { name: SHOW_NEXT_NAME }),
           tile.locator("..")
         ),
         waiting: await pastPlace(nextFive(waiting), waiting),
       };
-      await gotoIssue(page, threadsPath(key));
-      await page.addStyleTag({ content });
+    };
+    const readThreads = async (width: number, font: number) => {
+      await open(threadsPath(key), width, font);
       const more = showNextControl(page);
       const list = more.locator("xpath=ancestor::*[@data-thread-list]");
-      return { ...pastDashboard, threads: await pastPlace(more, list) };
+      const newThread = view.getByRole("button", { exact: true, name: THREADS_WORDS.new_thread });
+      return { newThread: await pastPlace(newThread, list), threads: await pastPlace(more, list) };
     };
+    const outAt = (width: number, font: number) =>
+      `px a button is past its place, or its words past it, at ${width} px in a font of ${font} px`;
     for (const [width, font] of [
       [360, 16],
       [360, 32],
       [280, 32],
     ] as const) {
-      expect(
-        await readIn(width, font),
-        `px a button is past its place, or its words past it, at ${width} px in a font of ${font} px`
-      ).toEqual({ threads: 0, tile: 0, waiting: 0 });
+      expect(await readDashboard(width, font), outAt(width, font)).toEqual({ tile: 0, waiting: 0 });
+      expect(await readThreads(width, font), outAt(width, font)).toEqual({
+        newThread: 0,
+        threads: 0,
+      });
     }
+    expect(await readThreads(240, 32), outAt(240, 32)).toEqual({ newThread: 0, threads: 0 });
   });
 });
 
