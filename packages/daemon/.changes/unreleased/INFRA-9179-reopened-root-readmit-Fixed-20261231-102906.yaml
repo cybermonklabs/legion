@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  When a person reopens a child and Dispatch reopens its closed root in the same write, the daemon admits the root again at its active status and readmits the child into the tree. The root's completed tasks stay complete, and the child waits for the design gate before taking a slot.
+time: 2026-12-31T10:29:06Z
+custom:
+    Issue: INFRA-9179

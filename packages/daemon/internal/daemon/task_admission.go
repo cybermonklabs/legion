@@ -83,6 +83,15 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 			}
 			continue
 		}
+		if recorded := records[fact.Key]; w.taskIssues != nil && recorded != nil && takesAncestorReopen(*recorded, fact, w.dispatchProject) {
+			seq, err := intake.ReadTaskAncestorReopen(ctx, w.dispatch.EventsPage, fact.Key, recorded.LastDispatchSeq, fact.Seq)
+			if err != nil {
+				w.log.Warn("could not read whether Dispatch's parent-status rule reopened the root; the issue reconcile reads it again", "issue", fact.Key, "error", err)
+				w.taskIssues.deferAdmissionRead(fact.Key)
+				continue
+			}
+			fact.AncestorReopenSeq = seq
+		}
 		if !fact.AdmissionBound() {
 			if recorded := records[fact.Key]; recorded != nil {
 				standing = append(standing, fact)
@@ -136,7 +145,7 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 				continue
 			}
 		}
-		if fact.Parent == "" && recorded != nil {
+		if fact.Parent == "" && recorded != nil && !fact.AncestorReopened() {
 			hint := intake.IssueHint{Issue: fact.Key, Revision: fact.Seq, Reload: true}
 			recoverClose := recorded.VerifiedClosedRoot()
 			if !recoverClose && recorded.TaskRootNeedsHistory(fact.Seq) {
@@ -298,6 +307,11 @@ func (w *workflowRuntime) reconcileTaskAdmission(ctx context.Context, listed []d
 		w.admission.QueueRetainedListings(ctx, retained)
 		return nil
 	})
+}
+
+func takesAncestorReopen(recorded record.Issue, fact intake.DispatchIssue, project string) bool {
+	return recorded.Project == project && recorded.Parent == nil && recorded.Readmittable() && recorded.StoppedBy == "" &&
+		fact.Parent == "" && fact.HandedOver && dispatch.ActiveStatus(fact.Status) && recorded.Behind(fact.Seq)
 }
 
 // applyUnseenListedStatus applies a status a read of Dispatch shows on a recorded issue that no

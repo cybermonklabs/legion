@@ -105,6 +105,40 @@ func TaskIssueParked(status string) bool {
 	return dispatch.Parked(status) || status == "triage"
 }
 
+const parentStatusRuleActor = "parent-status-rule"
+
+func ancestorReopenOf(event dispatchEvent, payload taskLifecyclePayload) bool {
+	return event.Type == "issue.updated" && event.Actor.Kind == "system" && event.Actor.ID == parentStatusRuleActor &&
+		statusChanged(event.Type, payload.Changed) && slices.Contains(payload.Changed, "closed_at") && dispatch.ActiveStatus(payload.Status)
+}
+
+// ReadTaskAncestorReopen reads the root's numbered history after the revision the store holds through
+// the listed one and returns the sequence of the parent-status rule's reopen that still stands there,
+// or 0: a later close or status move away from the active status it set outdates it.
+func ReadTaskAncestorReopen(ctx context.Context, read func(context.Context, string, int64) (dispatch.EventPage, error), issue string, after, through int64) (int64, error) {
+	var reopen int64
+	err := walkTaskIssueRange(ctx, read, issue, after, through, func(event dispatchEvent) error {
+		if event.Type != "issue.updated" && event.Type != "issue.closed" {
+			return nil
+		}
+		payload, err := taskLifecyclePayloadOf(event)
+		if err != nil {
+			return fmt.Errorf("decode Dispatch event %d of %s: %w", event.ID, issue, err)
+		}
+		switch {
+		case ancestorReopenOf(event, payload):
+			reopen = event.Seq
+		case event.Type == "issue.closed" || statusChanged(event.Type, payload.Changed) && !dispatch.ActiveStatus(payload.Status):
+			reopen = 0
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	return reopen, nil
+}
+
 func (p taskLifecyclePayload) canChangeWork() bool {
 	return p.LegionLabelChange == "removed" ||
 		statusChanged("issue.updated", p.Changed) && (TaskIssueParked(p.Status) || p.Status == "todo")
