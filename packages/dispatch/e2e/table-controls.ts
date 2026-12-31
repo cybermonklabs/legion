@@ -550,7 +550,11 @@ export async function expectPhoneInboxOneRow(
 async function expectPhoneNewMessage(bar: Locator, where: string): Promise<void> {
   const last = bar.getByRole("button").last();
   await expect(last, `${where}: the last button`).toHaveAccessibleName("New message");
-  await expect(last, `${where}: New message shows only its icon`).toHaveText("✎");
+  await expect(last, `${where}: New message shows no words`).toHaveText("");
+  await expect(
+    last.locator('svg[data-icon="pencil"]'),
+    `${where}: New message shows its icon`
+  ).toBeVisible();
   const fill = await last.evaluate((node) => getComputedStyle(node).backgroundColor);
   expect(fill, `${where}: New message is not filled`).not.toMatch(NO_FILL);
 }
