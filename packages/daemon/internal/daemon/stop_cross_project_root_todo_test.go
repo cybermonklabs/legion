@@ -171,9 +171,15 @@ func (r *xpRig) notice() intake.IssueHint {
 
 // todo stores the person's own move of xpRoot back to todo, without delivering it.
 func (r *xpRig) todo() intake.IssueHint {
+	changed := []string{"status"}
+	r.board.mu.Lock()
+	if r.board.issues[xpRoot].status == record.DoneStatus {
+		changed = append(changed, "closed_at")
+	}
+	r.board.mu.Unlock()
 	r.board.setStatus(xpRoot, "todo")
 	return r.board.store(xpRoot, "issue.updated", gcPerson, map[string]any{"key": xpRoot, "title": xpRoot, "status": "todo", "rank": "Y",
-		"labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": []string{"status"}, "parent": xpParent})
+		"labels": []string{dispatch.LegionLabel}, "resolved_repo": gcRepo, "changed": changed, "parent": xpParent})
 }
 
 // closeLinger delivers the linger's end, as the outbox's linger wake does once its time is past.
