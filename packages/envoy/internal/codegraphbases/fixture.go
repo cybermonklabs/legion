@@ -23,7 +23,9 @@ type FixturePublication struct {
 	Buckets    map[string]string `json:"buckets"`
 }
 
-// PublishFixture publishes a sealed generation to already authorized test buckets.
+// PublishFixture publishes a sealed generation to already authorized test buckets. A bucket without an
+// index gets one only if it holds no seed receipt of the chain; with a receipt there, the index was lost,
+// and that bucket is refused as UNKNOWN and gets nothing. The other buckets still publish.
 func (c Consumer) PublishFixture(ctx context.Context, repo, engineStore, generation string, row *Engine) (FixturePublication, error) {
 	if !ValidGeneration(generation) || (repo != "" && !ValidRepo(repo)) {
 		return FixturePublication{}, errors.New("invalid test generation or repository")
