@@ -1461,9 +1461,9 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			writeJSONError(w, http.StatusMethodNotAllowed, "method not allowed")
 			return
 		}
-		query, err := listenerwire.ParseSessionsRawQuery(r.URL.RawQuery)
-		if err != nil {
-			writeSessionsQueryRefusal(w, err)
+		query, refusal := listenerwire.ParseSessionsRawQuery(r.URL.RawQuery)
+		if refusal != nil {
+			writeSessionsQueryRefusal(w, refusal)
 			return
 		}
 		list := sessions.List
@@ -2030,13 +2030,14 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 // reads the same whether its holder stopped registering or this listener failed to renew it. So
 // the claim is refused, naming the state and with nothing claimed, in three states. While the
 // role claim view cannot be served (store.Registry.RoleViewErr) it is the bus-unavailable 503
-// with Retry-After: 1 (writeBusUnavailable). While the copy's last whole read of the role bucket
-// is past its repair bound or none has completed (store.RoleClaimRepairReport.Err), and while
-// this listener's own renewal of that role's claim for its holder failed inside the live window
-// (store.Registry.RenewalFailedWithin, which says how long that record stands), it is the grant
-// guard's own answer (writeGrantGuardRefusal), since the bus answered: the 409 a second process
-// gets while the holder still answers for its claim, naming the claimant's own session id as the
-// holder, with an error that opens with grantGuardPrefix and names the state. The claimant waits
+// with Retry-After: 1 (writeBusUnavailable), as it is while the machine's shared record of failed
+// renewals cannot be read. While the copy's last whole read of the role bucket is past its repair
+// bound or none has completed (store.RoleClaimRepairReport.Err), and while a renewal of that
+// role's claim for its holder failed inside the live window on this listener or on another pod of
+// its machine (store.Registry.RenewalFailedFor, which says how long that record stands), it is the
+// grant guard's own answer (writeGrantGuardRefusal), since the bus answered: the 409 a second
+// process gets while the holder still answers for its claim, naming the claimant's own session id
+// as the holder, with an error that opens with grantGuardPrefix and names the state. The claimant waits
 // that 409 out as it waits out a standing claim of another process, though a refusal that
 // outlasts claude-envoy's wait (ROLE_CLAIM_WAIT_MS, the live window and 10 s) still stops a
 // Legion pane. Without them a listener whose renewals stopped landing would hand a live holder's
@@ -2298,7 +2299,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			case holder == "":
 				return nil, claim, roleUnclaimed, nil
 			case holder == body.SessionID:
-				verdict, err = roleOwnSessionVerdict(d.registry, body.Role, claim, claimantInstanceID, liveWindow)
+				verdict, err = roleOwnSessionVerdict(ctx, d.registry, body.Role, claim, claimantInstanceID, liveWindow)
 			default:
 				claimantInstance := claimantInstanceID
 				if claimantInstance == "" {
@@ -3315,7 +3316,11 @@ func registrationContinues(caller ciphertoken.Caller, proof string) func(session
 
 func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger) http.HandlerFunc {
 	renewRoles := func(ctx context.Context, body listenerwire.SubscribeRequest, holds store.RoleRule, row store.Interest, registeredAt int64, level slog.Level, stated store.HolderStatement) store.RoleRenewal {
+		mark := d.client.RenewalMark()
 		renewal, err := d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), row, registeredAt, holds, stated)
+		if err != nil && mark.AgainAfterRenewal(ctx, err) {
+			renewal, err = d.registry.RenewRoleClaims(ctx, body.SessionID, strings.TrimSpace(body.ClientInstanceID), row, registeredAt, holds, stated.JudgedBy(renewal))
+		}
 		for _, dropped := range renewal.Dropped {
 			logger.LogEvent(level, "registry dropped a role claim renewal a claim landed under",
 				slog.String("role", dropped.Role), slog.String("session_id", body.SessionID),
@@ -3674,18 +3679,22 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			standing, err = rule.checkRegistered(ctx, d.sessions, body.SessionID, unavailable)
 			return err
 		}
-		admission, err := d.known.AdmitRegistration(ctx, body.SessionID, principal,
-			sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
-			func(held session.Admission) (session.StandingEntry, error) {
-				if err := continues(held); err != nil {
-					return nil, err
-				}
-				if err := judgeEntry(held, false); err != nil {
-					return nil, err
-				}
-				d.checkCounters.Registrations.Inc([2]string{"path", "full"})
-				return d.entryOf(body.SessionID, logger), nil
-			})
+		countFull := sync.OnceFunc(func() { d.checkCounters.Registrations.Inc([2]string{"path", "full"}) })
+		admission, err := bus.OnceMoreAfterRenewal(ctx, d.client, func() (session.Admission, error) {
+			ruled = false
+			return d.known.AdmitRegistration(ctx, body.SessionID, principal,
+				sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"),
+				func(held session.Admission) (session.StandingEntry, error) {
+					if err := continues(held); err != nil {
+						return nil, err
+					}
+					if err := judgeEntry(held, false); err != nil {
+						return nil, err
+					}
+					countFull()
+					return d.entryOf(body.SessionID, logger), nil
+				})
+		})
 		unavailable := errors.Is(err, session.ErrKnownSessionsUnavailable)
 		if err == nil || unavailable {
 			if refusal := judgeEntry(admission, unavailable); refusal != nil {
@@ -3813,7 +3822,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			stated = stated.JudgedBy(renewal)
 		}
 		if !admission.ClearTried() {
-			d.checkCounters.Registrations.Inc([2]string{"path", "full"})
+			countFull()
 		}
 		generation := uint64(0)
 		if d.consumers != nil {

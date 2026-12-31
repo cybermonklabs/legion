@@ -163,6 +163,7 @@ const (
 	MigrationKey                   int64 = 8150001
 	WorkflowTaskAttemptKeysFillKey int64 = 0x4154544b4559464c
 	ClickHouseMigrationKey         int64 = 0x4348534348454D41
+	MigrationRunKey                int64 = 0x4d49475241544553
 	DeferredIndexKey               int64 = 0x494e424f58494458
 	SessionOwnerName                     = "dispatch-session-owner"
 	SessionTieName                       = "dispatch-session-tie"
@@ -260,6 +261,8 @@ const (
 	searchIndexBuildUnlock   = `select pg_advisory_unlock($1)`
 	indexRetirementSQL       = `select pg_try_advisory_lock($1)`
 	indexRetirementUnlock    = `select pg_advisory_unlock($1)`
+	migrationRunSQL          = `select pg_advisory_lock_shared($1::bigint)`
+	migrationRunUnlock       = `select pg_advisory_unlock_shared($1::bigint)`
 	owedIndexBuildSQL        = `select pg_try_advisory_lock($1)`
 	owedIndexBuildUnlock     = `select pg_advisory_unlock($1)`
 	textTreePartitionSQL     = `select pg_advisory_xact_lock($1)`
@@ -577,6 +580,13 @@ var (
 		KeyCapturedAt: "055ea888",
 		Statements:    []Statement{{Tried, Session, clickHouseKeySQL}}, unlockSQL: clickHouseKeyUnlock,
 	}
+	MigrationRun = Row{
+		Name: "migration-run", Key: single(literal(MigrationRunKey)), Modes: Shared, Scopes: Session, Extent: Deployment,
+		Guards:        "Every migration run, through its retry pauses, on a dedicated session with a renewed idle timeout.",
+		Why:           "A BM25 build reads the key before each statement so it starts no next build between a waiting migration's attempts; shared mode lets concurrent runs both hold it.",
+		KeyCapturedAt: "5318b926",
+		Statements:    []Statement{{Shared, Session, migrationRunSQL}}, unlockSQL: migrationRunUnlock,
+	}
 	DeferredIndexBuild = Row{
 		Name: "deferred-index-build", Key: single(literal(DeferredIndexKey)), Modes: Tried, Scopes: Session, Extent: Deployment,
 		Guards:        "The six index migrations that a process of the release before the owed index build defers and builds, in its migrate run or in a step-off process's background startup job: each concurrent build and the record of its version. No process of this release takes the key; a search index build reads it before its first drop or build of each index and defers while a session holds it (store's deferredIndexKey and deferredIndexBuildKey).",
@@ -860,7 +870,7 @@ var Rows = []*Row{
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
 	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &OwedIndexBuild, &BacklinkCountsExpansion, &BacklinkCountsAsk,
-	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
+	&GitHubGraphQLSlot, &DeferredIndexBuild, &MigrationRun, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 }
 
 // SQLFunctions names every live migration function that directly takes an advisory lock.

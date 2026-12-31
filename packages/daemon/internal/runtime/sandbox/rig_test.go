@@ -648,6 +648,7 @@ type rig struct {
 	trackerEdits    sync.Mutex
 	hooks           *sandboxHooks
 	podReads        func(ctx context.Context, name string) error
+	podLogs         corev1client.CoreV1Interface
 	limit           flowcontrol.RateLimiter
 	secretGetsAsked map[string]int
 	clients         runtimeClients
@@ -670,6 +671,7 @@ type rig struct {
 	deafLauncher          bool
 	resumesBySession      bool
 	readsWorkspace        bool
+	nestedFiles           bool
 	workspaceAnswer       func(shimwire.WorkspaceWork) shimwire.WorkspaceWorkResult
 	heldStops             <-chan struct{}
 	launcherStops         func(claim.Token, shimwire.LauncherStop)
@@ -988,6 +990,9 @@ func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *ri
 	}
 	if g.podReads != nil {
 		kube = hookedKube{kube, g.podReads}
+	}
+	if g.podLogs != nil {
+		kube = probeLogKube{kube, g.podLogs}
 	}
 	g.clients = runtimeClients{informers: kubeClients{dyn: g.dyn, kube: g.kube}, requests: kubeClients{dyn: dyn, kube: kube}}
 	g.countWatches(&g.dyn.Fake, &g.kube.Fake)
@@ -1778,7 +1783,7 @@ func (g *rig) connectRunning(token claim.Token, running uint64) {
 	session := g.r.launchers.Accept(token, launcherIssue(token), g.keptSince(token), shimwire.LauncherHello{
 		LauncherID: "test-" + string(token), PodUID: string(pod.UID),
 		LeakCheckTag: g.leakCheckTag, LeakCheckInstalled: g.leakCheckInstalled, ResumesBySession: g.resumesBySession,
-		ReadsWorkspace: g.readsWorkspace,
+		ReadsWorkspace: g.readsWorkspace, NestedFiles: g.nestedFiles,
 		CredentialWait: !g.legacyCredentialHello,
 	})
 	g.t.Cleanup(func() { _ = client.Close() })

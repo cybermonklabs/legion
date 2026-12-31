@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcherconn"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/omprules"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/workspace"
@@ -411,10 +412,7 @@ func (r *Runtime) launcherBound(ctx context.Context, s *sandbox, pod *corev1.Pod
 var agentAdapterArgv = []string{"/usr/local/bin/node",
 	"/opt/legion/claude-code-acp/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js"}
 
-const (
-	skillInstaller = "/opt/legion/bin/activate-role"
-	agentNewTries  = 6
-)
+const skillInstaller = "/opt/legion/bin/activate-role"
 
 func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 	slot := l.slot()
@@ -423,7 +421,7 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 		Directory:  l.workspace,
 		Executable: rolestart.ClaudeCodeBinary(launcher.RoleStateHome(string(slot)), l.spec.Generation), Model: l.spec.Model,
 		RoleTextFile: systemPromptPath(l.spec.Generation), PluginDirs: []string{claudePluginDir},
-		SkillInstaller: skillInstaller, NewTries: agentNewTries,
+		SkillInstaller: skillInstaller, NewTries: launcherconn.AgentNewTries,
 	}
 	if l.claude.resume {
 		order.Conversation = l.claude.session
@@ -484,6 +482,9 @@ func launcherCommand(l launch, r *Runtime) shimwire.LauncherStart {
 		name := runtime.SystemPromptFile + runtime.SystemPromptArmsSuffix
 		files[name] = l.promptArms
 		values = append(values, runtime.SystemPromptArmsVariable+"="+dir+"/"+name)
+	}
+	if l.ompRules && l.runsOMP() {
+		maps.Copy(files, omprules.Files())
 	}
 	slot := l.slot()
 	claudeDir, stateHome := "", launcher.RoleStateHome(string(slot))
