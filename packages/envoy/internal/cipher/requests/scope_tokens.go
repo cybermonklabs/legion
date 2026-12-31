@@ -298,6 +298,30 @@ func WithScopeTokenHandoff(ctx context.Context, check func(context.Context) erro
 	return context.WithValue(ctx, scopeTokenHandoffKey{}, check)
 }
 
+type scopeTokenFenceKey struct{}
+
+// WithScopeTokenFence installs the airlock proxy's record of its handoff check on the connections
+// of a scope token's confirmation. The transport makes one attempt of the confirmation on each
+// connection it takes for it, and runs the check once it holds that connection: it retries a
+// replayable request on a new connection after the answer to an attempt on a reused one failed.
+// holding answers true from the moment the check of the latest attempt starts until that check
+// passes, and false from the moment the check of any attempt has passed, since that attempt may
+// have sent GitHub the token. A confirmation that ends in an error while holding answers true ended
+// in the check of its latest attempt, refused or out of time, and no attempt of it sent GitHub
+// anything, whatever the cause of its context. It says nothing of the token, so it starts no quiet
+// period and ScopeTokenChecks does not count it.
+func WithScopeTokenFence(ctx context.Context, holding func() bool) context.Context {
+	return context.WithValue(ctx, scopeTokenFenceKey{}, holding)
+}
+
+// scopeTokenFenced is whether a confirmation made under ctx that answered err ended in the proxy's
+// handoff check of its latest attempt, the check of no attempt of it having passed
+// (WithScopeTokenFence).
+func scopeTokenFenced(ctx context.Context, err error) bool {
+	holding, _ := ctx.Value(scopeTokenFenceKey{}).(func() bool)
+	return err != nil && holding != nil && holding()
+}
+
 // refused handles GitHub's 401 to a call that carried token: when token is a scope's token this
 // broker holds, it asks confirm whether GitHub still honours it, once for the scope however many
 // refusals arrive together, and drops the scope's token only when GitHub confirms it ended, so the
@@ -306,7 +330,11 @@ func WithScopeTokenHandoff(ctx context.Context, check func(context.Context) erro
 // other refusal answers none at once: one that arrives while that confirm is in flight, one for a
 // token it does not hold, one within the token's quiet period (MintedGrace after its mint,
 // ConfirmAgainAfter after a confirm that did not drop it), and one whose confirm answered 200 or
-// nothing that says the token ended.
+// nothing that says the token ended. A refusal whose recipient check refused it before the
+// confirm, or whose confirm ended in the proxy's handoff check once its transport held its
+// connection, no attempt of it having passed that check (WithScopeTokenFence), answers none too
+// and leaves the token's quiet period as it was, so the next refusal of another grant of the scope
+// confirms at once.
 func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, confirm func(context.Context, string, int64) (bool, error)) []string {
 	c.mu.Lock()
 	var key scopeKey
@@ -334,6 +362,9 @@ func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, 
 	}
 
 	alive, err := confirm(ctx, token, held.installation())
+	if scopeTokenFenced(ctx, err) {
+		return nil
+	}
 
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -354,13 +385,17 @@ func (c *scopeTokens) refused(ctx context.Context, token string, now time.Time, 
 // and is served a token minted anew: what recovers a scope whose App was uninstalled and installed
 // again, which ends every token of the old installation while a fresh mint succeeds. A machine
 // with no ScopeTokenCheck drops nothing. Each confirm is a call to GitHub that no proxy call line
-// records, so ScopeTokenChecks counts it by its result.
+// records, so ScopeTokenChecks counts it by its result, but for one that ended in the proxy's
+// handoff check before it sent GitHub anything (WithScopeTokenFence).
 func (m *Machine) ScopeTokenRefused(ctx context.Context, token string) []string {
 	if m.ScopeTokenCheck == nil {
 		return nil
 	}
 	return m.scopeTokens.refused(ctx, token, m.clock().Now(), func(ctx context.Context, token string, installationID int64) (bool, error) {
 		alive, err := m.ScopeTokenCheck(ctx, token, installationID)
+		if scopeTokenFenced(ctx, err) {
+			return alive, err
+		}
 		result := "ended"
 		switch {
 		case err != nil:
