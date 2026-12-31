@@ -6,16 +6,17 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-func RecordedArtifactID(t *testing.T, database *store.Store, lens api.LensInvokedForTest) string {
+func RecordedArtifactID(t *testing.T, database *store.Store, lens issues.LensInvokedForTest) string {
 	t.Helper()
 	ctx := context.Background()
-	stated, held, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindLens, lens.ID, graphstore.AttributeArtifactID)
+	stated, held, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindLens, lens.ID, graphstore.AttributeArtifactID)
 	if err != nil {
 		t.Fatalf("read the artifact_id of the lens %s: %v", lens.Address, err)
 	}

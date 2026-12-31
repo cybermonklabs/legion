@@ -1,0 +1,22 @@
+# nats-account-gate-keeps-the-proofs-beside-another-writer: the withdrawal gives up where another program writes the ConfigMap at the same time.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareWithdrawalOutlastsAnotherWriter
+--- a/packages/envoy/infra/accountgate/proofs.go
++++ b/packages/envoy/infra/accountgate/proofs.go
+@@ -9,7 +9,6 @@
+ 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+ 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+ 	typedcorev1 "k8s.io/client-go/kubernetes/typed/core/v1"
+-	"k8s.io/client-go/util/retry"
+ 
+ 	"github.com/sjawhar/envoy/clock"
+ 	"github.com/sjawhar/envoy/infra/internal/kubeclient"
+@@ -68,7 +67,7 @@
+ }
+ 
+ func withdraw(ctx context.Context, held proofs) error {
+-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error { return natsproof.Withdraw(ctx, held) })
++	err := natsproof.Withdraw(ctx, held)
+ 	if apierrors.IsNotFound(err) {
+ 		return nil
+ 	}

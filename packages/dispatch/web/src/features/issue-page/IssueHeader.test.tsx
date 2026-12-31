@@ -1,4 +1,5 @@
 import { beforeAll, beforeEach, expect, jest, type Mock, spyOn, test } from "bun:test";
+import { deadlineFor } from "@legion/test-fixtures/deadline";
 import { timeLeft } from "@legion/test-fixtures/wait";
 import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: user-event has no form for the presses and events the title's and the actions group's cases send: a press the browser cancels as it turns into a drag (its pointercancel and dragend, with no mouseup), a right press whose context menu takes its release (its contextmenu, with no pointerup), a tap's order (its pointer up before the mousedown that moves the focus, where user-event moves the focus as its pointer goes down), and a blur of the window and its focus as the reader comes back.
@@ -3721,9 +3722,10 @@ function labelGridLine(room: number, box: HTMLElement, narrowWhenDrawn: number):
 async function frameInTime(): Promise<void> {
   await act(nextFrame);
   if (timeLeft() === 0) {
+    const { source } = deadlineFor(performance.now(), "frameInTime");
     throw new Error(
-      "a frame ended with no time left before its row's deadline, a margin before the row's " +
-        "--timeout: refused, so the row ends here, at this line, inside its guard"
+      `a frame ended with no time left before its deadline, ${source}: refused, so the row ` +
+        "ends here, at this line, inside its guard"
     );
   }
 }

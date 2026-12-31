@@ -112,7 +112,8 @@ export function pressFaults(control: Locator, neighbours: string): Promise<strin
           `its press area is ${size} round a face of ${Math.round(face.width)} by ${Math.round(face.height)} px`
         );
       }
-      for (const x of [own.left + 1, own.left + own.width / 2, own.right - 1]) {
+      const edge = element.clientLeft + 1;
+      for (const x of [own.left + edge, own.left + own.width / 2, own.right - edge]) {
         for (const y of [own.top + 1, own.top + own.height / 2, own.bottom - 1]) {
           const hit = document.elementFromPoint(x, y);
           if (hit === null || !element.contains(hit)) {
@@ -182,7 +183,7 @@ export const PRESS_AREAS: readonly string[] = [
   ".ds-control:is(a, button, label, [role])::before",
   ".ds-press::before",
   '[class~="any-pointer-coarse:before:min-w-[min(44px,2.75rem)]"]::before',
-  ':is([data-control="control-row"] :is(button, a[href]), [data-list-group-toggle])::after',
+  '[data-control="control-row"] :is(button, a[href])::after',
   '[class~="max-md:after:w-11"]::after',
 ];
 

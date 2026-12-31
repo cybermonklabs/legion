@@ -3,13 +3,13 @@
 # must fail: TestANoteEndsWhatItNamesOnce
 --- a/packages/envoy/internal/cipher/oauthstore/losses.go
 +++ b/packages/envoy/internal/cipher/oauthstore/losses.go
-@@ -128,9 +128,6 @@
+@@ -134,9 +134,6 @@
+ 	batch.Queue(lossPlans)
  	if len(limited) > 0 {
  		batch.Queue(limitMembers, limited, limitedAt)
- 	}
+-	}
 -	for _, statement := range endLost {
 -		batch.Queue(statement, ids, persons, projects)
--	}
- 	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
- 		return fmt.Errorf("end what a loss names: %w", err)
  	}
+ 	batch.Queue(hideLostProjects, persons, projects)
+ 	if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
