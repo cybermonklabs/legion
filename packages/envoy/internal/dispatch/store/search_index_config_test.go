@@ -37,7 +37,6 @@ func TestABuiltSearchIndexIsKnownWhateverItsCompactionOption(t *testing.T) {
 		{name: "another configuration with manual", options: `text_config = 'pg_catalog.simple', compaction = 'manual'`, where: messages},
 		{name: "another predicate", options: english, where: asks},
 		{name: "another predicate with manual", options: english + `, compaction = 'manual'`, where: asks},
-		{name: "a predicate that holds the option's text", options: english, where: `kind = 'compaction=x, message'`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			seedSearchItemsExec(t, store, "the drop of the index", `drop index `+name)

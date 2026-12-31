@@ -35,7 +35,8 @@ const (
 )
 
 type searchIndexCompactor interface {
-	SearchIndexLevels(ctx context.Context, except ...string) ([]store.SearchIndexLevels, error)
+	SearchIndexNames(ctx context.Context) ([]string, error)
+	SearchIndexLevels(ctx context.Context, index string) (store.SearchIndexLevels, error)
 	SearchIndexOwesJoin(ctx context.Context, index string) (bool, error)
 	CompactSearchIndex(ctx context.Context, index string) (store.SearchIndexStep, error)
 }
@@ -49,7 +50,7 @@ type searchIndexCompactor interface {
 // it again of the same index only once the counts have changed, or searchIndexCompactionAskAgain
 // has passed: segments that lost rows can be due for a join with no change of a count. It asks one
 // index at a time, right before its step, so where another process's step runs it asks no further
-// than the first index that has some to join. It neither reads nor asks an index that it has paused.
+// than the first index that has some to join. It neither counts nor asks an index that it has paused.
 //
 // It makes the joins inside writes rarer and does not end them. These indexes keep pg_textsearch's
 // default, under which a write that spills joins segments itself unless a step of another session
@@ -62,8 +63,10 @@ type searchIndexCompactor interface {
 //
 // An index whose counts, question or step fails is paused for searchIndexCompactionFailedPause, and
 // the process goes on with the others. The first read of the counts after that takes it up again,
-// also inside a pass that still joins segments of the others. Where the indexes cannot even be
-// listed, the pass ends, and the next one comes later after each such pass.
+// also inside a pass that still joins segments of the others. The process counts every index before it
+// asks one, so it says which cannot be counted also where another process's step ends its pass at an
+// earlier index. Where the indexes cannot even be listed, the pass ends, and the next one comes later
+// after each such pass.
 //
 // A pass leaves an index alone where a VACUUM or an ANALYZE has its lock or waits for it
 // (store.ErrSearchIndexStepBesideVacuum), and looks again at the next poll. searchIndexVacuumLong
@@ -127,7 +130,7 @@ func newSearchIndexCompaction(c clock.Clock, compactor searchIndexCompactor) *se
 func (p *searchIndexCompaction) run(ctx context.Context) (ok bool) {
 	for joined := true; joined; {
 		joined = false
-		indexes, err := p.compactor.SearchIndexLevels(ctx, p.pausedIndexes()...)
+		indexes, err := p.count(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
 				slog.Error(searchIndexCompactionReadLine, "error", err)
@@ -180,20 +183,30 @@ func (p *searchIndexCompaction) run(ctx context.Context) (ok bool) {
 	return true
 }
 
-func (p *searchIndexCompaction) pausedIndexes() (paused []string) {
-	now := p.clock.Now()
-	for index, until := range p.paused {
-		if now.Before(until) {
-			paused = append(paused, index)
+func (p *searchIndexCompaction) count(ctx context.Context) (counted []store.SearchIndexLevels, err error) {
+	names, err := p.compactor.SearchIndexNames(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, name := range names {
+		if p.clock.Now().Before(p.paused[name]) {
+			continue
+		}
+		delete(p.paused, name)
+		index, err := p.compactor.SearchIndexLevels(ctx, name)
+		switch {
+		case ctx.Err() != nil:
+			return nil, ctx.Err()
+		case err != nil:
+			p.failed(searchIndexCompactionReadLine, name, err)
+		default:
+			counted = append(counted, index)
 		}
 	}
-	return paused
+	return counted, nil
 }
 
 func (p *searchIndexCompaction) owesJoin(ctx context.Context, index store.SearchIndexLevels) (bool, error) {
-	if index.Err != nil || index.Levels == nil {
-		return false, index.Err
-	}
 	now := p.clock.Now()
 	if last, known := p.settled[index.Index]; known && slices.Equal(last.levels, index.Levels) && now.Before(last.at.Add(searchIndexCompactionAskAgain)) {
 		return false, nil

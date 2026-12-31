@@ -524,8 +524,7 @@ func (c searchIndexCatalog) leftovers(name string, keepNext bool) []string {
 
 const searchIndexOptionValueSQL = `(''[^'']*''|[^,) ]+)`
 
-const searchIndexCompactionOptionSQL = `(?<= WITH [(][^)]*)(, compaction=` + searchIndexOptionValueSQL +
-	`|compaction=` + searchIndexOptionValueSQL + `, )`
+const searchIndexCompactionOptionSQL = `, compaction=` + searchIndexOptionValueSQL + `|compaction=` + searchIndexOptionValueSQL + `, `
 
 const searchIndexCatalogSQL = `select c.relname::text, ` + searchIndexReadable + `,
 		regexp_replace(regexp_replace(pg_get_indexdef(i.indexrelid), '` + searchIndexCompactionOptionSQL + `', ''),

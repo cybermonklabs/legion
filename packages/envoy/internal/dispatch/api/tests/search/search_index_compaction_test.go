@@ -52,17 +52,17 @@ func oweJoins(t *testing.T, database *store.Store) {
 func owingSearchIndexes(t *testing.T, database *store.Store) (owing []string) {
 	t.Helper()
 	ctx := testwait.Context(t)
-	levels, err := database.SearchIndexLevels(ctx)
+	indexes, err := database.SearchIndexNames(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, index := range levels {
-		owes, err := database.SearchIndexOwesJoin(ctx, index.Index)
+	for _, index := range indexes {
+		owes, err := database.SearchIndexOwesJoin(ctx, index)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if owes {
-			owing = append(owing, index.Index)
+			owing = append(owing, index)
 		}
 	}
 	return owing
@@ -141,23 +141,16 @@ type scriptedCompactor struct {
 	stepped    []string
 }
 
-func (c *scriptedCompactor) SearchIndexLevels(_ context.Context, except ...string) ([]store.SearchIndexLevels, error) {
+func (c *scriptedCompactor) SearchIndexNames(context.Context) ([]string, error) {
 	c.reads++
 	if c.unreadable != nil {
 		return nil, c.unreadable
 	}
-	var levels []store.SearchIndexLevels
-	for _, index := range []string{"first", "second"} {
-		if slices.Contains(except, index) {
-			continue
-		}
-		read := store.SearchIndexLevels{Index: index, Err: c.uncounted[index]}
-		if read.Err == nil {
-			read.Levels = []int32{c.segments[index], 1}
-		}
-		levels = append(levels, read)
-	}
-	return levels, nil
+	return []string{"first", "second"}, nil
+}
+
+func (c *scriptedCompactor) SearchIndexLevels(_ context.Context, index string) (store.SearchIndexLevels, error) {
+	return store.SearchIndexLevels{Index: index, Levels: []int32{c.segments[index], 1}}, c.uncounted[index]
 }
 
 func (c *scriptedCompactor) SearchIndexOwesJoin(_ context.Context, index string) (bool, error) {
@@ -495,6 +488,43 @@ func TestAPassThatFindsTheLeaseHeldAsksNoFurther(t *testing.T) {
 	if want := []string{"first"}; !slices.Equal(compactor.asked, want) {
 		t.Errorf("beside another process's step the pass asks %q, want %q", compactor.asked, want)
 	}
+}
+
+// An index whose segments cannot be counted is said and paused also where the pass ends before its
+// turn, because another process's step holds the lease.
+//
+// Negative control: a pass that looks at an index's count only at its turn says nothing of it while
+// the lease is held, and counts it again at each poll.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines of the passes.
+func TestAnIndexThatCannotBeCountedIsSaidBesideAHeldLease(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	fake := clocktest.New(time.Unix(0, 0))
+	compactor := &scriptedCompactor{t: t, uncounted: map[string]error{"second": errors.New("its first page is broken")}}
+	pass := api.NewSearchIndexCompactionForTest(fake, compactor)
+	run := func(when string, lines int) {
+		t.Helper()
+		compactor.expect([]string{"first"}, scriptedStep{index: "first", err: store.ErrSearchIndexStepHeld})
+		if !api.SearchIndexCompactionRunForTest(pass, t.Context()) {
+			t.Errorf("%s the pass failed, want it to leave the joins to the other process's step", when)
+		}
+		compactor.requireDone(when)
+		said := compactionLines(records, api.SearchIndexCompactionReadLineForTest)
+		if len(said) != lines {
+			t.Fatalf("%s the passes say %v, want %d lines", when, said, lines)
+		}
+		for _, line := range said {
+			if line["level"] != "ERROR" || line["index"] != "second" || line["pause"] != "1m0s" || line["error"] != "its first page is broken" {
+				t.Errorf("%s a pass says %v, want an ERROR line with the index, its error and its pause", when, line)
+			}
+		}
+	}
+	run("beside a held lease", 1)
+	fake.Advance(time.Minute - time.Second)
+	run("a second before the pause is over", 1)
+	fake.Advance(time.Second)
+	run("once the pause is over", 2)
 }
 
 // Between two passes the job waits, on its clock, so an idle database is read once in each

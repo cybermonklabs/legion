@@ -25,15 +25,11 @@ const compactedIndex = "search_items_bm25_message"
 
 func compactionLevels(t *testing.T, s *Store) SearchIndexLevels {
 	t.Helper()
-	levels, err := s.SearchIndexLevels(testwait.Context(t))
+	levels, err := s.SearchIndexLevels(testwait.Context(t), compactedIndex)
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := slices.IndexFunc(levels, func(l SearchIndexLevels) bool { return l.Index == compactedIndex })
-	if len(levels) != 9 || at < 0 {
-		t.Fatalf("SearchIndexLevels read %+v, want the nine bm25 indexes and %s among them", levels, compactedIndex)
-	}
-	return levels[at]
+	return levels
 }
 
 func oweAJoin(t *testing.T, s *Store, from int) SearchIndexLevels {
@@ -64,13 +60,13 @@ func takeStepLease(t *testing.T, tx pgx.Tx) (took bool) {
 	return took
 }
 
-// An index whose segments cannot be counted hides the counts of no other: the read answers its error
-// beside the counts of the rest, in the order of their names. An index that the caller leaves out is
-// not counted. A read that fails and can list no index fails as a whole. A stand-in for
-// bm25_level_counts, first on the store's search_path, fails for one index and counts the others.
+// An index whose segments cannot be counted hides the counts of no other: its own count answers an
+// error that names it, and each other index is counted as before. The list holds the bm25 indexes in
+// the order of their names, without one that is not valid. A stand-in for bm25_level_counts, first on
+// the store's search_path, fails for one index and counts the others.
 //
-// Negative controls: a read of one statement alone answers an error and no counts; a read that does
-// not leave the named index out answers its error again.
+// Negative controls: a count that reads every index in its statement fails for each; a list of all
+// the bm25 indexes holds the one that is not valid.
 func TestAnIndexWhoseSegmentsCannotBeCountedHidesNoOther(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -78,14 +74,18 @@ func TestAnIndexWhoseSegmentsCannotBeCountedHidesNoOther(t *testing.T) {
 		config.ConnConfig.RuntimeParams["search_path"] = "stand_in, public"
 	})
 	oweAJoin(t, s, 0)
-	whole, err := s.SearchIndexLevels(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
 	const broken = "search_items_bm25_comment"
-	at := slices.IndexFunc(whole, func(l SearchIndexLevels) bool { return l.Index == broken })
-	if at < 1 || at == len(whole)-1 {
-		t.Fatalf("%s is at place %d of %+v, want indexes before and after it", broken, at, whole)
+	names, err := s.SearchIndexNames(ctx)
+	if err != nil || len(names) != 9 || !slices.IsSorted(names) || !slices.Contains(names, broken) || !slices.Contains(names, compactedIndex) {
+		t.Fatalf("the list is %q, %v; want the nine bm25 indexes in order, %s and %s among them", names, err, broken, compactedIndex)
+	}
+	whole := map[string][]int32{}
+	for _, name := range names {
+		read, err := s.SearchIndexLevels(ctx, name)
+		if err != nil || read.Index != name || read.Levels == nil {
+			t.Fatalf("the count of %s answers %+v, %v; want its levels", name, read, err)
+		}
+		whole[name] = read.Levels
 	}
 	seedSearchItemsExec(t, s, "the stand-in's schema", `create schema stand_in`)
 	seedSearchItemsExec(t, s, "the stand-in", `create function stand_in.bm25_level_counts(index regclass) returns integer[]
@@ -94,39 +94,24 @@ func TestAnIndexWhoseSegmentsCannotBeCountedHidesNoOther(t *testing.T) {
 			return public.bm25_level_counts(index);
 		end $$`)
 
-	read, err := s.SearchIndexLevels(ctx)
-	if err != nil || len(read) != len(whole) {
-		t.Fatalf("beside a broken index the read answers %+v, %v; want all %d indexes", read, err, len(whole))
+	if read, err := s.SearchIndexLevels(ctx, broken); err == nil || !strings.Contains(err.Error(), "its first page is broken") || !strings.Contains(err.Error(), broken) {
+		t.Errorf("the count of the broken index answers %+v, %v; want its name and what PostgreSQL said of it", read, err)
 	}
-	for n, index := range read {
-		want := whole[n]
-		if n == at {
-			want.Levels = nil
-		}
-		if index.Index != want.Index || !slices.Equal(index.Levels, want.Levels) || (index.Err != nil) != (n == at) {
-			t.Errorf("place %d of the read is %+v, want %+v and an error for %s alone", n, index, want, broken)
+	others := slices.DeleteFunc(slices.Clone(names), func(name string) bool { return name == broken })
+	for _, name := range others {
+		if read, err := s.SearchIndexLevels(ctx, name); err != nil || !slices.Equal(read.Levels, whole[name]) {
+			t.Errorf("beside the broken index the count of %s answers %+v, %v; want %v", name, read, err, whole[name])
 		}
 	}
-	if err := read[at].Err; err == nil || !strings.Contains(err.Error(), "its first page is broken") || !strings.Contains(err.Error(), broken) {
-		t.Errorf("the broken index answers %v, want its name and what PostgreSQL said of it", err)
-	}
 
-	rest, err := s.SearchIndexLevels(ctx, broken)
-	if want := slices.Delete(slices.Clone(whole), at, at+1); err != nil || !slices.EqualFunc(rest, want, func(a, b SearchIndexLevels) bool {
-		return a.Index == b.Index && slices.Equal(a.Levels, b.Levels) && a.Err == nil
-	}) {
-		t.Errorf("without the broken index the read answers %+v, %v; want %+v", rest, err, want)
+	seedSearchItemsExec(t, s, "the index that is not valid", `update pg_index set indisvalid = false where indexrelid = $1::text::regclass`, broken)
+	if read, err := s.SearchIndexNames(ctx); err != nil || !slices.Equal(read, others) {
+		t.Errorf("beside an index that is not valid the list is %q, %v; want %q", read, err, others)
 	}
-
 	ended, end := context.WithCancel(ctx)
 	end()
-	if read, err := s.SearchIndexLevels(ended); !errors.Is(err, context.Canceled) || read != nil {
-		t.Errorf("a read whose context has ended answers %+v, %v; want its error and no index", read, err)
-	}
-	seedSearchItemsExec(t, s, "the drop of the stand-in", `drop schema stand_in cascade`)
-	seedSearchItemsExec(t, s, "the drop of the extension", `drop extension pg_textsearch cascade`)
-	if read, err := s.SearchIndexLevels(ctx); err == nil {
-		t.Errorf("without pg_textsearch the read answers %+v and no error, want an error", read)
+	if read, err := s.SearchIndexNames(ended); !errors.Is(err, context.Canceled) || read != nil {
+		t.Errorf("a list whose context has ended is %q, %v; want its error and no index", read, err)
 	}
 }
 
