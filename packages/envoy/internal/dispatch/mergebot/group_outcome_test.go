@@ -50,30 +50,71 @@ func TestMergeBotGroupOutcomeDecidesEveryRunEnd(t *testing.T) {
 			t.Fatalf("passed run with #1 not ready at its end: outcome %+v; want a pass with #1 gone, the layer above it with it", o)
 		}
 	})
-	t.Run("third_end_with_no_result_ends_the_group", func(t *testing.T) {
-		for _, r := range []GroupResult{
-			{Push: push, NoResult: true, RunAgain: []string{BuildServiceWork}, RunAgainNamed: []int{}},
-			{Push: push, Cause: Cause{Complete: true, Cancelled: true, Targets: []CauseTarget{{Label: "//outside:test"}}}, RunAgain: []string{BuildServiceWork}, RunAgainNamed: []int{}},
-		} {
-			for _, count := range []int{CancelLimit - 1, CancelLimit} {
-				s := group
-				s.Cancels = map[string]int{BuildServiceWork: count}
-				o := DecideGroupOutcome(s, r)
-				if count < CancelLimit {
-					if o.Verdict != "" || !slices.Equal(o.RunAgain, []string{BuildServiceWork}) {
-						t.Fatalf("end %d with no result (%+v): outcome %+v; want the same commit to run again", count, r, o)
-					}
-					continue
+	// The third run with no result ends the group, counted from the staging's pushes whichever
+	// works gave no result (s.Cancels counts each work and decides nothing). A retry push counts
+	// no run. A failed run that runs again names the jobs that gave no result beside its cancelled
+	// ones, and one whose failed targets alone name a cancel names CancelledInFailedTargetsWork.
+	t.Run("third_run_with_no_result_ends_the_group", func(t *testing.T) {
+		withRuns := func(runs int) Staging {
+			s := group
+			s.Pushes = []StagingPush{{N: 1, Reason: PushFirst}, {N: 2, Reason: PushRetry}}
+			for i := 1; i < runs; i++ {
+				reason := PushRunsAgain
+				if i%2 == 0 {
+					reason = PushOutsideCancel
 				}
-				if o.Verdict != StagingCancelledThrice || !slices.Equal(leftNumbers(o.Left), []int{1, 2, 3}) || len(o.RunAgain) != 0 {
-					t.Fatalf("end %d with no result (%+v): outcome %+v; want the group to end with every member gone", count, r, o)
-				}
-				for _, l := range o.Left {
-					if l.Reason != LeftCancelledThrice || l.Run != 83 || l.Test != BuildServiceWork || l.Named == nil {
-						t.Fatalf("departure %+v; want cancelled_three_times at run 83 for %s, naming no pull request", l, BuildServiceWork)
-					}
-				}
+				s.Pushes = append(s.Pushes, StagingPush{N: len(s.Pushes) + 1, Reason: reason})
 			}
+			return s
+		}
+		for _, tc := range []struct {
+			name  string
+			r     GroupResult
+			works []string
+		}{
+			{"no_result", GroupResult{NoResult: true, RunAgain: []string{BuildServiceWork}, RunAgainNamed: []int{}}, []string{BuildServiceWork}},
+			{"cancelled_outside", GroupResult{NoResult: true, OutsideCancel: true, RunAgain: []string{"start"}, RunAgainNamed: []int{}}, []string{"start"}},
+			{"cancelled_job", GroupResult{Cause: Cause{Complete: true, Cancelled: true, Targets: []CauseTarget{{Label: "//outside:test"}}}, RunAgain: []string{"stopped sibling"}},
+				[]string{"stopped sibling"}},
+			{"jobs_with_no_result", GroupResult{Cause: Cause{Complete: true, NoResult: []string{"bazel B", "bazel A"}}, RunAgain: []string{"bazel A", "setup"}},
+				[]string{"bazel A", "bazel B", "setup"}},
+			{"cancel_only_the_failed_targets_name", GroupResult{Cause: Cause{Complete: true, Cancelled: true, Targets: []CauseTarget{{Label: "//outside:test"}}}},
+				[]string{CancelledInFailedTargetsWork}},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				for _, runs := range []int{CancelLimit - 1, CancelLimit} {
+					s := withRuns(runs)
+					if runs < CancelLimit {
+						s.Cancels = map[string]int{}
+						for _, work := range tc.works {
+							s.Cancels[work] = CancelLimit
+						}
+					}
+					r := tc.r
+					r.Push = StagingPush{N: s.Pushes[len(s.Pushes)-1].N, Run: 83}
+					o := DecideGroupOutcome(s, r)
+					if !slices.Equal(o.RunAgain, tc.works) || o.OutsideCancel != r.OutsideCancel || !slices.Equal(o.RunAgainNamed, r.RunAgainNamed) ||
+						(o.RunAgainNamed == nil) != (r.RunAgainNamed == nil) {
+						t.Fatalf("run %d with no result: outcome %+v; want the works %q of the run, named %v, cancelled outside %t",
+							runs, o, tc.works, r.RunAgainNamed, r.OutsideCancel)
+					}
+					if runs < CancelLimit {
+						if o.Verdict != "" || len(o.Left) != 0 {
+							t.Fatalf("run %d with no result, cancels %v: outcome %+v; want the same commit to run again", runs, s.Cancels, o)
+						}
+						continue
+					}
+					if o.Verdict != StagingCancelledThrice || !slices.Equal(leftNumbers(o.Left), []int{1, 2, 3}) {
+						t.Fatalf("run %d with no result: outcome %+v; want the group to end with every member gone", runs, o)
+					}
+					for _, l := range o.Left {
+						if l.Reason != LeftCancelledThrice || l.Run != 83 || l.Test != strings.Join(tc.works, ", ") ||
+							!slices.Equal(l.Named, r.RunAgainNamed) || (l.Named == nil) != (r.RunAgainNamed == nil) {
+							t.Fatalf("departure %+v; want cancelled_three_times at run 83 for %q, naming %v", l, tc.works, r.RunAgainNamed)
+						}
+					}
+				}
+			})
 		}
 	})
 	t.Run("stalled_run_ends_the_group", func(t *testing.T) {
