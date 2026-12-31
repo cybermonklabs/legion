@@ -284,23 +284,7 @@ func (r *WindowReconcile) splitReadinessWake(ctx context.Context, leases duty.Le
 			return next
 		},
 	}
-	if r.waitingReadiness != nil {
-		var rest time.Time
-		pass := loop.Pass
-		loop.Pass = func(ctx context.Context) time.Time {
-			next := pass(ctx)
-			rest = time.Time{}
-			if next.Equal(r.clock.Now().Add(windowReadinessRetry)) {
-				rest = next
-			}
-			return next
-		}
-		loop.Waiting = func(at time.Time, ok bool) {
-			if !ok || !rest.IsZero() && at.Equal(rest) {
-				r.waitingReadiness()
-			}
-		}
-	}
+	r.hearReadinessRests(&loop, r.clock)
 	go duty.RunWoken(ctx, loop)
 	return ordinary
 }

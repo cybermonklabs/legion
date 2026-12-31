@@ -999,12 +999,12 @@ func TestReadinessResumesPendingMergeabilityAfterRestart(t *testing.T) {
 			clock := clocktest.New(windowTestStart)
 			worker.clock = clock
 			idle := make(chan struct{}, 1)
-			worker.waitingReadiness = func() {
+			setWaitingReadiness(t, worker, func() {
 				select {
 				case idle <- struct{}{}:
 				default:
 				}
-			}
+			})
 			worker.splitReadinessWake(workerCtx, leases, nil)
 			awaitPass := func(want int) {
 				t.Helper()

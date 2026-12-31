@@ -74,10 +74,11 @@ export function selectedRow(page: Page): Locator {
 
 export async function selectRow(page: Page, askId: string): Promise<void> {
   const row = inboxRow(page, askId);
+  const age = row.locator('time[data-list-part="age"]').first();
   if (hasReadingPane(page)) {
     await expect(inboxPane(page)).toBeVisible();
     await expect(selectedRow(page)).toHaveCount(1);
-    await row.locator("time").first().click();
+    await age.click();
     await expect(row).toHaveAttribute("data-inbox-selected", "true");
     return;
   }
@@ -99,7 +100,7 @@ export async function selectRow(page: Page, askId: string): Promise<void> {
   ]);
   if (state === "open") return;
   if (state === "another open") await backToList(page);
-  await row.locator("time").first().click();
+  await age.click();
   await expect(open).toBeVisible();
 }
 

@@ -379,12 +379,12 @@ func TestGitHubReadinessOrderALandingPullAfterTenMinutesOfUnknown(t *testing.T) 
 func startOrdersRepair(t *testing.T, f *pushCensusFixture) <-chan struct{} {
 	t.Helper()
 	rests := make(chan struct{}, 1)
-	f.r.waitingReadiness = func() {
+	setWaitingReadiness(t, f.r, func() {
 		select {
 		case rests <- struct{}{}:
 		default:
 		}
-	}
+	})
 	callers, err := f.r.pool.Leases()
 	if err != nil {
 		t.Fatal(err)
