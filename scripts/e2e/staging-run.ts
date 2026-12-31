@@ -68,6 +68,17 @@ const issuePattern = /^[A-Z][A-Z0-9]{0,9}-[1-9]\d*$/;
 const repoPattern = /^[A-Za-z0-9][A-Za-z0-9-]*\/[A-Za-z0-9_.-]+$/;
 const titlePrefix = "[staging-run ";
 const stagingObservation = "--staging-observe-issue-update-v1";
+const nativeIssueStatuses = [
+  "triage",
+  "icebox",
+  "backlog",
+  "todo",
+  "in_progress",
+  "testing",
+  "needs_review",
+  "retro",
+  "done",
+];
 
 function requireInput(value: unknown, message: string): asserts value {
   if (!value) throw new InputError(message);
@@ -962,6 +973,18 @@ async function main() {
             "invalid Dispatch issue observation"
           );
           await finishRecoveryObservation(dir, pending, { issue: snapshot });
+          requireInput(
+            nativeIssueStatuses.includes(snapshot.status),
+            "Dispatch returned an unknown issue status"
+          );
+          requireInput(
+            snapshot.last_seq >= issue.last_seq,
+            "Dispatch issue read is older than the update fence"
+          );
+          requireInput(
+            snapshot.last_seq !== issue.last_seq || snapshot.status === issue.status,
+            "Dispatch issue status contradicts the update fence"
+          );
         });
       } else await cli(target, dir, update);
       return readIssue();

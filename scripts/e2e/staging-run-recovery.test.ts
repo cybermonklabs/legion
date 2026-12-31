@@ -281,6 +281,31 @@ test("keeps the named update's newer issue read when the write refuses", () => {
   expect(existsSync(rig.receipt)).toBe(false);
 });
 
+test.each([
+  ["same-revision status contradiction", { ...initialIssue, status: "todo" }, "status contradicts"],
+  [
+    "older revision",
+    { ...initialIssue, status: "todo", last_seq: 9 },
+    "older than the update fence",
+  ],
+  ["unknown status", { ...initialIssue, status: "unknown", last_seq: 11 }, "unknown issue status"],
+] as const)(
+  "stores an update read with a %s and withholds the write",
+  (_case, beforeUpdate, diagnostic) => {
+    const rig = fixture({ observeNative: true, beforeUpdate, writeExit: 17 });
+    const result = rig.cleanup("--recovery-hook", rig.hook);
+    const observations = readFileSync(rig.observationLog, "utf8")
+      .trimEnd()
+      .split("\n")
+      .map((line) => JSON.parse(line));
+    expect(observations).toEqual([{ issue: initialIssue }, { issue: beforeUpdate }]);
+    expect(rig.calls().map(({ name }) => name)).toEqual(["dispatch:issue", "before-stop"]);
+    expect(result.stderr).toContain(diagnostic);
+    expect(existsSync(rig.pendingObservation)).toBe(false);
+    expect(existsSync(rig.receipt)).toBe(false);
+  }
+);
+
 test("refuses the write and keeps the issue observation pending if the child reads a foreign issue", () => {
   const rig = fixture({
     observeNative: true,
