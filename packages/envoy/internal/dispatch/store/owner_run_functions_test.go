@@ -34,6 +34,12 @@ var ownerRunFunctions = []string{
 	"events_session_projects_inserted",
 	"file_text_search_items_queue",
 	"issue_sessions_session_projects_inserted",
+	"meaning_vectors_document_marked",
+	"meaning_vectors_document_unmarked",
+	"meaning_vectors_owner_changed",
+	"meaning_vectors_owner_hidden",
+	"meaning_vectors_queue_repeats",
+	"meaning_vectors_queue_text_change",
 	"priority_members_recompute",
 }
 
@@ -142,6 +148,30 @@ func TestAReplacedFunctionKeepsRunningAsItsOwner(t *testing.T) {
 	}
 	if lost := functionsWithTheirCallersRights(t, database.Pool, slices.Collect(maps.Keys(functionsGivenToTheirOwner(control)))); !slices.Equal(lost, []string{"probe_lost"}) {
 		t.Errorf("of three replaced functions %q count as lost, want probe_lost alone", lost)
+	}
+}
+
+// TestALateReplacementLeavesAFunctionToItsOwner: 20261222230008 replaces a function that 20261229080219 has run as its
+// owner. A database can hold the second migration before it runs the first one, or before an operator runs its down file.
+func TestALateReplacementLeavesAFunctionToItsOwner(t *testing.T) {
+	t.Parallel()
+	const replaced = `p.proname = 'meaning_vectors_owner_changed'`
+	database := openTestStore(t)
+	before := publicFunctionRights(t, database, replaced)
+	runLate := func(name string) string {
+		t.Helper()
+		execFixture(t, t.Context(), database, "run "+name+" after every migration", readMigrationText(t, name))
+		return publicFunctionRights(t, database, replaced)
+	}
+	const up, down = "20261222230008_meaning_vectors_hides_queue_no_repair.up.sql", "20261222230008_meaning_vectors_hides_queue_no_repair.down.sql"
+	for _, name := range []string{down, up} {
+		if after := runLate(name); after != before {
+			t.Errorf("%s, run after every migration, leaves the function %s, want %s", name, after, before)
+		}
+	}
+	execFixture(t, t.Context(), database, "forget the migration that gave the owner's rights", `delete from schema_migrations where version = 20261229080219`)
+	if after := runLate(up); after == before {
+		t.Errorf("control: without the migration that gives the owner's rights the function still stands as %s", after)
 	}
 }
 

@@ -1,3 +1,4 @@
+import { join } from "node:path"
 import { messageFor } from "@legion/envoy-client/errors"
 import {
   type HandledIdentity,
@@ -8,16 +9,19 @@ import {
 import { StartupDeferral } from "../startup-deferral"
 import { CodexQueueUnansweredError } from "./codex-cli"
 import {
+  asPossibleRepeat,
   type CodexInboxItem,
   fitStatusLine,
   forgetHookTakes,
   hookTakeState,
   inboxItemName,
+  markPossibleRepeat,
   putInbox,
   retryHookTake,
   returnServerTake,
   takeInbox,
   withdrawWaiting,
+  withRepeatOf,
 } from "./codex-inbox"
 import { olderIdentity } from "./codex-older-item"
 import type { EntryAnswer } from "./codex-take-rule"
@@ -98,7 +102,7 @@ export interface CodexDeliveryOptions {
 }
 
 export interface CodexDelivery {
-  deliver(item: CodexInboxItem, deliveryKey?: string): Promise<void>
+  deliver(item: CodexInboxItem, deliveryKey?: string, lineOf?: string): Promise<void>
   turnStarted(): void
   turnEnded(): Promise<void>
   turnForgotten(): void
@@ -160,7 +164,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         forwarded.delete(name)
         const handoff = { inbox: directory, entry: name }
         const waiter = waiting.get(name)
-        const item = waiter?.managed === false ? waiter.item : file
+        const item = waiter?.managed === false ? withRepeatOf(waiter.item, file) : file
         let passedOn: Promise<void> | undefined
         try {
           passedOn = options.passOn(item)
@@ -271,6 +275,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       return
     }
     if (lane === "hook") {
+      if (answer === "again") markPossibleRepeat(directory, name)
       if (managed) await handoffs?.putBack(handoff)
       else retryHookTake(directory, name)
     }
@@ -299,9 +304,9 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
   }, pollMs)
   timer.unref?.()
 
-  const requireOpen = (): void => {
+  const requireOpen = (thread = options.sessionId()): void => {
     if (stopped) throw new Error("the Codex session's delivery has stopped")
-    if (ended) {
+    if (ended && thread === options.sessionId()) {
       throw new Error(
         "the Codex session ended; the message is sent again once the session that follows starts",
       )
@@ -356,6 +361,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
           ? undefined
           : await handoffs?.resume(directory, card)
     let held: Extract<Settled, { readonly kind: "join" }>["held"] | undefined
+    let given = item
     if (managed?.stage !== true) {
       const waits = (): void => {
         requireSession()
@@ -364,9 +370,13 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       const settled = await options.settle(sessionId, item, { waits, isOwned, endOf, inTurn })
       const isShown = settled.kind === "shown"
       if (settled.kind === "join") held = settled.held
+      if (settled.kind === "give" && settled.wasGiven) given = asPossibleRepeat(item)
       if (managed !== undefined) {
         if (isShown && !(await isManagedTaken(managed))) await handoffs?.confirm(managed)
-        if (settled.kind === "give") managed = await handoffs?.giveAgain(managed)
+        if (settled.kind === "give") {
+          const again = await handoffs?.giveAgain(managed)
+          managed = again && { ...again, item: withRepeatOf(again.item, given) }
+        }
         if (held !== undefined && held.entry !== managed?.entry) managed = undefined
       }
       if (isShown) return
@@ -384,7 +394,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
       throw new Error("the Codex session changed while preparing its handoff")
     }
     if (kept === undefined && (!running || deliveryKey !== undefined)) {
-      await options.queue(item, deliveryKey)
+      await options.queue(given, deliveryKey)
       return
     }
     const { inbox, entry: name } = kept ?? proposed
@@ -400,7 +410,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     waiting.set(name, {
       directory: inbox,
       thread: held?.thread ?? sessionId,
-      item: held?.item ?? item,
+      item: held?.item ?? given,
       done: written.promise,
       managed: managed !== undefined,
       landed: landed.promise,
@@ -413,7 +423,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         kept === undefined ||
         (managed?.stage === true && (await hookTakeState(inbox, name)) === undefined)
       ) {
-        await putInbox(inbox, managed?.item ?? item, name)
+        await putInbox(inbox, managed?.item ?? given, name)
       }
       landed.resolve(true)
       placed()
@@ -427,13 +437,30 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
     requireAnswer()
   }
 
+  const linesPut = new Map<string, string>()
+  let linesPlaced: Promise<void> = Promise.resolve()
+  const placeStatusLine = async (
+    directory: string,
+    { line, ...item }: CodexInboxItem,
+  ): Promise<void> => {
+    const slot = line === undefined ? undefined : join(directory, line.of)
+    const earlier = slot === undefined ? undefined : linesPut.get(slot)
+    const wasUnread = earlier !== undefined && (await withdrawWaiting(directory, earlier))
+    if (slot !== undefined) linesPut.delete(slot)
+    if (wasUnread && line?.isOver === true) return
+    const kept = line?.isOver === true ? { ...item, line } : item
+    const name = await putInbox(directory, { ...kept, content: fitStatusLine(item.content) })
+    if (slot !== undefined && line?.isOver === false) linesPut.set(slot, name)
+  }
+
   return {
-    async deliver(item, deliveryKey) {
-      requireOpen()
+    async deliver(item, deliveryKey, lineOf = options.sessionId()) {
+      requireOpen(lineOf)
       if (item.status === true) {
-        const directory = options.inboxDirectory(options.sessionId())
-        await putInbox(directory, { ...item, content: fitStatusLine(item.content) })
-        return
+        const directory = options.inboxDirectory(lineOf)
+        const placed = linesPlaced.then(() => placeStatusLine(directory, item))
+        linesPlaced = placed.catch(() => undefined)
+        return await placed
       }
       const placed = Promise.withResolvers<void>()
       const earlier = placing
