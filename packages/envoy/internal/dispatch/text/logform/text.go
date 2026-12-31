@@ -42,7 +42,7 @@ func Text(s string) string {
 		part := documentAddress.FindStringSubmatch(found)
 		before, route, held, after := part[1], part[2], part[3], part[4]
 		switch {
-		case route != "", isPlaceholder(held), version.MatchString(held), isID(strings.TrimPrefix(after, "/")),
+		case route != "", before == "HTTP/", isPlaceholder(held), version.MatchString(held), isID(strings.TrimPrefix(after, "/")),
 			held == "artifact" || held == "artifacts" || held == "documents":
 			return found
 		}

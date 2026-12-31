@@ -1,7 +1,11 @@
 import { expect, test } from "bun:test";
 
-import { renderDashboardPages } from "./dashboard-pages-file";
+import { DASHBOARD_PAGES_FILE, renderDashboardPages } from "./dashboard-pages-file";
 import { parseDispatchReference } from "./routes";
+
+test("the pages file is what the route table renders", async () => {
+  expect(await Bun.file(DASHBOARD_PAGES_FILE).text()).toBe(renderDashboardPages());
+});
 
 test("each tab's reference in the render reads back as that tab", () => {
   const file = JSON.parse(renderDashboardPages());

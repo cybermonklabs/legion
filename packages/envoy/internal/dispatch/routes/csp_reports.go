@@ -16,8 +16,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 )
@@ -46,8 +44,6 @@ var cspDirectives = []string{
 var cspBlockedKeywords = []string{
 	"inline", "eval", "wasm-eval", "trusted-types-policy", "trusted-types-sink", "data", "blob", "filesystem",
 }
-
-var pageWords = logform.WordsOf(text.PagePatterns()...)
 
 func registerCSPReports(registry *metrics.Registry) (reports, refused *metrics.Counter) {
 	if registry == nil {
@@ -256,7 +252,7 @@ func cspReportPage(page string) string {
 	if err != nil {
 		return ""
 	}
-	path := pageWords.Path(parsed.EscapedPath())
+	path := addressWords().Path(parsed.EscapedPath())
 	if len(path) > maxCSPReportPageBytes {
 		path = path[:maxCSPReportPageBytes]
 	}

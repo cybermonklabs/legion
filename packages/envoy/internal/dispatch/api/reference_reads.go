@@ -126,7 +126,7 @@ func (s *server) referenceRead(ctx context.Context, w http.ResponseWriter, r *ht
 			s.ReferenceReads.ServeHTTP(answer, sub.WithContext(readCtx))
 			if !json.Valid(answer.body.Bytes()) {
 				answer = &readAnswer{header: http.Header{}, request: w}
-				s.WriteHandlerError(answer, r, fmt.Errorf("the single read %s answered no JSON body", read))
+				s.WriteHandlerError(answer, r, fmt.Errorf("the single read %s answered no JSON body", route))
 			}
 		}
 		accesslog.Member(r, route, sub.URL.EscapedPath(), answer.status, s.Clock().Now().Sub(started), answer.body.Len())

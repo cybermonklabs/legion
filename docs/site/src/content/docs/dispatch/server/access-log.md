@@ -42,11 +42,11 @@ An issue list's line names only the query parameters that the lists take (`query
 
 `path` keeps the words of the route, issue and project keys, session ids, UUIDs and numbers.
 In the place of every other value it holds the route's placeholder, as in `/api/v1/issues/ACME-1/artifacts/{slug}`: that value can be a name that a person or an agent gave, and a document's slug is made from its title.
-Where no route served the request, `{name}` stands for each part that no route's pattern explains.
+Where no route served the request, only the words of the routes, keys, UUIDs and numbers stand, and `{name}` is in the place of each other part, a session id that is no UUID among them.
 To find one document's requests, search for its id, which the `/api/v2/artifacts/{id}` routes hold.
 
 The same holds for Dispatch's other lines: a page in a CSP report, the path in the previous-shared-token warning, and each topic, document address and error hold `{name}` or `{slug}` in the place of a document's name.
-The handler of each of Dispatch's loggers puts the slug's placeholder there (`internal/dispatch/text/logform`), so a new line needs no call of its own.
+The handler of each of Dispatch's loggers but the access line's, which forms its path itself, puts the slug's placeholder there (`internal/dispatch/text/logform`), so a new line needs no call of its own.
 It knows a slug only by the address or the topic around it: name a document by its id, and log no title, file name or bare slug.
 
 Dashboard pages and assets, health checks and metrics scrapes write no access line, so that they do not bury the callers; a page or asset request refused for its `X-Forwarded-For` does write one.

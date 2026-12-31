@@ -41,7 +41,8 @@ func TestATextShowsNoSlugOfADocument(t *testing.T) {
 		"/api/v2/artifacts/3f0c7a52-5f0e-4a51-9c35-0f3a8c1f1d11/versions":                         "/api/v2/artifacts/3f0c7a52-5f0e-4a51-9c35-0f3a8c1f1d11/versions",
 		"/api/v1/issues/ACME-1/artifacts/{slug}, ACME-1/{slug} and dispatch.document.ACME.{slug}": "/api/v1/issues/ACME-1/artifacts/{slug}, ACME-1/{slug} and dispatch.document.ACME.{slug}",
 		"/api/v1/projects/ACME/issues?after=7":                                                    "/api/v1/projects/ACME/issues?after=7",
-		"net/http: HTTP/1.1 transport connection broken":                                          "net/http: HTTP/1.1 transport connection broken",
+		"net/http: HTTP/1.x transport connection broken: EOF":                                     "net/http: HTTP/1.x transport connection broken: EOF",
+		"http: Transport does not support unencrypted HTTP/2 yet":                                 "http: Transport does not support unencrypted HTTP/2 yet",
 		"Mozilla/5.0 (X11; Linux) Chrome/120.0.0.0 OPR/106.0.0.0":                                 "Mozilla/5.0 (X11; Linux) Chrome/120.0.0.0 OPR/106.0.0.0",
 		"no document here": "no document here",
 	} {

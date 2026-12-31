@@ -1,9 +1,10 @@
 kind: Changed
 body: |-
   Dispatch's log lines hold the form of a route in place of a document's name. In a request's
-  `path`, in the page of a CSP report and in the previous-shared-token warning, only the words of
-  the routes, issue and project keys, session ids, UUIDs and numbers stand as they were sent; a
-  placeholder such as `{slug}` or `{name}` stands for every other value. In every other line, each
+  `path` and in the previous-shared-token warning, only the words of the routes, issue and project
+  keys, session ids, UUIDs and numbers stand as they were sent; a placeholder such as `{slug}` stands
+  for every other value. In the page of a CSP report, and in the path of a request that no route
+  served, `{name}` also stands for a session id that is no UUID. In every other line, each
   topic, document address and error holds `{slug}` in the place of a document's slug, and no line
   quotes a title, a file name or a word of a text. Some lines lose a field: `document` and `file`
   on an upload that names no token for the version it replaces (`artifact` stays);
