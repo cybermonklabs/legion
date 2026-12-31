@@ -35,6 +35,9 @@ type Taken interface {
 // ErrTooLarge means the message exceeded a queue limit and was never sent.
 var ErrTooLarge = errors.New("intake queue message is too large")
 
+// ErrLeaseLost reports that the provider rejected the delivery's acknowledgment ID.
+var ErrLeaseLost = errors.New("intake queue delivery lease lost")
+
 var errNotStored = errors.New("intake queue did not store the message")
 
 // DefinitelyNotStored reports whether a Put error proves the message was never stored.
@@ -55,6 +58,7 @@ const (
 
 var (
 	pubSubProject  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9.-]*$`)
+	pubSubRegion   = regexp.MustCompile(`^[a-z][a-z0-9]*(?:-[a-z][a-z0-9]*)+[0-9]$`)
 	pubSubResource = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9_~+.%-]{0,254}$`)
 	sqsPath        = regexp.MustCompile(`^/[0-9]{12}/[A-Za-z0-9_-]{1,80}$`)
 	sqsRegion      = regexp.MustCompile(`^sqs(?:-fips)?\.([a-z0-9-]+)\.(?:amazonaws\.com(?:\.cn)?|api\.aws)$`)
@@ -90,6 +94,12 @@ func parseAddress(address string) (*url.URL, error) {
 // Open constructs a queue client with the cloud's default credentials. For
 // Pub/Sub the address identifies a topic for Put or a subscription for Take.
 func Open(ctx context.Context, address string) (Queue, error) {
+	return OpenInRegion(ctx, address, "")
+}
+
+// OpenInRegion selects a locational endpoint for Pub/Sub when region is set.
+// Amazon SQS uses the region in its URL or AWS configuration.
+func OpenInRegion(ctx context.Context, address, region string) (Queue, error) {
 	u, err := parseAddress(address)
 	if err != nil {
 		return nil, err
@@ -102,6 +112,11 @@ func Open(ctx context.Context, address string) (Queue, error) {
 		if endpoint := os.Getenv("PUBSUB_EMULATOR_HOST"); endpoint != "" {
 			opts = append(opts, option.WithEndpoint(endpoint), option.WithoutAuthentication(),
 				option.WithGRPCDialOption(grpc.WithTransportCredentials(insecure.NewCredentials())))
+		} else if region != "" {
+			if len(region) > 56 || !pubSubRegion.MatchString(region) {
+				return nil, errors.New("expected a Pub/Sub region such as us-west1")
+			}
+			opts = append(opts, option.WithEndpoint(region+"-pubsub.googleapis.com:443"))
 		}
 		return OpenPubSub(ctx, u.Host, strings.TrimPrefix(u.Path, "/"), opts...)
 	}

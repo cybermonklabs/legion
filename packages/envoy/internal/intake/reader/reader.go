@@ -4,6 +4,7 @@ package reader
 import (
 	"context"
 	"crypto/sha256"
+	"errors"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -297,13 +298,15 @@ func (r *Reader) confirm(ctx context.Context, lane delivery.Lane, item queue.Tak
 	}
 	call, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	if item.Confirm(call) == nil {
+	switch err := item.Confirm(call); {
+	case err == nil:
 		r.config.Backlog.Record(backlog.Acknowledged, lane, r.config.Clock.Now())
 		return true
-	}
-	if ctx.Err() != nil {
+	case errors.Is(err, queue.ErrLeaseLost):
+		r.config.Logger.Warn("intake lease lost", "lane", lane, "id", id)
+	case ctx.Err() != nil:
 		r.giveBack(ctx, lane, item, 0)
-	} else {
+	default:
 		r.config.Logger.Warn("intake confirm failed", "lane", lane, "id", id)
 	}
 	return false

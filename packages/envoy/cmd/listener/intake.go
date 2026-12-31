@@ -21,16 +21,18 @@ import (
 )
 
 const (
-	intakeReadCI      = "ENVOY_INTAKE_READ_CI"
-	intakeReadOther   = "ENVOY_INTAKE_READ_OTHER"
-	intakeFailed      = "ENVOY_INTAKE_FAILED"
-	intakeInHandCI    = "ENVOY_INTAKE_IN_HAND_CI"
-	intakeInHandOther = "ENVOY_INTAKE_IN_HAND_OTHER"
-	intakeSetAside    = "ENVOY_INTAKE_SET_ASIDE"
+	intakeReadCI       = "ENVOY_INTAKE_READ_CI"
+	intakeReadOther    = "ENVOY_INTAKE_READ_OTHER"
+	intakeFailed       = "ENVOY_INTAKE_FAILED"
+	intakePubSubRegion = "ENVOY_INTAKE_PUBSUB_REGION"
+	intakeInHandCI     = "ENVOY_INTAKE_IN_HAND_CI"
+	intakeInHandOther  = "ENVOY_INTAKE_IN_HAND_OTHER"
+	intakeSetAside     = "ENVOY_INTAKE_SET_ASIDE"
 )
 
 type intakeSettings struct {
 	ci, other, failed     string
+	pubSubRegion          string
 	ciInHand, otherInHand int
 	setAside              []string
 }
@@ -40,7 +42,8 @@ func (s intakeSettings) enabled() bool { return s.ci != "" || s.other != "" || s
 func readIntakeSettings(getenv func(string) string) (intakeSettings, error) {
 	cfg := intakeSettings{
 		ci: getenv(intakeReadCI), other: getenv(intakeReadOther), failed: getenv(intakeFailed),
-		ciInHand: 8, otherInHand: 4,
+		pubSubRegion: getenv(intakePubSubRegion),
+		ciInHand:     8, otherInHand: 4,
 	}
 	if !cfg.enabled() {
 		return cfg, nil
@@ -96,12 +99,14 @@ func (parts *listenerParts) startIntakeReader(ctx context.Context, settings inta
 		}
 	}
 	for _, entry := range []struct {
-		name, address string
-		dst           *queue.Queue
+		name, address, region string
+		dst                   *queue.Queue
 	}{
-		{intakeReadCI, settings.ci, &ci}, {intakeReadOther, settings.other, &other}, {intakeFailed, settings.failed, &failed},
+		{intakeReadCI, settings.ci, settings.pubSubRegion, &ci},
+		{intakeReadOther, settings.other, settings.pubSubRegion, &other},
+		{intakeFailed, settings.failed, "", &failed},
 	} {
-		q, err := queue.Open(openCtx, entry.address)
+		q, err := queue.OpenInRegion(openCtx, entry.address, entry.region)
 		if err != nil {
 			closeQueues()
 			return fmt.Errorf("open %s: %w", entry.name, err)

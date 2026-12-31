@@ -194,10 +194,15 @@ func (t *pubSubTaken) Confirm(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return t.queue.subscriber.Acknowledge(ctx, &pubsubpb.AcknowledgeRequest{
+	err := t.queue.subscriber.Acknowledge(ctx, &pubsubpb.AcknowledgeRequest{
 		Subscription: t.queue.sub,
 		AckIds:       []string{t.ackID},
 	})
+	// An exactly-once subscription rejects an expired or superseded ID.
+	if status.Code(err) == codes.InvalidArgument {
+		return fmt.Errorf("%w: %w", ErrLeaseLost, err)
+	}
+	return err
 }
 
 func (t *pubSubTaken) GiveBack(ctx context.Context, after time.Duration) error {

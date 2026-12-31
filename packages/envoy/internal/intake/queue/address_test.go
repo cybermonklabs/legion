@@ -1,6 +1,9 @@
 package queue
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 func TestValidateAddressChecksProviderAndResource(t *testing.T) {
 	t.Parallel()
@@ -26,5 +29,12 @@ func TestValidateAddressChecksProviderAndResource(t *testing.T) {
 		if err := ValidateAddress(address); err == nil {
 			t.Errorf("ValidateAddress(%q) accepted an invalid queue address", address)
 		}
+	}
+}
+
+func TestOpenInRegionRejectsAPubSubEndpointAsARegion(t *testing.T) {
+	t.Setenv("PUBSUB_EMULATOR_HOST", "")
+	if q, err := OpenInRegion(t.Context(), "pubsub://test-project/ci", "https://host.example/"); q != nil || err == nil || !strings.Contains(err.Error(), "expected a Pub/Sub region") {
+		t.Fatalf("opening a Pub/Sub queue with an endpoint as the region returned %v, %v", q, err)
 	}
 }

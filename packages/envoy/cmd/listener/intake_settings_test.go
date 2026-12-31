@@ -37,3 +37,20 @@ func TestIntakeReaderSettingsRequireTheFailedQueueAndBoundBothLanes(t *testing.T
 		})
 	}
 }
+
+func TestIntakeReaderSettingsKeepTheWorkSubscriptionRegion(t *testing.T) {
+	t.Parallel()
+	env := map[string]string{
+		"ENVOY_INTAKE_READ_CI":       "pubsub://test-project/ci",
+		"ENVOY_INTAKE_READ_OTHER":    "pubsub://test-project/other",
+		"ENVOY_INTAKE_FAILED":        "pubsub://test-project/failed",
+		"ENVOY_INTAKE_PUBSUB_REGION": "us-west1",
+	}
+	cfg, err := readIntakeSettings(func(name string) string { return env[name] })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.pubSubRegion != "us-west1" || cfg.ci != "pubsub://test-project/ci" || cfg.other != "pubsub://test-project/other" {
+		t.Fatalf("work subscriptions or their region changed during parsing: %+v", cfg)
+	}
+}

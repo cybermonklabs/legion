@@ -10,6 +10,9 @@ body: |-
   For Pub/Sub work queues, the receiver and resend command log each publish attempt.
   A definite refusal corrects that attempt's original minute. The listener logs each confirmed
   work acknowledgment. These count records carry no delivery details.
+  Enable exactly-once delivery on both Pub/Sub work subscriptions and set
+  `ENVOY_INTAKE_PUBSUB_REGION` to their serving region. The listener leaves refused stale
+  acknowledgments with the current holder and emits no decrement for them.
   With cloud intake enabled, the listener tracks handled delivery IDs for 72 hours in
   `envoy_webhook_handled`, including deliveries from its direct HTTP routes.
   Use `envoy-infra topology list --json --webhook-intake` to budget 25 GiB plus Raft headroom
