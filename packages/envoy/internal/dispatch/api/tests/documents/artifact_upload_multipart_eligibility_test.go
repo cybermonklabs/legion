@@ -284,6 +284,8 @@ func TestArtifactMultipartEligibilityMatchesOrdinaryFields(t *testing.T) {
 			{name: "empty-filename-actor-is-a-value", parts: []artifactMultipartEligibilityPart{{headers: "Content-Disposition: form-data; name=\"actor\"; filename=\"\"\r\n", body: artifactMultipartEligibilityWrongActor}}, established: true, status: 400, code: "INVALID_ARTIFACT"},
 			{name: "query-actor-masks-body-actor", parts: []artifactMultipartEligibilityPart{wrongActor}, query: "actor=" + url.QueryEscape(artifactMultipartEligibilityActor), established: true, status: 400, code: "INVALID_ARTIFACT"},
 			{name: "empty-query-actor-masks-invalid-body-actor", parts: []artifactMultipartEligibilityPart{artifactMultipartEligibilityText("actor", "not JSON")}, query: "actor=", established: true, status: 400, code: "INVALID_ARTIFACT"},
+			{name: "extended-name-does-not-rename-the-actor", parts: []artifactMultipartEligibilityPart{{headers: "Content-Disposition: form-data; name=\"actor\"; name*=UTF-8''metadata\r\n", body: artifactMultipartEligibilityWrongActor}}, established: true, status: 400, code: "INVALID_ARTIFACT"},
+			{name: "extended-name-makes-no-actor", parts: []artifactMultipartEligibilityPart{{headers: "Content-Disposition: form-data; name*=UTF-8''actor\r\n", body: artifactMultipartEligibilityWrongActor}, actor}, established: true, status: 400, code: "INVALID_ARTIFACT"},
 			{name: "later-upload-semantic-error-keeps-admission", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("primary", "true")}, established: true, status: 400, code: "ARTIFACT_INPUT"},
 		}
 	})

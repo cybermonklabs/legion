@@ -144,9 +144,9 @@ func scopedReadGroupOf(read scopedRead) (scopedReadGroup, bool) {
 		"references", "issues/{key}/references", "reference-targets":
 		return scopedReadGroupSearchAndRefs, true
 	case "asks", "asks/{id}", "issues/{key}/asks", "issues/{key}/ask-threads", "artifacts/{id}/asks",
-		"messages/{id}", "issues/{key}/messages", "issues/{key}/messages/{id}":
+		"messages/{id}", "issues/{key}/messages", "issues/{key}/message-threads", "issues/{key}/messages/{id}":
 		return scopedReadGroupAsksAndMessages, true
-	case "comments/{id}", "issues/{key}/comments", "artifacts/{id}/comments",
+	case "comments/{id}", "issues/{key}/comments", "issues/{key}/comment-threads", "artifacts/{id}/comments",
 		"issues/{key}/events", "artifacts/{id}/events":
 		return scopedReadGroupCommentsAndEvents, true
 	default:
@@ -186,6 +186,8 @@ var (
 		{path: "blocks.item"}, {path: "blocks.item.parent"}}
 	scopedCommentPage = []scopedTextAt{{path: "threads[].comment", kind: "comment"}, {path: "threads[].replies[]", kind: "comment"},
 		{path: "threads[].comment.reply_block", id: scopedReadHolder}, {path: "threads[].replies[].reply_block", id: scopedReadHolder}}
+	scopedCommentThreadItems = []scopedTextAt{{path: "items[]", kind: "comment"}, {path: "items[].replies[]", kind: "comment"},
+		{path: "items[].reply_block", id: scopedReadHolder}, {path: "items[].replies[].reply_block", id: scopedReadHolder}}
 	scopedAskRows = []scopedTextAt{{path: "[]", kind: "ask"}, {path: "[].thread.replies[]", kind: "comment"},
 		{path: "[].thread.replies[].reply_block", id: scopedReadHolder}}
 	scopedAskPage = []scopedTextAt{{path: "threads[]", kind: "ask"}, {path: "threads[].thread.replies[]", kind: "comment"},
@@ -353,6 +355,15 @@ func scopedReadInventory() []scopedRead {
 				return "/api/v2/issues/" + f.issue + "/comments?artifact=" + f.notes
 			},
 			texts: scopedItemsOfComments, expect: scopedNames("cD2"), kept: true},
+		{route: "/api/v2/issues/{key}/comment-threads", kinds: comment, target: issueV2("/comment-threads"),
+			texts: scopedCommentThreadItems, expect: commentThreads, kept: true},
+		{route: "/api/v2/issues/{key}/comment-threads", form: "of people", kinds: comment, target: issueV2("/comment-threads?person=in"),
+			texts: scopedCommentThreadItems, expect: scopedNames("cS", "cSr", "cD3", "cD3r"), kept: true},
+		{route: "/api/v2/issues/{key}/comment-threads", form: "of one document", kinds: comment,
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/issues/" + f.issue + "/comment-threads?artifact=" + f.notes
+			},
+			texts: scopedCommentThreadItems, expect: scopedNames("cD2", "cD2r"), kept: true},
 		{route: "/api/v2/comments/{id}", form: "a thread on the spec", kinds: comment,
 			target: item("/api/v2/comments/", "cS", ""), texts: scopedCommentThreadV2, expect: scopedNames("cS", "cSr")},
 		{route: "/api/v2/comments/{id}", form: "a thread on the reserved document", kinds: comment,
@@ -494,6 +505,12 @@ func scopedReadInventory() []scopedRead {
 			texts: scopedMessageItems, expect: scopedNames("mS", "mSr")},
 		{route: "/api/v2/issues/{key}/messages", form: "an issue whose spec is reserved", kinds: message,
 			target: reserved("/api/v2/issues/", "/messages"), texts: scopedMessageItems, expect: scopedNames("mR", "mRr")},
+		{route: "/api/v2/issues/{key}/message-threads", kinds: message, target: issueV2("/message-threads"),
+			texts: scopedMessageItems, expect: scopedNames("mS", "mSr")},
+		{route: "/api/v2/issues/{key}/message-threads", form: "of people", kinds: message, target: issueV2("/message-threads?person=in"),
+			texts: scopedMessageItems, expect: scopedNames("mS", "mSr")},
+		{route: "/api/v2/issues/{key}/message-threads", form: "of agents", kinds: message, target: issueV2("/message-threads?person=none"),
+			texts: scopedMessageItems, expect: scopedNames("mN", "mNr")},
 		{route: "/api/v2/messages/{id}", form: "a thread on the spec", kinds: message,
 			target: item("/api/v2/messages/", "mS", ""), texts: scopedMessageThreadV2, expect: scopedNames("mS", "mSr")},
 		{route: "/api/v2/messages/{id}", form: "a thread on a reserved spec", kinds: message,
