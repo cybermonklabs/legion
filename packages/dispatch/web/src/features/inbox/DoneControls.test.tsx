@@ -170,7 +170,8 @@ test("Agree marks the current answer by its event id, reads the mark back, and a
   ]);
   await waitFor(() => expect(agree()).toHaveAttribute("aria-pressed", "true"));
   await waitFor(() => expect(reads).toHaveBeenCalledTimes(2));
-  expect(agree().textContent).toBe("✓Agreed");
+  expect(agree().textContent).toBe("Agreed");
+  expect(agree().querySelector('svg[data-icon="check"]')).not.toBeNull();
 
   await user.click(agree());
   await waitFor(() => expect(agreements).toHaveBeenCalledTimes(2));
@@ -236,7 +237,7 @@ test("an Agree still being saved for one answer draws no mark on the answer that
     const pressed = document.querySelector('[data-done-agree="101"]') as HTMLElement;
     await user.click(pressed);
     await waitFor(() => expect(agreements).toHaveBeenCalledTimes(1));
-    expect(pressed.textContent).toBe("✓Agreed");
+    expect(pressed.textContent).toBe("Agreed");
     rendered.rerender(line(replaced));
     const replacement = document.querySelector('[data-done-agree="105"]');
     expect(replacement).toHaveAttribute("aria-pressed", "false");
