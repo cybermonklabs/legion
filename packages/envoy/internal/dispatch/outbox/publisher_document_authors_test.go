@@ -388,7 +388,7 @@ func TestAPersonsSpecEditReachesEachSessionThatWroteTheSpecOnce(t *testing.T) {
 		t.Fatal("a person's artifact.human_edited does not notify, so no route would carry it")
 	}
 	publisher := &recordingPublisher{}
-	if err := publish(context.Background(), withHeldRoles(Deps{Store: database, Publisher: publisher}), event, "", routing{route: &route}, map[string]struct{}{}); err != nil {
+	if err := publish(context.Background(), withHeldRoles(Deps{Store: database, Publisher: publisher, ControllerDeliveryGate: true}), event, "", routing{route: &route}, map[string]struct{}{}); err != nil {
 		t.Fatalf("publish artifact.human_edited: %v", err)
 	}
 	topics := topicsOf(publisher.all())

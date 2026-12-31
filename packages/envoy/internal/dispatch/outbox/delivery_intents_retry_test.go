@@ -476,7 +476,9 @@ func TestADeliveredRetryFreesTheFormerHoldersCopy(t *testing.T) {
 // 1 is on the edit's event, and a Retry's attempt is on the comment's own. Both events then carry
 // the mention, and their texts differ. The issue's claimant, which does not get the mention, is
 // owed a copy of each: attempt 1's key is the edit's alone, whatever became of that attempt, since
-// a host drops the second copy it reads under one key.
+// a host drops the second copy it reads under one key. The claimant takes neither an earlier
+// mention of it nor its copy of an earlier ordinary comment until the Retry is sent, and those
+// hold its copies back: the mention its deliberate copies, the ordinary comment its routine ones.
 func TestARetryKeepsTheCopyOfTheEditThatAddedTheMention(t *testing.T) {
 	t.Parallel()
 	const role, claimant, holder, named = "r-added", "s-claimant", "s-holder", "s-named"
@@ -494,6 +496,7 @@ func TestARetryKeepsTheCopyOfTheEditThatAddedTheMention(t *testing.T) {
 			rig := newRelayRig(t, listener)
 			claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: claimant})
 			earlier := requireCommittedIntents(t, rig.database, rig.mention(t, "First this.", nil, "session:"+claimant), 1)[0]
+			ordinary := eventOfPost(t, rig.database, "comment.created", rig.mention(t, "An ordinary word on the issue.", nil))
 			comment := rig.mention(t, "Please look.", nil, "session:"+named)
 			created := eventOfPost(t, rig.database, "comment.created", comment)
 			if edited := dispatchAs(t, rig.handler, http.MethodPatch, "/api/v1/comments/"+comment,
@@ -521,14 +524,26 @@ func TestARetryKeepsTheCopyOfTheEditThatAddedTheMention(t *testing.T) {
 			}
 
 			timers := clocktest.New(time.Time{})
-			rig.runRelay(t, timers)
+			rig.published.setRefuse(func(item contracts.Envelope) error {
+				if item.Topic == contracts.LegacyAgentSubject(claimant) && item.EventID == envelopeKey(ordinary) {
+					return errHeldBack
+				}
+				return nil
+			})
+			rig.runRelayOn(t, rig.admittedDeps(t), timers)
 			awaitFailedTry(t, rig.database, earlier.ID, 1)
+			waitFor(t, "the ordinary comment's copy to the claimant failed and backed off", func() bool {
+				attempts, due := nextAttempt(t, rig.database, ordinary)
+				return attempts >= 1 && due != nil
+			})
 			if settled := awaitIntentSettled(t, rig.database, second.ID); settled.State != model.IntentSent {
 				t.Fatalf("the Retry's intent settled as %+v, want sent", settled)
 			}
 			if copies := countOfCopies(listener.lanes.of(claimant), envelopeKey(created)); copies != 0 {
-				t.Fatalf("the claimant has %d copies of the comment already, want its earlier delivery to hold them back", copies)
+				t.Fatalf("the claimant has %d copies of the comment already, want its earlier deliveries to hold them back", copies)
 			}
+			rig.published.setRefuse(nil)
+			dueNow(t, rig.database, ordinary)
 			listener.answer(claimant, answersStored)
 			awaitFiring(t, timers, "both events published", func() bool {
 				return publishedAt(t, rig.database, created) != nil && publishedAt(t, rig.database, *first.EventID) != nil
@@ -661,7 +676,7 @@ func TestACommentsCopyDoesNotWaitForTheMentionItsEditAdded(t *testing.T) {
 	execOne(t, rig, "leave its intent so", `update delivery_intents set state = 'failed', settled_at = now() where id = $1`, second.ID)
 
 	timers := clocktest.New(time.Time{})
-	rig.runRelay(t, timers)
+	rig.runRelayOn(t, rig.admittedDeps(t), timers)
 	awaitFiring(t, timers, "both events published", func() bool {
 		return publishedAt(t, rig.database, created) != nil && publishedAt(t, rig.database, *first.EventID) != nil
 	})

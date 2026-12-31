@@ -38,6 +38,18 @@ func (p *laterRolePublisher) PublishStoredAsync(subject string, item contracts.E
 	return answered(nil)
 }
 
+func (p *laterRolePublisher) PublishAutomaticEnvelope(
+	ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep bus.Keep,
+) (bus.StoredAck, error) {
+	return admittedLanes{p.lanePublisher}.PublishAutomaticEnvelope(ctx, holder, subject, item, msgID, keep)
+}
+
+func (p *laterRolePublisher) PublishAutomaticEnvelopeUntil(
+	ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep bus.Keep, deadline func() time.Time,
+) (bus.StoredAck, error) {
+	return admittedLanes{p.lanePublisher}.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
+}
+
 func (p *laterRolePublisher) keeps() []keptPublish {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -163,7 +175,7 @@ func TestALaterReleasesAttemptDecidesNoRoleCopy(t *testing.T) {
 			before := storetest.LaterReleaseRows(t, db, []string{post}, reads...)
 
 			publisher := &laterRolePublisher{lanePublisher: rig.published}
-			deps := rig.deps(t)
+			deps := rig.admittedDeps(t)
 			deps.Publisher = publisher
 			if row.seenAgo != 0 {
 				holder := roleClaimStub{holder: laterPaired, seenAgo: row.seenAgo, windows: roles.Windows{Now: roleRigNow}}
@@ -296,7 +308,7 @@ func laterBaseMessageIntentRow(t *testing.T) {
 				t.Errorf("pending base-owned mirror copy skip=%v key=%q err=%v, want a wait on its actual pending attempt", skip, key, err)
 			}
 			publisher := &laterRolePublisher{lanePublisher: rig.published}
-			deps := rig.deps(t)
+			deps := rig.admittedDeps(t)
 			deps.Publisher = publisher
 			outbox := holding(t, deps)
 			took, lost, err := outbox.adoptOldBuildAttempts(ctx, unfenced{})
@@ -346,7 +358,7 @@ func laterFailedAttemptRow(t *testing.T) {
 		reads := append(storetest.PostCommentSideReads[:len(storetest.PostCommentSideReads):len(storetest.PostCommentSideReads)], storetest.PostMessageSideReads...)
 		before := storetest.LaterReleaseRows(t, db, []string{post}, reads...)
 		publisher := &laterRolePublisher{lanePublisher: rig.published}
-		deps := rig.deps(t)
+		deps := rig.admittedDeps(t)
 		deps.Publisher = publisher
 		outbox := holding(t, deps)
 		outbox.scan(context.Background(), unfenced{})

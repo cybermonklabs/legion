@@ -23,26 +23,12 @@ type heldForward struct {
 	taken   atomic.Bool
 }
 
-func (p *heldForward) WindowUntil(deadline func() time.Time) envoybustest.Sender {
-	return heldForwardWindow{Sender: p.Client.WindowUntil(deadline), publisher: p}
-}
-
-type heldForwardWindow struct {
-	envoybustest.Sender
-	publisher *heldForward
-}
-
-func (w heldForwardWindow) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
-	if subject != w.publisher.subject || !w.publisher.taken.CompareAndSwap(false, true) {
-		return w.Sender.Request(subject, item, opts)
+func (p *heldForward) PublishAutomaticEnvelopeUntil(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep, deadline func() time.Time) (envoybustest.StoredAck, error) {
+	if subject == p.subject && p.taken.CompareAndSwap(false, true) {
+		close(p.entered)
+		<-p.release
 	}
-	answer := make(chan error, 1)
-	close(w.publisher.entered)
-	go func() {
-		<-w.publisher.release
-		answer <- <-w.Sender.Request(subject, item, opts)
-	}()
-	return answer
+	return p.Client.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
 }
 
 func TestAForwardStoredAfterItsFenceAndAckWindowIsNotADelivery(t *testing.T) {
@@ -58,7 +44,8 @@ func TestAForwardStoredAfterItsFenceAndAckWindowIsNotADelivery(t *testing.T) {
 	publisher := &heldForward{Client: rig.client, subject: contracts.LegacyAgentSubject(first),
 		entered: make(chan struct{}), release: make(chan struct{})}
 	var offset atomic.Int64
-	deps := rig.publisherOn(publisher)
+	deps := rig.guardedDeps(t, nil)
+	deps.Publisher = publisher
 	deps.clock = func() time.Time { return time.Now().Add(time.Duration(offset.Load())) }
 	outbox := holding(t, deps)
 	scanned := make(chan struct{})
@@ -66,7 +53,7 @@ func TestAForwardStoredAfterItsFenceAndAckWindowIsNotADelivery(t *testing.T) {
 		defer close(scanned)
 		outbox.scan(ctx, unfenced{})
 	}()
-	testwait.Receive(t, "the forward to the first holder to reach the window", publisher.entered)
+	testwait.Receive(t, "the forward to the first holder to reach admission", publisher.entered)
 	rig.claim(t, role, second, roleresolution.SessionEntry{SelfSubscribed: true})
 	offset.Store(int64(roleresolution.ForwardFenceAge + roleForwardAckTimeout + 10*time.Minute))
 	close(publisher.release)

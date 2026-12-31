@@ -7,8 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -17,14 +15,16 @@ import (
 // TestAMentionAfterAnEarlierEventOfTheIssueReachesTheSessionAfterIt: a session takes an issue's
 // events in the issue's order, a mention among them, whatever the outbox's batches do side by side
 // (dispatch://INFRA-7343, R2, "in the order of the event's owner"; F-dispatch-server-386's proof;
-// plan v9, W1). s-order holds issue T-1, so a person's message on it goes to s-order's subject as
-// the claimant's copy. That copy is held back: its publish fails once, and its event is backed off
-// for the rest of the test. A comment of T-1 mentioning s-order is then written through the API,
-// which commits the mention's intent; the outbox, running its concurrentBatches batches side by
-// side as it does in production, reads the comment, publishes it to the issue's topic family and
-// rests with the mention unsent, since the mention's key is s-order's subject and the earlier
-// event still owes that key. Once the earlier copy is let through and its back-off runs out,
-// s-order's subject holds the earlier event before the mention.
+// plan v9, W1). s-order holds issue T-1 and wrote a comment on it, so a person's reply to that
+// comment goes to s-order's subject as a reply addressed to it, a deliberate copy, which holds a
+// deliberate mention behind it as an ordinary copy does not (copyrule.DeliberateHolder). That copy
+// is held back: its publish fails once, and its event is backed off for the rest of the test. A
+// comment of T-1 mentioning s-order is then written through the API, which commits the mention's
+// intent; the outbox, running its concurrentBatches batches side by side as it does in production,
+// reads the comment, publishes it to the issue's topic family and rests with the mention unsent,
+// since the mention's key is s-order's subject and the earlier event still owes that key. Once the
+// earlier copy is let through and its back-off runs out, s-order's subject holds the earlier event
+// before the mention.
 func TestAMentionAfterAnEarlierEventOfTheIssueReachesTheSessionAfterIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -32,9 +32,11 @@ func TestAMentionAfterAnEarlierEventOfTheIssueReachesTheSessionAfterIt(t *testin
 	rig := newRelayRig(t, listener)
 	claimIssue(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: "s-order"})
 	subject := contracts.LegacyAgentSubject("s-order")
-	earlier := appendEvent(t, rig.database, rig.broker, model.Event{
-		IssueKey: new(relayIssue), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: uuid.NewString(), IssueKey: new(relayIssue), Body: "An earlier word for s-order."},
+	alice := model.Actor{Kind: "user", ID: "alice"}
+	thread := seedComment(t, rig.database, relayIssue, model.Actor{Kind: "session", ID: "s-order"}, "s-order's word on T-1.", nil)
+	const reply = "An earlier word for s-order."
+	earlier := appendCommentEvent(t, rig.database, rig.broker, "comment.created", alice, model.Comment{
+		ID: seedComment(t, rig.database, relayIssue, alice, reply, &thread), Body: reply, ReplyTo: &thread,
 	})
 	var holding atomic.Bool
 	holding.Store(true)
@@ -47,7 +49,7 @@ func TestAMentionAfterAnEarlierEventOfTheIssueReachesTheSessionAfterIt(t *testin
 
 	// The earlier event's first batch, which fails its copy to s-order and backs it off, and then
 	// the outbox run resting on a timer clock nothing moves until the test does.
-	outbox := New(rig.deps(t))
+	outbox := New(rig.admittedDeps(t))
 	check := recordAttemptMoment(t, rig.database)
 	holdRow(t, rig.database, outbox.instance)
 	outbox.scan(ctx, unfenced{})

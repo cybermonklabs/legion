@@ -225,7 +225,7 @@ func TestAPersonsCommentReachesTheClaimantAndTheThreadsSessions(t *testing.T) {
 func checkSessionRecipients(t *testing.T, database *store.Store, checks []recipientCheck) {
 	t.Helper()
 	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
+	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), ControllerDeliveryGate: true}
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}
@@ -498,7 +498,7 @@ func TestAFailedRecipientQueryBacksOffOnlyTheEventsThatNeededItAfterTheirOwnerTo
 			comment := tc.arrange(t, database, broker)
 			message := appendIssueMessage(t, database, broker)
 
-			deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}})
+			deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}, ControllerDeliveryGate: true})
 			if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 				t.Fatalf("scan batch: %v", err)
 			}
@@ -531,7 +531,7 @@ func TestAReplyToAnIDThatIsNoUUIDReachesNoThreadSessionAndPublishes(t *testing.T
 	replied := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: comment, ReplyTo: new("not-a-uuid")})
 	message := appendIssueMessage(t, database, broker)
 
-	deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}})
+	deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}, ControllerDeliveryGate: true})
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}
@@ -626,7 +626,7 @@ func TestALaterEventReachesNoSessionTheFailedRecipientReadOfAnEarlierOneMissedBe
 			breakDocumentCredits(t, database, document)
 
 			publisher := &recordingPublisher{}
-			deps := Deps{Store: database, Publisher: publisher}
+			deps := Deps{Store: database, Publisher: publisher, ControllerDeliveryGate: true}
 			holder := holding(t, deps).instance
 			scan := func(t *testing.T) {
 				t.Helper()
@@ -705,7 +705,7 @@ func TestABrokenCreditListBacksOffItsEventAndHoldsOnlyItsOwnersLaterSessionCopie
 	anchored := appendIssueCommentEvent(t, database, broker, "T-2", "comment.created", sami, model.Comment{ID: healthyComment, Anchor: &model.Anchor{ArtifactID: healthy}})
 
 	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher}
+	deps := Deps{Store: database, Publisher: publisher, ControllerDeliveryGate: true}
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}
@@ -760,7 +760,7 @@ func TestABrokenRowOfAnEventThatIsNotDueFailsNoOtherOwnersRecipientRead(t *testi
 	reply := seedThreadComment(t, database, "T-1", "", sami, &root)
 	broken := appendCommentEvent(t, database, broker, "comment.created", sami, model.Comment{ID: reply, ReplyTo: &root})
 
-	deps := Deps{Store: database, Publisher: &recordingPublisher{}}
+	deps := Deps{Store: database, Publisher: &recordingPublisher{}, ControllerDeliveryGate: true}
 	holder := holding(t, deps).instance
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holder); err != nil {
 		t.Fatalf("scan the broken reply's batch: %v", err)
@@ -883,7 +883,7 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 			before := readEventRow(t, database, earlier.ID)
 
 			publisher := &recordingPublisher{}
-			deps := withHeldRoles(Deps{Store: database, Publisher: publisher})
+			deps := withHeldRoles(Deps{Store: database, Publisher: publisher, ControllerDeliveryGate: true})
 			if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 				t.Fatalf("scan batch: %v", err)
 			}
@@ -893,9 +893,8 @@ func TestAnEventBehindAnotherThatIsNotDueIsHeldOnlyOnTheKeysTheOtherCouldStillOw
 					sent = append(sent, item.Topic)
 				}
 			}
-			wantSent := append(slices.Delete(slices.Clone(tc.want), 1, 2), tc.want[1])
-			if !slices.Equal(sent, wantSent) {
-				t.Fatalf("the later event was sent to %v, want %v", sent, wantSent)
+			if wantSent := slices.Sorted(slices.Values(tc.want)); !slices.Equal(slices.Sorted(slices.Values(sent)), wantSent) {
+				t.Fatalf("the later event was sent to %v, want each of %v once", sent, wantSent)
 			}
 			got := readEventRow(t, database, later.ID)
 			if !slices.Equal(got.destinations, tc.want) {

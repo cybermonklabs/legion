@@ -324,9 +324,11 @@ func TestTheMessageRelayLeavesAnAttemptALaterReleasesCommentIntentCameToName(t *
 
 // TestARelayThatCannotReadAPostLeavesAnAttemptTheLaterReleaseTook: a day after its commit, and past
 // its window, an intent whose rows this build cannot decode ends with its attempt, and neither is
-// sent. Where an intent of the other kind comes to name that attempt between the pass's due read
-// and the relay, the attempt is the later release's: it stays as that release left it, pending
-// under its claim or sent, and the intent stays pending.
+// sent. A day after its commit, an intent no relay tried yet ends refused, since the relay's second
+// read before the send confirms its rows unreadable; past its window it ends failed. Where an
+// intent of the other kind comes to name that attempt between the pass's due read and the relay,
+// the attempt is the later release's: it stays as that release left it, pending under its claim or
+// sent, and the intent stays pending.
 func TestARelayThatCannotReadAPostLeavesAnAttemptTheLaterReleaseTook(t *testing.T) {
 	t.Parallel()
 	const spoilMessage = `update message_deliveries set requested_by = '5' where message_id = $1 and attempt = 2`
@@ -337,14 +339,15 @@ func TestARelayThatCannotReadAPostLeavesAnAttemptTheLaterReleaseTook(t *testing.
 		race  laterRace
 		age   time.Duration
 		taken bool
+		ends  string
 	}{
-		{"a comment's mention, taken", laterCommentIntentOfTheMirror, unreadableResolver, laterRetryCommits, model.IntentMaxRetryAge, true},
-		{"a comment's mention, taken and sent", laterCommentIntentOfTheMirror, unreadableResolver, laterThenSent(laterRetryCommits), model.IntentMaxRetryAge, true},
-		{"a comment's mention", laterCommentIntentOfTheMirror, unreadableResolver, laterNoRace, model.IntentMaxRetryAge, false},
-		{"a comment's mention past its window", laterCommentIntentOfTheMirror, unreadableResolver, laterNoRace, model.IntentSendWindow, false},
-		{"a message, taken", laterMessageIntentOfAMirroredRetry, spoilMessage, laterCommentRetryCommits, model.IntentMaxRetryAge, true},
-		{"a message, taken and sent", laterMessageIntentOfAMirroredRetry, spoilMessage, laterThenSent(laterCommentRetryCommits), model.IntentMaxRetryAge, true},
-		{"a message", laterMessageIntentOfAMirroredRetry, spoilMessage, laterNoRace, model.IntentMaxRetryAge, false},
+		{"a comment's mention, taken", laterCommentIntentOfTheMirror, unreadableResolver, laterRetryCommits, model.IntentMaxRetryAge, true, ""},
+		{"a comment's mention, taken and sent", laterCommentIntentOfTheMirror, unreadableResolver, laterThenSent(laterRetryCommits), model.IntentMaxRetryAge, true, ""},
+		{"a comment's mention", laterCommentIntentOfTheMirror, unreadableResolver, laterNoRace, model.IntentMaxRetryAge, false, model.IntentRefused},
+		{"a comment's mention past its window", laterCommentIntentOfTheMirror, unreadableResolver, laterNoRace, model.IntentSendWindow, false, model.IntentFailed},
+		{"a message, taken", laterMessageIntentOfAMirroredRetry, spoilMessage, laterCommentRetryCommits, model.IntentMaxRetryAge, true, ""},
+		{"a message, taken and sent", laterMessageIntentOfAMirroredRetry, spoilMessage, laterThenSent(laterCommentRetryCommits), model.IntentMaxRetryAge, true, ""},
+		{"a message", laterMessageIntentOfAMirroredRetry, spoilMessage, laterNoRace, model.IntentMaxRetryAge, false, model.IntentRefused},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -363,9 +366,9 @@ func TestARelayThatCannotReadAPostLeavesAnAttemptTheLaterReleaseTook(t *testing.
 				laterNeitherClaimedNorSent(t, run)
 				return
 			}
-			if now, sends := intentByID(t, run.rig.database, run.read.ID), run.rig.listener.allSends(); now.State != model.IntentFailed || len(sends) > 0 {
-				t.Errorf("the %s intent %s old whose rows cannot be read is %+v, the stand-in taking %v, want it failed and nothing sent",
-					run.read.PostKind, row.age, now, sends)
+			if now, sends := intentByID(t, run.rig.database, run.read.ID), run.rig.listener.allSends(); now.State != row.ends || len(sends) > 0 {
+				t.Errorf("the %s intent %s old whose rows cannot be read reads %s, the stand-in taking %v, want it %s and nothing sent (%+v)",
+					run.read.PostKind, row.age, now.State, sends, row.ends, now)
 			}
 			if after := run.rows(t); maps.Equal(after, run.before) {
 				t.Errorf("the end of the %s intent changed none of the post's rows, want its attempt failed", run.read.PostKind)
@@ -743,7 +746,7 @@ func TestACopyBehindTheMentionALaterReleaseTookIsDueAgain(t *testing.T) {
 			intent := requireCommittedIntents(t, db, comment, 1)[0]
 			created := eventOfPost(t, db, "comment.created", comment)
 			row.prepare(t, rig, comment, intent)
-			deps, failures := countingRefusals(rig.deps(t))
+			deps, failures := countingRefusals(rig.admittedDeps(t))
 			relay := deps.Intents
 			deps.Intents = func(ctx context.Context, relayed model.DeliveryIntent, turn *model.SendTurn, fence model.Fence) (model.IntentOutcome, error) {
 				laterExec(t, db, "the later release's message intent, which takes the mention's attempt", `

@@ -541,7 +541,7 @@ func TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt(t *testing.T) {
 		Payload: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"},
 	})
 	publisher := &recordingPublisher{failTopic: askerTopic}
-	stop, retryNow := startRetryTest(t, outboxOn(database, publisher, broker))
+	stop, retryNow := startRetryTest(t, guardedOutboxOn(database, publisher, broker))
 	defer stop()
 
 	waitFor(t, "the first attempt backed off after reaching the claimant", func() bool {
@@ -556,7 +556,7 @@ func TestRunRecordsTheClaimantRouteSoARetryDoesNotRepublishIt(t *testing.T) {
 	waitFor(t, "the retry published the event", func() bool {
 		return publishedAt(t, database, event.ID) != nil
 	})
-	if got, want := topicsOf(publisher.all()), []string{issueTopic, claimantTopic, projectTopic, askerTopic}; !reflect.DeepEqual(got, want) {
+	if got, want := topicsOf(publisher.all()), []string{issueTopic, claimantTopic, projectTopic, askerTopic}; !slices.Equal(slices.Sorted(slices.Values(got)), slices.Sorted(slices.Values(want))) {
 		t.Fatalf("topics across both attempts = %#v, want each once: %#v", got, want)
 	}
 	if destinations, _ := publishedDestinations(t, database, event.ID); !reflect.DeepEqual(destinations, []string{issueTopic, projectTopic, claimantTopic, askerTopic}) {

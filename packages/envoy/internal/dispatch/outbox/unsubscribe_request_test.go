@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -39,6 +41,9 @@ func sentOfEvent(t *testing.T, rig *roleRig, id int64) []contracts.Envelope {
 		message, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
 		if err != nil {
 			t.Fatalf("read message %d: %v", seq, err)
+		}
+		if strings.HasPrefix(message.Subject, bus.ControllerDeliveryPermits) || strings.HasPrefix(message.Subject, bus.ControllerDeliveryDuplicates) {
+			continue
 		}
 		var item contracts.Envelope
 		if err := json.Unmarshal(message.Data, &item); err != nil {
@@ -98,7 +103,7 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 			after := appendEvent(t, rig.database, rig.broker, model.Event{
 				IssueKey: new("T-1"), Type: "issue.updated", Actor: another, Payload: map[string]any{},
 			})
-			deps := rig.deps()
+			deps := rig.guardedDeps(t, nil)
 			deps.Listen = rig.database.Pool.Listener
 			stop := runDeps(t, deps)
 			defer stop()

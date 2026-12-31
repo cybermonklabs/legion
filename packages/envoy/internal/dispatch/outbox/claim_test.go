@@ -276,7 +276,7 @@ func TestAVacantArchitectDoesNotArmAnOverdueRetry(t *testing.T) {
 	const session = "ses_retry_architect"
 	subject := contracts.LegacyAgentSubject(session)
 	publisher := &countingPublisher{failTopics: map[string]error{subject: errors.New("no responders")}}
-	outbox := holding(t, Deps{Store: database, Broker: broker, Publisher: publisher})
+	outbox := holding(t, Deps{Store: database, Broker: broker, Publisher: publisher, ControllerDeliveryGate: true})
 	outbox.scan(ctx, unfenced{})
 	exec(`insert into issue_role_session_holders (issue_key, role, session, claim, daemon_proven)
 	      values ('TT-1', 'architect', $1, 'retry-architect-claim', true)`, session)

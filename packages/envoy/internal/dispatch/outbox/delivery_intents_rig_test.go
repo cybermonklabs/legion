@@ -146,6 +146,13 @@ func (rig *relayRig) deps(t *testing.T) Deps {
 	}
 }
 
+func (rig *relayRig) admittedDeps(t *testing.T) Deps {
+	t.Helper()
+	deps := rig.deps(t)
+	deps.Publisher, deps.ControllerDeliveryGate = admittedLanes{rig.published}, true
+	return deps
+}
+
 // runRelay runs the rig's outbox until the test ends, its timers on timers where it is set (the
 // real clock otherwise), and answers it and its rest reading (restReading), installed before Run
 // starts.
@@ -606,6 +613,21 @@ func (p *lanePublisher) tookOn(topic string, event int64) bool {
 	return slices.ContainsFunc(p.items, func(item contracts.Envelope) bool {
 		return item.Topic == topic && item.EventID == envelopeKey(event)
 	})
+}
+
+type admittedLanes struct{ *lanePublisher }
+
+func (p admittedLanes) PublishAutomaticEnvelope(
+	ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep,
+) (envoybustest.StoredAck, error) {
+	return p.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, nil)
+}
+
+func (p admittedLanes) PublishAutomaticEnvelopeUntil(
+	_ context.Context, _, subject string, item contracts.Envelope, _ string, _ envoybustest.Keep, deadline func() time.Time,
+) (envoybustest.StoredAck, error) {
+	item.Topic = subject
+	return envoybustest.StoredAck{}, <-deadlineWindow{Sender: p.lanePublisher, deadline: deadline}.PublishAsync(item)
 }
 
 // How the stand-in listener answers a send to a session (standInListener.answers).

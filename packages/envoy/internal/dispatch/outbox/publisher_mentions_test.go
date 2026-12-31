@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -358,7 +359,7 @@ func TestAnUnansweredSessionMentionHoldsTheCopiesOfTheSessionItNames(t *testing.
 			}
 			seedDelivery(t, database, commentID, "session:"+roleHolder, "", tc.delivery)
 			publisher := &recordingPublisher{}
-			deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()})
+			deps := withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), ControllerDeliveryGate: true})
 			event := model.Event{
 				ID: int64(1000 + commentNumber), IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: payload, Notify: true, CreatedAt: fixtureTime,
@@ -417,7 +418,7 @@ func TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention(t *testi
 				Notify: true, CreatedAt: fixtureTime,
 			}
 			seedIntents(t, database, event, commentID)
-			err := publish(ctx, withHeldRoles(Deps{Store: database, Publisher: publisher}), event, "", routing{route: new(tc.route)}, map[string]struct{}{})
+			err := publish(ctx, withHeldRoles(Deps{Store: database, Publisher: publisher, ControllerDeliveryGate: true}), event, "", routing{route: new(tc.route)}, map[string]struct{}{})
 			if !errors.Is(err, tc.wantErr) {
 				t.Fatalf("publish returned %v, want %v", err, tc.wantErr)
 			}
@@ -562,13 +563,15 @@ func TestAHeldBackClaimantCopyDefersNoAttemptThatFailedElsewhere(t *testing.T) {
 			seedIntents(t, database, event, commentID)
 			publisher := &countingPublisher{failTopics: tc.failTopics}
 
-			deps := withHeldRoles(Deps{Store: database, Publisher: publisher})
+			deps := withHeldRoles(Deps{Store: database, Publisher: publisher, ControllerDeliveryGate: true})
 			before := databaseNow(t, database)
 			if _, err := scanBatch(ctx, deps, unfenced{}, holding(t, deps).instance); err != nil {
 				t.Fatalf("scan the attempt's batch: %v", err)
 			}
 			after := databaseNow(t, database)
-			if got := publisher.attempted(); !reflect.DeepEqual(got, []string{issueTopic, roleTopic, authorTopic, projectTopic}) {
+			got := publisher.attempted()
+			plain := slices.DeleteFunc(slices.Clone(got), func(topic string) bool { return topic == roleTopic })
+			if !reflect.DeepEqual(plain, []string{issueTopic, authorTopic, projectTopic}) || countOf(got, roleTopic) != 1 {
 				t.Fatalf("topics sent = %#v, want every destination but the held-back claimant copy", got)
 			}
 			if at := publishedAt(t, database, event.ID); at != nil {
@@ -630,7 +633,7 @@ func TestARetryReachesTheClaimantTheScanReads(t *testing.T) {
 				}},
 			})
 			publisher := &recordingPublisher{failTopic: "notifications.agent.session-old"}
-			deps := Deps{Store: database, Publisher: publisher}
+			deps := Deps{Store: database, Publisher: publisher, ControllerDeliveryGate: true}
 			holder := holding(t, deps).instance
 			if _, err := scanBatch(ctx, deps, unfenced{}, holder); err != nil {
 				t.Fatalf("scan the first attempt's batch: %v", err)

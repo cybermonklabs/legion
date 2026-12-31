@@ -24,7 +24,7 @@ func TestAForwardTheStreamDoesNotAcknowledgeDoesNotDelayAnotherIssuesEvents(t *t
 	stalled := rig.receiver(t, stalledHolder)
 	live := rig.receiver(t, liveHolder)
 
-	deps := rig.deps()
+	deps := rig.guardedDeps(t, nil)
 	deps.Listen = rig.database.Pool.Listener
 	stop := runDeps(t, deps)
 	defer stop()

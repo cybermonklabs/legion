@@ -232,6 +232,8 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 	t.Run("a batch's send stores every form under the old form's id, on one chain", func(t *testing.T) {
 		t.Parallel()
 		rig := newStoredCopyRig(t)
+		authority := roleRig{client: rig.client, conn: rig.client.Connection(), database: storetest.Open(t)}
+		authority.serveDeliveryAuthority(t, nil)
 		var batch []*batchEvent
 		for index, form := range sessionForms {
 			event := model.Event{ID: int64(51 + index), IssueKey: new("T-1"), Project: "TT", Type: "message.created", Actor: alice,
@@ -241,18 +243,18 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 				t.Fatal(err)
 			}
 			batch = append(batch, &batchEvent{pendingEvent: pendingEvent{event: event, owner: "T-1", due: true}, item: item,
-				delivered: recordedSet{}, destinationsOf: []destination{{subject: form}}})
+				delivered: recordedSet{}, destinationsOf: []destination{{subject: form, controllerDelivery: contracts.ControllerDeliveryRoutine}}})
 		}
 		chains := planChains(batch)
 		if len(chains) != 1 {
 			t.Errorf("the sends to every form of %s go on %d chains, want one holding them all", namedSession, len(chains))
 		}
 		for index, form := range sessionForms {
-			if owed := owedKeys(batch[index], nil, nil); !slices.Equal(owed, sessionForms[:1]) {
-				t.Errorf("an event bound for %s owes %q, want the old form %q", form, owed, sessionForms[0])
+			if owed := owedKeys(batch[index], nil, nil); !slices.Equal(owed, []string{routineOutboxKey(sessionForms[0])}) {
+				t.Errorf("an event bound for %s owes %q, want the old form's routine key %q", form, owed, routineOutboxKey(sessionForms[0]))
 			}
 		}
-		sendChains(testwait.Context(t), Deps{}, unfenced{}, uuid.Nil, rig.client.WindowUntil(nil), chains, func(string) {})
+		sendChains(testwait.Context(t), Deps{Publisher: rig.client, ControllerDeliveryGate: true}, unfenced{}, uuid.Nil, rig.client.WindowUntil(nil), chains, func(string) {})
 		for index, form := range sessionForms {
 			if send := batch[index].sends[0]; send.state != reached {
 				t.Fatalf("the send to %s came to %v (%v), want it reached", form, send.state, send.err)
@@ -384,7 +386,7 @@ func TestARefusedAddressKeepsItsOwnName(t *testing.T) {
 			Payload: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"},
 		})
 		publisher := &recordingPublisher{failTopic: twinTopic}
-		outbox := holding(t, Deps{Store: database, Publisher: publisher, Broker: broker})
+		outbox := holding(t, Deps{Store: database, Publisher: publisher, Broker: broker, ControllerDeliveryGate: true})
 		outbox.scan(ctx, unfenced{})
 		var recorded map[string]string
 		if err := database.Pool.QueryRow(ctx, `select refused_destinations from events where id = $1`, event.ID).Scan(&recorded); err != nil {

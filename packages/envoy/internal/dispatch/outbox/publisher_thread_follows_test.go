@@ -209,7 +209,7 @@ func TestACopyKeptForAFailedMentionOfASessionThatLeftDoesNotSayItFollowsTheThrea
 	seedIntents(t, database, created, reply)
 
 	publisher := &recordingPublisher{}
-	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker()}
+	deps := Deps{Store: database, Publisher: publisher, Broker: events.NewBroker(), ControllerDeliveryGate: true}
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}

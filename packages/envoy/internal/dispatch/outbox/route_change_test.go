@@ -94,11 +94,11 @@ func recordAfterARouteMove(t *testing.T, record string) routeMoveRecord {
 		Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0404", IssueKey: new("T-1"), Body: "earlier"},
 	})
 	s1, s2 := contracts.LegacyAgentSubject("s1"), contracts.LegacyAgentSubject("s2")
-	deps := Deps{Store: database, Publisher: &recordingPublisher{failTopic: s2}, Broker: broker}
+	deps := Deps{Store: database, Publisher: &recordingPublisher{failTopic: s2}, Broker: broker, ControllerDeliveryGate: true}
 	holder := holding(t, deps)
 	holder.scan(ctx, unfenced{})
-	if owed, _, _, _ := eventRecord(t, database, earlier.ID); !slices.Equal(owed, []string{s2}) {
-		t.Fatalf("the earlier event owes %v, want s2's subject alone", owed)
+	if owed, _, _, _ := eventRecord(t, database, earlier.ID); !slices.Equal(owed, []string{routineOutboxKey(s2)}) {
+		t.Fatalf("the earlier event owes %v, want s2's routine subject alone", owed)
 	}
 	commentID := seedComment(t, database, "T-1", alice, "@session:s1 look", nil)
 	comment := appendEvent(t, database, broker, model.Event{

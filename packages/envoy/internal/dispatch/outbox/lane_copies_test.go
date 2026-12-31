@@ -358,7 +358,8 @@ func TestAWakeWhoseAnswerWasLostGoesAgainAlone(t *testing.T) {
 
 // A session's sends share one chain: its plain copies go in runs, and between them the forward of a
 // role it holds and the copy of a comment that also mentions it go their own way. The mention gave the
-// session that comment, so its copy is not sent.
+// session that comment, so its copy is not sent. Each copy is a deliberate one, which waits for no
+// topic send (planChains), so the first run starts at the first event.
 func TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides(t *testing.T) {
 	t.Parallel()
 	const role, comment = "lane-reviewer", "00000000-0000-0000-0009-000000000009"
@@ -402,13 +403,13 @@ func TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides(t *testing.T) {
 		}
 		runs = append(runs, run)
 	}
-	if want := [][]string{ids[1:4], ids[6:]}; !reflect.DeepEqual(runs, want) {
+	if want := [][]string{ids[:4], ids[6:]}; !reflect.DeepEqual(runs, want) {
 		t.Errorf("the session's runs hold the events %v, want %v: neither the forward %s nor the mentioned comment %s", runs, want, ids[forwarded], ids[mentioned])
 	}
 	if len(scene.publisher.requests) != 1 || scene.publisher.requests[0].SourceEventID != ids[forwarded] || slices.ContainsFunc(singles, func(item contracts.Envelope) bool {
-		return item.Topic == laneReaderSubject() && item.SourceEventID != ids[0]
+		return item.Topic == laneReaderSubject()
 	}) {
-		t.Errorf("the forwards are %+v and the publishes made alone %+v, want event %s forwarded and event %s alone", scene.publisher.requests, singles, ids[forwarded], ids[0])
+		t.Errorf("the forwards are %+v and the publishes made alone %+v, want event %s forwarded and no copy alone", scene.publisher.requests, singles, ids[forwarded])
 	}
 	want := slices.Delete(eventNumbers(written), mentioned, mentioned+1)
 	if bySubject, _ := streamOrder(t, scene.conn); !slices.Equal(bySubject[laneReaderSubject()], want) {

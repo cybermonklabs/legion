@@ -399,7 +399,7 @@ func TestACopyGoesOutWhileARoleMentionTheSessionDoesNotHoldIsStillPending(t *tes
 	intent := requireCommittedIntents(t, rig.database, comment, 1)[0]
 	created := eventOfPost(t, rig.database, "comment.created", comment)
 
-	rig.runRelay(t, nil)
+	rig.runRelayOn(t, rig.admittedDeps(t), nil)
 	awaitFailedTry(t, rig.database, intent.ID, 1)
 	waitFor(t, "the comment's event settled the batch that tried the role mention", func() bool {
 		_, due := nextAttempt(t, rig.database, created)
@@ -533,7 +533,7 @@ func TestAMentionKeptForAnUnheldRoleTakesNoSessionsCopy(t *testing.T) {
 			return nil
 		})
 		timers := clocktest.New(time.Time{})
-		_, atRest := rig.runRelay(t, timers)
+		_, atRest := rig.runRelayOn(t, rig.admittedDeps(t), timers)
 		awaitIntentSettled(t, rig.database, intent.ID)
 		atRest("the outbox resting after the refused first try, with the mention kept")
 		attempt := commentAttempt(t, rig.database, comment, target, 1)
@@ -696,7 +696,7 @@ func TestACopyBoundForASessionNoMentionCanNameAsksTheAttemptsNothing(t *testing.
 	created := eventOfPost(t, rig.database, "comment.created", comment)
 
 	tracer := &statementTracer{}
-	deps := rig.deps(t)
+	deps := rig.admittedDeps(t)
 	deps.Store = tracedStore(t, rig.database, tracer)
 	rig.runRelayOn(t, deps, nil)
 	awaitIntentSettled(t, rig.database, intent.ID)

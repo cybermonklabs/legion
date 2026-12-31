@@ -58,7 +58,7 @@ func TestAnEditReachesASessionWhoseMentionFailed(t *testing.T) {
 			input, settled := row.seed(t, rig)
 			comment := rig.mention(t, "Which order holds?", input, "session:"+failed, "session:"+arrived)
 			intents := requireCommittedIntents(t, rig.database, comment, 2)
-			rig.runRelay(t, nil)
+			rig.runRelayOn(t, rig.admittedDeps(t), nil)
 			for _, intent := range intents {
 				ended := awaitIntentSettled(t, rig.database, intent.ID)
 				if want := map[string]string{failed: model.IntentFailed, arrived: model.IntentSent}[ended.Addressee]; ended.State != want {

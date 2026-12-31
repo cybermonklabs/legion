@@ -70,7 +70,7 @@ func newRigSending(t *testing.T, sender func(*servedRig) rolesend.Sender, change
 		input.RoleSender = sends
 	})
 	rig.handler = handler
-	deps := rig.deps()
+	deps := rig.guardedDeps(t, nil)
 	deps.Intents, deps.QueueUndelivered = background.RelayIntent, background.QueueUndelivered
 	deps.Logger = slog.New(slog.NewTextHandler(rig.logs, nil))
 	deps.RoleSender = sends

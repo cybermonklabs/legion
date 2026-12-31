@@ -525,7 +525,8 @@ func TestACopyKeptForARoleClaimedUnderTheKeepReachesThatHolderBeforeTheIssuesNex
 	publisher := claimedUnderTheKeep(rig.client, func() {
 		claimed <- rig.claimUnder(role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	})
-	deps := rig.publisherOn(publisher)
+	deps := rig.guardedDeps(t, nil)
+	deps.Publisher = publisher
 	deps.clock = roleRigNow
 	deps.SendTimes = NewSendTimes(registry)
 	outbox := holding(t, deps)
@@ -724,7 +725,9 @@ func TestTwoCopiesKeptForOneRoleClaimedUnderTheFirstKeepReachTheHolderInOrder(t 
 		claimed <- rig.claimUnder(role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	})
 
-	holding(t, rig.publisherOn(publisher)).scan(context.Background(), unfenced{})
+	deps := rig.guardedDeps(t, nil)
+	deps.Publisher = publisher
+	holding(t, deps).scan(context.Background(), unfenced{})
 
 	if err := testwait.Receive(t, "the claim made under the first keep", claimed); err != nil {
 		t.Fatalf("the claim made under the first keep: %v", err)
@@ -802,7 +805,9 @@ func TestASecondCopyKeptForARoleIsNotHandedToAHolderTheFirstDidNotReach(t *testi
 			claimed <- rig.claimUnder(role, secondHolder, roleresolution.SessionEntry{SelfSubscribed: true})
 		})
 
-	holding(t, rig.publisherOn(publisher)).scan(context.Background(), unfenced{})
+	deps := rig.guardedDeps(t, nil)
+	deps.Publisher = publisher
+	holding(t, deps).scan(context.Background(), unfenced{})
 
 	for range 2 {
 		if err := testwait.Receive(t, "a claim made under one of the keeps", claimed); err != nil {

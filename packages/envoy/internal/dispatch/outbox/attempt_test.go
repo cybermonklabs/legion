@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -50,6 +51,10 @@ func (p *countingPublisher) Request(_ string, item contracts.Envelope, _ envoybu
 	return answered(p.Publish(item))
 }
 
+func (p *countingPublisher) PublishAutomaticEnvelope(_ context.Context, _, _ string, item contracts.Envelope, _ string, _ envoybustest.Keep) (envoybustest.StoredAck, error) {
+	return envoybustest.StoredAck{}, p.Publish(item)
+}
+
 func (p *countingPublisher) attempted() []string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -80,7 +85,7 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 	})
 	unreachable := fmt.Errorf("bus: %w: waiting for NATS to reconnect: context deadline exceeded", envoybustest.ErrUnavailable)
 	publisher := &countingPublisher{fail: unreachable}
-	outbox := outboxOn(database, publisher, broker)
+	outbox := guardedOutboxOn(database, publisher, broker)
 	timers := clocktest.New(time.Time{})
 	stop, atRest := runResting(t, outbox, timers)
 	defer stop()
@@ -91,11 +96,15 @@ func TestAnUnreachableNATSReleasesTheBatchAndSendsNothingAfterIt(t *testing.T) {
 		t.Fatalf("the released batch armed %v while NATS was unreachable, want only a wake to scan again", armed)
 	}
 	topics := publisher.attempted()
-	firstHeads := []string{"notifications.dispatch.issue.T-1.comment.created", roleTopic, "notifications.agent.writer"}
-	for index, topic := range topics {
+	firstHeads := []string{"notifications.dispatch.issue.T-1.comment.created", "notifications.agent.writer"}
+	plain := slices.DeleteFunc(slices.Clone(topics), func(topic string) bool { return topic == roleTopic })
+	for index, topic := range plain {
 		if topic != firstHeads[index%len(firstHeads)] {
 			t.Fatalf("sent %v while NATS was unreachable, want only the first event's three chain heads at each scan", topics)
 		}
+	}
+	if countOf(topics, roleTopic) != countOf(topics, firstHeads[0]) {
+		t.Fatalf("sent %v while NATS was unreachable, want the role route's forward once at each scan", topics)
 	}
 	for _, id := range []int64{event.ID, next.ID} {
 		destinations, attempts := publishedDestinations(t, database, id)
@@ -123,7 +132,7 @@ func TestABatchWhoseRecordWriteFailsIsLeftAsItWasRead(t *testing.T) {
 	publisher := &countingPublisher{}
 	var logs lockedBuffer
 	registry, published := publishedCounter()
-	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, EventsPublished: published,
+	outbox := New(withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, EventsPublished: published, ControllerDeliveryGate: true,
 		Listen: database.Pool.Listener, Logger: slog.New(slog.NewTextHandler(&logs, nil))}))
 	stop, atRest := runResting(t, outbox, clocktest.New(time.Time{}))
 	defer stop()
@@ -273,7 +282,7 @@ func publishOnce(t *testing.T, database *store.Store, publisher Publisher, event
 		t.Fatalf("decode payload: %v", err)
 	}
 	route := "role:reviewer"
-	return publish(context.Background(), withHeldRoles(Deps{Store: database, Publisher: publisher}), event, "", routing{route: &route}, map[string]struct{}{})
+	return publish(context.Background(), withHeldRoles(Deps{Store: database, Publisher: publisher, ControllerDeliveryGate: true}), event, "", routing{route: &route}, map[string]struct{}{})
 }
 
 func denial(subject string) error {

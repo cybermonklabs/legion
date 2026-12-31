@@ -179,7 +179,7 @@ func TestADeliveryRecordedOnDispatchsFormCountsOnceForItsSession(t *testing.T) {
 			return []string{dispatchForm(t, "TT", "s1")}
 		}, owed: []string{model.OwedTopicFamily}},
 		{name: "control: nothing recorded for s1", recorded: func(*testing.T) []string { return []string{} },
-			owed: []string{model.OwedTopicFamily, s1}, sent: true},
+			owed: []string{model.OwedTopicFamily, routineOutboxKey(s1)}, sent: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -207,7 +207,7 @@ func TestADeliveryRecordedOnDispatchsFormCountsOnceForItsSession(t *testing.T) {
 			}
 
 			publisher := &recordingPublisher{failTopic: topic}
-			deps := Deps{Store: database, Publisher: publisher, Broker: broker}
+			deps := Deps{Store: database, Publisher: publisher, Broker: broker, ControllerDeliveryGate: true}
 			holding(t, deps).scan(ctx, unfenced{})
 			owed, _, _, _ := eventRecord(t, database, event.ID)
 			var published bool
@@ -303,7 +303,7 @@ func TestARetryOfAnEventRefusedOnDispatchsFormSendsThatSessionNothing(t *testing
 			}
 
 			publisher := &recordingPublisher{}
-			holding(t, Deps{Store: database, Publisher: publisher, Broker: broker}).scan(ctx, unfenced{})
+			holding(t, Deps{Store: database, Publisher: publisher, Broker: broker, ControllerDeliveryGate: true}).scan(ctx, unfenced{})
 			var published bool
 			if err := database.Pool.QueryRow(ctx, `select published_at is not null from events where id = $1`, event.ID).Scan(&published); err != nil {
 				t.Fatalf("read whether the event is published: %v", err)

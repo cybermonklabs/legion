@@ -60,7 +60,7 @@ func TestAnOwnerOfTheStalledHoldersBatchIsReleasedBeforeTheBatchEnds(t *testing.
 	held := rig.routedEvent(t, "T-1", stalledRole, alice)
 	first := rig.routedEvent(t, "T-2", liveRole, alice)
 
-	deps := rig.deps()
+	deps := rig.guardedDeps(t, nil)
 	deps.Listen = rig.database.Pool.Listener
 	stop := runDeps(t, deps)
 	defer stop()
@@ -91,7 +91,7 @@ func TestAnOwnersSecondEventDoesNotOvertakeItsFirstWhileItsForwardIsUnacknowledg
 	silent := rig.receiver(t, stalledHolder)
 	topic := subscribe(t, rig.conn, "notifications.dispatch.issue.*.message.created")
 
-	deps := rig.deps()
+	deps := rig.guardedDeps(t, nil)
 	deps.Listen = rig.database.Pool.Listener
 	stop := runDeps(t, deps)
 	defer stop()
@@ -156,7 +156,7 @@ func TestAnEventCommittedWhileItsOwnerIsInFlightIsReadWhenThatOwnerIsBack(t *tes
 	backOffIn(t, rig.database, first.ID, attempts, stagedAhead)
 	backOffIn(t, rig.database, other.ID, attempts, 2*stagedAhead)
 
-	deps := rig.deps()
+	deps := rig.guardedDeps(t, nil)
 	deps.Listen = rig.database.Pool.Listener
 	topicAck := make(chan topicAnswer, 1)
 	deps.Publisher = reportTopicAck{Publisher: rig.client, result: topicAck}

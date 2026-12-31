@@ -408,6 +408,23 @@ func (c *outstandingSends) peakOutstanding() int {
 	return c.peak
 }
 
+func (c *outstandingSends) PublishAutomaticEnvelope(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep) (envoybustest.StoredAck, error) {
+	return c.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, nil)
+}
+
+func (c *outstandingSends) PublishAutomaticEnvelopeUntil(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep, deadline func() time.Time) (envoybustest.StoredAck, error) {
+	c.began()
+	ack, err := c.Publisher.(*envoybustest.Client).PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
+	select {
+	case <-c.ready:
+	case <-c.stop:
+		<-ctx.Done()
+		return envoybustest.StoredAck{}, ctx.Err()
+	}
+	c.answered()
+	return ack, err
+}
+
 type outstandingWindow struct {
 	envoybustest.Sender
 	sends *outstandingSends
@@ -417,6 +434,10 @@ type outstandingWindow struct {
 // at a time.
 func (s outstandingWindow) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
 	return (publishOnly{}).PublishBatchAsync(ctx, items)
+}
+
+func (s outstandingWindow) PublishAutomaticBatch(ctx context.Context, items []bus.AutomaticDeliveryBatchItem) bus.BatchSends {
+	return (publishOnly{}).PublishAutomaticBatch(ctx, items)
 }
 
 func (s outstandingWindow) PublishAsync(item contracts.Envelope) <-chan error {
@@ -514,7 +535,9 @@ func newThroughputRig(t *testing.T, rtt time.Duration) *throughputRig {
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
 	reader := direct.Connection()
-	rig := &throughputRig{database: storetest.Open(t), client: client, reader: reader, broker: events.NewBroker(), clock: chunks.Fake}
+	database := storetest.Open(t)
+	serveClientDeliveryAuthority(t, direct, database)
+	rig := &throughputRig{database: database, client: client, reader: reader, broker: events.NewBroker(), clock: chunks.Fake}
 	if _, err := reader.Subscribe(contracts.LegacyAgentSubject(throughputHolder), func(message *natsgo.Msg) {
 		if rig.marks.took(message) {
 			return
@@ -625,6 +648,7 @@ func TestTheOutboxHoldsManySendsOutstandingUnderRemoteLatency(t *testing.T) {
 						close(sends.ready)
 					}
 					outbox := wiredOutboxJudgedBy(t, outboxStore, rig.client, sends, rig.broker, roleresolution.Windows{Now: func() time.Time { return fixtureTime }})
+					outbox.deps.ControllerDeliveryGate = true
 					stop := runOn(t, outbox)
 					defer stop()
 					defer close(stopRelaying)

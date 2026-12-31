@@ -30,7 +30,7 @@ func TestARetryThatAloneReachedTheRoleKeysItsCopyByTheStoredAttempt(t *testing.T
 		t.Fatalf("retain the Retry's stored key: %v", err)
 	}
 	var forwarded []contracts.Envelope
-	deps := rig.deps()
+	deps := rig.guardedDeps(t, nil)
 	deps.RoleSender = sendsRoles(func(request rolesend.Request) rolesend.Answer {
 		item := request.Envelope
 		item.DedupeKey = contracts.RoleForwardDedupeKey(item, holder)
@@ -42,7 +42,7 @@ func TestARetryThatAloneReachedTheRoleKeysItsCopyByTheStoredAttempt(t *testing.T
 		}
 		return rolesend.Answer{Outcome: rolesend.Delivered, Holder: holder, EventID: item.EventID}
 	})
-	retry := contracts.Envelope{EventID: "the-retry", Source: "dispatch", DedupeKey: "publish." + retryKey}
+	retry := contracts.Envelope{EventID: "the-retry", Source: "dispatch", ControllerDelivery: contracts.ControllerDeliveryDeliberate, DedupeKey: "publish." + retryKey}
 	deps.RoleSender.Send(t.Context(), rolesend.Request{Role: role, Envelope: retry, PublicationID: retry.DedupeKey})
 	item := contracts.Envelope{EventID: "the-event-copy", Source: "dispatch", SourceEventID: fmt.Sprint(event.ID), DedupeKey: "the-event-copy"}
 	send := &chainSend{event: &batchEvent{pendingEvent: pendingEvent{event: event}}, dest: destination{
@@ -54,7 +54,7 @@ func TestARetryThatAloneReachedTheRoleKeysItsCopyByTheStoredAttempt(t *testing.T
 	if state, err := decideIntentCopy(t.Context(), deps, send); err != nil || state != unsent {
 		t.Fatalf("decide the copy after the Retry reached the holder but its answer was lost: %v (%v), want a send carrying its key", state, err)
 	}
-	if err := awaitAnswer(t.Context(), send.dest.forward.send(t.Context(), deps, rig.client.WindowUntil(nil), item, newKeptHandovers())); err != nil {
+	if err := awaitAnswer(t.Context(), send.dest.forward.send(t.Context(), deps, rig.client.WindowUntil(nil), classifyOutboxRoleCopy(item, event, role), newKeptHandovers())); err != nil {
 		t.Fatalf("send the event's copy through the role service: %v", err)
 	}
 	want := "envoy.role.forward.publish." + retryKey

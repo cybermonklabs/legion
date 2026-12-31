@@ -366,7 +366,7 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	replyBefore := laterPostRows(t, db, []string{reply}, laterPostTables, laterReplyReads...)
 
 	statements := &storetest.StatementArgsRecorder{}
-	deps := rig.deps(t)
+	deps := rig.admittedDeps(t)
 	relays := &laterRelays{
 		t: t, listener: listener, statements: statements, database: db, parked: adopted,
 		made: map[string][]laterRelay{},
@@ -844,7 +844,7 @@ func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 			before := storetest.LaterReleaseRows(t, db, posts, sides...)
 
 			publisher := &laterRolePublisher{lanePublisher: rig.published}
-			deps := rig.deps(t)
+			deps := rig.admittedDeps(t)
 			deps.Publisher = publisher
 			if row.lapsed {
 				holder := roleClaimStub{

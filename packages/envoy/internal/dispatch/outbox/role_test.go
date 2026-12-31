@@ -280,6 +280,15 @@ func routedEvents(t *testing.T, database *store.Store, broker *events.Broker, ke
 	return appendEvents(t, database, broker, written...)
 }
 
+func (r *roleRig) answerNamingRole(t *testing.T, key, role string) model.Event {
+	t.Helper()
+	seedIssue(t, r.database, key, new("role:"+role))
+	return appendEvent(t, r.database, r.broker, model.Event{
+		IssueKey: new(key), Type: "ask.answered", Actor: model.Actor{Kind: "user", ID: "alice"},
+		Payload: map[string]any{"id": "3f0c9a52-7d1e-4b8a-9c64-2e5b8d1f0a37", "named_targets": []string{"role:" + role}},
+	})
+}
+
 // silent fails t when anything arrives on subject before the test ends.
 func (r *roleRig) silent(t *testing.T, subject string) {
 	t.Helper()
@@ -1207,8 +1216,8 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 	seeded := appendEvents(t, rig.database, rig.broker, written...)
 
 	counter := &sendCounter{}
-	deps := rig.deps()
-	deps.Publisher = countingClient{Client: client, counter: counter}
+	deps := rig.guardedDeps(t, nil)
+	deps.Publisher = countingAdmissions{countingClient{Client: client, counter: counter}}
 	holding(t, deps).scan(context.Background(), unfenced{})
 
 	for index, event := range seeded {
@@ -1228,6 +1237,13 @@ func TestOneRefusedSubjectFailsOnlyItsOwnEvent(t *testing.T) {
 				index, holderOf(index), publishedAt(t, rig.database, event.ID) != nil, attempts, failure)
 		}
 	}
+}
+
+type countingAdmissions struct{ countingClient }
+
+func (c countingAdmissions) PublishAutomaticEnvelopeUntil(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep, deadline func() time.Time) (envoybustest.StoredAck, error) {
+	c.counter.add(item)
+	return c.Client.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
 }
 
 // A role forward its holder's resolution held pending is a wait, not a failure: it is counted on
@@ -1275,7 +1291,10 @@ func TestAForwardHeldByItsHoldersResolutionIsAWaitNotAFailure(t *testing.T) {
 // unanswered, not failed: the flush confirmed the publish, so what is missing is the
 // acknowledgement and not the bus. The holder here is registered and live, as a session plugin
 // registers it, and the stream captures no agent subject while the batch runs, so nothing
-// acknowledges the forward - and no session answers one.
+// acknowledges the forward - and no session answers one. The forward is of an answer that names
+// the role, a deliberate copy, which goes to the holder by a Request: an ordinary forward goes
+// through the controller delivery gate's admission (publishAutomaticCopy), whose commit settles
+// an unacknowledged write itself.
 func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	t.Parallel()
 	ack := clocktest.New(time.Time{})
@@ -1283,9 +1302,11 @@ func TestAForwardTheStreamDidNotAcknowledgeIsCountedUnanswered(t *testing.T) {
 	const role, holder = "reviewer", "ses_unacknowledged"
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
+	rig.serveDeliveryAuthority(t, nil)
 	rig.narrowAgentCapture(t)
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
+	event := rig.answerNamingRole(t, "T-1", role)
 	deps, registry := rig.countingDeps(t)
+	deps.ControllerDeliveryGate = true
 	topicAck := make(chan topicAnswer, 1)
 	deps.Publisher = reportTopicAck{Publisher: rig.client, result: topicAck}
 
@@ -1332,6 +1353,25 @@ type topicAnswer struct {
 
 func (p reportTopicAck) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return reportedTopicWindow{Sender: p.Publisher.WindowUntil(deadline), result: p.result}
+}
+
+func (p reportTopicAck) PublishAutomaticEnvelope(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep) (envoybustest.StoredAck, error) {
+	publisher, ok := p.Publisher.(interface {
+		PublishAutomaticEnvelope(context.Context, string, string, contracts.Envelope, string, envoybustest.Keep) (envoybustest.StoredAck, error)
+	})
+	if !ok {
+		return envoybustest.StoredAck{}, fmt.Errorf("the wrapped publisher cannot reserve delivery for %s", holder)
+	}
+	return publisher.PublishAutomaticEnvelope(ctx, holder, subject, item, msgID, keep)
+}
+
+func (p reportTopicAck) PublishAutomaticEnvelopeUntil(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep, deadline func() time.Time) (envoybustest.StoredAck, error) {
+	if publisher, ok := p.Publisher.(interface {
+		PublishAutomaticEnvelopeUntil(context.Context, string, string, contracts.Envelope, string, envoybustest.Keep, func() time.Time) (envoybustest.StoredAck, error)
+	}); ok {
+		return publisher.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
+	}
+	return p.PublishAutomaticEnvelope(ctx, holder, subject, item, msgID, keep)
 }
 
 type reportedTopicWindow struct {
@@ -1408,6 +1448,8 @@ func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	deps, registry := rig.countingDeps(t)
+	rig.serveDeliveryAuthority(t, nil)
+	deps.ControllerDeliveryGate = true
 	envoybustest.FillStream(t, client)
 
 	holding(t, deps).scan(context.Background(), unfenced{})
@@ -1452,15 +1494,18 @@ func TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried(t *testing.T) {
 
 // The outbox owes a role forward to the notification stream, not to any stream that captures
 // the holder's subject. The expected-stream header must prevent the wrong stream from storing
-// the request, not just keep its acknowledgement from settling the event.
+// the request, not just keep its acknowledgement from settling the event. The forward is of an
+// answer that names the role, a deliberate copy, which goes to the holder by a Request: an
+// ordinary forward goes through the controller delivery gate's admission (publishAutomaticCopy),
+// which stores nothing for the holder before the notification stream stores its permit.
 func TestARoleForwardAnotherStreamWouldStoreStaysPending(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
 	rig := newRoleRigWithAckClock(t, clocktest.New(time.Time{}))
 	const role, holder = "reviewer", "ses_wrong_stream"
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
-	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	const topic = "notifications.dispatch.issue.T-1.message.created"
+	event := rig.answerNamingRole(t, "T-1", role)
+	topic := contracts.LegacyDispatchIssueSubject("T-1", event.Type)
 	if _, err := rig.database.Pool.Exec(ctx,
 		`update events set published_destinations = array[$2::text] where id = $1`, event.ID, topic,
 	); err != nil {
@@ -1469,11 +1514,11 @@ func TestARoleForwardAnotherStreamWouldStoreStaysPending(t *testing.T) {
 
 	js := rig.client.JS()
 	subject := contracts.LegacyAgentSubject(holder)
+	deps := rig.guardedDeps(t, nil)
 	envoybustest.RemoveStream(t, js)
 	const other = "OTHER_ROLE_FORWARDS"
 	envoybustest.TakeSubjectsInto(t, rig.client.Connection(), other, []string{subject})
 
-	deps := rig.deps()
 	instance := holding(t, deps).instance
 	scan := func() batchResult {
 		t.Helper()
@@ -1534,7 +1579,7 @@ func TestARoleCopyToTheHolderWhoseOwnMentionFailedCarriesTheMentionsKey(t *testi
 	rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	recv := rig.receiver(t, holder)
-	deps := rig.deps()
+	deps := rig.guardedDeps(t, nil)
 	route := "role:" + role
 	seedIssue(t, deps.Store, "T-1", &route)
 	alice := model.Actor{Kind: "user", ID: "alice"}
@@ -1818,8 +1863,9 @@ func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 			comment.Notify)
 	}
 
+	deps := rig.guardedDeps(t, nil)
 	before := databaseNow(t, rig.database)
-	holding(t, rig.deps()).scan(ctx, unfenced{})
+	holding(t, deps).scan(ctx, unfenced{})
 	after := databaseNow(t, rig.database)
 
 	// The defect's own signature: an event held by a blocker carrying itself reads an outcome
@@ -1885,7 +1931,7 @@ func TestAWaitingRoleForwardHoldsNoCopyOfItsOwnEvent(t *testing.T) {
 		dueNow(t, rig.database, event.ID)
 	}
 
-	holding(t, rig.deps()).scan(ctx, unfenced{})
+	holding(t, deps).scan(ctx, unfenced{})
 
 	for _, event := range append([]model.Event{comment}, later...) {
 		if publishedAt(t, rig.database, event.ID) == nil {
@@ -2025,7 +2071,7 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 		ctx := poolguard.WithTransactionTracking(context.Background())
 		rig, pinned, other, commentID, comment, apart := staged(t, "sent")
 
-		holding(t, rig.deps()).scan(ctx, unfenced{})
+		holding(t, rig.guardedDeps(t, nil)).scan(ctx, unfenced{})
 
 		if at := publishedAt(t, rig.database, comment.ID); at == nil {
 			attempts, failure, reached := eventState(t, rig.database, comment.ID)
@@ -2048,7 +2094,7 @@ func TestACommentAnUnansweredRoleMentionPinnedReachesThatSessionOnce(t *testing.
 		ctx := poolguard.WithTransactionTracking(context.Background())
 		rig, pinned, other, commentID, comment, apart := staged(t, "failed")
 
-		holding(t, rig.deps()).scan(ctx, unfenced{})
+		holding(t, rig.guardedDeps(t, nil)).scan(ctx, unfenced{})
 
 		if at := publishedAt(t, rig.database, comment.ID); at == nil {
 			attempts, failure, reached := eventState(t, rig.database, comment.ID)

@@ -275,8 +275,9 @@ func TestALaneWindowKeepsItsOrderThroughAFailedSend(t *testing.T) {
 		scene.publisher.mu.Lock()
 		requests := slices.Clone(scene.publisher.requests)
 		scene.publisher.mu.Unlock()
-		if len(requests) != 1 || requests[0].SourceEventID != fmt.Sprint(written[9].ID) {
-			t.Fatalf("role forwards %+v, want the 10th event's alone, sent by Request", requests)
+		forwards := scene.singlesOn(laneMark{}, contracts.LegacyAgentSubject(holder))
+		if len(requests) != 0 || !slices.Equal(forwards, []string{fmt.Sprint(written[9].ID)}) {
+			t.Fatalf("role forwards %v through admission and %+v by Request, want the 10th event's alone, through admission", forwards, requests)
 		}
 		var ninth, forward uint64
 		for _, message := range streamMessages(t, scene.conn) {

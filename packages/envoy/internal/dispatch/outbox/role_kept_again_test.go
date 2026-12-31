@@ -3,18 +3,64 @@ package outbox
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
 )
+
+type firstCopyHeld struct {
+	*envoybustest.Client
+	subject  string
+	fail     error
+	mu       sync.Mutex
+	first    string
+	holding  bool
+	overtook []string
+	next     chan struct{}
+	once     sync.Once
+}
+
+func (p *firstCopyHeld) PublishAutomaticEnvelopeUntil(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep, deadline func() time.Time) (envoybustest.StoredAck, error) {
+	if subject != p.subject {
+		return p.Client.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
+	}
+	p.mu.Lock()
+	first := p.first == ""
+	switch {
+	case first:
+		p.first, p.holding = item.SourceEventID, true
+	case p.holding:
+		p.overtook = append(p.overtook, item.SourceEventID)
+		p.once.Do(func() { close(p.next) })
+	}
+	p.mu.Unlock()
+	if !first {
+		return p.Client.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
+	}
+	select {
+	case <-p.next:
+	case <-time.After(500 * time.Millisecond):
+	}
+	p.mu.Lock()
+	p.holding = false
+	p.mu.Unlock()
+	if p.fail != nil {
+		return envoybustest.StoredAck{}, p.fail
+	}
+	return p.Client.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
+}
 
 func expireAltered(t *testing.T, rig *roleRig, role string, first contracts.Envelope, dedupeKey string) contracts.Envelope {
 	t.Helper()
@@ -100,7 +146,7 @@ func TestAKeptAgainCopyHoldsTheEventsOwnContent(t *testing.T) {
 			rig := newRoleRig(t)
 			rig.silent(t, contracts.RoleTopicPrefix+row.role)
 			event, mentionKeys := row.seed(t, rig, row.role)
-			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+			outbox := holding(t, rig.withIssueMessages(t, rig.guardedDeps(t, nil)))
 			outbox.scan(ctx, unfenced{})
 			lane := keptLane(t, rig.client, row.role)
 			if len(lane) != 1 {
@@ -287,7 +333,7 @@ func TestALargeEventKeptAgainKeepsItsPlace(t *testing.T) {
 			for range 5 {
 				written = append(written, fmt.Sprint(rig.laterEvent(t, "T-1", alice).ID))
 			}
-			outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+			outbox := holding(t, rig.withIssueMessages(t, rig.guardedDeps(t, nil)))
 			outbox.scan(ctx, unfenced{})
 			lane := keptLane(t, rig.client, row.role)
 			var kept []string
@@ -320,6 +366,75 @@ func TestALargeEventKeptAgainKeepsItsPlace(t *testing.T) {
 			}
 			if !slices.Equal(again, written) {
 				t.Fatalf("the events went again in the order %v, want %v", again, written)
+			}
+		})
+	}
+}
+
+// TestAnExpiryPassSendsOneHoldersCopiesInTurn holds that, with the controller delivery gate on,
+// the copies an expiry pass sends again to the session that holds their role reach admission one
+// at a time, in the order the pass took them: a later copy waits until the stream has answered the
+// one before it, whether that answer stores the copy or fails it.
+func TestAnExpiryPassSendsOneHoldersCopiesInTurn(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		fail error
+	}{
+		{name: "after the first copy is stored"},
+		{name: "after the first copy fails", fail: errors.New("the stream did not store the first copy")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := context.Background()
+			rig := newRoleRig(t)
+			const role, holder = "kept-again-in-turn", "ses_kept_again_in_turn"
+			rig.silent(t, contracts.RoleTopicPrefix+role)
+			seedIssue(t, rig.database, "T-1", new("role:"+role))
+			alice := model.Actor{Kind: "user", ID: "alice"}
+			var written []string
+			for range 6 {
+				written = append(written, fmt.Sprint(rig.laterEvent(t, "T-1", alice).ID))
+			}
+			deps := rig.withIssueMessages(t, rig.guardedDeps(t, nil))
+			publisher := &firstCopyHeld{Client: rig.client, subject: contracts.LegacyAgentSubject(holder), fail: row.fail, next: make(chan struct{})}
+			deps.Publisher = publisher
+			outbox := holding(t, deps)
+			outbox.scan(ctx, unfenced{})
+			lane := keptLane(t, rig.client, role)
+			if len(lane) != len(written) {
+				t.Fatalf("role %s's kept lane holds %d copies, want the scan's %d", role, len(lane), len(written))
+			}
+			recv := rig.receiver(t, holder)
+			rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
+			for _, stored := range lane {
+				expire(t, rig.client, role, stored)
+			}
+
+			passed := make(chan struct{})
+			go func() {
+				defer close(passed)
+				outbox.passKeptExpiries(ctx, unfenced{})
+			}()
+			testwait.Receive(t, "the expiry pass to return", passed)
+
+			publisher.mu.Lock()
+			first, overtook := publisher.first, slices.Clone(publisher.overtook)
+			publisher.mu.Unlock()
+			if first != written[0] || len(overtook) != 0 {
+				t.Fatalf("event %s's copy reached admission first and %v reached it while that copy waited for its answer, want event %s first and no copy before its answer",
+					first, overtook, written[0])
+			}
+			want := written
+			if row.fail != nil {
+				want = written[1:]
+			}
+			var again []string
+			for _, item := range recv.receivedNow(t, rig.client) {
+				again = append(again, item.SourceEventID)
+			}
+			if !slices.Equal(again, want) {
+				t.Fatalf("the holder received the events in the order %v, want %v", again, want)
 			}
 		})
 	}

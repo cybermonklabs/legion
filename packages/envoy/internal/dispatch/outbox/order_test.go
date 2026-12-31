@@ -16,9 +16,11 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -173,10 +175,11 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 	notAgents := slices.DeleteFunc(slices.Clone(capturing.Subjects), func(subject string) bool {
 		return subject == contracts.AgentTopicPrefix+">"
 	})
-	envoybustest.SetStreamSubjects(t, js, notAgents)
+	changeNotificationsStream(t, reader, func(config *jetstream.StreamConfig) { config.Subjects = notAgents })
 
 	database := storetest.Open(t)
 	broker := events.NewBroker()
+	serveClientDeliveryAuthority(t, client, database)
 	route := "session:S"
 	seedIssue(t, database, "T-1", &route)
 	write := func(body string) model.Event {
@@ -186,9 +189,11 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 		})
 	}
 	first := write("first")
-	stop, retryNow := stageBlockedRetry(t, wiredOutbox(t, database, client, client, broker), first.ID, nil)
+	outbox := wiredOutbox(t, database, client, client, broker)
+	outbox.deps.ControllerDeliveryGate = true
+	stop, retryNow := stageBlockedRetry(t, outbox, first.ID, nil)
 	defer stop()
-	envoybustest.SetStreamSubjects(t, js, capturing.Subjects)
+	changeNotificationsStream(t, reader, func(config *jetstream.StreamConfig) { config.Subjects = capturing.Subjects })
 	second, third := write("second"), write("third")
 	topic := "notifications.dispatch.issue.T-1.message.created"
 	waitFor(t, "the later events on the topic family while the session route is backed off", func() bool {
@@ -217,6 +222,9 @@ func holdsBackASessionRouteTheStreamRefuses(t *testing.T) {
 		message, err := js.GetMsg(testnatsstream.NotificationsStream, seq)
 		if err != nil {
 			t.Fatalf("read stream message %d: %v", seq, err)
+		}
+		if strings.HasPrefix(message.Subject, bus.ControllerDeliveryPermits) || strings.HasPrefix(message.Subject, bus.ControllerDeliveryDuplicates) {
+			continue
 		}
 		id := envelopeEventID(t, message.Data)
 		order[message.Subject] = append(order[message.Subject], id)
@@ -287,8 +295,11 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 	topicAck := make(chan topicAnswer, 1)
 	publisher := reportTopicAck{Publisher: rig.client, result: topicAck}
 	outbox := wiredOutboxJudgedBy(t, rig.database, rig.client, publisher, rig.broker, roleresolution.Windows{Now: roleRigNow})
+	outbox.deps.ControllerDeliveryGate = true
+	rig.serveDeliveryAuthority(t, nil)
 	stop, retryNow := stageBlockedRetry(t, outbox, first.ID, func() {
 		awaitTopicAck(t, topicAck, projectTopic)
+		waitFor(t, "S handed the first event's forward", func() bool { return slices.Contains(taken(), first.ID) })
 		expireForwardAck(t, ack)
 	})
 	defer stop()
@@ -318,6 +329,7 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 	}
 
 	capturing()
+	changeNotificationsStream(t, rig.conn, func(config *jetstream.StreamConfig) { config.AllowAtomicPublish = true })
 	retryNow(first.ID, second.ID, third.ID)
 	waitFor(t, "all three events published", func() bool {
 		return publishedAt(t, rig.database, first.ID) != nil && publishedAt(t, rig.database, second.ID) != nil &&
@@ -341,6 +353,24 @@ func holdsBackARoleHolderWhoseForwardIsNotAcknowledged(t *testing.T) {
 	}
 	if want := []int64{first.ID, second.ID, third.ID}; !slices.Equal(order, want) {
 		t.Fatalf("S took events %v, want %v: each only after the one before it", order, want)
+	}
+}
+
+func changeNotificationsStream(t *testing.T, conn *natsgo.Conn, change func(*jetstream.StreamConfig)) {
+	t.Helper()
+	ctx := testwait.Context(t)
+	js, err := jetstream.New(conn)
+	if err != nil {
+		t.Fatalf("open JetStream: %v", err)
+	}
+	stream, err := js.Stream(ctx, bus.Stream)
+	if err != nil {
+		t.Fatalf("read the stream: %v", err)
+	}
+	config := stream.CachedInfo().Config
+	change(&config)
+	if _, err := js.UpdateStream(ctx, config); err != nil {
+		t.Fatalf("update the stream: %v", err)
 	}
 }
 
@@ -437,12 +467,19 @@ func (r sessionOrderRig) refuse(t *testing.T, prefix string) {
 	if len(narrowed) == len(r.capturing) {
 		t.Fatalf("no stream subject is under %q: %v", prefix, r.capturing)
 	}
-	envoybustest.SetStreamSubjects(t, r.js, narrowed)
+	changeNotificationsStream(t, r.reader, func(config *jetstream.StreamConfig) { config.Subjects = narrowed })
 }
 
 func (r sessionOrderRig) captureAgain(t *testing.T) {
 	t.Helper()
-	envoybustest.SetStreamSubjects(t, r.js, r.capturing)
+	changeNotificationsStream(t, r.reader, func(config *jetstream.StreamConfig) { config.Subjects = r.capturing })
+}
+
+func (r sessionOrderRig) admittedOutbox(t *testing.T) *Outbox {
+	t.Helper()
+	outbox := wiredOutbox(t, r.database, r.client, r.client, r.broker)
+	outbox.deps.ControllerDeliveryGate = true
+	return outbox
 }
 
 func (r sessionOrderRig) write(t *testing.T, actor model.Actor, body string) model.Event {
@@ -497,6 +534,7 @@ func (r sessionOrderRig) views(t *testing.T, session string) (bySubject map[stri
 // afresh publishes both in its first scan.
 func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool) {
 	rig := newSessionOrderRig(t)
+	serveClientDeliveryAuthority(t, rig.client, rig.database)
 	rig.refuse(t, dispatchTopicPrefix)
 	agent, person := model.Actor{Kind: "session", ID: "agent-other"}, model.Actor{Kind: "user", ID: "alice"}
 	first := rig.write(t, agent, "first, by an agent")
@@ -504,7 +542,7 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 	if oneBatch {
 		second = rig.write(t, person, "second, by a person")
 	}
-	stop := runOutbox(t, rig.database, rig.client, rig.broker)
+	stop := runOn(t, rig.admittedOutbox(t))
 	defer func() { stop() }()
 	if !oneBatch {
 		waitFor(t, "the first event backed off for the topic family", func() bool {
@@ -517,7 +555,7 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 			t.Fatalf("hold the first event not due: %v", err)
 		}
 		second = rig.write(t, person, "second, by a person")
-		stop = runOutbox(t, rig.database, rig.client, rig.broker)
+		stop = runOn(t, rig.admittedOutbox(t))
 	}
 	waitFor(t, "a batch settled the second event while the topic family was refused", func() bool {
 		return rig.settled(t, second.ID)
@@ -528,7 +566,7 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 		t.Fatalf("make both events due: %v", err)
 	}
 	rig.captureAgain(t)
-	stop = runOutbox(t, rig.database, rig.client, rig.broker)
+	stop = runOn(t, rig.admittedOutbox(t))
 	waitFor(t, "both events published", func() bool {
 		return publishedAt(t, rig.database, first.ID) != nil && publishedAt(t, rig.database, second.ID) != nil
 	})
@@ -566,10 +604,11 @@ func takesTheOwnersEventsInOrderThroughATopicFailure(t *testing.T, oneBatch bool
 func keepsTheOrderOnTheSessionsOwnSubject(t *testing.T) {
 	t.Parallel()
 	rig := newSessionOrderRig(t)
+	serveClientDeliveryAuthority(t, rig.client, rig.database)
 	rig.refuse(t, contracts.AgentTopicPrefix)
 	person := model.Actor{Kind: "user", ID: "alice"}
 	first := rig.write(t, person, "first, by a person")
-	stop, retryNow := stageBlockedRetry(t, wiredOutbox(t, rig.database, rig.client, rig.client, rig.broker), first.ID, nil)
+	stop, retryNow := stageBlockedRetry(t, rig.admittedOutbox(t), first.ID, nil)
 	defer stop()
 	rig.captureAgain(t)
 	second := rig.write(t, person, "second, by a person")
@@ -650,7 +689,7 @@ func TestASendToASessionIsHeldBackBehindAFailedTopicSendOfItsBatch(t *testing.T)
 			}
 			written = append(written, write(person, "last, by a person"))
 			publisher := &recordingPublisher{failTopic: topic}
-			deps := withHeldRoles(Deps{Store: database, Publisher: publisher})
+			deps := withHeldRoles(Deps{Store: database, Publisher: publisher, ControllerDeliveryGate: true})
 			outbox := holding(t, deps)
 			// The first attempt is one batch: a scan's wake from the owner it settles early runs
 			// another batch, whose read a loaded machine delays past the first event's back-off.
@@ -749,7 +788,7 @@ func TestASendToASessionGoesOnPastARefusedTopicSendOfItsBatch(t *testing.T) {
 			last := write(person, "last, by a person")
 			written = append(written, last)
 			publisher := &refusingPublisher{refuse: topic, attempts: map[string]int{}}
-			holding(t, withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker})).scan(ctx, unfenced{})
+			holding(t, withHeldRoles(Deps{Store: database, Publisher: publisher, Broker: broker, ControllerDeliveryGate: true})).scan(ctx, unfenced{})
 
 			attempts, sent := publisher.snapshot()
 			if attempts[topic] != 2*len(written) {
@@ -800,7 +839,7 @@ func TestASendToASessionWaitsForTheAnswerToAnEarlierTopicSendOfItsBatch(t *testi
 	first := write(model.Actor{Kind: "session", ID: "agent-other"}, "first, by an agent")
 	second := write(model.Actor{Kind: "user", ID: "alice"}, "second, by a person")
 	publisher := &heldPublisher{}
-	stop := scanOn(t, database, outboxOn(database, publisher, broker))
+	stop := scanOn(t, database, guardedOutboxOn(database, publisher, broker))
 	defer stop()
 
 	topic := "notifications.dispatch.issue.T-1.message.created"
@@ -1183,7 +1222,7 @@ func TestABatchThatAsksEveryLookupKindRunsOneStatementPerKind(t *testing.T) {
 
 	tracer := &statementTracer{}
 	publisher := &recordingPublisher{}
-	holding(t, Deps{Store: tracedStore(t, database, tracer), Publisher: publisher}).scan(ctx, unfenced{})
+	holding(t, Deps{Store: tracedStore(t, database, tracer), Publisher: publisher, ControllerDeliveryGate: true}).scan(ctx, unfenced{})
 	scanned := 0
 	for _, statement := range tracer.matching() {
 		if _, ok := counted.sql[statement.sql]; ok {
@@ -1262,7 +1301,7 @@ func TestOneBrokenRowOfARecipientReadCostsTheBatchAboutTwoStatementsPerHalving(t
 	edits = appendEvents(t, database, broker, edits...)
 
 	tracer := &statementTracer{}
-	deps := Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}}
+	deps := Deps{Store: tracedStore(t, database, tracer), Publisher: &recordingPublisher{}, ControllerDeliveryGate: true}
 	if _, err := scanBatch(context.Background(), deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}
@@ -1366,7 +1405,7 @@ func TestAPublishedEventIsWrittenOnce(t *testing.T) {
 				seeded = append(seeded, tc.seed(t, database, broker))
 			}
 			before := eventUpdates(t, database)
-			holding(t, withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}})).scan(ctx, unfenced{})
+			holding(t, withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}, ControllerDeliveryGate: true})).scan(ctx, unfenced{})
 			for _, event := range seeded {
 				if publishedAt(t, database, event.ID) == nil {
 					t.Fatalf("event %d was not published", event.ID)

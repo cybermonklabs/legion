@@ -116,7 +116,7 @@ func TestAnAnswerGoesToEachAgentAndRoleItsTextNames(t *testing.T) {
 			copies = append(copies, item)
 		}
 	}
-	if topics := topicsOf(copies); !reflect.DeepEqual(topics, want) {
+	if topics := topicsOf(copies); !reflect.DeepEqual(slices.Sorted(slices.Values(topics)), slices.Sorted(slices.Values(want))) {
 		t.Fatalf("the answer went to %#v, want %#v: the issue, whoever asked once, and the agent and the role its text names", topics, want)
 	}
 	for _, item := range copies {
@@ -177,11 +177,11 @@ func TestAnAnswersNamedPartiesTakeOneCopyAndAnAnswerNamingNobodyGoesWhereItWent(
 				},
 			})
 			publisher := &recordingPublisher{}
-			stop := run(t, database, publisher, broker)
+			stop := runGuarded(t, database, publisher, broker)
 			defer stop()
 
 			waitFor(t, "the answer's publication", func() bool { return publishedAt(t, database, event.ID) != nil })
-			if topics := topicsOf(publisher.all()); !reflect.DeepEqual(topics, tc.want) {
+			if topics := topicsOf(publisher.all()); !reflect.DeepEqual(slices.Sorted(slices.Values(topics)), slices.Sorted(slices.Values(tc.want))) {
 				t.Fatalf("the answer went to %#v, want %#v", topics, tc.want)
 			}
 			recorded, _ := publishedDestinations(t, database, event.ID)

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -129,7 +130,7 @@ func TestAnExpiredOutboxCopyIsKeptAgainAndReachesAHolderThatClaimsTheRoleInTime(
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
 	key := fmt.Sprintf("dispatch-%d", event.ID)
-	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	outbox := holding(t, rig.withIssueMessages(t, rig.guardedDeps(t, nil)))
 	outbox.scan(ctx, unfenced{})
 	lane := keptLane(t, rig.client, role)
 	if len(lane) != 1 || lane[0].MsgID != envoybustest.KeptMsgID(key, role) {
@@ -182,7 +183,7 @@ func TestAnExpiredRoutineCopyWaitsForANonControllerHolder(t *testing.T) {
 	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
+	outbox := holding(t, rig.withIssueMessages(t, rig.guardedDeps(t, nil)))
 	outbox.scan(ctx, unfenced{})
 	lane := keptLane(t, rig.client, role)
 	if len(lane) != 1 || envelopeOf(t, lane[0]).EventID != envelopeKey(event.ID) {
@@ -246,7 +247,7 @@ func TestTheFinalExpiryOfADeferredRoutineCopyStaysOwed(t *testing.T) {
 	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	deps := withMarkedExpiryReader(t, rig, rig.withIssueMessages(t, rig.deps()))
+	deps := withMarkedExpiryReader(t, rig, rig.withIssueMessages(t, rig.guardedDeps(t, nil)))
 	outbox := holding(t, deps)
 	outbox.scan(ctx, unfenced{})
 	expireUpTo(t, rig, outbox, unfenced{}, role, event.ID, maxRoleKeeps-1)
@@ -349,7 +350,7 @@ func TestADeferredExpiryReopensItsOriginalAfterAPlainExpiry(t *testing.T) {
 	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{SelfSubscribed: true})
 	rig.silent(t, contracts.RoleTopicPrefix+role)
 	event := rig.routedEvent(t, "T-1", role, model.Actor{Kind: "user", ID: "alice"})
-	outbox := holding(t, withMarkedExpiryReader(t, rig, rig.withIssueMessages(t, rig.deps())))
+	outbox := holding(t, withMarkedExpiryReader(t, rig, rig.withIssueMessages(t, rig.guardedDeps(t, nil))))
 	outbox.scan(ctx, unfenced{})
 	expireUpTo(t, rig, outbox, unfenced{}, role, event.ID, maxRoleKeeps-2)
 
@@ -432,7 +433,8 @@ func TestAnExpiryStandInWaitsWhenItsHolderClaimsController(t *testing.T) {
 				count = 2
 			}
 			events := routedEvents(t, rig.database, rig.broker, "T-1", role, model.Actor{Kind: "user", ID: "alice"}, count)
-			holding(t, rig.deps()).scan(ctx, unfenced{})
+			deps := rig.guardedDeps(t, nil)
+			holding(t, deps).scan(ctx, unfenced{})
 			for _, event := range events {
 				expire(t, rig.client, role, newestCopyOf(t, rig, role, event.ID))
 			}
@@ -440,38 +442,54 @@ func TestAnExpiryStandInWaitsWhenItsHolderClaimsController(t *testing.T) {
 			rig.claim(t, role, holder, roleresolution.SessionEntry{SelfSubscribed: true})
 			refusal := make(chan error, 1)
 			eventKey := envelopeKey(events[0].ID)
-			var requested, switched bool
-			claimController := func() {
-				rig.claim(t, feedRole, holder, roleresolution.SessionEntry{SelfSubscribed: true})
-				switched = true
+			var requested, switched atomic.Bool
+			claimController := func() error {
+				if err := rig.claimUnder(feedRole, holder, roleresolution.SessionEntry{SelfSubscribed: true}); err != nil {
+					t.Error(err)
+					return err
+				}
+				switched.Store(true)
+				return nil
 			}
-			publisher := expiryForwardPublisher{
+			deps.Publisher = expiryForwardPublisher{
 				Client: rig.client,
-				request: func(sender envoybustest.Sender, subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
+				publish: func(item contracts.Envelope, send func() (envoybustest.StoredAck, error)) (envoybustest.StoredAck, error) {
 					switch {
 					case item.EventID != eventKey:
-						if timing != "asynchronous" || !requested || switched {
-							t.Fatalf("unexpected request for event %s before the held refusal", item.EventID)
+						if timing != "asynchronous" || !switched.Load() {
+							err := fmt.Errorf("unexpected request for event %s before the held refusal", item.EventID)
+							t.Error(err)
+							return envoybustest.StoredAck{}, err
 						}
-						claimController()
-						refusal <- envoybustest.ErrRefused
-						return answered(envoybustest.ErrWindowDeadline)
-					case requested:
-						return sender.Request(subject, item, opts)
+						return envoybustest.StoredAck{}, envoybustest.ErrWindowDeadline
+					case !requested.CompareAndSwap(false, true):
+						return send()
+					case timing == "synchronous":
+						if err := claimController(); err != nil {
+							return envoybustest.StoredAck{}, err
+						}
+						return envoybustest.StoredAck{}, envoybustest.ErrRefused
 					default:
-						requested = true
-						if timing == "synchronous" {
-							claimController()
-							return answered(envoybustest.ErrRefused)
+						go func() {
+							if err := claimController(); err != nil {
+								refusal <- err
+								return
+							}
+							refusal <- envoybustest.ErrRefused
+						}()
+						select {
+						case err := <-refusal:
+							return envoybustest.StoredAck{}, err
+						case <-ctx.Done():
+							return envoybustest.StoredAck{}, ctx.Err()
 						}
-						return refusal
 					}
 				},
 			}
-			outbox := holding(t, rig.publisherOn(publisher))
-			if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); failed || !requested || !switched || ctx.Err() != nil {
+			outbox := holding(t, deps)
+			if _, failed := outbox.passKeptExpiries(ctx, unfenced{}); failed || !requested.Load() || !switched.Load() || ctx.Err() != nil {
 				t.Fatalf("expiry refusal fixture: pass failed = %t, requested = %t, claimed controller = %t, context = %v",
-					failed, requested, switched, ctx.Err())
+					failed, requested.Load(), switched.Load(), ctx.Err())
 			}
 			if got := recv.receivedNow(t, rig.client); len(got) != 0 {
 				t.Fatalf("the controller received %v after the expiry publish was refused, want no stand-in", got)
@@ -486,20 +504,19 @@ func TestAnExpiryStandInWaitsWhenItsHolderClaimsController(t *testing.T) {
 
 type expiryForwardPublisher struct {
 	*envoybustest.Client
-	request func(envoybustest.Sender, string, contracts.Envelope, envoybustest.RequestOptions) <-chan error
+	publish func(contracts.Envelope, func() (envoybustest.StoredAck, error)) (envoybustest.StoredAck, error)
 }
 
-func (p expiryForwardPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
-	return expiryForwardWindow{Sender: p.Client.WindowUntil(deadline), publisher: p}
+func (p expiryForwardPublisher) PublishAutomaticEnvelope(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep) (envoybustest.StoredAck, error) {
+	return p.publish(item, func() (envoybustest.StoredAck, error) {
+		return p.Client.PublishAutomaticEnvelope(ctx, holder, subject, item, msgID, keep)
+	})
 }
 
-type expiryForwardWindow struct {
-	envoybustest.Sender
-	publisher expiryForwardPublisher
-}
-
-func (w expiryForwardWindow) Request(subject string, item contracts.Envelope, opts envoybustest.RequestOptions) <-chan error {
-	return w.publisher.request(w.Sender, subject, item, opts)
+func (p expiryForwardPublisher) PublishAutomaticEnvelopeUntil(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep, deadline func() time.Time) (envoybustest.StoredAck, error) {
+	return p.publish(item, func() (envoybustest.StoredAck, error) {
+		return p.Client.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
+	})
 }
 
 func msgIDOf(lane []envoybustest.StoredMessage) string {

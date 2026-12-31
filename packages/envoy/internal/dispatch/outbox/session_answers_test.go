@@ -71,10 +71,7 @@ func TestSessionAnswersReadsWhatThePublisherRecorded(t *testing.T) {
 		"id": commentID, "body": "Reviewers, please look.",
 	}})
 
-	// One batch publishes every event of this owner (scanBatch, batchSize 100), sent through a
-	// window the publisher hold fences (holding, unfenced), and the issue's role route resolves to
-	// heldRoles' holder, which recordingPublisher's Request answers.
-	deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}})
+	deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}, ControllerDeliveryGate: true})
 	if _, err := scanBatch(ctx, deps, unfenced{}, holding(t, deps).instance); err != nil {
 		t.Fatalf("scan batch: %v", err)
 	}

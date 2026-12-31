@@ -152,14 +152,15 @@ func TestRunDropsDirectCopiesToInvalidStoredSessions(t *testing.T) {
 	const issueTopic = "notifications.dispatch.issue.T-1.ask.answered"
 	const followerTopic = "notifications.agent.session-follower"
 	const slashTopic = "notifications.agent.run-holds/example"
-	client, subscriber, _ := grantedNATS(t, "notifications.>", "_INBOX.>", "$JS.API.>")
+	client, subscriber, _ := grantedNATS(t, deliveryAuthorityGrant("notifications.>", "_INBOX.>", "$JS.API.>")...)
+	serveClientDeliveryAuthority(t, client, database)
 	issue := subscribe(t, subscriber, issueTopic)
 	follower := subscribe(t, subscriber, followerTopic)
 	slashFollower := subscribe(t, subscriber, slashTopic)
 	victim := subscribe(t, subscriber, "notifications.agent.*.victim")
 	var logged lockedBuffer
 	stop := runDeps(t, Deps{
-		Store: database, Publisher: client, Broker: broker, Listen: database.Pool.Listener,
+		Store: database, Publisher: client, Broker: broker, Listen: database.Pool.Listener, ControllerDeliveryGate: true,
 		Logger: slog.New(slog.NewTextHandler(&logged, nil)),
 	})
 	defer stop()

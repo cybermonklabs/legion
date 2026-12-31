@@ -191,13 +191,14 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 			t.Parallel()
 			ctx := context.Background()
 			rig := newRoleRig(t)
+			deps := rig.guardedDeps(t, nil)
 			const role, stale, next = "reviewer", "ses_stale_holder", "ses_next_holder"
 			rig.claimRegisteredAt(t, role, stale, sessiontiming.LiveWindow+time.Minute)
 			recv := rig.receiver(t, next)
 			alice := model.Actor{Kind: "user", ID: "alice"}
 			earlier := rig.routedEvent(t, "T-1", role, alice)
 
-			holding(t, rig.deps()).scan(ctx, unfenced{})
+			holding(t, deps).scan(ctx, unfenced{})
 			var owed []string
 			var published bool
 			if err := rig.database.Pool.QueryRow(ctx, `
@@ -234,7 +235,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 				`update events set next_attempt_at = now() + interval '1 hour' where id = $1`, earlier.ID); err != nil {
 				t.Fatalf("hold the earlier event not due: %v", err)
 			}
-			holding(t, rig.deps()).scan(ctx, unfenced{})
+			holding(t, deps).scan(ctx, unfenced{})
 			owed, _, _, _ = eventRecord(t, rig.database, earlier.ID)
 			var lastSeq int
 			if err := rig.database.Pool.QueryRow(ctx, `select last_seq from issues where key = 'T-1'`).Scan(&lastSeq); err != nil {
@@ -254,11 +255,11 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 					return err != nil || resolution.Holder == session
 				}
 			}
-			forNext, err := copyrule.Holder(ctx, rig.database.Pool, comment.ID, contracts.LegacyAgentSubject(next), heldNowBy(next))
+			forNext, err := copyrule.Holder(ctx, rig.database.Pool, comment.ID, routineOutboxKey(contracts.LegacyAgentSubject(next)), heldNowBy(next))
 			if err != nil {
 				t.Fatalf("read the rule for %s: %v", next, err)
 			}
-			forOther, err := copyrule.Holder(ctx, rig.database.Pool, comment.ID, contracts.LegacyAgentSubject("ses_other"), heldNowBy("ses_other"))
+			forOther, err := copyrule.Holder(ctx, rig.database.Pool, comment.ID, routineOutboxKey(contracts.LegacyAgentSubject("ses_other")), heldNowBy("ses_other"))
 			if err != nil {
 				t.Fatalf("read the rule for ses_other: %v", err)
 			}
@@ -277,7 +278,7 @@ func TestARoleHolderChangeKeepsAMentionCopyBehindAnEarlierForward(t *testing.T) 
 				t.Fatalf("control: %s took %d copies while the earlier event was not due, want none", next, len(got))
 			}
 			dueNow(t, rig.database, earlier.ID)
-			holding(t, rig.deps()).scan(ctx, unfenced{})
+			holding(t, deps).scan(ctx, unfenced{})
 			first := handedNow(t, recv, "the earlier event's retry")
 			t.Logf("%s first took event %s (earlier %d, comment %d)", next, first.SourceEventID, earlier.ID, comment.ID)
 			if first.SourceEventID != fmt.Sprint(earlier.ID) {
@@ -317,7 +318,7 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 		Payload: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0202", IssueKey: new("T-1"), Body: "earlier"},
 	})
 	publisher := &recordingPublisher{failTopic: "notifications.dispatch.issue.T-1.message.created"}
-	deps := Deps{Store: database, Publisher: publisher, Broker: broker}
+	deps := Deps{Store: database, Publisher: publisher, Broker: broker, ControllerDeliveryGate: true}
 	holding(t, deps).scan(ctx, unfenced{})
 	owed, next, attempts, _ := eventRecord(t, database, earlier.ID)
 	if next == nil || attempts == 0 {

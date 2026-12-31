@@ -54,6 +54,17 @@ func grantedNATS(t *testing.T, allow ...string) (*envoybustest.Client, *natsgo.C
 	return client, subscriber, grant
 }
 
+func deliveryAuthorityGrant(allow ...string) []string {
+	return append(slices.Clone(allow), bus.ControllerDeliveryServicePrefix+">", bus.ControllerDeliveryReplyPrefix+">",
+		bus.ControllerDeliveryPermits+">", bus.ControllerDeliveryDuplicates+">")
+}
+
+func serveClientDeliveryAuthority(t *testing.T, client *envoybustest.Client, database *store.Store) {
+	t.Helper()
+	authority := roleRig{client: client, conn: client.Connection(), database: database}
+	authority.serveDeliveryAuthority(t, nil)
+}
+
 func subscribe(t *testing.T, conn *natsgo.Conn, subject string) <-chan *natsgo.Msg {
 	t.Helper()
 	received := make(chan *natsgo.Msg, 8)
@@ -88,18 +99,19 @@ func TestRunRetriesARoleForwardNATSDenies(t *testing.T) {
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
-	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", "notifications.role.>", "_INBOX.>", "$JS.API.>")
+	client, subscriber, _ := grantedNATS(t, deliveryAuthorityGrant("notifications.dispatch.>", "notifications.role.>", "_INBOX.>", "$JS.API.>")...)
 	received := subscribe(t, subscriber, roleTopic)
 	forwarded := subscribe(t, subscriber, holderSubject)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
+	serveClientDeliveryAuthority(t, client, database)
 	route := "role:reviewer"
 	seedIssue(t, database, "T-1", &route)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Route to the reviewer"},
 	})
-	stop := runRetriesHeld(t, outboxOn(database, client, broker))
+	stop := runRetriesHeld(t, guardedOutboxOn(database, client, broker))
 	defer stop()
 
 	waitFor(t, "the outbox's first attempt at the event settled", func() bool {
@@ -185,15 +197,16 @@ func TestRunDeliversTheGrantedRoutesOfAnEventWhoseRoleForwardNATSDenies(t *testi
 
 func TestTheRetryAfterAGrantDeliversOnlyTheDeniedRoute(t *testing.T) {
 	t.Parallel()
-	allow := []string{"notifications.dispatch.>", "notifications.agent.writer", "_INBOX.>", "$JS.API.>"}
+	allow := deliveryAuthorityGrant("notifications.dispatch.>", "notifications.agent.writer", "_INBOX.>", "$JS.API.>")
 	client, subscriber, grant := grantedNATS(t, allow...)
 	authorTopic := "notifications.agent.writer"
 	authorReceived := subscribe(t, subscriber, authorTopic)
 	forwarded := subscribe(t, subscriber, holderSubject)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
+	serveClientDeliveryAuthority(t, client, database)
 	event := seedRoutedCommentReply(t, database, broker)
-	stop, retryNow := startRetryTest(t, outboxOn(database, client, broker))
+	stop, retryNow := startRetryTest(t, guardedOutboxOn(database, client, broker))
 	defer stop()
 
 	waitFor(t, "the first attempt backed off", func() bool {
@@ -224,18 +237,19 @@ func TestTheRetryAfterAGrantDeliversOnlyTheDeniedRoute(t *testing.T) {
 
 func TestRunForwardsAGrantedRoleRoute(t *testing.T) {
 	t.Parallel()
-	client, subscriber, _ := grantedNATS(t, "notifications.dispatch.>", holderSubject, "_INBOX.>", "$JS.API.>")
+	client, subscriber, _ := grantedNATS(t, deliveryAuthorityGrant("notifications.dispatch.>", holderSubject, "_INBOX.>", "$JS.API.>")...)
 	received := subscribe(t, subscriber, roleTopic)
 	forwarded := subscribe(t, subscriber, holderSubject)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
+	serveClientDeliveryAuthority(t, client, database)
 	route := "role:reviewer"
 	seedIssue(t, database, "T-1", &route)
 	event := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 		Payload: model.Message{ID: "5a660655-04ad-4ce0-8a9b-93dd03c412b7", IssueKey: new("T-1"), Body: "Route to the reviewer"},
 	})
-	stop := run(t, database, client, broker)
+	stop := runGuarded(t, database, client, broker)
 	defer stop()
 
 	waitFor(t, "the event marked published", func() bool {
@@ -339,9 +353,10 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 	var logged lockedBuffer
 	logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 
-	client, _, _ := grantedNATS(t, "notifications.role.>", "_INBOX.>", "$JS.API.>")
+	client, _, _ := grantedNATS(t, deliveryAuthorityGrant("notifications.role.>", "_INBOX.>", "$JS.API.>")...)
 	database := storetest.Open(t)
 	broker := events.NewBroker()
+	serveClientDeliveryAuthority(t, client, database)
 	route := "session:33333333-3333-4333-8333-333333333333"
 	seedIssue(t, database, "T-1", &route)
 	event := appendEvent(t, database, broker, model.Event{
@@ -353,7 +368,7 @@ func TestRunCountsEveryDeniedJetStreamDestinationOfOneEvent(t *testing.T) {
 	}
 	registry := metrics.New()
 	hold := &holdPassingDuringAcknowledgement{Client: client, sends: 2}
-	deps := Deps{Store: database, Publisher: hold, Broker: broker,
+	deps := Deps{Store: database, Publisher: hold, Broker: broker, ControllerDeliveryGate: true,
 		PublishFailures: registry.NewCounter("envoy_dispatch_outbox_publish_failures_total",
 			"Destinations of an outbox publish attempt that did not reach NATS")}
 	holding(t, deps).scan(context.Background(), hold)
@@ -411,6 +426,14 @@ func (h *holdPassingDuringAcknowledgement) Deadline() time.Time {
 
 func (h *holdPassingDuringAcknowledgement) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return passingWindow{Sender: h.Client.WindowUntil(deadline), hold: h}
+}
+
+func (h *holdPassingDuringAcknowledgement) PublishAutomaticEnvelopeUntil(ctx context.Context, holder, subject string, item contracts.Envelope, messageID string, keep envoybustest.Keep, deadline func() time.Time) (envoybustest.StoredAck, error) {
+	ack, err := h.Client.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, messageID, keep, deadline)
+	if h.written.Add(1) >= h.sends {
+		h.passed.Store(true)
+	}
+	return ack, err
 }
 
 type passingWindow struct {

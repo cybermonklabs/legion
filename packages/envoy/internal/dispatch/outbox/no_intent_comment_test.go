@@ -43,7 +43,7 @@ func TestACommentWithNoIntentGoesOutAsAnyEvent(t *testing.T) {
 			seedMentionDelivery(t, database, comment, author, attempt)
 
 			publisher := &recordingPublisher{}
-			deps := Deps{Store: database, Publisher: publisher, Broker: broker}
+			deps := Deps{Store: database, Publisher: publisher, Broker: broker, ControllerDeliveryGate: true}
 			if _, err := scanBatch(ctx, deps, unfenced{}, holding(t, deps).instance); err != nil {
 				t.Fatalf("scan batch: %v", err)
 			}
