@@ -728,12 +728,13 @@ test("an approval whose answers carry no reading still marks what changed", asyn
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 900, width: 1440 });
-    await serveWithoutDisplayTrees(page);
+    const taken = await serveWithoutDisplayTrees(page);
     const pane = inboxPane(page);
 
     await page.goto(inboxAt(seed.approvalAskId));
     await expect(pane.getByRole("region", { name: "Document version 2" })).toBeVisible();
     await expect(pane.locator(".dispatch-change-block")).toHaveCount(seed.changedBlocks);
+    expect([...taken], "the versions' readings were taken out").toContain("markdown_tree");
     await expect(
       pane
         .locator("[data-approval-marking]")
