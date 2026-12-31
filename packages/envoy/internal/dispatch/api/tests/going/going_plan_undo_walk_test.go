@@ -39,6 +39,8 @@ var undoWalkInnerLeftOut = map[string][]string{
 	"artifacts": {"latest_version", "latest_version_at", "version_count"},
 }
 
+var undoWalkApprovalLeftOut = []string{"latest_version", "version", "at", "seq", "carries_version", "reason"}
+
 func walkRead(t *testing.T, w testserver.CommandWitness, path string) json.RawMessage {
 	t.Helper()
 	res := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path, nil, "")
@@ -57,7 +59,9 @@ func walkWithout(raw json.RawMessage, keys []string) string {
 		}
 		var approval map[string]json.RawMessage
 		if json.Unmarshal(element["approval"], &approval) == nil && approval != nil {
-			delete(approval, "latest_version")
+			for _, key := range undoWalkApprovalLeftOut {
+				delete(approval, key)
+			}
 			element["approval"], _ = json.Marshal(approval)
 		}
 	}
@@ -327,6 +331,10 @@ func undoWalkCases() []undoWalkCase {
 			return undoWalkSeed{item: issue, issues: []string{issue}, names: map[string]string{issue + " comments " + root: "thread"},
 				change: walkCall(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "It is late again.", "reply_to": root}),
 				says:   "Also opens the resolved thread again."}
+		}},
+		{name: "suggestion_its_undo_rejects", operation: "POST /api/v2/issues/{key}/comments", seed: func(t *testing.T, w testserver.CommandWitness) undoWalkSeed {
+			f := testserver.SeedCommandDocument(t, w)
+			return undoWalkSeed{item: f.Issue, issues: []string{f.Issue}, artifact: f.Artifact, change: f.SuggestChange(t)}
 		}},
 		{name: "comment_body", operation: "PUT /api/v2/comments/{id}/body", seed: func(t *testing.T, w testserver.CommandWitness) undoWalkSeed {
 			issue := walkIssues(t, w, "Ferry timetable")[0]
