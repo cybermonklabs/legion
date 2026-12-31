@@ -5343,6 +5343,7 @@ function installDelivery(
     return followOnly(subject, at);
   };
   const leaveOwnFollows = (): void => {
+    topicTurns.forgetFollowTimes();
     const notices = new Set(later.registrationState.pluginRoleSubjects());
     for (const subject of [...followed]) {
       followed.unask(subject);

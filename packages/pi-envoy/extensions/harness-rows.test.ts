@@ -1751,3 +1751,56 @@ describe("a topic that Legion's plugin follows for a role", () => {
     }
   );
 });
+
+describe("a follow after a move to another session and back", () => {
+  test.each([
+    ["the other session never followed it", false],
+    ["the other session followed it later", true],
+  ] as const)(
+    "a removal ends an older follow after a move away and back, %s",
+    async (_n, inOther) => {
+      const sessionID = `ses_rev_a_${inOther}`;
+      const other = `ses_rev_b_${inOther}`;
+      const topic = "notifications.dispatch.issue.INFRA-41";
+      const listener = createListenerModel();
+      const processes = useSimProcesses(listener, entry, { seed: 91 });
+      const { scheduler } = processes;
+      const entries: unknown[] = [];
+      const host = await opened(processes, processes.start("p1", { offset: 1_000 }), {
+        sessionID,
+        entries,
+      });
+      const move = async (what: string, id: string, reason: "new" | "resume") => {
+        const { pending } = await act(scheduler, host, what, () => host.visit(id, reason));
+        await onItsClock(scheduler, host, what, pending);
+      };
+      const sub = () => host.tool("envoy_subscribe", { topics: [topic] });
+      try {
+        await acted(scheduler, host, "f1", sub);
+        await scheduler.advance(120_000);
+        const askedAt = host.process.now();
+        await scheduler.advance(120_000);
+        await move("leave", other, "new");
+        if (inOther) await acted(scheduler, host, "f2", sub);
+        await scheduler.advance(120_000);
+        await move("return", sessionID, "resume");
+        const before = await scheduler.settled("followed", host.followed());
+        expect(before.includes(topic), "setup: followed after the return").toBe(true);
+        await scheduler.inject("p1:removal", () =>
+          dispatchRemoval(host, "rev-removal", 9, askedAt, [topic])
+        );
+        await takeFrame(scheduler, host);
+        await scheduler.advance(DEFAULT_HEARTBEAT_MS);
+        await takeDueTimers(scheduler, "p1");
+        await scheduler.settle();
+        const followed = await scheduler.settled("followed", host.followed());
+        expect({
+          followed: followed.includes(topic),
+          row: registered(listener, sessionID, topic),
+        }).toEqual({ followed: false, row: false });
+      } finally {
+        await scheduler.settled("shutdown", host.shutdown());
+      }
+    }
+  );
+});
