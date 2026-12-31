@@ -497,7 +497,7 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, runs legacyCheckRuns, sou
 				insert into merge_window_readiness_policy_fences as p (repo, ruleset_id, recorded_at, witness)
 				select repo, 0, clock_timestamp(), '{}'::jsonb from unnest($1::text[]) repo
 				on conflict (repo, ruleset_id) do update set recorded_at = greatest(p.recorded_at, excluded.recorded_at))
-			update merge_window_repositories set reviews_read = false where repo = any($1::text[]) and reviews_read`,
+			update merge_window_repositories set reviews_read = false where repo = any($1::text[]) and false`,
 			source.wakes)
 		return err
 	}
