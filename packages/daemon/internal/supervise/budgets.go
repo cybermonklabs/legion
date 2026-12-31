@@ -108,7 +108,7 @@ func (m *Machine) chargeRelaunch(ctx context.Context, o runtime.Outcome) (bool, 
 	if !m.launchExhausted(ctx, m.spendRelaunchBudget(o)) {
 		return false, nil
 	}
-	return true, m.fail(ctx, failureCause(o), "launch failures ran out")
+	return true, m.fail(ctx, failureCause(o), LaunchFailuresRanOut)
 }
 
 func (m *Machine) launchExhausted(ctx context.Context, spent bool) bool {
@@ -140,7 +140,7 @@ func (m *Machine) finishTaskLaunchFailure(ctx context.Context, o runtime.Outcome
 	ended := m.claim.EndedWork
 	checkoutFailed := ended.Generation == m.claim.Generation && ended.Death == runtime.DeathMissingCheckout
 	if !checkoutFailed && Charges(o) && m.spendRelaunchBudget(o) {
-		return m.persistFailedClaim(ctx, failureCause(o), "launch failures ran out")
+		return m.persistFailedClaim(ctx, failureCause(o), LaunchFailuresRanOut)
 	}
 	return m.queueEndedTaskProcess(ctx)
 }
@@ -492,9 +492,9 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	if last {
 		m.claim.Budgets.PromptFailures = failures
 		if task {
-			return m.persistFailedClaim(ctx, CausePromptRetiresExhausted, "prompt retirements ran out")
+			return m.persistFailedClaim(ctx, CausePromptRetiresExhausted, PromptRetiresRanOut)
 		}
-		return m.fail(ctx, CausePromptRetiresExhausted, "prompt retirements ran out")
+		return m.fail(ctx, CausePromptRetiresExhausted, PromptRetiresRanOut)
 	}
 	m.claim.Budgets.PromptFailures = 0
 	if task {

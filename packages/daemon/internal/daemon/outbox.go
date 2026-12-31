@@ -3436,6 +3436,15 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
 			return nil
 		}
+		if ended := machine.Claim(); brought != nil && ended.State == supervise.StateFailed &&
+			ended.Generation != current.Generation && supervise.BudgetRanOut(ended.Failure) {
+			// The start launched the claim, and the launch failed it with a failure budget spent. Running the row
+			// again would retry the claim on a new budget, and a failure that stays would start it again forever;
+			// the failure goes to the workflow as every other failure of the claim does.
+			r.log.Info("outbox start's launch failed its claim with a failure budget spent; finished without launching it again",
+				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "claim", token, "failure", ended.Failure, "error", brought)
+			return nil
+		}
 		if brought != nil {
 			return r.checkLookStartError(ctx, row, issue, check, brought)
 		}
