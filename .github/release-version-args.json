@@ -183,6 +183,7 @@
       "packages/envoy/dispatchbody/",
       "packages/envoy/dispatchwire/",
       "packages/envoy/dispatchwire/github/",
+      "packages/envoy/dispatchwire/posts/",
       "packages/envoy/dispatchwire/report/",
       "packages/envoy/eventline/",
       "packages/envoy/fileerr/",
