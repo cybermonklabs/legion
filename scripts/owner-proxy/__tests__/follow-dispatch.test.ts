@@ -739,6 +739,14 @@ test.each([
       expect(settled?.state).toBe("committed_unattributed");
       expect(settled?.action_receipt).toBeUndefined();
       expect(settled?.delivery).toBeUndefined();
+      expect(settled).toMatchObject({ stalls: 1, next: { due: "2026-12-20T20:00:00.000Z" } });
+      const next = records.at(-1);
+      expect(next).toMatchObject({ type: "next_due", due: "2026-12-20T20:00:00.000Z" });
+      if (scenario === "no read-back" && next) {
+        const resumed = await followWorker(make(source, "2026-12-20T21:00:00.000Z"), next.id);
+        expect(resumed).toMatchObject({ state: "stalled" });
+        expect(records.at(-1)).toMatchObject({ follow: { stalls: 2 } });
+      }
       expect(reports).toEqual([
         expect.objectContaining({
           key: expect.stringMatching(/^follow-through:/),

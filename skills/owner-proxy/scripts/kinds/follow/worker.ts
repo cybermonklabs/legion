@@ -42,6 +42,7 @@ async function actOnClaim(
   let closingClaim = claim.id;
   let receipt: FollowActionResult;
   let actionError: string | undefined;
+  let committedWrite: FollowWrite | undefined;
   if (
     !observed.progress &&
     !observed.readFailure &&
@@ -111,17 +112,8 @@ async function actOnClaim(
       }
       return { state: "pending", entry: leaving.id };
     }
-    if (typeof receipt === "object" && receipt.state === "committed_unattributed" && write) {
-      const settled = await finishClaim(runtime, pending, leaving.id, {
-        ...followFields(pending, active.mode),
-        ...followWriteFields(write),
-        type: "followed",
-        state: "committed_unattributed",
-      });
-      if (settled)
-        await runtime.reportCommitted?.({ ...write, key: `follow-through:${write.key}` });
-      return { state: settled ? "committed_unattributed" : "inactive", entry: settled?.id };
-    }
+    if (typeof receipt === "object" && receipt.state === "committed_unattributed")
+      committedWrite = write;
     if (!actionError && receipt === undefined && !observed.progress && !observed.delivered) {
       return replay
         ? { state: "pending", entry: leaving.id }
@@ -148,21 +140,29 @@ async function actOnClaim(
       : typeof receipt === "string"
         ? receipt
         : undefined;
+  const state = committedWrite ? "committed_unattributed" : "stalled";
   const followed = await finishClaim(runtime, pending, closingClaim, {
     ...followFields(pending, active.mode),
     type: "followed",
-    state: "stalled",
+    state,
     stalls: next.stalls,
     next,
     cause: observed.cause ?? { reason: "unresolved", evidence: pending.decision.item },
+    ...(committedWrite && followWriteFields(committedWrite)),
     ...(delivery && { delivery }),
     ...(actionReceipt && { action_receipt: actionReceipt }),
     ...(actionError && { action_error: actionError }),
   });
-  if (followed) await runtime.append(dueFields(next, active.mode), followed.id);
+  if (followed) {
+    if (committedWrite) {
+      const { key, item, operation } = committedWrite;
+      await runtime.reportCommitted?.({ key: `follow-through:${key}`, item, operation });
+    }
+    await runtime.append(dueFields(next, active.mode), followed.id);
+  }
   if (actionError)
     throw new Error(`Follow-through operation has no confirmed response: ${actionError}`);
-  return { state: followed ? "stalled" : "inactive", entry: followed?.id };
+  return { state: followed ? state : "inactive", entry: followed?.id };
 }
 
 async function resumeFollow(
