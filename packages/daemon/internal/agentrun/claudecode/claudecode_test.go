@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -160,7 +161,7 @@ func TestMessagesOfClaudeCode(t *testing.T) {
 		`{"type":"result","uuid":"c98f5731-0889-4df8-95a7-ffeeeae3a0f8","origin":{"kind":"task-notification"}}`:        {Result: true},
 	} {
 		claude, _ := prepare(t)
-		if got := raw(claude, message); got != want {
+		if got := raw(claude, message); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s says %+v, want %+v", message, got, want)
 		}
 	}

@@ -52,6 +52,7 @@ go_test(
         "kill_test.go",
         "late_test.go",
         "live_test.go",
+        "lost_test.go",
         "messages_test.go",
         "order_test.go",
         "restart_test.go",

@@ -3,6 +3,7 @@ package agentrun
 import (
 	"context"
 	"errors"
+	"slices"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -252,7 +253,7 @@ func (r *runner) settleMessage(t *turn, m acphub.Message, read bool) bool {
 	defer r.mu.Unlock()
 	switch {
 	case r.journal.Message(m.ID).Dropped:
-		r.forget(t, m.ID, read)
+		r.forgetMessage(t, m.ID, read)
 		return true
 	case !read || !r.free() || r.owes():
 		return false
@@ -265,7 +266,7 @@ func (r *runner) settleMessage(t *turn, m acphub.Message, read bool) bool {
 	return true
 }
 
-func (r *runner) forget(t *turn, id string, certain bool) {
+func (r *runner) forgetMessage(t *turn, id string, certain bool) {
 	if m := r.messages[id]; m == nil || m.turn != t {
 		return
 	}
@@ -277,7 +278,7 @@ func (r *runner) forget(t *turn, id string, certain bool) {
 }
 
 func (r *runner) writer(id string) string {
-	if id == "" {
+	if id == "" || slices.ContainsFunc(r.items, func(it *item) bool { return it.id == id }) {
 		return legionacp.ActorLegion
 	}
 	if m := r.messages[id]; m != nil {

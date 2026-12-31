@@ -66,14 +66,15 @@ func (r *runner) prompt(t *turn) {
 	r.sending.Lock()
 	r.mu.Lock()
 	t.sent = !t.stopped
-	session, blocks := r.session, t.blocks
+	session := r.session
+	var blocks []acp.ContentBlock
 	if t.sent {
-		blocks = r.withShells(t)
+		blocks = slices.Concat(r.before(t), t.blocks, r.shellReports(t))
 		r.hub.Message(acphub.Message{ID: t.messageID(), Actor: r.writer(t.message), Blocks: t.blocks})
 		r.watchForPrompt(t)
 	} else {
 		t.ending = &journal.Ending{Reason: launcherwire.EndReasonStopped}
-		r.forget(t, t.message, true)
+		r.forgetMessage(t, t.message, true)
 	}
 	r.notify()
 	r.mu.Unlock()
@@ -458,7 +459,7 @@ func (r *runner) watchPrompt(t *turn) {
 		r.mu.Lock()
 		named, waits := len(t.took) > 0, r.messages[t.message] != nil
 		if missed == missedLooks {
-			r.forget(t, t.message, read)
+			r.forgetMessage(t, t.message, read)
 		}
 		r.mu.Unlock()
 		switch {
@@ -505,18 +506,28 @@ func (h handler) Update(update acpclient.Update) {
 	h.reading.Lock()
 	defer h.reading.Unlock()
 	h.mu.Lock()
-	h.calls.read(update, h.session == nil && !h.program.Nested(update))
-	if t := h.turn; t != nil && t.kind == journal.KindCompact {
-		t.compacting.read(update)
+	if h.own(update) {
+		h.calls.read(update, h.session == nil)
+		if t := h.turn; t != nil && t.kind == journal.KindCompact {
+			t.compacting.read(update)
+		}
 	}
 	h.mu.Unlock()
 	h.heard(h.program.Update(update))
+	h.runsOn()
+}
+
+// own says whether an update is about the agent itself, and not about a subagent. The runner does not know
+// the ID of the conversation while the program opens it.
+func (r *runner) own(update acpclient.Update) bool {
+	return (r.conversation == "" || string(update.SessionID) == r.conversation) && !r.program.Nested(update)
 }
 
 func (h handler) Extension(_ context.Context, method string, params json.RawMessage) (any, *acp.RequestError) {
 	h.reading.Lock()
 	defer h.reading.Unlock()
 	h.heard(h.program.Extension(method, params))
+	h.runsOn()
 	return nil, acp.NewMethodNotFound(method)
 }
 

@@ -128,10 +128,9 @@ func (r *runner) loseShells() {
 	}
 }
 
-func (r *runner) withShells(t *turn) []acp.ContentBlock {
-	blocks := slices.Clone(t.blocks)
+func (r *runner) shellReports(t *turn) (reports []acp.ContentBlock) {
 	if commandIn(t.blocks) != "" {
-		return blocks
+		return nil
 	}
 	for _, run := range r.shells {
 		if run.Result == nil || run.Read || run.Conversation != r.conversation {
@@ -143,9 +142,9 @@ func (r *runner) withShells(t *turn) []acp.ContentBlock {
 			r.log.Error("the agent does not read of a shell command in this turn", "message", run.ID, "turn", t.id, "error", err)
 			continue
 		}
-		blocks = append(blocks, shellReport(run))
+		reports = append(reports, shellReport(run))
 	}
-	return blocks
+	return reports
 }
 
 func (r *runner) toldShells(turn string) bool {

@@ -145,3 +145,29 @@ func TestEachMessageKeepsItsWriterOverARestart(t *testing.T) {
 		})
 	}
 }
+
+func TestAResultThatWentIntoATurnIsSavedAndFromLegionAfterARestart(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := withJobs(t)
+		r.agent.Steering = true
+		r.launch()
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			<-turn.Steers()
+			turn.Say("Done.")
+			return agentruntest.Outcome{}
+		}
+		v := r.view("watch")
+		asked := time.Now().UnixMilli()
+		r.turn("m-1", "Do it.").next()
+		pass(time.Second)
+		ended := time.Now().UnixMilli()
+		r.jobEnds("job:call_1", result)
+		pass(time.Minute)
+		v.saw("m-1: Do it., by ", "m-1 is saved", "job:call_1: "+result+", by legion", "job:call_1 is saved")
+		r.dies()
+		wantLines(t, r.view("watch").messages(),
+			message("m-1", "Do it.", "", asked), message("job:call_1", result, legionacp.ActorLegion, ended))
+	})
+}
