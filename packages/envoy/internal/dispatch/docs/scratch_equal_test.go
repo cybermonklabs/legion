@@ -55,9 +55,11 @@ func TestScratchEqualParagraphsAfterTheSettlement(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			conn := uint64(0)
 			edit := func(change func(tree *pmdoc.Node)) {
 				t.Helper()
-				peer := newRoomPeer(t, service, document, 1, reuseAlice, nil)
+				conn++
+				peer := newRoomPeer(t, service, document, conn, reuseAlice, nil)
 				tree, err := treeOf(peer.doc)
 				if err != nil {
 					t.Fatal(err)
