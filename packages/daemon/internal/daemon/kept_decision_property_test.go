@@ -740,7 +740,8 @@ func (m *keptObserverMeasurements) report(t *testing.T) {
 			t.Name(), key, len(m.phases[key]), elapsed, m.detailRows[key])
 	}
 	for _, phase := range []string{"handover/linger-fact", "handover/linger-rank", "handover/member-fact", "handover/member-rank"} {
-		for _, site := range []string{"transaction/begin-batch", "transaction/begin", "transaction/commit", "transaction/rollback", "transaction/advisory-lock"} {
+		for _, site := range []string{"transaction/begin-batch", "transaction/begin", "transaction/commit", "transaction/rollback",
+			"transaction/advisory-lock", "transaction/fact-barrier"} {
 			var calls int
 			var elapsed time.Duration
 			for _, operation := range m.phases[site] {
@@ -794,6 +795,8 @@ func keptTransactionSite(sql string) string {
 	switch sql {
 	case "commit", "rollback":
 		return "transaction/" + sql
+	case "select legion_take_exclusive($1)":
+		return "transaction/fact-barrier"
 	}
 	if strings.HasPrefix(sql, "begin") {
 		return "transaction/begin"
@@ -806,18 +809,25 @@ func keptTransactionSite(sql string) string {
 
 func (k keptSQLTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	if len(data.Batch.QueuedQueries) > 0 && keptTransactionSite(data.Batch.QueuedQueries[0].SQL) == "transaction/begin" {
-		return context.WithValue(ctx, keptSQLBatchTimingKey{}, time.Now())
+		return context.WithValue(ctx, keptSQLBatchTimingKey{}, &keptSQLBatchTiming{start: time.Now()})
 	}
 	return ctx
 }
 
 type keptSQLBatchTimingKey struct{}
 
+type keptSQLBatchTiming struct {
+	start time.Time
+	ended sync.Once
+}
+
 func (keptSQLTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
 
 func (k keptSQLTracer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
-	if start, ok := ctx.Value(keptSQLBatchTimingKey{}).(time.Time); ok {
-		k.transaction("transaction/begin-batch", start, time.Now(), data.Err != nil)
+	if trace, ok := ctx.Value(keptSQLBatchTimingKey{}).(*keptSQLBatchTiming); ok {
+		trace.ended.Do(func() {
+			k.transaction("transaction/begin-batch", trace.start, time.Now(), data.Err != nil)
+		})
 	}
 }
 
