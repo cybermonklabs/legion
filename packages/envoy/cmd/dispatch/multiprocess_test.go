@@ -48,12 +48,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docspeer"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -67,7 +66,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -496,6 +494,21 @@ func (s *testSession) reconnect(t *testing.T) error {
 	return s.connect(t)
 }
 
+func (s *testSession) receiveAllSent(t *testing.T) {
+	t.Helper()
+	s.mu.Lock()
+	conn := s.conn
+	s.mu.Unlock()
+	if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+		t.Fatalf("flush session %s's connection: %v", s.id, err)
+	}
+	received := make(chan struct{})
+	if err := conn.Barrier(func() { close(received) }); err != nil {
+		t.Fatalf("wait for session %s's callbacks: %v", s.id, err)
+	}
+	testwait.Receive(t, "session "+s.id+" to finish its callbacks", received)
+}
+
 func (s *testSession) receive(msg *natsgo.Msg) {
 	at := time.Now()
 	var item contracts.Envelope
@@ -743,8 +756,6 @@ func collectEnvelopesThrough(t *testing.T, from <-chan contracts.Envelope, marke
 const (
 	takeOverWithin       = 10 * time.Second
 	outboxDeliveryWithin = 60 * time.Second
-	frozenFor            = 10 * time.Second
-	resumedQuiet         = 3 * time.Second
 	sceneWritesAtOnce    = 8
 
 	outboxLogPrefix = "dispatch outbox: "
@@ -2054,6 +2065,12 @@ func (s *outboxScene) handOver(t *testing.T, publisher *dispatchProcess, what st
 	if released.reason != "NATS lost" {
 		t.Errorf("the publisher released the hold for %q after %s, want NATS lost: %s", released.reason, what, released.text)
 	}
+	s.deliverEightMore(t, stop)
+	s.requireOnceAndInOrder(t)
+}
+
+func (s *outboxScene) deliverEightMore(t *testing.T, stop func()) {
+	t.Helper()
 	written := s.writtenCount()
 	testwait.Until(t, "eight more comments written", func() (int, bool) {
 		count := s.writtenCount()
@@ -2061,7 +2078,6 @@ func (s *outboxScene) handOver(t *testing.T, publisher *dispatchProcess, what st
 	})
 	stop()
 	s.waitDelivered(t)
-	s.requireOnceAndInOrder(t)
 }
 
 // If this test fails because it is brittle, delete it.
@@ -2083,14 +2099,37 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 	stop := scene.writeAtRate(t, 4, standby)
 	defer stop()
 	scene.requireTakeOver(t, standby, stopped, "the publisher was stopped")
-	time.Sleep(time.Until(stopped.Add(frozenFor)))
-	stop()
-	scene.waitDelivered(t)
+	scene.deliverEightMore(t, stop)
 
+	tries := recordHoldTries(t, pair.database, outboxPublisherHold)
 	resumed := publisher.signal(t, syscall.SIGCONT)
 	lost := publisher.waitForOutboxLine(t, lostHold, resumed)
 	t.Logf("the resumed process logged that it lost the hold %v after it resumed", lost.at.Sub(resumed).Round(time.Millisecond))
-	time.Sleep(resumedQuiet)
+	testwait.Until(t, "the resumed process to try for the publisher hold again", func() (int, bool) {
+		made := tries(lost.instance)
+		return made, made > 0
+	})
+	reading := testwait.Context(t)
+	for process, want := range map[*dispatchProcess]bool{publisher: false, standby: true} {
+		report, err := process.readHealthReport(reading)
+		if err != nil || report.publishing() != want {
+			t.Errorf("process %s's /healthz reads %v (%v), want outbox_publisher %v", pair.name(process), report, err, want)
+		}
+	}
+	publisher.Terminate(t)
+	publisher.WaitExit(t, "its SIGTERM")
+	testwait.UntilPolling(t, 100*time.Millisecond, "NATS to finish the resumed process's outbox connection, which leaves one open, the standby's", func() (int, bool) {
+		open := 0
+		for _, connection := range pair.natsServer.Connections(t) {
+			if connection.Name == "dispatch-outbox" && connection.Stop == nil {
+				open++
+			}
+		}
+		return open, open == 1
+	})
+	for _, session := range scene.sessions() {
+		session.receiveAllSent(t)
+	}
 
 	for session, frames := range scene.framesSince(resumed) {
 		for _, frame := range frames {
@@ -2098,20 +2137,12 @@ func TestAFrozenPublisherSendsNothingWhenItResumes(t *testing.T) {
 				session.id, frame.owner, frame.event, frame.kind, frame.at.Sub(resumed).Round(time.Millisecond))
 		}
 	}
-	publisher.awaitLinesQueuedSoFar(t)
 	for _, line := range publisher.outboxLines(t) {
 		switch {
 		case line.message == sentBatch && line.started.After(stopped):
 			t.Errorf("the stopped publisher logged a batch started after it was stopped: %s", line.text)
 		case (line.message == tookHold || line.message == releasedHold) && !line.at.Before(resumed.Truncate(time.Millisecond)):
 			t.Errorf("the resumed process logged %q: %s", line.message, line.text)
-		}
-	}
-	reading := testwait.Context(t)
-	for process, want := range map[*dispatchProcess]bool{publisher: false, standby: true} {
-		report, err := process.readHealthReport(reading)
-		if err != nil || report.publishing() != want {
-			t.Errorf("process %s's /healthz reads %v (%v), want outbox_publisher %v", pair.name(process), report, err, want)
 		}
 	}
 	scene.requireOnceAndInOrder(t)
@@ -2541,7 +2572,7 @@ func TestAProcessStoppedWhileWaitingForAdmissionReleasesItsDurables(t *testing.T
 				durable, binding, subjects[durable])
 		}
 	}
-	t.Logf("the standby bound both durables %v after the stop", time.Since(stopped))
+	t.Logf("the standby bound the delivery durable %v after the stop", time.Since(stopped))
 }
 
 const frozenHolderTakeOverWithin = 15*time.Second + 2*time.Second + 8*time.Second
@@ -3009,7 +3040,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 
 	testwait.Until(t, fmt.Sprintf("an intake to handle the merged pull request published on %s", subject), func() (withOutput[string], bool) {
 		pair.requireNoneExited(t, fmt.Sprintf("before the envelope published on %s was handled", subject))
-		return readWith("no failed handling logged by either process's intake: either no process delivered it, or its handling no longer fails at the fake's 404",
+		return readWith("no kept event logged by either process's intake: either no process delivered it, or its handling no longer keeps the event at the fake's 404",
 			outputs{{"A", pair.a}, {"B", pair.b}}), intakeHandlings(pair.a, subject)+intakeHandlings(pair.b, subject) > 0
 	})
 	t.Logf("the merged pull request's envelope was handled %v after it was published", time.Since(publishedAt).Round(time.Millisecond))
@@ -3047,7 +3078,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 
 	for _, process := range []*dispatchProcess{pair.a, pair.b} {
 		if errorLines := deliveryOutcomeFor(process, durable).errors; len(errorLines) > 0 {
-			t.Errorf("%s logged a delivery error for %s; a NATS outage under the holder and a standby polling for a hold another process holds are both ordinary, and so is the fake's 404 for the pull request, which the intake logs at WARN and acknowledges:\n%s\n%s",
+			t.Errorf("%s logged an error that names %s; a NATS outage under the holder and a standby polling for a hold another process holds are both ordinary:\n%s\n%s",
 				pair.name(process), durable, strings.Join(errorLines, "\n"), pair.buffers())
 		}
 	}
@@ -3060,7 +3091,7 @@ func takeTriesEndAtTheGiveUp(t *testing.T, env map[string]string) {
 }
 
 func intakeHandlings(process *dispatchProcess, subject string) int {
-	return len(process.linesMatching(logLine("dispatch delivery: process event", "subject", subject)))
+	return len(process.linesMatching(logLine("dispatch delivery: saved an envelope for reconcile", "subject", subject)))
 }
 
 func addPopulationAuthor(t *testing.T, database *store.Store, author string) {
@@ -3702,7 +3733,7 @@ func TestTheSuggestionOutcomeSweepSerialisesOnTheCursorAcrossBothProcesses(t *te
 		return cursor != nil && !passing
 	})
 	next := lockTables(t, pair.database, "exclusive", "suggestion_outcome_cursor")
-	if _, err := pair.database.Pool.Exec(testwait.Context(t), `select pg_notify($1, '')`, core.EventsChannel); err != nil {
+	if _, err := pair.database.Pool.Exec(testwait.Context(t), `select pg_notify($1, '')`, events.EventsChannel); err != nil {
 		t.Fatalf("wake each process's next suggestion-outcome pass: %v", err)
 	}
 	storetest.WaitForLockWaiters(t, next, 2)
@@ -4777,32 +4808,6 @@ func placeMark(t *testing.T, editor *docstest.Peer, login, quote, id string) {
 		})
 	}); err != nil || markErr != nil {
 		t.Fatalf("mark %q in the editor: %v %v", quote, err, markErr)
-	}
-}
-
-func roomRendering(t *testing.T, editor *docstest.Peer) (string, error) {
-	t.Helper()
-	for drained := false; !drained; {
-		select {
-		case <-editor.Answers:
-		default:
-			drained = true
-		}
-	}
-	if err := editor.AskForDocument(); err != nil {
-		return "", fmt.Errorf("ask the room for its document: %w", err)
-	}
-	select {
-	case answer := <-editor.Answers:
-		doc, err := docspeer.AnswerDoc(answer)
-		if err != nil {
-			return "", fmt.Errorf("apply the room's document: %w", err)
-		}
-		return renderDocument(doc), nil
-	case <-editor.Ended:
-		return "", fmt.Errorf("the connection closed (code %d) before the room sent its document", editor.CloseCode())
-	case <-testwait.Context(t).Done():
-		return "", fmt.Errorf("the room sent no document before the test binary's deadline")
 	}
 }
 
@@ -6161,17 +6166,14 @@ type fakeListener struct {
 	takeOverFrom   time.Time
 	takeOverPhases [4]time.Duration
 	takeOverReads  map[string]int
-	gatedSends     map[string]int
-	gateArmed      bool
-	gateKeys       []string
-	gateOpened     time.Time
+	gateMet        map[string]time.Time
 }
 
 func startFakeListener(t *testing.T, sessions ...listenerSession) *fakeListener {
 	t.Helper()
 	f := &fakeListener{
 		sessions: sessions, holds: map[listenerRoute]*listenerHold{},
-		takeOverReads: map[string]int{}, gatedSends: map[string]int{},
+		takeOverReads: map[string]int{}, gateMet: map[string]time.Time{},
 	}
 	f.server = httptest.NewServer(http.HandlerFunc(f.serve))
 	t.Cleanup(func() {
@@ -6255,32 +6257,7 @@ func (f *fakeListener) endTakeOver() {
 	f.takeOverFrom = time.Time{}
 }
 
-func (f *fakeListener) holdStartingGate() {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.gateArmed = true
-}
-
-func (f *fakeListener) openGateOnceAnswered(keys ...string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.gateKeys = keys
-	f.openGateLocked()
-}
-
-func (f *fakeListener) openGateLocked() {
-	if !f.gateArmed || !f.gateOpened.IsZero() || len(f.gateKeys) == 0 {
-		return
-	}
-	for _, key := range f.gateKeys {
-		if f.gatedSends[key] == 0 {
-			return
-		}
-	}
-	f.gateOpened = time.Now()
-}
-
-func (f *fakeListener) takeOverPhase() listenerTakeOverPhase {
+func (f *fakeListener) takeOverPhase(key string) listenerTakeOverPhase {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.takeOverFrom.IsZero() {
@@ -6291,11 +6268,12 @@ func (f *fakeListener) takeOverPhase() listenerTakeOverPhase {
 		if elapsed -= f.takeOverPhases[index]; elapsed < 0 {
 			return phase
 		}
-		if phase == takeOverHandingOver && f.gateArmed {
-			if f.gateOpened.IsZero() {
+		if phase == takeOverHandingOver {
+			met, ok := f.gateMet[key]
+			if !ok {
 				return takeOverHandingOver
 			}
-			elapsed = min(elapsed, time.Since(f.gateOpened))
+			elapsed = min(elapsed, time.Since(met))
 		}
 	}
 	return takeOverOver
@@ -6307,10 +6285,10 @@ func (f *fakeListener) readsDuringTakeOver(sessionID string) int {
 	return f.takeOverReads[sessionID]
 }
 
-func (f *fakeListener) sendsGatedUnder(key string) int {
+func (f *fakeListener) metStartingGate(key string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.gatedSends[key]
+	return !f.gateMet[key].IsZero()
 }
 
 func answerStarting(w http.ResponseWriter) {
@@ -6325,7 +6303,19 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	phase := f.takeOverPhase()
+	sending := r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send"
+	var send struct {
+		TargetSession  string `json:"target_session"`
+		IdempotencyKey string `json:"idempotency_key"`
+		Urgency        string `json:"urgency"`
+	}
+	if sending {
+		if err := json.Unmarshal(body, &send); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+	}
+	phase := f.takeOverPhase(send.IdempotencyKey)
 	if phase != takeOverOver && phase != takeOverHandingOver &&
 		r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/registry/") {
 		f.mu.Lock()
@@ -6342,14 +6332,11 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 		answerStarting(w)
 		return
 	case takeOverHandingOver:
-		if r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send" {
-			var send struct {
-				IdempotencyKey string `json:"idempotency_key"`
-			}
-			_ = json.Unmarshal(body, &send)
+		if sending {
 			f.mu.Lock()
-			f.gatedSends[send.IdempotencyKey]++
-			f.openGateLocked()
+			if f.gateMet[send.IdempotencyKey].IsZero() {
+				f.gateMet[send.IdempotencyKey] = time.Now()
+			}
 			f.mu.Unlock()
 			answerStarting(w)
 			return
@@ -6380,16 +6367,7 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 			sessions = []listenerSession{}
 		}
 		_ = json.NewEncoder(w).Encode(sessions)
-	case r.Method == http.MethodPost && r.URL.Path == "/v1/messages/send":
-		var send struct {
-			TargetSession  string `json:"target_session"`
-			IdempotencyKey string `json:"idempotency_key"`
-			Urgency        string `json:"urgency"`
-		}
-		if err := json.Unmarshal(body, &send); err != nil {
-			w.WriteHeader(http.StatusBadRequest)
-			return
-		}
+	case sending:
 		if !f.await(listenerSend, send.IdempotencyKey, r) {
 			return
 		}
@@ -6530,6 +6508,47 @@ func requireDeliveredOnce(t *testing.T, pair *dispatchPair, listener *fakeListen
 	if unsettled {
 		t.Fatalf("the processes' output:\nA:\n%s\nB:\n%s", pair.a.Output.String(), pair.b.Output.String())
 	}
+}
+
+func recordChosenWaits(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		create table chosen_waits (post_id uuid, wait interval);
+		create function record_intent_wait() returns trigger language plpgsql as $$
+		begin
+			insert into chosen_waits select new.post_id, new.next_attempt_at - now()
+			where not exists (select from events e where e.id = new.event_id and e.published_at is null);
+			return new;
+		end $$;
+		create function record_event_wait() returns trigger language plpgsql as $$
+		begin
+			insert into chosen_waits select d.post_id, new.next_attempt_at - now()
+			from delivery_intents d where d.event_id = new.id;
+			return new;
+		end $$;
+		create trigger intent_wait after update of next_attempt_at on delivery_intents for each row
+			when (new.next_attempt_at is distinct from old.next_attempt_at and new.next_attempt_at is not null)
+			execute function record_intent_wait();
+		create trigger event_wait after update of next_attempt_at on events for each row
+			when (new.next_attempt_at is distinct from old.next_attempt_at and new.next_attempt_at is not null)
+			execute function record_event_wait();
+	`); err != nil {
+		t.Fatalf("record the waits that the relay chooses: %v", err)
+	}
+}
+
+func (d deliveryUnderTest) chosenWaits(t *testing.T, database *store.Store) []time.Duration {
+	t.Helper()
+	_, _, _, id := d.owner()
+	rows, err := database.Pool.Query(context.Background(), `select wait from chosen_waits where post_id = $1`, id)
+	if err != nil {
+		t.Fatalf("read the waits chosen for %s: %v", d.what, err)
+	}
+	waits, err := pgx.CollectRows(rows, pgx.RowTo[time.Duration])
+	if err != nil {
+		t.Fatalf("read the waits chosen for %s: %v", d.what, err)
+	}
+	return waits
 }
 
 func (p *dispatchProcess) sendInBackground(method, path, body string) {
@@ -6688,22 +6707,15 @@ func TestASendWhoseRequestIsCancelledAfterItsCommitReachesItsRecipient(t *testin
 func takeOverDeliveries(t *testing.T, database *store.Store, messageBody, commentBody string) (direct, mention deliveryUnderTest) {
 	t.Helper()
 	storedID := func(table, body string) string {
-		deadline := time.Now().Add(10 * time.Second)
-		for {
+		return testwait.Until(t, fmt.Sprintf("%q to be stored in %s", body, table), func() (string, bool) {
 			var id string
 			err := database.Pool.QueryRow(context.Background(),
 				`select id::text from `+table+` where body = $1`, body).Scan(&id)
-			if err == nil {
-				return id
-			}
-			if !errors.Is(err, pgx.ErrNoRows) {
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				t.Fatalf("read the stored %s %q: %v", table, body, err)
 			}
-			if time.Now().After(deadline) {
-				t.Fatalf("%q was not stored in %s within 10s", body, table)
-			}
-			time.Sleep(50 * time.Millisecond)
-		}
+			return id, err == nil
+		})
 	}
 	direct = messageDelivery("the direct message", storedID("messages", messageBody)+":steer")
 	mention = mentionDelivery("the mention",
@@ -6763,22 +6775,38 @@ func TestASendDuringAListenerTakeOverReachesItsSession(t *testing.T) {
 		t.Parallel()
 		dispatchSlots.reserve(t, 2)
 		listener := startFakeListener(t, resumeSession)
-		pair := startPair(t, listener.processEnv())
+		env := listener.processEnv()
+		env["DISPATCH_TEST_ENVOY_CALL_DEADLINE"] = clock.DeadlineAt(testwait.GiveUpAt(t)).String()
+		env["DISPATCH_TEST_LISTENER_TAKEOVER_WINDOW"] = testwait.UntilGiveUp(t).String()
+		pair := startPair(t, env)
 		project := uniqueProjectKey(t, "TKO")
 		pair.a.createProject(t, project, "Listener take-over")
 		issue, _ := pair.a.createIssueIn(t, project, "Mentioned during a take-over", "spec")
 
-		listener.holdStartingGate()
+		recordChosenWaits(t, pair.database)
 		listener.takeOver(time.Second, time.Second, 2500*time.Millisecond, 1500*time.Millisecond)
 		direct, mention := sendDuringTakeOver(t, pair.a, pair.database, issue, "sent during a take-over")
-		listener.openGateOnceAnswered(direct.key, mention.key)
-		requireDeliveredOnce(t, pair, listener, 10*time.Second, direct, mention)
-		for _, delivery := range []deliveryUnderTest{direct, mention} {
-			if gated := listener.sendsGatedUnder(delivery.key); gated == 0 {
-				t.Errorf("%s: no send under %s met the starting gate; the row must cover a send answered 503 "+
-					"\"service starting\"", delivery.what, delivery.key)
+		defer func() {
+			for _, delivery := range []deliveryUnderTest{direct, mention} {
+				if !listener.metStartingGate(delivery.key) {
+					t.Errorf("%s: no send under %s met the starting gate; the row must cover a send answered 503 "+
+						"\"service starting\"", delivery.what, delivery.key)
+				}
+				waits := delivery.chosenWaits(t, pair.database)
+				if len(waits) == 0 {
+					t.Errorf("%s: no wait before a next try was recorded, and its first try met the take-over", delivery.what)
+				}
+				var planned time.Duration
+				for _, wait := range waits {
+					planned += wait
+				}
+				if planned > 10*time.Second {
+					t.Errorf("%s: the relay chose the waits %v, %v in all; want it to reach the session within 10s of its first try",
+						delivery.what, waits, planned)
+				}
 			}
-		}
+		}()
+		requireDeliveredOnce(t, pair, listener, testwait.UntilGiveUp(t), direct, mention)
 	})
 
 	t.Run("sent to a session the listener never knows", func(t *testing.T) {
@@ -7700,10 +7728,10 @@ func TestTheKeywordFillMovesToTheOtherProcessWhenItsHolderIsKilled(t *testing.T)
 
 	before := writeKeywordFillComments(t, database, 50)
 	textversionstest.AwaitRowsUntil(t, database, before, nil)
-	first.kill(t)
 	killed := time.Now()
+	first.kill(t)
 	after := writeKeywordFillComments(t, database, 50)
-	secondHolder := keywordFillHolderWithin(t, second, keywordFillTakeOverWithin-time.Since(killed))
+	secondHolder := keywordFillHolderAfter(t, second, killed)
 	textversionstest.AwaitRowsUntil(t, database, after, nil)
 	t.Logf("the second process wrote the events written after the kill %v after it", time.Since(killed).Round(time.Millisecond))
 
@@ -7745,20 +7773,10 @@ func TestTheKeywordFillContinuesFromItsCursorInANewProcess(t *testing.T) {
 	})
 
 	recorded := writes()
-	requireKeywordFillWritersInTurn(t, recorded, firstHolder, secondHolder)
-	for i, write := range recorded {
-		if write.holder != secondHolder {
-			continue
-		}
-		if i == 0 || recorded[i-1].eventID != left || write.eventID <= left {
-			t.Errorf("the new process's first batch moved the cursor to %d after %v; want a batch past the cursor %d the killed process left",
-				write.eventID, recorded[max(i-1, 0)], left)
-		}
-		break
-	}
-	if got := keywordRowsThrough(t, database, left); got != kept {
-		t.Errorf("the rows of the events through the cursor %d were %s when the first process was killed and are %s now: the new process wrote them again",
-			left, kept, got)
+	requireKeywordFillContinuedFrom(t, database, recorded, firstHolder, secondHolder, left, kept)
+	if i := slices.IndexFunc(recorded, func(write keywordFillWrite) bool { return write.holder == secondHolder }); i >= 0 && recorded[i].eventID <= left {
+		t.Errorf("the new process's first batch left the cursor at %d, want it past %d, since every event stood before the process started: %+v",
+			recorded[i].eventID, left, recorded)
 	}
 	textversionstest.RequireOnlyRowsOf(t, database, textversionstest.OneEach(ids...))
 }
@@ -7793,7 +7811,7 @@ func TestAFrozenKeywordFillHolderIsTakenOverAndWritesNothingOnceResumed(t *testi
 	waitFrozen(t, frozen, 10*time.Second)
 
 	whileFrozen := writeKeywordFillComments(t, database, 20)
-	standbyHolder := keywordFillHolderWithin(t, standby, keywordFillTakeOverWithin-time.Since(frozenAt))
+	standbyHolder := keywordFillHolderAfter(t, standby, frozenAt)
 	textversionstest.AwaitRowsUntil(t, database, whileFrozen, nil)
 	t.Logf("the standby took the hold and wrote the events written meanwhile %v after the holder was frozen",
 		time.Since(frozenAt).Round(time.Millisecond))
@@ -7803,10 +7821,19 @@ func TestAFrozenKeywordFillHolderIsTakenOverAndWritesNothingOnceResumed(t *testi
 	frozen.waitForLoggedLine(t, 30*time.Second, keywordFillLostHoldLine)
 	frozen.waitForLoggedLine(t, 30*time.Second, keywordFillStandbyLine)
 	t.Logf("the resumed process reported its hold lost and stood by %v after it resumed", time.Since(resumedAt).Round(time.Millisecond))
+	const hold = "search-text-versions-fill"
+	tries := recordHoldTries(t, database, hold)
 	var afterResume []int64
 	for range 6 {
 		afterResume = append(afterResume, writeKeywordFillComments(t, database, 5)...)
-		time.Sleep(textversions.ShortTestHoldRenewal / 2)
+		before := tries(frozenHolder)
+		if _, err := database.Pool.Exec(t.Context(), `select pg_notify($1, $2)`, duty.HoldReleasedChannel, hold); err != nil {
+			t.Fatalf("wake the processes that stand by for the hold: %v", err)
+		}
+		testwait.Until(t, "the resumed process to try for the hold after the comments", func() (int, bool) {
+			made := tries(frozenHolder)
+			return made, made > before
+		})
 	}
 	textversionstest.AwaitRowsUntil(t, database, afterResume, nil)
 
@@ -7857,15 +7884,51 @@ func recordKeywordFillWrites(t *testing.T, database *store.Store) func() []keywo
 	}
 }
 
+func recordHoldTries(t *testing.T, database *store.Store, hold string) func(holder string) int {
+	t.Helper()
+	if _, err := database.Pool.Exec(t.Context(), `
+		create table hold_tries (holder uuid not null);
+		create function hold_try() returns trigger language plpgsql as $$
+		begin
+			insert into hold_tries (holder) values (new.holder);
+			return new;
+		end $$;
+		create trigger hold_try before insert on duty_holds
+			for each row when (new.name = `+store.QuoteLiteral(hold)+`) execute function hold_try();
+	`); err != nil {
+		t.Fatalf("record the tries for the hold %s: %v", hold, err)
+	}
+	reading := testwait.ReadingContext(t)
+	return func(holder string) int {
+		t.Helper()
+		var made int
+		if err := database.Pool.QueryRow(reading, `select count(*) from hold_tries where holder = $1::uuid`, holder).Scan(&made); err != nil {
+			t.Fatalf("read the tries for the hold %s: %v", hold, err)
+		}
+		return made
+	}
+}
+
 func keywordFillHolder(t *testing.T, p *dispatchProcess) string {
 	t.Helper()
 	p.awaitLoggedLine(t, keywordFillTookLine)
 	return keywordFillHolderLogged(t, p)
 }
 
-func keywordFillHolderWithin(t *testing.T, p *dispatchProcess, within time.Duration) string {
+func keywordFillHolderAfter(t *testing.T, p *dispatchProcess, signalled time.Time) string {
 	t.Helper()
+	deadline := signalled.Add(keywordFillTakeOverWithin)
+	within := time.Until(deadline)
+	if within <= 0 {
+		t.Fatalf("no time remains for the process to take the keyword fill's hold: %v", within)
+	}
 	p.waitForLoggedLine(t, within, keywordFillTookLine)
+	if !time.Now().Before(deadline) {
+		t.Fatalf("the process did not take the keyword fill's hold within %v:\n%s", keywordFillTakeOverWithin, p.Output.String())
+	}
+	if took := p.loggedLineAt(t, keywordFillTookLine); took.Before(signalled.Truncate(time.Millisecond)) {
+		t.Fatalf("the process took the keyword fill's hold at %v, before its holder was signalled at %v:\n%s", took, signalled, p.Output.String())
+	}
 	return keywordFillHolderLogged(t, p)
 }
 
@@ -7893,6 +7956,35 @@ func requireKeywordFillWritersInTurn(t *testing.T, recorded []keywordFillWrite, 
 	}
 	if turn != second {
 		t.Fatalf("the cursor row was never written by %s, which took the hold: %+v", second, recorded)
+	}
+}
+
+func requireKeywordFillContinuedFrom(t *testing.T, database *store.Store, recorded []keywordFillWrite, first, second string, left int64, kept string) {
+	t.Helper()
+	requireKeywordFillWritersInTurn(t, recorded, first, second)
+	previous, advanced := left, false
+	for i, write := range recorded {
+		if write.holder != second {
+			continue
+		}
+		if write.eventID < previous {
+			t.Errorf("the new process moved the keyword cursor back from %d to %d: %+v", previous, write.eventID, recorded)
+		}
+		if !advanced && write.eventID != left {
+			if i == 0 || recorded[i-1].eventID != left || write.eventID <= left {
+				t.Errorf("the new process's first batch moved the cursor to %d after %v; want a batch past the cursor %d the killed process left",
+					write.eventID, recorded[max(i-1, 0)], left)
+			}
+			advanced = write.eventID > left
+		}
+		previous = write.eventID
+	}
+	if !advanced {
+		t.Errorf("the new process never advanced the keyword cursor beyond %d: %+v", left, recorded)
+	}
+	if got := keywordRowsThrough(t, database, left); got != kept {
+		t.Errorf("the rows of the events through the cursor %d were %s when the first process was killed and are %s now: the new process wrote them again",
+			left, kept, got)
 	}
 }
 

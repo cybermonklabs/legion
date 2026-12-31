@@ -138,7 +138,7 @@ func appendSessionEvent(ctx context.Context, broker *events.Broker, tx pgx.Tx, i
 		IssueKey: &ik,
 		Type:     "comment.created",
 		Actor:    model.Actor{Kind: "session", ID: sessionID},
-		Payload:  map[string]any{},
+		Payload:  model.CommentEventPayload{},
 	})
 }
 

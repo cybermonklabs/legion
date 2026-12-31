@@ -13,6 +13,7 @@ import (
 	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -31,7 +32,7 @@ func requireNoticeIdentity(t *testing.T, stored bus.StoredMessage) contracts.Env
 	if !noticeWriterID.MatchString(stored.MsgID) || !noticeMintedKey.MatchString(letter.DedupeKey) || len(letter.EventID) != 32 {
 		t.Fatalf("notice has message id %q, event id %q, key %q; want independent random writer ids", stored.MsgID, letter.EventID, letter.DedupeKey)
 	}
-	if reason := bus.LaneMessageRefusal(stored); reason != "" {
+	if reason := copyrules.LaneMessageRefusal(stored.Subject, stored.HeaderBlock); reason != "" {
 		t.Fatalf("notice fails the lane reader's rule: %s", reason)
 	}
 	return letter
@@ -464,5 +465,18 @@ func TestAnUnkeptLetterKeepsItsIdentityOffTheNoticeLane(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func retireStreamSubject(t *testing.T, js nats.JetStreamContext, subject string) {
+	t.Helper()
+	info, err := js.StreamInfo(bus.Stream)
+	if err != nil {
+		t.Fatalf("read %s: %v", bus.Stream, err)
+	}
+	config := info.Config
+	config.Subjects = slices.DeleteFunc(slices.Clone(config.Subjects), func(kept string) bool { return kept == subject })
+	if _, err := js.UpdateStream(&config); err != nil {
+		t.Fatalf("retire %s: %v", subject, err)
 	}
 }

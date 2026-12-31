@@ -1,4 +1,4 @@
-import { Button } from "@legion/design/ui";
+import { Button, Icon } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -63,6 +63,7 @@ import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
+import { PageDrawings } from "./features/issue-page/drawing";
 import { IconRail } from "./features/issue-page/IconRail";
 import {
   type MarginDrawer,
@@ -1057,7 +1058,9 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
                   ref={agentSheetTrigger}
                   type="button"
                 >
-                  <span aria-hidden="true">▤</span>
+                  <span className="flex h-5 items-center">
+                    <Icon name="rows" />
+                  </span>
                 </button>
               ) : null}
               {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
@@ -1163,7 +1166,9 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
             <ErrorBoundary region="this page" resetKey={location.pathname}>
               <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
-                <ShellRoutes />
+                <PageDrawings page={mainRef}>
+                  <ShellRoutes />
+                </PageDrawings>
               </Suspense>
             </ErrorBoundary>
             {}

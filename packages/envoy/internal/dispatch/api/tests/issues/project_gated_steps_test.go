@@ -15,6 +15,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -110,12 +111,11 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	if approved.Code != http.StatusCreated {
 		t.Fatalf("request approval of the spec: status=%d body=%s", approved.Code, approved.Body.String())
 	}
-	askID := apitest.DecodeBody[struct {
-		Ask struct {
-			ID string `json:"id"`
-		} `json:"ask"`
-	}](t, approved).Ask.ID
-	if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
+	approvalAsk := apitest.DecodeBody[api.ApprovalRequestResponseForTest](t, approved).Ask
+	if approvalAsk == nil {
+		t.Fatalf("the approval request of the spec answered no ask: %s", approved.Body.String())
+	}
+	if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+approvalAsk.ID+"/answer",
 		map[string]any{"selected": []string{"Approve"}}, "alice"); answered.Code != http.StatusOK {
 		t.Fatalf("approve the spec: status=%d body=%s", answered.Code, answered.Body.String())
 	}
@@ -132,10 +132,8 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the issue: status=%d body=%s", read.Code, read.Body.String())
 	}
-	documents := apitest.DecodeBody[struct {
-		Artifacts []model.Artifact `json:"artifacts"`
-	}](t, read).Artifacts
-	stepDocument := func(step string) (model.Artifact, bool) {
+	documents := apitest.DecodeBody[core.IssueDetailForTest](t, read).Artifacts
+	stepDocument := func(step string) (core.ArtifactReadForTest, bool) {
 		for _, document := range documents {
 			switch step {
 			case model.GatedStepSpec:
@@ -148,7 +146,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 				}
 			}
 		}
-		return model.Artifact{}, false
+		return core.ArtifactReadForTest{}, false
 	}
 	state := map[string]string{}
 	for _, step := range apitest.ListedGatedSteps(t, handler, "GATED") {

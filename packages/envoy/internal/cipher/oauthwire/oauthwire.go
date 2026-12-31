@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/commitid"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 const tokenTypeURN = "urn:ietf:params:oauth:token-type:"
@@ -319,7 +320,7 @@ func ResultPrincipal(repository, workflow string) string {
 	return "workflow-results:" + repository + "/" + workflow
 }
 
-const TokenNotActiveCode = "BROKER_TOKEN_NOT_ACTIVE"
+const TokenNotActiveCode = listenerwire.CodeBrokerTokenNotActive
 
 const MaxProjects = 16
 

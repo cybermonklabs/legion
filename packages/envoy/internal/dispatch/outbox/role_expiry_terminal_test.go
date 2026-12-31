@@ -280,7 +280,7 @@ func TestAFullExpiryPassRunsAgainBeforeTheOutboxWaits(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = hold.Release(context.Background()) })
 	owed := make(chan int, 1)
-	outbox.afterServeWait = func() {
+	setBeforeServeWait(t, outbox, func() {
 		var count int
 		if err := rig.database.Pool.QueryRow(t.Context(), `select count(*) from outbox_role_copy_expiries where settled_at is null`).Scan(&count); err != nil {
 			t.Errorf("count the expiries still owed: %v", err)
@@ -290,7 +290,7 @@ func TestAFullExpiryPassRunsAgainBeforeTheOutboxWaits(t *testing.T) {
 		default:
 		}
 		stop()
-	}
+	})
 
 	outbox.serve(ctx, hold, nil)
 

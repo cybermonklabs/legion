@@ -14,7 +14,7 @@ func storedKeys(t *testing.T, database *Store, table, where string) string {
 	class := RowSecurityClasses[table]
 	keys := "coalesce(t." + pgx.Identifier{class.KeyColumn()}.Sanitize() + ", '-')"
 	if RowSecurityClasses.HoldsOwner(table) {
-		keys += " || ' ' || coalesce(t.owner, '-') || ' ' || coalesce(t." + class.PartiesColumn() + "::text, '-')"
+		keys += " || ' ' || coalesce(t." + class.OwnerColumn() + ", '-') || ' ' || coalesce(t." + class.PartiesColumn() + "::text, '-')"
 	}
 	if class.HasTargets() {
 		keys += " || ' ' || coalesce(t." + class.TargetColumn() + "::text, '-')"

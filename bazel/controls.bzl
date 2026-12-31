@@ -74,6 +74,8 @@ def go_control_test(name, library, patch, driver, size = "small", **kwargs):
 def go_control_run_test(name, library, patch, test, filter, message, test_args = None, run_line = None, data_override = None, data_override_env = "", tags = [], services = [], env = {}, env_inherit = [], deadline = None, size = None, timeout = None, cacheable = False, inner = False, **kwargs):
     """Run the named test against the mutant, accepting only its named failure.
 
+    test is a go_test, a go_test_binary that no test run starts alone, an sh_test or a service test.
+
     message is the failure's line, or a list of lines the failing run must print each of. The test
     is visible to //scripts, whose control_run_inventory_test holds each patch to such a test."""
     messages = [message] if type(message) == "string" else message

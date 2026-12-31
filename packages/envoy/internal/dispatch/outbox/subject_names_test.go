@@ -68,7 +68,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		t.Parallel()
 		for _, node := range nodes {
 			event := &batchEvent{
-				pendingEvent: pendingEvent{event: model.Event{ID: 7, Type: "comment.created", Payload: map[string]any{"id": comment}}},
+				pendingEvent: pendingEvent{event: model.Event{ID: 7, Type: "comment.created", Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment}}}},
 				outcome:      outcome{reached: []string{node.form}},
 			}
 			write := deliveredGraph([]*batchEvent{event}, nil, at)
@@ -86,7 +86,7 @@ func TestEachReaderOfARecordedNameReadsBothForms(t *testing.T) {
 		seedIssue(t, database, "T-1", nil)
 		unrouted := appendEvent(t, database, events.NewBroker(), model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "To no role."},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "To no role."}},
 		})
 		for _, form := range legionForms {
 			var published, fallback, edited int64
@@ -236,7 +236,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		var batch []*batchEvent
 		for index, form := range sessionForms {
 			event := model.Event{ID: int64(51 + index), IssueKey: new("T-1"), Project: "TT", Type: "message.created", Actor: alice,
-				Payload: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "To " + form}, CreatedAt: time.Now()}
+				Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("T-1"), Body: "To " + form}}, CreatedAt: time.Now()}
 			item, err := envelope(event, "", nil)
 			if err != nil {
 				t.Fatal(err)
@@ -288,7 +288,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 		})
 		event := appendEvent(t, database, broker, model.Event{
 			IssueKey: new("TT-1"), Type: "message.created", Actor: alice,
-			Payload: model.Message{ID: uuid.NewString(), IssueKey: new("TT-1"), Body: "To the issue's followers."},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("TT-1"), Body: "To the issue's followers."}},
 		})
 		stop := runOutbox(t, database, rig.client, broker)
 		defer stop()
@@ -328,7 +328,7 @@ func TestAStoredCopyKeepsTheOldFormsIdAndOrder(t *testing.T) {
 				seedIssue(t, database, "TT-1", nil)
 				event := appendEvent(t, database, broker, model.Event{
 					IssueKey: new("TT-1"), Type: eventType, Actor: alice,
-					Payload: model.Message{ID: uuid.NewString(), IssueKey: new("TT-1"), Body: "To the issue's followers."},
+					Payload: model.MessageEventPayload{Message: model.Message{ID: uuid.NewString(), IssueKey: new("TT-1"), Body: "To the issue's followers."}},
 				})
 				if _, err := database.Pool.Exec(context.Background(), `
 					update events set published_destinations = array[$2], attempt_count = 1 where id = $1
@@ -477,7 +477,7 @@ func TestARefusedAddressKeepsItsOwnName(t *testing.T) {
 		seedFollower(t, database, askID, twin)
 		event := appendEvent(t, database, broker, model.Event{
 			IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
-			Payload: model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"},
+			Payload: answeredPayload(model.Ask{ID: askID, IssueKey: new("T-1"), Question: "Ship it?", State: "answered"}),
 		})
 		publisher := &recordingPublisher{failTopic: twinTopic}
 		outbox := holding(t, Deps{Store: database, Publisher: publisher, Broker: broker})

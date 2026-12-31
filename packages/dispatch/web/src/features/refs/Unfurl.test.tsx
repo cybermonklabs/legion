@@ -85,6 +85,55 @@ for (const { value, address } of GITHUB_ADDRESSES) {
   });
 }
 
+for (const { bodies, reads } of [
+  {
+    bodies: ["https://github.com/AcMe/WeB/issues/9", "https://github.com/ACME/WEB/issues/9"],
+    reads: 1,
+  },
+  {
+    bodies: ["https://github.com/acme/web/issues/9", "https://github.com/acme/api/issues/9"],
+    reads: 2,
+  },
+  {
+    bodies: ["https://github.com/acme/web/issues/9", "https://github.com/acme/web/issues/10"],
+    reads: 2,
+  },
+]) {
+  test(`GitHub cards of ${bodies.join(" and ")} make ${reads} read(s), each in its link's spelling`, async () => {
+    const githubRest = spyOn(api, "githubRest").mockImplementation(
+      async () => new Response(JSON.stringify({ title: "The issue" }))
+    );
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        {bodies.map((body) => (
+          <Unfurl body={body} key={body} />
+        ))}
+      </QueryClientProvider>
+    );
+    try {
+      await waitFor(() => {
+        expect(within(view.container).getAllByRole("link", { name: "The issue" })).toHaveLength(
+          bodies.length
+        );
+      });
+      const cards = within(view.container).getAllByRole("link");
+      expect(cards.map((card) => card.getAttribute("href"))).toEqual(bodies);
+      const written = bodies.map((body) => `/repos${new URL(body).pathname}`);
+      const asked = githubRest.mock.calls.map(([path]) => path);
+      expect(asked).toHaveLength(reads);
+      expect(new Set(asked).size).toBe(reads);
+      for (const path of asked) {
+        expect(written).toContain(path);
+      }
+    } finally {
+      view.unmount();
+      queryClient.clear();
+      githubRest.mockRestore();
+    }
+  });
+}
+
 test("Unfurl renders a forty-second GitHub body stream without a later request abort", async () => {
   jest.useFakeTimers();
   let body: ReadableStreamDefaultController<Uint8Array> | undefined;

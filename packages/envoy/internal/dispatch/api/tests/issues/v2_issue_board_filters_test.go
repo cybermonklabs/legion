@@ -151,7 +151,7 @@ func TestEachBoardFilterAnswersOnlyWhatItsReaderMayRead(t *testing.T) {
 		run, wait := sideBySide(t)
 		defer wait()
 		for _, login := range []string{corpus.Member, corpus.Outsider} {
-			sees := readerSees(t, database, corpus, login)
+			sees := readerSees(t, database, login)
 			subtree := oracleReadableSubtree(stored, corpus.Root, sees)
 			send := func(target string) *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, login)

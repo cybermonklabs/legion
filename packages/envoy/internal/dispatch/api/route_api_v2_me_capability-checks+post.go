@@ -1,9 +1,10 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -65,14 +66,17 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 })
 
 type capabilityCheckRequest struct {
-	Command string            `json:"command" required:"true"`
-	Targets map[string]string `json:"targets,omitempty" nullable:"false"`
-	Policy  map[string]any    `json:"policy,omitempty" nullable:"false"`
+	Command string                     `json:"command" required:"true"`
+	Targets map[string]string          `json:"targets,omitempty" nullable:"false"`
+	Policy  map[string]json.RawMessage `json:"policy,omitempty" nullable:"false"`
 }
 
 func (request *capabilityCheckRequest) UnmarshalJSON(data []byte) error {
 	type plain capabilityCheckRequest
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.UseNumber()
-	return decoder.Decode((*plain)(request))
+	err := json.Unmarshal(data, (*plain)(request))
+	var mistyped *json.UnmarshalTypeError
+	if errors.As(err, &mistyped) && mistyped.Type == reflect.TypeFor[map[string]json.RawMessage]() {
+		mistyped.Type = reflect.MapOf(reflect.TypeFor[string](), reflect.TypeFor[any]())
+	}
+	return err
 }

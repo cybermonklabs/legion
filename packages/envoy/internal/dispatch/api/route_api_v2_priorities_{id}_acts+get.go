@@ -10,7 +10,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/priorities/{id}/acts", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightUntilPrivateForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Read:  s.DeclaredRead("GET /api/v1/priorities/{id}/history"),
 		Description: "One priority's own acts. " +
 			"field is what was stated - title, description, owner and rank, state (live when " +
@@ -22,9 +22,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"404 PRIORITY_NOT_FOUND for an id no priority carries.",
 		Handler:  (&server{Server: s}).listPriorityActsV2,
 		Resource: "acts", Kind: core.KindCollectionForAPI,
-		Query:    priorityActsV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.PriorityAct]{}},
-		IDs:      &core.IdRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
-		Refusals: core.ListRefusals(priorityMissingRefusal),
+		Query:       priorityActsV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[displaymodel.PriorityAct]{}},
+		IDs:         &core.IdRoute{Reason: "a priority id, a slug of its own and no uuid at all"},
+		Refusals:    core.ListRefusals(priorityMissingRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })

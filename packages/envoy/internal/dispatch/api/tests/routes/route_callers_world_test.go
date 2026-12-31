@@ -239,6 +239,9 @@ func newCallerReads(t *testing.T, server callerServer, service *apitest.ServiceT
 		broker: drive.Rig.Broker, key: drive.Caller, session: apitest.DriveSession, drive: drive, registry: registry,
 	}
 	world.equip(t, service)
+	apitest.SeedSession(t, raw, apitest.PlannerSessionID, apitest.DriveProject)
+	apitest.SeedExec(t, raw, "tie the agent of the history read to alice",
+		`insert into session_owners (session_id, login) values ($1, 'alice')`, apitest.PlannerSessionID)
 	return world
 }
 

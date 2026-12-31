@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
@@ -80,6 +81,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		changeRunner     bool
 		advanceBase      bool
 		pendingTester    bool
+		relaunchMerger   bool
 		stalePlan        bool
 		promotedMerge    bool
 		group            joinedCases
@@ -108,6 +110,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 		{name: "forward_merge_theirs", joinRunner: true, group: mergesOfMain, headChange: "theirs", wantCarries: 5},
 		{name: "forward_merge_extra_edit", joinRunner: true, group: mergesOfMain, headChange: "extra edit", wantCarries: 5},
 		{name: "forward_merge_keeps_intermediate_verification_failure", joinRunner: true, group: mergesOfMain, headChange: "extra edit", wantCarries: 5},
+		{name: "forward_merge_relaunches_its_merger", joinRunner: true, group: mergesOfMain, headChange: "ours", relaunchMerger: true, wantCarries: 5},
 		{name: "ordinary_commit_after_approval", joinRunner: true, group: changedJoins, headChange: "ordinary commit", wantCarries: 5},
 		{name: "forward_merge_with_replaced_runner_input", joinRunner: true, group: changedJoins, wantCarries: 5},
 		{name: "changed_before_write", joinRunner: true, editVerification: "check", editBeforeWrite: true, wantCarries: 5},
@@ -369,7 +372,7 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 			}
 			deps := (*api.ServerDepsForTest(f.Served))
 			deps.GitHub = h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: transport}),
-				githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+				githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 			deps.ConflictWorker = h.Evaluator.Worker
 			ownerName, repositoryName, _ := strings.Cut(repo, "/")
 			token, _, err := deps.GitHub.RepositoryContentsToken(t.Context(), ownerName, repositoryName)
@@ -1155,9 +1158,9 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				if err != nil || recordedHead.RepositoryID != repositoryID || recordedHead.PullRequestID != pullID {
 					t.Fatalf("protected finalization lost the original pull identity %d/%d: head=%+v err=%v", repositoryID, pullID, recordedHead, err)
 				}
-				var final delivery.PullRequestFinalizedEventPayload
+				var final model.PullRequestFinalizedEventPayload
 				var finalizedAt, storedMergeAt time.Time
-				wantFinal := delivery.PullRequestFinalizedEventPayload{
+				wantFinal := model.PullRequestFinalizedEventPayload{
 					Repository: repo, Number: joinPull, Head: joinHead, Merge: merge, State: "merged", Base: "main", Protected: true,
 				}
 				if err := pool.QueryRow(ctx, `
@@ -1289,6 +1292,34 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 				}
 				originalReports := reports()
 				wantForward := tc.headChange != "ordinary commit"
+				var merger workflowstore.TaskSlot
+				var mergerAttempt string
+				launchMerger := func(number, pull int, head string, want int) {
+					t.Helper()
+					worker := f.Worker(t, fmt.Sprintf("session-joined-merger-%d-%d-%s", number, pull, head[:12]))
+					response := apitest.WantStatus(t, fmt.Sprintf("launch %d of the merger on #%d at %s", number, pull, head),
+						f.Call(t, http.MethodPut, fmt.Sprintf("/runs/%s/launches/%d", mergerAttempt, number)+apitest.DurableReportBind, f.Daemon, report.Binding{
+							TeamRun: f.Team, Session: worker.Token, AgentKey: worker.Token, BindingID: uuid.NewString(),
+							Repository: repo, PullRequest: pull, Revision: head, ReadinessRevision: f.LaunchRevision(t, mergerAttempt),
+						}), want)
+					if want != http.StatusOK {
+						return
+					}
+					if confirmed := apitest.DecodeBody[report.Confirmation](t, response); confirmed.Placement == nil ||
+						confirmed.Placement.Revision != head || confirmed.Placement.PullRequest != pull {
+						t.Fatalf("the merger's launch %d has placement %+v, want #%d at %s", number, confirmed.Placement, pull, head)
+					}
+				}
+				if tc.relaunchMerger {
+					slots := f.Workflow(t).Tasks
+					at := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" && slot.Ready })
+					if at < 0 {
+						t.Fatalf("the joined sink at %s has no ready merger: %+v", joinHead, slots)
+					}
+					merger = slots[at]
+					mergerAttempt = testserver.TakeGeneratedRolesTask(t, f, merger)
+					launchMerger(1, joinPull, joinHead, http.StatusOK)
+				}
 				var next string
 				if wantForward {
 					next = mergeJoinedFixtureMain(t, h, work, joinHead, currentBase, runnerPath, tc.headChange, advanceMain)
@@ -1336,6 +1367,22 @@ func testJoinedComponentContent(t *testing.T, group joinedCases, settleWithoutBo
 						// but the check holds the merger until the settler publishes its scope here.
 						assertMergers("at the forward merge before its checks are published", 0)
 						settle("publish the checks of the forward merge")
+					}
+					if tc.relaunchMerger {
+						settle("publish the checks of the forward merge for the merger")
+						if !apitest.TaskSlotIn(t, f.Workflow(t), merger.ID).LaunchReady {
+							t.Fatalf("the merger cannot launch at the forward merge %s on the joined approval", next)
+						}
+						apitest.WantStatus(t, "the daemon retires the merger's launch 1 at a handoff", f.Call(t, http.MethodDelete,
+							"/runs/"+mergerAttempt+"/launches/1", f.Daemon, nil), http.StatusOK)
+						settle("retire the merger's launch 1")
+						if !apitest.TaskSlotIn(t, f.Workflow(t), merger.ID).LaunchReady {
+							t.Fatalf("the merger cannot launch at the forward merge %s after its launch 1 retired", next)
+						}
+						launchMerger(2, joinPull, joinHead, http.StatusConflict)
+						launchMerger(2, apiPull, next, http.StatusConflict)
+						launchMerger(2, joinPull, next, http.StatusOK)
+						return
 					}
 					assertMergers("after verifying the forward merge", 1)
 				} else {

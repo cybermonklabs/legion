@@ -146,7 +146,7 @@ func (g *Gate) checkUntil(ctx context.Context, person string, mode checkMode, pe
 }
 
 func (g *Gate) notHeld(person string, until, asOf time.Time) (time.Time, error) {
-	if !until.IsZero() && (until.Equal(asOf) || !until.After(g.now())) {
+	if g.access.NotHeldDeadline(until, asOf) == projectaccess.DeadlinePassed {
 		return time.Time{}, fmt.Errorf("%w: %s: %w, %s", errUncheckable, person, errDeadlinePassed, until.UTC().Format(time.RFC3339Nano))
 	}
 	return until, nil

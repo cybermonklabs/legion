@@ -22,7 +22,7 @@ import (
 
 func TestAPersonCanReopenAClosedChildAndItsParent(t *testing.T) {
 	t.Parallel()
-	rig := newRuleRig(t, true)
+	rig := testserver.NewRuleRig(t, true)
 	parent := rig.File(t, "Parent reopened by a person", "in_progress", "")
 	child := rig.File(t, "Child reopened by a person", "done", parent)
 	apitest.SetIssueStatus(t, rig.Handler, parent, "done")

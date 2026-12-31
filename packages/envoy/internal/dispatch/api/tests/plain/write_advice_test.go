@@ -261,6 +261,30 @@ func TestWriteAdviceExcludesMergeTrainRecordsFromCadenceCount(t *testing.T) {
 			t.Fatalf("ordinary comment after records: count = %d, want 1", *got)
 		}
 	})
+	shown := func(count *int) string {
+		if count == nil {
+			return "absent"
+		}
+		return fmt.Sprint(*count)
+	}
+	for _, row := range []struct{ name, head, own, next string }{
+		{"an uppercase SHA-1 head", strings.Repeat("0123ABCD", 5), "absent", "1"},
+		{"a SHA-256 head", strings.Repeat("0123abcd", 8), "absent", "1"},
+		{"an uppercase SHA-256 head", strings.Repeat("0123ABCD", 8), "absent", "1"},
+		{"a head of 41 digits", strings.Repeat("a", 41), "1", "2"},
+		{"a head of 63 digits", strings.Repeat("a", 63), "1", "2"},
+		{"a head of 65 digits", strings.Repeat("a", 65), "1", "2"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			post := newPost(t)
+			if got := shown(post("Accepted for the merge train: example-org/sample-project#42 at " + row.head)); got != row.own {
+				t.Errorf("the acceptance line's own count = %s, want %s", got, row.own)
+			}
+			if got := shown(post("A seed run completed.")); got != row.next {
+				t.Errorf("the count of the ordinary comment after it = %s, want %s", got, row.next)
+			}
+		})
+	}
 	t.Run("ordinary comments still count", func(t *testing.T) {
 		post := newPost(t)
 		for want := 1; want <= 12; want++ {

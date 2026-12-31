@@ -70,6 +70,10 @@ interface DispatchCard {
 interface GitHubReference {
   readonly href: string;
   readonly path: string;
+  // The query's path: path with owner and name in lower case. GitHub reads them in any case, so
+  // every spelling shares one query. The read keeps the link's spelling, which the proxy's
+  // installation lookup shares with the page's other reads of that repository.
+  readonly queryPath: string;
 }
 
 type ReferenceCard =
@@ -115,10 +119,10 @@ function DispatchUnfurl({ card }: { card: DispatchCard }): ReactNode {
   );
 }
 
-function GitHubUnfurl({ href, path }: { href: string; path: string }): ReactNode {
+function GitHubUnfurl({ href, path, queryPath }: GitHubReference): ReactNode {
   const issue = useQuery({
     ...GITHUB,
-    queryKey: ["github", path],
+    queryKey: ["github", queryPath],
     queryFn: async () => (await api.githubRest(path)).json() as Promise<GitHubIssue>,
   });
   return (
@@ -172,6 +176,7 @@ function referenceWords(body: string, references: readonly TextReference[]): Ref
         github: {
           href: span.value,
           path: `/repos/${address.owner}/${address.name}/issues/${address.number}`,
+          queryPath: `/repos/${address.owner.toLowerCase()}/${address.name.toLowerCase()}/issues/${address.number}`,
         },
         start: span.start,
       });
@@ -255,7 +260,11 @@ export function UnfurlRead({
   return (
     <section aria-label="References" className="mt-3 space-y-2">
       {card.dispatch === undefined ? (
-        <GitHubUnfurl href={card.github.href} path={card.github.path} />
+        <GitHubUnfurl
+          href={card.github.href}
+          path={card.github.path}
+          queryPath={card.github.queryPath}
+        />
       ) : (
         <DispatchUnfurl card={card.dispatch} />
       )}

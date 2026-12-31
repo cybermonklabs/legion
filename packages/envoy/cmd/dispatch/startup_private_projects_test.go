@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -59,7 +60,7 @@ func newRestoredStart(t *testing.T, keys ...string) restoredStart {
 	if _, err := database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('ONE', 'One', $1)`, privateStartOwner); err != nil {
 		t.Fatalf("seed the project: %v", err)
 	}
-	grant := natsgrant.Dispatch("example-dispatch")
+	grant := natsgrant.Dispatch("example-dispatch", natslayout.StoreAccountWords())
 	server := testnats.StartGrantedAnonymously(t, testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: append(grant.Publish, natsgrant.PrivateProjectsWrite()...), Deny: grant.PublishDeny},
 		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
@@ -110,7 +111,7 @@ func (first firstRequest) require(t *testing.T, process *dispatchProcess, status
 		if answer.status != status {
 			t.Fatalf("the first answer to a full member is %d %s, want %d:\n%s", answer.status, answer.body, status, process.Output.String())
 		}
-		t.Log("Dispatch logged:\n" + strings.Join(process.logLines("private project"), "\n"))
+		t.Log("Dispatch logged:\n" + process.Output.Lines("private project"))
 	case err := <-first.failed:
 		t.Fatalf("the first request: %v:\n%s", err, process.Output.String())
 	case <-process.Exited:

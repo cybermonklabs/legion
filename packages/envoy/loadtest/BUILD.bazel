@@ -12,6 +12,7 @@ load("//bazel/tools:defs.bzl", "tool_harness_test")  # keep
 DISPATCH_DB = [
     "TestTheCensusCountsANodesEdgesAsTheRouteAnswersThem",
     "TestTheReadLimitsPreflightPassesOnARealDispatch",
+    "TestOpenDocsMarkersPassOnARealDispatchBehindTwoURLs",
 ]
 
 # keep
@@ -82,9 +83,12 @@ go_library(
         "metrics.go",
         "oidcmint.go",
         "opendocs.go",
+        "opendocs_copies.go",
         "opendocs_day.go",
+        "opendocs_handover.go",
         "opendocs_judge.go",
         "opendocs_lines.go",
+        "opendocs_markers.go",
         "opendocs_mix.go",
         "opendocs_monitoring.go",
         "opendocs_series.go",
@@ -174,6 +178,7 @@ go_library(
         "//packages/envoy/cipheroauth",
         "//packages/envoy/clock",
         "//packages/envoy/consumernames",
+        "//packages/envoy/dispatchlog",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
@@ -195,8 +200,8 @@ go_library(
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/fold",
         "//packages/envoy/internal/nettimeout",
+        "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
-        "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/natsconn",
         "//packages/envoy/relaywire",
         "//packages/envoy/roleresolution",
@@ -376,6 +381,7 @@ go_test(
         "continuation_run_test.go",
         "continuation_test.go",
         "durable_probe_test.go",
+        "editors_test.go",
         "events_test.go",
         "fixture_json_test.go",
         "guard_personal_linux_test.go",
@@ -390,8 +396,12 @@ go_test(
         "loopseed_check_test.go",
         "loopseed_export_test.go",
         "oidcmint_test.go",
+        "opendocs_copies_test.go",
         "opendocs_day_test.go",
+        "opendocs_dispatch_db_test.go",
+        "opendocs_handover_test.go",
         "opendocs_lines_test.go",
+        "opendocs_markers_test.go",
         "opendocs_mix_test.go",
         "opendocs_monitoring_test.go",
         "opendocs_series_test.go",
@@ -500,6 +510,8 @@ go_test(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/docs/docstest",
+        "//packages/envoy/internal/dispatch/docs/docstest/schemapage",
+        "//packages/envoy/internal/dispatch/docs/roombus",
         "//packages/envoy/internal/dispatch/embed",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/graphstore",
@@ -515,24 +527,29 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest/issuelistseed",
         "//packages/envoy/internal/dispatch/store/storetest/listseed",
         "//packages/envoy/internal/dispatch/text",
-        "//packages/envoy/internal/dispatch/textversions",
+        "//packages/envoy/internal/dispatch/textversions/filltest",
         "//packages/envoy/internal/dispatch/usecases/asking",
         "//packages/envoy/internal/dispatch/versions",
         "//packages/envoy/internal/explaintest",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/pglisten",
         "//packages/envoy/internal/shellword",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
-        "//packages/envoy/loadtest/listenerclient",
         "//packages/envoy/testexec",
         "@com_github_go_jose_go_jose_v4//:go-jose",
+        "@com_github_gorilla_websocket//:websocket",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
         "@com_github_jackc_pgx_v5//pgxpool",
+        "@com_github_reearth_ygo//crdt",
+        "@com_github_reearth_ygo//encoding",
+        "@com_github_reearth_ygo//sync",
         "@in_gopkg_yaml_v3//:yaml_v3",
     ] + select({
         "@rules_go//go/platform:android": [
@@ -903,37 +920,68 @@ go_test(
     ],
 )
 
+_CLUSTER_DATA = glob(
+    ["cluster/**"],
+    exclude = ["cluster/*.test.sh"],
+) + [
+    "commit-trigger.sql",
+    "open-docs-2026-11-30.json",
+    "parser-flags.sh",
+    ":common_scripts",
+    "//scripts/e2e/lib:reads_envoy_loadtest",
+    "//scripts/e2e/lib:target_go",
+]
+
+_CLUSTER_TOOLS = [
+    "git",
+    "go_sdk",
+    "go_stdlib",
+    "helm",
+    "jq",
+    "tar",
+]
+
+# The parts of one shard share its deadline, so each of these long parts is a target of its own.
+_CLUSTER_PARTS_ALONE = [
+    "counts",
+    "markers",
+    "outage",
+    "outage-measures",
+    "replicas",
+    "roll",
+    "roll-runs",
+]
+
 # If this test fails because it is brittle, delete it.
 # keep
 tool_harness_test(
     name = "cluster_test",
     size = "small",
     src = "cluster/cluster.test.sh",
-    data = glob(
-        ["cluster/**"],
-        exclude = ["cluster/*.test.sh"],
-    ) + [
-        "commit-trigger.sql",
-        "open-docs-2026-11-30.json",
-        "parser-flags.sh",
-        ":common_scripts",
-        "//scripts/e2e/lib:reads_envoy_loadtest",
-        "//scripts/e2e/lib:target_go",
-    ],
+    data = _CLUSTER_DATA,
     deadline = 60,
     deadline_variable = "LEGION_PROOF_DEADLINE_MS",
-    parts = "--parts",
+    parts = "--parts-but=" + ",".join(_CLUSTER_PARTS_ALONE),
     shard_count = 7,
     tags = ["x86_64"],
-    tools = [
-        "git",
-        "go_sdk",
-        "go_stdlib",
-        "helm",
-        "jq",
-        "tar",
-    ],
+    tools = _CLUSTER_TOOLS,
 )
+
+# If one of these tests fails because it is brittle, delete it.
+[
+    tool_harness_test(
+        name = "cluster_%s_test" % part.replace("-", "_"),
+        size = "small",
+        src = "cluster/cluster.test.sh",
+        data = _CLUSTER_DATA,
+        deadline = 60,
+        deadline_variable = "LEGION_PROOF_DEADLINE_MS",
+        parts = "--parts=" + part,
+        tags = ["x86_64"],
+        tools = _CLUSTER_TOOLS,
+    )
+    for part in _CLUSTER_PARTS_ALONE
+]
 
 # gazelle:exclude xactsampler_test.go
 # keep
@@ -1013,6 +1061,12 @@ go_test(
 exports_files(
     ["cluster/cluster.sh"],
     visibility = ["//packages/envoy/internal/dispatch/store:__pkg__"],
+)
+
+# keep
+exports_files(
+    ["cluster/manifests/dispatch.yaml"],
+    visibility = ["//packages/envoy/cmd/dispatch:__pkg__"],
 )
 
 # gazelle:exclude cgroup_test.go

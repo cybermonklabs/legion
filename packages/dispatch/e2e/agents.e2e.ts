@@ -41,6 +41,7 @@ import { recordClipboard } from "./clipboard";
 import { coveredPresses } from "./design-audits";
 import { holdFirstRequest } from "./editor";
 import { listTrigger, pickFromList } from "./filters";
+import { blankPlaces, withFontlessPage } from "./fontless";
 import { inboxList } from "./inbox-pane";
 import { compactInboxLink } from "./inbox-threads";
 import { distinctKeys, type KeyedWrite, keyedWrite } from "./keyed-writes";
@@ -749,7 +750,7 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await expect(row("Planner B")).toBeChecked();
     await expect(header).toBeChecked();
     await count("2 of 2 matching selected · 1 more selected outside the filter");
-    await expect(chips).toHaveText(["Reviewer ✕", "Planner A ✕", "Planner B ✕"]);
+    await expect(chips).toHaveText(["Reviewer", "Planner A", "Planner B"]);
 
     await row("Planner B").uncheck();
     await page.mouse.move(0, 0);
@@ -768,7 +769,7 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await expect(row("Planner A")).not.toBeChecked();
     await expect(row("Planner B")).not.toBeChecked();
     await count("2 matching · 1 selected outside the filter");
-    await expect(chips).toHaveText(["Reviewer ✕"]);
+    await expect(chips).toHaveText(["Reviewer"]);
 
     await agents.getByRole("button", { name: "Clear selection" }).click();
     await expect(composer).toHaveCount(0);
@@ -777,7 +778,7 @@ test("the header checkbox selects and clears only the rows the filters match, by
     await row("Reviewer").check();
     await pickAgentFilter(page, "role", "planner");
     await header.click();
-    await expect(chips).toHaveText(["Reviewer ✕", "Planner A ✕", "Planner B ✕"]);
+    await expect(chips).toHaveText(["Reviewer", "Planner A", "Planner B"]);
     await composer.getByRole("textbox", { name: "Broadcast message" }).fill("Report status.");
     await composer.getByRole("button", { name: "Send to 3" }).click();
     await page.waitForURL(/\/agents\/broadcasts\/[0-9a-f-]+$/);
@@ -837,7 +838,7 @@ test("select-all ticks the rows in the order the page shows them, not the order 
       .getByRole("region", { name: "Broadcast" })
       .getByRole("list", { name: "Selected agents" })
       .getByRole("button");
-    await expect(chips).toHaveText(["Zeta ✕", "Alpha ✕", "Mid ✕"]);
+    await expect(chips).toHaveText(["Zeta", "Alpha", "Mid"]);
 
     await expect(
       page.getByRole("region", { name: "Broadcast" }).getByRole("button", { name: "Send to 3" })
@@ -1145,7 +1146,7 @@ test("with half the recipients unable to take the mode, the compact composer kee
         text: (chip as HTMLElement).innerText.replace(/\s+/g, " ").trim(),
       };
     });
-    expect(drawn).toEqual({ cut: false, text: "Planner 40 · does not advertise BTW ✕" });
+    expect(drawn).toEqual({ cut: false, text: "Planner 40 · does not advertise BTW" });
   } finally {
     await alice.close();
   }
@@ -1600,7 +1601,7 @@ test("a selected agent gone from the registry stays in the send, with no reason 
     await page.clock.fastForward(15_000);
     await page.clock.runFor(1);
     await expect(
-      composer.getByRole("button", { exact: true, name: "session:bravo-se… ✕" })
+      composer.getByRole("button", { exact: true, name: "session:bravo-se…" })
     ).toBeVisible();
     const send = composer.getByRole("button", { name: "Send to 2" });
     await expect(send).toBeEnabled();
@@ -1979,4 +1980,43 @@ test("the Agents filters fit a phone beside a 59-character machine name, and the
     await context.close();
     await setLiveSessions([]);
   }
+});
+
+// SLOW(>=2s): one live session, in a second Chromium launched with no font.
+test("an agent's live link and a chosen agent's chip draw their signs in a browser that has no font installed", async ({
+  baseURL,
+  browserName,
+  channel,
+  headless,
+  launchOptions,
+  playwright,
+}, testInfo) => {
+  await setLiveSessions([planner]);
+  const launch = { baseURL, browserName, channel, headless, launchOptions, playwright };
+  await withFontlessPage(launch, testInfo, { height: 900, width: 1440 }, async (page) => {
+    await page.goto("/agents");
+    await page
+      .getByRole("region", { name: "Agents" })
+      .getByRole("checkbox", { name: "Select Planner for broadcast" })
+      .check();
+    expect(
+      await blankPlaces([
+        [
+          "the live link of an agent",
+          agentRow(page, planner.session_id).getByRole("link", {
+            name: "Open live conversation with Planner",
+          }),
+        ],
+        [
+          "the chip of a chosen agent",
+          page
+            .getByRole("region", { name: "Broadcast" })
+            .getByRole("list", { name: "Selected agents" })
+            .getByRole("button")
+            .first(),
+        ],
+      ]),
+      "the controls whose sign draws nothing without a system font"
+    ).toEqual([]);
+  });
 });

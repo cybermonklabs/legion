@@ -7,17 +7,20 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"net/http"
 	"slices"
 	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
 )
@@ -60,8 +63,102 @@ type agentStateOfPod struct {
 func newTaskwayRuns() *taskwayRuns { return &taskwayRuns{refusals: &taskCustodyRefusals{}} }
 
 type taskCustodyRefusals struct {
-	mu   sync.Mutex
-	seen map[claim.TaskLaunch]map[string]bool
+	mu       sync.Mutex
+	seen     map[claim.TaskLaunch]map[string]bool
+	over     map[claim.TaskLaunch]bool
+	held     map[claim.TaskLaunch]bool
+	refusing map[claim.TaskLaunch]refusalSpan
+	told     map[string]bool
+	tell     func(ctx context.Context, issue, key, reason string) error
+	now      func() time.Time
+}
+
+type refusalSpan struct{ since, last time.Time }
+
+const refusalGap = 15 * time.Minute
+
+func (r *taskCustodyRefusals) refused(ctx context.Context, role claim.Token, launch store.SavedTaskLaunch, refusal error) error {
+	var answer *dispatch.Error
+	if !errors.As(refusal, &answer) {
+		return nil
+	}
+	outage := answer.Status/100 != 4 || answer.Status == http.StatusUnauthorized || httpoutage.Is(answer.Status)
+	if outage && answer.Code != launchPullIdentityUnavailable {
+		return nil
+	}
+	if answer.Status != http.StatusForbidden && !r.lasts(launch.TaskLaunch) {
+		return nil
+	}
+	return r.tellArchitect(ctx, role, launch, answer)
+}
+
+func (r *taskCustodyRefusals) lasts(launch claim.TaskLaunch) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.held[launch] {
+		delete(r.refusing, launch)
+		return false
+	}
+	at, span := time.Now(), r.refusing[launch]
+	if r.now != nil {
+		at = r.now()
+	}
+	if at.Sub(span.last) > refusalGap {
+		span.since = at
+	}
+	span.last = at
+	if r.refusing == nil {
+		r.refusing = make(map[claim.TaskLaunch]refusalSpan)
+	}
+	r.refusing[launch] = span
+	return at.Sub(span.since) >= reportUnansweredAfter
+}
+
+func (r *taskCustodyRefusals) tellArchitect(ctx context.Context, role claim.Token, launch store.SavedTaskLaunch, refusal *dispatch.Error) error {
+	r.mu.Lock()
+	tell, told := r.tell, r.told[launch.BindingID]
+	r.mu.Unlock()
+	issue, held := role.IssueKey()
+	if tell == nil || told || !held {
+		return nil
+	}
+	slot, _ := role.Slot()
+	if err := tell(ctx, issue, "launch/"+launch.BindingID, fmt.Sprintf("Dispatch refuses the %s of %s its task %s (%s, attempt %s, launch %d), so the task stands still. "+
+		"Legion goes on asking, and the agent gets its task when Dispatch takes the launch. If the reason does not pass, start the task again. The refusal: %d %s",
+		slot, issue, launch.Task, launch.Issue, launch.Attempt, launch.Launch, refusal.Status, storetext.FarSideError(refusal.Error()))); err != nil {
+		return fmt.Errorf("save the notice about a refused launch: %w", err)
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.told == nil {
+		r.told = make(map[string]bool)
+	}
+	r.told[launch.BindingID] = true
+	return nil
+}
+
+func (r *taskCustodyRefusals) settle(launch claim.TaskLaunch, over, held bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	keep(&r.over, launch, over)
+	keep(&r.held, launch, held)
+}
+
+func keep(launches *map[claim.TaskLaunch]bool, launch claim.TaskLaunch, holds bool) {
+	if !holds {
+		delete(*launches, launch)
+		return
+	}
+	if *launches == nil {
+		*launches = make(map[claim.TaskLaunch]bool)
+	}
+	(*launches)[launch] = true
+}
+
+func (r *taskCustodyRefusals) isOver(launch claim.TaskLaunch) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.over[launch]
 }
 
 func (r *taskCustodyRefusals) note(log *slog.Logger, launch claim.TaskLaunch, err error) {
@@ -164,6 +261,7 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 	state := taskway.AgentState{Connection: connection, Generation: child.Generation}
 	if child.Agent != nil {
 		state.Session, state.Conversation, state.Turn = child.Agent.Session, child.Agent.Conversation, child.Agent.Turn
+		state.WantsTask = child.Agent.WantsTask
 	}
 	if child.AgentSecrets != nil {
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
@@ -245,6 +343,7 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 	var current store.SavedTaskLaunch
 	var text *report.SavedTaskText
 	var found bool
+	var forbidden, unread error
 	for _, row := range open {
 		word, err := authority.TaskLaunchText(ctx, row.TaskLaunch, ask.Session, row.TaskLaunchProof)
 		switch {
@@ -253,9 +352,11 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 			continue
 		case dispatchForbidden(err):
 			refusals.note(t.logger(), row.TaskLaunch, err)
-			return wait("Dispatch refused this task launch. Ask again after its custody is corrected.")
+			forbidden = err
+			continue
 		case err != nil:
-			return wait("Dispatch did not answer about this task. Ask again.")
+			unread = err
+			continue
 		case !word.Eligible:
 			continue
 		case found:
@@ -267,6 +368,13 @@ func (t *taskwayRuns) StartTask(ctx context.Context, token claim.Token, podUID s
 			return wait("This run holds more than one current task. Ask again.")
 		}
 		current, text, found = row, word.TaskText, true
+	}
+	switch {
+	case !found && forbidden != nil:
+		return wait("Dispatch refused this start of your task. End your turn and do not ask again in it. " +
+			"Your architect hears of it, and you get a message when a task waits for you. The refusal: " + storetext.FarSideError(forbidden.Error()))
+	case unread != nil:
+		return wait("Dispatch did not answer about this task. Ask again.")
 	}
 	if !found {
 		c, held := claimOf(token)
@@ -470,16 +578,19 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 		return errors.New("the daemon runs agent programs, and its Dispatch client cannot say whether a task launch is the current one")
 	}
 	w.agentRuns, w.agentProgramRole = p.agentRuns, p.agentProgramRole
+	w.custodyRefusals.mu.Lock()
+	w.custodyRefusals.tell = noticeKeeper(st)
+	w.custodyRefusals.mu.Unlock()
 	p.agentRuns.mu.Lock()
 	p.agentRuns.refusals = &w.custodyRefusals
 	p.agentRuns.mu.Unlock()
 	p.agentRuns.decide(st, sup.claimView, w.taskWorkHold, authority)
-	_, registry, _ := p.agentRuns.held()
+	agents, registry, _ := p.agentRuns.held()
 	var send func(context.Context, notify.Message) error
 	if w.outbox != nil {
 		send = w.outbox.reportSender
 	}
-	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, send,
+	notices := newTaskwayNotices(registry, agents, st, authority, w.taskWorkHold, send,
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
 	p.agentRuns.tellAgain(notices.shorten)

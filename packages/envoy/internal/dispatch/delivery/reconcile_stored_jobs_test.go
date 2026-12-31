@@ -700,7 +700,21 @@ func TestARunWhoseStoredJobsWereReadWhileItRanIsReadAgain(t *testing.T) {
 	}
 }
 
-// A run whose jobs the job intake listed while it ran is read again once it ends, though every job
+func storeBuildListedWhileRunning(t *testing.T, ctx context.Context, pool *store.Pool, runID int64) {
+	t.Helper()
+	attempt, err := StoredRunAttempt(ctx, pool, "acme/widgets", runID)
+	if err != nil {
+		t.Fatalf("read the attempt of run %d: %v", runID, err)
+	}
+	if err := UpsertRunJobs(ctx, pool, "acme/widgets", runID, attempt, []DeliveryRunJob{{
+		Repo: "acme/widgets", RunID: runID, Name: "build", StartedAt: ptrTime("2024-01-01T02:00:00Z"),
+		CompletedAt: ptrTime("2024-01-01T02:05:00Z"), Conclusion: new(DeliveryJobConclusionSuccess),
+	}}, ListedWhileRunning()); err != nil {
+		t.Fatalf("store the jobs of run %d as listed while it ran: %v", runID, err)
+	}
+}
+
+// A run whose jobs an older build listed while it ran is read again once it ends, though every job
 // of that listing had finished: GitHub creates a job's dependants a moment after that job ends, so
 // a listing made while the run runs may lack jobs the run has still to create. The pass stores the
 // job the run created after that listing.
@@ -714,9 +728,7 @@ func TestARunWhoseJobsWereListedWhileItRanIsReadAgainOnceItEnds(t *testing.T) {
 		t.Fatalf("store the running run: %v", err)
 	}
 	build := listedJob("build", "2024-01-01T02:00:00Z", "2024-01-01T02:05:00Z", "success")
-	github.answerJobs(960, build)
-	jobs := newJobIntake(tuningFor(t), nil, pool, nil, github.fake.newTestClient(), fakeIntakeClock(), nil)
-	jobs.read(ctx, runKey{repo: "acme/widgets", runID: 960}, Production{})
+	storeBuildListedWhileRunning(t, ctx, pool, 960)
 	requireStoredJob(t, ctx, pool, 960, "build", DeliveryJobConclusionSuccess, "2024-01-01T02:05:00Z")
 
 	github.answerJobs(960, build, listedJob("release", "2024-01-01T02:06:00Z", "2024-01-01T02:09:00Z", "success"))

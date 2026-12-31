@@ -1,7 +1,11 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import {
+  button,
   CONTROL_ROWS,
+  choiceLabel,
+  controlTarget,
   expectedRoles,
+  measureOwnLookTargets,
   measureTargets,
   openControls as open,
   openPage,
@@ -154,6 +158,10 @@ const FOCUSABLE = [
   "Details",
   LONG_NAME,
   "Assign",
+  "Undo",
+  "Erase",
+  "Past changes",
+  "Digest",
 ];
 
 for (const width of [1440, 390]) {
@@ -317,33 +325,12 @@ test.describe("with a touch screen", () => {
     const media = await pointers(page);
     expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
     for (const name of [LONG_NAME, SHORT_NAME, WRAPPED_NAME]) {
-      const target = await textButtons(page)
-        .getByRole("button", { name, exact: true })
-        .evaluate((button) => {
-          button.scrollIntoView({ block: "center" });
-          const face = button.getBoundingClientRect();
-          const before = getComputedStyle(button, "::before");
-          let [left, top, right, bottom] = [face.left, face.top, face.right, face.bottom];
-          if (before.position === "absolute") {
-            const width = Number.parseFloat(before.width);
-            const height = Number.parseFloat(before.height);
-            const x = face.left + face.width / 2;
-            const y = face.top + face.height / 2;
-            left = Math.min(left, x - width / 2);
-            right = Math.max(right, x + width / 2);
-            top = Math.min(top, y - height / 2);
-            bottom = Math.max(bottom, y + height / 2);
-          }
-          const hit = document.elementFromPoint(face.left + face.width / 2, top + 1);
-          return {
-            width: right - left,
-            height: bottom - top,
-            hits: hit !== null && button.contains(hit),
-          };
-        });
-      expect(target.width, `${name} target width`).toBeGreaterThanOrEqual(44);
-      expect(target.height, `${name} target height`).toBeGreaterThanOrEqual(44);
-      expect(target.hits, `${name} receives input at the top of its target`).toBe(true);
+      const target = await controlTarget(
+        textButtons(page).getByRole("button", { name, exact: true })
+      );
+      expect(target.right - target.left, `${name} target width`).toBeGreaterThanOrEqual(44);
+      expect(target.bottom - target.top, `${name} target height`).toBeGreaterThanOrEqual(44);
+      expect(target.reached.top, `${name} receives input at the top of its target`).toBe(true);
     }
   });
 
@@ -385,6 +372,57 @@ test.describe("with a touch screen", () => {
         await expect(control).toHaveAttribute("aria-checked", "true");
       }
     });
+  }
+
+  test("text links, a disclosure button and a medium-weight checkbox each hold a 44 px target of their own", async ({
+    page,
+  }) => {
+    await open(page, 1440);
+    const media = await pointers(page);
+    expect(media.anyCoarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
+    await measureOwnLookTargets(page);
+  });
+});
+
+test("a medium-weight checkbox draws its label at 500 and a plain one at 400", async ({ page }) => {
+  await open(page, 1440);
+  await expect(choiceLabel(page, "Digest")).toHaveCSS("font-weight", "500");
+  await expect(choiceLabel(page, "Notify")).toHaveCSS("font-weight", "400");
+});
+
+test("a disclosure button's triangle stands before its label and turns down while it is open", async ({
+  page,
+}) => {
+  await open(page, 1440);
+  const disclosure = button(page, "Past changes");
+  for (const [expanded, turn] of [
+    ["false", "none"],
+    ["true", "90deg"],
+    ["false", "none"],
+  ] as const) {
+    await expect(disclosure).toHaveAttribute("aria-expanded", expanded);
+    await expect(disclosure.locator("svg")).toHaveCSS("rotate", turn);
+    const drawn = await disclosure.evaluate((node) => {
+      const triangle = node.querySelector("svg")?.getBoundingClientRect();
+      const words = node.lastChild;
+      if (triangle === undefined || words === null) {
+        throw new Error("A disclosure button needs its triangle and its label");
+      }
+      const range = document.createRange();
+      range.selectNodeContents(words);
+      const label = range.getBoundingClientRect();
+      return {
+        width: triangle.width,
+        height: triangle.height,
+        gap: label.left - triangle.right,
+        off: Math.abs(triangle.top + triangle.height / 2 - (label.top + label.height / 2)),
+      };
+    });
+    expect(drawn.width, "the triangle's width").toBeCloseTo(10, 1);
+    expect(drawn.height, "the triangle's height").toBeCloseTo(10, 1);
+    expect(drawn.gap, "the space from the triangle to the label").toBeCloseTo(8, 0);
+    expect(drawn.off, "the triangle's centre off the label's").toBeLessThanOrEqual(1);
+    await disclosure.click();
   }
 });
 
@@ -543,6 +581,24 @@ for (const scheme of SCHEMES) {
       );
       await expect(button).toHaveCSS("color", roles[role] ?? "no such role");
       await expect(button).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+    }
+  });
+
+  test(`a link and a link-danger button draw words in their colour, with no line and no fill, in ${scheme}`, async ({
+    page,
+  }) => {
+    await open(page, 1440, scheme);
+    const roles = await expectedRoles(page, scheme);
+    for (const [name, role] of [
+      ["Undo", "link"],
+      ["Erase", "danger"],
+    ] as const) {
+      const link = button(page, name);
+      await expect(link).toHaveCSS("color", roles[role] ?? "no such role");
+      await expect(link).toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
+      for (const side of ["top", "right", "bottom", "left"]) {
+        await expect(link).toHaveCSS(`border-${side}-width`, "0px");
+      }
     }
   });
 }
@@ -792,6 +848,18 @@ for (const scheme of SCHEMES) {
       await renderedContrast(count, "text"),
       `attention Count text contrast in ${scheme}`
     ).toBeGreaterThanOrEqual(4.5);
+  });
+
+  test(`text link and disclosure label contrast in ${scheme}`, async ({ page }) => {
+    await open(page, 1440, scheme);
+    for (const name of ["Undo", "Erase", "Past changes"]) {
+      const control = button(page, name);
+      await expect(control).toBeVisible();
+      expect(
+        await renderedContrast(control, "text"),
+        `${name} text contrast in ${scheme}`
+      ).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   for (const [role, name] of [
