@@ -2,14 +2,10 @@
 
 package kvwatch
 
-import (
-	"context"
-	"time"
-)
+import "context"
 
 type watcherHooks struct {
 	beforeApply func(Read)
-	unprobed    bool
 }
 
 func WithBeforeApply(before func(Read)) Option {
@@ -20,15 +16,6 @@ func (h *watcherHooks) scanDelivered(read Read) {
 	if h.beforeApply != nil {
 		h.beforeApply(read)
 	}
-}
-
-func (h *watcherHooks) setProbeInterval(interval time.Duration) { h.unprobed = interval == 0 }
-
-func (h *watcherHooks) armProbe(after AfterFunc, interval time.Duration, probe func()) Timer {
-	if h.unprobed {
-		return nil
-	}
-	return after(interval, probe)
 }
 
 type lastTakeKey struct{}
