@@ -562,7 +562,7 @@ func TestACommandWhoseParentIsGoneAtItsLimitHasNoKnownEnd(t *testing.T) {
 		role := r.process.cmd.Process
 		err := role.Signal(syscall.SIGSTOP)
 		err = errors.Join(err, syscall.Kill(r.parentOfTheCommand(), syscall.SIGKILL))
-		time.Sleep(100 * time.Millisecond)
+		time.Sleep(roleCommandDrain + 500*time.Millisecond)
 		select {
 		case early := <-run.ended:
 			t.Errorf("the command was answered with %v before role-init had ended the rest", early)
@@ -804,10 +804,10 @@ func TestHowACommandInTheHomeEnds(t *testing.T) {
 	inEachForm(t, []string{pidNamespaceForm, processesForm}, func(t *testing.T, form string) {
 		r := newHomeRig(t, form, homeAgent)
 		for name, tc := range map[string]struct{ line, output, want string }{
-			"with a code":              {"echo out; echo err >&2; exit 3", "out\n", "exit 3"},
-			"on a signal":              {"echo out; kill -9 $$", "out\n", "exit 137"},
-			"with much output":         {`head -c 300000 /dev/zero | tr '\0' a`, strings.Repeat("a", 300_000), "exit 0"},
-			"after it ends its group":  {`trap "" TERM; kill 0; exit 4`, "", "exit 4"},
+			"with a code":             {"echo out; echo err >&2; exit 3", "out\n", "exit 3"},
+			"on a signal":             {"echo out; kill -9 $$", "out\n", "exit 137"},
+			"with much output":        {`head -c 300000 /dev/zero | tr '\0' a`, strings.Repeat("a", 300_000), "exit 0"},
+			"after it ends its group": {`trap "" TERM; kill 0; exit 4`, "", "exit 4"},
 		} {
 			run := r.runs(tc.line)
 			if got := endedWith(r.ends(run)); got != tc.want || run.heard.String() != tc.output {
