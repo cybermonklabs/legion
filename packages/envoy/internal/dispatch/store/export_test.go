@@ -18,6 +18,14 @@ var (
 	MigrateThrough               = migrateThrough
 )
 
+// serverTemplate is storetest.ServerTemplate, which a test of this package cannot import: storetest
+// imports it. server_template_test.go sets it before the first test.
+var serverTemplate func(t testing.TB, prefix, form string, migrate func(databaseURL string) error) string
+
+func SetServerTemplateForTest(find func(t testing.TB, prefix, form string, migrate func(databaseURL string) error) string) {
+	serverTemplate = find
+}
+
 func LatestMigrationVersionForTest() int { return latestVersion }
 
 func MigrationBeforeIssueSessionsForTest(t *testing.T) int {
