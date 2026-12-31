@@ -473,6 +473,8 @@ func clientsFamilies() []string {
 	var families []string
 	for _, subject := range bus.StreamCarriedSubjects() {
 		switch subject {
+		case bus.PrivateLegionWakeSubjects():
+			// No client publishes a private project's wake: fan-out's account has its own crossing.
 		case bus.KeptTopicPrefix + ">":
 			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">", bus.UnseenSessionSubject)
 		case contracts.LegionNoticeTopicPrefix + ">":
