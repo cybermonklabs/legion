@@ -496,7 +496,7 @@ type probeMove struct {
 	label  string
 }
 
-func newProbeRig(t *testing.T, shown string, moves []probeMove, seed func(*record.Issue)) heldChildRig {
+func newProbeRig(t *testing.T, shown string, moves []probeMove, seed func(*record.Issue), factories ...listingTestConsumerFactory) heldChildRig {
 	t.Helper()
 	var log []json.RawMessage
 	last := int64(0)
@@ -517,7 +517,7 @@ func newProbeRig(t *testing.T, shown string, moves []probeMove, seed func(*recor
 		log = append(log, nativeStatusMove(writeChild, m.seq, m.by, m.status, fields))
 		last = m.seq
 	}
-	w, client, _ := writeBoard(t, "todo", last, log, nil)
+	w, client, _ := writeBoard(t, "todo", last, log, nil, factories...)
 	w.dispatch = heldChildLog{client}
 	parent := writeRoot
 	child := record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild,
@@ -1141,5 +1141,280 @@ func TestAListingSettlesAReplayedTodoAfterATitleEdit(t *testing.T) {
 	if got.Generation != 2 || got.ReadmittedSeq != todo || got.LastDispatchSeq != edited || got.Title != newTitle {
 		t.Fatalf("after the title edit the root stands at generation %d, readmitted at %d, cursor %d, title %q; want generation 2 at todo %d and title %q at %d",
 			got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, got.Title, todo, newTitle, edited)
+	}
+}
+
+func TestListedTodoReplayKeepsAnEarlierRestartDuringALaterCommit(t *testing.T) {
+	t.Parallel()
+	const first, last int64 = 5, 7
+	person := dispatch.Actor{Kind: "user", ID: "a-person"}
+	session := dispatch.Actor{Kind: "session", ID: "ses-agent"}
+	r := newProbeRig(t, "in_progress", []probeMove{
+		{seq: first, by: person, status: "todo"},
+		{seq: 6, by: session, status: "in_progress"},
+		{seq: last, by: session, status: "todo"},
+	}, nil)
+	ctx := testwait.Context(t)
+	pool := r.w.pool
+	later := nativeLifecycleHint(writeChild, last)
+	earlierID, laterID := intake.DispatchEventID(1005), intake.DispatchEventID(later.Event)
+	parent := writeRoot
+	listing := intake.ListedIssue(dispatch.IssueSummary{Key: writeChild, Parent: &parent, Status: "todo", LastSeq: last})
+	_, proof, err := r.w.listingProof(ctx, readIssue(t, pool, writeChild), listing, true)
+	if err != nil || !proof.orderedReplay || len(proof.replay) < 2 || proof.replay[0].Event != 1005 || proof.replay[len(proof.replay)-1].Event != later.Event {
+		t.Fatalf("the listing must offer both todo events in order: %+v, %v", proof, err)
+	}
+
+	// A deferred trigger waits only after PostgreSQL has received COMMIT for the later fact.
+	for _, sql := range []string{
+		`create function hold_later_todo_commit() returns trigger language plpgsql as $$
+		begin
+			perform pg_advisory_xact_lock(3817, 7);
+			return null;
+		end $$`,
+		`create constraint trigger hold_later_todo_commit after insert on processed_events
+		deferrable initially deferred for each row
+		when (new.source = 'dispatch' and new.event_id = 'dispatch-1007')
+		execute function hold_later_todo_commit()`,
+	} {
+		if _, err := pool.Exec(ctx, sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	holder, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(context.Background()) }()
+	var holderPID int32
+	if err := holder.QueryRow(ctx, `select pg_backend_pid() from (select pg_advisory_xact_lock(3817, 7)) held`).Scan(&holderPID); err != nil {
+		t.Fatal(err)
+	}
+	backend := make(chan int32, 1)
+	r.queue.lifecycleHandlers = append(r.queue.lifecycleHandlers, taskLifecycleFactWrite(func(ctx context.Context, tx pgx.Tx, fact intake.Fact) error {
+		issue, ok := fact.(intake.DispatchIssue)
+		if !ok || issue.Key != writeChild || issue.Seq != last {
+			return nil
+		}
+		var pid int32
+		if err := tx.QueryRow(ctx, "select pg_backend_pid()").Scan(&pid); err != nil {
+			return err
+		}
+		select {
+		case backend <- pid:
+		default:
+		}
+		return nil
+	}))
+
+	notification := make(chan context.Context, 1)
+	releaseReplay := make(chan struct{})
+	release := sync.OnceFunc(func() { close(releaseReplay) })
+	defer release()
+	var started atomic.Bool
+	r.queue.prepare = func(ctx context.Context, _ string) error {
+		if !started.Swap(true) {
+			notification <- ctx
+			return nil
+		}
+		select {
+		case <-releaseReplay:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	delivered := make(chan error, 1)
+	if !r.queue.offer(ctx, later, func(err error) { delivered <- err }) {
+		t.Fatal("the worker refused the later notification")
+	}
+	noticeCtx := testwait.Receive(t, "the later notification enters the issue worker", notification)
+	pid := testwait.Receive(t, "the later fact reaches its PostgreSQL transaction", backend)
+	testwait.Eventually(t, "the later fact waits in its COMMIT", func() bool {
+		var waiting bool
+		if err := pool.QueryRow(ctx, `select exists (select from pg_stat_activity
+			where pid = $1 and lower(query) = 'commit' and $2::int = any(pg_blocking_pids(pid)))`, pid, holderPID).Scan(&waiting); err != nil {
+			t.Fatal(err)
+		}
+		return waiting
+	})
+
+	r.w.replayListedEvents(ctx, proof.replay, intake.IssueHint{Issue: writeChild, Revision: last, Reload: true}, proof.orderedReplay)
+	if err := noticeCtx.Err(); !errors.Is(err, context.Canceled) {
+		t.Errorf("reserving replay leaves the committing notification with context error %v, want canceled", err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := testwait.Receive(t, "the committing notification returns to intake", delivered); err == nil {
+		t.Error("the canceled notification completed successfully before replay")
+	}
+	seen, err := intake.Applied(ctx, pool, "dispatch", []string{laterID})
+	if err != nil || !seen[laterID] {
+		t.Fatalf("the notification's COMMIT must have landed before replay: receipt %v, %v", seen, err)
+	}
+	active := func() bool {
+		r.queue.mu.Lock()
+		defer r.queue.mu.Unlock()
+		state, found := r.queue.statusReplays[writeChild]
+		return found && state.completed == 0
+	}
+	if !active() {
+		t.Error("replay lost its reservation while the later committed notification returned")
+	}
+
+	release()
+	testwait.Eventually(t, "the issue worker finishes ordered replay", func() bool {
+		r.queue.mu.Lock()
+		defer r.queue.mu.Unlock()
+		return len(r.queue.issues) == 0 && len(r.queue.retryReplays) == 0
+	})
+	got := readIssue(t, pool, writeChild)
+	seen, err = intake.Applied(ctx, pool, "dispatch", []string{earlierID, laterID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active() || got.Generation != 2 || got.ReadmittedSeq != first || got.LastDispatchSeq != last || !seen[earlierID] || !seen[laterID] {
+		t.Fatalf("after replay beside the committed later todo: generation %d, readmitted at %d, cursor %d, receipts %v, replay active %t; want generation 2 from 5 at 7 with both receipts and the reservation cleared",
+			got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, seen, active())
+	}
+}
+
+func TestJetStreamRedeliversALaterTodoUntilListedReplaySettles(t *testing.T) {
+	t.Parallel()
+	const first, last int64 = 5, 7
+	person := dispatch.Actor{Kind: "user", ID: "a-person"}
+	session := dispatch.Actor{Kind: "session", ID: "ses-agent"}
+	r := newProbeRig(t, "in_progress", []probeMove{
+		{seq: first, by: person, status: "todo"},
+		{seq: 6, by: session, status: "in_progress"},
+		{seq: last, by: session, status: "todo"},
+	}, nil, func(*testing.T, *store.Pool) *intake.Consumers { return nil })
+	ctx, cancel := context.WithCancel(testwait.Context(t))
+	defer cancel()
+	later := nativeLifecycleHint(writeChild, last)
+	ids := []string{intake.DispatchEventID(1005), intake.DispatchEventID(later.Event)}
+	gate := &listedProofGate{Client: r.w.dispatch, event: 1005, reached: make(chan struct{}), release: make(chan struct{}), failed: make(chan struct{})}
+	r.w.dispatch = gate
+	letReplayFail := sync.OnceFunc(func() { close(gate.release) })
+	defer letReplayFail()
+
+	reading := make(chan struct{})
+	var started atomic.Bool
+	r.queue.prepare = func(ctx context.Context, _ string) error {
+		if started.Swap(true) {
+			return nil
+		}
+		close(reading)
+		<-ctx.Done()
+		return ctx.Err()
+	}
+
+	js := workflowJetStream(t, workflowNATS(t))
+	var completed atomic.Uint64
+	firstResult, repeatResult := make(chan error, 1), make(chan error, 1)
+	settleRepeat := make(chan struct{})
+	letRepeatReturn := sync.OnceFunc(func() { close(settleRepeat) })
+	spec := intake.ConsumerSpec{
+		Project: r.w.dispatchProject, AckWait: time.Minute, NakDelay: time.Millisecond, Logger: r.w.log,
+		ReadDispatchEvent: r.w.dispatch.IssueEvent, ReadDispatchProjectEvent: r.w.dispatch.ProjectEvent,
+	}
+	r.queue.configureIntake(&spec)
+	handoff := spec.HandoffIssue
+	spec.HandoffIssue = func(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
+		if hint != later {
+			t.Errorf("the broker offered %+v, want the later todo %+v", hint, later)
+		}
+		return handoff(ctx, hint, func(err error) {
+			switch completed.Add(1) {
+			case 1:
+				firstResult <- err
+			case 2:
+				repeatResult <- err
+				select {
+				case <-settleRepeat:
+				case <-ctx.Done():
+				}
+			}
+			complete(err)
+		})
+	}
+	consumers, err := intake.OpenConsumers(ctx, js, r.w.pool, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.w.consumers = consumers
+	defer consumers.Close()
+	defer letRepeatReturn()
+	if err := consumers.StartDispatch(ctx); err != nil {
+		t.Fatal(err)
+	}
+	stored, found, err := r.w.dispatch.IssueEvent(ctx, writeChild, later.Event)
+	if err != nil || !found {
+		t.Fatalf("read the later Dispatch event: found %t, %v", found, err)
+	}
+	subject := dispatchSubject(writeChild, later.Kind)
+	payload, err := json.Marshal(dispatchEnvelope(subject, later.Event, stored))
+	if err != nil {
+		t.Fatal(err)
+	}
+	published, err := js.Publish(ctx, subject, payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stream, err := js.Stream(ctx, "ENVOY_NOTIFICATIONS")
+	if err != nil {
+		t.Fatal(err)
+	}
+	consumer, err := stream.Consumer(ctx, "legion-go-"+r.w.dispatchProject+"-dispatch")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	testwait.Receive(t, "JetStream's first delivery starts reading", reading)
+	listedTodoRig{t: t, w: r.w, queue: r.queue, seq: last}.listed()
+	if err := testwait.Receive(t, "the first broker delivery returns from the canceled read", firstResult); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the first broker delivery returned %v, want a canceled read", err)
+	}
+	testwait.Receive(t, "the ordered replay starts with todo 5", gate.reached)
+	letReplayFail()
+	testwait.Eventually(t, "todo 5 remains reserved on the replay retry", func() bool {
+		events, _ := owedListedReplay(r.queue, writeChild)
+		return len(events) > 0 && events[0] == 1005
+	})
+	if err := testwait.Receive(t, "JetStream redelivers todo 7 to the reserved issue", repeatResult); err == nil {
+		t.Fatal("the redelivered todo 7 completed while replay still owed todo 5")
+	}
+	info, err := consumer.Info(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Delivered.Stream != published.Sequence || info.NumRedelivered == 0 || info.AckFloor.Stream >= published.Sequence {
+		t.Fatalf("JetStream delivery %+v, redeliveries %d, ack floor %d; want stream message %d redelivered and unacknowledged",
+			info.Delivered, info.NumRedelivered, info.AckFloor.Stream, published.Sequence)
+	}
+	got := readIssue(t, r.w.pool, writeChild)
+	seen, err := intake.Applied(ctx, r.w.pool, "dispatch", ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Generation != 1 || got.LastDispatchSeq != 4 || seen[ids[0]] || seen[ids[1]] {
+		t.Fatalf("redelivery overtook replay: generation %d, cursor %d, receipts %v; want generation 1 at 4 without either receipt", got.Generation, got.LastDispatchSeq, seen)
+	}
+
+	r.queue.retry(ctx)
+	letRepeatReturn()
+	dispatchHandled(t, js, r.w.dispatchProject, published.Sequence)
+	got = readIssue(t, r.w.pool, writeChild)
+	seen, err = intake.Applied(ctx, r.w.pool, "dispatch", ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.queue.mu.Lock()
+	_, reserved := r.queue.statusReplays[writeChild]
+	r.queue.mu.Unlock()
+	if got.Generation != 2 || got.ReadmittedSeq != first || got.LastDispatchSeq != last || !seen[ids[0]] || !seen[ids[1]] || reserved {
+		t.Fatalf("after JetStream acknowledges the later todo: generation %d, readmitted at %d, cursor %d, receipts %v, reserved %t; want generation 2 from 5 at 7 with both receipts and no reservation",
+			got.Generation, got.ReadmittedSeq, got.LastDispatchSeq, seen, reserved)
 	}
 }

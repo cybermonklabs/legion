@@ -67,11 +67,17 @@ func commentEvent(seq int64) json.RawMessage {
 		seq, writeChild, seq))
 }
 
-func writeBoard(t *testing.T, status string, seq int64, log []json.RawMessage, readErr error) (*workflowRuntime, *eventLogDispatch, *syncBuffer) {
+type listingTestConsumerFactory func(*testing.T, *store.Pool) *intake.Consumers
+
+func writeBoard(t *testing.T, status string, seq int64, log []json.RawMessage, readErr error, factories ...listingTestConsumerFactory) (*workflowRuntime, *eventLogDispatch, *syncBuffer) {
 	t.Helper()
 	records := record.NewStore()
 	pool := isolatedOutboxPool(t)
-	consumers := bootClaimConsumers(t, pool)
+	openConsumers := bootClaimConsumers
+	if len(factories) != 0 {
+		openConsumers = factories[0]
+	}
+	consumers := openConsumers(t, pool)
 	logs := &syncBuffer{}
 	logger := slog.New(slog.NewJSONHandler(logs, nil))
 	putOutboxIssue(t, pool, records, record.Issue{Key: writeRoot, Tree: writeRoot, Project: "CAPTURE", Title: writeRoot, Phase: phase.Implementing,
