@@ -346,21 +346,32 @@ func TestAMessageThatCarriedACommandGoesInOnceOverARestart(t *testing.T) {
 }
 
 func TestACommandThatCannotBeSavedDoesNotRun(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		r := start(t)
-		file := filepath.Join(r.dir, "shell.jsonl")
-		if err := os.Mkdir(file, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		r.host.shell = prints("ok\n", nil)
-		writer := r.viewAs(ana, "write")
-		writer.ranShell(writer.asksShell("m-1", "true"), "-32603")
-		if ran := r.host.ran("/bin/bash"); len(ran) != 0 {
-			t.Fatalf("the launcher ran %+v and has no record of it", ran)
-		}
-		if err := os.Remove(file); err != nil {
-			t.Fatal(err)
-		}
-		writer.ranShell(writer.asksShell("m-1", "true"), `{"output":"ok","exitCode":0,"ended":"exit"}`)
-	})
+	apart := filepath.Join(t.TempDir(), "apart")
+	if err := os.WriteFile(apart, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, stands := range map[string]func(file string) error{
+		"beside a directory": func(file string) error { return os.Mkdir(file, 0o700) },
+		"beside a symlink":   func(file string) error { return os.Symlink(apart, file) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				r := start(t)
+				file := filepath.Join(r.dir, "shell.jsonl")
+				if err := stands(file); err != nil {
+					t.Fatal(err)
+				}
+				r.host.shell = prints("ok\n", nil)
+				writer := r.viewAs(ana, "write")
+				writer.ranShell(writer.asksShell("m-1", "true"), "-32603")
+				if ran := r.host.ran("/bin/bash"); len(ran) != 0 {
+					t.Fatalf("the launcher ran %+v and has no record of it", ran)
+				}
+				if err := os.Remove(file); err != nil {
+					t.Fatal(err)
+				}
+				writer.ranShell(writer.asksShell("m-1", "true"), `{"output":"ok","exitCode":0,"ended":"exit"}`)
+			})
+		})
+	}
 }
