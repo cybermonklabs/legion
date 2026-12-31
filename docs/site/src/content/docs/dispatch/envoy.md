@@ -551,6 +551,7 @@ All of them are kept in the stream. Some are also delivered straight to an agent
 Following an ask or a comment thread returns `400 FOLLOWER_INPUT` if the trimmed session ID has more than 1,024 bytes, or contains a dot, a wildcard (`*` or `>`), whitespace, or a control character.
 Dispatch uses the ID as one UTF-8 token of its NATS address, so a slash is allowed.
 Unfollowing an ask or leaving a comment thread can still remove an older entry with an invalid ID.
+Only a person can remove one whose ID has more than 1,024 bytes, since Dispatch refuses every write of a session with such an ID with `400 ACTOR_KIND`.
 Dispatch skips an invalid stored direct destination without dropping the event for its other recipients.
 
 A session reached more than one of these ways gets one copy. A new comment that mentions a session
