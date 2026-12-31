@@ -106,8 +106,6 @@ func TestAskReplyTurnDecidesWhoTheAskWaitsOn(t *testing.T) {
 	}
 }
 
-// The list of open asks groups them by whose turn it is, not by who replied last: a progress
-// note keeps its ask with the human-replied ones under "waiting on agents".
 func openAskRows(t *testing.T, handler http.Handler) []apitest.TurnAskRow {
 	t.Helper()
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks", nil, "alice")
@@ -117,7 +115,9 @@ func openAskRows(t *testing.T, handler http.Handler) []apitest.TurnAskRow {
 	return apitest.DecodeBody[core.PageForTest[apitest.TurnAskRow]](t, response).Items
 }
 
-func TestInboxGroupsProgressNotedAskWithThoseWaitingOnAgents(t *testing.T) {
+// The list of open asks groups them by whose turn it is, not by who replied last: a progress
+// note keeps its ask with the human-replied ones under "waiting on agents".
+func TestOpenAsksGroupAProgressNotedAskWithThoseWaitingOnAgents(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Inbox turns", "spec")
@@ -138,7 +138,7 @@ func TestInboxGroupsProgressNotedAskWithThoseWaitingOnAgents(t *testing.T) {
 // issue's priority (unset last) and only then puts the human-turn asks before the
 // agent-turn ones, so a P0 ask an agent is still working on sits above a P2 ask
 // nobody has answered.
-func TestInboxOrdersByPriorityBeforeWhoseTurn(t *testing.T) {
+func TestOpenAsksOrderByPriorityBeforeWhoseTurn(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects", map[string]string{

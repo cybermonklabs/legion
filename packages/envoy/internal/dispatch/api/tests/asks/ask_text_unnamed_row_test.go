@@ -53,7 +53,7 @@ func TestTheTextRoutesReadTheAnswerOfAnAskWhoseRowNamesNoNodeOffItsRow(t *testin
 	}
 	apitest.AwaitIndexedAskBlock(t, handler, source.ID, "ship", "Ship on Monday?")
 	var askID string
-	for _, ask := range apitest.DecodeBody[core.PageForTest[model.Ask]](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/issues/"+issue.Key+"/asks?limit=200", nil, "alice")).Items {
+	for _, ask := range issueAsks(t, handler, issue.Key) {
 		if ask.BlockID != nil && *ask.BlockID == "ship" {
 			askID = ask.ID
 		}

@@ -400,7 +400,8 @@ func TestDocumentReadRecordsEachPersonsLastReadVersion(t *testing.T) {
 	if again.ReadVersion == nil || *again.ReadVersion != 1 || again.ReadAt == nil {
 		t.Fatalf("the stored mark = %#v, want version 1 with its time", again)
 	}
-	if bob := apitest.DecodeBody[core.MarkV2ForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob")); bob.ReadVersion != nil {
+	others := apitest.WantStatus(t, "read another person's mark", apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "bob"), http.StatusOK)
+	if bob := apitest.DecodeBody[core.MarkV2ForTest](t, others); bob.ReadVersion != nil {
 		t.Fatalf("another person's mark = %#v, want null: the mark is one person's", bob)
 	}
 
