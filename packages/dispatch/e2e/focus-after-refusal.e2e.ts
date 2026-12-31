@@ -461,8 +461,8 @@ for (const { after, savedBefore } of READS) {
     page,
   }) => {
     const priority = await createPriority({ title: TITLE });
-    const reads = await refuseReadsAfterWrite(page, `/api/v1/priorities/${priority.id}`, {
-      reads: "/api/v1/priorities",
+    const reads = await refuseReadsAfterWrite(page, `/api/v2/priorities/${priority.id}`, {
+      reads: "/api/v2/priorities",
       savedBefore,
     });
     await page.goto(`/priorities/${priority.id}`);
@@ -484,7 +484,7 @@ for (const { after, savedBefore } of READS) {
   test(`New priority, sent with Enter, hands the focus to the error's Retry when Dispatch refuses ${after}`, async ({
     page,
   }) => {
-    const reads = await refuseReadsAfterWrite(page, "/api/v1/priorities", { savedBefore });
+    const reads = await refuseReadsAfterWrite(page, "/api/v2/priorities", { savedBefore });
     await page.goto("/priorities");
     await page.getByRole("button", { exact: true, name: "New priority" }).focus();
     await page.keyboard.press("Enter");
