@@ -2571,7 +2571,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	var launch store.SavedTaskLaunch
 	if check != nil {
 		var err error
-		payload.Role, launch, err = r.taskCheckFailureDelivery(ctx, row, originalRole, *check, legacy, row.FirstPublish != nil)
+		payload.Role, launch, err = r.taskCheckFailureDelivery(ctx, row, originalRole, *check, legacy)
 		if err != nil {
 			return err
 		}
@@ -2664,7 +2664,7 @@ func (r *outbox) roleMessage(ctx context.Context, row record.OutboxRow, payload 
 	return nil
 }
 
-func (r *outbox) taskCheckFailureDelivery(ctx context.Context, row record.OutboxRow, oldRole string, check record.TaskCheckFailure, legacy, attempted bool) (string, store.SavedTaskLaunch, error) {
+func (r *outbox) taskCheckFailureDelivery(ctx context.Context, row record.OutboxRow, oldRole string, check record.TaskCheckFailure, legacy bool) (string, store.SavedTaskLaunch, error) {
 	discard := discardTaskCheckFailure(row, oldRole, check)
 	client, ok := r.dispatch.(interface {
 		WorkflowSnapshot(context.Context, string) (dispatch.WorkflowSnapshot, error)
@@ -2696,7 +2696,7 @@ func (r *outbox) taskCheckFailureDelivery(ctx context.Context, row record.Outbox
 		if launch.Attempt == "" && err == nil {
 			launch.Attempt = check.Attempt
 		}
-	case legacy || attempted:
+	default:
 		if snapshot.Plan == nil || taskMergeOrRetroRuns(snapshot, pull) {
 			return "", store.SavedTaskLaunch{}, discard
 		}
@@ -2704,8 +2704,6 @@ func (r *outbox) taskCheckFailureDelivery(ctx context.Context, row record.Outbox
 		if !legacy && launch.Attempt == "" && err == nil {
 			return "", store.SavedTaskLaunch{}, discard
 		}
-	default:
-		return "", store.SavedTaskLaunch{}, discard
 	}
 	if err != nil {
 		return "", store.SavedTaskLaunch{}, err
@@ -2755,7 +2753,7 @@ func (r *outbox) selectTaskCheckFailureDelivery(ctx context.Context, snapshot di
 }
 
 func (r *outbox) settleTaskCheckFailureSend(ctx context.Context, row record.OutboxRow, oldRole string, check record.TaskCheckFailure, legacy bool, sent store.SavedTaskLaunch) error {
-	_, next, err := r.taskCheckFailureDelivery(ctx, row, oldRole, check, legacy, true)
+	_, next, err := r.taskCheckFailureDelivery(ctx, row, oldRole, check, legacy)
 	if err != nil {
 		return err
 	}

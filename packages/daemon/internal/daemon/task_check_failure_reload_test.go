@@ -897,6 +897,68 @@ func TestACIFailureFollowsTheSameAttemptsSuccessorLaunch(t *testing.T) {
 	requireCIFailureReceipts(t, next, old, reloadFailureHead, "")
 }
 
+func TestACIFailureFollowsAReplacementAttemptBeforeFirstSend(t *testing.T) {
+	t.Parallel()
+	r, issue, sessions := newCIFailureReceiptRig(t)
+	old := checkFailureSession(t, sessions, "ci-queued-"+r.project, issue, "tester")
+	next := sessions.startController("ci-next-attempt-"+r.project, true)
+	role := ciFailureClaim(t, r, issue, claim.RoleTester)
+	initial := ciFailureReceiptSnapshot(t, r, issue, "tester")
+	attempt := initial.Attempts[0]
+	launch := recordCIFailureReceiptLaunch(t, r, issue, attempt.TaskKey, attempt.ID, role, old.session)
+	current := ciFailureReceiptSnapshot(t, r, issue, "tester")
+	const nextAttempt = "00000000-0000-4000-8000-000000000093"
+	current.Attempts[0].ID = nextAttempt
+	for i := range current.Tasks {
+		if current.Tasks[i].Attempt == attempt.ID {
+			current.Tasks[i].Attempt = nextAttempt
+		}
+	}
+	var replaced atomic.Bool
+	setHead := serveCIFailureReceiptSnapshot(r, issue, initial, func(snapshot *dispatch.WorkflowSnapshot) {
+		if replaced.Load() {
+			snapshot.Tasks, snapshot.Attempts = current.Tasks, current.Attempts
+		}
+	})
+	held := &outboxHold{}
+	held.hold(issue, record.OutboxKindRoleMessage)
+	r.boot(func(o *overrides) { o.holdOutbox = held.holds })
+	setHead(reloadFailureHead)
+	publishCIFailureReceipt(r, issue, reloadFailureHead)
+	waitCIFailureRows(t, r, issue, reloadFailureHead, 1)
+
+	if err := r.st.EndUnstartedTaskLaunch(t.Context(), launch); err != nil {
+		t.Fatal(err)
+	}
+	id := launch.TaskLaunch
+	id.Attempt = nextAttempt
+	bound, err := r.st.ReserveTaskLaunch(t.Context(), id, launch.TeamRun, role)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.st.RecordTaskSession(t.Context(), bound, next.session); err != nil {
+		t.Fatal(err)
+	}
+	releaseCIFailureClaim(t, sessions, old)
+	registerCheckFailureSession(t, sessions.listener, next, string(role))
+	replaced.Store(true)
+	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), log: quietLogger()}
+	if err := w.tellTaskCheckFailures(t.Context(), current); err != nil {
+		t.Fatal(err)
+	}
+	if rows := ciFailureReceiptRows(t, r, issue, ""); rows != 1 ||
+		ciFailureReceiptRows(t, r, issue, " and first_publish is null") != 1 {
+		t.Fatalf("after the replacement reconciled, the outbox did not hold just the unsent notice (rows: %d)", rows)
+	}
+
+	held.release(issue)
+	waitCIFailureRows(t, r, issue, reloadFailureHead, 0)
+	requireCIFailureReceiptCount(t, r, sessions, old, 0)
+	requireCIFailureReceiptCount(t, r, sessions, next, 1)
+	t.Logf("the queued attempt received %d notices and the replacement received %d",
+		old.framesOf(ciFailureSummary(reloadFailureHead)), next.framesOf(ciFailureSummary(reloadFailureHead)))
+}
+
 func recordCIFailureSuccessor(t *testing.T, r *busRig, launch store.SavedTaskLaunch, session string) {
 	t.Helper()
 	if err := r.st.EndUnstartedTaskLaunch(t.Context(), launch); err != nil {
