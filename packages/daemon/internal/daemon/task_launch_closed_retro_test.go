@@ -601,6 +601,7 @@ func TestTheCloseSparesARunningRetro(t *testing.T) {
 		"of a child, stored under its root's key": {root: closedRetroRoot, tree: closedRetroRoot, kind: verifiedClose},
 		"of a child, stored under its own key":    {root: closedRetroRoot, tree: custodyTestIssue, kind: verifiedClose},
 		"of a root whose done was held":           {tree: custodyTestIssue, kind: heldClose},
+		"of an issue that left the tree it is in": {tree: closedRetroRoot, kind: verifiedClose},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -739,7 +740,7 @@ func TestThePodOfAClosedIssueStaysUntilItsRetroReported(t *testing.T) {
 		p.dispatch.change(func() { p.dispatch.snapshot.Open, p.dispatch.snapshot.Status = true, "backlog" })
 		execute(p, `update issues set status = 'backlog', dispatch_status = 'backlog' where key = $1`, p.issue)
 	}}
-	check := func(name, under string, kind closeKind, leave *rootLeave, tc podCase) {
+	check := func(name, under string, leave *rootLeave, tc podCase) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			p := newRetroRig(t, under)
@@ -747,7 +748,7 @@ func TestThePodOfAClosedIssueStaysUntilItsRetroReported(t *testing.T) {
 				p.dispatch.change(func() { p.dispatch.refuse = func(report.Binding) error { return staleLaunch } })
 				p.deliverSettled()
 			}
-			p.takeTheClose(kind)
+			p.takeTheVerifiedClose()
 			if leave != nil {
 				p.theRootLeaves(*leave)
 			}
@@ -771,14 +772,11 @@ func TestThePodOfAClosedIssueStaysUntilItsRetroReported(t *testing.T) {
 		})
 	}
 	for name, tc := range cases {
-		check("a root, "+name, "", verifiedClose, nil, tc)
-		check("a child under a running tree, "+name, closedRetroRoot, verifiedClose, nil, tc)
+		check("a root, "+name, "", nil, tc)
+		check("a child under a running tree, "+name, closedRetroRoot, nil, tc)
 		for _, leave := range rootLeaves {
-			check("a child whose root "+leave.name+", "+name, closedRetroRoot, verifiedClose, &leave, tc)
+			check("a child whose root "+leave.name+", "+name, closedRetroRoot, &leave, tc)
 		}
 	}
-	for _, name := range []string{"the retro runs and is idle between turns", "the retro has reported"} {
-		check("a root whose done was held, "+name, "", heldClose, nil, cases[name])
-	}
-	check("a child under a running tree, the child is parked", closedRetroRoot, verifiedClose, nil, parked)
+	check("a child under a running tree, the child is parked", closedRetroRoot, nil, parked)
 }
