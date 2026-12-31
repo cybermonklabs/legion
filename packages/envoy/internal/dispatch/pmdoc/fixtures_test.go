@@ -62,6 +62,10 @@ func loadFixtureFile(t *testing.T, name string) []fixture {
 	return fixtures
 }
 
+func FromJSON(b []byte) (*Node, error) {
+	return JSONTreeDecoder{}.FromJSON(b)
+}
+
 func loadSpliceFixtures(t *testing.T) []spliceFixture {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("testdata", "splices.json"))

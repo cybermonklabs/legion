@@ -5,13 +5,24 @@ import (
 	"fmt"
 )
 
-// FromJSON reads a document in ProseMirror's JSON form, the form toJSON writes, and validates it.
-// The tests read their fixtures' pm_json with it, and gen/renderblocks reads with it the documents
-// gen/compare-writers.ts renders through each writer.
-func FromJSON(b []byte) (*Node, error) {
+// JSONTreeDecoder reads and validates ProseMirror documents in its zero value.
+type JSONTreeDecoder struct {
+	subject string
+	convert func(*jsonNode) (*Node, error)
+}
+
+// FromJSON decodes a tree using the reader's schema rules.
+func (reader JSONTreeDecoder) FromJSON(b []byte) (*Node, error) {
 	var j jsonNode
 	if err := json.Unmarshal(b, &j); err != nil {
-		return nil, fmt.Errorf("pmdoc: decode json: %w", err)
+		subject := reader.subject
+		if subject == "" {
+			subject = "json"
+		}
+		return nil, fmt.Errorf("pmdoc: decode %s: %w", subject, err)
+	}
+	if reader.convert != nil {
+		return reader.convert(&j)
 	}
 	n := j.toNode()
 	sortNodeMarks(n)

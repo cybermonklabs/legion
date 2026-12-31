@@ -74,18 +74,15 @@ async function renderEach(
   return renderings;
 }
 
-// The Go writer's renderings come from the program gen/renderblocks, run in each checkout's pmdoc
-// package. A checkout from before the program gets this checkout's copy for the run, with
-// from_json.go, since such a checkout holds pmdoc.FromJSON only in a test file.
 const renderProgram = "gen/renderblocks";
 const ownRenderProgram = join(import.meta.dir, "renderblocks");
-const fromJSON = "from_json.go";
-const ownFromJSON = join(import.meta.dir, "..", fromJSON);
+const decoderFile = "from_json.go";
+const ownDecoder = join(import.meta.dir, "..", decoderFile);
 
 async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promise<Rendering[]> {
   const pmdoc = pmdocPath(checkout);
   const program = join(pmdoc, renderProgram);
-  const reader = join(pmdoc, fromJSON);
+  const reader = join(pmdoc, decoderFile);
   const scratch = mkdtempSync(join(tmpdir(), "compare-writers-"));
   const copied: string[] = [];
   const cleanUp = () => {
@@ -106,9 +103,9 @@ async function renderWithGo(checkout: string, documents: DocumentJSON[]): Promis
       copied.push(program);
       console.error(`copied ${ownRenderProgram} to ${program} for this run`);
       if (!existsSync(reader)) {
-        copyFileSync(ownFromJSON, reader);
+        copyFileSync(ownDecoder, reader);
         copied.push(reader);
-        console.error(`copied ${ownFromJSON} to ${reader} for this run`);
+        console.error(`copied ${ownDecoder} to ${reader} for this run`);
       }
     }
     const input = join(scratch, "documents.json");

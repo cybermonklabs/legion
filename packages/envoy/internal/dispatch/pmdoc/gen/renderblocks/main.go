@@ -5,8 +5,8 @@
 //
 // The input is a JSON array of documents in ProseMirror's JSON form. The output is a JSON array
 // with one {"markdown": ..., "error": ...} object for each document, in the same order. A document
-// that FromJSON or Render refuses gets the refusal as its error; the program then goes on to the
-// next document.
+// that decoding or rendering refuses gets the refusal as its error. The program then goes on to
+// the next document.
 package main
 
 import (
@@ -44,7 +44,7 @@ func run(in, out string) error {
 	}
 	rendered := make([]renderedBlock, len(documents))
 	for index, document := range documents {
-		doc, err := pmdoc.FromJSON(document)
+		doc, err := pmdoc.JSONTreeDecoder{}.FromJSON(document)
 		if err == nil {
 			rendered[index].Markdown, err = pmdoc.Render(doc)
 		}
