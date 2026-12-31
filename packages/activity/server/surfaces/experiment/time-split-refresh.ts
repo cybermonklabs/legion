@@ -248,10 +248,12 @@ async function readRows<S extends z.ZodType>(
  * row at a time, since a spread of a statement's rows can pass the engine's argument limit.
  *
  * The whole read ends by `endsAt` (`Date.now()` milliseconds), however many statements its window
- * takes: the store limits each statement to the time left, a timer stops the read at `endsAt`,
- * and no statement is sent when less than a second is left or when the statements left would pass
- * `endsAt` at the pace of those read. Such a read refuses this project's admission answer alone
- * (`AdmissionBudgetError`); the step's own signal still stops the step.
+ * takes: the store limits each statement to the time left, rounded up to a whole second, a timer
+ * stops the read at `endsAt`, and no statement is sent when less than a second is left or when the
+ * statements left would pass `endsAt` at the pace of the pieces read after the first. The first
+ * statement also reads the predecessor and the check, whose cost grows with the project's history,
+ * not with its piece, so its time is no piece's pace. Such a read refuses this project's admission
+ * answer alone (`AdmissionBudgetError`); the step's own signal still stops the step.
  */
 async function readAdmission(
   store: StoreReader,
@@ -265,6 +267,8 @@ async function readAdmission(
   const statements = timeSplitSql.admissionReads(project, since, window, issues);
   const out: AdmissionRow[] = [];
   const started = Date.now();
+  // When the first statement ended: the pieces read since then give the read's pace.
+  let firstEnded = started;
   const timer = new AbortController();
   const timeout = setTimeout(() => timer.abort(), Math.max(0, endsAt - started));
   const bounded = AbortSignal.any([signal, timer.signal]);
@@ -272,8 +276,9 @@ async function readAdmission(
     for (const [read, sql] of statements.entries()) {
       const now = Date.now();
       const left = endsAt - now;
-      if (left < 1_000 || (read > 0 && (now - started) * (statements.length - read) > left * read))
-        throw new AdmissionBudgetError();
+      // `read - 1` pieces were read since the first statement; `statements.length - read` are left.
+      const late = read > 1 && (now - firstEnded) * (statements.length - read) > left * (read - 1);
+      if (left < 1_000 || late) throw new AdmissionBudgetError();
       for await (const row of store(
         sql,
         {},
@@ -284,6 +289,7 @@ async function readAdmission(
         admissionThreads
       ))
         out.push(row);
+      if (read === 0) firstEnded = Date.now();
     }
     return out;
   } catch (error) {

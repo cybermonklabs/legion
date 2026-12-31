@@ -314,10 +314,13 @@ test("an admission statement of a million rows still gives its answer", async ()
   expect(rowCounts(answers)).toEqual([count]);
 }, 60_000);
 
-/** Rows that answer each admission statement after the statement moves the frozen clock `ms`. */
-const paced = (ms: number) =>
+/**
+ * Rows that answer each admission statement after the statement moves the frozen clock `ms`, or
+ * `first` for the first statement.
+ */
+const paced = (ms: number, first = ms) =>
   async function* (statement: number) {
-    setSystemTime(new Date(Date.now() + ms));
+    setSystemTime(new Date(Date.now() + (statement === 0 ? first : ms)));
     yield snapshotRow(day.from + statement, statement + 1, 0);
   };
 
@@ -330,16 +333,17 @@ async function* hung(_statement: number, signal: AbortSignal): AsyncGenerator<ne
 }
 
 // Fails if the bound holds each statement but not the whole read: each statement here is quick,
-// but 26 of them at the first one's pace would pass the read's share of the step budget.
+// but 26 of them at the pace of those read would pass the read's share of the step budget.
 test("an admission read whose pace would pass its share of the step budget is refused before its later statements", async () => {
   const now = Date.now();
   try {
     // A session that started 180 days before the window: the read is 26 statements, and its share
-    // ends 50 s after it starts. At 4 s a statement, the 25 left would take 100 s of the 46 s left.
+    // ends 50 s after it starts. At 4 s a statement, the second statement gives the pace, and the
+    // 24 left would take 96 s of the 42 s left.
     setSystemTime(new Date(now));
     const slow = await admissionRefresh(paced(4_000), 180 * 24 * hour);
     expect(slow.answers).toEqual([{ asked: ["ACME"], refused: admissionPastBudget }]);
-    expect(slow.admissionSql).toHaveLength(1);
+    expect(slow.admissionSql).toHaveLength(2);
     expect(slow.written).toEqual([{ session_id: "no-coverage", retry: 1 }]);
     // Its control: at 1 s a statement, all 26 fit, and the store limits each to the time left.
     setSystemTime(new Date(now));
@@ -347,6 +351,68 @@ test("an admission read whose pace would pass its share of the step budget is re
     expect(rowCounts(quick.answers)).toEqual([26]);
     expect(quick.admissionSeconds).toEqual(Array.from({ length: 26 }, (_, read) => 50 - read));
     expect(quick.written).toEqual([{ session_id: "no-coverage", retry: 0 }]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+// Fails if the pace counts the first statement, which also reads the predecessor and the check: its
+// time taken as every piece's would refuse a read that fits.
+test("an admission read whose first statement takes twice as long as each later one is read whole when it fits its share", async () => {
+  const now = Date.now();
+  try {
+    // A session that started 90 days before the window: 13 statements, the first 6 s and each
+    // later one 3 s, 42 s in all of the 50 s share. At the first statement's pace, the 12 left
+    // would take 72 s of the 44 s left.
+    setSystemTime(new Date(now));
+    const { answers, admissionSeconds, written } = await admissionRefresh(
+      paced(3_000, 6_000),
+      90 * 24 * hour
+    );
+    expect(rowCounts(answers)).toEqual([13]);
+    expect(admissionSeconds).toEqual([50, ...Array.from({ length: 12 }, (_, i) => 44 - 3 * i)]);
+    expect(written).toEqual([{ session_id: "no-coverage", retry: 0 }]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+// Fails if the pace is off by a statement. With 26 statements and a 50 s share, the threshold is
+// 50 / 26 = 1.923 s a statement, and the second statement is the first to give the pace.
+test("the admission pace refuses a read just over its share after the second statement, and reads one just under it whole", async () => {
+  const now = Date.now();
+  try {
+    // At 1.95 s a statement, after two the 24 left would take 46.8 s of the 46.1 s left.
+    setSystemTime(new Date(now));
+    const over = await admissionRefresh(paced(1_950), 180 * 24 * hour);
+    expect(over.answers).toEqual([{ asked: ["ACME"], refused: admissionPastBudget }]);
+    expect(over.admissionSql).toHaveLength(2);
+    // At 1.9 s a statement, all 26 take 49.4 s.
+    setSystemTime(new Date(now));
+    const under = await admissionRefresh(paced(1_900), 180 * 24 * hour);
+    expect(rowCounts(under.answers)).toEqual([26]);
+  } finally {
+    setSystemTime();
+  }
+});
+
+// Fails if the pace is checked before some statements only: a read whose pieces slow down after
+// that check would run on until its share ends, and leave the batches after it no time.
+test("an admission read whose pieces slow down after its third statement is refused before the next one, not when its share ends", async () => {
+  const now = Date.now();
+  try {
+    // 26 statements: the first three 1 s each, then 4 s each. After four, the 3 pieces since the
+    // first took 6 s, and the 22 left would take 44 s of the 43 s left.
+    setSystemTime(new Date(now));
+    const slowing = await admissionRefresh(
+      async function* (statement) {
+        setSystemTime(new Date(Date.now() + (statement < 3 ? 1_000 : 4_000)));
+        yield snapshotRow(day.from + statement, statement + 1, 0);
+      },
+      180 * 24 * hour
+    );
+    expect(slowing.answers).toEqual([{ asked: ["ACME"], refused: admissionPastBudget }]);
+    expect(slowing.admissionSql).toHaveLength(4);
   } finally {
     setSystemTime();
   }
