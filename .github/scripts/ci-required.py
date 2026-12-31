@@ -179,10 +179,14 @@ def build_service():
 def head_startup():
     """Build and test's Bazel startup options, for a query in the tested checkout.
 
-    At the build service, ci-build-and-test.sh gives Build and test's Bazel server an 8 GiB heap. A query here starts
-    that checkout's server first, so with the same option Bazel keeps that server for the tests instead of restarting it.
+    Build and test signs in to the build service when it has the BUILD_SERVICE secret (LEGION_TESTED_BUILD_SERVICE,
+    the same switch) and the job may request an OIDC token, and then ci-build-and-test.sh gives its Bazel server an
+    8 GiB heap. A query here starts that checkout's server first, so with the same option Bazel keeps that server for
+    the tests instead of restarting it. The plan's switch (build_service) decides the selection, not this.
     """
-    return ['--host_jvm_args=-Xmx8g'] if build_service() else []
+    signs_in = os.environ.get('LEGION_TESTED_BUILD_SERVICE') == 'true' and all(
+        os.environ.get(name) for name in ('ACTIONS_ID_TOKEN_REQUEST_URL', 'ACTIONS_ID_TOKEN_REQUEST_TOKEN'))
+    return ['--host_jvm_args=-Xmx8g'] if signs_in else []
 
 
 def tree_files(commit):

@@ -234,6 +234,8 @@ jobs:
           host-go: 'true'
           export-go-env: 'true'
           restore-repository-cache: 'false'
+          # Build and test's own switch (its BUILD_SERVICE). Only a push tests this checkout itself.
+          tested-build-service: ${{ github.event_name == 'push' && env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE != '' }}
 
       - name: Use the pull request build toolchain
         if: *pull-request
@@ -515,6 +517,8 @@ jobs:
         env:
           # The plan's decision when this run has one, so every job of the run selects the same tests.
           LEGION_BUILD_SERVICE: ${{ (env.LEGION_RUN_BUILD_SERVICE == 'true' || (env.LEGION_RUN_BUILD_SERVICE == '' && secrets.BUILD_SERVICE != '')) && env.LEGION_BASE_SIGNS_IN != 'false' }}
+          # Build and test's own switch (its BUILD_SERVICE), for the startup option of the queries in the tested checkout.
+          LEGION_TESTED_BUILD_SERVICE: ${{ env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE != '' }}
         run: exec bash -e .github/scripts/ci-steps/select-affected-targets.sh
 
       - name: Release the comparison Bazel server
@@ -694,6 +698,8 @@ jobs:
           bazel-diff: 'true'
           host-go: 'true'
           export-go-env: 'true'
+          # Build and test's own switch (its BUILD_SERVICE). Only a push tests this checkout itself.
+          tested-build-service: ${{ github.event_name == 'push' && env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE != '' }}
 
       - *stage-base
 
@@ -714,12 +720,16 @@ jobs:
 
       - name: Locate Bazel test reports
         env:
-          # Build and test's own switch (its BUILD_SERVICE). At the build service, Build and test starts Bazel with an
-          # 8 GiB heap (ci-build-and-test.sh), so this lookup gives the same startup option and Bazel keeps the server.
+          # Build and test's own switch (its BUILD_SERVICE). Where it signs in (it also needs the OIDC request), Build
+          # and test starts Bazel with an 8 GiB heap (ci-build-and-test.sh), so this lookup gives the same startup option
+          # and Bazel keeps the server.
           LEGION_TESTED_BUILD_SERVICE: ${{ env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE != '' }}
         run: |
           startup=()
-          if [[ $LEGION_TESTED_BUILD_SERVICE == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} ]]; then startup=(--host_jvm_args=-Xmx8g); fi
+          if [[ $LEGION_TESTED_BUILD_SERVICE == true && -n ${ACTIONS_ID_TOKEN_REQUEST_URL:-} &&
+                -n ${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-} ]]; then
+            startup=(--host_jvm_args=-Xmx8g)
+          fi
           "${BAZEL:-bazel}" "${startup[@]}" info --config=ci bazel-testlogs > "$RUNNER_TEMP/testlogs-path"
 
       - name: Start isolated test Docker
