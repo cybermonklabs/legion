@@ -42,6 +42,7 @@ go_library(
         "request.go",
         "restore.go",
         "rollback.go",
+        "running_locks.go",
         "runs.go",
         "script.go",
         "second.go",
