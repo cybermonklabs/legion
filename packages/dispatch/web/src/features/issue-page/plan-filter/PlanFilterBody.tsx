@@ -1,4 +1,3 @@
-import { Button } from "@legion/design/ui";
 import { useQueries } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -35,6 +34,7 @@ import { focusedNodeOf, IssueTree, landOnRow } from "../IssueTree";
 import { heldBy, type NodeChip, type NodeFact, type TreeNode } from "../issue-tree";
 import { renderNodeLineName, useNodeLine } from "../node-line";
 import type { OutlineReads } from "../outline-reads";
+import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
@@ -295,22 +295,22 @@ export function PlanFilterBody({
           data-plan-switch=""
           role="group"
         >
-          <Button
+          <PageButton
             aria-pressed={!steps}
             data-plan-view="chart"
             onClick={() => show(false)}
             variant={steps ? "secondary" : "primary"}
           >
             {PLAN_WORDS.chart}
-          </Button>
-          <Button
+          </PageButton>
+          <PageButton
             aria-pressed={steps}
             data-plan-view="steps"
             onClick={() => show(true)}
             variant={steps ? "primary" : "secondary"}
           >
             {PLAN_WORDS.tasks}
-          </Button>
+          </PageButton>
         </div>
       )}
       {empty ? (
@@ -356,31 +356,38 @@ export function PlanFilterBody({
           onEnterRow={enterRow}
           onFocusRow={focusRow}
           onLanded={setTaken}
-          renderCycle={(rows) => (
-            <CycleLine inChart tasks={rows.flatMap((row) => tasks.get(row.key) ?? [])} />
-          )}
-          renderFacts={(row) => {
-            const task = tasks.get(row.key);
-            return task === undefined ? (
-              <EstimateWords minutes={row.estimate} />
-            ) : (
-              <TaskFacts row={row} task={task} tasks={tasks} />
-            );
-          }}
-          renderLabel={label}
           reveal={revealed}
           rowMarks={rowMarks}
-          third={{
-            heading: PLAN_WORDS.serves,
-            render: (row) => {
-              const task = tasks.get(row.key);
-              return task === undefined ? null : (
-                <TaskServes readings={published.readings} task={task} />
-              );
-            },
-          }}
+          thirdHeading={PLAN_WORDS.serves}
           timeZone={timeZone}
-        />
+        >
+          {(part) => {
+            switch (part.kind) {
+              case "cycle":
+                return (
+                  <CycleLine inChart tasks={part.rows.flatMap((row) => tasks.get(row.key) ?? [])} />
+                );
+              case "facts": {
+                const task = tasks.get(part.row.key);
+                return task === undefined ? (
+                  <EstimateWords minutes={part.row.estimate} />
+                ) : (
+                  <TaskFacts row={part.row} task={task} tasks={tasks} />
+                );
+              }
+              case "label":
+                return label(part.row);
+              case "third": {
+                const task = tasks.get(part.row.key);
+                return task === undefined ? null : (
+                  <TaskServes readings={published.readings} task={task} />
+                );
+              }
+              default:
+                return part satisfies never;
+            }
+          }}
+        </PlanChart>
       )}
       {children?.(steps)}
     </div>
