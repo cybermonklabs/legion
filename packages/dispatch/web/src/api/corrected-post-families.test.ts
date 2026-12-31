@@ -653,7 +653,7 @@ const ROWS: readonly WriteRow[] = [
   },
   {
     answer: {
-      results: [
+      items: [
         {
           href: `/issues/CORE-1/comments/${POST}`,
           id: POST,
@@ -664,7 +664,7 @@ const ROWS: readonly WriteRow[] = [
         },
       ],
     },
-    copies: (answer) => [marksAt(answer, "results", 0)],
+    copies: (answer) => [marksAt(answer, "items", 0)],
     family: "search",
     key: ["search", "deploy", {}],
     kind: "comment",
