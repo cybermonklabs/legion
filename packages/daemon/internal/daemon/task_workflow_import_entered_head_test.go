@@ -50,6 +50,18 @@ func TestTheImportGivesAnUncountedReviewTheImplementationItsPullRequestStoodAt(t
 			edit: func(s *legacyTaskWorkflow) { s.PullRequests[0].State = "closed" }},
 		{name: "two open pull requests of the branch give no attested input",
 			edit: func(s *legacyTaskWorkflow) { s.PullRequests = append(s.PullRequests, s.PullRequests[0]) }},
+		{name: "a pull request of a sibling task's branch alone gives no attested input",
+			edit: func(s *legacyTaskWorkflow) { s.PullRequests[0].Branch = "legion/LEGION-72.b" }},
+		{name: "the issue's pull request beside an open one of a sibling task's branch gives the attested input", attests: true,
+			edit: func(s *legacyTaskWorkflow) {
+				sibling := s.PullRequests[0]
+				sibling.Number, sibling.Branch = 8, "legion/LEGION-72.b"
+				s.PullRequests = append(s.PullRequests, sibling)
+			}},
+		{name: "a review that names another pull request gives no attested input",
+			edit: func(s *legacyTaskWorkflow) { s.Runs[0].PRRepo, s.Runs[0].PRNumber = "acme/widgets", 9 }},
+		{name: "a review that names its pull request gives the attested input", attests: true,
+			edit: func(s *legacyTaskWorkflow) { s.Runs[0].PRRepo, s.Runs[0].PRNumber = "acme/widgets", 7 }},
 		{name: "a counted review with no start commit gives no attested input",
 			edit: func(s *legacyTaskWorkflow) {
 				s.Runs[0].Uncounted, s.Runs[0].Starts = false, 1
@@ -79,9 +91,12 @@ func TestTheImportGivesAnUncountedReviewTheImplementationItsPullRequestStoodAt(t
 			if reviewing == nil || findImportAttempt(imported.Attempts, implemented) == nil {
 				t.Fatalf("the import lost the review %s or the implementation %s of %s: %+v", review, implemented, issue, imported.Attempts)
 			}
-			attested := slices.Contains(reviewing.Inputs, dispatch.WorkflowInput{Attempt: implemented, Attests: true})
-			if attested != tc.attests || !tc.attests && len(reviewing.Inputs) != 0 {
-				t.Fatalf("the review's inputs are %+v, want the attested implementation %s: %t", reviewing.Inputs, implemented, tc.attests)
+			var want []dispatch.WorkflowInput
+			if tc.attests {
+				want = []dispatch.WorkflowInput{{Attempt: implemented, Attests: true}}
+			}
+			if !slices.Equal(reviewing.Inputs, want) {
+				t.Fatalf("the review's inputs are %+v, want %+v", reviewing.Inputs, want)
 			}
 		})
 	}

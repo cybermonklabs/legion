@@ -459,7 +459,7 @@ func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team
 			source.keepCompletedPlanner(issue, plan.Version, row, attempt, bindings)
 		}
 		if !row.historical {
-			attempt.Inputs = source.inputs(i, row, converted, input.Attempts)
+			attempt.Inputs = source.inputs(issue, i, row, converted, input.Attempts)
 		}
 		if row.run.Kind == "merge" && row.run.State == "open" && input.Attempts[i].Current {
 			for p := range input.Plan.Tasks {
@@ -530,7 +530,7 @@ func importUUID(id, part string) string {
 	return uuid.NewSHA1(uuid.MustParse(id), []byte(part)).String()
 }
 
-func (s legacyTaskWorkflow) inputs(index int, row importedTaskRun, converted []importedTaskRun, attempts []dispatch.TaskImportAttempt) []dispatch.WorkflowInput {
+func (s legacyTaskWorkflow) inputs(issue string, index int, row importedTaskRun, converted []importedTaskRun, attempts []dispatch.TaskImportAttempt) []dispatch.WorkflowInput {
 	var inputs []dispatch.WorkflowInput
 	refs := slices.Concat(row.task.Needs, row.task.Attests)
 	for _, id := range refs {
@@ -545,7 +545,7 @@ func (s legacyTaskWorkflow) inputs(index int, row importedTaskRun, converted []i
 			if j == index || candidate.historical || candidate.task.ID != id || candidate.run.Record.Result != "passed" || !runPreceded(candidate.run, row.run) {
 				continue
 			}
-			if attests && !s.hasAttestationInput(row.run, candidate.run) {
+			if attests && !s.hasAttestationInput(issue, row.run, candidate.run) {
 				continue
 			}
 			if best == nil || runPreceded(converted[*best].run, candidate.run) {
@@ -583,8 +583,10 @@ func (s legacyTaskWorkflow) hasAttestationInput(issue string, check, input store
 // enteredAtHead reports whether check, a run no start of the release before counted and so one that
 // kept no start commit, began on head: the one open pull request of its branch stood at head, and had
 // stood there since before check's entry was raised (pull_requests.head_sha and head_updated_at, which
-// the release before kept).
-func (s legacyTaskWorkflow) enteredAtHead(check store.LegacyTaskRun, head string) bool {
+// the release before kept). A run with no branch of its own worked its issue's own branch (placement),
+// so only a pull request of exactly that branch counts, not one of a sibling task's branch; a run that
+// names its pull request counts only that one.
+func (s legacyTaskWorkflow) enteredAtHead(issue string, check store.LegacyTaskRun, head string) bool {
 	if !commitid.Valid(head) || check.StartedAt == nil {
 		return false
 	}
@@ -593,10 +595,10 @@ func (s legacyTaskWorkflow) enteredAtHead(check store.LegacyTaskRun, head string
 		if pull.State != "open" {
 			continue
 		}
-		if check.Branch != "" && pull.Branch != check.Branch {
+		if pull.Branch != cmp.Or(check.Branch, claim.IssueBranch(issue)) {
 			continue
 		}
-		if _, issueBranch := claim.BranchIssue(pull.Branch); check.Branch == "" && !issueBranch {
+		if check.PRNumber != 0 && (pull.Number != check.PRNumber || check.PRRepo != "" && !strings.EqualFold(pull.Repo, check.PRRepo)) {
 			continue
 		}
 		open = append(open, pull)
