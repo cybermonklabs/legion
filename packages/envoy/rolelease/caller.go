@@ -74,13 +74,8 @@ func (c Caller) sight() Visibility {
 	return Visibility{Known: true, Projects: distinct(c.Projects)}
 }
 
-func (c Caller) hearsHolders() Caller {
-	c.SeesAll = c.SeesAll || c.Kind != CallerSession
-	return c
-}
-
 func (c Caller) seesSession(h Holder) bool {
-	return c.SeesAll || h.Session == c.Session && c.Session != "" ||
+	return c.Kind != CallerSession || c.SeesAll || h.Session == c.Session && c.Session != "" ||
 		slices.ContainsFunc(h.Sees.Projects, func(project string) bool { return slices.Contains(c.Projects, project) })
 }
 
