@@ -564,12 +564,12 @@ func prepareHead(ctx context.Context, tx pgx.Tx, broker *events.Broker, head Pul
 		if prepared.owners, err = predictedFinalizationOwners(ctx, tx, head, credit); err != nil {
 			return headPreparation{}, markHeadNotStored(err)
 		}
-	}
-	if completes && !sameText(prepared.credited, head.IssueKey) {
-		prepared.owners = append(prepared.owners, issueOwners(prepared.credited, head.IssueKey)...)
-	}
-	if prepared.clears {
-		prepared.owners = append(prepared.owners, issueOwners(credit.issue)...)
+		if completes && !sameText(prepared.credited, head.IssueKey) {
+			prepared.owners = append(prepared.owners, issueOwners(prepared.credited, head.IssueKey)...)
+		}
+		if prepared.clears {
+			prepared.owners = append(prepared.owners, issueOwners(credit.issue)...)
+		}
 	}
 	prepared.head = head
 	return prepared, nil
