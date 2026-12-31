@@ -407,18 +407,20 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 		{"B", pair.b, xReset, "GET /repos/{owner}/{repo}/issues/{id}", true},
 		{"B", pair.b, yReset, "GET /repos/{owner}/{repo}/pulls/{id}", false},
 	} {
-		scope := "scope=" + windowScope(want.reset)
+		refused := logLine(windowRefusedMsg, "scope", windowScope(want.reset))
 		if want.logged {
-			lines := want.p.logLines("level=WARN", windowRefusedMsg, scope, "caller=proxy", "resource=core",
-				"reset="+want.reset.UTC().Format(time.RFC3339), "wait=", fmt.Sprintf("route=%q", want.route))
-			if len(lines) != 1 {
-				t.Errorf("%s logged %d WARN lines %q with %s, resource=core, its reset, a wait, route %q and caller=proxy, want 1:\n%s",
-					want.who, len(lines), windowRefusedMsg, scope, want.route, want.p.Output.String())
+			full := refused.with("caller", "proxy", "resource", "core", "reset", want.reset.UTC().Format(time.RFC3339), "route", want.route).
+				at("WARNING").where("a wait", func(line dispatchlog.Line) bool {
+				_, found := line.Field("wait")
+				return found
+			})
+			if lines := windowLogLines(want.p, full); len(lines) != 1 {
+				t.Errorf("%s logged %d lines %s, want 1:\n%s", want.who, len(lines), full, want.p.Output.String())
 			}
 		}
 		if !want.logged {
-			if lines := want.p.logLines(windowRefusedMsg, scope); len(lines) != 0 {
-				t.Errorf("%s logged a refusal on a window it never met: %q", want.who, lines)
+			if lines := windowLogLines(want.p, refused); len(lines) != 0 {
+				t.Errorf("%s logged a refusal on a window it never met: %+v", want.who, lines)
 			}
 		}
 	}
@@ -426,8 +428,19 @@ func TestTwoProcessesHoldOnlyTheRefusedWindowAndNameEveryWindow(t *testing.T) {
 		who string
 		p   *dispatchProcess
 	}{{"A", pair.a}, {"B", pair.b}} {
-		if lines := process.p.logLines("github_rate_conflict"); len(lines) != 0 {
-			t.Errorf("%s logged github_rate_conflict lines, which name the other window as no reading does now: %q", process.who, lines)
+		if lines := windowLogLines(process.p, logLine("github_rate_conflict")); len(lines) != 0 {
+			t.Errorf("%s logged github_rate_conflict lines, which name the other window as no reading does now: %+v", process.who, lines)
 		}
 	}
+}
+
+// windowLogLines is each line the process logged that want holds, in the server's one log form.
+func windowLogLines(p *dispatchProcess, want lineWant) []dispatchlog.Line {
+	var held []dispatchlog.Line
+	for _, line := range p.linesOf(p.Output.String()) {
+		if want.holds(line) {
+			held = append(held, line)
+		}
+	}
+	return held
 }

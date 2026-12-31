@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/redeliver"
 )
 
@@ -512,7 +513,7 @@ func redeliveryHandoff(ctx context.Context, args []string, env settingValues, st
 		time.Sleep(100 * time.Millisecond)
 	}
 	carry := newHoldCarry(natsClient, ratelimit.New(database.Pool), hook)
-	carry.logger = slog.New(slog.NewTextHandler(stderr, nil))
+	carry.logger = slog.New(logging.NewCloudHandler(stderr))
 	if *read {
 		return readRedeliveryHandoff(ctx, database, carry, stdout, stderr)
 	}

@@ -232,7 +232,7 @@ func (s *Store) RecordRESTPrimary(ctx context.Context, scope string, wait time.D
 }
 
 func (s *Store) record(ctx context.Context, scope string, wait time.Duration, cause githubrate.Cause, statement string) (limitstate.Limit, error) {
-	ctx = store.WithoutRequestWriteCommit(ctx)
+	ctx = store.WithoutBeforeCommit(ctx)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return limitstate.Limit{}, fmt.Errorf("record the GitHub rate limit of %s: %w", scope, err)
