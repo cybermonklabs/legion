@@ -66,6 +66,7 @@ go_library(
         "//packages/envoy/internal/dispatch/delivery",
         "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
+        "//packages/envoy/internal/dispatch/goingrun",
         "//packages/envoy/internal/dispatch/inbox",
         "//packages/envoy/internal/dispatch/inbox/inboxsql",
         "//packages/envoy/internal/dispatch/model",

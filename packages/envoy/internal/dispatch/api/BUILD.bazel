@@ -47,8 +47,6 @@ go_library(
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrate/quotametrics",
         "//packages/envoy/going",
-        "//packages/envoy/going/agentwire",
-        "//packages/envoy/going/question",
         "//packages/envoy/hopheader",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/cipher/wire",
