@@ -8,9 +8,9 @@ import (
 	"github.com/jackc/pgerrcode"
 )
 
-const asksApprovalDecodesVersion = 20261230031032
+const asksApprovalDecodesVersion = 20261231031951
 
-// 20261230031032 reads the approval asks a database already holds, under its trigger's lock, and
+// 20261231031951 reads the approval asks a database already holds, under its trigger's lock, and
 // refuses to finish over one that asks.Scan does not decode, naming asks_approval_kind_check and
 // how many it checked, so no database records the version while it holds such an ask. The same
 // migration applies once that ask is gone, so the refusal is the ask's and not the migration's.

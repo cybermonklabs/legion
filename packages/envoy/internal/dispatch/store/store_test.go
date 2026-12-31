@@ -485,6 +485,10 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"message_block_refs_to",
 		"message_block_refs_from_node",
 		"comments_replies_to_block",
+		"comments_direct_session_created",
+		"comments_broadcast_position",
+		"comments_naming_no_node",
+		"comments_direct_roots",
 		"messages_replies_to_block",
 		"events_person_words_with_declines",
 		"events_post_text_changes",
@@ -634,7 +638,7 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 		"messages_pkey",
 		"messages_in_reply_to_fkey",
 		"comments_artifact_id_fkey",
-		"comments_one_owner",
+		"comments_one_owner_or_session",
 		"messages_issue_key_fkey",
 		"messages_issue_or_target",
 		"message_deliveries_pkey",
@@ -2186,7 +2190,7 @@ func TestMigrate0035FoldsActionAsksIntoQuestions(t *testing.T) {
 // 0053 pairs an ask's kind with its approval; 0064 adds requested_version to that approval. An
 // approval ask carries the fields model.AskApproval decodes and no other kind carries approval,
 // not even JSON null. A hand-written row that breaks the pairing either way is refused at insert.
-// 20261230031032_asks_approval_decodes (dispatch://INFRA-10391) refuses, under the same name, two
+// 20261231031951_asks_approval_decodes (INFRA-10391) refuses, under the same name, two
 // more kinds of approval, which 0053's exact-key test admits. One holds a key that its Go type at
 // that level does not name exactly: encoding/json can put a key under another case on a field and
 // replace the value the check tested, and any key can nest past the decoder's depth limit. The other

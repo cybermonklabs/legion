@@ -1,4 +1,4 @@
--- 20261230031032_asks_approval_decodes.up.sql — the database refuses an approval ask whose approval
+-- 20261231031951_asks_approval_decodes.up.sql — the database refuses an approval ask whose approval
 -- holds a key its Go type does not name exactly, or a value asks.Scan cannot decode, under the
 -- name asks_approval_kind_check.
 --
@@ -7,8 +7,7 @@
 -- on any value nested past 10,000 levels. So "Version": 1.5, "Name": 5 or "verſion": 1.5 beside the
 -- exact key, or a key holding arrays 10,001 deep, passes the check and then fails every read of the
 -- ask: the ask, its issue, the Inbox, the answer, and each new version of its document, which
--- asks.OpenRequest reads it for. 0053's comment names this fix and gives it to
--- dispatch://LEGION-429, which does not exist; it is dispatch://INFRA-10391.
+-- asks.OpenRequest reads it for. The missing check described in 0053 is recorded in INFRA-10391.
 --
 -- The rule, for two reasons. First, every key of the approval is a JSON name of the Go type at its
 -- level (model.AskApproval, model.AskApprovalDocument, model.AskApprovalApproved, model.Actor,
@@ -48,9 +47,9 @@
 -- commit. The 500 ms lock_timeout bounds only how long the migration waits to take that lock, behind
 -- an open write; once it holds it, a writer waits until the commit. The check below then reads every
 -- approval ask under that lock and refuses to finish where one breaks the rule, so no database records
--- this version while it holds such an ask. Production held none:
--- dispatch://INFRA-10391/artifact/0053-count-prod-out, read at 2026-12-30T01:54:31Z, found 0 of 5,161
--- approval asks that this rule refuses.
+-- this version while it holds such an ask.
+-- The read-only production count recorded in INFRA-10391 found 0 of 5,161 approval asks
+-- that this rule refuses.
 set local lock_timeout = '500ms';
 
 create function public.asks_approval_decodes(approval jsonb) returns boolean

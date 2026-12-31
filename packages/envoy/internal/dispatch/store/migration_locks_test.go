@@ -258,9 +258,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"artifact_reviews": {"ShareUpdateExclusiveLock"},
 		},
 		"20261229230807_workflow_step_aggregate_views": {},
+		"20261230170000_comments_direct_posts": {
+			"comments": {"AccessExclusiveLock"},
+		},
 		// The approval decode rule: create trigger and enable always trigger on asks, which no read
 		// waits on; a check would take ACCESS EXCLUSIVE.
-		"20261230031032_asks_approval_decodes": {
+		"20261231031951_asks_approval_decodes": {
 			"asks": {"ShareRowExclusiveLock"},
 		},
 	}
