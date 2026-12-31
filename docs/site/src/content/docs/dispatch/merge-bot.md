@@ -655,6 +655,9 @@ only if no step after it failed: a red leg whose upload also failed still fails 
 its own result, and the group splits rather than runs again. Setup
 evidence matches the check-run ID, not the display name; it does not search failure-message
 words. A real failed work step prevents setup recovery from hiding the test failure.
+When the run has ended and no member is ready at its end, the staging ends `not_ready` before
+the bot reads setup evidence, so no restart follows and a failed read of that evidence cannot keep
+the staging open.
 Beside a setup failure, any other job conclusion except empty, `success`, `neutral`, `skipped`
 or `cancelled` is a test failure, but for four kinds of job: a setup-only one, `ci-ok` unless it timed out, the run's
 `private-names` job, and one that failed with no steps or no failed step (a lost runner). In particular, setup plus
