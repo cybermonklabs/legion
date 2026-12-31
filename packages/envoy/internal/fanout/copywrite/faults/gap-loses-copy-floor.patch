@@ -6,6 +6,6 @@
  		}
 -		pos.read = append(pos.read, read...)
 +		pos.read = append(pos.read, read[:min(1, len(read))]...)
- 	}
- }
- 
+ 		if slices.ContainsFunc(read, func(e Result) bool { return e.Header.LogID != req.message.LogID }) {
+ 			if err := w.owned(req.copy.Session); err != nil {
+ 				r.Err = errors.Join(failed, err)

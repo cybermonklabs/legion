@@ -20,7 +20,9 @@ When settlement finds an already stored copy, `At` is that copy's server metadat
 A write or a read that no server answers (`unanswered.Is`) ends no copy: the writer asks again, after a pause that grows from 10 to 250 ms, for as long as it takes.
 Meanwhile the session's next copy waits.
 After each such pause `Owned` says whether the session is still this process's; its error ends the copy with `Unknown` and nothing is written after it.
-A refusal asks `Owned` nothing: the number that it names leads to the copy of another writer.
+A refusal asks `Owned` nothing by itself: the number that it names leads to the copy of another writer, which proves or allows the copy.
+An entry of another log does neither, since two log identities say nothing about which log is the later one.
+So where a read after a write that was not accepted finds one, the writer asks `Owned` once before it judges the copy, and its error ends the copy with `Unknown`.
 Between that look and the write another process can still take the session; the copy's own number then decides.
 `Noted` hears of each request that ended at its limit and of each whole wait.
 
@@ -106,4 +108,5 @@ The other patches of `faults/` break what the writer keeps and what it proves:
 |`own-word-not-kept`: forgets a word that it wrote itself|`TestEachProjectsRemovalWordOfOneEntryStandsOnce`|
 |`written-behind-another-owners-gap`: does not read on where another owner wrote a gap or a word of the same number|`TestAWordIsNotWrittenBehindWhatAnotherOwnerWroteAfterIt`|
 |`written-behind-a-later-stay`: writes a copy behind an entry of a later stay|`TestACopyIsNotWrittenBehindALaterStay`|
+|`written-behind-another-log`: asks nothing where another log's entry stands|`TestOnlyTheSessionsProcessWritesBehindAnotherLog`|
 |`definite-refusal-tried-again`: tries again after an error that decides|`TestADefiniteRefusalEndsTheCopyAndHoldsItsSession`|
