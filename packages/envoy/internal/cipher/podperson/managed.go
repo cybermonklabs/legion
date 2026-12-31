@@ -85,7 +85,18 @@ type ManagedSettings struct {
 	PlacementWorker             string               `json:"placement_worker"`
 	Engineering                 *EngineeringSettings `json:"engineering_role,omitempty"`
 	LegacyOwnerLabelCutover     *time.Time           `json:"legacy_owner_label_cutover,omitempty"`
+	// LegacyOwnerLabelMode is LegacyOwnerLabelDeny (also when empty) or LegacyOwnerLabelWarn. In
+	// the legacy window, deny admits an unmarked Pod by its owner label only when it was created
+	// before the cutover; warn admits each unmarked Pod and records each admission as unproven
+	// (Persons.UnprovenOwner). Both refuse every owner-label admission once the window closes.
+	LegacyOwnerLabelMode string `json:"legacy_owner_label_mode,omitempty"`
 }
+
+// The values of ManagedSettings.LegacyOwnerLabelMode.
+const (
+	LegacyOwnerLabelDeny = "deny"
+	LegacyOwnerLabelWarn = "warn"
+)
 
 // Placement binds the manager and workload incarnations that currently place a worker launch.
 type Placement struct {

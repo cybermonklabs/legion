@@ -298,6 +298,104 @@ func TestLegacyPodAdmissionRefusesDeletingOriginalPod(t *testing.T) {
 	}
 }
 
+// TestLegacyWarnModeRecordsEachOwnerLabelAdmission: in a managed worker's legacy window, deny
+// admits by owner label only a Pod created before the cutover, and warn admits a later one too,
+// but only where Persons.UnprovenOwner records the admission. Each admission in either mode is
+// recorded once, a failed record refuses it, and no mode admits after the window.
+func TestLegacyWarnModeRecordsEachOwnerLabelAdmission(t *testing.T) {
+	t.Parallel()
+	cutover := time.Date(2030, time.January, 2, 0, 0, 0, 0, time.UTC)
+	before, after, inWindow := cutover.Add(-time.Hour), cutover.Add(time.Hour), cutover.Add(2*time.Hour)
+	recordFailed := errors.New("the audit row could not be written")
+	for _, row := range []struct {
+		name          string
+		mode          string
+		created, at   time.Time
+		noRecorder    bool
+		recordErr     error
+		wantPerson    string
+		wantErr       error
+		wantRecorded  bool
+		wantAfterward bool
+	}{
+		{name: "deny admits an earlier Pod and records it", mode: "", created: before, at: inWindow, wantPerson: "ada@example.com", wantRecorded: true},
+		{name: "deny refuses a later Pod", mode: podperson.LegacyOwnerLabelDeny, created: after, at: inWindow, wantErr: podperson.ErrLegacyOwnerLabelAfterCutover},
+		{name: "warn admits a later Pod and records it", mode: podperson.LegacyOwnerLabelWarn, created: after, at: inWindow, wantPerson: "ada@example.com", wantRecorded: true, wantAfterward: true},
+		{name: "warn refuses a later Pod with no recorder", mode: podperson.LegacyOwnerLabelWarn, created: after, at: inWindow, noRecorder: true, wantErr: podperson.ErrLegacyOwnerLabelAfterCutover},
+		{name: "warn refuses when the record fails", mode: podperson.LegacyOwnerLabelWarn, created: after, at: inWindow, recordErr: recordFailed, wantErr: recordFailed, wantRecorded: true, wantAfterward: true},
+		{name: "warn refuses after the window", mode: podperson.LegacyOwnerLabelWarn, created: after, at: cutover.Add(8 * 24 * time.Hour), wantErr: podperson.ErrLegacyOwnerLabelRetired},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			settings := podperson.ManagedSettings{
+				Namespaces: []string{"engineering"}, Audience: "broker-exchange", NamePrefix: "managed-",
+				ClassAnnotation: "example.com/class", ClassValue: "personal", OwnerAnnotation: "example.com/owner",
+				OwnerIssuer: "https://accounts.example.com", LauncherAnnotation: "example.com/launcher",
+				SessionLabel: "example.com/reservation", LegacyOwnerLabelCutover: &cutover, LegacyOwnerLabelMode: row.mode,
+			}
+			for _, name := range []string{"launch", "session", "stream", "service-proxy"} {
+				settings.Protection = append(settings.Protection, podperson.ProtectionPin{
+					Policy:  podperson.ResourcePin{Name: name, UID: name + "-uid", Generation: 1},
+					Binding: podperson.ResourcePin{Name: name + "-binding", UID: name + "-binding-uid", Generation: 1},
+				})
+			}
+			worker := apiServer(t, func(w http.ResponseWriter, req *http.Request) {
+				switch req.Method + " " + req.URL.Path {
+				case http.MethodPost + " /apis/authentication.k8s.io/v1/tokenreviews":
+					_, _ = w.Write([]byte(`{"apiVersion":"authentication.k8s.io/v1","kind":"TokenReview","status":{"authenticated":true,"audiences":["broker-exchange"],
+						"user":{"username":"` + session + `","uid":"sa-uid","extra":{"authentication.kubernetes.io/pod-name":["` + adaPodName + `"],
+						"authentication.kubernetes.io/pod-uid":["` + adaPodUID + `"]}}}}`))
+				case http.MethodGet + " /api/v1/namespaces/engineering/pods/" + adaPodName:
+					_ = json.NewEncoder(w).Encode(map[string]any{"apiVersion": "v1", "kind": "Pod", "status": map[string]string{"phase": "Running"},
+						"metadata": map[string]any{
+							"name": adaPodName, "namespace": "engineering", "uid": adaPodUID,
+							"labels": map[string]string{podperson.OwnerLabel: "ada"}, "creationTimestamp": row.created.Format(time.RFC3339),
+						}})
+				default:
+					t.Errorf("the worker received an unexpected request %s %s", req.Method, req.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+				}
+			})
+			p := newRig().persons
+			p.Now = func() time.Time { return row.at }
+			p.Workers = map[string]podperson.ManagedWorker{cluster: {Worker: worker, Settings: settings}}
+			var recorded []podperson.UnprovenOwnerUse
+			if !row.noRecorder {
+				p.UnprovenOwner = func(_ context.Context, use podperson.UnprovenOwnerUse) error {
+					recorded = append(recorded, use)
+					return row.recordErr
+				}
+			}
+			snapshot := p.Snapshot(cluster, session, "ada@example.com")
+			person, _, _, err := p.LegacyPodForEnrollment(t.Context(), adaToken, adaPod(), snapshot)
+			if person != row.wantPerson || !errors.Is(err, row.wantErr) {
+				t.Fatalf("LegacyPodForEnrollment = %q, %v; want %q, %v", person, err, row.wantPerson, row.wantErr)
+			}
+			if !row.wantRecorded {
+				if len(recorded) != 0 {
+					t.Fatalf("the admission recorded %+v; want no record of a refused Pod", recorded)
+				}
+				return
+			}
+			wantMode := row.mode
+			if wantMode == "" {
+				wantMode = podperson.LegacyOwnerLabelDeny
+			}
+			want := podperson.UnprovenOwnerUse{
+				Issuer: cluster, Namespace: "engineering", Pod: adaPodName, PodUID: adaPodUID, LabelOwner: "ada@example.com",
+				Created: row.created, AfterCutover: row.wantAfterward, Mode: wantMode, WindowEnds: cutover.Add(7 * 24 * time.Hour),
+			}
+			if len(recorded) != 1 || !recorded[0].Created.Equal(want.Created) || !recorded[0].WindowEnds.Equal(want.WindowEnds) {
+				t.Fatalf("the admission recorded %+v; want one record %+v", recorded, want)
+			}
+			recorded[0].Created, recorded[0].WindowEnds = want.Created, want.WindowEnds
+			if recorded[0] != want {
+				t.Errorf("the admission recorded %+v; want %+v", recorded[0], want)
+			}
+		})
+	}
+}
+
 func TestRosteredIsTheIssuersRosteredNamespaces(t *testing.T) {
 	r := newRig()
 	for _, row := range []struct {

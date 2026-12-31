@@ -417,6 +417,9 @@ type Introspection struct {
 	// SandboxUID is the attested controller Sandbox of the reviewed pod, set only on a pod token
 	// under the session the session watch recorded on that Sandbox.
 	SandboxUID string `json:"sandbox_uid,omitempty"`
+	// OwnerProof is OwnerProofUnproven on a person's pod token whose person only the Pod's owner
+	// label named, in a managed worker's legacy owner-label window; absent otherwise.
+	OwnerProof string `json:"owner_proof,omitempty"`
 	// Service is the service a token that names no person was minted for: the fleet its machine
 	// belongs to, as BROKER_VM_SERVICES names it, the service a read entry names
 	// (BROKER_EXCHANGE_READ_ACCOUNTS), the account of a BROKER_EXCHANGE_ACCOUNTS entry naming no

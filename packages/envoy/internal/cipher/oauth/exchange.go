@@ -787,6 +787,8 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 		DispatchScopes: subjectClaims.DispatchScopes, Act: subjectClaims.Act,
 		// A person's pod and an Engineering role Pod carry the Sandbox the watch recorded.
 		SandboxUID: claims.SandboxUID,
+		// A legacy person's pod token says that its owner label alone named its person.
+		OwnerProof: claims.OwnerProof,
 	}
 	if err := writeProjectScope(request, &written, claims, read); err != nil {
 		return "", err

@@ -209,6 +209,7 @@ func introspectionAnswer(request oauth2.Requester, reader identity.Account) (oau
 	answer.PersonPod = claims.PersonPod
 	if claims.PersonPod {
 		answer.SandboxUID = claims.SandboxUID
+		answer.OwnerProof = claims.OwnerProof
 	}
 	answer.ProjectScope, answer.CI, answer.AsOf = claims.ProjectScope, claims.CI, claims.AsOf
 	if answer.ProjectScope == oauthwire.ProjectScopeConsented {

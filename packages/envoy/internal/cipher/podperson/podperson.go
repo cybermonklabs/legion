@@ -126,6 +126,30 @@ type Persons struct {
 	LiveVerifiedSubject  func(ctx context.Context, person, issuer string) (string, error)
 	SubjectReplaced      func(ctx context.Context, person, issuer, subject string) (bool, error)
 	Now                  func() time.Time
+	// UnprovenOwner records one admission of a Pod by its owner label alone, during a managed
+	// worker's legacy window. Its error refuses the admission. A worker in warn mode
+	// (LegacyOwnerLabelWarn) admits a Pod created at or after the cutover only when it is set.
+	UnprovenOwner func(ctx context.Context, use UnprovenOwnerUse) error
+}
+
+// UnprovenOwnerUse is one admission of a Pod of a managed worker's namespace by its owner label
+// alone, in the legacy window. Nothing but the label names the person, so the admission is
+// recorded with what the broker read of the Pod.
+type UnprovenOwnerUse struct {
+	Issuer, Namespace, Pod, PodUID string
+	// SandboxUID is the UID of the Pod's controller Sandbox reference, empty when it names none.
+	SandboxUID string
+	// LabelOwner is the person the Pod's owner label names.
+	LabelOwner string
+	// Created is the Pod's creation time, zero when it could not be read.
+	Created time.Time
+	// AfterCutover is true for a Pod created at or after the cutover, or of no readable creation
+	// time, which only warn mode admits.
+	AfterCutover bool
+	// Mode is the worker's LegacyOwnerLabelMode, LegacyOwnerLabelDeny when the setting is empty.
+	Mode string
+	// WindowEnds is when the legacy window closes and every owner-label admission is refused.
+	WindowEnds time.Time
 }
 
 func Namespace(subject string) string {
@@ -271,6 +295,9 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 	var held Pod
 	var name string
 	var err error
+	// unproven is the record of an owner-label admission in a managed worker's legacy window,
+	// written once the admission is decided.
+	var unproven *UnprovenOwnerUse
 	if worker, scoped := p.workerFor(pod.Issuer, pod.Subject); scoped {
 		cluster = worker.Worker
 		held, name, err = worker.reviewedPod(ctx, p.Audiences, token, pod)
@@ -281,8 +308,14 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 			return "", ErrManagedPodUnverified
 		}
 		created, parseErr := time.Parse(time.RFC3339Nano, held.CreationTimestamp)
-		cutover, _, _ := p.LegacyOwnerLabelWindow(pod.Issuer, pod.Subject)
-		if parseErr != nil || created.IsZero() || !created.Before(cutover) {
+		cutover, until, _ := p.LegacyOwnerLabelWindow(pod.Issuer, pod.Subject)
+		afterCutover := parseErr != nil || created.IsZero() || !created.Before(cutover)
+		mode := worker.Settings.LegacyOwnerLabelMode
+		if mode == "" {
+			mode = LegacyOwnerLabelDeny
+		}
+		// Warn mode admits a Pod created after the cutover only where each admission is recorded.
+		if afterCutover && (mode != LegacyOwnerLabelWarn || p.UnprovenOwner == nil) {
 			return "", ErrLegacyOwnerLabelAfterCutover
 		}
 		if held.Deleting {
@@ -290,6 +323,13 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 		}
 		if born != nil {
 			*born = created
+		}
+		unproven = &UnprovenOwnerUse{
+			Issuer: pod.Issuer, Namespace: held.Namespace, Pod: name, PodUID: held.UID,
+			Created: created, AfterCutover: afterCutover, Mode: mode, WindowEnds: until,
+		}
+		if parent := held.controllerSandbox(); parent != nil {
+			unproven.SandboxUID = parent.UID
 		}
 	} else {
 		held, name, err = reviewPod(ctx, cluster, p.Audiences, token, pod, false)
@@ -321,6 +361,15 @@ func (p *Persons) personOfPod(ctx context.Context, token string, pod identity.Po
 			return "", err
 		}
 		*sandbox = assigned
+	}
+	if unproven != nil && p.UnprovenOwner != nil {
+		unproven.LabelOwner = person
+		if unproven.Namespace == "" {
+			unproven.Namespace = namespace
+		}
+		if err := p.UnprovenOwner(ctx, *unproven); err != nil {
+			return "", fmt.Errorf("record the owner-label admission of the pod %s/%s: %w", namespace, name, err)
+		}
 	}
 	return person, nil
 }

@@ -115,6 +115,47 @@ func TestLoadManagedPodWorkerProtection(t *testing.T) {
 	}
 }
 
+func TestLoadManagedPodLegacyOwnerLabelMode(t *testing.T) {
+	const worker = `{"fixture":{"api":"https://kubernetes.example.com","audience":"fixture-cipher","namespaces":["engineering"],"name_prefix":"personal-","class_annotation":"example.com/class","class_value":"personal","owner_annotation":"example.com/owner","owner_issuer":"https://accounts.example.com","launcher_annotation":"example.com/launcher","session_label":"example.com/session","protection":[
+		{"policy":{"name":"protected-pod-v1-write","uid":"write-policy","generation":2},"binding":{"name":"protected-pod-v1-write","uid":"write-binding","generation":4}},
+		{"policy":{"name":"protected-pod-v1-scheduling","uid":"scheduling-policy","generation":4},"binding":{"name":"protected-pod-v1-scheduling","uid":"scheduling-binding","generation":3}},
+		{"policy":{"name":"protected-pod-v1-stream","uid":"stream-policy","generation":3},"binding":{"name":"protected-pod-v1-stream","uid":"stream-binding","generation":2}},
+		{"policy":{"name":"protected-pod-v1-service-proxy","uid":"service-proxy-policy","generation":2},"binding":{"name":"protected-pod-v1-service-proxy","uid":"service-proxy-binding","generation":5}}]`
+	const cutover = `,"legacy_owner_label_cutover":"2030-01-02T00:00:00Z"`
+	for _, tc := range []struct {
+		name, settings, refusal string
+	}{
+		{"no mode", worker + cutover + `}}`, ""},
+		{"deny", worker + cutover + `,"legacy_owner_label_mode":"deny"}}`, ""},
+		{"warn with a cutover", worker + cutover + `,"legacy_owner_label_mode":"warn"}}`, ""},
+		{"warn with no cutover", worker + `,"legacy_owner_label_mode":"warn"}}`, "needs legacy_owner_label_cutover"},
+		{"an unknown mode", worker + cutover + `,"legacy_owner_label_mode":"audit"}}`, "legacy_owner_label_mode must be"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := validEnv()
+			values["BROKER_K8S_OIDC_ISSUER"] = "fixture=https://issuer.example.com"
+			values["BROKER_K8S_OIDC_AUDIENCE"] = "fixture-cipher"
+			values["BROKER_PERSON_ROSTER_GROUPS"] = "engineering=engineering@example.com"
+			values["BROKER_PERSON_POD_ISSUER"] = "fixture"
+			values["BROKER_PERSON_POD_API"] = "https://kubernetes.example.com"
+			values["BROKER_PERSON_POD_ACCOUNT"] = "pod-reader@fixture.iam.gserviceaccount.com"
+			values["BROKER_DIRECTORY_ACCOUNT"] = "directory-reader@fixture.iam.gserviceaccount.com"
+			values["BROKER_PERSON_DOMAIN"] = "example.com"
+			values["BROKER_MANAGED_PERSON_PODS"] = tc.settings
+			_, err := Load(env(values))
+			if tc.refusal == "" {
+				if err != nil {
+					t.Fatalf("startup with legacy mode %s returned %v", tc.name, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "BROKER_MANAGED_PERSON_PODS") || !strings.Contains(err.Error(), tc.refusal) {
+				t.Fatalf("startup with %s returned %v, want a refusal saying %q", tc.name, err, tc.refusal)
+			}
+		})
+	}
+}
+
 func TestLoadManagedPodEngineeringWorkerProtection(t *testing.T) {
 	const engineering = `{"fixture":{"api":"https://kubernetes.example.com","audience":"fixture-cipher","namespaces":["engineering"],"name_prefix":"personal-","class_annotation":"example.com/class","owner_annotation":"example.com/owner","launcher_annotation":"example.com/launcher","engineering_role":{"launch_api":"launch.example.com/v1","release_config_map":"engineering-session-launch","exchange_audience":"fixture-exchange","service_account_uid":"fixture-engineering-uid"}`
 	const personal = `,"class_value":"personal","owner_issuer":"https://accounts.example.com","session_label":"example.com/session"`

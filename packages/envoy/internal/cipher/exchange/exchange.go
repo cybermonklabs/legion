@@ -105,6 +105,9 @@ type Claims struct {
 	Lifetime     time.Duration
 
 	LegacyOwnerUntil time.Time
+	// OwnerProof is oauthwire.OwnerProofUnproven for a person's pod that only its owner label tied
+	// to its person, in a managed worker's legacy owner-label window.
+	OwnerProof string
 }
 
 type Reservation struct {

@@ -278,6 +278,9 @@ func (p *Provider) personPod(ctx context.Context, raw string, token map[string]a
 			return exchange.Claims{}, unlisted
 		}
 		claims.LegacyOwnerUntil = until
+		if !until.IsZero() {
+			claims.OwnerProof = oauthwire.OwnerProofUnproven
+		}
 	}
 	return claims, nil
 }

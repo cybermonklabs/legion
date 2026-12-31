@@ -2339,6 +2339,15 @@ func parseManagedPersonPods(cfg *Config, raw string) error {
 		if worker.LegacyOwnerLabelCutover != nil && worker.LegacyOwnerLabelCutover.IsZero() {
 			return fmt.Errorf("%s legacy_owner_label_cutover must be a nonzero timestamp", setting)
 		}
+		switch worker.LegacyOwnerLabelMode {
+		case "", podperson.LegacyOwnerLabelDeny:
+		case podperson.LegacyOwnerLabelWarn:
+			if worker.LegacyOwnerLabelCutover == nil {
+				return fmt.Errorf("%s legacy_owner_label_mode %q needs legacy_owner_label_cutover", setting, worker.LegacyOwnerLabelMode)
+			}
+		default:
+			return fmt.Errorf("%s legacy_owner_label_mode must be %q or %q", setting, podperson.LegacyOwnerLabelDeny, podperson.LegacyOwnerLabelWarn)
+		}
 		for _, endpoint := range []string{worker.API, worker.ManagerAPI} {
 			if endpoint == "" {
 				continue

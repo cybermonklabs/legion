@@ -25,6 +25,11 @@ const (
 	ClaimPersonPod = "person_pod"
 	// ClaimSandboxUID is the controller Sandbox the broker attested a person's pod token to.
 	ClaimSandboxUID = "sandbox_uid"
+	// ClaimOwnerProof is OwnerProofUnproven on a person's pod token whose person only its owner
+	// label named, in a managed worker's legacy owner-label window.
+	ClaimOwnerProof = "owner_proof"
+	// OwnerProofUnproven is the one value of ClaimOwnerProof.
+	OwnerProofUnproven = "unproven"
 	// ClaimService is the service a token that names no person is.
 	ClaimService = "service"
 	// ClaimMachine is the machine account a person signed in on acted through.
@@ -135,6 +140,9 @@ type Claims struct {
 	// SandboxUID is the controller Sandbox the broker attested a person's pod token to, "" for every
 	// other token.
 	SandboxUID string `json:"sandbox_uid,omitempty"`
+	// OwnerProof is OwnerProofUnproven on a person's pod token whose person only the Pod's owner
+	// label named, in a managed worker's legacy owner-label window, "" for every other token.
+	OwnerProof string `json:"owner_proof,omitempty"`
 	// Service is the service a token naming no person is, "" for one that names a person.
 	Service string `json:"service"`
 	// Machine is the machine account a person's sign-in acted through, "" for every other token.
@@ -282,6 +290,7 @@ func (c Claims) WriteExtra(extra map[string]any) {
 		delete(extra, ClaimPersonPod)
 	}
 	putString(extra, ClaimSandboxUID, c.SandboxUID, false)
+	putString(extra, ClaimOwnerProof, c.OwnerProof, false)
 	putString(extra, ClaimService, c.Service, decided)
 	putString(extra, ClaimMachine, c.Machine, false)
 	putString(extra, ClaimProjectScope, c.ProjectScope, false)
@@ -376,6 +385,7 @@ func ReadClaims(extra map[string]any) (Claims, error) {
 		}
 	}
 	readString(extra, ClaimSandboxUID, &c.SandboxUID, &bad)
+	readString(extra, ClaimOwnerProof, &c.OwnerProof, &bad)
 	readString(extra, ClaimService, &c.Service, &bad)
 	readString(extra, ClaimMachine, &c.Machine, &bad)
 	readString(extra, ClaimProjectScope, &c.ProjectScope, &bad)

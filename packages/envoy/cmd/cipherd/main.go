@@ -14,6 +14,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"flag"
@@ -316,6 +317,19 @@ func main() {
 	if persons != nil {
 		persons.LiveVerifiedSubject = st.LiveVerifiedSubject
 		persons.SubjectReplaced = st.PersonSubjectReplaced
+		persons.UnprovenOwner = func(ctx context.Context, use podperson.UnprovenOwnerUse) error {
+			detail, err := unprovenOwnerDetail(use)
+			if err != nil {
+				return err
+			}
+			if _, err := st.Pool.Exec(ctx, unprovenOwnerAudit, detail); err != nil {
+				return err
+			}
+			slog.Warn("a person's pod was admitted by its owner label alone, in the legacy owner-label window",
+				"issuer", use.Issuer, "namespace", use.Namespace, "pod", use.Pod, "pod_uid", use.PodUID, "sandbox_uid", use.SandboxUID,
+				"label_owner", use.LabelOwner, "after_cutover", use.AfterCutover, "mode", use.Mode, "window_ends", use.WindowEnds)
+			return nil
+		}
 		if cfg.ProxyTestClockOffsetFile != "" {
 			testClock, err := proxy.NewOffsetFileClock(cfg.ProxyTestClockOffsetFile)
 			if err != nil {
@@ -1691,6 +1705,25 @@ func newPersons(cfg config.Config, iamURL string, own oauth2.TokenSource, reader
 		Cluster:              cluster(cfg.PersonPodAPI),
 		Workers:              workers,
 	}
+}
+
+// unprovenOwnerAudit records one admission of a person's pod by its owner label alone, in a
+// managed worker's legacy window (podperson.Persons.UnprovenOwner).
+const unprovenOwnerAudit = `insert into audit (kind, actor, detail) values ('person_pod.owner_unproven', 'broker:owner-label-unproven', $1::jsonb)`
+
+// unprovenOwnerDetail is the audit detail of use: what the broker read of the Pod, the person its
+// owner label names, and the worker's legacy mode and window.
+func unprovenOwnerDetail(use podperson.UnprovenOwnerUse) (string, error) {
+	detail := map[string]any{
+		"issuer": use.Issuer, "namespace": use.Namespace, "pod": use.Pod, "pod_uid": use.PodUID,
+		"sandbox_uid": use.SandboxUID, "label_owner": use.LabelOwner, "after_cutover": use.AfterCutover,
+		"mode": use.Mode, "window_ends": use.WindowEnds.UTC().Format(time.RFC3339),
+	}
+	if !use.Created.IsZero() {
+		detail["created"] = use.Created.UTC().Format(time.RFC3339)
+	}
+	encoded, err := json.Marshal(detail)
+	return string(encoded), err
 }
 
 // settingsNamed is each account BROKER_POD_OPERATORS, BROKER_SERVICE_LOGINS or BROKER_SERVICES
