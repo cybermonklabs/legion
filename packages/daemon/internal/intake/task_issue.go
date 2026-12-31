@@ -108,8 +108,7 @@ func TaskIssueParked(status string) bool {
 const parentStatusRuleActor = "parent-status-rule"
 
 func ancestorReopenOf(event dispatchEvent, payload taskLifecyclePayload) bool {
-	return event.Type == "issue.updated" && event.Actor.Kind == "system" && event.Actor.ID == parentStatusRuleActor &&
-		statusChanged(event.Type, payload.Changed) && slices.Contains(payload.Changed, "closed_at") && dispatch.ActiveStatus(payload.Status)
+	return false
 }
 
 // ReadTaskAncestorReopen reads the root's numbered history after the revision the store holds through
