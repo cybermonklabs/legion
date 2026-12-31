@@ -1,0 +1,216 @@
+package daemon
+
+import (
+	"encoding/json"
+	"net/http"
+	"slices"
+	"testing"
+	"time"
+
+	"github.com/sjawhar/legion/daemon/internal/api"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
+	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
+)
+
+type parkedApprovalTransport struct {
+	patches int
+}
+
+func (trace *parkedApprovalTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Method == http.MethodPatch {
+		trace.patches++
+	}
+	return http.DefaultTransport.RoundTrip(req)
+}
+
+func TestPersistedHandoverRespectsThePersonsLaterParkInDispatch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name         string
+		status       string
+		laterPark    bool
+		explicitZero bool
+		queued       bool
+		keyed        bool
+	}{
+		{name: "first label handover", status: "triage"},
+		{name: "historical keyed approval before later backlog", status: "backlog", laterPark: true, keyed: true},
+		{name: "first keyed approval handover", status: "backlog", keyed: true},
+		{name: "first approval handover", status: "backlog", queued: true},
+		{name: "first historical approval handover", status: "backlog"},
+		{name: "queued approval before later backlog", status: "backlog", laterPark: true, queued: true},
+		{name: "historical missing approval sequence before later backlog", status: "backlog", laterPark: true},
+		{name: "historical explicit zero before later backlog", status: "backlog", laterPark: true, explicitZero: true},
+		{name: "historical missing approval sequence before later icebox", status: "icebox", laterPark: true},
+		{name: "historical label handover before later triage", status: "triage", laterPark: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := newPersonHandoverRig(t, 1)
+			ctx := t.Context()
+			pool, records := isolatedOutboxPool(t), record.NewStore()
+			root := r.create(asSession, tc.name, nil)
+			if root.Status != "triage" {
+				t.Fatalf("premise: the unlabelled root was created at %s, want triage", root.Status)
+			}
+			if tc.status != "triage" {
+				r.setStatus(root.Key, tc.status)
+			}
+			root = r.addLabel(root.Key, asPerson, dispatch.LegionLabel)
+			if root.Status != tc.status {
+				t.Fatalf("premise: adding the label left the root at %s, want %s", root.Status, tc.status)
+			}
+			trace := &parkedApprovalTransport{}
+			wire := dispatch.New(r.baseURL, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, r.cfg.Project, trace))
+			intentSeq := root.LastSeq
+			if tc.status != "triage" {
+				review := r.approve(root.PrimaryArtifactID)
+				approved := r.newestEvent(root.Key, "artifact.approved", func(event scratchEvent) bool {
+					return event.Actor == (scratchActor{Kind: "user", ID: "smoke"}) && event.version() == review.Version
+				})
+				intentSeq = approved.Seq
+				if tc.queued {
+					raw, found, err := wire.IssueEvent(ctx, root.Key, approved.ID)
+					if err != nil || !found {
+						t.Fatalf("read the approval event %d: found=%t, err=%v", approved.ID, found, err)
+					}
+					fact, _, err := intake.DecodeDispatchEvent(r.cfg.Project, root.Key, raw)
+					if err != nil {
+						t.Fatalf("decode the approval event: %v", err)
+					}
+					approval, ok := fact.(intake.DispatchArtifact)
+					if !ok || !approval.PersonApproval() || approval.Mark.Seq != intentSeq {
+						t.Fatalf("premise: read the person's approval at %d, got %+v", intentSeq, fact)
+					}
+					w := &workflowRuntime{dispatch: wire}
+					approval, err = w.prepareArtifact(ctx, approval)
+					if err != nil {
+						t.Fatalf("prepare the approval against Dispatch: %v", err)
+					}
+					engine := workflow.New(records, workflow.Config{Project: r.cfg.Project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+					applyFact(t, pool, "dispatch", approved.factID(), approval, engine)
+				}
+			}
+			if !tc.queued {
+				write := record.PersonHandoverStatusWrite("todo", tc.status)
+				if tc.keyed {
+					write.ApprovalSeq = intentSeq
+				}
+				enqueueOutbox(t, pool, records, mustOutboxRow(t, root.Key, write, time.Now()))
+			}
+			row := record.OutboxRow{Issue: root.Key, Kind: record.OutboxKindDispatchStatus}
+			if err := pool.QueryRow(ctx, `select id, payload, created_at from outbox where issue = $1 and kind = $2`,
+				row.Issue, row.Kind).Scan(&row.ID, &row.Payload, &row.CreatedAt); err != nil {
+				t.Fatalf("read the persisted handover for %s: %v", root.Key, err)
+			}
+			if tc.explicitZero {
+				if err := pool.QueryRow(ctx, `update outbox set payload = payload || '{"approvalSeq":0}'::jsonb where id = $1 returning payload`,
+					row.ID).Scan(&row.Payload); err != nil {
+					t.Fatalf("store the historical explicit zero: %v", err)
+				}
+			}
+			if tc.queued || tc.keyed {
+				var payload record.StatusWrite
+				if err := json.Unmarshal(row.Payload, &payload); err != nil || payload.ApprovalSeq != intentSeq {
+					t.Fatalf("the queued handover must retain approval %d: payload=%s, err=%v", intentSeq, row.Payload, err)
+				}
+			}
+			if !tc.queued && !tc.keyed {
+				var fields map[string]json.RawMessage
+				if err := json.Unmarshal(row.Payload, &fields); err != nil {
+					t.Fatal(err)
+				}
+				sequence, present := fields["approvalSeq"]
+				if present != tc.explicitZero || present && string(sequence) != "0" {
+					t.Fatalf("premise: wrong historical payload: %s", row.Payload)
+				}
+			}
+			if tc.laterPark {
+				todo := r.setStatus(root.Key, "todo")
+				parked := r.setStatus(root.Key, tc.status)
+				stop := r.newestEvent(root.Key, "issue.updated", func(event scratchEvent) bool { return event.Seq == parked.LastSeq })
+				if todo.LastSeq <= intentSeq || stop.Seq <= todo.LastSeq || stop.status() != tc.status || stop.Actor != (scratchActor{Kind: "user", ID: "smoke"}) {
+					t.Fatalf("premise: intent %d, person Todo %d, later person park %+v", intentSeq, todo.LastSeq, stop)
+				}
+			}
+			if got := readIssue(t, pool, root.Key); got != nil {
+				t.Fatalf("premise: no intake populated a local stop record: %+v", got)
+			}
+			before, events := r.issue(root.Key), r.issueEvents(root.Key)
+			var persisted record.OutboxRow
+			if err := pool.QueryRow(ctx, `select payload, created_at from outbox where id = $1`, row.ID).Scan(&persisted.Payload, &persisted.CreatedAt); err != nil {
+				t.Fatalf("reload handover row %d after Dispatch's writes: %v", row.ID, err)
+			}
+			if !slices.Equal(persisted.Payload, row.Payload) || !persisted.CreatedAt.Equal(row.CreatedAt) {
+				t.Fatalf("the original persisted row %d changed while Dispatch moved: before %s, after %s", row.ID, row.Payload, persisted.Payload)
+			}
+			row.Payload = persisted.Payload
+			row.LeaseToken = leaseOutboxRow(t, pool, row.ID)
+			runner := &outbox{pool: pool, records: records, dispatchProject: r.cfg.Project, dispatch: wire, log: quietLogger(),
+				owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
+			if err := runner.execute(ctx, row); err != nil {
+				t.Fatalf("execute persisted handover %d: %v", row.ID, err)
+			}
+			after := r.issue(root.Key)
+			if tc.laterPark {
+				if trace.patches != 0 || after.Status != tc.status || after.LastSeq != before.LastSeq {
+					t.Fatalf("stale handover sent %d PATCH requests and left %s at %s/%d, want %s/%d with no PATCH", trace.patches, root.Key, after.Status, after.LastSeq, tc.status, before.LastSeq)
+				}
+				requireEventsUnchanged(t, r.baseURL, root.Key, "executing the stale handover", events)
+				return
+			}
+			if trace.patches != 1 || after.Status != "todo" || after.LastSeq <= before.LastSeq {
+				t.Fatalf("first handover sent %d PATCH requests and left %s at %s/%d, want one accepted Todo after %d", trace.patches, root.Key, after.Status, after.LastSeq, before.LastSeq)
+			}
+		})
+	}
+}
+
+func TestFreshSpecApprovalLeavesTheRootParkedUntilThePersonsTodo(t *testing.T) {
+	t.Parallel()
+	for _, status := range []string{"backlog", "icebox"} {
+		t.Run(status, func(t *testing.T) {
+			r := newPersonHandoverRig(t, 1)
+			r.boot()
+			root := r.create(asSession, "Approval while the root is parked", map[string]any{"labels": []string{dispatch.LegionLabel}})
+			r.admit(root.Key)
+			generation := r.record(root.Key).Generation
+			stopped := r.setStatus(root.Key, status)
+			stop := r.newestEvent(root.Key, "issue.updated", func(event scratchEvent) bool { return event.Seq == stopped.LastSeq })
+			r.applied(stop)
+			before := r.record(root.Key)
+			if generation == 0 || before.Generation != generation || before.StoppedBy != root.Key || before.Status != status {
+				t.Fatalf("premise: the person stopped the admitted generation %d at %s, got %+v", generation, status, before)
+			}
+
+			review := r.approve(root.PrimaryArtifactID)
+			approved := r.newestEvent(root.Key, "artifact.approved", func(event scratchEvent) bool {
+				return event.Actor == (scratchActor{Kind: "user", ID: "smoke"}) && event.version() == review.Version
+			})
+			r.applied(approved)
+			r.notQueued(root.Key, status, 0)
+			if after := r.record(root.Key); after.Generation != generation || after.StoppedBy != root.Key {
+				t.Fatalf("approval changed the parked generation %d: %+v", generation, after)
+			}
+
+			todo := r.setStatus(root.Key, "todo")
+			resume := r.newestEvent(root.Key, "issue.updated", func(event scratchEvent) bool { return event.Seq == todo.LastSeq })
+			if resume.Seq <= approved.Seq || resume.Actor != (scratchActor{Kind: "user", ID: "smoke"}) || resume.status() != "todo" {
+				t.Fatalf("expected a separate person Todo after approval %d, got %+v", approved.Seq, resume)
+			}
+			r.applied(resume)
+			testwait.Eventually(t, "the person's Todo to open the next generation", func() bool {
+				next := r.record(root.Key)
+				return next.Generation == generation+1 && next.StoppedBy == "" && next.LastDispatchSeq >= resume.Seq
+			})
+			for _, event := range r.issueEvents(root.Key) {
+				if event.Seq > stop.Seq && event.Seq <= resume.Seq && daemonsTodo(event) {
+					t.Fatalf("unexpected daemon Todo between the park and the person's move: %+v", event)
+				}
+			}
+		})
+	}
+}

@@ -813,16 +813,10 @@ func TestAStoppedRootNeedsAnAuthorizedTodoEvenAfterSpecApproval(t *testing.T) {
 	approval := record.EventMark{Seq: before.LastDispatchSeq + 1, At: fixedNow}
 	applyFact(t, rig.pool, rig.admission, "approved", intake.DispatchArtifact{Key: ownerRoot, ArtifactID: "artifact-root", Kind: intake.DispatchArtifactApproved,
 		Version: 3, Mark: approval, Actor: alice, Issue: view})
-	wantWrite := record.PersonHandoverStatusWrite("todo", "backlog")
-	wantWrite.ApprovalSeq = approval.Seq
-	var handover bool
 	for _, row := range effects(t, rig.pool) {
-		if write, ok := row.payload.(record.StatusWrite); ok && row.issue == ownerRoot {
-			handover = handover || reflect.DeepEqual(write, wantWrite)
+		if write, ok := row.payload.(record.StatusWrite); ok && row.issue == ownerRoot && write.Kind == record.PersonHandoverStatusRow {
+			t.Fatalf("approval of %s's primary spec queued a handover despite the stop: %+v", ownerRoot, write)
 		}
-	}
-	if !handover {
-		t.Fatalf("approval of %s's primary spec queued no todo naming its event sequence %d", ownerRoot, approval.Seq)
 	}
 	rig.applyEvent("unowned-todo", intake.DispatchIssue{Key: ownerRoot, ResolvedRepo: before.Repo, Seq: before.LastDispatchSeq + 2, Type: "issue.updated",
 		Status: "todo", Title: before.Title, Rank: before.Rank, HandedOver: true, DaemonActor: true, StatusChanged: true})

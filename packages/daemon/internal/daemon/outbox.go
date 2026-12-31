@@ -1478,6 +1478,12 @@ func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispat
 
 func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
 	person := ""
+	if payload.Kind == record.PersonHandoverStatusRow {
+		stopped, err := r.handoverStopped(ctx, row, read)
+		if err != nil || stopped {
+			return false, err
+		}
+	}
 	if payload.Kind == record.PersonHandoverStatusRow && payload.ApprovalSeq > 0 {
 		var err error
 		person, err = r.handoverApprover(ctx, row, payload.ApprovalSeq, read)
@@ -1512,6 +1518,29 @@ func (r *outbox) patchStatus(ctx context.Context, row record.OutboxRow, payload 
 	return true, nil
 }
 
+func (r *outbox) handoverStopped(ctx context.Context, row record.OutboxRow, read dispatch.Issue) (bool, error) {
+	recorded, err := r.recordedIssue(ctx, row.Issue)
+	if err != nil {
+		return false, fmt.Errorf("read the retained stop of %s before its handover: %w", row.Issue, err)
+	}
+	if recorded != nil && recorded.StoppedBy != "" {
+		r.log.Info("outbox: a person's handover is not written; the root is stopped", "row", row.ID, "issue", row.Issue, "stopped_by", recorded.StoppedBy)
+		return true, nil
+	}
+	events, err := r.dispatch.EventsAfter(ctx, row.Issue, 0)
+	if err != nil {
+		return false, fmt.Errorf("read the Dispatch history of %s before its handover: %w", row.Issue, err)
+	}
+	seq, err := intake.HandoverStopSequence(events, read.LastSeq)
+	if err != nil {
+		return false, fmt.Errorf("read the Dispatch stop of %s before its handover: %w", row.Issue, err)
+	}
+	if seq > 0 {
+		r.log.Info("outbox: a person's handover is not written; Dispatch shows the root stopped", "row", row.ID, "issue", row.Issue, "stop_seq", seq)
+	}
+	return seq > 0, nil
+}
+
 func (r *outbox) handoverApprover(ctx context.Context, row record.OutboxRow, seq int64, read dispatch.Issue) (string, error) {
 	if seq > read.LastSeq {
 		return "", fmt.Errorf("read %s at sequence %d before applying its approval at %d", row.Issue, read.LastSeq, seq)
@@ -1533,6 +1562,10 @@ func (r *outbox) handoverApprover(ctx context.Context, row record.OutboxRow, seq
 	}
 	change, err := intake.NewestStatusChange(events[1:], read.LastSeq)
 	if err != nil || change != nil {
+		return "", err
+	}
+	stopped, err := intake.StopNoticeBetween(events[1:], seq, read.LastSeq)
+	if err != nil || stopped {
 		return "", err
 	}
 	return approval.Actor.ID, nil
