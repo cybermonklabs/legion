@@ -20,14 +20,14 @@ var authorizedStopDoors = map[string]int{
 	"dispatchIssue: labelRemoved":                         1, // reached once per issue fact
 	"dispatchIssue: verificationPark":                     1, // reached once per issue fact
 	"dispatchIssue: managingParentPark":                   1, // reached once per issue fact; checks Dispatch's managing_parent role itself
-	"dispatchIssue: leaveHolding(fact.Status)":            1, // holds only where the status writer has the stop's authority
+	"dispatchIssue: leaveHolding(fact.Status)":            1, // holds where a person, the controller or a session made the park Dispatch accepted (R36)
 	"labelRemoved: leaveHolding(labelRemovedLeave, true)": 1, // a person or the controller removed the label; checked first
 	"leaveHolding: stopLeaving(status)":                   1, // the holding leave of an authorized writer
 	"stopLeaving: ApplyStop":                              1, // apply the stop before leaving its issue
 	"verificationPark: ApplyStop":                         1, // the controller's park keeps the issue's phase
 	"managingParentPark: ApplyStop":                       1, // R35's park holds what is beneath the child (R36), sparing the child
 	"ApplyStop: applyStop":                                1, // the public door's own body; ApplyStop's callers are its doors above
-	"applyStop: MarkStopped":                              1, // the one workflow write of a stop source
+	"applyStop: MarkStoppedBy":                            1, // the one workflow write of a stop source
 
 	"stopReached: stopLeaving(receivedLeave(fact.Cause))": 1, // a stop another project supplied, fenced per source sequence
 	"stopReached: ApplyStop":                              1, // an issue at done here that Dispatch shows open is marked, not left again
@@ -198,7 +198,7 @@ func stopDoorOf(node ast.Node) string {
 		onEngine = true
 	}
 	switch sel.Sel.Name {
-	case "MarkStopped":
+	case "MarkStopped", "MarkStoppedBy":
 		return sel.Sel.Name
 	case "dispatchIssue", "stopReached", "labelRemoved", "verificationPark", "managingParentPark", "ApplyStop", "applyStop":
 		if onEngine {
