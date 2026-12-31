@@ -894,3 +894,185 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_quote_person",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'starts one more turn where each turn fails'"],
+    env = {"LEGION_CONTROL": "quote-person", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_leave_prompt",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'whose turn failed and'"],
+    env = {"LEGION_CONTROL": "leave-prompt", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_unsent_answer",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'whose last step sent no request is quoted'"],
+    env = {"LEGION_CONTROL": "unsent-answer", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_unknown_gone",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'is written once where the lookup after an Escape fails'"],
+    env = {"LEGION_CONTROL": "unknown-gone", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_unknown_read",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'is not read by the answer before'"],
+    env = {"LEGION_CONTROL": "unknown-read", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_answered_once",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'is not quoted where the first lookup'"],
+    env = {"LEGION_CONTROL": "answered-once", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_ask_once_more",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'whose lookup fails as the next request begins'"],
+    env = {"LEGION_CONTROL": "ask-once-more", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_pass_over",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'whose lookup fails as the next request begins'"],
+    env = {"LEGION_CONTROL": "pass-over", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_write_gone",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'whose lookup fails as the next request begins'"],
+    env = {"LEGION_CONTROL": "write-gone", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_ask_in_front",
+    size = "small",
+    srcs = ["tests/mod-record-attribution.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'is not written once a Stop has ended it'"],
+    env = {"LEGION_CONTROL": "ask-in-front", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_ask_again",
+    size = "small",
+    srcs = ["tests/mod-record-attribution.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'and the card is asked about again'"],
+    env = {"LEGION_CONTROL": "ask-again", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_quote_person_0",
+    size = "small",
+    srcs = ["tests/mod-writer-orders.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'after a turn that a person'"],
+    env = {"LEGION_CONTROL": "quote-person", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_leave_prompt_1",
+    size = "small",
+    srcs = ["tests/mod-writer-orders.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'after a turn that a direct message started'"],
+    env = {"LEGION_CONTROL": "leave-prompt", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_unknown_gone_2",
+    size = "small",
+    srcs = ["tests/mod-writer-orders.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'two cards after the person'"],
+    env = {"LEGION_CONTROL": "unknown-gone", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)

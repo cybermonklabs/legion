@@ -431,7 +431,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       const [uuid, row] = entry
       if (!leaves(uuid, row)) continue
       delete row.turnId
-      if (!row.isHeld && row.isPointed !== true && !isInDoubt(row)) unread.push(entry)
+      if (!row.isHeld && row.isPointed !== true && (process.env["LEGION_CONTROL"] === "pass-over" || !isInDoubt(row))) unread.push(entry)
     }
     if (unread.length > 0) pointAt(unread)
   }
@@ -497,7 +497,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         { stamp: { wrote: "pointer" } },
       )
       if (drop !== undefined || isForeign) return
-      for (const [, row] of rows) row.isPointed = true
+      for (const [, row] of rows) if (!(process.env["LEGION_CONTROL"] === "quote-person") || row.message.kind === "card") row.isPointed = true
     }
     const pending = run().catch(() => undefined)
     pointing = pending
@@ -558,13 +558,13 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     const run = attributing.then(async (): Promise<Answer | MessageResult> => {
       for (;;) {
         const ahead = appending
-        await ahead
+        if (!(process.env["LEGION_CONTROL"] === "ask-in-front")) await ahead
         const { token } = name
         if (isWithdrawn() || token === undefined) return WITHDRAWN
         const note = { token, door: "note" } as const
         const { saved, ended } = await options.attribute({ ...note, phase: "before-write" })
         if (!saved) return ended === true ? ENDED : UNSAVED
-        if (ahead !== appending) continue
+        if (!(process.env["LEGION_CONTROL"] === "ask-again" || process.env["LEGION_CONTROL"] === "ask-in-front") && ahead !== appending) continue
         return await write((uuid) => options.attribute({ ...note, phase: "after-write", uuid }))
       }
     })
@@ -1083,8 +1083,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (!row.isHeld) {
         const stands = await engine?.rowStands(uuid)
         if (watched.get(uuid) !== row) continue
-        if (stands ?? (isNoted || responded || (row.isStored && isDue(row)))) {
-          const wasThere = isNoted ? stands === true : row.isStored
+        if (stands ?? ((!(process.env["LEGION_CONTROL"] === "unknown-gone") && isNoted) || responded || (row.isStored && isDue(row)))) {
+          const wasThere = isNoted ? process.env["LEGION_CONTROL"] === "unknown-read" || stands === true : row.isStored
           const isRead = isAnswered && row.isCarried === true && wasThere
           row.isStored = true
           if (row.name?.isRecorded !== true && isRead) {
@@ -1106,8 +1106,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       if (prompt.turnId !== turnId) continue
       delete prompt.turnId
       const isUnsent =
-        prompt.isCarried !== true && (reason === "error" || prompt.isRequested === true)
-      if (reason !== "aborted" && !isUnsent) continue
+        prompt.isCarried !== true && (reason === "error" || (!(process.env["LEGION_CONTROL"] === "unsent-answer") && prompt.isRequested === true))
+      if (reason !== "aborted" && (process.env["LEGION_CONTROL"] === "leave-prompt" || !isUnsent)) continue
       storedPrompts.delete(uuid)
       watch(uuid, {
         ...rowOf(prompt.message, prompt.content, prompt.name, prompt.arrival),
@@ -1130,16 +1130,16 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     for (const [uuid, row] of [...watched]) {
       if (row.turnId !== turnId || !hasAnswer(row)) continue
       const stands = isNoted
-        ? ((await engine?.rowStands(uuid)) ?? (await engine?.rowStands(uuid)))
+        ? ((await engine?.rowStands(uuid)) ?? (process.env["LEGION_CONTROL"] === "answered-once" ? undefined : await engine?.rowStands(uuid)))
         : row.isStored
       if (stands === true) readRows([row])
     }
   }
 
   const askOnceMore = async (engine: WriterHost | undefined): Promise<void> => {
-    if (![...watched.values()].some(isInDoubt)) return
+    if (process.env["LEGION_CONTROL"] === "ask-once-more" || ![...watched.values()].some(isInDoubt)) return
     readRows((await standingLeft(engine)).filter(isInDoubt))
-    if (engine !== undefined) await writeHeld(engine)
+    if (!(process.env["LEGION_CONTROL"] === "write-gone") && engine !== undefined) await writeHeld(engine)
   }
 
   const turnEnded = async (

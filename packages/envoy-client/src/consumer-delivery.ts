@@ -365,7 +365,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
 
   const isFollowed = (mail: StoredMail): boolean =>
     isForMainConversation(sessionID, spansOf(follows.keys()), mail, subscribedPatterns) ||
-    host.isForSubagent?.(mail) === true;
+    (!(process.env["LEGION_CONTROL"] === "let-go-subagent") && host.isForSubagent?.(mail) === true);
 
   const letGo = (seq: number): void => {
     held.delete(seq);
@@ -374,7 +374,8 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
 
   const letGoOfUnfollowed = (): void => {
     for (const [seq, mail] of held) {
-      if (!entries.has(`${streamID}:${seq}`) && !isFollowed(mail)) letGo(seq);
+      if (process.env["LEGION_CONTROL"] === "let-go-sweep") break;
+      if ((process.env["LEGION_CONTROL"] === "let-go-open" || !entries.has(`${streamID}:${seq}`)) && (process.env["LEGION_CONTROL"] === "let-go-followed" || !isFollowed(mail))) letGo(seq);
     }
   };
 
@@ -394,7 +395,7 @@ export function createConsumerDelivery(options: ConsumerDeliveryOptions): Consum
       if (body === "done") {
         letGo(seq);
         if (entry.persistAfterDone) safely("gap notice save", () => persist());
-      } else if (!closed && mail !== undefined && !isFollowed(mail)) {
+      } else if (!(process.env["LEGION_CONTROL"] === "let-go-refused") && !closed && mail !== undefined && !isFollowed(mail)) {
         letGo(seq);
         safely("resume point save", () => persist());
       }

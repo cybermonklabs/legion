@@ -683,3 +683,17 @@ exports_files(
 all_files()
 
 workspace_sources(name = "tree")
+
+envoy_bun_test(
+    name = "control_let_go_subagent",
+    size = "small",
+    srcs = ["src/__tests__/consumer-delivery-follows.test.ts"],
+    data = _TEST_DATA,
+    api = True,
+    bun_args = ["--timeout", "45000", "./src/__tests__/consumer-delivery-follows.test.ts", "-t", "'still holds the saved point where another follow'"],
+    candidates = _TEST_SUPPORT,
+    env = {"LEGION_CONTROL": "let-go-subagent"},
+    reads = _RUNTIME_READS,
+    script = None,
+    tmpdir_left_empty = True,
+)

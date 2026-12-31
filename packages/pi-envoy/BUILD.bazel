@@ -505,3 +505,55 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_let_go_sweep",
+    size = "small",
+    srcs = ["extensions/consumer-delivery.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'once the session leaves'"],
+    env = {"LEGION_CONTROL": "let-go-sweep"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_let_go_refused",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'no longer holds the saved point back'"],
+    env = {"LEGION_CONTROL": "let-go-refused"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_let_go_followed_3",
+    size = "small",
+    srcs = ["extensions/consumer-delivery.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'once the session leaves'"],
+    env = {"LEGION_CONTROL": "let-go-followed"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)
+
+bun_test(
+    name = "control_let_go_open_4",
+    size = "small",
+    srcs = ["src/host-records-follows.test.ts"],
+    data = _TEST_DATA,
+    bun_args = _TIMEOUT + ["-t", "'no longer holds the saved point back'"],
+    env = {"LEGION_CONTROL": "let-go-open"},
+    overlay = API_GENERATED,
+    script = None,
+    tags = ["cpu:4", "x86_64"],
+    tools = ["omp"],
+)

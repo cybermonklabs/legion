@@ -1000,3 +1000,25 @@ exports_files(
         "//packages/envoy:__pkg__",
     ],
 )
+
+bun_test(
+    name = "control_old_patch",
+    size = "small",
+    srcs = ["e2e/host-records-controls.test.ts"],
+    bun_args = ["scripts/e2e/host-records-controls.test.ts"],
+    data = glob(["e2e/controls/*/*.patch"]) + ["//packages/pi-envoy:callout_clients"],
+    directory = "",
+    env = {"LEGION_CONTROL": "old-patch"},
+    script = None,
+)
+
+bun_test(
+    name = "control_mid_line",
+    size = "small",
+    srcs = ["e2e/host-records-controls.test.ts"],
+    bun_args = ["scripts/e2e/host-records-controls.test.ts"],
+    data = glob(["e2e/controls/*/*.patch"]) + ["//packages/pi-envoy:callout_clients"],
+    directory = "",
+    env = {"LEGION_CONTROL": "mid-line"},
+    script = None,
+)

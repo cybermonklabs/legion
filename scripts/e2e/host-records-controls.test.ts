@@ -5,7 +5,10 @@ import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 
 const root = join(import.meta.dir, "../..");
-const controls = join(import.meta.dir, "controls/host-records");
+const controls = join(
+  import.meta.dir,
+  process.env["LEGION_CONTROL"] === "old-patch" ? "controls/host-records-old" : "controls/host-records"
+);
 const patches = readdirSync(controls).filter((name) => name.endsWith(".patch"));
 
 interface Change {
@@ -40,7 +43,7 @@ function changesOf(patch: string): Change[] {
 function placesOf(lines: string, text: string): number[] {
   const places: number[] = [];
   for (let at = text.indexOf(lines); at !== -1; at = text.indexOf(lines, at + 1)) {
-    if (at === 0 || text[at - 1] === "\n") places.push(at);
+    if (process.env["LEGION_CONTROL"] === "mid-line" || at === 0 || text[at - 1] === "\n") places.push(at);
   }
   return places;
 }
