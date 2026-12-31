@@ -222,10 +222,12 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 				}
 				verified = append(verified, m)
 			}
+			runsAlone := selected.RunsAlone
 			selected, err = ReadStagingSelection(ctx, b.Stagings, repo, verified, group)
 			if err != nil {
 				return false, err
 			}
+			selected.RunsAlone = selected.RunsAlone || runsAlone
 			drops = append(drops, selected.Drops...)
 			if len(selected.Members) == 0 {
 				if !readFailed {
