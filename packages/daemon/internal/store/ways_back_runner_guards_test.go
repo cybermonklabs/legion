@@ -729,6 +729,71 @@ func TestTheRunnerTakesBackWhatItsStatementsDidToASequenceWhereItRefuses(t *test
 	}
 }
 
+// TestTheRunnerHoldsTheSequencesOfARunWhereOnlyAProcedureRuns runs a procedure and no way back: the
+// run writes, so it holds every sequence of the database as a run with a way back does.
+func TestTheRunnerHoldsTheSequencesOfARunWhereOnlyAProcedureRuns(t *testing.T) {
+	t.Parallel()
+	const file = "attestation_record_way_back.sql"
+	for _, tc := range []struct {
+		name      string
+		procedure string
+		// busy, where it is set, has another session draw from runner_probe in an open transaction.
+		busy bool
+		code int
+		says string
+	}{
+		{name: "a procedure that draws from sequences and then raises", code: waysback.ExitRefused, says: "LGW95",
+			procedure: "select nextval('runner_probe');\ninsert into runner_serial (note) values ('<PROJECT>');\n" +
+				"do $$ begin raise exception using errcode = 'LGW95', message = 'the procedure refuses'; end $$;\n"},
+		{name: "control: a procedure that draws from sequences and commits", code: waysback.ExitDone,
+			procedure: "select nextval('runner_probe');\ninsert into runner_serial (note) values ('<PROJECT>');\n"},
+		{name: "a sequence another session draws from", busy: true, code: waysback.ExitRefused, says: "another session holds sequence runner_probe",
+			procedure: "insert into runner_serial (note) values ('<PROJECT>');\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := migratedStore(t)
+			execAll(t, st, `create sequence runner_probe`, `select setval('runner_probe', 8)`,
+				`create table runner_serial (id bigserial primary key, note text)`, `insert into runner_serial (note) values ('before the run')`)
+			if tc.busy {
+				drawer, err := sideSession(t, st, "a session that draws from runner_probe").Begin(ctx)
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = drawer.Rollback(context.Background()) })
+				if _, err := drawer.Exec(ctx, `select nextval('runner_probe')`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			files := SQLFiles()
+			files[file] = tc.procedure
+			sequences, before := sequenceStates(t, st), databaseState(t, st)
+			result, out := runTheRunner(t, st, waysback.Options{SQLFiles: files, Projects: []string{"LEGION"},
+				Manifest: runnerManifest(runnerVersions(t, everyVersion), file)})
+			if len(result.Selected) > 0 || len(result.Procedures) != 1 {
+				t.Fatalf("UNKNOWN: the run selected %d migrations and %d procedures, want none and %s alone: the test's premise does not hold", len(result.Selected), len(result.Procedures), file)
+			}
+			if result.Code != tc.code || !strings.Contains(out, tc.says) {
+				t.Fatalf("the runner exited %d, want %d and %q", result.Code, tc.code, tc.says)
+			}
+			if tc.code == waysback.ExitDone {
+				got := slices.DeleteFunc(sequenceStates(t, st), func(s string) bool { return !strings.HasPrefix(s, "runner_") })
+				if want := []string{"runner_probe 9 true", "runner_serial_id_seq 2 true"}; !slices.Equal(got, want) {
+					t.Fatalf("after a committed run the sequences stand at %q, want %q: the procedure's statements ran on them", got, want)
+				}
+				return
+			}
+			if got := sequenceStates(t, st); !slices.Equal(got, sequences) {
+				t.Errorf("a refused run left the sequences at %q, want %q as before it", got, sequences)
+			}
+			if extra, missing := shapeDiff(databaseState(t, st), before); len(extra)+len(missing) > 0 {
+				t.Fatalf("a refused run changed the store: extra %q; missing %q", extra, missing)
+			}
+		})
+	}
+}
+
 // TestTheRunnerRefusesASequenceItCannotHold refuses, by name, a sequence whose changes the run cannot
 // make changes of its transaction: one another session holds, and one of a role that the run's role
 // is no member of, whatever the grants of the run's role on it.
