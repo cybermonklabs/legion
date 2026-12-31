@@ -227,7 +227,14 @@ func TestAFullLogPipeHoldsNoRequestAndHidesNoAbandonedAccessLine(t *testing.T) {
 	p.Terminate(t)
 	abandoned := accesslog.LinesMetric + `{outcome="` + accesslog.LineAbandoned + `"}`
 	counted := testwait.Until(t, "/metrics to count the access lines the stop abandoned", func() (float64, bool) {
-		count := metricSample(t, scrapeMetrics(t, p), abandoned)
+		body, err := p.tryCall(http.MethodGet, "/metrics", "", http.StatusOK)
+		if errors.Is(err, io.EOF) || errors.Is(err, unix.ECONNRESET) {
+			return 0, false
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		count := metricSample(t, string(body), abandoned)
 		return count, count > 0
 	})
 	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.url("/api/v1/issues/"+issue), nil)
