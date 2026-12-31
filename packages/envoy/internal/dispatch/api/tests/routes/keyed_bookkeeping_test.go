@@ -242,7 +242,7 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 				answer.Header().Set("Content-Type", "text/plain")
 				answer.WriteHeader(http.StatusCreated)
 				_, _ = answer.Write([]byte("kept answer"))
-				api.ServerSettleRequestKeyForTest(served, request.Context(), request, seeded, answer, true, false)
+				api.ServerSettleRequestKeyForTest(served, request.Context(), request, seeded, answer, true, false, false)
 				return keyedBookkeepingEnd{}
 			},
 			freed: func(t *testing.T, database *store.Store, _ keyedBookkeepingEnd, _ *httptest.ResponseRecorder) {
