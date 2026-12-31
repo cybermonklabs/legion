@@ -221,6 +221,54 @@ test("a populated root shows each recorded number in the singular where it is 1"
   for (const figure of Object.values(figures)) expect(figure).not.toMatch(/Unknown|count unknown/);
 });
 
+/** The populated page with its unknown-state count and its shown open issues replaced. */
+function withOpenWork(unknown: number, statuses: readonly boolean[]): Page {
+  const { overview } = pages.populated;
+  const { work } = overview;
+  const template = work.issues.rows.find(({ status }) => status !== null) ?? expect.unreachable();
+  const rows = statuses.map((known, n) => ({
+    ...template,
+    key: `DEMO-${100 + n}`,
+    group: "in_progress" as const,
+    status: known ? template.status : null,
+  }));
+  const counts = work.counts ?? expect.unreachable();
+  return {
+    ...pages.populated,
+    overview: {
+      ...overview,
+      work: { ...work, counts: { ...counts, unknown }, issues: { ...work.issues, rows } },
+    },
+  };
+}
+
+for (const [unknown, statuses, unknownNote, statusNote] of [
+  [0, [true, true], null, null],
+  [
+    2,
+    [false, true],
+    "State unknown for 2 issues.",
+    "No status is recorded for 1 of the 2 issues shown.",
+  ],
+  [
+    1000,
+    [false, false, true],
+    "State unknown for 1,000 issues.",
+    "No status is recorded for 2 of the 3 issues shown.",
+  ],
+] as const) {
+  test(`the Open work notes use the plural for ${unknown} unknown states and ${statuses.length} issues shown`, () => {
+    const openWork = card(show(withOpenWork(unknown, statuses)), "Open work");
+    const unknownText = openWork.querySelector("[data-unknown-states]")?.textContent ?? null;
+    if (unknownNote === null) expect(unknownText).toBeNull();
+    else
+      expect(unknownText).toStartWith(
+        `${unknownNote} The list leaves out those with no Dispatch record by `
+      );
+    expect(openWork.querySelector("[data-no-status]")?.textContent ?? null).toBe(statusNote);
+  });
+}
+
 test("an unknown merge count ends its line, so the issues done follow with no stray comma", () => {
   const done = kpi(show(pages.mergeUnknown), "Done since the checkpoint");
   const merged = done.querySelector('[data-figure="merged"]');
