@@ -199,3 +199,64 @@ func TestACommentAndAnAskAreFoundAmongThoseOfTheirIssue(t *testing.T) {
 		t.Fatalf("plan = %s, want a question that names the two asks", got)
 	}
 }
+
+func TestAnAgentSessionTheWordsNameIsFoundAmongTheSessionsThoughItsPathHasNoListOfItsOwn(t *testing.T) {
+	t.Parallel()
+	const follow = "PUT /api/v2/asks/{id}/followers/{session_id}"
+	catalogue, err := goingapi.New([]goingapi.Operation{
+		{Name: follow, Method: "PUT", Pattern: "/api/v2/asks/{id}/followers/{session_id}", Group: "asks", Description: "Follow an ask.",
+			Row: "Make an agent session follow", Words: map[string]string{"session_id": "agent session"}},
+		{Name: issueAsksList, Method: "GET", Pattern: "/api/v2/issues/{key}/asks", Group: "issues", Description: "List an issue's asks.",
+			Of: "/api/v2/asks/{id}", Noun: "ask", Label: "question"},
+		{Name: "GET /api/v2/agents", Method: "GET", Pattern: "/api/v2/agents", Group: "agents", Description: "List agent sessions.",
+			Of: "/api/v2/agents/{session_id}", Noun: "agent session", Label: "title"},
+	}, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	following := func(choices map[string]string) heard {
+		return hearing(scripted{
+			issues:  map[string]Issue{"DEMO-1": {Key: "DEMO-1", Project: "DEMO", Title: "Login"}},
+			yes:     map[string]bool{"instructs": true},
+			choices: choices,
+			reads: map[string]string{
+				"/api/v2/issues/DEMO-1/asks": `{"items":[{"id":"q-1","question":"Ship on Tuesday?","state":"open"},{"id":"q-2","question":"Which login provider?","state":"open"}]}`,
+				"/api/v2/agents":             `{"items":[{"session_id":"s-7","title":"Login worker"},{"session_id":"s-8","title":"Docs writer"}]}`,
+			},
+			notes: &[]string{},
+		}, "")
+	}
+	for words, want := range map[string]string{
+		"make the login worker follow the ask about the login provider on DEMO-1":           "PUT asks/q-2/followers/s-7",
+		"make the agent that writes docs follow the ask about the login provider on DEMO-1": "PUT asks/q-2/followers/s-8",
+	} {
+		source := following(map[string]string{"group": "asks", "route": follow, "path:id": "q-2", "path:session_id": "s-8"})
+		outcome, err := PlanChosen(t.Context(), source, Request{Words: words, Project: "DEMO"}, catalogue)
+		if err != nil || outcome.Proposal == nil {
+			t.Fatalf("%q: plan = %+v (%v), want the follow", words, outcome, err)
+		}
+		if got := shownCall(t, outcome.Proposal.Changes[0]); got != want {
+			t.Errorf("%q: plan = %s, want %s", words, got, want)
+		}
+		if !slices.Contains(*source.notes, "Read /api/v2/agents") {
+			t.Errorf("%q: notes = %q; want the read of the agent sessions, the list its declared word names", words, *source.notes)
+		}
+		if strings.Contains(outcome.Proposal.Summary, "s-7") || strings.Contains(outcome.Proposal.Summary, "s-8") {
+			t.Errorf("%q: summary = %q; want the session's title, not its id", words, outcome.Proposal.Summary)
+		}
+		judged := false
+		for _, questions := range *source.asked {
+			if question, held := questions["path:session_id"]; held && same(offered(t, question), "s-7", "s-8", none) {
+				judged = true
+			}
+		}
+		if named := strings.Contains(words, "login worker"); judged == named {
+			t.Errorf("%q: a typed judgment chose among the agent sessions %t; want it only where the words do not name one by its title", words, judged)
+		}
+	}
+	unsure := following(map[string]string{"group": "asks", "route": follow, "path:id": "q-2"})
+	outcome, err := PlanChosen(t.Context(), unsure, Request{Words: "make an agent follow the ask about the login provider on DEMO-1", Project: "DEMO"}, catalogue)
+	if want := "Which agent session: “Login worker” or “Docs writer”?"; err != nil || outcome.Question != want {
+		t.Errorf("plan = %+v (%v), want the question %q", outcome, err, want)
+	}
+}

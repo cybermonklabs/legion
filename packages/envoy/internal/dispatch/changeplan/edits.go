@@ -48,9 +48,11 @@ func documentPattern(pattern string) string {
 	return pattern[:strings.LastIndex(pattern, "/")]
 }
 
-func (f *filler) unbatched(fields []field) []field {
+func (f *filler) fillable(fields []field) []field {
 	batch := batchMembers[f.operation.Edits]
-	return slices.DeleteFunc(fields, func(field field) bool { return !field.query && slices.Contains(batch, field.name) })
+	return slices.DeleteFunc(fields, func(field field) bool {
+		return codeSet(field) && f.operation.Writes() || !field.query && slices.Contains(batch, field.name)
+	})
 }
 
 func (f *filler) edit() error {

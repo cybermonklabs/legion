@@ -112,7 +112,7 @@ func fillOperation(ctx context.Context, source Source, catalogue goingapi.Catalo
 func (f *filler) fill() error {
 	f.byOps()
 	maps.Copy(f.body, f.operation.Picks)
-	fields := f.unbatched(f.fields())
+	fields := f.fillable(f.fields())
 	slots := f.pathSlots()
 	for _, field := range fields {
 		if field.kind == fillRecord {
@@ -378,7 +378,7 @@ func (f *filler) pathSlots() []slot {
 			continue
 		}
 		name = strings.TrimSuffix(name, "}")
-		noun := cmp.Or(f.catalogue.Noun(f.operation.Pattern, name), pageNouns[segments[at-1]])
+		noun := cmp.Or(f.catalogue.Noun(f.operation.Pattern, name), f.operation.Words[name], pageNouns[segments[at-1]])
 		if noun == "" {
 			noun = f.followed(segments[at])
 		}

@@ -50,6 +50,7 @@ go_test(
         "operations_test.go",
         "planner_test.go",
         "reads_test.go",
+        "records_walk_test.go",
         "references_test.go",
         "requests_test.go",
         "session_test.go",
@@ -63,6 +64,7 @@ go_test(
         "//packages/envoy/agentloop/protocols",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/going/question",
+        "//packages/envoy/internal/dispatch/api",
         "//packages/envoy/internal/dispatch/goingapi",
     ],
 )
