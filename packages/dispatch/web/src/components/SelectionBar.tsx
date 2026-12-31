@@ -690,7 +690,7 @@ export function SelectionBar({ returnFocus, ...bar }: SelectionBarProps): ReactN
 
 const BAR_LINE: Record<ControlSize, string> = {
   comfortable: "flex-nowrap overflow-x-auto",
-  compact: "flex-wrap [&>*]:max-w-full xl:any-pointer-coarse:gap-y-4",
+  compact: "flex-wrap [&>*]:max-w-full",
   toolbar: "flex-nowrap overflow-x-auto",
 };
 
