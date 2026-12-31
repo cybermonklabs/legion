@@ -578,11 +578,6 @@ func (s *Source) newest(ctx context.Context, c *client) (*fold, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, l := range c.state {
-		if l.number >= f.from {
-			f.setState(l)
-		}
-	}
 	if c.turn != f.turnID {
 		f.turn(f.last, c.turn)
 	}

@@ -43,7 +43,11 @@ func longTurn(t *testing.T) *launcher {
 	l := startLauncher(t)
 	l.partBytes = 1000
 	l.say(programSession, turnStarted("t1"), person("d1", "Before."), turnEnded("t1", "end_turn"),
-		turnStarted("t2"), said("m1", "I run it."), asked("make"))
+		turnStarted("t2"), said("m1", "I run it."), asked("make"),
+		`{"sessionUpdate":"plan","entries":[{"content":"Make it","priority":"high","status":"in_progress"}]}`,
+		`{"sessionUpdate":"subagent_update","sessionId":"counter","title":"Counter","state":{"state":"running"}}`,
+		`{"sessionUpdate":"usage_update","used":50000,"size":200000}`)
+	l.state = slices.Clone(l.lines[6:])
 	for i := range 30 {
 		l.say(programSession, printed("make", fmt.Sprintf("%d %s\n", i, strings.Repeat("x", 300))))
 	}
@@ -186,7 +190,11 @@ func TestTheLauncherDropsLinesWhileALongTurnIsRead(t *testing.T) {
 			}
 		})
 		replay := watch(t, shortSource(t, l)).replay()
-		text := newScreen(t).apply(replay.Frames).text()
+		page := newScreen(t).apply(replay.Frames)
+		text := page.text()
+		if state, _ := json.Marshal(page.state); !strings.Contains(string(state), "Make it") || !strings.Contains(string(state), "Counter") || !strings.Contains(string(state), "50000") {
+			t.Errorf("with lines dropped at read %d the page lost what the answer to the join says: %s", at, state)
+		}
 		if !strings.Contains(text, "Done.") {
 			t.Errorf("with lines dropped at read %d the page shows\n%.400s", at, text)
 		}
@@ -420,6 +428,9 @@ func TestAViewKeepsNoMoreThanItsPagesNeed(t *testing.T) {
 				add(printed(call, strings.Repeat(row.letter, row.letters)))
 				add(fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed"}`, call))
 				count()
+			}
+			for i := range row.calls {
+				add(printed(fmt.Sprint("c", i), strings.Repeat(row.letter, row.letters)))
 			}
 			withRow, text, forgotten := 0, 0, 0
 			for _, c := range f.calls {
