@@ -3,6 +3,9 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # keep
 WINDOW_UNREAD = ["TestWindowReconcileRecordsAndLogsEachUnreadCause"]
 
+# keep
+UNIQUE_STRINGS = ["TestUniqueStringsAnswersAsTheScanDid"]
+
 # Tests of a wall-clock bound that other tests' load could break, so they run in no shard.
 # keep
 WALL_CLOCK = [
@@ -154,6 +157,7 @@ go_library(
         "//packages/envoy/internal/dispatch/specreport",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/kvwatch",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/nettimeout",
@@ -282,6 +286,7 @@ go_test(
         "intake_head_write_test.go",
         "intake_headers_test.go",
         "intake_hold_test.go",
+        "intake_keyed_hooks_test.go",
         "intake_keyed_test.go",
         "intake_lapse_timer_test.go",
         "intake_lost_durable_test.go",
@@ -385,6 +390,7 @@ go_test(
         "window_events_test.go",
         "window_facts_test.go",
         "window_file_choose_test.go",
+        "window_file_recovery_publication_test.go",
         "window_github_readiness_coverage_test.go",
         "window_github_readiness_fence_test.go",
         "window_github_readiness_scale_test.go",
@@ -423,9 +429,10 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(WINDOW_UNREAD + WALL_CLOCK),
+        anchored(WINDOW_UNREAD + UNIQUE_STRINGS + WALL_CLOCK),
     ],  # keep
     data = glob(["testdata/**"]) + [
+        "//bazel/tools:duckdb",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-closed-merged.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-opened.json",  # keep
         "//packages/contracts:fixtures/github-envelopes/pull-request-synchronize.json",  # keep
@@ -433,6 +440,7 @@ go_test(
         "//packages/envoy/scripts:fixtures/github/push.json",  # keep
     ],
     embed = [":delivery"],
+    env = {"DUCKDB": "$(rlocationpath //bazel/tools:duckdb)"},  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 32,  # keep
@@ -489,6 +497,7 @@ go_test(
         "//packages/envoy/internal/dispatch/specgraph",
         "//packages/envoy/internal/dispatch/specresults",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/commitfaulttest",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/workflowstore",
@@ -497,6 +506,7 @@ go_test(
         "//packages/envoy/internal/githubtest",
         "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/kvwatch",
+        "//packages/envoy/internal/linequery",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
@@ -555,6 +565,20 @@ go_test_part(
     deadline = 60,
     shared = True,
     tools = ["git"],
+)
+
+# keep
+go_test_part(
+    name = "delivery_unique_strings_test",
+    size = "small",
+    timeout = "short",
+    of = "delivery_test",
+    args = [
+        "-test.run",
+        anchored(UNIQUE_STRINGS),
+    ],
+    deadline = 60,
+    shared = True,
 )
 
 # keep

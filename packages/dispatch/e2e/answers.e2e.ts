@@ -20,10 +20,12 @@ import {
   answerCard,
   answerEntries,
   DONE,
+  headControls,
   inboxList,
   inboxPane,
   inboxRow,
   openAnswered,
+  openCardMore,
   pressChangeAnswer,
   selectRow,
 } from "./inbox-pane";
@@ -352,7 +354,7 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
       );
       await selectRow(page, id);
       await expect(
-        inboxPane(page).getByRole("link", { exact: true, name: "Open page" })
+        inboxPane(page).locator("[data-ask-card-head] [data-ask-more-menu] [data-inbox-owner]")
       ).toHaveAttribute("href", `/issues/${issue.key}/asks/${id}`);
       await expect(row).toContainText(issue.title);
       await expect(row).toContainText(question);
@@ -368,9 +370,13 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     await expect(answerEntries(page, replied.id, "answer")).toHaveCount(0);
     await expect(inboxRow(page, replied.id).locator("[data-done-change]")).toHaveCount(0);
 
-    const open = inboxPane(page).getByRole("link", { exact: true, name: "Open page" });
+    const open = async () =>
+      (await openCardMore(await headControls(page))).getByRole("menuitem", {
+        exact: true,
+        name: "Open page",
+      });
     await selectRow(page, anchored.id);
-    await open.click();
+    await (await open()).click();
     await expect(page).toHaveURL(`/issues/${anchoredIssue.key}/spec?ask=${anchored.id}`);
     await expectSelectedMarginAsk(page, anchored.id);
     for (const [id, issue] of [
@@ -379,7 +385,7 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     ] as const) {
       await navigateInApp(page, DONE);
       await selectRow(page, id);
-      await open.click();
+      await (await open()).click();
       await expect(page).toHaveURL(`/issues/${issue.key}/asks/${id}`);
       await expectFocusedAskTurn(page, id);
     }
@@ -388,10 +394,12 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
     await expect(doneRows(page)).toHaveCount(3);
     const card = await pressChangeAnswer(page, changed.id);
     await expect(card.getByRole("radio", { name: "Ship" })).toBeChecked();
-    await expect(card.getByLabel("Your answer")).toHaveValue("Freeze after the run.");
+    await expect(card.getByLabel("Your answer", { exact: true })).toHaveValue(
+      "Freeze after the run."
+    );
     await expect(card).not.toContainText("Answered by");
     await card.getByRole("radio", { name: "Hold" }).check();
-    await card.getByLabel("Your answer").fill("");
+    await card.getByLabel("Your answer", { exact: true }).fill("");
     await card.getByRole("button", { name: "Save answer" }).click();
 
     await expect(inboxRow(page, changed.id).locator("[data-done-handled]")).toHaveText(

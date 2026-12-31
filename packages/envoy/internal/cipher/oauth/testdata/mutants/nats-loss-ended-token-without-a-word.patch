@@ -3,13 +3,11 @@
 # must fail: TestALimitedMembersOwnSignInGivesNoToken
 --- a/packages/envoy/internal/cipher/oauth/exchange.go
 +++ b/packages/envoy/internal/cipher/oauth/exchange.go
-@@ -565,9 +565,6 @@
- 	if credentialID != "" {
- 		resp.SetExtra(oauthwire.ExtraCredentialID, credentialID)
- 		resp.SetExtra(oauthwire.ExtraCredentialExpiresAt, credential.Expires.UTC().Format(time.RFC3339))
--	}
--	if limited {
+@@ -520,7 +520,6 @@
+ 			p.writeError(ctx, w, request, oauth2.ErrServerError.WithWrap(err).WithDebugError(err))
+ 			return
+ 		}
 -		resp.SetExtra(oauthwire.ExtraProjectsRequired, true)
  	}
- 	if pending := signIn.Request; pending != nil {
- 		answer := map[string]any{"state": pending.State}
+ 	if binding.ID != "" {
+ 		if err := p.trackActorResponse(txCtx, binding, resp); err != nil {
