@@ -291,6 +291,8 @@ pub struct Engine<'a> {
     told_old: BTreeSet<String>,
     /// The units that stay as they ended for this run ([`Engine::later`]), by what was decided of each last.
     later: BTreeMap<String, Later>,
+    /// Those of them of which that is only assumed, each with the reason ([`Engine::ask_what_was_assumed`]).
+    assumed: Vec<(Unit, Why)>,
     /// The most earlier runs that a unit of this run rests on ([`Unit::carry_runs`]).
     most_runs: usize,
     /// What the units changed that run at the same time ([`Ran::own`]).
@@ -793,6 +795,7 @@ impl<'a> Engine<'a> {
             stay: BTreeSet::new(),
             told_old: BTreeSet::new(),
             later: BTreeMap::new(),
+            assumed: Vec::new(),
             most_runs: 0,
             races: Races::default(),
             struck: BTreeSet::new(),
@@ -1012,6 +1015,7 @@ impl<'a> Engine<'a> {
         self.stay.clear();
         self.told_old.clear();
         self.later.clear();
+        self.assumed.clear();
         self.once_more.clear();
         self.lists.begin_run();
         self.struck.clear();
@@ -1032,6 +1036,7 @@ impl<'a> Engine<'a> {
             let units = if count == 1 { "1 unit" } else { &format!("{count} units") };
             crate::aside::tell(&format!("{units} started once more: {lacks}"));
         }
+        self.ask_what_was_assumed();
         let starts = self.later.iter().filter(|(_, later)| later.starts);
         let starts: Vec<StartsLater> = starts
             .map(|(unit, Later { why, news, .. })| StartsLater {
@@ -2020,12 +2025,25 @@ impl<'a> Engine<'a> {
         settled: impl Fn(&str) -> Option<usize>,
         is_asked: bool,
     ) -> Result<BTreeMap<String, Why>> {
+        self.answers_otherwise(units, settled, is_asked, false)
+    }
+
+    /// The same, and with `asks_all` each answer is asked for that says on what it rests, whatever that is, and also whether a unit
+    /// may be kept and what it would ask.
+    fn answers_otherwise(
+        &mut self,
+        units: &[(Unit, usize)],
+        settled: impl Fn(&str) -> Option<usize>,
+        is_asked: bool,
+        asks_all: bool,
+    ) -> Result<BTreeMap<String, Why>> {
         let facts = &self.store.facts;
         let askers = units.iter().map(|(unit, _)| unit.asker.as_deref().map(|asker| self.today.asker(asker)));
         let askers: Vec<Option<AskerNo>> = askers.collect();
         // When the last output of which a question tells got what it holds now.
         let of_output = |question| match facts.questions.get(question) {
             Question::Output(unit, _) => settled(unit).unwrap_or(usize::MAX),
+            _ if asks_all => usize::MAX,
             _ => 0,
         };
         let is_list = |question| matches!(facts.questions.get(question), Question::View(_));
@@ -2059,7 +2077,7 @@ impl<'a> Engine<'a> {
                 let Note { question, answer, .. } = facts.notes.get(*note);
                 let is_asked = match facts.questions.get(*question) {
                     Question::Own(..) => true,
-                    Question::MayKeep(_) | Question::Asks(_) => is_used,
+                    Question::MayKeep(_) | Question::Asks(_) => is_used || asks_all,
                     _ => false,
                 };
                 is_asked
@@ -2125,8 +2143,9 @@ impl<'a> Engine<'a> {
     /// Why this unit may have seen something else than what is there now at some path where one of these others makes
     /// something, by the record that it was kept for or that its run made, or `None` where it saw the same. What an answer of
     /// the plug-in rests on counts too: where that answer is no layer ([`Today::unlayered`]), it counts as another one if it
-    /// rests on such a path at all.
-    pub fn sees_another(&self, unit: &str, others: &BTreeSet<&str>) -> Option<Why> {
+    /// rests on such a path at all. Where such an answer alone says so, it is only assumed that the unit saw something else, since the
+    /// plug-in may give the same one now, and true stands beside the reason.
+    pub fn sees_another(&self, unit: &str, others: &BTreeSet<&str>) -> Option<(Why, bool)> {
         let is_theirs = |at: At| {
             let mut places = at.places();
             let around =
@@ -2148,20 +2167,23 @@ impl<'a> Engine<'a> {
             });
             if let Some(question) = changed.filter(|question| ways.of(question).is_some_and(is_theirs)) {
                 let why = format!("{} changed while it ran, where another unit wrote", name(&question));
-                return Some(Why::Excluded(Excluded::new(NotUsed::Moved { question }, why)));
+                return Some((Why::Excluded(Excluded::new(NotUsed::Moved { question }, why)), false));
             }
             let why = "nobody knows what it saw: something that it asked for changed while it ran";
-            return Some(Why::Excluded(Excluded::new(NotUsed::Incomplete(Gap::View), why)));
+            return Some((Why::Excluded(Excluded::new(NotUsed::Incomplete(Gap::View), why)), false));
         }
         // What it was kept by after its run has only what others had made by then ([`Engine::ran_already`]).
         let of_run = self.ran_in_this(unit).map(|(_, record)| record);
         let record = of_run.or_else(|| self.used(unit)).or_else(|| self.of_last(unit).cloned());
-        let Some(record) = record else { return Some(Why::NoRecord) };
+        let Some(record) = record else { return Some((Why::NoRecord, false)) };
+        let mut assumed = None;
         let (facts, asker) = (&self.store.facts, self.held.get(unit).and_then(|held| held.asker));
         let mut grounds = self.today.layered_grounds(facts, asker);
-        let mut next: Vec<NoteNo> = record.notes.iter().flat_map(|list| list.iter().copied()).collect();
+        let mut own: Vec<NoteNo> = record.notes.iter().flat_map(|list| list.iter().copied()).collect();
+        let mut below: Vec<NoteNo> = Vec::new();
         let mut seen: Set<NoteNo> = Set::default();
-        while let Some(number) = next.pop() {
+        // What the unit itself saw comes first: that is no assumption.
+        while let Some((number, is_own)) = own.pop().map(|one| (one, true)).or_else(|| Some((below.pop()?, false))) {
             if !seen.insert(number) {
                 continue;
             }
@@ -2171,13 +2193,9 @@ impl<'a> Engine<'a> {
                 let now = self.world.answer(question);
                 if is_theirs(at) && now.as_ref() != Some(&note.answer) {
                     let (then, now) = (note.answer.clone(), now.unwrap_or(Answer::Unknown));
-                    return Some(Why::Changed {
-                        question: question.clone(),
-                        then,
-                        now,
-                        then_text: None,
-                        now_text: None,
-                    });
+                    let question = question.clone();
+                    let why = Why::Changed { question, then, now, then_text: None, now_text: None };
+                    return Some((why, !is_own));
                 }
                 continue;
             }
@@ -2185,18 +2203,14 @@ impl<'a> Engine<'a> {
                 // Another unit was decided since, and got another answer.
                 if !layer.found.by_asker && layer.found.answer != note.answer {
                     let (then, now) = (note.answer.clone(), layer.found.answer.clone());
-                    return Some(Why::Changed {
-                        question: question.clone(),
-                        then,
-                        now,
-                        then_text: None,
-                        now_text: None,
-                    });
+                    let question = question.clone();
+                    let why = Why::Changed { question, then, now, then_text: None, now_text: None };
+                    return Some((why, !is_own));
                 }
-                next.extend(&layer.notes);
+                below.extend(&layer.notes);
             }
             // Nobody kept what that answer was, and with which answer of the other.
-            if self.today.unlayered(asker, note.question).next().is_some() {
+            if assumed.is_none() && self.today.unlayered(asker, note.question).next().is_some() {
                 let mut theirs = None;
                 grounds.have(note.question, |one| {
                     theirs = ways.of(facts.questions.get(one)).is_some_and(is_theirs).then_some(one);
@@ -2204,11 +2218,12 @@ impl<'a> Engine<'a> {
                 });
                 if let Some(one) = theirs {
                     let why = format!("an answer that it got rests on {}, where another unit wrote", self.text(one));
-                    return Some(Why::Excluded(Excluded::new(NotUsed::Moved { question: self.question(one) }, why)));
+                    let question = self.question(one);
+                    assumed = Some((Why::Excluded(Excluded::new(NotUsed::Moved { question }, why)), true));
                 }
             }
         }
-        None
+        assumed
     }
 
     /// Whether this unit may be decided once more in this run for what it sees otherwise now ([`Engine::sees_another`]): not
@@ -2279,14 +2294,38 @@ impl<'a> Engine<'a> {
 
     /// Notes that the next run starts this unit, which settles in this run as it is: what it read changed again after it
     /// was decided again for such a change, and it is not decided a third time ([`crate::drive`]).
-    pub fn starts_next_run(&mut self, unit: &str, why: Why) {
+    ///
+    /// Where that is only assumed, as [`Engine::sees_another`] says, a reason that is known stays, and the end of the run asks
+    /// whether it is so.
+    pub fn starts_next_run(&mut self, unit: &Unit, why: Why, is_assumed: bool) {
+        if is_assumed {
+            if self.later.contains_key(&unit.unit) {
+                return;
+            }
+            self.assumed.push((unit.clone(), why.clone()));
+        }
         let news = match &why {
             Why::Changed { question, then, now, .. } if *then != Answer::Unknown && *now != Answer::Unknown => {
                 News::After { question: question.clone() }
             }
             _ => News::Why,
         };
-        self.later.insert(unit.to_owned(), Later { why, starts: true, news });
+        self.later.insert(unit.unit.clone(), Later { why, starts: true, news });
+    }
+
+    /// Asks the plug-in about each unit of which this run only assumes that the next one starts it. Where it gives the answers that the
+    /// unit got, the next run keeps the unit, and this one says nothing of it. Where it can't be asked, the word stays.
+    fn ask_what_was_assumed(&mut self) {
+        let mut assumed = std::mem::take(&mut self.assumed);
+        assumed.retain(|(unit, why)| self.later.get(&unit.unit).is_some_and(|later| later.why == *why));
+        if assumed.is_empty() || self.plugin.is_none() {
+            return;
+        }
+        let units: Vec<(Unit, usize)> = assumed.into_iter().map(|(unit, _)| (unit, 0)).collect();
+        if let Ok(otherwise) = self.answers_otherwise(&units, |_| None, false, true) {
+            let same = units.iter().filter(|(unit, _)| !otherwise.contains_key(&unit.unit));
+            same.for_each(|(unit, _)| drop(self.later.remove(&unit.unit)));
+        }
     }
 
     /// Looks at everything anew, because another run worked in this project since these units were decided: drops every

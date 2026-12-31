@@ -272,13 +272,7 @@ impl Plan {
     /// those that wait also where the plug-in says that another one writes. None of them waits for one that it comes after.
     pub fn take(&mut self, is_idle: bool, most: usize) -> Vec<Listed> {
         if self.ready.is_empty() && self.held_back.is_empty() && is_idle {
-            let open = |one: &Planned| one.is_needed && !one.is_decided && one.waits + one.waits_after == 0;
-            let waits = |one: &Planned| open(one) && one.waits_said == 0;
-            self.ready = (0..self.all.len()).filter(|no| waits(&self.all[*no])).collect();
-            if self.ready.is_empty() {
-                self.ready = (0..self.all.len()).filter(|no| open(&self.all[*no])).collect();
-            }
-            self.took_early |= !self.ready.is_empty();
+            self.open_a_circle(|_| false);
         }
         // One can be ready twice: as one that waits only to read, and again once it waits for nothing. A portion of such
         // ones alone would look like the end, while others are ready, and a decided one says nothing about the rank.
@@ -304,6 +298,39 @@ impl Plan {
         }
         self.ready = later;
         taken
+    }
+
+    /// Takes units that wait for each other, as [`Plan::take`] does where nothing runs, for a status, in which some were taken and get no
+    /// end: nobody can say what those do. Only what waits for none of these is taken, itself or through others: that is as it is
+    /// now also when the run comes to it.
+    pub fn take_apart(&mut self) -> Vec<Listed> {
+        let has_no_end = |one: &Planned| one.is_decided && !one.has_end;
+        let mut next: Vec<No> = (0..self.all.len()).filter(|no| has_no_end(&self.all[*no])).collect();
+        let mut is_behind = vec![false; self.all.len()];
+        while let Some(no) = next.pop() {
+            if !std::mem::replace(&mut is_behind[no], true) {
+                next.extend(self.all[no].behind.iter().map(|(behind, _)| *behind));
+                // Who waits for the maker waits for what it made too.
+                next.extend(self.all[no].maker);
+            }
+        }
+        self.open_a_circle(|no| is_behind[no]);
+        self.take(false, usize::MAX)
+    }
+
+    /// Makes those ready that wait only for what they turned out to read, or, where there is none, those that wait also where the
+    /// plug-in says that another one writes, without these.
+    fn open_a_circle(&mut self, is_left_out: impl Fn(No) -> bool) {
+        let open = |no: &No| {
+            let one = &self.all[*no];
+            one.is_needed && !one.is_decided && one.waits + one.waits_after == 0 && !is_left_out(*no)
+        };
+        let mut ready: Vec<No> = (0..self.all.len()).filter(open).collect();
+        if ready.iter().any(|no| self.all[*no].waits_said == 0) {
+            ready.retain(|no| self.all[*no].waits_said == 0);
+        }
+        self.took_early |= !ready.is_empty();
+        self.ready = ready;
     }
 
     /// These units probably run. What they wait for is decided before all that no such unit waits for.

@@ -1352,8 +1352,10 @@ impl Search {
             let missed: Vec<String> = missed.map(|unit| format!("{unit} {}", said(unit))).collect();
             if !missed.is_empty() {
                 return Err(format!(
-                    "LATER: a run that ended well said that the next run starts {first:?}, and that run says {}\n{}",
+                    "LATER: a run that ended well said that the next run starts {first:?}, and that run says {}\nthe first \
+                     said on standard error:\n{}\nthe next said on standard error:\n{}",
                     missed.join(", "),
+                    ran.errors,
                     next.errors
                 ));
             }
@@ -2161,9 +2163,10 @@ fn number<T: FromStr>(name: &str, default: T) -> T {
 fn what_the_engine_keeps_is_what_a_run_from_nothing_gives() {
     let (counts, found) = search(1, 4, 8, Instant::now() + DEADLINE, 8, false);
     println!("{}; runs without an end: {}", counts.text(), NO_END.load(Ordering::Relaxed));
+    // It stops at the first fault, so what it found comes before how many it went through.
+    assert!(found.is_empty(), "{}", found[0].1);
     // A search that compared nothing found nothing.
     assert!(counts.checks > 0 && counts.sequences == 8, "{}", counts.text());
-    assert!(found.is_empty(), "{}", found[0].1);
 }
 
 /// A seed of the search that found a fault once, as a test of its own. The project that the seed makes has to be `project`

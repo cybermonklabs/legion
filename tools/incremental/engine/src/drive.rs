@@ -232,9 +232,11 @@ fn statuses(engine: &mut Engine, wanted: &[String]) -> Result<BTreeMap<String, N
     let mut plan = Plan::for_status();
     list(engine, &mut plan, None, wanted)?;
     loop {
-        // As in the run, where nothing runs.
-        let all_hold = now.values().all(|one| matches!(one, Now::Holds(_) | Now::Restores(..)));
-        let ready = plan.take(all_hold, usize::MAX);
+        let mut ready = plan.take(false, usize::MAX);
+        if ready.is_empty() {
+            // As in the run, once nothing runs.
+            ready = plan.take_apart();
+        }
         if ready.is_empty() {
             now.extend(plan.waiting().map(|(unit, need)| (unit.to_owned(), Now::Waits(need.to_owned()))));
             unordered(engine, &plan, &mut now);
@@ -821,6 +823,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                 let is_otherwise = of_plugin.is_some_and(|why| self.held_for.get(&unit.unit) != Some(why));
                 let seen =
                     if is_otherwise || late.is_empty() { None } else { self.engine.sees_another(&unit.unit, &late) };
+                let (seen, is_assumed) = seen.unzip();
                 // A unit is decided again where something that another one made and that it read is another one now, and
                 // only where it did not start twice in this run yet ([`Engine::may_start_again`]); it is held back for that
                 // once. After that once it settles as it is, and the next run starts it: what it read can go on changing in
@@ -843,7 +846,7 @@ impl<'a, 'b> Drive<'a, 'b> {
                     continue;
                 }
                 if let Some(why) = seen.or_else(|| of_plugin.cloned()).filter(|_| one.end.is_good()) {
-                    self.engine.starts_next_run(&unit.unit, why);
+                    self.engine.starts_next_run(&unit, why, is_assumed == Some(true) && of_plugin.is_none());
                 }
                 let is_good = one.end.is_good();
                 if is_good && unit.makes {

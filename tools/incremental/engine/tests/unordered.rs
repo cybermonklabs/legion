@@ -516,6 +516,108 @@ fn where_units_read_each_other_a_unit_still_waits_where_the_plug_in_says_that_a_
     assert!(matches!(ends["use"], End::Failed(..)), "{ends:?}");
 }
 
+/// `a` and `b` each write into the directory `gen` and list it, so each reads what the other one makes, and neither is ready before the
+/// run takes both. It does that once nothing runs, whatever became of `free`, from which neither reads: the status says that both hold
+/// where `free` runs. Where `free` writes into that directory too, nobody can say what they find there: both wait, and what is missing
+/// there now is no reason to run one.
+#[test]
+fn two_units_that_read_each_other_hold_in_a_status_where_a_third_one_runs() {
+    for is_there in [false, true] {
+        let scratch = Scratch::new();
+        scratch.write("in", "1");
+        let run = |name: &str| {
+            let is_free = name == "free";
+            let to = if is_free && !is_there { "free.txt".to_owned() } else { format!("gen/{name}.txt") };
+            scratch.write(&to, name);
+            let asked = if is_free { file("in") } else { Question::Dir("gen".to_owned()) };
+            with_path(done(name, vec![Asked::Alone(asked)]), "text", &to)
+        };
+        let units = vec![unit("free"), unit("a"), unit("b")];
+        let mut plugin = Closures::new(units, |_: Option<&str>, asked: &Question| yes(asked), run);
+        let settled = (0..5).any(|_| scratch.drive(&mut plugin).values().all(|end| *end == KEPT));
+        assert!(settled, "{is_there}");
+        scratch.write("in", "2");
+        if is_there {
+            fs::remove_file(scratch.path("gen/free.txt")).unwrap();
+        }
+        let said: BTreeMap<String, Now> = status(&mut scratch.engine(&mut plugin), &[]).unwrap();
+        assert!(matches!(said["free"], Now::Runs(_)), "{is_there}: {said:?}");
+        for one in ["a", "b"] {
+            let is_so = if is_there { matches!(said[one], Now::Waits(_)) } else { matches!(said[one], Now::Holds(_)) };
+            assert!(is_so, "{is_there}: {said:?}");
+        }
+        let ends = scratch.drive(&mut plugin);
+        assert!(matches!(ends["free"], End::Ran(..)), "{is_there}: {ends:?}");
+        assert_eq!([&ends["a"], &ends["b"]], [&KEPT, &KEPT], "{is_there}: {ends:?}");
+    }
+}
+
+/// `low` asks for an answer about the names in the directory `gen`. `high`, which needs `low`, gives its file there another name, and
+/// `top`, which lists `gen`, writes there after that. So `low` is decided once more for `high`, and not again for `top`, though the answer
+/// rests on what `top` changed. The run says that the next one starts `low` only where the answer is another one then: not where `top`
+/// writes the same names, and not where it writes others and the answer is the same.
+#[test]
+fn a_unit_is_for_the_next_run_only_where_an_answer_on_what_another_one_wrote_is_another_one() {
+    for (is_other_name, says_names, is_another) in [(false, false, false), (true, false, false), (true, true, true)] {
+        let scratch = Scratch::new();
+        fs::create_dir(scratch.path("gen")).unwrap();
+        scratch.write("in", "1");
+        let there = || names(&scratch.path("gen"));
+        let text = || {
+            let of_gen = if says_names { there().join(" ") } else { (!there().is_empty()).to_string() };
+            format!("{} {of_gen}", fs::read_to_string(scratch.path("in")).unwrap())
+        };
+        let clear = |start: &str, but: &str| {
+            let old = there().into_iter().map(|name| format!("gen/{name}"));
+            let old = old.filter(|path| path.starts_with(start) && path != but);
+            old.for_each(|path| fs::remove_file(scratch.path(&path)).unwrap());
+        };
+        let name_of_high = Cell::new("high-one");
+        let run = |name: &str| match name {
+            "low" => {
+                scratch.write("low.txt", &text());
+                with_path(done(name, vec![got(own("param", "low"), &text())]), "text", "low.txt")
+            }
+            "high" => {
+                let to = format!("gen/{}", name_of_high.get());
+                clear("gen/high", &to);
+                scratch.write(&to, "high");
+                let asked = ["low.txt", "gen/top"].map(|path| Asked::Alone(file(path)));
+                with_path(done(name, asked.into()), "text", &to)
+            }
+            _ => {
+                let more =
+                    if is_other_name { format!("gen/top-of-{}", name_of_high.get()) } else { "top.txt".to_owned() };
+                clear("gen/top-", &more);
+                scratch.write("gen/top", "top");
+                scratch.write(&more, "top");
+                let ran = done(name, vec![Asked::Alone(Question::Dir("gen".to_owned()))]);
+                with_path(with_path(ran, "text", "gen/top"), "more", &more)
+            }
+        };
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Own(..) => layer(&text(), &[file("in"), Question::Dir("gen".to_owned())]),
+            _ => yes(asked),
+        };
+        let units = vec![unit("low"), needs("high", &["low"]), unit("top")];
+        let mut plugin = Closures::new(units, answer, run);
+        assert!((0..9).any(|_| scratch.drive(&mut plugin).values().all(|end| *end == KEPT)));
+        scratch.write("in", "2");
+        name_of_high.set("high-two");
+        plugin.started.borrow_mut().clear();
+        let mut engine = scratch.engine(&mut plugin);
+        let ends = drive(&mut engine, &[], 4).unwrap();
+        let later = engine.later().clone();
+        drop(engine);
+        let what = format!("{is_other_name}, {says_names}: {ends:?}, {later:?}");
+        assert_eq!(["low", "high", "top"].map(|one| starts(&plugin, one)), [1; 3], "{what}");
+        assert_eq!(later.contains_key("low"), is_another, "{what}");
+        plugin.started.borrow_mut().clear();
+        let ends = scratch.drive(&mut plugin);
+        assert_eq!(starts(&plugin, "low") > 0, is_another, "{what}, and then {ends:?}");
+    }
+}
+
 /// The plug-in reads for `use` the output that `which` names, `out/a` and then `out/b`, and says so. `use` needs `a` alone. In
 /// the run in which `which` names `b` for the first time, `b` waits for `slow` and writes last, after `use` was kept on what
 /// `b` had made before. `use` did nothing until then, and has what `b` made all the same. It is so too where `also` got the
