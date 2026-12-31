@@ -56,19 +56,22 @@ func NewAzure(cfg AzureConfig) (*AzureClient, error) {
 	if cfg.Tokens == nil {
 		return nil, errors.New("rerank: azure needs a token source")
 	}
+	path := strings.TrimRight(endpoint.Path, "/")
 	target := *endpoint
-	target.Path = strings.TrimRight(endpoint.Path, "/") + azureRerankRoute
+	target.Path = path + azureRerankRoute
 	target.RawPath = ""
 	return &AzureClient{
 		endpoint:   cfg.Endpoint,
 		url:        target.String(),
-		identity:   embed.PlaceAzure + ":" + strings.ToLower(endpoint.Host) + "/" + cfg.Deployment,
+		identity:   embed.PlaceAzure + ":" + strings.ToLower(endpoint.Host) + path + "/" + cfg.Deployment,
 		deployment: cfg.Deployment,
 		tokens:     cfg.Tokens,
 		http:       redirects.Refused(cmp.Or(cfg.HTTPClient, http.DefaultClient)),
 	}, nil
 }
 
+// Identity is "azure:<endpoint host><endpoint path>/<deployment>", the path with no last slash: two
+// endpoints that differ only in path can serve two models, so each gives a pipeline version of its own.
 func (c *AzureClient) Identity() string { return c.identity }
 
 type azureRerankRequest struct {

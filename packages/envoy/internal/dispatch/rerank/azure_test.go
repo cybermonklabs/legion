@@ -475,6 +475,20 @@ func TestAzureIdentityAndRoute(t *testing.T) {
 	if got, want := client.url, "https://Example-Rerank.services.ai.azure.com/models/v1/rerank"; got != want {
 		t.Errorf("request URL = %q, want %q", got, want)
 	}
+	// The identity names the endpoint's path: a proxy can serve two models under one host.
+	for endpoint, want := range map[string]string{
+		"https://Gateway.example/rerank-a":  "azure:gateway.example/rerank-a/Cohere-rerank-v4.0-pro",
+		"https://Gateway.example/rerank-a/": "azure:gateway.example/rerank-a/Cohere-rerank-v4.0-pro",
+		"https://Gateway.example/rerank-b":  "azure:gateway.example/rerank-b/Cohere-rerank-v4.0-pro",
+	} {
+		client, err := NewAzure(AzureConfig{Endpoint: endpoint, Deployment: "Cohere-rerank-v4.0-pro", Tokens: staticTokens{token: "t"}})
+		if err != nil {
+			t.Fatalf("NewAzure(%s): %v", endpoint, err)
+		}
+		if got := client.Identity(); got != want {
+			t.Errorf("the identity of %s is %q, want %q", endpoint, got, want)
+		}
+	}
 }
 
 // A failed call is an *Error that names its kind, and the status where the service answered one
