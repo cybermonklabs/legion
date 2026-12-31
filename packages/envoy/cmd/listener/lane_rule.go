@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
@@ -33,11 +34,11 @@ func newLaneRefusedCounter(met *metrics.Registry) *metrics.Counter {
 }
 
 func laneRefusal(reason string) bool {
-	return slices.Contains(bus.LaneRefusals(), reason)
+	return slices.Contains(copyrules.LaneRefusals(), reason)
 }
 
 func laneSession(subject string) (string, bool) {
-	if !bus.OnEnvoyLane(subject) {
+	if !copyrules.OnEnvoyLane(subject) {
 		return "", false
 	}
 	form, ok := contracts.PerSessionFormOf(subject)
@@ -63,7 +64,7 @@ func (m *sessionRelays) laneVerdict(ctx context.Context, sessionID string, msg b
 			slog.String("session_id", sessionID), slog.String("subject", msg.Subject), slog.Uint64("stream_seq", msg.StreamSeq), slog.String("error", err.Error()))
 		return frameGivesBack()
 	}
-	if reason := bus.LaneMessageRefusal(stored); reason != "" {
+	if reason := copyrules.LaneMessageRefusal(stored.Subject, stored.HeaderBlock); reason != "" {
 		return frameDrops(reason)
 	}
 	return framePasses()
@@ -87,7 +88,7 @@ func durableLaneRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessa
 		cfg.retryFailed(message, contracts.Envelope{Topic: message.subject})
 		return true
 	}
-	reason := bus.LaneMessageRefusal(stored)
+	reason := copyrules.LaneMessageRefusal(stored.Subject, stored.HeaderBlock)
 	if reason == "" {
 		return false
 	}

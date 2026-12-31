@@ -149,7 +149,7 @@ func workspaceReadInNamespace(ctx context.Context, guard *pidGuard, microVM bool
 	waited := cmd.Wait()
 	guard.done(cmd.Process.Pid)
 	if user != nil {
-		if err := sweepUserNamespace(user); err != nil {
+		if err := guard.endNamespace(user); err != nil {
 			return "", false, nil, fmt.Errorf("launcher: end the processes the workspace read left: %w", err)
 		}
 	}

@@ -108,6 +108,7 @@
       "$JS.API.STREAM.PURGE.KV_envoy_known_sessions",
       "$JS.API.STREAM.PURGE.KV_envoy_merge_state",
       "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
+      "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
       "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*",
       "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.*.>",
       "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.*",
@@ -125,8 +126,17 @@
       "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
       "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
       "$KV.envoy_consumer_repairs.>",
+      "$JS.API.STREAM.INFO.KV_envoy_waiting_items",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_waiting_items",
+      "$KV.envoy_waiting_items.>",
+      "$JS.API.STREAM.MSG.DELETE.KV_envoy_waiting_items",
+      "_INBOX_envoy._waiting_edge.*.>",
+      "$JS.API.STREAM.INFO.KV_envoy_presence",
+      "$JS.API.STREAM.MSG.GET.KV_envoy_presence",
+      "$KV.envoy_presence.*.*",
       "envoy.private.direct_send.origin.*.*.*",
-      "envoy.private.direct_send.handled.*.*.*.*.*.*"
+      "envoy.private.direct_send.handled.*.*.*.*.*.*",
+      "envoy.roles.v1.successors.listener.__MACHINE_ID__"
     ],
     "deny": [
       "notifications.dispatch.>",
@@ -142,7 +152,19 @@
       "notifications.role.> envoy-listener-__MACHINE_ID__",
       "notifications.role.> envoy-roles",
       "_INBOX_envoy._session_access.>",
-      "_INBOX_envoy._privacy_answer.>"
+      "_INBOX_envoy._privacy_answer.>",
+      "_INBOX_envoy._waiting_items.>",
+      "envoy.waiting.edge.*.v1 envoy-waiting-edge",
+      "_INBOX_envoy.listener.__MACHINE_ID__.notifications.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.mailboxes.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.legacy.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.roleclaims.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.cistate.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.roleleases.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.rolesuccession.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.store.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.presence.>",
+      "_INBOX_envoy.listener.__MACHINE_ID__.redelivery.>"
     ],
     "deny": [
       "notifications.ci.>"
