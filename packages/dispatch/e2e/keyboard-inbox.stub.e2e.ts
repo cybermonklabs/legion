@@ -282,7 +282,7 @@ test.describe("inbox selection", () => {
       await expect(bar).toContainText("1 selected");
 
       let wrote = false;
-      await page.route(`**/api/v2/me/marks/ask/${scene.hiddenAskId}`, (route) => {
+      await page.route("**/api/v2/me/marks/ask/*", (route) => {
         wrote = true;
         return route.fallback();
       });

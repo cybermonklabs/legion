@@ -18,6 +18,7 @@ import {
   type AskSnoozeMark,
   answerAskSnoozes,
   answerAskUnsnoozes,
+  answerRoute,
 } from "../../__tests__/send-answers";
 import { ApiError, api, askSnoozeRequest, NetworkError } from "../../api/client";
 import { inboxQuery, myInboxCountQuery, whoAmIQuery } from "../../api/queries";
@@ -1075,27 +1076,35 @@ test("a kept un-snooze a reload made again on its own is an un-snooze while it i
   }
 });
 
-test("a kept un-snooze Pending changes' Retry made again is an un-snooze while it is out", async () => {
-  const unsnoozed = answerAskUnsnoozes().mockImplementation(() => new Promise<never>(() => {}));
-  const { key, kept } = await keptBeforeReload({
-    ...SNOOZE_SAVE,
-    request: askSnoozeRequest("ask-1", null),
+const KEPT_UNSNOOZES = [
+  { kept: "a kept un-snooze", request: askSnoozeRequest("ask-1", null) },
+  {
+    kept: "an un-snooze a page kept with the old address",
+    request: { method: "DELETE", path: "/api/v1/me/asks/ask-1/snooze" },
+  },
+] as const;
+
+for (const { kept: name, request } of KEPT_UNSNOOZES) {
+  test(`${name} says so, and Pending changes' Retry made again is an un-snooze while it is out`, async () => {
+    const unsnoozed = answerRoute<() => Promise<unknown>>(request.method, request.path);
+    unsnoozed.mockImplementation(() => new Promise<never>(() => {}));
+    const { key, kept } = await keptBeforeReload({ ...SNOOZE_SAVE, request });
+    const { client, writes } = reloadWith(key, kept);
+    const hook = renderSnoozeOver(client);
+    try {
+      await waitFor(() => expect(hook.result.current.kept?.note).toContain("the un-snooze"));
+      expect(hook.result.current.pending).toBe(false);
+      const id = writes.rows()[0]?.id ?? 0;
+      act(() => writes.retry(id));
+      await waitFor(() => expect(unsnoozed).toHaveBeenCalledTimes(2));
+      expect(hook.result.current.pending).toBe(true);
+      expect(hook.result.current.pendingUntil).toBeNull();
+    } finally {
+      hook.unmount();
+      writes.clear();
+    }
   });
-  const { client, writes } = reloadWith(key, kept);
-  const hook = renderSnoozeOver(client);
-  try {
-    await waitFor(() => expect(hook.result.current.kept).toBeDefined());
-    expect(hook.result.current.pending).toBe(false);
-    const id = writes.rows()[0]?.id ?? 0;
-    act(() => writes.retry(id));
-    await waitFor(() => expect(unsnoozed).toHaveBeenCalledTimes(2));
-    expect(hook.result.current.pending).toBe(true);
-    expect(hook.result.current.pendingUntil).toBeNull();
-  } finally {
-    hook.unmount();
-    writes.clear();
-  }
-});
+}
 
 test("a kept snooze made again after a kept un-snooze is a snooze to its own moment while it is out", async () => {
   const snoozed = answerAskSnoozes().mockImplementation(() => new Promise<never>(() => {}));

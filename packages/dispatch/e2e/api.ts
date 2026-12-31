@@ -597,18 +597,10 @@ export function dismissInbox(
   return post("/api/v1/me/inbox/dismiss", { body }, options);
 }
 
-export function snoozeAsk(id: string, snoozedUntil: string, options: ApiOptions = {}) {
+export function snoozeAsk(id: string, snoozedUntil: string | null, options: ApiOptions = {}) {
   return patch(
     "/api/v2/me/marks/{kind}/{id}",
     { body: { snoozed_until: snoozedUntil }, params: { id, kind: "ask" } },
-    options
-  );
-}
-
-export function unsnoozeAsk(id: string, options: ApiOptions = {}) {
-  return patch(
-    "/api/v2/me/marks/{kind}/{id}",
-    { body: { snoozed_until: null }, params: { id, kind: "ask" } },
     options
   );
 }

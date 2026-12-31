@@ -22,7 +22,6 @@ import {
   putProjectDefaultAssignee,
   replyToCommentDelivery,
   snoozeAsk,
-  unsnoozeAsk,
 } from "./api";
 import { askBack, openAskRecipients, pressMenuItem } from "./ask-card";
 import { recordClipboard } from "./clipboard";
@@ -1882,7 +1881,7 @@ test("a chip clicked with nothing taken off hands no focus on when a narrowing f
     await unsnooze.focus();
     await expect(unsnooze).toBeFocused();
     await page.mouse.move(0, 0);
-    await unsnoozeAsk(first.id);
+    await snoozeAsk(first.id, null);
     await expect(unsnooze).toHaveCount(0);
     await expect.poll(() => onBody(page)).toBe(true);
     await expect(chip).toBeVisible();

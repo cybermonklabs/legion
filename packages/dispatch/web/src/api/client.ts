@@ -633,10 +633,12 @@ export function projectAccessPersonRequest(key: string, email: string, listed: b
   return writeRequest(listed ? "put" : "delete", path, { key, email });
 }
 
+const marksPrefix = "/api/v2/me/marks/";
+
 export function askSnoozeRequest(id: string, snoozedUntil: string | null) {
   return writeRequest(
     "patch",
-    "/api/v2/me/marks/{kind}/{id}",
+    `${marksPrefix}{kind}/{id}`,
     { id, kind: "ask" },
     { snoozed_until: snoozedUntil }
   );
@@ -1271,7 +1273,7 @@ export class DispatchApiClient {
     const form = body instanceof FormData ? body : undefined;
     const json = body === undefined || form !== undefined ? undefined : JSON.stringify(body);
     const keepalive =
-      (method === "DELETE" || method === "PUT" || pageGoing) &&
+      (method === "DELETE" || method === "PUT" || path.startsWith(marksPrefix) || pageGoing) &&
       (json === undefined || utf8.encode(json).byteLength < maxKeepaliveBodyBytes);
     const init: RequestInit = {
       ...(form !== undefined ? { body: form } : json !== undefined ? { body: json } : {}),

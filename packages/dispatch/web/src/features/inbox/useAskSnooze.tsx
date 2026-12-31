@@ -1,7 +1,7 @@
 import { type QueryClient, type QueryKey, useQueryClient } from "@tanstack/react-query";
 import { createContext, type ReactNode, useMemo, useState } from "react";
 
-import { askSnoozeRequest } from "../../api/client";
+import { askSnoozeRequest, type WriteRequest } from "../../api/client";
 import { inboxAsksKeys, inboxKey, myAsksKey, myInboxKey } from "../../api/queries";
 import { holdBackReads } from "../../api/query-client";
 import type { InboxRow } from "../../api/types";
@@ -33,7 +33,11 @@ function snoozeSubject(askId: string): string {
   return `snooze:${askId}`;
 }
 
-function keptSnoozeUntil({ body }: { readonly body?: unknown }): string | null | undefined {
+function keptSnoozeUntil({
+  body,
+  method,
+}: Pick<WriteRequest, "body" | "method">): string | null | undefined {
+  if (method === "DELETE") return null;
   const until = (body as { readonly snoozed_until?: unknown } | undefined)?.snoozed_until;
   return typeof until === "string" || until === null ? until : undefined;
 }
@@ -49,6 +53,10 @@ interface AskSnoozePress {
 
 function snoozeAsk({ askId }: AskSnoozePress): string {
   return askId;
+}
+
+function requestOf({ askId, until }: AskSnoozePress) {
+  return askSnoozeRequest(askId, until);
 }
 
 function putSnoozesBack(
@@ -137,7 +145,7 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
       void queryClient.invalidateQueries({ queryKey: myAsksKey });
       void queryClient.invalidateQueries({ queryKey: myInboxKey });
     },
-    request: (press) => askSnoozeRequest(press.askId, press.until),
+    request: requestOf,
     subject: (press) => snoozeSubject(press.askId),
     target: () => undefined,
   });
@@ -151,7 +159,7 @@ export function useAskSnoozeWrites(): AskSnoozeWrites {
             entry?.state !== "failed"
               ? undefined
               : (stoppedNote(
-                  { error: entry.failure, method: "PATCH" },
+                  { error: entry.failure, method: requestOf(entry.press).method },
                   snoozeWords(entry.press.until),
                   SNOOZE_STOPPED_WORDS.made
                 ) ?? entry.failure.message),

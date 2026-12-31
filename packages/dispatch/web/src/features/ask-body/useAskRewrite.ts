@@ -12,6 +12,7 @@ import type { AskPress } from "../inbox/ask-writes";
 import { ownerReadKeys } from "../inbox/owner-reads";
 import type { RewriteBadge } from "../inbox/RewriteBadge";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
+import { askRewriteWrite } from "./ask-rewrite-write";
 import { useDraftReveal } from "./useDraftReveal";
 
 interface RewritePress extends AskPress {
@@ -88,7 +89,9 @@ export function useAskRewrite({
   const changeBox = (change: (held: HeldBox) => HeldBox) =>
     setBox((held) => change(held.askId === ask.id ? held : closedBox(ask.id)));
   const rewriting = useKeyedWrite({
+    detail: (press: RewritePress) => press.instructions ?? null,
     inline: true,
+    kind: askRewriteWrite,
     label: (press: RewritePress) => `Rewrite of “${press.questionWords}”`,
     method: "POST",
     write: (press: RewritePress, bounds) => rewrite(press.ask.id, bounds, press.instructions),
