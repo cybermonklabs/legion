@@ -921,6 +921,37 @@ func (s LegacyTaskSource) finishedPhase(task string, place int, role string) (Le
 	return LegacyTaskPhaseReport{}, false
 }
 
+// WithFinishedStepCommits gives each passed run of a step before a running task's position that
+// names no commit it ended at the head the step's phase row handed off: the row of the run's role at
+// its task and place that finishedPhase finds. The earlier release kept no commit on a run
+// (step_starts took start_commit and end_commit later), but its phase row kept that head. A step
+// after it then starts at that head (WithUncountedRunStarts) and attests the pass. A run at the
+// task's position keeps what it recorded.
+func (s LegacyTaskSource) WithFinishedStepCommits(generation int64) LegacyTaskSource {
+	var runs []LegacyTaskRun
+	for i, run := range s.Runs {
+		if run.Kind != "step" || run.Generation != generation || run.Record.Result != "passed" ||
+			cmp.Or(run.EndCommit, run.Record.EndCommit) != "" || !slices.ContainsFunc(s.Tasks, func(task LegacyTaskState) bool {
+			return task.Generation == generation && task.Task == run.Task && task.State == "running" &&
+				task.RunningKind == "step" && run.Place < task.Position
+		}) {
+			continue
+		}
+		row, found := s.finishedPhase(run.Task, run.Place, run.Role)
+		if !found || row.Commit == "" {
+			continue
+		}
+		if runs == nil {
+			runs = slices.Clone(s.Runs)
+		}
+		runs[i].EndCommit = row.Commit
+	}
+	if runs != nil {
+		s.Runs = runs
+	}
+	return s
+}
+
 // WithUncountedRunStarts gives each run the earlier release left running uncounted, and that names no
 // commit it started at, the commit at which the latest earlier step of its task ended: the head the
 // earlier release gave that step. A review then names the commit it reviews, and a step that attests
