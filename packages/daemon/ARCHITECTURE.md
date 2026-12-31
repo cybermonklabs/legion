@@ -99,17 +99,21 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   The journal counts the turns of its own that the program or the launcher did not survive; after the third one the message is refused, and stays so.
   Codex can write a message into the conversation at the very end of a turn and ask the model nothing more, so the launcher then starts a turn that points to the message.
   The same turn comes when a request to the model fails for good after a message went into its turn, or when the program dies, and nothing else is due, as after a saved report.
+  After a person's stop none comes: the next turn reads the message, and so it does with the result of a job that is in the conversation.
   The journal says until then that the message is unread, so a new launcher does the same.
-  Before the launcher says that a message is saved, it syncs the program's conversation file, once for all messages that came into it since the last time (`rows.Disk`). Only a message whose own turn ended well is saved without that, when the launcher did not find its row.
+  Before the launcher says that a message is saved, it syncs the program's conversation file, once for all messages that came into it since the last time (`rows.Disk`).
+  Only a message whose own turn ended well is saved without that, when the launcher did not find its row.
   A command of the program, such as `/compact`, never stands there as a message, and a program runs it only as a prompt.
   So it does not go into a turn that runs, and it is saved when its own turn ended, unless the program died in that turn.
   A program also runs commands that its list does not name: an order that is one is saved when the conversation still does not show it a few looks after its turn completed.
-  The launcher gives each try of a message an ID of its own in the `_meta` of the request (`dev.theorem.legion/messageId`), and the journal has that ID before the program gets the message.
+
+- The launcher gives each try of a message an ID of its own in the `_meta` of the request (`dev.theorem.legion/messageId`), and the journal has that ID before the program gets the message.
   The program saves the message under that ID, so the launcher looks for the IDs of all tries and never compares words (`proof.go`): the same words from two people stay two messages.
   Claude Code can write several waiting messages into one row, and that row then has the ID of each one, in their order.
   No released adapter keeps the ID, so the build of the image changes the adapter (`docker/change-acp-adapter.sh`), and the changed adapter says so in its answer to `initialize`.
   The launcher does not start an agent whose adapter does not say so: without the ID, a new launcher could not tell whether the program has a message, and could give it a second time.
-  When a person stops a turn before the model read a message, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
+
+- When a person stops a turn before the model read a message, every client sees that the message is dropped, and nothing starts by itself with it until a later turn completes.
   A prompt with it before that is refused and starts nothing.
   Its sender can still send it into a turn that runs, and when that turn fails without it, the stop holds it as before.
   A message whose own turn failed is dropped too, once that turn gets no new try and the conversation does not show the message.

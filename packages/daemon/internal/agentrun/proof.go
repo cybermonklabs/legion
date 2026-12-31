@@ -94,7 +94,7 @@ func (r *runner) prove(id string, t *turn, line written) bool {
 
 // untilRead waits until the model has a message that is in the conversation, and starts one turn when it does not come
 // to that. So it does after a bad end too, because the launcher does not owe a turn after each of them. But after a
-// person's stop, a full context or a refusal of the model no turn starts by itself.
+// person's stop, a full context or a refusal of the model no turn starts by itself, and a new try has the message too.
 func (r *runner) untilRead(id string) {
 	message := r.journal.Message(id)
 	for wait, late := firstLook, 0; late < missedLooks; wait = min(2*wait, slowestLook) {
@@ -117,7 +117,7 @@ func (r *runner) untilRead(id string) {
 	defer r.mu.Unlock()
 	end, _ := r.journal.LastEnd()
 	holds := end.Reason == launcherwire.EndReasonStopped || end.Error.Code == journal.CodeContextOverflow || end.Error.Code == journal.CodeModelRefused
-	if end.Turn != message.Turn || holds || !r.free() || r.owes() {
+	if end.Turn != message.Turn || holds || !r.free() || r.owes() || r.triesAgain() {
 		return
 	}
 	if err := r.begin(journal.KindWork, "", unreadPrompt()); err != nil {

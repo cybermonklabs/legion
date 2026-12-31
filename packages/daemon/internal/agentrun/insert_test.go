@@ -713,11 +713,13 @@ func TestASteeredResultIsHeldUntilTheConversationShowsIt(t *testing.T) {
 func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 	t.Parallel()
 	for name, tc := range map[string]struct {
-		ends agentruntest.Outcome
-		next string
+		ends  agentruntest.Outcome
+		stops bool
+		later []string
 	}{
-		"the turn ends well":                      {agentruntest.Outcome{}, "What came in before this message, at the very end of your turn"},
-		"the turn fails, and the new try sees it": {agentruntest.Overloaded(), "This is a new try."},
+		"the turn ends well":                      {later: []string{"What came in before this message, at the very end of your turn"}},
+		"the turn fails, and the new try sees it": {ends: agentruntest.Overloaded(), later: []string{"This is a new try."}},
+		"a person stops the turn":                 {ends: agentruntest.Outcome{Stop: acp.StopReasonCancelled}, stops: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -742,9 +744,13 @@ func TestASteeredResultThatTheModelDidNotSeeGetsATurn(t *testing.T) {
 				pass(time.Minute)
 				wantShown(t, r, result, 1)
 				wantHeld(t, r, "job:call_1")
+				if tc.stops {
+					r.stopTurn(r.running())
+					pass(time.Second)
+				}
 				close(finish)
 				pass(time.Hour)
-				wantPrompts(t, r, "Do it.", tc.next)
+				wantPrompts(t, r, append([]string{"Do it."}, tc.later...)...)
 				wantShown(t, r, result, 1)
 				wantHeld(t, r)
 			})
