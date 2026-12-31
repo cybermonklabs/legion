@@ -47,7 +47,7 @@ func (e *Engine) defectReport(ctx context.Context, tx pgx.Tx, fact intake.Defect
 			"the %s may not report a defect of %s while it stands in %s: a worker reports during its retro, the merger in merging and in verifying until its completion of the merged generation lands, and the owning architect from retro on. This report recorded nothing.",
 			fact.Role, issue.Key, record.StandsAt(issue))}}, nil
 	}
-	open, err := e.store.LiveDefects(ctx, tx, issue.Key)
+	open, err := e.store.OpenDefects(ctx, tx, issue.Key)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -116,7 +116,7 @@ func (e *Engine) defectWithdrawal(ctx context.Context, tx pgx.Tx, fact intake.De
 		return intake.Result{}, err
 	}
 	if defect == nil {
-		open, err := e.store.OpenDefects(ctx, tx, issue.Key)
+		open, err := e.store.LiveDefects(ctx, tx, issue.Key)
 		if err != nil {
 			return intake.Result{}, err
 		}
