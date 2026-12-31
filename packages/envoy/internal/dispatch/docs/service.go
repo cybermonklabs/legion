@@ -1730,7 +1730,7 @@ func (s *Service) backfillBlockIDs(ctx context.Context, artifactID string) Block
 		return abandon(err)
 	}
 	ledger.openQueue(tx)
-	if err := s.refreshSettledAnchors(storeCtx, tx, artifactID, stamped, SettlementActor); err != nil {
+	if err := s.endWithoutVersion(storeCtx, tx, artifactID, stamped, SettlementActor, true); err != nil {
 		return abandon(err)
 	}
 	if err := ledger.writes.Send(storeCtx); err != nil {
