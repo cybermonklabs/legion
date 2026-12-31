@@ -6,7 +6,7 @@ import (
 	"bytes"
 	"cmp"
 	"encoding/json"
-	"maps"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -16,11 +16,11 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -185,37 +185,65 @@ func TestARepeatedReviewNamesNoIssueThatItsPersonNoLongerSees(t *testing.T) {
 	}
 	first := send()
 	requireWritten(t, "reject the plan", first, http.StatusOK)
-	held := apitest.DecodeBody[goingplan.Plan](t, first)
-	kept := held
-	kept.Titles = maps.Clone(held.Titles)
-	if kept.Titles == nil {
-		kept.Titles = map[string]string{}
+	whole, needs := first.Body.String(), `"needs":[]`
+	if !strings.Contains(whole, `"write_recipients"`) || !strings.Contains(whole, `"titles":{`) || !strings.Contains(whole, needs) {
+		t.Fatalf("the review answers no recipients, titles or row needs: %s", whole)
 	}
-	kept.Titles[other] = "Private chart"
-	kept.Rows = slices.Clone(held.Rows)
-	kept.Rows[0].Reason = "would create a cycle: " + issue + ", " + other + ", " + issue
-	stored, err := json.Marshal(kept)
-	if err != nil {
-		t.Fatal(err)
-	}
+	held := strings.Replace(strings.Replace(whole, `"titles":{`, fmt.Sprintf(`"titles":{%q:"Private chart",`, other), 1),
+		needs, needs+`,"reason":"would create a cycle: `+issue+`, `+other+`, `+issue+`"`, 1)
 	apitest.SeedExec(t, w.Db, "the kept review names an issue of another project and its title",
-		`update request_keys set response = convert_to($2, 'UTF8') where idempotency_key like '%' || $1`, key, string(stored)+"\n")
-	if again := send(); !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), string(stored)) {
-		t.Fatalf("while the other project is public, the repeat answers %d %s, want the kept review %s", again.Code, again.Body.String(), stored)
+		`update request_keys set response = convert_to($2, 'UTF8') where idempotency_key like '%' || $1`, key, held)
+	if again := send(); !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), held) {
+		t.Fatalf("while the other project is public, the repeat answers %d %s, want the kept review %s", again.Code, again.Body.String(), held)
 	}
 	again := repeatSeeingOnly(t, w.Db, []string{apitest.CommandWitnessProject}, "", send, func() []byte {
 		return apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "").Body.Bytes()
 	})
-	want := kept
-	want.Titles = held.Titles
-	want.Rows = slices.Clone(kept.Rows)
-	want.Rows[0].Reason = "Dispatch refused this change."
-	wanted, err := json.Marshal(want)
-	if err != nil {
-		t.Fatal(err)
+	want := strings.Replace(whole, needs, needs+`,"reason":"Dispatch refused this change."`, 1)
+	if !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), want) {
+		t.Errorf("the repeat answers %d %s, want the kept review without the other project's issue %s", again.Code, again.Body.String(), want)
 	}
-	if !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), string(wanted)) {
-		t.Errorf("the repeat answers %d %s, want the kept review without the other project's issue %s", again.Code, again.Body.String(), wanted)
+}
+
+// TestARepeatedReviewAnswersAsAFreshReadOnceAShownParentIsHidden reviews a change of an issue's parent away from an
+// issue of another project, which the row shows as its value before. Once that project is a stranger's, a fresh read
+// of the plan shows the row without it, and so must the repeat, not answer that the plan is missing.
+func TestARepeatedReviewAnswersAsAFreshReadOnceAShownParentIsHidden(t *testing.T) {
+	t.Parallel()
+	w := testserver.NewCommandWitness(t)
+	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Ferry route")
+	hidden := testserver.CreateTestIssue(t, w.Bob, "VAULT", "Private route")
+	apitest.RequireCommandStatus(t, "put the ferry route under the private one", apitest.DispatchRequest(t, w.Alice, http.MethodPatch,
+		"/api/v2/issues/"+issue, map[string]string{"parent": hidden}, ""), http.StatusOK)
+	harbour := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/issues", map[string]string{
+		"project": apitest.CommandWitnessProject, "title": "Harbour route",
+	}, "")
+	apitest.RequireCommandStatus(t, "file the harbour route", harbour, http.StatusCreated)
+	change := agentwire.PlanChange{Tool: "dispatch_issue_update", Arguments: apitest.CommandJSON(t, map[string]string{
+		"issue": issue, "parent": apitest.DecodeBody[struct{ Key string }](t, harbour).Key,
+	})}
+	path, _ := w.Propose(t, "Move the ferry route under the harbour route", change)
+	plan := w.ReadPlan(t, path)
+	review, key := map[string]any{"decision": "reject", "plan": plan.Number, "version": plan.Version}, uuid.NewString()
+	send := func() *httptest.ResponseRecorder {
+		return apitest.KeyedRequest(t, w.Alice, http.MethodPut, path+"/plan-review", review, "", key)
+	}
+	first := send()
+	requireWritten(t, "reject the plan", first, http.StatusOK)
+	if !strings.Contains(first.Body.String(), `"parent":"`+hidden+`"`) {
+		t.Fatalf("the review shows no parent %s before the change: %s", hidden, first.Body.String())
+	}
+	if again := send(); !isKeptAnswer(again, http.StatusOK) || !apitest.JsonEqual(t, again.Body.Bytes(), first.Body.String()) {
+		t.Fatalf("while the other project is public, the repeat answers %d %s, want the kept review %s", again.Code, again.Body.String(), first.Body.String())
+	}
+	var shown []byte
+	again := repeatSeeingOnly(t, w.Db, []string{apitest.CommandWitnessProject}, "", send, func() []byte {
+		shown = apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "").Body.Bytes()
+		return shown
+	})
+	differing := slices.DeleteFunc(membersThatDiffer(t, shown, again.Body.Bytes()), func(member string) bool { return member == "write_recipients" })
+	if !isKeptAnswer(again, http.StatusOK) || len(differing) != 0 {
+		t.Errorf("the repeat answers %d %s, want what a fresh read of the plan answers then: %s", again.Code, again.Body.String(), shown)
 	}
 }
 
@@ -244,6 +272,10 @@ func TestARepeatedDefinitionAnswersAsAFreshReadOnceItsAskIsHidden(t *testing.T) 
 		t.Fatalf("the definition names no issue: %s", first.Body.String())
 	}
 	issue := strings.TrimPrefix(defined.Inputs[named], "issue:")
+	if again := tour.Send(t, route, request, key); !isKeptAnswer(again, http.StatusCreated) || !apitest.JsonEqual(t,
+		apitest.WithoutMembers(t, again.Body.Bytes(), steps[at].ReplayMoves), string(apitest.WithoutMembers(t, first.Body.Bytes(), steps[at].ReplayMoves))) {
+		t.Fatalf("while the ask's project is public, the repeat answers %d %s, want the kept definition %s", again.Code, again.Body.String(), first.Body.String())
+	}
 	apitest.SeedExec(t, tour.Database, "the ask's project is a stranger's", `update projects set owner = 'stranger@example.com', visibility = 'private'
 		where key = split_part($1, '-', 1)`, issue)
 	again := tour.Send(t, route, request, key)
@@ -296,6 +328,9 @@ func TestARepeatedIssueWriteNamesNoHiddenBlockerThatAFreshReadLeavesOut(t *testi
 			requireWritten(t, write.name, first, write.status)
 			if !holdsName(first.Body.Bytes(), blocker) {
 				t.Fatalf("the first answer names no blocker %s: %s", blocker, first.Body.String())
+			}
+			if again := send(); !isKeptAnswer(again, write.status) || !holdsName(again.Body.Bytes(), blocker) {
+				t.Fatalf("while the blocker's project is public, the repeat answers %d %s, want the kept answer that names %s", again.Code, again.Body.String(), blocker)
 			}
 			issue := cmp.Or(write.issue, keyOf(first))
 			again := repeatSeeingOnly(t, rig.Database, []string{repeatsOpen}, "", send, func() []byte {
