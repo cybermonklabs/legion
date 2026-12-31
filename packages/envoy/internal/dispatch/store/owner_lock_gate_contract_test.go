@@ -42,22 +42,20 @@ func ownerLockGateContractPredecessor(t testing.TB) int {
 func stageOwnerLockGateCall(t *testing.T, database *Store) stagedOwnerLockGateCall {
 	t.Helper()
 	ctx := testwait.Context(t)
-	var definition string
-	if err := database.Pool.QueryRow(ctx, `select pg_get_functiondef('public.owner_lock(text,integer,text[],double precision,double precision)'::regprocedure)`).Scan(&definition); err != nil {
+	shipped, err := MigrationText(20261115200014)
+	if err != nil {
 		t.Fatal(err)
 	}
+	_, definition, _ := strings.Cut(shipped, "create function public.owner_lock(")
 	const lookup = "legacy_fleet := public.owner_lock_fleet(legacy_window_secs, mark_window_secs);"
 	if strings.Count(definition, lookup) != 1 {
 		t.Fatal("the shipped pre-retirement body does not hold exactly one fleet-helper lookup")
-	}
-	if err := database.MigrateThrough(ctx, ownerLockGateContractPredecessor(t)); err != nil {
-		t.Fatalf("apply every migration below the contract before suspending the old body: %v", err)
 	}
 	if _, err := database.Pool.Exec(ctx, `delete from schema_migrations where version = $1`, ownerLockGateRetiredVersion); err != nil {
 		t.Fatalf("leave the retirement unrecorded for its replay over the latched body: %v", err)
 	}
 	latched := strings.Replace(definition, lookup, fmt.Sprintf("perform pg_catalog.pg_advisory_xact_lock(%d);\n  %s", ownerLockGateStageKey, lookup), 1)
-	if _, err := database.Pool.Exec(ctx, latched); err != nil {
+	if _, err := database.Pool.Exec(ctx, "create or replace function public.owner_lock("+latched); err != nil {
 		t.Fatalf("latch the real old body before its helper lookup: %v", err)
 	}
 	holder, err := database.Pool.Begin(ctx)
@@ -209,11 +207,12 @@ func TestTheOwnerLockGateContractRefusesUntilTheStagedOldBodyDrains(t *testing.T
 		t.Run(fmt.Sprintf("expired_registry=%t", expired), func(t *testing.T) {
 			t.Parallel()
 			ctx := testwait.Context(t)
-			database := openMigratedTestStore(t, ownerLockGateRetiredVersion-1)
+			database := openMigratedTestStore(t, ownerLockGateContractPredecessor(t))
 			if expired {
 				execFixture(t, ctx, database, "seed an expired registration", `insert into server_processes
 					(instance, commit, owner_lock_protocol, heartbeat_at)
-					values (gen_random_uuid(), 'old-call', 0, now() - interval '3 hours')`)
+					values (gen_random_uuid(), 'old-call', 1, now() - interval '3 hours');
+					update server_processes set owner_lock_protocol = 0`)
 			}
 			execFixture(t, ctx, database, "seed the old body's mark", `insert into owner_lock_legacy_mark values (true, now() - interval '3 hours')
 				on conflict (singleton) do update set seen_at = excluded.seen_at`)

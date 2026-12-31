@@ -108,34 +108,37 @@ func (b *gcBoard) reparent(key, parent string) {
 		"labels": labels, "resolved_repo": gcRepo, "changed": []string{"parent"}, "parent": parent})
 }
 
+const (
+	sjaReadListing  = "the listing pass reads it first"
+	sjaReadRevision = "a reload at the revision reads it first"
+	sjaReadLatest   = "a reload with no revision reads it first"
+)
+
 // TestADelayedStopLeavesWorkThatJoinedTheTreeAfterItRunning takes the whole stop through the issue
 // worker, as production feeds it. sjaBefore is put under gcStopped; then gcStopped's move commits with
 // its notices (the open rows below it, sjaEarly and sjaBefore); then sjaLate, with the member
 // sjaLateChild of its tree, is put under gcStopped, sjaLateBelow under the intermediate, and
 // sjaCreated is created beneath gcStopped, in Dispatch alone or also in this daemon's records (the
 // daemon took the reparent or the creation before the stop); only then do the move and the notices
-// reach the daemon, in either order. sjaLate, sjaLateChild, sjaLateBelow and sjaCreated must end as
-// they ran: no stop mark, no stop fence for gcStopped, no release, no
-// suspend and no request that ends a session, also after the daemon's walk. The controls the tree
-// held at the move end stopped by gcStopped: the child sjaEarly, the root sjaBefore put under it
-// before the move, and the grandchild beneath the closed or unrecorded intermediate. Two writers
-// stop the late work today: the custody write marks what lifecycleIssues
-// walks of Dispatch's children now (task_reconcile.go), and the workflow's stop walks this daemon's
-// records (linger.go ApplyStop, treeStops), which place the late work beneath gcStopped where the
-// records moved it. Both are E6's: every case stays red until E6 applies
-// delayed-stop-scope-task-reconcile.unapplied.diff (the walk leaves out what joined after the move)
-// and, where the records moved, delayed-stop-scope-linger.unapplied.diff (stopLeavesJoined).
+// reach the daemon, in either order, or the move and then the notices after the daemon read the
+// stop first (sjaReadListing, sjaReadRevision, sjaReadLatest). sjaLate, sjaLateChild, sjaLateBelow
+// and sjaCreated must end as they ran: no stop mark, no stop fence for gcStopped, no release, no
+// suspend and no request that ends a session, also after the read and after the daemon's walk. The
+// controls the tree held at the move end stopped by gcStopped: the child sjaEarly, the root sjaBefore
+// put under it before the move, and the grandchild beneath the closed or unrecorded intermediate.
+// The issue worker reads with the lifecycle handlers production composes (readWithAdmission), and a
+// stop it takes from a read spares the late work too.
 func TestADelayedStopLeavesWorkThatJoinedTheTreeAfterItRunning(t *testing.T) {
 	t.Parallel()
 	for _, cause := range []gcLocalCause{gcLocalBacklog, gcLocalPark} {
 		for _, shape := range []gcShape{gcShapes[0], gcShapes[5]} {
 			for _, recorded := range []bool{false, true} {
-				for _, noticesFirst := range []bool{false, true} {
+				for _, order := range []string{gcOrder(false), gcOrder(true), sjaReadListing, sjaReadRevision, sjaReadLatest} {
 					where := "Dispatch alone"
 					if recorded {
 						where = "Dispatch and the records"
 					}
-					t.Run(cause.name+"/"+shape.name+"/moved in "+where+"/"+gcOrder(noticesFirst), func(t *testing.T) {
+					t.Run(cause.name+"/"+shape.name+"/moved in "+where+"/"+order, func(t *testing.T) {
 						t.Parallel()
 						r := newGCRig(t, gcLocal, shape, gcStopped, "")
 						r.runningRoot(sjaEarly, gcStopped, "Y3")
@@ -153,15 +156,7 @@ func TestADelayedStopLeavesWorkThatJoinedTheTreeAfterItRunning(t *testing.T) {
 						r.joinAfterStop(sjaLate, gcStopped, recorded)
 						r.joinAfterStop(sjaLateBelow, gcMiddle, recorded)
 						r.createAfterStop(sjaCreated, gcStopped, recorded)
-						first := slices.Concat([]intake.IssueHint{move}, notices)
-						if noticesFirst {
-							first = slices.Concat(notices, []intake.IssueHint{move})
-						}
-						r.readAll(first)
-						for _, stage := range []string{"after the stop, which reached the daemon after work joined beneath it", "after the daemon's walk"} {
-							if stage == "after the daemon's walk" {
-								r.walk()
-							}
+						check := func(stage string) {
 							cause.requireSourceMark(r)(stage)
 							r.requireGrandchildStopped(stage)
 							r.requireRootStopped(stage, sjaEarly)
@@ -172,6 +167,20 @@ func TestADelayedStopLeavesWorkThatJoinedTheTreeAfterItRunning(t *testing.T) {
 							r.requireIntermediateUnchanged(stage)
 							r.requireBystandersUntouched(stage)
 						}
+						if order != gcOrder(false) && order != gcOrder(true) {
+							r.readStopFirst(order)
+							check("after the read, before the move and the notices reach the daemon")
+						}
+						first := slices.Concat([]intake.IssueHint{move}, notices)
+						if order == gcOrder(true) {
+							first = slices.Concat(notices, []intake.IssueHint{move})
+						}
+						for _, hint := range first {
+							r.readWithAdmission(hint)
+						}
+						check("after the stop, which reached the daemon after work joined beneath it")
+						r.walk()
+						check("after the daemon's walk")
 					})
 				}
 			}
@@ -259,5 +268,34 @@ func (r *gcRig) requireJoinedUntouched(stage, key string) {
 	}
 	if seen, found := r.stopsSeen(key)[gcStopped]; found {
 		r.t.Errorf("%s: %s holds the stop fence of %s at %d, which joined beneath it after the stop; want none", stage, key, gcStopped, seen.BySeq)
+	}
+}
+
+func (r *gcRig) readStopFirst(read string) {
+	r.t.Helper()
+	engineAlone := r.queue.lifecycleHandlers
+	r.queue.lifecycleHandlers = r.admitted
+	defer func() { r.queue.lifecycleHandlers = engineAlone }()
+	switch read {
+	case sjaReadListing:
+		row, err := r.board.IssueRow(r.t.Context(), gcStopped)
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		fact := intake.ListedIssue(summaryOf(row))
+		if local := readIssue(r.t, r.pool, gcStopped); local == nil || !local.Behind(fact.Seq) || fact.AdmissionBound() {
+			r.t.Fatalf("the listing shows %s at %d with status %s, which the listing pass does not take as a status no delivered event applied (record %+v)",
+				gcStopped, fact.Seq, fact.Status, local)
+		}
+		if err := r.queue.work.applyUnseenListedStatus(r.t.Context(), fact); err != nil {
+			r.t.Fatal(err)
+		}
+		r.settle()
+	case sjaReadRevision:
+		r.read(intake.IssueHint{Issue: gcStopped, Revision: r.board.revision(gcStopped), Reload: true})
+	case sjaReadLatest:
+		r.read(intake.IssueHint{Issue: gcStopped, Reload: true})
+	default:
+		r.t.Fatalf("no read %q takes the stop first", read)
 	}
 }

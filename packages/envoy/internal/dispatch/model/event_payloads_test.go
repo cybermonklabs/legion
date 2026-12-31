@@ -94,8 +94,8 @@ var retiredPayloadMembers = map[reflect.Type][]string{
 
 var readOnlyPayloadMembers = map[reflect.Type][]string{
 	reflect.TypeFor[AskAnsweredEventPayload](): {
-		"anchor_block", "anchor_block_error", "quiet", "resolution", "rewrite", "under", "waiting_on",
-		"waiting_on_person",
+		"anchor_block", "anchor_block_error", "cleared_block_id", "orphaned_before", "quiet", "resolution",
+		"rewrite", "under", "waiting_on", "waiting_on_person",
 	},
 	reflect.TypeFor[AskEditEventPayload](): {
 		"anchor_block", "anchor_block_error", "resolution", "waiting_on", "waiting_on_person",

@@ -349,6 +349,77 @@ func TestRegisterPlanReadsTheImportedVersionWithoutSelectingPositionalWork(t *te
 	assertNoPositionalRegistration(t, h, facts, issue)
 }
 
+func TestRegisterPlanNamesTheIssueBindingOfAPositionalTask(t *testing.T) {
+	t.Parallel()
+	const issue = "LEGION-208"
+	h, facts, client := taskRegistrationHarness(t)
+	grant := newLiveClaim(t, h, issue, claim.RoleArchitect).grant(t)
+	bound := func(id, reference string) dispatch.DocumentBlock {
+		block := taskBlock(id, "implementer")
+		block.Attributes["issue"] = reference
+		return block
+	}
+	named := func(id, reference string) PlanReason {
+		return PlanReason{Task: id, Reason: "task " + id + " binds workflow " + reference + ", and a task that binds a workflow names one role, not steps: " +
+			"give task " + id + " one role in place of its steps, and name its prerequisites in needs."}
+	}
+	client.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 4, Slug: "plan-md"}
+	client.givePlan(planDoc, 1, taskBlock("change", "implementer reviewer"), bound("child", "dispatch://LEGION-209"))
+	client.givePlan(planDoc, 2, bound("first", "dispatch://LEGION-209"), bound("second", "dispatch://LEGION-210"))
+	const limit, submitted = 20, 22
+	many := make([]dispatch.DocumentBlock, 0, submitted)
+	firstTwenty := make([]PlanReason, 0, limit)
+	for i := range submitted {
+		n := submitted - i
+		id, reference := fmt.Sprintf("t%02d", n), fmt.Sprintf("dispatch://LEGION-%d", 300+n)
+		many = append(many, bound(id, reference))
+		if i < limit {
+			firstTwenty = append(firstTwenty, named(id, reference))
+		}
+	}
+	client.givePlan(planDoc, 3, many[:limit]...)
+	client.givePlan(planDoc, 4, many...)
+	withOmissions := append(slices.Clone(firstTwenty), PlanReason{
+		Reason: "Legion leaves out 2 more of the tasks that bind another issue's workflow: this answer names the first 20.",
+	})
+
+	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 1), named("child", "dispatch://LEGION-209"))
+	assertPlanRefused(t, registerPlan(h, grant, issue, planDoc, 2),
+		named("first", "dispatch://LEGION-209"), named("second", "dispatch://LEGION-210"))
+	for _, row := range []struct {
+		name    string
+		version int
+		want    []PlanReason
+	}{
+		{"twenty-references", 3, firstTwenty},
+		{"twenty-two-references", 4, withOmissions},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answer := registerPlan(h, grant, issue, planDoc, row.version)
+			t.Logf("HTTP %d %s", answer.Code, answer.Body)
+			assertPlanRefused(t, answer, row.want...)
+		})
+	}
+	if client.writes != 0 || client.snapshot.Plan != nil {
+		t.Fatalf("refused positional submissions selected %+v after %d writes", client.snapshot.Plan, client.writes)
+	}
+
+	artifact, version := planDoc, 1
+	imported := dispatch.WorkflowPlan{
+		ID: "14e63de8-c579-4aba-8240-b741bafb856a", Generation: 1, Source: "owner", Group: "owner",
+		ArtifactID: &artifact, Version: &version,
+		Tasks: []dispatch.WorkflowTask{
+			{ID: "change", Role: "implementer", Type: "implementation"},
+			{ID: "change-reviewer", Role: "reviewer", Type: "review", Needs: []string{"change"}},
+		},
+	}
+	client.snapshot.Plan = &imported
+	if answer := registerPlan(h, grant, issue, planDoc, 1); answer.Code != http.StatusOK || client.writes != 0 {
+		t.Fatalf("read of the imported version = %d %s after %d writes, want 200 and no write", answer.Code, answer.Body, client.writes)
+	}
+	assertNoPositionalRegistration(t, h, facts, issue)
+}
+
 func assertNoPositionalRegistration(t *testing.T, h *harness, facts *factRecorder, issue string) {
 	t.Helper()
 	if got := facts.recorded(); len(got) != 0 {

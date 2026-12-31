@@ -563,13 +563,36 @@ func (s *sourceTrial) judge(ctx context.Context, database *Store, trial unstored
 	return got, nil
 }
 
-// TestARowWithoutItsSourceIsNotFinished stores a row for each source that a stamp reads, before that source is stored. The
+const missingSourceParts = 4
+
+func TestARowWithoutItsSourceIsNotFinished1(t *testing.T) {
+	t.Parallel()
+	requireRowsWithoutTheirSource(t, 0)
+}
+
+func TestARowWithoutItsSourceIsNotFinished2(t *testing.T) {
+	t.Parallel()
+	requireRowsWithoutTheirSource(t, 1)
+}
+
+func TestARowWithoutItsSourceIsNotFinished3(t *testing.T) {
+	t.Parallel()
+	requireRowsWithoutTheirSource(t, 2)
+}
+
+func TestARowWithoutItsSourceIsNotFinished4(t *testing.T) {
+	t.Parallel()
+	requireRowsWithoutTheirSource(t, 3)
+}
+
+// requireRowsWithoutTheirSource stores a row for each source that a stamp reads, before that source is stored. The
 // row waits, is closed, or gets the right keys once the source comes; else the case says why no writer stores it so.
 // After the fill of a table has begun, a row of an agent that is not stored is finished: by then each agent is stored
 // before its first row. A source that names a stored session without a project is closed. A new edge of a class is red
-// here until it has a row.
-func TestARowWithoutItsSourceIsNotFinished(t *testing.T) {
-	t.Parallel()
+// here until it has a row. Each stamped table belongs to one of the missingSourceParts parts, and the first part also has
+// what belongs to no table.
+func requireRowsWithoutTheirSource(t *testing.T, part int) {
+	t.Helper()
 	database := openTestStore(t)
 	trial := openSourceTrial(t, database)
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
@@ -596,8 +619,11 @@ func TestARowWithoutItsSourceIsNotFinished(t *testing.T) {
 
 	found := map[string]bool{}
 	for _, source := range unstoredSources(stamped) {
-		if !slices.Contains(stamped, source.row.table) {
+		place := slices.Index(stamped, source.row.table)
+		if place < 0 && part == 0 {
 			t.Errorf("%s: the table has no stamp", source.name)
+		}
+		if place < 0 || place%missingSourceParts != part {
 			continue
 		}
 		reasonUsed := false
@@ -632,6 +658,24 @@ func TestARowWithoutItsSourceIsNotFinished(t *testing.T) {
 			t.Errorf("%s needs no reason for a finished row", source.name)
 		}
 	}
+	if part == 0 {
+		requireUnplacedSessionCloses(t, database, trial, stamped)
+	}
+	for place, table := range stamped {
+		if place%missingSourceParts != part {
+			continue
+		}
+		for _, edge := range RowSecurityClasses[table].edges() {
+			if name := table + ": " + edge.Table + " by " + edge.On; !found[name] {
+				found[name] = true
+				t.Errorf("no row has this source missing: %s", name)
+			}
+		}
+	}
+}
+
+func requireUnplacedSessionCloses(t *testing.T, database *Store, trial *sourceTrial, stamped []string) {
+	t.Helper()
 	for _, started := range []bool{false, true} {
 		tx, err := database.Pool.Begin(t.Context())
 		if err != nil {
@@ -661,14 +705,6 @@ func TestARowWithoutItsSourceIsNotFinished(t *testing.T) {
 		}
 		if err := tx.Rollback(t.Context()); err != nil {
 			t.Fatal(err)
-		}
-	}
-	for _, table := range stamped {
-		for _, edge := range RowSecurityClasses[table].edges() {
-			if name := table + ": " + edge.Table + " by " + edge.On; !found[name] {
-				found[name] = true
-				t.Errorf("no row has this source missing: %s", name)
-			}
 		}
 	}
 }

@@ -280,7 +280,7 @@ func (s *server) messageCorrectionEvent(
 	payload := thread.Payload(*message, changes)
 	if message.DeletedAt != nil {
 		payload.ReplyBody = ""
-		payload.ReplyBlock = deleteEventReplyBlock(payload.ReplyBlock)
+		payload.ReplyBlock = core.DeleteEventReplyBlock(payload.ReplyBlock)
 	}
 	return core.MessageEvent(*message, kind, actor, payload), events.ThreadLoginsOf(root), nil
 }
