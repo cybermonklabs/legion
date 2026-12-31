@@ -57,8 +57,8 @@ func answeredParties(t *testing.T, database *store.Store, askID string) []record
 
 func answerWithText(t *testing.T, handler http.Handler, askID, text string, replaces *string) model.Ask {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer", map[string]any{
-		"selected": []string{"Ship"}, "text": text, "expected_answer_at": replaces,
+	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/state", map[string]any{
+		"state": "answered", "expected_edited_at": nil, "selected": []string{"Ship"}, "text": text, "expected_answer_at": replaces,
 	}, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("answer %q: status=%d body=%s", text, response.Code, response.Body.String())
@@ -128,27 +128,6 @@ func TestAChangedAnswerRecordsThePartiesOfItsNewText(t *testing.T) {
 	}
 	if !slices.Equal(recorded[1].targets, []string{"role:reviewer"}) {
 		t.Fatalf("the changed answer records %#v, want the role its new text names alone", recorded[1].targets)
-	}
-}
-
-func TestAnAnswerThroughTheV2StateRouteRecordsTheAgentsItsTextNames(t *testing.T) {
-	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
-	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "V2 answer parties", "A spec")
-	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
-	text := "Ship it. [@Planner](dispatch://agent/session-planner) takes it, not `dispatch://role/in-code`."
-	response := apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+ask.ID+"/state", map[string]any{
-		"state": "answered", "selected": []string{"Ship"}, "text": text, "expected_edited_at": nil,
-	}, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("answer %q through PUT /api/v2/asks/{id}/state: status=%d body=%s", text, response.Code, response.Body.String())
-	}
-	recorded := answeredParties(t, database, ask.ID)
-	if len(recorded) != 1 {
-		t.Fatalf("the answer appended %d ask.answered events, want one", len(recorded))
-	}
-	if want := []string{"session:session-planner"}; !recorded[0].present || !slices.Equal(recorded[0].targets, want) {
-		t.Fatalf("the /api/v2 answer %q records named_targets %#v (present %v), want %#v", text, recorded[0].targets, recorded[0].present, want)
 	}
 }
 

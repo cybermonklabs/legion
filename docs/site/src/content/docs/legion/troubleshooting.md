@@ -2167,7 +2167,12 @@ These arrive as comments on the Dispatch issue:
 - **The merger merges nothing.** It merges nothing while the head conflicts with its base, which
   GitHub can neither merge nor start pull-request CI for: the merger merges the base forward itself
   while the issue stays in `merging`, and it merges the new head once the checks the repository
-  requires pass, with no new review. On a merge-queue base it enqueues whatever the repository's
+  requires pass. If the earlier approval still counts and covers the pull request's changes, a
+  clean merge needs no separate review; for a conflict it resolved by hand, it waits for the
+  reviewer's `COMMENT` on a correct resolution, or repairs a faulty one, which the reviewer
+  reports with `REQUEST_CHANGES` (in `comment` mode, in its `COMMENT`). Otherwise
+  it follows the ordinary review procedure at the new head. On a
+  merge-queue base it enqueues whatever the repository's
   `squash_merge_commit_message` reads, and asks no person. A merge GitHub refuses is the merger's to decide
   on, quoting GitHub's own answer: wait for what GitHub waits for, merge again at the head it
   re-reads, fix in its merge of the base what the base's newer code breaks, send the issue back
