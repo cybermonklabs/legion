@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/poolguard"
@@ -23,7 +24,15 @@ func ReopenWithoutRestoring(t *testing.T, f RepairFixture, issue, status string,
 		t.Fatalf("reopen %s: %v", issue, err)
 	}
 	AppendIssueEvent(t, f, issue, "issue.updated", status, actor)
+	SignalIssueChange(t, f, issue)
 	AwaitIssueWake(t, f, issue, handled)
+}
+
+func SignalIssueChange(t *testing.T, f RepairFixture, issue string) {
+	t.Helper()
+	other := roombus.New(f.Rooms, "another process", roombus.Options{})
+	other.PublishSignal(roombus.Signal{Change: roombus.ChangeIssue, Issue: issue})
+	other.Flush(testwait.Context(t))
 }
 
 func HandledIssueWakes(t *testing.T, f RepairFixture, issue string) map[string]int64 {

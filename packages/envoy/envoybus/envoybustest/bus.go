@@ -37,6 +37,7 @@ type (
 	StoreNotMadeError       = bus.StoreNotMadeError
 	StartTries              = bus.StartTries
 	UnreadKeysError         = bus.UnreadKeysError
+	BatchItem               = bus.BatchItem
 	BatchOutcome            = bus.BatchOutcome
 	BatchSends              = bus.BatchSends
 	BatchStopError          = bus.BatchStopError
@@ -56,6 +57,7 @@ const (
 	DispatchLegionStateDurable    = bus.DispatchLegionStateDurable
 	DispatchMergeBotRunnerDurable = bus.DispatchMergeBotRunnerDurable
 	DispatchTopicPrefix           = bus.DispatchTopicPrefix
+	InterestBucket                = bus.InterestBucket
 	MergeStateBucket              = bus.MergeStateBucket
 	PrivateProjectsSyncedKey      = bus.PrivateProjectsSyncedKey
 	RoleClaimBucket               = bus.RoleClaimBucket
@@ -215,6 +217,10 @@ func DispatchCIDurableConfig() nats.ConsumerConfig {
 	return bus.DispatchCIDurableConfig()
 }
 
+func ListenerDurable(machineID string) string {
+	return bus.ListenerDurable(machineID)
+}
+
 func RetentionDurableConfig() nats.ConsumerConfig {
 	return bus.RetentionDurableConfig()
 }
@@ -245,6 +251,10 @@ func ForwardMsgID(key string, subject string) string {
 
 func StoredMsgID(item contracts.Envelope) string {
 	return bus.StoredMsgID(item)
+}
+
+func KeyedMessageID(msgID string) bool {
+	return bus.KeyedMessageID(msgID)
 }
 
 func KeptRoleSubject(role string) string {
