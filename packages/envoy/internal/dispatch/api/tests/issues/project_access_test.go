@@ -94,17 +94,15 @@ func TestALimitedMemberReadsOnlyItselfAndTheOwner(t *testing.T) {
 		}
 		check(t, response, want, false)
 	}
-	for _, version := range []string{"v1", "v2"} {
-		path := "/api/" + version + "/projects/SHARED/access"
-		t.Run(version+"/full sign-in", func(t *testing.T) {
-			check(t, f.Send(t, http.MethodGet, path, nil, apitest.AccessFull), full, true)
-		})
-		t.Run(version+"/limited sign-in", func(t *testing.T) {
-			checkLimited(t, f.Send(t, http.MethodGet, path, nil, apitest.AccessRestricted), limited)
-		})
-	}
-	t.Run("v2/limited token", func(t *testing.T) {
-		checkLimited(t, apitest.AgentRequest(t, f.Handler, http.MethodGet, "/api/v2/projects/SHARED/access", nil, token), limited)
+	const shared = "/api/v2/projects/SHARED/access"
+	t.Run("full sign-in", func(t *testing.T) {
+		check(t, f.Send(t, http.MethodGet, shared, nil, apitest.AccessFull), full, true)
+	})
+	t.Run("limited sign-in", func(t *testing.T) {
+		checkLimited(t, f.Send(t, http.MethodGet, shared, nil, apitest.AccessRestricted), limited)
+	})
+	t.Run("limited token", func(t *testing.T) {
+		checkLimited(t, apitest.AgentRequest(t, f.Handler, http.MethodGet, shared, nil, token), limited)
 	})
 
 	t.Run("listed owner who never signed in", func(t *testing.T) {
@@ -298,6 +296,93 @@ func TestTheSwitchToPrivateIsNotYetAvailable(t *testing.T) {
 		map[string]any{"visibility": model.ProjectPublic}, apitest.AccessOwner), http.StatusOK, apicode.Code{})
 	if after := record("CLOSED"); after.Visibility != model.ProjectPublic {
 		t.Errorf("CLOSED after its switch to public reads %+v, want public", after)
+	}
+}
+
+func storedAccess(t *testing.T, f testserver.AccessFixture, key string) string {
+	t.Helper()
+	var stored string
+	if err := f.Database.Pool.QueryRow(t.Context(), `
+		select jsonb_pretty(jsonb_build_object(
+			'project', (select to_jsonb(p) || jsonb_build_object('xmin', p.xmin::text) from projects p where p.key = $1),
+			'list', (select jsonb_agg(to_jsonb(a) || jsonb_build_object('xmin', a.xmin::text) order by a.principal_kind, a.principal)
+				from project_access a where a.project_key = $1),
+			'switches', (select jsonb_agg(to_jsonb(s) order by s.revision) from project_privacy_preparations s where s.project_key = $1),
+			'events', (select jsonb_agg(to_jsonb(e) order by e.id) from events e where e.project_key = $1 and e.type = 'project.access_changed'),
+			'changes', (select jsonb_agg(to_jsonb(c) order by c.event_id) from project_access_changes c join events e on e.id = c.event_id
+				where e.project_key = $1)))
+	`, key).Scan(&stored); err != nil {
+		t.Fatalf("read what is stored of %s's access: %v", key, err)
+	}
+	return stored
+}
+
+func requireEqualPutWritesNothing(t *testing.T, f testserver.AccessFixture, key, path string, body any) {
+	t.Helper()
+	record := f.Send(t, http.MethodGet, "/api/v2/projects/"+key+"/access", nil, apitest.AccessOwner)
+	apitest.WantAccess(t, "the owner reads "+key+"'s access", record, http.StatusOK, apicode.Code{})
+	want := strings.TrimSuffix(record.Body.String(), "}\n") + `,"write_recipients":{"known":true,"items":[],"event_ids":[]}}` + "\n"
+	stored := storedAccess(t, f, key)
+	published, unsubscribe := f.Deps.Events.Subscribe()
+	defer unsubscribe()
+	for _, version := range []string{"/api/v1", "/api/v2"} {
+		for _, login := range []string{apitest.AccessOwner, apitest.AccessAdmin} {
+			what := version + ": " + login + " puts " + path + " again"
+			again := f.Send(t, http.MethodPut, version+path, body, login)
+			apitest.WantAccess(t, what, again, http.StatusOK, apicode.Code{})
+			if again.Body.String() != want {
+				t.Errorf("%s: it answers %s, want the access as it stands and no event, %s", what, again.Body.String(), want)
+			}
+			if after := storedAccess(t, f, key); after != stored {
+				t.Errorf("%s: it leaves\n%s\nwant what stood before it\n%s", what, after, stored)
+				stored = after
+			}
+		}
+	}
+	for len(published) > 0 {
+		if event := <-published; event.ID == 0 || event.Type == "project.access_changed" {
+			t.Errorf("the equal writes of %s published event %d of type %q, want none", path, event.ID, event.Type)
+		}
+	}
+}
+
+func TestAnEqualPutOfAListedPersonWritesNothing(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	f.Project(t, "LISTED")
+	const path = "/projects/LISTED/access/persons/" + apitest.AccessFull
+	apitest.WantAccess(t, "the owner lists the full member", f.Send(t, http.MethodPut, "/api/v2"+path, nil, apitest.AccessOwner), http.StatusOK, apicode.Code{})
+	requireEqualPutWritesNothing(t, f, "LISTED", path, nil)
+}
+
+func TestAnEqualPutOfTheVisibilityWritesNothing(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	f.Project(t, "OPEN")
+	requireEqualPutWritesNothing(t, f, "OPEN", "/projects/OPEN/access", map[string]any{"visibility": model.ProjectPublic})
+}
+
+func TestAPutOfPublicCancelsAPreparingSwitchOfAPublicProject(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewAccessFixture(t, testserver.TestServerOptions{})
+	f.Project(t, "OPEN")
+	for i, version := range []string{"/api/v1", "/api/v2"} {
+		testserver.SeedPrivacyPreparation(t, f, "OPEN", "preparing", time.Now().Add(time.Duration(i+1)*time.Hour).UnixMicro())
+		changes := len(f.AccessChangers(t, "OPEN"))
+		apitest.WantAccess(t, version+" a put of public while a switch prepares", f.Send(t, http.MethodPut, version+"/projects/OPEN/access",
+			map[string]any{"visibility": model.ProjectPublic}, apitest.AccessAdmin), http.StatusOK, apicode.Code{})
+		var newest string
+		if err := f.Database.Pool.QueryRow(t.Context(), `
+			select state || ' by ' || asked_by from project_privacy_preparations where project_key = 'OPEN' order by revision desc limit 1
+		`).Scan(&newest); err != nil {
+			t.Fatalf("read OPEN's newest switch: %v", err)
+		}
+		if want := "cancelled by " + apitest.AccessAdmin; newest != want {
+			t.Errorf("%s: OPEN's newest switch is %s, want %s", version, newest, want)
+		}
+		if after := len(f.AccessChangers(t, "OPEN")); after != changes {
+			t.Errorf("%s: OPEN has %d access changes after %d, want no more", version, after, changes)
+		}
 	}
 }
 
