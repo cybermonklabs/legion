@@ -112,6 +112,9 @@ type idleRigOptions struct {
 	unpacedKubeRequests      bool
 	workspaces               bool
 	secondCluster, aimSecond bool
+	natsURL                  string
+	listenerName             string
+	daemonHooks              func(*overrides)
 	configure                func(*config.Config)
 	controllerPlan           *idleRigPlan
 	launchTools              func(*sandbox.Options)
@@ -179,8 +182,15 @@ func newIdleRigWith(t *testing.T, options idleRigOptions, seeds ...idleRigSeed) 
 	if _, err := pool.Exec(context.Background(), idleRigSessionTable()); err != nil {
 		t.Fatalf("make the session table the launchers look a resume up in: %v", err)
 	}
-	natsURL := testnats.URL(t)
-	listener := startIdleRigListener(t, natsURL, "idlerig", options.ListenerEnv...)
+	natsURL := options.natsURL
+	if natsURL == "" {
+		natsURL = testnats.URL(t)
+	}
+	listenerName := options.listenerName
+	if listenerName == "" {
+		listenerName = "idlerig"
+	}
+	listener := startIdleRigListener(t, natsURL, listenerName, options.ListenerEnv...)
 	cfg := workflowConfig(t, natsURL)
 	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.EnvoyURL = listener.url
@@ -585,6 +595,9 @@ func (r *idleWakeRig) boot() {
 	}
 	if r.options.outboxSweep > 0 {
 		o.outboxSweep = r.options.outboxSweep
+	}
+	if r.options.daemonHooks != nil {
+		r.options.daemonHooks(&o)
 	}
 	go func() {
 		done <- run(ctx, r.cfg, logger, bootEnviron(r.cfg, o))
