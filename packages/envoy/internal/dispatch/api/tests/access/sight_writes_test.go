@@ -88,7 +88,7 @@ func (w *sightWalk) try(writer sightCaller, rule string, write sightWrite) *http
 func (w *sightWalk) carried(writer sightCaller, write sightWrite) []string {
 	w.t.Helper()
 	words := w.wordsOf(write.body)
-	earlier, agents := w.wrote[writer.who], w.f.OfKind("agent")
+	earlier, agents := w.wrote[writer.who], w.f.HiddenAgents()
 	w.wrote[writer.who] = earlier + "\n" + words
 	return slices.DeleteFunc(slices.Clone(write.sent), func(value string) bool {
 		return !strings.Contains(write.path+"\n"+words, value) && (slices.Contains(agents, value) || !strings.Contains(earlier, value))

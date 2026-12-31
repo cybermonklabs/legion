@@ -344,6 +344,7 @@ agent	POST /api/v1/issues/{key}/asks	author.act.session
 agent	POST /api/v1/issues/{key}/asks	author.id
 agent	POST /api/v1/issues/{key}/claim	(kept from before) claim.actor.id
 agent	POST /api/v1/issues/{key}/claim	claim.actor.id
+agent	POST /api/v1/issues/{key}/claim	error
 agent	POST /api/v1/issues/{key}/claim	write_recipients.items[].id
 agent	POST /api/v1/issues/{key}/comments	author.act.session
 agent	POST /api/v1/issues/{key}/comments	author.id
@@ -354,8 +355,13 @@ agent	POST /api/v2/issues	created_by.act.session
 agent	POST /api/v2/issues	created_by.id
 agent	POST /api/v2/issues/{key}/comments	author.act.session
 agent	POST /api/v2/issues/{key}/comments	author.id
+agent	PUT /api/v1/asks/{id}/asked-of	author.id
+agent	PUT /api/v2/asks/{id}/state	author.id
+agent	PUT /api/v2/comments/{id}/state	author.id
 agent	PUT /api/v2/issues/{key}/claim	(kept from before) claim.actor.id
 agent	PUT /api/v2/issues/{key}/claim	claim.actor.id
+agent	PUT /api/v2/issues/{key}/claim	detail
+agent	PUT /api/v2/issues/{key}/claim	error
 agent	PUT /api/v2/issues/{key}/claim	write_recipients.items[].id
 collaborator	GET /api/v1/issues/{key}/collaborators	agents[].session_id
 collaborator	GET /api/v2/issues/{key}/collaborators	items[].session_id

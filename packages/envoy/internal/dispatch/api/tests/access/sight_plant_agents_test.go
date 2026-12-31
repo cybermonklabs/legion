@@ -401,6 +401,7 @@ func (p sightPlanter) plantStreamHistory() {
 			Target: version + "/agents/" + sightUUIDSession + "/stream/history?before=probe", Sent: []string{sightUUIDSession}, Held: sightUUIDSession})
 	}
 	p.keep("session", sightUUIDSession)
+	p.keep("unmet", sightUUIDSession)
 }
 
 func (p sightPlanter) plantGuest() {
