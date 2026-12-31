@@ -2,7 +2,6 @@ package mergebotgithub
 
 import (
 	"context"
-	"log/slog"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -15,14 +14,14 @@ const CIWorkflow = ".github/workflows/ci.yaml"
 
 const mergeGroupEvent = "merge_group"
 
-// StoredRuns reads the CI record's attempts of CIWorkflow's runs that event started at sha in repo
-// (cievents.WorkflowRunsAt).
-type StoredRuns func(ctx context.Context, repo, sha, event string) (cievents.StoredRuns, error)
+// StoredRunsReader reads the CI record's attempts of CIWorkflow's runs that event started at sha
+// in repo (cievents.WorkflowRunsAt).
+type StoredRunsReader func(ctx context.Context, repo, sha, event string) (cievents.StoredRuns, error)
 
 // WithStoredRuns makes OwnCI, MergeGroupRuns and EventRun take run state from stored where its
 // answer is whole and holds each run's attempts from attempt 1 with that attempt's start. Any other
 // answer, or a failed read, reads GitHub as the reads without a store do.
-func (r Reads) WithStoredRuns(stored StoredRuns) Reads {
+func (r Reads) WithStoredRuns(stored StoredRunsReader) Reads {
 	r.stored = stored
 	return r
 }
@@ -33,11 +32,7 @@ func (r Reads) storedAttempts(ctx context.Context, repo, sha, event string) ([][
 	}
 	stored, err := r.stored(ctx, repo, sha, event)
 	if err != nil {
-		log := r.log
-		if log == nil {
-			log = slog.Default()
-		}
-		log.WarnContext(ctx, "dispatch: merge bot: unreadable stored workflow runs; reading GitHub",
+		r.logger().WarnContext(ctx, "dispatch: merge bot: unreadable stored workflow runs; reading GitHub",
 			"repo", repo, "sha", sha, "event", event, "error", err)
 		return nil, false
 	}
@@ -50,15 +45,10 @@ func (r Reads) storedAttempts(ctx context.Context, repo, sha, event string) ([][
 			runs = append(runs, nil)
 		}
 		run := &runs[len(runs)-1]
-		if attempt.Attempt != len(*run)+1 {
+		if attempt.Attempt != len(*run)+1 || len(*run) == 0 && attempt.RunStartedAt == nil {
 			return nil, false
 		}
 		*run = append(*run, attempt)
-	}
-	for _, attempts := range runs {
-		if attempts[0].RunStartedAt == nil {
-			return nil, false
-		}
 	}
 	return runs, true
 }

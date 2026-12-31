@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"log/slog"
 	"slices"
 	"strings"
 	"sync"
@@ -176,11 +175,7 @@ func ownCIFact(state mergebot.OwnCIState, run int64, why string) mergebot.OwnCI 
 }
 
 func (r Reads) ownCIReadFailed(ctx context.Context, repo string, number int, head string, fact mergebot.OwnCI, err error) mergebot.OwnCI {
-	log := r.log
-	if log == nil {
-		log = slog.Default()
-	}
-	log.WarnContext(ctx, "dispatch: merge bot: the read of the pull request's own ci is not complete",
+	r.logger().WarnContext(ctx, "dispatch: merge bot: the read of the pull request's own ci is not complete",
 		"repo", repo, "number", number, "head", head, "run", fact.Run, "read", fact.Why, "error", err)
 	return fact
 }
