@@ -9,9 +9,13 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"reflect"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgproto3"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -82,9 +86,33 @@ func holdConnections(t *testing.T, pool *store.Pool, count int) (release func())
 	return release
 }
 
-func newBesideWorld(t *testing.T, project string) (w *searchAtCutWorld, statements *apitest.StatementCounter, cut asof.Cut) {
+type textsPlannedAhead struct {
+	*apitest.StatementCounter
+	mu    sync.Mutex
+	texts strings.Builder
+}
+
+func (p *textsPlannedAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if strings.HasPrefix(data.SQL, store.PlansAhead) {
+		conn.PgConn().Frontend().Trace(p, pgproto3.TracerOptions{SuppressTimestamps: true})
+	}
+	return p.StatementCounter.TraceQueryStart(ctx, conn, data)
+}
+
+func (p *textsPlannedAhead) TraceQueryEnd(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryEndData) {
+	conn.PgConn().Frontend().Untrace()
+	p.StatementCounter.TraceQueryEnd(ctx, conn, data)
+}
+
+func (p *textsPlannedAhead) Write(message []byte) (int, error) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.texts.Write(message)
+}
+
+func newBesideWorld(t *testing.T, project string) (w *searchAtCutWorld, statements *textsPlannedAhead, cut asof.Cut) {
 	t.Helper()
-	statements = &apitest.StatementCounter{}
+	statements = &textsPlannedAhead{StatementCounter: &apitest.StatementCounter{}}
 	w = newSearchAtCutWorldWith(t, testserver.TestServerOptions{Tracer: statements}, project, "Trim the "+searchAtCutQuery, "The trimming notes of a lantern.")
 	w.Comment(t, `it's a lantern: $1 and \' "$2" -- E'\\'`)
 	w.Message(t, "The lantern keeper's rota.")
@@ -105,7 +133,7 @@ func TestASearchAtACutOnTwoConnectionsAnswersAsOnOne(t *testing.T) {
 		if one.Code != http.StatusOK || statements.Containing(mark, secondConnection) != 0 {
 			t.Fatalf("GET %s on one connection answered %d %s and took %d more", target, one.Code, one.Body.String(), statements.Containing(mark, secondConnection))
 		}
-		return requireSameAnswerOnTwoConnections(t, w.served, w.handler, statements, target, one)
+		return requireSameAnswerOnTwoConnections(t, w.served, w.handler, statements.StatementCounter, target, one)
 	}
 	for name, query := range map[string]url.Values{
 		"words that end a string, escape and name arguments": {"q": {`it's $1 \' "lantern" -- E'\\'`}},
@@ -113,6 +141,7 @@ func TestASearchAtACutOnTwoConnectionsAnswersAsOnOne(t *testing.T) {
 		"one kind with a vector":     {"q": {"lantern"}, "kind": {"message"}},
 		"a document and a comment":   {"q": {"lantern"}, "kind": {"document", "issue"}},
 		"no word of the project":     {"q": {"zeppelin"}},
+		"a word and an issue's key":  {"q": {"lantern BESIDE-1"}},
 		"a page past the last":       {"q": {"lantern"}, "offset": {"90"}},
 		"a phrase and a word to not": {"q": {`"lantern keeper" -rota`}},
 	} {
@@ -129,13 +158,38 @@ func TestASearchAtACutOnTwoConnectionsAnswersAsOnOne(t *testing.T) {
 			t.Errorf("the search answers %+v, want what its words alone find", answer)
 		}
 	})
+	t.Run("a NUL byte", func(t *testing.T) {
+		target := testserver.WithAsOf(t, "/api/v1/search/results?q=lantern%00", cut)
+		one := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice")
+		wait := api.ServerSearchBesideWaitForTest(w.served)
+		defer func(was time.Duration) { *wait = was }(*wait)
+		*wait = apitest.PastTheRun
+		two := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice")
+		if one.Code != http.StatusBadRequest || two.Code != one.Code || two.Body.String() != one.Body.String() {
+			t.Errorf("a query with a NUL byte answers %d %s on one connection and %d %s on two, want one refusal", one.Code, one.Body.String(), two.Code, two.Body.String())
+		}
+	})
+	planned := statements.texts.String()
+	if !strings.Contains(planned, "websearch_to_tsquery") {
+		t.Error("no text of a statement planned ahead was kept")
+	}
+	for _, word := range []string{"lantern", "zeppelin", "keeper", "rota", "BESIDE-1"} {
+		if strings.Contains(planned, word) {
+			t.Errorf("the text of a statement planned ahead holds the search's %q, and PostgreSQL logs the text of a statement that fails", word)
+		}
+	}
+	testserver.AwaitBackgroundWrites(t, w.served)
+	noted := testserver.SearchRecordsWhere(t, w.database, "steps @> $1::jsonb", `[{"name":"second_connection","outcome":"ok"}]`)
+	if took := statements.Containing(0, secondConnection); len(noted) != took || took == 0 {
+		t.Errorf("%d records say that their search got a second connection, want %d", len(noted), took)
+	}
 }
 
 func TestASearchAtACutReadsOnOneConnectionWhereNoOtherIsFree(t *testing.T) {
 	t.Parallel()
 	w, statements, cut := newBesideWorld(t, "FULL")
 	target := testserver.WithAsOf(t, "/api/v1/search/results?q=lantern", cut)
-	want := answerOnTwoConnections(t, w.served, w.handler, statements, target)
+	want := answerOnTwoConnections(t, w.served, w.handler, statements.StatementCounter, target)
 	(*api.ServerSearchBesideWaitForTest(w.served)) = 20 * time.Millisecond
 	defer holdConnections(t, w.database.Pool, int(w.database.Pool.Stat().MaxConns())-1)()
 	mark := statements.Mark()
