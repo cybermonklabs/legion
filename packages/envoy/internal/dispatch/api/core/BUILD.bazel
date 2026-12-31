@@ -373,6 +373,7 @@ go_library(
         "search_request.go",
         "search_shared_reads.go",
         "search_status_comment.go",
+        "search_vectors_read.go",
         "seen_target.go",
         "server.go",
         "server_agents_state.go",

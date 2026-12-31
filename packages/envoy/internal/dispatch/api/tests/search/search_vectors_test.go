@@ -19,11 +19,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 func execOnSearchVectors(t *testing.T, database *store.Store, sql string, arguments ...any) {
@@ -42,6 +44,24 @@ func fillSearchVectors(t *testing.T, database *store.Store) {
 	if err := database.Pool.QueryRow(t.Context(), `select search_vectors_ready()`).Scan(&ready); err != nil || !ready {
 		t.Fatalf("the search vectors are ready %t after their fill (%v)", ready, err)
 	}
+}
+
+func requireVectorsRead(t *testing.T, database *store.Store, served *api.ServerForTest, searchID, outcome string, want map[string]string) {
+	t.Helper()
+	testserver.AwaitBackgroundWrites(t, served)
+	records := testserver.SearchRecordsWhere(t, database, "id = $1::uuid", searchID)
+	if len(records) != 1 {
+		t.Fatalf("%d records of the search %s, want 1", len(records), searchID)
+	}
+	for _, step := range records[0].Steps {
+		if step.Name == "statement" {
+			if step.Outcome != outcome || !maps.Equal(step.Vectors, want) {
+				t.Errorf("the search's record says that its statement ended %s and compared %v, want %s and %v", step.Outcome, step.Vectors, outcome, want)
+			}
+			return
+		}
+	}
+	t.Errorf("the search's record holds no statement among %+v", records[0].Steps)
 }
 
 func scaledVector(vector []float32, by float32) []float32 {
@@ -92,6 +112,43 @@ func TestTheMaintenancePassFillsTheSearchVectorsInSteps(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault).
+func TestTheMaintenancePassSaysOnceThatTheSearchVectorsAreNotReadyAndOnceThatTheyAre(t *testing.T) {
+	database := storetest.Open(t)
+	execOnSearchVectors(t, database, `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+		select 'issue', 'SAYS-' || n, 'text', 'hash', 'hash', 'model', array_fill(0.1::real, array[1536])::vector, now() from generate_series(1000, 1449) n`)
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	requireSaid := func(t *testing.T, want ...string) {
+		t.Helper()
+		const passes = 9
+		for range passes {
+			if err := search.FillSearchVectorsPassForTest(t.Context(), database.Pool, time.Hour, 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+		var said []string
+		for _, record := range records.Records() {
+			if strings.Contains(record.Message, "the rounded copy of the search vectors") {
+				line := record.Level.String() + " ready"
+				if strings.Contains(record.Message, "not ready") {
+					line = record.Level.String() + " not ready"
+				}
+				said = append(said, line)
+			}
+		}
+		if !slices.Equal(said, want) {
+			t.Errorf("%d passes say %q, want %q", passes, said, want)
+		}
+	}
+	requireSaid(t, "INFO not ready", "INFO ready")
+	requireSaid(t, "INFO not ready", "INFO ready")
+	execOnSearchVectors(t, database, `alter table embeddings disable trigger search_vectors_delete`)
+	requireSaid(t, "INFO not ready", "INFO ready", "WARN not ready", "INFO ready")
+	execOnSearchVectors(t, database, `update search_vectors_fill set ready = false, triggers = null, paused = true`)
+	requireSaid(t, "INFO not ready", "INFO ready", "WARN not ready", "INFO ready")
+}
+
 func TestASearchAtACutReadsTheSearchVectorsWhereTheyTellTheOrder(t *testing.T) {
 	t.Parallel()
 	w := newSearchAtCutWorld(t, "SVREQ", "Tide tables", "The harbour keeps a tide table.")
@@ -116,9 +173,10 @@ func TestASearchAtACutReadsTheSearchVectorsWhereTheyTellTheOrder(t *testing.T) {
 	cut := w.Cut(t)
 	w.Fill(t, cut)
 	fillSearchVectors(t, w.database)
+	var answer searchAnswer
 	found := func(t *testing.T) (positions []int) {
 		t.Helper()
-		answer := w.searchAt(t, url.Values{"q": {searchAtCutQuery}, "kind": {"message"}}, cut)
+		answer = w.searchAt(t, url.Values{"q": {searchAtCutQuery}, "kind": {"message"}}, cut)
 		if answer.Degraded != "" {
 			t.Fatalf("the search answers degraded %q, want a search by meaning", answer.Degraded)
 		}
@@ -134,18 +192,18 @@ func TestASearchAtACutReadsTheSearchVectorsWhereTheyTellTheOrder(t *testing.T) {
 		return len(found(t)) == 0
 	}
 	for _, row := range []struct {
-		name       string
-		vector     []float32
-		query      []float32
-		want       []int
-		fromCopies bool
+		name   string
+		vector []float32
+		query  []float32
+		want   []int
+		read   string
 	}{
-		{"vectors of length 1", vectorOf(0), apitest.QueryVector(), []int{0, 1, 2}, true},
-		{"a vector of another length within the margin's range", scaledVector(vectorOf(0), 50), apitest.QueryVector(), []int{0, 1, 2}, true},
-		{"a vector too long for the margin", scaledVector(vectorOf(0), 5_000), apitest.QueryVector(), []int{0, 1, 2}, false},
-		{"a vector too short for the margin", scaledVector(vectorOf(0), 1e-5), apitest.QueryVector(), []int{0, 1, 2}, false},
-		{"a vector of length 0", make([]float32, embed.Dimension), apitest.QueryVector(), []int{1, 2}, true},
-		{"a query too long for the margin", vectorOf(0), scaledVector(apitest.QueryVector(), 5_000), []int{0, 1, 2}, false},
+		{"vectors of length 1", vectorOf(0), apitest.QueryVector(), []int{0, 1, 2}, core.SearchVectorsCopy},
+		{"a vector of another length within the margin's range", scaledVector(vectorOf(0), 50), apitest.QueryVector(), []int{0, 1, 2}, core.SearchVectorsCopy},
+		{"a vector too long for the margin", scaledVector(vectorOf(0), 5_000), apitest.QueryVector(), []int{0, 1, 2}, core.SearchVectorsTextUnrounds},
+		{"a vector too short for the margin", scaledVector(vectorOf(0), 1e-5), apitest.QueryVector(), []int{0, 1, 2}, core.SearchVectorsTextUnrounds},
+		{"a vector of length 0", make([]float32, embed.Dimension), apitest.QueryVector(), []int{1, 2}, core.SearchVectorsCopy},
+		{"a query too long for the margin", vectorOf(0), scaledVector(apitest.QueryVector(), 5_000), []int{0, 1, 2}, core.SearchVectorsQueryUnrounds},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			embedAs(0, row.vector)
@@ -153,14 +211,16 @@ func TestASearchAtACutReadsTheSearchVectorsWhereTheyTellTheOrder(t *testing.T) {
 			if got := found(t); !slices.Equal(got, row.want) {
 				t.Errorf("the search answers the messages %v, want %v", got, row.want)
 			}
-			if got := readsTheCopy(t); got != row.fromCopies {
-				t.Errorf("the search reads the copy: %t, want %t", got, row.fromCopies)
+			requireVectorsRead(t, w.database, w.served, answer.SearchID, core.SearchOutcomeOK, map[string]string{"message": row.read})
+			if got, want := readsTheCopy(t), row.read == core.SearchVectorsCopy; got != want {
+				t.Errorf("the search reads the copy: %t, want %t", got, want)
 			}
 			execOnSearchVectors(t, w.database, `update search_vectors_fill set ready = false`)
 			defer execOnSearchVectors(t, w.database, `update search_vectors_fill set ready = true`)
 			if got := found(t); !slices.Equal(got, row.want) {
 				t.Errorf("the search answers the messages %v while the copy is not ready, want %v", got, row.want)
 			}
+			requireVectorsRead(t, w.database, w.served, answer.SearchID, core.SearchOutcomeOK, map[string]string{"message": core.SearchVectorsCopyNotReady})
 		})
 	}
 }

@@ -75,6 +75,7 @@ type SearchStep struct {
 	US      int64             `json:"us"`
 	Outcome string            `json:"outcome"`
 	Path    string            `json:"path,omitempty"`
+	Vectors map[string]string `json:"vectors,omitempty"`
 	Calls   []searchEmbedCall `json:"calls,omitempty"`
 }
 
@@ -155,6 +156,7 @@ type SearchTrace struct {
 	offset                  int
 	steps                   []SearchStep
 	statement               searchStepClock
+	vectors                 map[string]string
 	Shape                   string `json:"-" dispatch:"private"`
 	fallback                string
 	degraded, degradedCause string
@@ -263,10 +265,17 @@ func (t *SearchTrace) outsideStatement(us int64) {
 	}
 }
 
+func (t *SearchTrace) noteVectorsRead(read map[string]string) {
+	if t != nil {
+		t.vectors = read
+	}
+}
+
 func (t *SearchTrace) endStatement(ctx context.Context, err error) {
 	if t != nil && t.statement.trace != nil {
 		t.statement.endWith(ctx, err)
-		t.statement = searchStepClock{}
+		t.steps[len(t.steps)-1].Vectors = t.vectors
+		t.statement, t.vectors = searchStepClock{}, nil
 	}
 }
 

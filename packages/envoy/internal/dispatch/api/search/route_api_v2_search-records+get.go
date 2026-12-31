@@ -51,7 +51,12 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"every kind and ordered by how many of the " +
 			"query's words each holds, then Postgres's own rank, then the newest, where the database does not hold " +
 			"pg_textsearch; absent where the read failed before it chose one, and in a record an older build " +
-			"stored); the embed step holds calls besides (each HTTP call its query embedding sent to the " +
+			"stored); the statement step of a search by meaning at a past time holds vectors besides (for each kind " +
+			"it compared by meaning, " + core.SearchVectorsCopy + " where it read the rounded copy of the vectors, and then the full ones only " +
+			"for a kind whose nearest texts lie too close together for the copy to tell them apart, or else why it read the full " +
+			"ones: " + core.SearchVectorsCopyNotReady + ", " + core.SearchVectorsQueryUnrounds + ", its own vector has a length that the copy does not " +
+			"hold, or " + core.SearchVectorsTextUnrounds + ", a text of the kind has such a vector; absent where the search ended before it " +
+			"compared, and in a record an older build stored); the embed step holds calls besides (each HTTP call its query embedding sent to the " +
 			"model service, in the order they began, as deployment, us, outcome, taken, idle_us, and headers " +
 			"and other_headers where an answer came; absent for an embedder other than Azure's and in a " +
 			"record an older build stored); total_us, embed_us (the time " +

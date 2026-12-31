@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/jackc/pgerrcode"
@@ -86,7 +87,8 @@ func installSearchVectorsTriggers(ctx context.Context, pool *Pool) error {
 // anything to fill: there is not where the copy is whole or switched off. It installs the triggers
 // where one is missing, switched off or of another build's definition. Where the fill reached its
 // place under other triggers or functions than those that now stand, it starts from the first row.
-// Otherwise it goes on from its place.
+// Otherwise it goes on from its place. It logs each start from the first row once, because from then
+// until the fill ends, a search at a past time compares the full vectors and is slower.
 func StartSearchVectorsFill(ctx context.Context, pool *Pool) (bool, error) {
 	names, definitions := searchVectorsDefinitions()
 	var settled bool
@@ -97,9 +99,21 @@ func StartSearchVectorsFill(ctx context.Context, pool *Pool) (bool, error) {
 	if err := installSearchVectorsTriggers(ctx, pool); err != nil {
 		return false, searchVectorsFillError("install the search vectors' triggers", err)
 	}
-	if _, err := pool.Exec(ctx, `update public.search_vectors_fill set kind = '', id = '', ready = false, triggers = public.search_vectors_triggers()
-		where singleton and triggers is distinct from public.search_vectors_triggers()`); err != nil {
+	var wasReady bool
+	err := pool.QueryRow(ctx, `update public.search_vectors_fill f set kind = '', id = '', ready = false, triggers = public.search_vectors_triggers()
+		from public.search_vectors_fill before
+		where f.singleton and before.singleton and f.triggers is distinct from public.search_vectors_triggers()
+		returning before.ready`).Scan(&wasReady)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+	case err != nil:
 		return false, fmt.Errorf("start the search vectors' fill: %w", err)
+	default:
+		level := slog.LevelInfo
+		if wasReady {
+			level = slog.LevelWarn
+		}
+		slog.Log(ctx, level, "dispatch: the rounded copy of the search vectors is not ready: until its fill ends, a search at a past time compares the full vectors", "was_ready", wasReady)
 	}
 	return true, nil
 }

@@ -18,6 +18,12 @@
     "us": {
       "format": "int64",
       "type": "integer"
+    },
+    "vectors": {
+      "additionalProperties": {
+        "type": "string"
+      },
+      "type": "object"
     }
   },
   "required": [

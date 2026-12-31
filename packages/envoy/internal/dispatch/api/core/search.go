@@ -1759,7 +1759,7 @@ func (s *Server) RunKeywordSearch(ctx context.Context, parameters SearchParamete
 	}
 	var rows pgx.Rows
 	if parameters.Versions != nil {
-		rows, err = s.queryAtACut(ctx, tx, bound, statement, arguments)
+		rows, err = s.queryAtACut(ctx, tx, bound, statement, arguments, nil)
 	} else {
 		rows, err = querySearchPage(ctx, tx, parameters, read, statement, arguments, 0)
 	}
@@ -1925,7 +1925,11 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 	case meaning && shared != nil:
 		rows, tx, err = shared.readPage(ctx, tx, words)
 	case parameters.Versions != nil:
-		rows, err = s.queryAtACut(ctx, tx, left, statement, arguments)
+		var compared []string
+		if meaning {
+			compared = searchComparedKinds(parameters.Kinds)
+		}
+		rows, err = s.queryAtACut(ctx, tx, left, statement, arguments, compared)
 	default:
 		var statementLimit time.Duration
 		if meaning {
@@ -1969,14 +1973,25 @@ func (s *Server) sendInOneTrip(ctx context.Context, tx pgx.Tx, batch *pgx.Batch)
 	return s.Deps.Store.Pool.SendTxBatchInOneTrip(ctx, tx, batch)
 }
 
-func (s *Server) queryAtACut(ctx context.Context, tx pgx.Tx, bound time.Duration, statement string, arguments []any) (pgx.Rows, error) {
+func (s *Server) queryAtACut(ctx context.Context, tx pgx.Tx, bound time.Duration, statement string, arguments []any, compared []string) (pgx.Rows, error) {
 	batch := &pgx.Batch{}
 	batch.Queue(store.StatementTimeoutSetting(bound))
+	if len(compared) != 0 {
+		batch.Queue(searchVectorsReadQuery, searchVectorsReadArguments(arguments[searchVectorParam-1], compared)...)
+	}
 	batch.Queue(statement, arguments...)
 	results := s.sendInOneTrip(ctx, tx, batch)
 	if _, err := results.Exec(); err != nil {
 		_ = results.Close()
 		return nil, err
+	}
+	if len(compared) != 0 {
+		read, err := scanSearchVectorsRead(results.Query())
+		if err != nil {
+			_ = results.Close()
+			return nil, err
+		}
+		SearchTraceOf(ctx).noteVectorsRead(read)
 	}
 	rows, err := results.Query()
 	if err != nil {

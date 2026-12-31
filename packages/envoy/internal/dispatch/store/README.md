@@ -1037,6 +1037,7 @@ The arithmetic of `<=>` in single precision adds less than 0.00028.
 So a distance from the copy is within 0.00126 of the exact one, and of two texts the copy can put the wrong one first only where their distances from it differ by less than twice that.
 This holds for vectors whose length is between 0.001 and 1000.
 For another length the copy has a row with no vector, and a search of that kind compares `embeddings` (`search_vectors_hold`).
+The record of a search says for each kind which of the two it compared, and why where it was `embeddings`: `vectors` in its `statement` step, which `GET /api/v2/search-records` describes.
 
 The maintenance pass of a server with the `worker` role installs the triggers that keep the copy equal and then fills it, some batches each minute, after its other work.
 A migration does not install them, because `CREATE TRIGGER` waits behind a vacuum or an index build of `embeddings`, and a migration that waits too long stops the release.
@@ -1045,7 +1046,8 @@ The triggers are `ENABLE ALWAYS`, so a write of a session in replica mode reache
 `search_vectors_ready()` is true once the fill has compared every row, and only while the same four triggers stand that it ran under.
 PostgreSQL gives a trigger's catalogue row a new `xmin` each time the trigger is switched off or on, so a load that went past the triggers makes the copy not ready, also where the load switched them on again.
 The same holds for the functions that the triggers and the fill run, so a migration that replaces one of them makes the copy not ready too.
-The next maintenance pass then starts to compare every row again.
+The next maintenance pass then starts to compare every row again, and logs that the copy is not ready, once.
+When the fill ends, it logs that the copy is ready.
 Each trigger carries a mark of its definition as its comment, and the pass replaces a trigger whose mark is not its own, because a trigger that stands would otherwise keep an older condition.
 A migration that changes `embeddings` past the triggers has nothing that shows it, so it sets `ready = false, triggers = null` in `search_vectors_fill` itself.
 

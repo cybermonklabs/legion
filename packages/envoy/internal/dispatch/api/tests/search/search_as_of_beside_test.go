@@ -373,7 +373,25 @@ func TestASearchAtACutThatEndsEarlyLeavesNoReadOfItsConnections(t *testing.T) {
 		if answer.Code != http.StatusOK || found.Degraded != contracts.SearchDegradedMeaningTimeout || len(found.Results) == 0 {
 			t.Errorf("the search answers %d %+v, want what its words alone find, marked %q", answer.Code, found, contracts.SearchDegradedMeaningTimeout)
 		}
+		requireVectorsRead(t, w.database, w.served, found.SearchID, core.SearchOutcomeTimedOut, nil)
 		requireSearchLeavesNoneOpen(t, w)
+	})
+	t.Run("its comparison runs out of time", func(t *testing.T) {
+		const slow = "begin perform pg_sleep(60);"
+		execOnSearchVectors(t, w.database, `do $$ begin execute regexp_replace(pg_get_functiondef('public.search_texts_nearest'::regproc), '\mbegin\M', '`+slow+`'); end $$`)
+		w.served.MeaningStatementBound = 2 * time.Second
+		defer func() { w.served.MeaningStatementBound = 0 }()
+		for _, wait := range []time.Duration{apitest.PastTheRun, apitest.OnOneConnection} {
+			(*api.ServerSearchBesideWaitForTest(w.served)) = wait
+			answer := testwait.Receive(t, "the search past its comparison's bound to answer", search(t.Context()))
+			found := apitest.DecodeBody[displaymodel.SearchResponse](t, answer)
+			if answer.Code != http.StatusOK || found.Degraded != contracts.SearchDegradedMeaningTimeout {
+				t.Fatalf("the search answers %d %+v, want one marked %q", answer.Code, found, contracts.SearchDegradedMeaningTimeout)
+			}
+			requireVectorsRead(t, w.database, w.served, found.SearchID, core.SearchOutcomeTimedOut, map[string]string{
+				"issue": core.SearchVectorsCopyNotReady, "ask": core.SearchVectorsCopyNotReady, "message": core.SearchVectorsCopyNotReady})
+			requireSearchLeavesNoneOpen(t, w)
+		}
 	})
 }
 

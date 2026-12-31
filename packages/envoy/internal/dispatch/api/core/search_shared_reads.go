@@ -49,6 +49,8 @@ type sharedReads struct {
 	reads     []sharedRead
 	documents rankedWords
 	nearest   json.RawMessage
+	asked     bool
+	vectors   map[string]string
 	page      *store.PlannedStatement
 	pageTx    pgx.Tx
 
@@ -187,7 +189,11 @@ func (r *sharedReads) nearestRead(kinds []string) sharedRead {
 		if err != nil {
 			return err
 		}
-		rows, err := r.run(ctx, planned, embed.Literal(found))
+		literal := embed.Literal(found)
+		if err := r.askVectorsRead(ctx, tx, literal); err != nil {
+			return err
+		}
+		rows, err := r.run(ctx, planned, literal)
 		if err != nil {
 			return err
 		}
@@ -195,6 +201,18 @@ func (r *sharedReads) nearestRead(kinds []string) sharedRead {
 		r.keep(func() { r.nearest = joinedJSON(r.nearest, nearest) })
 		return err
 	}
+}
+
+func (r *sharedReads) askVectorsRead(ctx context.Context, tx pgx.Tx, vector string) error {
+	first := false
+	r.keep(func() { first, r.asked = !r.asked, true })
+	if !first {
+		return nil
+	}
+	arguments := searchVectorsReadArguments(vector, searchComparedKinds(r.parameters.Kinds))
+	read, err := scanSearchVectorsRead(tx.Query(ctx, searchVectorsReadQuery, append([]any{pgx.QueryExecModeCacheStatement}, arguments...)...))
+	r.keep(func() { r.vectors = read })
+	return err
 }
 
 func (r *sharedReads) planPage(ctx context.Context, tx pgx.Tx, _ searchVector) error {
@@ -239,6 +257,7 @@ func (r *sharedReads) end(ctx context.Context) {
 	if err := r.awaitSecond(); err != nil && !errors.Is(err, errNoSearchVector) && !errors.Is(err, context.Canceled) && !SearchStatementEnded(err) {
 		slog.WarnContext(ctx, "dispatch search: the second connection of a search at a past time failed", "error", err)
 	}
+	SearchTraceOf(ctx).noteVectorsRead(r.vectors)
 }
 
 func searchNearestParts(kinds SearchKinds) [][]string {

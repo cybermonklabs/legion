@@ -5,7 +5,9 @@ body: |-
   The answer is the same. The new table `search_vectors` takes about 4 KB for each issue, part of an
   ask and block of a message that has a vector. The maintenance pass of a server with the `worker`
   role fills it after the release, in batches, and triggers keep it equal to `embeddings`. Until it is
-  whole, a search compares `embeddings` as before.
+  whole, a search compares `embeddings` as before. The record of a search (`GET /api/v2/search-records`)
+  names for each kind which of the two it compared, and why, in `vectors` of its `statement` step, and
+  the server logs once when the copy stops being ready and once when it is ready again.
 time: 2026-12-30T23:45:00Z
 custom:
   Issue: INFRA-7377

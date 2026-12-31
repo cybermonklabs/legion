@@ -33,7 +33,7 @@ func fillSearchVectorsPass(ctx context.Context, pool *store.Pool, within time.Du
 		written += batch.Written
 		wal -= batch.WALBytes
 		if batch.Done {
-			slog.Info("dispatch: the search vectors are filled", "written", written)
+			slog.Info("dispatch: the rounded copy of the search vectors is ready: a search at a past time compares it", "written", written)
 			return nil
 		}
 	}
