@@ -129,6 +129,17 @@ func TestJudge2AStoppedWorkerWhosePhaseMoves(t *testing.T) {
 // ends. The reviewer hears the news, the message starts nobody and queues nothing, and it ends when the issue leaves.
 func TestJudge2AFailedWorkerWhosePhaseMoves(t *testing.T) {
 	t.Parallel()
+	for _, status := range []string{"done", "icebox"} {
+		t.Run("the issue is then "+status, func(t *testing.T) {
+			t.Parallel()
+			judge2FailedWorkerWhosePhaseMoves(t, status)
+		})
+	}
+}
+
+// judge2FailedWorkerWhosePhaseMoves ends the claim as the outbox does: an issue that is done is closed (issue_close),
+// any other way out ends the session (end_session), which leaves a failed claim as it is until the tree closes.
+func judge2FailedWorkerWhosePhaseMoves(t *testing.T, status string) {
 	o := j2New(t, 1, false)
 	o.sets()
 	tester := o.agents[1]
@@ -172,16 +183,26 @@ func TestJudge2AFailedWorkerWhosePhaseMoves(t *testing.T) {
 	if heard := o.sentTo(next, "since version 4"); len(heard) != 1 {
 		o.bad("the reviewer heard the changed versions under these keys: %v, want one", heard)
 	}
-	if _, err := o.pool.Exec(o.ctx, `update issues set status = 'icebox', dispatch_status = 'icebox' where key = $1`, pathRoot); err != nil {
+	if _, err := o.pool.Exec(o.ctx, `update issues set status = $2, dispatch_status = $2 where key = $1`, pathRoot, status); err != nil {
 		t.Fatal(err)
 	}
-	o.note("the issue left the workflow, and the daemon ends the tester's claim")
 	_, machine, _ := o.claimOf(tester)
-	if err := machine.Handle(o.ctx, supervise.RequestEnd{Claim: tester.token, Reason: "its issue left the workflow"}); err != nil {
-		t.Fatal(err)
+	ends := func(event supervise.Event) {
+		o.note("the issue is %s, and the tester's claim gets %T", status, event)
+		if err := machine.Handle(o.ctx, event); err != nil {
+			t.Fatal(err)
+		}
+		o.settled()
+		o.rounds(4)
+		c, _, _ := o.claimOf(tester)
+		t.Logf("OBSERVED: the issue is %s; after %T the claim is %s and over=%t, and for it wait %v", status, event, c.State, c.Over, messages())
 	}
-	o.settled()
-	o.rounds(4)
+	if status == "done" {
+		ends(supervise.RequestIssueClose{Claim: tester.token})
+	} else {
+		ends(supervise.RequestEnd{Claim: tester.token, Release: true, Reason: "its issue left the workflow"})
+		ends(supervise.RequestTreeClose{Claim: tester.token})
+	}
 	if waits := messages(); len(waits) != 0 {
 		c, _, _ := o.claimOf(tester)
 		o.bad("the issue left the workflow and these messages still wait for the failed tester, whose claim is %s and over=%t: %v", c.State, c.Over, waits)
