@@ -262,6 +262,7 @@ func TestATokenWritesNothingIntoAPrivateProjectItsPersonDoesNotSee(t *testing.T)
 		{"POST /api/v2/projects/{key}/delivery-rank", "/api/v2" + project + "/delivery-rank", map[string]any{"returned": []string{}, "starting": []string{hidden.Issue}}},
 		{"POST /api/v2/projects/{key}/related-searches", "/api/v2" + project + "/related-searches", map[string]any{"title": "A passage"}},
 		{"PUT /api/v1/projects/{key}/gated-steps", "/api/v1" + project + "/gated-steps", map[string]any{"steps": []string{"spec"}}},
+		{"DELETE /api/v2/issues/{key}/subscribers/{session_id}", "/api/v2/issues/" + hidden.Issue + "/subscribers/session-other", map[string]any{"actor": map[string]string{"kind": "session", "id": "session-other"}}},
 	} {
 		method, _, _ := strings.Cut(write.route, " ")
 		chained, ran, _ := throughChain(t, rig.Served, reads, write.route, rig.Caller.Presenting(t, method, write.path, unlisted, write.body))

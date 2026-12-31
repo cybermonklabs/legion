@@ -2811,7 +2811,8 @@ func (m *sessionRelays) edgeJudges(sessionID string, judge func(projects []strin
 	narrowing := false
 	if m.sessions != nil {
 		var names bool
-		if names, narrowing = entryNames(m.sessions, sessionID, projects); !names {
+		entry, _ := m.sessions.Get(sessionID)
+		if names, narrowing = entryNames(m.sessions, entry, projects); !names {
 			return frameGivesBack()
 		}
 	}
@@ -3271,7 +3272,7 @@ func (m *sessionRelays) onReply(msg *nats.Msg) {
 		m.expiryAnsweredLocked(receipt.relay, completed, withheld)
 	}
 	var write *answerWrite
-	if reply == bus.RelayReplyDone && m.expiryAnswerCounts(sessionID, completed) {
+	if reply == bus.RelayReplyDone && m.expiryAnswerCountsLocked(sessionID, completed) {
 		write = m.writeAnswerLocked(sessionID, completed, live)
 	}
 	if !live {
