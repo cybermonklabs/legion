@@ -48,13 +48,6 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		}
 	}
 	boot = collectBootIssuesParentStatusRule(env, boot, problems)
-	switch flag := env.get("DISPATCH_CONTROLLER_FEED_WRITES"); flag {
-	case "", "off":
-	case "on":
-		boot.ControllerFeedWrites = true
-	default:
-		problems.invalid("DISPATCH_CONTROLLER_FEED_WRITES", fmt.Errorf("DISPATCH_CONTROLLER_FEED_WRITES=%q (expected on or off)", flag))
-	}
 	var err error
 	boot.ControllerDeliveryGate, err = strictOnOffSetting(env, bus.ControllerDeliveryGateEnvVar)
 	problems.invalid(bus.ControllerDeliveryGateEnvVar, err)

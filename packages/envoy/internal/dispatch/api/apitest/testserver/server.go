@@ -219,7 +219,6 @@ type TestServerOptions struct {
 	Serve                  func(*api.ServerForTest) http.Handler
 	Shares                 *accesslog.Shares
 	ListenerRosterUncached bool
-	ControllerFeedWrites   bool
 	Notices                *pglisten.Hub
 	OutboxPublisher        outbox.Publisher
 	ControllerDeliveryGate bool
@@ -425,7 +424,6 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		deps.IdentityCache = nil
 	}
 	deps.LiveSocketAge = options.LiveSocketAge
-	deps.ControllerFeedWrites = options.ControllerFeedWrites
 	deps.ControllerDeliveryGate = options.ControllerDeliveryGate
 	searchTestDeps(options.SearchTestOptions, &deps)
 	deps.LiveSocketClock = options.LiveSocketClock
