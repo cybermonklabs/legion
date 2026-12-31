@@ -288,6 +288,9 @@ func requireTheHeadsTriggers(t *testing.T, which string, database, head map[stri
 	}
 }
 
+// TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable checks that each of the nine tables gets the question
+// map's triggers in a migration of its own, that a database that ran e46dcf5c's text holds the head's triggers before
+// and after it is migrated to the head, and that each trigger migration locks its own table alone.
 func TestTheQuestionMapRevisionTriggersAreOneMigrationForEachTable(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
