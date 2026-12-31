@@ -97,8 +97,6 @@ func NewRelaySettleForTest(f RelaySettleFieldsForTest) *RelaySettle {
 	return &RelaySettle{attemptState: f.AttemptState, claim: f.Claim, envelopeID: f.EnvelopeID, intentState: f.IntentState, updateAttempt: f.UpdateAttempt}
 }
 
-type PostHistoryReadForTest = postHistoryRead
-
 const ReceiptTimeoutTextForTest = receiptTimeoutText
 
 func RelaySettleAttemptStateForTest(v *RelaySettle) *string { return &v.attemptState }

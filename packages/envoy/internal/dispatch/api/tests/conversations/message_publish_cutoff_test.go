@@ -323,7 +323,7 @@ func TestDispatchQueuedPublishCutoffRecordsTheReceiptOwedByAReply(t *testing.T) 
 			envelope := testwait.Receive(t, "the queued publish to reach the publisher", publishing)
 			frame := decodeDeliveryFrame(t, map[string]any{"payload": envelope.Payload})
 			messageID := frame.Event.Payload.ID
-			reply := requireCreatedMessage(t, apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/reply", map[string]any{
+			reply := requireCreatedMessage(t, apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+messageID+"/replies", map[string]any{
 				"actor": map[string]any{"kind": "session", "id": "ghost"}, "attempt": frame.Delivery.Attempt,
 				"body": "Already on it.",
 			}))

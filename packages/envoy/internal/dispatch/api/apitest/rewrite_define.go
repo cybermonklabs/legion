@@ -96,13 +96,6 @@ func ServedAs(t *testing.T, standIn, named, served string) string {
 	return server.URL
 }
 
-func PollUntil(t *testing.T, within time.Duration, what string, condition func() bool) {
-	t.Helper()
-	if !testwait.Holds(within, 10*time.Millisecond, condition) {
-		t.Fatalf("%s: not within %s", what, within)
-	}
-}
-
 type RewriteListener struct {
 	Mu           sync.Mutex
 	Capabilities []string

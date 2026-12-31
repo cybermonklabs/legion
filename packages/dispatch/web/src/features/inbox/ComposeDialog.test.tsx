@@ -15,6 +15,7 @@ import { reloadKeepingWrites, sameKeyRetryWords } from "../../__tests__/kept-sen
 import { stubKnownSessions } from "../../__tests__/known-sessions-stub";
 import { pickNamed } from "../../__tests__/list-picks";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { userOnFakeClock } from "../../__tests__/user";
 import { ApiError, api, directPostRequest } from "../../api/client";
 import type {
@@ -43,6 +44,8 @@ import { KEYED_SEND_LATE_TEXT } from "../writes/write-words";
 import { ComposeDialog } from "./ComposeDialog";
 
 let knownRead: Mock<typeof api.getKnownSessions>;
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();

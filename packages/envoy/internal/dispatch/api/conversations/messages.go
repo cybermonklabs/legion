@@ -236,19 +236,25 @@ func (s *Server) readMessageThread(ctx context.Context, who model.Actor, id stri
 	if err := core.LoadAnswerTargets(ctx, s.Deps.Store.Pool, comments); err != nil {
 		return messageRead{}, err
 	}
-	reads := s.shapeMessageThreads(ctx, comments[:1], map[string][]model.Comment{comments[0].ID: comments[1:]}, trees)
+	rows := messageThreadRows{roots: comments[:1], replies: map[string][]model.Comment{comments[0].ID: comments[1:]}}
+	reads := s.shapeMessageThreads(ctx, rows, trees)
 	messagesAtTheCut(ctx, reads, func(int) string { return "" }, trees)
 	return reads[0], nil
 }
 
-func (s *Server) shapeMessageThreads(ctx context.Context, roots []model.Comment, replies map[string][]model.Comment, trees bool) []messageRead {
+type messageThreadRows struct {
+	roots   []model.Comment
+	replies map[string][]model.Comment
+}
+
+func (s *Server) shapeMessageThreads(ctx context.Context, rows messageThreadRows, trees bool) []messageRead {
 	reader := s.ReadDisplayTrees(ctx, trees)
-	reads := make([]messageRead, len(roots))
-	for index, root := range roots {
+	reads := make([]messageRead, len(rows.roots))
+	for index, root := range rows.roots {
 		read := &reads[index]
 		read.Message.Message = core.MessageOfComment(root)
 		read.Message.Shape(reader)
-		chain := replies[root.ID]
+		chain := rows.replies[root.ID]
 		read.Replies = make([]core.ShapedMessage, len(chain))
 		for reply, comment := range chain {
 			read.Replies[reply].Message = core.MessageOfComment(comment)
@@ -260,32 +266,38 @@ func (s *Server) shapeMessageThreads(ctx context.Context, roots []model.Comment,
 }
 
 func (s *Server) messageThreadsOf(ctx context.Context, who model.Actor, roots []model.Comment, trees bool) ([]messageRead, error) {
+	rows, err := s.readMessageThreadRows(ctx, s.Deps.Store.Pool, who, roots)
+	if err != nil {
+		return nil, err
+	}
+	return s.shapeMessageThreads(ctx, rows, trees), nil
+}
+
+func (s *Server) readMessageThreadRows(ctx context.Context, q core.Queryer, who model.Actor, roots []model.Comment) (messageThreadRows, error) {
 	if len(roots) == 0 {
-		return []messageRead{}, nil
+		return messageThreadRows{}, nil
 	}
 	ids := make([]string, len(roots))
 	for index, root := range roots {
 		ids[index] = root.ID
 	}
-	pool := s.Deps.Store.Pool
-	rows, err := pool.Query(ctx, `select `+inboxsql.CommentColumns+` from comments where reply_to = any($1::uuid[]) order by created_at, id`, ids)
+	rows, err := q.Query(ctx, `select `+inboxsql.CommentColumns+` from comments where reply_to = any($1::uuid[]) order by created_at, id`, ids)
 	if err != nil {
-		return nil, err
+		return messageThreadRows{}, err
 	}
 	chained, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.Comment, error) { return core.ScanComment(row) })
 	if err != nil {
-		return nil, err
+		return messageThreadRows{}, err
 	}
-	every, err := s.HydrateCommentReads(ctx, pool, who, who, append(append([]model.Comment{}, roots...), chained...))
+	every, err := s.HydrateCommentReads(ctx, q, who, who, append(append([]model.Comment{}, roots...), chained...))
 	if err != nil {
-		return nil, err
+		return messageThreadRows{}, err
 	}
-	roots, chained = every[:len(roots)], every[len(roots):]
-	replies := make(map[string][]model.Comment, len(roots))
-	for _, reply := range chained {
-		replies[*reply.ReplyTo] = append(replies[*reply.ReplyTo], reply)
+	read := messageThreadRows{roots: every[:len(roots)], replies: make(map[string][]model.Comment, len(roots))}
+	for _, reply := range every[len(roots):] {
+		read.replies[*reply.ReplyTo] = append(read.replies[*reply.ReplyTo], reply)
 	}
-	return s.shapeMessageThreads(ctx, roots, replies, trees), nil
+	return read, nil
 }
 
 var listIssueMessageRootsQuery = `

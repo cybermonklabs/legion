@@ -311,7 +311,7 @@ func (rig *RewriteRig) UploadBlock(markdown string) string {
 		rig.T.Fatalf("the document with a decision block: %d %s", response.Code, response.Body.String())
 	}
 	var askID string
-	apitest.PollUntil(rig.T, 20*time.Second, "the decision block's ask", func() bool {
+	apitest.WaitUntil(rig.T, "the decision block's ask", func() bool {
 		return rig.Database.Pool.QueryRow(context.Background(), `
 			select id::text from asks where block_id is not null and issue_key = $1`, rig.Issue).Scan(&askID) == nil
 	})
@@ -426,7 +426,7 @@ func (rig *RewriteRig) BlockDocument(id string) (string, int) {
 		rig.T.Fatal(err)
 	}
 	var version int
-	apitest.PollUntil(rig.T, 20*time.Second, "a version of the decision block's document that holds the block", func() bool {
+	apitest.WaitUntil(rig.T, "a version of the decision block's document that holds the block", func() bool {
 		var markdown string
 		return rig.Database.Pool.QueryRow(context.Background(), `
 			select number, coalesce(markdown, '') from artifact_versions where artifact_id = $1::uuid order by number desc limit 1`,
