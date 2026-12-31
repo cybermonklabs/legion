@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
 --- a/packages/envoy/internal/fanout/route/apply.go
 +++ b/packages/envoy/internal/fanout/route/apply.go
-@@ -193,6 +193,9 @@
+@@ -189,6 +189,9 @@
  
  func (s *State) addInstruction(id string, m Message, verdict *Verdict) {
  	e := s.inForce(id, m.StoredAt)

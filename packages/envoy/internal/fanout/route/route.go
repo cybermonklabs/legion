@@ -56,7 +56,7 @@ type Message struct {
 // native's kind word; the number of that entry's first writing and the change by which the session
 // came to this path (the entry's came_by); its Envoy-Message-Id, by the package's rules; its
 // Envoy-First-Subject, which is the message's first name where that is not its name in the log,
-// FirstSubjectUnknown where nobody can tell it, and else empty; and the encoded copy body or gap. A
+// native.FirstSubjectUnknown where nobody can tell it, and else empty; and the encoded copy body or gap. A
 // gap's Envoy-Log-Id is that of the message route applied. Copies of one message can share a Body, so
 // nobody may change it.
 type Copy struct {
@@ -192,8 +192,8 @@ const (
 // Judgement is one question to visible: may Session, whose mailbox gets the copy, see the message by
 // Rights? Named is the session whose direct name the message bears: the chain's start for direct mail
 // along a chain, the parent for a subagent's subject, and empty for mail of a topic. Replaced are the
-// sessions whose direct mail comes to Session along that chain, and the one from which a listener handed
-// the message over. Copied is the message as internal/visible reads it.
+// sessions whose direct mail comes to Session along that chain. Copied is the message as internal/visible
+// reads it.
 type Judgement struct {
 	Session  string
 	Named    string

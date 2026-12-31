@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
 --- a/packages/envoy/internal/fanout/route/apply.go
 +++ b/packages/envoy/internal/fanout/route/apply.go
-@@ -96,7 +96,7 @@
+@@ -97,7 +97,7 @@
  	if source == native.CopyPublisherLegionDaemon && native.ParseAgentInputSubject(first).Class != native.AgentInputOutside {
  		return ""
  	}
@@ -9,4 +9,4 @@ diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/inte
 +	return copyrules.SourceRefusal(source, first)
  }
  
- func (s *State) replaced(named, end string, m Message) []string {
+ func (s *State) replaced(named, end string, at int64) []string {

@@ -10,7 +10,7 @@ diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/inte
  	if closed && strings.HasPrefix(m.Subject, contracts.PrivatePrefix) {
  		return verdict, nil
  	}
-@@ -138,6 +138,9 @@
+@@ -134,6 +134,9 @@
  		return true
  	}
  	if contracts.UnderPerSessionFormPrefix(m.Subject) {

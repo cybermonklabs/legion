@@ -60,6 +60,11 @@ Each of these must fail in `TestMailUnderANameOfTheOldDelivery`, at the row name
 `role-by-text.patch` leaves out each message whose text names a role: `role message without its first name`.
 `unplaced-text-shown.patch` shows a text whose project cannot be read: `direct message with an unknown field`.
 
+## Messages whose project nobody can tell
+
+`unplaced-uncounted.patch` counts such a message only where a session gets it.
+`TestAMessageOfNoKnownProjectIsCountedOnceWhereNobodyGetsIt` must fail: both of its followers have fewer rights, and nobody gets it.
+
 ## Private projects and the list of them
 
 `private-subject-unmatched.patch` compares follows with the name in the log, and `private-parts-unchecked.patch` does not count an event that its private name does not fit.

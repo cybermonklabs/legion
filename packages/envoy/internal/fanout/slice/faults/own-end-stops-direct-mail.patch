@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
 --- a/packages/envoy/internal/fanout/route/apply.go
 +++ b/packages/envoy/internal/fanout/route/apply.go
-@@ -184,6 +184,7 @@
+@@ -180,6 +180,7 @@
  		return
  	}
  	switch {

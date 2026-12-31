@@ -109,6 +109,7 @@ _CONTROLS = [(
     ("topic-word-for-word", "TestRoleAndAgentNamesCompareByWhomTheyName/old_agent_name_in_the_text", "old agent name in the text: refused as \"forged_topic\", want \"\"", "//packages/envoy/internal/copyrules"),
     ("uncut-body-stored", "TestACopyIsStoredWithoutTheTextItQuotesOfAnotherProject", "the copy of a session without PRIV holds PRIV's text:", ":route"),
     ("unplaced-text-shown", "TestMailUnderANameOfTheOldDelivery/direct_message_with_an_unknown_field", "old name, direct message with an unknown field: copies for the session who sees fewer = [ses_c], want []", "//packages/envoy/internal/visible"),
+    ("unplaced-uncounted", "TestAMessageOfNoKnownProjectIsCountedOnceWhereNobodyGetsIt", "a message that nobody gets is counted 0 times as one of no known project, want once", ":route"),
     ("wildcard-covers-lanes", "TestAWideFollowOverAnotherSessionsLaneBringsNoneOfItsMail/the_agent_subject_in_the_old_form", "copies for [ses_a ses_b], want ses_a alone", ":route"),
 ]
 

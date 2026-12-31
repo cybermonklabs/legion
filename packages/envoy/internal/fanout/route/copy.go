@@ -4,10 +4,8 @@ import (
 	"github.com/sjawhar/envoy/internal/copyform"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/visible"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
-
-// FirstSubjectUnknown stands in a Copy for a first name that nobody can tell.
-const FirstSubjectUnknown = "unknown"
 
 type mail struct {
 	Message
@@ -37,7 +35,7 @@ func (msg *mail) load() error {
 func (msg *mail) firstName() string {
 	switch msg.First {
 	case "":
-		return FirstSubjectUnknown
+		return native.FirstSubjectUnknown
 	case msg.Subject:
 		return ""
 	}

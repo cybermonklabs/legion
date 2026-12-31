@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/route/copy.go b/packages/envoy/internal/fanout/route/copy.go
 --- a/packages/envoy/internal/fanout/route/copy.go
 +++ b/packages/envoy/internal/fanout/route/copy.go
-@@ -67,6 +67,9 @@
+@@ -65,6 +65,9 @@
  func (msg *mail) shown(cut bool, text []byte) built {
  	if cut {
  		c, err := msg.form.Cut(text)

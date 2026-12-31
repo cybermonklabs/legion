@@ -43,7 +43,7 @@ func (s *State) route(m Message) (Verdict, error) {
 	slices.Sort(s.order)
 	for i, id := range s.order {
 		r := s.recipients[id]
-		asked := Judgement{Session: id, Named: r.named, Replaced: s.replaced(r.named, id, m), Rights: r.judge.Rights, Copied: msg.copied, Message: m}
+		asked := Judgement{Session: id, Named: r.named, Replaced: s.replaced(r.named, id, m.StoredAt), Rights: r.judge.Rights, Copied: msg.copied, Message: m}
 		if i == 0 && untold(asked) {
 			s.held.Untold++
 		}
@@ -80,6 +80,7 @@ func (s *State) admit(m Message) (*mail, string) {
 	}
 	first := cmp.Or(m.First, m.Subject)
 	msg := &mail{Message: m, frame: frame, copied: visible.CopyOf(frame, first)}
+	msg.copied.OriginUnknown = m.First == ""
 	msg.copied.Projects, msg.copied.ProjectsKnown = projectsOutside(m)
 	if name, _ := msg.copied.PrivateName(); name != nil && name.Err != nil {
 		return nil, ForgedPrivateName
@@ -99,18 +100,13 @@ func sourceRefusal(source, first string) string {
 	return copyrules.SourceRefusal(source, contracts.PublicForm(first))
 }
 
-func (s *State) replaced(named, end string, m Message) []string {
+func (s *State) replaced(named, end string, at int64) []string {
 	if named == "" {
 		return nil
 	}
 	var replaced []string
-	for id := named; id != end; id = s.inForce(id, m.StoredAt).Successor {
+	for id := named; id != end; id = s.inForce(id, at).Successor {
 		replaced = append(replaced, id)
-	}
-	if m.Subject == contracts.LegacyAgentSubject(named) {
-		if first := contracts.SubjectSession(m.First); first != "" && first != end && !slices.Contains(replaced, first) {
-			replaced = append(replaced, first)
-		}
 	}
 	return replaced
 }

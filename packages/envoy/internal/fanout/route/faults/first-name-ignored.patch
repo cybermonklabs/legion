@@ -8,5 +8,5 @@ diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/inte
 -	first := cmp.Or(m.First, m.Subject)
 +	first := cmp.Or(m.Subject, m.First)
  	msg := &mail{Message: m, frame: frame, copied: visible.CopyOf(frame, first)}
+ 	msg.copied.OriginUnknown = m.First == ""
  	msg.copied.Projects, msg.copied.ProjectsKnown = projectsOutside(m)
- 	if name, _ := msg.copied.PrivateName(); name != nil && name.Err != nil {

@@ -1,12 +1,12 @@
-diff --git a/packages/envoy/internal/fanout/route/judge.go b/packages/envoy/internal/fanout/route/judge.go
---- a/packages/envoy/internal/fanout/route/judge.go
-+++ b/packages/envoy/internal/fanout/route/judge.go
-@@ -22,7 +22,7 @@
- 	reader, private := v.reader(j.Session, j.Rights), v.private()
- 	reader.Session, reader.Replaced = j.Session, j.Replaced
- 	verdict := visible.Verdict{Answer: Whole}
--	if j.First == "" {
-+	if j.First == "" && j.Session == "" {
- 		verdict.Answer, verdict.Err = judgeFirstUnknown(reader, private)
+diff --git a/packages/envoy/internal/fanout/route/apply.go b/packages/envoy/internal/fanout/route/apply.go
+--- a/packages/envoy/internal/fanout/route/apply.go
++++ b/packages/envoy/internal/fanout/route/apply.go
+@@ -80,7 +80,7 @@
  	}
- 	if verdict.Answer == Whole {
+ 	first := cmp.Or(m.First, m.Subject)
+ 	msg := &mail{Message: m, frame: frame, copied: visible.CopyOf(frame, first)}
+-	msg.copied.OriginUnknown = m.First == ""
++	msg.copied.OriginUnknown = false
+ 	msg.copied.Projects, msg.copied.ProjectsKnown = projectsOutside(m)
+ 	if name, _ := msg.copied.PrivateName(); name != nil && name.Err != nil {
+ 		return nil, ForgedPrivateName

@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/route/copy.go b/packages/envoy/internal/fanout/route/copy.go
 --- a/packages/envoy/internal/fanout/route/copy.go
 +++ b/packages/envoy/internal/fanout/route/copy.go
-@@ -59,7 +59,6 @@
+@@ -57,7 +57,6 @@
  		ListSeq:      firstSeq(judge),
  		Change:       judge.Change,
  		MessageID:    msg.form.ID(),

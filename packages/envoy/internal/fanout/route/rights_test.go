@@ -175,6 +175,21 @@ func TestAMessageOfNoKnownProjectArrivesOnlyForWhoSeesEveryProject(t *testing.T)
 	}
 }
 
+func TestAMessageOfNoKnownProjectIsCountedOnceWhereNobodyGetsIt(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t, withList(privates))
+	for _, session := range []string{"ses_a", "ses_b"} {
+		w.entry(entryText{Session: session, Kind: EntryList, Topics: []string{issueOfACME}, Projects: []string{"ACME"}})
+	}
+	v := w.apply(w.message(issueOfACME, dispatchText(issueOfACME, twoProjects)))
+	if len(v.Copies)+len(v.Behind) != 0 || len(v.Dropped) != 2 {
+		t.Errorf("verdict %+v, want the message withheld from both followers", v)
+	}
+	if got := w.s.Counts(); got != (Counts{Untold: 1}) {
+		t.Errorf("a message that nobody gets is counted %d times as one of no known project, want once (%+v)", got.Untold, got)
+	}
+}
+
 func TestSlackAndProjectMailWaitForTheListOfPrivateProjects(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -467,7 +482,7 @@ func TestAWithheldTextThatCannotBeReadComesWithItsError(t *testing.T) {
 		{name: "nothing can be cut out of it", list: privates, subject: issueOfACME, first: issueOfACME, data: uncuttable, err: roleframe.ErrAmbiguousKey},
 		{name: "nothing can be cut out of it, and the list is unread", subject: issueOfACME, first: issueOfACME, data: uncuttable, waits: true},
 		{name: "two projects in one event", list: privates, subject: agentC, first: agentC, data: dispatchText(agentC, twoProjects), err: roleframe.ErrAmbiguousKey},
-		{name: "a first name that nobody can tell", list: privates, subject: agentC, data: envelope(agentC), err: errFirstUnknown},
+		{name: "a first name that nobody can tell", list: privates, subject: agentC, data: envelope(agentC)},
 		{name: "a project that the rights do not hold", list: privates, subject: issueOfPRIV, first: issueOfPRIV, data: dispatchText(issueOfPRIV, event("PRIV", "issue.updated", `{}`))},
 	} {
 		t.Run(row.name, func(t *testing.T) {
