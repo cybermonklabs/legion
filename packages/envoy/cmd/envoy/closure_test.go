@@ -10,7 +10,13 @@ import (
 	"github.com/sjawhar/envoy/internal/cmdtest"
 )
 
-const natsClient = "github.com/nats-io/nats.go"
+const (
+	natsClient = "github.com/nats-io/nats.go"
+	cobraPath  = "github.com/spf13/cobra"
+)
+
+// serverPackages may be imported by a server, which links no cobra.
+var serverPackages = []string{"github.com/sjawhar/envoy/clikit/problem"}
 
 func TestEnvoyLinksNoNATSClient(t *testing.T) {
 	control := linkedPackages(t, cmdtest.BuildCommand(t, cmdtest.Command{Name: "natsprobe", Target: "./testdata/natsprobe"}))
@@ -25,6 +31,22 @@ func TestEnvoyLinksNoNATSClient(t *testing.T) {
 		if linksPackage(envoy, natsClient) {
 			t.Errorf("envoy (tags %q) links %s", tags, natsClient)
 		}
+	}
+}
+
+func TestServerPackagesLinkNoCobra(t *testing.T) {
+	control := linkedPackages(t, cmdtest.Build(t, "envoy"))
+	if !linksPackage(control, cobraPath) {
+		t.Fatalf("control: envoy links no function of %s, so the check cannot see one", cobraPath)
+	}
+	probe := linkedPackages(t, cmdtest.BuildCommand(t, cmdtest.Command{Name: "serverprobe", Target: "./testdata/serverprobe"}))
+	for _, pkg := range serverPackages {
+		if !linksPackage(probe, pkg) {
+			t.Fatalf("serverprobe links no function of %s: UNKNOWN", pkg)
+		}
+	}
+	if linksPackage(probe, cobraPath) {
+		t.Errorf("a binary that calls only %q links %s", serverPackages, cobraPath)
 	}
 }
 
