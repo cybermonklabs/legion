@@ -147,6 +147,13 @@ func TestALaunchReplacesNoLivePodWhoseDiskHoldsReports(t *testing.T) {
 		g.r.pool.session(guest.Name, old.Sandbox.PodUID).close()
 		return g, old, testSpec(t, otherToken, claim.RoleReviewer, testTree)
 	}
+	otherTree := func(t *testing.T) (*rig, runtime.Locator, runtime.SpawnSpec) {
+		g := newRig(t, nil, withOptions(takesReports))
+		old := g.spawn(workerSpec(t))
+		spec := testSpec(t, otherToken, claim.RoleReviewer, testTree)
+		spec.Tree = "LEGION-210"
+		return g, old, spec
+	}
 	for name, tc := range map[string]struct {
 		pod    func(*testing.T) (*rig, runtime.Locator, runtime.SpawnSpec)
 		tester shimwire.LauncherState
@@ -157,6 +164,8 @@ func TestALaunchReplacesNoLivePodWhoseDiskHoldsReports(t *testing.T) {
 		"an unbound launcher, and a report waits":      {pod: unbound, tester: shimwire.LauncherState{UnsentReports: 1}, says: "1 unsent report", stays: true},
 		"an address that moved, and a report waits":    {pod: moved, tester: shimwire.LauncherState{UnsentReports: 1}, says: "1 unsent report", stays: true},
 		"a kept volume that goes, and a report waits":  {pod: noVolume, tester: shimwire.LauncherState{UnsentReports: 1}, says: "1 unsent report", stays: true},
+		"another tree, and a report waits":             {pod: otherTree, tester: shimwire.LauncherState{UnsentReports: 1}, says: "1 unsent report", stays: true},
+		"another tree, and a launcher is away":         {pod: otherTree, gone: true, says: "the launcher of the tester is not connected"},
 		"an adopted warm pod, and a report waits":      {pod: warm, tester: shimwire.LauncherState{UnsentReports: 1}, says: "1 unsent report", stays: true},
 		"an adopted warm pod, and a launcher is away":  {pod: warm, gone: true, says: "the launcher of the tester is not connected"},
 		"an unbound launcher, and a launcher is away":  {pod: unbound, gone: true, says: "the launcher of the tester is not connected"},
@@ -251,6 +260,9 @@ func TestAKnownReportEndsTheTimeInWhichNobodyKnew(t *testing.T) {
 		t.Error("the pod stays, and the log says that it may go")
 	}
 	keeps(time.Second, "")
+	if said := log.String(); !strings.Contains(said, "knownAtTheLastLook=1") {
+		t.Errorf("the disk held a known report, and no line of the log says so:\n%s", said)
+	}
 	if said := log.String(); !strings.Contains(said, warning) || !strings.Contains(said, pod.PodUID) || !strings.Contains(said, away) {
 		t.Errorf("the pod may go, and no line of the log names it and the launcher:\n%s", said)
 	}

@@ -46,6 +46,59 @@ func (r *rig) hideSaved() (reopen func() error) {
 	return func() error { return errors.Join(os.Remove(r.settings.Saved), os.Rename(kept, r.settings.Saved)) }
 }
 
+func TestAReportSavedInTheMiddleOfATurnIsSentBeforeItsEnd(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := newRig(t)
+		finish := make(chan struct{})
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			turn.Show()
+			r.save(report())
+			<-finish
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		r.daemon.dispatchAway(true)
+		r.turn("m1", "The long one.").next()
+		pass(time.Minute)
+		if sent := len(r.daemon.reports); sent != 0 {
+			t.Errorf("in the first minute the daemon got the report %d times, want none: the dispatch command may still send it itself", sent)
+		}
+		pass(time.Hour)
+		if sent := len(r.daemon.reports); sent < 2 {
+			t.Errorf("Dispatch is away and the turn goes on, and the daemon got the report %d times in an hour, want it again and again", sent)
+		}
+		r.daemon.dispatchAway(false)
+		pass(time.Hour)
+		if unsent, err := agentrun.UnsentReports(r.settings.Saved); unsent != 0 || err != nil || len(r.daemon.got) != 0 {
+			t.Errorf("Dispatch is back and the turn goes on: %d reports have no answer (%v), and %d turns have ended; want none and none", unsent, err, len(r.daemon.got))
+		}
+		sent := len(r.daemon.reports)
+		pass(time.Hour)
+		close(finish)
+		pass(time.Hour)
+		if again := len(r.daemon.reports) - sent; again != 0 || len(r.daemon.got) != 1 {
+			t.Errorf("the answered report went out %d times more, and %d turns have ended; want none and one", again, len(r.daemon.got))
+		}
+	})
+}
+
+func TestADeletedDirectoryHoldsNoReport(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		r := agentWithAReport(t)
+		if err := os.RemoveAll(r.settings.Saved); err != nil {
+			t.Fatal(err)
+		}
+		r.host.die()
+		pass(time.Hour)
+		if unsent, err := agentrun.UnsentReports(r.settings.Saved); r.goesOn() || unsent != 0 || err != nil || len(r.daemon.got) != 1 {
+			t.Fatalf("the directory is gone: the launcher goes on: %t, %d reports without an answer (%v), %d ends of a turn told; want the end, none and one",
+				r.goesOn(), unsent, err, len(r.daemon.got))
+		}
+	})
+}
+
 func TestAReportInADirectoryThatNobodyCanListIsWaitedFor(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {

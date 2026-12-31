@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -20,10 +21,15 @@ const leftReport = `{"v":1,"kind":"report","key":"r1","method":"PUT","path":"/",
 
 func leaveReport(t *testing.T, states, role string) (journalDir string) {
 	t.Helper()
+	return leaveReportIn(t, states, role, "r1")
+}
+
+func leaveReportIn(t *testing.T, states, role, file string) (journalDir string) {
+	t.Helper()
 	journalDir = filepath.Join(states, role, agentJournalDir)
 	saved := filepath.Join(states, role, agentSavedDir)
 	if err := errors.Join(os.MkdirAll(journalDir, 0o700), os.MkdirAll(saved, 0o700),
-		os.WriteFile(filepath.Join(saved, "r1"+launcherwire.SavedRequestSuffix), []byte(leftReport), 0o600)); err != nil {
+		os.WriteFile(filepath.Join(saved, file+launcherwire.SavedRequestSuffix), []byte(leftReport), 0o600)); err != nil {
 		t.Fatal(err)
 	}
 	kept, err := journal.Open(journalDir, time.Now)
@@ -57,6 +63,38 @@ func TestALauncherWithoutAnAgentSendsTheReportThatTheAgentLeft(t *testing.T) {
 	}
 	if state, ok := g.next().(shimwire.LauncherState); !ok || state.UnsentReports != 1 {
 		t.Fatalf("after another report was saved the launcher told %+v, want a state with one that waits", state)
+	}
+}
+
+func TestAReportWhoseAnswerCannotBeWrittenWaitsNoLonger(t *testing.T) {
+	t.Parallel()
+	for name, status := range map[string]int{"a receipt": 200, "a refusal": 409} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			states := t.TempDir()
+			// No file system takes a name of more than 255 bytes, and the name of the answer has 257.
+			tooLong := strings.Repeat("r", 245)
+			leaveReportIn(t, states, "tester", tooLong)
+			g := newSessionRigWith(t, Config{StateHome: states}, shimwire.LauncherHelloAck{AgentRuns: true})
+			if g.latest.UnsentReports != 1 {
+				t.Fatalf("the launcher told %+v, want one report that waits", g.latest)
+			}
+			for answers := 0; ; {
+				switch frame := g.next().(type) {
+				case shimwire.LauncherSavedReport:
+					answers++
+					g.send(shimwire.LauncherSavedReportAnswer{ID: frame.ID, Status: status, Body: `{"code":"RUN_REPORT_CONFLICT"}`})
+				case shimwire.LauncherState:
+					if answers == 0 || frame.UnsentReports != 0 {
+						t.Fatalf("after %d answers the launcher told %+v, want no report that waits", answers, frame)
+					}
+					return
+				}
+				if answers > 3 {
+					t.Fatalf("Dispatch has answered the report %d times, and the launcher still counts it because it cannot write the answer", answers)
+				}
+			}
+		})
 	}
 }
 
