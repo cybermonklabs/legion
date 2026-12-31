@@ -290,6 +290,7 @@ func (w *TaskWorkflow) readOtherPullObservations(ctx context.Context, q store.Qu
 			&facts.repositoryID, &facts.pullRequestID, &facts.stateAt); err != nil {
 			return err
 		}
+		p.RepositoryID, p.PullID = facts.repositoryID, facts.pullRequestID
 		// The query leaves out every current (repo, number), so this key names only this occurrence.
 		if w.pullState == nil {
 			w.pullState = make(map[taskPullID]taskPullState)

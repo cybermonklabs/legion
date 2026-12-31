@@ -24,11 +24,28 @@ type RepositoryLeaseRole struct {
 	Profile string  `json:"profile"`
 }
 
+type OutsideTaskLease struct {
+	Repository ghrepo.Repository
+	Role       claim.Role
+	Planned    Planned
+	BindingID  string
+}
+
+type OutsideTaskLeaseReader func(context.Context, runtime.Locator) (*OutsideTaskLease, error)
+
+func (s OutsideTaskLease) RepositoryRole() (RepositoryLeaseRole, error) {
+	return repositoryRole(s.Role, s.Planned)
+}
+
 func (a RoleApps) RepositoryRole(ctx context.Context, issue string, role claim.Role) (RepositoryLeaseRole, error) {
 	planned, err := a.planned(ctx, issue, role)
 	if err != nil {
 		return RepositoryLeaseRole{}, err
 	}
+	return repositoryRole(role, planned)
+}
+
+func repositoryRole(role claim.Role, planned Planned) (RepositoryLeaseRole, error) {
 	app, err := AppRoleFor(role, planned)
 	if err != nil {
 		return RepositoryLeaseRole{}, err
@@ -153,11 +170,44 @@ type bundleKey struct {
 	readOnly  bool
 }
 
+func (b *Bundles) ReadOutsideTask(ctx context.Context, loc runtime.Locator) (*OutsideTaskLease, error) {
+	if b.apps.OutsideTask == nil {
+		if loc.OutsideTask {
+			return nil, errors.New("the outside task has no credential authority reader")
+		}
+		return nil, nil
+	}
+	return b.apps.OutsideTask(ctx, loc)
+}
+
+func (b *Bundles) OutsideTaskBundle(ctx context.Context, scope OutsideTaskLease) (ghconfig.Bundle, error) {
+	app, profile, err := leaseForRole(scope.Role, scope.Planned, b.names)
+	if err != nil {
+		return ghconfig.Bundle{}, err
+	}
+	return b.bundle(ctx, "", scope.Role, scope.Repository, app, profile)
+}
+
+func (b *Bundles) CheckOutsideTask(ctx context.Context, loc runtime.Locator, scope OutsideTaskLease) error {
+	current, err := b.ReadOutsideTask(ctx, loc)
+	if err != nil {
+		return err
+	}
+	if current == nil || *current != scope {
+		return errors.New("the original task changed while renewing its credential")
+	}
+	return nil
+}
+
 func (b *Bundles) Bundle(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository) (ghconfig.Bundle, error) {
 	app, leaseRole, err := b.apps.lease(ctx, issue, role, b.names)
 	if err != nil {
 		return ghconfig.Bundle{}, err
 	}
+	return b.bundle(ctx, issue, role, repo, app, leaseRole)
+}
+
+func (b *Bundles) bundle(ctx context.Context, issue string, role claim.Role, repo ghrepo.Repository, app AppRole, leaseRole string) (ghconfig.Bundle, error) {
 	key := bundleKey{app: app, leaseRole: leaseRole, repo: strings.ToLower(repo.String()), readOnly: role == claim.RoleRetro}
 	if built, held := b.built[key]; held {
 		return built, nil
