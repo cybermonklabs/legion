@@ -258,6 +258,40 @@ func taskAgentIdentity(key string) string {
 	return key
 }
 
+// taskSlotName names the pod slot of a task agent: its key, or a digest of a key that is no role name or that
+// names a slot of the pod's own.
+func taskSlotName(agent string) string {
+	if !claim.IsRoleName(agent) || slices.Contains(claim.PodNames, claim.Role(agent)) {
+		sum := sha256.Sum256([]byte(agent))
+		return fmt.Sprintf("task-%x", sum[:12])
+	}
+	return agent
+}
+
+// expectPlanAgents records the slots that the issue's own team runs the open tasks of its plan in, as
+// runSelectedTask names them (store.ExpectPlanAgents). The first pod replacement of the issue then gives every
+// planned task its slot, rather than one replacement for each new task agent.
+func (w *workflowRuntime) expectPlanAgents(snapshot dispatch.WorkflowSnapshot) {
+	if w.bootStore == nil {
+		return
+	}
+	agents := map[claim.Agent]claim.Role{}
+	for _, slot := range snapshot.Tasks {
+		attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+		if slot.Cancelled || slot.ClosedAt != nil || !found || attempt.Report != nil ||
+			attempt.TeamIssue != "" && attempt.TeamIssue != snapshot.Issue {
+			continue
+		}
+		// A task of the architect runs in the architect's own slot, which every issue pod has.
+		agent := taskAgentKey(snapshot, attempt)
+		if agent == string(claim.RoleArchitect) {
+			continue
+		}
+		agents[claim.Agent(taskSlotName(agent))] = taskRuntimeRole(cmp.Or(attempt.Definition.Role, slot.Role))
+	}
+	w.bootStore.ExpectPlanAgents(snapshot.Issue, agents)
+}
+
 func taskAgentKey(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt) string {
 	if attempt.Definition.Role == string(claim.RoleArchitect) {
 		return string(claim.RoleArchitect)
@@ -311,10 +345,7 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 		role = claim.RoleArchitect
 	}
 	byCommand := w.agentProgramRole != nil && w.agentProgramRole(role)
-	if !claim.IsRoleName(name) || slices.Contains(claim.PodNames, claim.Role(name)) {
-		sum := sha256.Sum256([]byte(agent))
-		name = fmt.Sprintf("task-%x", sum[:12])
-	}
+	name = taskSlotName(agent)
 	issue, tree := snapshot.Issue, snapshot.Issue
 	if outside := attempt.TeamIssue; outside != "" && outside != snapshot.Issue {
 		team, err := store.ReadTaskTeam(ctx, w.bootStore.Pool(), w.dispatchProject, outside, attempt.TeamRun)
