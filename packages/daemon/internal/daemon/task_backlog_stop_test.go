@@ -167,6 +167,11 @@ func (d *backlogStopDispatch) noWrites(t *testing.T) {
 // and returns its fact.
 func (d *backlogStopDispatch) move(t *testing.T, key, changed string, by dispatch.Actor, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
 	t.Helper()
+	return d.moveWithEventID(t, 0, key, changed, by, change)
+}
+
+func (d *backlogStopDispatch) moveWithEventID(t *testing.T, id int64, key, changed string, by dispatch.Actor, change func(*dispatch.IssueSummary)) intake.DispatchIssue {
+	t.Helper()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	at := slices.IndexFunc(d.listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
@@ -195,7 +200,10 @@ func (d *backlogStopDispatch) move(t *testing.T, key, changed string, by dispatc
 		eventType = "issue.closed"
 		payload["closed_at"] = time.Date(2026, 10, 23, 17, 0, int(summary.LastSeq), 0, time.UTC)
 	}
-	raw := issueEvent(key, summary.LastSeq, eventType, by, payload)
+	if id == 0 {
+		id = 1000 + summary.LastSeq
+	}
+	raw := issueEventWithID(id, key, summary.LastSeq, eventType, by, payload)
 	if d.logs == nil {
 		d.logs = map[string][]json.RawMessage{}
 	}
