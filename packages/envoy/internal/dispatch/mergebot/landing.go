@@ -616,7 +616,7 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		return false, "", nil
 	}
 	if len(unready) > 0 {
-		for _, u := range unready {
+		for _, u := range unready[:1] {
 			if err := l.depart(ctx, u.member, prs[u.member.Number].Head, u.reason, u.named); err != nil {
 				return false, "", err
 			}
