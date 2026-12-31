@@ -216,7 +216,7 @@ func TestAMessageHasItsWriterWhenItsRowComesAfterItsTurn(t *testing.T) {
 		r := steered(t)
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			time.AfterFunc(time.Second, turn.Show)
-			return agentruntest.Outcome{}
+			return agentruntest.Outcome{}.WithoutRow()
 		}
 		v := r.viewAs(ana, "write")
 		at := time.Now().UnixMilli()
