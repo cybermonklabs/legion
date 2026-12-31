@@ -51,7 +51,8 @@ func taskWorkflowKeyCases() []rowSecurityKeyCase {
 	return []rowSecurityKeyCase{
 		{
 			Name: "task-issue-rows", Tables: mutable, Seed: seedTaskWorkflowIssueRows,
-			Move: moveIssues(mutable),
+			Move:          moveIssues(mutable),
+			WriteOldNever: map[string]string{"workflow_task_attempt_keys": "its trigger writes a row again only once an attempt gets another name, plan or team, and no writer gives it one"},
 			WriteOld: func(t *testing.T, database *Store) {
 				contentExec(t, database, `
 					update workflow_task_slots set readiness_revision = readiness_revision + 1;
@@ -138,7 +139,7 @@ func taskWorkflowKeyCases() []rowSecurityKeyCase {
 			},
 		},
 		{
-			Name: "project-repository-identity", Tables: []string{"repository_default_branches", "project_repository_ids"},
+			Name: "project-repository-identity", Tables: []string{"project_repository_ids"},
 			Seed: func(t *testing.T, database *Store) {
 				seedTaskWorkflowProjects(t, database)
 				contentExec(t, database, `insert into project_repository_ids (project, repo) values ('SEEDA', 'acme/tasks')`)

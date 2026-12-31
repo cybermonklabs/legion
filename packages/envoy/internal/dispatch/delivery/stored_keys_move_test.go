@@ -80,6 +80,17 @@ insert into pull_request_window_checks (repo, number, head_sha, settlement, fail
 insert into pull_request_window_facts (repo, number, head_sha) values ('acme/gadgets', <number>, '<commit>') on conflict do nothing;
 insert into pull_request_window_files (repo, number, head_sha, base_ref, files, unread, read_at)
 	values ('acme/gadgets', <number>, '<commit>', 'main', '{}', '', now()) on conflict do nothing;
+insert into workflow_task_readiness_repositories (repo) values ('acme/gadgets') on conflict do nothing;
+insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values ('acme/gadgets', <number>, 'GDGT-48', 'default/work');
+insert into workflow_task_slots (issue_key, task_key, task_id) values ('GDGT-48', 'default/work', 'work');
+insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task)
+	values ('GDGT-48', md5('attempt')::uuid, 'default/work', 'work', md5('team')::uuid, 'GDGT', 'plan', 1, '{"role":"implementer"}');
+insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+	values ('GDGT-48', md5('attempt')::uuid, 1, 'work', 'implementer', 0, 1, 'worker', md5('binding')::uuid);
+insert into workflow_run_reports (id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, task_decision)
+	values (md5('receipt')::uuid, 'GDGT-48', md5('attempt')::uuid, 1, 'done', 'pass', '<commit>', '{}', 'waiting');
+insert into workflow_task_carried_heads (issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha)
+	values ('GDGT-48', md5('receipt')::uuid, 'acme/gadgets', <number>, 'main', repeat('b', 40), '<commit>');
 insert into events (issue_key, project_key, seq, type, actor, payload, notify)
 select case when copied.on_issue then 'GDGT-48' end, case when not copied.on_issue then 'GDGT' end, 900 + copied.place, copied.type,
 	'{"kind":"system","id":"test"}', '{"repo":"acme/gadgets"}'::jsonb || copied.payload, false

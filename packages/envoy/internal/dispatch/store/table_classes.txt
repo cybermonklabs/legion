@@ -441,7 +441,7 @@ workflow_merge_inclusions open repositories
 workflow_nodes owned repositories
 workflow_people_waits project repositories
 workflow_plan_cancellation_answers owned repositories
-workflow_review_checks_owed open repositories
+workflow_review_checks_owed asker repositories
 workflow_run_launch_seals project repositories
 workflow_run_launches project repositories
 workflow_run_report_acceptances project repositories

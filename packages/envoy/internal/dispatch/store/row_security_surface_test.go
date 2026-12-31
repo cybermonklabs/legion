@@ -21,6 +21,7 @@ type rowSecurityKeyCase struct {
 	MoveNotApplicable     string
 	WriteOldNotApplicable string
 	MoveUnchanged         map[string]string
+	WriteOldNever         map[string]string
 }
 
 var rowSecurityKeyCaseProviders = map[string]func(*testing.T, *Store) []rowSecurityKeyCase{}
@@ -142,6 +143,9 @@ func TestAnUnfilledRowTakesTheOldWritersUpdates(t *testing.T) {
 		fixture.WriteOld(t, database)
 		requireRowSecurityWrites(t, fixture, before, rowSecurityContentRows(t, database, fixture.Tables))
 		waiting := waitForTheirFill(fixture.Tables)
+		for table := range fixture.WriteOldNever {
+			waiting[table] = true
+		}
 		requireRowSecurityExpectedKeys(t, database, slices.DeleteFunc(slices.Clone(fixture.Tables), func(table string) bool { return waiting[table] }))
 		fillRowSecurityKeys(t, database)
 		requireRowSecurityExpectedKeys(t, database, fixture.Tables)
@@ -257,6 +261,9 @@ func requireRowSecurityKeyCoverage(t *testing.T, surface string, allocated []str
 func requireRowSecurityWrites(t *testing.T, fixture rowSecurityKeyCase, before, after map[string]string) {
 	t.Helper()
 	for _, table := range fixture.Tables {
+		if _, never := fixture.WriteOldNever[table]; never {
+			continue
+		}
 		if before[table] == after[table] {
 			t.Errorf("the earlier build's writes left %s as it was: %s", table, before[table])
 		}
@@ -454,8 +461,8 @@ func fillRowSecurityKeys(t *testing.T, database *Store) {
 	if err := database.FillKeys(ctx, discardLog); err != nil {
 		t.Fatalf("fill the keys: %v", err)
 	}
-	if done, err := database.KeyFillsDone(ctx); err != nil || !done {
-		t.Fatalf("KeyFillsDone answers %t (%v) after the fill, want true", done, err)
+	if left, err := keyFillsLeft(ctx, database.Pool); err != nil || len(left) > 0 {
+		t.Fatalf("after the fill there is left: %v (%v), want nothing", left, err)
 	}
 }
 

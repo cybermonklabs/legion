@@ -49,13 +49,18 @@ func repositoryRowsKeyCase(t *testing.T) rowSecurityKeyCase {
 			changeRow(t, database, `update delivery_pull_requests set `+wordsNamingNothing+` where repo = 'acme/widgets' and number = 1`)
 			changeRow(t, database, `update delivery_pull_requests set issue_key = 'KEYCASE-2', attribution_title_keys = '{KEYCASE-2}' where repo = 'acme/widgets' and number = 1`)
 			changeRow(t, database, `update pull_request_heads set issue_key = 'KEYCASE-2' where repo = 'acme/widgets' and number = 1`)
+			changeRow(t, database, `update workflow_task_pull_requests set issue_key = 'KEYCASE-2' where repo = 'acme/widgets' and number = 1`)
 			readWords(t, database, "acme/widgets", 1, "KEYCASE-2")
 		},
 		MoveUnchanged: map[string]string{
 			"merge_window_code_owners":  noPullRequest,
 			"merge_window_repositories": noPullRequest,
+
+			"repository_default_branches":          noPullRequest,
+			"workflow_task_readiness_repositories": noPullRequest,
 		},
-		WriteOld: repositoryRowsOldWrites,
+		WriteOld:      repositoryRowsOldWrites,
+		WriteOldNever: repositoryRowsNeverUpdated,
 		Verify: func(t *testing.T, database *Store, phase string) {
 			t.Helper()
 			want := "{*,SEEDA} t t"
@@ -110,6 +115,11 @@ func repositoryRowsInSourceOrder(t *testing.T) []string {
 	return tables
 }
 
+var repositoryRowsNeverUpdated = map[string]string{
+	"workflow_task_pull_requests":          "a binding is permanent: its writer inserts it and passes over a second one",
+	"workflow_task_readiness_repositories": "its writer takes out a repository that is gone and puts in a new one",
+}
+
 func repositoryRowsOldWrites(t *testing.T, database *Store) {
 	t.Helper()
 	written := map[string]string{
@@ -118,8 +128,12 @@ func repositoryRowsOldWrites(t *testing.T, database *Store) {
 		"merge_bot_pull_request_claims": "updated_at = now()",
 		"merge_bot_staging_left":        "log = 'an earlier build'",
 		"pull_request_heads":            "checked_at = now()",
+		"workflow_task_carried_heads":   "joined_withdrawn = true",
 	}
 	for _, table := range repositoryRowsInSourceOrder(t) {
+		if _, never := repositoryRowsNeverUpdated[table]; never {
+			continue
+		}
 		assignment := written[table]
 		if assignment == "" {
 			var column string

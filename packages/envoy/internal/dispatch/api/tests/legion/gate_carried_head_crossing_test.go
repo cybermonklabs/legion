@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -29,7 +28,7 @@ func TestAPlanChangeAndTheSettlementOfAPullRequestWithSeveralCarriedHeadsBothFin
 	exec(`insert into delivery_pull_requests (repo, number, title, url, author, merged_at, issue_key, attribution_title_keys,
 			attribution_cited_issues, attribution_branch_keys, attribution_commit_keys, attribution_body_trailer_keys,
 			attribution_commit_trailer_keys, attribution_title_only_keys, attribution_head_repo)
-		values ('acme/gadgets', 701, 'Work', 'https://github.com/acme/gadgets/pull/701', 'octocat', now(), 'TOOL-1',
+		values ('acme/gadgets', 701, 'Work', 'https://github.com/acme/gadgets/pull/701', 'octocat', now(), 'GDGT-1',
 			'{}', '{}', '{}', '{}', '{}', '{}', '{}', 'acme/gadgets')`)
 	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
 		t.Fatal(err)
@@ -45,6 +44,8 @@ func TestAPlanChangeAndTheSettlementOfAPullRequestWithSeveralCarriedHeadsBothFin
 			(issue_key, receipt_id, repository, pull_request, base_ref, base_sha, head_sha, joined_scopes, joined_approvals)
 		select 'GDGT-1', md5('receipt')::uuid, 'acme/gadgets', 701, 'main', repeat('b', 40), repeat(head, 40), '{}', '[{"tree":"tree"}]'
 		from unnest(array['3', '2', '1']) head`)
+
+	exec(`insert into issue_external_links (issue_key, url, kind) values ('TOOL-1', 'https://github.com/acme/gadgets/pull/701', 'url')`)
 
 	holder, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -78,13 +79,7 @@ func TestAPlanChangeAndTheSettlementOfAPullRequestWithSeveralCarriedHeadsBothFin
 		t.Fatalf("the plan change answered %v before it reached the held carried head", err)
 	}
 	settled := make(chan error, 1)
-	go func() {
-		_, err := delivery.NewAttributor().AttributePullRequests(ctx, database.Pool, nil, 25)
-		if err == nil {
-			err = database.SettleItemClaimMarks(ctx, "")
-		}
-		settled <- err
-	}()
+	go func() { settled <- database.SettleItemClaimMarks(ctx, "") }()
 	testwait.Until(t, "the settlement to wait for the plan change", func() (int, bool) {
 		select {
 		case err := <-settled:
@@ -106,13 +101,12 @@ func TestAPlanChangeAndTheSettlementOfAPullRequestWithSeveralCarriedHeadsBothFin
 	if saveErr != nil || settleErr != nil {
 		t.Fatalf("the plan change ends with %v and the settlement with %v, want both to finish", saveErr, settleErr)
 	}
-	var ended, credited int
-	if err := database.Pool.QueryRow(ctx, `
-		select (select count(*) from workflow_task_carried_heads where joined_withdrawn),
-			(select count(*) from delivery_pull_requests where issue_key is not null)`).Scan(&ended, &credited); err != nil {
+	var ended, moved int
+	if err := database.Pool.QueryRow(ctx, `select count(*) filter (where joined_withdrawn), count(*) filter (where target_project_keys @> '{TOOL}')
+		from workflow_task_carried_heads`).Scan(&ended, &moved); err != nil {
 		t.Fatal(err)
 	}
-	if ended != 3 || credited != 0 {
-		t.Errorf("the plan change ended %d carried heads and the pass left %d pull requests their issue, want 3 and 0", ended, credited)
+	if ended != 3 || moved != 3 {
+		t.Errorf("the plan change ended %d carried heads and the settlement gave %d the other project, want 3 and 3", ended, moved)
 	}
 }

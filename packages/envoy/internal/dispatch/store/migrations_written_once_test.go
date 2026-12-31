@@ -150,6 +150,7 @@ var writtenAgain = map[string]string{
 	"function events_row_security_propagate":                           "the first one passes keys on among the tables of the content alone, and a later release adds the rows about repositories and the graph",
 	"function going_requests_row_security_propagate":                   "the first one passes keys on among the tables of the content alone, and a later release adds the rows about repositories and the graph",
 	"function going_runs_row_security_propagate":                       "the first one passes keys on among the tables of the content alone, and a later release adds the rows about repositories and the graph",
+	"function pull_request_items_row_security_propagate":               "the first one knows the tables of a task's pull requests without their key columns, and would refuse every change of an item's keys if it wrote them",
 	"function handoffs_row_security_propagate":                         "the first one passes keys on among the tables of the content alone, and a later release adds the rows about repositories and the graph",
 	"function messages_row_security_propagate":                         "the first one passes keys on among the tables of the content alone, and a later release adds the rows about repositories and the graph",
 	"function dispatch_lock_going_inputs":                              "the first one looks in every table that a run can name, and the later one only in those that its rows do name",

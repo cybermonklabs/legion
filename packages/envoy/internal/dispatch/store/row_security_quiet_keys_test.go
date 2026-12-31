@@ -52,6 +52,8 @@ var propagatedKeyRuns = map[string]string{
 	"search_items_word_counts_after_update": comparesItsColumns,
 	"search_upkeep_embedding_rows":          comparesItsColumns,
 	"search_word_counts_add":                getsNoRow,
+
+	"workflow_task_pull_requests_item_claims": comparesItsColumns,
 }
 
 type keyWork struct{ ran, written, notified []string }
