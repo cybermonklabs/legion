@@ -236,10 +236,11 @@ func TestAStoppedTreesSpecDecisionIsKeptOnceForItsNextArchitect(t *testing.T) {
 		t.Fatalf("run the copy queued before the close: %v", err)
 	}
 	_, delivered := publisher.snapshot()
-	if relayed(id) != 1 || len(delivered) != 0 ||
+	relays, queued := relayed(id), controllerNoticeRows(t, pool)
+	if relays != 1 || queued != 0 || len(delivered) != 0 ||
 		!strings.Contains(logged.String(), `msg="outbox parked decision handled before under this key"`) || !strings.Contains(logged.String(), "key="+record.OutboxKey(id)) {
-		t.Fatalf("%d relays, published %+v, log %q; want one relay, no publishes, and the copy logged as handled before",
-			relayed(id), delivered, logged.String())
+		t.Fatalf("%d relays, %d queued controller notices, published %+v, log %q; want one relay, no controller notices, no publishes, and the copy logged as handled before",
+			relays, queued, delivered, logged.String())
 	}
 	kept := keptDecisions(t, pool, records, "LEGION-1")
 	if len(kept) != 1 || kept[0].Decision != record.DecisionDesignApproved || kept[0].Ref != notice.Ref ||
