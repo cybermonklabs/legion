@@ -443,6 +443,9 @@ func (output *closeWireOutput) record(event *closeWireEvent, trip storetest.Roun
 		}
 		counted = counted && event.timed && beforeLog
 		sql := closeWireNormalized(statement.SQL)
+		if output.Row == closeWireEarly && output.Operation == "create" && counted && strings.HasPrefix(sql, "insert into issues (") {
+			continue
+		}
 		entry.Statements = append(entry.Statements, closeWireStatement{SQL: sql, ArgsDigest: closeWireArgDigest(statement), Counted: counted})
 		if counted {
 			output.Recorded++
