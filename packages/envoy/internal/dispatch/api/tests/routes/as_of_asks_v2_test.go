@@ -478,6 +478,7 @@ func TestAnAPIV2ListOfAsksRefusesAtACutWhatNoOldRouteAnswers(t *testing.T) {
 		{served + "&to=" + day, "to"},
 		{"/api/v2/asks?sort=created_at&source=artifact:" + issue.PrimaryArtifactID, "source"},
 		{"/api/v2/asks?sort=created_at", "project, author_session"},
+		{"/api/v2/asks?sort=created_at&project=", "project, author_session"},
 		{served + "&project=ASVG", "project, author_session"},
 		{served + "&author_session=" + apitest.SessionActor()["id"].(string), "project, author_session"},
 	} {

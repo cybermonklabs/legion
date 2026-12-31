@@ -307,7 +307,8 @@ type Filter struct {
 }
 
 // Across reads the asks of every project that the reader finds in a list. An open one is open by
-// its row and by the graph, on an issue that is open too. credential is the request's.
+// its row and by the graph, on an issue that is open too. credential is the request's. At a past time
+// a filter of the open asks names one project or one session.
 func Across(credential []byte, filter Filter, page *Page) Case {
 	return Case{page: page, hangs: reworded, write: func(s *statement) {
 		s.with = `with ` + s.sees(credential) + `
@@ -432,12 +433,12 @@ func (s *statement) inState(state string) {
 }
 
 func (s *statement) openAtCut(filter Filter) {
-	scope := OpenScope{Session: filter.Session}
-	if len(filter.Projects) == 1 {
-		scope.Project = filter.Projects[0]
-	}
-	if s.cut == nil || len(filter.Projects) > 1 || (scope.Session == "") == (scope.Project == "") {
+	if s.cut == nil {
 		return
+	}
+	scope := OpenScope{Session: filter.Session}
+	if len(filter.Projects) > 0 {
+		scope.Project = filter.Projects[0]
 	}
 	inScope := inOpenScope(s.viewer, s.arg(scope.Session), s.arg(scope.Project))
 	s.where(`a.id = any(array(` + asof.OpenAskCandidates(s.arg(*s.cut)+`::timestamptz`, inScope) + `))`)

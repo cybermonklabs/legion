@@ -32,7 +32,7 @@ func refuseListAtCut(ctx context.Context, query AskListV2Query) error {
 	switch {
 	case refused != nil:
 		return refused
-	case scopes != 1:
+	case scopes != 1 || slices.Contains(query.Project, ""):
 		return apicode.Refuse(apicode.AsOfNotServed, "project, author_session: a list at a past time is of one project or of one session; send one project or an author_session")
 	case query.Sort != routing.QuerySort{Field: "created_at"}:
 		return apicode.Refuse(apicode.AsOfNotServed, "sort: a list at a past time is in the order of created_at, the oldest first, and the default is sort=priority; send sort=created_at")
