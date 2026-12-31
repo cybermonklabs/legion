@@ -168,8 +168,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		{name: "refused_restart_after_a_release_left_the_sandbox", refused: true, unproved: "left"},
 		{name: "live_continuation_after_same_session_advances", continuation: true, live: "advanced"},
 		{name: "live_continuation_after_another_session_takes_the_claim", continuation: true, live: "replaced"},
-		// The claim is at a generation below the captured process's, so it never held that process: the pending check
-		// and both imports decide alike that the import ends the captured launch and the claim's own launch goes on.
 		{name: "live_first_import_after_the_claim_fell_behind_the_captured_generation", live: "behind"},
 		{name: "live_continuation_after_the_claim_fell_behind_the_captured_generation", continuation: true, live: "behind"},
 		// A run's claim may be any role's: the import ends the captured launch of whichever claim moved on.
@@ -179,12 +177,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 		{name: "worker_live_continuation_after_another_session_takes_the_claim", worker: true, continuation: true, live: "replaced"},
 		{name: "released_continuation_after_a_refused_restart_advanced_the_generation", continuation: true, refused: true},
 		{name: "left_sandbox_deleted_by_a_later_release", delivery: true, laterDelete: true},
-		// A release that leaves the Sandbox gives its claims the daemon's stop, which clears the release's mark, so the
-		// line says queued (project_release_settle_test.go). The operator gave the claim's unpushed work up, a later
-		// release deleted the Sandbox, and a boot ended that release.
 		{name: "daemon_stopped_left_sandbox_deleted_by_a_later_release", delivery: true, laterDelete: true, daemonStop: true},
-		// A role of the issue started after the release that left the Sandbox, so a Sandbox of the issue may stand on
-		// another cluster: a later release's deletion of it proves nothing of the process left in the first one.
 		{name: "left_sandbox_deleted_by_a_later_release_after_a_start_elsewhere", laterDelete: true, unproved: "elsewhere"},
 		{name: "daemon_stopped_left_sandbox_deleted_by_a_later_release_after_a_start_elsewhere", laterDelete: true, daemonStop: true,
 			unproved: "elsewhere"},
@@ -314,8 +307,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				}
 			}
 			if tc.daemonStop {
-				// The release left the issue's Sandbox, so it gave the claim the daemon's stop (projectReleaser.stopHeld). The
-				// stop clears the release's mark, so the release's line says queued and no boot starts the claim.
 				if err := machine.Handle(ctx, supervise.RequestStop{Claim: owner.Token, By: supervise.AskedByDaemon}); err != nil {
 					t.Fatal(err)
 				}
@@ -423,8 +414,6 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 				} else {
 					recordRelease(now.Add(-time.Hour), finishedAt, now.Add(-50*time.Minute), deleted)
 					if tc.unproved == "elsewhere" || tc.retried {
-						// The issue's implementer started after the release, on the cluster the daemon then ran on, and its
-						// process ended there before the later release, which deleted that cluster's Sandbox of the issue.
 						worker := owner
 						worker.Token, worker.Role, worker.Session = mustClaimToken(t, owner.Issue, claim.RoleImplementer), claim.RoleImplementer, "ses-implementer"
 						worker.State, worker.ProjectReleaseStopped = supervise.StateIdle, false

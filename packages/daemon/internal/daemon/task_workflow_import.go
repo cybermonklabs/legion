@@ -203,17 +203,6 @@ func (w *workflowRuntime) completeTaskImportArchitect(ctx context.Context, issue
 // only a release's evidence can prove.
 var errReleasedImportWaits = errors.New("the task import waits for the end of a released claim's process")
 
-// releaseEnd reads what the project releases after the launch of the claim's captured process, at generation, say of
-// that process's end: the end the first release that started after the launch and lists the claim on its session
-// recorded for it, and, where that release stopped the claim (its own stop, no recorded end, or the daemon's stop of
-// a Sandbox it left), when a boot ended that release or a later one after it deleted the issue's Sandbox. The stop
-// line may lack its end when the release was interrupted or could not read its claims; the deleted Sandbox still
-// ended the process. A later release's deletion speaks for the Sandbox the first one left where the later release
-// ran in the cluster and namespace the first one recorded and read the issue's Sandbox in: a Sandbox is named for its
-// issue, so that release deleted the left Sandbox, or the left Sandbox was gone before it. Where either release
-// recorded no cluster, it speaks only where no role of the issue started after the first release: such a start may
-// have made a Sandbox of the issue on another cluster, and the later release may have deleted that one.
-// store.CapturedClaim.Custody decides from it.
 func (w *workflowRuntime) releaseEnd(ctx context.Context, c supervise.Claim, generation uint64) (store.ReleaseEnd, error) {
 	return store.ReadOnly(ctx, w.pool, "read end evidence for the released task process", func(ctx context.Context, tx pgx.Tx) (store.ReleaseEnd, error) {
 		var end store.ReleaseEnd
@@ -283,8 +272,6 @@ func releaseStopOf(ended api.ReleasedClaimEnd) store.ReleaseStop {
 	return store.ReleaseStopOther
 }
 
-// pendingArchitectTaskImport says an unsettled task import captured a process the tree architect's claim still answers
-// for (store.CapturedClaim.Answers), so the claim starts no process before the import decides that process's custody.
 func pendingArchitectTaskImport(ctx context.Context, st *store.Store, c supervise.Claim) (bool, error) {
 	if !claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) {
 		return false, nil
@@ -344,8 +331,6 @@ func pendingImportProcesses(ctx context.Context, st *store.Store, c supervise.Cl
 	return source.processes(issue, input), nil
 }
 
-// stagedTaskImportInput is the import of a staged first import of the issue from its decoded source: the sealed
-// payload where the stage holds one, else the conversion of the source with the issue's team.
 func stagedTaskImportInput(ctx context.Context, pool store.TxPool, issue string, stage store.TaskWorkflowImportStage, source legacyTaskWorkflow,
 	team string) (dispatch.TaskWorkflowImport, error) {
 	var input dispatch.TaskWorkflowImport

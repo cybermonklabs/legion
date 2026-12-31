@@ -723,8 +723,6 @@ type ImportedTaskProcess struct {
 	Session    string
 	Generation uint64
 	DeliveryID string
-	// ReleaseEnd is what the releases after the captured process's launch say of its end. The daemon reads it for a
-	// claim whose captured process only a release can end (CapturedClaim.ReadsReleaseEnd).
 	ReleaseEnd ReleaseEnd
 }
 
@@ -1465,8 +1463,9 @@ func CapturedClaimOf(c supervise.Claim) CapturedClaim {
 // ReleaseEnd is what the project releases after a captured process's launch say of its end: Stop, the end the first
 // release that started after the launch and lists the claim on the captured session recorded for it, and At, when a
 // boot ended that release, or a later one, after it deleted the issue's Sandbox. A later release's deletion counts
-// only where no role of the issue started after the first release, since such a start may have made a Sandbox of the
-// issue on another cluster.
+// where both releases recorded one cluster and namespace and the first read the issue's Sandbox there, since a Sandbox
+// is named for its issue. Where either recorded none, it counts only where no role of the issue started after the
+// first release, since such a start may have made a Sandbox of the issue on another cluster.
 type ReleaseEnd struct {
 	Stop ReleaseStop
 	At   *time.Time
@@ -1488,7 +1487,6 @@ const (
 	ReleaseStopOther
 )
 
-// released says a release left the claim with no process: queued, marked by the release, with no locator.
 func (c CapturedClaim) released() bool {
 	return c.Queued && c.ReleaseStopped && !c.Located
 }
@@ -1538,9 +1536,6 @@ func (c CapturedClaim) Custody(p ImportedTaskProcess, end ReleaseEnd) CapturedPr
 	return CapturedProcessWaits
 }
 
-// capturedProcessCustody reads the claim of a captured process, holds its row until the import commits, and classifies
-// the process against it. It also returns the claim's locator, for a process the claim holds. A process whose claim
-// has no row is held: no claim moved on from it.
 func capturedProcessCustody(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess) (CapturedProcessCustody, []byte, bool, error) {
 	var (
 		c                        CapturedClaim
@@ -1562,9 +1557,6 @@ func capturedProcessCustody(ctx context.Context, tx pgx.Tx, p ImportedTaskProces
 	return c.Custody(p, p.ReleaseEnd), locator, true, nil
 }
 
-// endCapturedProcess writes the custody row of a captured process the import knows ended: at the release's end for a
-// process a release ended, or now for one whose claim moved on. It refuses a process that waits for a release's
-// evidence: the daemon found that evidence for the claim it held, and the stored claim no longer takes it.
 func endCapturedProcess(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess, custody CapturedProcessCustody) error {
 	switch custody {
 	case CapturedProcessEnded:
@@ -1582,8 +1574,6 @@ func endCapturedProcess(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess, c
 		ErrTaskWorkflowImportSourceChanged, p.Claim, p.Generation)
 }
 
-// bindImportedTaskProcess binds a captured process to the issue's task custody, with its claim's locator and the end
-// a release gave it, where no other open launch holds its task or its process.
 func bindImportedTaskProcess(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess, locator []byte, ended *time.Time) error {
 	return writtenImportedTaskProcess(tx.Exec(ctx, `insert into task_agent_launches as kept
 		(issue, task_key, attempt, launch, binding_id, claim_token, session, process_generation, team_run, process_locator, ended_at)
@@ -1607,8 +1597,6 @@ func writtenImportedTaskProcess(tag pgconn.CommandTag, err error) error {
 	return nil
 }
 
-// bindImportedTaskDelivery binds the captured run's pending delivery to its captured launch: an unconfirmed one, or
-// one whose confirmation the release that ended the launch took back and kept.
 func bindImportedTaskDelivery(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess, custody CapturedProcessCustody) error {
 	if p.DeliveryID == "" {
 		return nil
