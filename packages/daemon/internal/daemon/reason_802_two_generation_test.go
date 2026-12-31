@@ -781,7 +781,7 @@ func TestImportChecksCarriedCompletionAuthority(t *testing.T) {
 		stepPath := "/api/v2/issues/" + issue + "/steps/" + attempt.ID
 		status, stepBody := dispatchAnswerWithClient(t, &http.Client{Transport: transport}, board.base, http.MethodPut, stepPath, map[string]any{
 			"actor": map[string]string{"kind": "session", "id": dispatch.DaemonSession("LEGION")},
-			"task": "default", "step": 1, "kind": "step", "type": "implementation", "role": "implementer",
+			"task":  "default", "step": 1, "kind": "step", "type": "implementation", "role": "implementer",
 			"agent": launch.Agent, "generation": failed.generation, "started_at": attempt.StartedAt,
 		}, func(*http.Request) {})
 		var step struct {
