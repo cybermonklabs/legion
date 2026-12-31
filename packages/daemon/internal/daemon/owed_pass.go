@@ -190,7 +190,8 @@ func (w *workflowRuntime) applyOwedAdmissionPass(ctx context.Context, eventID st
 			if err := w.admission.ReconcileRetainedTrees(ctx, tx); err != nil {
 				return err
 			}
-			return settle(ctx, tx)
+			_ = settle
+			return nil
 		})
 		if err != nil {
 			return intake.Result{}, err
