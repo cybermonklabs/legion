@@ -18,6 +18,7 @@ import (
 	"github.com/pmezard/go-difflib/difflib"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -32,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/poolguard"
 )
 
@@ -402,7 +404,7 @@ func gatedDocumentService(database *store.Store, specRoots string, origins text.
 	service := docs.New(docs.Deps{Store: database, Rooms: roombus.Unreachable(), Events: events.NewBroker(), Origins: origins,
 		// kept for one release: decisions-step
 		NoCompactionQueue: dryRun})
-	if _, err := api.NewSpecForm(specRoots, origins, service); err != nil {
+	if _, err := apiMoveDocuments.NewSpecForm(specRoots, origins, service); err != nil {
 		fmt.Fprintf(out, "%s: %v\n", label, err)
 		_ = service.Shutdown(context.Background())
 		return nil, false
@@ -505,7 +507,7 @@ func runDecisionsStep(ctx context.Context, name string, convert bool, args []str
 		return 1
 	}
 	defer documents.Shutdown(context.Background())
-	step := docs.NewDecisionStep(database, buildCommit, slog.New(slog.NewTextHandler(stderr, nil)))
+	step := docs.NewDecisionStep(database, buildCommit, slog.New(logging.NewCloudHandler(stderr)))
 	step.UseDocuments(documents)
 	pass, err := step.RunByHand(ctx, key, convert, *dryRun)
 	for _, issue := range pass.Done {
