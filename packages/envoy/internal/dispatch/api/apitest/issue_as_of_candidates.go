@@ -127,10 +127,6 @@ func runCutBulk(t *testing.T, database *store.Store, what string, statements []C
 		if published {
 			t.Fatalf("controller published while controller-feed triggers were paused for %s", what)
 		}
-		if _, err := tx.Exec(ctx, `alter table public.events
-			enable trigger events_controller_feed_lock, enable trigger events_controller_feed`); err != nil {
-			t.Fatalf("restore controller-feed triggers after %s: %v", what, err)
-		}
 	}
 	if err := tx.QueryRow(ctx, `select `+feedTriggersEnabled).Scan(&enabled); err != nil {
 		t.Fatalf("read the controller-feed triggers after %s: %v", what, err)
