@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Plans, run launches and reports, task takes and releases, workflow imports and waits, and result supersessions on a busy issue no longer take Dispatch's database connections while they wait. The same holds for what the merge gate records about a task's pull request. They take their turns in the order in which they came, and none is refused for how long it waits. The `/api/v2` routes of these writes now list `429 EDIT_QUEUE_FULL` among their refusals.
+time: 2026-12-29T11:45:00Z
+custom:
+  Issue: INFRA-7423
