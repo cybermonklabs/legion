@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
@@ -27,6 +28,16 @@ func WarnLoneCR(ctx context.Context, field string, values ...string) {
 // LoneCRWarner is WarnLoneCR of ctx, for a reader of fields that takes no request.
 func LoneCRWarner(ctx context.Context) func(field string, values ...string) {
 	return func(field string, values ...string) { WarnLoneCR(ctx, field, values...) }
+}
+
+// RefuseLongWriter refuses a session as the writer where its id is longer than the graph can name.
+func RefuseLongWriter(writer model.Actor) error {
+	if writer.Kind != "session" || graphstore.AddressFits(writer.ID) {
+		return nil
+	}
+	return apicode.Refuse(apicode.ActorKind,
+		"actor.id is %d bytes, past the %d bytes the id of a session that writes in its own name may hold",
+		len(writer.ID), graphstore.MaxAddressBytes)
 }
 
 // ActingSession is a person who acts through the session that a body names in supplied. It refuses a

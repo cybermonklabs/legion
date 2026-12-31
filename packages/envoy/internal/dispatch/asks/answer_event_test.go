@@ -195,6 +195,10 @@ func TestTheEventNamesWhoAnswered(t *testing.T) {
 	leaving.from, leaving.change.KeepAnswer = StateAnswered, false
 	named := model.AskApprovalDocument{ArtifactID: seedDocument(t, database, "spec"), Name: "spec", Version: 1, RequestedVersion: 1}
 	bea := []string{"bea@example.com"}
+	var emile string
+	if err := database.Pool.QueryRow(ctx, `select user_threads_login('Émile@Example.com')`).Scan(&emile); err != nil {
+		t.Fatalf("read how the database writes the login: %v", err)
+	}
 	for _, trigger := range []string{"enable", "disable"} {
 		if _, err := database.Pool.Exec(ctx, `alter table asks `+trigger+` trigger user_threads_ask`); err != nil {
 			t.Fatal(err)
@@ -207,6 +211,8 @@ func TestTheEventNamesWhoAnswered(t *testing.T) {
 			want    []string
 		}{
 			{"an answer", question("Who follows?"), []Ending{answer}, bea},
+			{"an answer of a login with a capital outside ASCII", question("Who follows?"),
+				[]Ending{NowAnswered(gave("Émile@Example.com", followLockAt), alice, nil)}, []string{emile}},
 			{"an answer in place of another", question("Who follows?"), []Ending{
 				answer, NowReanswered(gave("BEA@example.com", followLockAt.Add(time.Hour)), alice, nil, Given{User: "bea@example.com", At: followLockAt}),
 			}, bea},

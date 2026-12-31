@@ -951,11 +951,18 @@ func (s *Server) BearerSessionActor(r *http.Request, authenticated model.Actor, 
 }
 
 func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
-	resolve := SessionActorOf
-	if r.Method == http.MethodGet || r.Method == http.MethodHead {
-		resolve = sessionActorOfAnyLength
+	actor, noted, err := s.resolveSessionOfAnyLength(r, authenticated, supplied)
+	if err == nil && r.Method != http.MethodGet && r.Method != http.MethodHead {
+		err = apiform.RefuseLongWriter(actor)
 	}
-	actor, err := resolve(r.Context(), s.Database(), authenticated, supplied)
+	if err != nil {
+		return model.Actor{}, "", err
+	}
+	return actor, noted, nil
+}
+
+func (s *Server) resolveSessionOfAnyLength(r *http.Request, authenticated model.Actor, supplied *model.Actor) (model.Actor, string, error) {
+	actor, err := sessionActorOfAnyLength(r.Context(), s.Database(), authenticated, supplied)
 	if err != nil {
 		return model.Actor{}, "", err
 	}
@@ -968,12 +975,13 @@ func (s *Server) ResolveBearerSession(r *http.Request, authenticated model.Actor
 
 func SessionActorOf(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {
 	actor, err := sessionActorOfAnyLength(ctx, q, authenticated, supplied)
-	if err == nil && !graphstore.AddressFits(actor.ID) {
-		return model.Actor{}, Errorf(apicode.ActorKind,
-			"actor.id is %d bytes, past the %d bytes the id of a session that writes in its own name may hold",
-			len(actor.ID), graphstore.MaxAddressBytes)
+	if err == nil {
+		err = apiform.RefuseLongWriter(actor)
 	}
-	return actor, err
+	if err != nil {
+		return model.Actor{}, err
+	}
+	return actor, nil
 }
 
 func sessionActorOfAnyLength(ctx context.Context, q Queryer, authenticated model.Actor, supplied *model.Actor) (model.Actor, error) {

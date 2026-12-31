@@ -8,6 +8,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -31,6 +32,13 @@ type Editor struct {
 	Who         model.Actor
 	HoldsPerson bool
 	AsPerson    *model.Actor
+}
+
+func (editor Editor) of(ask asks.Ask) model.Actor {
+	if editor.AsPerson != nil && ofAnotherSession(ask, editor.Who) {
+		return *editor.AsPerson
+	}
+	return editor.Who
 }
 
 // Reworded is an ask with new words, those from before, and the events to publish.
@@ -60,11 +68,7 @@ func (a *Asks) reword(ctx context.Context, askID string, edit Edit, editor Edito
 		if err := RefuseRewording(current.Ask, edit, editor); err != nil {
 			return err
 		}
-		who := editor.Who
-		if ofAnotherSession(current.Ask, who) && editor.AsPerson != nil {
-			who = *editor.AsPerson
-		}
-		reworded.Ask, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, who)
+		reworded.Ask, event, err = a.rewordHeld(joined, ledger, lock, current.Ask, edit, editor.of(current.Ask))
 		reworded.Previous = current.Ask.Previous()
 		return err
 	}); err != nil {
@@ -76,6 +80,9 @@ func (a *Asks) reword(ctx context.Context, askID string, edit Edit, editor Edito
 
 // RefuseRewording refuses an edit of the stored ask's words that the ask does not take from the editor.
 func RefuseRewording(ask asks.Ask, edit Edit, editor Editor) error {
+	if err := apiform.RefuseLongWriter(editor.of(ask)); err != nil {
+		return err
+	}
 	switch {
 	case ask.State != asks.StateOpen:
 		return apicode.Refuse(apicode.AskNotOpen, "only open asks may be edited")

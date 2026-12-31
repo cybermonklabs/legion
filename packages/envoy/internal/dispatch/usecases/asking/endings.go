@@ -263,6 +263,9 @@ func refuseEnded(ask asks.Ask) error {
 // approval request that another session than who asked for. personPod says that who is a session on a
 // person's pod, whose credential decides nothing for that person.
 func RefuseResolving(ask asks.Ask, who model.Actor, personPod bool) error {
+	if err := apiform.RefuseLongWriter(who); err != nil {
+		return err
+	}
 	if err := refuseEnded(ask); err != nil {
 		return err
 	}
