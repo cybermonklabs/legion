@@ -95,7 +95,7 @@ func (tx *schemaTransaction) Begin(ctx context.Context) (pgx.Tx, error) {
 func (tx *schemaTransaction) Commit(ctx context.Context) error {
 	beforeTransactionSchemaCheck()
 	if err := tx.state.check(); err != nil {
-		return err
+		return &store.CommitNotSentError{Err: err}
 	}
 	if !tx.root {
 		return tx.Tx.Commit(ctx)
