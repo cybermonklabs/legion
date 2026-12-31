@@ -310,11 +310,11 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   Agent subjects agree by session, and by project when both name one; every other pair must be equal word for word.
   The stored subject alone chooses the role, never an envelope's `role` mark: `copyrules.ReadStoredFrame` refuses a marked copy on a role, agent or team subject as `forged_topic`, and on every other compared subject, such as a Legion project's controller lane, the relay takes no role from the mark or the envelope's `topic`; the session gets the stored message with both as they stand.
   Publisher subjects, the four per-session forms, listener-owned lanes and the three-token agent form are exempt from the comparison, so forwards and subagent mail retain their intended routing.
-  Neither `TopicForms` nor `LegacyTwin` decides this comparison.
+  `copyrules.TopicNamesSubject` makes this comparison, by the functions that `copyrules.ReadStoredFrame` uses.
   A refusal by a reader reaches no host, holder or daemon: it is acknowledged, logged at INFO with the claimed source and `source_session`, stored subject, publication, session or role and the path that refused it, and counted on `envoy_source_messages_refused_total{reason,source,path}` (`path` one of `relay`, `durable`, `lane`, `drain`, `takeover`, `handover`; core delivery counts as `lane`).
   The line names a copy without a `Nats-Msg-Id` by its stream position, and leaves the publication empty where the copy has no position, as on core delivery of a role lane, or the stream's id cannot be read.
   A copy failing both counts only as `forged_source`; an otherwise valid source with a different stored destination counts as `topic_mismatch`, and an unknown source counts as `other`.
-  Each reader judges the copy it reads and counts its own refusal, so one publication may count more than once: compare a count only within one path, and across paths ask only whether it is zero.
+  Each reader judges the copy it reads and counts its own refusal, and counts it again where the acknowledgement failed and the copy comes again, so one publication may count more than once: compare a count only within one path, and across paths ask only whether it is zero.
   A publisher copy that fits only without its origin header ends as a copy too large for its origin header, never as a headerless forward.
   A route's `400` is not a reader's refusal and increments none of that counter.
   Set the variable to `false` or remove it and restart the listener to turn both checks and the publisher-header size rule off.

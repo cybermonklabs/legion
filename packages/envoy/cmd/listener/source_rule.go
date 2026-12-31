@@ -34,7 +34,7 @@ type sourceJudgment struct {
 
 func newSourceRefusedCounter(met *metrics.Registry) *metrics.FixedCounter {
 	return met.NewFixedCounter("envoy_source_messages_refused_total",
-		"Copies refused before delivery, forwarding or handover, by reason (forged_source or topic_mismatch), the claimed source, other for one outside the envelope's source list, and reader path: relay, durable, lane, drain, takeover or handover. Each reader judges the copy it reads, so one message counts once for each reader of it. Each refusal has an INFO line, and a publisher copy missing its required origin header also has an ERROR line",
+		"Copies refused before delivery, forwarding or handover, by reason (forged_source or topic_mismatch), the claimed source, other for one outside the envelope's source list, and reader path: relay, durable, lane, drain, takeover or handover. Each reader counts each copy that it refuses, so one message can count more than once: for each reader of it, and again where a reader gets it again because its acknowledgement failed. Each refusal has an INFO line, and a publisher copy missing its required origin header also has an ERROR line",
 		metrics.Label{Name: "reason", Values: []string{native.ForgedSourceReason, topicMismatchReason}},
 		metrics.Label{Name: "source", Values: sourceRuleSources},
 		metrics.Label{Name: "path", Values: []string{originCopyRelay, laneRefusedDurable, originCopyLane, originCopyDrain, originCopyTakeover, originCopyHandover}})
@@ -59,36 +59,6 @@ func sourceTopicChecked(subject string) bool {
 		}
 	}
 	return true
-}
-
-func sourceTopicsEqual(subject, topic string) bool {
-	storedRole, storedIsRole := strings.CutPrefix(subject, contracts.RoleTopicPrefix)
-	topicRole, topicIsRole := strings.CutPrefix(topic, contracts.RoleTopicPrefix)
-	if storedIsRole || topicIsRole {
-		if !storedIsRole || !topicIsRole {
-			return false
-		}
-		storedClaim, storedErr := contracts.RoleClaimOf(storedRole)
-		topicClaim, topicErr := contracts.RoleClaimOf(topicRole)
-		return storedErr == nil && topicErr == nil && storedClaim.Key == topicClaim.Key
-	}
-	storedAgent, storedIsAgent := strings.CutPrefix(subject, contracts.AgentTopicPrefix)
-	topicAgent, topicIsAgent := strings.CutPrefix(topic, contracts.AgentTopicPrefix)
-	if storedIsAgent || topicIsAgent {
-		if !storedIsAgent || !topicIsAgent {
-			return false
-		}
-		storedProject, storedSession, storedProjectForm := strings.Cut(storedAgent, ".")
-		topicProject, topicSession, topicProjectForm := strings.Cut(topicAgent, ".")
-		if !storedProjectForm {
-			storedSession = storedProject
-		}
-		if !topicProjectForm {
-			topicSession = topicProject
-		}
-		return storedSession != "" && storedSession == topicSession && (!storedProjectForm || !topicProjectForm || storedProject == topicProject)
-	}
-	return subject == topic
 }
 
 func sourceKeyFolds(key []byte, name string) bool {
@@ -158,7 +128,7 @@ func judgeSource(cfg listenerDeliveryHandlerConfig, subject, origin string, data
 		judged.reason = native.ForgedSourceReason
 	case sourceTopicChecked(subject) && topicAmbiguous:
 		judged.reason = topicMismatchReason
-	case sourceTopicChecked(subject) && !sourceTopicsEqual(subject, judged.topic):
+	case sourceTopicChecked(subject) && !copyrules.TopicNamesSubject(subject, judged.topic):
 		judged.reason = topicMismatchReason
 	}
 	return judged
@@ -235,8 +205,8 @@ func routeSourceRefusal(client *bus.Client, source, sourceSession, subject strin
 	}
 }
 
-func sourceDeliveryRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessage, msg *nats.Msg) bool {
-	judged := judgeSource(cfg, message.subject, bus.KeepOf(message.subject, msg.Header).Origin, msg.Data)
+func sourceDeliveryRefused(cfg listenerDeliveryHandlerConfig, message deliveryMessage) bool {
+	judged := judgeSource(cfg, message.subject, bus.KeepOf(message.subject, message.msg.Header).Origin, message.msg.Data)
 	if judged.reason == "" {
 		return false
 	}
@@ -249,7 +219,7 @@ func sourceDeliveryRefused(cfg listenerDeliveryHandlerConfig, message deliveryMe
 	if message.mode == coreDelivery {
 		path = originCopyLane
 	}
-	cfg.reportSourceRefusal(path, session, role, message.subject, msg.Header.Get(nats.MsgIdHdr), "", message.storedSeq(), judged)
+	cfg.reportSourceRefusal(path, session, role, message.subject, message.msg.Header.Get(nats.MsgIdHdr), "", message.storedSeq(), judged)
 	message.finalize(false)
 	return true
 }
