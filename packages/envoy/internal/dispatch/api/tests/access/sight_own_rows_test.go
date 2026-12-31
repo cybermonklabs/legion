@@ -218,6 +218,7 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 		{"/api/v1/me/answers", "ask_id", 2, func(rows ownRows) map[string]string { return rows.answered }},
 		{"/api/v2/me/answers", "ask_id", 2, func(rows ownRows) map[string]string { return rows.answered }},
 		{"/api/v1/me/reviews", "id", 1, func(rows ownRows) map[string]string { return rows.reviewed }},
+		{"/api/v2/me/reviews", "id", 1, func(rows ownRows) map[string]string { return rows.reviewed }},
 		{"/api/v1/me/agreements", "ask_id", 1, func(rows ownRows) map[string]string { return rows.agreed }},
 	} {
 		for _, reader := range readers {
@@ -251,7 +252,7 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 			}
 		}
 	}
-	for _, path := range []string{"/api/v1/me/answers", "/api/v1/me/reviews"} {
+	for _, path := range []string{"/api/v1/me/answers", "/api/v1/me/reviews", "/api/v2/me/reviews"} {
 		for _, reader := range readers {
 			var above, root any = nil, written[reader.login].child
 			if reader.hidden {
@@ -261,7 +262,7 @@ func TestAPersonsOwnListsLeaveOutAProjectTheyDoNotRead(t *testing.T) {
 			if row["root"] != root {
 				t.Errorf("GET %s as %s: SEEN's row names the root %v, want %v", path, reader.name, row["root"], root)
 			}
-			if path == "/api/v1/me/reviews" && row["parent_issue_key"] != above {
+			if strings.HasSuffix(path, "/me/reviews") && row["parent_issue_key"] != above {
 				t.Errorf("GET %s as %s: SEEN's row names the parent %v, want %v", path, reader.name, row["parent_issue_key"], above)
 			}
 			var ignored ownList
