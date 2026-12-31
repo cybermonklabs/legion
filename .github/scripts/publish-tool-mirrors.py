@@ -49,6 +49,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -63,6 +64,8 @@ TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
 MEDIA_TYPE = "application/octet-stream"
 FETCH_ATTEMPTS = 3
 READ_BACK_WAITS = (1, 2, 4, 8)
+# Rows tried at once. Each row is two registry reads and, for a missing copy, one download.
+WORKERS = 8
 
 
 class RowError(Exception):
@@ -302,17 +305,24 @@ def main(argv=None):
         return 1
 
     registry = Registry(options.plain_http)
-    counts, failed = {}, 0
-    for row in rows:
+
+    def attempt(row):
         with tempfile.TemporaryDirectory(prefix="tool-mirror-") as work:
             try:
-                word = publish(registry, row, Path(work), options.check)
+                return publish(registry, row, Path(work), options.check), None
             except (RowError, OSError) as error:
+                return "failed", error
+
+    counts, failed = {}, 0
+    # The rows share nothing: each has its own directory, and ORAS holds no state between calls.
+    # map() gives the results in the rows' order, so the log reads the same whatever finishes first.
+    with ThreadPoolExecutor(WORKERS) as pool:
+        for row, (word, error) in zip(rows, pool.map(attempt, rows)):
+            if error:
                 print(f"::error file={row.manifest}::{row.name}: {error}", file=sys.stderr)
-                word = "failed"
                 failed += 1
-        counts[word] = counts.get(word, 0) + 1
-        print(f"{word} {row.manifest} {row.name} sha256:{row.digest} ({row.tag})", flush=True)
+            counts[word] = counts.get(word, 0) + 1
+            print(f"{word} {row.manifest} {row.name} sha256:{row.digest} ({row.tag})", flush=True)
     print(f"{len(rows)} ghcr-mirror rows: " + ", ".join(f"{n} {w}" for w, n in sorted(counts.items())))
     return 1 if failed else 0
 
