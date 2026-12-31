@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -21,13 +20,10 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/cipherwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 const CallTimeout = 5 * time.Second
-
-// LossesTimeout is TellLosses's own limit. The broker can wait for a lock before it ends anything, and a
-// request that is cut off starts from the beginning.
-const LossesTimeout = 20 * time.Second
 
 type Client struct {
 	URL      string
@@ -212,21 +208,6 @@ func (s signInRevoke) body() (json.RawMessage, error) {
 	return body, nil
 }
 
-// TellLosses tells the broker of losses. A nil error is the broker's yes to each of them, which is an
-// answer without a body: a page that something else answers in the broker's place is no yes.
-func (c *Client) TellLosses(ctx context.Context, losses cipherwire.AccessLosses) error {
-	body, err := json.Marshal(losses)
-	if err != nil {
-		return fmt.Errorf("agent-secrets: encode the losses: %w", err)
-	}
-	patient := &Client{URL: c.URL, Account: c.Account, HTTP: &http.Client{Transport: c.HTTP.Transport, Timeout: LossesTimeout}}
-	answer, err := patient.do(ctx, http.MethodPost, "/v1/access-losses", body)
-	if err == nil && len(answer) > 0 {
-		return errors.New("agent-secrets: POST /v1/access-losses was answered with a body, want 204 with none")
-	}
-	return err
-}
-
 const metadataPath = "/.well-known/oauth-authorization-server"
 
 const deviceCodeGrant = "urn:ietf:params:oauth:grant-type:device_code"
@@ -267,7 +248,7 @@ func (c *Client) Capabilities(ctx context.Context) Capabilities {
 		if served, read := c.metadata.last(); read {
 			return served
 		}
-		slog.Warn("dispatch: the secrets broker's authorization server metadata could not be read", "error", err)
+		slog.Warn("dispatch: the secrets broker's authorization server metadata could not be read", apirefusal.LogFields(err)...)
 		return unreadCapabilities
 	}
 	return answer.(Capabilities)

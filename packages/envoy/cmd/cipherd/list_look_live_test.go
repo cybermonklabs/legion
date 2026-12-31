@@ -81,7 +81,7 @@ func (l *twoListed) tryOther(t *testing.T) *nats.Conn {
 		t.Cleanup(conn.Close)
 		return conn
 	}
-	if !errors.Is(err, nats.ErrAuthorization) {
+	if !l.stand.wasRefused(err) {
 		t.Fatalf("the sign-in of %s with another list ended with %v, want in or refused", l.name, err)
 	}
 	return nil
@@ -122,7 +122,7 @@ func (l *twoListed) requireOtherIn(t *testing.T, conn *nats.Conn, since, over ti
 	if again, err := l.signInAt(l.url, l.token); err == nil {
 		again.Close()
 		t.Errorf("the first list of %s got in again after the other one", l.name)
-	} else if !errors.Is(err, nats.ErrAuthorization) {
+	} else if !l.stand.wasRefused(err) {
 		t.Errorf("the sign-in of %s with its first list ended with %v, want the hub's refusal", l.name, err)
 	}
 }
@@ -146,7 +146,7 @@ func (s *cutStand) requireNothingCut(t *testing.T) {
 
 func newListsStand(t *testing.T) *cutStand {
 	t.Helper()
-	s := newCutStandOn(t, nativeBuild(""))
+	s := newCutStandOn(t, deployedTimesBuild())
 	s.startCutting(t, s.withEntries(twoLists()...)...)
 	if _, err := s.db.Exec(t.Context(), `create table finished_looks (session text not null, generation text not null);
 		create function note_finished_look() returns trigger language plpgsql security definer set search_path from current as $$

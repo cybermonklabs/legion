@@ -120,15 +120,16 @@ func TestTheKeptWalkEndsACopyItCannotForwardAndTellsItsSender(t *testing.T) {
 	t.Parallel()
 	const role, previous, holder, sender = "form-walk", "ses_form_walk_old", "ses_form_walk_new", "ses_form_walk_sender"
 	for _, row := range []struct {
-		name                       string
-		from                       func(item *contracts.Envelope)
-		late, letterFails, noForm  bool
-		letters, notices, unspoken int
+		name                                string
+		from                                func(item *contracts.Envelope)
+		late, letterFails, noForm, metadata bool
+		letters, notices, unspoken          int
 	}{
 		{name: "from a session", from: func(item *contracts.Envelope) { item.SourceSession = sender }, letters: 1},
 		{name: "from Dispatch", from: func(item *contracts.Envelope) { item.Source = "dispatch" }, notices: 1},
 		{name: "from no session", from: func(*contracts.Envelope) {}, unspoken: 1},
 		{name: "whose dead letter failed once", from: func(item *contracts.Envelope) { item.SourceSession = sender }, letterFails: true, letters: 1},
+		{name: "whose metadata report failed once after a late copy", from: func(item *contracts.Envelope) { item.SourceSession = sender }, late: true, metadata: true, letterFails: true, letters: 1},
 		{name: "behind a late frame that cannot be copied", from: func(item *contracts.Envelope) { item.SourceSession = sender }, late: true, letters: 1},
 		{name: "first published on the role's subject", from: func(item *contracts.Envelope) { item.SourceSession = sender }, noForm: true, letters: 1},
 	} {
@@ -150,6 +151,9 @@ func TestTheKeptWalkEndsACopyItCannotForwardAndTellsItsSender(t *testing.T) {
 			if row.noForm {
 				origin, tooLarge = contracts.RoleTopicPrefix+role, &size
 			}
+			if row.metadata {
+				tooLarge = &bus.KeptMetadataTooLargeError{MessageTooLargeError: size}
+			}
 			keep := func() string {
 				item := listenerTestEnvelope(contracts.RoleTopicPrefix+role, "form-walk-"+id.New())
 				row.from(&item)
@@ -169,7 +173,9 @@ func TestTheKeptWalkEndsACopyItCannotForwardAndTellsItsSender(t *testing.T) {
 				}
 				frame := item
 				frame.KeptAt, frame.IssuedAt = nil, time.Now().Add(-2*lateFrameAge).UnixMilli()
-				if _, err := publish(ctx, subject, frame, msgID, keep); err != nil {
+				routed := keep
+				routed.Since = time.Time{}
+				if _, err := publish(ctx, subject, frame, msgID, routed); err != nil {
 					return nil, err
 				}
 				return forward(ctx, subject, item, msgID, timeout, keep)
@@ -236,6 +242,9 @@ func TestTheKeptWalkEndsACopyItCannotForwardAndTellsItsSender(t *testing.T) {
 					strings.Contains(letter.item.Payload, "may have reached a holder") != row.late {
 					t.Errorf("the dead letter says %q and %q, want the size as the reason of %s, and an earlier forward named: %t",
 						letter.item.PayloadSummary, letter.item.Payload, refused, row.late)
+				}
+				if strings.Contains(letter.item.Payload, "required kept-copy identity metadata") != row.metadata {
+					t.Errorf("the retried report lost its size-refusal cause: %s", letter.item.Payload)
 				}
 			}
 			if notices != row.notices {
