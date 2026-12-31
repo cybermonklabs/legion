@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
 	"github.com/sjawhar/envoy/internal/shellword"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testmachine"
 )
 
 const gcloudSignalAt = "AGENT_SECRETS_GCLOUD_SIGNAL_AT"
@@ -328,7 +329,7 @@ func TestGcloudThroughAFileCapabilityEndsWhenAgentSecretsIsKilled(t *testing.T) 
 		if os.Getenv("TEST_SRCDIR") != "" {
 			t.Fatalf("the test runs as uid %d, not as root of its user namespace, so it cannot give a launcher a file capability: its Bazel target needs the requires-fakeroot tag, which only linux-sandbox honours", os.Geteuid())
 		}
-		t.Skip("give a launcher a file capability as root of a user namespace: run under unshare --map-root-user")
+		testmachine.Skip(t, "root of a user namespace", "give a launcher a file capability as root of a user namespace: run under unshare --map-root-user")
 	}
 	self, err := os.ReadFile(os.Args[0])
 	if err != nil {

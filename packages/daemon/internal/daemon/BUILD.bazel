@@ -354,6 +354,7 @@ go_test(
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
         "//packages/envoy/testgo",
+        "//packages/envoy/testmachine",
         "//packages/envoy/testnatscallout",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/testpool",

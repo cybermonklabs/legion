@@ -10,6 +10,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/testmachine"
 )
 
 func TestTheCacheTable(t *testing.T) {
@@ -392,7 +394,7 @@ func TestUnsafeCacheEntriesDoNotStopStoresOrTrimming(t *testing.T) {
 				}
 				if kind == "foreign" {
 					if os.Geteuid() != 0 {
-						t.Skip("changing a file's owner needs root")
+						testmachine.Skip(t, "root", "changing a file's owner needs root")
 					}
 					if err := os.Chown(path, cache.uid+1, -1); err != nil {
 						t.Fatal(err)

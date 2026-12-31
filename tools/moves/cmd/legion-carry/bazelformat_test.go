@@ -15,6 +15,8 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/check"
 	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
+
+	"github.com/sjawhar/envoy/testmachine"
 )
 
 const (
@@ -32,9 +34,10 @@ type nativeCheckout struct {
 func newNative(t *testing.T) *nativeCheckout {
 	t.Helper()
 	source := os.Getenv(bazelGraphSource)
-	var missing []string
+	var tools, missing []string
 	for _, tool := range []string{"bazel", "buildozer", "buildifier"} {
 		if _, err := exec.LookPath(tool); err != nil {
+			tools = append(tools, tool)
 			missing = append(missing, tool+" is not on PATH")
 		}
 	}
@@ -42,8 +45,15 @@ func newNative(t *testing.T) *nativeCheckout {
 		missing = append(missing, bazelGraphSource+" is not set")
 	}
 	if len(missing) > 0 {
-		t.Skipf("%s: this test carries the whole tree of cybermonklabs/legion#6877 (%s) with native Bazel; put bazel, buildozer and buildifier on PATH and set %s to a git repository or URL that holds that commit, as tools/moves/README.md, \"Test bazel_format\", says",
-			strings.Join(missing, "; "), bazelGraph, bazelGraphSource)
+		why := strings.Join(missing, "; ") + ": this test carries the whole tree of cybermonklabs/legion#6877 (" + bazelGraph + ") with native Bazel; put bazel, buildozer and buildifier on PATH and set " + bazelGraphSource + " to a git repository or URL that holds that commit, as tools/moves/README.md, \"Test bazel_format\", says"
+		if n := len(tools); n > 0 {
+			lacks := tools[n-1]
+			if n > 1 {
+				lacks = strings.Join(tools[:n-1], ", ") + " and " + lacks
+			}
+			testmachine.Skip(t, lacks, why)
+		}
+		t.Skip(why)
 	}
 	bin := testrepo.LegionCarry(t, ".")
 	fetch := func(dir string, args ...string) {

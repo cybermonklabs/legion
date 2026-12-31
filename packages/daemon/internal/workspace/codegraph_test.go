@@ -20,6 +20,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/testmachine"
 	"github.com/sjawhar/legion/daemon/internal/envlisting"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
@@ -267,7 +268,7 @@ esac
 func TestWarmCodegraphIndexInitializesAnUntrackedCodegraphDirectoryAgainstTheRealCli(t *testing.T) {
 	t.Parallel()
 	if _, err := exec.LookPath("codegraph"); err != nil {
-		t.Skip("no codegraph CLI on PATH")
+		testmachine.Skip(t, "the codegraph CLI", "codegraph is not on PATH")
 	}
 	dir := t.TempDir()
 	if err := os.Mkdir(filepath.Join(dir, ".codegraph"), 0o700); err != nil {

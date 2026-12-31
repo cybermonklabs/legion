@@ -13,13 +13,15 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/paneuser"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
+
+	"github.com/sjawhar/envoy/testmachine"
 )
 
 func thePaneUserOfTheLiveRun(t *testing.T) (paneuser.Account, string, string) {
 	t.Helper()
 	name, sudo, legion := os.Getenv("LEGION_TEST_PANE_USER"), os.Getenv("LEGION_TEST_SUDO"), os.Getenv("LEGION_TEST_LEGION")
 	if name == "" && sudo == "" && legion == "" {
-		t.Skip("LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION are not set: a pane under a user of its own needs a second Unix account, the operator's sudo rule and the legion that rule admits")
+		testmachine.Skip(t, "a second Unix account with the operator's sudo rule", "LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION are not set: a pane under a user of its own needs a second Unix account, the operator's sudo rule and the legion that rule admits")
 	}
 	if missing := unsetLiveVariables(name, sudo, legion); missing != "" {
 		t.Fatalf("not set: %s. A pane under a user of its own needs all three of LEGION_TEST_PANE_USER, LEGION_TEST_SUDO and LEGION_TEST_LEGION", missing)

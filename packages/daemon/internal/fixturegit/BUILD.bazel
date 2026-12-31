@@ -46,6 +46,7 @@ go_test(
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/fixturegit/fixturegit_test.tsv",
     embed = [":fixturegit"],
     tags = ["x86_64"],
+    deps = ["//packages/envoy/testmachine"],
 )
 
 # keep

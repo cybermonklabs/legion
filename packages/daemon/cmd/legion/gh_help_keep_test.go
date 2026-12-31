@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testmachine"
 )
 
 func loggingGh(t *testing.T) (stub, log string) {
@@ -669,7 +670,7 @@ func TestGhHelpKeepIgnoresACopyThatIsNotTheUsersAlone(t *testing.T) {
 		{"a keep another user owns", func(_ *testing.T, _ string, keep *ghHelpKeep) { keep.uid = os.Getuid() + 1 }, false},
 		{"a copy alone another user owns", func(t *testing.T, dir string, _ *ghHelpKeep) {
 			if os.Geteuid() != 0 {
-				t.Skip("only root gives a file to another user")
+				testmachine.Skip(t, "root", "only root gives a file to another user")
 			}
 			for _, name := range copyNames(t, dir) {
 				if err := os.Lchown(filepath.Join(dir, name), os.Getuid()+1, -1); err != nil {

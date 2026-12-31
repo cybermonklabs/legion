@@ -303,6 +303,7 @@ go_test(
         "//packages/envoy/programfile",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testmachine",
         "//packages/envoy/testtransport",
         "//packages/envoy/tlstimeout/tlstimeouttest",
         "@com_github_gorilla_websocket//:websocket",
