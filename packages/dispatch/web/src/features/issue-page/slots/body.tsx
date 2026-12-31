@@ -106,7 +106,7 @@ export function BodySlot({
     <NoTooltips>
       {}
       <div
-        className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2.5 max-[761px]:w-auto"
+        className="mx-auto flex w-full max-w-[1000px] min-w-0 flex-col max-[761px]:-mr-1 max-[761px]:-ml-2 max-[761px]:w-auto"
         data-issue-body=""
         ref={box}
       >
