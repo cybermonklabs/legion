@@ -424,6 +424,31 @@ type TaskRetry struct {
 
 var ErrStopMoved = errors.New("a stop recorded after the retry read the claim's stop mark holds the claim")
 
+// ReadStoredStop raises the claim's stop mark to the mark the store holds. A stop the workflow records
+// (store.QueueClaimStop) writes only the store, so a retry that took the mark from memory alone would
+// keep reading a mark the store no longer holds, and each retry would be refused.
+func (m *Machine) ReadStoredStop(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.unlock()
+	m.section = "ReadStoredStop"
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if m.deps.Store == nil {
+		return nil
+	}
+	reading, cancel := m.bounded(ctx)
+	stored, found, err := m.deps.Store.ReadClaim(reading, m.claim.Token)
+	cancel()
+	if err != nil {
+		return fmt.Errorf("read the stored stop mark of claim %s: %w", m.claim.Token, err)
+	}
+	if found && stored.StoppedStartRow != 0 && (m.claim.StoppedStartRow == 0 || stored.StoppedStartRow > m.claim.StoppedStartRow) {
+		m.claim.StoppedStartRow = stored.StoppedStartRow
+	}
+	return nil
+}
+
 func (m *Machine) PrepareTaskRetry(ctx context.Context, r TaskRetry) error {
 	m.mu.Lock()
 	defer m.unlock()

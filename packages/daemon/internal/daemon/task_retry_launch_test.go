@@ -1154,6 +1154,8 @@ func TestAStopTheWorkflowRecordsAfterARetryEndedTheLaunchHoldsAndTheRetryAnswers
 	}); brought {
 		t.Fatalf("the retry refused by the workflow's stop at row %d brought the worker back. %s; want no runtime launch", later, r.say("after the refusal"))
 	}
+	r.retry("the retry sent again after the workflow's stop refused the first")
+	r.awaitNext("the retry sent again after the workflow's stop refused the first")
 }
 
 func TestAFreshSessionRetryOfAStoppedTaskWorkerStartsItsNextLaunchInANewSession(t *testing.T) {

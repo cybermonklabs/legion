@@ -22,6 +22,11 @@ import (
 
 func (s *server) retryStart(w http.ResponseWriter, r *http.Request, m *supervise.Machine, token claim.Token, fresh bool,
 	by supervise.Asker) (status int, notRestarted string, started, ok bool) {
+	if err := m.ReadStoredStop(r.Context()); err != nil {
+		s.logRequestFailure(r, err, "api: read the stored stop of a worker to retry", "claim", token)
+		s.refuse(w, r, http.StatusInternalServerError, fmt.Sprintf("could not read the stop of %s before its retry: %v", token, err))
+		return 0, "", false, false
+	}
 	c := m.Claim()
 	forgot := ""
 	if supervise.RunsNothingState(c.State) {
