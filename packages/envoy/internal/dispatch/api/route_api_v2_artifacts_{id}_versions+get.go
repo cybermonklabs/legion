@@ -19,9 +19,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"/api/v2/artifacts/{id}/versions/{number} reads one. 404 ARTIFACT_NOT_FOUND.",
 		Handler:  (&server{Server: s}).listArtifactVersionsV2,
 		Resource: "versions", Kind: core.KindCollectionForAPI, Key: "{number}",
-		Query:    artifactVersionsV2Query{},
-		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.Page[model.Version]{}},
-		IDs:      v2DocumentIDs(),
-		Refusals: core.ListRefusals(core.DocumentMissingRefusal, core.DocumentDeletedRefusal),
+		Query:       artifactVersionsV2Query{},
+		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.Page[model.Version]{}},
+		IDs:         v2DocumentIDs(),
+		Refusals:    core.ListRefusals(core.DocumentMissingRefusal, core.DocumentDeletedRefusal),
+		RefusalForm: core.RefusalProblem,
 	}
 })
