@@ -109,7 +109,8 @@ func meaningVectorSourceRead(kind, model, cut string) string {
 	}
 	return `
     join lateral (select e.id, e.covers from embeddings e
-                   where e.kind = '` + kind + `' and e.id = v.id and e.embedding is not null and e.model = ` + model + atCut + `
+                   where e.kind = '` + kind + `' and e.id = v.id and e.embedding is not null` + atCut + `
+                     and ` + meaningVectorTestNeutral("e.model = "+model) + `
                      and ` + meaningVectorTestNeutral("e.embedded_hash = e.content_hash") + `
                    limit 1) e on true`
 }

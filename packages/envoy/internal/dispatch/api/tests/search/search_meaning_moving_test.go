@@ -5,12 +5,14 @@ package search_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -23,6 +25,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -210,38 +214,215 @@ func TestAWalkAfterItsPartitionIsDetachedIsNotCurrent(t *testing.T) {
 	}
 }
 
-// TestASearchThatLosesItsReaderToAMoveSaysSo ends the transaction of the queue's reader, the helper
-// that locked meaning_vectors and read how each project is reached, and moves VAULT's vectors
-// before the search's own session reads them. That read finds none of VAULT, so the answer must be
-// marked: neither the read, which succeeds, nor the search's snapshot shows the move. The reader's
-// session is lost while it waits for the others, where no statement of its own can fail, or at an
-// item of its own; or the reader leaves, its session sound, because an item of its own waited too
-// long for a lock. In the last two the move already waits for the reader's lock. No text holds the
-// words searched for, so each hit comes from the vectors alone.
-//
-// alice owns VAULT; bob may not read it, and his answer must stay as it was.
-func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
-	t.Parallel()
-	const words = "zebraquill"
-	const (
-		detach   = `alter table public.meaning_vectors detach partition public.meaning_vectors_p_vault`
-		loseIt   = `select pg_terminate_backend(pg_backend_pid())`
-		waitLong = `select pg_advisory_xact_lock(7302)`
-	)
-	f := testserver.SeedProjectAccess(t, true)
-	deps := api.ServerDepsForTest(f.Served)
-	deps.MeaningVectorArms = true
-	deps.Embedder.(*apitest.FakeEmbedder).Vectors[words] = apitest.QueryVector()
+type lostReaderAnswer struct {
+	body, degraded, cause string
+	vault                 []string
+	looks                 int
+}
+
+// lostReaderFixture is a project-access world whose searches a server with a statement trace answers.
+// alice owns VAULT; bob may not read it. No text holds the words searched for, so each hit comes from
+// the vectors alone.
+type lostReaderFixture struct {
+	testserver.ProjectAccessFixture
+	trace *apitest.StatementTrace
+}
+
+const lostReaderTarget = "/api/v1/search/results?limit=50&q=zebraquill"
+
+func newLostReaderFixture(t *testing.T) lostReaderFixture {
+	t.Helper()
+	f := lostReaderFixture{ProjectAccessFixture: testserver.SeedProjectAccess(t, true), trace: &apitest.StatementTrace{}}
+	embedder := api.ServerDepsForTest(f.Served).Embedder.(*apitest.FakeEmbedder)
+	embedder.Vectors["zebraquill"] = apitest.QueryVector()
 	apitest.SeedExec(t, f.Database, "the meaning vector fill done",
 		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
 	apitest.SeedExec(t, f.Database, "take away the vectors of no issue", `delete from embeddings where kind = 'issue' and text_snapshot = 'an issue vector of VAULT'`)
 	apitest.SeedExec(t, f.Database, "label VAULT-1's vector", `update embeddings set project_key = 'VAULT' where kind = 'issue' and id = 'VAULT-1'`)
-	ensure := func(t *testing.T) {
-		t.Helper()
-		if err := f.Database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
-			t.Fatalf("move VAULT's vectors: %v", err)
+	f.Handler, _, _, f.Served = testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
+		Store: f.Database, Tracer: f.trace, Embedder: embedder, MeaningVectorArms: true,
+		SlotWait: apitest.PastTheRun, RelatedBound: apitest.MeaningVerdictBound(t),
+	})
+	*api.ServerSearchBoundForTest(f.Served) = apitest.PastTheRun
+	f.Served.MeaningQueueHelpers, f.Served.MeaningArmsAcquire = 1, time.Minute
+	return f
+}
+
+func (f lostReaderFixture) ensure(t *testing.T) {
+	t.Helper()
+	if err := f.Database.EnsureMeaningVectorPartitions(t.Context()); err != nil {
+		t.Fatalf("move VAULT's vectors: %v", err)
+	}
+}
+
+func (f lostReaderFixture) vaultInItsPartition(t *testing.T) {
+	t.Helper()
+	testserver.SetVaultVisibility(t, f.ProjectAccessFixture, model.ProjectPublic)
+	graphs(t, f.Database)
+	testserver.SetVaultVisibility(t, f.ProjectAccessFixture, model.ProjectPrivate)
+}
+
+func (f lostReaderFixture) looks() (count int) {
+	for _, event := range f.trace.Recorded() {
+		if event.Sql == store.MeaningVectorsMovedSQL {
+			count++
 		}
 	}
+	return count
+}
+
+func (f lostReaderFixture) answer(t *testing.T, target, login string, response *httptest.ResponseRecorder, looksBefore int) (read lostReaderAnswer) {
+	t.Helper()
+	id := apitest.SearchIDOf(t, target+" as "+login, response)
+	api.ServerDetachedForTest(f.Served).Wait()
+	var found displaymodel.SearchResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &found); err != nil {
+		t.Fatalf("read the answer %s: %v", response.Body.String(), err)
+	}
+	for _, result := range found.Results {
+		if hit := result.Kind + " " + result.ID; slices.Contains(f.Items["VAULT"], hit) {
+			read.vault = append(read.vault, hit)
+		}
+	}
+	if err := f.Database.Pool.QueryRow(t.Context(), `select coalesce(degraded_cause, '') from search_records where id = $1::uuid`, id).Scan(&read.cause); err != nil {
+		t.Fatalf("read the search's record: %v", err)
+	}
+	read.body, read.degraded, read.looks = bodyBesideIDAndTime(response, id), found.Degraded, f.looks()-looksBefore
+	return read
+}
+
+// kept answers a search that keeps its reader, which must find VAULT for alice alone, say so of
+// nothing, and send no look.
+func (f lostReaderFixture) kept(t *testing.T, target, login string) lostReaderAnswer {
+	t.Helper()
+	before := f.looks()
+	read := f.answer(t, target, login, apitest.DispatchRequest(t, f.Handler, http.MethodGet, target, nil, login), before)
+	if read.degraded != "" || (len(read.vault) == 0) != (login == "bob") {
+		t.Fatalf("control: the search that keeps its reader finds %q of VAULT, marked %q", read.vault, read.degraded)
+	}
+	if read.looks != 0 {
+		t.Errorf("the search that keeps its reader looks %d times whether vectors moved, want no look", read.looks)
+	}
+	return read
+}
+
+// lost answers a search with helpers helpers that stops before the first item role takes, while lose
+// runs on the test's own goroutine. The item then runs behind the statements that lose returns.
+func (f lostReaderFixture) lost(t *testing.T, target, login string, helpers int, role core.MeaningRoleForTest, lose func() []string) lostReaderAnswer {
+	t.Helper()
+	before := f.looks()
+	reached, statements, over := make(chan struct{}), make(chan []string, 1), make(chan struct{})
+	var once sync.Once
+	served, kept := f.Served, f.Served.MeaningQueueHelpers
+	defer func() {
+		close(statements)
+		<-over
+		served.MeaningQueueHelpers, served.BeforeMeaningItem = kept, nil
+		served.MeaningFirstHelperOffShared, served.MeaningConn0OffShared = false, false
+	}()
+	served.MeaningQueueHelpers = helpers
+	served.MeaningFirstHelperOffShared = role != core.MeaningFirstHelperForTest
+	served.MeaningConn0OffShared = role != core.MeaningConn0ForTest
+	served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) (ahead []string) {
+		if core.MeaningItemSeenRoleForTest(&seen) == role {
+			once.Do(func() {
+				close(reached)
+				ahead = <-statements
+			})
+		}
+		return ahead
+	}
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		defer close(over)
+		answered <- apitest.DispatchRequest(t, f.Handler, http.MethodGet, target, nil, login)
+	}()
+	testwait.UntilBeforeAnswer(t, "an item before which the search loses its reader", "the search", answered, func() (string, bool) {
+		select {
+		case <-reached:
+			return "reached", true
+		default:
+			return "not reached", false
+		}
+	})
+	statements <- lose()
+	return f.answer(t, target, login, testwait.Receive(t, "the search that lost its reader", answered), before)
+}
+
+func (f lostReaderFixture) endReader(t *testing.T) {
+	t.Helper()
+	var ended int
+	if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from (
+		select distinct pid from pg_locks
+		 where database = (select oid from pg_database where datname = current_database())
+		   and relation = 'public.meaning_vectors'::regclass and granted) holder
+		where pg_terminate_backend(pid, 5000)`).Scan(&ended); err != nil {
+		t.Fatalf("end the reader's session: %v", err)
+	}
+	if ended != 1 {
+		t.Fatalf("control: %d sessions held the vectors' lock and were ended, want the reader's alone", ended)
+	}
+}
+
+const detachVault = `alter table public.meaning_vectors detach partition public.meaning_vectors_p_vault`
+
+// TestASearchThatLosesItsReaderToAMoveSaysSo ends the session of the queue's reader, the helper that
+// locked meaning_vectors and read how each project is reached, while it waits for the others, where
+// no statement of its own can fail. Then VAULT's vectors move before the search's own session reads
+// them. That read finds none of VAULT, so the answer must be marked: neither the read, which
+// succeeds, nor the search's snapshot shows the move. bob may not read VAULT, and his answer must
+// stay as it was.
+func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
+	t.Parallel()
+	f := newLostReaderFixture(t)
+	detached := func(t *testing.T) { apitest.SeedExec(t, f.Database, "detach VAULT's partition", detachVault) }
+	for _, row := range []struct {
+		name, login, narrowed string
+		walk, movedOut        bool
+		meanwhile             func(t *testing.T)
+		cause                 string
+	}{
+		{name: "a slice read exactly", login: "alice", meanwhile: detached, cause: core.SearchCauseGraphMissing},
+		{name: "a graph walked", login: "alice", narrowed: "&kind=issue", walk: true, meanwhile: detached, cause: core.SearchCauseGraphMissing},
+		{name: "an author's items", login: "alice", narrowed: "&author=alice", walk: true, meanwhile: detached, cause: core.SearchCauseGraphMissing},
+		{name: "a move into a partition", login: "alice", movedOut: true, meanwhile: func(t *testing.T) {
+			testserver.SetVaultVisibility(t, f.ProjectAccessFixture, model.ProjectPublic)
+			f.ensure(t)
+		}, cause: core.SearchCauseGraphMissing},
+		{name: "the look fails", login: "alice", meanwhile: func(t *testing.T) {
+			apitest.SeedExec(t, f.Database, "take away the function that names a partition", `alter function public.meaning_vectors_partition_name(text) rename to meaning_vectors_partition_name_away`)
+			testcleanup.Add(t, func() {
+				apitest.SeedExec(t, f.Database, "give the function back", `alter function public.meaning_vectors_partition_name_away(text) rename to meaning_vectors_partition_name`)
+			})
+		}, cause: core.SearchCauseReachFailed},
+		{name: "a reader who may not read VAULT", login: "bob", meanwhile: detached},
+		{name: "nothing moved", login: "alice", meanwhile: func(*testing.T) {}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			f.vaultInItsPartition(t)
+			if row.movedOut {
+				f.ensure(t)
+			}
+			f.Served.ForceMeaningVectorWalk = row.walk
+			defer func() { f.Served.ForceMeaningVectorWalk = false }()
+			target := lostReaderTarget + row.narrowed
+			before := f.kept(t, target, row.login)
+			after := f.lost(t, target, row.login, 1, core.MeaningConn0ForTest, func() []string {
+				f.endReader(t)
+				row.meanwhile(t)
+				return nil
+			})
+			requireLostReaderAnswer(t, before, after, row.cause)
+		})
+	}
+}
+
+// TestASearchWhoseReaderLeavesAtItsItemSaysSo loses the reader at an item of its own: its session
+// ends there, or it leaves, its session sound, because the item waited too long for a lock. VAULT's
+// move already waits for the reader's lock, and so commits before another session reads the item.
+func TestASearchWhoseReaderLeavesAtItsItemSaysSo(t *testing.T) {
+	t.Parallel()
+	f := newLostReaderFixture(t)
 	holder, err := f.Database.Pool.Acquire(t.Context())
 	if err != nil {
 		t.Fatalf("take the session that holds a lock: %v", err)
@@ -251,173 +432,97 @@ func TestASearchThatLosesItsReaderToAMoveSaysSo(t *testing.T) {
 		t.Fatalf("take the lock an item waits for: %v", err)
 	}
 	defer func() { _, _ = holder.Exec(context.Background(), `select pg_advisory_unlock(7302)`) }()
-	type answer struct {
-		body, degraded, cause string
-		vault                 []string
-	}
-	read := func(t *testing.T, target, login string) (read answer) {
-		t.Helper()
-		response := apitest.DispatchRequest(t, f.Handler, http.MethodGet, target, nil, login)
-		id := apitest.SearchIDOf(t, target+" as "+login, response)
-		api.ServerDetachedForTest(f.Served).Wait()
-		var found displaymodel.SearchResponse
-		if err := json.Unmarshal(response.Body.Bytes(), &found); err != nil {
-			t.Fatalf("read the answer %s: %v", response.Body.String(), err)
-		}
-		for _, result := range found.Results {
-			if hit := result.Kind + " " + result.ID; slices.Contains(f.Items["VAULT"], hit) {
-				read.vault = append(read.vault, hit)
-			}
-		}
-		if err := f.Database.Pool.QueryRow(t.Context(), `select coalesce(degraded_cause, '') from search_records where id = $1::uuid`, id).Scan(&read.cause); err != nil {
-			t.Fatalf("read the search's record: %v", err)
-		}
-		read.body, read.degraded = bodyBesideIDAndTime(response, id), found.Degraded
-		return read
-	}
-	hidden := func(t *testing.T) { testserver.SetVaultVisibility(t, f, model.ProjectPrivate) }
-	shown := func(t *testing.T) { testserver.SetVaultVisibility(t, f, model.ProjectPublic) }
-	detached := func(t *testing.T) { apitest.SeedExec(t, f.Database, "detach VAULT's partition", detach) }
-	for _, row := range []struct {
-		name, login, narrowed string
-		walk, movedOut        bool
-		atItsItem             string
-		meanwhile             func(t *testing.T)
-		cause                 string
-	}{
-		{name: "a slice read exactly", login: "alice", meanwhile: detached, cause: core.SearchCauseGraphMissing},
-		{name: "a graph walked", login: "alice", narrowed: "&kind=issue", walk: true, meanwhile: detached, cause: core.SearchCauseGraphMissing},
-		{name: "an author's items", login: "alice", narrowed: "&author=alice", walk: true, meanwhile: detached, cause: core.SearchCauseGraphMissing},
-		{name: "the reader lost at its item", login: "alice", atItsItem: loseIt, cause: core.SearchCauseGraphMissing},
-		{name: "a lock the reader waits too long for", login: "alice", atItsItem: waitLong, cause: core.SearchCauseGraphMissing},
-		{name: "a move into a partition", login: "alice", movedOut: true, meanwhile: func(t *testing.T) { shown(t); ensure(t) }, cause: core.SearchCauseGraphMissing},
-		{name: "a reader who may not read VAULT", login: "bob", meanwhile: detached},
-		{name: "nothing moved", login: "alice", meanwhile: func(*testing.T) {}},
-		{name: "the check fails", login: "alice", meanwhile: func(t *testing.T) {
-			apitest.SeedExec(t, f.Database, "take away the function that names a partition", `alter function public.meaning_vectors_partition_name(text) rename to meaning_vectors_partition_name_away`)
-		}, cause: core.SearchCauseReachFailed},
+	for _, row := range []struct{ name, statement string }{
+		{"its session ends", `select pg_terminate_backend(pg_backend_pid())`},
+		{"it waits too long for a lock", `select pg_advisory_xact_lock(7302)`},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			shown(t)
-			graphs(t, f.Database)
-			hidden(t)
-			if row.movedOut {
-				ensure(t)
-			}
-			target := "/api/v1/search/results?limit=50&q=" + words + row.narrowed
-			f.Served.ForceMeaningVectorWalk = row.walk
-			before := read(t, target, row.login)
-			if before.degraded != "" || (len(before.vault) == 0) != (row.login == "bob") {
-				t.Fatalf("control: before the move the search finds %q of VAULT, marked %q", before.vault, before.degraded)
-			}
-
-			ended, atItsItem := 0, row.atItsItem != ""
+			f.vaultInItsPartition(t)
+			before := f.kept(t, lostReaderTarget, "alice")
 			moved := make(chan error, 1)
-			f.Served.MeaningQueueHelpers, f.Served.MeaningArmsAcquire = 1, time.Minute
-			f.Served.MeaningFirstHelperOffShared, f.Served.MeaningConn0OffShared = !atItsItem, atItsItem
-			f.Served.BeforeMeaningItem = func(_ context.Context, seen core.MeaningItemSeenForTest) []string {
-				if ended > 0 || (core.MeaningItemSeenRoleForTest(&seen) == core.MeaningFirstHelperForTest) != atItsItem {
-					return nil
-				}
-				if atItsItem {
-					ended = 1
-					go func() {
-						_, err := f.Database.Pool.Exec(t.Context(), detach)
-						moved <- err
-					}()
-					testwait.Until(t, "the detach to wait for the reader's lock", func() (int, bool) {
-						var waiting int
-						if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from pg_locks
-							where database = (select oid from pg_database where datname = current_database())
-							  and relation = 'public.meaning_vectors'::regclass and mode = 'AccessExclusiveLock' and not granted`).Scan(&waiting); err != nil {
-							t.Errorf("read the locks that wait: %v", err)
-							return 0, true
-						}
-						return waiting, waiting == 1
-					})
-					return []string{row.atItsItem}
-				}
-				if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from (
-					select distinct pid from pg_locks
-					 where database = (select oid from pg_database where datname = current_database())
-					   and relation = 'public.meaning_vectors'::regclass and granted) holder
-					where pg_terminate_backend(pid, 5000)`).Scan(&ended); err != nil {
-					t.Fatalf("end the reader's session: %v", err)
-				}
-				row.meanwhile(t)
-				moved <- nil
-				return nil
-			}
-			after := read(t, target, row.login)
-			f.Served.MeaningQueueHelpers, f.Served.MeaningArmsAcquire, f.Served.BeforeMeaningItem = 0, 0, nil
-			f.Served.MeaningFirstHelperOffShared, f.Served.MeaningConn0OffShared, f.Served.ForceMeaningVectorWalk = false, false, false
-			if ended != 1 {
-				t.Fatalf("control: %d sessions ended under the search, want its reader's", ended)
-			}
+			after := f.lost(t, lostReaderTarget, "alice", 1, core.MeaningFirstHelperForTest, func() []string {
+				go func() {
+					_, err := f.Database.Pool.Exec(t.Context(), detachVault)
+					moved <- err
+				}()
+				testwait.Until(t, "the detach to wait for the reader's lock", func() (int, bool) {
+					var waiting int
+					if err := f.Database.Pool.QueryRow(t.Context(), `select count(*) from pg_locks
+						where database = (select oid from pg_database where datname = current_database())
+						  and relation = 'public.meaning_vectors'::regclass and mode = 'AccessExclusiveLock' and not granted`).Scan(&waiting); err != nil {
+						t.Fatalf("read the locks that wait: %v", err)
+					}
+					return waiting, waiting == 1
+				})
+				return []string{row.statement}
+			})
 			if err := testwait.Receive(t, "the move to end", moved); err != nil {
 				t.Fatalf("detach VAULT's partition: %v", err)
 			}
-			want := ""
-			if row.cause != "" {
-				want = "meaning_partial"
-			}
-			if after.degraded != want || after.cause != row.cause {
-				t.Errorf("the search that lost its reader finds %d of the %d items of VAULT, marked %q for %q, want %q for %q",
-					len(after.vault), len(before.vault), after.degraded, after.cause, want, row.cause)
-			}
-			switch {
-			case row.cause == core.SearchCauseGraphMissing && len(after.vault) == len(before.vault):
-				t.Errorf("control: the search still finds %q, all of VAULT it found before, so this move hid nothing from it", after.vault)
-			case row.cause == core.SearchCauseReachFailed && !slices.Equal(after.vault, before.vault):
-				t.Errorf("the search whose check failed finds %q of VAULT, want its page as before, %q", after.vault, before.vault)
-			case row.cause == "" && after.body != before.body:
-				t.Errorf("the search is answered\n%s\nwhere before it was\n%s", after.body, before.body)
-			}
+			requireLostReaderAnswer(t, before, after, core.SearchCauseGraphMissing)
 		})
 	}
 }
 
+func requireLostReaderAnswer(t *testing.T, before, after lostReaderAnswer, cause string) {
+	t.Helper()
+	want := ""
+	if cause != "" {
+		want = "meaning_partial"
+	}
+	if after.degraded != want || after.cause != cause {
+		t.Errorf("the search that lost its reader finds %d of the %d items of VAULT, marked %q for %q, want %q for %q",
+			len(after.vault), len(before.vault), after.degraded, after.cause, want, cause)
+	}
+	if cause != core.SearchCauseReachFailed && after.looks != 1 {
+		t.Errorf("the search that lost its reader looks %d times whether vectors moved, want one look", after.looks)
+	}
+	switch {
+	case cause == core.SearchCauseGraphMissing && len(after.vault) == len(before.vault):
+		t.Errorf("control: the search still finds %q, all of VAULT it found before, so this move hid nothing from it", after.vault)
+	case cause == core.SearchCauseReachFailed && !slices.Equal(after.vault, before.vault):
+		t.Errorf("the search whose look failed finds %q of VAULT, want its page as before, %q", after.vault, before.vault)
+	case cause == "" && after.body != before.body:
+		t.Errorf("the search is answered\n%s\nwhere before it was\n%s", after.body, before.body)
+	}
+}
+
 // TestTheLookOfASearchThatLostItsReaderDoesNotWaitBehindAMove holds that look to the lock limit of
-// the search's other reads: behind a move that holds the vectors it gives up and marks the page,
-// and does not hold a finished page back until the move ends.
+// the search's other reads. A second helper reads every item, and a page of issues alone reads no
+// vector itself, so the search's own session holds no lock on the vectors and a move takes them once
+// the page is read. The look gives up behind it and marks the page, and does not hold a finished
+// page back until the move ends.
 func TestTheLookOfASearchThatLostItsReaderDoesNotWaitBehindAMove(t *testing.T) {
 	t.Parallel()
-	f := testserver.SeedProjectAccess(t, true)
-	ctx := t.Context()
-	look := func(t *testing.T) []string {
-		t.Helper()
-		search, err := f.Database.Pool.Begin(ctx)
-		if err != nil {
-			t.Fatalf("begin the search's transaction: %v", err)
-		}
-		defer func() { _ = search.Rollback(context.WithoutCancel(ctx)) }()
-		return core.MeaningQueueMarkMovedForTest(ctx, f.Served.Server, search, []string{"VAULT"}, time.Now().Add(time.Minute))
-	}
-	if causes := look(t); len(causes) != 0 {
-		t.Fatalf("control: with no move the look marks the page with %q, want no mark", causes)
-	}
-
-	move, err := f.Database.Pool.Begin(ctx)
+	f := newLostReaderFixture(t)
+	f.vaultInItsPartition(t)
+	target := lostReaderTarget + "&kind=issue"
+	before := f.kept(t, target, "alice")
+	move, err := f.Database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatalf("begin the move: %v", err)
 	}
-	if _, err := move.Exec(ctx, `lock table public.meaning_vectors in access exclusive mode`); err != nil {
-		t.Fatalf("lock the vectors as a move does: %v", err)
+	defer func() { _ = move.Rollback(context.WithoutCancel(t.Context())) }()
+	looked, ended, waited := make(chan struct{}), make(chan error, 1), false
+	f.Served.SearchScanned = func(displaymodel.SearchResponse) {
+		_, err := move.Exec(t.Context(), `set local lock_timeout = '5s'; lock table public.meaning_vectors in access exclusive mode`)
+		go func() {
+			_, answered := testwait.Within(looked, 5*time.Second)
+			waited = !answered
+			ended <- errors.Join(err, move.Rollback(context.WithoutCancel(t.Context())))
+		}()
 	}
-	looked, ended := make(chan struct{}), make(chan error, 1)
-	go func() {
-		select {
-		case <-looked:
-		case <-time.After(5 * time.Second):
-		}
-		ended <- move.Rollback(context.WithoutCancel(ctx))
-	}()
-	causes := look(t)
+	after := f.lost(t, target, "alice", 2, core.MeaningOtherHelperForTest, func() []string {
+		f.endReader(t)
+		return nil
+	})
 	close(looked)
+	f.Served.SearchScanned = nil
 	if err := testwait.Receive(t, "the move to end", ended); err != nil {
-		t.Fatalf("end the move: %v", err)
+		t.Fatalf("hold the vectors as a move does: %v", err)
 	}
-	if want := []string{core.SearchCauseReachFailed}; !slices.Equal(causes, want) {
-		t.Errorf("behind a move that holds the vectors the look marks the page with %q, want %q: it waited until the move ended", causes, want)
+	if waited {
+		t.Error("the page waited until the move ended")
 	}
+	requireLostReaderAnswer(t, before, after, core.SearchCauseReachFailed)
 }

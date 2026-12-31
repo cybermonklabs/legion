@@ -731,3 +731,59 @@ func TestNoPublishedSearchDescriptionSaysCommentsAndDocumentsAreFoundByWordsAlon
 		}
 	}
 }
+
+// TestAMeaningItemLooksItsSourcesUpByTheirKeyWithoutStatistics reads the plans of the items of
+// each arm over an embeddings table that nothing has analyzed. The planner then takes any one model
+// for rare, and the index of the models looks as cheap to it as the primary key, though a lookup by
+// that index reads every row of the model. The control is the message arm's exact item with its
+// model test in the open, which must take that index.
+func TestAMeaningItemLooksItsSourcesUpByTheirKeyWithoutStatistics(t *testing.T) {
+	t.Parallel()
+	const project, hidden, open = "VKEY", "(nullif(e.model = $11, false) is not null)", "e.model = $11"
+	w := newVectorArmWorld(t, project)
+	graphs(t, w.database)
+	apitest.SeedExec(t, w.database, "keep autovacuum from analyzing embeddings", `alter table embeddings set (autovacuum_enabled = false)`)
+	apitest.SeedExec(t, w.database, "drop the graph of embeddings that no arm over meaning_vectors reads", `drop index public.embeddings_cosine_message_block`)
+	setEmbeddingsTriggers(t, t.Context(), w.database, "disable", "meaning_vectors_insert")
+	apitest.SeedExec(t, w.database, "many rows of the search's model", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at)
+		select 'message_block', 'message/other-' || n || '#w1', 'Another message', md5(n::text), md5(n::text), $1, $2::vector, now()
+		from generate_series(1, 3000) n`, w.embedder.Identity(), embed.Literal(apitest.AngledVector(0.9, 5)))
+	var columns int
+	if err := w.database.Pool.QueryRow(t.Context(), `select count(*) from pg_stats where schemaname = 'public' and tablename = 'embeddings'`).Scan(&columns); err != nil || columns != 0 {
+		t.Fatalf("control: embeddings has statistics of %d columns (error %v), want none", columns, err)
+	}
+	parameters := core.SearchParameters{Text: searchAtCutQuery, Project: project, Limit: core.SearchDefaultLimit, Viewer: apitest.EveryProjectViewer}
+	requireByKey := func(tb testing.TB, what string, plan json.RawMessage) {
+		tb.Helper()
+		lookups := 0
+		for _, scan := range explaintest.IndexScans(tb, plan) {
+			if scan.Relation != "embeddings" {
+				continue
+			}
+			lookups++
+			if scan.Index != "embeddings_pkey" || !strings.Contains(scan.Cond, "id = ") {
+				tb.Errorf("%s looks its sources up by %s on %s, want by embeddings_pkey on their id", what, scan, scan.Cond)
+			}
+		}
+		if lookups == 0 {
+			tb.Fatalf("%s looks up no source by an index of embeddings:\n%s", what, explaintest.Outline(tb, plan))
+		}
+	}
+	for _, arm := range *core.MeaningVectorArmKindsForTest() {
+		for name, kind := range map[string]core.MeaningItemKindForTest{"walk": core.MeaningWalkItemForTest, "exact": core.MeaningExactItemForTest} {
+			item, settings := w.meaningItemOf(t, parameters, arm, kind, project)
+			key := core.MeaningVectorArmKindGraphForTest(arm).Key
+			requireByKey(t, "the "+key+" arm's "+name+" item", explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, item.SQL, settings, item.Args...))
+			if key != "message" || kind != core.MeaningExactItemForTest {
+				continue
+			}
+			control := strings.ReplaceAll(item.SQL, hidden, open)
+			if control == item.SQL {
+				t.Fatalf("the item holds no %q to put in the open:\n%s", hidden, item.SQL)
+			}
+			plan := explaintest.AnalyzedPlanUnder(t, t.Context(), w.database.Pool, control, settings, item.Args...)
+			explaintest.RequireControlFails(t, "the item with its model test in the open", "the control", "a lookup by the key from one by the model", plan,
+				func(tb testing.TB) { requireByKey(tb, "the control", plan) })
+		}
+	}
+}
