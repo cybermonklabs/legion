@@ -193,7 +193,9 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 	var issues []dispatch.IssueSummary
 	var left issueReconcileOwed
 	if keys == nil {
-		listed, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
+		listing, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
+		listed, err := w.dispatch.ListIssues(listing, w.dispatchProject, nil)
+		cancel()
 		if err != nil {
 			if ctx.Err() == nil {
 				w.log.Warn("workflow: the issue reconcile could not read Dispatch's listing; it reads it again", "cause", cause, "error", err)

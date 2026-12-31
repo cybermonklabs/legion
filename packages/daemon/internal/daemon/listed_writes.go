@@ -573,11 +573,11 @@ func (w *workflowRuntime) retryListedWritesOnce(ctx context.Context) {
 		return
 	}
 	keys := slices.Sorted(maps.Keys(owed))
-	issues, err := w.dispatch.ListIssues(ctx, w.dispatchProject, nil)
+	attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
+	defer cancel()
+	issues, err := w.dispatch.ListIssues(attempt, w.dispatchProject, nil)
 	var leftOut map[string]listedWriteOwed
 	if err == nil {
-		attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
-		defer cancel()
 		_, leftOut, err = w.reconcileListing(attempt, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
 			left, in := owed[summary.Key]
 			return in && retryTakesLeftOut(left, records[summary.Key])
