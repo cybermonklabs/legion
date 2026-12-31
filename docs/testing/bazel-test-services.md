@@ -140,7 +140,9 @@ The two tests of the later migrations fail at a later `Start` instead, because t
 So a test saves that time where it is the first of its target to start the store, where the tests of the target share one store, or where its service names its backup.
 Before the first restore, the launcher reads the ClickHouse executable in 16 parts at once.
 On a busy disk, a server that reads the executable one page at a time for its integrity check can spend most of the test waiting for it.
-After eight seconds the launcher tells the readers to stop and gives them one second to exit before it kills them.
+After eight seconds, the timeout sends a stop signal to the shell that started the readers.
+That shell kills its readers and waits for them to exit.
+The timeout kills the whole group if the shell is still running one second later.
 The server starts even if a reader fails or the launcher cannot write the warning.
 The server still checks its executable, and the read and restore count against the test's time limit.
 The `clickhouse` service starts empty and each test applies its migrations.

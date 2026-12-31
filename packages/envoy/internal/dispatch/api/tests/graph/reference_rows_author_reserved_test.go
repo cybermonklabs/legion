@@ -8,9 +8,9 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 )
 
@@ -66,7 +66,7 @@ func TestReferencedByPagesAndCountLeaveOutALensAndAConstraintTheirAuthorReserved
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET %s as %s: status=%d body=%s", target, login, response.Code, response.Body.String())
 		}
-		count := apitest.DecodeBody[api.ReferencedByCountV2ForTest](t, response).Count
+		count := apitest.DecodeBody[graph.ReferencedByCountV2ForTest](t, response).Count
 		if count != len(rows) {
 			t.Errorf("%s's %s count is %d; %s's %s pages hold %d rows: %s", login, surface, count, login, surface, len(rows), strings.Join(rows, ", "))
 		}

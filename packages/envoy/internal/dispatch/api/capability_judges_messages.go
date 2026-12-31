@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -32,8 +33,8 @@ func (s *server) judgeAgentMessage(ctx context.Context, q core.Queryer, caller c
 	if err != nil {
 		return nil, err
 	}
-	input := step.Decoded.Body.(createAgentMessageInput)
-	return s.JudgeMessageCreate(ctx, q, caller, actor, nil, input.messageTo(step.Path.PathValue("session_id")), step.MemberSent("body"))
+	input := step.Decoded.Body.(conversations.CreateAgentMessageInput)
+	return s.JudgeMessageCreate(ctx, q, caller, actor, nil, input.MessageTo(step.Path.PathValue("session_id")), step.MemberSent("body"))
 }
 
 func laterPostAtCall() *core.RuleAtCall {
@@ -41,7 +42,7 @@ func laterPostAtCall() *core.RuleAtCall {
 }
 
 func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	input := step.Decoded.Body.(messageReplyInput)
+	input := step.Decoded.Body.(conversations.MessageReplyInput)
 	if err := s.stepTargetsReadable(ctx, q, caller, step); err != nil {
 		if _, unnamed := core.SessionActorOf(ctx, q, caller.Actor, input.Actor); caller.Human || unnamed != nil || !errors.Is(err, core.ErrStepTargetUnreadable) {
 			return nil, err
@@ -61,7 +62,7 @@ func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 	}
 	actor := writer.Actor
 	body := input.Body != nil || !step.MemberSent("body")
-	if err := deliveryReplyRefusal(actor, input.Attempt, body, input.Error != nil); err != nil {
+	if err := conversations.DeliveryReplyRefusal(actor, input.Attempt, body, input.Error != nil); err != nil {
 		return nil, err
 	}
 	if input.Body != nil {
@@ -69,10 +70,10 @@ func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 			return nil, err
 		}
 	}
-	if err := replyInputRefusal(input, body); err != nil {
+	if err := conversations.ReplyInputRefusal(input, body); err != nil {
 		return nil, err
 	}
-	message, err := s.deliveredMessage(ctx, q, step.Path.PathValue("id"))
+	message, err := (&conversations.Server{Server: s.Server}).DeliveredMessage(ctx, q, step.Path.PathValue("id"))
 	if err != nil {
 		return nil, err
 	}
@@ -83,7 +84,7 @@ func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 	if input.Body != nil {
 		if input.InReplyToBlock != nil {
 			_, _, err := s.PlanReplyBlock(ctx, q, actor, core.AnsweredMessage(message.ID), *input.InReplyToBlock, "in_reply_to_block", apicode.InvalidMessage, input.Quote, input.Occurrence)
-			if planned, err = deferredRefusal(err); err != nil {
+			if planned, err = conversations.DeferredRefusal(err); err != nil {
 				return nil, err
 			}
 		}
@@ -93,38 +94,38 @@ func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 			}
 		}
 	}
-	attempt, err := deliveryAttemptOf(ctx, q, deliveryAttemptSelect, message.ID, input.Attempt)
+	attempt, err := conversations.DeliveryAttemptOf(ctx, q, conversations.DeliveryAttemptSelect, message.ID, input.Attempt)
 	if err != nil {
 		return nil, err
 	}
-	intentNamesActor, err := pendingIntentNamesSession(ctx, q, message, attempt, input.Attempt, actor.ID)
+	intentNamesActor, err := conversations.PendingIntentNamesSession(ctx, q, message, attempt, input.Attempt, actor.ID)
 	if err != nil {
 		return nil, err
 	}
-	if !attemptIsFor(attempt.SessionID, actor.ID) && !intentNamesActor {
+	if !conversations.AttemptIsFor(attempt.SessionID, actor.ID) && !intentNamesActor {
 		return core.RuleAtCallOf(apicode.ReplyForbidden,
 			"the attempt names another session, and only the Envoy listener says whether this one holds the message's role or replaced that session"), nil
 	}
-	if err := replierRefusal(attempt, actor, roleHolderReply{}, core.MessageTarget(message.Target), intentNamesActor); err != nil {
+	if err := conversations.ReplierRefusal(attempt, actor, conversations.RoleHolderReply{}, core.MessageTarget(message.Target), intentNamesActor); err != nil {
 		return nil, err
 	}
 	if intentNamesActor {
 		attempt.SessionID = actor.ID
 	}
-	if err := commandOutcomeRefusal(input.CommandOutcome != nil, message, attempt, actor); err != nil {
+	if err := conversations.CommandOutcomeRefusal(input.CommandOutcome != nil, message, attempt, actor); err != nil {
 		return nil, err
 	}
-	query, _ := step.Decoded.Query.(messageRepliesV2Query)
+	query, _ := step.Decoded.Query.(conversations.MessageRepliesV2Query)
 	switch {
 	case attempt.ReplyID != nil:
-		if err := followUpBlockRefusal(query.FollowUp, input.InReplyToBlock, message.ID); err != nil {
+		if err := conversations.FollowUpBlockRefusal(query.FollowUp, input.InReplyToBlock, message.ID); err != nil {
 			return nil, err
 		}
-		answer, err := s.LoadMessage(ctx, q, messageIssueKey(message), *attempt.ReplyID)
+		answer, err := s.LoadMessage(ctx, q, conversations.MessageIssueKey(message), *attempt.ReplyID)
 		if err != nil {
 			return nil, err
 		}
-		if err := commandOutcomeFollowUpRefusal(input.CommandOutcome != nil && query.FollowUp && body, answer, actor); err != nil {
+		if err := conversations.CommandOutcomeFollowUpRefusal(input.CommandOutcome != nil && query.FollowUp && body, answer, actor); err != nil {
 			return nil, err
 		}
 		if body && query.FollowUp {
@@ -138,7 +139,7 @@ func (s *server) judgeMessageReply(ctx context.Context, q core.Queryer, caller c
 }
 
 func (s *server) judgeMessageEdit(ctx context.Context, q core.Queryer, caller core.RuleCaller, step core.RuleStep) (*core.RuleAtCall, error) {
-	input := step.Decoded.Body.(editMessageInput)
+	input := step.Decoded.Body.(conversations.EditMessageInput)
 	actor, err := correctionActorOf(ctx, q, caller.Actor, caller.Human, input.Actor, step.Decoded.SessionSent())
 	if err != nil {
 		return nil, err
@@ -153,7 +154,7 @@ func (s *server) judgeMessageEdit(ctx context.Context, q core.Queryer, caller co
 	if err != nil {
 		return nil, err
 	}
-	if err := messageCorrectionRefusal(message, actor, "edit", "edited"); err != nil || !bodySent {
+	if err := conversations.MessageCorrectionRefusal(message, actor, "edit", "edited"); err != nil || !bodySent {
 		return nil, err
 	}
 	index, err := refs.ReadItemIndex(ctx, q, refs.ItemMessage, message.ID)
@@ -174,5 +175,5 @@ func (s *server) judgeMessageDelete(ctx context.Context, q core.Queryer, caller 
 	if err != nil {
 		return nil, err
 	}
-	return nil, messageCorrectionRefusal(message, actor, "delete", "deleted")
+	return nil, conversations.MessageCorrectionRefusal(message, actor, "delete", "deleted")
 }
