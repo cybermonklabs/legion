@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -2563,12 +2565,50 @@ func (w *workflowRuntime) requestSettledTaskClose(ctx context.Context, snapshot 
 	var refusal *dispatch.Error
 	if errors.As(err, &refusal) && refusal.Status == http.StatusConflict {
 		switch refusal.Code {
-		case dispatch.CloseRevisionStale, "CLOSE_CHILD_OPEN", "CLOSE_PULL_REQUEST_OPEN", "CLOSE_DELIVERY_MISSING",
-			"CLOSE_CHECK_FAILED", "CLOSE_CHECK_PENDING", "CLOSE_DEFECT_OPEN", "CLOSE_ASK_OPEN":
+		case dispatch.CloseRevisionStale:
 			return nil
+		case "CLOSE_CHILD_OPEN", "CLOSE_PULL_REQUEST_OPEN", "CLOSE_DELIVERY_MISSING",
+			"CLOSE_CHECK_FAILED", "CLOSE_CHECK_PENDING", "CLOSE_DEFECT_OPEN", "CLOSE_ASK_OPEN":
+			return w.tellSettledCloseRefused(ctx, snapshot.Issue, refusal)
 		}
 	}
 	return fmt.Errorf("ask Dispatch to close %s at revision %d: %w", snapshot.Issue, snapshot.Revision, err)
+}
+
+// Each reconcile of a settled issue asks for its close again, so the architect is told of a
+// cause once: the issue stays open until someone removes what Dispatch names. The outbox picks the
+// reader as for close_root's refusal, so a tree with no architect left tells the controller.
+func (w *workflowRuntime) tellSettledCloseRefused(ctx context.Context, issue string, refusal *dispatch.Error) error {
+	cause := storetext.FarSideError(refusal.Error())
+	notice := record.Notice{Kind: "close-refused", Role: claim.RoleArchitect, Reason: fmt.Sprintf(
+		"Dispatch did not close %s, whose selected tasks are finished: %s. The issue stays open until a later version of "+
+			"its plan, or a person, removes what Dispatch names. The daemon asks for the close again when the issue changes, "+
+			"and tells you again only of another cause.",
+		issue, cause)}
+	var queued bool
+	err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		fresh, err := w.records.MarkProcessed(ctx, tx, "settled-close-refused-told",
+			fmt.Sprintf("%s %s %x", issue, refusal.Code, sha256.Sum256([]byte(refusal.Message))))
+		if err != nil || !fresh {
+			return err
+		}
+		queued = true
+		if r := w.outboxWake.Load(); r != nil && r.records != nil && r.supervisor != nil {
+			return r.tellRefusal(ctx, tx, issue, notice)
+		}
+		row, err := record.NewOutboxRow(issue, notice, w.clockNow())
+		if err != nil {
+			return err
+		}
+		return w.records.Enqueue(ctx, tx, row)
+	})
+	if err != nil {
+		return fmt.Errorf("tell the architect of %s that Dispatch refused its close: %w", issue, err)
+	}
+	if queued {
+		w.wakeOutbox(issue, record.OutboxKindNotice)
+	}
+	return nil
 }
 
 func (w *workflowRuntime) selectDefaultTaskPlan(ctx context.Context, plans dispatch.TaskPlanClient, snapshot dispatch.WorkflowSnapshot, generation uint64, defaults []taskgraph.Role) error {
