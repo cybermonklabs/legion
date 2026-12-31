@@ -199,7 +199,7 @@ func answerWithoutAPath(kind string) string {
 		scope = "read"
 	}
 	return "200 map[Cache-Control:[no-store] Content-Type:[application/json; charset=utf-8] Pragma:[no-cache]]\n" +
-		`{"access_token":0,` + credential + `"expires_in":0,"issued_token_type":"urn:ietf:params:oauth:token-type:access_token","scope":"` + scope + `","token_type":"DPoP"}`
+		`{"access_token":0,"authority":` + tradeAuthorities[kind].text() + `,` + credential + `"expires_in":0,"issued_token_type":"urn:ietf:params:oauth:token-type:access_token","scope":"` + scope + `","token_type":"DPoP"}`
 }
 
 func TestAClientThatSendsNoPathFieldIsAnsweredAsWithoutTheQuestion(t *testing.T) {
