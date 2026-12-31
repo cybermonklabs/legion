@@ -1474,7 +1474,7 @@ func compareCallerPart(t *testing.T) {
 	service, iap := apitest.NewServiceTokenIssuer(t), newCallerIAP(t)
 	var reads *callerWorld
 	if part.reads {
-		reads = newCallerReads(t, part.server, service, iap)
+		reads = newCallerReads(t, part.server, service, iap, callerQuiet)
 	}
 	sent := map[callerMounted]bool{}
 	for _, mount := range part.sends(mounts) {
@@ -1482,7 +1482,7 @@ func compareCallerPart(t *testing.T) {
 		t.Run(mount.Name(), func(t *testing.T) {
 			world := reads
 			if world == nil {
-				world = newCallerWrites(t, part.server, service, iap)
+				world = newCallerWrites(t, part.server, service, iap, callerQuiet)
 			}
 			run.Answers(t, world, mount, requests[mount.Name()](t, world, mount))
 		})

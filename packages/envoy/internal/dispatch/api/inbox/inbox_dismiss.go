@@ -41,11 +41,11 @@ const (
 )
 
 var (
-	inboxDismissAgentThreads = inboxAgentRootsQuery(
+	inboxDismissAgentThreads = inboxSeenAgentRootsQuery(
 		inboxsql.MyAgentInboxRoots, inboxAgentUnreadReplies, inboxAgentRepliedThrough)
 	inboxDismissAgentByID = inboxAgentRootsQuery(
 		inboxsql.MyAgentInboxRoots, inboxAgentUnreadReplies, inboxDismissNamedRoots)
-	inboxRestoreAgentThreads = inboxAgentRootsQuery(
+	inboxRestoreAgentThreads = inboxSeenAgentRootsQuery(
 		myAgentDismissedRoots, inboxDismissNoReplies, inboxRestoreDismissedThrough)
 	inboxRestoreAgentThreadsByID = inboxAgentRootsQuery(
 		myAgentDismissedRoots, inboxDismissNoReplies, inboxDismissNamedRoots)
@@ -196,13 +196,11 @@ func (s *Server) dismissInboxThreads(
 	r *http.Request, actor model.Actor, plan inboxDismissPlan, rows inboxDismissRows, scope inboxReadScope,
 ) (int, []model.Event, error) {
 	ctx := r.Context()
-	if !rows.named() && scope.wantsReplyThreads() {
-		credential, err := s.RequestCredentialArgument(r)
-		if err != nil {
-			return 0, nil, err
-		}
-		scope.replyCredential = credential
+	credential, err := s.RequestCredentialArgument(r)
+	if err != nil {
+		return 0, nil, err
 	}
+	scope.credential = credential
 	tx, err := s.Begin(ctx)
 	if err != nil {
 		return 0, nil, err
@@ -289,14 +287,15 @@ func readInboxDismissThreads(
 		return read, err
 	}
 	read := newInboxReadThreads()
-	if threads := slices.DeleteFunc(slices.Clone(rows.threads), func(id string) bool { return access.HidesID(ctx, id) }); len(threads) > 0 {
+	hidden := func(id string) bool { return access.HidesID(ctx, id) }
+	if threads := slices.DeleteFunc(slices.Clone(rows.threads), hidden); len(threads) > 0 {
 		if err := readInboxReplyRows(ctx, tx, &read, inboxDismissNamedThreads,
 			login, threads); err != nil {
 			return read, err
 		}
 	}
-	if len(rows.roots) > 0 {
-		args := append(core.UnreadDirectRepliesArgs(actor.ID, nil), rows.roots)
+	if roots := slices.DeleteFunc(slices.Clone(rows.roots), hidden); len(roots) > 0 {
+		args := append(core.UnreadDirectRepliesArgs(actor.ID, nil), roots)
 		if err := readInboxAgentRows(ctx, tx, &read, plan.agentByID, args); err != nil {
 			return read, err
 		}
