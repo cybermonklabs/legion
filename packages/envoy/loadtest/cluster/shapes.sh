@@ -503,6 +503,35 @@ shape_run() {
   SCRATCH_DELETE=""
 }
 
+# A route whose requests find no item to write leaves its lines unmeasured after the hour, so the run ends before a
+# server is up. The warm-up counts at its bound, since its requests use up items too.
+shape_targets_check() {
+  local dir=/work/targets mix schedule="" script rc
+  mix=$dir/$(mix_step_name "${OPT[mix]}")
+  runner_exec mkdir -p "$dir" || die "shape: mkdir $dir in the runner failed"
+  runner_put "${OPT[mix]}" "$mix"
+  if [ -n "${OPT[schedule]:-}" ]; then
+    schedule=$dir/${OPT[schedule]##*/}
+    runner_put "${OPT[schedule]}" "$schedule"
+  fi
+  [ -z "${OPT[mix-top-up]:-}" ] || runner_put "${OPT[mix-top-up]}" "$dir/mix-top-up.json"
+  local args=(-mix "$mix" -copy "$COPY_DIR/copy.json" -rate-multiple "${OPT[rate-multiple]}" -session-multiple "${OPT[session-multiple]}"
+    -mix-hour "${OPT[mix-hour]}" -warmup "${SHAPE_CACHE_WARMUP_SECONDS}s" -duration "${OPT[duration]}")
+  [ -z "${OPT[registered-session-multiple]:-}" ] || args+=(-registered-session-multiple "${OPT[registered-session-multiple]}")
+  [ -z "${OPT[share]:-}" ] || args+=(-share "${OPT[share]}")
+  [ -z "$schedule" ] || args+=(-schedule "$schedule" -schedule-start-minute "${OPT[schedule-start-minute]-0}")
+  [ -z "${OPT[mix-change]:-}" ] || args+=(-mix-change "${OPT[mix-change]}")
+  [ -z "${OPT[mix-top-up]:-}" ] || args+=(-mix-top-up "$dir/mix-top-up.json")
+  [ -z "${OPT[create-project]:-}" ] || args+=(-mix-create-project "${OPT[create-project]}")
+  script=$(printf '%s\n/work/loadgen mix-targets -pg-file "$f" -out %s/targets.json%s\n' "$COPY_DSN_ENV_PREFIX" "$dir" "$(printf ' %q' "${args[@]}")")
+  note "shape: counting the planned requests that find no item on the clone (loadgen mix-targets), before a Dispatch is up"
+  runner_start mix-targets sh -c "$script" sh
+  rc=$(runner_wait mix-targets 960)
+  [ "$rc" != 0 ] || return 0
+  [ ! -s "$RUN_DIR/logs/mix-targets.log" ] || note "$(tail -n 60 "$RUN_DIR/logs/mix-targets.log")"
+  die "shape: loadgen mix-targets ended with $rc, its words above: it names each route and caller that finds too few items on the clone; no Dispatch was started"
+}
+
 shape_upkeep_summary() {
   local out=$RUN_DIR/steps/shape/$UPKEEP_LINES_FILE logs=()
   if ! state_is '.index_upkeep_in_build // false'; then

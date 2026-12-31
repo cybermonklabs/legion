@@ -13763,6 +13763,31 @@ grep -qF -- " -deadline $by " "$fake/graph-runs" && grep -q '^replay-mix-shape '
 pass "shape takes the copy's build start and ready time from its --reuse-copy copy.json alone (no --copy-build-start or --copy-ready-at): it refuses a malformed --start-by by name, one before the copy's ready time, and one on a copy.json that names no ready time; records both times as the copy.json gives them, --start-by and the measured replay's warm-up start in shape.json; and bounds the measured graph wait at --start-by"
 }
 
+part_shape_targets() {
+
+local targets
+shape_start_by_setup
+reuse_at "$built" "$ready"
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-targets
+FAKE_RC_FAIL_JOB=mix-targets run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" --start-by "$by"
+{ ((RC != 0)) && grep -qF 'shape: loadgen mix-targets ended with ' "$tmp/out" && grep -qF 'no Dispatch was started' "$tmp/out"; } ||
+  fail "shape went on after loadgen mix-targets named a route with too few items (exit $RC): $(tail -n 5 "$tmp/out")"
+! grep -qE '^(reuse-seed-finish|replay-mix-shape) ' "$fake/runner-starts" || fail "shape brought up the copy's servers or its load after mix-targets failed: $(grep -oE '^[a-z-]+ ' "$fake/runner-starts" | tr -d '\n')"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-shape-targets-ok
+run_cluster shape "${up_args[@]}" --dispatch-commit "$commit_ok" "${start_args[@]}" --delete-after "$da" --start-by "$by"
+((RC == 0)) || fail "shape whose routes find their items exited $RC: $(tail -n 5 "$tmp/out")"
+targets=$(grep -A12 '^mix-targets ' "$fake/runner-starts" | grep -F -- '/work/loadgen mix-targets ') || fail "shape ran no loadgen mix-targets"
+for flag in '-pg-file "$f"' '-copy /work/copy/copy.json' '-rate-multiple 10' '-session-multiple 1' '-mix-hour peak' '-warmup 7200s' '-duration 2m'; do
+  [[ "$targets " == *" $flag "* ]] || fail "loadgen mix-targets did not get the replay's $flag: $targets"
+done
+in_order "heads=$(grep -n '^pr-heads ' "$fake/runner-starts" | cut -d: -f1)" "targets=$(grep -n '^mix-targets ' "$fake/runner-starts" | cut -d: -f1)" "seed-finish=$(grep -n '^reuse-seed-finish ' "$fake/runner-starts" | cut -d: -f1)" \
+  "replay=$(grep -n '^replay-mix-shape ' "$fake/runner-starts" | cut -d: -f1)"
+pass "shape counts the planned requests that find no item on its clone after the pull request heads are written and before a Dispatch is up, with the replay's own flags and the warm-up at its bound, and starts no Dispatch where loadgen mix-targets fails"
+}
+
 part_shape_start_by_passed() {
 
 shape_start_by_setup
