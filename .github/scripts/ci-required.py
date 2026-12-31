@@ -138,10 +138,15 @@ def quarantined(base, head):
     old, new = selector_module(base), selector_module(head)
     if old is None or new is None:
         return set()
-    listed = listed_failures(new)
-    for node in known_failure_nodes(old) + known_failure_nodes(new):
+    nodes = known_failure_nodes(new)
+    values = [node.value for node in nodes]
+    for node in known_failure_nodes(old) + nodes:
         node.value = ast.Constant(None)
-    return listed if ast.dump(old) == ast.dump(new) else set()
+    if ast.dump(old) != ast.dump(new):
+        return set()
+    for node, value in zip(nodes, values):
+        node.value = value
+    return listed_failures(new)
 
 
 def build_service():

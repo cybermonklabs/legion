@@ -1848,9 +1848,23 @@ sh_test rule //pkg/new:moved
         self.assertIsNone(labels)
         self.assertIn('KNOWN_FAILURES', stderr)
 
-    def test_the_selector_reads_its_own_known_failures_without_running_them(self):
-        selector = runpy.run_path(str(SCRIPT))
-        self.assertEqual(set(selector['KNOWN_FAILURES']), selector['listed_failures'](ast.parse(SCRIPT.read_bytes())))
+    def test_a_selector_change_beyond_known_failures_needs_no_literal_list(self):
+        selector, count = re.subn(r"(?m)^KNOWN_FAILURES = \{\n(?:    '//.*',\n)*}\n",
+                                  "KNOWN_FAILURES = frozenset({'//docs/site:build'})\n", SCRIPT.read_text())
+        self.assertEqual(1, count)
+        labels, stderr = self.select_in_workflow(secret='a secret value', token=True, edit_migration=False,
+                                                 head_selector=selector + 'BEYOND_KNOWN_FAILURES = True\n')
+        self.assert_runs(labels, (*self.MIGRATION_CHECKS, *self.DOCS_SITE_CHECKS))
+        self.assertNotIn('Omitted from required check', stderr)
+
+    def test_the_selectors_own_known_failures_stay_readable_without_running_it(self):
+        listed = runpy.run_path(str(SCRIPT))['listed_failures']
+        self.assertIsInstance(listed(ast.parse(SCRIPT.read_bytes())), set)
+
+    def test_the_known_failures_reader_reads_the_selectors_own_form_without_running_it(self):
+        listed = runpy.run_path(str(SCRIPT))['listed_failures']
+        source = "raise SystemExit('the reader ran the file')\n" + selector_text('//docs/site:build', '//a:listed')
+        self.assertEqual({'//docs/site:build', '//a:listed'}, listed(ast.parse(source.encode())))
 
     def test_the_known_failures_reader_takes_the_last_assignment_with_a_value(self):
         listed = runpy.run_path(str(SCRIPT))['listed_failures']
