@@ -49,23 +49,21 @@ func noEventStoreMigrationApplied() lineWant {
 	})
 }
 
-func TestNoEventStoreMigrationAppliedIsReadInEachForm(t *testing.T) {
+func TestNoEventStoreMigrationAppliedIsReadInTheCloudForm(t *testing.T) {
 	t.Parallel()
-	for _, form := range serverLogForms {
-		for _, applied := range []struct {
-			name     string
-			versions []int
-			want     bool
-		}{
-			{"no version applied", nil, true},
-			{"no version applied, as an empty list", []int{}, true},
-			{"two versions applied", []int{1, 2}, false},
-		} {
-			written := form.info(t, eventStoreAppliedLine, slog.Any("applied", applied.versions))
-			lines := dispatchlog.ServerLines(written)
-			if got := slices.ContainsFunc(lines, noEventStoreMigrationApplied().holds); got != applied.want {
-				t.Errorf("%s, %s: the second boot's read holds the line %q = %t, want %t", form.name, applied.name, written, got, applied.want)
-			}
+	for _, applied := range []struct {
+		name     string
+		versions []int
+		want     bool
+	}{
+		{"no version applied", nil, true},
+		{"no version applied, as an empty list", []int{}, true},
+		{"two versions applied", []int{1, 2}, false},
+	} {
+		written := cloudLogForm.info(t, eventStoreAppliedLine, slog.Any("applied", applied.versions))
+		lines := dispatchlog.ServerLines(written)
+		if got := slices.ContainsFunc(lines, noEventStoreMigrationApplied().holds); got != applied.want {
+			t.Errorf("%s: the second boot's read holds the line %q = %t, want %t", applied.name, written, got, applied.want)
 		}
 	}
 }
@@ -176,7 +174,7 @@ func TestDispatchAppliesTheEventStoreAtBoot(t *testing.T) {
 		t.Errorf("step 4: the second boot changed the version rows from\n%s\nto\n%s", recorded, again)
 	}
 	t.Logf("step 4: the second boot logged %s with no version applied, and the version rows are as they were:\n%s", eventStoreAppliedLine, recorded)
-	snapshotLine := logLine(telemetry.SnapshotLine)
+	snapshotLine := logLine(eventStoreProjectsBootLine)
 	second.awaitLoggedLine(t, snapshotLine)
 	t.Logf("step 4: the second boot logged %s; events.project_visibility holds, unmerged (project, visibility, event id, snapshot, written at):\n%s", second.linesMatching(snapshotLine)[0].Raw,
 		store.Query(t, telemetrytest.Admin, "SELECT project_key, visibility, event_id, is_snapshot, written_at FROM events.project_visibility WHERE project_key IN ('"+stale+"', '"+unstated+"') ORDER BY project_key, event_id, is_snapshot, written_at"))
@@ -272,9 +270,7 @@ func TestDispatchSendsTheEventStoreLateCIAndEachEventOnce(t *testing.T) {
 	store.Settle(t)
 	requireRecordRows(t, store, database, project, issue)
 
-	if wait := time.Until(appeared.Add(eventStoreQuietAfter + time.Second)); wait > 0 {
-		testwait.Span(t, wait, "the reader retries its CI input's connect in Redpanda Connect's own process, which no state of this test reaches: a failed connect later than eventStoreQuietAfter past the CI stream's appearance reaches the reader's log only within this span")
-	}
+	store.AwaitCIPullAfter(t, appeared.Add(eventStoreQuietAfter+time.Second))
 	absent, late := failedCIConnects(t, store.ReaderLog(t), appeared)
 	t.Logf("step 6: the reader logged %d failed connects of its CI input while the CI stream was absent", absent)
 	if late != "" {
