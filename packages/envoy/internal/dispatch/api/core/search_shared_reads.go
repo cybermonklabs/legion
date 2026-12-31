@@ -217,7 +217,7 @@ func (r *sharedReads) end(ctx context.Context) {
 	if err := r.second.Wait(); err != nil && !errors.Is(err, errNoSearchVector) && !errors.Is(err, context.Canceled) && !SearchStatementEnded(err) {
 		slog.WarnContext(ctx, "dispatch search: the second connection of a search at a past time failed", "error", err)
 	}
-	if r.beside != nil {
+	if r.beside != nil && r.stop == nil {
 		_ = r.beside.Rollback(context.WithoutCancel(ctx))
 		r.beside = nil
 	}
