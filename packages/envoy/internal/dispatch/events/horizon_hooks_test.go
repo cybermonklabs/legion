@@ -311,6 +311,45 @@ func TestHorizonACallerWhoseObservationsStarterLeftBeforeItHadAConnectionStartsA
 	}
 }
 
+func TestHorizonAStarterThatLeftTakesNoAnswerOfAnotherCaller(t *testing.T) {
+	t.Parallel()
+	for range 20 { // a starter that finds both its end and its observation's end picks either
+		db, _ := holdingScriptedHorizonDB(nil, scriptedObservation{newest: 8, xid: 101, selfProves: true})
+		waiting, held, released := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		var acquires, starts atomic.Int32
+		db.acquiring = func(ctx context.Context) error {
+			if acquires.Add(1) > 1 {
+				return nil
+			}
+			close(waiting)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		horizon := newHeldHorizon(db)
+		horizon.afterObservationStarted = func() {
+			if starts.Add(1) == 1 {
+				close(held)
+				<-released
+			}
+		}
+		leaving, leave := context.WithCancel(t.Context())
+		left, other := make(chan observeAnswer, 1), make(chan observeAnswer, 1)
+		go observeInto(leaving, horizon, 0, left)
+		testwait.Receive(t, "the starter to have started its observation", held)
+		testwait.Receive(t, "the starter's observation to wait for a connection", waiting)
+		leave()
+		go observeInto(t.Context(), horizon, 0, other)
+		got := testwait.Receive(t, "the other caller's observe to return", other)
+		close(released)
+		if got.err != nil {
+			t.Fatalf("observe of the other caller = %v, want its own observation's answer", got.err)
+		}
+		if got := testwait.Receive(t, "the starter's observe to return", left); !errors.Is(got.err, context.Canceled) {
+			t.Fatalf("observe of a starter that left = observation %d, %v; want its own cancellation", got.number, got.err)
+		}
+	}
+}
+
 func TestHorizonACallerThatLooksLateAfterItsBoundaryTakesTheObservationThatEndedMeanwhile(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()

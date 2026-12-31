@@ -108,6 +108,9 @@ func (h *Horizon) observe(ctx context.Context, after uint64, own *ownRuns) (uint
 		case <-ctx.Done():
 			return 0, 0, ctx.Err()
 		}
+		if flight.abandoned && !joined {
+			return 0, 0, ctx.Err()
+		}
 		if flight.abandoned || flight.passedOver || flight.number <= after {
 			continue
 		}
