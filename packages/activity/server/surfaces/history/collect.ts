@@ -76,7 +76,10 @@ export type ReadOptions = {
   origin?: string;
   /** The most issues one tree read takes; the rest are unknown. */
   maxIssues?: number;
-  /** Pull requests per GraphQL query. */
+  /**
+   * Pull requests per GraphQL query, one unless set: GitHub leaves out the pushes' check suites of
+   * a query that asks for several pull requests (null, past its resource limits).
+   */
   batch?: number;
   /** The most extra pages of a hundred earlier pushes read for one pull request. */
   maxCommitPages?: number;
@@ -268,7 +271,7 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
     cacheDir,
     origin,
     maxIssues = 400,
-    batch = 8,
+    batch = 1,
     maxCommitPages = 10,
     maxTimelinePages = 10,
     maxCheckRunPages = 5,
@@ -388,143 +391,144 @@ export async function readTree(root: string, options: ReadOptions): Promise<Tree
     const owner = id.split("/")[0] as string;
     byOwner.set(owner, [...(byOwner.get(owner) ?? []), id]);
   }
+  // The queries of the pull requests to read, up to four at once (the GitHub reader keeps this
+  // process to four GitHub commands at once).
+  const groups = [...byOwner].flatMap(([owner, list]) =>
+    Array.from({ length: Math.ceil(list.length / batch) }, (_, index) => ({
+      owner,
+      group: list.slice(index * batch, (index + 1) * batch),
+    }))
+  );
   let readPulls = 0;
-  for (const [owner, list] of byOwner) {
-    for (let start = 0; start < list.length; start += batch) {
-      const group = list.slice(start, start + batch);
-      const { query, aliases } = pullQuery(group);
-      let answer: GitHubAnswer;
-      try {
-        answer = await github(query, owner);
-      } catch (cause) {
-        answer = { errors: [{ message: cause instanceof Error ? cause.message : String(cause) }] };
+  await pool(groups, 4, async ({ owner, group }) => {
+    const { query, aliases } = pullQuery(group);
+    let answer: GitHubAnswer;
+    try {
+      answer = await github(query, owner);
+    } catch (cause) {
+      answer = { errors: [{ message: cause instanceof Error ? cause.message : String(cause) }] };
+    }
+    for (const [index, id] of group.entries()) {
+      const alias = aliases[index] as string;
+      const repository = answer.data?.[alias] as { pullRequest?: unknown } | null | undefined;
+      const error =
+        answer.errors?.find((item) => Array.isArray(item.path) && item.path[0] === alias)
+          ?.message ??
+        (answer.data ? null : (answer.errors?.[0]?.message ?? "GitHub gave no answer."));
+      let record = parsePull(id, repository?.pullRequest ?? null, error);
+      // A pull request whose pushes or events GitHub left out (null in place of their list, or
+      // of one of them, as when a query runs past its resource limits) is not read this time:
+      // it keeps GitHub's words, stays out of the cache, and the next read asks again.
+      const unlessLeftOut = (words: string | null | undefined) => {
+        const gap = partsLeftOut(record);
+        if (gap)
+          record = parsePull(
+            id,
+            null,
+            `GitHub left out some of its ${gap}${words ? ` (${words.replace(/\.$/, "")})` : ""}.`
+          );
+      };
+      unlessLeftOut(error);
+      // Earlier pushes, a hundred at a time, up to `maxCommitPages` more pages. A page GitHub
+      // did not return keeps the pull request out of the cache, so the next read asks again.
+      let answered = true;
+      for (let page = 0; page < maxCommitPages; page++) {
+        const info = record.node?.commits.pageInfo;
+        if (!info?.hasPreviousPage || !info.startCursor) break;
+        try {
+          const earlier = await github(commitsQuery(id, info.startCursor), owner);
+          const commits = (
+            earlier.data?.repository as { pullRequest?: { commits?: unknown } } | undefined
+          )?.pullRequest?.commits;
+          if (!commits) {
+            answered = false;
+            break;
+          }
+          record = withEarlierCommits(record, commits as Parameters<typeof withEarlierCommits>[1]);
+          unlessLeftOut(earlier.errors?.[0]?.message);
+        } catch {
+          answered = false;
+          break;
+        }
       }
-      for (const [index, id] of group.entries()) {
-        const alias = aliases[index] as string;
-        const repository = answer.data?.[alias] as { pullRequest?: unknown } | null | undefined;
-        const error =
-          answer.errors?.find((item) => Array.isArray(item.path) && item.path[0] === alias)
-            ?.message ??
-          (answer.data ? null : (answer.errors?.[0]?.message ?? "GitHub gave no answer."));
-        let record = parsePull(id, repository?.pullRequest ?? null, error);
-        // A pull request whose pushes or events GitHub left out (null in place of their list, or
-        // of one of them, as when a query runs past its resource limits) is not read this time:
-        // it keeps GitHub's words, stays out of the cache, and the next read asks again.
-        const unlessLeftOut = (words: string | null | undefined) => {
-          const gap = partsLeftOut(record);
-          if (gap)
-            record = parsePull(
-              id,
-              null,
-              `GitHub left out some of its ${gap}${words ? ` (${words.replace(/\.$/, "")})` : ""}.`
-            );
-        };
-        unlessLeftOut(error);
-        // Earlier pushes, a hundred at a time, up to `maxCommitPages` more pages. A page GitHub
-        // did not return keeps the pull request out of the cache, so the next read asks again.
-        let answered = true;
-        for (let page = 0; page < maxCommitPages; page++) {
-          const info = record.node?.commits.pageInfo;
-          if (!info?.hasPreviousPage || !info.startCursor) break;
-          try {
-            const earlier = await github(commitsQuery(id, info.startCursor), owner);
-            const commits = (
-              earlier.data?.repository as { pullRequest?: { commits?: unknown } } | undefined
-            )?.pullRequest?.commits;
-            if (!commits) {
-              answered = false;
-              break;
-            }
-            record = withEarlierCommits(
-              record,
-              commits as Parameters<typeof withEarlierCommits>[1]
-            );
-            unlessLeftOut(earlier.errors?.[0]?.message);
-          } catch {
+      // Later events, a hundred at a time, up to `maxTimelinePages` more pages.
+      for (let page = 0; answered && page < maxTimelinePages; page++) {
+        const info = record.node?.timelineItems.pageInfo;
+        if (!info?.hasNextPage || !info.endCursor) break;
+        try {
+          const later = await github(timelineQuery(id, info.endCursor), owner);
+          const items = (
+            later.data?.repository as { pullRequest?: { timelineItems?: unknown } } | undefined
+          )?.pullRequest?.timelineItems;
+          if (!items) {
             answered = false;
             break;
           }
+          record = withLaterTimeline(record, items as Parameters<typeof withLaterTimeline>[1]);
+          unlessLeftOut(later.errors?.[0]?.message);
+        } catch {
+          answered = false;
+          break;
         }
-        // Later events, a hundred at a time, up to `maxTimelinePages` more pages.
-        for (let page = 0; answered && page < maxTimelinePages; page++) {
-          const info = record.node?.timelineItems.pageInfo;
-          if (!info?.hasNextPage || !info.endCursor) break;
-          try {
-            const later = await github(timelineQuery(id, info.endCursor), owner);
-            const items = (
-              later.data?.repository as { pullRequest?: { timelineItems?: unknown } } | undefined
-            )?.pullRequest?.timelineItems;
-            if (!items) {
-              answered = false;
-              break;
-            }
-            record = withLaterTimeline(record, items as Parameters<typeof withLaterTimeline>[1]);
-            unlessLeftOut(later.errors?.[0]?.message);
-          } catch {
-            answered = false;
-            break;
-          }
-        }
-        // Each push whose check suites were not all read is asked again for its first hundred,
-        // twenty pushes a query, up to four queries at once: a push with more suites than the
-        // first query reads, and a push GitHub returned none for (null, as when a query runs past
-        // its resource limits). A push GitHub still returns none for keeps GitHub's words, its
-        // check runs are read instead, and the record stays out of the cache, so the next read
-        // asks again.
-        const pushList = record.node?.commits.nodes ?? [];
-        const cut = pushList.flatMap(({ commit }) =>
-          suitesCut(commit.checkSuites) ? [commit.oid] : []
-        );
-        const none = new Set(
-          pushList.flatMap(({ commit }) => (suitesOf(commit) === null ? [commit.oid] : []))
-        );
-        const chunks = Array.from({ length: Math.ceil(cut.length / suitesBatch) }, (_, index) =>
-          cut.slice(index * suitesBatch, (index + 1) * suitesBatch)
-        );
-        const suitesErrors: Record<string, string> = {};
-        await pool(chunks, 4, async (oids) => {
-          const { query: again, aliases: commitAliases } = suitesQuery(id, oids);
-          let reply: GitHubAnswer;
-          try {
-            reply = await github(again, owner);
-          } catch (cause) {
-            reply = {
-              errors: [{ message: cause instanceof Error ? cause.message : String(cause) }],
-            };
-          }
-          const commits = reply.data?.repository as
-            | Record<string, { checkSuites?: Suites } | null>
-            | null
-            | undefined;
-          for (const [index, oid] of oids.entries()) {
-            const alias = commitAliases[index] as string;
-            const suites = commits?.[alias]?.checkSuites ?? null;
-            if (suites && suitesOf({ checkSuites: suites }))
-              record = withSuites(record, oid, suites);
-            else if (none.has(oid))
-              suitesErrors[oid] =
-                reply.errors?.find((item) => Array.isArray(item.path) && item.path[1] === alias)
-                  ?.message ??
-                reply.errors?.[0]?.message ??
-                "GitHub gave no reason.";
-          }
-        });
-        if (Object.keys(suitesErrors).length > 0) record = { ...record, suitesErrors };
-        const runs = cachedRuns.get(id);
-        if (record.node && runs) {
-          const oids = new Set(record.node.commits.nodes.map(({ commit }) => commit.oid));
-          record = {
-            ...record,
-            checkRuns: Object.fromEntries(Object.entries(runs).filter(([oid]) => oids.has(oid))),
+      }
+      // Each push whose check suites were not all read is asked again for its first hundred,
+      // twenty pushes a query, up to four queries at once: a push with more suites than the
+      // first query reads, and a push GitHub returned none for (null, as when a query runs past
+      // its resource limits). A push GitHub still returns none for keeps GitHub's words, its
+      // check runs are read instead, and the record stays out of the cache, so the next read
+      // asks again.
+      const pushList = record.node?.commits.nodes ?? [];
+      const cut = pushList.flatMap(({ commit }) =>
+        suitesCut(commit.checkSuites) ? [commit.oid] : []
+      );
+      const none = new Set(
+        pushList.flatMap(({ commit }) => (suitesOf(commit) === null ? [commit.oid] : []))
+      );
+      const chunks = Array.from({ length: Math.ceil(cut.length / suitesBatch) }, (_, index) =>
+        cut.slice(index * suitesBatch, (index + 1) * suitesBatch)
+      );
+      const suitesErrors: Record<string, string> = {};
+      await pool(chunks, 4, async (oids) => {
+        const { query: again, aliases: commitAliases } = suitesQuery(id, oids);
+        let reply: GitHubAnswer;
+        try {
+          reply = await github(again, owner);
+        } catch (cause) {
+          reply = {
+            errors: [{ message: cause instanceof Error ? cause.message : String(cause) }],
           };
         }
-        pulls.set(id, record);
-        if (record.node && answered && Object.keys(suitesErrors).length === 0) toCache.add(id);
+        const commits = reply.data?.repository as
+          | Record<string, { checkSuites?: Suites } | null>
+          | null
+          | undefined;
+        for (const [index, oid] of oids.entries()) {
+          const alias = commitAliases[index] as string;
+          const suites = commits?.[alias]?.checkSuites ?? null;
+          if (suites && suitesOf({ checkSuites: suites })) record = withSuites(record, oid, suites);
+          else if (none.has(oid))
+            suitesErrors[oid] =
+              reply.errors?.find((item) => Array.isArray(item.path) && item.path[1] === alias)
+                ?.message ??
+              reply.errors?.[0]?.message ??
+              "GitHub gave no reason.";
+        }
+      });
+      if (Object.keys(suitesErrors).length > 0) record = { ...record, suitesErrors };
+      const runs = cachedRuns.get(id);
+      if (record.node && runs) {
+        const oids = new Set(record.node.commits.nodes.map(({ commit }) => commit.oid));
+        record = {
+          ...record,
+          checkRuns: Object.fromEntries(Object.entries(runs).filter(([oid]) => oids.has(oid))),
+        };
       }
-      readPulls += group.length;
-      onProgress?.(`Read ${readPulls} of ${toRead.length} pull requests of ${root}`);
+      pulls.set(id, record);
+      if (record.node && answered && Object.keys(suitesErrors).length === 0) toCache.add(id);
     }
-  }
+    readPulls += group.length;
+    onProgress?.(`Read ${readPulls} of ${toRead.length} pull requests of ${root}`);
+  });
 
   // Check runs, over REST, of each push whose Actions suites span over an hour (a suite runs until
   // its last update, which can come days after its jobs) or whose suites were not all read, at

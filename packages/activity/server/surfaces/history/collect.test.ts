@@ -662,6 +662,34 @@ describe("readTree: pull requests", () => {
     for (const pull of read.pulls.values()) expect(pull.node?.state).toBe("OPEN");
   });
 
+  test("asks one pull request a query unless told otherwise, up to four queries at once", async () => {
+    const ids = Array.from({ length: 6 }, (_, index) => `example-org/example-repo#${index + 1}`);
+    const records = world({ "EX-1": { pulls: ids } });
+    const github = fakeGitHub(Object.fromEntries(ids.map((id) => [id, pullOnGitHub("OPEN")])));
+    let running = 0;
+    let most = 0;
+    const read = await readTree("EX-1", {
+      dispatch: fakeDispatch(records).get,
+      github: async (query, owner) => {
+        running += 1;
+        most = Math.max(most, running);
+        try {
+          // One turn of the microtask queue: the queries asked together are all running here.
+          await Promise.resolve();
+          return await github.graphql(query, owner);
+        } finally {
+          running -= 1;
+        }
+      },
+      rest: noRest,
+      cacheDir: cacheDir(),
+    });
+    expect(github.batches.map((call) => call.ids.length)).toEqual([1, 1, 1, 1, 1, 1]);
+    expect(github.batches.flatMap((call) => call.ids).sort()).toEqual([...ids].sort());
+    expect(most).toBe(4);
+    for (const id of ids) expect(read.pulls.get(id)?.node?.state).toBe("OPEN");
+  });
+
   test("a pull request GitHub did not return is null with GitHub's words, never left out", async () => {
     const fine = "example-org/example-repo#12";
     const missing = "example-org/example-repo#13";
@@ -863,12 +891,13 @@ describe("readTree: pull requests", () => {
       cacheDir: cacheDir(),
       maxTimelinePages: 2,
     });
-    expect(github.later).toEqual([
-      { id: long, after: "events-0" },
-      { id: long, after: "events-1" },
-      { id: short, after: "events-0" },
-      { id: short, after: "events-1" },
-    ]);
+    // The two pull requests are read at once: each one's pages are asked in order.
+    for (const id of [long, short])
+      expect(github.later.filter((call) => call.id === id).map((call) => call.after)).toEqual([
+        "events-0",
+        "events-1",
+      ]);
+    expect(github.later).toHaveLength(4);
     const reviewers = (id: string) =>
       read.pulls.get(id)?.node?.timelineItems.nodes.map((item) => item.author?.login);
     expect(reviewers(long)).toEqual(["reviewer-0", "reviewer-1", "reviewer-2"]);
