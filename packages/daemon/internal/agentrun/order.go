@@ -101,13 +101,13 @@ func (r *runner) leave() {
 	t.ending = t.result
 }
 
-// settle gives a turn to the stop before it. A stop ends all that was there: the turn that ran, each turn of the
+// settleTurn gives a turn to the stop before it. A stop ends all that was there: the turn that ran, each turn of the
 // program that waited behind it and had not completed, and each message that the program had got. The adapter answers a stop at once. Claude
 // Code can begin such a message all the same, or say only later how such a turn ended. In whatever order that comes,
 // it ends as stopped, and gives no new try, no debt and no turn. Only what came after the stop starts work.
 //
 // While the turn of a later message is open, the daemon needs no other one.
-func (r *runner) settle(t *turn) {
+func (r *runner) settleTurn(t *turn) {
 	t.settled = true
 	switch open := r.turn; {
 	case open == t:
@@ -122,7 +122,7 @@ func (r *runner) settle(t *turn) {
 func (r *runner) took(id string) {
 	t := r.prompted()
 	if in := r.gave[id]; r.work != nil && in != nil && in != t && in.stopped {
-		r.settle(r.work)
+		r.settleTurn(r.work)
 		return
 	}
 	switch {
@@ -211,7 +211,7 @@ func (r *runner) ending(t *turn, response acp.PromptResponse, failure error) *jo
 	case t.kind == journal.KindProgram && r.halted:
 		// Claude Code began this turn, for the end of a job, just before the stop reached it. The launcher heard of the
 		// turn after the stop, and only this end says that it was stopped too.
-		r.settle(t)
+		r.settleTurn(t)
 	default:
 		ending.Reason = launcherwire.EndReasonInterrupted
 	}
@@ -343,7 +343,7 @@ func (r *runner) saveStart(t *turn) error {
 	t.id, t.conversation, t.started = begun.ID, begun.Conversation, begun.Started
 	r.turn = t
 	if t.settled {
-		r.settle(t)
+		r.settleTurn(t)
 	}
 	r.steps++
 	r.hub.TurnStarted(t.id, t.messageID())
