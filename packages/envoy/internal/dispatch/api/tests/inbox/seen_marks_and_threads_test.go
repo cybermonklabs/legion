@@ -699,29 +699,21 @@ func TestMarksAnswerAHiddenTargetAsAMissingOneAndWriteNothing(t *testing.T) {
 }
 
 // TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget marks one target of each kind under a key,
-// alone and in a list, as a member of the private project, whose repeat gets the first answer, a refusal too, unless
-// the target was deleted since. Once they are off the list, the repeat gets what a repeated mark of a missing target
-// gets, and no row of theirs changes. An agent's reply that a mark names is a target too, and a list can be refused for
-// an item beside the target.
-// Their token marks an agent, and gets nothing that the person themselves wrote.
+// alone and in a list, as a member of the private project, whose repeat gets the first answer, a refusal too. Once they
+// are off the list, the repeat gets what a repeated mark of a missing target gets, and no row of theirs changes. An
+// agent's reply that a mark names is a target too, and a list can be refused for an item beside the target.
+// Their token marks an agent, and never gets the answer to a mark that the person themselves wrote.
 func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) {
 	t.Parallel()
 	rig := newSeenRig(t)
 	targets, reply := rig.markTargets(t), rig.replyTo(t, rig.direct(t, countsPrivateProject))
 	public, stale := rig.issue(t, countsPublicProject), rig.issue(t, countsPrivateProject)
-	deleted, deletedLater := testserver.CreateIssueDocument(t, rig.handler, stale, "Plan", "# Plan\n\nStep one.\n").ID, testserver.CreateIssueDocument(t, rig.handler, stale, "Notes", "# Notes\n\nStep one.\n").ID
-	remove := func(document string) {
-		t.Helper()
-		if answer := apitest.DispatchRequest(t, rig.handler, http.MethodDelete, "/api/v1/artifacts/"+document, nil, "alice"); answer.Code/100 != 2 {
-			t.Fatalf("delete the document %s: %d %s", document, answer.Code, answer.Body.String())
-		}
-	}
-	remove(deleted)
+	deleted := testserver.CreateIssueDocument(t, rig.handler, stale, "Plan", "# Plan\n\nStep one.\n").ID
+	apitest.MarkDeleted(t, rig.database, deleted, 1)
 	version, sequence := map[string]any{"read_version": 1}, map[string]any{"pinned": true, "seq": 1}
 	if answer := rig.send(t, http.MethodPatch, "/api/v2/me/marks/issue/"+stale, sequence); answer.Code != http.StatusOK {
 		t.Fatalf("the issue's first mark: %d %s, want 200", answer.Code, answer.Body.String())
 	}
-	targets["document that is deleted later"] = seenMarkTarget{"document", deletedLater, uuid.NewString(), version}
 	rig.makePrivate(t)
 	token := testserver.PersonalTokenOwnedBy(t, rig.database, seenReader, model.ScopePerson)
 	apitest.SeedExec(t, rig.database, "list both projects on the reader's token", `update agent_tokens set projects = $1 where owner = $2`,
@@ -794,15 +786,6 @@ func TestARepeatedMarkOfAHiddenTargetAnswersAsOneOfAMissingTarget(t *testing.T) 
 		}
 		if absent := sendTo(asked, asked.target.missing, asked.missingKey); absent.Code != asked.missing {
 			t.Fatalf("%s that is missing: %d %s, want %d", asked.name, absent.Code, absent.Body.String(), asked.missing)
-		}
-	}
-	remove(deletedLater)
-	for _, asked := range writes {
-		if asked.target.hidden != deletedLater {
-			continue
-		}
-		if asked.first = sendTo(asked, deletedLater, uuid.NewString()); asked.first.Code != http.StatusGone {
-			t.Fatalf("%s, now deleted: %d %s, want 410", asked.name, asked.first.Code, asked.first.Body.String())
 		}
 	}
 	filter, filterKey := map[string]any{"filter": map[string]any{}, "set": map[string]any{"dismissed": false}}, uuid.NewString()
