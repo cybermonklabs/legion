@@ -7,7 +7,8 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
@@ -43,7 +44,7 @@ var bootRepairJobs = [...]bootRepairJob{
 	{name: "parent-status-repair-once-ready", skip: func(deps *bootRepairDeps) bool {
 		return !deps.repairParentStatuses || !deps.ParentStatusRule.On()
 	}, run: func(ctx context.Context, deps *bootRepairDeps) bool {
-		err := api.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), deps.Deps)
+		err := usecases.RunParentStatusRepairAtBoot(poolguard.WithTransactionTracking(ctx), deps.Deps)
 		if err != nil && ctx.Err() != context.Canceled {
 			slog.Error("dispatch: run the parent status repair once the readiness gate opened", "error", err)
 		}
@@ -58,8 +59,8 @@ var bootRepairJobs = [...]bootRepairJob{
 		return logBootRepair(ctx, "dispatch: fill reviews' content hashes", "dispatch: filled reviews' content hashes",
 			err, "filled", result.Filled, "unhashable", result.Unhashable)
 	}},
-	{name: api.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
-		api.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)
+	{name: usecases.IssueAskRepairLease, periodic: true, run: func(ctx context.Context, deps *bootRepairDeps) bool {
+		usecases.RunIssueAskRepair(ctx, deps.Deps, deps.issueLeases, deps.retry, deps.leaseInterval)
 		return true
 	}},
 }

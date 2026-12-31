@@ -2,7 +2,6 @@ package legion
 
 import (
 	"fmt"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -12,21 +11,23 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/hubtest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault) to read the line as cmd/dispatch's own handler writes it.
 func TestTheWholeReadLineNamesTheSequenceUnderDispatchsOwnHandler(t *testing.T) {
 	logs := &logtest.Buffer{}
-	logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+	logtest.SetDefault(t, logging.NewCloudHandler(logs))
 	daemon := newFakeDaemon(t, daemonState("INFRA", 15, planning("INFRA")))
 	database, setting := configured(t, daemon.URL)
 	if err := ReadWhole(t.Context(), database.Pool, setting, ReadReasonStart); err != nil {
 		t.Fatalf("read INFRA's daemon whole: %v", err)
 	}
-	line := logs.Lines(wholeReadLine)
-	if !strings.Contains(line, "stateSeq=15 ") {
-		t.Errorf("the whole read's line under Dispatch's text handler is %q, want it to name stateSeq=15", strings.TrimSpace(line))
+	if line := logs.Lines(wholeReadLine); !strings.Contains(line, `"stateSeq":15,`) {
+		t.Errorf("the whole read's line under Dispatch's handler is %q, want it to name stateSeq 15", strings.TrimSpace(line))
 	}
 }
 
@@ -468,4 +469,19 @@ func TestAGapFoundRightAfterAGoodStartingReadIsReadWhenItsMinuteEnds(t *testing.
 	rig.waitFor(5*time.Second, func() bool { return currentValues(t, rig.database, "INFRA")["INFRA-1/phase"] == `"testing"` }, func() string {
 		return fmt.Sprintf("INFRA-1's phase is %s after the gap read, want 12's testing", currentValues(t, rig.database, "INFRA")["INFRA-1/phase"])
 	})
+}
+
+func TestAWrittenSettingReachesTheIntakeOnItsNotification(t *testing.T) {
+	t.Parallel()
+	rig := newIntakeRig(t)
+	seedProject(t, rig.database, "INFRA")
+	wake := hubtest.Wakes(t, rig.database, SettingsChannel)[0]
+	testwait.Receive(t, "the wake that follows the hub's LISTEN", wake)
+	rig.startWith(func(in *Intake) { in.settingsWake = wake })
+
+	daemon := newFakeDaemon(t, daemonState("INFRA", 10, planning("INFRA")))
+	if _, err := PutSettings(t.Context(), rig.database.Pool, "INFRA", daemon.URL, model.Actor{Kind: "user", ID: "alice@example.com"}); err != nil {
+		t.Fatalf("write INFRA's setting: %v", err)
+	}
+	daemon.awaitServed(t, "the intake to read the daemon that the setting names", 1)
 }

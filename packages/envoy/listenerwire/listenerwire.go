@@ -18,7 +18,8 @@
 // and so need this package public. LegionHandoff and DeliveryReady are not HTTP bodies: the
 // listener publishes LegionHandoff on the bus for a prospective daemon hand-off reader, and
 // DeliveryReady is a wake report on the wake subject of the session's project (ProjectWakeSubject);
-// no daemon acts on either yet.
+// no daemon acts on either yet. The bodies of the listener's endpoints for Dispatch
+// (dispatch_endpoints.go) are not HTTP bodies either: they are NATS requests and their answers.
 //
 // It imports the standard library, httpoutage and listenerwire/native, and those two import the
 // standard library alone, so a client links nothing of the server by calling it here. No test
@@ -225,6 +226,10 @@ const (
 	// CodeRolePassBusy: the listener serves as many role sends that the role service handed over as
 	// it takes at once, so it sent nothing of this one.
 	CodeRolePassBusy = "role_pass_busy"
+	// CodeRolePassUnavailable: the listener takes no role send that the role service hands over now,
+	// because the NATS connection that it took this one on has ended or because the NATS server asks
+	// its clients for no credential, so it sent nothing of this one.
+	CodeRolePassUnavailable = "role_pass_unavailable"
 	// CodeRelaySocketsFull: the replica holds the most relay sockets it serves; the client opens its
 	// socket on another replica.
 	CodeRelaySocketsFull = "relay_sockets_full"
@@ -276,6 +281,7 @@ var codes = map[string]struct{}{
 	CodeLegionRegistryUnavailable: {},
 	CodeListenerStopping:          {},
 	CodeRolePassBusy:              {},
+	CodeRolePassUnavailable:       {},
 	CodeRelaySocketsFull:          {},
 	CodeBodyBudgetFull:            {},
 }
@@ -724,6 +730,7 @@ type Health struct {
 	ConsumerNames        string   `json:"consumer_names,omitempty"`
 	ConsumerNamesUnknown string   `json:"consumer_names_unknown,omitempty"`
 	Cutover              *string  `json:"cutover,omitempty"`
+	DispatchEndpoints    *bool    `json:"dispatch_endpoints,omitempty"`
 	Error                string   `json:"error,omitempty"`
 	Google               *bool    `json:"google"`
 	Key                  string   `json:"key,omitempty"`
