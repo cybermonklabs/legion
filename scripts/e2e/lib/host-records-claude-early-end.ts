@@ -5641,6 +5641,10 @@ async function terminalsThatExchangeSessions(scenarios: Scenarios, dir: string):
   };
   let shareAfter: Awaited<ReturnType<typeof shareOf>>;
   try {
+    // The plugins look for their servers again here, and one of them can stand without a server for some seconds.
+    await Bun.sleep(Math.max(0, exchange.namedAt + 17_000 - Date.now()));
+    await relay.publish(theirs.session, mail("an-agent-to-the-first-terminal-while-it-settles", "first", theirs.session));
+    await relay.publish(first.id, mail("an-agent-to-the-second-terminal-while-it-settles", "second", first.id));
     await orRefuse("The long hook does not end", () => hookEnds().length > 0);
     await Bun.sleep(15_000);
     await relay.publish(theirs.session, mail("an-agent-to-the-first-terminal", "first", theirs.session));
