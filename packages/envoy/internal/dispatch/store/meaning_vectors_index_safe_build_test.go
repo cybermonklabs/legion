@@ -8,6 +8,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+// TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish: while LABL's document graph builds, a
+// concurrent build of another table finishes, because the document and comment graphs have no
+// predicate and no expression, and PostgreSQL's last wait of a concurrent build passes over such a
+// build. The control is the same graph on an expression, for which the other build waits.
 func TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish(t *testing.T) {
 	t.Parallel()
 	db := openLabelTestStore(t)
@@ -21,19 +25,21 @@ func TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish(t *testing.T) {
 	if err := db.EnsureMeaningVectorPartitions(ctx); err != nil {
 		t.Fatal(err)
 	}
-	exec(`insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
-		select 'LABL', 'issue', 'LABL-' || g, 'LABL-' || g, 'user', 'test',
-		       (select array_agg((random() - 0.5)::real) from generate_series(1, 1536) where g > 0)::public.halfvec(1536)
-		  from generate_series(1, 4000) g`)
+	exec(`with base as materialized (
+			select g, (select array_agg((random() - 0.5)::real) from generate_series(1, 1536) where g > 0)::public.halfvec(1536) as embedding
+			  from generate_series(1, 200) g)
+		insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
+		select 'LABL', 'document_block', 'doc-' || a.g || '#b' || b.g, 'doc-' || a.g, 'user', 'test', a.embedding - b.embedding
+		  from base a join base b on b.g <> a.g and b.g <= 60`)
 	exec(`update meaning_vectors_fill set done = true, paused = false, requires_backup = false`)
 	exec(`create table index_neighbour (k int); insert into index_neighbour select generate_series(1, 100)`)
 
-	graphBuild := func() int {
+	graphBuild := func(index string) int {
 		t.Helper()
 		var pid int
-		testwait.Eventually(t, "a graph build on LABL's partition to reach its build phase", func() bool {
+		testwait.Eventually(t, "the build of "+index+" to reach its build phase", func() bool {
 			err := db.Pool.QueryRow(ctx, `select pid from pg_stat_progress_create_index
-				where relid = 'public.meaning_vectors_p_labl'::regclass and phase like 'building index%'`).Scan(&pid)
+				where index_relid = to_regclass('public.' || $1) and phase like 'building index%'`, index).Scan(&pid)
 			return err == nil
 		})
 		return pid
@@ -41,7 +47,7 @@ func TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish(t *testing.T) {
 	stillBuilding := func(pid int) bool {
 		t.Helper()
 		var running bool
-		if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_progress_create_index where pid = $1)`, pid).Scan(&running); err != nil {
+		if err := db.Pool.QueryRow(ctx, `select exists (select 1 from pg_stat_progress_create_index where pid = $1 and phase like 'building index%')`, pid).Scan(&running); err != nil {
 			t.Fatal(err)
 		}
 		return running
@@ -74,10 +80,10 @@ func TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish(t *testing.T) {
 
 	built := make(chan error, 1)
 	go func() {
-		_, err := db.BuildMeaningVectorIndexes(context.Background())
+		_, err := db.BuildMeaningVectorIndexes(context.Background(), GraphBuildBudget{})
 		built <- err
 	}()
-	buildPID := graphBuild()
+	buildPID := graphBuild(MeaningGraphName("meaning_vectors_p_labl", "document"))
 	began := time.Now()
 	_, done := neighbour("index_neighbour_beside_graph")
 	if err := testwait.Receive(t, "the neighbour build beside the graph build", done); err != nil {
@@ -85,7 +91,7 @@ func TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish(t *testing.T) {
 	}
 	t.Logf("the neighbour build beside the graph build finished in %s", time.Since(began))
 	if !stillBuilding(buildPID) {
-		t.Fatalf("the graph build ended before the neighbour build did, so the neighbour proves nothing: give the partition more rows")
+		t.Fatalf("the graph build left its build phase before the neighbour build ended: the neighbour waited for it, or the partition needs more rows")
 	}
 	cancel(buildPID)
 	if err := testwait.Receive(t, "the cancelled graph build", built); err == nil {
@@ -99,7 +105,7 @@ func TestMeaningVectorIndexBuildLetsOtherConcurrentBuildsFinish(t *testing.T) {
 			with (m = 48, ef_construction = 400)`)
 		controlDone <- err
 	}()
-	controlPID := graphBuild()
+	controlPID := graphBuild("meaning_vectors_p_labl_expression")
 	began = time.Now()
 	neighbourPID, done := neighbour("index_neighbour_beside_expression")
 	testwait.Eventually(t, "the neighbour build to wait for the expression build", func() bool {

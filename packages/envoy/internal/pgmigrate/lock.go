@@ -30,8 +30,8 @@ const FirstLockTimeout = 2 * time.Second
 // it is the zero Locking's IndexBuildTimeout. A concurrent build waits, as a ShareLock on a
 // virtualxid, for every transaction in its database whose snapshot is older than its own, and a
 // DROP INDEX CONCURRENTLY waits the same way for every transaction holding any lock on its table.
-// Serving pods run search statements of up to 15 s all the time (searchStatementBound in
-// internal/dispatch/api/search.go), and production records statements of up to 165.2 s
+// Serving pods run search statements of up to 15 s all the time (SearchStatementBound in
+// internal/dispatch/api/core/search.go), and production records statements of up to 165.2 s
 // (max_exec_time in pg_stat_statements), so the bound is five minutes, above both. It does not
 // bound a transaction: one that runs several statements, or one of the serving process's loops
 // whose transactions no statement_timeout bounds, can outlast it, and the build then gives up. It
@@ -91,9 +91,10 @@ const IndexBuildMaintenanceWorkMem = "1GB"
 const ClearTimeoutsSQL = `set_config('statement_timeout', '0', false), case when current_setting('transaction_timeout', true) is null then null else set_config('transaction_timeout', '0', false) end`
 
 const indexBuildSettings = `select set_config('maintenance_work_mem',
-         case when pg_size_bytes(current_setting('maintenance_work_mem')) >= pg_size_bytes($1)
+         case when $2::text <> '' then $2::text
+              when pg_size_bytes(current_setting('maintenance_work_mem')) >= pg_size_bytes($1)
               then current_setting('maintenance_work_mem') else $1 end, false),
-       set_config('max_parallel_maintenance_workers', '0', false),
+       set_config('max_parallel_maintenance_workers', $3::int::text, false),
        ` + ClearTimeoutsSQL + `,
        set_config('client_min_messages', 'error', false)`
 
@@ -102,8 +103,9 @@ var indexBuildSettingNames = []string{"maintenance_work_mem", "max_parallel_main
 const diagnosisCleanupTimeout = 1 * time.Second
 
 const (
-	lockNotAvailable = "55P03"
-	deadlockDetected = "40P01"
+	lockNotAvailable     = "55P03"
+	deadlockDetected     = "40P01"
+	serializationFailure = "40001"
 )
 
 const queryCanceled = "57014"
@@ -369,6 +371,14 @@ func (l Locking) RetryTableLockTimeouts(ctx context.Context, what, table string,
 	return l.retryLockTimeouts(ctx, what, "table", table, lockTimedOut, attempt)
 }
 
+// RetryTableConflicts retries a rolled-back batch after lock conflicts or serialization failure.
+// Each attempt must begin and end its own transaction.
+func (l Locking) RetryTableConflicts(ctx context.Context, what, table string, attempt func(context.Context) error) error {
+	return l.retryLockTimeouts(ctx, what, "table", table, func(err error) bool {
+		return lockTimedOut(err) || lostSerialization(err)
+	}, attempt)
+}
+
 func lockTimedOut(err error) bool {
 	var lockTimeout *LockTimeoutError
 	return errors.As(err, &lockTimeout) || isLockNotAvailable(err) || lostDeadlock(err)
@@ -382,6 +392,11 @@ func isLockNotAvailable(err error) bool {
 func lostDeadlock(err error) bool {
 	var pgErr *pgconn.PgError
 	return errors.As(err, &pgErr) && pgErr.Code == deadlockDetected
+}
+
+func lostSerialization(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == serializationFailure
 }
 
 func refusedAtOnce(err error) bool {
@@ -408,7 +423,7 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 			return err
 		}
 		spent := run.spend(c.Now().Sub(began))
-		bound, waited := l.timeoutSetting(), !refusedAtOnce(err)
+		bound, waited := l.timeoutSetting(), !refusedAtOnce(err) && !lostSerialization(err)
 		var lockTimeout *LockTimeoutError
 		var deadlock *GiveWayDeadlockError
 		switch {
@@ -428,6 +443,8 @@ func (l Locking) retryLockTimeouts(ctx context.Context, what, key, name string, 
 			lost = what + " lost a deadlock"
 		case refusedAtOnce(err):
 			lost = what + " was refused a lock"
+		case lostSerialization(err):
+			lost = what + " could not serialize"
 		}
 		giveUp := func(why string) error {
 			slog.Warn("pgmigrate: "+lost+" on its last attempt; "+why+", so the runner fails", key, name, "attempt", n, "spent", spent.Round(time.Millisecond), "budget", budget, "lock_timeout", bound, "reason", err.Error())
@@ -580,13 +597,14 @@ func Exec(ctx context.Context, tx pgx.Tx, migration Migration, signIn func(conte
 // Postgres cancels a statement whose lock wait outlasts lock_timeout saying only "canceling
 // statement due to lock timeout", so Exec reports that cancellation as a *LockTimeoutError naming
 // the migration, the bound that ran out (the first lock's timeout for the first lock, or l's
-// Timeout for the migration's statements), the lock it wanted and the sessions holding it, as the
-// watch last saw them. Where l is a run's (ForRun), the watch also cancels, from the attempt's cut
-// on (budgetCut: once the attempt would take the run past its retry budget) and while it can
-// read, a wait for ACCESS EXCLUSIVE or of a backend that holds it on a relation that readers can
-// see, and Exec reports that as a *LockTimeoutError whose RunDeadline is true. The holders' diagnoses
+// Timeout for the migration's statements, given as holding unless the migration sets its own), the
+// lock it wanted and the sessions holding it, as the watch last saw them. Where l is a run's (ForRun),
+// the watch also cancels, from the attempt's cut on (budgetCut: once the attempt would take the run
+// past its retry budget) and while it can read, a wait for ACCESS EXCLUSIVE or of a backend that
+// holds it on a relation that readers can see, and Exec reports that as a *LockTimeoutError whose
+// RunDeadline is true. The holders' diagnoses
 // are not read yet: the error holds them pending, and DiagnoseLockTimeout reads them once tx has
-// rolled back (watchExec says why). Any other error comes back prefixed with the migration's file
+// rolled back. Any other error comes back prefixed with the migration's file
 // name, the refusal of a Timeout that Postgres cannot take among them: the first Pin returns it
 // before it sets anything, and a Migration.StatementTimeout that Postgres cannot take
 // (statementTimeoutRefusal) is refused before the first Pin as well, so Exec runs no statement of

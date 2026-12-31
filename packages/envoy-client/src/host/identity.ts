@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { DELIVERY_DUPLICATE_WINDOW_MS, dedupeKeyNamesItsEvent } from "@legion/contracts";
+import { lazySchema } from "@legion/contracts/lazy-schema";
 import { z } from "zod";
 import type {
   CommandPayload,
@@ -12,34 +13,42 @@ import type {
   UnconfirmedOutcome,
 } from "./records";
 
-export const PersonIdentitySchema = z
-  .object({
-    resource: z.enum(["message", "comment"]),
-    id: z.string().min(1),
-    target: z.string().min(1),
-    mode: z.enum(["aside", "btw", "steer"]),
-    attempt: z.number().int().positive(),
-    edited_at: z.iso.datetime({ offset: true }).optional(),
-    direct: z.literal(true).optional(),
-  })
-  .passthrough();
-export type PersonIdentity = z.infer<typeof PersonIdentitySchema>;
-export const HandledIdentitySchema = z
-  .object({
-    sessionId: z.string().min(1),
-    source: z.string().min(1),
-    sessionMail: z.boolean().optional(),
-    eventId: z.string().min(1).optional(),
-    sourceEventId: z.string().min(1).optional(),
-    dedupeKey: z.string().min(1).optional(),
-    publicationDigest: z.string().min(1).optional(),
-    sender: z.string().optional(),
-    wordsDigest: z.string().min(1).optional(),
-    silent: z.literal(true).optional(),
-    person: PersonIdentitySchema.optional(),
-  })
-  .passthrough();
-export type HandledIdentity = z.infer<typeof HandledIdentitySchema>;
+type NamedFields<Value> = Value extends object
+  ? { [Key in keyof Value as string extends Key ? never : Key]: NamedFields<Value[Key]> }
+  : Value;
+
+export const PersonIdentitySchema = /* @__PURE__ */ lazySchema("PersonIdentitySchema", () =>
+  z
+    .object({
+      resource: z.enum(["message", "comment"]),
+      id: z.string().min(1),
+      target: z.string().min(1),
+      mode: z.enum(["aside", "btw", "steer"]),
+      attempt: z.number().int().positive(),
+      edited_at: z.iso.datetime({ offset: true }).optional(),
+      direct: z.literal(true).optional(),
+    })
+    .passthrough()
+);
+export type PersonIdentity = NamedFields<z.infer<typeof PersonIdentitySchema>>;
+export const HandledIdentitySchema = /* @__PURE__ */ lazySchema("HandledIdentitySchema", () =>
+  z
+    .object({
+      sessionId: z.string().min(1),
+      source: z.string().min(1),
+      sessionMail: z.boolean().optional(),
+      eventId: z.string().min(1).optional(),
+      sourceEventId: z.string().min(1).optional(),
+      dedupeKey: z.string().min(1).optional(),
+      publicationDigest: z.string().min(1).optional(),
+      sender: z.string().optional(),
+      wordsDigest: z.string().min(1).optional(),
+      silent: z.literal(true).optional(),
+      person: PersonIdentitySchema.optional(),
+    })
+    .passthrough()
+);
+export type HandledIdentity = NamedFields<z.infer<typeof HandledIdentitySchema>>;
 
 export function digestOfWords(words: string): string {
   return createHash("sha256").update(words).digest("hex");
@@ -222,9 +231,12 @@ export function heldOf(completion: ProjectedCompletion): Held {
   const { identity, outcome } = completion;
   const seenAt = completionEffectTime(completion);
   const held = heldAs(identity, seenAt);
-  return seenAt === undefined && outcome.kind === "passed-over"
-    ? { ...held, mode: identity.person?.mode }
-    : held;
+  if (seenAt !== undefined || outcome.kind !== "passed-over") return held;
+  return {
+    ...held,
+    mode: identity.person?.mode,
+    silent: outcome.heldElsewhere ?? held.silent,
+  };
 }
 
 export type RecordedOutcome = ConfirmedOutcome | UnconfirmedOutcome | ImportedOutcome;

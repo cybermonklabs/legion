@@ -27,7 +27,10 @@ func agreementOrigins(previous string) []string {
 	for _, repository := range []string{"acme.pub", "acme.secret", "_._", "_.secret", "acme._"} {
 		rests = append(rests, repository, repository+".pr.7.opened", previous+"."+repository+".7", contracts.GithubTopicPrefix+repository+".push")
 	}
-	var origins []string
+	origins := []string{contracts.PrivatePrefix + "OPEN"}
+	for _, project := range []string{"PRIV", "ACME", "OPEN"} {
+		origins = append(origins, contracts.PrivateSubject(project, contracts.DispatchRecordTopicPrefix+project+"."+project+"-1.plan.recorded"))
+	}
 	for _, family := range contracts.SubjectProjectFamilies() {
 		prefix, open := strings.CutSuffix(family, ">")
 		if !open {
@@ -44,7 +47,8 @@ func agreementOrigins(previous string) []string {
 func subjectReading(subject string) string {
 	form, isForm := contracts.PerSessionFormOf(subject)
 	project, repository, named := contracts.SubjectProject(subject)
-	return fmt.Sprintf("%t %+v %q %q %t %q %q", isForm, form, project, repository, named, contracts.SubjectProjects(subject), sessionNamedBy(subject))
+	private := strings.HasPrefix(subject, contracts.PrivatePrefix)
+	return fmt.Sprintf("%t %t %+v %q %q %t %q %q", private, isForm, form, project, repository, named, contracts.SubjectProjects(subject), sessionNamedBy(subject))
 }
 
 type firsts map[string]bool
@@ -96,9 +100,10 @@ func agreementItems(t *testing.T, reader, previous string, bodies []agreementBod
 // The size rule of the bus decides that a copy may lose its origin, and the private-project rule and the
 // edge rule judge the copy without it, each by code of its own: a copy that one of them withholds for its
 // origin must be one whose origin the size rule keeps. The three rules read an origin through
-// subjectReading, and the edge rule reads the repository of a merge-state origin from the copy's payload.
-// So the test judges each origin with the first copy of every topic, role mark and payload, and each copy
-// with the first origin of every reading, and leaves out the other pairs.
+// subjectReading, save a private one, which the size rule always keeps, and the edge rule reads the
+// repository of a merge-state origin from the copy's payload. So the test judges each origin with the
+// first copy of every topic, role mark and payload, and each copy with the first origin of every
+// reading, and leaves out the other pairs.
 func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 	t.Parallel()
 	const reader, previous = "ses_agreement_reader", "ses_agreement_previous"
@@ -115,8 +120,11 @@ func TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor(t *testing.T) {
 		withholds func(copyScope) bool
 	}{
 		{"the private-project rule", []agreementBody{text}, func(scope copyScope) bool {
+			if verdict, record := privateRecordVerdict(scope, projects); record {
+				return verdict.action != framePass
+			}
 			private := func() ([]string, bool) { return []string{"PRIV"}, true }
-			return privateFrameVerdict(sessionScope{projects: projects, known: true}, private, scope).action != framePass
+			return privateFrameVerdict(mailAccess{receives: projects, known: true}, private, func() bool { return true }, scope).action != framePass
 		}},
 		{"the edge rule", []agreementBody{text, {"github", `{"kind":"merge_state","repo":"acme/pub"}`}, {"github", `{"kind":"merge_state","repo":"acme/secret"}`}}, func(scope copyScope) bool {
 			return edgeFrameVerdict(repositories, projects, scope).action != framePass

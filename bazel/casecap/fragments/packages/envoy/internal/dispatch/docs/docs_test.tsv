@@ -262,7 +262,6 @@
 ["TestANamedVersionRefreshesAnchorsWithNoLiveWriteOfItsOwn"]	300
 ["TestANewAskIsAttributedToTheUpdateThatIntroducedIt"]	300
 ["TestANewProcessOfTheSameBuildReadsAResetLogRefilledPastItsCursor"]	300
-["TestANonMembersConditionalEditsCountForNothingAndAreDeleted"]	300
 ["TestANullFormatRemovesAMarkWithoutARefusal"]	300
 ["TestAPageThatReadTheRestoredDocumentJoinsNoRoomThatOutlivedTheDelete"]	300
 ["TestAPageUpdateCarryingACollectedDeletedBlockApplies"]	300
@@ -554,7 +553,7 @@
 ["TestAVersionedAuthorIsNotCreditedAgainAfterAReopen"]	300
 ["TestAVersionsCreditIsConsumedExactlyWhenItsCommitLands"]	300
 ["TestAWaitingCompactionWhoseReadFailedStillWaitsForTheRoomsLock"]	300
-["TestAWarmBrowserKeystrokeFlushesInThreeRoundTrips"]	300
+["TestAWarmBrowserKeystrokeFlushesInFourRoundTrips"]	300
 ["TestAWarmSocketOpenRendersNothingAndAColdOpenRendersOnce"]	300
 ["TestAWarmWritesPublishTakesItsRenderingOnlyOnItsForksState"]	300
 ["TestAWarmedReadSurvivesItsRoomsEviction"]	300
@@ -584,7 +583,6 @@
 ["TestAcceptSuggestionLeavesCodeItDoesNotWrite"]	300
 ["TestAcceptSuggestionRefusesCodeWithAPipeAfterABackslashInATableCell"]	300
 ["TestAcceptSuggestionReplacesMarkedTextAndRemovesTheMark"]	300
-["TestAcceptSuggestionSkipsItsMarkIDForRowsOfEveryType"]	300
 ["TestAcceptedSuggestionInsideAMarkedSpanKeepsTheSpanWhole"]	300
 ["TestAcceptingOneOfTwoSuggestionsOverAWordKeepsTheOther"]	300
 ["TestAdmissionRecheckClosesANewerPageOnceNoLiveProcessCreatesWhatItCreates"]	300
@@ -859,7 +857,6 @@
 ["TestBackfillStampsClosedIssueDocument"]	300
 ["TestBackfillStoresNothingForAStampTheDocumentNoLongerNeeds"]	300
 ["TestBlockAnchorNotFoundNamesTheQuoteForm"]	300
-["TestBlockForQuoteLeavesTopLevelCrossBlockAnchorsUnpinned"]	300
 ["TestBlockIndexDoesNotRereadALiveAheadDocumentUntilItMoves"]	300
 ["TestBlockIndexIndexesAClosedDocumentWhoseLiveTextEqualsItsVersion"]	300
 ["TestBlockIndexIndexesAnOwedDocument"]	300
@@ -906,7 +903,6 @@
 ["TestConcurrentPageUpdatesAreEachJudgedUnderTheLock"]	300
 ["TestConcurrentSocketOpensStayWithinTheCapsAndAreRefusedWith503"]	300
 ["TestConditionalDocumentEditDoesNotOverwriteWriterDuringTableAnchorCheck"]	300
-["TestConditionalEditAdmissionsOfADocumentWaitOnItsQueueLockThroughOneConnection"]	300
 ["TestConditionalEditDoesNotInvertTheRoomLockOrder"]	300
 ["TestConnectedActorIsPendingAfterEachDocumentUpdate"]	300
 ["TestContentTheRoomGainsAfterAWritesReadIsVersionedAfterTheWrite"]	300
@@ -1357,7 +1353,6 @@
 ["TestTheCompactionSweepListsADocumentOnceAnAppendGivesItASecondRow"]	300
 ["TestTheCompactionSweepReadsNoRowOfADocumentThatIsNotDue"]	300
 ["TestTheCompactionSweepRunsOnceAnHourAcrossProcesses"]	300
-["TestTheConditionalEditQueueIsCappedAcrossProcesses"]	300
 ["TestTheConnectionAndRoomCapsCountWithoutScanning"]	300
 ["TestTheConversionCarriesAKeepOfASectionAnotherRendererVersionSpelled"]	300
 ["TestTheConversionJoinsASectionsCopyOfAnAskTheSpecHoldsAndOpensNoSecondAsk"]	300
@@ -1467,7 +1462,6 @@
 ["TestTheTokenOfARoomBehindTheHeadHoldingItsOwnUpdateIsTheWholeDocuments"]	300
 ["TestTheTracersExplainIsNotBoundByTheLoopsStatementTimeout"]	300
 ["TestTheUpdateObserverNeverRendersAWriteHalfWay"]	300
-["TestTheUpgradeThroughTheProcessHeaderWriterNamesTheProcess"]	300
 ["TestThreeBrowsersAndTheAPIEditOneRoomAtOnce"]	300
 ["TestThreeCopiesOfARetractedAskShareTheOneAskTheFirstOpens"]	300
 ["TestThreeProjectCopiesOfARetractedAskSettlingAtOnceShareOneAsk"]	300

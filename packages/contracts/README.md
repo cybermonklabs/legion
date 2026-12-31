@@ -32,8 +32,8 @@ Change the source and regenerate; never edit these by hand.
   envelope's types and format-first decoder, from `schemas/envelope.schema.json`),
   `listenerwire/native/envelope_generated.go` (the schema's one Go reader, which `DecodeEnvelope`
   and `StatedSender` use), `internal/contracts/generated.go` (the aliases and shared constants),
-  `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool)
-  and `dispatch_tools_head_generated.go` (the first tool; each entry links to its successor),
+  `internal/dispatch/toolspec/dispatch_tool_*_generated.go` (one per `src/dispatch-tools.ts` tool,
+  each declaring its own tool and its place, so a new tool adds a file and changes no other),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`),
   `internal/dispatch/webcaps/generated.go` (the unsubscribe capability, kept out of
   `internal/contracts` so that a change to it rebuilds only what reads it),
@@ -77,8 +77,11 @@ Change the source and regenerate; never edit these by hand.
   cached action, and each Bun target that reads an assembled document takes its output as the
   overlay of its copy (`API_GENERATED` in `bazel/bun/defs.bzl`).
   `//packages/contracts:typecheck` uses that overlay and runs `bun x --no-install tsgo --noEmit`.
+  Other packages compile these sources with stricter flags of their own.
+  `//packages/contracts:typecheck_readers` therefore checks the sources, without their tests, with all of those strictness flags together (`tsconfig.readers.json`), but not with each package's own libraries and types; a package that adds a stricter flag adds it there.
+  `src/dispatch-api-owned.ts` is left out: it compares zod's types with the document's, no other package compiles it, and `exactOptionalPropertyTypes` tells `x?: T | undefined` from `x?: T`.
   The local `bun run typecheck` script still regenerates the API first.
-  Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles` package.
+  Go contract tests read entries directly through Dispatch's `packages/envoy/internal/dispatch/openapifiles/openapifilestest` package.
 
 - `src/dispatch-api.generated.ts`, `src/dispatch-api-v2.generated.ts` and `src/dispatch-api-test-hooks.generated.ts` are rendered from those documents, one each, by `scripts/gen-api.ts` and are in no commit, so two branches that each add a route never edit one generated file.
   The default developer root postinstall renders all three; CI installs skip lifecycle scripts and use explicit producers.

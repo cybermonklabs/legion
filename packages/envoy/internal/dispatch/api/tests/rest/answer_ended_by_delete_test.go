@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -617,11 +618,36 @@ func TestAKeptAnswerHoldsTheObjectsItsOwnIDsName(t *testing.T) {
 		{"a delivery attempt", `{"message_id":"` + message + `","attempt":1,"state":"sent"}`, nil, nil},
 		{"a document", `{"id":"` + document + `","name":"notes.md","versions":[{"number":1,"summary":null},{"number":2,"summary":"Named"}]}`,
 			[]string{document}, []string{document + "@1", document + "@2"}},
+		{"versions of which one alone has a whole number", `{"id":"` + document + `","versions":[{"number":"1"},{"number":null},{"number":2.0},{"number":3e0},{"Number":4},null,5,{"number":6}]}`,
+			[]string{document}, []string{document + "@6"}},
+		{"a list whose item has a null id", ` [{"id":null,"message_id":"` + message + `","body":null},null,{"id":7}]`, []string{message}, nil},
 		{"an upload", `{"artifact":{"id":"` + document + `","versions":[{"number":3}]},"version":{"number":3,"summary":"Named"}}`,
 			[]string{document}, []string{document + "@3"}},
 		{"a comment's body", `{"id":"` + comment + `","body":"The comment's words.","indexed":true,"blocks":[{"id":"b1","from":0,"to":20,"text":"The comment's words."}]}`,
 			[]string{comment}, nil},
 		{"the markdown round trip", `{"markdown":"See dispatch://TEST-1/comment/` + comment + ` for the reason.\n"}`, nil, nil},
+		{"versions before the id of their document", `{"versions":[{"number":3},{"summary":null,"number":4}],"id":"` + document + `"}`,
+			[]string{document}, []string{document + "@3", document + "@4"}},
+		{"an item of versions that names an object of its own", `{"id":"` + document + `","versions":[{"number":3,"id":"` + comment + `","author":{"id":"` + message + `"}},[{"number":4}]]}`,
+			[]string{comment, message, document}, []string{document + "@3"}},
+		{"an object where a text or a number belongs", `{"id":{"id":"` + comment + `"},"message_id":[{"id":"` + message + `"}],"body":"","number":{"id":"` + document + `"}}`,
+			[]string{comment, message, document}, nil},
+		{"a repeated id, of which the last is the member", `{"id":"` + comment + `","id":"` + message + `"}`, []string{message}, nil},
+		{"a repeated id, of which the last is null", `{"id":"` + comment + `","id":null}`, nil, nil},
+		{"a repeated number, of which the last is a text", `{"id":"` + document + `","versions":[{"number":1,"number":2},{"number":3,"number":"4"}]}`,
+			[]string{document}, []string{document + "@2"}},
+		{"repeated versions, of which the last is the member", `{"id":"` + document + `","versions":[{"number":1,"id":"` + comment + `"}],"versions":[{"number":2}]}`,
+			[]string{document}, []string{document + "@2"}},
+		{"repeated versions, of which the last is null", `{"id":"` + document + `","versions":[{"number":1}],"versions":null}`, []string{document}, nil},
+		{"a repeated member that holds an object each time", `{"parent":{"id":"` + comment + `"},"other":{"id":"` + document + `"},"parent":[{"id":"` + message + `"}]}`,
+			[]string{message, document}, nil},
+		{"a repeated member under one name written in two ways", `{"id":"` + comment + `","\u0069d":"` + message + `"}`, []string{message}, nil},
+		{"an id in capital letters under a name in capital letters", `{"ID":"` + comment + `","id":"` + strings.ToUpper(message) + `"}`, []string{message}, nil},
+		{"a body with an id that is no UUID", `{"id":"TEST-1","message_id":"` + message + `","body":"words"}`, []string{message}, nil},
+		{"a body with an id and a message", `{"id":"` + comment + `","message_id":"` + message + `","body":"words"}`, []string{comment}, nil},
+		{"a second value after the first", `{"id":"` + comment + `"}{"id":"` + message + `"}`, []string{comment}, nil},
+		{"a text cut off", `[{"id":"` + comment + `"},{"id":"` + message, nil, nil},
+		{"no text", ``, nil, nil},
 	} {
 		t.Run(row.shape, func(t *testing.T) {
 			holdings := api.AnswerHoldingsOfForTest([]byte(row.answer))
@@ -635,5 +661,25 @@ func TestAKeptAnswerHoldsTheObjectsItsOwnIDsName(t *testing.T) {
 				t.Fatalf("%s holds ids %v and versions %v, want %v and %v", row.answer, api.AnswerHoldingsIdsForTest(&holdings), versions, row.ids, row.versions)
 			}
 		})
+	}
+}
+
+//nolint:paralleltest // it reads the whole process's heap statistics (runtime.ReadMemStats, TotalAlloc) around one read, which every goroutine's allocations move.
+func TestAKeptAnswerIsReadWithoutACopyOfItsNestedValues(t *testing.T) {
+	const (
+		comment = "0b9e1c2e-6f4a-4d6e-9a51-1c3f6a7b8c01"
+		levels  = 90
+	)
+	answer := []byte(strings.Repeat(`{"content":[`, levels) + `{"id":"` + comment + `","text":"` + strings.Repeat("a", core.KeyedAnswerKeptForTest-(4<<10)) + `"}` + strings.Repeat(`]}`, levels))
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	holdings := api.AnswerHoldingsOfForTest(answer)
+	runtime.ReadMemStats(&after)
+	if ids := api.AnswerHoldingsIdsForTest(&holdings); !slices.Equal(ids, []string{comment}) {
+		t.Fatalf("the answer holds ids %v, want %s", ids, comment)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated >= uint64(len(answer)) {
+		t.Fatalf("reading an answer of %d bytes, %d levels deep, allocated %d bytes, want fewer than the answer has", len(answer), levels, allocated)
 	}
 }
