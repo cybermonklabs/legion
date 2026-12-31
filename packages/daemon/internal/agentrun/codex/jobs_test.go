@@ -175,11 +175,13 @@ func exit(id, code, signal string) string {
 	return `{"sessionId":"` + root + `","update":{"sessionUpdate":"tool_call_update","toolCallId":"` + id + `","status":"completed","_meta":{"terminal_exit":{"exit_code":` + code + `,"signal":` + signal + `,"terminal_id":"` + id + `"}}}}`
 }
 
-// keepEnds writes the ends of the commands into the conversation, as Codex does before it says that one ended.
+// keepEnds writes the ends of the commands into the conversation, as Codex does before it says that one ended. The
+// model waited for each command that ended in the turn that started it, so its call has the end for an answer.
 func keepEnds(t *testing.T, settings codex.Settings, sent []acpclient.Update) {
 	t.Helper()
 	var session acp.SessionId
 	var rows []string
+	started := make(map[string]bool)
 	for _, u := range sent {
 		if strings.Contains(string(u.SessionID), ":subagent:") {
 			continue
@@ -193,9 +195,20 @@ func keepEnds(t *testing.T, settings codex.Settings, sent []acpclient.Update) {
 		if err := json.Unmarshal(u.Raw, &line); err != nil {
 			t.Fatal(err)
 		}
-		if line.Update.Status == "completed" || line.Update.Status == "failed" {
+		call := line.Update.Call
+		switch {
+		case u.Kind == "tool_call":
+			started[call] = true
+		case strings.Contains(string(u.Raw), `"threadStatus":{"type":"idle"`):
+			clear(started)
+		case line.Update.Status == "completed" || line.Update.Status == "failed":
 			session = u.SessionID
-			rows = append(rows, `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"`+line.Update.Call+`","process_id":"45447"}}}`)
+			rows = append(rows, `{"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"`+call+`","process_id":"45447"}}}`)
+			if started[call] {
+				rows = append(rows,
+					`{"type":"response_item","payload":{"type":"function_call","name":"exec_command","arguments":"{}","call_id":"`+call+`"}}`,
+					`{"type":"response_item","payload":{"type":"function_call_output","call_id":"`+call+`","output":"Process exited with code 0"}}`)
+			}
 		}
 	}
 	keep(t, settings, "rollout-2026-12-30T05-36-53-"+string(session)+".jsonl", rows...)
@@ -256,7 +269,7 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 		runs      = `"Chunk ID: 30f1\nWall time: 1.0 seconds\nProcess running with session ID 45447\nOriginal token count: 0\nOutput:\n"`
 		ends      = `"Chunk ID: 30f2\nWall time: 4.6 seconds\nProcess exited with code 0\nOriginal token count: 3\nOutput:\nMARK42e1\n"`
 		closed    = `"write_stdin failed: stdin is closed for this session; rerun exec_command with tty=true to keep stdin open"`
-		stopped   = `"aborted by user after 4.7s"`
+		stopped   = `"Wall time: 4.7 seconds\naborted by user"`
 		cellRuns  = `[{"type":"input_text","text":"Script running with cell ID g2:1\nWall time 1.0 seconds\nOutput:\n"}]`
 		cellNames = `[{"type":"input_text","text":"Script completed\nWall time 1.0 seconds\nOutput:\n"},{"type":"input_text","text":"{\"chunk_id\":\"6f\",\"session_id\":45447,\"output\":\"\"}"}]`
 		cellEnds  = `[{"type":"input_text","text":"Script completed\nWall time 4.7 seconds\nOutput:\n"},{"type":"input_text","text":"done"}]`
@@ -300,7 +313,8 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 		"an answer that says it runs came after its end":                                {[]string{starts, first, collects, end, answer("40.700", "call_2", runs)}, over, true},
 		"the model collected the output of another one":                                 {[]string{starts, first, call("38.000", "call_2", "write_stdin", `{"session_id":8032}`), end, answer("40.700", "call_2", ends)}, over, true},
 		"its input was closed":                                                          {[]string{starts, first, collects, answer("38.100", "call_2", closed), end}, over, true},
-		"a stop took its answer":                                                        {[]string{starts, end, answer("40.700", "call_1", stopped)}, over, true},
+		"a stop took its answer from the model, which waited for it":                    {[]string{starts, end, answer("40.700", "call_1", stopped)}, over, false},
+		"a stop took the answer to the collecting of its output":                        {[]string{starts, first, collects, end, answer("40.700", "call_2", stopped)}, over, true},
 		"a script waited for it":                                                        {[]string{starting, end, answer("40.700", "call_1s", cellEnds)}, over, false},
 		"a script that ran on waited for it":                                            {[]string{starting, answer("37.000", "call_1s", cellRuns), waiting, end, answer("40.700", "call_2", cellEnds)}, over, false},
 		"a script that ran on waited for it, and the model did not wait for the script": {[]string{starting, answer("37.000", "call_1s", cellRuns), end}, over, true},
@@ -354,6 +368,27 @@ func TestACommandThatEndsInItsOwnTurnGivesItsResultWhenTheModelDidNotHearOfIt(t 
 			}
 			check(t, got, []want{{"job:call_1", []string{"make test", "exit code 0", "MARK42e1"}}})
 		})
+	}
+}
+
+// The rows are from two runs of codex-cli 0.171.0, the version of our image, behind codex-acp 2.18.0. In the first,
+// the model collected the output of one command and waited for another. In the second, a command ended beside a
+// later call, and the model answered without a word about it.
+func TestTheRowsOfCodex0171SayOfWhichEndTheModelHeard(t *testing.T) {
+	t.Parallel()
+	conversation, err := os.ReadFile(filepath.Join("testdata", "conversation-0.171.0.jsonl"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	program, settings := prepare(t)
+	keep(t, settings, "rollout-2026-12-31T07-35-59-"+root+".jsonl", strings.TrimSpace(string(conversation)))
+	turn := []string{status("active")}
+	for _, call := range []string{"call_q4hcXn4IOynjQ6mfBwRNI39Z", "call_8XAmkJgmzOOEL14SKi4WN7pl", "call_GDfvmlnir1B91HmTiNKLB2Lm", "call_q7Kd6Dbxwebj3RFwolGGcqcT"} {
+		turn = append(turn, command(call, "a command"), exit(call, "0", "null"))
+	}
+	got := ended(program, updates(t, append(turn, status("idle"))...))
+	if want := []string{"job:call_GDfvmlnir1B91HmTiNKLB2Lm"}; !slices.Equal(ids(got), want) {
+		t.Errorf("the ends %q give a result, want %q", ids(got), want)
 	}
 }
 
