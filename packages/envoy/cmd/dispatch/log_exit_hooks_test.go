@@ -229,14 +229,20 @@ func holdRename(t *testing.T, p *dispatchProcess, database *store.Store) (key st
 	t.Helper()
 	key, artifactID := p.createIssue(t)
 	waitForSettlementOwed(t, database, artifactID, false)
+	answered, release = holdRenameOf(t, p, database, key, renamedWhileTheStopWaits)
+	return key, answered, release
+}
+
+func holdRenameOf(t *testing.T, p *dispatchProcess, database *store.Store, key, title string) (answered <-chan renameAnswer, release func()) {
+	t.Helper()
 	holder := lockIssue(t, database, key)
 	answers := make(chan renameAnswer, 1)
 	go func() {
-		status, err := p.renameIssue(key, renamedWhileTheStopWaits)
+		status, err := p.renameIssue(key, title)
 		answers <- renameAnswer{status, err}
 	}()
 	waitForRenameBehind(t, database, holder)
-	return key, answers, func() {
+	return answers, func() {
 		if err := holder.Rollback(context.Background()); err != nil {
 			t.Fatalf("release the issue lock: %v", err)
 		}

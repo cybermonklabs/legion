@@ -175,22 +175,23 @@ const heldUntil = stopGrace - 3*time.Second
 const answerHeld = time.Second
 
 // A write that waits on a lock through a deployment's stop grace, released heldUntil (27 s) in,
-// after the exit deadline, where this package's SIGTERM case held it before
-// DISPATCH_TEST_STOP_GRACE, commits and answers 200 before the shutdown returns.
+// after the exit deadline, commits and answers 200 before the shutdown returns.
 //
 // The write is a title change through the server's router, on the server a process serves
-// (processServer), and it waits on the issue's owner lock that another transaction holds, as in
-// the SIGTERM case (lockIssue). The shutdown is serveUntilStopped with a deployment's boot
-// configuration on a fake clock: the HTTP drain (11 s), the document service's budget, which ends
-// at the exit deadline (25 s), and its wait for an outbox still stopping, also at the exit
-// deadline. The fake starts heldUntil before the real clock, so the exit deadline that
-// serveUntilStopped arms for the NATS exit (the router's ArmExit) and the lease exit
-// (Pool.ArmLeaseExit) has passed on the real clock too. The test waits out none of the 30 s.
+// (processServer), and it waits on the issue's owner lock that another transaction holds
+// (holdRenameOf). The shutdown is serveUntilStopped with a deployment's boot configuration on a
+// fake clock: the HTTP drain (11 s), the document service's budget, which ends at the exit
+// deadline (25 s), and its wait for an outbox still stopping, also at the exit deadline. The fake
+// starts heldUntil before the real clock, so the exit deadline that serveUntilStopped arms for the
+// NATS exit (the router's ArmExit) and the lease exit (Pool.ArmLeaseExit) has passed on the real
+// clock too. The test waits out none of the 30 s.
 //
 // A bound on the real clock ends a wait on a deployment where the fake clock does not reach it:
 // heldWriteBounds reads, where the write's lock statement starts, the statement_timeout,
 // lock_timeout and transaction_timeout in force and its context's deadline, and each must be
-// absent or outlast heldUntil, as must the server's WriteTimeout.
+// absent or outlast heldUntil. So must the write deadline on the write's connection at its
+// answer's first byte: the test's listener records each SetWriteDeadline, which is how net/http
+// applies the server's WriteTimeout and how a handler's http.ResponseController sets one.
 //
 // The order is read from one counter, not from two clocks: the handler takes a number once it
 // returns, the shutdown once it returns. The write's answer waits at its first byte for answerHeld
@@ -220,11 +221,13 @@ func TestShutdownAtADeploymentsGraceWaitsForAWriteReleasedAfterTheExitDeadline(t
 	var order, returnedAt atomic.Int64
 	front := &heldAnswer{order: &order, answering: make(chan struct{}), release: make(chan struct{})}
 	server := processServer(front.wrap(dispatchHandler(router, metrics.New(), served, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)), nil)
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	tcp, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		sigterm()
 		t.Fatal(err)
 	}
+	listener := &deadlineListener{Listener: tcp}
+	front.connections = listener
 	serveErr := startServing(t.Context(), sigterm, server, listener)
 	t.Cleanup(func() {
 		sigterm()
@@ -239,28 +242,24 @@ func TestShutdownAtADeploymentsGraceWaitsForAWriteReleasedAfterTheExitDeadline(t
 		}
 	})
 
-	client := &dispatchProcess{port: listener.Addr().(*net.TCPAddr).Port}
+	client := &dispatchProcess{port: tcp.Addr().(*net.TCPAddr).Port}
 	key, _ := client.createIssue(t)
 	front.path.Store(new("/api/v1/issues/" + key))
-
-	holder := lockIssue(t, database, key)
 	t.Cleanup(front.releaseAnswer)
-	answered := make(chan renameAnswer, 1)
-	go func() {
-		status, err := client.renameIssue(key, renamed)
-		answered <- renameAnswer{status, err}
-	}()
-	waitForRenameBehind(t, database, holder)
+	answered, releaseLock := holdRenameOf(t, client, database, key, renamed)
 
 	sigterm()
 	began := time.Now().Add(-heldUntil)
 	fake := clocktest.New(began)
 	outboxStopping := make(chan struct{})
 	t.Cleanup(func() { close(outboxStopping) })
+	var armed, stopAt time.Time
+	var stopErr error
 	shutdownStarted.Store(true)
 	go func() {
 		defer close(shutdownReturned)
-		_, _ = serveUntilStopped(lifetime, sigterm, fake, bootConfig{}, server, serveErr, documentService, served.Pool, background.ArmExit, background.Wait,
+		stopAt, stopErr = serveUntilStopped(lifetime, sigterm, fake, bootConfig{}, server, serveErr, documentService, served.Pool,
+			func(exitDeadline time.Time) { armed = exitDeadline; background.ArmExit(exitDeadline) }, background.Wait,
 			func() {}, func() {}, nil, outboxStopping, nil)
 		returnedAt.Store(order.Add(1))
 	}()
@@ -275,9 +274,7 @@ func TestShutdownAtADeploymentsGraceWaitsForAWriteReleasedAfterTheExitDeadline(t
 		t.Fatalf("the write was answered (%d, %v) before the lock's release, %s into a deployment's grace", got.status, got.err, heldUntil)
 	default:
 	}
-	if err := holder.Rollback(context.Background()); err != nil {
-		t.Fatalf("release the issue's lock: %v", err)
-	}
+	releaseLock()
 	testwait.Receive(t, "the write's answer to reach its first byte", front.answering)
 	var title string
 	if err := database.Pool.QueryRow(context.Background(), `select title from issues where key = $1`, key).Scan(&title); err != nil {
@@ -296,20 +293,33 @@ func TestShutdownAtADeploymentsGraceWaitsForAWriteReleasedAfterTheExitDeadline(t
 	if handled, returned := front.handled.Load(), returnedAt.Load(); handled == 0 || returned < handled {
 		t.Fatalf("the shutdown returned as number %d and the write's handler as number %d, want the handler first: the shutdown stopped waiting for a request that was still answering", returned, handled)
 	}
-	if server.WriteTimeout != 0 && server.WriteTimeout <= heldUntil {
-		t.Errorf("the server ends an answer's write %s after its request, which cuts the answer of a write held %s into a deployment's grace", server.WriteTimeout, heldUntil)
+	if exitDeadline := began.Add(stopGrace - shutdownExitReserve); stopErr != nil || !stopAt.Equal(exitDeadline) || !armed.Equal(exitDeadline) {
+		t.Errorf("serveUntilStopped returned (%s, %v) and armed the NATS exit at %s, want the exit deadline %s for both and no error",
+			stopAt.Sub(began), stopErr, armed.Sub(began), exitDeadline.Sub(began))
+	}
+	if !front.recorded {
+		t.Fatalf("the write's connection (%s) is not one the test's listener accepted, so its write deadline was not read", front.remote)
+	}
+	if deadline := front.writeDeadline; !deadline.IsZero() && deadline.Sub(front.started) <= heldUntil {
+		t.Errorf("the write's connection ends its answer's write %s after the request reached the handler, which cuts the answer of a write held %s into a deployment's grace",
+			deadline.Sub(front.started).Round(time.Millisecond), heldUntil)
 	}
 	bounds.requireOutlast(t, heldUntil)
 }
 
 type heldAnswer struct {
-	path      atomic.Pointer[string]
-	order     *atomic.Int64
-	handled   atomic.Int64
-	answering chan struct{}
-	release   chan struct{}
-	reached   sync.Once
-	released  sync.Once
+	path          atomic.Pointer[string]
+	order         *atomic.Int64
+	handled       atomic.Int64
+	answering     chan struct{}
+	release       chan struct{}
+	reached       sync.Once
+	released      sync.Once
+	connections   *deadlineListener
+	remote        string
+	started       time.Time
+	writeDeadline time.Time
+	recorded      bool
 }
 
 func (h *heldAnswer) wrap(next http.Handler) http.Handler {
@@ -318,13 +328,17 @@ func (h *heldAnswer) wrap(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		next.ServeHTTP(&heldAnswerWriter{ResponseWriter: w, hold: h.hold}, r.WithContext(context.WithValue(r.Context(), heldWriteKey{}, true)))
+		started := time.Now()
+		hold := func() { h.hold(r.RemoteAddr, started) }
+		next.ServeHTTP(&heldAnswerWriter{ResponseWriter: w, hold: hold}, r.WithContext(context.WithValue(r.Context(), heldWriteKey{}, true)))
 		h.handled.Store(h.order.Add(1))
 	})
 }
 
-func (h *heldAnswer) hold() {
+func (h *heldAnswer) hold(remote string, started time.Time) {
 	h.reached.Do(func() {
+		h.remote, h.started = remote, started
+		h.writeDeadline, h.recorded = h.connections.writeDeadline(remote)
 		close(h.answering)
 		<-h.release
 	})
@@ -348,6 +362,57 @@ func (w *heldAnswerWriter) Write(body []byte) (int, error) {
 }
 
 func (w *heldAnswerWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+type deadlineListener struct {
+	net.Listener
+	accepted sync.Map
+}
+
+func (l *deadlineListener) Accept() (net.Conn, error) {
+	conn, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	recorded := &deadlineConn{Conn: conn}
+	l.accepted.Store(conn.RemoteAddr().String(), recorded)
+	return recorded, nil
+}
+
+func (l *deadlineListener) writeDeadline(remote string) (time.Time, bool) {
+	conn, ok := l.accepted.Load(remote)
+	if !ok {
+		return time.Time{}, false
+	}
+	return conn.(*deadlineConn).lastWriteDeadline(), true
+}
+
+type deadlineConn struct {
+	net.Conn
+	mu            sync.Mutex
+	writeDeadline time.Time
+}
+
+func (c *deadlineConn) SetDeadline(t time.Time) error {
+	c.recordWriteDeadline(t)
+	return c.Conn.SetDeadline(t)
+}
+
+func (c *deadlineConn) SetWriteDeadline(t time.Time) error {
+	c.recordWriteDeadline(t)
+	return c.Conn.SetWriteDeadline(t)
+}
+
+func (c *deadlineConn) recordWriteDeadline(t time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.writeDeadline = t
+}
+
+func (c *deadlineConn) lastWriteDeadline() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.writeDeadline
+}
 
 type heldWriteKey struct{}
 
