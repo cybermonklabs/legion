@@ -42,6 +42,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A Claude conversation receipt identifies a complete eligible transcript row, not a queued input or a mod response.
   A message is handled once a request of Claude Code has carried it and its row is on disk.
   While the process lives, the mod reports that request, and no row of the message counts before it (`carriedEnd` in `src/claude-record-delivery.ts`).
+  Local confirmation syncs the row; a pod asks its launcher to save it and reads the exact bytes back from the session database.
+  The completion record is confirmed separately before the relay receives `done`.
   A step that ends at once without a piece sent no request, so the rows it began with go on waiting (`stepBegins` in `hooks/mod-writer.ts`).
   A message that came during a turn, before the model answered in it, counts only at a step that begins after that answer (`awaitsAnswer` in `hooks/mod-writer.ts`), since an Escape before it can take the row out of the conversation.
   The same holds for a row that the mod writes again in a turn, which then stands below that turn's prompt (`writeHeld`).
@@ -51,7 +53,8 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   Without records, a row that stands after an Escape ends there only where a request had carried it and the model had answered (`isCarried`); each other one ends with the next request.
   Where a Stop comes before a message has counted that was there when a step began, a request may have carried it: the mod lets go of a person's message (`rows-let-go`), and its person hears that the outcome is not known.
   Once a Stop has ended a message with a record, each later write of it is refused, however late Claude Code drops its prompt or refuses its row (`attributeRow` in `src/mod-session.ts` asks `mayWrite`).
-  After a restart, a row counts only where the resumed conversation still has it (`claudeConversation` in `src/claude-conversation.ts`): on the chain of parents from the newest row, or, for a note, beside that chain and below a model answer in it, since Claude Code sends such a note too.
+
+- After a restart, a message's row counts only where the resumed conversation still has it (`claudeConversation` in `src/claude-conversation.ts`): on the chain of parents from the newest row, or, for a note, beside that chain and below a model answer in it, since Claude Code sends such a note too.
   A takeover also counts a row that has a model answer below it on its own branch, since a request carried that row.
   Every reader asks `writtenRow` in `src/claude-rows.ts` who wrote a row and what its words are, and it goes by the writer that Claude Code names.
   A row that names no plugin as its writer and begins like the output of a command is a person's message only where a saved UUID and the message's words name it.
@@ -60,8 +63,6 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   That second line can follow the prompt that quotes the note, so `quotedNotes` in `src/claude-host-records.ts` looks both ways.
   A Retry of a message whose line Claude Code keeps back waits for that line, since it gets none of its own.
   Where a model answer follows and no request carried the line, the message goes back to Envoy, and its next copy is written anew.
-  Local confirmation syncs that row; a pod asks its launcher to save it and reads the exact bytes back from the session database.
-  The completion record is confirmed separately before the relay receives `done`.
 
 - No step waits between the last check for a Stop and the launch of a command, so no Stop falls between them.
   Two terminals that resume one conversation after a kill share its record file, and look for an earlier start and save their own under one lock of it, so one of them runs a saved command.
@@ -375,9 +376,11 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   A failed write in a process that lives adds no line, since that process knows that the message was not shown.
   A Codex session saves a `hand-over` for a side question only, because the records of its takes decide about each card.
   A comparison of a row with a message's words leaves the line out (`spokenWords` in `src/taken-lines.ts`), because Claude Code can still hold the copy without it.
+
 - Claude Code answers no side question while a hook still checks a prompt.
   So one that passes the limit of `model.fork` can have waited, or its answer took that long: its asker reads that no answer came and may ask again, and the log has the link's own reason.
   Claude Code refuses one with the word `nothing-to-fork` where the session has answered nothing since it was opened, and its asker reads that in plain words.
+
 - With host records, a side question that comes while the session takes no messages, or that comes again after its process ended, is not asked.
   It shows as a card, unless Dispatch shows an answer to it.
   Where Dispatch cannot say, the question waits.
