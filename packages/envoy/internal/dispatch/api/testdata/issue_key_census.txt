@@ -1169,6 +1169,7 @@ api.nodeOperationsInput ops[].fields{} none
 api.nodeOperationsInput ops[].informed_by[] issue
 api.nodeOperationsInput ops[].kind none
 api.nodeOperationsInput ops[].node none
+api.nodeOperationsInput ops[].of none
 api.nodeOperationsInput ops[].op none
 api.nodeOperationsInput ops[].revision none
 api.nodeOperationsInput ops[].serves[] none

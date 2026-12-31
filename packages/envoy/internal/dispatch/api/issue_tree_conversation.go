@@ -61,6 +61,10 @@ func (s *server) issueConversationPage(r *http.Request, tx pgx.Tx, key string, s
 		if node.Answer != nil {
 			reader.TextOf(&node.Answer.TextTree, node.Answer.Text)
 		}
+		for index := range node.SupersededAnswers {
+			answer := &node.SupersededAnswers[index]
+			reader.TextOf(&answer.TextTree, answer.Text)
+		}
 	}
 	reader.Resolve()
 	answer := displaymodel.IssueTreeRead{

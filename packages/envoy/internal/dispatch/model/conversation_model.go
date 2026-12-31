@@ -1,14 +1,14 @@
 package model
 
-// NodeChangedEventType is the event one write of an issue's requirement and check nodes appends on
+// NodeChangedEventType is the event one write of an issue's requirement, check and supersession nodes appends on
 // the issue, in the write's own transaction: a batch of POST /api/v2/issues/{key}/node-operations,
 // which also names each ask and each comment its moves gave a new place in the issue's tree, and a
-// write of the v1 settle and state routes on a node of these two kinds. A write that changes no node
+// write of the v1 settle and state routes on a requirement or a check. A write that changes no node
 // appends none.
 const NodeChangedEventType = "node.changed"
 
-// The acts a node.changed names for a node. proposed is a node an agent wrote, or one a person's
-// undo of an accept made a proposal again; accepted a proposal a person settled, or a node a person
+// The acts a node.changed names for a node. proposed is a node an agent wrote, a supersession,
+// which a person too writes proposed, or a node a person's undo of an accept made a proposal again; accepted a proposal a person settled, or a node a person
 // wrote, which is settled from the start; edited a change of its words, its check fields, what it
 // serves, or anything else that gave it a new revision, such as what informed it; withdrawn a delete by the writer that wrote the node (graphstore.SameWriter): through
 // the same session or token, or the same person with nothing acting for them; rejected every other
@@ -45,7 +45,7 @@ type NodeChangedEventPayload struct {
 // of the issue sees, so its words are no more private than the event.
 type ChangedNode struct {
 	Address     string            `json:"address"`
-	Kind        string            `json:"kind" enum:"requirement,check,ask,comment"`
+	Kind        string            `json:"kind" enum:"requirement,check,supersession,ask,comment"`
 	Text        string            `json:"text"`
 	TextCut     bool              `json:"text_cut"`
 	Under       string            `json:"under"`
