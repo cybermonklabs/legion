@@ -40,16 +40,7 @@ func TestBuildShadowPasses(t *testing.T) {
 			"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test, //b:b_test",
 			"the train's full run gives failed: new failures //a:a_test, //b:b_test",
 		}},
-		{"d-a-first-run-that-fails-on-the-base-alone-lands", func(t *testing.T) *shadowWorld {
-			w := newShadowWorldB(t)
-			w.resetPushes(shadowGroupStaging)
-			w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b"}})
-			s := w.staging(shadowGroupStaging)
-			s.Verdict, s.Left = "lands", []dispatchStagingLeft{}
-			w.train = nil
-			w.trainRun(map[string]string{shadowB: "FAILED"}, map[string]string{shadowB: "base-b"})
-			return w
-		}, []string{
+		{"d-a-first-run-that-fails-on-the-base-alone-lands", newShadowWorldD, []string{
 			"staging 01a2a77e-4500-7000-8000-000000000001: the bot gave passed (outcome failed, verdict lands)",
 			"the train's full run gives passed: new failures none",
 		}},
@@ -69,6 +60,57 @@ func TestBuildShadowPasses(t *testing.T) {
 			"//a:a_test: first run FAILED, second run PASSED, train PASSED, base match no",
 			"staging 01a2a77e-4500-7000-8000-000000000001: the bot gave passed (outcome passed, verdict passed)",
 		}},
+		{"f-a-second-run-with-no-result-then-an-outside-cancel-push-that-passes", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			w.resetPushes(shadowGroupStaging)
+			w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.noResult(shadowGroupStaging, 2, "second_run", []string{shadowA}, 1)
+			w.push(shadowGroupStaging, 3, "outside_cancel", []string{shadowA}, 1, nil, nil)
+			s := w.staging(shadowGroupStaging)
+			s.Verdict, s.Left = "passed", []dispatchStagingLeft{}
+			w.train = nil
+			w.trainRun(map[string]string{shadowB: "FAILED"}, map[string]string{shadowB: "base-b"})
+			return w
+		}, []string{
+			"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test",
+			"//a:a_test: first run FAILED, second run PASSED, train PASSED, base match no",
+		}},
+		// A second run is a push that names targets, whatever its reason.
+		{"a-second-run-whose-reason-is-retry", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			w.staging(shadowGroupStaging).Pushes[1].Reason = "retry"
+			return w
+		}, []string{"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test"}},
+		// The train's records of a sharded test come from each shard's final test.log.
+		{"a-failed-shard-whose-records-match-the-base", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldD(t)
+			w.train[0].logs[shadowB] = []shadowTrainLog{{path: "shard_1_of_2/test.log", text: "base-b", status: "FAILED", run: 1, shard: 1, attempt: 1}}
+			return w
+		}, []string{"the train's full run gives passed: new failures none"}},
+		// failed_targets.sh keeps the logs of FAILED results alone: a passing shard's log adds no record.
+		{"a-passing-shard-with-a-log-adds-no-record", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldD(t)
+			w.train[0].logs[shadowB] = []shadowTrainLog{
+				{path: "shard_1_of_2/test.log", text: "base-b", status: "FAILED", run: 1, shard: 1, attempt: 1},
+				{path: "shard_2_of_2/test.log", text: "a passing shard's output", status: "PASSED", run: 1, shard: 2, attempt: 1},
+			}
+			return w
+		}, []string{"the train's full run gives passed: new failures none"}},
+		// The bot takes a part with no test target, which Bazel ends with exit 4, as passed.
+		{"a-build-only-part-that-exits-4", func(t *testing.T) *shadowWorld {
+			w := newShadowWorld(t)
+			w.buildOnlyPart(shadowGroupStaging, 1)
+			return w
+		}, []string{"staging 01a2a77e-4500-7000-8000-000000000001: the bot gave passed (outcome passed, verdict passed)"}},
+		// The bot counts FLAKY as failed in a part that exits 3, and a FLAKY never matches the
+		// base, which needs FAILED: //b:b_test stays in the set beside //a:a_test.
+		{"a-flaky-test-in-a-failed-part-is-in-the-set", func(t *testing.T) *shadowWorld {
+			w := newShadowWorldB(t)
+			w.resetPushes(shadowGroupStaging)
+			w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FLAKY"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.push(shadowGroupStaging, 2, "second_run", []string{shadowA, shadowB}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
+			return w
+		}, []string{"staging 01a2a77e-4500-7000-8000-000000000001: the second run runs exactly its target set //a:a_test, //b:b_test"}},
 		{"a-group-that-holds-every-ready-pull-request", func(t *testing.T) *shadowWorld {
 			w := newShadowWorld(t)
 			w.groupSizes[shadowGroupID] = 3

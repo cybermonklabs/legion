@@ -4,26 +4,107 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
+	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 	"time"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
-const buildShadowDescription = `Checks the bot's stage-mode groups on the build service.
-Not built yet: the v166 check is written test first.`
+const buildShadowDescription = `Checks the bot's rehearsal on the build service: in stage mode, the group of the largest size (--group) gives the verdict of the train's full run of the same pull requests, and the group with the planted break (--planted) is refused, with the bot naming the failed test.
+Evidence: Dispatch's stagings of the 14 UTC days that end on the day of the read, kept at the --group and --planted staging commits, and the runs of main that any staging of those days lists at each kept staging's base; Dispatch's groups of each staging's start day and the day before, with each group's mode, size, members and left-out pull requests; the merge journal from the day before the earlier start through the day of the read; the cluster's audit log of the Job creates of each push; the group.exit, part.json, bep.json, test.xml and failed-targets.json objects of each accepted run under --objects, and of the one accepted run of main at each base; the base commit's files in the checkout; the bazel query of //... at each staging commit in --query-dir; Dispatch's target reports at each staging commit; GitHub's Actions runs on each push's branch, every Actions run created from the earlier start to the read, and the merge-bot check runs at each member's head; each run-record.json that --train-run names (one for each part of the train's full run), with the artifacts archive its evidence names, whose ordinary/bep.json gives the part's results and whose test.log of each failed test gives its failure records; and the comments of --issue (default INFRA-7964).
+Rules, for both stagings: 1. The build service tested it (tester build), and Dispatch's groups give its group stage mode. 2. No merge journal entry and no merge-bot post names its group; an audit row shows --principal created each Job; each accepted run's parts tested the staging commit on its base, with one shared remote cache across both groups; the first run covers each target of //...; each member has a result for each test target the run owed; no Actions run ran on a test branch. 3. The first run is the first push with an accepted result that names no target. Its failed tests (a status other than PASSED and FLAKY, or a target Bazel did not build) form the target set, less each test whose failure matches the failure records of the one accepted run of main at the base: both FAILED, the first run's records not empty and each one among the base's. With no such run, or two or more (the bot takes exactly one), every failed test stays in the set. 4. A failed first run with a target set gets a second run: a push, whatever its reason, that names targets (named) of the first run (named_of). Every such push names the same targets of the same push, the targets are exactly the target set, and the accepted one tested exactly them, each with a result. A second run with an empty target set is a fault, and a push with reason second_run that names no target makes the record unreadable. 5. The bot's verdict is the outcome of the last accepted push, where a failed outcome with verdict lands is passed. A staging with no accepted result is a fault.
+For --group: 6. It holds as many members as its group's size, or fewer when every ready pull request is in it: no left-out pull request beyond its size and no member of the group outside the staging. 7. Each part of the train's full run tested the --group staging commit and names only tests of //... (the runner takes exact test labels), and together the parts give each test of //... a result, each in one part. A part's exit 0 is passed and 1 or 3 failed, and must agree with its BEP; any other exit, or a BEP that is not whole, is no result. A test with status FAILED has the failure records of the test.log of each of its results whose status is FAILED, of any shard, run or attempt (an earlier attempt's log under test_attempts/ too), as its BEP's testActionOutput names them, joined: the logs the bot's failed-targets.json takes. A result of another status adds no record, and a FAILED result with no log in the archive is unread. The train's new failures are its failed tests less those that match the base's failure records; the train's verdict is passed when there are none. The bot's verdict equals the train's, and the tests left failed after the second run equal the train's new failures.
+For --planted: 8. The bot failed the group, with exactly one member that left for its own failure and that member's failed test as a full label. 9. A comment on --issue, written before the planted group started, not deleted and not edited at or after the start, names that member as #N and that test.
+FAIL is a fault in any rule. UNKNOWN is a staging commit that is not listed exactly once in the 14 UTC days, or evidence a rule needs that was not read.`
+
+var dispatchIssueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]*-[1-9][0-9]*$`)
+
+// stagingCommit reports whether value is a full commit as the stagings name it: 40 lowercase hex.
+func stagingCommit(value string) bool {
+	if len(value) != 40 {
+		return false
+	}
+	for i := range len(value) {
+		if c := value[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// validTrainRun reports whether value is the gs:// URL of a run-record.json.
+func validTrainRun(value string) bool {
+	u, err := url.Parse(value)
+	return err == nil && validBuildObjects(value) && strings.HasSuffix(u.Path, "/run-record.json")
+}
 
 func buildShadowCommand() subcommand {
 	command := newSubcommand("build-shadow", buildShadowDescription, collectBuildShadow, checkBuildShadow)
 	command.flags = func(fs *flag.FlagSet, o *options) {
 		buildManagerFlags(fs, o)
-		fs.StringVar(&o.shadowGroup, "group", "", "the staging commit of the group of the largest size")
-		fs.StringVar(&o.shadowPlanted, "planted", "", "the staging commit of the group with the planted break")
-		fs.Var((*stringsFlag)(&o.trainRuns), "train-run", "the gs:// URL of a run-record.json of the train's full run")
-		fs.StringVar(&o.shadowIssue, "issue", "INFRA-7964", "the Dispatch issue whose comment names the planted break")
+		fs.StringVar(&o.shadowGroup, "group", "", "the staging commit of the group of the largest size, 40 hex")
+		fs.StringVar(&o.shadowPlanted, "planted", "", "the staging commit of the group with the planted break, 40 hex")
+		fs.Var((*stringsFlag)(&o.trainRuns), "train-run", "the gs:// URL of the run-record.json of a part of the train's full run of --group's pull requests; give it once for each part")
+		fs.StringVar(&o.shadowIssue, "issue", "INFRA-7964", "the Dispatch issue whose comment names the planted break before the planted group starts")
 		fs.StringVar(&o.objects, "objects", "", "the gs:// prefix of the Job objects")
-		fs.StringVar(&o.queryDir, "query-dir", "", "directory of the bazel queries of //...")
-		fs.StringVar(&o.refPrefix, "ref-prefix", "", "branch prefix of the build tester")
+		fs.StringVar(&o.queryDir, "query-dir", "", "directory that holds, for each staging commit, <commit>.jsonl from bazel query --output=streamed_jsonproto //... at it and <commit>.json with that query's commit, exit and target count")
+		fs.StringVar(&o.refPrefix, "ref-prefix", "", "branch prefix of the build tester, without refs/heads/; without it, the prefix that the journal's build-service push refs share")
+	}
+	command.liveOnlyFlags = []string{"train-run", "query-dir", "issue"}
+	command.liveArgs = func(o *options, _ *flag.FlagSet) error {
+		switch {
+		case !stagingCommit(o.shadowGroup):
+			return errors.New("--group must be a 40-hex staging commit: the staging commit of the group of the largest size")
+		case !stagingCommit(o.shadowPlanted):
+			return errors.New("--planted must be a 40-hex staging commit: the staging commit of the group with the planted break")
+		case o.shadowGroup == o.shadowPlanted:
+			return errors.New("--group and --planted must name two different staging commits")
+		case len(o.trainRuns) == 0:
+			return errors.New("build-shadow requires --train-run, the gs:// URL of a run-record.json of the train's full run")
+		}
+		for i, run := range o.trainRuns {
+			switch {
+			case !validTrainRun(run):
+				return errors.New("--train-run must be the gs:// URL of a run-record.json")
+			case slices.Contains(o.trainRuns[:i], run):
+				return fmt.Errorf("--train-run names %s twice", run)
+			}
+		}
+		switch {
+		case !validBuildObjects(o.objects):
+			return errors.New("--objects must be the gs:// prefix of the Jobs' objects")
+		case strings.TrimSpace(o.queryDir) == "":
+			return errors.New("build-shadow requires --query-dir, the bazel query of //... at each staging commit")
+		case !dispatchIssueKey.MatchString(o.shadowIssue):
+			return errors.New("--issue must name a Dispatch issue, such as INFRA-7964")
+		case o.refPrefix != "" && !validStagingPrefix(o.refPrefix):
+			return errors.New("--ref-prefix must name the build tester branch prefix, without refs/heads/, and end in /")
+		}
+		return requireBuildManager("build-shadow", o)
+	}
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		if err := validateReplayArguments(fs,
+			replayArgument{"group", stagingCommit(o.shadowGroup), "be a 40-hex staging commit"},
+			replayArgument{"planted", stagingCommit(o.shadowPlanted), "be a 40-hex staging commit"},
+			replayArgument{"objects", validBuildObjects(o.objects), "be the gs:// prefix of the Jobs' objects"},
+			replayArgument{"ref-prefix", validStagingPrefix(o.refPrefix), "name the build tester branch prefix, without refs/heads/, and end in /"},
+		); err != nil {
+			return err
+		}
+		return validateBuildManagerReplay(o, fs)
 	}
 	command.decodeReplay = decodeBuildReplay[buildShadowRecord]
+	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
+		r := data.(*buildShadowRecord)
+		return prepareBuildReplay(o, fs, map[string]*string{
+			"repo": &r.Repo, "group": &r.Group, "planted": &r.Planted, "objects": &r.Objects, "ref-prefix": &r.RefPrefix,
+			"cluster": &r.Cluster, "project": &r.Project, "namespace": &r.Namespace, "principal": &r.Principal,
+		})
+	}
 	return failingFirst(command)
 }
 
@@ -45,7 +126,8 @@ type shadowStaging struct {
 	Left    []dispatchStagingLeft `json:"left"`
 }
 
-// shadowGroup is a group of the bot as Dispatch's groups give it.
+// shadowGroup is a group of the bot as Dispatch's groups give it: the pass that formed it, the
+// mode the bot admitted it in, its size, its members and the ready pull requests it left out.
 type shadowGroup struct {
 	ID      string        `json:"id"`
 	PassAt  time.Time     `json:"pass_at"`
@@ -56,27 +138,80 @@ type shadowGroup struct {
 }
 
 type shadowCheckRun struct {
-	ID         int64     `json:"id"`
-	Name       string    `json:"name"`
-	HeadSHA    string    `json:"head_sha"`
-	StartedAt  time.Time `json:"started_at"`
-	ExternalID *string   `json:"external_id,omitempty"`
+	ID        int64     `json:"id"`
+	Name      string    `json:"name"`
+	HeadSHA   string    `json:"head_sha"`
+	StartedAt time.Time `json:"started_at"`
+	// ExternalID names what the bot posted the run for: merge-bot-merge-<journal entry> or
+	// merge-bot-sweep-<pull request>.
+	ExternalID *string `json:"external_id,omitempty"`
 	App        struct {
 		ID int64 `json:"id"`
 	} `json:"app"`
 }
 
+// shadowWindowRun is a GitHub Actions run created from the earlier start to the read, as
+// build-shadow keeps it. GitHub gives a run of no branch a null head_branch.
 type shadowWindowRun struct {
 	ID         int64   `json:"id"`
 	Path       string  `json:"path"`
 	HeadBranch *string `json:"head_branch"`
 }
 
-// shadowFailedTarget is a target of a part's failed-targets.json as build-shadow keeps it.
+// shadowFailedTarget is a target of a part's failed-targets.json as build-shadow keeps it: its
+// label, its status and its failure records.
 type shadowFailedTarget struct {
 	Label   string   `json:"label"`
 	Status  string   `json:"status"`
 	Records []string `json:"records,omitempty"`
+}
+
+// shadowPushRead is the evidence of one push of a staging. A push with no accepted result holds
+// its audit rows and Actions runs alone. FailedTargets holds the failed-targets.json of each
+// failed part that lists one, by the part's Job.
+type shadowPushRead struct {
+	Staging       string                          `json:"staging"`
+	Push          int                             `json:"push"`
+	Evidence      *buildEvidence                  `json:"evidence"`
+	BaseFiles     map[string]string               `json:"base_files"`
+	Query         []queryTarget                   `json:"query"`
+	QueryRun      *queryRun                       `json:"query_run"`
+	Batches       []targetReportBatch             `json:"batches"`
+	Actions       []workflowRun                   `json:"actions_runs"`
+	FailedTargets map[string][]shadowFailedTarget `json:"failed_targets,omitempty"`
+}
+
+// shadowMainRun is a run of main that a staging lists, at the base of a kept staging.
+type shadowMainRun struct {
+	Staging string        `json:"staging"`
+	Run     buildMainRead `json:"run"`
+}
+
+// shadowBaseRead is the evidence of the one accepted run of main at a base commit: its parts and
+// the failed-targets.json of each failed part. ReadError names what was not read.
+type shadowBaseRead struct {
+	Commit        string                          `json:"commit"`
+	Parts         []buildPartRead                 `json:"parts"`
+	FailedTargets map[string][]shadowFailedTarget `json:"failed_targets,omitempty"`
+	ReadError     string                          `json:"read_error,omitempty"`
+}
+
+// shadowTrainPart is a part of the train's full run: its run-record.json and its archive's BEP
+// and the failure records of each failed test, from its final test.log files. ReadError names
+// what was not read.
+type shadowTrainPart struct {
+	URL    string   `json:"url"`
+	Commit string   `json:"commit,omitempty"`
+	Exit   *int     `json:"exit,omitempty"`
+	Labels []string `json:"labels,omitempty"`
+	Object string   `json:"object,omitempty"`
+	SHA256 string   `json:"sha256,omitempty"`
+	BEP    *bepRead `json:"bep,omitempty"`
+	// Logs are the archive members read as each failed test's final test.log files, and Records
+	// the failure records they give, joined. A failed test with no such log has neither.
+	Logs      map[string][]string `json:"logs,omitempty"`
+	Records   map[string][]string `json:"records,omitempty"`
+	ReadError string              `json:"read_error,omitempty"`
 }
 
 // shadowComment is a Dispatch comment: its issue, its times, its author and its body.
@@ -98,17 +233,141 @@ type shadowAuthor struct {
 }
 
 type buildShadowRecord struct {
-	Repo string `json:"repo"`
+	Repo      string    `json:"repo"`
+	Group     string    `json:"group"`
+	Planted   string    `json:"planted"`
+	Issue     string    `json:"issue"`
+	ReadAt    time.Time `json:"read_at"`
+	Objects   string    `json:"objects,omitempty"`
+	Principal string    `json:"principal"`
+	RefPrefix string    `json:"ref_prefix"`
+	Cluster   string    `json:"cluster"`
+	Project   string    `json:"project"`
+	Namespace string    `json:"namespace"`
+	// StagingDays are the UTC days whose stagings were read, newest first.
+	StagingDays []string `json:"staging_days"`
+	// Stagings are the stagings at the --group and --planted commits.
+	Stagings []shadowStaging `json:"stagings"`
+	// MainRuns are the runs of main, listed by any staging of StagingDays, at a kept staging's base.
+	MainRuns          []shadowMainRun             `json:"main_runs"`
+	Groups            []shadowGroup               `json:"groups"`
+	Journal           []dispatchJournalEntry      `json:"journal"`
+	Checks            map[string][]shadowCheckRun `json:"merge_bot_checks"`
+	Pushes            []shadowPushRead            `json:"pushes"`
+	BaseRuns          []shadowBaseRead            `json:"base_runs"`
+	WindowActionsRuns []shadowWindowRun           `json:"window_actions_runs"`
+	Train             []shadowTrainPart           `json:"train"`
+	Comments          []shadowComment             `json:"comments"`
+	CommentsError     string                      `json:"comments_error,omitempty"`
 }
+
+// shadowDays is the number of UTC days whose stagings build-shadow reads, ending on the day of the read.
+const shadowDays = 14
 
 func utcDay(at time.Time) time.Time { return at.UTC().Truncate(24 * time.Hour) }
 
-func collectBuildShadow(_ context.Context, _ *apiClient, _ options, _ *buildShadowRecord) error {
-	return errors.New("build-shadow v166 reads nothing yet")
+// buildStagings are the kept stagings the build service tested, in the record's order.
+func (r *buildShadowRecord) buildStagings() []shadowStaging {
+	return slices.DeleteFunc(slices.Clone(r.Stagings), func(s shadowStaging) bool { return s.Tester != "build" })
 }
 
-func checkBuildShadow(_ *buildShadowRecord, _ options) result {
-	var out result
-	out.unread("build-shadow v166 judges nothing yet")
-	return out
+// stagingsAt are the kept stagings at commit.
+func (r *buildShadowRecord) stagingsAt(commit string) []shadowStaging {
+	return slices.DeleteFunc(slices.Clone(r.Stagings), func(s shadowStaging) bool { return s.SHA != commit })
+}
+
+func collectBuildShadow(ctx context.Context, c *apiClient, o options, r *buildShadowRecord) error {
+	cmd := o.runner()
+	now := clock.Real().Now()
+	if c.clock != nil {
+		now = c.clock.Now()
+	}
+	r.Repo, r.Group, r.Planted, r.Issue, r.ReadAt = o.repo, o.shadowGroup, o.shadowPlanted, o.shadowIssue, now.UTC()
+	r.Objects, r.Principal, r.RefPrefix = o.objects, o.principal, o.refPrefix
+	r.Cluster, r.Project, r.Namespace = o.cluster, o.project, o.namespace
+	if err := c.shadowStagings(ctx, r); err != nil {
+		return err
+	}
+	// A commit with no staging, or with two, is UNKNOWN: no rule reads further evidence.
+	if len(r.stagingsAt(r.Group)) != 1 || len(r.stagingsAt(r.Planted)) != 1 {
+		return nil
+	}
+	stagings := r.buildStagings()
+	var err error
+	if r.Groups, err = c.shadowGroups(ctx, r.Repo, stagings); err != nil {
+		return err
+	}
+	earliest := r.ReadAt
+	for _, s := range stagings {
+		if s.StartedAt.Before(earliest) {
+			earliest = s.StartedAt
+		}
+	}
+	if r.Journal, err = c.shadowJournal(ctx, r.Repo, utcDay(earliest).AddDate(0, 0, -1), utcDay(r.ReadAt)); err != nil {
+		return err
+	}
+	r.Checks, r.Pushes = map[string][]shadowCheckRun{}, []shadowPushRead{}
+	reports := map[string][]targetReportBatch{}
+	for _, s := range stagings {
+		for _, m := range s.Members {
+			if _, read := r.Checks[m.Head]; read {
+				continue
+			}
+			if r.Checks[m.Head], err = c.mergeBotRuns(ctx, r.Repo, m.Head); err != nil {
+				return err
+			}
+		}
+		for _, p := range s.Pushes {
+			if p.Build == nil {
+				continue
+			}
+			read, err := c.readShadowPush(ctx, cmd, o, s, p, reports)
+			r.Pushes = append(r.Pushes, read)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	r.BaseRuns = readShadowBases(ctx, cmd, o, r, stagings)
+	if r.WindowActionsRuns, err = c.windowActionsRuns(ctx, r.Repo, earliest, r.ReadAt); err != nil {
+		return err
+	}
+	query, _, err := readShadowQuery(o.queryDir, r.Group)
+	if err != nil {
+		return err
+	}
+	r.Train = []shadowTrainPart{}
+	for _, u := range o.trainRuns {
+		r.Train = append(r.Train, readTrainPart(ctx, cmd, u, query))
+	}
+	comments, err := c.shadowComments(ctx, r.Issue)
+	if err != nil {
+		r.CommentsError = err.Error()
+		return nil
+	}
+	planted := r.stagingsAt(r.Planted)[0]
+	r.Comments = []shadowComment{}
+	for _, comment := range comments {
+		if comment.CreatedAt.Before(planted.StartedAt) && plantedCommentCandidate(comment.Body, planted) {
+			r.Comments = append(r.Comments, comment)
+		}
+	}
+	return nil
+}
+
+// plantedCommentCandidate reports whether a comment's body names a member of the planted staging,
+// a member that left it, or the test a member left for: the comments the planted-break rule can
+// judge, or name as near misses.
+func plantedCommentCandidate(body string, planted shadowStaging) bool {
+	for _, m := range planted.Members {
+		if shadowNamesMember(body, m.Number) {
+			return true
+		}
+	}
+	for _, l := range planted.Left {
+		if shadowNamesMember(body, l.Number) || l.Test != "" && shadowNamesWord(body, l.Test) {
+			return true
+		}
+	}
+	return false
 }

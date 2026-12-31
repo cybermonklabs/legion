@@ -85,9 +85,11 @@ type shadowWorldPart struct {
 
 type shadowWorldTrain struct {
 	url, archive, commit string
-	bep                  *bepRead
-	// logs are the test.log of each failed test.
-	logs map[string]string
+	// labels are the exact test labels the run record names, as the runner takes them.
+	labels []string
+	bep    *bepRead
+	// logs are the final test.log files of each failed test.
+	logs map[string][]shadowTrainLog
 	// exit is the exit the run record gives; nil gives Bazel's exit for the BEP (trainExit).
 	exit *int
 }
@@ -212,6 +214,21 @@ func newShadowWorldC(t *testing.T) *shadowWorld {
 	return w
 }
 
+// newShadowWorldD is passing control (d): the first group's first run fails //b:b_test alone, with
+// the base's record base-b, so its target set is empty, it has no second run, and the bot lands
+// it. The train fails //b:b_test with base-b too, so it gives passed.
+func newShadowWorldD(t *testing.T) *shadowWorld {
+	t.Helper()
+	w := newShadowWorldB(t)
+	w.resetPushes(shadowGroupStaging)
+	w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowB: "FAILED"}, map[string][]string{shadowB: {"base-b"}})
+	s := w.staging(shadowGroupStaging)
+	s.Verdict, s.Left = "lands", []dispatchStagingLeft{}
+	w.train = nil
+	w.trainRun(map[string]string{shadowB: "FAILED"}, map[string]string{shadowB: "base-b"})
+	return w
+}
+
 func (w *shadowWorld) staging(id string) *shadowStaging {
 	i := slices.IndexFunc(w.stagings, func(s shadowStaging) bool { return s.ID == id })
 	if i < 0 {
@@ -298,7 +315,7 @@ func (w *shadowWorld) runParts(prefix, commit, base string, labels []string, res
 			reports = append(reports, targetReport{Target: label, Result: status, Cases: cases})
 			if status != "PASSED" {
 				exit, outcome = 3, "failed"
-				failed = append(failed, shadowFailedTarget{Label: label, Status: "FAILED", Records: records[label]})
+				failed = append(failed, shadowFailedTarget{Label: label, Status: status, Records: records[label]})
 			}
 		}
 		if part == 1 && len(labels) == len(shadowTests) {
@@ -339,6 +356,25 @@ func (w *shadowWorld) push(id string, n int, reason string, named []string, name
 		Selection: &dispatchTargetSelection{Commit: s.SHA, Base: s.BaseSHA, Reached: reached, Universe: reached, NotSelected: []string{}, Members: members}})
 }
 
+// buildOnlyPart moves //a:lib from part 1 of push n of a staging, which runs every test, to a
+// part 3 that only builds it: a part with no test target, which Bazel ends with exit 4.
+func (w *shadowWorld) buildOnlyPart(id string, n int) {
+	s := w.staging(id)
+	i := slices.IndexFunc(s.Pushes, func(p buildPush) bool { return p.N == n })
+	prefix := fmt.Sprintf("mbb-%s-%d", id[len(id)-4:], n)
+	first := w.parts[prefix+"-p1"]
+	bep := *first.read.BEP
+	bep.Built = slices.DeleteFunc(slices.Clone(bep.Built), func(label string) bool { return label == "//a:lib" })
+	first.read.BEP = &bep
+	w.parts[prefix+"-p1"] = first
+	name, exit := prefix+"-p3", 4
+	w.parts[name] = shadowWorldPart{read: buildPartRead{Job: name, Exit: &exit, BaseFiles: shadowBaseFiles(), TestXML: map[string][]testCase{}, BEP: &bepRead{
+		Complete: true, Command: "test", Commit: s.SHA, Base: s.BaseSHA, Options: maps.Clone(bep.Options),
+		Built: []string{"//a:lib"}, Failed: map[string]string{}, Tests: map[string]bepTest{},
+	}}}
+	s.Pushes[i].Build.Jobs = append(s.Pushes[i].Build.Jobs, buildJob{Name: name, Run: name, Role: "part", Part: 3, ManagerUID: "uid-" + name, End: "complete", GroupExit: "4", Objects: []buildObject{}})
+}
+
 // noResult adds push n of a staging whose run gave no result: its plan Job alone, and outcome none.
 func (w *shadowWorld) noResult(id string, n int, reason string, named []string, namedOf int) {
 	s := w.staging(id)
@@ -359,16 +395,39 @@ func (w *shadowWorld) mainRun(k int, results map[string]string, records map[stri
 	s.MainRuns = append(s.MainRuns, buildMainRead{Commit: shadowBaseCommit, IntendedAt: &intended, Build: &buildService{Jobs: jobs, Result: &buildResult{Outcome: outcome, RecordedAt: &recorded}}})
 }
 
-// trainRun sets the train's full run: one part at the first group's commit that runs each test
-// with the status results gives it, and the test.log of each failed test.
+// shadowTrainLog is one test result of a train test and the log its testActionOutput names: path
+// is the log below the target's testlogs directory, such as test.log, shard_1_of_2/test.log or
+// shard_1_of_2/test_attempts/attempt_1.log, and run, shard and attempt are the result's place.
+type shadowTrainLog struct {
+	path, text, status  string
+	run, shard, attempt int
+	// missing leaves the log out of the archive, where the BEP still names it.
+	missing bool
+}
+
+// failedLog is the result of an unsharded test that failed on its one attempt, with its test.log.
+func failedLog(text string) shadowTrainLog {
+	return shadowTrainLog{path: "test.log", text: text, status: "FAILED", run: 1, shard: 1, attempt: 1}
+}
+
+// trainRun sets the train's full run at the first group's commit: two parts with disjoint exact
+// test labels, run-1 with //a:a_test and //b:b_test and run-2 with //c:c_test, each test with the
+// status results gives it, and the target's own test.log of each test logs names.
 func (w *shadowWorld) trainRun(results map[string]string, logs map[string]string) {
-	bep := &bepRead{Complete: true, Command: "test", Commit: shadowGroupCommit, Options: map[string]string{}, Built: []string{"//a:lib"}, Failed: map[string]string{}, Tests: map[string]bepTest{}}
-	for _, label := range shadowTests {
-		bep.Built = append(bep.Built, label)
-		bep.Tests[label] = bepTest{Status: cmp.Or(results[label], "PASSED"), Ran: true}
+	for n, labels := range [][]string{{shadowA, shadowB}, {shadowC}} {
+		bep := &bepRead{Complete: true, Command: "test", Commit: shadowGroupCommit, Options: map[string]string{}, Built: []string{}, Failed: map[string]string{}, Tests: map[string]bepTest{}}
+		partLogs := map[string][]shadowTrainLog{}
+		for _, label := range labels {
+			bep.Built = append(bep.Built, label)
+			bep.Tests[label] = bepTest{Status: cmp.Or(results[label], "PASSED"), Ran: true}
+			if log, ok := logs[label]; ok {
+				partLogs[label] = []shadowTrainLog{failedLog(log)}
+			}
+		}
+		run := fmt.Sprintf("gs://train-runs/out/legion/run-%d/", n+1)
+		w.train = append(w.train, shadowWorldTrain{url: run + "run-record.json", archive: run + "artifacts.tar.gz", commit: shadowGroupCommit,
+			labels: slices.Clone(labels), bep: bep, logs: partLogs})
 	}
-	slices.Sort(bep.Built)
-	w.train = append(w.train, shadowWorldTrain{url: shadowTrainRun, archive: shadowTrainArchive, commit: shadowGroupCommit, bep: bep, logs: logs})
 }
 
 func (w *shadowWorld) comment(id, created, body string) shadowComment {
@@ -397,7 +456,10 @@ func shadowObjects(t *testing.T, part shadowWorldPart, commit, base string) map[
 	return files
 }
 
-// shadowArchive is a train part's artifacts.tar.gz, with members under ./ as the runner writes it.
+// shadowArchive is a train part's artifacts.tar.gz, with members under ./ as the runner writes it:
+// ordinary/bep.json, where a test with logs has one test result for each of them, whose
+// testActionOutput names that log, and each log at the member the runner keeps it as,
+// ordinary/testlogs/<the path below testlogs/>.
 func shadowArchive(t *testing.T, train shadowWorldTrain) []byte {
 	t.Helper()
 	var buf bytes.Buffer
@@ -411,10 +473,36 @@ func shadowArchive(t *testing.T, train shadowWorldTrain) []byte {
 			t.Fatal(err)
 		}
 	}
-	add("./ordinary/bep.json", bepLines(t, train.bep))
+	var events []byte
+	for line := range bytes.Lines(bepLines(t, train.bep)) {
+		var event map[string]any
+		if err := json.Unmarshal(line, &event); err != nil {
+			t.Fatal(err)
+		}
+		if id, ok := event["id"].(map[string]any)["testResult"].(map[string]any); ok {
+			label := id["label"].(string)
+			if logs := train.logs[label]; logs != nil {
+				for _, log := range logs {
+					result := map[string]any{
+						"id": map[string]any{"testResult": map[string]any{"label": label, "run": log.run, "shard": log.shard, "attempt": log.attempt, "configuration": map[string]any{"id": "k8"}}},
+						"testResult": map[string]any{"status": log.status, "testActionOutput": []any{
+							map[string]any{"name": "test.log", "uri": "file:///execroot/_main/bazel-out/k8-fastbuild/" + testLogDir(label) + log.path},
+						}},
+					}
+					events = append(append(events, mustJSON(t, result)...), '\n')
+				}
+				continue
+			}
+		}
+		events = append(append(events, mustJSON(t, event)...), '\n')
+	}
+	add("./ordinary/bep.json", events)
 	for _, label := range slices.Sorted(maps.Keys(train.logs)) {
-		add("./ordinary/"+testLogDir(label)+"test.log", []byte(train.logs[label]+"\n"))
-		add("./ordinary/"+testLogDir(label)+"test.xml", junitXML([]testCase{{Name: shadowCaseName(label), Status: "FAILED"}}))
+		for _, log := range train.logs[label] {
+			if !log.missing {
+				add("./ordinary/"+testLogDir(label)+log.path, []byte(log.text+"\n"))
+			}
+		}
 	}
 	if err := archive.Close(); err != nil {
 		t.Fatal(err)
@@ -505,7 +593,7 @@ func (w *shadowWorld) serve(t *testing.T) *shadowServed {
 		s.stub.objects[train.archive] = archive
 		s.stub.objects[train.url] = mustJSON(t, map[string]any{
 			"runner": map[string]any{"version": "1"},
-			"test_run": map[string]any{"commit": train.commit, "base_sha": shadowBaseCommit, "base_rule": "merge-base", "labels": []string{"//..."},
+			"test_run": map[string]any{"commit": train.commit, "base_sha": shadowBaseCommit, "base_rule": "merge-base", "labels": train.labels,
 				"flags": []string{"--build_metadata=COMMIT_SHA=" + train.commit}, "exit": exit,
 				"evidence": map[string]any{"object": train.archive, "sha256": hex.EncodeToString(sum[:])}, "job": map[string]any{"name": "train-1", "namespace": "train"}},
 		})

@@ -437,6 +437,25 @@ func objectURL(root, job string, object buildObject) string {
 	return objectRoot(root) + "/" + job + "/" + object.Name + "#" + strconv.FormatInt(object.Generation, 10)
 }
 
+// fetchJobObject reads one object of a part Job by its generation and holds it to the size and
+// SHA-256 the journal gives it. An object that is not read names the part, the object and its URL.
+func fetchJobObject(ctx context.Context, cmd commandRunner, root string, job buildJob, o buildObject) ([]byte, error) {
+	if o.Generation <= 0 || o.Size <= 0 || len(o.SHA256) != sha256.Size*2 {
+		return nil, fmt.Errorf("part %s's object %s has no valid generation, size or digest", job.Name, o.Name)
+	}
+	at := objectURL(root, job.Run, o)
+	b, err := cmd(ctx, "gcloud", "storage", "cat", at)
+	if err != nil {
+		return nil, fmt.Errorf("part %s's object %s at %s was not read: %w", job.Name, o.Name, at, err)
+	}
+	sum := sha256.Sum256(b)
+	read := objectRead{Name: o.Name, Generation: o.Generation, Size: int64(len(b)), SHA256: hex.EncodeToString(sum[:]), Present: true}
+	if g := readObject("objects", o, read); len(g) != 0 {
+		return nil, buildReadError(g.from("part " + job.Name))
+	}
+	return b, nil
+}
+
 func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob, reads evidenceReads, read *buildPartRead) error {
 	if job.Run == "" || strings.ContainsAny(job.Run, "/#*?[]\\") || job.Run == "." || job.Run == ".." {
 		return fmt.Errorf("part %s has no valid journal run key", job.Name)
@@ -445,21 +464,7 @@ func readPart(ctx context.Context, cmd commandRunner, root string, job buildJob,
 	if len(duplicates) != 0 {
 		return buildReadError(duplicates.from("part " + job.Name))
 	}
-	fetch := func(o buildObject) ([]byte, error) {
-		if o.Generation <= 0 || o.Size <= 0 || len(o.SHA256) != sha256.Size*2 {
-			return nil, fmt.Errorf("part %s's object %s has no valid generation, size or digest", job.Name, o.Name)
-		}
-		b, err := cmd(ctx, "gcloud", "storage", "cat", objectURL(root, job.Run, o))
-		if err != nil {
-			return nil, err
-		}
-		sum := sha256.Sum256(b)
-		read := objectRead{Name: o.Name, Generation: o.Generation, Size: int64(len(b)), SHA256: hex.EncodeToString(sum[:]), Present: true}
-		if g := readObject("objects", o, read); len(g) != 0 {
-			return nil, buildReadError(g.from("part " + job.Name))
-		}
-		return b, nil
-	}
+	fetch := func(o buildObject) ([]byte, error) { return fetchJobObject(ctx, cmd, root, job, o) }
 	var bepBytes []byte
 	names := []string{runner.BazelBEPFile}
 	if reads.exitAndBase {
@@ -1063,6 +1068,10 @@ func partsOutcome(parts []buildPartRead) (string, error) {
 			return "", fmt.Errorf("part %s's Bazel exit was not read", part.Job)
 		case *part.Exit == 1 || *part.Exit == 3:
 			outcome = "failed"
+		case *part.Exit == 4 && part.BEP != nil && len(part.BEP.Tests) == 0 && len(part.BEP.Failed) == 0:
+			// Bazel's exit 4 is "no test targets": the bot takes it as a passed part that only
+			// builds targets, and as no result where the part has a test or a failure
+			// (mergebot's build_result.go).
 		case *part.Exit != 0:
 			return "none", nil
 		case part.BEP != nil && slices.ContainsFunc(slices.Collect(maps.Values(part.BEP.Tests)), func(t bepTest) bool {

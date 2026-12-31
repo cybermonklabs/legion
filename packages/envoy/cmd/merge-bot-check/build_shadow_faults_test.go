@@ -170,7 +170,10 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			})
 		}, 1, "staging " + g + ": the second run tested //b:b_test outside its set"},
 		{"second-run-has-no-result-of-a-named-target", newShadowWorldB, func(w *shadowWorld) {
-			setPart(w, "mbb-0001-2-p1", func(r *buildPartRead) { r.BEP.Tests = map[string]bepTest{} })
+			setPart(w, "mbb-0001-2-p1", func(r *buildPartRead) {
+				r.BEP.Tests = map[string]bepTest{}
+				r.TestXML = map[string][]testCase{}
+			})
 		}, 1, "staging " + g + ": the second run has no result of //a:a_test of its set"},
 		{"set-omits-a-target-with-no-matching-base-record", newShadowWorldB, func(w *shadowWorld) {
 			w.resetMainRuns()
@@ -198,6 +201,11 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FAILED"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b", "base-b"}})
 			w.push(g, 2, "second_run", []string{shadowA}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
 		}, 1, "staging " + g + ": the set omits //b:b_test, a new failure in a target that already failed at the base " + shadowBaseCommit},
+		{"second-run-omits-a-flaky-test-of-its-set", newShadowWorldB, func(w *shadowWorld) {
+			w.resetPushes(g)
+			w.push(g, 1, "first", nil, 0, map[string]string{shadowA: "FAILED", shadowB: "FLAKY"}, map[string][]string{shadowA: {"new-a"}, shadowB: {"base-b"}})
+			w.push(g, 2, "second_run", []string{shadowA}, 1, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
+		}, 1, "staging " + g + ": the second run omits //b:b_test of its set"},
 		{"second-run-with-an-empty-set", nil, func(w *shadowWorld) { w.push(g, 2, "second_run", []string{shadowA}, 1, nil, nil) }, 1,
 			"staging " + g + ": push 2 is a second run, but the first run left an empty target set"},
 		{"second-run-of-another-first-run", newShadowWorldB, func(w *shadowWorld) {
@@ -211,10 +219,6 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 			w.noResult(g, 2, "second_run", []string{shadowA}, 1)
 			w.push(g, 3, "runs_again", []string{shadowA}, 2, map[string]string{shadowA: "FAILED"}, map[string][]string{shadowA: {"new-a"}})
 		}, 1, "staging " + g + ": push 3 names //a:a_test of push 2, but push 2 names //a:a_test of push 1"},
-		{"named-push-with-another-reason", newShadowWorldB, func(w *shadowWorld) { w.staging(g).Pushes[1].Reason = "retry" }, 1,
-			"staging " + g + ": push 2 names targets, but its reason is retry, not second_run or runs_again"},
-		{"second-run-reason-with-no-target", nil, func(w *shadowWorld) { w.push(g, 2, "second_run", nil, 0, nil, nil) }, 1,
-			"staging " + g + ": push 2 has reason second_run, but names no target"},
 
 		// A result for each member at its tested head for each target the run owed.
 		{"target-without-result-for-a-member", nil, func(w *shadowWorld) {
@@ -257,10 +261,20 @@ func TestBuildShadowNegativeControls(t *testing.T) {
 		}, 1, "train run " + shadowTrainRun + " tested " + shadowOther + ", not the staging commit " + shadowGroupCommit},
 		{"train-bep-at-another-commit", nil, func(w *shadowWorld) { w.train[0].bep.Commit = shadowOther }, 1,
 			"train run " + shadowTrainRun + " tested " + shadowOther + ", not the staging commit " + shadowGroupCommit},
-		{"train-parts-not-covering-a-test", nil, func(w *shadowWorld) {
-			delete(w.train[0].bep.Tests, shadowC)
-			w.train[0].bep.Built = []string{shadowA, "//a:lib", shadowB}
-		}, 1, "the train's full run: no part tested //c:c_test, a test of //..."},
+		{"train-parts-not-covering-a-test", nil, func(w *shadowWorld) { w.train = w.train[:1] }, 1,
+			"the train's full run: no part tested //c:c_test, a test of //..."},
+		{"train-part-names-a-target-that-is-not-a-test", nil, func(w *shadowWorld) { w.train[0].labels = append(w.train[0].labels, "//a:lib") }, 1,
+			"train part " + shadowTrainRun + " names //a:lib, which is not a test of //... at the staging commit"},
+		{"a-failed-shard-with-a-changed-record", newShadowWorldD, func(w *shadowWorld) {
+			w.train[0].logs[shadowB] = []shadowTrainLog{{path: "shard_1_of_2/test.log", text: "changed-b", status: "FAILED", run: 1, shard: 1, attempt: 1}}
+		}, 1, "the bot gave group " + g + " passed, but the train's full run gives failed: new failures //b:b_test"},
+		// An earlier FAILED attempt's log is evidence too, as failed_targets.sh keeps it.
+		{"a-new-failure-in-an-earlier-attempt", newShadowWorldD, func(w *shadowWorld) {
+			w.train[0].logs[shadowB] = []shadowTrainLog{
+				{path: "test_attempts/attempt_1.log", text: "new-b", status: "FAILED", run: 1, shard: 1, attempt: 1},
+				{path: "test.log", text: "base-b", status: "FAILED", run: 1, shard: 1, attempt: 2},
+			}
+		}, 1, "the bot gave group " + g + " passed, but the train's full run gives failed: new failures //b:b_test"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -307,12 +321,31 @@ func TestBuildShadowUnreadEvidenceIsUnknown(t *testing.T) {
 		{"train-archive-unread", nil, func(w *shadowWorld) { w.failOn = "run-1/artifacts.tar.gz" },
 			"UNKNOWN: train run " + shadowTrainRun + " was not read: its archive " + shadowTrainArchive + " was not read: exit status 1"},
 		{"train-test-with-results-in-two-parts", nil, func(w *shadowWorld) {
-			second := w.train[0]
-			second.url, second.archive = "gs://train-runs/out/legion/run-2/run-record.json", "gs://train-runs/out/legion/run-2/artifacts.tar.gz"
-			second.bep = &bepRead{Complete: true, Command: "test", Commit: shadowGroupCommit, Options: map[string]string{}, Built: []string{shadowC},
-				Failed: map[string]string{}, Tests: map[string]bepTest{shadowC: {Status: "PASSED", Ran: true}}}
-			w.train = append(w.train, second)
+			third := w.train[1]
+			third.url, third.archive = "gs://train-runs/out/legion/run-3/run-record.json", "gs://train-runs/out/legion/run-3/artifacts.tar.gz"
+			w.train = append(w.train, third)
 		}, "UNKNOWN: the train's full run has results of //c:c_test in 2 parts"},
+		{"train-failed-test-without-a-log", nil, func(w *shadowWorld) {
+			w.train = nil
+			w.trainRun(map[string]string{shadowA: "FAILED"}, nil)
+		}, "UNKNOWN: train part " + shadowTrainRun + " has no test.log of failed test //a:a_test"},
+		{"train-failed-shard-log-missing-from-the-archive", newShadowWorldD, func(w *shadowWorld) {
+			w.train[0].logs[shadowB] = []shadowTrainLog{{path: "shard_1_of_2/test.log", text: "base-b", status: "FAILED", run: 1, shard: 1, attempt: 1, missing: true}}
+		}, "UNKNOWN: train run " + shadowTrainRun + " was not read: its archive " + shadowTrainArchive +
+			" lacks ordinary/testlogs/b/b_test/shard_1_of_2/test.log, the test.log of the FAILED result run 1 shard 1 attempt 1 of //b:b_test"},
+		// The bot reads a part that exits 0 beside a test that did not pass, FLAKY too, as no result.
+		{"first-run-part-exits-0-with-a-flaky-test", nil, func(w *shadowWorld) {
+			w.resetPushes(shadowGroupStaging)
+			w.push(shadowGroupStaging, 1, "first", nil, 0, map[string]string{shadowB: "FLAKY"}, nil)
+			s := w.staging(shadowGroupStaging)
+			s.Pushes[0].Build.Result.Outcome = "passed"
+			s.Pushes[0].Build.Jobs[1].GroupExit = "0"
+			part := w.parts["mbb-0001-1-p1"]
+			part.read.Exit, part.targets = new(0), nil
+			w.parts["mbb-0001-1-p1"] = part
+		}, "UNKNOWN: run " + shadowGroupStaging + "/1: part mbb-0001-1-p1 exited 0, but its BEP gives //b:b_test status FLAKY, so the run has no result"},
+		{"second-run-reason-with-no-target", nil, func(w *shadowWorld) { w.push(shadowGroupStaging, 2, "second_run", nil, 0, nil, nil) },
+			"UNKNOWN: staging " + shadowGroupStaging + ": push 2 has reason second_run, but names no target"},
 		{"train-part-interrupted", nil, func(w *shadowWorld) { w.train[0].exit = new(8) },
 			"UNKNOWN: train part " + shadowTrainRun + " ended with exit 8 and no result"},
 		{"train-part-exits-0-with-a-failed-test", nil, func(w *shadowWorld) {
