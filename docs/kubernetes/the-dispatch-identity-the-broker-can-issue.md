@@ -175,7 +175,7 @@ the person's `hd` claim must name the Workspace domain `BROKER_SIGNIN_DOMAIN` gi
 A `person` token names the projects its trade asks for (`projects`, keys separated by spaces, at most 16, each a project key; `AGENT_SECRETS_PROJECTS` is where a session's client reads them from).
 Before it mints, the broker asks Dispatch, with its own projected ServiceAccount token, whether the token's person may see each one (`BROKER_PROJECT_ACCESS_URL`, `BROKER_PROJECT_ACCESS_TOKEN_FILE`, `packages/envoy/internal/cipher/projectaccess`), and refuses `invalid_request` naming the first it may not see, in the same words whether Dispatch holds that project or not.
 A trade that names no project is refused only for a person Dispatch calls a restricted member, who sees only the projects that name them;
-a person's sign-in is taken as a full member's and asks no member kind, since the broker checked its Workspace domain itself.
+a person's sign-in is taken as a full member's here, since the broker checked its Workspace domain itself, and asks for a member kind only where its request asks for the word `member` (`envoy_member=true`).
 An operator's entry is held to Dispatch the same way: a `named` token is refused when the entry's person may not see the entry's project.
 Dispatch's answers are kept 30 seconds, and the questions are asked before the exchange's database transaction begins.
 A broker with neither setting asks Dispatch nothing: it mints every token that names no project as before, mints an entry's token as before, and refuses a `person` trade that names a project.
@@ -320,11 +320,13 @@ Both sides read the same values (`oauthwire.Authority`), which come from the cla
   - A request that asks gets no word for an actor's token, for a person's token on a broker without `BROKER_PROJECT_ACCESS_URL`, and for a machine that writes with the key that a person, or a person's machine, enrolled for the session.
 
   While Dispatch cannot say what kind of member the person is, a trade that asks is refused `temporarily_unavailable`, unless the broker keeps a `full` of the last hour.
-  A trade that does not ask is answered as before.
+  A trade that does not ask for the word is not refused for this.
 
   The word is no proof.
   At each sign-in at the hub the auth service compares a `full` with Dispatch's answer about the person, and refuses the session `member_limited` once the person is limited; its client then trades for a new token, which says `limited`.
-  A sign-in lasts at most ten minutes, so a session acts on an old `full` for no longer than that.
+  A sign-in lasts at most ten minutes, and the answer that it compares with can be 30 seconds old.
+  While Dispatch cannot be asked, the sign-in takes a kept `full` that is up to an hour old.
+  So a session acts on an old `full` for up to ten and a half minutes, and for up to an hour and ten minutes while Dispatch cannot be asked.
 
 The object alone has one text, its members in this order with no white space, and a reader of that text refuses any other (`DecodeTokenAnswer`, `packages/envoy/listenerwire/native`; `decodeTokenAnswer`, `packages/contracts`).
 Inside an answer a JSON writer may escape a character of it, as Go writes `&` as `\u0026`, so a reader of an answer takes the members' values, refuses a member that is unknown, missing, malformed or there twice, and computes the digest from the values.

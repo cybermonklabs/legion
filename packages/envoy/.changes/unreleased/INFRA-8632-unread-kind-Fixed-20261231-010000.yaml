@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The answer `PROJECTS_UNCHECKED` to an enrollment no longer holds the address of the session's person
+  where Dispatch answers a member kind that the secrets broker does not know. It says so in fixed words.
+time: 2026-12-31T01:00:00Z
+custom:
+  Issue: INFRA-8632

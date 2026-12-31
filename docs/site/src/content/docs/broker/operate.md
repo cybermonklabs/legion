@@ -4040,11 +4040,12 @@ did not answer, decided as during an outage of Dispatch: by the answer the broke
 keeps one (a person last answered a full member within the hour is served as one), and otherwise
 as that check decides while Dispatch is down. The request then goes on with its reserve left, and
 answers within its bound rather than failing at it. On
-`POST /v1/oauth/token` the token exchange's reads, the approver's member kind and the projects
-check, end 3 seconds after they start or 2 seconds before the route's 8, and so does its wait on
-the issuer's key set for a subject token, which a set the broker cached answers when the issuer
-does not. With the hold check's own ask of at most 3 seconds between them, every read has ended
-6 seconds into the request, and the last 2 are left for the kept answers and the transaction. On
+`POST /v1/oauth/token` the token exchange's reads, the approver's member kind, the projects check
+and, for a request with `envoy_member=true`, the member kind of the token's person, end 3 seconds
+after they start or 2 seconds before the route's 8, and so does its wait on the issuer's key set
+for a subject token, which a set the broker cached answers when the issuer does not. With the hold
+check's own ask of at most 3 seconds between them, every read has ended 6 seconds into the
+request, and the last 2 are left for the kept answers and the transaction. On
 `POST /v1/grants/{id}/revoke-by-approver` a revoke's two reads, whether a person the grant does
 not name may see its projects and the approver's member kind, end 2.5 seconds before the route's
 4, the member kind 2 seconds after it starts if that comes first, so neither waits on Dispatch

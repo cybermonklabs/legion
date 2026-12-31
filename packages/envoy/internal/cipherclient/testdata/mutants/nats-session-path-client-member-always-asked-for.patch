@@ -3,12 +3,14 @@
 # must fail: TestATradeWithoutThePathOptionsIsTheWholeRequestOfBefore
 --- a/packages/envoy/internal/cipherclient/brokerclient.go
 +++ b/packages/envoy/internal/cipherclient/brokerclient.go
-@@ -684,7 +684,7 @@
- 	if c.noLauncherCredential {
- 		form.Set(oauthwire.FormLauncherCredential, oauthwire.FormLauncherCredentialDeclined)
+@@ -681,8 +681,8 @@
  	}
--	if c.paths != "" {
-+	if true {
- 		form.Set(oauthwire.FormMember, "true")
+ 	if c.paths != "" {
+ 		form.Set(oauthwire.FormPaths, c.paths)
+-		form.Set(oauthwire.FormMember, "true")
+-	}
++	}
++	form.Set(oauthwire.FormMember, "true")
+ 	if c.replaces != "" && !c.admitted.Load() {
+ 		form.Set(oauthwire.FormReplaces, c.replaces)
  	}
- 	if c.actor != nil {

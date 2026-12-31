@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/podperson"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/ratelimit"
@@ -65,9 +66,9 @@ type ExchangeConfig struct {
 	Hold               *hold.Gate
 	Clock              clock.Clock
 	Introspectors      map[identity.Account][]identity.Account
-	// WorkspaceDomains are the domains that the deployment's Google Workspace owns. Only on one of them
-	// is a person whom Dispatch has no row for a full member (projectaccess.ClassifyMember).
-	WorkspaceDomains []string
+	// Member tells for the word member of a token's rights whether its person is a full or a limited member
+	// (projectaccess.Members). It is nil on a broker without Dispatch, whose tokens of a person have no word.
+	Member sessionpath.MemberOf
 	// PaneRegistrars is BROKER_PANE_REGISTRARS: the machine identities whose daemons may register
 	// pane sessions at POST /v1/oauth/exchange/pane-sessions (PaneRegistrar), each spelled as the
 	// setting names it and compared by its own kind's provider's principal. Nil lists none, so
@@ -918,8 +919,13 @@ func refusedByDispatch(err error) error {
 	return oauth2.ErrServerError.WithHint("Dispatch refused the broker's own account token (BROKER_PROJECT_ACCESS_TOKEN_FILE), or the broker could not read that file, so this broker cannot check the token's projects: its operator mounts the file and lists the broker's account as one Dispatch answers.").WithWrap(err).WithDebugError(err)
 }
 
+func unreadKind(refusal *oauth2.RFC6749Error, err error) error {
+	unread := &projectaccess.UnreadKindError{Err: err}
+	return refusal.WithWrap(unread).WithDebugError(unread)
+}
+
 func unknownMemberKind(err error) error {
-	return oauth2.ErrServerError.WithHint("Dispatch answered a member kind this broker does not know for the token's person, so this broker cannot tell whether the token must name its projects: its operator runs a broker that knows that kind.").WithWrap(err).WithDebugError(err)
+	return unreadKind(oauth2.ErrServerError.WithHint("Dispatch answered a member kind this broker does not know for the token's person, so this broker cannot tell whether the token must name its projects: its operator runs a broker that knows that kind."), err)
 }
 
 func dispatchUnreachable(err error) error {
@@ -952,7 +958,7 @@ func (p *Provider) heldUntil(ctx context.Context, person string) (time.Time, err
 }
 
 func approverUnreachable(err error) error {
-	return oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again.").WithWrap(err).WithDebugError(err)
+	return unreadKind(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked what kind of member the machine login's approver is, so this broker cannot tell whether the token is held to one project; try again."), err)
 }
 
 func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.ApproverKind, error) {
@@ -979,8 +985,7 @@ func (p *Provider) approverKind(ctx context.Context, approver string) (exchange.
 	case projectaccess.MemberFull, projectaccess.MemberNone:
 		return exchange.ApproverUnrestricted, nil
 	}
-	err = fmt.Errorf("%w: %q for %s", projectaccess.ErrUnknownMemberKind, kind, approver)
-	return exchange.ApproverUnknown, unknownMemberKind(err)
+	return exchange.ApproverUnknown, unknownMemberKind(projectaccess.ErrUnknownMemberKind)
 }
 
 func (p *Provider) personPodKind(ctx context.Context, person string) error {

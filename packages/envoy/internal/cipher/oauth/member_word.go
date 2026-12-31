@@ -27,16 +27,12 @@ func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oaut
 		return "", nil
 	case decided.Person == "":
 		return string(rights.MemberFull), nil
-	case p.exchange.Projects == nil:
+	case p.exchange.Member == nil:
 		return "", nil
 	}
 	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
-	kind, err := p.exchange.Projects.MemberKind(read, decided.Person)
+	member, err := p.exchange.Member(read, decided.Person)
 	cancel()
-	var member rights.Member
-	if err == nil {
-		member, err = projectaccess.ClassifyMember(kind, decided.Person, p.exchange.WorkspaceDomains)
-	}
 	switch {
 	case err == nil:
 		return string(member), nil
@@ -45,6 +41,6 @@ func (p *Provider) memberWord(ctx context.Context, form url.Values, decided oaut
 	case errors.Is(err, projectaccess.ErrUnknownMemberKind):
 		return "", unknownMemberKind(err)
 	default:
-		return "", oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the token's person sees every public project; try again.").WithWrap(err).WithDebugError(err)
+		return "", unreadKind(oauth2.ErrTemporarilyUnavailable.WithHint("Dispatch could not be asked whether the token's person sees every public project; try again."), err)
 	}
 }

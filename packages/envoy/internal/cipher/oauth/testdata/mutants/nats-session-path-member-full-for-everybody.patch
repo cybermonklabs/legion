@@ -4,8 +4,8 @@
 # must fail: TestTheRightsSayWhoIsLimited/restricted-machine-login
 --- a/packages/envoy/internal/cipher/oauth/member_word.go
 +++ b/packages/envoy/internal/cipher/oauth/member_word.go
-@@ -39,6 +39,7 @@
- 	}
+@@ -35,6 +35,7 @@
+ 	cancel()
  	switch {
  	case err == nil:
 +		member = rights.MemberFull

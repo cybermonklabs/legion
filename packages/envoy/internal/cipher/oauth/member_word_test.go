@@ -3,7 +3,9 @@ package oauth_test
 import (
 	"bytes"
 	"encoding/json"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
@@ -13,7 +15,9 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
+	"github.com/sjawhar/envoy/internal/logtest"
 )
 
 const outsider = "eve@" + otherPersonDomain
@@ -95,6 +99,12 @@ var memberRows = []memberRow{
 		rights: authorityRow{scope: "named", projects: oneProject, connects: true, onBehalfOf: itsPerson, principal: namedPrincipal}},
 }
 
+func asks(access projectaccess.Access) func(*oauth.Config) {
+	return func(c *oauth.Config) {
+		c.Exchange.Projects, c.Exchange.Member = access, projectaccess.Members(access, []string{signInDomain})
+	}
+}
+
 func (r memberRow) made(t *testing.T) (memberTrade, *fakeAccess) {
 	t.Helper()
 	access := newFakeAccess()
@@ -104,9 +114,8 @@ func (r memberRow) made(t *testing.T) (memberTrade, *fakeAccess) {
 	paths.answers(sessionpath.Told{Path: sessionpath.Native}, nil)
 	made := r.trade(t, func(c *oauth.Config) {
 		paths.configure(c)
-		c.Exchange.WorkspaceDomains = []string{signInDomain}
 		if !r.noDispatch {
-			c.Exchange.Projects = access
+			asks(access)(c)
 		}
 	})
 	made.form.Set(oauthwire.FormPaths, "legacy native")
@@ -178,6 +187,13 @@ func TestAClientThatDoesNotAskGetsTodaysAnswer(t *testing.T) {
 	}
 }
 
+func dispatchAnswering(kind string) func(*testing.T) projectaccess.Access {
+	return func(t *testing.T) projectaccess.Access {
+		server := projectaccesstest.NewServer(t, nil, map[string]string{person: kind})
+		return projectaccess.New(server.URL, server.Account, nil)
+	}
+}
+
 func TestAnUnreadKindRefusesOnlyTheClientThatAsks(t *testing.T) {
 	t.Parallel()
 	const session = "ada-box-1"
@@ -187,22 +203,28 @@ func TestAnUnreadKindRefusesOnlyTheClientThatAsks(t *testing.T) {
 		form.Set(oauthwire.FormMember, "true")
 		return form
 	}
+	faked := func(change func(*fakeAccess)) func(*testing.T) projectaccess.Access {
+		return func(*testing.T) projectaccess.Access {
+			access := newFakeAccess()
+			change(access)
+			return access
+		}
+	}
 	for _, row := range []struct {
 		name       string
-		dispatch   func(*fakeAccess)
+		dispatch   func(*testing.T) projectaccess.Access
 		status     int
 		code, says string
 	}{
-		{"dispatch-down", func(a *fakeAccess) { a.down = true }, http.StatusServiceUnavailable, "temporarily_unavailable", "sees every public project; try again"},
-		{"no-kind", func(a *fakeAccess) { a.kinds[person] = "" }, http.StatusServiceUnavailable, "temporarily_unavailable", "sees every public project; try again"},
-		{"broker-refused", func(a *fakeAccess) { a.refused = true }, http.StatusInternalServerError, "server_error", "BROKER_PROJECT_ACCESS_TOKEN_FILE"},
-		{"new-kind", func(a *fakeAccess) { a.kinds[person] = "guest" }, http.StatusInternalServerError, "server_error", "a member kind this broker does not know"},
+		{"dispatch-down", faked(func(a *fakeAccess) { a.down = true }), http.StatusServiceUnavailable, "temporarily_unavailable", "sees every public project; try again"},
+		{"no-kind", dispatchAnswering(""), http.StatusInternalServerError, "server_error", "a member kind this broker does not know"},
+		{"broker-refused", faked(func(a *fakeAccess) { a.refused = true }), http.StatusInternalServerError, "server_error", "BROKER_PROJECT_ACCESS_TOKEN_FILE"},
+		{"new-kind", faked(func(a *fakeAccess) { a.kinds[person] = "guest" }), http.StatusInternalServerError, "server_error", "a member kind this broker does not know"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			access := newFakeAccess()
-			row.dispatch(access)
-			f, key := newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.Projects = access }), newKey(t)
+			access := row.dispatch(t)
+			f, key := newSignInFixtureWith(t, asks(access)), newKey(t)
 			status, body := f.exchange(t, asking(t, f), key)
 			refusedSaying(t, status, body, row.status, row.code, row.says)
 			if stored := f.count(t, "oauth_access_tokens"); stored != 0 {
@@ -228,10 +250,73 @@ func TestAnUnreadKindRefusesOnlyTheClientThatAsks(t *testing.T) {
 	})
 }
 
+//nolint:paralleltest // logtest.SetDefault
+func TestNoRefusalForAnUnreadKindLogsThePerson(t *testing.T) {
+	closed := httptest.NewServer(http.NotFoundHandler())
+	closed.Close()
+	dispatches := []struct {
+		name     string
+		dispatch func(*testing.T) projectaccess.Access
+		says     string
+	}{
+		{"no-answer", func(*testing.T) projectaccess.Access {
+			return projectaccess.New(closed.URL, projectaccesstest.StaticAccount("token"), nil)
+		}, "the broker could not ask Dispatch"},
+		{"no-answer-and-no-kept-kind", func(t *testing.T) projectaccess.Access {
+			dispatch := newHoldDispatch(t, nil)
+			dispatch.standIn.SetDown(true)
+			return dispatch.access
+		}, "the broker could not ask Dispatch"},
+		{"new-kind", dispatchAnswering("guest"), "Dispatch answered a member kind this broker does not know"},
+	}
+	for _, trade := range []struct {
+		name string
+		made func(*testing.T, func(*oauth.Config)) memberTrade
+	}{
+		{"the-word", func(t *testing.T, adjust func(*oauth.Config)) memberTrade {
+			f := newSignInFixtureWith(t, adjust)
+			form := f.personTrade(t, "ada-box-1")
+			form.Set(oauthwire.FormMember, "true")
+			return memberTrade{exchangeFixture: f.exchangeFixture, narrowingTrade: narrowingTrade{form: form, key: newKey(t)}}
+		}},
+		{"machine-login", func(t *testing.T, adjust func(*oauth.Config)) memberTrade {
+			f, key := newExchangeFixture(t, adjust), newKey(t)
+			return memberTrade{exchangeFixture: f, narrowingTrade: narrowingTrade{
+				form: exchangeForm(f.devBoxToken(t, key, person), oauthwire.SubjectTokenTypeAccessToken, "ada-devbox"), key: key}}
+		}},
+		{"persons-pod", func(t *testing.T, adjust func(*oauth.Config)) memberTrade {
+			f := newPersonPodFixture(t, adjust)
+			return memberTrade{exchangeFixture: f.exchangeFixture, narrowingTrade: narrowingTrade{form: f.adasPodForm(t, "pod-uid-ada", agentSession), key: newKey(t)}}
+		}},
+	} {
+		for _, row := range dispatches {
+			t.Run(trade.name+"/"+row.name, func(t *testing.T) {
+				access := row.dispatch(t)
+				made := trade.made(t, asks(access))
+				logs := &lockedBuffer{}
+				logtest.SetDefault(t, slog.NewTextHandler(logs, nil))
+				status, body := made.exchange(t, made.form, made.key)
+				if status < http.StatusInternalServerError || body["access_token"] != nil {
+					t.Fatalf("the trade is answered %d %v, want a refusal of the broker's own", status, body["error"])
+				}
+				lines := logs.lines(oauthFailedLine)
+				if len(lines) != 1 || !strings.Contains(lines[0], row.says) {
+					t.Fatalf("the log holds %q, want one line of the refusal that says %q", lines, row.says)
+				}
+				for _, address := range []string{person, url.QueryEscape(person)} {
+					if strings.Contains(lines[0], address) {
+						t.Errorf("the line of the refusal names the person as %s: %s", address, lines[0])
+					}
+				}
+			})
+		}
+	}
+}
+
 func TestAMalformedAskIsRefused(t *testing.T) {
 	t.Parallel()
 	access := newFakeAccess()
-	f := newSignInFixtureWith(t, func(c *oauth.Config) { c.Exchange.Projects = access }, listing(
+	f := newSignInFixtureWith(t, asks(access), listing(
 		[]kubernetes.AccountEntry{{Account: personlessAccount, Session: personlessSession}}, nil, google.GoogleEntry{Account: signInMachine, Service: signInFleet}))
 	for who, form := range map[string]func(*testing.T) url.Values{
 		"person": func(t *testing.T) url.Values { return f.personTrade(t, "ada-box-1") },

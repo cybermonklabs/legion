@@ -14,10 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/oauth"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
-	"github.com/sjawhar/envoy/internal/login/people/rights"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -66,7 +64,6 @@ type sessionPaths struct {
 	rules   sessionpath.Rules
 	text    string
 	metrics *natscallout.Metrics
-	member  sessionpath.MemberOf
 }
 
 func preparesASignIn(schema string) func(context.Context, *pgx.Conn) error {
@@ -82,20 +79,6 @@ func newSessionPaths(pool *pgxpool.Pool, schema string, settings config.NATSSess
 	return sessionPaths{
 		store: sessionpath.Store{Pool: pool, Schema: schema}, lists: sessionlist.Store{Pool: pool, Schema: schema},
 		rules: settings.Rules, text: settings.Install, metrics: metrics,
-	}
-}
-
-func (p *sessionPaths) withDispatch(cfg config.Config, client projectaccess.Access) {
-	if client == nil {
-		return
-	}
-	domains := cfg.WorkspaceDomains()
-	p.member = func(ctx context.Context, person string) (rights.Member, error) {
-		kind, err := client.MemberKind(ctx, person)
-		if err != nil {
-			return rights.MemberUnknown, err
-		}
-		return projectaccess.ClassifyMember(kind, person, domains)
 	}
 }
 
