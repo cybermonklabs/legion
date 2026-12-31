@@ -774,9 +774,9 @@ export function useAskAnswerForm({
     : holdsDraftQuestionBack
       ? refused.question_back_no_retry
       : null;
+  const askedNow = askChanged ? (threadAsk ?? displayedAsk) : displayedAsk;
   const versionHold =
-    heldForVersion(displayedAsk.approval, versionsRead) ??
-    heldForVersion(ask.approval, versionsRead);
+    heldForVersion(askedNow.approval, versionsRead) ?? heldForVersion(ask.approval, versionsRead);
   const answerRefusal =
     versionHold ??
     questionBackRefusal ??

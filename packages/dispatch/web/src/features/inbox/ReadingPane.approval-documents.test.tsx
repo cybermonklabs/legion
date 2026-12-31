@@ -1391,14 +1391,20 @@ test("a request for changes that a newer version refused names the version the c
     );
     await afterFrameAndTasks();
     expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
-    await send(2);
-    expect(named()).toEqual([row.edited_at, row.edited_at]);
+    await user.click(foot().getByRole("button", { name: "Send request for changes" }));
+    await afterFrameAndTasks();
+    expect(named()).toEqual([row.edited_at]);
 
     await moveSpecTo5(client, rerender, row);
     expect(await screen.findByLabelText("Document version 5")).toBeInTheDocument();
     answerAsk.mockReturnValue(new Promise<never>(() => {}));
-    await send(3);
-    expect(answerAsk.mock.calls[2]?.[1]).toEqual({
+    await waitFor(() =>
+      expect(foot().getByRole("button", { name: "Send request for changes" })).not.toHaveAttribute(
+        "aria-disabled"
+      )
+    );
+    await send(2);
+    expect(answerAsk.mock.calls[1]?.[1]).toEqual({
       expected_edited_at: MOVED_AT,
       selected: ["Request changes"],
       text: "Name the step.",
