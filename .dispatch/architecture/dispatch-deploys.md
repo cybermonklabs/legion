@@ -3,6 +3,7 @@ title: Dispatch deploys and delivery
 parent: dispatch-server
 depends_on:
   clock: build
+  dispatch-api: build
   dispatch-architecture: build
   dispatch-asks: build
   dispatch-github: build
@@ -23,7 +24,9 @@ paths:
   - packages/envoy/internal/dispatch/api/deps_deploys.go
   - packages/envoy/internal/dispatch/api/core/deps_deploys.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_deploys.go
+  - packages/envoy/cmd/dispatch/settings_deploys.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_deploys.go
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/deploys.txt
+  - packages/envoy/internal/dispatch/api/tests/access/module_deploys_test.go
   - packages/envoy/internal/dispatch/api/tests/routes/module_deploys_test.go
 ---

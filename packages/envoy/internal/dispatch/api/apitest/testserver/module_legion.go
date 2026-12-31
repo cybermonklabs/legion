@@ -5,7 +5,7 @@ package testserver
 import "github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
-	"GET /api/v1/projects/{key}/legion/fence": {Target: "/api/v1/projects/$project/legion/fence",
+	"GET /api/v2/projects/{key}/legion/fence": {Target: "/api/v2/projects/$project/legion/fence",
 		Statement: apitest.StatementOf(`\bselect\s+epoch,\s*raised_at,\s*raised_by\s+from\s+legion_fences\s+where\s+project_key\s*=\s*\$1\b`)},
 	"GET /api/v2/legion/admission-blocks": {Target: "/api/v2/legion/admission-blocks",
 		Statement: apitest.StatementOf(`\bfrom\s+legion_settings\s+s\s+left\s+join\s+legion_current\b`)},
@@ -21,8 +21,8 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 			{Path: "telemetry.window.from", Reason: "seven days before the moment of the read, which each read takes from its own clock"},
 			{Path: "telemetry.window.to", Reason: apitest.ReadTime},
 		}},
-	"GET /api/v1/projects/{key}/legion/observations": {
-		Target:    "/api/v1/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
+	"GET /api/v2/projects/{key}/legion/observations": {
+		Target:    "/api/v2/projects/$project/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z",
 		Statement: apitest.StatementOf(`\bfrom\s+legion_observations\s+where\s+project\b`),
 	},
 	"GET /api/v2/issues/{key}/workflow": {
@@ -63,12 +63,10 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
-	"GET /api/v2/handoffs/{id}":                      {From: "GET /api/v1/handoffs/{id}"},
-	"GET /api/v2/issues/{key}/steps":                 {From: "GET /api/v1/issues/{key}/steps"},
-	"GET /api/v2/projects/{key}/legion/board":        {From: "GET /api/v1/projects/{key}/legion/board"},
-	"GET /api/v2/projects/{key}/legion/daemon":       {From: "GET /api/v1/projects/{key}/legion/daemon"},
-	"GET /api/v2/projects/{key}/legion/fence":        {From: "GET /api/v1/projects/{key}/legion/fence"},
-	"GET /api/v2/projects/{key}/legion/observations": {From: "GET /api/v1/projects/{key}/legion/observations"},
-	"GET /api/v2/projects/{key}/plans":               {From: "GET /api/v1/projects/{key}/plans"},
-	"GET /api/v2/issues/{key}/step-tasks":            {From: "GET /api/v1/issues/{key}/steps", Target: "/api/v2/issues/$issue/step-tasks"},
+	"GET /api/v2/handoffs/{id}":                {From: "GET /api/v1/handoffs/{id}"},
+	"GET /api/v2/issues/{key}/steps":           {From: "GET /api/v1/issues/{key}/steps"},
+	"GET /api/v2/projects/{key}/legion/board":  {From: "GET /api/v1/projects/{key}/legion/board"},
+	"GET /api/v2/projects/{key}/legion/daemon": {From: "GET /api/v1/projects/{key}/legion/daemon"},
+	"GET /api/v2/projects/{key}/plans":         {From: "GET /api/v1/projects/{key}/plans"},
+	"GET /api/v2/issues/{key}/step-tasks":      {From: "GET /api/v1/issues/{key}/steps", Target: "/api/v2/issues/$issue/step-tasks"},
 })

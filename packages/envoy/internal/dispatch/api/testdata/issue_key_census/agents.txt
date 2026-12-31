@@ -1,2 +1,2 @@
-api.agentInterruptInput turn_id none
+conversations.agentInterruptInput turn_id none
 path agents/{session_id} none

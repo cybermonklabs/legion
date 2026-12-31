@@ -18,20 +18,6 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		Statement: apitest.ProjectControllerReadStatement,
 	},
 	"GET /api/v2/projects": {Target: "/api/v2/projects?include=default_assignee", Statement: apitest.StatementOf(`\bfrom\s+projects\b`)},
-	"GET /api/v1/projects/{key}/access": {
-		Target:    "/api/v1/projects/$project/access",
-		Statement: apitest.StatementOf(`\bfrom\s+project_access\s+listed\b`),
-	},
-	"GET /api/v1/projects/{key}/privacy-state": {
-		Target:     "/api/v1/projects/$project/privacy-state",
-		FromMemory: "the drive's caller is not a listed privacy store, so it cannot read the privacy preparation",
-		Status:     http.StatusForbidden,
-	},
-	"GET /api/v1/members": {
-		Target:     "/api/v1/members",
-		FromMemory: "it refuses 403 ADMIN_REQUIRED a person DISPATCH_ADMINS does not name, as the drive names none, before it reads anything",
-		Status:     http.StatusForbidden,
-	},
 	"GET /api/v1/access/person": {
 		Target:     "/api/v1/access/person?person=$person",
 		FromMemory: "it refuses 403 ACCESS_ACCOUNT_REQUIRED every caller but an access account, as each of the drive's is, before it reads anything",

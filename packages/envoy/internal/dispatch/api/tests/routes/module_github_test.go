@@ -11,11 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
-	"POST /api/v1/github/_test/age": noObject,
-})
-
-var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
+var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
 	"GET /api/v2/repositories/{owner}/{repo}/app-installation": {
 		{Name: "an owner that is no GitHub owner", Change: refusalPath("owner", "bad owner"), Code: apicode.InvalidRepository},
 	},

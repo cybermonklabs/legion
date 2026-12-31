@@ -19,6 +19,10 @@ var _ = apitest.AddRows(storedTextReads, "storedTextReads", map[string]storedTex
 		why: "the drive names a corrected comment whose kept body holds no HTML, which reads alike in both modes"},
 })
 
+var _ = apitest.AddRows(issueKeyPathAnswers, "issueKeyPathAnswers", map[string]issueKeyPathAnswer{
+	"POST /api/v2/issues/{key}/notice-comments": {http.StatusForbidden, "NOTICE_DAEMON_REQUIRED"},
+})
+
 var _ = issueKeyPathRowsByModule.Add("issueKeyPathRowsByModule", map[string][]issueKeyRow{
 	"posts": {
 		issueKeyPathRow("POST /api/v2/issues/{key}/notice-comments", http.StatusForbidden, "PROJECT_SCOPE", func(t *testing.T, tour *testserver.RouteTour, unborn string) testserver.TourRequest {

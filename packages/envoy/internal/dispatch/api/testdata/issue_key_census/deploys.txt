@@ -1,8 +1,8 @@
-api.deployInput commit none
-api.deployInput config_fingerprint none
-api.deployInput deployed_at none
-api.deployInput generation none
-api.deployInput image_digest none
-api.deployInput program none
-api.deployInput repo none
-api.deployInput url none
+delivery.DeployInput commit none
+delivery.DeployInput config_fingerprint none
+delivery.DeployInput deployed_at none
+delivery.DeployInput generation none
+delivery.DeployInput image_digest none
+delivery.DeployInput program none
+delivery.DeployInput repo none
+delivery.DeployInput url none

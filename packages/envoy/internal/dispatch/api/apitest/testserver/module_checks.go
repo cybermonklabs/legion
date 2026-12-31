@@ -24,7 +24,6 @@ var _ = unreadableRowWritesByModule.Add("unreadableRowWritesByModule", map[strin
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
-	"GET /api/v2/ci-reconcile-passes": {From: "GET /api/v1/ci-reconcile/passes", Target: "/api/v2/ci-reconcile-passes"},
 	"GET /api/v2/issues/{key}/checks": {
 		From: "GET /api/v1/issues/{key}/results", Target: "/api/v2/issues/$issue/checks",
 		Change: func(drive *apitest.RowDrive) {
@@ -36,6 +35,6 @@ var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 })
 
 var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDrive{
-	"GET /api/v2/ci-verification": {Target: "/api/v2/ci-verification?issue=$issue&owner=$githubOwner&repo=$githubRepo&number=17&sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Statement: apitest.StatementOf(`\brepo_chain\b`)},
-	"GET /api/v1/ci-verification": {Target: "/api/v1/ci-verification?issue=$issue&owner=$githubOwner&repo=$githubRepo&number=17&sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Statement: apitest.StatementOf(`\brepo_chain\b`)},
+	"GET /api/v2/ci-verification":     {Target: "/api/v2/ci-verification?issue=$issue&owner=$githubOwner&repo=$githubRepo&number=17&sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", Statement: apitest.StatementOf(`\brepo_chain\b`)},
+	"GET /api/v2/ci-reconcile-passes": {Target: "/api/v2/ci-reconcile-passes", Statement: apitest.StatementOf(`\bci_reconcile_passes\b`)},
 })

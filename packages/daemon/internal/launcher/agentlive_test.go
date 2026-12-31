@@ -3,6 +3,7 @@ package launcher
 import (
 	"bufio"
 	"bytes"
+	"errors"
 	"net"
 	"os"
 	"path/filepath"
@@ -16,7 +17,9 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/agentruntest"
+	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/testtmp"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -36,8 +39,23 @@ type agentLive struct {
 
 func newAgentLive(t *testing.T) *agentLive {
 	t.Helper()
+	return newAgentLiveOf(t, Config{})
+}
+
+// newAgentLiveBehindASymlink has the private directory as the image has it, where /var/run is a symlink to /run.
+func newAgentLiveBehindASymlink(t *testing.T) *agentLive {
+	t.Helper()
+	image := testtmp.Dir(t, filepath.Join("var-run", RolePrivateDir, shimwire.GenerationDir(999), ompsessions.SocketName))
+	if err := errors.Join(os.MkdirAll(filepath.Join(image, "run", RolePrivateDir), 0o700), os.Symlink("run", filepath.Join(image, "var-run"))); err != nil {
+		t.Fatal(err)
+	}
+	return newAgentLiveOf(t, Config{PrivateDir: filepath.Join(image, "var-run", RolePrivateDir)})
+}
+
+func newAgentLiveOf(t *testing.T, cfg Config) *agentLive {
+	t.Helper()
 	state, work := t.TempDir(), t.TempDir()
-	g := newSessionRigWith(t, Config{}, shimwire.LauncherHelloAck{AgentRuns: true})
+	g := newSessionRigWith(t, cfg, shimwire.LauncherHelloAck{AgentRuns: true})
 	return &agentLive{
 		conn: g.roleConn, log: g.stderr, private: g.private, roleView: g.private,
 		state: state, work: work, self: ownExecutable(t),
@@ -133,6 +151,23 @@ func (a *agentLive) turnEnd(t *testing.T) shimwire.LauncherTurnEnded {
 
 func (a *agentLive) prompt(t *testing.T, generation uint64, conversation, text string) launcherwire.TurnAnswer {
 	t.Helper()
+	conn := a.ask(t, generation, conversation, text)
+	if err := conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
+		t.Fatal(err)
+	}
+	read, err := bufio.NewReader(conn).ReadBytes('\n')
+	if err != nil {
+		t.Fatalf("the answer of the agent's socket: %v; the launcher's log:\n%s", err, a.log.String())
+	}
+	answer, err := launcherwire.DecodeTurnAnswer(read)
+	if err != nil {
+		t.Fatalf("the answer %s: %v", read, err)
+	}
+	return answer
+}
+
+func (a *agentLive) ask(t *testing.T, generation uint64, conversation, text string) net.Conn {
+	t.Helper()
 	socket := a.socket(generation)
 	var conn net.Conn
 	if !testwait.Holds(waitBound(t), testwait.Poll, func() bool {
@@ -156,18 +191,7 @@ func (a *agentLive) prompt(t *testing.T, generation uint64, conversation, text s
 	if _, err := conn.Write(append(line, '\n')); err != nil {
 		t.Fatal(err)
 	}
-	if err := conn.SetReadDeadline(time.Now().Add(waitBound(t))); err != nil {
-		t.Fatal(err)
-	}
-	read, err := bufio.NewReader(conn).ReadBytes('\n')
-	if err != nil {
-		t.Fatalf("the answer of the agent's socket: %v; the launcher's log:\n%s", err, a.log.String())
-	}
-	answer, err := launcherwire.DecodeTurnAnswer(read)
-	if err != nil {
-		t.Fatalf("the answer %s: %v", read, err)
-	}
-	return answer
+	return conn
 }
 
 func (a *agentLive) turnOf(t *testing.T, role string, generation uint64, text string) shimwire.LauncherTurnEnded {
@@ -281,23 +305,9 @@ func TestTheDaemonsLoginRequestsAreAnsweredOnTheConnectionOfTheRun(t *testing.T)
 	if got, ok := a.conn.reply().(shimwire.AgentSecretsTokenResult); !ok || !got.OK || got.ID != "token-9" || got.PodToken != loginPodToken {
 		t.Fatalf("the token answer: %#v, want the pod token on the same connection", got)
 	}
-	waitFor(t, "the run's renewer starts", func() bool {
-		_, err := os.Stat(filepath.Join(r.keyDir, "renew.log"))
-		return err == nil
-	})
+	renewer := r.renewerPID(t)
 	a.conn.stop(9)
-	waitFor(t, "the stopped run leaves no renewer", func() bool {
-		body, err := os.ReadFile(filepath.Join(r.keyDir, "renew.log"))
-		if err != nil {
-			return false
-		}
-		fields := strings.Fields(strings.SplitN(string(body), "\n", 2)[0])
-		if len(fields) != 2 {
-			return false
-		}
-		pid, err := strconv.Atoi(fields[1])
-		return err == nil && syscall.Kill(pid, 0) == syscall.ESRCH
-	})
+	waitFor(t, "the stopped run leaves no renewer", func() bool { return syscall.Kill(renewer, 0) == syscall.ESRCH })
 }
 
 func TestTheChildStateReadsThePodsRotatedToken(t *testing.T) {
@@ -337,7 +347,8 @@ func TestAStopDuringLoginRefusesTheStartAndLeavesNoProcess(t *testing.T) {
 	a.conn.send(order)
 	pid := 0
 	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(2 * time.Millisecond) {
-		if body, err := os.ReadFile(marker); err == nil {
+		// The shell makes the file before it writes the number.
+		if body, _ := os.ReadFile(marker); len(body) > 0 {
 			pid, _ = strconv.Atoi(string(body))
 			break
 		}

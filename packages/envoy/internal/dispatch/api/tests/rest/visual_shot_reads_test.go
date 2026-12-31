@@ -36,9 +36,11 @@ import (
 	"github.com/sjawhar/envoy/dispatchwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -183,8 +185,6 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/artifacts/{id}/subscribers":          "/api/v1/artifacts/" + c.runbook + "/subscribers",
 		"/api/v1/artifacts/{id}/text":                 "/api/v1/artifacts/" + c.spec + "/text",
 		"/api/v1/asks/{id}":                           "/api/v1/asks/" + c.ask,
-		"/api/v1/broadcasts":                          "/api/v1/broadcasts",
-		"/api/v1/broadcasts/{id}":                     "/api/v1/broadcasts/" + c.broadcast,
 		"/api/v1/credential-grants":                   "/api/v1/credential-grants?approver=me",
 		"/api/v1/credential-requests":                 "/api/v1/credential-requests?approver=me",
 		"/api/v1/credentials/capabilities":            "/api/v1/credentials/capabilities",
@@ -202,14 +202,12 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/issues/{key}/results":                "/api/v1/issues/" + c.issue + "/results",
 		"/api/v1/issues/{key}/subscribers":            "/api/v1/issues/" + c.issue + "/subscribers",
 		"/api/v1/issues/{key}/summary":                "/api/v1/issues/" + c.issue + "/summary",
-		"/api/v1/me/agent-tokens":                     "/api/v1/me/agent-tokens",
 		"/api/v1/me/agents/state":                     "/api/v1/me/agents/state",
 		"/api/v1/me/agreements":                       "/api/v1/me/agreements?limit=200",
 		"/api/v1/me/answers":                          "/api/v1/me/answers",
 		"/api/v1/me/documents/{id}/read":              "/api/v1/me/documents/" + c.spec + "/read",
 		"/api/v1/me/replies":                          "/api/v1/me/replies",
 		"/api/v1/me/state":                            "/api/v1/me/state",
-		"/api/v1/people/{login}/nodes":                "/api/v1/people/" + shotPerson + "/nodes?limit=50&offset=0",
 		"/api/v1/priorities":                          "/api/v1/priorities",
 		"/api/v1/priorities/{id}/history":             "/api/v1/priorities/" + c.priority + "/history",
 		"/api/v1/projects":                            "/api/v1/projects",
@@ -217,9 +215,6 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/projects/{key}/artifacts/{slug}":     "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
 		"/api/v1/reference-targets":                   apitest.ReferenceTargetsOf(c.statements...),
 		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
-		"/api/v1/settings/architecture-sources":       "/api/v1/settings/architecture-sources",
-		"/api/v1/settings/project-default-assignees":  "/api/v1/settings/project-default-assignees",
-		"/api/v1/signins":                             "/api/v1/signins",
 		"/api/v1/whoami":                              "/api/v1/whoami",
 	}
 	for _, moduleRows := range shotReadPathsByModule.All() {
@@ -250,7 +245,7 @@ func requireEveryMemberAnswered(t *testing.T, target string, response *httptest.
 	if err != nil {
 		t.Fatalf("GET %s: parse the query: %v", target, err)
 	}
-	answer := apitest.DecodeBody[core.PageForTest[api.ReferenceReadForTest]](t, response)
+	answer := apitest.DecodeBody[core.PageForTest[graph.ReferenceReadForTest]](t, response)
 	if len(answer.Items) != len(query["read"]) {
 		t.Errorf("GET %s: answered %d members, want one per read it names, %d: %s", target, len(answer.Items), len(query["read"]), response.Body.String())
 	}
@@ -367,7 +362,7 @@ func shotLiveViews(issue string) map[string]core.LiveView {
 		core.DeliveryLiveMeasuresForTest: {DeliveryLiveView: testserver.MeasuresRange(from, to, "")},
 		core.DeliveryLivePipelineForTest: {DeliveryLiveView: testserver.LivePipelineView(&at)},
 		core.LegionIssueViewForTest:      {DeliveryLiveView: core.DeliveryLiveView{Kind: core.LegionIssueViewForTest, Issue: apitest.IssueMember(issue)}},
-		api.LiveEventsViewForTest:        testserver.EventsView(),
+		access.LiveEventsViewForTest:     testserver.EventsView(),
 	}
 }
 
@@ -393,7 +388,7 @@ func liveAnswer(t *testing.T, client *testserver.SocketClient, sub string) {
 			if frame.Sub == sub {
 				return
 			}
-		case api.LiveEventsStart:
+		case access.LiveEventsStart:
 			if frame.Sub == sub {
 				return
 			}
@@ -543,7 +538,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 			continue
 		}
 		statements.Watch()
-		client.Send(t, api.LiveSubscribe{Type: "subscribe", Sub: kind, View: view})
+		client.Send(t, access.LiveSubscribe{Type: "subscribe", Sub: kind, View: view})
 		liveAnswer(t, client, kind)
 		testwait.Returns(t, "the work the live view "+kind+" detached to end", api.ServerDetachedForTest(served).Wait)
 		ran := statements.stop()
@@ -555,7 +550,7 @@ func TestTheVisualShotReadsWriteOnlyTheirCaches(t *testing.T) {
 		runsRead = runsRead || slices.ContainsFunc(ran, func(statement string) bool {
 			return strings.Contains(statement, "delivery_runs")
 		})
-		client.Send(t, api.LiveUnsubscribe{Type: "unsubscribe", Sub: kind})
+		client.Send(t, access.LiveUnsubscribe{Type: "unsubscribe", Sub: kind})
 	}
 	if !runsRead {
 		t.Error("no live view read delivery_runs: the tracer saw none of the delivery views' work")

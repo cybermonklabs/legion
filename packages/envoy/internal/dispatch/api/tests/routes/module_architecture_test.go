@@ -11,7 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
+var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
 	"DELETE /api/v2/projects/{key}/architecture-sources/{owner}/{repo}": {
 		{Name: "a repo that is no GitHub name", Change: refusalPath("repo", "bad repo"), Code: apicode.SourceInput},
 	},
@@ -50,4 +50,8 @@ var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]
 			{"v2 architecture source removal", http.MethodDelete, v2 + "/architecture-sources/legion/arch", map[string]any{"actor": actor}, http.StatusNoContent},
 		}
 	},
+})
+
+var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
+	"POST /api/v2/projects/{key}/architecture-syncs": {postCall: noObject},
 })

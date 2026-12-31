@@ -143,10 +143,10 @@ func scopedReadGroupOf(read scopedRead) (scopedReadGroup, bool) {
 	case "search", "search/results", "search-results",
 		"references", "issues/{key}/references", "reference-targets":
 		return scopedReadGroupSearchAndRefs, true
-	case "asks", "asks/{id}", "issues/{key}/asks", "artifacts/{id}/asks",
-		"messages/{id}", "issues/{key}/messages", "issues/{key}/messages/{id}":
+	case "asks", "asks/{id}", "issues/{key}/asks", "issues/{key}/ask-threads", "artifacts/{id}/asks",
+		"messages/{id}", "issues/{key}/messages", "issues/{key}/message-threads", "issues/{key}/messages/{id}":
 		return scopedReadGroupAsksAndMessages, true
-	case "comments/{id}", "issues/{key}/comments", "artifacts/{id}/comments",
+	case "comments/{id}", "issues/{key}/comments", "issues/{key}/comment-threads", "artifacts/{id}/comments",
 		"issues/{key}/events", "artifacts/{id}/events":
 		return scopedReadGroupCommentsAndEvents, true
 	default:
@@ -186,6 +186,8 @@ var (
 		{path: "blocks.item"}, {path: "blocks.item.parent"}}
 	scopedCommentPage = []scopedTextAt{{path: "threads[].comment", kind: "comment"}, {path: "threads[].replies[]", kind: "comment"},
 		{path: "threads[].comment.reply_block", id: scopedReadHolder}, {path: "threads[].replies[].reply_block", id: scopedReadHolder}}
+	scopedCommentThreadItems = []scopedTextAt{{path: "items[]", kind: "comment"}, {path: "items[].replies[]", kind: "comment"},
+		{path: "items[].reply_block", id: scopedReadHolder}, {path: "items[].replies[].reply_block", id: scopedReadHolder}}
 	scopedAskRows = []scopedTextAt{{path: "[]", kind: "ask"}, {path: "[].thread.replies[]", kind: "comment"},
 		{path: "[].thread.replies[].reply_block", id: scopedReadHolder}}
 	scopedAskPage = []scopedTextAt{{path: "threads[]", kind: "ask"}, {path: "threads[].thread.replies[]", kind: "comment"},
@@ -248,7 +250,7 @@ func scopedReadInventory() []scopedRead {
 			return "/api/v1/issues/" + f.issue + "/events?ids=" + strings.Join(ids, ",")
 		}
 	}
-	commentThreads := scopedNames("cS", "cSr", "cD2", "cD2r", "cD3", "cD3r", "cOld", "pc1", "pc2")
+	commentThreads := scopedCommentThreads()
 	comment, ask, message := []string{"comment"}, []string{"ask"}, []string{"message"}
 	askAndComment := []string{"ask", "comment"}
 	document := []string{scopedReadDocument}
@@ -538,6 +540,10 @@ func scopedFixed(path string) func(f *scopedReadFixture) string {
 
 func scopedCommentsOnTheIssue() []string {
 	return scopedNames("cS", "cSr", "cD2", "cD2r", "cD3", "cD3r", "aSr", "aD2r", "bn1a", "cOld", "pc1", "pc2")
+}
+
+func scopedCommentThreads() []string {
+	return scopedNames("cS", "cSr", "cD2", "cD2r", "cD3", "cD3r", "cOld", "pc1", "pc2")
 }
 
 func scopedOpenAsks() []string {

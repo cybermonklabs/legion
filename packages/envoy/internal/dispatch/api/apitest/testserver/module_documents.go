@@ -37,19 +37,39 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/issues/{key}/artifacts":        {Target: "/api/v2/issues/$issue/artifacts?include=text,blocks&limit=10", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
 	"GET /api/v2/projects/{key}/artifacts":      {Target: "/api/v2/projects/$project/artifacts?include=text,blocks&limit=10", Statement: apitest.StatementOf(`\bfrom\s+artifacts\s+where\b`)},
 	"GET /api/v2/definitions/{id}":              {Target: "/api/v2/definitions/$definition", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+id\b`)},
-	"GET /api/v1/definitions/{id}":              {Target: "/api/v1/definitions/$definition", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+id\b`)},
 	"GET /api/v2/definitions/{id}/stream":       {Target: "/api/v2/definitions/$definition/stream", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+id\b`)},
-	"GET /api/v1/definitions/{id}/stream":       {Target: "/api/v1/definitions/$definition/stream", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+id\b`)},
 	"GET /api/v2/me/definitions":                {Target: "/api/v2/me/definitions", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+person\b`)},
-	"GET /api/v1/me/definitions":                {Target: "/api/v1/me/definitions", Statement: apitest.StatementOf(`\bfrom\s+definitions\s+where\s+person\b`)},
 	"GET /api/v2/words":                         {Target: "/api/v2/words?reader=$person", Statement: apitest.StatementOf(`\bfrom\s+word_questions\s+q\b`)},
-	"GET /api/v1/words":                         {Target: "/api/v1/words?reader=$person", Statement: apitest.StatementOf(`\bfrom\s+word_questions\s+q\b`)},
+	"GET /api/v2/me/reviews":                    {Target: "/api/v2/me/reviews", Statement: apitest.StatementOf(`\bfrom\s+artifact_reviews\s+review\b`)},
+})
+
+var _ = apitest.AppendRows(&AsOfEqualityRows, "AsOfEqualityRows", asOfRoute, []AsOfRow{
+	{Route: "GET /api/v2/artifacts/{id}", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		return []apitest.AsOfRead{
+			{Target: "/api/v2/artifacts/" + w.notes},
+			{Target: "/api/v2/artifacts/" + w.spec + "?include=text,blocks"},
+			{Target: "/api/v2/artifacts/" + w.handbook + "?include=blocks"},
+			{Target: "/api/v2/artifacts/" + w.Removed, Removed: true},
+		}
+	}},
+	{Route: "GET /api/v2/issues/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/issues/" + w.Parent + "/artifacts"
+		return []apitest.AsOfRead{{Target: list}, {Target: list + "?include=blocks"}, {Target: list + "?include_deleted=true&slug=" + w.notesSlug}, {Target: list + "?limit=2&offset=1"}}
+	}, Window: apitest.PageWindow},
+	{Route: "GET /api/v2/projects/{key}/artifacts", Reads: func(w *AsOfWorld) []apitest.AsOfRead {
+		list := "/api/v2/projects/" + apitest.AsOfProject + "/artifacts"
+		return []apitest.AsOfRead{
+			{Target: list}, {Target: list + "?issue=none&include=blocks&slug=" + w.handbookSlug},
+			{Target: list + "?include_deleted=true"}, {Target: list + "?limit=1&offset=1"},
+		}
+	}, Window: apitest.PageWindow},
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/artifacts/{id}/blocks/{block_id}":               {From: "GET /api/v1/artifacts/{id}/blocks/{block_id}"},
 	"GET /api/v2/artifacts/{id}/events":                          {From: "GET /api/v1/artifacts/{id}/events"},
 	"GET /api/v2/artifacts/{id}/reviews":                         {From: "GET /api/v1/artifacts/{id}/reviews"},
+	"GET /api/v2/artifacts/{id}/spec-form":                       {From: "GET /api/v1/artifacts/{id}/spec-form"},
 	"GET /api/v2/artifacts/{id}/subscribers":                     {From: "GET /api/v1/artifacts/{id}/subscribers"},
 	"GET /api/v2/artifacts/{id}/versions/{number}":               {From: "GET /api/v1/artifacts/{id}/versions/{number}"},
 	"GET /api/v2/artifacts/{id}":                                 {From: "GET /api/v1/artifacts/{id}/text", Target: "/api/v2/artifacts/$notes?include=text,blocks"},

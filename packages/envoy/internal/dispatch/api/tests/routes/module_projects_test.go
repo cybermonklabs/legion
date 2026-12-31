@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
@@ -16,7 +17,7 @@ var _ = apitest.AddRows(routeCacheControls, "routeCacheControls", map[string]str
 	"GET /api/v2/projects/{key}/controller": "private, no-store",
 })
 
-var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
+var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
 	"POST /api/v2/projects": {
 		{Name: "a key that is no project key", Change: refusalBody("key", "lower"), Code: apicode.InvalidProject},
 	},
@@ -70,3 +71,7 @@ func (w *callerWorld) reopenPrivacyPreparation(t *testing.T, project string) {
 		t.Fatalf("take back each switch to private that closed the preparation of %s: %v", project, err)
 	}
 }
+
+var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
+	"POST /api/v2/projects": {postCall: noObject},
+})

@@ -11,7 +11,7 @@ import {
 } from "react";
 import { createPortal } from "react-dom";
 import { primarySpec } from "../../api/issue-cache";
-import { issueQuery } from "../../api/queries";
+import { heldIssueQuery, issueQueryToFetch } from "../../api/queries";
 import type { DisplayTree } from "../../api/types";
 import { AttentionBadge } from "../../components/Badge";
 import { floatLayer } from "../../components/float-layer";
@@ -28,8 +28,10 @@ import {
 } from "../../theme/shell-classes";
 import { issuePriority } from "../issue/issue-priority";
 import { statusText } from "../project/board-model";
+import { PANEL_ATTRIBUTE } from "../shell/keymap";
 import { AgentName } from "./AgentName";
 import { type BlockItemKind, itemOfBlock } from "./block-reference";
+import { focusedCopyOf } from "./focus-copies";
 import { MarkdownPreview } from "./MarkdownPreview";
 import { renderWithEngine } from "./markdown-engine";
 import { PostPreview } from "./PostBody";
@@ -76,6 +78,7 @@ interface PreviewState {
 }
 
 let state: PreviewState | undefined;
+const dismissed = new WeakSet<Element>();
 let openTimer = 0;
 let closeTimer = 0;
 const subscribers = new Set<() => void>();
@@ -85,6 +88,7 @@ function setState(next: PreviewState | undefined): void {
     window.clearTimeout(openTimer);
     window.clearTimeout(closeTimer);
   }
+  if (next?.phase === "open") dismissed.delete(next.target.anchor);
   state = next;
   for (const notify of subscribers) {
     notify();
@@ -169,6 +173,18 @@ function attachTriggers(): () => void {
   let anchorWas: { anchor: HTMLElement; left: number; top: number } | undefined;
   let keptUnderAStillPointer = false;
   let pointerWas: { x: number; y: number } | undefined;
+  let broughtUnderAStillPointer: HTMLElement | undefined;
+  const hover = (trigger: HTMLElement) => {
+    if (previewCard.hoverPreviewsOff(trigger)) {
+      return;
+    }
+    const route = routeOf(trigger);
+    if (route !== undefined) {
+      keptUnderAStillPointer = false;
+      anchorWas = { anchor: trigger, ...placeOf(trigger) };
+      refPreview.hoverStart(trigger, route);
+    }
+  };
   const onReaderInput = (event: Event) => {
     lastInputAt = event.timeStamp;
   };
@@ -180,6 +196,18 @@ function attachTriggers(): () => void {
       return;
     }
     lastInputAt = event.timeStamp;
+    const brought = broughtUnderAStillPointer;
+    broughtUnderAStillPointer = undefined;
+    if (
+      brought !== undefined &&
+      brought === triggerOf(event.target) &&
+      event.pointerType !== "touch" &&
+      event.buttons === 0 &&
+      !inHoverZone(event.target)
+    ) {
+      hover(brought);
+      return;
+    }
     if (!keptUnderAStillPointer) {
       return;
     }
@@ -189,6 +217,10 @@ function attachTriggers(): () => void {
     }
   };
   const onPointerOver = (event: PointerEvent) => {
+    const trigger = triggerOf(event.target);
+    if (trigger === null || trigger !== triggerOf(event.relatedTarget)) {
+      broughtUnderAStillPointer = undefined;
+    }
     if (inHoverZone(event.target)) {
       if (!inHoverZone(event.relatedTarget)) {
         keptUnderAStillPointer = false;
@@ -199,19 +231,14 @@ function attachTriggers(): () => void {
     if (event.pointerType === "touch" || event.buttons !== 0) {
       return;
     }
-    const trigger = triggerOf(event.target);
     if (trigger === null || trigger === triggerOf(event.relatedTarget)) {
       return;
     }
-    if (previewCard.hoverPreviewsOff(trigger)) {
+    if (event.clientX === pointerWas?.x && event.clientY === pointerWas.y) {
+      broughtUnderAStillPointer = trigger;
       return;
     }
-    const route = routeOf(trigger);
-    if (route !== undefined) {
-      keptUnderAStillPointer = false;
-      anchorWas = { anchor: trigger, ...placeOf(trigger) };
-      refPreview.hoverStart(trigger, route);
-    }
+    hover(trigger);
   };
   const onPointerOut = (event: PointerEvent) => {
     if (!inHoverZone(event.target) || inHoverZone(event.relatedTarget)) {
@@ -236,6 +263,12 @@ function attachTriggers(): () => void {
   const onFocusIn = (event: FocusEvent) => {
     const trigger = triggerOf(event.target);
     if (trigger === null || !trigger.matches(":focus-visible")) {
+      return;
+    }
+    const copied = focusedCopyOf(trigger);
+    if (copied !== undefined && dismissed.has(copied)) {
+      dismissed.delete(copied);
+      dismissed.add(trigger);
       return;
     }
     const route = routeOf(trigger);
@@ -338,11 +371,18 @@ const SPEC_PREVIEW_BOUND = { maxNodes: 384, wholeWords: true };
 
 function IssuePreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const key = "key" in route ? route.key : undefined;
-  const { data: issue } = useQuery({
-    ...issueQuery(key),
+  const queryClient = useQueryClient();
+  const read = useMemo(() => issueQueryToFetch(queryClient, key), [queryClient, key]);
+  const { data: received } = useQuery({
+    ...read,
     ...REFERENCE_READ,
     enabled: key !== undefined,
   });
+  const { data: held } = useQuery({
+    ...heldIssueQuery(queryClient, key),
+    enabled: false,
+  });
+  const issue = held ?? received;
   const spec = primarySpec(issue);
   const specText = useReferenceQuery(
     spec?.kind === "doc" ? artifactTextQuery(spec.id, undefined) : undefined
@@ -472,7 +512,8 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const artifact = useBlockDocument(route);
   const item = itemOfBlock(route);
   const issue = "key" in route ? route.key : undefined;
-  const post = item === undefined ? undefined : textSourceOf(item.kind, item.id, issue, undefined);
+  const post =
+    item === undefined ? undefined : textSourceOf(item.kind, item.id, issue, undefined, undefined);
   const holder = item === undefined ? artifact?.name : BLOCK_HOLDER_LABELS[item.kind];
   if (block === undefined && blockDeletion !== null) {
     return (
@@ -504,7 +545,13 @@ function BlockPreview({ route }: { route: DispatchReferenceRoute }): ReactNode {
   const source =
     item === undefined
       ? documentSourceOf(artifact?.id, issue)
-      : textSourceOf(item.kind, item.id, issue, node.parent?.question_document);
+      : textSourceOf(
+          item.kind,
+          item.id,
+          issue,
+          node.parent?.question_document,
+          node.made_by?.length === 1 ? node.made_by[0]?.kind : undefined
+        );
   const pin = node.pin;
   const text = blockText(node);
   const textTree = blockTextTree(node);
@@ -632,7 +679,8 @@ function MessagePreview({ route }: { route: DispatchReferenceRoute }): ReactNode
           "message",
           message.message.id,
           message.message.issue_key,
-          message.message.question_document
+          message.message.question_document,
+          message.message.author.kind
         )}
         tree={message.message.body_tree}
         wholeText
@@ -716,8 +764,13 @@ export function RefPreviewHost(_props: { surface?: DispatchReadingSurface }): Re
     const onKeyDown = (event: KeyboardEvent) => {
       if (inputMethodKey(event)) return;
       if (event.key === "Escape" && state?.phase === "open") {
+        const part = document.activeElement?.closest(`[${PANEL_ATTRIBUTE}]`) ?? null;
+        if (part !== null && !part.contains(state.target.anchor)) return;
+        event.preventDefault();
         event.stopPropagation();
+        const anchor = state.target.anchor;
         closeRefPreview();
+        dismissed.add(anchor);
       }
     };
     const onScroll = (event: Event) => {

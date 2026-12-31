@@ -28,6 +28,15 @@ var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 	}),
 })
 
+var _ = contentWriteProbesByModule.Add("contentWriteProbesByModule", map[string]func(f *contentProbeFixture) []contentWriteProbe{
+	"api": func(f *contentProbeFixture) []contentWriteProbe {
+		return []contentWriteProbe{
+			{"PATCH /api/v2/me/marks/{kind}/{id}", f.questions.ID, http.StatusOK,
+				f.request(http.MethodPatch, "/api/v2/me/marks/ask/"+f.snoozed, map[string]any{"snoozed_until": f.snoozedUntil})},
+		}
+	},
+})
+
 var _ = apitest.AddRows(deletedListings, "deletedListings", map[string]deletedListing{
 	"GET /api/v2/me/marks": {listedIn("items"), true},
 })

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/decisionread"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -162,9 +163,9 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		threadFollower = "session-probe-thread"
 		askFollowerV1  = "session-probe-follows-v1"
 	)
-	risks := make([]api.PremortemEntry, 0, 11)
+	risks := make([]documents.PremortemEntry, 0, 11)
 	for risk := range 11 {
-		risks = append(risks, api.PremortemEntry{Risk: risk, Checks: []string{}, Reason: fmt.Sprintf("No check of this issue covers risk %d.", risk)})
+		risks = append(risks, documents.PremortemEntry{Risk: risk, Checks: []string{}, Reason: fmt.Sprintf("No check of this issue covers risk %d.", risk)})
 	}
 	snoozedUntil := time.Now().Add(3 * time.Hour).UTC().Truncate(time.Millisecond).Format(time.RFC3339Nano)
 
@@ -186,6 +187,10 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 		question:          question,
 		rewritten:         rewritten,
 		followedV2:        followedV2,
+		followedThread:    followedThread,
+		threadFollower:    threadFollower,
+		snoozed:           snoozed,
+		snoozedUntil:      snoozedUntil,
 		request:           request,
 		instructedRewrite: instructedRewrite,
 		insert:            insert,
@@ -233,9 +238,6 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			request(http.MethodPost, "/api/v1/artifacts/"+reviewed.ID+"/versions/1/reviews", map[string]any{"state": "approved"})},
 		{"POST /api/v1/artifacts/{id}/plan-reviews", plan.ID, http.StatusCreated,
 			request(http.MethodPost, "/api/v1/artifacts/"+plan.ID+"/plan-reviews", map[string]any{"version": 1})},
-		{"DELETE /api/v1/artifacts/{id}/subscribers/{session_id}", projectNotes.ID, http.StatusAccepted, func(t *testing.T) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+projectNotes.ID+"/subscribers/"+tour.SubscribeToDocument(t, projectNotes.ID), nil, "alice")
-		}},
 		{"POST /api/v1/artifacts/{id}/blocks/{block_id}/keep", choices.ID, http.StatusOK,
 			request(http.MethodPost, "/api/v1/artifacts/"+choices.ID+"/blocks/d1/keep",
 				map[string]any{"text_sha256": decisionread.TextSum(":::decision{#d1 replaced=\"false\"}\n" + apitest.KeptWords + "\n:::\n")})},
@@ -377,6 +379,10 @@ type contentProbeFixture struct {
 	question          func(block string) string
 	rewritten         func(block string) string
 	followedV2        string
+	followedThread    string
+	threadFollower    string
+	snoozed           string
+	snoozedUntil      string
 	request           func(method, target string, body any) func(t *testing.T) *httptest.ResponseRecorder
 	instructedRewrite func(version, id string) func(t *testing.T) *httptest.ResponseRecorder
 	insert            func(words string) map[string]any

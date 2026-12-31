@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
-var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
+var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
 	"GET /api/v2/merge-bot/groups": {
 		{Name: "a day that is no date", Change: refusalQueryReplaced("day", "2026-13-07"), Code: apicode.InvalidQuery},
 		{Name: "a repo that is no owner/name", Change: refusalQueryReplaced("repo", "cybermonklabs"), Code: apicode.InvalidRepository},
@@ -49,16 +49,12 @@ var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]
 			"population_authors": []string{apitest.BrokerTestPerson}, "actor": actor,
 		}
 		return []settingsWrite{
-			{"v1 delivery settings", http.MethodPut, "/api/v1/settings/delivery", delivery, http.StatusOK},
 			{"v2 delivery settings", http.MethodPut, "/api/v2/settings/delivery", delivery, http.StatusOK},
 		}
 	},
 })
 
 var _ = callerWriteRows.Add("callerWriteRows", map[string]callerWrite{
-	"PUT /api/v1/settings/delivery": func(*testing.T, *testserver.RouteTour) callerSend {
-		return callerSend{target: "/api/v1/settings/delivery", body: callerDeliveryBody()}
-	},
 	"PUT /api/v2/settings/delivery": func(*testing.T, *testserver.RouteTour) callerSend {
 		return callerSend{target: "/api/v2/settings/delivery", body: callerDeliveryBody()}
 	},

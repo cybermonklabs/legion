@@ -12,11 +12,12 @@ import (
 )
 
 var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[string]deletedDocumentAnswer{
-	"GET /api/v2/artifacts/{id}/comments":  answerLive,
-	"POST /api/v2/artifacts/{id}/comments": answer410,
-	"PUT /api/v2/comments/{id}/state":      answer410,
-	"GET /api/v2/issues/{key}/comments":    answerLive,
-	"POST /api/v2/issues/{key}/comments":   answer410,
+	"GET /api/v2/artifacts/{id}/comments":      answerLive,
+	"POST /api/v2/artifacts/{id}/comments":     answer410,
+	"PUT /api/v2/comments/{id}/state":          answer410,
+	"GET /api/v2/issues/{key}/comments":        answerLive,
+	"GET /api/v2/issues/{key}/comment-threads": answerLive,
+	"POST /api/v2/issues/{key}/comments":       answer410,
 })
 
 var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
@@ -25,8 +26,9 @@ var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 	"PUT /api/v2/comments/{id}/state": sentAt(issueDocument, func(_ *deletedFixture, s deletedSubject) string {
 		return "/api/v2/comments/" + s.suggestion + "/state"
 	}, fixed(map[string]any{"state": "accepted"})),
-	"GET /api/v2/issues/{key}/comments":  sentAt(issueDocument, issueTarget("v2", "/comments"), nil),
-	"POST /api/v2/issues/{key}/comments": sentAt(issueDocument, issueTarget("v2", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
+	"GET /api/v2/issues/{key}/comments":        sentAt(issueDocument, issueTarget("v2", "/comments"), nil),
+	"GET /api/v2/issues/{key}/comment-threads": sentAt(issueDocument, issueTarget("v2", "/comment-threads"), nil),
+	"POST /api/v2/issues/{key}/comments":       sentAt(issueDocument, issueTarget("v2", "/comments"), anchored(map[string]any{"body": "A comment the walk anchors."})),
 })
 
 var _ = scopedReadInventoryByModule.Add("scopedReadInventoryByModule", map[string][]scopedRead{
@@ -38,6 +40,15 @@ var _ = scopedReadInventoryByModule.Add("scopedReadInventoryByModule", map[strin
 				return "/api/v2/issues/" + f.issue + "/comments?artifact=" + f.notes
 			},
 			texts: scopedItemsOfComments, expect: scopedNames("cD2"), kept: true},
+		{route: "/api/v2/issues/{key}/comment-threads", kinds: []string{"comment"}, target: scopedIssueV2("/comment-threads"),
+			texts: scopedCommentThreadItems, expect: scopedCommentThreads(), kept: true},
+		{route: "/api/v2/issues/{key}/comment-threads", form: "of people", kinds: []string{"comment"}, target: scopedIssueV2("/comment-threads?person=in"),
+			texts: scopedCommentThreadItems, expect: scopedNames("cS", "cSr", "cD3", "cD3r"), kept: true},
+		{route: "/api/v2/issues/{key}/comment-threads", form: "of one document", kinds: []string{"comment"},
+			target: func(f *scopedReadFixture) string {
+				return "/api/v2/issues/" + f.issue + "/comment-threads?artifact=" + f.notes
+			},
+			texts: scopedCommentThreadItems, expect: scopedNames("cD2", "cD2r"), kept: true},
 		{route: "/api/v2/comments/{id}", form: "a thread on the spec", kinds: []string{"comment"},
 			target: scopedItem("/api/v2/comments/", "cS", ""), texts: scopedCommentThreadV2, expect: scopedNames("cS", "cSr")},
 		{route: "/api/v2/comments/{id}", form: "a thread on the reserved document", kinds: []string{"comment"},
@@ -59,6 +70,12 @@ var _ = scopedReadInventoryByModule.Add("scopedReadInventoryByModule", map[strin
 			texts: scopedMessageItems, expect: scopedNames("mS", "mSr")},
 		{route: "/api/v2/issues/{key}/messages", form: "an issue whose spec is reserved", kinds: []string{"message"},
 			target: scopedReserved("/api/v2/issues/", "/messages"), texts: scopedMessageItems, expect: scopedNames("mR", "mRr")},
+		{route: "/api/v2/issues/{key}/message-threads", kinds: []string{"message"}, target: scopedIssueV2("/message-threads"),
+			texts: scopedMessageItems, expect: scopedNames("mS", "mSr")},
+		{route: "/api/v2/issues/{key}/message-threads", form: "of people", kinds: []string{"message"}, target: scopedIssueV2("/message-threads?person=in"),
+			texts: scopedMessageItems, expect: scopedNames("mS", "mSr")},
+		{route: "/api/v2/issues/{key}/message-threads", form: "of agents", kinds: []string{"message"}, target: scopedIssueV2("/message-threads?person=none"),
+			texts: scopedMessageItems, expect: scopedNames("mN", "mNr")},
 		{route: "/api/v2/messages/{id}", form: "a thread on the spec", kinds: []string{"message"},
 			target: scopedItem("/api/v2/messages/", "mS", ""), texts: scopedMessageThreadV2, expect: scopedNames("mS", "mSr")},
 		{route: "/api/v2/messages/{id}", form: "a thread on a reserved spec", kinds: []string{"message"},
@@ -106,6 +123,10 @@ var _ = contentWriteProbesByModule.Add("contentWriteProbesByModule", map[string]
 			{"POST /api/v2/comments/{id}/replies", f.threads.ID, http.StatusCreated, func(t *testing.T) *httptest.ResponseRecorder {
 				return apitest.BearerRequest(t, f.handler, http.MethodPost, "/api/v2/comments/"+f.mentioned(t)+"/replies", f.reply)
 			}},
+			{"PUT /api/v2/comments/{id}/followers/{session_id}", f.threads.ID, http.StatusOK,
+				f.request(http.MethodPut, "/api/v2/comments/"+f.followedThread+"/followers/"+f.threadFollower, nil)},
+			{"DELETE /api/v2/comments/{id}/followers/{session_id}", f.threads.ID, http.StatusNoContent,
+				f.request(http.MethodDelete, "/api/v2/comments/"+f.followedThread+"/followers/"+f.threadFollower, nil)},
 		}
 	},
 })
@@ -114,5 +135,7 @@ var _ = apitest.AddRows(scopedPlacesWithoutText, "scopedPlacesWithoutText", map[
 	"GET /api/v2/agents/{session_id}/messages items[].reply_block": scopedFirstMessage,
 	"GET /api/v2/broadcasts/{id} recipients[].message.reply_block": scopedFirstMessage,
 	"GET /api/v2/issues/{key}/messages items[].reply_block":        scopedFirstMessage,
+	"GET /api/v2/issues/{key}/message-threads items[].reply_block": scopedFirstMessage,
+	"GET /api/v2/issues/{key}/comment-threads items[].reply_block": scopedFirstComment,
 	"GET /api/v2/messages/{id} reply_block":                        scopedThreadRoot,
 })

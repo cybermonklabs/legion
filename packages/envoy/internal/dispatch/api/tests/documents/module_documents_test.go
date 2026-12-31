@@ -22,6 +22,7 @@ var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[st
 	"POST /api/v2/artifacts/{id}/rebuilds":                   answer410,
 	"GET /api/v2/artifacts/{id}/blocks/{block_id}":           answer410,
 	"GET /api/v2/artifacts/{id}/changes":                     answer410,
+	"GET /api/v2/artifacts/{id}/spec-form":                   answer410,
 	"GET /api/v2/artifacts/{id}/versions":                    answer410,
 	"GET /api/v2/artifacts/{id}/versions/{number}":           answer410,
 	"GET /api/v2/artifacts/{id}/subscribers":                 answer410,
@@ -30,7 +31,6 @@ var _ = apitest.AddRows(deletedDocumentAnswers, "deletedDocumentAnswers", map[st
 	"GET /api/v2/projects/{key}/artifacts":                   answerListed,
 	"POST /api/v2/issues/{key}/artifacts":                    answer410,
 	"POST /api/v2/projects/{key}/artifacts":                  answer410,
-	"POST /api/v1/definitions":                               answer410,
 	"POST /api/v2/definitions":                               answer410,
 })
 
@@ -46,6 +46,7 @@ var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 	"POST /api/v2/artifacts/{id}/rebuilds":                   byID("v2", "/rebuilds", fixed(map[string]any{})),
 	"GET /api/v2/artifacts/{id}/blocks/{block_id}":           byID("v2", "/blocks/{block_id}", nil),
 	"GET /api/v2/artifacts/{id}/changes":                     byID("v2", "/changes?version_from=1&version_to=2", nil),
+	"GET /api/v2/artifacts/{id}/spec-form":                   byID("v2", "/spec-form", nil),
 	"GET /api/v2/artifacts/{id}/versions":                    byID("v2", "/versions", nil),
 	"GET /api/v2/artifacts/{id}/versions/{number}":           byID("v2", "/versions/1", nil),
 	"GET /api/v2/artifacts/{id}/subscribers":                 byID("v2", "/subscribers", nil),
@@ -54,9 +55,6 @@ var _ = apitest.AddRows(deletedRoutes, "deletedRoutes", map[string]deletedRoute{
 	"GET /api/v2/projects/{key}/artifacts":                   sentAt(bothDocuments, projectTarget("v2", "/artifacts"), nil),
 	"POST /api/v2/issues/{key}/artifacts":                    sentAt(issueDocument, issueTarget("v2", "/artifacts"), upload),
 	"POST /api/v2/projects/{key}/artifacts":                  sentAt(projectOnly, projectTarget("v2", "/artifacts"), upload),
-	"POST /api/v1/definitions": sentAt(bothDocuments, fixedTarget("/api/v1/definitions"), func(_ *deletedFixture, s deletedSubject) any {
-		return map[string]any{"document": s.artifact.ID, "words": []string{"design"}}
-	}),
 	"POST /api/v2/definitions": sentAt(bothDocuments, fixedTarget("/api/v2/definitions"), func(_ *deletedFixture, s deletedSubject) any {
 		return map[string]any{"ask_id": s.ask, "words": []string{"store"}}
 	}),

@@ -275,6 +275,37 @@ func TestTheWindowReadsTheChecksTheServingViewHolds(t *testing.T) {
 
 func TestWindowSnapshotIgnoresIrrelevantCheckPayloads(t *testing.T) {
 	t.Parallel()
+	t.Run("old legacy head", func(t *testing.T) {
+		t.Parallel()
+		pool, ctx := deliveryTestPool(t)
+		seedWindowRepository(t, ctx, pool)
+		seedApprovedSeven(t, ctx, pool, "h1")
+		seedOlderBuildsView(t, ctx, pool)
+		if _, err := pool.Exec(ctx, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks)
+			values ('acme/widgets', 7, 'h0', $1, '{}')`,
+			`{"kind":"checks","sha":"h0","check_runs":[{"name":"build","id":8,"conclusion":"success"}]}`); err != nil {
+			t.Fatal(err)
+		}
+
+		pulls, err := readWindowPullRequests(ctx, pool, windowAttributor().windowQuery, "acme/widgets")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(pulls) != 1 {
+			t.Fatalf("snapshot query returned %d rows, want one for #7 at h1: %+v", len(pulls), pulls)
+		}
+		got := pulls[0]
+		if got.Head.Number != 7 || got.Head.HeadSHA != "h1" || got.Facts == nil {
+			t.Fatalf("snapshot query returned %+v, want #7 at h1 with facts", got)
+		}
+		facts := got.Facts
+		if facts.EventCIEvidence || facts.ChecksHead != "h1" ||
+			!slices.Equal(facts.FailedChecks, []string{"build"}) || len(facts.PassedChecks) != 0 ||
+			slices.Contains(facts.Unread, mergewindow.UnreadChecks) {
+			t.Fatalf("snapshot query returned checks %+v, want the current failed legacy build at h1", facts)
+		}
+	})
+
 	for _, row := range []struct {
 		name          string
 		legacyMode    bool

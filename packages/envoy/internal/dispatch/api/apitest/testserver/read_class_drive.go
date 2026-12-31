@@ -9,7 +9,6 @@ import (
 	"regexp"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -54,10 +53,9 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/merge-window/repos/{owner}/{name}/tail": {Target: "/api/v1/merge-window/repos/$windowOwner/$windowRepo/tail",
 		Statement: apitest.StatementOf(`\bfrom\s+merge_window_queues\s+where\s+repo\s*=\s*\$1\b`),
 		Volatile:  []apitest.VolatileMember{{Path: "made_at", Reason: apitest.ReadTime}}},
-	"GET /api/v1/ci-reconcile/passes": {Target: "/api/v1/ci-reconcile/passes", Statement: apitest.StatementOf(`\bci_reconcile_passes\b`)},
-	"GET /api/v1/me/agent-tokens":     {Target: "/api/v1/me/agent-tokens", Statement: apitest.StatementOf(`\bfrom\s+agent_read_tokens\s+where\s+owner\s*=\s*\$1\b`)},
-	"GET /api/v1/users":               {Target: "/api/v1/users", Statement: apitest.StatementOf(`\bselect\s+email\s+from\s+people\s+order\s+by\s+email\b`)},
-	"GET /api/v1/people":              {Target: "/api/v1/people", Statement: apitest.StatementOf(`\bselect\s+name,\s*email\s+from\s+people\s+order\s+by\s+email\b`)},
+	"GET /api/v1/me/agent-tokens": {Target: "/api/v1/me/agent-tokens", Statement: apitest.StatementOf(`\bfrom\s+agent_read_tokens\s+where\s+owner\s*=\s*\$1\b`)},
+	"GET /api/v1/users":           {Target: "/api/v1/users", Statement: apitest.StatementOf(`\bselect\s+email\s+from\s+people\s+order\s+by\s+email\b`)},
+	"GET /api/v1/people":          {Target: "/api/v1/people", Statement: apitest.StatementOf(`\bselect\s+name,\s*email\s+from\s+people\s+order\s+by\s+email\b`)},
 	"GET /api/v1/people/{login}/nodes": {Target: "/api/v1/people/$person/nodes",
 		Statement: apitest.StatementOf(`\bjoin\s+comments\s+c\s+on\s+h\.from_kind\b`)},
 	"GET /api/v1/whoami": {Target: "/api/v1/whoami", FromMemory: "it answers the credential the request resolved", Credential: &apitest.CredentialAnswer{
@@ -127,7 +125,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET " + core.GoingCataloguePathForTest:            {Target: core.GoingCataloguePathForTest, FromMemory: "the catalogue is built from the table when it is registered"},
 	"GET /api/v1/related-checks":                       {Target: "/api/v1/related-checks", Statement: apitest.StatementOf(`\bfrom\s+related_checks\b`)},
 	"GET /api/v1/near-copy-checks":                     {Target: "/api/v1/near-copy-checks?project=$project", Statement: apitest.StatementOf(`\bfrom\s+near_copy_checks\b`)},
-	"GET /api/v1/near-copy-checks/{id}":                {Target: "/api/v1/near-copy-checks/$nearCopy", Statement: apitest.StatementOf(`\bfrom\s+near_copy_checks\b`)},
 	"GET /api/v1/going/capability":                     {Target: "/api/v1/going/capability", FromMemory: "it answers whether the deployment configured a model"},
 	"GET /api/v1/agents":                               {Target: "/api/v1/agents", Statement: apitest.StatementOf(`\ba\.author->>'kind'\s*=\s*'session'`)},
 	"GET /api/v1/agents/known":                         {Target: "/api/v1/agents/known?id=$session", Statement: apitest.StatementOf(`\bfrom\s+unnest\(\$1::text\[\]\)\s+with\s+ordinality\s+as\s+asked\b`)},
@@ -196,8 +193,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/credentials/capabilities": {Target: "/api/v1/credentials/capabilities", FromMemory: apitest.NoBroker},
 }
 
-var GetRows = sync.OnceValue(func() *http.ServeMux { return GetRowsOf(ReadOnlyTable()) })
-
 func GetRowsOf(table []core.ApiRouteForTest) *http.ServeMux {
 	mux := http.NewServeMux()
 	for _, route := range table {
@@ -241,7 +236,7 @@ func (w *DriveWorld) Calibrate(t *testing.T) {
 	t.Helper()
 	w.Tracer.Settle(t, "before the calibration row")
 	var response *httptest.ResponseRecorder
-	statements := w.Tracer.Window(t, "the calibration row", apitest.DriveCalibrationWindow, func() {
+	statements := w.Tracer.Window(t, "the calibration row", func() {
 		request := drivenRequest(httptest.NewRequest(http.MethodGet, "/api/v1/limits", nil))
 		request.Header.Set("Authorization", "Bearer agent-token")
 		response = w.Rig.Serve(request)
@@ -262,7 +257,7 @@ func (w *DriveWorld) Precheck(t *testing.T) {
 		t.Helper()
 		w.Tracer.Settle(t, "before "+what)
 		var response *httptest.ResponseRecorder
-		statements := w.Tracer.Window(t, what, 0, func() { response = w.Rig.Serve(sender.Request(t, w.Fill(t, target))) })
+		statements := w.Tracer.Window(t, what, func() { response = w.Rig.Serve(sender.Request(t, w.Fill(t, target))) })
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s: GET %s answered %d %s", what, target, response.Code, response.Body.String())
 		}
@@ -333,7 +328,7 @@ func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive
 	t.Helper()
 	target := w.Fill(t, path)
 	pattern := strings.TrimPrefix(name, http.MethodGet+" ")
-	if !apitest.SendsItsRow(GetRows(), pattern, target) {
+	if !apitest.SendsItsRow(w.Rows, pattern, target) {
 		t.Fatalf("the filled target %s is no request of %s", target, name)
 	}
 	status := drive.Status
@@ -355,7 +350,7 @@ func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive
 			w.startPersonalPair(t)
 		}
 		var answer *httptest.ResponseRecorder
-		statements := w.Tracer.Window(t, what, 0, func() { answer = w.Rig.Serve(readOnly.Request(t, target)) })
+		statements := w.Tracer.Window(t, what, func() { answer = w.Rig.Serve(readOnly.Request(t, target)) })
 		tally.Windows++
 		tally.Statements += len(statements)
 		for _, write := range apitest.RequireReadsWrites(t, row, what, statements) {
@@ -402,7 +397,7 @@ func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive
 			}
 			var answered *httptest.ResponseRecorder
 			what := writer.Who + " on " + target
-			statements := w.Tracer.Window(t, what, 0, func() { answered = w.Rig.Serve(writer.Request(t, target)) })
+			statements := w.Tracer.Window(t, what, func() { answered = w.Rig.Serve(writer.Request(t, target)) })
 			apitest.RequireReadsWrites(t, row, what, statements)
 			for _, query := range []*regexp.Regexp{apitest.ProofInsert, drive.Statement} {
 				if !apitest.HoldsStatement(statements, query) {
@@ -414,7 +409,8 @@ func (w *DriveWorld) driveReadTarget(t *testing.T, name, row, path string, drive
 		}
 		oracle := writer.Request(t, target)
 		oracle = oracle.WithContext(context.WithValue(oracle.Context(), apitest.WritingOracle{}, true))
-		answered := w.Rig.Serve(oracle)
+		var answered *httptest.ResponseRecorder
+		w.Tracer.Drive(t, writer.Who+" on "+target, func() { answered = w.Rig.Serve(oracle) })
 		w.Tracer.Settle(t, "after "+writer.Who+" on "+target)
 		if drive.ReadOnlyRefused {
 			if why := apitest.NotTheGatesRefusal(answer, contracts.DispatchReadOnlyToken, ""); why != "" {
@@ -451,7 +447,7 @@ func (w *DriveWorld) driveExpiredLink(t *testing.T, target string, drive apitest
 	w.expireLinkedAccount(t)
 	request := drivenRequest(apitest.NewDispatchRequest(t, http.MethodGet, target, nil, apitest.DrivePerson))
 	var answer *httptest.ResponseRecorder
-	statements := w.Tracer.Window(t, what, 0, func() { answer = w.Rig.Serve(request) })
+	statements := w.Tracer.Window(t, what, func() { answer = w.Rig.Serve(request) })
 	apitest.RequireReadsWrites(t, "", what, statements)
 	for _, want := range []*regexp.Regexp{drive.Statement, apitest.RefreshClaim, apitest.RefreshedPair} {
 		if want != nil && !apitest.HoldsStatement(statements, want) {

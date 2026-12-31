@@ -19,34 +19,54 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func everyCreateStoresItsNode(t *testing.T, routes []core.ApiRouteForTest) {
-	rig := testserver.NewStoreWriterRig(t)
-	ctx := context.Background()
-	fixture := seedEveryKind(t, rig)
+func TestEveryCreateStoresItsNode(t *testing.T) {
+	t.Parallel()
+	calls := make(map[string]createCall, len(postCalls))
+	for name, call := range postCalls {
+		calls[name] = createCall{postCall: call}
+	}
+	createsStoreTheirNodes(t, calls, func(route core.ApiRouteForTest) bool {
+		return route.Method == http.MethodPost && route.Version == core.ApiV1ForTest
+	})
+}
 
-	var posts []string
-	for _, route := range declarationsOf(routes) {
-		if route.Method == http.MethodPost && route.WriteClass != "" {
-			posts = append(posts, route.Method+" "+route.Pattern)
-		}
-	}
-	slices.Sort(posts)
-	if len(posts) == 0 {
-		t.Fatal("no POST route declares a write class, so the test calls nothing")
-	}
+// createsStoreTheirNodes sends each call on a server that holds one row of every kind, wants no row
+// left without its node in its project, and fails naming each composed route of inClass that calls
+// holds no request for.
+//
+// A route that can create an issue, a document, an ask or a message gets a body that makes one,
+// which the test holds to a 2xx: a create gets the body that makes its object, and a write of a
+// document's text - a document edit, a suggestion's accept, the rebuild of a document whose stored
+// history does not load - writes a new ask block, whose ask the document's settlement opens. The
+// rig's own document service never settles a document of itself inside the test, so the test
+// settles every document the calls left owing a settlement at once, and requires each new block's
+// ask before it reads the census. Every route that can create nothing of these kinds gets the empty
+// body, and the test does not read its answer.
+//
+// The control is the node write of an opened ask skipped (asks.Open): either way the test fails, naming the
+// ask the create left without a node.
+func createsStoreTheirNodes(t *testing.T, calls map[string]createCall, inClass func(core.ApiRouteForTest) bool) {
+	t.Helper()
+	storetest.SkipWithoutDatabase(t)
+	visits := apptest.VisitsOf(t, false, inClass)
+	rig := testserver.NewStoreWriterRigServing(t, apptest.RegisterModules)
+	fixture := seedEveryKind(t, rig)
 	var blocks []string
-	for _, name := range posts {
-		call, listed := postCalls[name]
-		if !listed {
-			continue
+	for _, name := range slices.Sorted(maps.Keys(calls)) {
+		call := calls[name]
+		method, pattern, _ := strings.Cut(name, " ")
+		if call.id != nil {
+			pattern = strings.Replace(pattern, "{id}", call.id(fixture), 1)
 		}
-		pattern := strings.TrimPrefix(name, http.MethodPost+" ")
-		response := call.Send(t, rig.Handler, fixture.Path(pattern))
+		response := call.sendAs(t, rig, fixture, method, pattern)
+		visits.AddNamed(name)
 		if call.succeeds && (response.Code < 200 || response.Code > 299) {
 			t.Errorf("%s answered %d %s, want a 2xx", name, response.Code, response.Body.String())
 			continue
@@ -57,14 +77,14 @@ func everyCreateStoresItsNode(t *testing.T, routes []core.ApiRouteForTest) {
 	}
 	asks := settledAskBlocks(t, rig, blocks)
 
-	incomplete, err := graphcensus.ProjectComplete(ctx, rig.Database.Pool)
+	incomplete, err := graphcensus.ProjectComplete(context.Background(), rig.Database.Pool)
 	if err != nil {
 		t.Fatalf("read the rows whose node names no project: %v", err)
 	}
 	if len(incomplete) != 0 {
-		t.Errorf("after every POST route, these rows have no node in their project: %v", incomplete)
+		t.Errorf("after these creates, these rows have no node in their project: %v", incomplete)
 	}
-	t.Logf("called %d POST routes that declare a write class; the settlements opened the asks %v", len(posts), asks)
+	t.Logf("called %d routes; the settlements opened the asks %v", len(calls), asks)
 }
 
 type everyKindFixture struct {

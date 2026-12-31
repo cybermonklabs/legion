@@ -129,17 +129,21 @@ func kindOf(c column, sources []pgmigrate.ColumnSource) (*kind, error) {
 	if len(found) > 1 {
 		what = "the functions of more than one kind"
 	}
-	return nil, fmt.Errorf("%s differs between two replays, and its sources call %s, so no assertion holds it: %s; the kinds are %s",
-		c, what, describeSources(sources), strings.Join(names, "; "))
+	return nil, undecided{fmt.Errorf("%s differs between two replays, and its sources call %s, so no assertion holds it: %s; the kinds are %s",
+		c, what, describeSources(sources), strings.Join(names, "; "))}
 }
 
 func describeSources(sources []pgmigrate.ColumnSource) string {
 	if len(sources) == 0 {
 		return "no statement of the set writes it"
 	}
-	described := make([]string, len(sources))
+	var described []string
 	for i, source := range sources {
-		described[i] = fmt.Sprintf("%s:%d %s (calls: %s)", source.File, source.Line, source.Text, strings.Join(source.Calls, ", "))
+		if i == shownPerTable {
+			described = append(described, fmt.Sprintf("and %d more", len(sources)-shownPerTable))
+			break
+		}
+		described = append(described, fmt.Sprintf("%s:%d %s (calls: %s)", source.File, source.Line, source.Text, strings.Join(source.Calls, ", ")))
 	}
 	return strings.Join(described, "; ")
 }
@@ -246,9 +250,10 @@ func checkKind(ctx context.Context, databaseURL, label string, c column, k varyi
 }
 
 type guard struct {
-	file       string
-	statements []string
-	role       string
+	file        string
+	statements  []string
+	role        string
+	afterRights bool
 }
 
 var guards = []guard{
@@ -274,20 +279,55 @@ var guards = []guard{
 		role: "dispatch_reader",
 	},
 	{file: "20261224052013_dispatch_reader_columns.up.sql", statements: []string{"revoke all on all tables", "revoke all on all sequences"}},
+	{
+		file: "20261225163000_request_roles.up.sql",
+		statements: []string{
+			"do $$\nbegin\n  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_app')",
+			"do $$\nbegin\n  if not pg_catalog.pg_has_role(current_user, 'dispatch_app', 'SET')",
+			"grant select, insert, update, delete on all tables",
+			"grant usage, select, update on all sequences",
+		},
+		role: "dispatch_app",
+	},
+	{
+		file:       "20261225163000_request_roles.up.sql",
+		statements: []string{"do $$\nbegin\n  if not exists (select from pg_catalog.pg_roles where rolname = 'dispatch_row_limited')"},
+		role:       "dispatch_row_limited",
+	},
+	{
+		file: "20261225163000_request_roles.up.sql",
+		statements: []string{
+			"alter default privileges in schema public grant select, insert, update, delete on tables",
+			"alter default privileges in schema public grant usage, select, update on sequences",
+		},
+	},
+	{
+		file:       "20261225194952_issue_inheritance_function.up.sql",
+		statements: []string{"revoke execute on function public.dispatch_issue_inheritance(text[], timestamptz) from dispatch_app"},
+	},
+	{file: "20261229060001_check_scope_trigger_owners.up.sql", statements: []string{"do $bindings$"}, afterRights: true},
+	{file: "20261230125920_one_process_maintenance.up.sql", statements: []string{"do $$"}},
 }
 
-func roleMakers(source []pgmigrate.Migration, cut int, declared []guard) (makers, rest []guard, roles []string) {
+var dumpedBlocks = []guard{
+	{file: "20261228210345_dispatch_reader_task_workflow_columns.up.sql", statements: []string{"do $$"}},
+}
+
+func byPlace(source []pgmigrate.Migration, cut int, declared []guard) (makers, afterObjects, afterRights []guard, roles []string) {
 	for _, g := range declared {
-		if g.role == "" {
-			rest = append(rest, g)
-			continue
-		}
-		makers = append(makers, g)
-		if slices.ContainsFunc(source, func(m pgmigrate.Migration) bool { return m.Name == g.file && m.Version <= cut }) {
-			roles = append(roles, g.role)
+		switch {
+		case g.afterRights:
+			afterRights = append(afterRights, g)
+		case g.role == "":
+			afterObjects = append(afterObjects, g)
+		default:
+			makers = append(makers, g)
+			if slices.ContainsFunc(source, func(m pgmigrate.Migration) bool { return m.Name == g.file && m.Version <= cut }) {
+				roles = append(roles, g.role)
+			}
 		}
 	}
-	return makers, rest, roles
+	return makers, afterObjects, afterRights, roles
 }
 
 func guardStatements(source []pgmigrate.Migration, cut int, declared []guard) ([]string, error) {
@@ -306,7 +346,7 @@ func guardStatements(source []pgmigrate.Migration, cut int, declared []guard) ([
 				}
 			}
 			if len(matched) != 1 {
-				return nil, fmt.Errorf("the guard of %s declares a statement that begins %q, which the file holds %d times; want once", g.file, leading, len(matched))
+				return nil, fmt.Errorf("the guard of %s declares a statement that begins %q, which the file holds %d times; want once. Correct the entry in %s", g.file, leading, len(matched), choicesPath)
 			}
 			statements = append(statements, matched[0])
 		}
@@ -328,14 +368,14 @@ func refuseUnknownKinds(source []pgmigrate.Migration, cut int, declared, roles [
 			if err != nil && carriedUnread.MatchString(statement) {
 				continue
 			}
-			if err != nil || !carried(parsed.Stmts[0].Stmt) || parsed.Stmts[0].Stmt.GetDoStmt() != nil && blockHides(statement, roles) {
+			if err != nil || !carried(parsed.Stmts[0].Stmt, roles) || parsed.Stmts[0].Stmt.GetDoStmt() != nil && blockHides(statement, roles) {
 				start := strings.Join(strings.Fields(statement), " ")
 				refused = append(refused, m.Name+": "+start[:min(len(start), 120)])
 			}
 		}
 	}
 	if len(refused) > 0 {
-		return fmt.Errorf("no baseline is known to carry a statement of this kind; add the kind to carried where pg_dump writes its work, else declare the statement in guards: %s", strings.Join(refused, "; "))
+		return undecided{fmt.Errorf("no baseline is known to carry a statement of this kind, or a grant to a role that the baseline does not make; add the kind to carried where pg_dump writes its work, else declare the statement in guards, or in dumpedBlocks where the dump holds the work of a block and a repeat would do harm: %s", strings.Join(refused, "; "))}
 	}
 	return nil
 }
@@ -343,45 +383,53 @@ func refuseUnknownKinds(source []pgmigrate.Migration, cut int, declared, roles [
 var carriedUnread = regexp.MustCompile(`(?i)^(?:alter\s+table|create\s+(?:or\s+replace\s+)?function)\b`)
 
 var (
-	columnGrant   = regexp.MustCompile(`(?i)\bgrant\s+select\s*\([^)]*\)\s+on\s+([\w.]+)\s+to\s+(\w+)\s*;`)
-	hiddenInBlock = regexp.MustCompile(`(?i)\b(?:grant|revoke|default\s+privileges|(?:drop|reassign)\s+owned|(?:create|alter|drop)\s+(?:role|user|group|database|system))\b`)
+	columnGrant   = regexp.MustCompile(`(?i)\bgrant\s+select\s*\([^)]*\)\s+on\s+([\w."]+)\s+to\s+(\w+)\s*;`)
+	hiddenInBlock = regexp.MustCompile(`(?i)\b(?:grant|revoke|default\s+privileges|(?:drop|reassign)\s+owned|(?:create|alter|drop)\s+(?:role|user|group|database|system)|policy|row\s+level\s+security)\b`)
 )
 
 func blockHides(block string, roles []string) bool {
 	return hiddenInBlock.MatchString(columnGrant.ReplaceAllStringFunc(block, func(grant string) string {
 		named := columnGrant.FindStringSubmatch(grant)
-		if slices.ContainsFunc(runnerTables, func(table string) bool { return strings.HasSuffix(named[1], table) }) || !slices.Contains(roles, named[2]) {
+		table := strings.ToLower(strings.ReplaceAll(named[1], `"`, ""))
+		if slices.ContainsFunc(runnerTables, func(runner string) bool { return strings.HasSuffix(table, runner) }) || strings.HasPrefix(table, "information_schema.") || !slices.Contains(roles, named[2]) {
 			return grant
 		}
 		return ""
 	}))
 }
 
-func carried(statement *pg_query.Node) bool {
+func carried(statement *pg_query.Node, roles []string) bool {
 	switch s := statement.Node.(type) {
 	case *pg_query.Node_CreateStmt, *pg_query.Node_CreateTableAsStmt, *pg_query.Node_AlterTableStmt, *pg_query.Node_IndexStmt,
 		*pg_query.Node_CreateSeqStmt, *pg_query.Node_ViewStmt, *pg_query.Node_CreateFunctionStmt, *pg_query.Node_AlterFunctionStmt,
 		*pg_query.Node_CreateTrigStmt, *pg_query.Node_CreateExtensionStmt, *pg_query.Node_DropStmt, *pg_query.Node_InsertStmt,
-		*pg_query.Node_UpdateStmt, *pg_query.Node_DeleteStmt, *pg_query.Node_SelectStmt, *pg_query.Node_LockStmt,
-		*pg_query.Node_VariableSetStmt, *pg_query.Node_TransactionStmt, *pg_query.Node_DoStmt:
+		*pg_query.Node_UpdateStmt, *pg_query.Node_DeleteStmt, *pg_query.Node_TruncateStmt, *pg_query.Node_SelectStmt, *pg_query.Node_LockStmt,
+		*pg_query.Node_VariableSetStmt, *pg_query.Node_TransactionStmt, *pg_query.Node_DoStmt, *pg_query.Node_CreatePolicyStmt:
 		return true
 	case *pg_query.Node_RenameStmt:
 		return slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_TABLE, pg_query.ObjectType_OBJECT_INDEX,
 			pg_query.ObjectType_OBJECT_COLUMN, pg_query.ObjectType_OBJECT_TABCONSTRAINT, pg_query.ObjectType_OBJECT_FUNCTION}, s.RenameStmt.RenameType)
 	case *pg_query.Node_GrantStmt:
 		if s.GrantStmt.Targtype != pg_query.GrantTargetType_ACL_TARGET_OBJECT || slices.ContainsFunc(s.GrantStmt.Objects, func(object *pg_query.Node) bool {
-			return slices.Contains(runnerTables, object.GetRangeVar().GetRelname())
+			return slices.Contains(runnerTables, object.GetRangeVar().GetRelname()) || ofInformationSchema(object)
 		}) {
 			return false
 		}
 		return !slices.ContainsFunc(s.GrantStmt.Grantees, func(grantee *pg_query.Node) bool {
 			role := grantee.GetRoleSpec().GetRoletype()
 			if s.GrantStmt.IsGrant {
-				return role != pg_query.RoleSpecType_ROLESPEC_CSTRING ||
-					s.GrantStmt.Objtype != pg_query.ObjectType_OBJECT_TABLE && s.GrantStmt.Objtype != pg_query.ObjectType_OBJECT_SCHEMA
+				return role != pg_query.RoleSpecType_ROLESPEC_CSTRING || !slices.Contains(roles, grantee.GetRoleSpec().GetRolename()) || !slices.Contains([]pg_query.ObjectType{pg_query.ObjectType_OBJECT_TABLE,
+					pg_query.ObjectType_OBJECT_SCHEMA, pg_query.ObjectType_OBJECT_FUNCTION}, s.GrantStmt.Objtype)
 			}
 			return role != pg_query.RoleSpecType_ROLESPEC_PUBLIC || s.GrantStmt.Objtype != pg_query.ObjectType_OBJECT_FUNCTION
 		})
 	}
 	return false
+}
+
+func ofInformationSchema(object *pg_query.Node) bool {
+	names := append(slices.Clone(object.GetObjectWithArgs().GetObjname()), object)
+	return object.GetRangeVar().GetSchemaname() == "information_schema" || slices.ContainsFunc(names, func(name *pg_query.Node) bool {
+		return name.GetString_().GetSval() == "information_schema"
+	})
 }

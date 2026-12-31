@@ -5,11 +5,13 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +21,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"github.com/sjawhar/envoy/cipheraddr"
+	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
@@ -435,6 +438,37 @@ func (r *SessionRefusal) Error() string {
 
 func (r *SessionRefusal) PolicyStaleRetryAfter() (time.Duration, bool) {
 	return r.retryAfter, IsPolicyStale(r.Status, r.Code)
+}
+
+// Unanswered reports a failed call in which nobody decided: no answer came, or one with the status
+// of an outage. A refusal is none, and neither is a certificate that the caller does not trust.
+func Unanswered(err error) bool {
+	var refused *RefusedError
+	var quoting *quotingError
+	var session *SessionRefusal
+	var unavailable *UnavailableError
+	var identity *googleidentity.StatusError
+	var certificate *tls.CertificateVerificationError
+	var network net.Error
+	switch {
+	case errors.As(err, &refused):
+		return httpoutage.Is(refused.Status)
+	case errors.As(err, &quoting):
+		return httpoutage.Is(quoting.status)
+	case errors.As(err, &session):
+		return httpoutage.Is(session.Status)
+	case errors.As(err, &identity):
+		return httpoutage.Is(identity.Status)
+	case errors.As(err, &unavailable):
+		return true
+	case errors.Is(err, context.Canceled), errors.As(err, &certificate):
+		return false
+	}
+	var request *url.Error
+	if errors.As(err, &request) {
+		err = request.Err
+	}
+	return errors.As(err, &network) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
 }
 
 func notLive(err error) bool {

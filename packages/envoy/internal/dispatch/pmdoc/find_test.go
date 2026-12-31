@@ -330,9 +330,9 @@ func TestListMarksAndFindMarkAttrs(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []Marked{
-		{MarkRef{"proofComment", "c1"}, "user:sami"},
-		{MarkRef{"dispatchAsk", "a1"}, "session:01a0"},
-		{MarkRef{"proofSuggestion", "s1"}, "session:01a0"},
+		{MarkRef: MarkRef{"proofComment", "c1"}, By: "user:sami"},
+		{MarkRef: MarkRef{"dispatchAsk", "a1"}, By: "session:01a0"},
+		{MarkRef: MarkRef{"proofSuggestion", "s1"}, By: "session:01a0"},
 	}
 	if got := ListMarks(doc); !reflect.DeepEqual(got, want) {
 		t.Fatalf("ListMarks = %v, want %v", got, want)
@@ -461,8 +461,8 @@ func TestFindMarkReadsEachOfTwoMarksOfOneTypeOnOneRun(t *testing.T) {
 			if len(covering) != 2 || !containsSameMark(covering, bob) || !containsSameMark(covering, alice) || len(spans) != 0 {
 				t.Fatalf("MarksCovering(brown) = %v, %v, want both comments and no span", covering, spans)
 			}
-			bobsRef := Marked{MarkRef{Type: "proofComment", ID: "c1"}, "user:bob"}
-			alicesRef := Marked{MarkRef{Type: "proofComment", ID: "c2"}, "user:alice"}
+			bobsRef := Marked{MarkRef: MarkRef{Type: "proofComment", ID: "c1"}, By: "user:bob"}
+			alicesRef := Marked{MarkRef: MarkRef{Type: "proofComment", ID: "c2"}, By: "user:alice"}
 			if refs := ListMarks(doc); !reflect.DeepEqual(refs, []Marked{bobsRef, alicesRef}) &&
 				!reflect.DeepEqual(refs, []Marked{alicesRef, bobsRef}) {
 				t.Fatalf("ListMarks = %v, want each comment once with its author", refs)

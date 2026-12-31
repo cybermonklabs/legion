@@ -8,17 +8,22 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 )
 
-var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]v2CreateCall{
-	"POST /api/v2/search-records/{id}/opened-hits": {postCall: noObject},
+var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
+	"POST /api/v1/search-records/{id}/opened-hits": noObject,
 })
 
-var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
+var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
+	"POST /api/v2/search-records/{id}/opened-hits": {postCall: noObject},
+	"POST /api/v2/projects/{key}/related-searches": {postCall: noObject},
+})
+
+var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
 	"GET /api/v2/search-results": {
 		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
 		{Name: "a number_project that is no project key", Change: refusalQuery("number_project", "lower"), Code: apicode.InvalidNumberProject},
@@ -37,6 +42,7 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
 	},
 	"GET /api/v2/related-check-stats": {
 		{Name: "a project that is no project key", Change: refusalQuery("project", "lower"), Code: apicode.InvalidProject},
+		{Name: "a from that is not before its to", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
 	},
 })
 
@@ -53,7 +59,7 @@ var _ = routeProbeQueriesByModule.Add("routeProbeQueriesByModule", map[string]fu
 func refusalWindowOverADay(t *testing.T, tour *testserver.RouteTour, request testserver.TourRequest) testserver.TourRequest {
 	request = refusalWithoutWindow(t, tour, request)
 	to := time.Now().UTC()
-	request.Query.Set("from", to.Add(-api.SearchRecordsWindowMaxForTest-time.Second).Format(time.RFC3339))
+	request.Query.Set("from", to.Add(-search.SearchRecordsWindowMaxForTest-time.Second).Format(time.RFC3339))
 	request.Query.Set("to", to.Format(time.RFC3339))
 	return request
 }

@@ -3,6 +3,7 @@ title: Dispatch documents
 parent: dispatch-server
 depends_on:
   clock: build
+  dispatch-api: build
   dispatch-asks: build
   dispatch-asks-rows: build
   dispatch-docs: build
@@ -28,6 +29,9 @@ paths:
   - packages/envoy/internal/dispatch/api/apicode/documents_conditions.go
   - packages/envoy/cmd/dispatch/settings_text_trees.go
   - packages/envoy/cmd/dispatch/settings_text_trees_test.go
+  - packages/envoy/cmd/dispatch/boot_config_documents.go
+  - packages/envoy/cmd/dispatch/settings_documents.go
+  - packages/envoy/cmd/dispatch/settings_documents_test.go
   - packages/envoy/internal/dispatch/api/deps_documents.go
   - packages/envoy/internal/dispatch/api/core/deps_documents.go
   - packages/envoy/internal/dispatch/api/server_documents_state.go
@@ -37,6 +41,7 @@ paths:
   - packages/envoy/internal/dispatch/api/apitest/module_documents.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/module_documents.go
   - packages/envoy/internal/dispatch/api/testdata/issue_key_census/documents.txt
+  - packages/envoy/internal/dispatch/api/tests/access/module_documents_test.go
   - packages/envoy/internal/dispatch/api/tests/documents/module_documents_test.go
   - packages/envoy/internal/dispatch/api/tests/legion/module_documents_test.go
   - packages/envoy/internal/dispatch/api/tests/rest/module_documents_test.go

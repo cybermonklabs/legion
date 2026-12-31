@@ -12,14 +12,15 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveLegion "github.com/sjawhar/envoy/internal/dispatch/api/legion"
 )
 
-var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]v2CreateCall{
+var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/issues/{key}/parent-approvals": {
 		postCall: postCall{succeeds: true},
 		sendPrepared: func(t *testing.T, rig *testserver.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
@@ -39,9 +40,15 @@ var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]v2CreateCall{
 		}},
 		daemon: true,
 	},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/close":             {postCall: noObject},
+	"POST /api/v2/issues/{key}/tasks/{task}/release/open":              {postCall: noObject},
+	"POST /api/v2/issues/{key}/tasks/{task}/take":                      {postCall: noObject},
+	"POST /api/v2/issues/{key}/workflow/prepared-pull-check":           {postCall: noObject},
+	"POST /api/v2/issues/{key}/runs/{run}/launches/{number}/task-text": {postCall: noObject},
+	"POST /api/v2/issues/{key}/handoffs":                               {postCall: noObject},
 })
 
-var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
+var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
 	"GET /api/v2/agents/{session_id}/unsubscribe-requests": {
 		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
 		{Name: "a person's cookie", Change: refusalAsBob, Code: apicode.SessionScope},
@@ -76,6 +83,18 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
 		{Name: "a writer other than the issue's daemon", Change: refusalBody("actor", map[string]any{"kind": "session", "id": core.LegionDaemonSessionPrefixForTest + "OTHER"}), Code: apicode.StepWriter},
 		{Name: "an id whose record is a run of another issue", Change: refusalStepOfAnotherIssue, Code: apicode.StepOtherIssue},
 	},
+	"POST /api/v2/issues/{key}/handoffs": {
+		{Name: "a body past its byte bound", Change: refusalBody("body", strings.Repeat("a", contracts.DispatchHandoffBodyMax+1)), Code: apicode.CapExceededTooLarge},
+	},
+	"GET /api/v2/projects/{key}/plans": {
+		{Name: "a from that is not before its to", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
+	},
+	"POST /api/v2/projects/{key}/legion-outages": {
+		{Name: "an action that is neither join nor end", Change: refusalBody("action", "pause"), Code: apicode.InvalidBody},
+		{Name: "a start error past its comment's block bound", Change: refusalBody("last_error", strings.Repeat("x", contracts.DispatchBlockUnits+1)), Code: apicode.CapExceeded},
+		{Name: "a start error that holds an ask block", Change: refusalBody("last_error", "\n\n:::ask{urgency=\"med\"}\nWhich one?\n:::"), Code: apicode.DecisionBlockInBody},
+		{Name: "a second end of an ended item", Change: refusalOutageEndedAgain, Code: apicode.IssueClosed},
+	},
 })
 
 var _ = apitest.AppendRows(&callerDaemonMounts, "callerDaemonMounts", apitest.Itself, []string{
@@ -96,7 +115,6 @@ var _ = routeProbeQueriesByModule.Add("routeProbeQueriesByModule", map[string]fu
 		return map[string]string{
 			"GET /api/v2/workflow-changes":                   url.Values{"day": {"2026-12-07"}}.Encode(),
 			"GET /api/v2/design-gate-changes":                url.Values{"day": {"2026-12-07"}}.Encode(),
-			"GET /api/v1/projects/{key}/legion/observations": routeProbeSearchedWindow(),
 			"GET /api/v2/projects/{key}/legion/observations": routeProbeSearchedWindow(),
 		}
 	},
@@ -274,7 +292,7 @@ func callerWorkflowWait(_ *testing.T, w *callerWorld, mount callerMount) func(*t
 			f.Answer(t, ask, f.Person, "Ship the release branch.", nil)
 			answer := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.answered")
 			return callerSend{method: mount.method, target: f.Path + "/workflow/waits/" + wait + "/acknowledgement",
-				body: api.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
+				body: apiMoveLegion.WorkflowWaitAcknowledgementForTest{AnswerEvent: answer.ID, Disposition: "received"}}
 		}
 		ask := f.Open(t)
 		opened := testserver.PeopleAskEvent(t, f.Tour, f.Issue.Key, ask.ID, "ask.opened")

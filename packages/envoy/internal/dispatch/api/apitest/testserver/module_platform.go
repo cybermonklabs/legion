@@ -13,8 +13,6 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 		FromMemory: "it answers this process's count of a body its keyed layer reads now", Status: http.StatusNotFound},
 	"GET /api/v2/request-keys/{key}/received": {Target: "/api/v2/request-keys/drive-upload/received",
 		FromMemory: "it answers this process's count of a body its keyed layer reads now", Status: http.StatusNotFound},
-	"GET /api/v1/me/push": {Target: "/api/v1/me/push", Status: http.StatusForbidden,
-		FromMemory: "the browser gate refuses both tokens before the handler reads the deployment's public key from memory"},
 	"GET /api/v2/me/push": {Target: "/api/v2/me/push", Status: http.StatusForbidden,
 		FromMemory: "the browser gate refuses both tokens before the handler reads the deployment's public key from memory"},
 	"GET /api/v2/server-processes": {Target: "/api/v2/server-processes", Statement: apitest.StatementOf(`\bfrom\s+server_processes\s+where\s+heartbeat_at\b`)},

@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -50,6 +52,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"push_subscriptions.endpoint",
 	"push_subscriptions.p256dh",
 	"qualified_need_activation.fence",
+	"search_records.acting_session",
 	"workflow_launch_task_texts.text",
 	"workflow_run_launches.binding_id",
 	"workflow_run_report_acceptances.original_reply",
@@ -90,7 +93,7 @@ var readerColumnsOfReplacedTexts = []string{
 	"server_processes.keyword_spec_vectors",
 }
 
-var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
+var withheldAfterTheCutover = append([]string{"passkey_links.token_sha256", "search_records.acting_session", "workflow_launch_task_texts.text", "workflow_run_launches.binding_id", "messages.send_request_key"}, slices.Concat(readerTaskWorkflowWithheld, readerFormerInvocationGrants)...)
 
 var readerColumnsBeforeTheCutover = []string{"priority_members.newest_event_hour", "pull_request_heads.ci_read_whole_sha"}
 
@@ -144,6 +147,28 @@ var readerRunReportColumns = []string{
 }
 
 var readerSearchColumns = []string{
+	"meaning_vectors.comment_bits",
+	"meaning_vectors.document_bits",
+	"meaning_vectors.text_repeat",
+	"meaning_vectors_repeat_queue.id",
+	"meaning_vectors_repeat_queue.kind",
+	"meaning_vectors_repeat_queue.owner_id",
+	"meaning_vectors_repeat_queue.project_key",
+	"meaning_vectors_repeat_queue.queued_at",
+	"meaning_vectors_residency.epoch",
+	"meaning_vectors_residency.graph_filenode",
+	"meaning_vectors_residency.graph_oid",
+	"meaning_vectors_residency.partition_filenode",
+	"meaning_vectors_residency.partition_oid",
+	"meaning_vectors_residency.read_at",
+	"meaning_vectors_residency_epochs.epoch",
+	"meaning_vectors_residency_epochs.server_started",
+	"meaning_vectors_residency_epochs.singleton",
+	"meaning_vectors_stale_sweep.after_kind",
+	"meaning_vectors_stale_sweep.after_owner",
+	"meaning_vectors_stale_sweep.done",
+	"meaning_vectors_stale_sweep.done_at",
+	"meaning_vectors_stale_sweep.singleton",
 	"related_checks.cross_project_drop_reason",
 	"related_checks.cross_project_dropped",
 	"related_checks.cross_project_ms",
@@ -422,8 +447,29 @@ func TestTheReadRoleReadsEveryColumnButTheWithheldAtItsMigration(t *testing.T) {
 	}
 }
 
-func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
+func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterACutoverBeforeTheSearchUpkeepTables(t *testing.T) {
 	t.Parallel()
+	requireNoWithheldColumnOnTheNewestSchema(t)
+}
+
+func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaInVersionOrder(t *testing.T) {
+	t.Parallel()
+	requireNoWithheldColumnOnTheNewestSchema(t)
+}
+
+func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterALateCutover(t *testing.T) {
+	t.Parallel()
+	requireNoWithheldColumnOnTheNewestSchema(t)
+}
+
+func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterACutoverBeforeTheIssueListTables(t *testing.T) {
+	t.Parallel()
+	requireNoWithheldColumnOnTheNewestSchema(t)
+}
+
+func requireNoWithheldColumnOnTheNewestSchema(t *testing.T) {
+	t.Helper()
+	historyOf := map[string]string{}
 	headColumns := []string{
 		"commit_keys_head",
 		"commit_keys_base",
@@ -434,7 +480,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	}
 	headRead := "select " + strings.Join(headColumns, ", ") + " from public.pull_request_heads limit 1"
 	const everyProcess = "select * from public.server_processes limit 1"
-	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants, readerFormerInvocationGrants)
+	withheld := slices.Concat(readerTaskWorkflowWithheld, readerFormerReplayGrants, readerFormerInvocationGrants, []string{"search_records.acting_session"})
 	expectFormerReplayGrants := func(t *testing.T, tx pgx.Tx, role string, columns map[string]bool) {
 		t.Helper()
 		if got := readableCredentials(columns); !slices.Equal(got, readerFormerReplayGrants) {
@@ -450,9 +496,10 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 	}
 	for _, history := range []struct {
 		name string
+		test func(*testing.T)
 		open func(*testing.T) *Store
 	}{
-		{name: "deployed cutover before the search upkeep tables", open: func(t *testing.T) *Store {
+		{name: "deployed cutover before the search upkeep tables", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterACutoverBeforeTheSearchUpkeepTables, open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, searchUpkeepFirstVersion))
 			if _, err := st.applyPending(t.Context(), shippedMigrations(t), func(version int) bool {
 				return version > searchUpkeepLastVersion && version <= readerGrantVersion
@@ -464,7 +511,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}
 			return st
 		}},
-		{name: "fresh version order", open: func(t *testing.T) *Store {
+		{name: "fresh version order", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaInVersionOrder, open: func(t *testing.T) *Store {
 			before := migrationBefore(t, readerGrantVersion)
 			st := openMigratedTestStore(t, before)
 			applyAbove(t, st, migratedTemplates.migrations(t), before, migrationBefore(t, readerTaskRunStartsGrantVersion))
@@ -509,7 +556,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}
 			return st
 		}},
-		{name: "deployed cutover late", open: func(t *testing.T) *Store {
+		{name: "deployed cutover late", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterALateCutover, open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, readerGrantVersion))
 			execFixture(t, t.Context(), st, "add the columns of the replaced texts", `
 				alter table server_processes add column keyword_spec_vectors integer not null default 0;
@@ -574,7 +621,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			}
 			return st
 		}},
-		{name: "deployed cutover before the issue-list tables", open: func(t *testing.T) *Store {
+		{name: "deployed cutover before the issue-list tables", test: TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchemaAfterACutoverBeforeTheIssueListTables, open: func(t *testing.T) *Store {
 			st := openMigratedTestStore(t, migrationBefore(t, issueListVersions[0]))
 			if _, err := st.applyPending(t.Context(), shippedMigrations(t), func(version int) bool {
 				return version < readerIssueListGrantVersion && !slices.Contains(issueListVersions, version)
@@ -614,6 +661,21 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 			return st
 		}},
 	} {
+		if history.test == nil {
+			t.Fatalf("the history %q names no test of its own", history.name)
+		}
+		test := runtime.FuncForPC(reflect.ValueOf(history.test).Pointer()).Name()
+		test = test[strings.LastIndex(test, ".")+1:]
+		if !strings.HasPrefix(test, "TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema") {
+			t.Fatalf("the history %q names %s, which runs no history of this list", history.name, test)
+		}
+		if other, taken := historyOf[test]; taken {
+			t.Fatalf("the histories %q and %q both name %s", other, history.name, test)
+		}
+		historyOf[test] = history.name
+		if test != t.Name() {
+			continue
+		}
 		t.Run(history.name, func(t *testing.T) {
 			tx := readerTx(t, history.open(t))
 			columns := readColumnCensus(t, tx)
@@ -685,6 +747,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				"select historical_body, protected_test_evidence, task_decision from public.workflow_run_reports limit 1",
 				"select answer, request_body from public.workflow_plan_cancellation_answers limit 1",
 				"select id, issue_key, seq, stops_work from public.workflow_task_issue_lifecycle limit 1",
+				"select caller_id, caller_kind, words from public.search_records limit 1",
 			} {
 				if err := readAs(t, tx, role, query); err != nil {
 					t.Errorf("%s as a member of dispatch_reader: %v", query, err)
@@ -774,6 +837,9 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 				t.Errorf("control: census found readable credentials %v, want agent_tokens.token_hash alone", got)
 			}
 		})
+	}
+	if historyOf[t.Name()] == "" {
+		t.Fatal("no history names this test")
 	}
 }
 

@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 const heldGroups = 4
@@ -34,7 +35,7 @@ const heldGroups = 4
 func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 	t.Parallel()
 	rows := map[string]core.ApiRouteForTest{}
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.ReadOnlyTable() {
 		if api.RouteRefusalPolicyForTest(route) != nil {
 			rows[route.Method+" "+route.Pattern] = route
 		}
@@ -74,7 +75,7 @@ func TestEveryV2RowsHandlerIsHeldToItsRefusals(t *testing.T) {
 			if len(steps) == 0 {
 				return
 			}
-			tour := testserver.NewRouteTour(t)
+			tour := testserver.NewRouteTourServing(t, apptest.RegisterModules)
 			for index := group; index < len(steps); index += heldGroups {
 				step := steps[index]
 				t.Run(step.NameMethod(), func(t *testing.T) { holdStep(t, tour, rows[step.Route()], step) })

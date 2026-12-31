@@ -9,14 +9,18 @@ go_library(
         "plan_transition.go",
         "run.go",
         "terminal.go",
+        "turns.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/goingrun",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
+        "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/graphstore",
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/modelrun",
         "//packages/envoy/internal/dispatch/searchorigin",
         "//packages/envoy/internal/dispatch/store",
+        "//packages/envoy/internal/dispatch/store/advisorystore",
         "@com_github_jackc_pgx_v5//:pgx",
     ],
 )
@@ -34,6 +38,7 @@ go_test(
     embed = [":goingrun"],
     services = ["postgres_dispatch"],
     deps = [
+        "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/refs",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/storetest",

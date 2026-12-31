@@ -26,12 +26,12 @@ var _ = apitest.AddRows(ReadRowDrives, "ReadRowDrives", map[string]apitest.RowDr
 	"GET /api/v2/events/pages":                         {Target: "/api/v2/events/pages?issue=$issue", Statement: apitest.StatementOf(`\bfrom\s+events\s+e\b`)},
 	"GET /api/v2/issues/{key}/pull-requests":           {Target: "/api/v2/issues/$pullRequestIssue/pull-requests", Statement: apitest.StatementOf(`\bfrom\s+pull_request_heads\s+h\b`)},
 	"GET /api/v2/issues/{key}/role-holder-session-set": {Target: "/api/v2/issues/$issue/role-holder-session-set", Statement: apitest.StatementOf(`\bleft\s+join\s+issue_role_session_holders\b`)},
+	"GET /api/v2/near-copy-checks/{id}":                {Target: "/api/v2/near-copy-checks/$nearCopy", Statement: apitest.StatementOf(`\bfrom\s+near_copy_checks\b`)},
 })
 
 var _ = readDriveCopies.Add("readDriveCopies", map[string]driveCopy{
 	"GET /api/v2/issues/{key}/collaborators":      {From: "GET /api/v1/issues/{key}/collaborators"},
 	"GET /api/v2/issues/{key}/subscribers":        {From: "GET /api/v1/issues/{key}/subscribers"},
-	"GET /api/v2/near-copy-checks/{id}":           {From: "GET /api/v1/near-copy-checks/{id}"},
 	"GET /api/v2/settings/new-issue":              {From: "GET /api/v1/settings/new-issue"},
 	"GET /api/v2/issues/{key}":                    {From: "GET /api/v1/issues/{key}", Target: "/api/v2/issues/$issue?include=design_gates,reach,legion"},
 	"GET /api/v2/issues/{key}/events":             {From: "GET /api/v1/issues/{key}/events"},

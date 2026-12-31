@@ -13,41 +13,32 @@ import (
 // it ran (AbortedStatementBound).
 type DroppedStatementOutcome int
 
-// The outcomes of a dropped statement. Every one but DroppedKept closes the connection.
 const (
-	// DroppedKept: the server took this process's cancel, the statement ended, on a cancel or by
-	// itself, and the connection serves the next statement.
-	DroppedKept DroppedStatementOutcome = iota
-	// DroppedCancelUndelivered: the statement ended, and the server did not show that it took this
-	// process's cancel: the cancel's connection was reset, or did not close within the bound.
-	DroppedCancelUndelivered
-	// DroppedCancelRefused: the cancel could not be sent: its own connection was refused or failed
-	// first.
-	DroppedCancelRefused
-	// DroppedPastBound: the statement still ran at the bound.
-	DroppedPastBound
-	// DroppedConnectionLost: the statement's connection broke before the bound.
-	DroppedConnectionLost
+	droppedKept DroppedStatementOutcome = iota
+	droppedCancelUndelivered
+	droppedCancelRefused
+	droppedPastBound
+	droppedConnectionLost
 	droppedStatementOutcomes
 )
 
 func (o DroppedStatementOutcome) String() string {
 	return [droppedStatementOutcomes]string{
-		DroppedKept:              "kept",
-		DroppedCancelUndelivered: "cancel_undelivered",
-		DroppedCancelRefused:     "cancel_refused",
-		DroppedPastBound:         "past_bound",
-		DroppedConnectionLost:    "connection_lost",
+		droppedKept:              "kept",
+		droppedCancelUndelivered: "cancel_undelivered",
+		droppedCancelRefused:     "cancel_refused",
+		droppedPastBound:         "past_bound",
+		droppedConnectionLost:    "connection_lost",
 	}[o]
 }
 
-// StatementCancels counts the cancels of one pool's statements since the pool opened.
+// StatementCancels counts the cancels of one pool's statements since the pool opened: Dropped the
+// statements whose client left while they ran, by outcome, and Foreign those that a cancel request
+// ended while this process had sent none for the connection, such as another session's
+// pg_cancel_backend or a cancel of an earlier statement that came late. A cancel request is known by
+// the server's English message, so a server with another lc_messages adds nothing to Foreign.
 type StatementCancels struct {
-	// Dropped counts the statements whose client left while they ran, by outcome.
 	Dropped [droppedStatementOutcomes]int64
-	// Foreign counts the statements that a cancel request ended while this process had sent none
-	// for the connection (cancelRequested): another session's pg_cancel_backend, or a cancel of an
-	// earlier statement that came late.
 	Foreign int64
 }
 

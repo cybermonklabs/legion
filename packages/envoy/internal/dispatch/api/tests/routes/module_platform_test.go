@@ -16,14 +16,7 @@ var _ = apitest.AddRows(routeCacheControls, "routeCacheControls", map[string]str
 	"GET /api/v2/request-keys/{key}/received": "private, no-store",
 })
 
-var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
-	"POST /api/v1/live/_test/disconnect":     noObject,
-	"POST /api/v1/live/_test/rotate":         noObject,
-	"POST /api/v1/issues/{key}/_test/events": noObject,
-	"POST /api/v1/writes/_test/slow":         noObject,
-})
-
-var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
+var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
 	"GET /api/v2/source-maps/{file}": {
 		{Name: "a name that is no chunk's map", Change: refusalPath("file", "index-tour.js"), Code: apicode.SourceMapNotFound},
 	},
@@ -51,3 +44,7 @@ func callerReceived(version string) callerRequest {
 		})
 	}
 }
+
+var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
+	"POST /api/v2/me/push-subscriptions": {postCall: noObject},
+})

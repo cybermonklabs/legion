@@ -17,19 +17,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]v2CreateCall{
+var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/going-runs": {postCall: postCall{succeeds: true, body: map[string]any{
 		"words": "Which create stores its node?", "context": map[string]any{"project": "LOCK"},
 	}}},
+	"POST /api/v2/going-requests": {postCall: noObject},
 })
 
-var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
+var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
 	"POST /api/v2/going-runs": {
 		{Name: "a personal token naming a session a broker token proved for another person", Change: refusalSessionOfAnotherPerson, Code: apicode.ActorSessionMismatch},
 	},
@@ -73,7 +75,7 @@ func callerGoingPlanWrite(reversal bool) callerRequest {
 				t.Fatal(err)
 			}
 			defer tx.Rollback(ctx)
-			stored, err := goingrun.Read(ctx, tx, run, "alice")
+			stored, err := goingrun.Read(ctx, tx, run, person)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -98,15 +100,18 @@ func callerGoingPlanWrite(reversal bool) callerRequest {
 			}
 			send := callerSend{method: http.MethodPut, target: "/api/v2/going-runs/" + run}
 			if reversal {
-				stopped := w.tour.Send(t, w.tour.RequireMounted(t, http.MethodPut, "/going-runs/{id}/state"),
-					testserver.TourRequest{Path: map[string]string{"id": run}, Body: map[string]string{"state": "stopped"}, As: testserver.TourBearer(w.tour.PersonToken)}, "")
+				stop := callerSend{method: http.MethodPut, target: send.target + "/state", body: map[string]string{"state": "stopped"},
+					header: http.Header{contracts.IdempotencyKeyHeader: {uuid.NewString()}}}.Request(t, "", "")
+				stop.Header.Set(identity.IAPAssertionHeader, signed.iapAssertion)
+				stopped := httptest.NewRecorder()
+				signed.handler.ServeHTTP(stopped, stop)
 				if stopped.Code != http.StatusOK {
 					t.Fatalf("finish the reversal's run: %d %s", stopped.Code, stopped.Body)
 				}
 				send.target += "/reversal"
 			} else {
 				send.target += "/plan-review"
-				send.body = api.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
+				send.body = apiMoveGoing.GoingReviewInputForTest{Decision: "approve", Plan: plan.Number, Version: plan.Version,
 					Rows: []goingplan.Tick{{Row: 0, Tick: new(true)}}}
 			}
 			return send

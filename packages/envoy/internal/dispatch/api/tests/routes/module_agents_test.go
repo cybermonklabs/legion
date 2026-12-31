@@ -13,16 +13,17 @@ import (
 )
 
 var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
-	"POST /api/v1/agents/{session_id}/stream/_test/publish": noObject,
+	"POST /api/v1/agents/{session_id}/interrupts": noObject,
 })
 
-var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]v2CreateCall{
+var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/agents/{session_id}/interrupts": {postCall: noObject},
 })
 
-var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
+var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.TourRefusal{
 	"GET /api/v2/agents/{session_id}/answers": {
 		{Name: "a session_id that is no session id", Change: refusalPath("session_id", "no session"), Code: apicode.InvalidSessionID},
+		{Name: "a to that is not after its from", Change: refusalReversedWindow, Code: apicode.InvalidQuery},
 	},
 	"GET /api/v2/agents/{session_id}/stream/history": {
 		{Name: "a session_id that is not a UUID", Change: refusalPath("session_id", "no session"), Code: apicode.SessionIDInput},
@@ -37,6 +38,9 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]tourRefusal{
 		{Name: "an empty turn id", Change: refusalBody("turn_id", ""), Code: apicode.InterruptInput},
 		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
 		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
+	},
+	"GET /api/v2/agents": {
+		{Name: "an after outside the order of session_id", Change: refusalQuery("after", "ses_tour"), Code: apicode.InvalidQuery},
 	},
 })
 

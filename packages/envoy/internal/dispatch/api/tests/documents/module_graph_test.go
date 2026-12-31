@@ -53,12 +53,12 @@ var _ = apitest.AddRows(deletedListings, "deletedListings", map[string]deletedLi
 
 var _ = scopedReadInventoryByModule.Add("scopedReadInventoryByModule", map[string][]scopedRead{
 	"graph": {
-		{route: "/api/v2/issues/{key}/decisions", form: "open questions", kinds: []string{"ask"},
-			target: scopedIssueV2("/decisions?include=open_questions"),
-			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "items[]", id: scopedReadHolder},
-				{path: "open_questions[].thread.replies[]", kind: "comment"},
+		{route: "/api/v2/issues/{key}/decisions", form: "open questions and entries", kinds: []string{"ask"},
+			target: scopedIssueV2("/decisions?include=open_questions,entries"),
+			texts: []scopedTextAt{{path: "open_questions[]", kind: "ask"}, {path: "entries[]", id: scopedReadNode},
+				{path: "items[]", id: scopedReadHolder}, {path: "open_questions[].thread.replies[]", kind: "comment"},
 				{path: "open_questions[].thread.replies[].reply_block", id: scopedReadHolder}},
-			expect: scopedNames("bq1", "bq2")},
+			expect: scopedNames("bq1", "bq2", "bn1", "aS", "aD2", "aD3")},
 		{route: "/api/v2/references", form: "the texts linking to an issue", kinds: scopedEveryKind(),
 			target: scopedTarget("/api/v2/references", "&limit=200"), texts: scopedGraphNodesV2, expect: scopedMentioning()},
 		{route: "/api/v2/references", form: "the blocks of texts linking to an issue",
