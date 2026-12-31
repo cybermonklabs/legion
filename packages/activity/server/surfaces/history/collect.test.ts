@@ -1792,6 +1792,31 @@ describe("a read whose signal aborts", () => {
     expect(asked).toHaveLength(1);
   });
 
+  test("a read of earlier pushes or later events killed by the abort fails readTree with the signal's reason, not as a page GitHub did not return", async () => {
+    const id = "example-org/example-repo#86";
+    for (const [what, shape, onGitHub] of [
+      ["earlier pushes", "commits(last: 100, before:", pullOnGitHub("MERGED", 2)],
+      ["later events", "timelineItems(first: 100, after:", pullOnGitHub("MERGED", 1, 2)],
+    ] as const) {
+      const stop = new AbortController();
+      const fake = fakeGitHub({ [id]: onGitHub });
+      const github: GitHubGraphql = async (query, owner) => {
+        if (!query.includes(shape)) return fake.graphql(query, owner);
+        stop.abort(new Error(`the read passed its deadline while reading ${what}`));
+        throw new Error("GitHub gave no answer: killed");
+      };
+      await expect(
+        readTree("EX-1", {
+          dispatch: fakeDispatch(world({ "EX-1": { pulls: [id] } })).get,
+          github,
+          rest: noRest,
+          cacheDir: cacheDir(),
+          signal: stop.signal,
+        })
+      ).rejects.toThrow(`the read passed its deadline while reading ${what}`);
+    }
+  });
+
   test("a check-run read killed by the abort fails readTree with the signal's reason: its push does not keep it as GitHub's words, and no later push is asked", async () => {
     const id = "example-org/example-repo#84";
     const stop = new AbortController();
