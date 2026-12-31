@@ -155,6 +155,56 @@ func (s *server) outsidePlanAttempt(current dispatch.WorkflowSnapshot, grant cre
 	return ""
 }
 
+// planChanges answers, in the selected plan's order, the ids of the tasks of the issue's selected plan
+// that the task plan in version of the document artifactID changes or removes. It answers none where
+// Dispatch does not answer a read or the version is no task plan the daemon can relay.
+func (s *server) planChanges(r *http.Request, issue, artifactID string, version int) []string {
+	client, ok := s.dispatch.(dispatch.TaskPlanClient)
+	if !ok {
+		return nil
+	}
+	unanswered := &heldAnswer{header: http.Header{}}
+	approval, ok := s.documentOfIssue(unanswered, r, artifactID, issue, registerPlanRoute, version)
+	if !ok || version > approval.LatestVersion {
+		return nil
+	}
+	given, _, ok := s.planAt(unanswered, r, artifactID, dispatch.DocumentRef(issue, approval.Primary, approval.Slug), version, issue)
+	if !ok || !given.TaskForm() {
+		return nil
+	}
+	tasks, refusals := s.authoredTasks(given)
+	if len(refusals) != 0 {
+		return nil
+	}
+	current, err := client.WorkflowSnapshot(r.Context(), issue)
+	if err != nil || current.Issue != issue || current.Plan == nil {
+		return nil
+	}
+	next := make(map[string]dispatch.WorkflowTask, len(tasks))
+	for _, task := range tasks {
+		next[task.ID] = task
+	}
+	var changed []string
+	for _, held := range current.Plan.Tasks {
+		if task, kept := next[held.ID]; !kept || !sameTaskDefinition(held, task) {
+			changed = append(changed, held.ID)
+		}
+	}
+	return changed
+}
+
+// sameTaskDefinition reports whether two tasks run the same way, whatever their document text.
+func sameTaskDefinition(a, b dispatch.WorkflowTask) bool {
+	return a.Role == b.Role && a.Type == b.Type && a.Agent == b.Agent && a.Model == b.Model &&
+		slices.Equal(a.Needs, b.Needs) && a.ChildIssue == b.ChildIssue && slices.Equal(a.Attests, b.Attests) &&
+		equalPointed(a.Workspace, b.Workspace) && equalPointed(a.Merges, b.Merges) &&
+		a.Repository == b.Repository && a.PullRequest == b.PullRequest
+}
+
+func equalPointed[T comparable](a, b *T) bool {
+	return a == nil && b == nil || a != nil && b != nil && *a == *b
+}
+
 func (s *server) readImportedPlan(w http.ResponseWriter, r *http.Request, issue string, generation uint64, grant credential.Grant, given plan.Plan, blocks []dispatch.DocumentBlock) {
 	client, ok := s.dispatch.(dispatch.TaskPlanClient)
 	if !ok {

@@ -137,7 +137,7 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ownerRefusal := &heldAnswer{header: w.Header()}
-	generation, localOwner := s.planOwner(ownerRefusal, r, grant, req.Issue)
+	generation, notOwned, localOwner := s.planOwner(ownerRefusal, r, grant, req.Issue)
 	writeOwnerRefusal := func() {
 		w.WriteHeader(ownerRefusal.status)
 		_, _ = w.Write(ownerRefusal.body.Bytes())
@@ -146,6 +146,12 @@ func (s *server) registerPlan(w http.ResponseWriter, r *http.Request) {
 	if !localOwner {
 		if ownerRefusal.status != http.StatusInternalServerError {
 			outside = s.outsidePlanSnapshot(r.Context(), req.Issue, grant)
+		}
+		if outside == nil && notOwned != nil {
+			if changed := s.planChanges(r, req.Issue, artifactID, req.Version); len(changed) != 0 {
+				notOwned.refuse(s, w, r, changed)
+				return
+			}
 		}
 		if outside == nil {
 			writeOwnerRefusal()
@@ -206,14 +212,16 @@ func filePinned(recorded, blocks []plan.PlanRole) map[string]plan.PlanRole {
 	return pinned
 }
 
-func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue string) (uint64, bool) {
+// planOwner answers the generation to plan and whether the grant may plan issue. Where the plan of
+// issue belongs to another issue's architect, it also returns that refusal.
+func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credential.Grant, issue string) (uint64, *planNotOwned, bool) {
 	recorded, owned, err := s.ownedIssue(r.Context(), issue, grant.Claim)
 	if s.notOwned(w, r, recorded, owned, err) {
-		return 0, false
+		return 0, nil, false
 	}
 	if recorded != nil {
-		if !s.ownsPlanOf(w, r, grant, *recorded, "register_plan") {
-			return 0, false
+		if notOwned, owns := s.ownsPlanOf(w, r, grant, *recorded, "register_plan"); !owns {
+			return 0, notOwned, false
 		}
 		var reenters bool
 		err := store.Transact(r.Context(), s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -224,33 +232,33 @@ func (s *server) planOwner(w http.ResponseWriter, r *http.Request, grant credent
 		if err != nil {
 			s.logRequestFailure(r, err, "api: read whether a child parked at done runs again at a first step", "issue", issue)
 			s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", fmt.Sprintf("could not read whether %s runs again at a first step", issue))
-			return 0, false
+			return 0, nil, false
 		}
 		if reenters {
-			return 0, true
+			return 0, nil, true
 		}
-		return recorded.Generation, true
+		return recorded.Generation, nil, true
 	}
 	if s.dispatch == nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "DISPATCH_UNAVAILABLE", "Dispatch is unavailable")
-		return 0, false
+		return 0, nil, false
 	}
 	read := s.cachedIssueReader(registerPlanRoute)
 	shown, found := read(w, r, issue)
 	if !found {
-		return 0, false
+		return 0, nil, false
 	}
 	if _, ok := s.treeChain(w, r, issue, shown, grant.Tree, read); !ok {
-		return 0, false
+		return 0, nil, false
 	}
 	switch shown.Status {
 	case "triage", "backlog", "icebox", "todo":
-		return 0, true
+		return 0, nil, true
 	}
 	s.writeFailure(w, r, http.StatusConflict, "ISSUE_ALREADY_RELEASED", fmt.Sprintf(
 		"%s is %s in Dispatch and the daemon holds no record of it; register_plan takes a plan for an issue the daemon has not recorded only while it is triage, backlog, icebox or todo",
 		issue, shown.Status))
-	return 0, false
+	return 0, nil, false
 }
 
 // TaskStopRequest is the request body sent by callers of the retired task stop route.

@@ -291,11 +291,19 @@ func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) 
 		parent: "86e7a510-52ae-4016-aef3-9779bbbf02b6",
 		child:  "5d0f3b0e-8a52-4f5e-9d39-6a1d8c1f7b20",
 	}
+	// The document of each case gives one task, work, as an implementer. Against it, the parent's
+	// selected plan loses h, the child's changes work and loses f1, the unheld child's changes work,
+	// and the unheld parent's plan has no task to change.
+	selectedTasks := map[string][]dispatch.WorkflowTask{
+		parent:      {{ID: "h", Role: "implementer", Needs: []string{"work"}}},
+		child:       {{ID: "work", Role: "reviewer"}, {ID: "f1", Role: "implementer"}},
+		unheldChild: {{ID: "work", Role: "reviewer"}},
+	}
 	snapshots := make(map[string]dispatch.WorkflowSnapshot)
 	for _, issue := range []string{parent, child, unheldParent, unheldChild, quietChild} {
 		snapshot := dispatch.WorkflowSnapshot{
 			Issue: issue, Project: "LEGION", Open: true, Status: "in_progress", Revision: 42,
-			Plan: &dispatch.WorkflowPlan{ID: selected, Generation: treeGeneration, Group: "owner"},
+			Plan: &dispatch.WorkflowPlan{ID: selected, Generation: treeGeneration, Group: "owner", Tasks: selectedTasks[issue]},
 		}
 		if attempt := attempts[issue]; attempt != "" {
 			snapshot.PlanTask = &dispatch.WorkflowTaskSlot{ID: "@plan", Key: "@plan", Attempt: attempt, TeamRun: teamRun}
@@ -313,13 +321,13 @@ func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) 
 		unheldParent: newLiveClaim(t, h, unheldParent, claim.RoleArchitect), unheldChild: newLiveClaimIn(t, h, unheldParent, unheldChild, claim.RoleArchitect),
 	}
 	for _, tc := range []struct {
-		name, architect, issue string
-		writes                 bool
+		name, architect, issue, changes string
+		writes                          bool
 	}{
-		{name: "the child's architect changes the parent's held plan", architect: child, issue: parent},
-		{name: "the parent's architect removes a task of the child's held plan", architect: parent, issue: child},
-		{name: "the child's architect changes the parent's plan that no team holds", architect: unheldChild, issue: unheldParent},
-		{name: "the parent's architect removes a task of the child's plan that no team holds", architect: unheldParent, issue: unheldChild},
+		{name: "the child's architect removes task h of the parent's held plan", architect: child, issue: parent, changes: "task h of "},
+		{name: "the parent's architect changes task work and removes task f1 of the child's held plan", architect: parent, issue: child, changes: "tasks work, f1 of "},
+		{name: "the child's architect adds a task to the parent's plan that no team holds", architect: unheldChild, issue: unheldParent},
+		{name: "the parent's architect changes task work of the child's plan that no team holds", architect: unheldParent, issue: unheldChild, changes: "task work of "},
 		{name: "the parent's architect changes its own plan", architect: parent, issue: parent, writes: true},
 		{name: "the child's architect removes a task of its own plan", architect: child, issue: child, writes: true},
 		{name: "the parent's architect plans a child that runs no architect", architect: unheldParent, issue: quietChild, writes: true},
@@ -334,7 +342,7 @@ func TestAnArchitectChangesNoTaskOfAnIssueThatRunsItsOwnArchitect(t *testing.T) 
 			architect := architects[tc.architect]
 			answer := registerPlan(h, architect.grant(t), tc.issue, planDoc, 1)
 			if !tc.writes {
-				refusedSaying(t, answer, http.StatusForbidden, "ISSUE_NOT_OWNED", "register_plan of "+tc.issue+" belongs to the architect of "+tc.issue+
+				refusedSaying(t, answer, http.StatusForbidden, "ISSUE_NOT_OWNED", "register_plan of "+tc.changes+tc.issue+" belongs to the architect of "+tc.issue+
 					", not the architect of "+tc.architect+", so register_plan changed nothing: an architect changes the tasks of its own issue and of a child that runs no architect of its own.")
 				requireNoTaskPlanWrite(t, writes)
 				return
