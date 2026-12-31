@@ -270,3 +270,23 @@ func readsTheNewestID(nodes []explaintest.Node, node explaintest.Node) bool {
 	return node.Relation == "events" && node.Index == "events_pkey" && node.IndexCond == "" && node.Filter == "" &&
 		node.Parent >= 0 && nodes[node.Parent].Type == "Limit" && node.Rows <= 1
 }
+
+func TestTheReadOfOpenWritersReadsTheLockListOnceForAllConnections(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	store := openMigratedTestStore(t, latestVersion)
+	const idle = 8
+	for range idle {
+		connectForTest(t, ctx, store)
+	}
+	plan := explaintest.AnalyzedPlanUnder(t, ctx, store.Pool, textVersionsOpenWritersQuery, nil, "INSERT")
+	var reads float64
+	for _, node := range explaintest.Nodes(t, plan) {
+		if node.FunctionName == "pg_lock_status" {
+			reads += node.Loops
+		}
+	}
+	if reads != 1 {
+		t.Errorf("beside %d idle connections the read of the open writers reads the lock list %.0f times, want once:\n%s", idle, reads, explaintest.Outline(t, plan))
+	}
+}
