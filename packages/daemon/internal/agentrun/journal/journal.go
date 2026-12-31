@@ -70,11 +70,11 @@ var (
 	ErrNotSynced = errors.New("the change is on the disk, and only the sync of its directory failed")
 )
 
-// ForAPerson says what a person has to do when a start is refused because of what lies at a path of
+// forAPerson says what a person has to do when a start is refused because of what lies at a path of
 // the journal or of the saved requests.
-const ForAPerson = "if the next start is refused too, a person has to put the agent's own file or directory back at that path, or remove what is there; without it the agent does not know what it has answered, and can do that work again"
+const forAPerson = "if the next start is refused too, a person has to put the agent's own file or directory back at that path, or remove what is there; without it the agent does not know what it has answered, and can do that work again"
 
-// Refusal adds ForAPerson to err when what lies at the path is the cause: a wrong kind of file, or
+// Refusal adds forAPerson to err when what lies at the path is the cause: a wrong kind of file, or
 // content that cannot be read as what it should be. Any other error of the system, such as a full
 // disk, stays as it is, because the file at the path can be good.
 func Refusal(err error) error {
@@ -82,7 +82,7 @@ func Refusal(err error) error {
 	if errors.As(err, &system) && system != syscall.ENOTDIR && system != syscall.EISDIR {
 		return err
 	}
-	return fmt.Errorf("%w; %s", err, ForAPerson)
+	return fmt.Errorf("%w; %s", err, forAPerson)
 }
 
 // Conversation is the conversation of the agent, and the directory that it works in. New says that a

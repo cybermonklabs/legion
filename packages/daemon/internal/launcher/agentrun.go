@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/ohmypi"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
+	"github.com/sjawhar/legion/daemon/internal/podsafety"
 	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
@@ -239,6 +240,20 @@ func (h *agentHost) modelRoute(ctx context.Context, settings agentrun.Settings, 
 		route.File = filepath.Join(h.m.roleDir(h.generation, dir), filepath.Base(route.File))
 	}
 	return route, env, err
+}
+
+// prepareVolume has the role itself make the directories that its environment names for temporary files and
+// caches, and the links to the gh extensions of the image, so a link that a role left on the volume leads
+// only where a role can write.
+func (h *agentHost) prepareVolume(ctx context.Context, env []string) error {
+	argv := podsafety.VolumeCommand(env, cmp.Or(h.m.cfg.ghExtensions, podsafety.GhExtensionsDir))
+	if argv == nil {
+		return nil
+	}
+	if err := h.Run(ctx, agentrun.Command{Argv: argv, Environment: env}); err != nil {
+		return fmt.Errorf("make the directories and the gh extensions of the role on the pod's volume: %w", err)
+	}
+	return nil
 }
 
 type lastLines struct {
@@ -534,7 +549,7 @@ func (m *manager) clientsSocket() string {
 	if m.cfg.RolesDir == "" {
 		return ""
 	}
-	return filepath.Join(m.cfg.RolesDir, RoleHomesDir, m.role, agentClientsFile)
+	return onRealRoot(m.cfg.RolesDir, filepath.Join(m.cfg.RolesDir, RoleHomesDir, m.role, agentClientsFile))
 }
 
 func (m *manager) roleDir(generation uint64, dir string) string {
@@ -553,13 +568,15 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	if state == "" {
 		return agentrun.Settings{}, nil, errors.New("the start carries no XDG_STATE_HOME, which holds the agent's journal and its conversation")
 	}
-	socket := filepath.Join(dir, agentSocketFile)
+	root := cmp.Or(m.cfg.RolesDir, m.private)
+	socket := onRealRoot(root, filepath.Join(dir, agentSocketFile))
 	roleDir := m.roleDir(command.Generation, dir)
 	roleSocket := filepath.Join(roleDir, agentSocketFile)
 	roleText, err := launcherPath("the text of the role", order.RoleTextFile, roleDir, dir)
 	if err != nil {
 		return agentrun.Settings{}, nil, err
 	}
+	roleText = onRealRoot(root, roleText)
 	clients := m.clientsSocket()
 	for _, path := range []string{socket, roleSocket, clients} {
 		if len(path) > 107 {
@@ -583,7 +600,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	}
 	kept := []string{settings.Journal, settings.Saved}
 	if clients != "" {
-		kept = append(kept, onRealRoot(m.cfg.RolesDir, filepath.Dir(clients)), besideStateOf(settings))
+		kept = append(kept, filepath.Dir(clients), besideStateOf(settings))
 	}
 	for _, each := range kept {
 		if err := rolefile.MakeDirectories(each, 0o700); err != nil {
@@ -712,13 +729,16 @@ func (m *manager) startAgentRun(ctx context.Context, command shimwire.LauncherSt
 			close(active.runEnded)
 		}
 	}()
+	host := &agentHost{m: m, generation: command.Generation, active: active}
+	if err := host.prepareVolume(life, env); err != nil {
+		return err
+	}
 	var err error
 	own := env
 	if env, err = active.login.Open(life, env); err != nil {
 		return fmt.Errorf("open the agent's login: %w", err)
 	}
 	active.agentSecrets = active.login.Identity()
-	host := &agentHost{m: m, generation: command.Generation, active: active}
 	settings, program, err := m.agentSettings(command, env, dir, active.sessions)
 	if err != nil {
 		return err
