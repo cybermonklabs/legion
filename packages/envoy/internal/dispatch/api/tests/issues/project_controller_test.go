@@ -30,8 +30,9 @@ func TestAControllerPublicationWithoutItsSessionIsRefused(t *testing.T) {
 	daemon, path := "daemon-"+project, apitest.ControllerAPIPath(project)
 	apitest.RequireTaken(t, "publish the controller", rig.Send(t, daemon, http.MethodPut, path, map[string]any{"session": session, "revision": 1}), http.StatusOK)
 	for sender, response := range map[string]*httptest.ResponseRecorder{
-		"the daemon": rig.Send(t, daemon, http.MethodPut, path, map[string]any{"status_session": session, "revision": 2}),
-		"a person":   rig.AsPerson(t, http.MethodPut, path, map[string]any{}),
+		"the daemon":                       rig.Send(t, daemon, http.MethodPut, path, map[string]any{"status_session": session, "revision": 2}),
+		"the daemon with an empty session": rig.Send(t, daemon, http.MethodPut, path, map[string]any{"session": "", "revision": 2}),
+		"a person":                         rig.AsPerson(t, http.MethodPut, path, map[string]any{}),
 	} {
 		apitest.RequireRefused(t, response, http.StatusBadRequest, apicode.InvalidProject.V1Name())
 		if _, text := testserver.RefusalOf(t, response); text != "session must be a non-empty session ID or null" {
