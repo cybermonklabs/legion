@@ -296,7 +296,7 @@ func (f *PlaceFinder) choose(row PlaceRow, runs []MarkFound, parts []markedPart,
 			quoted = own
 		} else {
 			known := map[string]int32{}
-			if alike, _ := ShareMoreThanHalf(WordsOf(joinedText(inside), known), WordsOf(row.Quote, known)); alike {
+			if alike, _ := ShareMoreThanHalf(WordsOf(joinedParts(inside), known), WordsOf(row.Quote, known)); alike {
 				return together(inside)
 			}
 		}
@@ -478,7 +478,7 @@ func (f *PlaceFinder) quotedPlaces(row PlaceRow, runs []MarkFound, parts []marke
 	for _, table := range f.tables {
 		from := sort.Search(len(parts), func(index int) bool { return parts[index].To > table.From })
 		to := sort.Search(len(parts), func(index int) bool { return parts[index].From >= table.To })
-		if joinedText(parts[from:to]) != row.Quote || !f.inSeveralCells(parts[from:to]) {
+		if joinedParts(parts[from:to]) != row.Quote || !f.inSeveralCells(parts[from:to]) {
 			continue
 		}
 		quoted = append(quoted, quotedParts(parts[from:to], true))
@@ -541,7 +541,7 @@ func groupsContaining(parts []markedPart, quote string) []partGroup {
 		starts[index] = next
 		next += len(part.text) + 1
 	}
-	joined := joinedText(parts)
+	joined := joinedParts(parts)
 	partAt := func(offset int) int {
 		index, exact := slices.BinarySearch(starts, offset)
 		if exact {
@@ -568,7 +568,7 @@ func groupsContaining(parts []markedPart, quote string) []partGroup {
 }
 
 func (f *PlaceFinder) together(runs []MarkFound, parts []markedPart) (OwnPlace, error) {
-	place := OwnPlace{Range: Range{From: parts[0].From, To: parts[len(parts)-1].To}, Quote: joinedText(parts), Attrs: runs[parts[0].run].Attrs}
+	place := OwnPlace{Range: Range{From: parts[0].From, To: parts[len(parts)-1].To}, Quote: joinedParts(parts), Attrs: runs[parts[0].run].Attrs}
 	if len(parts) == 1 {
 		return place, nil
 	}
@@ -684,7 +684,7 @@ func keptPieces(node *Node, pos, end int, joined map[MarkRef][]Range) []*Node {
 	return pieces
 }
 
-func joinedText(parts []markedPart) string {
+func joinedParts(parts []markedPart) string {
 	if len(parts) == 1 {
 		return parts[0].text
 	}
@@ -716,7 +716,7 @@ func (f *QuoteFinder) clearStretches(quote string, pieces []markedPart) ([]clear
 	if err := f.prepare(); err != nil {
 		return nil, err
 	}
-	positions, units := f.text.positions, text.Units16(quote)
+	positions, units := f.whole().positions, text.Units16(quote)
 	unitAt := func(position int) int {
 		index, _ := slices.BinarySearch(positions, position)
 		return index
@@ -796,7 +796,8 @@ func (f *QuoteFinder) textIn(r Range) (placeText, error) {
 	if err := f.prepare(); err != nil {
 		return placeText{}, err
 	}
-	return placeText{units: f.text.units16(), positions: f.text.positions}.within(r), nil
+	whole := f.whole()
+	return placeText{units: whole.units16(), positions: whole.positions}.within(r), nil
 }
 
 func (t placeText) within(r Range) placeText {

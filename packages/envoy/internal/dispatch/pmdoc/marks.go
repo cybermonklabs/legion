@@ -82,20 +82,26 @@ var anchorMarkTypes = map[string]bool{"proofComment": true, "proofSuggestion": t
 // AnchorsOnTextOf reads only the text of r that carries the mark of. It returns the comment, suggestion and ask marks that stand
 // on all of that text, which include that mark itself.
 func AnchorsOnTextOf(doc *Node, r Range, of MarkRef) []Mark {
-	anchors, _ := marksCovering(doc, r, func(node *Node) bool {
+	anchors, _ := marksCovering(r, walkOf(doc), func(node *Node) bool {
 		return slices.ContainsFunc(node.Marks, func(mark Mark) bool { return mark.Type == of.Type && mark.Attrs.ID().Value() == of.ID })
 	})
 	return anchors
 }
 
 func MarksCovering(doc *Node, r Range) (anchors, spans []Mark) {
-	return marksCovering(doc, r, func(*Node) bool { return true })
+	return marksCovering(r, walkOf(doc), anyNode)
 }
 
-func marksCovering(doc *Node, r Range, reads func(*Node) bool) (anchors, spans []Mark) {
+func (d ValidDocument) MarksCovering(r Range) (anchors, spans []Mark) {
+	return marksCovering(r, d.near(r), anyNode)
+}
+
+func anyNode(*Node) bool { return true }
+
+func marksCovering(r Range, walk treeWalk, reads func(*Node) bool) (anchors, spans []Mark) {
 	var covering []Mark
 	first := true
-	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+	walk(func(node *Node, _ []int, pos, end int) bool {
 		if pos >= r.To {
 			return false
 		}
@@ -326,13 +332,21 @@ func (at TextblockAt) AnotherLink(r, removed Range, spelled Spelling) (link Span
 }
 
 func WithoutWholeLinkWrittenAsItsText(doc *Node, spans []Mark, r Range) []Mark {
+	return withoutWholeLinkWrittenAsItsText(spans, r, walkOf(doc))
+}
+
+func (d ValidDocument) WithoutWholeLinkWrittenAsItsText(spans []Mark, r Range) []Mark {
+	return withoutWholeLinkWrittenAsItsText(spans, r, d.near(r))
+}
+
+func withoutWholeLinkWrittenAsItsText(spans []Mark, r Range, walk treeWalk) []Mark {
 	index := slices.IndexFunc(spans, func(mark Mark) bool { return mark.Type == "link" })
 	if index < 0 {
 		return spans
 	}
 	link := spans[index]
 	whole, reached := true, false
-	walk(doc, func(node *Node, _ []int, pos, end int) bool {
+	walk(func(node *Node, _ []int, pos, end int) bool {
 		if pos >= r.To {
 			return false
 		}
