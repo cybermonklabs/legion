@@ -5116,7 +5116,7 @@ impl<'a> Engine<'a> {
         let is_known = |unit: &str| comes(unit) || now.contains_key(unit) || self.settled.contains_key(unit);
         for unit in self.store.units().filter(|unit| !is_known(unit)) {
             let waiting = self.store.waiting(unit);
-            self.outputs_of(unit).chain(&waiting).for_each(|outputs| left.has(unit, outputs.values(), false));
+            left.had(unit, self.outputs_of(unit).chain(&waiting));
         }
         left.found(self.lost_an_output)
     }

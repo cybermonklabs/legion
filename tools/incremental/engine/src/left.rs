@@ -477,6 +477,27 @@ impl<'l> Left<'l> {
         self.marks.meets(outputs)
     }
 
+    /// These are results of this unit, and nobody knows which one is wanted.
+    pub fn had<'k>(&mut self, unit: &str, results: impl IntoIterator<Item = &'k BTreeMap<String, Kept>>) {
+        let mut before: Option<&BTreeMap<String, Kept>> = None;
+        for outputs in results {
+            // Most of what a result has another one has too, and of the same output nothing else is found.
+            let is_new = |(name, kept): &(&String, &Kept)| {
+                self.can_say(kept, false) && before.and_then(|before| before.get(*name)) != Some(*kept)
+            };
+            let new: Vec<&Kept> = outputs.iter().filter(is_new).map(|(_, kept)| kept).collect();
+            self.has(unit, new, false);
+            before = Some(outputs);
+        }
+    }
+
+    /// Whether this output can say something of one of the files. Nearly none can, and a store has millions of them.
+    fn can_say(&self, kept: &Kept, is_now: bool) -> bool {
+        let Kept::Path(path, content) = kept else { return false };
+        let is_plain = content.as_bytes().first().is_some_and(u8::is_ascii_hexdigit);
+        !is_plain || self.letters.contains(letters(content)) || is_now && self.can_be_at(path)
+    }
+
     /// This unit has these outputs now, or, if not `is_now`, one of its results has them.
     pub fn has<'k>(&mut self, unit: &str, outputs: impl IntoIterator<Item = &'k Kept>, is_now: bool) {
         self.has_with(unit, outputs, is_now, true);
@@ -491,9 +512,7 @@ impl<'l> Left<'l> {
     fn has_with<'k>(&mut self, unit: &str, outputs: impl IntoIterator<Item = &'k Kept>, is_now: bool, is_own: bool) {
         for kept in outputs {
             let Kept::Path(path, content) = kept else { continue };
-            // Nearly all outputs end here, and a store has millions of them.
-            let is_plain = content.as_bytes().first().is_some_and(u8::is_ascii_hexdigit);
-            if is_plain && !self.letters.contains(letters(content)) && !(is_now && self.can_be_at(path)) {
+            if !self.can_say(kept, is_now) {
                 continue;
             }
             let is_dir = world::kind_of(content).0 == Kind::Tree;
@@ -570,14 +589,15 @@ impl<'l> Left<'l> {
 
     /// Compares what an output leads to with each of the files and with the directories above them, if it is a link.
     fn leads(&mut self, at: &Path, has: &Has) {
-        let mut to = at.to_owned();
+        let (mut to, mut is_link) = (at.to_owned(), false);
         // One of the files can be a link on the way. The system follows no more than these.
         for _ in 0..40 {
             let Ok(next) = fs::read_link(&to) else { break };
+            is_link = true;
             to = to.parent().unwrap_or(&to).join(next);
             self.at_place(&to).into_iter().for_each(|no| self.is_unsure(no, at, has));
         }
-        let Some(to) = at.is_symlink().then(|| fs::canonicalize(at).ok()).flatten() else { return };
+        let Some(to) = is_link.then(|| fs::canonicalize(at).ok()).flatten() else { return };
         self.below(&to).into_iter().for_each(|no| self.is_unsure(no, at, has));
     }
 
