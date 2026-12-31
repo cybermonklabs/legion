@@ -90,6 +90,7 @@ import {
   SIGN_OUT_SETTLE_MS,
   type UnsentChange,
 } from "./features/shell/sign-in-channel";
+import { DOCUMENT_PLACE, holdKeysOfALostText } from "./features/shell/typing-hold";
 import { SEND_DEADLINE_MS, SendStoppedError } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
 import { plainWrite, signedInLogin, writesOf } from "./features/writes/write-store";
@@ -693,6 +694,38 @@ test("another person sees no question of the person before in the Inbox while th
     end();
     for (const read of reads) read.mockRestore();
     narrow();
+  }
+});
+
+test("the page that loads for another person holds none of their keys for the document that the person before typed in", async () => {
+  const stop = holdKeysOfALostText();
+  let login = "alice";
+  const app = renderApp({
+    reloads: false,
+    whoAmI: async () => ({ event_head: "0", kind: "user", login }),
+  });
+  const tab = new BroadcastChannel("dispatch-sign-in");
+  const place = document.body.appendChild(document.createElement("section"));
+  place.setAttribute(DOCUMENT_PLACE, "artifact-1");
+  const text = place.appendChild(document.createElement("div"));
+  text.className = "ProseMirror";
+  text.contentEditable = "true";
+  text.tabIndex = 0;
+  try {
+    await screen.findByText(wholeText("Signed in as alice"));
+    text.focus();
+    login = "bob";
+    act(() => tab.postMessage("bob"));
+    await waitFor(() => expect(app.reload).toHaveBeenCalledTimes(1));
+    window.dispatchEvent(new Event("pagehide"));
+    expect(window.sessionStorage.getItem("dispatch.typing-hold")).toBeNull();
+  } finally {
+    window.dispatchEvent(new Event("pageshow"));
+    stop();
+    place.remove();
+    window.sessionStorage.clear();
+    tab.close();
+    app.teardown();
   }
 });
 

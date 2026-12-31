@@ -124,7 +124,7 @@ import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
 import { ShellDialogs } from "./features/shell/ShellDialogs";
 import {
-  reloadAfterSave,
+  reloadForAnotherPerson,
   SAVE_BOUND_MS,
   UNSAVED_HOLD_WORDS,
   usePersonReload,
@@ -1365,7 +1365,7 @@ function ReloadForAnotherPerson(): ReactNode {
         {/* biome-ignore lint/plugin: a native button; the shared design's migration replaces it */}
         <button
           className={`text-sm font-medium underline ${linkText} ${linkHoverText}`}
-          onClick={() => void reloadAfterSave()}
+          onClick={() => void reloadForAnotherPerson()}
           type="button"
         >
           Reload
@@ -1426,7 +1426,7 @@ export function AuthGate(): ReactNode {
     draftStoresSignedIn(queryClient, login);
     if (writes.takenOver()) {
       setReloading(true);
-      void reloadAfterSave();
+      void reloadForAnotherPerson();
       return;
     }
     signIns.signedIn(login ?? null);

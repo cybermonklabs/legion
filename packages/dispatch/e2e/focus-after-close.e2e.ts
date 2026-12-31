@@ -1159,9 +1159,9 @@ for (const { ask, label, lands, shows, to } of [
   {
     ask: "decisionAskId",
     label: "Skip to the answer",
-    lands: "the answer's first control",
-    shows: "form[data-ask-answer-form]",
-    to: (page: Page) => readingView(page).locator("form[data-ask-answer-form]").getByRole("radio"),
+    lands: "the answer's first option",
+    shows: "[data-ask-option]",
+    to: (page: Page) => readingView(page).locator("[data-ask-option]"),
   },
   {
     ask: "approvalAskId",

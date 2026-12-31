@@ -220,10 +220,13 @@ test("the replies of a decision's thread stay, under a line with Retry, while th
     await expect(reply).toHaveCount(0);
     await expect(line).toHaveCount(0);
     await expect(pane.locator(`[data-inbox-dismiss="${answeredThread}"]`)).toBeVisible();
-    const retry = refused.getByRole("button", { exact: true, name: "Retry" });
-    await expectFocus(retry, { message: "the error's Retry takes the focus", timeout: 1000 });
+    await expectFocus(pane.getByRole("region", { name: "Question body" }), {
+      message: "the focus stays in the pane",
+      timeout: 1000,
+    });
 
     answer = 200;
+    await refused.getByRole("button", { exact: true, name: "Retry" }).focus();
     await page.keyboard.press("Enter");
     await expect(reply).toBeVisible();
     await expect(refused).toHaveCount(0);
