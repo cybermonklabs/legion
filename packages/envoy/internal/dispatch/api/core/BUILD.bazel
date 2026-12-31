@@ -627,6 +627,7 @@ go_test(
     name = "core_test",
     size = "small",  # keep
     srcs = [
+        "actor_origins_test.go",
         "dependency_locks_test.go",
         "event_trees_test.go",
         "going_plan_refusal_test.go",
@@ -641,6 +642,7 @@ go_test(
     ],
     embed = [":core"],
     deps = [
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/goingplan",
