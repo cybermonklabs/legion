@@ -39,10 +39,12 @@ type requestSender struct {
 	repeats                  func(held contracts.Envelope) bool
 	authorization            *mailAuthorization
 	daemon                   bool
+	passedSession            bool
 }
 
 func senderOf(r *http.Request, item contracts.Envelope) requestSender {
 	sender := requestSender{eventID: item.EventID, source: item.Source, session: item.SourceSession, readsKeyTaken: readsKeyTaken(r), repeats: passedRepeat(r.Context(), item)}
+	sender.passedSession = r.Context().Value(passedKindKey{}) == native.RoleCallerSession
 	sender.authorization = mailAuthorizationOf(r.Context())
 	if caller, ok := brokerCaller(r); ok {
 		sender.proven, sender.tokenSession = true, caller.Session
@@ -68,7 +70,7 @@ func readsKeyTaken(r *http.Request) bool {
 }
 
 func (s requestSender) answer(held, asked contracts.Envelope) contracts.Envelope {
-	own := s.sent(held) || s.repeats != nil && s.repeats(held)
+	own := s.sent(held) && (!s.passedSession || sameSend(asked, held)) || s.repeats != nil && s.repeats(held)
 	switch {
 	case held.EventID == s.eventID, own && s.authorization.names(held.SourceSession) && s.authorization.reads(held.Topic):
 		return s.authorization.envelope(held)
