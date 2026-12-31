@@ -259,9 +259,7 @@ func otherReleaseCluster(listing store.ProjectRelease, listingView api.ProjectRe
 }
 
 func readIssueSandbox(view api.ProjectReleaseResponse, issue string) bool {
-	return slices.ContainsFunc(view.Result.Sandboxes, func(pod api.ReleasedSandbox) bool {
-		return pod.Kind == runtime.ProjectSandboxIssue && pod.Issue == issue
-	})
+	return true
 }
 
 func releaseStopOf(ended api.ReleasedClaimEnd) store.ReleaseStop {
