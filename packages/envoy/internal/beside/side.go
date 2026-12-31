@@ -211,7 +211,7 @@ func (l *link) sideQuestion(ctx context.Context, errand Errand) (string, error) 
 	switch {
 	case ctx.Err() != nil:
 		return "", tooLate
-	case errors.Is(err, acpclient.ErrLost):
+	case later(err):
 		return "", errors.Join(errAgain, err)
 	case err != nil:
 		return "", fmt.Errorf("the side question failed: %w", err)
@@ -219,6 +219,12 @@ func (l *link) sideQuestion(ctx context.Context, errand Errand) (string, error) 
 		return "", errors.New("the agent gave no answer to the side question")
 	}
 	return answer.String(), nil
+}
+
+// later reports whether the launcher may take the errand when it is asked again.
+func later(err error) bool {
+	reason := acpclient.Reason(err)
+	return errors.Is(err, acpclient.ErrLost) || reason == "shell_busy" || reason == legionacp.ReasonAdmissionClosed
 }
 
 func (l *link) command(ctx context.Context, errand Errand) (string, error) {
@@ -251,7 +257,7 @@ func (l *link) command(ctx context.Context, errand Errand) (string, error) {
 		"_meta": map[string]string{legionacp.KeyDeliveryID: errand.ID, legionacp.KeyActingFor: errand.Writer},
 	})
 	switch {
-	case errors.Is(err, acpclient.ErrLost), acpclient.Reason(err) == "shell_busy":
+	case later(err):
 		return "", errors.Join(errAgain, err)
 	case err != nil:
 		return "", fmt.Errorf("the command did not run: %w", err)

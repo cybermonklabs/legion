@@ -46,6 +46,7 @@ type hub struct {
 	sources      string
 	refuses      map[string]bool
 	closed       bool // Legion's daemon closed turn admission
+	turnedAway   int
 	fates        map[string]string
 	late         func(legionacp.SteeringResult)
 	clients      map[*hubClient]bool
@@ -193,10 +194,15 @@ func (h *hub) answer(c *hubClient, method string, id, params json.RawMessage) {
 			c.reply(id, legionacp.SteeringResult{Outcome: legionacp.OutcomeInjected}, nil)
 		}
 	case acp.AgentMethodSessionFork:
+		if h.shut(c, id) {
+			return
+		}
 		c.copy = "copy-of-" + h.session
 		c.reply(id, acp.UnstableForkSessionResponse{SessionId: acp.SessionId(c.copy)}, nil)
 	case methodShell:
-		h.command(c, id, params)
+		if !h.shut(c, id) {
+			h.command(c, id, params)
+		}
 	case acp.AgentMethodSessionPrompt:
 		if c.copy != "" {
 			h.question(c, id, params)
@@ -269,6 +275,14 @@ func (h *hub) command(c *hubClient, id, params json.RawMessage) {
 	}
 }
 
+func (h *hub) shut(c *hubClient, id json.RawMessage) bool {
+	if h.closed {
+		h.turnedAway++
+		c.reply(id, nil, acp.NewRequestError(legionacp.CodeAdmissionClosed, "Admission closed", map[string]string{"reason": legionacp.ReasonAdmissionClosed}))
+	}
+	return h.closed
+}
+
 // message reads the message of a request, and answers the request itself where the hub knows the ID.
 func (h *hub) message(c *hubClient, id, params json.RawMessage) (string, bool) {
 	var asked struct {
@@ -303,8 +317,7 @@ func (h *hub) message(c *hubClient, id, params json.RawMessage) (string, bool) {
 		_ = c.conn.Close()
 		return message, true
 	}
-	if h.closed {
-		c.reply(id, nil, acp.NewRequestError(legionacp.CodeAdmissionClosed, "Admission closed", map[string]string{"reason": legionacp.ReasonAdmissionClosed}))
+	if h.shut(c, id) {
 		return message, true
 	}
 	if reason := h.never[message]; reason != "" {

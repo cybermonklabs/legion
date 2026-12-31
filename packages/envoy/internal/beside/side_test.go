@@ -184,6 +184,40 @@ func (s served) RoundTrip(r *http.Request) (*http.Response, error) {
 	return answer.Result(), nil
 }
 
+func TestAnErrandWaitsWhileAdmissionIsClosed(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, words, delivery, want string }{
+		{"a side question", "Which branch is this?", "btw", "It is clean."},
+		{"a command", "!git status", "steer", "On branch main"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			dispatch := &dispatched{}
+			p := startPodWith(t, dispatch, func(h *hub) {
+				h.closed = true
+				h.shell = func(int) (any, *acp.RequestError) {
+					return map[string]any{"output": "On branch main\n", "exitCode": 0, "ended": "exit"}, nil
+				}
+			})
+			p.sendEvent(t, fromPerson(t, "d1", "ana@example.com", row.words), asDelivery(row.delivery))
+			testwait.Eventually(t, "the launcher to refuse it twice", func() bool {
+				p.mu.Lock()
+				defer p.mu.Unlock()
+				return p.turnedAway == 2
+			})
+			require.Empty(t, dispatch.wrote(), "the asker heard of it")
+			p.mu.Lock()
+			p.closed = false
+			p.mu.Unlock()
+			p.awaitConfirmed(t)
+			wrote := dispatch.wrote()
+			require.Contains(t, wrote[len(wrote)-1], row.want)
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			require.Equal(t, 1, len(p.questions)+len(p.runs))
+		})
+	}
+}
+
 func TestAPersonsCommandRunsOnce(t *testing.T) {
 	t.Parallel()
 	dispatch := &dispatched{}
