@@ -32,12 +32,12 @@ func (s *Store) RecordSuiteEventHeld(ctx context.Context, observation contracts.
 // run (job.RunID) or its check suite (job.SuiteID) names, so a late note cannot put it back.
 // Where it finds no record of the commit to write, the attempt is kept in the commit's pending entry,
 // which a record of the commit takes in once it is made (notePending, takePendingJobs), and is then
-// written onto every record the stream's leader holds of the commit by now (headsOnLeader, for
-// directReadsAtOnce events at a time and with a RecordWait of its own): one of the two places it on
-// any record made while it ran. At a record's bounds the note gives way as a
-// commit status does (atBounds): the record stays as it was, a WARN line names the note, and the
-// note answers no error. A record already overflowed refuses a note that would change it
-// (contracts.ErrCIRecordBound); the note still goes onto the commit's other records.
+// written onto every record the stream's leader holds of the commit by now (headsOnLeader, which shares
+// one request only with notes that were kept before it was sent, never takes the copy's answer, and has
+// a RecordWait of its own): one of the two places it on any record made while it ran. At a record's
+// bounds the note gives way as a commit status does (atBounds): the record stays as it was, a WARN line
+// names the note, and the note answers no error. A record already overflowed refuses a note that would
+// change it (contracts.ErrCIRecordBound); the note still goes onto the commit's other records.
 // A pending entry or a record that the leader lists and does not read stops no other record
 // from taking the note: the first unread error is answered before those bound refusals once
 // the others hold it, so the delivery comes again (UnreadBesideRefusal). The recordsOnLeader scan returns an
@@ -83,12 +83,11 @@ func (s *Store) NoteJobAttempt(ctx context.Context, job contracts.JobAttempt) (D
 		if err != nil {
 			return "", err
 		}
-		reads.made = state.Created
 		pendingErr := s.notePending(ctx, job)
 		if pendingErr != nil && !errors.Is(pendingErr, bus.ErrUnreadableSubject) {
 			return "", pendingErr
 		}
-		heads, unread, err = s.headsOnLeader(ctx, reads, job.Owner, job.Repo, job.SHA)
+		heads, unread, err = s.headsOnLeader(ctx, state.Created, job.Owner, job.Repo, job.SHA)
 		if err != nil {
 			return "", err
 		}
