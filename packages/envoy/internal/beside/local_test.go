@@ -225,7 +225,7 @@ func TestWhichOfLegionsRolesTheProgramClaimsAgain(t *testing.T) {
 		between time.Duration
 		want    []string
 	}{
-		{"one that the listener lost", nil, [][]string{{"lead"}, {}, {}}, givenBack, []string{"lead"}},
+		{"one that the listener lost, and not at once when it goes again", nil, [][]string{{"lead"}, {}, {}, {}}, givenBack, []string{"lead"}},
 		{"none in the moment in which the plugin gives it back", nil, [][]string{{"lead"}, {}, {}}, 0, nil},
 		{"not the earlier one of two", nil, [][]string{{"lead"}, {"second"}, {}, {}}, givenBack, []string{"second"}},
 		{"none that the agent gave back", []string{contracts.RoleTopicPrefix + "lead"}, [][]string{{"lead"}, {}, {}}, givenBack, nil},

@@ -268,6 +268,7 @@ func (l *link) keepRoles(ctx context.Context, own asked) error {
 				return err
 			}
 		}
+		l.missing = time.Time{}
 	}
 	if own.Role == "" {
 		return nil
