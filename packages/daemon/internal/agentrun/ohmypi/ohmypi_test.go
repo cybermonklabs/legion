@@ -159,6 +159,11 @@ const (
 	busy    = `{"type":"message","id":"5490cfdb","message":{"role":"assistant","content":[],"model":"openai/gpt-5.4-nano","usage":{"cost":{"input":0,"total":0}},"stopReason":"error","errorStatus":529,"errorMessage":"529 scripted failure"}}`
 )
 
+// answered is the error with which Oh My Pi 19 answers a prompt when the turn failed.
+func answered(data string) error {
+	return &acp.RequestError{Code: -32603, Message: "Internal error: Provider request failed", Data: json.RawMessage(data)}
+}
+
 func TestEndingOfATurn(t *testing.T) {
 	t.Parallel()
 	yes, no := true, false
@@ -252,6 +257,54 @@ func TestEndingOfATurn(t *testing.T) {
 		"a refused prompt": {
 			failure: errors.New("no model"),
 			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Message: "no model"}},
+		},
+		"a rate limit, with which Oh My Pi 19 answers the prompt": {
+			rows: []string{question, good, shed}, failure: answered(`{"message":"429 rate_limit_error: slow down","provider":"gateway","model":"gpt-5.4-nano","retryable":true,"httpStatus":429,"retryAtMs":1798693200000}`),
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, CostUSD: 0.5, Error: journal.TurnError{Code: "429", Message: "429 rate_limit_error: slow down", Retryable: &yes, RetryAt: time.UnixMilli(1798693200000).UTC()}},
+		},
+		"an overloaded model, with which Oh My Pi 19 answers the prompt": {
+			rows: []string{question, busy}, failure: answered(`{"message":"529 scripted failure","provider":"gateway","model":"gpt-5.4-nano","retryable":true,"httpStatus":529}`),
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, Error: journal.TurnError{Code: "529", Message: "529 scripted failure", Retryable: &yes}},
+		},
+		"a refused request, with which Oh My Pi 19 answers the prompt": {
+			rows: []string{question, failed}, failure: answered(`{"message":"400 scripted failure (type=invalid_request_error)","provider":"gateway","model":"gpt-5.4-nano","retryable":false,"httpStatus":400}`),
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, Error: journal.TurnError{Code: "400", Message: "400 scripted failure (type=invalid_request_error)", Retryable: &no}},
+		},
+		"a status that no new try repairs, of which Oh My Pi 19 says that one can": {
+			failure: answered(`{"message":"404 the route comes back","retryable":true,"httpStatus":404}`),
+			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: "404", Message: "404 the route comes back", Retryable: &yes}},
+		},
+		"a refused login, which a person can repair": {
+			failure: answered(`{"message":"401 the key is old","retryable":false,"httpStatus":401}`),
+			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: "401", Message: "401 the key is old"}},
+		},
+		"a full context, of which the error has only the status": {
+			rows: []string{question, full}, failure: answered(`{"message":"400 prompt is too long: 210000 tokens > 200000 maximum","retryable":false,"httpStatus":400}`),
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, Error: journal.TurnError{Code: journal.CodeContextOverflow, Message: "400 prompt is too long: 210000 tokens > 200000 maximum", Retryable: &no}},
+		},
+		"a context that no model can hold, so Oh My Pi 19 asked none": {
+			failure: answered(`{"message":"The context does not fit.","retryable":false,"code":"context_overflow","route":"openai/gpt-5.4-nano"}`),
+			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: journal.CodeContextOverflow, Message: "The context does not fit.", Retryable: &no}},
+		},
+		"a policy that refused the request with a status": {
+			failure: answered(`{"message":"400 refused by policy","retryable":false,"httpStatus":400,"code":"cyber_policy"}`),
+			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: journal.CodeModelRefused, Message: "400 refused by policy", Retryable: &no}},
+		},
+		"models that all wait, so Oh My Pi 19 asked none": {
+			failure: answered(`{"message":"Every model cools down.","retryable":true,"code":"model_cooldown","retryAtMs":1798693200000}`),
+			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: "model_cooldown", Message: "Every model cools down.", Retryable: &yes, RetryAt: time.UnixMilli(1798693200000).UTC()}},
+		},
+		"an error that says nothing of the model": {
+			failure: &acp.RequestError{Code: -32602, Message: "Invalid params"},
+			want:    journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: "-32602", Message: "Invalid params"}},
+		},
+		"a refused connection, beside a new try that replaced another answer": {
+			rows: []string{question, cut, strings.Replace(again, `"entryId":"c4"`, `"entryId":"a0"`, 1)}, response: acp.PromptResponse{StopReason: acp.StopReasonRefusal},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Model: model, Error: journal.TurnError{Code: "503", Message: "503 upstream connect error: Connection refused", Retryable: &yes}},
+		},
+		"a turn that a person stopped after the model had failed": {
+			rows: []string{question, busy}, response: acp.PromptResponse{StopReason: acp.StopReasonCancelled},
+			want: journal.Ending{Reason: launcherwire.EndReasonStopped, Model: model},
 		},
 		"a command without the model": {
 			response: ended,
@@ -485,7 +538,7 @@ func TestEndOfATurnWhoseRowsComeAfterTheAnswer(t *testing.T) {
 		},
 		"the answer is an error, and Oh My Pi gives no list": {
 			list: acp.NewInternalError(nil), refuse: &acp.RequestError{Code: -32603, Message: "no model"},
-			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Message: `{"code":-32603,"message":"no model"}`}},
+			want: journal.Ending{Reason: launcherwire.EndReasonFailed, Error: journal.TurnError{Code: "-32603", Message: "no model"}},
 		},
 	}
 	for name, tc := range cases {
@@ -840,6 +893,18 @@ func TestConversationShowsAMessage(t *testing.T) {
 			t.Parallel()
 			showsAMessage(t, url)
 		})
+	}
+}
+
+func TestAConversationThatCannotBeReadIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	program := prepareWith(t, "postgres://nobody@127.0.0.1:1/none?connect_timeout=1", environment(t.TempDir(), "/tmp/a7/sessions-url"))
+	sought := agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("What is the role word?")}}
+	if found, err := program.Shows(conversation, sought); err == nil {
+		t.Errorf("Shows without the database = %+v and no error: the launcher then gives the message again", found)
+	}
+	if place, err := program.Place(conversation, sought); err == nil {
+		t.Errorf("Place without the database = %+v and no error", place)
 	}
 }
 
