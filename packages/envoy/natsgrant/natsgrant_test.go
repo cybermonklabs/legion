@@ -637,7 +637,7 @@ func TestADottedEdgeMachineIDIsOneTokenInEachEdgeName(t *testing.T) {
 	require.Equal(t, "_INBOX_envoy_edge_"+spelled, natsgrant.EdgeInboxPrefix(id))
 	require.Equal(t, "notifications.envoy.relayreply."+spelled, natsgrant.EdgeRelayReplyPrefix(id))
 	grant := edge(t, id, "PRIV")
-	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>", "_INBOX_envoy._session_access_edge." + spelled + ".>"}, grant.Subscribe)
+	require.Equal(t, []string{"_INBOX_envoy_edge_" + spelled + ".>", "notifications.envoy.deliver.*", "notifications.envoy.relayreply." + spelled + ".>", "_INBOX_envoy._session_access_edge." + spelled + ".>", "_INBOX_envoy._waiting_edge." + spelled + ".>"}, grant.Subscribe)
 	require.Contains(t, grant.Publish, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+bus.ListenerDurable(id))
 	require.Equal(t, "listener-"+spelled, bus.ListenerDurable(id))
 	for _, plain := range []string{"m", "example-hub", "edge_a-1", "EDGE"} {
@@ -919,8 +919,8 @@ func TestSessionGrantNamesOnlyItsOwnSession(t *testing.T) {
 	grant, err := natsgrant.Session("ses_a")
 	require.NoError(t, err)
 	require.Equal(t, natsgrant.Permissions{
-		Publish:   []string{"_INBOX.*.ses_a.>", contracts.AgentStreamFramesSubject("ses_a")},
-		Subscribe: []string{bus.DeliverSubject("ses_a"), contracts.AgentStreamControlSubject("ses_a")},
+		Publish:   []string{"_INBOX.*.ses_a.>", contracts.AgentStreamFramesSubject("ses_a"), "envoy.acp.ses_a.up.*"},
+		Subscribe: []string{bus.DeliverSubject("ses_a"), contracts.AgentStreamControlSubject("ses_a"), "envoy.acp.ses_a.open", "envoy.acp.ses_a.down.*"},
 	}, grant)
 	require.Equal(t, bus.SessionReplies("ses_a"), grant.Publish[0])
 	require.Equal(t, "_INBOX.>", natsgrant.SessionPattern().Publish[0], "the shared pattern keeps every reply inbox")

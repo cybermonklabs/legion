@@ -14,7 +14,10 @@ go_library(
 go_test(
     name = "dispatchread_test",
     size = "small",
-    srcs = ["dispatchread_test.go"],
+    srcs = [
+        "dispatchread_test.go",
+        "post_test.go",
+    ],
     deps = [
         ":dispatchread",
         "//packages/envoy/internal/ciphertoken",
