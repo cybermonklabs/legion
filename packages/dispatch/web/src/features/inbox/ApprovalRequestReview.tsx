@@ -10,7 +10,7 @@ import { Link } from "react-router-dom";
 import { versionTextQuery } from "../../api/artifact-version";
 import { ApiError, answerAskRequest, isSpecFormRefusal } from "../../api/client";
 import { type PageRead, usePageReads, useReadStates } from "../../api/page-error";
-import { artifactQueryOptions } from "../../api/queries";
+import { artifactQueryOptions, inboxKey } from "../../api/queries";
 import type { Artifact, Ask, AskApproval, AskApprovalDocument, InboxRow } from "../../api/types";
 import { approvalPillClassName } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
@@ -178,13 +178,11 @@ function approvalFailureMessage(error: Error): string {
   return APPROVAL_REQUEST_WORDS.failed;
 }
 
-function invalidateRequestDocuments(
-  queryClient: QueryClient,
-  approval: AskApproval | undefined
-): void {
+function readRequestAgain(queryClient: QueryClient, approval: AskApproval | undefined): void {
   for (const { artifact_id } of approvalDocuments(approval)) {
     void queryClient.invalidateQueries({ queryKey: ["artifact", artifact_id] });
   }
+  void queryClient.invalidateQueries({ queryKey: inboxKey });
 }
 
 function dropSentNote(askId: string, sent: string | undefined): void {
@@ -377,7 +375,7 @@ export function ApprovalRequestReview({
       }
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
         settlePress(press.at);
-        invalidateRequestDocuments(queryClient, press.ask.approval);
+        readRequestAgain(queryClient, press.ask.approval);
       }
     },
     onKeptError: (error, write) => {
@@ -388,7 +386,7 @@ export function ApprovalRequestReview({
       }
       settlePress(at);
       if (error instanceof ApiError && error.code === "ASK_EDITED") {
-        invalidateRequestDocuments(queryClient, ask.approval);
+        readRequestAgain(queryClient, ask.approval);
       }
       setKeptRefusal({ askId: ask.id, error });
       return false;

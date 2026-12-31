@@ -10,7 +10,12 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { APPROVAL_NOT_REQUESTED_LABEL, ApprovalChip, approvalVersion } from "../doc/ApprovalChip";
+import {
+  APPROVAL_NOT_REQUESTED_LABEL,
+  ApprovalChip,
+  approvalVersion,
+  documentVersion,
+} from "../doc/ApprovalChip";
 import { AgentName } from "../refs/AgentName";
 import { MarkdownBody } from "../refs/MarkdownBody";
 import { buildIssuePath } from "../refs/page-routes";
@@ -43,11 +48,7 @@ function approvalLinkVersion(document: Artifact, asks: readonly Ask[]): number |
       break;
     }
   }
-  return (
-    named ??
-    approval.documents?.find((entry) => entry.artifact_id === document.id)?.version ??
-    approval.latest_version
-  );
+  return named ?? documentVersion(approval, document.id);
 }
 
 function ApprovalVersionLink({
@@ -82,6 +83,7 @@ function StepState({
   actionsTogether,
   entry,
   primaryArtifactId,
+  primaryPageVersion,
   primaryReads,
   read,
   size,
@@ -92,6 +94,7 @@ function StepState({
   actionsTogether: boolean;
   entry: StepEntry;
   primaryArtifactId: string;
+  primaryPageVersion: number | undefined;
   primaryReads: readonly QueryKey[] | undefined;
   read: QueryKey;
   size: "compact" | "default";
@@ -122,6 +125,7 @@ function StepState({
         artifact={document}
         keepActionsTogether={actionsTogether}
         layout="contents"
+        pageVersion={document.id === primaryArtifactId ? primaryPageVersion : undefined}
         read={read}
         showActions={
           actions &&
@@ -202,6 +206,7 @@ export function ApprovalSteps({
   entries,
   layout = "block",
   primaryArtifactId,
+  primaryPageVersion,
   primaryReads,
   read,
   reasons = true,
@@ -214,6 +219,7 @@ export function ApprovalSteps({
   entries: StepEntry[];
   layout?: "block" | "contents";
   primaryArtifactId: string;
+  primaryPageVersion?: number | undefined;
   primaryReads?: readonly QueryKey[] | undefined;
   read: QueryKey;
   reasons?: boolean;
@@ -253,6 +259,7 @@ export function ApprovalSteps({
               actionsTogether={contents}
               entry={entry}
               primaryArtifactId={primaryArtifactId}
+              primaryPageVersion={primaryPageVersion}
               primaryReads={primaryReads}
               read={read}
               size={size}

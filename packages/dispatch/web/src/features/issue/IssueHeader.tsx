@@ -113,6 +113,7 @@ const headerGroup = "flex min-w-0 max-w-full flex-wrap items-center gap-2";
 
 export function IssueHeader({
   documentArtifact,
+  documentPageVersion,
   documentReads,
   isClosed,
   issue,
@@ -120,6 +121,7 @@ export function IssueHeader({
   state,
 }: {
   documentArtifact: Artifact | undefined;
+  documentPageVersion: number | undefined;
   documentReads?: readonly QueryKey[] | undefined;
   isClosed: boolean;
   issue: IssueDetails;
@@ -504,6 +506,7 @@ export function IssueHeader({
                 alsoReads={documentReads}
                 artifact={documentArtifact}
                 layout="contents"
+                pageVersion={documentPageVersion}
                 read={issueQuery(issue.key).queryKey}
                 showActions={showApprovalActions}
                 variant="header"
@@ -513,6 +516,7 @@ export function IssueHeader({
               <ApprovalSteps
                 entries={entries}
                 primaryArtifactId={issue.primary_artifact_id}
+                primaryPageVersion={documentPageVersion}
                 primaryReads={documentReads}
                 read={issueQuery(issue.key).queryKey}
               />

@@ -176,6 +176,7 @@ export function ArtifactHeader({
                 }
                 artifact={artifact}
                 key={artifact.id}
+                pageVersion={version}
                 read={read}
                 variant="header"
               />

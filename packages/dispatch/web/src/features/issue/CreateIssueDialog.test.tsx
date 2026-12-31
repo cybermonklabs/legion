@@ -19,7 +19,7 @@ import type { CreateIssueInput, Issue, Project } from "../../api/types";
 import { pressIsArmedOwn } from "../../components/focus-place";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import type { EarlyWords } from "../shell/early-words";
+import { type EarlyWords, NOTHING_SAID } from "../shell/early-words";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { CreateIssueDialog } from "./CreateIssueDialog";
@@ -240,7 +240,12 @@ test("Project keeps the focus when the Enter pressed before the projects came st
     "/",
     undefined,
     () => read.promise,
-    { caret: { current: null }, sendsTo: projects[0]?.key, text: "Ship the keymap" }
+    {
+      ...NOTHING_SAID,
+      caret: { current: null },
+      sendsTo: projects[0]?.key,
+      text: "Ship the keymap",
+    }
   );
   try {
     await view.user.tab({ shift: true });

@@ -161,6 +161,7 @@ export interface WriteKind<D, K = D> {
     awaited: boolean
   ) => Promise<void> | void;
   readonly undone?: (client: QueryClient, write: Write<D>) => void;
+  readonly refused?: (client: QueryClient, write: Write<D>) => void;
   readonly claims?: (client: QueryClient, write: Write<D>, refusal: ApiError) => boolean;
   readonly draft?: (write: Write<D>) => string | undefined;
   readonly supersedes?: (refused: Write<D>, unsent: Write<D>) => boolean;
@@ -1361,6 +1362,7 @@ export class Writes {
     const kind = kinds.get(write.kind);
     const undone = () => {
       kind?.undone?.(this.#client, write);
+      kind?.refused?.(this.#client, write);
       return this.#reread(entry.rereads);
     };
     const readBack = endingLeftOpen({ refusal }, kind?.mayHaveLanded)

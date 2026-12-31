@@ -3608,13 +3608,22 @@ test.each([
     fields: { subject: "review:artifact-1" },
     held: "What this review covers has not loaded here yet. Open the page where you made it, and you can retry once it loads.",
     name: "a review that an earlier build kept",
+    stored: { detail: {}, kind: "review" },
     request: { body: { state: "approved" }, path: "/api/v1/artifacts/artifact-1/reviews" },
   },
   {
-    fields: { reviewScope: coveredReads, subject: "review:artifact-1" },
+    fields: {
+      detail: { reason: "Name the rollback step." },
+      kind: "review",
+      reviewScope: coveredReads,
+      subject: "review:artifact-1",
+    },
     held: "What this review covers has not loaded here yet. Open the page where you made it, and you can retry once it loads.",
     name: "a review that this build kept",
-    request: { body: { state: "approved" }, path: "/api/v1/artifacts/artifact-1/reviews" },
+    request: {
+      body: { reason: "Name the rollback step.", state: "changes_requested" },
+      path: "/api/v1/artifacts/artifact-1/versions/3/reviews",
+    },
   },
   {
     fields: { reviewScope: coveredReads, subject: "approval:ask-1" },
@@ -3630,7 +3639,7 @@ test.each([
   },
 ])(
   "the registry of kinds alone decides the Retry of $name by what it covers",
-  ({ fields, held, request }) => {
+  ({ fields, held, request, stored = { detail: null, kind: "write" } }) => {
     const tab = keptTab();
     try {
       keptEntry(
@@ -3644,7 +3653,7 @@ test.each([
       const writes = new Writes(signedIn(), tab.page(), memoryFiles());
       writes.resume("alice");
       expect(writes.retryRefusal(row(writes)?.id ?? 0)).toBe(held);
-      expect(tab.kept("kept")).toMatchObject({ detail: null, kind: "write", ...fields });
+      expect(tab.kept("kept")).toMatchObject({ ...stored, ...fields });
     } finally {
       tab.close();
     }

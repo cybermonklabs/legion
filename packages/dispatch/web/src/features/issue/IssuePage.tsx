@@ -587,6 +587,7 @@ function IssueDetail({ route }: { route: IssueRoute }): ReactNode {
       />
       <IssueHeader
         documentArtifact={spec}
+        documentPageVersion={specVersion}
         documentReads={
           activeTab === "spec" && specShowDiff && specVersion !== undefined
             ? [currentTextKey(spec.id)]

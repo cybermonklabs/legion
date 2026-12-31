@@ -18,7 +18,7 @@ import {
   signedInClient,
 } from "../../__tests__/reloaded-write";
 import { savePriority } from "../../__tests__/save-priority";
-import { answerArtifactReviews } from "../../__tests__/send-answers";
+import { answerArtifactReviews, answerRoute } from "../../__tests__/send-answers";
 import { specFormRefusal, specFormRefusalBody } from "../../__tests__/spec-form-fixture";
 import { stopTheLateWrite } from "../../__tests__/stop-late-write";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -28,6 +28,8 @@ import {
   api,
   createArtifactReviewRequest,
   NetworkError,
+  type WriteBounds,
+  type WriteRequest,
   REQUEST_DEADLINE_MS,
 } from "../../api/client";
 import { usePageRead } from "../../api/page-error";
@@ -2571,7 +2573,7 @@ for (const moved of [false, true]) {
     const doc = artifact({ latest_version: 3, state: "awaiting" });
     const { key, kept } = await keptBeforeReload({
       label: "Approval on Design notes",
-      request: createArtifactReviewRequest(doc.id, { state: "approved" }),
+      request: createArtifactReviewRequest(doc.id, { state: "approved", version: 3 }),
       subject: `review:${doc.id}`,
     });
     const retried = Promise.withResolvers<ArtifactReview>();
@@ -3045,9 +3047,9 @@ test.each(
       await expectCornerHeld(user, review, why);
       kept = keptWriteOf(key);
       expect(storedForm(kept)).toEqual({
-        detail: null,
+        detail: action === "Approve" ? {} : { reason: "Name the rollback step." },
         key,
-        kind: "write",
+        kind: "review",
         reviewScope: { others: [], read: queryKey, requested: null },
         subject: `review:${target.id}`,
       });
@@ -3098,20 +3100,51 @@ test.each(
   }
 );
 
-test.each(UNREAD_DOCUMENTS)(
-  "Pending changes holds a review that an older build kept with no reads while its document %s, then sends it under the same key",
-  async (_state, error, why) => {
+const OLDER_REASON = "Name the rollback step.";
+
+const olderReview = (artifactId: string, body: Record<string, string>): WriteRequest => ({
+  body,
+  method: "POST",
+  path: `/api/v1/artifacts/${artifactId}/reviews`,
+});
+
+const answerOlderReviews = () =>
+  answerRoute<(id: string, body: unknown, bounds: WriteBounds) => Promise<ArtifactReview>>(
+    "POST",
+    "/api/v1/artifacts/*/reviews"
+  ).mockImplementation(() => new Promise<never>(() => {}));
+
+test.each(
+  UNREAD_DOCUMENTS.flatMap(([state, error, why]) =>
+    (["as a plain write", "with its reason and no reads"] as const).map((form) => ({
+      error,
+      form,
+      state,
+      why,
+    }))
+  )
+)(
+  "Pending changes holds a change request that an older build kept $form while its document $state, then sends it under the same key, its reason kept",
+  async ({ error, form, why }) => {
     const user = userEvent.setup();
     const target = artifact({ latest_version: 3, state: "awaiting" });
     const queryKey = ["artifact", target.id];
-    const review = answerArtifactReviews().mockImplementation(() => new Promise<never>(() => {}));
-    const { key, kept } = await keptBeforeReload({
-      label: "Approval on Design notes",
-      request: createArtifactReviewRequest(target.id, { state: "approved" }),
+    const input = { reason: OLDER_REASON, state: "changes_requested" as const };
+    const plain = form === "as a plain write";
+    const review = plain ? answerOlderReviews() : answerArtifactReviews();
+    review.mockImplementation(() => new Promise<never>(() => {}));
+    const { key, kept: plainlyKept } = await keptBeforeReload({
+      label: "Change request on Design notes",
+      request: plain
+        ? olderReview(target.id, input)
+        : createArtifactReviewRequest(target.id, { ...input, version: 3 }),
       subject: `review:${target.id}`,
     });
-    expect([kept.kind, kept.detail]).toEqual(["write", null]);
-    const { client, writes } = reloadWith(key, kept);
+    expect([plainlyKept.kind, plainlyKept.detail]).toEqual(["write", null]);
+    const { client, writes } = reloadWith(
+      key,
+      plain ? plainlyKept : { ...plainlyKept, detail: { reason: OLDER_REASON }, kind: "review" }
+    );
     const view = render(
       <QueryClientProvider client={client}>
         <PendingWritesIndicator />
@@ -3122,9 +3155,9 @@ test.each(UNREAD_DOCUMENTS)(
       await readAs(client, queryKey, () => Promise.reject(error()));
       await expectCornerHeld(user, review, why);
       expect(storedForm(keptWriteOf(key))).toEqual({
-        detail: null,
+        detail: { reason: OLDER_REASON },
         key,
-        kind: "write",
+        kind: "review",
         reviewScope: { others: [], read: queryKey, requested: null },
         subject: `review:${target.id}`,
       });
@@ -3132,6 +3165,7 @@ test.each(UNREAD_DOCUMENTS)(
       await readAs(client, queryKey, async () => target);
       await user.click(inCorner("Retry"));
       await waitFor(() => expect(review.mock.calls.length).toBe(2));
+      expect(review.mock.calls[1]?.[1]).toEqual(input);
       expect(review.mock.calls[1]?.[2].key).toBe(key);
     } finally {
       act(() => writes.clear());
@@ -3157,10 +3191,10 @@ test.each([
   "guard: Pending changes takes $name for a plain write, and its Retry sends it",
   async ({ body, subject }) => {
     const user = userEvent.setup();
-    const review = answerArtifactReviews().mockImplementation(() => new Promise<never>(() => {}));
+    const review = answerOlderReviews();
     const { key, kept } = await keptBeforeReload({
       label: "Approval on Design notes",
-      request: createArtifactReviewRequest("artifact-1", body),
+      request: olderReview("artifact-1", body),
       subject,
     });
     const { client, writes } = reloadWith(key, kept);

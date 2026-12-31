@@ -722,7 +722,7 @@ for (const verdict of ["Approve", "Request changes"] as const) {
     await pressAndRelease(
       card.getByRole("button", { exact: true, name: "Answer" }),
       "POST",
-      new RegExp(`/api/v1/(asks/${ask.id}/answer|artifacts/[^/]+/reviews)$`)
+      new RegExp(`/api/v1/(asks/${ask.id}/answer|artifacts/[^/]+/versions/\\d+/reviews)$`)
     );
     await expect(card, "the approval leaves the drawer").toHaveCount(0);
     await expectHandoff(
