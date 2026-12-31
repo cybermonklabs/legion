@@ -19,15 +19,14 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 	if err != nil || root == nil {
 		return err
 	}
-	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, key, *root, root.Lingers(),
-		decision, record.Notice{}, e.cfg.Steps)
+	outcome, err := record.RelayParkedDecision(ctx, tx, e.store, key, *root, root.Lingers(), decision, e.cfg.Steps)
 	if err != nil {
 		return err
 	}
 	args := []any{"issue", key, "root", root.Key, "ask", ask, "decision", decision.Decision, "ref", decision.Ref, "actor", decision.Actor}
 	switch outcome {
-	case record.RelaySent:
-		e.logOnCommit(ctx, "workflow: a person's decision on a parked tree goes to the controller", args...)
+	case record.RelayKeptParked:
+		e.logOnCommit(ctx, "workflow: a person's decision on a parked tree is kept for its tree's next start", args...)
 	case record.RelayKept:
 		e.logOnCommit(ctx, "workflow: a person's decision on a tree waiting for its slot is kept for its architect's start", args...)
 	case record.RelayNoPerson:
@@ -53,7 +52,7 @@ func RelaysDecision(ctx context.Context, tx pgx.Tx, store record.Store, key, act
 	if err != nil {
 		return false, err
 	}
-	return outcome == record.RelaySent || outcome == record.RelayKept, nil
+	return outcome == record.RelayKeptParked || outcome == record.RelayKept, nil
 }
 
 func treeRootOf(ctx context.Context, tx pgx.Tx, store record.Store, key string) (*record.Issue, error) {
