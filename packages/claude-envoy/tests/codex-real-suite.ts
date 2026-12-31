@@ -26,7 +26,7 @@ import {
   readCodexSessionRecord,
 } from "../src/codex/codex-session-record"
 import { codexHostRecordsFile } from "../src/codex/codex-thread-id"
-import { transcriptReader } from "../src/codex/codex-transcript"
+import { type CodexTranscriptEvent, transcriptReader } from "../src/codex/codex-transcript"
 import { readForkedFrom, readSessionHandoff } from "../src/session-identity"
 import { recordedTakes } from "./codex-recorded-takes"
 import { buildPlugin } from "./plugin-build"
@@ -51,6 +51,9 @@ import {
 } from "./real-answers-harness"
 
 const readLine = transcriptReader()
+const takeOf = (event: CodexTranscriptEvent, body: string): boolean =>
+  (event.kind === "user" && event.text.includes(body)) ||
+  (event.kind === "event" && event.content?.includes(body) === true)
 const codex = process.env["LEGION_TEST_CODEX"]
 const onActions = process.env["GITHUB_ACTIONS"] === "true"
 const skipped = codex === undefined && !onActions
@@ -677,25 +680,48 @@ function codexTests(group: "exec" | "terminal"): void {
         const text = await readFile(transcript, "utf8")
         return requests.length > from && text.includes('"task_complete"') ? true : undefined
       })
-      return { child, from, running, screen: () => Bun.stripANSI(screen), terminal, transcript }
+      const withScreen = async <T>(wait: Promise<T>): Promise<T> => {
+        const before = Bun.stripANSI(screen).length
+        try {
+          return await wait
+        } catch (cause) {
+          const shown = Bun.stripANSI(screen)
+          throw new Error(
+            `${cause instanceof Error ? cause.message : cause}\nThe terminal showed ${JSON.stringify(shown.slice(Math.max(0, before - 1_500)))}`,
+            { cause },
+          )
+        }
+      }
+      return {
+        child,
+        from,
+        running,
+        screen: () => Bun.stripANSI(screen),
+        terminal,
+        transcript,
+        withScreen,
+      }
     }
 
     function typist({
       running,
       terminal,
-    }: Pick<Awaited<ReturnType<typeof terminalSession>>, "running" | "terminal">) {
+      withScreen,
+    }: Pick<Awaited<ReturnType<typeof terminalSession>>, "running" | "terminal" | "withScreen">) {
       return async <T>(words: string, what: string, read: () => Promise<T | undefined>) => {
         terminal.write(words)
         let enterAt = performance.now() + PASTE_ENDS_MS
-        return until(what, async () => {
-          running()
-          const found = await read()
-          if (found === undefined && performance.now() >= enterAt) {
-            terminal.write("\r")
-            enterAt = performance.now() + ENTER_AGAIN_MS
-          }
-          return found
-        })
+        return withScreen(
+          until(what, async () => {
+            running()
+            const found = await read()
+            if (found === undefined && performance.now() >= enterAt) {
+              terminal.write("\r")
+              enterAt = performance.now() + ENTER_AGAIN_MS
+            }
+            return found
+          }),
+        )
       }
     }
 
@@ -1058,7 +1084,7 @@ function codexTests(group: "exec" | "terminal"): void {
           (await readFile(transcript, "utf8"))
             .split("\n")
             .flatMap((line) => readLine(line))
-            .find((event) => event.kind === "user" && event.text.includes(idle.body)),
+            .find((event) => takeOf(event, idle.body)),
         )
         await relay.hold(swept).release()
         const sweptName = await waitingItem(setup.session, swept.id)
@@ -1072,7 +1098,7 @@ function codexTests(group: "exec" | "terminal"): void {
           (await readFile(transcript, "utf8"))
             .split("\n")
             .flatMap((line) => readLine(line))
-            .find((event) => event.kind === "user" && event.text.includes(swept.body)),
+            .find((event) => takeOf(event, swept.body)),
         )
         expect(await takenBy(codexInboxDirectory(pluginData, setup.session), sweptName)).toBe(
           "server",
@@ -1100,7 +1126,7 @@ function codexTests(group: "exec" | "terminal"): void {
       "real references: an idle codex --no-daemon terminal whose rollout left its path takes an Envoy message as a new turn",
       async () => {
         const setup = await realSetUp()
-        const { running, transcript } = await terminalSession(setup, [
+        const { running, transcript, withScreen } = await terminalSession(setup, [
           "--no-daemon",
           "-m",
           "standin-model",
@@ -1122,7 +1148,7 @@ function codexTests(group: "exec" | "terminal"): void {
           let sawFirst = false
           for (const line of (await readFile(transcript, "utf8")).split("\n")) {
             for (const event of readLine(line)) {
-              if (event.kind === "user" && event.text.includes(firstBody)) sawFirst = true
+              if (takeOf(event, firstBody)) sawFirst = true
               if (sawFirst && event.kind === "turn-ended") return true
             }
           }
@@ -1134,12 +1160,14 @@ function codexTests(group: "exec" | "terminal"): void {
         const from = requests.length
         const sentAt = performance.now()
         await relay.send(body)
-        const woke = await until("the idle terminal's turn with the Envoy message", () => {
-          running()
-          return requests
-            .slice(from)
-            .find((request) => providerTexts(request).some((text) => text.includes(body)))
-        })
+        const woke = await withScreen(
+          until("the idle terminal's turn with the Envoy message", () => {
+            running()
+            return requests
+              .slice(from)
+              .find((request) => providerTexts(request).some((text) => text.includes(body)))
+          }),
+        )
         console.log(
           `Codex --no-daemon ${setup.session}: after rollout copy and removal, Envoy message reached provider request ${requests.indexOf(woke) + 1} in ${((performance.now() - sentAt) / 1000).toFixed(1)} s`,
         )
@@ -1190,9 +1218,11 @@ function codexTests(group: "exec" | "terminal"): void {
         expect(await handedOver(fork)).toEqual([source])
 
         const shown = session.screen().length
-        await type(`/resume ${source}`, "the source's words on the screen again", async () =>
-          session.screen().slice(shown).includes(words) ? true : undefined,
-        )
+        await type(`/resume ${source}`, "the source's own chat on the screen", async () => {
+          const [, ...chats] = session.screen().slice(shown).split("OpenAI Codex")
+          const chat = chats.at(-1)
+          return chat?.includes(words) && !/Thread\s*forked/.test(chat) ? true : undefined
+        })
         expect(await handedOver(await forked(fork.id))).toEqual([])
       },
     )
@@ -1290,9 +1320,7 @@ function codexTests(group: "exec" | "terminal"): void {
         const events = (await readFile(record.transcript_path as string, "utf8"))
           .split("\n")
           .flatMap((line) => readLine(line))
-        expect(
-          events.filter((event) => event.kind === "user" && event.text.includes(send.body)),
-        ).toEqual([])
+        expect(events.filter((event) => takeOf(event, send.body))).toEqual([])
         await running.stop()
         held.resolve(answer({ input: [] }))
         respond = undefined
