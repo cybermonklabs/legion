@@ -438,10 +438,10 @@ func (d DecisionIndexing) Queue(batch *store.WriteBatch) error {
 
 // unheldTypedNodes takes the live decisions and readings whose address lies in the document from
 // graph_nodes_typed_address, and asks only of those whether a row or a current part_of still places them. It runs
-// under the owner's lock, where a probe of graph_nodes for each address of the document would grow with it. In the
-// collation "C" the addresses that begin with the document's own and "#" are one range, which ends before "$", the
-// next character. The conditions of the index stand as literals: the plan that Postgres makes for every value can
-// prove none of them of a parameter.
+// under the owner's lock, where a probe of graph_nodes for each address of the document would grow with it. Compared
+// byte by byte, as ~>=~ and ~<~ do, the addresses that begin with the document's own and "#" are one range, which ends
+// before "$", the next character. The supertags stand as literals: the plan that Postgres makes for every value cannot
+// prove the condition of the index of a parameter.
 // The three checks are one union: Postgres can answer an exists over one table by a hash of all its rows of the document.
 func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, document IndexedVersion, versionAt time.Time, version versionNodes, supertags map[string]string) ([]graphstore.Node, error) {
 	refKey := document.RefKey
@@ -451,7 +451,7 @@ func unheldTypedNodes(ctx context.Context, q store.Queryer, artifactID string, d
 		with typed as materialized (
 			select node.id, node.supertag from graph_nodes node
 			where node.kind = '`+BlockNodeKind+`' and node.supertag in (`+typed+`) and node.state <> '`+graphstore.StateGone+`'
-			and node.id collate "C" >= $2::text || '#' and node.id collate "C" < $2::text || '$'
+			and node.id ~>=~ ($2::text || '#') and node.id ~<~ ($2::text || '$')
 			and exists (
 				select 1 from document_blocks d
 				where d.node_kind = '`+BlockNodeKind+`' and d.node_address = node.id and d.artifact_id = $1::uuid and d.type in (`+typed+`)

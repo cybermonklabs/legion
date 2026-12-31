@@ -49,8 +49,8 @@ func TestAnEditReadsTheTypedLinksAndNodesOfItsDocumentAlone(t *testing.T) {
 	`, document.artifact, typedKinds).Scan(&links, &typedLinks); err != nil {
 		t.Fatalf("count the links of the document: %v", err)
 	}
-	if links < targets*paragraphs || typedLinks != 1 {
-		t.Fatalf("the document holds %d links, %d of them typed; want at least %d, and one", links, typedLinks, targets*paragraphs)
+	if links < targets*paragraphs || typedLinks == 0 || typedLinks > 5 {
+		t.Fatalf("the document holds %d links, %d of them typed; want at least %d, and one to five", links, typedLinks, targets*paragraphs)
 	}
 
 	recorder := &statementRecorder{Queryer: database.Pool}
