@@ -39,6 +39,7 @@ BROWSER_REAL_GROUPS = [
             "e2e/agent-tool-parts.e2e.ts",
             "e2e/agent-tool-runs.e2e.ts",
             "e2e/done.e2e.ts",
+            "e2e/issue-threads-keys.e2e.ts",
             "e2e/issue-threads-tab.e2e.ts",
             "e2e/threads-order.e2e.ts",
         ],
