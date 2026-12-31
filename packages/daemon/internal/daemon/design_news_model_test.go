@@ -39,7 +39,7 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 			t.Fatalf("LEGION_NEWS_MODEL_SEED=%q is no seed: %v", named, err)
 		}
 		seeds = []int64{seed}
-	} else if count := keptPropertyEnv(t, "LEGION_NEWS_MODEL_RUNS", 0); count > 0 {
+	} else if count := keptPropertyEnv(t, "LEGION_NEWS_MODEL_RUNS", 18); count > 0 {
 		seeds = seeds[:0]
 		for seed := int64(1); seed <= int64(count); seed++ {
 			seeds = append(seeds, seed)
@@ -868,6 +868,17 @@ func (m *newsModel) quiesce() {
 		return err
 	})
 	held := rev.machine.Claim()
+	var latest int64
+	m.r.inTx(func(tx pgx.Tx) error {
+		runs, err := m.r.records.EntryRuns(m.r.ctx, tx, []string{pathChild})
+		for _, run := range runs {
+			if run.Claim == rev.token {
+				latest = max(latest, run.Entry.Entry)
+			}
+		}
+		return err
+	})
+	m.t.Logf("REVIEW given entry %d, served entry %d, latest entry of the reviewer %d", held.GivenEntry, held.ServedEntry, latest)
 	m.fail("the run did not quiesce: the record the child's reviewer reads is %+v, the approved version %d, the reviewer's claim holds %+v (state %s, given entry %d), its agent holds %q in a turn and %q not started; owed %+v",
 		told, m.latest, held.Pending, held.State, held.GivenEntry, rev.turn, rev.next, owed)
 }
