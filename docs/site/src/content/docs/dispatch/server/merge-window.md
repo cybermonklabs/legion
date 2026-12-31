@@ -124,8 +124,8 @@ A partial read moves `read_at` to the pass's start only where it made every read
 A partial read that leaves `read_at` because more pull requests are owed than one pass reads, or because the durable is behind, has the next pass read the repository whole (`repair_passes`), and that complete read renews `read_at`.
 A partial read that cannot get the CODEOWNERS file or fails only on a repair read leaves the next pass partial, so a repository whose GitHub reads fail still gives way after `GitHubReadBound`.
 A complete read that did not get the CODEOWNERS file of its base leaves `read_at` too, though it records `complete_read_at`, so while the file stays unread the window gives way after `GitHubReadBound`, and a later complete read does not turn the heads that wait for their code owners back to Not judged.
-A failed read of the file at the base whose file the window already holds counts as a read of that file.
-Any other failed read marks the file owed, so each repair pass after it asks for the file again and leaves `read_at` too.
+A failed read of the file at the base whose file the window already holds keeps that file, but it does not count as a read of it.
+Every failed read marks the file owed, so each repair pass after it asks for the file again and leaves `read_at` too.
 A pass whose rules need the file where the window recorded no such need owes the file too, so a repair pass that first records a new code-owner rule, as after a complete read that a spent rate limit ended, asks for the file and leaves `read_at` until it gets it.
 The first read of a repository that does not get the file records `read_at` at the time the evaluator began to watch the repository, where it did, so a give-way that began before that read goes on.
 A complete read ends a repair when it stores the facts the repair needs and the recorded repair generation still matches the one it read.

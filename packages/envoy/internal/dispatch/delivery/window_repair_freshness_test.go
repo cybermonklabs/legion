@@ -1073,6 +1073,44 @@ func TestAnUnreadCodeOwnersFileBringsNoCompleteReadForward(t *testing.T) {
 	}
 }
 
+func TestACompleteScanWithUnreadCodeOwnersKeepsObservation(t *testing.T) {
+	t.Parallel()
+	g := &codeOwnersGitHub{rules: []any{codeOwnersRule(map[string]any{"required_approving_review_count": 1, "require_code_owner_review": true})},
+		codeOwners: map[string]string{".github/CODEOWNERS": "skills/ @sjawhar\n"}}
+	r := newCodeOwnersReconcile(t, g)
+	ctx := t.Context()
+	r.WithEventFeed(caughtUpFeed())
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("read the repository with the file available: %v", err)
+	}
+	read, complete := windowReadAt(t, ctx, r.pool)
+	g.mu.Lock()
+	g.codeOwnersRefused = true
+	before := g.codeOwnersReads
+	g.mu.Unlock()
+	if err := r.Pass(ctx); err != nil {
+		t.Fatalf("explicit complete scan with the file refused: %v", err)
+	}
+	afterRead, afterComplete := windowReadAt(t, ctx, r.pool)
+	if !afterRead.Equal(read) || !afterComplete.After(complete) {
+		t.Errorf("complete scan left read_at %s and complete_read_at %s, want read_at still %s and complete_read_at after %s",
+			afterRead, afterComplete, read, complete)
+	}
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the next repair with the file still refused: %v", err)
+	}
+	if gotRead, gotComplete := windowReadAt(t, ctx, r.pool); !gotRead.Equal(read) || !gotComplete.Equal(afterComplete) {
+		t.Errorf("partial retry left read_at %s and complete_read_at %s, want %s and %s",
+			gotRead, gotComplete, read, afterComplete)
+	}
+	g.mu.Lock()
+	reads := g.codeOwnersReads - before
+	g.mu.Unlock()
+	if reads != 2 {
+		t.Errorf("the complete scan and partial retry made %d CODEOWNERS reads, want one each", reads)
+	}
+}
+
 // A complete read that does not get the CODEOWNERS file of its base leaves read_at, as a partial
 // read does, so a repository whose file GitHub refuses gives way once read_at is older than
 // mergewindow.GitHubReadBound and stays given way until GitHub gives the file. A complete read that
@@ -1081,7 +1119,8 @@ func TestAnUnreadCodeOwnersFileBringsNoCompleteReadForward(t *testing.T) {
 // unread flipped between a failure and a success. The file is owed from then on, so the repair
 // passes after it ask for the file again and leave read_at too: those that still read whole after
 // the base move, and the first after them that reads only what is owed. A refused read at a base
-// whose file is already stored changes nothing, and still counts.
+// whose file is already stored leaves read_at too, as
+// TestACompleteScanWithUnreadCodeOwnersKeepsObservation checks.
 //
 // Fails where a complete read renews read_at without the file of its base, or where a repair pass
 // that does not read whole owes no file and renews read_at.
@@ -1109,11 +1148,6 @@ func TestACompleteReadWithoutTheCodeOwnersFileOfItsBaseLeavesReadAt(t *testing.T
 		return windowReadAt(t, ctx, r.pool)
 	}
 	read, _ := pass("the complete read that gets the file", true, false, "base")
-	if again, _ := pass("the complete read refused at the stored file's base", true, true, "base"); !again.After(read) {
-		t.Errorf("the complete read refused the file at the base whose file is stored left read_at %s, want it past %s", again, read)
-	} else {
-		read = again
-	}
 	readAt, completeAt := pass("the complete read refused at a new base", true, true, "base-2")
 	if !readAt.Equal(read) || !completeAt.After(read) {
 		t.Errorf("the complete read refused the file of a new base left read_at %s and complete_read_at %s, want read_at kept at %s and the complete read recorded", readAt, completeAt, read)
