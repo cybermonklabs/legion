@@ -155,6 +155,7 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 func startDelivery(row int64, role claim.Role, holds *record.StartHolds) supervise.Delivery {
 	d := supervise.Delivery{ID: fmt.Sprintf("%s%d", outboxDeliveryPrefix, row), Role: role}
 	if holds == nil {
+		d.CheckLook.Look = 1
 		return d
 	}
 	if holds.RetroWake {
