@@ -115,6 +115,8 @@ func streamDocument(txn *crdt.Transaction, fragment *crdt.YXmlFragment, touched 
 	if stream != nil {
 		walk.enterElement = func(e *crdt.YXmlElement, _ int) error { return stream.element(txn, e) }
 		walk.leaveElement = func(*crdt.YXmlElement, int, int) error { stream.closeElement(); return nil }
+	} else if anchors != nil {
+		walk.enterElement = func(e *crdt.YXmlElement, _ int) error { anchors.element(e.NodeName); return nil }
 	}
 	walk.openTextNode = func(_ int, attrs crdt.Attributes) error {
 		if inText && next < len(touched) && touched[next] == top {

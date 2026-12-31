@@ -8,13 +8,14 @@ type anchorQuotes struct {
 	open       []*markSearch
 	unfinished int
 	run        int
+	block      int
 }
 
 func newAnchorQuotes(keys []MarkRef) *anchorQuotes {
 	quotes := &anchorQuotes{wanted: make(map[MarkRef]*markSearch, len(keys)), types: make(map[string]struct{})}
 	for _, key := range keys {
 		if _, ok := quotes.wanted[key]; !ok {
-			quotes.wanted[key] = &markSearch{last: -1}
+			quotes.wanted[key] = &markSearch{}
 		}
 		quotes.types[key.Type] = struct{}{}
 	}
@@ -60,12 +61,13 @@ func (a *anchorQuotes) node(value string, pos, end int, marks []Mark) {
 			continue
 		}
 		search.run = a.run
-		if search.state == markUnseen {
+		if search.state == markOutside {
 			search.state = markOpen
+			search.last, search.block = -1, a.block
 			search.found = MarkFound{Range: Range{From: pos, To: pos}, Attrs: cloneMarkAttrs(mark.Attrs)}
 			a.open = append(a.open, search)
 		}
-		search.add(value, pos, end)
+		search.add(value, pos, end, a.block)
 	}
 	kept := a.open[:0]
 	for _, search := range a.open {
@@ -74,14 +76,22 @@ func (a *anchorQuotes) node(value string, pos, end int, marks []Mark) {
 			continue
 		}
 		search.close()
+		search.state = markClosed
 		a.unfinished--
 	}
 	clear(a.open[len(kept):])
 	a.open = kept
 }
 
+func (a *anchorQuotes) element(name string) {
+	if isTextblock(name) {
+		a.block++
+	}
+}
+
 func (a *anchorQuotes) fromNode(block *Node, at int) {
 	walk(block, func(node *Node, _ []int, pos, end int) bool {
+		a.element(node.Type)
 		if node.Type != "text" {
 			return true
 		}
@@ -99,8 +109,8 @@ func (a *anchorQuotes) found() map[MarkRef]MarkFound {
 	a.open = nil
 	found := make(map[MarkRef]MarkFound, len(a.wanted))
 	for key, search := range a.wanted {
-		if search.state != markUnseen {
-			found[key] = search.found
+		if len(search.places) > 0 {
+			found[key] = search.places[0]
 		}
 	}
 	return found
