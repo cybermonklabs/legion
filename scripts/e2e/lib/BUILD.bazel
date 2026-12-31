@@ -30,6 +30,7 @@ bun_test(
         "broker-boot-recovery-preflight.go.txt",
         "live-daemon-proof.sh",
         "module-reader-fixture.ts",
+        "nats-server.sh",
         "script-functions.ts",
         "two-tree-completion.sh",
         ":target_go",
@@ -128,6 +129,20 @@ harness_test(
     data = [
         "parent-waits-junit.py",
         "parent_waits_junit_test.py",
+    ],
+)
+
+harness_test(
+    name = "sign_in_waves_judge_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "scripts/e2e/lib",
+        "sign_in_waves_judge_test",
+    ],
+    data = [
+        "sign-in-waves-judge.py",
+        "sign_in_waves_judge_test.py",
     ],
 )
 

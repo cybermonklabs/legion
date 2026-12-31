@@ -1,0 +1,16 @@
+# nats-session-path-sweep-waits-for-a-login: a clean-up of the login's tables waits for a row that a login is renewing, and then deletes it.
+# package: ./internal/cipher/sessionpath/
+# must fail: TestTheSweepLeavesAPathThatIsJustBeingUsed
+# package: ./internal/cipher/sessionlist/
+# must fail: TestTheSweepDeletesTheListsThatAreOverAlone
+--- a/packages/envoy/internal/cipher/logindb/rows.go
++++ b/packages/envoy/internal/cipher/logindb/rows.go
+@@ -25,7 +25,7 @@
+ 
+ func (r Rows) statement() string {
+ 	return `with over as materialized (select p.` + r.Key + ` from ` + r.Table + ` p
+-		where ` + r.Condition + ` order by p.` + r.Order + ` limit $1 for update skip locked)
++		where ` + r.Condition + ` order by p.` + r.Order + ` limit $1)
+ 		delete from ` + r.Table + ` p using over where p.` + r.Key + ` = over.` + r.Key
+ }
+ 

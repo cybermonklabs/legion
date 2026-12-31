@@ -17,6 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/config"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -85,7 +87,7 @@ type rollout struct {
 	was      bool
 }
 
-func newRollout(t *testing.T, change laterChange, ownDatabase bool, copies int) *rollout {
+func newRollout(t *testing.T, change laterChange, ownDatabase bool, copies int, more ...func(*pathStand, *testing.T) []string) *rollout {
 	t.Helper()
 	r := &rollout{change: change, reads: &databaseReads{}, older: []string{offersNative, startsOnNative, "BROKER_SWEEP_SECONDS=60", "BROKER_NATS_PATH_POOL_SIZE=2", operatorAndDaemon}}
 	r.tables = storetest.URL(t)
@@ -97,6 +99,9 @@ func newRollout(t *testing.T, change laterChange, ownDatabase bool, copies int) 
 	r.watch = connectTo(t, r.tables)
 	if ownDatabase {
 		r.older = append(r.older, setting+"="+r.tables)
+	}
+	for _, settings := range more {
+		r.older = append(r.older, settings(r.pathStand, t)...)
 	}
 	if copies > 0 {
 		r.serve(t, copies, r.older)
@@ -214,17 +219,27 @@ func (r *rollout) signInWhile(t *testing.T, goes func() bool) {
 	}
 }
 
+func sessionsAdmitted(t *testing.T, broker *brokerProcess) (count float64) {
+	t.Helper()
+	for labels, value := range scrapeMetric(t, broker.MetricsAddr(t), "broker_nats_callout_decisions_total") {
+		if strings.Contains(labels, `kind="session"`) && strings.Contains(labels, `outcome="admitted"`) {
+			count += value
+		}
+	}
+	return count
+}
+
 func (r *rollout) requireAllServe(t *testing.T) {
 	t.Helper()
 	copies := append(slices.Clone(r.brokers), r.third)
 	before := make([]float64, len(copies))
 	for i, broker := range copies {
-		before[i], _ = decisions(t, broker, "admitted")
+		before[i] = sessionsAdmitted(t, broker)
 	}
 	testwait.Eventually(t, "each of the three copies to let a session in", func() bool {
 		r.signInOnce(t)
 		for i, broker := range copies {
-			if admitted, _ := decisions(t, broker, "admitted"); admitted == before[i] {
+			if sessionsAdmitted(t, broker) == before[i] {
 				return false
 			}
 		}
@@ -375,10 +390,10 @@ func (r *rollout) refusal(t *testing.T, p pathSession) string {
 
 const silenceLasts = 16 * time.Second
 
-func silentAt(change laterChange, ownDatabase, after bool) func(*testing.T) {
+func silentAt(change laterChange, ownDatabase, after bool, more ...func(*pathStand, *testing.T) []string) func(*testing.T) {
 	return func(t *testing.T) {
 		t.Parallel()
-		r := newRollout(t, change, ownDatabase, 2)
+		r := newRollout(t, change, ownDatabase, 2, more...)
 		silent := r.reads.goSilentAt(change.sql, after)
 		var wentSilent time.Time
 		spoke := false
@@ -425,8 +440,8 @@ func heldBy(change laterChange, statement string) func(*testing.T) {
 
 func TestAChangeOfTheTablesKeepsNoSessionOutOnTheLoginsOwnDatabase(t *testing.T) {
 	t.Parallel()
-	t.Run("1-silent-before-the-change-is-sent", silentAt(loginChange, true, false))
-	t.Run("1-silent-after-the-change-is-sent", silentAt(loginChange, true, true))
+	t.Run("1-silent-before-the-change-is-sent", silentAt(loginChange, true, false, (*pathStand).cuts))
+	t.Run("1-silent-after-the-change-is-sent", silentAt(loginChange, true, true, (*pathStand).cuts))
 }
 
 func TestAChangeThatHasToWaitKeepsNoSessionOutOnTheLoginsOwnDatabase(t *testing.T) {
@@ -451,8 +466,8 @@ func TestAChangeThatHasToWaitKeepsNoSessionOutOnTheLoginsOwnDatabase(t *testing.
 
 func TestAChangeOfTheTablesKeepsNoSessionOutOnTheAuthServicesDatabase(t *testing.T) {
 	t.Parallel()
-	t.Run("3-the-auth-services-own-database-silent-before", silentAt(loginChange, false, false))
-	t.Run("3-the-auth-services-own-database-silent-after", silentAt(loginChange, false, true))
+	t.Run("3-the-auth-services-own-database-silent-before", silentAt(loginChange, false, false, (*pathStand).cuts))
+	t.Run("3-the-auth-services-own-database-silent-after", silentAt(loginChange, false, true, (*pathStand).cuts))
 }
 
 func TestAChangeOfTheTokensKeepsNoSessionOutOnTheAuthServicesDatabase(t *testing.T) {
@@ -580,45 +595,78 @@ func releaseBefore(t *testing.T) string {
 
 func TestASignInReadsNoOtherTableOfTheAuthServicesDatabase(t *testing.T) {
 	t.Parallel()
-	s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
-	loginURL := storetest.URL(t)
-	s.start(t, []string{offersNative, startsOnNative, "BROKER_SWEEP_SECONDS=60", operatorAndDaemon, config.NATSLoginDatabaseVariable + "=" + loginURL})
-	p := s.session(t, "ses_reads")
-	token, _, _ := p.token(t, s.brokers[0])
-	p.admitted(t, token, "native").Close()
+	for _, stand := range []struct {
+		name string
+		asks func(t *testing.T, dispatch *projectaccesstest.Server, broker *pgx.Conn)
+	}{
+		{"without a Dispatch", nil},
+		{"while Dispatch answers", func(t *testing.T, _ *projectaccesstest.Server, broker *pgx.Conn) {
+			forgotten, err := broker.Exec(t.Context(), `delete from person_standing`)
+			if err != nil || forgotten.RowsAffected() != 1 {
+				t.Fatalf("%d kept answers were deleted (%v), want 1, since a kept one lets the session in", forgotten.RowsAffected(), err)
+			}
+		}},
+		{"while Dispatch does not answer", func(_ *testing.T, dispatch *projectaccesstest.Server, _ *pgx.Conn) { dispatch.SetStall(time.Minute) }},
+	} {
+		t.Run(stand.name, func(t *testing.T) {
+			t.Parallel()
+			s := newPathStandOn(t, storetest.URL(t), pathBuild("7s"))
+			loginURL := storetest.URL(t)
+			settings := []string{offersNative, startsOnNative, "BROKER_SWEEP_SECONDS=60", operatorAndDaemon, config.NATSLoginDatabaseVariable + "=" + loginURL}
+			dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{project: {Visibility: "public"}}, map[string]string{person: projectaccess.MemberFull})
+			if stand.asks != nil {
+				dispatch.SetNotHeldUntil(person, time.Now().Add(time.Hour))
+				settings = append(settings, "BROKER_HOLD_REQUIRES_DEADLINE=true", "BROKER_PROJECT_ACCESS_URL="+dispatch.URL,
+					"BROKER_PROJECT_ACCESS_TOKEN_FILE="+writeTempFile(t, "dispatch-access-token", []byte(dispatch.Token+"\n")))
+			}
+			s.start(t, settings)
+			p := s.session(t, "ses_reads")
+			token, _, _ := p.token(t, s.brokers[0])
+			p.admitted(t, token, "native").Close()
+			// A copy keeps the keys of the tokens and Dispatch's answer in its memory, so only a new one reads all that a sign-in can read.
+			s.start(t, settings)
+			if stand.asks != nil {
+				stand.asks(t, dispatch, connectTo(t, s.databaseURL))
+			}
 
-	holder := connectTo(t, s.databaseURL)
-	held, err := holder.Begin(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = held.Rollback(context.WithoutCancel(t.Context())) }()
-	var others string
-	if err := held.QueryRow(t.Context(), `select string_agg(format('%I', tablename), ', ') from pg_tables where schemaname = current_schema() and tablename <> all ($1)`, storetest.SignInTables).Scan(&others); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := held.Exec(t.Context(), `lock table `+others+` in access exclusive mode`); err != nil {
-		t.Fatal(err)
-	}
-	watch := connectTo(t, s.databaseURL)
-	if _, err := connectTo(t, loginURL).Exec(t.Context(), `delete from session_paths`); err != nil {
-		t.Fatal(err)
-	}
-	in := p.signInMeanwhile(token)
-	testwait.Pause(150 * time.Millisecond)
-	var waiting string
-	if err := watch.QueryRow(t.Context(), `select coalesce(string_agg(format('%s by %s', l.relation::regclass, a.query), '; '), '') from pg_locks l join pg_stat_activity a using (pid)
-		where not l.granted and l.locktype = 'relation' and a.datname = current_database()`).Scan(&waiting); err != nil {
-		t.Fatal(err)
-	}
-	answer := testwait.Receive(t, "the hub's answer to a sign-in while each table that it does not read is locked", in)
-	if answer.err != nil {
-		t.Fatalf("a sign-in while each table that storetest.SignInTables does not name is locked = %v; these reads waited: %s", answer.err, waiting)
-	}
-	answer.conn.Close()
-	for account, name := range map[string]string{pathOperator: "the operator", loginDaemon: "a daemon"} {
-		if err := s.connectAccount(t, account); err != nil {
-			t.Errorf("%s while each table that storetest.SignInTables does not name is locked = %v", name, err)
-		}
+			holder := connectTo(t, s.databaseURL)
+			held, err := holder.Begin(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = held.Rollback(context.WithoutCancel(t.Context())) }()
+			var others string
+			if err := held.QueryRow(t.Context(), `select string_agg(format('%I', tablename), ', ') from pg_tables where schemaname = current_schema() and tablename <> all ($1)`, storetest.SignInTables).Scan(&others); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := held.Exec(t.Context(), `lock table `+others+` in access exclusive mode`); err != nil {
+				t.Fatal(err)
+			}
+			watch := connectTo(t, s.databaseURL)
+			if _, err := connectTo(t, loginURL).Exec(t.Context(), `delete from session_paths`); err != nil {
+				t.Fatal(err)
+			}
+			asked := dispatch.Calls()
+			in := p.signInMeanwhile(token)
+			testwait.Pause(150 * time.Millisecond)
+			var waiting string
+			if err := watch.QueryRow(t.Context(), `select coalesce(string_agg(format('%s by %s', l.relation::regclass, a.query), '; '), '') from pg_locks l join pg_stat_activity a using (pid)
+				where not l.granted and l.locktype = 'relation' and a.datname = current_database()`).Scan(&waiting); err != nil {
+				t.Fatal(err)
+			}
+			answer := testwait.Receive(t, "the hub's answer to a sign-in while each table that it does not read is locked", in)
+			if answer.err != nil {
+				t.Fatalf("a sign-in while each table that storetest.SignInTables does not name is locked = %v; these reads waited: %s", answer.err, waiting)
+			}
+			answer.conn.Close()
+			if asks := dispatch.Calls() > asked; asks != (stand.asks != nil) {
+				t.Fatalf("the sign-in asked Dispatch: %t, want %t", asks, stand.asks != nil)
+			}
+			for account, name := range map[string]string{pathOperator: "the operator", loginDaemon: "a daemon"} {
+				if err := s.connectAccount(t, account); err != nil {
+					t.Errorf("%s while each table that storetest.SignInTables does not name is locked = %v", name, err)
+				}
+			}
+		})
 	}
 }

@@ -32,6 +32,7 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 	fixture := fillCapabilityMatrixAlone(t, "asks", "comments", "documents", "messages", "records")
 	t.Parallel()
 	rig, session := newHiddenPairRig(t, fixture, "person-broker")
+	contract, checks := testserver.NewTourContract(t), testserver.TableRoute(t, "POST "+apitest.CapabilityChecksPath)
 	covered := map[string][]string{}
 	for _, drive := range leftOutDrives(t, rig) {
 		method, pattern, _ := strings.Cut(drive.route, " ")
@@ -63,15 +64,17 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 			t.Run(drive.route+"/"+state+"/"+member, func(t *testing.T) {
 				without := step(t, member)
 				advice := testserver.DirectStepAdvice(t, rig.Check, class, without).Step
-				call := testserver.ServeRawPairCall(t, rig.Call, class, without)
-				if call.Status < http.StatusBadRequest || call.Status >= http.StatusInternalServerError {
-					t.Fatalf("the call without %s answered %d %s, want a refusal", member, call.Status, call.Body)
+				call := rig.Call.Serve(class.Request(t, method, *api.PlannedStepPathForTest(&without), json.RawMessage(*api.PlannedStepBodyForTest(&without))))
+				if call.Code < http.StatusBadRequest || call.Code >= http.StatusInternalServerError {
+					t.Fatalf("the call without %s answered %d %s, want a refusal", member, call.Code, call.Body)
 				}
-				if advice.Verdict != "at-call" || advice.Reason != "RULE_AT_CALL" || advice.Code != call.Code || advice.Message != call.Message {
-					t.Errorf("the check without %s answered %+v, want at-call with the rule its call answers: %d %s", member, advice, call.Status, call.Body)
+				contract.HoldStatusOrDefault(t, *route, call)
+				refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, call)
+				if advice.Verdict != "at-call" || advice.Reason != "RULE_AT_CALL" || advice.Code != refusal.Code || advice.Message != refusal.Error {
+					t.Errorf("the check without %s answered %+v, want at-call with the rule its call answers: %d %s", member, advice, call.Code, call.Body)
 				}
 				var wire map[string]any
-				if err := json.Unmarshal([]byte(call.Body), &wire); err != nil {
+				if err := json.Unmarshal(call.Body.Bytes(), &wire); err != nil {
 					t.Fatalf("decode call refusal %q: %v", call.Body, err)
 				}
 				if _, leaked := wire["input"]; leaked {
@@ -92,7 +95,7 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 		body := api.RouteMountedAtForTest(api.ServerCapabilityRoutesForTest(rig.Check.Served), method, pattern).Body
 		arms := body.Arms
 		if arms == nil {
-			arms = map[string]any{"": body.Type}
+			arms = map[string]reflect.Type{"": reflect.TypeOf(body.Type)}
 		}
 		for state, decoded := range arms {
 			for _, member := range requiredMembers(decoded) {
@@ -117,8 +120,13 @@ func TestEveryJudgedRouteDefersARuleOnAMemberItsRequestLeavesOut(t *testing.T) {
 			t.Run(row.name, func(t *testing.T) {
 				class := row.class
 				class.Acting = false
-				answer := rig.Ask(t, class, "dispatch_message", map[string]string{"in_reply_to": matrixMessageID(matrixTargetedIssueMessage)}, nil).Answer
-				step := apitest.OneStep(t, row.name, answer)
+				checked := rig.Ask(t, class, "dispatch_message", map[string]string{"in_reply_to": matrixMessageID(matrixTargetedIssueMessage)}, nil).Response
+				contract.Hold(t, checks, checked)
+				answer := apitest.DecodeBody[api.CapabilityCheckAnswerForTest](t, checked)
+				if len(answer.Steps) != 1 {
+					t.Fatalf("%s: %d steps, want one: %+v", row.name, len(answer.Steps), answer)
+				}
+				step := answer.Steps[0]
 				if answer.Decision != "denied" || step.Verdict != "denied" || step.Code != row.code {
 					t.Errorf("%s reply without attempt answered %+v, want denied %s", row.name, answer, row.code)
 				}
@@ -263,12 +271,12 @@ func requireNoCommandAllowedWithoutARequiredArgument(t *testing.T, fixture store
 	}
 }
 
-func requiredMembers(body any) []string {
+func requiredMembers(body reflect.Type) []string {
 	if body == nil {
 		return nil
 	}
 	var required []string
-	for _, field := range reflect.VisibleFields(reflect.TypeOf(body)) {
+	for _, field := range reflect.VisibleFields(body) {
 		if field.Tag.Get("required") == "true" {
 			name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
 			required = append(required, name)
