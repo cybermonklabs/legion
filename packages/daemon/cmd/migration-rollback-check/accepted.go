@@ -21,11 +21,11 @@ import (
 // domain's constraints, NOT NULL or a CHECK, as a change of the column's default, type, identity or
 // generated expression, or of a domain, can do, or a column of a domain type with a default the
 // domain refuses. Where a finding names a statement whose effect the check cannot read, such as a DO
-// block, a function body, CREATE EXTENSION, a write through a view, rule or trigger, the constraints
-// of a domain, such a change of a column that an earlier release has, a CHECK on an identity or
-// generated column, or a column whose type can be a domain, reason states what the reviewer checked
-// of this: the check of each later release assumes it, and reads no migration that its previous
-// release has.
+// block, a function body, CREATE EXTENSION, a write through a view, rule or trigger, what an event
+// trigger does, the constraints of a domain, such a change of a column that an earlier release has, a
+// CHECK on an identity or generated column, or a column whose type can be a domain, reason states
+// what the reviewer checked of this: the check of each later release assumes it, and reads no
+// migration that its previous release has.
 type acceptedMigration struct {
 	version    int
 	path       string
