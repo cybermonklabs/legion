@@ -15,6 +15,7 @@ import {
   panelBox,
   planned,
   runsStarted,
+  searchBox,
 } from "./panel-fixture";
 import { askInPanel, keepAtSide, panelState } from "./panel-store";
 
@@ -471,6 +472,24 @@ test("after a reload the panel opens again with every turn of its conversation",
     expect(panel().querySelector("[data-plan-turn] h2")?.textContent).toBe("which waits longest");
     await followUp(shell, "who holds it");
     expect((runsStarted(shell).at(-1) as { continues?: string }).continues).toBe("run-2");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("no chip shows for the run the open panel shows, and the chip comes back once the panel closes", async () => {
+  const shell = openShell();
+  try {
+    await shell.user.click(searchBox());
+    await shell.user.keyboard("{Escape}");
+    await flush();
+    expect(shell.onBarClose).toHaveBeenCalled();
+    await askAtTheSide();
+    await answered(shell, "run-1", "Two are open.");
+    expect(screen.queryByTestId("going-chip")).toBeNull();
+    await shell.user.click(screen.getByRole("button", { name: "Close the panel" }));
+    await flush();
+    expect(screen.getByTestId("going-chip-text").textContent).toBe(`Done · ${ASKED}`);
   } finally {
     shell.restore();
   }

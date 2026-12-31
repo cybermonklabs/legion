@@ -92,8 +92,14 @@ function told(next: PanelState): void {
 }
 
 export function panelShows(run: PanelRun | undefined): void {
+  const moved = run?.id !== shows?.id || run?.earlier.join("\n") !== shows?.earlier.join("\n");
   shows = run;
   if (state.open) stored(state);
+  if (moved) for (const listener of listeners) listener();
+}
+
+export function panelRun(): PanelRun | undefined {
+  return state.open ? shows : undefined;
 }
 
 export function resumePanel(): void {
