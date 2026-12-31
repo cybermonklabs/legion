@@ -327,7 +327,20 @@ func (tour *RouteTour) MentionedComment(t *testing.T, issue apitest.TourIssue) s
 	id := apitest.DecodeBody[struct {
 		ID string `json:"id"`
 	}](t, created).ID
-	SettledCommentDeliveries(t, tour.Database, id)
+	waited := time.Now()
+	attempts := SettledCommentDeliveries(t, tour.Database, id)
+	switch t.Name() {
+	case "TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden/POST_/api/v2/comments/{id}/deliveries",
+		"TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden/POST_/api/v2/comments/{id}/replies":
+		t.Logf("REPEAT_MENTION_WAIT comment=%s settled=%s attempts=%d", id, time.Since(waited), len(attempts))
+		for _, attempt := range attempts {
+			if attempt.CommentID != id {
+				t.Fatalf("mention %s read another comment's delivery state: %+v", id, attempt)
+			}
+			t.Logf("REPEAT_MENTION_STATE target=%s attempt=%d delivery=%s state=%s duplicate=%t error=%t resolve_error=%t reply=%t",
+				attempt.Target, attempt.Attempt, attempt.Delivery, attempt.State, attempt.Duplicate, attempt.Error != nil, attempt.ResolveError != nil, attempt.ReplyID != nil)
+		}
+	}
 	return id
 }
 
