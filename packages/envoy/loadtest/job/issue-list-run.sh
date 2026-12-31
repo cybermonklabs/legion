@@ -303,7 +303,7 @@
 #                 and, for part 3, at the base; they write no-statistics.md and pairs.md. Part 3's
 #                 servers reach PostgreSQL through loadgen's latency proxy, 1 ms a round trip as in
 #                 load's stack, and pairs.md counts the round trips of each list.
-#   check-stream  c-stream. Builds the D/api/tests/issues test binary at ISSUE_LIST_COMMIT and runs it against
+#   check-stream  c-stream. Builds the D/api/tests/issuelists test binary at ISSUE_LIST_COMMIT and runs it against
 #                 the Job's own PostgreSQL 18 (an initdb of its own, with pgvector, collating under
 #                 en_US.UTF-8 with the libc provider as CI's does (start_test_pg), started with the
 #                 settings of CI's Postgres services, .github/scripts/postgres-service-settings.sh
@@ -330,7 +330,7 @@
 #                 tools/quality/cmd/quality and runs its report --tools golangci-lint on the two
 #                 commits, and reads its golangci-lint row.
 #   scale-tests   the issue list's scale tests: the test binaries of
-#                 internal/dispatch/api/tests/issues, internal/dispatch/store/storetest/issuelistseed and
+#                 internal/dispatch/api/tests/issuelists, internal/dispatch/store/storetest/issuelistseed and
 #                 loadtest, built at ISSUE_LIST_COMMIT, each run once against the Job's own
 #                 PostgreSQL 18 (start_test_pg, as check-stream's) with
 #                 DISPATCH_ISSUE_LIST_SCALE_TESTS=1, without which they skip: the api binary runs
@@ -527,7 +527,7 @@ seed_scale_tests=(TestTheProductionProfileHoldsProductionsShape TestTheScaleProf
 loadtest_scale_tests=(TestTheIssueListSeedWritesProductionsShape TestTheV2TenfoldCountsCountWhatTheFormsKeep)
 blocks=(250 500 1000)
 api_rel=packages/envoy/internal/dispatch/api
-api_test_rel=$api_rel/tests/issues
+api_test_rel=$api_rel/tests/issuelists
 seed_rel=packages/envoy/internal/dispatch/store/storetest/issuelistseed
 loadtest_rel=packages/envoy/loadtest
 dispatch_rel=packages/envoy/cmd/dispatch
@@ -1150,7 +1150,7 @@ run_check_stream() {
   [[ $block_default =~ ^[0-9]+$ ]] || fail "$api_rel/issues/issue_list_stream.go names no single defaultIssueStreamBlockSize at $head_commit"
   block_cap=$(sed -nE 's/^[[:space:]]*defaultIssueStreamBlockCap[[:space:]]+=[[:space:]]+([0-9]+)[[:space:]]*$/\1/p' "$src/$api_rel/issues/issue_list_stream.go")
   [[ $block_cap =~ ^[0-9]+$ ]] || fail "$api_rel/issues/issue_list_stream.go names no single defaultIssueStreamBlockCap at $head_commit"
-  build_api_test "$src" "$work/bin/api-head.test" head-api || fail "the D/api/tests/issues test binary did not build at $head_commit (head-api.build.log)"
+  build_api_test "$src" "$work/bin/api-head.test" head-api || fail "the D/api/tests/issuelists test binary did not build at $head_commit (head-api.build.log)"
   run_tests "$work/bin/api-head.test" "$src/$api_test_rel" head-stream "${stream_tests[@]}"
   run_tests "$work/bin/api-head.test" "$src/$api_test_rel" head-heap "$heap_test"
   run_tests "$work/bin/api-head.test" "$src/$api_test_rel" head-harness "${harness_tests[@]}"
@@ -1202,7 +1202,7 @@ run_scale_tests() {
   ((${#api_tests[@]} > 0)) || fail "$api_test_rel/test_membership/issue_list_scale names no test at $head_commit"
   start_test_pg
   mkdir -p -- "$work/bin"
-  build_api_test "$src" "$work/bin/api.test" api || fail "the D/api/tests/issues test binary did not build at $head_commit (api.build.log)"
+  build_api_test "$src" "$work/bin/api.test" api || fail "the D/api/tests/issuelists test binary did not build at $head_commit (api.build.log)"
   build_test_binary "$src" "$seed_rel" "$work/bin/seed.test" seed || fail "the issuelistseed test binary did not build at $head_commit (seed.build.log)"
   build_test_binary "$src" "$loadtest_rel" "$work/bin/loadtest.test" loadtest || fail "the loadtest test binary did not build at $head_commit (loadtest.build.log)"
   run_tests "$work/bin/api.test" "$src/$api_test_rel" api "${api_tests[@]}"

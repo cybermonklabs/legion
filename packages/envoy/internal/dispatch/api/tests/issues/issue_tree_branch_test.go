@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -62,7 +63,7 @@ func TestTreeBranchPage(t *testing.T) {
 		wantChecks = append(wantChecks, id)
 	}
 	testserver.CreateIssueDocument(t, handler, issue, "verification.md", verification.String())
-	coverage, _ := readAsAlice[displaymodel.IssueCoverage](t, handler, "/api/v1/issues/"+issue+"/coverage")
+	coverage, _ := issuestest.ReadAsAlice[displaymodel.IssueCoverage](t, handler, "/api/v1/issues/"+issue+"/coverage")
 	if got := apitest.RequirementOf(t, coverage, "parent").Checks; got != len(wantChecks) {
 		t.Fatalf("fixture links %d checks to the requirement, want %d", got, len(wantChecks))
 	}
@@ -74,7 +75,7 @@ func TestTreeBranchPage(t *testing.T) {
 		wantComments = append(wantComments, comment.ID)
 	}
 	path := "/api/v2/issues/" + issue + "/tree"
-	first, _ := readAsAlice[branchPageTestAnswer](t, handler, path)
+	first, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, path)
 	if len(first.Nodes) == 0 || first.Nodes[0].Kind != "issue" || first.Nodes[0].ID != issue {
 		t.Fatalf("first page did not start at issue %s: %+v", issue, first.Nodes)
 	}
@@ -133,7 +134,7 @@ func TestTreeBranchPage(t *testing.T) {
 		if from == 0 && *root.ChildrenCursor != *page.Cursor {
 			t.Fatal("the root's child cursor differs from the page cursor")
 		}
-		page, _ = readAsAlice[branchPageTestAnswer](t, handler, branchURL(issue, page.Cursor))
+		page, _ = issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, branchURL(issue, page.Cursor))
 	}
 	if !slices.Equal(commentIDs, wantComments) {
 		t.Fatalf("root paging changed comment membership or order: got %d IDs, want %d", len(commentIDs), len(wantComments))
@@ -149,7 +150,7 @@ func TestTreeBranchPage(t *testing.T) {
 	if len(checkIDs) != 50 {
 		t.Fatalf("requirement's first page holds %d checks, want 50", len(checkIDs))
 	}
-	tail, _ := readAsAlice[branchPageTestAnswer](t, handler, branchURL(requirement.ID, requirement.ChildrenCursor))
+	tail, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, branchURL(requirement.ID, requirement.ChildrenCursor))
 	checkPageLimit(tail)
 	for _, node := range tail.Nodes {
 		if node.Parent != nil && node.Parent.ID == requirement.ID {
@@ -247,7 +248,7 @@ func TestTreeBranchPageUsesPrimarySpecAndOmitsRetiredDocuments(t *testing.T) {
 	issue := apitest.CreateAtCutIssue(t, handler, "TRDC", "Primary and retired documents",
 		map[string]any{"spec": ":::requirement{#keep}\nKeep the primary specification.\n:::\n"})
 	path := "/api/v2/issues/" + issue
-	details, _ := readAsAlice[struct {
+	details, _ := issuestest.ReadAsAlice[struct {
 		Artifacts []struct {
 			ID      string `json:"id"`
 			Primary bool   `json:"primary"`
@@ -271,12 +272,12 @@ func TestTreeBranchPageUsesPrimarySpecAndOmitsRetiredDocuments(t *testing.T) {
 		}
 		return false
 	}
-	before, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"/tree")
+	before, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, path+"/tree")
 	if before.Documents.Spec == nil || *before.Documents.Spec != primary || !holdsDocument(before) {
 		t.Fatalf("tree did not name the primary spec and other document: %+v", before)
 	}
 	apitest.RemovedDocument(t, handler, document.ID)
-	after, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"/tree")
+	after, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, path+"/tree")
 	if holdsDocument(after) || after.Documents.Spec == nil || *after.Documents.Spec != primary {
 		t.Fatalf("tree must keep the primary spec but omit the retired document: %+v", after)
 	}
@@ -303,7 +304,7 @@ func TestTreeChildIssueBranchPages(t *testing.T) {
 		if cursor != nil {
 			q.Set("cursor", *cursor)
 		}
-		answer, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"?"+q.Encode())
+		answer, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, path+"?"+q.Encode())
 		return answer
 	}
 	direct := func(answer branchPageTestAnswer, parent string) []string {
@@ -356,13 +357,13 @@ func TestTreePlacesARegisteredKindByPartOfWithoutAWalkEdit(t *testing.T) {
 		       ('risk',$3,'part_of','lens',$1,now(),'{"kind":"user","id":"alice"}',0,true)`,
 		lens, issue, risk)
 	base := "/api/v2/issues/" + issue + "/tree"
-	answer, _ := readAsAlice[branchPageTestAnswer](t, handler, base)
+	answer, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, base)
 	if !slices.ContainsFunc(answer.Nodes, func(node branchPageTestNode) bool {
 		return node.Kind == "lens" && node.ID == lens && node.ChildCount != nil && *node.ChildCount == 1
 	}) {
 		t.Fatalf("the tree did not place the lens and count its risk: %+v", answer.Nodes)
 	}
-	branch, _ := readAsAlice[branchPageTestAnswer](t, handler, base+"?branch="+url.QueryEscape(lens))
+	branch, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, base+"?branch="+url.QueryEscape(lens))
 	if len(branch.Nodes) != 1 || branch.Nodes[0].Kind != "risk" || branch.Nodes[0].ID != risk ||
 		branch.Nodes[0].Parent == nil || branch.Nodes[0].Parent.ID != lens {
 		t.Fatalf("the lens branch did not return only the risk placed beneath it: %+v", branch.Nodes)
@@ -391,7 +392,7 @@ func TestTreeEachSourceAnswersItsChildren(t *testing.T) {
 		{ask.ID, discussion.ID, "comment"},
 		{post.ID, reply.ID, "message"},
 	} {
-		got, _ := readAsAlice[branchPageTestAnswer](t, handler,
+		got, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler,
 			"/api/v2/issues/"+issue+"/tree?branch="+url.QueryEscape(example.parent))
 		if len(got.Nodes) != 1 || got.Nodes[0].ID != example.id || got.Nodes[0].Kind != example.kind ||
 			got.Nodes[0].Parent == nil || got.Nodes[0].Parent.ID != example.parent {
@@ -424,7 +425,7 @@ func TestTreeRootCommentWindows(t *testing.T) {
 		var got []string
 		var previous *string
 		for page := range 6 {
-			now, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"?"+params.Encode())
+			now, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, path+"?"+params.Encode())
 			if page == 0 {
 				previous = now.CommentsBefore
 				if before == nil {
@@ -462,7 +463,7 @@ func TestTreeRootCommentWindows(t *testing.T) {
 		update comments set deleted_at=statement_timestamp(), deleted_by='{"kind":"user","id":"alice"}'
 		where issue_key=$1 and id=any($2::uuid[])`, issue, want[:55])
 	query := url.Values{"comments_before": {*older}}
-	empty, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"?"+query.Encode())
+	empty, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, path+"?"+query.Encode())
 	if len(empty.Nodes) != 0 || empty.Cursor != nil || empty.Remaining != nil || empty.CommentsBefore != nil {
 		t.Fatalf("an issued cutoff with no remaining visible roots must return an empty page: %+v", empty)
 	}
@@ -495,7 +496,7 @@ func TestTreeReplyContinuationFromOlderCommentWindow(t *testing.T) {
 	}
 	path := "/api/v2/issues/" + issue + "/tree"
 	markerParam := url.Values{"comments_before": {marker.CreatedAt.UTC().Format(threadpage.ActivityTime) + "," + marker.ID}}
-	window, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"?"+markerParam.Encode())
+	window, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, path+"?"+markerParam.Encode())
 	var cursor *string
 	var shown []string
 	for _, node := range window.Nodes {
@@ -510,7 +511,7 @@ func TestTreeReplyContinuationFromOlderCommentWindow(t *testing.T) {
 		t.Fatalf("the older thread must show its first 50 replies and its own branch cursor; got %d replies", len(shown))
 	}
 	params := url.Values{"branch": {parent.ID}, "cursor": {*cursor}}
-	tail, _ := readAsAlice[branchPageTestAnswer](t, handler, path+"?"+params.Encode())
+	tail, _ := issuestest.ReadAsAlice[branchPageTestAnswer](t, handler, path+"?"+params.Encode())
 	var got []string
 	for _, node := range tail.Nodes {
 		if node.Parent == nil || node.Parent.ID != parent.ID {

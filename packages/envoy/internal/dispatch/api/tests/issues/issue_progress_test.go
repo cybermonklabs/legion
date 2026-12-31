@@ -10,13 +10,12 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testcleanup"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func wantNull(t *testing.T, what string, got *model.ProgressCount) {
@@ -24,15 +23,6 @@ func wantNull(t *testing.T, what string, got *model.ProgressCount) {
 	if got != nil {
 		t.Fatalf("%s = %d/%d, want null", what, got.Done, got.Total)
 	}
-}
-
-func reconcileTaskProgress(t *testing.T, service *docs.Service) (driftLeft bool) {
-	t.Helper()
-	ctx, cancel := context.WithCancel(context.Background())
-	testcleanup.Add(t, cancel)
-	returned := make(chan bool, 1)
-	go func() { returned <- service.ReconcileTaskProgress(ctx) }()
-	return testwait.Receive(t, "the task progress reconciliation pass to return", returned)
 }
 
 func seedUncountedSpec(t *testing.T, database *store.Store, project string, number int, markdown string) string {
@@ -259,7 +249,7 @@ func TestIssueProgressReconciliationCountsDriftedIssues(t *testing.T) {
 	wantNull(t, "uncounted tasks before the pass", apitest.ProgressOf(t, handler, uncounted).Tasks)
 	apitest.WantCount(t, "stale tasks before the pass", apitest.ProgressOf(t, handler, stale.Key).Tasks, 0, 1)
 
-	reconcileTaskProgress(t, deps.Docs.(*docs.Service))
+	issuestest.ReconcileTaskProgress(t, deps.Docs.(*docs.Service))
 
 	apitest.WantCount(t, "counted", apitest.ProgressOf(t, handler, counted.Key).Tasks, 1, 2)
 	apitest.WantCount(t, "uncounted", apitest.ProgressOf(t, handler, uncounted).Tasks, 2, 3)
@@ -272,7 +262,7 @@ func TestIssueProgressReconciliationCountsDriftedIssues(t *testing.T) {
 	if remaining != 0 {
 		t.Fatalf("drifted issues after the pass = %d, want 0", remaining)
 	}
-	reconcileTaskProgress(t, deps.Docs.(*docs.Service))
+	issuestest.ReconcileTaskProgress(t, deps.Docs.(*docs.Service))
 	apitest.WantCount(t, "uncounted after a second pass", apitest.ProgressOf(t, handler, uncounted).Tasks, 2, 3)
 }
 
@@ -295,7 +285,7 @@ func TestIssueProgressReconciliationDrainsMoreThanOneBatch(t *testing.T) {
 		t.Fatalf("cleared rows = %d, want %d", drifted, issues)
 	}
 
-	reconcileTaskProgress(t, deps.Docs.(*docs.Service))
+	issuestest.ReconcileTaskProgress(t, deps.Docs.(*docs.Service))
 
 	var remaining int
 	if err := database.Pool.QueryRow(ctx, `select count(*) from issues where project_key = 'MANY' and tasks_version is null`).Scan(&remaining); err != nil {
@@ -361,7 +351,7 @@ func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *t
 	}
 
 	apitest.WantCount(t, "the present read", apitest.ProgressOf(t, handler, issue.Key).Tasks, 3, 4)
-	apitest.WantCount(t, "the present list", listedTasks(t, handler, "/api/v1/issues?project="+project, issue.Key), 3, 4)
+	apitest.WantCount(t, "the present list", issuestest.ListedTasks(t, handler, "/api/v1/issues?project="+project, issue.Key), 3, 4)
 	atCut := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOf(t, "/api/v1/issues/"+issue.Key, cut), nil, "alice")
 	if atCut.Code != http.StatusOK {
 		t.Fatalf("the issue read at the cut: status=%d body=%s", atCut.Code, atCut.Body.String())
@@ -369,20 +359,5 @@ func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *t
 	apitest.WantCount(t, "the read at the cut", apitest.DecodeBody[struct {
 		Progress model.IssueProgress `json:"progress"`
 	}](t, atCut).Progress.Tasks, 1, 2)
-	apitest.WantCount(t, "the list at the cut", listedTasks(t, handler, testserver.WithAsOf(t, "/api/v1/issues?project="+project, cut), issue.Key), 1, 2)
-}
-
-func listedTasks(t *testing.T, handler http.Handler, target, key string) *model.ProgressCount {
-	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
-	}
-	for _, listed := range apitest.DecodeBody[[]displaymodel.IssueSummary](t, response) {
-		if listed.Key == key {
-			return listed.Progress.Tasks
-		}
-	}
-	t.Fatalf("GET %s lists no %s", target, key)
-	return nil
+	apitest.WantCount(t, "the list at the cut", issuestest.ListedTasks(t, handler, testserver.WithAsOf(t, "/api/v1/issues?project="+project, cut), issue.Key), 1, 2)
 }
