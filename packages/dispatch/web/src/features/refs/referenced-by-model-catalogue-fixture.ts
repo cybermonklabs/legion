@@ -79,6 +79,7 @@ export interface NamedCase {
     | "read again, edit"
     | "read again, newer count"
     | "read again, after the end"
+    | "read again, a list mounted after the end"
     | "read again, during the walk"
     | "read again, two counts during the walk"
     | "read again, refresh first"
@@ -176,7 +177,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     setup: setupNamed(COUNTED_46),
   },
   {
-    group: "read again, after the end",
+    group: "read again, a list mounted after the end",
     name: "a refresh fails, the read again that a press makes ends Show more at the count, and a list mounted anew names the rows it does not draw",
     prefix: [
       "remove-first",
@@ -194,7 +195,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     setup: setupNamed("Details, 53 rows, window 60, pages held"),
   },
   {
-    group: "read again, after the end",
+    group: "read again, a list mounted after the end",
     name: "the read again of 45 rows counted 46 ends Show more, its count read answers 45, and a list mounted anew names the rows it does not draw",
     prefix: [
       "press",
@@ -209,7 +210,7 @@ export const NAMED_CASES: readonly NamedCase[] = [
     setup: setupNamed(COUNTED_46_COUNTING_45),
   },
   {
-    group: "read again, after the end",
+    group: "read again, a list mounted after the end",
     name: "the read again of 45 rows counted 46 ends Show more, its count read answers 46, and a list mounted anew names one row more than it can draw until it has drawn all it holds",
     prefix: [
       "press",
@@ -224,6 +225,23 @@ export const NAMED_CASES: readonly NamedCase[] = [
       "press",
     ],
     setup: setupNamed(COUNTED_46),
+  },
+  {
+    group: "read again, after the end",
+    name: "no count answers before the read again that a press makes finds no more rows, and a later count above the rows brings Show more back",
+    prefix: [
+      "remove-first",
+      "fail page@0",
+      "fail count",
+      "press",
+      "answer page@0",
+      "answer page@20",
+      "answer page@40",
+      "fail count",
+      "add-first",
+      "answer count",
+    ],
+    setup: setupNamed("Details, 45 rows, count failed, window 60, pages held"),
   },
   {
     group: "read again, refresh first",
