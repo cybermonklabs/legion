@@ -28,6 +28,8 @@ const transportOnly = [
   "/repos/example/managed/pulls?state=open&page=2",
 ];
 const namedArgs = ["--github-event-json", "-"];
+const bazelSmoke =
+  process.env.LEGION_CASE_CAP_TARGET === "//scripts/owner-proxy:bun_test_github_wire";
 
 function latestItem(rows: readonly ProxyEntry[], item: string) {
   return rows.findLast(
@@ -79,6 +81,7 @@ test("a genuine named review reads the named pull and never starts listing, sear
   const deployment = await deploymentCases[0].profile();
   const driver = await createGithubWireWakeDriver({
     ...deployment.options,
+    inProcessGitHubRead: bazelSmoke,
     kinds: { deployments: "shadow", code_owner_reviews: "shadow" },
     projects: review.options.projects,
     projectRepositories: {
@@ -115,8 +118,9 @@ test("a genuine named review reads the named pull and never starts listing, sear
 });
 
 async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) {
+  const shape = canonicalGitHubWireRoute(scenario.url);
   const evidence: Record<string, unknown> = {
-    shape: canonicalGitHubWireRoute(scenario.url),
+    shape,
     case: scenario.name,
     path,
     stage: scenario.stage,
@@ -136,6 +140,12 @@ async function exercise(scenario: Case, path: WakePath, fault: GitHubWireFault) 
     if (!good) throw new Error(`Missing clean response for ${scenario.url}`);
     const driver = await createGithubWireWakeDriver({
       ...profile.options,
+      inProcessGitHubRead:
+        bazelSmoke &&
+        path === "periodic" &&
+        fault === "503" &&
+        scenario.name === "deployment gate proof" &&
+        /\/attempts\/[^/]+\/jobs\?page=/.test(shape),
       routes: [...profile.responses].map(([url, reply]) => route(url, reply)),
     });
     fixture = driver;

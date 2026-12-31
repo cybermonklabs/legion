@@ -1,8 +1,8 @@
 import type { ProxyConfig } from "../../lib/config.ts";
 import { field, stringField } from "../../lib/json.ts";
 import {
-  githubPageResponses,
   type GitHubRead,
+  githubPageResponses,
   githubReadError,
   githubResponsePath,
 } from "../github/transport.ts";

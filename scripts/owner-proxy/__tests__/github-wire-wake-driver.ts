@@ -81,6 +81,7 @@ export interface GithubWireWakeOptions {
   reportTo?: string | null;
   dispatchReads?: Readonly<Record<string, unknown>>;
   modelResponses?: readonly unknown[];
+  inProcessGitHubRead?: boolean;
 }
 
 interface CliResult<T> {
@@ -389,7 +390,7 @@ export async function createGithubWireWakeDriver(
       "agent-secrets": broker,
       flock,
       dispatch: `#!/bin/sh\nexec "$GITHUB_WIRE_WAKE_BUN" "$GITHUB_WIRE_WAKE_PROCESS" dispatch "$@"\n`,
-      omp: `#!/bin/sh\nexec "$GITHUB_WIRE_WAKE_BUN" --preload "$GITHUB_WIRE_WAKE_CLOCK_PRELOAD" "$GITHUB_WIRE_WAKE_PROCESS" model "$@"\n`,
+      omp: `#!/bin/sh\nexec "$GITHUB_WIRE_WAKE_BUN" --preload "$GITHUB_WIRE_WAKE_CLOCK_PRELOAD" "$GITHUB_WIRE_WAKE_MODEL" "$@"\n`,
       envoy: `#!/bin/sh\ncase "$1" in role) exit 1 ;; send|notify|broadcast) cat >/dev/null ;; *) exit 77 ;; esac\n`,
     })) {
       writeFileSync(join(bin, name), contents, { mode: 0o700 });
@@ -445,6 +446,8 @@ export async function createGithubWireWakeDriver(
       OMP_SESSION_ID: session,
       OWNER_PROXY_OMP: join(bin, "omp"),
       GITHUB_WIRE_WAKE_ORIGIN: server.url.origin,
+      GITHUB_WIRE_WAKE_BEARER: githubBearer,
+      ...(options.inProcessGitHubRead && { GITHUB_WIRE_WAKE_FIXED_CLOCK: "1" }),
       GITHUB_WIRE_WAKE_BUN: process.execPath,
       GITHUB_WIRE_WAKE_SCRIPT_ROOT: scriptRoot,
       GITHUB_WIRE_WAKE_TRANSPORT: join(scriptRoot, "kinds/github/transport.ts"),
@@ -453,6 +456,7 @@ export async function createGithubWireWakeDriver(
       GITHUB_WIRE_WAKE_CLOCK_PRELOAD: join(import.meta.dir, "github-wire-wake-clock.fixture.ts"),
       GITHUB_WIRE_WAKE_CLOCK: clockPath,
       GITHUB_WIRE_WAKE_PROCESS: processFixture,
+      GITHUB_WIRE_WAKE_MODEL: join(import.meta.dir, "github-wire-wake-model.fixture.ts"),
       GITHUB_WIRE_WAKE_MODEL_RESPONSES: JSON.stringify(options.modelResponses ?? []),
     };
   } catch (error) {
@@ -475,7 +479,9 @@ export async function createGithubWireWakeDriver(
           process.execPath,
           "--preload",
           env.GITHUB_WIRE_WAKE_CLOCK_PRELOAD,
-          join(scriptRoot, "owner-proxy.ts"),
+          command === "wake" && options.inProcessGitHubRead
+            ? join(import.meta.dir, "github-wire-smoke-wake.fixture.ts")
+            : join(scriptRoot, "owner-proxy.ts"),
           command,
           "--config",
           configPath,
@@ -534,8 +540,14 @@ export async function createGithubWireWakeDriver(
     async judge(work) {
       const result = await cli<JudgeLaunch>("judge", ["--work-json", "-"], work);
       if (result.exitCode !== 0) return result;
-      if (!("session" in result.data) || !result.data.session || !Number.isInteger(result.data.pid)) {
-        throw new Error(`The judge CLI did not identify its worker: ${result.stdout} ${result.stderr}`);
+      if (
+        !("session" in result.data) ||
+        !result.data.session ||
+        !Number.isInteger(result.data.pid)
+      ) {
+        throw new Error(
+          `The judge CLI did not identify its worker: ${result.stdout} ${result.stderr}`
+        );
       }
       const { session } = result.data;
       const terminal = (await ledger.readDays()).findLast(
@@ -549,7 +561,9 @@ export async function createGithubWireWakeDriver(
           (row.type === "verdict" || row.type === "retry" || row.type === "cancelled")
       );
       if (!terminal) {
-        throw new Error(`Judge ${session} produced no terminal ledger row for ${work.item}: ${result.stderr}`);
+        throw new Error(
+          `Judge ${session} produced no terminal ledger row for ${work.item}: ${result.stderr}`
+        );
       }
       return { ...result, terminal };
     },

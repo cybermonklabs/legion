@@ -9,7 +9,9 @@ export interface FixtureClock {
 
 const path = process.env.GITHUB_WIRE_WAKE_CLOCK;
 if (!path) throw new Error("The GitHub wire child requires an isolated clock file");
-const readClock = (): FixtureClock => JSON.parse(readFileSync(path, "utf8"));
+const readClockFile = (): FixtureClock => JSON.parse(readFileSync(path, "utf8"));
+const fixedClock = process.env.GITHUB_WIRE_WAKE_FIXED_CLOCK === "1" ? readClockFile() : undefined;
+const readClock = () => fixedClock ?? readClockFile();
 
 const WallDate = Date;
 function wallNow(): number {
@@ -58,7 +60,7 @@ globalThis.setTimeout = Object.assign(
     };
     const handle = realSetTimeout(fire, delay);
     timers.set(handle, { at: readClock().elapsed + Math.max(1, delay), fire });
-    ticker ??= setInterval(tick, 5).unref();
+    if (!fixedClock) ticker ??= setInterval(tick, 5).unref();
     return handle;
   },
   realSetTimeout

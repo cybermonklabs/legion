@@ -62,17 +62,22 @@ function judgeRunning(session: string): boolean {
   );
 }
 
-export async function wakeCommand(args: string[], configPath?: string) {
+export async function wakeCommand(args: string[], configPath?: string, ledgerFor = openLedger) {
   const now = new Date();
   try {
-    return await withWakeDeadline({}, () => runWakeCommand(args, configPath, now));
+    return await withWakeDeadline({}, () => runWakeCommand(args, configPath, now, ledgerFor));
   } catch (error) {
     if (error instanceof WakeDeadlineExceeded) return expiredWake();
     throw error;
   }
 }
 
-async function runWakeCommand(args: string[], configPath: string | undefined, now: Date) {
+async function runWakeCommand(
+  args: string[],
+  configPath: string | undefined,
+  now: Date,
+  ledgerFor: typeof openLedger
+) {
   const { values } = parseArgs({ args, options: { "github-event-json": { type: "string" } } });
   const input = values["github-event-json"];
   if (input !== undefined && input !== "-")
@@ -90,7 +95,7 @@ async function runWakeCommand(args: string[], configPath: string | undefined, no
   }
   await requireReportDestination(config);
   checkWakeDeadline();
-  const ledger = openLedger(requireCurrentLedger(config));
+  const ledger = ledgerFor(requireCurrentLedger(config));
   let records = await ledger.readDays();
   checkWakeDeadline();
   const session =

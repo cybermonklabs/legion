@@ -1,10 +1,12 @@
 import type { ProxyConfig } from "./config.ts";
 import { proxySession } from "./dispatch-create-attempt.ts";
 import { DispatchCreateRefused } from "./dispatch-create-outcome.ts";
+import { DispatchPostOmitted } from "./dispatch-visible-write.ts";
 import { newEntry } from "./entry.ts";
 import {
   DispatchCreateCommittedUnattributed,
   DispatchCreateUnknown,
+  hasSavedFailurePost,
   sendFailure,
 } from "./failure-delivery.ts";
 import { planDelivery, reportDeliveryScope, reportFields } from "./failure-report-plan.ts";
@@ -123,7 +125,14 @@ export async function deliverFailure(
   }
   if (!delivery) return attempt;
   try {
-    const receipt = await send(delivery);
+    const receipt = await send(delivery).catch(async (error: unknown) => {
+      if (
+        error instanceof DispatchPostOmitted &&
+        !(await hasSavedFailurePost(delivery.issue, delivery.key))
+      )
+        return false;
+      throw error;
+    });
     if (receipt === false) return { ...attempt, pending: ["owner"], ownerOmitted: true };
     return {
       ...attempt,

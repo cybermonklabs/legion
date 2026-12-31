@@ -4,6 +4,7 @@ import {
   checkProcessCommand,
   DispatchDestinationRefused,
   dispatchVisibleDestination,
+  requirePost,
   withDispatchPostBudget,
 } from "./dispatch-visible-write.ts";
 import { admitEnvoyCommand } from "./envoy-command.ts";
@@ -51,7 +52,8 @@ export function captureKeyedDispatchCreate(
   return captureCommand(keyedCreateCommand(path, key, keyedOutcome), {
     ...options,
     stdin: JSON.stringify(body),
-  });
+    summarizeOmissions: false,
+  }).then(requirePost);
 }
 
 async function captureProcess(

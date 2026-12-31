@@ -2,6 +2,8 @@ import { closeSync, constants, fstatSync, openSync, readFileSync } from "node:fs
 import { isAbsolute } from "node:path";
 import type { ProxyConfig } from "./config.ts";
 
+export const REPORT_ISSUE = /^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)$/;
+
 export function loopbackOrigin(input: string | undefined): string | undefined {
   const url = input ? URL.parse(input) : null;
   if (

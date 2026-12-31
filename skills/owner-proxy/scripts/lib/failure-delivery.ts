@@ -1,5 +1,7 @@
+import { existsSync } from "node:fs";
 import { captureCommand, captureKeyedDispatchCreate, dispatchApiAnswer } from "./commands.ts";
 import { dispatchCreateAttempt, withDispatchCreateLock } from "./dispatch-create-attempt.ts";
+import { attemptsByKey } from "./dispatch-create-journal.ts";
 import {
   DispatchCreateRefused,
   decodeDispatchCreateOutcome,
@@ -7,7 +9,8 @@ import {
 } from "./dispatch-create-outcome.ts";
 import type { ReportDelivery } from "./failure-report.ts";
 import { field, stringField } from "./json.ts";
-import { assertReportDestination } from "./report-destination.ts";
+import { assertReportDestination, REPORT_ISSUE } from "./report-destination.ts";
+import { runReportPath, withRunReport } from "./run-report-file.ts";
 
 export class DispatchCreateUnknown extends Error {
   override name = "DispatchCreateUnknown";
@@ -17,8 +20,26 @@ export class DispatchCreateCommittedUnattributed extends DispatchCreateUnknown {
   override name = "DispatchCreateCommittedUnattributed";
 }
 
-function normalizeDispatchCommentBody(body: string): string {
+export function normalizeDispatchCommentBody(body: string): string {
   return body.replace(/\r\n?/g, "\n");
+}
+
+export async function hasSavedFailurePost(
+  destination: string | undefined,
+  key: string | undefined
+): Promise<boolean> {
+  const issue = destination ? REPORT_ISSUE.exec(destination)?.[1] : undefined;
+  const journal = `${runReportPath()}.dispatch-creates.jsonl`;
+  if (!issue || !key || !existsSync(journal)) return false;
+  const path = `/api/v1/issues/${issue}/comments`;
+  return withRunReport(
+    true,
+    async (file) => {
+      const attempts = await attemptsByKey(file, process.env.DISPATCH_URL ?? "", path);
+      return attempts.get(key)?.firstPostAt !== undefined;
+    },
+    journal
+  );
 }
 
 async function postFailure(
@@ -37,14 +58,9 @@ async function postFailure(
     {
       timeoutMs: 30_000,
       keyedOutcome: true,
-      summarizeOmissions: false,
       beforeSpawn: attempt.beforeSpawn,
     }
   );
-  if (result.dispatchPostOmitted) {
-    if (!(await attempt.hasPost())) return { attempt, omitted: true as const };
-    throw new Error("Dispatch omitted a retry of the unconfirmed failure report");
-  }
   if (result.dispatchRefusal) throw new Error(result.dispatchRefusal.reason);
   const outcome = decodeDispatchCreateOutcome(result);
   if (outcome.status === "refused") {
@@ -68,9 +84,9 @@ async function postFailure(
   return { attempt, outcome };
 }
 
-export async function sendFailure(delivery: ReportDelivery): Promise<string | false> {
+export async function sendFailure(delivery: ReportDelivery): Promise<string> {
   assertReportDestination({ report_to: delivery.issue });
-  const issue = /^dispatch:\/\/([A-Z][A-Z0-9]*-\d+)$/.exec(delivery.issue)?.[1];
+  const issue = REPORT_ISSUE.exec(delivery.issue)?.[1];
   if (!issue) throw new Error("A failure report requires a Dispatch issue");
   const path = `/api/v1/issues/${issue}/comments`;
   const { key } = delivery;
@@ -105,8 +121,7 @@ export async function sendFailure(delivery: ReportDelivery): Promise<string | fa
       matchedReceipt(row, saved, session, false)
     )
   );
-  const { attempt, omitted, outcome, receipt } = posted;
-  if (omitted) return false;
+  const { attempt, outcome, receipt } = posted;
   if (receipt) return receipt;
   let detail =
     attempt.committed || outcome?.status === "committed_no_receipt"

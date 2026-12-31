@@ -1,4 +1,5 @@
 import { basename } from "node:path";
+import type { CommandResult } from "./command-process.ts";
 import { assertReportDestination, isolatedReportOrigin } from "./report-destination.ts";
 import { claimReportPost } from "./report-post-budget.ts";
 import { appendRunReport } from "./run-report-file.ts";
@@ -92,6 +93,12 @@ export class DispatchDestinationRefused extends Error {
   }
 }
 export class DispatchPostOmitted extends Error {}
+
+export function requirePost(result: CommandResult): CommandResult {
+  if (result.dispatchPostOmitted)
+    throw new DispatchPostOmitted("Dispatch omitted a retry of the unconfirmed failure report");
+  return result;
+}
 
 export async function refuseDispatchDestination(
   destination: string,

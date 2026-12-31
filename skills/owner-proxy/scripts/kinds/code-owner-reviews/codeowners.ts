@@ -47,10 +47,11 @@ export async function readCodeowners(
     const response = await read(config, repository, route, "application/vnd.github.raw+json");
     if (response.status === 404) continue;
     const actual = githubResponsePath(response) ?? route;
-    if (!response.ok)
-      throw githubReadError(actual, `CODEOWNERS returned HTTP ${response.status}`);
+    if (!response.ok) throw githubReadError(actual, `CODEOWNERS returned HTTP ${response.status}`);
     try {
-      const content = new TextDecoder("utf-8", { fatal: true }).decode(await response.arrayBuffer());
+      const content = new TextDecoder("utf-8", { fatal: true }).decode(
+        await response.arrayBuffer()
+      );
       if (Buffer.byteLength(content) > 3 * 1024 * 1024)
         throw new Error("The base CODEOWNERS exceeds GitHub's size limit");
       for (const line of content.split(/\r?\n/)) {
@@ -62,7 +63,10 @@ export async function readCodeowners(
           pattern &&
           owners.every((owner) => /^(?:@[\w.-]+(?:\/[\w.-]+)?|[^@\s]+@[^@\s]+)$/.test(owner))
         ) {
-          rules.push({ pattern, owned: owners.some((owner) => identities.has(owner.toLowerCase())) });
+          rules.push({
+            pattern,
+            owned: owners.some((owner) => identities.has(owner.toLowerCase())),
+          });
         }
       }
     } catch (error) {

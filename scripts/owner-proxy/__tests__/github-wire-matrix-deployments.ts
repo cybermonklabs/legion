@@ -322,7 +322,11 @@ for (const url of [order, `${order}&page=2`, approvals, `${approvals}&page=2`, w
             ? { json: { type: "symlink" } }
             : malformedEntry(requiredReply(responses, url));
       }
-      return { ...profile, malformed, recoveredAction: url.startsWith(order) ? "approve" : "reject" };
+      return {
+        ...profile,
+        malformed,
+        recoveredAction: url.startsWith(order) ? "approve" : "reject",
+      };
     },
   });
 }
@@ -387,7 +391,12 @@ for (const [name, url, collection] of singletonProof) {
       const { responses } = profile;
       if (url === `${prior}&page=2`) {
         const previous = requiredReply(responses, prior).json as { id: number }[];
-        addPagePair(responses, prior, [{ ...previous[0], id: 338, environment: "other" }], previous);
+        addPagePair(
+          responses,
+          prior,
+          [{ ...previous[0], id: 338, environment: "other" }],
+          previous
+        );
       } else if (url === `${associatedPulls}&page=2`) {
         const previous = requiredReply(responses, `${base}/pulls/4`).json as object;
         responses.set(`${base}/pulls/5`, { json: { ...previous, number: 5, merged: false } });
@@ -400,7 +409,9 @@ for (const [name, url, collection] of singletonProof) {
         const first = { ...full, ahead_by: 2, total_commits: 2, commits: [initialCommit] };
         const second = { ...first, commits: [finalCommit] };
         addPagePair(responses, deployedComparison, first, second);
-        responses.set(`${base}/commits/${intermediate}/pulls?per_page=100`, { json: [{ number: 4 }] });
+        responses.set(`${base}/commits/${intermediate}/pulls?per_page=100`, {
+          json: [{ number: 4 }],
+        });
       }
       const malformed =
         collection === "rows" || collection === "files"

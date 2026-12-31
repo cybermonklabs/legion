@@ -7,7 +7,7 @@ _DATA = glob(
     ["**"],
     exclude = ["**/*.test.ts"],
 ) + [
-    "//packages/envoy-client:dispatch_cli",
+    "//packages/dispatch-client:dispatch_cli",
     "//packages/envoy-client:srcs",
     "//packages/test-fixtures:srcs",
     "//skills:owner_proxy_files",
@@ -49,13 +49,25 @@ bun_test(
         "2",
         "--timeout=50000",
         "--test-name-pattern",
-        "^a genuine named review |^periodic 503 deployment gate proof .*/attempts/.*jobs\\?page=",
+        "'^a genuine named review |^periodic 503 deployment gate proof .*/attempts/.*jobs\\?page='",
         "scripts/owner-proxy/" + _WIRE_MATRIX,
     ],
-    data = _DATA,
+    data = glob(
+        ["__tests__/github-deployment-packet-*.ts", "__tests__/github-wire-*.ts"],
+        exclude = ["**/*.test.ts"],
+    ) + [
+        "__tests__/fixtures/dispatch-attestation.ts",
+        "__tests__/github-wire-inventory.json",
+        "test-environment.ts",
+        "//skills:owner_proxy_files",
+        "//skills:owner_proxy_reader_skills",
+    ],
     directory = "",
     env = {"OWNER_PROXY_TEST_UNRECOGNIZED": "fixture-unknown"},
+    install = False,
     script = None,
+    shard_count = 1,
+    timeout = "short",
 )
 
 bun_script_test(

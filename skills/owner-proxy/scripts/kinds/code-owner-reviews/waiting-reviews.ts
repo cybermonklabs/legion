@@ -115,9 +115,7 @@ export async function readWaitingReviews(
           read(...args).catch((error: unknown) => {
             if (error instanceof ReviewScanDeadline) {
               const readLabel =
-                error.path === pullPath(target)
-                  ? reviewReadLabel(target, "verification")
-                  : label;
+                error.path === pullPath(target) ? reviewReadLabel(target, "verification") : label;
               recordReviewReadFailure(search, readLabel, error);
             }
             throw error;

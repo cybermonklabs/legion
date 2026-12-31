@@ -96,9 +96,6 @@ export async function dispatchCreateAttempt(path: string, key: string, proposed:
     refusal: saved.refusal,
     committed: saved.committed,
     confirmed: saved.confirmed,
-    async hasPost() {
-      return (await read()).firstPostAt !== undefined;
-    },
     async beforeSpawn() {
       await withRunReport(
         true,
