@@ -1427,9 +1427,7 @@ test("API client reads the whole list of an issue's comments, in order, over mor
 
 test("API client reads what many references name in one request", async () => {
   const target = { gone: false, kind: "issue", name: "Ship it", ref: "dispatch://CORE-1" };
-  const stub = stubFetch(() =>
-    Response.json({ items: [target], limit: 256, offset: 0, total: 1 })
-  );
+  const stub = stubFetch(() => Response.json({ items: [target], limit: 256, offset: 0, total: 1 }));
   const api = createApiClient(stub.fetch);
 
   expect(await api.getReferenceTargets(["dispatch://CORE-1", "dispatch://CORE-2"])).toEqual({

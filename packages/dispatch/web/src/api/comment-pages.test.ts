@@ -30,12 +30,16 @@ test.each([
   [201, [0, 199]],
   [399, [0, 199]],
   [400, [0, 199, 398]],
-  [1000, [0, 199, 398, 597, 796]],
-])("a list of %i comments comes back whole and in order from the pages at %j", async (count, offsets) => {
-  const { list, readPage } = commentList(count);
-  expect(idsOf(await everyComment(readPage))).toEqual(ids(1, count));
-  expect(list.asked).toEqual(offsets);
-});
+  [995, [0, 199, 398, 597, 796]],
+  [1000, [0, 199, 398, 597, 796, 995]],
+])(
+  "a list of %i comments comes back whole and in order from the pages at %j",
+  async (count, offsets) => {
+    const { list, readPage } = commentList(count);
+    expect(idsOf(await everyComment(readPage))).toEqual(ids(1, count));
+    expect(list.asked).toEqual(offsets);
+  }
+);
 
 test("a comment deleted between two pages is read around: no comment is lost or doubled", async () => {
   const { list, readPage } = commentList(450);

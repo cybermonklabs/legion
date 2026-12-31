@@ -100,6 +100,7 @@ import type {
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
+  ReferenceTargets,
   StatusChangeEntry,
   TargetCandidate,
   UserIssueState,
@@ -2253,7 +2254,7 @@ export class DispatchApiClient {
     return this.read("/api/v1/issues/{key}/collaborators", { key });
   }
 
-  async getReferenceTargets(refs: readonly string[]) {
+  async getReferenceTargets(refs: readonly string[]): Promise<ReferenceTargets> {
     const { items } = await this.read("/api/v2/reference-targets", {}, { ref: [...refs] });
     return { targets: items };
   }

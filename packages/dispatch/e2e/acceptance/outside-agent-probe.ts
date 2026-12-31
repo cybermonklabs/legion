@@ -458,9 +458,7 @@ function commentAuthor(
   const read = (value: unknown, name: string): unknown =>
     typeof value === "object" && value !== null ? Reflect.get(value, name) : undefined;
   const text = (value: unknown): string | null => (typeof value === "string" ? value : null);
-  const found = comments.find((each) =>
-    String(read(each, "body") ?? "").includes(wanted)
-  );
+  const found = comments.find((each) => String(read(each, "body") ?? "").includes(wanted));
   const author = read(found, "author");
   return {
     found: found !== undefined,
