@@ -735,7 +735,6 @@ The three share one module, which pins their dependency versions, and one image;
 
 - A closing transaction calls GitHub for nothing and writes no delivery evidence: the close fetches and stores what it lacks before the transaction.
   It locks the advisory deploy keys of the programs its checks read, then the deployment's dependency lock and the issue tree that it changes, and then the owners of the issue, its parent and the issues that wait for it.
-  None of these locks holds off a head write for an issue whose owner the close does not lock, so it reads each containing merge once more after its other reads for the checks.
   The verified POST stores a change of the issue it closes only where a check needs it, and leaves each other change to the ordinary writer.
   That write adds events to the issue, so the first one goes through only at the caller's `expected_revision`, each later one at the revision that the one before it reached, and the close then asks for the last of these.
   A close that is refused after it keeps what it stored.
