@@ -299,7 +299,6 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
   const givenUpListeners: (() => void)[] = []
   const holdMs = shorterInterval(options.env, MOD_POLL_HOLD_VARIABLE, MOD_POLL_HOLD_MS, warn)
   const seat = createModSeat(() => {
-    isLeaving = true
     for (const listener of givenUpListeners) listener()
   })
   const refusedMods = new Set<string>()
