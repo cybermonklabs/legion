@@ -432,3 +432,8 @@ fn handed_out_by_file(act: Act) {
 fn an_object_written_right_after_the_store_renamed_it_is_not_given_out_by_its_file() {
     handed_out_by_file(Act::Other);
 }
+
+#[test]
+fn an_object_written_with_its_times_put_back_right_after_the_store_renamed_it_is_not_given_out_by_its_file() {
+    handed_out_by_file(Act::OtherTimesBack);
+}
