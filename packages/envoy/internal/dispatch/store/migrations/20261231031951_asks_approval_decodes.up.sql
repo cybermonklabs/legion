@@ -130,7 +130,7 @@ revoke execute on function public.asks_refuse_undecodable_approval() from public
 
 create trigger asks_refuse_undecodable_approval_insert after insert on public.asks
   for each row when (new.kind = 'approval') execute function public.asks_refuse_undecodable_approval();
-create trigger asks_refuse_undecodable_approval_update after update on public.asks
+create trigger asks_refuse_undecodable_approval_update after update of kind, approval on public.asks
   for each row when (new.kind = 'approval' and (old.kind, old.approval::text) is distinct from (new.kind, new.approval::text))
   execute function public.asks_refuse_undecodable_approval();
 alter table public.asks enable always trigger asks_refuse_undecodable_approval_insert;
