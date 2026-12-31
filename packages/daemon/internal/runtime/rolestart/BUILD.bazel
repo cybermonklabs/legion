@@ -33,6 +33,7 @@ go_test(
         "//packages/daemon/internal/config",
         "//packages/daemon/internal/execfile",
         "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/testcapture",
         "//packages/daemon/internal/testwait",
     ],
 )
