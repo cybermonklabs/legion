@@ -153,8 +153,10 @@ type Deps struct {
 	// Notices is the process's one shared LISTEN connection (the pglisten.Hub cmd/dispatch
 	// builds), the one a message create's and a Retry's wait for the relay's outcome hears on: the
 	// relay's settle notice (dispatch_delivery_settled) for the attempt it waits on, and the hub's
-	// redial, after which a notice sent while it had no connection is read again. Its handlers are
-	// registered before the hub runs. Nil is a server that hears none.
+	// redial, after which a notice sent while it had no connection is read again. The sockets'
+	// access answers and the delivery hub hear their channels on it too, and events.LogWaker wakes
+	// the delivery hub and the event stream relay through it. Its handlers are registered before the
+	// hub runs. Nil is a server that hears none.
 	Notices *pglisten.Hub
 	// CredentialCheck is how often a document socket and a live socket resolve their caller again
 	// (whileCallerResolves). Each closes at the first check that refuses the caller.
@@ -241,7 +243,7 @@ type Deps struct {
 	BodyDrainClock clock.Clock
 	// PollClock is what the server's polls and the retries of its background reads wait on: the
 	// event feed head's waits and the bound they run to (eventFeedHead), and the delivery hub's
-	// waits before it reads its change cursor or takes its feed again (intake, seedEvents). The
+	// waits before it reads where the change log or the event log stands again (untilRead). The
 	// event stream relay's waits run on the relay's own clock
 	// (events.EventStreamRelay). Nil is clock.Real(), as a deployment leaves it; only a test sets
 	// another, a clocktest fake it moves to each wait armed on it. It is not Clock, so a test that

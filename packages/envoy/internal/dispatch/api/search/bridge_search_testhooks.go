@@ -2,6 +2,13 @@
 
 package search
 
+import (
+	"context"
+
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
 // What the tests of search alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
@@ -31,7 +38,9 @@ var RunSearchIndexCompactionOnForTest = runSearchIndexCompactionOn
 
 var SearchIndexCompactionRunForTest = (*searchIndexCompaction).run
 
-var DrainSearchItemsQueueForTest = drainSearchItemsQueue
+func DrainSearchItemsQueueForTest(ctx context.Context, database *store.Store) searchItemsDrain {
+	return newSearchItemsPasses(database, clock.Real()).drain(ctx)
+}
 
 const MeaningVectorIndexBuildDeferredLineForTest = meaningVectorIndexBuildDeferredLine
 
@@ -62,8 +71,6 @@ const SearchIndexesBuiltLineForTest = searchIndexesBuiltLine
 const SearchAuthorMaxForTest = searchAuthorMax
 
 type SearchFiltersV2ForTest = searchFiltersV2
-
-const SearchItemsDrainFailedForTest = searchItemsDrainFailed
 
 const SearchItemsDrainedForTest = searchItemsDrained
 
