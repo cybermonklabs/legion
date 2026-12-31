@@ -688,8 +688,49 @@ func unresolvedDynamicSQL(name, sql string, report sqlProjectionReport) []string
 	return report.unresolved
 }
 
+var (
+	originalProjectionRunsText = regexp.MustCompile(`(?i)\bexecute\b|dblink|ts_stat|ts_rewrite|query_to_xml`)
+	originalProjectionLanguage = regexp.MustCompile(`(?i)\blanguage\b`)
+	originalProjectionReadableLanguage = regexp.MustCompile(`\b[lL][aA][nN][gG][uU][aA][gG][eE]\s+(?:[pP][lL][pP][gG])?[sS][qQ][lL](?:[\s;]|$)`)
+	originalProjectionHidesText = regexp.MustCompile(`\\|[uU]&|'(?:[ \t\f\v]|--[^\n\r]*)*[\n\r](?:[ \t\f\v\n\r]|--[^\n\r]*[\n\r])*'`)
+)
+
+func originalProjectionScreen(sql string) bool {
+	lower := strings.ToLower(sql)
+	for table := range censustest.ProjectedColumns() {
+		if strings.Contains(lower, table) {
+			return true
+		}
+	}
+	languages := len(originalProjectionLanguage.FindAllStringIndex(sql, -1))
+	return originalProjectionRunsText.MatchString(sql) || originalProjectionHidesText.MatchString(sql) ||
+		languages != len(originalProjectionReadableLanguage.FindAllStringIndex(sql, -1))
+}
+
 func requireNoMigrationWritesAProjection(t *testing.T) {
 	t.Helper()
+	for _, text := range []struct {
+		sql string
+		want bool
+	}{
+		{`delete from "public"."COMMENTS"`, true},
+		{`delete from U&"!0063omments" uescape '!'`, true},
+		{`do e'begin \x65xecute current_setting(\'app.stmt\'); end'`, true},
+		{"do 'begin delete from com' -- continuation\n 'ments; end';", true},
+		{`do $$ begin execute current_setting('app.stmt'); end $$`, true},
+		{`select tſ_stat(command) from pending_commands`, true},
+		{`select dblinK_exec('db', command) from pending_commands`, true},
+		{`select ts_rewrite('term', command) from pending_commands`, true},
+		{`select query_to_xml(command, true, true, '') from pending_commands`, true},
+		{`create function x() returns void language "sql-x" as 'opaque';`, true},
+		{`create function x() returns void LANGUAGE plpgsql as $$ begin return; end $$;`, false},
+		{`select executed, dblİnk from issues;`, false},
+	} {
+		before, after := originalProjectionScreen(text.sql), couldWriteAProjection(text.sql)
+		if before != text.want || after != text.want {
+			t.Fatalf("screen control %q: original=%t candidate=%t want=%t", text.sql, before, after, text.want)
+		}
+	}
 	migrations := store.Migrations()
 	entries, err := fs.ReadDir(migrations, "migrations")
 	if err != nil {
@@ -728,7 +769,11 @@ func requireNoMigrationWritesAProjection(t *testing.T) {
 		} else if strings.HasSuffix(entry.Name(), ".down.sql") {
 			downCount++
 		}
-		if couldWriteAProjection(string(body)) {
+		before, after := originalProjectionScreen(string(body)), couldWriteAProjection(string(body))
+		if before != after {
+			t.Errorf("migration %s screen: original=%t candidate=%t", entry.Name(), before, after)
+		}
+		if after {
 			suspects = append(suspects, migration{entry.Name(), string(body)})
 			texts = append(texts, string(body))
 		}
