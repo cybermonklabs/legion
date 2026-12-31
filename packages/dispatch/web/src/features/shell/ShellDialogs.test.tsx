@@ -735,7 +735,7 @@ test("Search: opened before its code has come, it acts on the page and the selec
     const { address, user } = openPage("Search", "/projects/CORE/issues");
     await user.keyboard("/");
     setSelectedIssues([]);
-    await user.click(screen.getByRole("button", { hidden: true, name: "Correct the address" }));
+    await user.click(screen.getByText("Correct the address"));
     expect(address()).toBe("/projects/OPS/issues");
     const line = () => screen.getByTestId("search-scope");
     expect(line()).toHaveTextContent("Acting on CORE-1 and CORE-2");
