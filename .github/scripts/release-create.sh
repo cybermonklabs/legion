@@ -27,7 +27,7 @@ sha=${GITHUB_SHA:?source commit}
   refuse 'The release tag or the source commit is malformed.'
 number='(0|[1-9][0-9]*)'
 semver="$number\\.$number\\.$number"
-automatic_tag="^(legion|legion-envoy|pi-envoy|pi-legion|pi-dispatch|claude-envoy|envoy-infra)-v$semver$"
+automatic_tag="^(legion|legion-cli|legion-envoy|pi-envoy|pi-legion|pi-dispatch|claude-envoy|envoy-infra)-v$semver$"
 provider_tag="^envoy-infra-aws-v$semver-infra8591\\.[1-9][0-9]*$"
 provider=false
 if [[ $tag =~ $provider_tag ]]; then
