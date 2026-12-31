@@ -120,6 +120,7 @@ func keepProjects(ctx context.Context, refresh *projectsRefresh, wake <-chan str
 			next := time.Now().Add(eventStoreProjectsInterval)
 			_ = refresh.pass(ctx)
 			startMigrations()
+			migrations.Wait()
 			return next
 		},
 	})
