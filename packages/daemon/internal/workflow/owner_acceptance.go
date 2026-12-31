@@ -175,6 +175,10 @@ const (
 )
 
 func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record.Issue) (ownerRestart, error) {
+	// Scratch control for INFRA-9487: restartFailedOwner turned off, to show which cases still need it.
+	if true {
+		return ownerElsewhere, nil
+	}
 	if !record.InWorkflow(issue) {
 		return ownerLeft, nil
 	}
