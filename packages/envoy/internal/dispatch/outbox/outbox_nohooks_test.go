@@ -59,6 +59,11 @@ func setAfterHoldLocked(t testing.TB, _ *Deps, _ func()) {
 	t.Fatal(needsHooks)
 }
 
+func setBeforeKeptNoticeAck(t testing.TB, _ *Deps, _ func(uint64) error) {
+	t.Helper()
+	t.Fatal(needsHooks)
+}
+
 func setAfterIntentSend(t testing.TB, _ *Deps, _ func(model.DeliveryIntent)) {
 	t.Helper()
 	t.Fatal(needsHooks)

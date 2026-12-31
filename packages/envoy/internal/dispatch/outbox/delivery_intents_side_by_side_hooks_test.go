@@ -119,7 +119,9 @@ func TestASessionsIntentsRelaySideBySideAndReachItInOrder(t *testing.T) {
 // runs, which rests on a timer clock nothing moves but the test: three comments mentioning s-stop,
 // or three issue messages to r-stop, a role s-stop holds. Each post's intent is a destination of
 // its event on the issue's chain to s-stop, so the batch relays the second and the third beside
-// the first. The first post's send is taken and its intent backed off; the listener takes no send
+// the first. The first post's send is taken, each time with the outage, and its intent backed off;
+// its backoff runs on the database's clock, which the test does not stop, so a batch slow to end
+// can let the next batch try it again under the same key. The listener takes no send
 // under the second or the third post's key, both intents are pending with no try counted, and
 // neither attempt names a session or a resolve error. Once the stand-in takes sends and the
 // intents are due, s-stop's subject holds the three in order, each once.
@@ -178,8 +180,9 @@ func TestASendThatWillBeRetriedStopsTheSendsBehindIt(t *testing.T) {
 
 			awaitFailedTry(t, rig.database, intents[0].ID, 1)
 			atRest("the holder resting with the first post backed off")
-			if sends := listener.sendsUnder(intents[0].DedupeID); len(sends) != 1 || sends[0].answered != sendOutage {
-				t.Fatalf("the listener took %v under the first post's key, want its one send, answered with the outage", sends)
+			if sends := listener.sendsUnder(intents[0].DedupeID); len(sends) == 0 ||
+				slices.ContainsFunc(sends, func(s standInSend) bool { return s.answered != sendOutage }) {
+				t.Fatalf("the listener took %v under the first post's key, want one or more sends, each answered with the outage", sends)
 			}
 			for index, intent := range intents[1:] {
 				if sends := listener.sendsUnder(intent.DedupeID); len(sends) > 0 {

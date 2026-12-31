@@ -1627,6 +1627,20 @@ The release that grants Dispatch its reply prefix adds the subscribe
 alone; it changes the rendered user of every hub with a `dispatchMachineId` user and replaces such
 a hub's VM once, with the outage below, and a hub without one keeps its VM. A clustered hub reloads
 its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+
+The release that adds the listeners' kept notices to Dispatch adds the publish
+`envoy.kept.notices.>` to `ListenerPermissions`, and so to `ListenerHostPermissions`,
+`WebhookListenerHostPermissions`, `HostPermissions` and `DispatchPermissions`, and the info,
+create, pull and acknowledgements of the durable `dispatch-kept-notices` on `ENVOY_KEPT_NOTICES`
+to `DispatchPermissions` alone, while `EdgePermissions`, `SessionPermissions` and
+`DaemonPermissions` gain nothing; it changes the rendered users of every hub with a `listener`, a
+`machineId`, a `listenerMachineId` or a `dispatchMachineId` user: upgrading such a hub to it
+replaces its VM once, with the outage below, and a hub with none of them keeps its VM. A clustered
+hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)). The
+stream's info, create and update and the durable's info and creates join `natsgrant.Topology()`,
+so a topology `permissions` user that holds a copy of the earlier grant is refused them until its
+copy is taken again.
+
 The release that adds the session-access service
 adds the leader read of `envoy_privacy_answer` to every set built on the listener grant, the
 request and its replies to `ListenerPermissions`, `ListenerHostPermissions`,
@@ -1637,16 +1651,19 @@ the rendered users of every hub with a `listener`, a `machineId`, a `listenerMac
 `dispatchMachineId` user: upgrading such a hub to it replaces its VM once, with the outage below,
 and a hub with none of them keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)).
+
 The release that adds the `session-move` kind gives two rights on `envoy_transfers`: its two leader reads, and the addresses of the server's answers to them (`bus.TransferReplyPrefix`).
 `ListenerPermissions`, `ListenerHostPermissions`, `WebhookListenerHostPermissions` and `DispatchPermissions` get both, `EdgePermissions` gets the reads alone, and `HostPermissions`, `SessionPermissions` and `DaemonPermissions` get neither.
 It changes the rendered users of every hub with a `listener`, a `listenerMachineId` or a `dispatchMachineId` user and replaces such a hub's VM once, with the outage below, and a hub with none of them keeps its VM.
 A clustered hub reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+
 The waiting-items grants affect only dedicated cluster listener users: the hub's `listener` and
 `listenerMachineId` users, including one with `githubWebhook: true`.
 Changing their rendered permissions changes a VM hub's cloud-config and replaces that VM.
 A host's `machineId`, an edge user and a `dispatchMachineId` user gain no grant on the waiting items ([Envoy's invariants](../../ARCHITECTURE.md#invariants) say who can reach an item all the same).
 A `dispatchMachineId` user alone gains the key write and the replies of `session_use_floor`, which changes its rendered permissions and so replaces that VM too.
 On a clustered hub the permission additions reload ([A reload, not a replacement](#a-reload-not-a-replacement)), while adding or changing the metadata collector rolls the pods.
+
 The release that lets Dispatch publish the private form of a project's Legion records adds the
 publish `private.*.notifications.dispatch.record.>` to `DispatchPermissions` alone; it changes the
 rendered user of every hub with a `dispatchMachineId` user and replaces such a hub's VM once, with
@@ -1676,6 +1693,7 @@ queue group `envoy-dispatch-endpoints` alone, to subscribe, and the publish of t
 `dispatchMachineId` user and replaces such a hub's VM once, with the outage below, and a hub
 without one keeps its VM. A clustered hub reloads its users instead
 ([A reload, not a replacement](#a-reload-not-a-replacement)).
+
 The cloud-config is the instance
 template's `user-data`, and a template cannot change. The group then replaces its VM at once
 (`PROACTIVE`, minimal action `REPLACE`), deleting it before it creates the next (`RECREATE`, no

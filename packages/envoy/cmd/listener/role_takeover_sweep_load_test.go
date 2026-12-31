@@ -29,13 +29,17 @@ type takeoverWire struct {
 }
 
 type takeoverReads struct {
-	previous, records, walks, walkBounds  int
-	consumers, consumerLists, claims, all int
-	mailLists, leaders                    int
-	mailReads                             map[string]int
-	heads                                 map[string]int
-	nexts                                 []nextRead
-	sequences                             []uint64
+	previous, records, walks, walkBounds, readBacks int
+	consumers, consumerLists, claims, all           int
+	// laneReads counts reads of one kept lane: each read by NextKeptMessage that searches the
+	// stream, by the filtered stream info it sends (keptLaneSearched), and each read by the lane's
+	// own subject, which no read in this build sends.
+	laneReads          int
+	mailLists, leaders int
+	mailReads          map[string]int
+	heads              map[string]int
+	nexts              []nextRead
+	sequences          []uint64
 }
 
 type nextRead struct {
@@ -123,6 +127,9 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 			continue
 		}
 		if info {
+			if _, searched := keptLaneSearched(msg.Data); searched {
+				reads.laneReads++
+			}
 			continue
 		}
 		if named == "" {
@@ -133,10 +140,14 @@ func (w *takeoverWire) countAfter(publishMark func() error) takeoverReads {
 			reads.previous++
 		case strings.HasPrefix(read.Last, bus.TakeoverSubjectPrefix):
 			reads.records++
-		case read.Last == bus.KeptTopicPrefix+">":
-			reads.walkBounds++
 		case read.Next == bus.KeptTopicPrefix+">":
 			reads.walks++
+		case read.Last == bus.KeptTopicPrefix+">":
+			reads.walkBounds++
+		case read.Seq > 0 && read.Next == "" && read.Last == "":
+			reads.readBacks++
+		case strings.HasPrefix(read.Next, bus.KeptRoleSubjectPrefix) || strings.HasPrefix(read.Next, bus.KeptRoleForPrefix):
+			reads.laneReads++
 		default:
 			for _, prefix := range []string{bus.KeptRoleSubjectPrefix, bus.KeptRoleCursorSubject("")} {
 				if role, found := strings.CutPrefix(read.Last, prefix); found {

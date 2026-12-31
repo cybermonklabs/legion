@@ -60,6 +60,7 @@ func listenerGrant(machineID string) Permissions {
 	publish = append(publish, Refusals(machineID)...)
 	publish = append(publish, LastSeen()...)
 	publish = append(publish, jsAPI+"STREAM.PURGE."+kvStream+bus.InterestBucket, jsAPI+"STREAM.PURGE."+kvStream+bus.KnownSessionBucket)
+	publish = append(publish, keptNoticesPublish())
 	return Permissions{
 		Publish: publish,
 		Subscribe: []string{
@@ -127,6 +128,9 @@ func Presence() []string {
 // A listener connecting as a host or Dispatch user has none, and has no session of its own registered
 // at all: every registration it cannot give a consumer is refused by name and writes nothing.
 // It keeps the listener grant's deny of Dispatch's lane, GitHub's lane and the CI lane.
+// The listener grant ends with the publish of the kept notices to Dispatch (keptNoticesPublish) and
+// holds no other call of their stream, ENVOY_KEPT_NOTICES: no stream info, no stored-message get and
+// no consumer call. Host, whose user a host's sessions share, holds the publish too.
 // The listener that receives GitHub's webhook takes WebhookListener instead.
 //
 // It subscribes the listener's own reply prefix of each store account (ListenerAccountReplyPrefix),
@@ -307,6 +311,10 @@ func EdgeRelayReplyPrefix(machineID string) string {
 // session consumers' calls: an edge listener owns no stream, so its start moves no role lane off
 // one and lists no consumer.
 //
+// It holds no publish of the kept notices to Dispatch (keptNoticesPublish), which Listener holds
+// through the listener grant: an edge listener keeps no role message and drains no kept lane, so it
+// ends no kept copy unread and gives up no stretch of one.
+//
 // Its publish deny is Listener's: Dispatch's lane, GitHub's lane and the CI lane (dispatchLane,
 // githubLane, ciLane). An edge listener publishes none of them, and only Dispatch's user and the
 // webhook listener's take a lane off. Its publish list names none of them, so the deny refuses
@@ -412,7 +420,7 @@ func Edge(machineID string, projects []string) (Permissions, error) {
 	removed = append(removed, Refusals(machineID)...)
 	removed = append(removed, LastSeen()...)
 	removed = append(removed, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
-	removed = append(removed, migrationNames)
+	removed = append(removed, migrationNames, keptNoticesPublish())
 	removed = append(removed, WaitingItems()...)
 	removed = append(removed, bus.EdgeWaitingReplyPrefix+"*.>")
 	publish := []string{contracts.AgentTopicPrefix + ">"}
@@ -614,9 +622,10 @@ func DispatchOutboxInbox(machineID string) string {
 // payload onto a session's frames, since
 // NATS checks no push consumer's deliver subject. Publish, in this order: the stream calls and
 // acknowledgements of each durable it takes over (DispatchDurables), the CI intake's calls, the
-// merge bot's runner durable's calls, the KV calls for its webhook-redelivery bucket, every
-// session's agent stream control subject, the document-room subjects, the opening and the lines to
-// each session of the ACP relay (package acprelay), the read of the stream's
+// kept notices' durable's calls (keptNoticesDurable), the merge bot's runner durable's calls, the
+// KV calls for its webhook-redelivery bucket, every session's agent stream control subject, the
+// document-room subjects, the opening and the lines to each session of the ACP relay (package
+// acprelay), the read of the stream's
 // consumer names (migrationNames), with which the start of the listener beside envoy-dispatch, an
 // owning one, lists the consumers of a stream that still carries the role lanes (envoy-dispatch's
 // own start owns no stream; this user reads no consumer but Dispatch's durables and its listener's,
@@ -650,6 +659,12 @@ func DispatchOutboxInbox(machineID string) string {
 // The create of several filter subjects uses no filter token in its subject. The intake never
 // deletes a CI durable: under interest retention, deleting it removes its unread messages.
 // Stream info and stored-message reads are in listenerGrant.
+//
+// Dispatch reads the listeners' kept notices through its durable topology.KeptNoticesDurable on
+// ENVOY_KEPT_NOTICES alone: the durable's info, its create on the subject that names no filter
+// token, which carries the topology row's configuration, its pull and its acknowledgements, and no
+// stream info, stored-message get, delete or create with a filter token. The notices' publish
+// (keptNoticesPublish) comes with the listener grant, for the listener beside envoy-dispatch.
 //
 // Its publish deny is the listener grant's with Dispatch's lane (dispatchLane), the CI lane
 // (ciLane), GitHub's lane (githubLane) and both stream barriers taken off, then the listener's
@@ -733,6 +748,7 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 		jsAPI+"CONSUMER.MSG.NEXT."+notificationConsumer,
 		jsAck+notificationConsumer+".>",
 	)
+	publish = append(publish, keptNoticesDurable()...)
 	durable := bus.DispatchMergeBotRunnerDurable
 	publish = append(publish,
 		jsAPI+"CONSUMER.INFO."+bus.Stream+"."+durable,

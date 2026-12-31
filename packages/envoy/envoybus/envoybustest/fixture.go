@@ -73,6 +73,12 @@ func Close(t testing.TB, client *Client) {
 	bustest.Close(t, client)
 }
 
+// ProvisionKeptNotices is internal/bus/bustest.ProvisionKeptNotices: the kept-notices stream and
+// Dispatch's durable, made from their declared row as the topology Job makes them.
+func ProvisionKeptNotices(js natsgo.JetStreamContext, replicas int) error {
+	return bustest.ProvisionKeptNotices(js, replicas)
+}
+
 // ConnectFixture wraps internal/bus/bustest.Connect, which marks the connection so the bus can
 // create a missing operator-managed bucket when it opens it.
 func ConnectFixture(t testing.TB, uri string) *natsgo.Conn {

@@ -135,13 +135,15 @@ type Deps struct {
 	// that end. cmd/dispatch passes the API server's own (api.Background.Undelivered). It is set
 	// wherever KeptLanes or RoleSender is.
 	Undelivered rolesend.UndeliveredWriter
-	// PostIssueMessage posts message, written by actor, a system actor, on the issue
-	// message.IssueKey names, under the id message.ID, and answers the id of the message it
-	// stored: the message about the events that the build before Undelivered noted as
-	// undelivered to a role (postUndeliveredNotes). A post made again under one id writes no
-	// second message. cmd/dispatch passes the API server's own writer of an issue message
-	// (api.Background.PostSystemMessage). A nil one posts nothing, and the notes wait.
-	PostIssueMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+	// PostSystemMessage posts message, written by actor, a system actor, under the id message.ID,
+	// on the issue message.IssueKey names or as a direct message to the session message.Target
+	// names, and answers the id of the message it stored: the message about the events that the
+	// build before Undelivered noted as undelivered to a role (postUndeliveredNotes), and the
+	// direct message that tells a role's holder which stretches of the role's kept lane Envoy gave
+	// up (postGivenUpNotes). A post made again under one id writes no second message. cmd/dispatch
+	// passes the API server's own writer of a system message (api.Background.PostSystemMessage). A
+	// nil one posts nothing, and the notes wait.
+	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
 	// Intents is the relay of the delivery intents the API's writers commit (model.RelayFunc), the
 	// API server's own (api.Background.RelayIntent): the one function that sends a mention, a
 	// direct message or a broadcast's copy and settles its attempt.
@@ -165,6 +167,9 @@ type Deps struct {
 	// alerts on publish failures.
 	PublishFailures  *metrics.Counter
 	RoleForwardsHeld *metrics.Counter
+	// GivenUpNotesExpired counts a note of a given-up stretch that no
+	// live holder of its role took within GivenUpNoteLife (pruneGivenUpNotes).
+	GivenUpNotesExpired *metrics.Counter
 	// LaneWindow is how many of one chain's plain publishes go in one fast batch; 0 is
 	// DefaultLaneWindow, and 1 sends each one at a time.
 	LaneWindow int

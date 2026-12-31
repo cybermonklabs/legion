@@ -1,0 +1,152 @@
+kind: Fixed
+body: |-
+  The listener's kept-role sweep no longer walks the kept copies of the notification stream from
+  the oldest copy a lane holds on every pass, makes no wildcard walk from the stream's start on a
+  first pass, and reads a kept lane from one kept message to the next
+  (`bus.Client.NextKeptMessage`), so no read crosses more of the stream than the way to the next
+  kept message. A
+  filtered stored-message read (`next_by_subj`) loads
+  every block from its start to the next match under the stream's read lock, and every publish to
+  the stream waits behind it: on 2026-12-24 one such read held `ENVOY_NOTIFICATIONS` for 23 s and
+  read about 6 GB, and the webhook listener's GitHub publishes failed meanwhile.
+  - A sweep pass reads one filter, `notifications.envoy.kept.>`, and only from the sequence after
+    the one the last completed pass read through to the last kept message. It keeps each copy that
+    no lane's cursor has passed by its exact sequence, so a copy that waits, or that no drain ends,
+    no longer makes a pass start its reads at that copy.
+  - A completed pass writes its state on `notifications.envoy.kept.sweep` (`bus.KeptSweepStart`,
+    form `version` 5: the stream's identity, the base its coverage starts at, the sequence the pass
+    read through with that message's store time, each lane's held copies by sequence, store time
+    and keep window, and its open stretch, and the stream's leader whose reads the pass rests on,
+    `leader` and `leader_since`) when the held state differs from
+    the last one the listener wrote, or 5 minutes after that write by the wall clock, so a
+    listener that starts walks at most about 5 minutes of the kept prefix again. The stream takes
+    no rollup header, so each record stays for the stream's retention and counts toward the read
+    floor's bytes: at most 12 writes an hour per listener, at
+    most `max_payload` each (1 MiB, so at most about 12 MB an hour). A
+    listener's first pass reads it and starts from it when the stream has the same identity and
+    still holds that message at that sequence with that store time, under the leader the record
+    names; a record of another stream, another store time, another leader, past the stream's end or
+    of another form is refused, and the pass seeds. A leader passes over a message that is damaged
+    on its own disk, so a pass that finds another leader than the one its state rests on
+    (`bus.Client.NewestKeptPosition`) drops that state and seeds again, and before it advances or
+    records, a pass reads back the message it read through and starts the next pass where this one
+    did when the stream no longer holds it. A
+    state larger than the server's `max_payload` keeps the copies of its largest lanes as one
+    stretch each; one still larger leaves its unseen lanes out and sets `relist`, and a listener
+    that adopts it lists the lanes again, as a pass with no record does, and holds each one the
+    record does not hold as unseen. Only a state whose named copies and stretches alone pass
+    `max_payload` (about 7,000 lanes with held copies at 1 MiB) is not written;
+    `envoy_role_kept_sweep_record_failures_total` counts the writes that fail.
+  - A first pass that finds no record (the first deploy, a new stream, or a stream whose sequences
+    went back) does not read the kept prefix from the stream's start. It lists the kept lanes from
+    the stream's per-subject index (a filtered `STREAM.INFO`, which loads no message block) and
+    holds each lane as an unseen stretch.
+  - The sweep reads no open stretch below its read floor (`bus.Client.ReadFloor`): the later of the
+    first sequence the stream stored within 4 h of its newest message (one hour past
+    `bus.KeptRoleWindowMax`), found by a start-time read that loads one block, and the sequence that
+    leaves the stream's newest 300 MB after it by its mean message size, from the stream's info. In
+    production on 2026-12-24 the stream stored 0.57 to 1.31 GB in any 4 h of the last 24 h, so the
+    byte bound sets the floor, about 55 to 75 minutes back. A pass reads the floor at its start and
+    reads no stretch when that read fails. The floor bounds the sweep's own reads and nothing else:
+    nothing is given up at it. A drain reads its lane from its cursor however old, each read from
+    one kept message to the next, so one read can cross everything stored since the last kept
+    message before the copy it answers; the sweep's record, written at least every 5 minutes while a
+    listener completes passes, bounds that to the time since a pass last completed. A copy a pass
+    named is still read at its sequence, with its store time, whatever its age
+    (`bus.Client.KeptMessageAt`).
+  - A lane's stored cursor moves only in one step (`roleKeepLaneCursor.advance`) that first stores
+    one notice on `envoy.kept.notices.given-up.<role>` of the kept-notices stream
+    `ENVOY_KEPT_NOTICES` (`bus.KeptLaneGivenUp`: the stream, the role, the lane's keep time, the
+    cursor it gave up from, the sequences from one past the cursor's `kept` to the end of the move,
+    its `reason`, and the cursor's
+    claim when its copy lies in the stretch; the stretch may hold copies or none) of every sequence
+    no evidence covers, and only then moves the cursor by compare-and-set, naming the notice in the
+    cursor's `given_up`. Three kinds of evidence
+    count: the walk read the copy there and ended or forwarded it; a read of the lane from at or
+    below the sequence answered a later copy or none, and the stream's first sequence, read after
+    that read, was at or below where it started; or, under the leader the sweep's state rests on,
+    the sweep's coverage, from its base
+    (the stream's first sequence read after the listing or walk that began the coverage, raised
+    whenever a later listing or walk found the first sequence past where it started) through the
+    sequence it read through, where the sweep holds no named copy or open stretch of the lane at or
+    below the sequence. Nothing else counts: not a stretch below the stream's first sequence, not
+    a lane the listing did not name, not a named copy the stream no longer answers. A drain gives
+    up from one past its cursor to below the stream's first sequence (`below_base`), a named copy
+    the stream no longer holds at its sequence (`missing`), and a stretch below a copy it handles that no
+    evidence covers before it handles that copy. A notice that is not stored leaves the cursor
+    where it was. Each give-up is counted on `envoy_role_kept_sweep_floor_gave_up_total` and logged
+    (`listener kept role drain gave up a kept stretch unread`, with its `reason`). No copy there
+    gets its own dead letter or expiry notice. The sweep gives nothing up. The range comes from the
+    cursor stored in the same stream, so a new stream, sequences that went back,
+    another listener and a restart all give up exactly what the stored cursor has not passed. A
+    cursor's `kept` now means ended, forwarded or given up through. The notice's message id names
+    the stream, lane, cursor and stretch, so two drains racing from the same cursor, or a drain
+    that stops between the notice and the cursor write, can store an overlapping one. A stretch the
+    coverage shows holds no copy gets no notice and no count; the drain moves the cursor alone and
+    logs `listener kept role drain passed a stretch it could not read that the sweep proves holds no
+    copy of the lane, with no notice`. A named copy leaves the sweep's state only when the cursor
+    passes it, so a pass hands a lane whose held copy or stretch lies past its cursor to a drain,
+    even when the lane holds no copy. A pass whose read of a stretch answered a copy past where the
+    read started reads the stream's first sequence after its stretch reads, and keeps that lane's
+    stretch as it was before them when the first sequence lies past that start. A drain whose
+    lane's next copy waits leaves the cursor where it is: another leader may hold a copy before it
+    that this one passed over, and the drain's search spares the next drain under the same leader
+    that read. Dispatch's outbox takes the notices through its durable on `ENVOY_KEPT_NOTICES` and
+    tells the role's live holder of each stretch.
+  - Notices this rule adds: the first deploy changes the record's form, so every listener seeds
+    again with its base at the stream's first sequence, and each lane whose cursor lies below that
+    base, a quiet lane or one whose cursor message left the stream by age, gets one notice at its
+    next drain, most for stretches that hold no copy. After that, one notice per lane after each
+    raise of the base (a walk or listing that found the stream's first sequence past where it began)
+    or a new stream, and one per named copy the stream no longer holds. Each read of a lane a drain
+    makes is followed by one stream-info read, and each pass whose stretch read answered a copy
+    past where it started makes one more; neither loads a message block. A listener of an earlier
+    build of form 4 reads no record this build writes and the other way round, and each that finds
+    the other's record seeds again, which raises the base: deploy every listener of the stream at
+    once.
+  - Each pass spends at most 300 stored-message reads on the lanes' stretches, one every 200 ms,
+    and leaves the rest for the next pass: for an unseen lane its last copy and its cursor, then up
+    to the scan bound of copies, after which the stretch starts past the last copy it named. A
+    drain's read never waits on that spacing; the copy it finds moves the stretch's start for the
+    next pass. The first read of a pass that takes
+    over 1 s ends that pass's stretch reads and holds the listener's next paced read for 4 s. Each
+    pass logs `listener kept role sweep pass started` with where it reads from, its end and its
+    floor, and `listener kept role sweep pass` with its lanes, stretch reads, copies, open stretches
+    and unseen lanes; `envoy_role_kept_sweep_stretch_reads_total` counts the stretch reads. A read
+    of a kept lane over 1 s logs its subject, its start, the sequence it answered and its site
+    (`stretch` or `drain`), and only a stretch read's holds the next paced read; a hop of the kept-prefix walk over 1 s logs its start, and so does a takeover's read
+    of a session's messages from where the takeover starts.
+  - The guarantee is soft. One read still loads every block stored between its start and the next
+    kept message: while a listener completes passes the sweep's record bounds that to about 5
+    minutes of the stream; after a time in which no listener completed a pass, one read can cross
+    everything stored meanwhile, once, and costs seconds. A pass makes at most one stretch read
+    over 1 s. Seeding makes at
+    most 5 paced reads a second, and a head read (`last_by_subj`) loads at most one 8 MB block, so
+    at most 40 MB/s; it takes about 2 h for 2,300 lanes at 300 reads a pass, longer when passes end
+    at a slow read. A lane waiting to be seeded is not swept, and its drain reads it from its
+    cursor. A copy is given up only below the stream's first sequence, or as a named copy the
+    stream no longer holds; every other copy is still ended, with its dead letter or its Dispatch
+    expiry notice.
+  - A walk that fails part way keeps every kept message it read, after an adopted record too, so
+    the next pass reads on from there; when the stream's first sequence passed where the walk began,
+    the coverage's base rises to it. Compacting a record that is too large keeps each lane's copies
+    below the floor named and makes a stretch of only those at or above it.
+  - A drain, and the scan that decides whether a lane's copies wake its role, read the lane's held
+    copies at their sequences, and an open stretch and the lane past the sequence the pass read
+    through with `NextKeptMessage`, going on from where an earlier search of the lane stopped. They use the listener's last pass while the stream has that
+    pass's identity and still holds the message it read through, then the recorded state, and with
+    neither, or with a record that left the lane out to be listed again, they read the lane from its
+    cursor. Under another leader than the one the pass rests on, they count only the copies it
+    named, each read back at its sequence with its store time, and read the lane from its cursor, so
+    a copy the former leader passed over comes before them. A held copy the stream no longer
+    answers, or one a read of the lane went past, is given up at its sequence; the wake scan reads
+    on past it.
+  - A pass reads back the message the last pass read through, so a stream restored under the same
+    identity that grew past that sequence again is read again rather than trusted.
+  - `bus.Client.LastStoredSequence` fails when the stream lists subjects under the filter and the
+    read of their last message answers none, which the server answers for a block it cannot read as
+    well as for no message, rather than answering 0.
+  - A kept copy's read at a known sequence names that sequence alone.
+time: 2026-12-24T11:00:46Z
+custom:
+    Issue: INFRA-3663

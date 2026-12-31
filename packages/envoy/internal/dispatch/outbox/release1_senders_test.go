@@ -375,12 +375,24 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 	deps.Store, deps.IntentStore = traced, traced
 	deps.KeptLanes = keptLanes
 	deps.Intents = relays.wrap(deps.Intents)
+	// The durable applies acknowledgements asynchronously. Record when each transaction
+	// finishes so a later acknowledgement cannot hide a notice processed after the first wait.
+	var recorded, firstWaitAt atomic.Uint64
+	setBeforeKeptNoticeAck(t, &deps, func(sequence uint64) error {
+		recorded.Store(sequence)
+		return nil
+	})
 	timers := clocktest.New(time.Time{})
 	var holderWaits atomic.Int64
 	outbox := New(deps)
 	outbox.clock = timers
 	atRest := restReading(t, outbox)
-	addBeforeServeWait(t, outbox, func() { holderWaits.Add(1) })
+	addBeforeServeWait(t, outbox, func() {
+		if holderWaits.Load() == 0 {
+			firstWaitAt.Store(recorded.Load())
+		}
+		holderWaits.Add(1)
+	})
 	driven := laterOutbox{outbox: outbox, timers: timers, statements: statements, atRest: atRest}
 	ownerLock, err := db.Pool.Begin(ctx)
 	if err != nil {
@@ -397,14 +409,18 @@ func TestTheOutboxLeavesARelease1PostAlone(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the backends queued behind %s's owner lock: %v", laterOwnedIssue, err)
 		}
-		pass := laterExpiryPass{waits: holderWaits.Load(), queued: queued, cursor: expiryCursor(t, db)}
-		return pass, pass.cursor == int64(roleExpiries.last) || len(pass.queued) > 0 || pass.waits > 0
+		pass := laterExpiryPass{recorded: recorded.Load(), waits: holderWaits.Load(), queued: queued}
+		if pass.waits > 0 {
+			pass.recorded = firstWaitAt.Load()
+		}
+		return pass, pass.recorded == roleExpiries.last || len(pass.queued) > 0 || pass.waits > 0
 	})
-	if expiry.cursor != int64(roleExpiries.last) {
-		t.Errorf("the expiry pass stands at notice %d with the backends %v that asked for %s's owner lock queued behind "+
-			"it, which another transaction holds, and the holder waiting %d times since it took the hold, want it past "+
-			"every notice of %s (%d) without that lock before the holder first waits", expiry.cursor, expiry.queued,
-			laterOwnedIssue, expiry.waits, laterRole, roleExpiries.last)
+	if expiry.recorded != roleExpiries.last {
+		t.Errorf("the expiry pass recorded through notice %d with backends %v queued behind %s's owner lock and %d holder waits, "+
+			"want notice %d recorded before the holder first waits or queues on the owner lock",
+			expiry.recorded, expiry.queued, laterOwnedIssue, expiry.waits, roleExpiries.last)
+	} else if acked := keptNoticesAckedTo(t, keptLanes, roleExpiries.last); acked != roleExpiries.last {
+		t.Errorf("the durable acknowledged through notice %d, want %d", acked, roleExpiries.last)
 	}
 
 	testwait.Eventually(t, "the outbox's first intent pass to end", func() bool {
@@ -901,9 +917,9 @@ func TestALaterReleasesAttemptEndsNoSessionsCopy(t *testing.T) {
 }
 
 type laterExpiryPass struct {
-	waits  int64
-	queued []uint32
-	cursor int64
+	waits    int64
+	queued   []uint32
+	recorded uint64
 }
 
 func requireLaterRoleExpiriesPassed(t *testing.T, db *store.Store, expiries laterRoleExpiries) {

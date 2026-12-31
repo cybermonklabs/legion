@@ -121,6 +121,7 @@ func laneStateKeep(owner string) *chain {
 
 type handoverReads struct {
 	heldRoles
+	KeptLaneReader
 	claimed func(ctx context.Context) error
 	kept    contracts.Envelope
 }
@@ -148,8 +149,6 @@ func (r handoverReads) NextKeptMessage(_ context.Context, _ string, after uint64
 func (handoverReads) ReadKeptRoleCursor(context.Context, string) (envoybustest.StoredKeptRoleCursor, error) {
 	return envoybustest.StoredKeptRoleCursor{}, nil
 }
-
-func (handoverReads) StreamID(context.Context) (string, error) { return "", envoybustest.ErrNoStreamID }
 
 func TestAStoppedPassSettlesEachSendByWhatCameBeforeTheStop(t *testing.T) {
 	batchStopped := &envoybustest.BatchStopError{Cause: errors.New("the stream denied the batch's second message")}

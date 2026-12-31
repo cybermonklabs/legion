@@ -33,6 +33,8 @@ func (depsHooks) armAfterIntentSend(*model.Fence, model.DeliveryIntent) {}
 
 func (depsHooks) runAfterIntentSettle(bool, model.DeliveryIntent) {}
 
+func (depsHooks) runBeforeKeptNoticeAck(uint64) error { return nil }
+
 type laneHooks struct{}
 
 func (laneHooks) tookGateBeforeWait(*sync.Mutex) bool { return false }

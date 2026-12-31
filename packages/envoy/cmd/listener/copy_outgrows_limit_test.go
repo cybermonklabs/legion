@@ -43,13 +43,13 @@ func TestAMessageThatOutgrowsTheLimitWhenCopiedHoldsBackNoneBehindIt(t *testing.
 			func(t *testing.T, rig *sizedRig, role string) {
 				sweep := newKeptRoleSweep()
 				sweepAgain(t, rig.cfg, sweep)
-				walk := rig.cfg.roleKeepDrains.walked.Load()
-				if walk == nil || len(walk.lanes[role][0]) != 2 {
-					t.Fatalf("the sweep left the drains the walk %+v, want one with both messages of role %s", walk, role)
+				index := rig.cfg.keptIndex.view(keptLane{role: role})
+				if !index.ready || len(index.copies) != 2 {
+					t.Fatalf("the sweep left the drains the index %+v, want one with both messages of role %s", index, role)
 				}
 				sweepAgain(t, rig.cfg, sweep)
-				if sweep.from <= walk.last.Sequence {
-					t.Errorf("the next sweep starts at %d, want it past both messages, the last at %d", sweep.from, walk.last.Sequence)
+				if sweep.from <= index.through {
+					t.Errorf("the next sweep starts at %d, want it past both messages, the last at %d", sweep.from, index.through)
 				}
 			},
 		},

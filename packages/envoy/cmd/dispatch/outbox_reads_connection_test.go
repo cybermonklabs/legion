@@ -10,7 +10,10 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -21,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/topology"
 )
 
 const readsRole, readsHolder, readsHost = "outbox-reads", "ses_outbox_reads", "outbox-reads-host"
@@ -36,13 +40,20 @@ type outboxReadsPair struct {
 	first, second *startupState
 }
 
-func startOutboxReadsPair(t *testing.T, machine string) *outboxReadsPair {
+func startOutboxReadsPair(t *testing.T, machine string, options ...bus.ConnectOption) *outboxReadsPair {
 	t.Helper()
 	seed, public := testnats.User(t)
 	server := testnats.StartGranted(t, testnats.GrantedUser{Public: public, Grant: grantOf(natsgrant.FamilyDeny(natsgrant.Dispatch(machine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener))})
 	envoybustest.ProvisionStream(t, []string{server.AdminURL}, testnatsstream.Settings{Environment: testnats.SeedOnly("")})
 	admin := envoybustest.Fixture(testnats.Connect(t, server.AdminURL, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
 	t.Cleanup(admin.Close)
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream for the kept-notice durable: %v", err)
+	}
+	if err := bustest.ProvisionKeptNotices(js, 1); err != nil {
+		t.Fatalf("provision the kept-notice durable: %v", err)
+	}
 	seedRoleHolder(t, admin, "ses_another_holder", readsHost, "another-role")
 	pair := &outboxReadsPair{
 		server: server, admin: admin, database: storetest.Open(t), broker: events.NewBroker(),
@@ -53,7 +64,8 @@ func startOutboxReadsPair(t *testing.T, machine string) *outboxReadsPair {
 		`insert into issues (key, project_key, number, title, route, created_by, rank) values ('T-1', 'TT', 1, 'Routed issue', 'role:`+readsRole+`', '{"kind":"user","id":"alice"}', 'U')`,
 	)
 
-	path := dialOutboxAs(t, pair.outbox.URL(), seed, machine, envoybustest.WithPublishAcknowledgementClock(answeredAcknowledgements{}))
+	options = append(options, envoybustest.WithPublishAcknowledgementClock(answeredAcknowledgements{}))
+	path := dialOutboxAs(t, pair.outbox.URL(), seed, machine, options...)
 	awaitReplyPath(t, path, "the first process's reply path confirmed", confirmedAndOpen)
 	pair.sharedClient = sharedClientAs(t, pair.shared.URL(), seed)
 	pair.first = runOutboxOn(t, path, pair.sharedClient, pair.database, pair.broker, 200)
@@ -154,7 +166,7 @@ func (p *outboxReadsPair) noticeExpiries(t *testing.T, kept model.Event) (held, 
 		if err != nil {
 			t.Fatal(err)
 		}
-		put(envoybustest.KeptExpiredSubject(readsRole), notice)
+		put(bus.KeptNoticeExpiredSubject(readsRole), notice)
 	}
 	return copied.Sequence, removed
 }
@@ -253,7 +265,8 @@ func TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther(t 
 			enter: func(t *testing.T, pair *outboxReadsPair) (model.Event, *testnats.Withheld) {
 				t.Helper()
 				seedRoleHolder(t, pair.admin, readsHolder, readsHost, readsRole)
-				read := pair.withholdRead(t, envoybustest.KeptExpiredSubjectPrefix)
+				read := pair.outbox.Withhold("$JS.API.CONSUMER.MSG.NEXT."+topology.KeptNoticesStream+"."+topology.KeptNoticesDurable, "")
+				t.Cleanup(read.Drop)
 				return pair.write(t, "first"), read
 			},
 		},
@@ -267,7 +280,8 @@ func TestAProcessWhoseOutboxConnectionFailsInAPassGivesThePublisherToTheOther(t 
 		} {
 			t.Run(pass.name+", "+loss.name, func(t *testing.T) {
 				t.Parallel()
-				pair := startOutboxReadsPair(t, pass.machine)
+				// Keep a withheld pull in flight until the connection event or the watchdog ends it.
+				pair := startOutboxReadsPair(t, pass.machine, bus.WithPullClock(clocktest.New(time.Time{})))
 				t.Cleanup(pair.outbox.Restore)
 				interrupted, read := pass.enter(t, pair)
 				testwait.Receive(t, "a read of "+pass.name+" held on the outbox's connection", read.Held())

@@ -48,7 +48,8 @@ func TestWrongLastSequenceZeroAnswersUnavailable(t *testing.T) {
 		requireDrainFailed("the walk's first claim", lane.write(testwait.Context(t), bus.KeptRoleCursor{Claiming: 1}))
 
 		storeOlderCursor(t, client.JS(), subject, bus.KeptRoleCursor{Kept: 1, EndID: "an-earlier-walks-end"})
-		requireDrainFailed("the walk's end over an older cursor", lane.end(testwait.Context(t), 2))
+		ending := bus.KeptRoleCursor{Kept: 2, EndID: "current-walk-end"}
+		requireDrainFailed("the walk's end over an older cursor", lane.endWith(testwait.Context(t), ending))
 	})
 	t.Run("A12", func(t *testing.T) {
 		t.Parallel()

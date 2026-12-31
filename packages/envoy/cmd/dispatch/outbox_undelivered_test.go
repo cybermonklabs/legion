@@ -62,6 +62,13 @@ func TestACopyNoSessionTookEndsWithItsCommentOnDispatchsOwnWiring(t *testing.T) 
 	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	admin := envoybustest.Fixture(testnats.Connect(t, url, natsgo.CustomInboxPrefix("_TEST_ADMIN")))
 	t.Cleanup(admin.Close)
+	js, err := admin.JetStream()
+	if err != nil {
+		t.Fatalf("open JetStream for the kept-notice durable: %v", err)
+	}
+	if err := envoybustest.ProvisionKeptNotices(js, 1); err != nil {
+		t.Fatalf("provision the kept-notice durable: %v", err)
+	}
 	seedRoleHolder(t, admin, "ses_another_holder", "undelivered-host", "another-role")
 	database, broker := storetest.Open(t), events.NewBroker()
 	seedIssues(t, database,

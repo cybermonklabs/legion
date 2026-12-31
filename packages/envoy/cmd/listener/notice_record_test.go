@@ -23,17 +23,27 @@ func TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused(t *testing.T) {
 		failure  error
 		refused  bool
 		retry    string
+		gap      bool
 		conflict bool
 	}{
-		{"unacknowledged", bus.ErrUnacknowledged, false, "", false},
-		{"refused", bus.ErrPublishDenied, true, "", false},
-		{"unsent retry after an unacknowledged publish", bus.ErrUnacknowledged, false, "unsent", false},
-		{"unacknowledged, for a key that another message of the holder has", bus.ErrUnacknowledged, false, "", true},
+		{"unacknowledged", bus.ErrUnacknowledged, false, "", false, false},
+		{"refused", bus.ErrPublishDenied, true, "", false, false},
+		{"unsent retry after an unacknowledged publish", bus.ErrUnacknowledged, false, "unsent", false, false},
+		{"unacknowledged with a gap before the claimed copy", bus.ErrUnacknowledged, false, "", true, false},
+		{"unacknowledged, for a key that another message of the holder has", bus.ErrUnacknowledged, false, "", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newHourRig(t)
 			addStreamSubject(t, rig.client().JS(), "notifications.envoy.notice.>")
+			var before uint64
+			if row.gap {
+				message, err := rig.client().JS().Publish(sweepBlockFiller, []byte("{}"))
+				if err != nil {
+					t.Fatalf("store a message before the kept copy: %v", err)
+				}
+				before = message.Sequence
+			}
 			const role = "notice-claim"
 			item := listenerCopy(role, "ses_notice_claim", "the kept message")
 			kept, err := keepRoleMessage(rig.listeners[0].cfg, role, item, bus.Keep{})
@@ -90,6 +100,18 @@ func TestANoticeClaimKeepsItsIdentityUnlessThePublishWasRefused(t *testing.T) {
 			}
 			if first.Nonce == "" || record.Cursor.Notice != first || record.Cursor.Claiming != kept.sequence {
 				t.Fatalf("unacknowledged notice lost its identity: %+v", record.Cursor)
+			}
+			if row.gap {
+				if record.Cursor.Kept >= before || before >= kept.sequence {
+					t.Fatalf("need a held sequence %d between cursor %d and claim %d", before, record.Cursor.Kept, kept.sequence)
+				}
+				if err := rig.client().JS().DeleteMsg(bus.Stream, before); err != nil {
+					t.Fatalf("remove the message before the claim: %v", err)
+				}
+				first, err := rig.client().FirstStoredSequence(t.Context())
+				if err != nil || first != kept.sequence {
+					t.Fatalf("stream starts at %d after the gap (%v), want the claimed copy at %d", first, err, kept.sequence)
+				}
 			}
 			if keyConflict := record.Cursor.DeadLetter == string(rolenotice.KeyConflict); keyConflict != row.conflict {
 				t.Fatalf("the notice is owed for %q, want key_conflict %t", record.Cursor.DeadLetter, row.conflict)
@@ -155,15 +177,29 @@ func TestARefusedLookAtTheStreamKeepsTheLetterOwed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	next, _, err := nextKeptCopy(t.Context(), listener.cfg, lane, head.cursor.Kept, head.searched)
+	if err != nil || next.stored.Sequence != kept.sequence {
+		t.Fatalf("read kept copy %d before refusing the notice lookup: got %d, %v", kept.sequence, next.stored.Sequence, err)
+	}
+	claim := keptCopyClaimOf(head.cursor, next.stored.Sequence)
+	judged := judgeKeptRoleCopy(listener.cfg, role, "", session.SessionEntry{}, next.stored, claim, rig.now, func(bus.MsgKey, string) bool { return false })
+	if judged.step != keptCopyDeadLetter {
+		t.Fatalf("the expired copy called for step %v, want a dead letter", judged.step)
+	}
+	cursor := &roleKeepLaneCursor{cfg: listener.cfg, role: role, subject: lane.cursorSubject(), seq: head.cursorSeq, stored: head.cursor}
 	if err := server.Reload(t, listenerGrantConfig("$JS.API.STREAM.INFO."+bus.Stream)); err != nil {
 		t.Fatalf("leave the stream's reads out of the grant: %v", err)
 	}
-	_, err = walkKeptRole(t.Context(), listener.cfg, lane, "", session.SessionEntry{}, head, rig.now, reportsInline)
+	_, _, err = endKeptCopyWithDeadLetter(t.Context(), cursor, next, judged)
 	if !errors.Is(err, bus.ErrPublishDenied) || !strings.Contains(err.Error(), "read the stream before sending") {
 		t.Fatalf("the walk ended with %v, want the refused look at the stream", err)
 	}
 	if err := server.Reload(t, listenerGrantConfig()); err != nil {
 		t.Fatalf("give the stream's reads back: %v", err)
+	}
+	stillOwed, err := readKeptLaneHead(t.Context(), rig.client(), lane)
+	if err != nil || stillOwed.cursorSeq != head.cursorSeq || stillOwed.cursor.Kept != head.cursor.Kept {
+		t.Fatalf("the refused notice lookup changed the cursor from %d/%d to %d/%d: %v", head.cursorSeq, head.cursor.Kept, stillOwed.cursorSeq, stillOwed.cursor.Kept, err)
 	}
 	if err := walkNoticeRole(t, listener.cfg, role, rig.now); err != nil {
 		t.Fatal(err)
@@ -234,10 +270,37 @@ func TestARefusedLookAtTheStreamLeavesOnlyWhatTheListenerKnows(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := server.Reload(t, listenerGrantConfig("$JS.API.STREAM.INFO."+bus.Stream)); err != nil {
-				t.Fatalf("leave the stream's reads out of the grant: %v", err)
+			// The walk reads the stream's position before it reads the copy, so the stream's reads leave
+			// the grant only once the copy is read: at its forward where no letter was tried, and where one
+			// was, before its letter is ended again, as TestARefusedLookAtTheStreamKeepsTheLetterOwed does.
+			refuse := func() {
+				t.Helper()
+				if err := server.Reload(t, listenerGrantConfig("$JS.API.STREAM.INFO."+bus.Stream)); err != nil {
+					t.Fatalf("leave the stream's reads out of the grant: %v", err)
+				}
 			}
-			_, err = walkKeptRole(t.Context(), listener.cfg, lane, holder, liveRoleActEntry, head, rig.now, reportsInline)
+			if row.tried {
+				next, _, readErr := nextKeptCopy(t.Context(), listener.cfg, lane, head.cursor.Kept, head.searched)
+				if readErr != nil || next.stored.Sequence != kept.sequence {
+					t.Fatalf("read kept copy %d before refusing the look at the stream: got %d, %v", kept.sequence, next.stored.Sequence, readErr)
+				}
+				claim := keptCopyClaimOf(head.cursor, next.stored.Sequence)
+				judged := judgeKeptRoleCopy(listener.cfg, role, holder, liveRoleActEntry, next.stored, claim, rig.now, func(bus.MsgKey, string) bool { return false })
+				if judged.step != keptCopyDeadLetter {
+					t.Fatalf("the claimed copy called for step %v, want its dead letter again", judged.step)
+				}
+				laneCursor := &roleKeepLaneCursor{cfg: listener.cfg, role: role, holder: holder, subject: lane.cursorSubject(), seq: head.cursorSeq, stored: head.cursor}
+				refuse()
+				_, _, err = endKeptCopyWithDeadLetter(t.Context(), laneCursor, next, judged)
+			} else {
+				tooLarge := listener.cfg.forwardRole
+				listener.cfg.forwardRole = inlineForward(func(string, contracts.Envelope, string, time.Duration) error {
+					refuse()
+					return &bus.MessageTooLargeError{Size: 2, MaxPayload: 1}
+				})
+				_, err = walkKeptRole(t.Context(), listener.cfg, lane, holder, liveRoleActEntry, head, rig.now, reportsInline)
+				listener.cfg.forwardRole = tooLarge
+			}
 			if !errors.Is(err, bus.ErrPublishDenied) || !strings.Contains(err.Error(), "read the stream before sending") {
 				t.Fatalf("the walk ended with %v, want the refused look at the stream", err)
 			}

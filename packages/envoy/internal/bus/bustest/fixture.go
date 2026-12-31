@@ -31,12 +31,19 @@ func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 }
 
 func Provision(conn *natsgo.Conn, replicas int) error {
-	return provision(context.Background(), conn, replicas, createCopied)
+	return provision(context.Background(), conn, replicas, createCopied, true)
 }
 
 func ProvisionOn(t testing.TB, conn *natsgo.Conn, replicas int) error {
 	t.Helper()
-	return provision(testwait.Context(t), conn, replicas, createCopied, testnats.MaxWait(t))
+	return provision(testwait.Context(t), conn, replicas, createCopied, true, testnats.MaxWait(t))
+}
+
+// ProvisionOnWithDeclaredKeptNotices provisions the fixture's copied buckets on a hub whose
+// declared topology has already created the kept-notices stream and its durable.
+func ProvisionOnWithDeclaredKeptNotices(t testing.TB, conn *natsgo.Conn, replicas int) error {
+	t.Helper()
+	return provision(testwait.Context(t), conn, replicas, createCopied, false, testnats.MaxWait(t))
 }
 
 func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
@@ -87,6 +94,31 @@ func ProvisionCIEvidenceWithLimit(js natsgo.JetStreamContext, replicas int, maxB
 	return nil
 }
 
+// ProvisionKeptNotices makes the kept-notices stream and Dispatch's durable from their declared
+// row (topology.KeptNoticesStream), as the topology Job makes them, with replicas copies and a
+// byte limit a test server holds.
+func ProvisionKeptNotices(js natsgo.JetStreamContext, replicas int) error {
+	for _, row := range topology.Declared() {
+		if row.Name() != topology.KeptNoticesStream {
+			continue
+		}
+		config := row.Config()
+		config.Replicas = replicas
+		config.MaxBytes = 4 << 20
+		if _, err := js.AddStream(&config); err != nil {
+			return fmt.Errorf("provision fixture stream %s: %w", row.Name(), err)
+		}
+		for _, consumer := range row.Consumers {
+			cfg := consumer.Config
+			if _, err := js.AddConsumer(row.Name(), &cfg); err != nil {
+				return fmt.Errorf("provision fixture consumer %s on %s: %w", cfg.Durable, row.Name(), err)
+			}
+		}
+		return nil
+	}
+	return fmt.Errorf("the topology declares no %s", topology.KeptNoticesStream)
+}
+
 type copiedOpen func(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error
 
 func createCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error {
@@ -103,7 +135,7 @@ func ensureCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamCon
 	return err
 }
 
-func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen, jsOpts ...natsgo.JSOpt) error {
+func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copiedOpen, provisionNotices bool, jsOpts ...natsgo.JSOpt) error {
 	js, err := conn.JetStream(jsOpts...)
 	if err != nil {
 		return err
@@ -127,6 +159,11 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 			return fmt.Errorf("create %s: %w", buckets[i], err)
 		}
 	}
+	if provisionNotices {
+		if err := ProvisionKeptNotices(js, replicas); err != nil {
+			return err
+		}
+	}
 	if _, err := js.AddStream(&natsgo.StreamConfig{Name: MarkerStream, Subjects: []string{markerSubject}, Storage: natsgo.MemoryStorage}); err != nil && !errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
 		return fmt.Errorf("mark the server as a fixture's (%s): %w", MarkerStream, err)
 	}
@@ -138,7 +175,7 @@ func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.Connect
 	client := started(t, uri, Answered(t, append([]bus.ConnectOption{bus.WithName("bustest-provision"), bus.WithEnvironment(testnats.SeedOnly(""))}, options...)...))
 	defer Close(t, client)
 	testnats.AwaitJetStream(t, client.Connection())
-	if err := provision(testwait.Context(t), Fixture(client.Connection()), replicas, ensureCopied, testnats.MaxWait(t)); err != nil {
+	if err := provision(testwait.Context(t), Fixture(client.Connection()), replicas, ensureCopied, true, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision %s with the operator-managed buckets: %v", uri, err)
 	}
 }

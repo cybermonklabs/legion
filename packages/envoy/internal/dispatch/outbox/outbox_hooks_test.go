@@ -49,6 +49,10 @@ func setAfterHoldLocked(_ testing.TB, deps *Deps, hook func()) {
 	deps.afterHoldLocked = hook
 }
 
+func setBeforeKeptNoticeAck(_ testing.TB, deps *Deps, hook func(sequence uint64) error) {
+	deps.beforeKeptNoticeAck = hook
+}
+
 func setAfterIntentSend(_ testing.TB, deps *Deps, hook func(model.DeliveryIntent)) {
 	deps.afterIntentSend = hook
 }

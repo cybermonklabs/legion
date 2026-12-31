@@ -53,11 +53,12 @@ func (h outboxHooks) runBeforeStandbyWait() {
 }
 
 type depsHooks struct {
-	StoodBy           func()
-	afterHoldRead     func()
-	afterHoldLocked   func()
-	afterIntentSend   func(model.DeliveryIntent)
-	afterIntentSettle func(model.DeliveryIntent)
+	StoodBy             func()
+	afterHoldRead       func()
+	afterHoldLocked     func()
+	afterIntentSend     func(model.DeliveryIntent)
+	afterIntentSettle   func(model.DeliveryIntent)
+	beforeKeptNoticeAck func(sequence uint64) error
 }
 
 func (h depsHooks) runAfterStoodBy() {
@@ -90,6 +91,13 @@ func (h depsHooks) runAfterIntentSettle(settled bool, intent model.DeliveryInten
 	}
 }
 
+func (h depsHooks) runBeforeKeptNoticeAck(sequence uint64) error {
+	if h.beforeKeptNoticeAck != nil {
+		return h.beforeKeptNoticeAck(sequence)
+	}
+	return nil
+}
+
 type laneHooks struct {
 	beforeGateWait func()
 }
@@ -105,17 +113,20 @@ func (h laneHooks) tookGateBeforeWait(gate *sync.Mutex) bool {
 	return false
 }
 
-// ExpiryNoticeRefusal is the outbox's judgement of stored, a message on the listener's expiry
-// notice lane (bus.KeptExpiredSubjectPrefix), made before the outbox's transaction: the notice's
+// ExpiryNoticeRefusal is the outbox's judgement of stored, an expiry notice it took from the kept
+// notices stream (bus.KeptNoticeExpiredSubject), made before the outbox's transaction: the notice's
 // decode and its kind, its role and the subject it was stored on, and the kept-lane copy it names,
 // which it reads through reader, in that order. It answers the reason the outbox passes the notice
 // over at one of those checks, or "" for a notice that passes them all. The transaction can still
 // pass over a notice this answers "" for: a delivery's notice when the store holds no delivery of
 // its post to the notice's role (settleKeptDelivery), and an outbox copy's notice when its event was
 // never routed to that role (routedEventToRole). An error is a failed read of the kept lane, on which
-// the outbox records nothing and reads the notice again on its next pass.
+// the outbox records nothing and takes the notice again after its durable's AckWait.
+// The notice's sequence is from ENVOY_KEPT_NOTICES and its copy's sequence is from
+// ENVOY_NOTIFICATIONS. Comparing those counters can reject a valid copy, so the bound comes
+// from a stream-info read of ENVOY_NOTIFICATIONS.
 func ExpiryNoticeRefusal(ctx context.Context, reader KeptLaneReader, stored bus.StoredMessage) (string, error) {
-	read, err := readExpiryNotice(ctx, reader, stored)
+	read, err := readExpiryNotice(ctx, reader, keptNotice{subject: stored.Subject, data: stored.Data, sequence: stored.Sequence})
 	if err != nil || read.refusal == nil {
 		return "", err
 	}

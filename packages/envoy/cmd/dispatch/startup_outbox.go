@@ -52,6 +52,11 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		"envoy_dispatch_outbox_windows_total",
 		"Runs of one owner's publishes to one destination (its topics, a session or a dependent issue) the outbox handed to a JetStream fast batch, by outcome: batch (the batch covered the run whole), stopped (the batch stopped or went unanswered part-way, some of it sent) or one_at_a_time (none of it sent: the stream or its server takes no fast batch, or a refusal came before the first send)",
 	)
+	outboxGivenUpNotesExpired := met.NewCounter(
+		"envoy_dispatch_outbox_given_up_notes_expired_total",
+		"Stretches of a role's kept lane that a listener gave up below the read floor and that no live holder of the role took within outbox.GivenUpNoteLife (72 h): the outbox dropped their notes and logged one WARN for each role, so that role's holder was never told of them",
+	)
+	outboxGivenUpNotesExpired.Declare()
 	outboxSendTimes := outbox.NewSendTimes(met)
 	outboxEventsPublished := met.NewCounter(outbox.EventsPublishedMetric,
 		"Events the outbox's batch records moved from unpublished to published: each unique Envoy message, whatever number of destinations it was sent to")
@@ -73,10 +78,11 @@ func (startup *startupState) startOutbox(outboxPool *store.Pool) {
 		}
 		deps.Undelivered = startup.background.Undelivered
 		deps.TaskPlanDependents = workflowstore.DependentTaskPlanIssueKeys
-		deps.PostIssueMessage = startup.background.PostSystemMessage
+		deps.PostSystemMessage = startup.background.PostSystemMessage
 		deps.PublishFailures = outboxPublishFailures
 		deps.RoleForwardsHeld = outboxRoleForwardsHeld
 		deps.Windows = outboxWindows
+		deps.GivenUpNotesExpired = outboxGivenUpNotesExpired
 		deps.EventsPublished = outboxEventsPublished
 		deps.Metrics = met
 	}

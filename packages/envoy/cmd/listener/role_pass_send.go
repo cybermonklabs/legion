@@ -249,14 +249,23 @@ func (s *roleSend) keptByAnEarlierTry() (*keptRoleCopy, error) {
 		}
 		var searched bus.KeptSearch
 		for after := head.cursor.Kept; after < head.last; {
-			var stored bus.StoredMessage
-			stored, searched, err = nextKeptCopyOn(ctx, cfg, lane, after, searched)
+			var next keptNext
+			next, searched, err = nextKeptCopy(ctx, cfg, lane, after, searched)
 			if errors.Is(err, nats.ErrMsgNotFound) {
 				break
+			}
+			var gap *keptGap
+			if errors.As(err, &gap) {
+				if gap.to <= after {
+					return nil, fmt.Errorf("read role %s's kept messages from %d: %w", s.role, after+1, gap)
+				}
+				after = gap.to
+				continue
 			}
 			if err != nil {
 				return nil, fmt.Errorf("read role %s's kept messages: %w", s.role, err)
 			}
+			stored := next.stored
 			after = stored.Sequence
 			if keptCopyExpired(cfg.now(), stored) {
 				continue
@@ -306,11 +315,23 @@ func (s *roleSend) readOlderKept(ctx context.Context) (*olderKept, error) {
 	if err != nil || !head.left {
 		return nil, err
 	}
-	stored, searched, err := nextKeptCopyOn(ctx, cfg, lane, head.cursor.Kept, s.searched)
-	s.searched = searched
+	next := head.cursor.Kept + 1
+	var got keptNext
+	for range cfg.keptScanBound() {
+		got, s.searched, err = nextKeptCopy(ctx, cfg, lane, next-1, s.searched)
+		var gap *keptGap
+		if !errors.As(err, &gap) {
+			break
+		}
+		if gap.to < next {
+			return nil, fmt.Errorf("read role %s's kept lane from %d: %w", lane.role, next, gap)
+		}
+		next = gap.to + 1
+	}
 	if err != nil {
 		return nil, err
 	}
+	stored := got.stored
 	if checked, refusal := copyrules.ReadStoredFrame(stored.Subject, stored.Data); refusal == "" && bus.MsgIDKey(checked.Envelope()) == bus.MsgIDKey(s.item) {
 		return nil, nil
 	}

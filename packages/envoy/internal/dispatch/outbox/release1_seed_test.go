@@ -11,6 +11,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -836,7 +838,7 @@ func seedLaterRoleExpiries(t *testing.T, db *store.Store, client *envoybustest.C
 	for _, behindCopy := range behindCopies {
 		expire(t, client, laterRole, behindCopy)
 	}
-	expiries.last = lastNotice(t, rig, envoybustest.KeptExpiredSubject(laterRole))
+	expiries.last = lastNotice(t, rig, bus.KeptNoticeExpiredSubject(laterRole))
 	return expiries
 }
 
@@ -849,6 +851,9 @@ func streamClient(t *testing.T) (string, *envoybustest.Client) {
 		t.Fatalf("connect the outbox's client: %v", err)
 	}
 	t.Cleanup(func() { envoybustest.Close(t, client) })
+	if err := bustest.ProvisionKeptNotices(client.JS(), 1); err != nil {
+		t.Fatalf("provision the kept-notices stream: %v", err)
+	}
 	return url, client
 }
 

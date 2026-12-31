@@ -111,7 +111,7 @@ func startPodHub(t *testing.T) *podHub {
 
 	_, err := reconcile.Apply(rigContext(t), h.admins[0].Conn, podStores(t))
 	require.NoError(t, err)
-	require.NoError(t, bustest.ProvisionOn(t, h.admins[0].Conn, 3))
+	require.NoError(t, bustest.ProvisionOnWithDeclaredKeptNotices(t, h.admins[0].Conn, 3))
 	_, err = consumernames.CreateSessionBucket(rigContext(t), h.admins[0].Conn, bus.ConnRequester{Conn: h.admins[0].Conn}, 3, consumernames.StoreState{Boundary: 1})
 	require.NoError(t, err)
 	return h

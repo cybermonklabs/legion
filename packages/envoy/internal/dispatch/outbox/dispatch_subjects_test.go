@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // TestEveryDispatchSubjectParsesUnderAContractsRow holds every subject Dispatch writes to a row
@@ -200,8 +202,11 @@ func TestPublishedSubjectsKeepTheirRecordedNames(t *testing.T) {
 	if !slices.Equal(kept.subjects, []string{"notifications.envoy.kept.role.legion-acme-controller"}) {
 		t.Errorf("kept role copy = %q, recorded notifications.envoy.kept.role.legion-acme-controller", kept.subjects)
 	}
-	if keptExpiryNotices != "notifications.envoy.kept.expired.>" || keptMessages != "notifications.envoy.kept.>" {
-		t.Errorf("kept expiry and message filters = %q, %q, not their recorded names", keptExpiryNotices, keptMessages)
+	legacyExpiry := envoybustest.KeptExpiredSubject(">")
+	durableFilter := topology.KeptNoticesDurableConfig().FilterSubject
+	keptMessages := bus.KeptFilter()
+	if legacyExpiry != "notifications.envoy.kept.expired.>" || durableFilter != "envoy.kept.notices.>" || keptMessages != "notifications.envoy.kept.>" {
+		t.Errorf("kept legacy expiry, durable and message filters = %q, %q, %q, want their recorded names", legacyExpiry, durableFilter, keptMessages)
 	}
 	if startup.Subject != "notifications.dispatch.server.started" {
 		t.Errorf("server announcement = %q, recorded notifications.dispatch.server.started", startup.Subject)
