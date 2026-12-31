@@ -1338,6 +1338,26 @@ test("a query that starts an action's label lists it above the hits, and Enter r
   }
 });
 
+test("the bar's foot has History, which opens the person's conversations and closes the bar", async () => {
+  const user = userOnFakeClock();
+  let closed = 0;
+  const view = renderPalette({
+    onClose: () => {
+      closed += 1;
+    },
+  });
+
+  try {
+    const foot = screen.getByTestId("search-keyboard-hints");
+    await user.click(within(foot).getByRole("button", { name: "History" }));
+    expect(screen.getByTestId("current-route").textContent).toBe("/command-bar");
+    expect(closed).toBeGreaterThan(0);
+  } finally {
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 test("Escape calls onClose", async () => {
   const user = userOnFakeClock();
   let closed = 0;

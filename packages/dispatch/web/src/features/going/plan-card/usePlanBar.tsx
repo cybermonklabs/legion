@@ -1131,7 +1131,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     begin(known);
     setShown({
       choices: undefined,
-      earlier: [],
+      earlier: kept.earlier ?? [],
       error: undefined,
       id: kept.id,
       lostPlan: false,

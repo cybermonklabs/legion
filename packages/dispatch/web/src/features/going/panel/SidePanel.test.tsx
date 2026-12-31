@@ -3,10 +3,19 @@ import { act, screen, within } from "@testing-library/react";
 
 import { realClock } from "../../../__tests__/fake-clock";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { changePlan, planRow } from "../plan-card/plan-fixture";
+import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
 import type { RunLevel } from "../RunControls";
-import { answered, flush, openShell, panel, panelBox, planned, runsStarted } from "./panel-fixture";
-import { askInPanel, panelState } from "./panel-store";
+import {
+  ASKER,
+  answered,
+  flush,
+  openShell,
+  panel,
+  panelBox,
+  planned,
+  runsStarted,
+} from "./panel-fixture";
+import { askInPanel, keepAtSide, panelState } from "./panel-store";
 
 const CONTEXT = {
   block: "",
@@ -284,6 +293,44 @@ test("Shift+Enter in a new conversation's box makes a new line and sends nothing
     await flush();
     expect(panelBox().value).toBe("first line\nsecond line");
     expect(runsStarted(shell).length).toBe(1);
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a conversation continued from History shows its earlier turns, and a follow-up continues its newest", async () => {
+  const shell = openShell();
+  try {
+    await flush();
+    shell.runs.set(
+      "run-1",
+      changeRun({ id: "run-1", line: "ask", state: "done", words: "what is open on DEMO-1" })
+    );
+    shell.runs.set(
+      "run-2",
+      changeRun({ id: "run-2", line: "ask", state: "done", words: "and which waits longest" })
+    );
+    act(() =>
+      keepAtSide({
+        draft: "",
+        earlier: ["run-1"],
+        id: "run-2",
+        login: ASKER,
+        place: { context: CONTEXT, scope: undefined },
+        typed: "and which waits longest",
+      })
+    );
+    await flush();
+    const earlier = panel().querySelector('[data-plan-earlier="run-1"]');
+    expect(earlier?.textContent).toContain("what is open on DEMO-1");
+    expect(within(panel()).getByTestId("plan-run").textContent).toContain(
+      "and which waits longest"
+    );
+    await shell.user.click(panelBox());
+    await shell.user.paste("who holds it");
+    await shell.user.keyboard("{Enter}");
+    await flush();
+    expect((runsStarted(shell).at(-1) as { continues?: string }).continues).toBe("run-2");
   } finally {
     shell.restore();
   }
