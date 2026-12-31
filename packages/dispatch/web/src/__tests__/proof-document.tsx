@@ -148,6 +148,7 @@ interface RenderedProofDocument extends FakeDocumentRuntime {
   margin: { current: ProbedMargin | undefined };
   placed(): Promise<void>;
   rerender(next: {
+    document?: Artifact;
     highlightTerm?: string;
     isClosed?: boolean;
     showDiff?: boolean;
@@ -199,7 +200,13 @@ export function renderProofDocument({
     return null;
   };
   const renderDocument = (
-    next: { highlightTerm?: string; isClosed?: boolean; showDiff?: boolean; version?: number } = {}
+    next: {
+      document?: Artifact;
+      highlightTerm?: string;
+      isClosed?: boolean;
+      showDiff?: boolean;
+      version?: number;
+    } = {}
   ) => (
     <MemoryRouter>
       <QueryClientProvider client={queryClient}>
@@ -209,7 +216,7 @@ export function renderProofDocument({
             <MarginProbe />
             {wrapPage(
               <ProofDocument
-                artifact={document}
+                artifact={next.document ?? document}
                 highlight={undefined}
                 highlightTerm={next.highlightTerm ?? highlightTerm}
                 isClosed={next.isClosed ?? isClosed}
@@ -220,7 +227,7 @@ export function renderProofDocument({
                 onVersionChange={onVersionChange}
                 showDiff={next.showDiff ?? showDiff}
                 surface={surface}
-                user={{ event_head: "0", kind: "user", login: "alice" }}
+                user={{ kind: "user", login: "alice" }}
                 version={next.version ?? version}
               />
             )}
@@ -252,6 +259,7 @@ export function renderProofDocument({
         "the margin's initial placement report"
       ),
     rerender(next: {
+      document?: Artifact;
       highlightTerm?: string;
       isClosed?: boolean;
       showDiff?: boolean;

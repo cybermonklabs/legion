@@ -27,7 +27,7 @@ type box struct {
 	first listNumber
 	open  map[string]bool
 	given []string
-	asked *uint64
+	reads uint64
 }
 
 func newBox(t *testing.T) *box {
@@ -53,15 +53,14 @@ func pageOf(through uint64, seqs ...uint64) native.SessionMailPage {
 	return p
 }
 
-func (b *box) holds(id string) bool { return b.open[id] }
-
 func (b *box) takesPage(p native.SessionMailPage, after *uint64) {
 	b.t.Helper()
 	var until time.Time
 	if p.RetryAfterMs != 0 {
 		until = boxStart.Add(waitOf(p.RetryAfterMs).wait)
 	}
-	fresh, err := b.page(p, after, until, b.holds)
+	b.reads++
+	fresh, err := b.page(p, after, until, b.reads, b.reach, b.isHeld)
 	if err != nil {
 		b.t.Fatal(err)
 	}
@@ -69,6 +68,8 @@ func (b *box) takesPage(p native.SessionMailPage, after *uint64) {
 		b.gives(c.MessageID)
 	}
 }
+
+func (b *box) isHeld(id string) bool { return b.open[id] }
 
 func (b *box) gives(id string) {
 	b.open[id] = true
@@ -85,7 +86,7 @@ func (b *box) live(before, seq uint64) fate {
 }
 
 func (b *box) liveAs(c liveCopy) fate {
-	f := b.arrives(c, b.first, len(b.open) < mostOpen, b.holds)
+	f := b.arrives(c, b.first, len(b.open) < mostOpen, b.reads, b.isHeld)
 	if f == nextInLine {
 		b.gives(c.id)
 	}
@@ -95,7 +96,14 @@ func (b *box) liveAs(c liveCopy) fate {
 func (b *box) handles(seqs ...uint64) {
 	for _, seq := range seqs {
 		delete(b.open, nameOf(seq))
-		b.finished(nameOf(seq), true)
+		b.isHandled(nameOf(seq))
+	}
+}
+
+func (b *box) isConfirmed(at spot, reads bool) {
+	b.stands = at
+	if !reads {
+		b.forgets(b.answered(), b.isHeld)
 	}
 }
 
@@ -157,8 +165,8 @@ func TestBox_LV_ALiveCopyGoesOnOnlyInItsPlace(t *testing.T) {
 		{name: "an older list made it", copy: func(c *liveCopy) { c.list.seq = 8 }, reach: 41},
 		{name: "a list of another log made it", copy: func(c *liveCopy) { c.list = listNumber{logTwo, 99} }, reach: 41},
 		{name: "it is the entry of a gap", copy: func(c *liveCopy) { c.isGap = true }, reach: 41},
-		{name: "the host has its message", set: func(b *box) { b.open[nameOf(41)] = true }, want: alreadyKnown},
-		{name: "the host has handled its message", set: func(b *box) { b.finished(nameOf(41), true) }, want: alreadyKnown},
+		{name: "the host has its message", set: func(b *box) { b.known[nameOf(41)], b.open[nameOf(41)] = &message{}, true }, want: alreadyKnown},
+		{name: "the host has handled its message", set: func(b *box) { b.known[nameOf(41)] = &message{end: endHandled} }, want: alreadyKnown},
 	} {
 		t.Run(run.name, func(t *testing.T) {
 			b := newBox(t)
@@ -220,9 +228,6 @@ func TestBox_LV12_AnotherStore(t *testing.T) {
 			p.MailboxID = storeTwo
 			b.takesPage(p, nil)
 			b.wantGiven(47499, 47500)
-			if b.otherStore {
-				t.Error("a read is due after the page")
-			}
 			b.handles(47499, 47500)
 			b.wantPlace(47500)
 		})
@@ -241,15 +246,15 @@ func TestBox_RD3_APageWithoutProgress(t *testing.T) {
 	for _, run := range []struct {
 		page native.SessionMailPage
 		want error
-	}{{stands, errNoProgress}, {other, errOtherStore}, {unnamed, errNoMailbox}} {
+	}{{stands, errNoProgress}, {unnamed, errNoMailbox}} {
 		b := newBox(t)
 		b.start(40)
-		number, copies := b.number, slices.Clone(b.copies)
-		if _, err := b.page(run.page, &after, time.Time{}, b.holds); !errors.Is(err, run.want) {
+		number, places := b.number, slices.Clone(b.places)
+		if _, err := b.page(run.page, &after, time.Time{}, 2, 0, b.isHeld); !errors.Is(err, run.want) {
 			t.Errorf("the page is read with %v, want %v", err, run.want)
 		}
-		if b.number != number || !slices.Equal(b.copies, copies) {
-			t.Errorf("a page that cannot be read makes of %+v and %+v this: %+v and %+v", number, copies, b.number, b.copies)
+		if b.number != number || !slices.Equal(b.places, places) {
+			t.Errorf("a page that cannot be read makes of %+v and %+v this: %+v and %+v", number, places, b.number, b.places)
 		}
 	}
 }
@@ -271,7 +276,7 @@ func TestBox_RD5_ACopyThatWasPutOffHoldsThePlace(t *testing.T) {
 	if got := b.live(5, 6); got != dropped {
 		t.Errorf("a live copy goes on past those that were put off: %d", got)
 	}
-	b.confirmed(spotOf(1), false)
+	b.isConfirmed(spotOf(1), false)
 	b.given = nil
 	b.start(6, 2, 3, 4, 5, 6)
 	b.wantGiven(2, 3, 4, 5, 6)
@@ -301,7 +306,7 @@ func TestBox_RD9_WhatIsOpenStaysInEachReading(t *testing.T) {
 	b.wantPlace(0)
 	b.handles(5)
 	b.wantPlace(5)
-	b.confirmed(spotOf(5), false)
+	b.isConfirmed(spotOf(5), false)
 	b.handles(6)
 	b.wantPlace(6)
 	b.handles(7)
@@ -315,9 +320,9 @@ func TestBox_RD11_AnOlderPageTakesNoNumberBack(t *testing.T) {
 	after := uint64(10)
 	b.live(10, 11)
 	b.handles(11)
-	b.confirmed(spotOf(11), true)
+	b.isConfirmed(spotOf(11), true)
 	b.takesPage(pageOf(10), &after)
-	b.forget(false)
+	b.forgets(b.answered(), b.isHeld)
 	if got := b.live(11, 12); got != nextInLine {
 		t.Errorf("the next live copy does not go on: %d", got)
 	}
@@ -385,7 +390,7 @@ func TestBox_RC12_HandledNamesOnlyWhatTheHostHandled(t *testing.T) {
 	b := newBox(t)
 	b.start(7, 5, 6, 7)
 	b.handles(5)
-	b.finished(nameOf(6), false)
+	b.isRefused(nameOf(6), 6)
 	if h := b.mailbox.handled; h == nil || h.MessageID != nameOf(5) || h.LogSeq != 500 {
 		t.Errorf("the receipt names %+v as handled, want the fifth", h)
 	}
@@ -399,7 +404,7 @@ func TestBox_RC14_HiddenCopiesAloneMoveThePlace(t *testing.T) {
 	t.Parallel()
 	b := newBox(t)
 	b.start(40)
-	b.confirmed(spotOf(40), false)
+	b.isConfirmed(spotOf(40), false)
 	after := uint64(40)
 	b.takesPage(pageOf(43), &after)
 	b.wantPlace(43)
@@ -421,12 +426,12 @@ func TestBox_RC15_AMessageWithTwoNumbers(t *testing.T) {
 	b.wantGiven(40, 41, 42, 43, 44)
 	b.handles(40)
 	b.wantPlace(40)
-	b.confirmed(spotOf(40), false)
+	b.isConfirmed(spotOf(40), false)
 	b.handles(41, 42, 43, 44)
 	b.wantPlace(45)
-	b.confirmed(spotOf(45), false)
-	if len(b.done) != 0 || len(b.copies) != 0 {
-		t.Errorf("%+v and %+v are kept though the place has passed all", b.done, b.copies)
+	b.isConfirmed(spotOf(45), false)
+	if len(b.known) != 0 {
+		t.Errorf("%d messages are kept though the place has passed all", len(b.known))
 	}
 }
 
@@ -482,12 +487,12 @@ func TestBox_ReadsForgetNothingThatAPageCanBring(t *testing.T) {
 	b.start(5, 5)
 	after := uint64(4)
 	b.handles(5)
-	b.confirmed(spotOf(5), true)
+	b.isConfirmed(spotOf(5), true)
 	b.takesPage(pageOf(5, 5), &after)
 	b.wantGiven(5)
-	b.forget(false)
-	if len(b.done) != 0 {
-		t.Errorf("%+v is kept with no read open", b.done)
+	b.forgets(b.answered(), b.isHeld)
+	if len(b.known) != 0 {
+		t.Errorf("%d messages are kept with no read open", len(b.known))
 	}
 }
 
@@ -521,10 +526,10 @@ func TestBox_RC1_EveryOrderOfFive(t *testing.T) {
 			if at, moves := b.place(); moves && at.Seq >= lowest {
 				t.Errorf("%s: the place is %d while %d is open", strings.Trim(fmt.Sprint(order), "[]"), at.Seq, lowest)
 			} else if moves {
-				b.confirmed(at, false)
+				b.isConfirmed(at, false)
 			}
-			if b.answered.Seq != lowest-1 {
-				t.Errorf("%v: the place is %d, want %d", order, b.answered.Seq, lowest-1)
+			if b.answered() != lowest-1 {
+				t.Errorf("%v: the place is %d, want %d", order, b.answered(), lowest-1)
 			}
 		}
 	}
@@ -537,9 +542,22 @@ func TestBox_RD11_OverlappingPagesKeepOnePositionPerCopy(t *testing.T) {
 	for range 100 {
 		b.takesPage(pageOf(3, 1, 2, 3), &after)
 	}
-	want := []seenCopy{{spotOf(1), nameOf(1)}, {spotOf(2), nameOf(2)}, {spotOf(3), nameOf(3)}}
-	if !slices.Equal(b.copies, want) {
-		t.Fatalf("the retained positions are %+v, want each copy once: %+v", b.copies, want)
+	for seq := uint64(1); seq <= 3; seq++ {
+		if copies := b.known[nameOf(seq)].copies; len(copies) != 1 || copies[0].spot != spotOf(seq) {
+			t.Fatalf("copy %d is kept as %+v, want it once", seq, copies)
+		}
+	}
+	if len(b.places) != 0 {
+		t.Fatalf("the places %+v are kept beside the copies, want none", b.places)
 	}
 	b.wantGiven(1, 2, 3)
+}
+
+func TestBox_LV12_AnotherMailboxGivesItsLowNumbersToAReadThatNamedNone(t *testing.T) {
+	b := newBox(t)
+	b.start(3, 1, 2, 3)
+	b.takesPage(pageWith(storeTwo, 1, numbered(1, "another")), nil)
+	if want := []string{nameOf(1), nameOf(2), nameOf(3), "another"}; !slices.Equal(b.given, want) {
+		t.Fatalf("the host is given %q, want %q", b.given, want)
+	}
 }

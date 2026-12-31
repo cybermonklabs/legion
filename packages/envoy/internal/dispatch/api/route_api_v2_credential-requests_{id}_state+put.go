@@ -2,15 +2,17 @@ package api
 
 import (
 	"net/http"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/cipher/wire"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 )
 
-var _ = declareRow(func(s *server) routeRow {
-	return routeRow{
-		Method: http.MethodPut, Pattern: "/credential-requests/{id}/state", Caller: callerRule{Kind: callerPerson}, Versions: onlyV2,
-		Sight: sightOpenOnly,
+var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
+	return core.RouteRow{
+		Method: http.MethodPut, Pattern: "/credential-requests/{id}/state", Caller: core.CallerRule{Kind: core.CallerPersonForAPI}, Versions: core.OnlyV2ForAPI,
+		Sight: core.SightOpenOnlyForAPI,
 		Description: "Decide a machine login as the caller, or dismiss an expired credential " +
 			"request. state approved or denied decides a machine login, and code is the login's " +
 			"confirmation code as the person typed it, which the secrets broker checks on both. The broker is " +
@@ -50,26 +52,26 @@ var _ = declareRow(func(s *server) routeRow {
 			"issue its reason names. Deciding " +
 			"needs the person and approve scopes, dismissing the person scope; a credential scoped to one project is " +
 			"refused. An approve-only token (the secrets broker's proxy for a person's approvals) may decide, and " +
-			"may dismiss nothing: state dismissed is 403 APPROVE_ONLY_TOKEN. " + brokerRelayText + ".",
-		Handler:  s.putCredentialRequestStateV2,
-		Resource: "state", Kind: kindState,
-		Body: requestBody{Kind: bodyStateUnion, Arms: map[string]any{
-			"approved": credentialRequestStateV2Input{}, "denied": credentialRequestStateV2Input{},
-			"dismissed": credentialRequestDismissV2Input{},
+			"may dismiss nothing: state dismissed is 403 APPROVE_ONLY_TOKEN. " + core.BrokerRelayText + ".",
+		Handler:  (&server{Server: s}).putCredentialRequestStateV2,
+		Resource: "state", Kind: core.KindStateForAPI,
+		Body: core.RequestBodyForAPI{Kind: core.BodyStateUnionForAPI, Arms: map[string]reflect.Type{
+			"approved": reflect.TypeFor[credentialRequestStateV2Input](), "denied": reflect.TypeFor[credentialRequestStateV2Input](),
+			"dismissed": reflect.TypeFor[credentialRequestDismissV2Input](),
 		}},
-		Shape: routeShape{
+		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: wire.RecordResponse{},
-			Also:     []routeAnswer{{Status: http.StatusOK, Body: wire.DismissResponse{}}},
-			Refusals: brokerRefusalAnswers(brokerDecisionCall, brokerDismissalCall, brokerLookupCall.without(apicode.NoSuchCode)),
+			Also:     []core.RouteAnswer{{Status: http.StatusOK, Body: wire.DismissResponse{}}},
+			Refusals: core.BrokerRefusalAnswers(brokerDecisionCall, brokerDismissalCall, core.BrokerLookupCall.Without(apicode.NoSuchCode)),
 		},
-		Authorities: []authorityRule{
-			{Where: authorityWhere{In: partBody, Name: "state"}, Value: "approved", Scopes: v2SettlesScope},
-			{Where: authorityWhere{In: partBody, Name: "state"}, Value: "denied", Scopes: v2SettlesScope},
-			{Where: authorityWhere{In: partBody, Name: "state"}, Value: "dismissed", Scopes: v2PersonScope},
+		Authorities: []core.AuthorityRuleForAPI{
+			{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: "approved", Scopes: core.V2SettlesScope},
+			{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: "denied", Scopes: core.V2SettlesScope},
+			{Where: core.AuthorityWhereForAPI{In: core.PartBodyForAPI, Name: "state"}, Value: "dismissed", Scopes: core.V2PersonScope},
 		},
 		CreatesCredentialStates: []string{"approved", "denied"},
-		Scope:                   scopeDeployment,
-		IDs:                     &idRoute{Reason: "a credential request id"},
-		Refusals:                brokerRefusals([]apicode.Refusal{undeclaredKeyRefusal}, brokerDecisionCall, brokerDismissalCall, brokerLookupCall.without(apicode.NoSuchCode)),
+		Scope:                   core.ScopeDeploymentForAPI,
+		IDs:                     &core.IdRoute{Reason: "a credential request id"},
+		Refusals:                core.BrokerRefusals([]apicode.Refusal{core.UndeclaredKeyRefusal}, brokerDecisionCall, brokerDismissalCall, core.BrokerLookupCall.Without(apicode.NoSuchCode)),
 	}
 })

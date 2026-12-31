@@ -3,19 +3,21 @@ package refs
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -41,6 +43,18 @@ func TestKeptCountUnitBoundsItsWholeTransaction(t *testing.T) {
 	}
 }
 
+func TestACancelByRequestIsNoEndAtAUnitsBound(t *testing.T) {
+	t.Parallel()
+	for message, want := range map[string]bool{
+		"canceling statement due to statement timeout": true,
+		"canceling statement due to user request":      false,
+	} {
+		if got := keptCountTimedOut(&pgconn.PgError{Code: pgerrcode.QueryCanceled, Message: message}); got != want {
+			t.Errorf("keptCountTimedOut(%s %q) = %v, want %v", pgerrcode.QueryCanceled, message, got, want)
+		}
+	}
+}
+
 // A unit that a bound ends switches the worker to one-ask units, and a one-ask recount that a
 // bound ends leaves its ask marked and goes on with the marked asks after it, so one ask that
 // cannot be counted within the bounds holds back no other. Each row holds the slower of two marked
@@ -55,7 +69,7 @@ func TestKeptCountsDoesNotLetOneTimedOutAskHoldBackTheOthers(t *testing.T) {
 		code string
 		hold func(w *keptWorld, worker *KeptCounts, slow string)
 	}{
-		{"a statement past its statement_timeout", "57014", func(w *keptWorld, _ *KeptCounts, slow string) {
+		{"a statement past its statement_timeout", pgerrcode.QueryCanceled, func(w *keptWorld, _ *KeptCounts, slow string) {
 			w.asWorker(`
 				create table slow_kept_ask (id text);
 				insert into slow_kept_ask values ($1);
@@ -70,7 +84,7 @@ func TestKeptCountsDoesNotLetOneTimedOutAskHoldBackTheOthers(t *testing.T) {
 					for each row execute function delay_kept_ask();
 			`, slow)
 		}},
-		{"a client stall past its transaction_timeout", "25P04", func(w *keptWorld, worker *KeptCounts, slow string) {
+		{"a client stall past its transaction_timeout", sqlstate.TransactionTimeout, func(w *keptWorld, worker *KeptCounts, slow string) {
 			worker.BeforeCommit = func(asks []string) {
 				if !slices.Contains(asks, slow) {
 					return
@@ -198,9 +212,8 @@ func TestAUnitHeldPastItsBoundEndsThereAndTheNextUnitCountsTheAsk(t *testing.T) 
 		}
 		worker := &KeptCounts{Pool: w.pools[0]}
 		took, err := passUntilHeld(t, w, worker, func() bool { return false })
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "57014" || !strings.Contains(pgErr.Message, "statement timeout") {
-			t.Fatalf("the unit that waited on the count's lock ended after %s with %v, want its statement_timeout (57014) at %s", took, err, keptCountStatementBound)
+		if state := store.ReadSQLState(err); !state.Is(pgerrcode.QueryCanceled) || !strings.Contains(state.PgError().Message, "statement timeout") {
+			t.Fatalf("the unit that waited on the count's lock ended after %s with %v, want its statement_timeout (%s) at %s", took, err, pgerrcode.QueryCanceled, keptCountStatementBound)
 		}
 		t.Logf("the unit that waited on the count's lock ended after %s at its statement_timeout", took)
 		w.requireMarked("after the unit its statement_timeout ended")
@@ -228,9 +241,8 @@ func TestAUnitHeldPastItsBoundEndsThereAndTheNextUnitCountsTheAsk(t *testing.T) 
 		if waited != nil {
 			t.Fatalf("the unit's transaction held the ask's advisory lock through %s of its client's stall: the test's wait for it ended with %v", stall, waited)
 		}
-		var pgErr *pgconn.PgError
-		if !errors.As(err, &pgErr) || pgErr.Code != "25P04" {
-			t.Fatalf("the unit whose transaction ended %s into its client's stall answered %v, want its transaction_timeout (25P04)", stall, err)
+		if !store.ReadSQLState(err).Is(sqlstate.TransactionTimeout) {
+			t.Fatalf("the unit whose transaction ended %s into its client's stall answered %v, want its transaction_timeout (%s)", stall, err, sqlstate.TransactionTimeout)
 		}
 		t.Logf("the unit's transaction ended %s into its client's stall, and the unit answered after %s: %v", stall, took, err)
 		w.requireMarked("after the unit its transaction_timeout ended")
@@ -308,9 +320,8 @@ func TestAConcurrentIndexBuildCompletesWhileTheWorkerCountsASlowAsk(t *testing.T
 	}
 	t.Logf("the concurrent index build completed after %s while the worker counted the held ask", took)
 	err = testwait.Receive(t, "the worker's unit to end", unit)
-	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "57014" {
-		t.Fatalf("the unit that waited on refs ended with %v, want its statement_timeout (57014)", err)
+	if !store.ReadSQLState(err).Is(pgerrcode.QueryCanceled) {
+		t.Fatalf("the unit that waited on refs ended with %v, want its statement_timeout (%s)", err, pgerrcode.QueryCanceled)
 	}
 	w.requireMarked("after the unit its statement_timeout ended")
 	if err := holder.Rollback(w.ctx); err != nil {
@@ -349,14 +360,19 @@ func TestTheReaderKeysReadOfAnAskReadsOnlyItsOwnLinks(t *testing.T) {
 	for _, statement := range []string{
 		`alter table graph_tuples set (autovacuum_enabled = false)`,
 		`alter table graph_nodes set (autovacuum_enabled = false)`,
-		`analyze graph_tuples, graph_nodes`,
-		`select pg_restore_attribute_stats('schemaname', 'public', 'relname', 'graph_tuples', 'attname', 'from_kind', 'inherited', false,
-			'null_frac', 0::real, 'avg_width', 8::integer, 'n_distinct', 1::real,
-			'most_common_vals', '{comment}'::text, 'most_common_freqs', '{1}'::real[])`,
 	} {
 		if _, err := w.pools[1].Exec(w.ctx, statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
 		}
+	}
+	if err := testdb.ExecSetupMaintenance(w.ctx, w.pools[1], `analyze graph_tuples, graph_nodes`); err != nil {
+		t.Fatalf("analyze graph_tuples, graph_nodes: %v", err)
+	}
+	statistics := `select pg_restore_attribute_stats('schemaname', 'public', 'relname', 'graph_tuples', 'attname', 'from_kind', 'inherited', false,
+		'null_frac', 0::real, 'avg_width', 8::integer, 'n_distinct', 1::real,
+		'most_common_vals', '{comment}'::text, 'most_common_freqs', '{1}'::real[])`
+	if _, err := w.pools[1].Exec(w.ctx, statistics); err != nil {
+		t.Fatalf("%s: %v", statistics, err)
 	}
 	w.write(`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		select 'block', 'KEPT/doc#u' || g, 'mentions', 'issue', 'KEPT-' || g, now(), '{}', 0, true

@@ -72,7 +72,7 @@ func TestMailCore_LO3_WhatSaysNothingOfTheLogStartsNoSignIn(t *testing.T) {
 		{"a bad list number", 41, func(_ *coreCase, l *liveCopy, _ *native.SessionMailCopy) { l.list.seq = 0 }, true},
 		{"a bad kind", 41, func(_ *coreCase, _ *liveCopy, whole *native.SessionMailCopy) { whole.Kind = "" }, true},
 		{"another mailbox", 41, func(_ *coreCase, l *liveCopy, _ *native.SessionMailCopy) { l.store = storeTwo }, true},
-		{"a copy that a page has passed", 40, func(*coreCase, *liveCopy, *native.SessionMailCopy) {}, false},
+		{"a copy that a page has passed", 40, func(*coreCase, *liveCopy, *native.SessionMailCopy) {}, true},
 		{"a closed connection", 41, func(w *coreCase, _ *liveCopy, _ *native.SessionMailCopy) { w.c.disconnect() }, false},
 	} {
 		t.Run(run.name, func(t *testing.T) {
@@ -199,4 +199,106 @@ func TestMailCore_RD3_AFullRecordPageIsNoFirstPage(t *testing.T) {
 	}
 	w.handles(gapKey(gap.GapID))
 	w.isReadToTheEnd()
+}
+
+func TestMailCore_RI1_RightsThatChangeThereAndBack(t *testing.T) {
+	t.Parallel()
+	t.Run("a list has gone out under the narrower rights", func(t *testing.T) {
+		t.Parallel()
+		w := signedCore(t)
+		lists := len(w.lists)
+		w.reconnects("narrower")
+		if len(w.lists) != lists+1 {
+			t.Fatalf("%d lists go under the narrower rights, want one", len(w.lists)-lists)
+		}
+		w.reconnects("ours")
+		if len(w.lists) != lists+2 || w.read != nil {
+			t.Fatalf("%d lists go and the read %+v is out, want one more list before any read", len(w.lists)-lists, w.read)
+		}
+	})
+	t.Run("no connection has stood under the narrower rights", func(t *testing.T) {
+		t.Parallel()
+		w := signedCore(t)
+		lists := len(w.lists)
+		w.reconnects("ours")
+		if len(w.lists) != lists || w.read == nil {
+			t.Fatalf("%d lists go and the read %+v is out, want a read alone", len(w.lists)-lists, w.read)
+		}
+	})
+	t.Run("a sign-in was owed before", func(t *testing.T) {
+		t.Parallel()
+		w := newCoreCase(t, coreSaved(90))
+		for _, context := range []string{"narrower", "ours"} {
+			w.reconnects(context)
+			if w.list == nil || !w.list.Start || w.read != nil {
+				t.Fatalf("under %q goes the list %+v and the read %+v, want the sign-in alone", context, w.list, w.read)
+			}
+		}
+	})
+}
+
+func TestMailCore_FO24_NoConnectionEndsAPauseAfterChanged(t *testing.T) {
+	t.Parallel()
+	for name, run := range map[string]struct {
+		changes          int
+		context          string
+		isRenewed, waits bool
+	}{
+		"the token for the first changed, the same rights":    {1, "ours", true, false},
+		"the token for the first changed, other rights":       {1, "narrow", true, false},
+		"the token for a later changed, the same rights":      {3, "ours", true, true},
+		"the token for a later changed, other rights":         {3, "narrow", true, true},
+		"the host has new rights, and no token was asked for": {0, "narrow", true, false},
+		"the connection breaks, and no token was asked for":   {0, "ours", false, false},
+		"the connection breaks while the token is on its way": {3, "ours", false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := signedCore(t)
+			at := listAt(120)
+			w.c.beats(followBeat{list: listNumber{at.LogID, at.ListSeq}, write: at.Write, answers: w.c.list.answers, sent: w.now}, boxBeat{at: w.now, store: storeOne, newest: 1}, w.now)
+			w.pump()
+			theirs := func(seq uint64) native.SessionListResult {
+				a := coreList(native.SessionListStatusChanged, seq)
+				a.ContextID = fmt.Sprint("theirs ", seq)
+				return a
+			}
+			for seq := uint64(120); seq < 120+uint64(run.changes); seq++ {
+				for w.list == nil {
+					if w.c.list.tokenAsked {
+						w.c.list.renewed("ours", w.now)
+					} else {
+						w.now = w.c.wake(w.now)
+					}
+					w.pump()
+				}
+				w.answer(theirs(seq))
+				if w.save != nil {
+					w.persist()
+				}
+			}
+			if w.c.list.tokenAsked != (run.changes > 0) {
+				t.Fatalf("a token is asked for %t after %d changed", w.c.list.tokenAsked, run.changes)
+			}
+			w.list = nil
+			w.c.disconnect()
+			w.c.connect(run.context, []string{"P", "Q"}, run.isRenewed, w.now)
+			w.pump()
+			if waits := w.list == nil; waits != run.waits {
+				t.Fatalf("on the new connection %+v goes, want the list to wait %t", w.list, run.waits)
+			}
+		})
+	}
+}
+
+func TestMailCore_RI1_ATokenThatNobodyAskedForBringsNoList(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.list = nil
+	w.c.disconnect()
+	w.c.connect("ours", []string{"P", "Q"}, true, w.now)
+	w.pump()
+	if w.list != nil {
+		t.Fatalf("under the same rights %+v goes for a token that nobody asked for", w.list)
+	}
 }

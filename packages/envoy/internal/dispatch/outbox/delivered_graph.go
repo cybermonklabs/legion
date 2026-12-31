@@ -18,10 +18,13 @@ import (
 // nobody's act, as the schema seed's writer is the seed (migration 20261109051232).
 var graphWriter = model.Actor{Kind: "system", ID: "dispatch-outbox"}
 
+// graphWrite is what a record states about the store. batched are the deliveries that rest on a fast
+// batch's answer, which the record states only as it takes that answer (recordBatch).
 type graphWrite struct {
-	nodes  []graphstore.Node
-	tuples []graphstore.Tuple
-	claims []graphstore.Claim
+	nodes   []graphstore.Node
+	tuples  []graphstore.Tuple
+	batched []graphstore.Tuple
+	claims  []graphstore.Claim
 }
 
 // resolvedRole is a role of a batch as its resolution left it: the event that first routed to it
@@ -141,8 +144,13 @@ func deliveredGraph(events []*batchEvent, inARole map[string]struct{}, at time.T
 			// The tuple alone: this destination was reached over the bus, so no projected table
 			// holds it and the node is not this writer's to make (R19). The far end is an
 			// address, which R1 lets a tuple point at whether a node stands there yet or not.
-			if delivers {
-				write.tuples = append(write.tuples, deliveredTo(kind, id, toKind, toID, at, cause))
+			if !delivers {
+				continue
+			}
+			if tuple := deliveredTo(kind, id, toKind, toID, at, cause); slices.Contains(event.outcome.batched, subject) {
+				write.batched = append(write.batched, tuple)
+			} else {
+				write.tuples = append(write.tuples, tuple)
 			}
 		}
 		if comment, session, sent := mentionReached(event.event); sent {
@@ -218,10 +226,11 @@ func deliveredGraph(events []*batchEvent, inARole map[string]struct{}, at time.T
 	write.nodes = slices.DeleteFunc(write.nodes, func(n graphstore.Node) bool {
 		return !graphstore.AddressFits(n.ID)
 	})
-	write.tuples = slices.DeleteFunc(write.tuples, func(t graphstore.Tuple) bool {
+	unfit := func(t graphstore.Tuple) bool {
 		return !graphstore.AddressFits(t.FromID) ||
 			(t.ToKind != graphstore.KindValue && !graphstore.AddressFits(t.ToID))
-	})
+	}
+	write.tuples, write.batched = slices.DeleteFunc(write.tuples, unfit), slices.DeleteFunc(write.batched, unfit)
 	write.claims = slices.DeleteFunc(write.claims, func(c graphstore.Claim) bool {
 		return !graphstore.AddressFits(c.FromID) || (c.ToID != "" && !graphstore.AddressFits(c.ToID))
 	})
@@ -262,17 +271,18 @@ func addressedRoles(event model.Event) []string {
 	}
 	switch event.Type {
 	case "issue.created", "issue.updated", "issue.closed":
-		add(payloadString(event.Payload, "route"))
+		issue, _ := issueOf(event)
+		add(textOf(issue.Route))
 	case "message.created", "message.answered":
-		add(payloadString(event.Payload, "target"))
+		message, _ := messageOf(event)
+		add(textOf(message.Target))
 	case "comment.created", "comment.edited":
-		values, _ := event.Payload.(map[string]any)
-		mentions, _ := values["mentions"].([]any)
-		for _, mention := range mentions {
-			add(payloadString(mention, "target"))
+		comment, _ := commentOf(event)
+		for _, mention := range comment.Mentions {
+			add(mention.Target)
 		}
 	case "ask.answered":
-		for _, target := range payloadStrings(event.Payload, "named_targets") {
+		for _, target := range namedTargets(event) {
 			add(target)
 		}
 	}
@@ -318,8 +328,8 @@ func deliveredItem(event model.Event) (kind, id string, ok bool) {
 	if !strings.HasPrefix(event.Type, "comment.") {
 		return "", "", false
 	}
-	id = payloadString(event.Payload, "id")
-	return graphstore.KindComment, id, id != ""
+	about, _ := commentOf(event)
+	return graphstore.KindComment, about.ID, about.ID != ""
 }
 
 // mentionReached is the delivery a comment.delivery receipt states: the comment its attempt
@@ -332,12 +342,12 @@ func deliveredItem(event model.Event) (kind, id string, ok bool) {
 // attempt to answered states nothing new. The session is trimmed as graphstore.QueueReached
 // trims it, so the tuple points at the node that settle made.
 func mentionReached(event model.Event) (comment, session string, ok bool) {
-	if event.Type != "comment.delivery" || !model.DeliveryTaken(payloadString(event.Payload, "state")) {
+	receipt, err := model.CommentDeliveryEvent.Payload(event)
+	if err != nil || !model.DeliveryTaken(receipt.State) {
 		return "", "", false
 	}
-	comment = payloadString(event.Payload, "comment_id")
-	session = strings.TrimSpace(payloadString(event.Payload, "session_id"))
-	return comment, session, comment != "" && session != ""
+	session = strings.TrimSpace(textOf(receipt.SessionID))
+	return receipt.CommentID, session, receipt.CommentID != "" && session != ""
 }
 
 // sessionsInARole are the sessions the mention receipts among events reached, the attempts the

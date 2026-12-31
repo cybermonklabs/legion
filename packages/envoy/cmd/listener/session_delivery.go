@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"math"
 	"net/http"
 	"slices"
@@ -36,7 +35,7 @@ const (
 	consumerPluginMinimumVersion = "14.1.0"
 )
 
-const sessionConsumerCallTimeout = 5 * time.Second
+const sessionConsumerCallTimeout = bus.SessionConsumerCallTimeout
 
 // noGrantBackoff is how long, after a consumer call the server refused for want of a grant, every
 // registration that asks for a consumer is refused no_grant without a call to the server; the next
@@ -72,6 +71,7 @@ type sessionDeliveryOutcome struct {
 	// tells no resume point's gap.
 	toldResume *session.ToldResumePoint
 	creating   bool
+	made       bool
 	wasStopped bool
 	warnings   []string
 }
@@ -179,14 +179,15 @@ type sessionDelivery struct {
 // session it admitted none of. A registration and a role-claim refresh each record the admission
 // of their own token so the relay they start here has it before the session's next registration.
 // It records nothing on every other listener, whose relay reads the session's replicated entry
-// (privateWithholds), and nothing for a nil delivery (a listener built without one).
-func (d *sessionDelivery) admitHeld(r *http.Request, sessionID string) {
-	if d == nil {
-		return
+// (privateWithholds), and nothing for a nil delivery (a listener built without one). The caller
+// calls stored once r has written the session's entry or never will.
+func (d *sessionDelivery) admitHeld(r *http.Request, sessionID string) (stored func()) {
+	if d != nil {
+		if projects, held := heldProjects(r); held {
+			return d.admissions.admitUnstored(sessionID, projects)
+		}
 	}
-	if projects, held := heldProjects(r); held {
-		d.admissions.admit(sessionID, projects)
-	}
+	return func() {}
 }
 
 func (d *sessionDelivery) resumeHeld(r *http.Request, sessionID string) {
@@ -203,22 +204,19 @@ var sessionAckWaitBuild string
 var listenerSessionAckWait = listenerBuildDuration("sessionAckWaitBuild", sessionAckWaitBuild, 0)
 
 func connectSessionDelivery(urls []string, inactiveThreshold time.Duration, stream *bus.Client, logger *logging.Logger, options ...bus.ConnectOption) (*sessionDelivery, error) {
-	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(),
-		append([]bus.ConnectOption{bus.WithConsumerNames(stream.ConsumerNames())}, options...)...)
+	consumers, err := bus.ConnectSessionConsumers(urls, inactiveThreshold, logger.Slog(), options...)
 	if err != nil {
 		return nil, err
 	}
 	if listenerSessionAckWait > 0 {
 		consumers.SetAckWait(listenerSessionAckWait)
 	}
-	consumers.SetNarrowed(func(sessionID string, passedOver map[string]uint64, confirmed bool) {
-		topics := slices.Sorted(maps.Keys(passedOver))
-		var sum uint64
-		for _, pending := range passedOver {
-			sum += pending
-		}
-		attrs := []slog.Attr{slog.String("session_id", sessionID), slog.Any("topics", topics),
-			slog.String("from", leftOutByNarrowing), slog.Any("pending_by_topic", passedOver), slog.Uint64("pending_passed_over", sum)}
+	if stream != nil {
+		stream.ReadSessionConsumersThrough(consumers)
+	}
+	consumers.SetNarrowed(func(sessionID string, dropped []string, confirmed bool) {
+		attrs := []slog.Attr{slog.String("session_id", sessionID), slog.Any("topics", dropped),
+			slog.String("from", leftOutByNarrowing)}
 		if !confirmed {
 			attrs = append(attrs, slog.Bool("delete_confirmed", false))
 		}
@@ -304,6 +302,9 @@ func (m *sessionDelivery) confirmRegistered(ctx context.Context, d *listenerDeps
 	for {
 		repair := m.repairRegistered(ctx, d, sessionID, ackFloor, repairAfterRegistration)
 		if repair.created && !repair.gone {
+			if m.bindingHeld() {
+				m.relay.registered(sessionID, false, m.mark(), relayConsumerFloor{})
+			}
 			m.rewriteAfterCreate(ctx, d, sessionID)
 		}
 		if !m.relockAfterReconnect(ctx, sessionID, unlock, repair.lost) {
@@ -755,8 +756,8 @@ func versionPart(version string, i int) (int, bool) {
 // still in flight after the grace is answered with that start and its gap, and lands on its own
 // bound (land). While it is in flight, a registration of the session makes no consumer call and
 // answers with that same start, and the gap that start and its own resume point give (resumeGap),
-// so no second create is sent. A create that failed after its registration was answered is made
-// again by the next registration, at the start that one was answered (keptCreate). d is the
+// so no second create is sent. The next registration recovers a failed create at the answered
+// start, adopting a consumer that appeared meanwhile or creating it (keptCreate). d is the
 // listener's stores, which the landing's repair reads; nil, only a test's, waits for the create as
 // the fresh naming mode does.
 //
@@ -890,6 +891,9 @@ func (m *sessionDelivery) consumerFor(ctx context.Context, d *listenerDeps, body
 		if !start.Created {
 			outcome.floor = relayConsumerFloor{streamID: streamID, created: start.CreatedAt, ackFloor: start.AckFloor, delivered: start.PriorDelivered}
 		}
+		if kept.start > 0 {
+			outcome.warnings = append(outcome.warnings, kept.warning(body.SessionID))
+		}
 		return outcome, nil, unlock
 	}
 	outcome, refusal := m.sendCreate(ctx, d, body.SessionID, streamID, epoch, gap, toldResume, create)
@@ -937,6 +941,7 @@ func (m *sessionDelivery) consumerAnswer(sessionID, streamID, epoch string, star
 		ackFloor:      start.AckFloor,
 		heard:         m.mark(),
 		creating:      creating,
+		made:          start.Created && !start.Adopted && !creating,
 		toldResume:    toldResume,
 	}
 }
@@ -957,7 +962,7 @@ type consumerCreate struct {
 
 // keptCreate is the start a create of a session's consumer was fixed at, and its registration
 // answered, when that create failed after the answer (land), and the failure. The session's next
-// registration creates the consumer at that start (bus.SessionConsumers.Prepare's kept), so the
+// registration uses that start for recovery (bus.SessionConsumers.Prepare's kept), so the
 // session is never started later than it was told, and its answer warns of the failure.
 type keptCreate struct {
 	start uint64
@@ -967,7 +972,7 @@ type keptCreate struct {
 // warning is the answer's warning to sessionID's next registration that the create of its
 // consumer failed after its last registration was answered, and why.
 func (k keptCreate) warning(sessionID string) string {
-	return fmt.Sprintf("the create of the consumer of %s failed after its last registration was answered (%s); this registration creates it again from stream sequence %d, the start that registration was answered",
+	return fmt.Sprintf("consumer create for %s failed after its registration was answered (%s). The answered start was stream sequence %d.",
 		sessionID, k.cause, k.start)
 }
 
@@ -1090,7 +1095,7 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 				landed.StartSeq, landed.Gap, landed.AckFloor = start, false, start-1
 				created = false
 			}
-			landed.Created = created
+			landed.Created, landed.Adopted = created, true
 		}
 	}
 	m.createsMu.Lock()
@@ -1117,8 +1122,11 @@ func (m *sessionDelivery) runCreate(ctx context.Context, d *listenerDeps, sessio
 
 func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *consumerCreate) {
 	if creating.err != nil {
-		m.logger.Warn("session consumer create failed after its registration was answered; the session's next registration creates it at the start it was answered",
+		m.logger.Warn("session consumer create failed after its registration was answered. Its next registration reports the failure",
 			slog.String("session_id", sessionID), slog.Uint64("consumer_start", creating.start.StartSeq), slog.String("error", creating.err.Error()))
+		if creating.unconfirmed && m.relay != nil {
+			m.relay.registered(sessionID, false, m.mark(), relayConsumerFloor{})
+		}
 		return
 	}
 	m.granted()
@@ -1146,6 +1154,9 @@ func (m *sessionDelivery) land(d *listenerDeps, sessionID string, creating *cons
 }
 
 func (m *sessionDelivery) rewriteAfterCreate(ctx context.Context, d *listenerDeps, sessionID string) {
+	if m.bindingHeld() {
+		return
+	}
 	_, outcome, err := d.sessions.RewriteUnchanged(ctx, sessionID, m.checkCounters.SessionConsumerRepairRewrites)
 	if outcome != session.RewriteLanded && outcome != session.RewriteEntryGone {
 		logRewriteFailed(m.logger, sessionID, outcome, err)
@@ -1588,7 +1599,7 @@ func (l *sessionLocks) leave(sessionID string, held *sessionLock) {
 //     hold one until a write of the row drops it. A literal topic is never of this kind, so a
 //     controller notice lane the session holds stays;
 //   - a topic that does not begin with the literal bus.NotificationTopicPrefix: a literal one
-//     matches nothing the stream stores, and one with a wildcard first token, such as
+//     names no canonical topic, and one with a wildcard first token, such as
 //     *.team.foo, which matches notifications.team.foo too, would merge with a notification topic
 //     it overlaps (notifications.team.*) into a filter over every subject;
 //   - every wildcard topic that fed a filter of the reduction of the rest
@@ -1615,6 +1626,9 @@ func sessionFilter(sessionID string, topics []string) ([]string, []filterLeftOut
 	filter, leftOut := sessionFilterUnexpanded(sessionID, topics)
 	expanded := make([]string, 0, len(filter))
 	for _, topic := range filter {
+		if private, ok := contracts.PrivateRecordFilter(topic); ok {
+			expanded = append(expanded, private)
+		}
 		if !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
 			expanded = append(expanded, topic)
 			continue
@@ -1715,7 +1729,7 @@ func (l filterLeftOut) equal(other filterLeftOut) bool {
 func (l filterLeftOut) warning(sessionID string) string {
 	switch {
 	case l.merged == "":
-		return fmt.Sprintf("%s was not registered: the consumer filter of %s carries only topics that begin with the literal %s, since the stream stores nothing outside it and a topic with a wildcard first token could widen the filter through its reduction; follow a topic that begins with %s instead",
+		return fmt.Sprintf("%s was not registered: the consumer filter of %s carries only topics that begin with the literal %s, since every topic a session follows has its canonical name there and a topic with a wildcard first token could widen the filter through its reduction; follow a topic that begins with %s instead",
 			l.topic, sessionID, bus.NotificationTopicPrefix, bus.NotificationTopicPrefix)
 	case len(l.mates) == 0:
 		return fmt.Sprintf("%s was not registered: the consumer filter of %s would carry it as %s, which reaches another session's private stream subjects",

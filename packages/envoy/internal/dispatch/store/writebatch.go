@@ -14,6 +14,11 @@ type WriteBatch struct {
 	builds []func() ([]any, error)
 	last   []*lastStatement
 	run    string
+
+	watched    []Owner
+	ownerRules []OwnerRule
+	switches   []ownerSwitches
+	asOwner    bool
 }
 
 type lastStatement struct {
@@ -48,6 +53,15 @@ func NewWriteBatch(ctx context.Context) WriteBatch {
 }
 
 func (b *WriteBatch) Run() string { return b.run }
+
+// WithoutRun runs step while the batch names no run, so that no write step queues names one: a
+// batch can carry the close that a run made beside the edits of other people that the close saves.
+func (b *WriteBatch) WithoutRun(step func(*WriteBatch) error) error {
+	run := b.run
+	b.run = ""
+	defer func() { b.run = run }()
+	return step(b)
+}
 
 const LatestEventID = `(select pg_catalog.currval(pg_catalog.pg_get_serial_sequence('events', 'id')))`
 
@@ -135,24 +149,34 @@ func (r batchRow) Scan(dest ...any) error {
 }
 
 func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
+	if watch := watchedTurns.Load(); watch != nil {
+		watch.locks(tx, b.watched)
+		b.watched = nil
+	}
 	last := b.last
 	b.last = nil
 	for _, statement := range last {
 		what, sql, args := statement.build(statement.values)
 		b.Queue(what, sql, args...)
 	}
-	if b.batch.Len() == 0 {
+	queued, builds, rules, switches := b.batch.QueuedQueries, b.builds, b.ownerRules, b.switches
+	b.batch, b.builds, b.ownerRules, b.switches = pgx.Batch{}, nil, nil, nil
+	for _, rule := range rules {
+		if err := checkOwnerRule(ctx, rule); err != nil {
+			return err
+		}
+	}
+	if len(queued) == 0 {
 		return nil
 	}
-	queued, builds := b.batch.QueuedQueries, b.builds
-	b.batch, b.builds = pgx.Batch{}, nil
-	measured := make([]int, len(queued))
-	for index := range measured {
-		measured[index] = -1
+	if len(switches) > 0 && requestRoleOf(tx) == nil {
+		queued, builds = withoutSwitches(queued, builds, switches)
+		switches = nil
 	}
+	measured, bytes := -1, 0
 	size := func(index int) (int, error) {
-		if measured[index] >= 0 {
-			return measured[index], nil
+		if index == measured {
+			return bytes, nil
 		}
 		if build := builds[index]; build != nil {
 			arguments, err := build()
@@ -160,19 +184,21 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 				return 0, err
 			}
 			queued[index].Arguments = arguments
+			builds[index] = nil
 		}
-		bytes := 0
-		for _, argument := range queued[index].Arguments {
-			bytes += argumentBytes(argument)
-		}
-		measured[index] = bytes
+		bytes = argumentsBytes(queued[index].Arguments)
+		measured = index
 		return bytes, nil
 	}
+	lifted := false
 	for start := 0; start < len(queued); {
-		end, buildErr := partEnd(start, len(queued), sendBound, size)
+		end, nextLifted, buildErr := partEnd(queued, start, sendBound, size, lifted)
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
 			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+				if len(switches) > 0 {
+					rollbackBounded(ctx, tx)
+				}
 				return err
 			}
 			for index := start; index < end; index++ {
@@ -180,28 +206,49 @@ func (b *WriteBatch) Send(ctx context.Context, tx pgx.Tx) error {
 			}
 		}
 		if buildErr != nil {
+			if leftAsOwner(switches, end) {
+				rollbackBounded(ctx, tx)
+			}
 			return buildErr
 		}
-		start = end
+		start, lifted = end, nextLifted
 	}
 	return nil
 }
 
 const sendBound = 16 << 20
 
-func partEnd(start, count, bound int, size func(index int) (int, error)) (int, error) {
+func partEnd(queued []*pgx.QueuedQuery, start, bound int, size func(index int) (int, error), lifted bool) (int, bool, error) {
+	beganLifted := lifted
 	total := 0
-	for index := start; index < count; index++ {
+	for index := start; index < len(queued); index++ {
 		bytes, err := size(index)
 		if err != nil {
-			return index, err
+			return index, lifted, err
 		}
 		if index > start && total+bytes > bound {
-			return index, nil
+			return index, lifted, nil
 		}
 		total += bytes
+		switch queued[index].SQL {
+		case LiftDefaultStatementTimeout:
+			lifted = true
+			if !beganLifted && index+1 < len(queued) && mayDependOnRelation(queued[index+1].SQL) {
+				return index + 1, lifted, nil
+			}
+		case RestoreStatementTimeout:
+			lifted = false
+		}
 	}
-	return count, nil
+	return len(queued), lifted, nil
+}
+
+func argumentsBytes(arguments []any) int {
+	bytes := 0
+	for _, argument := range arguments {
+		bytes += argumentBytes(argument)
+	}
+	return bytes
 }
 
 func argumentBytes(argument any) int {

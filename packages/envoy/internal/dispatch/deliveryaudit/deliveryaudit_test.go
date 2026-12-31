@@ -26,23 +26,25 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryaudit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
 func TestMain(m *testing.M) {
-	api.PanicOnMisnamedAbsentForTest()
 	os.Exit(storetest.MainEager(m))
 }
 
@@ -58,6 +60,7 @@ var commentColumns = []string{
 // records each topic under the event it carries, so a test can hold what the outbox sent against
 // what it recorded. It is always connected, so its connection never changes.
 type recorder struct {
+	envoybustest.NoBatches
 	mu     sync.Mutex
 	topics map[string][]string
 }
@@ -499,7 +502,7 @@ func (r *rig) expectAddressedAsRecorded(t *testing.T, row map[string]string) {
 	if session, ok := strings.CutPrefix(row["target"], "session:"); ok {
 		subject = contracts.LegacyAgentSubject(session)
 	} else if role, ok := strings.CutPrefix(row["target"], "role:"); ok {
-		subject = contracts.RoleTopicPrefix + role
+		subject = subjectnamestest.RoleTopic(role)
 	}
 	want := fmt.Sprint(subject != "" && slices.Contains(recorded, subject))
 	if row["addressed"] != want {
@@ -971,6 +974,78 @@ func TestTheTraceWritesItsFiveSectionsInOrder(t *testing.T) {
 			t.Errorf("thread = %v, want %v", got, want)
 		}
 	})
+}
+
+// trace.sql runs under psql too, so it states the rule of asks/rows.NodeStateOf in its own SQL. The
+// two answer the same for an ask that no node holds, for each state that a node states and for a
+// state that was taken back.
+func TestTheTraceStatesAnAskAsAReadOfItDoes(t *testing.T) {
+	r := newRig(t)
+	r.call(t, http.MethodPost, "/api/v1/projects", "alice", "", map[string]any{"key": "ACME", "name": "Acme"}, http.StatusCreated)
+	issue, _ := createIssue(t, r, "ACME", "Ask", "An ask.\n")
+	ctx := context.Background()
+	exec := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := r.database.Pool.Exec(ctx, statement, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct {
+		name, row string
+		node      bool
+		states    []string
+		takenBack bool
+		want      string
+	}{
+		{name: "no node, open", row: "open", want: "open"},
+		{name: "no node, answered", row: "answered", want: "answered"},
+		{name: "a node that states nothing", row: "answered", node: true, want: "open"},
+		{name: "a node that states open", row: "answered", node: true, states: []string{"open"}, want: "open"},
+		{name: "a node that states answered", row: "open", node: true, states: []string{"answered"}, want: "answered"},
+		{name: "a node that states resolved after answered", row: "open", node: true, states: []string{"answered", "resolved"}, want: "resolved"},
+		{name: "a state that was taken back", row: "answered", node: true, states: []string{"answered"}, takenBack: true, want: "open"},
+	} {
+		ask := r.call(t, http.MethodPost, "/api/v1/issues/"+issue+"/asks", "", "s-asker", map[string]any{"question": row.name + "?"}, http.StatusCreated)["id"].(string)
+		reply := r.comment(t, "/api/v1/issues/"+issue+"/comments", "alice", "", map[string]any{"body": "Which one?", "ask_id": ask})
+		exec(`delete from graph_tuples where from_kind = $1 and from_id = $2 and kind = $3`, graphstore.KindAsk, ask, graphstore.TupleAnswerState)
+		exec(`update asks set state = $2::text, answer = case $2::text when 'answered' then jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'at', now()) end
+			where id = $1`, ask, row.row)
+		if !row.node {
+			exec(`update asks set node_kind = null, node_address = null where id = $1`, ask)
+		}
+		state := func(to string, asserted bool) {
+			t.Helper()
+			if err := pgx.BeginFunc(ctx, r.database.Pool, func(tx pgx.Tx) error {
+				return graphstore.Write(ctx, tx, nil, []graphstore.Tuple{{
+					FromKind: graphstore.KindAsk, FromID: ask, Kind: graphstore.TupleAnswerState, ToKind: graphstore.KindValue, ToID: to,
+					At: time.Now(), Who: model.Actor{Kind: "user", ID: "alice"}, SourceEvent: graphstore.NoEvent, Asserted: asserted,
+				}})
+			}); err != nil {
+				t.Fatalf("%s: state %s: %v", row.name, to, err)
+			}
+		}
+		for _, to := range row.states {
+			state(to, true)
+		}
+		if row.takenBack {
+			state(row.states[len(row.states)-1], false)
+		}
+		var read string
+		if err := r.database.Pool.QueryRow(ctx, `select `+askrows.NodeStateOf(`a`)+` from asks a where a.id = $1`, ask).Scan(&read); err != nil {
+			t.Fatalf("%s: read the ask's state: %v", row.name, err)
+		}
+		traced := ""
+		for _, result := range readResults(t, r.run(t, deliveryaudit.TraceSQL, map[string]string{"comment": reply}), "section") {
+			for _, line := range result.rows {
+				if line["section"] == "thread" && line["kind"] == "ask" {
+					traced = line["ask_state"]
+				}
+			}
+		}
+		if read != row.want || traced != row.want {
+			t.Errorf("%s: a read says %q and the trace %q, want %q", row.name, read, traced, row.want)
+		}
+	}
 }
 
 // TestCommentsSQLRoleMentionSessionFallsBackToLatestAttempt verifies that comments.sql reads

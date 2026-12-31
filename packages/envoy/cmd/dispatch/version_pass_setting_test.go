@@ -25,22 +25,6 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_VERSION_PASS": value}, `DISPATCH_VERSION_PASS="`+value+`" (expected on or off)`)
 		}
 	},
-	"DISPATCH_TEST_VERSION_PASS_INTERVAL": func(t *testing.T) {
-		const name = "DISPATCH_TEST_VERSION_PASS_INTERVAL"
-		production := versionPassWaits{first: 30 * time.Second, busy: 2 * time.Second, idle: 30 * time.Second}
-		if waits := versionPassWaitsOf(resolveWith(t, map[string]string{})); waits != production {
-			t.Errorf("%s unset: the version pass waits %+v, want %+v", name, waits, production)
-		}
-		short := versionPassWaits{first: 100 * time.Millisecond, busy: 100 * time.Millisecond, idle: 100 * time.Millisecond}
-		if waits := versionPassWaitsOf(resolveWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: "100ms"})); waits != short {
-			t.Errorf("%s=100ms: the version pass waits %+v, want %+v", name, waits, short)
-		}
-		for _, invalid := range []string{"not-a-duration", "-1s", "0s"} {
-			refusedWith(t, map[string]string{"DISPATCH_TEST_HOOKS": "1", name: invalid},
-				fmt.Sprintf("%s=%q (expected a positive Go duration)", name, invalid))
-		}
-		refusedWith(t, map[string]string{name: "100ms"}, "DISPATCH_TEST_HOOKS=1 required")
-	},
 })
 
 const (
@@ -164,6 +148,7 @@ func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 		if deltas := deltaVersions(t, database); len(deltas) != 0 {
 			t.Errorf("with the pass off the database holds delta rows of versions %v, want none", deltas)
 		}
+		process.awaitLinesQueuedSoFar(t)
 		if lines := process.logLines(versionPassDeferral); len(lines) != 1 {
 			t.Errorf("the process logged the deferral %d times, want once:\n%s", len(lines), process.Output.String())
 		}
@@ -202,6 +187,7 @@ func TestTheVersionPassSettingStartsOrDefersTheLoop(t *testing.T) {
 			t.Errorf("while a process of an earlier build is live the database holds delta rows of versions %v, want none:\n%s",
 				deltas, process.Output.String())
 		}
+		process.awaitLinesQueuedSoFar(t)
 		if lines := process.logLines(versionPassWaiting); len(lines) != 1 || !strings.Contains(lines[0], "commit c0") {
 			t.Errorf("the process logged %d lines that it waits, want one naming the earlier build's commit c0:\n%s",
 				len(lines), process.Output.String())

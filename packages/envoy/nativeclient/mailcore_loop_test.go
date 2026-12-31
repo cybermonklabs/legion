@@ -11,9 +11,10 @@ import (
 
 func (w *coreCase) ends(forGood bool) {
 	w.t.Helper()
-	w.c.stops()
 	if forGood {
-		w.c.list.end(w.now.Add(10 * time.Second))
+		w.c.ends(w.now.Add(10*time.Second), endPauseMost)
+	} else {
+		w.c.stops()
 	}
 	w.pump()
 }
@@ -66,7 +67,7 @@ func TestMailCore_EN5_NoCopyStartsOnceTheSessionStops(t *testing.T) {
 			whole := copyOf(5)
 			whole.Kind = native.SessionMailCopyKindMessage
 			w.c.live(l, whole, w.now)
-			w.passes(time.Minute)
+			w.passes(5 * time.Second)
 			w.hasGiven(nameOf(1), nameOf(2))
 			if !w.c.isBusy() {
 				t.Fatal("nothing is left to do, and the receipt for copy 1 has no answer")
@@ -87,7 +88,7 @@ func TestMailCore_EN4_WithoutASignInNoPageIsWaitedFor(t *testing.T) {
 	w.handles(nameOf(1))
 	w.reconnects("other")
 	w.ends(true)
-	w.answer(coreList(native.SessionListStatusStored, 130))
+	w.answer(coreList(native.SessionListStatusChanged, 130))
 	if w.read != nil || w.c.isBusy() {
 		t.Fatalf("the read %+v goes and the core is busy %t, want neither, since no list may go for the new rights", w.read, w.c.isBusy())
 	}
@@ -187,9 +188,7 @@ func TestMailCore_EN6_AReceiptAndARefusalGoWhileNoListStands(t *testing.T) {
 		if !forGood {
 			continue
 		}
-		w.c.stops()
-		w.c.list.held = true
-		w.c.list.end(w.now.Add(20 * time.Second))
+		w.c.ends(w.now.Add(20*time.Second), endPauseMost)
 		w.pump()
 		w.answer(native.SessionListResult{Status: native.SessionListStatusNoList})
 		if !w.c.isBusy() {
@@ -204,11 +203,9 @@ func TestMailCore_EN6_AReceiptAndARefusalGoWhileNoListStands(t *testing.T) {
 		if w.c.isBusy() {
 			w.confirmReceipt()
 		}
-		if w.c.isBusy() || w.list != nil {
-			t.Fatalf("both have their answers, the end waits %t and %+v has gone before it may", w.c.isBusy(), w.list)
+		if w.c.isBusy() {
+			t.Fatal("both have their answers, and the end still waits")
 		}
-		w.c.list.letsEnd(w.now, time.Second)
-		w.pump()
 		if w.list == nil || w.list.End == "" {
 			t.Fatalf("after both answers %+v goes, want the end of the list", w.list)
 		}
@@ -227,8 +224,7 @@ func TestMailCore_EN6_OnAConnectionWithoutAPageTheEndWaitsForNoReceipt(t *testin
 	w.c.list.beats(followBeat{list: listNumber{listAt(100).LogID, 0}, answers: w.c.list.answers}, w.now)
 	w.pump()
 	w.answer(native.SessionListResult{Status: native.SessionListStatusNoList})
-	w.c.stops()
-	w.c.list.end(w.now.Add(20 * time.Second))
+	w.c.ends(w.now.Add(20*time.Second), endPauseMost)
 	w.pump()
 	if w.c.isBusy() || len(w.receipts) != receipts {
 		t.Fatalf("the end waits %t and %d receipts go, want neither: no page has come, and none will", w.c.isBusy(), len(w.receipts)-receipts)
@@ -252,5 +248,304 @@ func TestMailCore_RC8_OnlyAPageThatCountsBringsTheLastHandledMessage(t *testing.
 		if told := due.lastHandled != nil; told != (store == storeTwo) {
 			t.Fatalf("after the page of mailbox %s the last handled message is %+v, want only that of the present mailbox", store, due.lastHandled)
 		}
+	}
+}
+
+func TestMailCore_EN4_AHeartbeatAfterTheEndStopsNoWaiting(t *testing.T) {
+	t.Parallel()
+	for _, wantsNames := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the names are wanted %t", wantsNames), func(t *testing.T) {
+			t.Parallel()
+			w := signedCore(t)
+			w.hears(1)
+			w.page(pageOf(1, 1))
+			w.handles(nameOf(1))
+			w.reconnects("ours")
+			w.c.ends(w.now.Add(20*time.Second), endPauseMost)
+			w.pump()
+			at := listAt(100)
+			w.c.beats(followBeat{list: listNumber{at.LogID, at.ListSeq}, write: at.Write, answers: w.c.list.answers, names: wantsNames, sent: w.now}, boxBeat{at: w.now, store: storeOne, newest: 1}, w.now)
+			w.pump()
+			if !w.c.isBusy() {
+				t.Fatal("the core is not busy, and the receipt for copy 1 has not gone")
+			}
+			reads := len(w.reads)
+			w.passes(5 * time.Second)
+			if len(w.reads) != reads+1 {
+				t.Fatalf("%d reads have gone since, want one repeat of the page that is lost", len(w.reads)-reads)
+			}
+		})
+	}
+}
+
+func TestMailCore_EN4_NothingOfTheMailboxGoesAfterTheEnd(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(1)
+	w.page(pageOf(1, 1))
+	w.handles(nameOf(1))
+	w.c.ends(w.now.Add(4*time.Second), time.Second)
+	w.pump()
+	w.passes(4 * time.Second)
+	lists, receipts, reads := len(w.lists), len(w.receipts), len(w.reads)
+	for range 6 {
+		w.passes(time.Second)
+	}
+	if len(w.lists) != lists+6 || len(w.receipts) != receipts || len(w.reads) != reads {
+		t.Fatalf("after the end %d lists, %d receipts and %d reads go, want the end six times more and nothing else", len(w.lists)-lists, len(w.receipts)-receipts, len(w.reads)-reads)
+	}
+}
+
+func TestMailCore_EN4_ASignInThatIsStoredAfterTheEndLetsTheReceiptGo(t *testing.T) {
+	t.Parallel()
+	for name, signsIn := range map[string]func(w *coreCase){
+		"for the names": func(w *coreCase) {
+			w.reconnects("ours")
+			at := listAt(100)
+			w.c.beats(followBeat{list: listNumber{at.LogID, at.ListSeq}, write: at.Write, answers: w.c.list.answers, names: true, sent: w.now}, boxBeat{at: w.now, store: storeOne, newest: 1}, w.now)
+			w.passes(5 * time.Second)
+			if w.list == nil || !w.list.Start {
+				w.t.Fatalf("the list %+v goes, want a sign-in for the names", w.list)
+			}
+		},
+		"under new rights": func(w *coreCase) { w.reconnects("other") },
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			w := signedCore(t)
+			w.hears(1)
+			w.page(pageOf(1, 1))
+			w.handles(nameOf(1))
+			receipts := len(w.receipts)
+			signsIn(w)
+			if w.list == nil {
+				t.Fatal("no list goes")
+			}
+			w.ends(true)
+			w.answer(coreList(native.SessionListStatusStored, 130))
+			w.passes(5 * time.Second)
+			if w.read == nil || !w.c.isBusy() {
+				t.Fatalf("the read %+v goes and the core is busy %t, want a page for the receipt that waits", w.read, w.c.isBusy())
+			}
+			w.page(pageOf(1, 1))
+			if len(w.receipts) != receipts+1 || w.receipts[receipts].Places[me] != spotOf(1) {
+				t.Fatalf("the receipts are %+v, want one more for copy 1", w.receipts)
+			}
+			w.confirmReceipt()
+			if w.c.isBusy() {
+				t.Fatal("the receipt is answered, and the core is still busy")
+			}
+		})
+	}
+}
+
+func TestMailCore_EN4_OnceTheEndIsOutNothingElseCounts(t *testing.T) {
+	t.Parallel()
+	isOut := func(t *testing.T) *coreCase {
+		w := signedCore(t)
+		w.hears(1)
+		w.page(pageOf(1, 1))
+		w.handles(nameOf(1))
+		w.ends(true)
+		w.passes(10 * time.Second)
+		if w.list == nil || w.list.End == "" {
+			t.Fatalf("the list %+v goes, want the end", w.list)
+		}
+		return w
+	}
+	t.Run("the receipt that was out is answered", func(t *testing.T) {
+		t.Parallel()
+		w := isOut(t)
+		receipts := len(w.receipts)
+		w.confirmReceipt()
+		if w.c.box.answered() != 1 || len(w.receipts) != receipts || w.c.isBusy() {
+			t.Fatalf("the answered place is %+v, %d receipts have gone since, the core is busy %t, want place 1 and nothing more", w.c.box.answered(), len(w.receipts)-receipts, w.c.isBusy())
+		}
+	})
+	t.Run("the host stops the program", func(t *testing.T) {
+		t.Parallel()
+		w := isOut(t)
+		lists, receipts := len(w.lists), len(w.receipts)
+		w.c.stops()
+		w.passes(time.Second)
+		if len(w.lists) != lists+1 || w.list.End == "" || len(w.receipts) != receipts || w.c.isBusy() {
+			t.Fatalf("%d lists and %d receipts go, the core is busy %t, want the end once more and nothing else", len(w.lists)-lists, len(w.receipts)-receipts, w.c.isBusy())
+		}
+	})
+	t.Run("a late first page", func(t *testing.T) {
+		t.Parallel()
+		w := newCoreCase(t, coreSaved(90))
+		w.answer(coreList(native.SessionListStatusStored, 100))
+		w.persist()
+		if w.read == nil {
+			t.Fatal("no read goes")
+		}
+		w.ends(true)
+		w.passes(10 * time.Second)
+		p := pageOf(1, 1)
+		p.HostHandled = &native.SessionHandled{}
+		w.page(p)
+		if w.c.hadPage || w.c.lastHandled != nil || len(w.given) != 0 {
+			t.Fatalf("the page counts %t, hands on %+v and gives %d copies, want none of it", w.c.hadPage, w.c.lastHandled, len(w.given))
+		}
+	})
+}
+
+func TestMailCore_EN4_ASignInThatNeverGoesHoldsNoPage(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(1)
+	w.page(pageOf(1, 1))
+	w.handles(nameOf(1))
+	receipts := len(w.receipts)
+	w.reconnects("ours")
+	at := listAt(100)
+	w.c.beats(followBeat{list: listNumber{at.LogID, at.ListSeq}, write: at.Write, answers: w.c.list.answers, names: true, sent: w.now}, boxBeat{at: w.now, store: storeOne, newest: 1}, w.now)
+	w.c.settles()
+	w.ends(true)
+	if w.list != nil && w.list.Start {
+		t.Fatalf("the sign-in %+v has gone, want one that is due and does not go", w.list)
+	}
+	w.read = nil
+	w.passes(5 * time.Second)
+	if w.read == nil {
+		t.Fatal("no page is read for the receipt that waits")
+	}
+	w.page(pageOf(1, 1))
+	if len(w.receipts) != receipts+1 {
+		t.Fatalf("%d receipts have gone, want one more", len(w.receipts)-receipts)
+	}
+}
+
+func TestMailCore_EN6_TheEndWaitsForNoReceiptThatCannotGo(t *testing.T) {
+	t.Parallel()
+	hasAReceipt := func(t *testing.T) *coreCase {
+		w := signedCore(t)
+		w.hears(1)
+		w.page(pageOf(1, 1))
+		w.handles(nameOf(1))
+		w.reconnects("ours")
+		return w
+	}
+	t.Run("a follow is out that cannot sign the session in", func(t *testing.T) {
+		t.Parallel()
+		w := hasAReceipt(t)
+		w.follows(topicB)
+		w.mailSaysNoList()
+		w.ends(true)
+		if w.c.isBusy() || w.list == nil || w.list.End == "" {
+			t.Fatalf("the core is busy %t and %+v goes, want the end at once", w.c.isBusy(), w.list)
+		}
+	})
+	t.Run("a follow hears after the end that no list is there", func(t *testing.T) {
+		t.Parallel()
+		w := hasAReceipt(t)
+		w.follows(topicB)
+		w.ends(true)
+		w.answer(noList())
+		w.read = nil
+		w.passes(5 * time.Second)
+		if w.c.isBusy() || w.list == nil || w.list.End == "" {
+			t.Fatalf("the core is busy %t and %+v goes, want the end", w.c.isBusy(), w.list)
+		}
+	})
+	t.Run("the sign-in hears that no list is there", func(t *testing.T) {
+		t.Parallel()
+		w := hasAReceipt(t)
+		at := listAt(100)
+		w.c.beats(followBeat{list: listNumber{at.LogID, at.ListSeq}, write: at.Write, answers: w.c.list.answers, names: true, sent: w.now}, boxBeat{at: w.now, store: storeOne, newest: 1, confirms: true}, w.now)
+		w.pump()
+		w.ends(true)
+		w.answer(noList())
+		w.read = nil
+		w.passes(5 * time.Second)
+		if w.c.isBusy() || w.list == nil || w.list.End == "" {
+			t.Fatalf("the core is busy %t and %+v goes, want the end", w.c.isBusy(), w.list)
+		}
+	})
+}
+
+func TestMailCore_EN1_TheEndOfTheListWaitsForTheRoles(t *testing.T) {
+	t.Parallel()
+	ends := func(t *testing.T, copies uint64) *coreCase {
+		w := signedCore(t)
+		if copies > 0 {
+			w.hears(copies)
+			w.page(pageOf(copies, copies))
+		}
+		w.list, w.c.awaitsRoles = nil, true
+		w.c.ends(w.now.Add(10*time.Second), time.Second)
+		w.pump()
+		w.passes(4 * time.Second)
+		return w
+	}
+	want := func(t *testing.T, w *coreCase, goes bool, when string) {
+		t.Helper()
+		if isOut := w.list != nil && w.list.End != ""; isOut != goes {
+			t.Fatalf("%s the list %+v is out, want its end %t", when, w.list, goes)
+		}
+	}
+	t.Run("they are through", func(t *testing.T) {
+		t.Parallel()
+		w := ends(t, 0)
+		want(t, w, false, "while a role is open")
+		w.c.awaitsRoles = false
+		w.pump()
+		want(t, w, true, "after the roles")
+	})
+	t.Run("a role is open at the bound", func(t *testing.T) {
+		t.Parallel()
+		w := ends(t, 0)
+		w.passes(6*time.Second - time.Millisecond)
+		want(t, w, false, "just before the bound")
+		w.passes(time.Millisecond)
+		want(t, w, true, "at the bound")
+	})
+	t.Run("the own mail is open longer", func(t *testing.T) {
+		t.Parallel()
+		w := ends(t, 1)
+		w.c.awaitsRoles = false
+		w.pump()
+		want(t, w, false, "while the own message is open")
+		w.handles(nameOf(1))
+		want(t, w, false, "while its receipt has no answer")
+		w.confirmReceipt()
+		want(t, w, true, "after both")
+	})
+	t.Run("the own mail is through first", func(t *testing.T) {
+		t.Parallel()
+		w := ends(t, 1)
+		w.handles(nameOf(1))
+		w.confirmReceipt()
+		want(t, w, false, "while a role is open")
+		w.c.awaitsRoles = false
+		w.pump()
+		want(t, w, true, "after both")
+	})
+}
+
+func TestMailCore_EN6_TheEndWaitsForTheReceiptOfAGapThatAnUnsavedListNamesToo(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(1)
+	gap := caseGap(1)
+	w.page(coreGapPage(1, gap))
+	w.confirmReceipt()
+	w.handles(gapKey(gap.GapID))
+	w.c.box.receipted(w.c.box.receipt.number, &native.SessionCallAnswer[native.SessionPlaces]{Refusal: &native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: 5000}}, w.now)
+	w.pump()
+	w.follows(topicB)
+	a := coreList(native.SessionListStatusStored, 110)
+	a.Gap = &gap
+	w.answer(a)
+	receipts := len(w.receipts)
+	w.c.ends(w.now.Add(20*time.Second), endPauseMost)
+	w.pump()
+	if !w.c.isBusy() || w.list != nil && w.list.End != "" {
+		t.Fatalf("the core is busy %t and %+v goes, want the end to wait for the receipt of the gap", w.c.isBusy(), w.list)
+	}
+	w.passes(5 * time.Second)
+	if len(w.receipts) != receipts+1 {
+		t.Fatalf("%d receipts go once the wait is over, want one", len(w.receipts)-receipts)
 	}
 }
