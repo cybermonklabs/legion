@@ -99,17 +99,11 @@ func TestAnEndWithNoTimeLeftLeavesTheServerNoSubscriptionOfTheQueue(t *testing.T
 
 func queueClient(t *testing.T, granted ...string) (*Client, *nats.Conn) {
 	t.Helper()
-	server := testnats.StartGrantedAnonymously(t, testnats.Grant{
+	client := connectRefused(t, testnats.Grant{
 		Publish:   testnats.GrantRules{Allow: []string{">"}},
 		Subscribe: testnats.GrantRules{Allow: append(granted, "_INBOX.>")},
 	})
-	conn := testnats.Connect(t, server.URL())
-	t.Cleanup(conn.Close)
-	client := &Client{name: t.Name()}
-	conn.SetErrorHandler(func(nc *nats.Conn, _ *nats.Subscription, err error) { client.onAsyncError(nc, err) })
-	t.Cleanup(func() { forgetClient(client) })
-	require.NoError(t, client.install(conn, false, true))
-	return client, conn
+	return client, client.Connection()
 }
 
 func TestAQueueSubscriptionIsJudgedByItsOwnRefusalAlone(t *testing.T) {
@@ -150,33 +144,44 @@ func TestAQueueSubscriptionIsJudgedByItsOwnRefusalAlone(t *testing.T) {
 	}
 }
 
-func TestAQueueSubscriptionRevokedBeforeItIsKeptDoesNotStand(t *testing.T) {
+func TestAQueueSubscriptionEndsByItsOwnRefusalBeforeItIsKept(t *testing.T) {
 	t.Parallel()
 	const served = "envoy.queue.served"
-	client, conn := queueClient(t, served)
-	subscriptions := client.QueueSubscriptions("test-queue", []string{served}, func(*nats.Msg) {})
-	judging := make(chan struct{})
-	client.afterCoreSendFlush = func() {
-		subscriptions.mu.Lock()
-		close(judging)
-	}
-	ids, renewed := make(chan uint64, 1), make(chan error, 1)
-	go func() {
-		ids <- goroutinetest.ID()
-		renewed <- subscriptions.Renew()
-	}()
-	renewing := testwait.Receive(t, "the renewal to start", ids)
-	testwait.Receive(t, "the renewal to begin its judgement", judging)
-	settle := sync.OnceFunc(subscriptions.mu.Unlock)
-	t.Cleanup(settle)
-	testwait.Until(t, "the renewal to wait for the subscriptions' lock behind its judgement", func() (string, bool) {
-		trace, _ := goroutinetest.Trace(renewing)
-		return trace, strings.Contains(trace, ".(*QueueSubscriptions).keep(")
-	})
-	client.heard.hear(conn, fmt.Errorf(`%w: Permissions Violation for Subscription to %q (sid "1")`, nats.ErrPermissionViolation, served))
-	settle()
+	revoked := fmt.Errorf(`%w: Permissions Violation for Subscription to %q (sid "1")`, nats.ErrPermissionViolation, served)
+	for name, late := range map[string]error{"its own right was revoked": revoked, "another met the limit": nats.ErrMaxSubscriptionsExceeded} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			client, conn := queueClient(t, served)
+			subscriptions := client.QueueSubscriptions("test-queue", []string{served}, func(*nats.Msg) {})
+			judging := make(chan struct{})
+			client.afterCoreSendFlush = func() {
+				subscriptions.mu.Lock()
+				close(judging)
+			}
+			ids, renewed := make(chan uint64, 1), make(chan error, 1)
+			go func() {
+				ids <- goroutinetest.ID()
+				renewed <- subscriptions.Renew()
+			}()
+			renewing := testwait.Receive(t, "the renewal to start", ids)
+			testwait.Receive(t, "the renewal to begin its judgement", judging)
+			settle := sync.OnceFunc(subscriptions.mu.Unlock)
+			t.Cleanup(settle)
+			testwait.Until(t, "the renewal to wait for the subscriptions' lock behind its judgement", func() (string, bool) {
+				trace, _ := goroutinetest.Trace(renewing)
+				return trace, strings.Contains(trace, ".(*QueueSubscriptions).keep(")
+			})
+			client.heard.hear(conn, late)
+			settle()
 
-	err := testwait.Receive(t, "the renewal to end", renewed)
-	require.False(t, subscriptions.Stand(), "a subscription stands that the server ended before it was kept; the renewal answered %v", err)
-	require.ErrorContains(t, err, `Permissions Violation for Subscription to "`+served+`"`)
+			err := testwait.Receive(t, "the renewal to end", renewed)
+			if late != revoked {
+				require.NoError(t, err, "another subscription's limit ended a granted one")
+				require.True(t, subscriptions.Stand(), "another subscription's limit ended a granted one")
+				return
+			}
+			require.False(t, subscriptions.Stand(), "a subscription stands that the server ended before it was kept; the renewal answered %v", err)
+			require.ErrorContains(t, err, `Permissions Violation for Subscription to "`+served+`"`)
+		})
+	}
 }
