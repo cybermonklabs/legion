@@ -4,12 +4,13 @@ package access_test
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -38,8 +39,7 @@ const (
 
 type liveVisibilityWorld struct {
 	*testserver.LiveSocketRig
-	hub  *testserver.HubRig
-	file string
+	hub *testserver.HubRig
 }
 
 func newLiveVisibilityWorld(t *testing.T, stream agentstream.Source) *liveVisibilityWorld {
@@ -65,13 +65,6 @@ func newLiveVisibilityWorld(t *testing.T, stream agentstream.Source) *liveVisibi
 	}
 	testserver.SeedMember(t, database, world.hub.Deps, liveReaderOfAlpha, "full", "ALPHA")
 	apitest.SeedSession(t, database, liveAgentOfBravo, "BRAVO")
-	if err := database.Pool.QueryRow(t.Context(), `
-		insert into artifacts (session_id, slug, name, kind, created_by)
-		values ($1, 'shared-png', 'shared.png', 'image', jsonb_build_object('kind', 'session', 'id', $1::text))
-		returning id::text
-	`, liveAgentOfBoth).Scan(&world.file); err != nil {
-		t.Fatalf("store the file of the agent of both projects: %v", err)
-	}
 	notices.Run(t)
 	return world
 }
@@ -82,27 +75,14 @@ func (world *liveVisibilityWorld) comment(t *testing.T, issue, body string) {
 		"/api/v1/issues/"+issue+"/comments", map[string]any{"body": body}, "alice"), http.StatusCreated)
 }
 
-func (world *liveVisibilityWorld) askOnFile(t *testing.T, question string) {
+func (world *liveVisibilityWorld) messageAgent(t *testing.T, session, body string) {
 	t.Helper()
-	id := uuid.NewString()
-	apitest.SeedExec(t, world.Database, "an ask on the file", `
-		insert into asks (id, artifact_id, author, question) values ($1::uuid, $2::uuid, $3::jsonb, $4)
-	`, id, world.file, apitest.IdPrefixAuthor, question)
-	world.storeEvent(t, "", world.file, "ask.opened", map[string]any{"id": id, "kind": "question", "question": question})
-}
-
-func (world *liveVisibilityWorld) storeEvent(t *testing.T, issue, file, kind string, payload map[string]any) {
-	t.Helper()
-	encoded, err := json.Marshal(payload)
-	if err != nil {
-		t.Fatalf("encode the payload of %s: %v", kind, err)
-	}
-	apitest.SeedExec(t, world.Database, "a "+kind+" event", `
-		insert into events (issue_key, artifact_id, seq, type, actor, payload, notify)
-		values (nullif($1::text, ''), nullif($2::text, '')::uuid,
-			(select coalesce(max(seq), 0) + 1000 from events where issue_key = $1::text or artifact_id::text = $2::text),
-			$3, $4::text::jsonb, $5::text::jsonb, false)
-	`, issue, file, kind, apitest.IdPrefixAuthor, string(encoded))
+	request := apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/agents/"+session+"/messages",
+		map[string]any{"body": body, "delivery": "btw"}, "alice")
+	request.Header.Set(contracts.DispatchWebCapabilitiesHeader, contracts.WebCapabilitySendAtCommit)
+	response := httptest.NewRecorder()
+	world.Handler.ServeHTTP(response, request)
+	apitest.RequireTaken(t, "message to "+session, response, http.StatusCreated)
 }
 
 func (world *liveVisibilityWorld) feed(t *testing.T, login string, since *int64) *testserver.SocketClient {
@@ -195,8 +175,9 @@ func requireDeltaHolds(t *testing.T, client *testserver.SocketClient, sub, text 
 	}
 }
 
-func requireSentNothingMore(t *testing.T, client *testserver.SocketClient) {
+func (world *liveVisibilityWorld) requireHubSentNothingMore(t *testing.T, client *testserver.SocketClient) {
 	t.Helper()
+	world.hub.Settle(t)
 	client.Send(t, apiMoveAccess.LiveUnsubscribe{Type: "unsubscribe"})
 	client.Refusal(t, "", "INVALID_FRAME")
 }
@@ -238,23 +219,27 @@ func standInForLiveAgent(t *testing.T, url, session, replay string) (publish fun
 }
 
 // TestAReaderGetsTheLiveEventsItMayReadAndNoOther: ALPHA and BRAVO are private. Bob is a member of ALPHA
-// and carol of both. A marked comment is written on ALPHA's issue, one on BRAVO's, a marked question on a
-// file of an agent that acted in both projects, and a last comment on ALPHA's issue. Each reader takes the
+// and carol of both. A marked comment is written on ALPHA's issue, one on BRAVO's, a marked direct message
+// to an agent that acted in both projects, and a last comment on ALPHA's issue. Each reader takes the
 // events from both versions of the event log, from a socket that was open before the writes, and from a
 // replay from position 0, up to that last comment. Bob gets both marks of ALPHA and nothing of BRAVO or of
-// the file. He is told that BRAVO's agent does not answer, he is sent none of its frames, and BRAVO's
-// Legion board and the view of its issue are refused to him. Carol gets every mark, the agent's frames and
-// both Legion views.
+// the message. BRAVO's Legion board and the view of its issue are refused to him, and he is told that
+// BRAVO's agent does not answer. Carol gets every mark, both Legion views and the agent's frames.
+// Once carol has a frame of the agent, the NATS server holds one subscription to its frames, so bob's open
+// view was sent none. Bob then joins BRAVO, which ends that view. The end waits in the channel that an
+// agent's frames wait in, and it is the first thing he gets after he was told that the agent does not
+// answer. His next view gets the agent's replay.
 // Controls: have eventLogRecordVisibility judge no viewer and bob reads both hidden marks in the two logs;
 // have hiddenEvents take each viewer for one who sees every row and he is sent them on the socket and in
-// the replay; have readsSessionContent do so and he is sent the agent's replay; drop the refusals of seenBy
-// and holdSubsLocked and he is sent both Legion views.
+// the replay; have readsSessionContent do so and he is told that the agent answers; subscribe a view that
+// is not seen to the agent's frames, however late it sends them, and the server holds two subscriptions;
+// drop the refusals of seenBy and holdSubsLocked and he is sent both Legion views.
 func TestAReaderGetsTheLiveEventsItMayReadAndNoOther(t *testing.T) {
 	t.Parallel()
 	const (
-		first, last     = "The first mark in the shared project", "The last mark in the shared project"
-		inBravo, onFile = "A mark in the hidden project", "A question on the file of the agent of both"
-		replayed, said  = "What the agent said before", "What the agent says now"
+		first, last      = "The first mark in the shared project", "The last mark in the shared project"
+		inBravo, toAgent = "A mark in the hidden project", "A message to the agent of both projects"
+		replayed, said   = "What the agent said before", "What the agent says now"
 	)
 	_, url := testnats.Start(t)
 	relay := testnats.Connect(t, url)
@@ -265,7 +250,7 @@ func TestAReaderGetsTheLiveEventsItMayReadAndNoOther(t *testing.T) {
 	live := world.feeds(t)
 	world.comment(t, "ALPHA-1", first)
 	world.comment(t, "BRAVO-1", inBravo)
-	world.askOnFile(t, onFile)
+	world.messageAgent(t, liveAgentOfBoth, toAgent)
 	world.comment(t, "ALPHA-1", last)
 	for login, both := range map[string]bool{liveReaderOfAlpha: false, liveReaderOfBoth: true} {
 		for way, sent := range world.eventsSent(t, login, live[login], last) {
@@ -275,12 +260,12 @@ func TestAReaderGetsTheLiveEventsItMayReadAndNoOther(t *testing.T) {
 						t.Errorf("%s does not bring %s %q: %s", way, login, mark, sent)
 					}
 				}
-				for _, mark := range []string{inBravo, onFile} {
+				for _, mark := range []string{inBravo, toAgent} {
 					if strings.Contains(sent, mark) != both {
 						t.Errorf("%s brings %s %q: %t, want %t: %s", way, login, mark, !both, both, sent)
 					}
 				}
-				for _, name := range []string{"BRAVO", world.file} {
+				for _, name := range []string{"BRAVO", liveAgentOfBoth} {
 					if !both && strings.Contains(sent, name) {
 						t.Errorf("%s names %s to %s: %s", way, name, login, sent)
 					}
@@ -289,41 +274,55 @@ func TestAReaderGetsTheLiveEventsItMayReadAndNoOther(t *testing.T) {
 		}
 	}
 
-	t.Run("the view of BRAVO's agent", func(t *testing.T) {
-		open := func(login, responder string) *testserver.SocketClient {
-			client := world.DialBuild(t, "dev", apitest.AsUser(login))
-			client.SubscribeAgent(t, "agent", liveAgentOfBravo)
-			if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventResponderForTest); got != responder {
-				t.Fatalf("the view of BRAVO's agent begins for %s with %s, want %s", login, got, responder)
-			}
-			return client
-		}
-		refused := open(liveReaderOfAlpha, `{"v":1,"responding":false}`)
-		seen := open(liveReaderOfBoth, `{"v":1,"responding":true}`)
-		if got := seen.AgentFrame(t, "agent", apiMoveAccess.AgentEventReplayForTest); !strings.Contains(got, replayed) {
-			t.Fatalf("the agent's replay is %s, want %q in it", got, replayed)
-		}
-		publish(t, `{"kind":"message","text":"`+said+`"}`)
-		if got := seen.AgentFrame(t, "agent", apiMoveAccess.AgentEventFrameForTest); !strings.Contains(got, said) {
-			t.Fatalf("the agent's frame is %s, want %q in it", got, said)
-		}
-		requireSentNothingMore(t, refused)
-	})
-
 	for _, view := range liveBravoViews() {
 		t.Run("the Legion view of BRAVO's "+view.sub, func(t *testing.T) {
 			world.open(t, apitest.AsUser(liveReaderOfAlpha), view).Refusal(t, view.sub, view.refusal)
 			world.openSeen(t, apitest.AsUser(liveReaderOfBoth), view)
 		})
 	}
+
+	t.Run("the view of BRAVO's agent", func(t *testing.T) {
+		open := func(client *testserver.SocketClient, login string, answers bool) {
+			t.Helper()
+			client.SubscribeAgent(t, "agent", liveAgentOfBravo)
+			want := fmt.Sprintf(`{"v":1,"responding":%t}`, answers)
+			if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventResponderForTest); got != want {
+				t.Fatalf("the view of BRAVO's agent begins for %s with %s, want %s", login, got, want)
+			}
+			if !answers {
+				return
+			}
+			if got := client.AgentFrame(t, "agent", apiMoveAccess.AgentEventReplayForTest); !strings.Contains(got, replayed) {
+				t.Fatalf("the agent's replay for %s is %s, want %q in it", login, got, replayed)
+			}
+		}
+		refused := world.DialBuild(t, "dev", apitest.AsUser(liveReaderOfAlpha))
+		seen := world.DialBuild(t, "dev", apitest.AsUser(liveReaderOfBoth))
+		open(refused, liveReaderOfAlpha, false)
+		open(seen, liveReaderOfBoth, true)
+		publish(t, `{"kind":"message","text":"`+said+`"}`)
+		if got := seen.AgentFrame(t, "agent", apiMoveAccess.AgentEventFrameForTest); !strings.Contains(got, said) {
+			t.Fatalf("the agent's frame is %s, want %q in it", got, said)
+		}
+		if held := testnats.Subscriptions(t, relay, contracts.AgentStreamFramesSubject(liveAgentOfBravo)); len(held) != 1 {
+			t.Fatalf("with a view of BRAVO's agent open for bob and one for carol, its frames go to %d subscriptions %v, want carol's alone", len(held), held)
+		}
+
+		testserver.SeedMember(t, world.Database, world.hub.Deps, liveReaderOfAlpha, "full", "BRAVO")
+		if reason := refused.EndedAs(t, "agent"); reason != apiMoveAccess.LiveEndedBehindForTest {
+			t.Fatalf("bob's view of BRAVO's agent ended as %q once he joined BRAVO, want %q", reason, apiMoveAccess.LiveEndedBehindForTest)
+		}
+		open(refused, liveReaderOfAlpha, true)
+	})
 }
 
 // TestAReaderTakenOutOfAProjectIsRefusedItsOpenLegionViews: alice, who owns the private BRAVO, and carol,
 // whom its access list names, each hold open the live view of BRAVO's Legion board and the one of BRAVO-1.
-// Carol is taken off the list, and both her views are refused. BRAVO-1 then changes its phase: alice is
-// sent it in both views, and carol's next frame on each socket is the refusal of a malformed frame of her
-// own. Control: drop holdSubsLocked's case of a project that its subscriber no longer sees and carol is
-// refused neither view.
+// Carol is taken off the list, and both her views are refused. BRAVO-1 then changes its phase, and alice is
+// sent it in both views. Once the hub owes nothing, carol sends a malformed frame on each socket: its
+// refusal waits in the queue that the hub's frames wait in, and it is the next frame that she gets.
+// Control: drop holdSubsLocked's case of a project that its subscriber no longer sees and carol is refused
+// neither view.
 func TestAReaderTakenOutOfAProjectIsRefusedItsOpenLegionViews(t *testing.T) {
 	t.Parallel()
 	world := newLiveVisibilityWorld(t, nil)
@@ -348,9 +347,8 @@ func TestAReaderTakenOutOfAProjectIsRefusedItsOpenLegionViews(t *testing.T) {
 	for _, view := range liveBravoViews() {
 		requireDeltaHolds(t, kept[view.sub], view.sub, "reviewing")
 	}
-	world.hub.Settle(t)
 	for _, view := range liveBravoViews() {
-		requireSentNothingMore(t, lost[view.sub])
+		world.requireHubSentNothingMore(t, lost[view.sub])
 	}
 }
 
@@ -358,8 +356,9 @@ func TestAReaderTakenOutOfAProjectIsRefusedItsOpenLegionViews(t *testing.T) {
 // personal token lists ALPHA alone. Each opens the live view of BRAVO's Legion board and the one of BRAVO-1,
 // in both orders, and the first keeps its sockets open while the second opens. The browser is sent both
 // views and the token is refused both. BRAVO-1 then changes its phase: the browser is sent it in both views,
-// and the token nothing. Control: drop the reader from the key that forReader makes, and the token that
-// opens second is sent the browser's view of BRAVO-1.
+// and the token's next frame is the refusal of a malformed frame of its own, sent once the hub owes
+// nothing. Control: drop the reader from the key that forReader makes, and the token that opens second is
+// sent the browser's view of BRAVO-1.
 func TestALegionViewIsJudgedForEachCredentialOfOnePerson(t *testing.T) {
 	t.Parallel()
 	for _, order := range [][]string{{"browser", "token"}, {"token", "browser"}} {
@@ -386,9 +385,8 @@ func TestALegionViewIsJudgedForEachCredentialOfOnePerson(t *testing.T) {
 			for _, view := range liveBravoViews() {
 				requireDeltaHolds(t, browser[view.sub], view.sub, "reviewing")
 			}
-			world.hub.Settle(t)
 			for _, view := range liveBravoViews() {
-				requireSentNothingMore(t, refused[view.sub])
+				world.requireHubSentNothingMore(t, refused[view.sub])
 			}
 		})
 	}
