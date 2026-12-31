@@ -51,6 +51,8 @@ The reasons are in packages/envoy/internal/dispatch/store/README.md, "An empty d
 Test your change with the same server:
      DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
 ` + runAgain
+	needsRepo            = "--repo" + holdsLogin + ". Give the checkout to make the cut in."
+	needsRecords         = "--calibration" + holdsLogin + ". Give the directory that holds the three records. With --calibrate in its place, this command says how to make them."
 	goesOnWithoutTheRest = `
    If the checkout holds a cut that an earlier session started, do only this step. Then run this command again.
    The cut then goes on, and it does not need the rest of this list.`
@@ -240,7 +242,7 @@ func needsRecorded(problem string) string {
 }
 
 func (c *nextCut) needs(main *trunk, needs []string) int {
-	about, when, tip := "", ", after step 1", "--no-track origin/main"
+	about, when, tip := "", ", after step 1", "--no-track "+mainRef
 	if main != nil {
 		when, tip = "", main.commit
 		about = fmt.Sprintf(`
@@ -464,7 +466,7 @@ The count is not below the 12 s figure, so a new cut is due. To start it, run th
 {{- end}}
 Commit the calibration with the change that needs it:
      git add {{.record}}
-     git commit -m "test(dispatch): the calibration of {{.name}}"
+     git commit -m "test(dispatch): the calibration of {{.name}}" -- {{.record}}
 `)
 
 func figuresOf(record calibration.Record) map[string]any {

@@ -540,9 +540,10 @@ func TestTheFirstStepFollowsFromWhatTheCheckoutAndMainHold(t *testing.T) {
 			name:  "origin does not answer a new cut",
 			state: unreachable,
 			code:  exitNoAnswer, first: noAnswer,
-			says: []string{"GIT_TERMINAL_PROMPT=0 git fetch origin +main:refs/remotes/origin/main '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'", "do only this step", "2. --database-url", "3. --recorded"},
+			says: []string{"GIT_TERMINAL_PROMPT=0 git fetch origin +refs/heads/main:refs/remotes/origin/main '+refs/tags/legion-envoy-v*:refs/tags/legion-envoy-v*'", "do only this step", "2. --database-url", "3. --recorded"},
 			not:  []string{"canary-word", "127.0.0.1:1/", "begins a new cut"},
 		},
+
 		{
 			name: "origin does not answer a calibration alone in a shallow clone",
 			state: func(c *baselinedCheckout) {
@@ -705,21 +706,22 @@ func TestThePrintedCommitsLeaveOtherStagedWork(t *testing.T) {
 	t.Parallel()
 	c := newBaselinedCheckout(t)
 	c.onBranch()
-	c.begin(nextName)
 	const other = "other-work.txt"
 	c.hold(other, "of another task\n")
 	c.git("add", other)
 	for _, row := range []struct {
 		name  string
 		edits func()
+		args  []string
 		runs  []string
 	}{
-		{"the new files", func() {}, []string{"git add ", "reads="}},
-		{"an edit of the command", func() { c.hold(choicesPath, "package main\n") }, []string{"git add ", "git commit "}},
-		{"the calibration", func() { c.calibrated(nextName) }, []string{"git add ", "git commit "}},
+		{"a calibration alone", func() {}, []string{"--calibration", recordsIn(t, recordOf(nextOlder, 1, 500_000), recordOf(nextOlder, 2, 500_000), recordOf(nextOlder, 3, 500_000))}, []string{"git add ", "git commit "}},
+		{"the new files", func() { c.begin(nextName) }, nil, []string{"git add ", "reads="}},
+		{"an edit of the command", func() { c.hold(choicesPath, "package main\n") }, nil, []string{"git add ", "git commit "}},
+		{"the calibration", func() { c.calibrated(nextName) }, nil, []string{"git add ", "git commit "}},
 	} {
 		row.edits()
-		_, stdout, _ := c.run()
+		_, stdout, _ := c.run(row.args...)
 		c.runLines(stdout, row.runs...)
 		if changes := c.changes(); !slices.Equal(changes, []string{"A  " + other}) && !slices.Equal(changes, []string{"A " + other}) {
 			t.Errorf("after the commit of %s, the checkout has the changes %q; want the other staged work alone", row.name, changes)
@@ -736,6 +738,24 @@ func TestThePrintedCommitsLeaveOtherStagedWork(t *testing.T) {
 	}
 	if files := c.git("show", "--name-only", "--format=", "HEAD"); !strings.HasPrefix(files, entriesPath+"/EXAMPLE-1-Changed-") || strings.Contains(files, other) {
 		t.Errorf("the commit of the changelog entry holds %q; want the entry alone", files)
+	}
+}
+
+func TestATagDoesNotTakeThePlaceOfMain(t *testing.T) {
+	t.Parallel()
+	c := newBaselinedCheckout(t)
+	branch := c.git("rev-parse", "HEAD")
+	tagged := c.others.commit(c.set.with(crafted{own: "select 5;\n"}))
+	c.others.git("push", "-q", "origin", tagged+":refs/tags/main", tagged+":refs/tags/origin/main")
+	if _, stdout, _ := c.run("--calibrate"); !strings.Contains(stdout, "cut: main is at "+branch+" ") {
+		t.Errorf("with a tag main on origin, the run does not read the branch main at %s", branch)
+	}
+	c.git("fetch", "-q", "origin", "refs/tags/origin/main:refs/tags/origin/main")
+	c.git("remote", "set-url", "origin", "file:///none")
+	_, _, stderr := c.run()
+	c.runLines(stderr, "git switch ")
+	if at := c.git("rev-parse", "HEAD"); at != branch {
+		t.Errorf("with a tag origin/main, the printed line starts the branch at %s; want main at %s", at, branch)
 	}
 }
 

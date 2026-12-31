@@ -6,6 +6,36 @@ import (
 	"testing"
 )
 
+var logins = []string{
+	"postgres://user:canary-word@127.0.0.1:1/none?sslmode=require",
+	"host=127.0.0.1 port=1 user=reader password=canary-word",
+	"Password = canary-word host=127.0.0.1",
+}
+
+const formOfALogin = " has a value in the form of a login"
+
+func TestALoginBehindAnotherFlagIsNotPrinted(t *testing.T) {
+	t.Parallel()
+	for _, login := range logins {
+		for _, args := range [][]string{
+			{"cut", "--repo", login},
+			{"cut", "--calibration", login},
+			{"cut", "--calibrate", "--repo", login},
+			{"inventory", "--recorded", login},
+			{"inventory", "--recorded", "none.tsv", "--migrations", login},
+			{"inventory", "--recorded", "none.tsv", "--label", login},
+			{"prove", "--database-url", "postgres://127.0.0.1:1/none", "--repo", login},
+		} {
+			var stdout, stderr bytes.Buffer
+			if code := run(args, &stdout, &stderr); code != exitNoAnswer {
+				t.Errorf("%q exited %d; want %d", args, code, exitNoAnswer)
+			}
+			requireWords(t, stderr.String(), args[len(args)-2]+formOfALogin)
+			requireNoWords(t, stdout.String()+stderr.String(), "canary-word", "fetches main")
+		}
+	}
+}
+
 func TestTheCutRefusesBadFlagsWithoutPrintingTheirValues(t *testing.T) {
 	t.Parallel()
 	const sensitive = "postgres://example.invalid/private-value"

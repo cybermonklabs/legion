@@ -38,6 +38,7 @@ type nextCut struct {
 	recorded    []string
 	calibrate   bool
 	calibration string
+	logins      []string
 }
 
 func runNext(args []string, stdout, stderr io.Writer) int {
@@ -52,8 +53,8 @@ func (c *nextCut) run(args []string) int {
 		return nil
 	})
 	flags.BoolVar(&c.calibrate, "calibrate", false, "print how to calibrate the newest baseline again, with no new cut")
-	flags.StringVar(&c.calibration, "calibration", "", "the `<directory>` that holds the three records of a calibration of the checkout's newest baseline")
-	flags.StringVar(&c.repo, "repo", "", "the checkout to make the cut in, in place of the one that holds the working directory")
+	flags.Func("calibration", "the `<directory>` that holds the three records of a calibration of the checkout's newest baseline", c.directory(&c.calibration, needsRecords))
+	flags.Func("repo", "the checkout to make the cut in, in place of the one that holds the working directory", c.directory(&c.repo, needsRepo))
 	if !parseFlags(flags, args, c.stderr) {
 		return exitNoAnswer
 	}
@@ -64,6 +65,13 @@ func (c *nextCut) run(args []string) int {
 		return c.refuse(errors.New("--calibrate prints how to make the records of a calibration, and --calibration takes them. Give one of them"))
 	}
 	ctx := context.Background()
+	calibrates := c.calibrate || c.calibration != ""
+	if len(c.logins) > 0 {
+		if calibrates {
+			return c.needsOnly(c.sameCalibration(), c.logins...)
+		}
+		return c.cut(ctx, nil, c.logins)
+	}
 	if c.repo == "" {
 		top, err := gitLines(ctx, ".", "rev-parse", "--show-toplevel")
 		if err != nil {
@@ -76,7 +84,6 @@ func (c *nextCut) run(args []string) int {
 	if err != nil {
 		return c.refuse(err)
 	}
-	calibrates := c.calibrate || c.calibration != ""
 	if byHand != "" {
 		if calibrates {
 			return c.needsOnly(c.sameCalibration(), needsOrigin(byHand))
@@ -322,6 +329,16 @@ func (c *nextCut) version(set []pgmigrate.Migration) int {
 	return version
 }
 
+func (c *nextCut) directory(given *string, need string) func(value string) error {
+	return func(value string) error {
+		if *given = value; loginForm.MatchString(value) {
+			*given = "<directory>"
+			c.logins = append(c.logins, need)
+		}
+		return nil
+	}
+}
+
 func (c *nextCut) databases() ([]deployed, string) {
 	if len(c.recorded) == 0 {
 		return nil, needsRecorded("")
@@ -332,6 +349,9 @@ func (c *nextCut) databases() ([]deployed, string) {
 	for i, value := range c.recorded {
 		name, file, _ := strings.Cut(value, "=")
 		switch {
+		case loginForm.MatchString(value):
+			problems = append(problems, fmt.Sprintf("--recorded number %d%s", i+1, holdsLogin))
+			continue
 		case name == "" || file == "":
 			problems = append(problems, fmt.Sprintf("--recorded number %d is not <name>=<file>", i+1))
 			continue

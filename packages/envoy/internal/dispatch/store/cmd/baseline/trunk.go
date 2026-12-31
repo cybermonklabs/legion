@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const fetchOfMain = "git fetch origin +main:refs/remotes/origin/main '+refs/tags/" + releaseTags + ":refs/tags/" + releaseTags + "'"
+const fetchOfMain = "git fetch origin +refs/heads/main:refs/remotes/origin/main '+refs/tags/" + releaseTags + ":refs/tags/" + releaseTags + "'"
 
 const merge, rebase = "merge", "rebase"
 

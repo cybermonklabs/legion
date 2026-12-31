@@ -27,8 +27,8 @@
 // It exits 0 when it took or printed the next step of a cut, the database is eligible or the proof
 // holds; 1 on a finding: a database that is not eligible, a cut that would add no file, or a proof
 // that fails; and 2 when it has no answer: a flag missing or wrong, a server it cannot reach, or a
-// set or a cut it refuses. Each failure prints a line that names its cause. No line names a URL,
-// which carries the server's password.
+// set or a cut it refuses. Each failure prints a line that names its cause. No line holds a
+// login: only --database-url takes one, and no line prints its value.
 package main
 
 import (
@@ -36,6 +36,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"regexp"
 )
 
 const (
@@ -45,6 +46,10 @@ const (
 )
 
 const urlFlag = "--database-url"
+
+const holdsLogin = " has a value in the form of a login, and only " + urlFlag + " takes one"
+
+var loginForm = regexp.MustCompile(`(?i)://|password\s*=`)
 
 const usage = `usage:
   baseline cut [--database-url <server> --recorded <name>=<file> ...] [--calibrate] [--calibration <directory>]
@@ -80,5 +85,12 @@ func parseFlags(flags *flag.FlagSet, args []string, stderr io.Writer) bool {
 		flags.PrintDefaults()
 		return false
 	}
-	return true
+	taken := true
+	flags.Visit(func(f *flag.Flag) {
+		if name := "--" + f.Name; name != urlFlag && loginForm.MatchString(f.Value.String()) {
+			_, _ = fmt.Fprintf(stderr, "%s: %s%s\n", flags.Name(), name, holdsLogin)
+			taken = false
+		}
+	})
+	return taken
 }
