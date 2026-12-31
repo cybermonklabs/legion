@@ -15,22 +15,9 @@ import { historyCursor } from "./agent-stream-history";
 const SUBJECT = agentStreamFramesSubject(SESSION);
 const SECRET = new Uint8Array(32);
 const { historyBytes, partChars } = AGENT_STREAM_LIMITS;
-const { AGENT_STREAM_RING_BYTES, ROW_FIXED_BYTES } = agentStream as typeof agentStream & {
-  readonly AGENT_STREAM_RING_BYTES?: number;
-  readonly ROW_FIXED_BYTES?: number;
-};
+const { AGENT_STREAM_RING_BYTES, ROW_FIXED_BYTES } = agentStream;
 
-type Publisher = agentStream.AgentStreamPublisher & {
-  readonly retainedBytes?: number;
-  retainedRows?(): Iterable<{ readonly key: string; readonly bytes: number }>;
-  commitBatch?(
-    subject: string,
-    messages: readonly unknown[],
-    dispatchIdOf: (message: unknown) => undefined
-  ): void;
-};
-
-function publisher(ringBytes: number, journalOrder = true): Publisher {
+function publisher(ringBytes: number, journalOrder = true): agentStream.AgentStreamPublisher {
   const deps = {
     journalOrder,
     now: () => 1_000,
@@ -50,7 +37,7 @@ function row(streamId: string, timestamp: number, text: string): IdentifiedReply
 }
 
 function charge(key: string, bodyBytes: number): number {
-  return bodyBytes + 2 * (key.length + 43) + (ROW_FIXED_BYTES ?? 128);
+  return bodyBytes + 2 * (key.length + 43) + ROW_FIXED_BYTES;
 }
 
 function replyCharge({ content, streamId }: IdentifiedReply): number {
@@ -59,20 +46,20 @@ function replyCharge({ content, streamId }: IdentifiedReply): number {
 }
 
 function expectRetainedBytes(
-  stream: Publisher,
+  stream: agentStream.AgentStreamPublisher,
   heldPictureBytes: number,
   step: string,
   pictureStateBytes = 0
 ): void {
-  const rows = stream.retainedRows?.();
-  expect(rows, step).toBeDefined();
-  if (rows === undefined) return;
-  const rowBytes = Array.from(rows, ({ key, bytes }) => charge(key, bytes));
+  const rowBytes = Array.from(stream.retainedRows(), ({ key, bytes }) => charge(key, bytes));
   const total = rowBytes.reduce((sum, bytes) => sum + bytes, heldPictureBytes + pictureStateBytes);
   expect(stream.retainedBytes, step).toBe(total);
 }
 
-function start(stream: Publisher, transcript: readonly unknown[] = []): void {
+function start(
+  stream: agentStream.AgentStreamPublisher,
+  transcript: readonly unknown[] = []
+): void {
   stream.attachHistory(
     SESSION,
     { read: () => materializedHistory(transcript) },
@@ -83,7 +70,11 @@ function start(stream: Publisher, transcript: readonly unknown[] = []): void {
   stream.noteViewer();
 }
 
-function journal(stream: Publisher, message: unknown, dispatchMessageId?: string): void {
+function journal(
+  stream: agentStream.AgentStreamPublisher,
+  message: unknown,
+  dispatchMessageId?: string
+): void {
   stream.record(SUBJECT, message, false, dispatchMessageId, "journal");
 }
 
@@ -165,7 +156,6 @@ test("T5 keeps the running byte total exact through 2,000 seeded operations", as
   withOrder.record(SUBJECT, image, false);
   const pictureLayout = agentStream.ROW_ARRAY_BYTES + agentStream.ROW_PICTURE_STATE_BYTES + 1;
   expectRetainedBytes(withOrder, 3, "before the picture commits", pictureLayout);
-  expect(typeof ROW_FIXED_BYTES).toBe("number");
   journal(withOrder, image);
   const pictured = withOrder.replay(SESSION).frames.find((frame) => frame.kind === "message");
   const cursor = pictured?.kind === "message" ? pictured.message.images?.[0]?.cursor : undefined;
@@ -176,7 +166,7 @@ test("T5 keeps the running byte total exact through 2,000 seeded operations", as
   expectRetainedBytes(withOrder, 0, "after clearing the pictured row");
 
   withOrder.record(SUBJECT, row("live", 1, "streaming"), true);
-  expect(Array.from(withOrder.retainedRows?.() ?? [])).toMatchObject([{ key: "m:live", bytes: 0 }]);
+  expect(Array.from(withOrder.retainedRows())).toMatchObject([{ key: "m:live", bytes: 0 }]);
   expectRetainedBytes(withOrder, 0, "while a live row has no stored body");
   withOrder.replaceConversation(SUBJECT, undefined, undefined, false);
 
@@ -289,9 +279,7 @@ test("T14 keeps each supersede in a 300-step chain and retains the newest 200 id
     expect(ids(replay), id).toEqual(["survivor"]);
     const frame = replay.find((candidate) => candidate.kind === "message");
     expect(frame?.kind === "message" && frame.supersedes, id).toEqual(removed.slice(-200));
-    if (stream.retainedBytes !== undefined) {
-      expect(stream.retainedBytes, id).toBeLessThanOrEqual(budget);
-    }
+    expect(stream.retainedBytes, id).toBeLessThanOrEqual(budget);
   }
 });
 
@@ -335,7 +323,7 @@ function countedReplies(first: number, text: string) {
   return { messages, reads: () => reads };
 }
 
-function fillRing(stream: Publisher, first: number): string[] {
+function fillRing(stream: agentStream.AgentStreamPublisher, first: number): string[] {
   const kept = Array.from({ length: FULL_RING }, (_, index) => {
     const timestamp = first + index;
     return row(`kept-${timestamp}`, timestamp, "already kept");
@@ -352,14 +340,10 @@ test("T17 reads only the retained tail of 5,000 ascending journal rows", () => {
   start(stream, messages);
   fillRing(stream, 1);
   let idsRead = 0;
-  if (stream.commitBatch === undefined) {
-    for (const raw of messages) journal(stream, raw);
-  } else {
-    stream.commitBatch(SUBJECT, messages, () => {
-      idsRead += 1;
-      return undefined;
-    });
-  }
+  stream.commitBatch(SUBJECT, messages, () => {
+    idsRead += 1;
+    return undefined;
+  });
 
   expect(reads()).toBe(FULL_RING);
   expect(BULK_ROWS - reads()).toBe(4_800);
@@ -430,7 +414,7 @@ test("T17 restores only the newest bodies that fit the byte budget", () => {
 test.each(["batch", "restore"] as const)(
   "T17 %s walks past 200 hidden notes to the visible row",
   (path) => {
-    const stream = publisher(AGENT_STREAM_RING_BYTES ?? 2 * 1024 * 1024);
+    const stream = publisher(AGENT_STREAM_RING_BYTES);
     const transcript = [
       row("visible", 1, "kept"),
       ...Array.from({ length: 200 }, (_, index) => ({
@@ -1027,7 +1011,7 @@ test("T4 a refusal at a key's last position is not proved where the page index p
 });
 
 test("T17 a restore that stops at the row limit sets no cursor when the source cannot page the stop", () => {
-  const stream = publisher(AGENT_STREAM_RING_BYTES ?? 2 * 1024 * 1024);
+  const stream = publisher(AGENT_STREAM_RING_BYTES);
   start(stream);
   const rows = Array.from({ length: 201 }, (_, index) =>
     row(`row-${index}`, index + 1, "restored")

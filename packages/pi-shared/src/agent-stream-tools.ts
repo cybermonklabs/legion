@@ -123,11 +123,9 @@ export function describedProgress(
 
 export function describedResult(
   tools: AgentStreamToolFrames | undefined,
-  _stored: object,
-  read: () => AgentStreamToolOutcome
+  outcome: AgentStreamToolOutcome
 ): AgentStreamToolResultFields {
   if (tools?.describer === undefined) return {};
-  const outcome = read();
   let fields: AgentStreamToolResultFields;
   try {
     fields = tools.describer.result(outcome);

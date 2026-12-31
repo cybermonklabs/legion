@@ -21,18 +21,6 @@ const SECRET = new Uint8Array(32);
 const SUBJECT = agentStreamFramesSubject(SESSION);
 const TAIL = historyCursor(SECRET, undefined);
 
-type History = Pick<AgentStreamPublisher, "history">;
-
-async function historyWire(
-  history: History,
-  session: string,
-  before: string
-): Promise<string | undefined> {
-  const method = Reflect.get(history, "historyReply");
-  if (typeof method === "function") return Reflect.apply(method, history, [session, before]);
-  return JSON.stringify(await history.history(session, before));
-}
-
 function fixture(replyBytes = LIMIT) {
   let metadata: TranscriptSources = { kind: "none" };
   const failures: string[] = [];
@@ -72,14 +60,14 @@ test.each(["ring", "transcript"] as const)(
     stream.noteViewer();
     if (source === "ring") for (const row of rows) stream.record(SUBJECT, row, false);
     setMetadata(0);
-    const minimal = required(await historyWire(stream, SESSION, TAIL));
+    const minimal = required(await stream.historyReply(SESSION, TAIL));
     const room = LIMIT - Buffer.byteLength(minimal);
     setMetadata(room);
-    const exact = required(await historyWire(stream, SESSION, TAIL));
+    const exact = required(await stream.historyReply(SESSION, TAIL));
     expect(Buffer.byteLength(exact)).toBe(LIMIT);
     expect(ids(JSON.parse(exact).frames)).toEqual(["a1", "a2"]);
     setMetadata(room + 1);
-    const trimmed = required(await historyWire(stream, SESSION, TAIL));
+    const trimmed = required(await stream.historyReply(SESSION, TAIL));
     expect(Buffer.byteLength(trimmed)).toBeLessThanOrEqual(LIMIT);
     expect(ids(JSON.parse(trimmed).frames)).toEqual(["a2"]);
     expect(readHistoryCursor(SECRET, JSON.parse(trimmed).earlier)).toMatchObject({ at: 2 });
@@ -92,7 +80,7 @@ test("T3 a probe with oversize metadata reports unknown transcript sources", asy
   stream.attachHistory(SESSION, { read: () => materializedHistory([]) }, () => false, SECRET);
   stream.noteViewer();
   setMetadata(LIMIT);
-  const wire = required(await historyWire(stream, SESSION, AGENT_STREAM_HISTORY_PROBE));
+  const wire = required(await stream.historyReply(SESSION, AGENT_STREAM_HISTORY_PROBE));
   expect(Buffer.byteLength(wire)).toBeLessThanOrEqual(LIMIT);
   expect(JSON.parse(wire).transcriptSources).toEqual(UNKNOWN_TRANSCRIPT_SOURCES);
   expect(failures).toEqual([]);
@@ -114,12 +102,12 @@ test("T3 a child page retains its cursor prefix after the whole-reply trim", asy
   });
   try {
     metadata = { kind: "sessions", sessions: ["雪"] };
-    const minimal = required(await historyWire(children, SESSION, before));
+    const minimal = required(await children.historyReply(SESSION, before));
     metadata = {
       kind: "sessions",
       sessions: [`雪${"x".repeat(LIMIT - Buffer.byteLength(minimal) + 1)}`],
     };
-    const wire = required(await historyWire(children, SESSION, before));
+    const wire = required(await children.historyReply(SESSION, before));
     expect(Buffer.byteLength(wire)).toBeLessThanOrEqual(LIMIT);
     const { frames, earlier } = JSON.parse(wire);
     expect(ids(frames)).toEqual(["a2"]);
@@ -135,7 +123,7 @@ test("T3 reduces source metadata before throwing away the only pageable row", as
   stream.noteViewer();
   stream.record(SUBJECT, assistant(1, "the only row on the page"), false);
   setMetadata(LIMIT);
-  const reply = JSON.parse(required(await historyWire(stream, SESSION, TAIL)));
+  const reply = JSON.parse(required(await stream.historyReply(SESSION, TAIL)));
   expect(ids(reply.frames)).toEqual(["a1"]);
   expect(reply.earlier).not.toBe(TAIL);
   expect(reply.transcriptSources).toEqual(UNKNOWN_TRANSCRIPT_SOURCES);

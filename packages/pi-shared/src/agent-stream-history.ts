@@ -164,17 +164,6 @@ export class ConversationOrder {
   }
 }
 
-export function selectRestoreTail<T extends OrderedHistoryEntry>(
-  entries: Iterable<T>
-): { evicted: boolean; latest: T[] } {
-  const latest: T[] = [];
-  let evicted = false;
-  for (const entry of entries) {
-    if (keepNewestHistoryEntry(latest, entry)) evicted = true;
-  }
-  return { evicted, latest: latest.reverse() };
-}
-
 function keepNewestHistoryEntry<T extends OrderedHistoryEntry | HistoryPosition>(
   entries: T[],
   entry: T

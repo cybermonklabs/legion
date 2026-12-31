@@ -1017,7 +1017,7 @@ function renderResult(
   const room = emptyRoom("tool-result", body, facts, pictures);
   if (room < 0) return unshowable;
   const { output, cut } = fitOutput(joined.output, room);
-  const result = describedResult(facts.tools, host, () => outcome);
+  const result = describedResult(facts.tools, outcome);
   return storeBody(
     "tool-result",
     { ...body, output },
