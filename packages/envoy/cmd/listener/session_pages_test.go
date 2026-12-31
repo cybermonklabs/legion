@@ -2,17 +2,20 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
@@ -25,7 +28,6 @@ const noTotal = -1
 type sessionPage struct {
 	ids   []string
 	total int
-	next  string
 }
 
 func sessionListServer(t *testing.T, d *listenerDeps) *httptest.Server {
@@ -37,34 +39,13 @@ func sessionListServer(t *testing.T, d *listenerDeps) *httptest.Server {
 
 func getSessions(t *testing.T, server *httptest.Server, target string) *http.Response {
 	t.Helper()
-	base, err := url.Parse(server.URL + "/v1/sessions")
-	if err != nil {
-		t.Fatal(err)
-	}
-	reference, err := url.Parse(target)
-	if err != nil {
-		t.Fatalf("the target %q does not parse: %v", target, err)
-	}
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, base.ResolveReference(reference).String(), nil)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, server.URL+target, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	response, err := server.Client().Do(request)
 	if err != nil {
-		t.Fatalf("GET %s: %v", target, err)
-	}
-	return response
-}
-
-func getSessionsRaw(t *testing.T, server *httptest.Server, rawQuery string) *http.Response {
-	t.Helper()
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, server.URL+"/v1/sessions?"+rawQuery, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	response, err := server.Client().Do(request)
-	if err != nil {
-		t.Fatalf("GET /v1/sessions?%s: %v", rawQuery, err)
+		t.Fatalf("GET %.80s: %v", target, err)
 	}
 	return response
 }
@@ -91,17 +72,8 @@ func sessionPageOf(t *testing.T, response *http.Response, target string) session
 	default:
 		t.Fatalf("GET %s carries Envoy-Total %q, want one value", target, totals)
 	}
-	switch links := header.Values("Link"); len(links) {
-	case 0:
-	case 1:
-		linked, opened := strings.CutPrefix(links[0], "<")
-		linked, closed := strings.CutSuffix(linked, `>; rel="next"`)
-		if !opened || !closed || !strings.HasPrefix(linked, "/v1/sessions?") {
-			t.Fatalf(`GET %s carries Link %q, want one </v1/sessions?...>; rel="next"`, target, links[0])
-		}
-		page.next = linked
-	default:
-		t.Fatalf("GET %s carries Link %q, want one value", target, links)
+	if links := header.Values("Link"); links != nil {
+		t.Fatalf("GET %s carries Link %q, want none", target, links)
 	}
 	return page
 }
@@ -134,39 +106,61 @@ func refusedSessionsQuery(t *testing.T, response *http.Response, target string, 
 	}
 }
 
-func TestAnUnlimitedSessionListAnswersEachSessionOnceWhileSessionsRegisterAndLeave(t *testing.T) {
+type pausedListClock struct {
+	clock.Timeouts
+	entered chan struct{}
+	release <-chan struct{}
+	once    sync.Once
+}
+
+func (c *pausedListClock) WithTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	c.once.Do(func() {
+		close(c.entered)
+		<-c.release
+	})
+	return c.Timeouts.WithTimeout(ctx, d)
+}
+
+func TestAnUnlimitedSessionListAnswersTheCopyItReadWhileSessionsRegisterAndLeave(t *testing.T) {
 	t.Parallel()
 	d, _ := stalledSessionsRig(t)
-	stayed := []string{"s1", "s2", "s3", "s4", "s5", "s6"}
-	for _, id := range stayed {
+	for _, id := range []string{"s1", "s2", "s3"} {
 		register(t, d, id, session.SessionEntry{MachineID: "test-machine", Title: "worker " + id})
 	}
-	awaitSessionCopy(t, d, stayed...)
-	server := sessionListServer(t, d)
-	churned := make(chan struct{})
-	defer func() { <-churned }()
+	awaitSessionCopy(t, d, "s1", "s2", "s3")
+	resume, release := newRelease(t)
+	pause := &pausedListClock{Timeouts: clock.Real(), entered: make(chan struct{}), release: resume}
+	server := httptest.NewServer(sessionsHandler(pause, d.registry, d.sessions, nil, nil))
+	t.Cleanup(server.Close)
+	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, server.URL+"/v1/sessions", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type answer struct {
+		response *http.Response
+		err      error
+	}
+	answered := make(chan answer, 1)
 	go func() {
-		defer close(churned)
-		for i := range 20 {
-			id := fmt.Sprintf("s%d-churn", i%6+1)
-			if err := d.sessions.Put(id, session.SessionEntry{MachineID: "test-machine", Title: "worker " + id}); err != nil {
-				t.Errorf("register %s: %v", id, err)
-				return
-			}
-			if err := d.sessions.Delete(testwait.Context(t), id); err != nil {
-				t.Errorf("delete %s: %v", id, err)
-				return
-			}
-		}
+		response, err := server.Client().Do(request)
+		answered <- answer{response, err}
 	}()
-	for range 10 {
-		page := readSessionPage(t, server, "/v1/sessions")
-		once := slices.Compact(slices.Clone(page.ids))
-		missing := slices.DeleteFunc(slices.Clone(stayed), func(id string) bool { return slices.Contains(page.ids, id) })
-		if !slices.IsSorted(page.ids) || len(once) != len(page.ids) || len(missing) > 0 || page.total != noTotal || page.next != "" {
-			t.Fatalf("GET /v1/sessions, read while sessions registered and left, lists %v with total %d and Link %q; want each session once in the order"+
-				" of its id, %v among them, and neither a total nor a Link", page.ids, page.total, page.next, stayed)
-		}
+	testwait.Receive(t, "the list to read the session copy", pause.entered)
+	if err := d.sessions.Delete(testwait.Context(t), "s2"); err != nil {
+		t.Fatalf("delete s2: %v", err)
+	}
+	register(t, d, "s0", session.SessionEntry{MachineID: "test-machine", Title: "worker s0"})
+	awaitSessionCopy(t, d, "s0", "s1", "s3")
+	release()
+	inFlight := testwait.Receive(t, "the list read before s2 left and s0 came to answer", answered)
+	if inFlight.err != nil {
+		t.Fatalf("GET /v1/sessions: %v", inFlight.err)
+	}
+	if page := sessionPageOf(t, inFlight.response, "/v1/sessions"); !slices.Equal(page.ids, []string{"s1", "s2", "s3"}) || page.total != noTotal {
+		t.Errorf("GET /v1/sessions, which read the copy before s2 left and s0 came, lists %v with total %d; want s1, s2 and s3 and no total", page.ids, page.total)
+	}
+	if page := readSessionPage(t, server, "/v1/sessions"); !slices.Equal(page.ids, []string{"s0", "s1", "s3"}) || page.total != noTotal {
+		t.Errorf("GET /v1/sessions after the change lists %v with total %d; want s0, s1 and s3 and no total", page.ids, page.total)
 	}
 }
 
@@ -189,8 +183,8 @@ func TestABoundedSessionListAnswersItsFirstRowsAndTotalAndNoLink(t *testing.T) {
 		{"/v1/sessions?limit=2&page_token=eyJhZnRlciI6InMyIn0", []string{"s1", "s2"}},
 		{"/v1/sessions?page_token=s2&limit=2&cursor=s2", []string{"s1", "s2"}},
 	} {
-		if page := readSessionPage(t, server, test.target); !slices.Equal(page.ids, test.want) || page.total != 5 || page.next != "" {
-			t.Errorf("GET %s lists %v with total %d and Link %q; want %v, total 5 and no Link", test.target, page.ids, page.total, page.next, test.want)
+		if page := readSessionPage(t, server, test.target); !slices.Equal(page.ids, test.want) || page.total != 5 {
+			t.Errorf("GET %s lists %v with total %d; want %v and total 5", test.target, page.ids, page.total, test.want)
 		}
 	}
 }
@@ -213,9 +207,9 @@ func TestAFilteredBoundedSessionListCountsOnlyTheSessionsItsSelectorsKeep(t *tes
 	server := sessionListServer(t, d)
 
 	unfiltered := readSessionPage(t, server, "/v1/sessions?limit=3")
-	if !slices.Equal(unfiltered.ids, []string{"a1", "a2", "a3"}) || unfiltered.total != 8 || unfiltered.next != "" {
-		t.Fatalf("the unfiltered list of 3 holds %v with total %d and Link %q, want a1, a2 and a3, which the selectors below leave out, total 8 and no Link",
-			unfiltered.ids, unfiltered.total, unfiltered.next)
+	if !slices.Equal(unfiltered.ids, []string{"a1", "a2", "a3"}) || unfiltered.total != 8 {
+		t.Fatalf("the unfiltered list of 3 holds %v with total %d, want a1, a2 and a3, which the selectors below leave out, and total 8",
+			unfiltered.ids, unfiltered.total)
 	}
 	const selectors = "machine=test-machine&subagents=false&untitled=false&exclude_ids=a4"
 	for _, test := range []struct {
@@ -227,8 +221,8 @@ func TestAFilteredBoundedSessionListCountsOnlyTheSessionsItsSelectorsKeep(t *tes
 		{"/v1/sessions?limit=2&" + selectors, []string{"b1", "b3"}, 3},
 		{"/v1/sessions?" + selectors, []string{"b1", "b3", "c1"}, noTotal},
 	} {
-		if page := readSessionPage(t, server, test.target); !slices.Equal(page.ids, test.want) || page.total != test.total || page.next != "" {
-			t.Errorf("GET %s lists %v with total %d and Link %q, want %v, total %d and no Link", test.target, page.ids, page.total, page.next, test.want, test.total)
+		if page := readSessionPage(t, server, test.target); !slices.Equal(page.ids, test.want) || page.total != test.total {
+			t.Errorf("GET %s lists %v with total %d, want %v and total %d", test.target, page.ids, page.total, test.want, test.total)
 		}
 	}
 }
@@ -237,9 +231,9 @@ func TestEachSessionSelectorLeavesOutOnlyTheSessionsItNames(t *testing.T) {
 	t.Parallel()
 	d, _ := stalledSessionsRig(t)
 	for id, entry := range map[string]session.SessionEntry{
-		"host":          {MachineID: "listener-1", Host: "box-1", Title: "on box-1 by its host"},
+		"host":          {MachineID: "listener-1", Host: "box-1", Title: "on box-1 by its host", Dir: "/x/host"},
 		"machine":       {MachineID: "box-1", Title: "on box-1 by its machine"},
-		"other":         {MachineID: "box-2", Title: "on box-2"},
+		"other":         {MachineID: "box-2", Title: "on box-2", Dir: "/x/other"},
 		"subagent":      {MachineID: "box-2", Title: "build (@Scout subagent)"},
 		"subagent-word": {MachineID: "box-2", Title: "notes (@Scout subagent) later"},
 		"subagent-bare": {MachineID: "box-2", Title: "(subagent)"},
@@ -262,15 +256,15 @@ func TestEachSessionSelectorLeavesOutOnlyTheSessionsItNames(t *testing.T) {
 		{"untitled=false", []string{"host", "machine", "other", "subagent", "subagent-bare", "subagent-word"}},
 		{"exclude_ids=other,unknown,host", []string{"machine", "subagent", "subagent-bare", "subagent-word", "untitled"}},
 		{"machine=box-2&subagents=false&untitled=false&exclude_ids=other", []string{"subagent-bare", "subagent-word"}},
-		{"dir=x&machine=box-2", []string{}},
+		{"dir=x&machine=box-2", []string{"other"}},
 	} {
 		target := "/v1/sessions?" + test.query
-		if page := readSessionPage(t, server, target); !slices.Equal(page.ids, test.want) || page.next != "" || page.total != noTotal {
-			t.Errorf("GET %s lists %v with Link %q and total %d, want %v with neither a Link nor a total", target, page.ids, page.next, page.total, test.want)
+		if page := readSessionPage(t, server, target); !slices.Equal(page.ids, test.want) || page.total != noTotal {
+			t.Errorf("GET %s lists %v with total %d, want %v and no total", target, page.ids, page.total, test.want)
 		}
 		bounded := "/v1/sessions?limit=1000&" + test.query
-		if page := readSessionPage(t, server, bounded); !slices.Equal(page.ids, test.want) || page.next != "" || page.total != len(test.want) {
-			t.Errorf("GET %s lists %v with Link %q and total %d, want %v with total %d and no Link", bounded, page.ids, page.next, page.total, test.want, len(test.want))
+		if page := readSessionPage(t, server, bounded); !slices.Equal(page.ids, test.want) || page.total != len(test.want) {
+			t.Errorf("GET %s lists %v with total %d, want %v and total %d", bounded, page.ids, page.total, test.want, len(test.want))
 		}
 	}
 }
@@ -319,7 +313,7 @@ func TestASessionListWithoutALimitAnswersTheWholeArrayAlone(t *testing.T) {
 	}
 }
 
-func TestASessionListRefusesALimitOrSelectorItCannotRead(t *testing.T) {
+func TestASessionListRefusesAQueryItCannotReadWhole(t *testing.T) {
 	t.Parallel()
 	d, _ := stalledSessionsRig(t)
 	for _, id := range []string{"s1", "s2"} {
@@ -327,24 +321,14 @@ func TestASessionListRefusesALimitOrSelectorItCannotRead(t *testing.T) {
 	}
 	server := sessionListServer(t, d)
 	for _, refused := range []struct {
-		query string
-		key   string
+		target   string
+		expected []string
 	}{
-		{"limit=0", "limit"},
-		{"limit=1001", "limit"},
-		{"limit=", "limit"},
-		{"limit=%ZZ", "limit"},
-		{"limit=1&limit=2", "limit"},
-		{"machine=a&machine=b", "machine"},
-		{"subagents=maybe", "subagents"},
-		{"subagents=false&subagents=false", "subagents"},
-		{"untitled=true&untitled=false", "untitled"},
-		{"limit=50&machine=%ZZ", "machine"},
-		{"subagents=fals%e", "subagents"},
-		{"untitled=%ZZ", "untitled"},
-		{"exclude_ids=s1,%ZZ", "exclude_ids"},
+		{"/v1/sessions?limit=1001", []string{"limit"}},
+		{"/v1/sessions?exclude_ids=s1,%ZZ", []string{"exclude_ids"}},
+		{"/v1/sessions?limit=1" + strings.Repeat("&", 10000), nil},
 	} {
-		refusedSessionsQuery(t, getSessionsRaw(t, server, refused.query), "/v1/sessions?"+refused.query, http.StatusBadRequest, "", refused.key)
+		refusedSessionsQuery(t, getSessions(t, server, refused.target), fmt.Sprintf("%.80s", refused.target), http.StatusBadRequest, "", refused.expected...)
 	}
 }
 
@@ -366,9 +350,9 @@ func TestAnEdgeCallersListHoldsOnlyTheSessionsItMaySee(t *testing.T) {
 		{"/v1/sessions?limit=1&machine=test-machine&subagents=false", []string{"a"}, 2},
 	} {
 		page := sessionPageOf(t, filteredQueryAtEdge(t, handler, test.target, "a", "OUT").Result(), test.target)
-		if !slices.Equal(page.ids, test.want) || page.total != test.total || page.next != "" {
-			t.Errorf("an edge caller of project OUT reads GET %s as %v with total %d and Link %q, want %v, total %d and no Link",
-				test.target, page.ids, page.total, page.next, test.want, test.total)
+		if !slices.Equal(page.ids, test.want) || page.total != test.total {
+			t.Errorf("an edge caller of project OUT reads GET %s as %v with total %d, want %v and total %d",
+				test.target, page.ids, page.total, test.want, test.total)
 		}
 	}
 }
@@ -410,6 +394,14 @@ func privateListReader(t *testing.T, d *listenerDeps, private *privateProjects) 
 	}
 }
 
+func requireRefusedWhileThePrivateProjectsAreUnknown(t *testing.T, answer *httptest.ResponseRecorder, what string) {
+	t.Helper()
+	var refusal listenerwire.EdgeRefusal
+	if err := json.Unmarshal(answer.Body.Bytes(), &refusal); answer.Code != http.StatusServiceUnavailable || err != nil || refusal.Reason != "private_projects_unknown" {
+		t.Errorf("%s answered %d %s (%v), want 503 with reason private_projects_unknown", what, answer.Code, answer.Body.String(), err)
+	}
+}
+
 func TestWhileThePrivateProjectsAreUnknownNoNewSelectorTellsOfAHiddenSession(t *testing.T) {
 	t.Parallel()
 	d, _ := stalledSessionsRig(t)
@@ -427,8 +419,8 @@ func TestWhileThePrivateProjectsAreUnknownNoNewSelectorTellsOfAHiddenSession(t *
 	private.stale = time.Hour
 	ask := privateListReader(t, d, private)
 	first := sessionPageOf(t, ask("/v1/sessions?limit=2", "INFRA").Result(), "/v1/sessions?limit=2")
-	if !slices.Equal(first.ids, []string{"a", "c"}) || first.total != 3 || first.next != "" {
-		t.Fatalf("while the private projects are known, an INFRA caller's list of 2 holds %v with total %d and Link %q, want a and c, total 3 and no Link", first.ids, first.total, first.next)
+	if !slices.Equal(first.ids, []string{"a", "c"}) || first.total != 3 {
+		t.Fatalf("while the private projects are known, an INFRA caller's list of 2 holds %v with total %d, want a and c and total 3", first.ids, first.total)
 	}
 
 	private.stale = 0
@@ -441,7 +433,7 @@ func TestWhileThePrivateProjectsAreUnknownNoNewSelectorTellsOfAHiddenSession(t *
 		"/v1/sessions?ids=b-subagent&subagents=false",
 		"/v1/sessions?limit=2",
 	} {
-		requirePrivateProjectsUnknown(t, ask(target, "INFRA"), "while the private projects are unknown, an INFRA caller's GET "+target+", whether or not its selectors keep the PRIV sessions,")
+		requireRefusedWhileThePrivateProjectsAreUnknown(t, ask(target, "INFRA"), "while the private projects are unknown, an INFRA caller's GET "+target+", whether or not its selectors keep the PRIV sessions,")
 	}
 }
 
@@ -483,6 +475,6 @@ func TestWhileThePrivateProjectsAreUnknownNoNewSelectorOrLimitPassesOverAShownSe
 		"/v1/sessions?ids=a,t&subagents=false",
 		"/v1/sessions?ids=a,r&untitled=false",
 	} {
-		requirePrivateProjectsUnknown(t, ask(target, "INFRA"), "while the private projects are unknown, an INFRA caller's GET "+target+", whether or not its selectors or limit keep r and t,")
+		requireRefusedWhileThePrivateProjectsAreUnknown(t, ask(target, "INFRA"), "while the private projects are unknown, an INFRA caller's GET "+target+", whether or not its selectors or limit keep r and t,")
 	}
 }

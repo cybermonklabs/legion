@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -21,127 +20,89 @@ func TestASessionsQueryReadsBackAsTheQueryItsValuesSend(t *testing.T) {
 		{ExcludeIDs: []string{"self"}},
 	} {
 		encoded := query.Values().Encode()
-		values, err := url.ParseQuery(encoded)
+		parsed, err := ParseSessionsRawQuery(encoded)
 		if err != nil {
-			t.Fatalf("%+v encodes %q, which does not parse: %v", query, encoded, err)
-		}
-		parsed, err := ParseSessionsQuery(values)
-		if err != nil {
-			t.Fatalf("ParseSessionsQuery(%q) = %v, want %+v", encoded, err, query)
+			t.Fatalf("ParseSessionsRawQuery(%q) = %v, want %+v", encoded, err, query)
 		}
 		if !reflect.DeepEqual(parsed, query) {
-			t.Errorf("ParseSessionsQuery(%q) = %#v, want %#v", encoded, parsed, query)
+			t.Errorf("ParseSessionsRawQuery(%q) = %#v, want %#v", encoded, parsed, query)
 		}
 	}
 	if encoded := (SessionsQuery{}).Values().Encode(); encoded != "" {
-		t.Errorf("the zero query sends %q, want no key, as a client of every session sends today", encoded)
+		t.Errorf("the zero query sends %q, want no key", encoded)
+	}
+	negative := SessionsQuery{Limit: -1}.Values().Encode()
+	var refusal *SessionsQueryError
+	if _, err := ParseSessionsRawQuery(negative); negative != "limit=-1" || !errors.As(err, &refusal) || refusal.Key != "limit" {
+		t.Errorf("Limit -1 sends %q, which reads as %v; want limit=-1, which the listener refuses naming limit", negative, err)
 	}
 }
 
-func TestParseSessionsQueryReadsTheQueryClientsSendToday(t *testing.T) {
+func TestParseSessionsRawQueryReadsTheQueryClientsSendToday(t *testing.T) {
 	t.Parallel()
-	values, err := url.ParseQuery("ids=+z+,,a,a,&include=unresponsive,other&dir=work&dir=ignored&title=rev&subagents=true&untitled=true")
-	if err != nil {
-		t.Fatal(err)
-	}
-	parsed, err := ParseSessionsQuery(values)
-	if err != nil {
-		t.Fatalf("ParseSessionsQuery = %v", err)
-	}
-	want := SessionsQuery{IDs: []string{"z", "a"}, IncludeUnresponsive: true, Dir: "work", Title: "rev"}
-	if !reflect.DeepEqual(parsed, want) {
-		t.Errorf("ParseSessionsQuery = %#v, want %#v", parsed, want)
-	}
-	ignored, err := ParseSessionsQuery(url.Values{"page_token": {"abc", "def"}, "cursor": {"x"}, "limit": {"2"}})
-	if err != nil || !reflect.DeepEqual(ignored, SessionsQuery{Limit: 2}) {
-		t.Errorf("ParseSessionsQuery(page_token=abc&page_token=def&cursor=x&limit=2) = %#v, %v; want only the limit, keys it does not know ignored", ignored, err)
-	}
-	absent, err := ParseSessionsQuery(url.Values{"include": {"other"}, "ids": {" , "}})
-	if err != nil || absent.IncludeUnresponsive || absent.IDs == nil || len(absent.IDs) != 0 {
-		t.Errorf("ParseSessionsQuery(include=other&ids= , ) = %#v, %v; want no unresponsive rows and an empty non-nil IDs", absent, err)
+	for raw, want := range map[string]SessionsQuery{
+		"": {},
+		"ids=+z+,,a,a,&include=unresponsive,other&dir=work&dir=ignored&title=rev&subagents=true&untitled=true": {IDs: []string{"z", "a"}, IncludeUnresponsive: true, Dir: "work", Title: "rev"},
+		"page_token=abc&page_token=def&cursor=x&limit=2":                                                       {Limit: 2},
+		"include=other&ids=+,+":               {IDs: []string{}},
+		"title=%ZZ&dir=work":                  {Dir: "work"},
+		"%ZZ=1&limit=2":                       {Limit: 2},
+		"limit=%31%30":                        {Limit: 10},
+		"page_token=%ZZ&limit=2":              {Limit: 2},
+		"dir=a;b&title=t":                     {Title: "t"},
+		"limit=3" + strings.Repeat("&", 9999): {Limit: 3},
+	} {
+		parsed, err := ParseSessionsRawQuery(raw)
+		if err != nil || !reflect.DeepEqual(parsed, want) {
+			t.Errorf("ParseSessionsRawQuery(%.80q) = %#v, %v; want %#v", raw, parsed, err, want)
+		}
 	}
 }
 
-func TestParseSessionsQueryRefusesAKeyItCannotRead(t *testing.T) {
+func TestParseSessionsRawQueryRefusesAKeyItCannotRead(t *testing.T) {
 	t.Parallel()
 	ids := make([]string, 201)
 	for i := range ids {
 		ids[i] = fmt.Sprintf("session-%d", i)
 	}
 	for _, refused := range []struct {
-		query string
-		key   string
+		raw string
+		key string
 	}{
 		{"limit=0", "limit"},
 		{"limit=-1", "limit"},
-		{"limit=1001", "limit"},
 		{"limit=ten", "limit"},
 		{"limit=2.5", "limit"},
 		{"limit=", "limit"},
 		{"limit=1&limit=2", "limit"},
+		{"limit=%ZZ", "limit"},
+		{"lim%69t=1%", "limit"},
+		{"limit=1;2", "limit"},
 		{"machine=a&machine=b", "machine"},
+		{"machine=box;1", "machine"},
+		{"dir=x;machine=box", "machine"},
+		{"title=a;limit=5", "limit"},
 		{"subagents=no", "subagents"},
 		{"subagents=FALSE", "subagents"},
 		{"subagents=false&subagents=false", "subagents"},
+		{"subagents=fals%e", "subagents"},
 		{"untitled=", "untitled"},
 		{"untitled=true&untitled=false", "untitled"},
+		{"untitled=%ZZ", "untitled"},
 		{"ids=a&ids=b", "ids"},
 		{"exclude_ids=a&exclude_ids=b", "exclude_ids"},
 		{"ids=" + strings.Join(ids, ","), "ids"},
 		{"exclude_ids=" + strings.Join(ids, ","), "exclude_ids"},
 	} {
-		values, err := url.ParseQuery(refused.query)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, err = ParseSessionsQuery(values)
+		_, err := ParseSessionsRawQuery(refused.raw)
 		var refusal *SessionsQueryError
 		if !errors.As(err, &refusal) || refusal.Key != refused.key || !strings.Contains(refusal.Reason, refused.key) {
-			t.Errorf("ParseSessionsQuery(%.60s) = %#v, want a refusal of %s that names it", refused.query, err, refused.key)
+			t.Errorf("ParseSessionsRawQuery(%.60q) = %#v, want a refusal of %s that names it", refused.raw, err, refused.key)
 		}
 	}
 	for _, kept := range []string{"limit=1", "limit=1000", "ids=" + strings.Join(ids[:200], ",") + ",session-0", "exclude_ids=" + strings.Join(ids[:200], ",")} {
-		values, err := url.ParseQuery(kept)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if _, err := ParseSessionsQuery(values); err != nil {
-			t.Errorf("ParseSessionsQuery(%.60s) = %v, want it read", kept, err)
-		}
-	}
-}
-
-func TestParseSessionsRawQueryRefusesALimitOrNewSelectorWhoseEscapeDoesNotDecode(t *testing.T) {
-	t.Parallel()
-	for _, refused := range []struct {
-		raw string
-		key string
-	}{
-		{"limit=%ZZ", "limit"},
-		{"lim%69t=1%", "limit"},
-		{"limit=1;2", "limit"},
-		{"limit=50&machine=%ZZ", "machine"},
-		{"machine=box;1", "machine"},
-		{"subagents=fals%e", "subagents"},
-		{"untitled=%ZZ", "untitled"},
-		{"exclude_ids=a,%ZZ", "exclude_ids"},
-	} {
-		_, err := ParseSessionsRawQuery(refused.raw)
-		var refusal *SessionsQueryError
-		if !errors.As(err, &refusal) || refusal.Key != refused.key {
-			t.Errorf("ParseSessionsRawQuery(%q) = %#v, want a refusal of %s", refused.raw, err, refused.key)
-		}
-	}
-	for raw, want := range map[string]SessionsQuery{
-		"":                       {},
-		"title=%ZZ&dir=work":     {Dir: "work"},
-		"%ZZ=1&limit=2":          {Limit: 2},
-		"limit=%31%30":           {Limit: 10},
-		"page_token=%ZZ&limit=2": {Limit: 2},
-	} {
-		parsed, err := ParseSessionsRawQuery(raw)
-		if err != nil || !reflect.DeepEqual(parsed, want) {
-			t.Errorf("ParseSessionsRawQuery(%q) = %#v, %v; want %#v", raw, parsed, err, want)
+		if _, err := ParseSessionsRawQuery(kept); err != nil {
+			t.Errorf("ParseSessionsRawQuery(%.60q) = %v, want it read", kept, err)
 		}
 	}
 }
