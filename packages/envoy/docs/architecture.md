@@ -99,7 +99,8 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   The next restart, filter write or full registration that finds the short `AckWait` on the consumer sets it back, a restart before its pull.
   A restart whose update got no answer in its time fails, since the server can still make that update once the relay pulls.
   nats-server can still make a filter update that got no answer, so the listener remembers that update's list for the consumer (`bus.SessionConsumers`), and until it forgets the list the next registration, filter write or restart that keeps the consumer sends its own update, even where the consumer already shows its plan.
-  The listener forgets the list once it reads the consumer with it, once a later update of the consumer is answered, once the consumer is deleted or created again, or once a read finds no consumer.
+  The listener forgets the list once it reads the consumer with it, once a later update of the consumer is answered, once the consumer is deleted, or once a call that holds the session's lock finds no consumer.
+  In the fixed naming mode a read without that lock and the answer to a create leave the list, since either can come after a newer update of the consumer of that name was left unanswered.
   An update sent over an unanswered one with another list carries a mark in the consumer's `description`, and only a read that shows the mark proves that update made, so a list whose update always outlasts its call is not sent without end.
   nats-server starts on the updates of all connections in the order it received them, but it checks several at a time and makes each one when its check ends, so it can make a short list before a longer one that it received first.
   So an update that got no answer can still change the filter after a later one was answered, and the listener sets that right only at the session's next full registration, filter write or restart (below).

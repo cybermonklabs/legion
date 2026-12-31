@@ -571,6 +571,97 @@ func TestAHoldRenewsAgainAtOnceAfterARenewalDrawsNoAnswer(t *testing.T) {
 	}
 }
 
+// pooledRenewal stands in for a lease pool with no free connection. The first renewal draws no
+// answer. The second waits for a connection until the test frees one, and then goes to the
+// database only while its context is still live, as pgxpool hands a waiting caller a connection.
+type pooledRenewal struct {
+	duty.Holds
+	clock   *clocktest.Fake
+	waiting chan struct{}
+	free    chan struct{}
+	done    chan error
+
+	mu      sync.Mutex
+	started []time.Time
+}
+
+func (p *pooledRenewal) Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error) {
+	if sql != duty.RenewHold {
+		return p.Holds.Exec(ctx, sql, args...)
+	}
+	p.mu.Lock()
+	p.started = append(p.started, p.clock.Now())
+	n := len(p.started)
+	p.mu.Unlock()
+	switch n {
+	case 1:
+		<-ctx.Done()
+		return pgconn.CommandTag{}, ctx.Err()
+	case 2:
+		tag, err := p.afterAConnectionFrees(ctx, sql, args)
+		p.done <- err
+		return tag, err
+	}
+	return p.Holds.Exec(ctx, sql, args...)
+}
+
+func (p *pooledRenewal) afterAConnectionFrees(ctx context.Context, sql string, args []any) (pgconn.CommandTag, error) {
+	close(p.waiting)
+	select {
+	case <-ctx.Done():
+	case <-p.free:
+	}
+	if err := ctx.Err(); err != nil {
+		return pgconn.CommandTag{}, err
+	}
+	return p.Holds.Exec(ctx, sql, args...)
+}
+
+// A process whose lease pool has fewer connections than callers makes this late renewal: the
+// renewal after one that drew no answer starts at once, before the loss deadline, and waits for a
+// connection past it. Sent then, it would extend the row of a hold that has already reported itself
+// lost, and every process, the holder too, would stand by that row until its new expiry.
+func TestARenewalStillWaitingForAConnectionAtTheLossDeadlineNeverExtendsTheRow(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	fake := clocktest.New(tickDue)
+	db := &pooledRenewal{Holds: dayLongRows{database.Pool}, clock: fake,
+		waiting: make(chan struct{}), free: make(chan struct{}), done: make(chan error, 1)}
+	opts := duty.HoldOptions{TTL: 15 * time.Second, Renew: 5 * time.Second, Margin: 2 * time.Second, Clock: fake}
+	hold := mustTakeHold(t, db, uuid.New(), opts)
+	_, _, taken := holdRow(t, database.Pool)
+
+	first := tickDue.Add(opts.Renew)
+	second := first.Add(opts.Renew)
+	deadline := tickDue.Add(opts.TTL - opts.Margin)
+	fake.AwaitArmedAt(t, "the first renewal at 5 s", first)
+	fake.Set(first)
+	fake.AwaitArmedAt(t, "the unanswered first renewal's bound at 10 s", second)
+	fake.Set(second)
+	testwait.Receive(t, "the second renewal to start and wait for a connection", db.waiting)
+
+	fake.Set(deadline.Add(time.Second))
+	waitLost(t, hold)
+	close(db.free)
+	err := testwait.Receive(t, "the second renewal to end", db.done)
+
+	db.mu.Lock()
+	started := slices.Clone(db.started)
+	db.mu.Unlock()
+	if want := []time.Time{first, second}; !slices.EqualFunc(started, want, time.Time.Equal) {
+		t.Fatalf("control: renewals started at %v on the hold's clock, want %v, the second before the loss deadline %s",
+			started, want, deadline)
+	}
+	if _, _, expires := holdRow(t, database.Pool); !expires.Equal(taken) {
+		t.Fatalf("the renewal that started at 10 s and got a connection at 14 s, after the loss deadline at 13 s, "+
+			"moved the row's expiry from %s to %s (it returned %v); want it ended at the deadline, unsent",
+			taken.Format(time.RFC3339Nano), expires.Format(time.RFC3339Nano), err)
+	}
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("the second renewal returned %v, want context.DeadlineExceeded at the loss deadline", err)
+	}
+}
+
 type lateStatement struct {
 	duty.Holds
 	sql     string
