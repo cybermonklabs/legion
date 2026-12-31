@@ -329,6 +329,7 @@ func (r *runner) saveEnd(t *turn) error {
 	if err := r.failure(err); err != nil && !errors.Is(err, journal.ErrNoNewTry) {
 		return err
 	}
+	r.readItems(ending)
 	for _, later := range r.queue {
 		if later.counted {
 			later.keys = slices.Concat(later.keys, t.keys)

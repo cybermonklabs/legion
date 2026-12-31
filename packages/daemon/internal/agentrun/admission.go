@@ -19,8 +19,14 @@ var ErrAdmissionClosed = errors.New("turn admission is closed")
 // Background gives no jobs yet, so its background jobs do not count here. ResultWaiting says that the end of
 // a job waits to go into the conversation; the jobs that a person's stop ended, which go in only before the
 // next prompt, do not count. A result that waits after a person's stop counts until the journal can tell a
-// person's stop from the controller's cancel; then such a result will not hold the actor. WorkOwed says that
-// the runner owes a turn after one that failed or was interrupted: a new try, or the rest of the work.
+// person's stop from the controller's cancel; then such a result will not hold the actor. A result that only
+// the program has (Job.Untold, as Codex gives the end of a subagent) counts until the model has read what the
+// runner told of its job: the conversation has that text, and a turn that the model completed came after it.
+// A turn that a person stopped does not count. The program then gives the model the result with its next
+// input. A suspend that keeps the program's memory loses nothing of it; one that ends the program, as with
+// Codex, loses that text, and the agent then gets one turn that names the job. The end of a command that such
+// a subagent left running is an ordinary result, and counts until it goes in. WorkOwed says that the runner
+// owes a turn after one that failed or was interrupted: a new try, or the rest of the work.
 // InputSinceClose says that since the close something asked for a turn: a client's new message, a request
 // on the agent's socket, the end of a job that goes in as its result, the death of the program behind the
 // adapter, a new try, interrupted work, a compaction, or a turn of the program's own.
@@ -80,7 +86,7 @@ func (r *runner) admission(change func()) Admission {
 		Closed:          r.gate.closed,
 		TurnOpen:        !r.free(),
 		JobsRunning:     len(r.running) > 0,
-		ResultWaiting:   slices.ContainsFunc(r.items, func(it *item) bool { return !it.quiet }),
+		ResultWaiting:   slices.ContainsFunc(r.items, func(it *item) bool { return !it.quiet && !(it.told && it.read) }),
 		WorkOwed:        r.owes() || r.triesAgain(),
 		InputSinceClose: r.gate.input,
 	}

@@ -718,3 +718,93 @@ func TestTheGateCountsTheEndOfAJobOnlyWhenItGoesInAsAResult(t *testing.T) {
 		})
 	})
 }
+
+// untoldNote ends a subagent of Codex, whose result only the program has, on an idle agent: the runner tells the
+// model of it in a turn of its own, which runs until finish or a stop.
+func untoldNote(t *testing.T) (*rig, chan struct{}) {
+	t.Helper()
+	r, s := scripted(t)
+	s.untold.Store(subagentEnded)
+	r.launch()
+	finish := make(chan struct{})
+	r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+		if turn.Text() != subagentEnded {
+			return turn.Reply("Done.")
+		}
+		turn.Show()
+		select {
+		case <-finish:
+			return agentruntest.Outcome{}
+		case <-turn.Done():
+			return agentruntest.Outcome{Stop: acp.StopReasonCancelled}
+		}
+	}
+	r.sendJob(map[string]any{"id": "job:One", "name": "subagent One", "untold": true})
+	pass(time.Minute)
+	wantPrompts(t, r, subagentEnded)
+	return r, finish
+}
+
+const subagentEnded = "Your background subagent One ended."
+
+// TestAResultThatOnlyTheProgramHasCountsUntilTheModelHasReadItsNote reads the gate while the turn that tells the
+// model of a result that only the program has runs, after a person stopped it, and after it or a later turn
+// completed. Only a completed turn after the note lets the result go uncounted. The result of a command that the
+// subagent left running is an ordinary result: it counts, also when it came while the turn of the note ran.
+func TestAResultThatOnlyTheProgramHasCountsUntilTheModelHasReadItsNote(t *testing.T) {
+	t.Parallel()
+	t.Run("while the turn of the note runs", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r, finish := untoldNote(t)
+			wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{TurnOpen: true, ResultWaiting: true})
+			close(finish)
+			pass(time.Minute)
+			wantHeld(t, r, "job:One")
+			wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{})
+		})
+	})
+	t.Run("after a person stopped the turn of the note", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r, _ := untoldNote(t)
+			wantStop(t, r.stopTurn(r.running()).next(), launcherwire.StopOutcomeStopped)
+			pass(time.Hour)
+			wantHeld(t, r, "job:One")
+			wantPrompts(t, r, subagentEnded)
+			wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{ResultWaiting: true})
+			r.turn("m-2", "Go on.").next()
+			pass(time.Minute)
+			wantHeld(t, r, "job:One")
+			wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{})
+		})
+	})
+	t.Run("after the turn of the note completed", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r, finish := untoldNote(t)
+			close(finish)
+			pass(time.Minute)
+			wantHeld(t, r, "job:One")
+			wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true})
+			r.sendJob(map[string]any{"id": "job:One/make", "name": "command `make` that subagent One left running", "text": result})
+			pass(time.Minute)
+			wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, ResultWaiting: true, InputSinceClose: true})
+			wantPrompts(t, r, subagentEnded)
+		})
+	})
+	t.Run("a result that a command of the subagent leaves while the turn of the note runs", func(t *testing.T) {
+		t.Parallel()
+		synctest.Test(t, func(t *testing.T) {
+			r, finish := untoldNote(t)
+			wantAdmission(t, closeAdmission(t, r), agentrun.Admission{Closed: true, TurnOpen: true, ResultWaiting: true})
+			r.sendJob(map[string]any{"id": "job:One/make", "name": "command `make` that subagent One left running", "text": result})
+			pass(time.Minute)
+			close(finish)
+			pass(time.Minute)
+			wantHeld(t, r, "job:One", "job:One/make")
+			wantAdmission(t, r.daemon.orders().AdmissionStatus(), agentrun.Admission{Closed: true, ResultWaiting: true, InputSinceClose: true})
+			wantPrompts(t, r, subagentEnded)
+		})
+	})
+}
