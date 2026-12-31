@@ -1,8 +1,8 @@
 package graphstoretest
 
-// StoreWriteCallSites is the register of the store's writers, a fresh map for each caller. It
-// names each registered function by its file, relative to internal/dispatch where it lives under
-// it, and by its name without its receiver. Beside each
+// StoreWriteCallSites is the register of the store's writers, a fresh map for each caller: every
+// function outside the tests that calls one of graphstore's writers, named as the file, from
+// internal/dispatch where it lives under it, and the function, without its receiver. Beside each
 // site is the test that drives its lock steps (internal/dispatch/store/storetest/lockstep) against
 // the order written on api/inbox_read.go's markInboxReadThreads, as "<package dir>#<Test>": the
 // package's directory, named as a site's file is, and the test's name. Such a test runs the
@@ -204,8 +204,11 @@ func StoreWriteCallSites() map[string]string {
 		// The session nodes of the followers the seed's ask batch copies, and its issues', asks'
 		// and messages' nodes, each written in the batch that copies their rows, in its project,
 		// before any row of it.
+		// The seed's comment batch writes its nodes and their tuples through Write before
+		// inserting the comment rows. The lock-order test for Write covers that graph write.
 		"cmd/dispatch-seed/write_core.go#writeIssues":         "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
 		"cmd/dispatch-seed/write_items.go#writeAsks":          "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
+		"cmd/dispatch-seed/write_items.go#writeComments":      "graphstore#TestEveryStoreWriteTakesOneLockOrder",
 		"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "cmd/dispatch-seed#TestTheSeedsFollowerWriteTakesTheStoreLockOrder",
 		"cmd/dispatch-seed/write_items.go#writeMessages":      "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
 		"going/eval/write.go#writeComment":                    "going/eval#TestTheSeededStoreHoldsTheSeed",

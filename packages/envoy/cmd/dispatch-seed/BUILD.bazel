@@ -82,9 +82,6 @@ go_test(
         "write_object_nodes_lock_steps_test.go",
         "write_stored_questions_test.go",
     ],
-    data = [
-        "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
-    ],
     embed = [":dispatch-seed_lib"],
     services = ["postgres_dispatch"],
     shards = 15,  # keep

@@ -54,7 +54,7 @@ func seedAtOnce(t *testing.T, scale float64, database *store.Store) {
 	out := seedOutputFile(t, 1)
 	opened := seedStoreOf(t, database)
 	started := time.Now()
-	_, err := seed(context.Background(), opened, newSizes(scale), out)
+	err := seed(context.Background(), opened, newSizes(scale), out)
 	t.Logf("seed at scale %v in %s", scale, time.Since(started).Round(time.Millisecond))
 	if err != nil {
 		t.Fatalf("seed at scale %v: %v", scale, err)

@@ -565,8 +565,8 @@ func seedRunDrives(t *testing.T) []StoreDrive {
 		},
 	}, {
 		Name: seedCommentsDrive, Database: database,
-		Sites: []string{"cmd/dispatch-seed/write_items.go#writeMessages", "asks/settle.go#Queue",
-			"graphstore/write.go#Write"},
+		Sites: []string{"cmd/dispatch-seed/write_items.go#writeComments", "cmd/dispatch-seed/write_items.go#writeMessages",
+			"asks/settle.go#Queue", "graphstore/write.go#Write"},
 		Drive: func(t *testing.T) {
 			t.Helper()
 			if err := comments.Rollback(ctx); err != nil {

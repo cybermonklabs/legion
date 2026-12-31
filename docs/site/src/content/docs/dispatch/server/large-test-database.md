@@ -51,7 +51,7 @@ The profile's block and version counts come from a production census; its issue 
 
 With `--no-migrate`, use a schema that already includes project access.
 
-Run the statement-count regression test on a small fixture.
+From the repository root, run the statement-count regression test on a small fixture.
 Keep several comments, ask replies and ask followers in that fixture, so that a query for each row changes the count:
 
 ```sh
@@ -59,7 +59,7 @@ DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
 go test $(packages/envoy/scripts/nats-server-stamp.sh) -tags testhooks -count=1 -run '^TestExpertPressStatementCounts$' ./packages/envoy/internal/dispatch/api/tests/search
 ```
 
-Check the response bodies of the same requests, except the four Inbox reads and the `send-at-commit` form of the Send, against the bytes the server answered at the head the baseline names for each:
+From the repository root, check the response bodies of the same requests, except the four Inbox reads and the `send-at-commit` form of the Send, against the bytes the server answered at the head the baseline names for each:
 
 ```sh
 DISPATCH_TEST_DATABASE_URL="${LEGION_TEST_PG_DSN:?Set a test PostgreSQL URL}" \
