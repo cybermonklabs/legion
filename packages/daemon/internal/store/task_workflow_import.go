@@ -587,14 +587,21 @@ const owedTaskContinuations = `(select c.issue, c.run, c.legacy, c.request,
 	row_number() over (partition by c.issue order by c.captured_at, c.run) as place
 	from task_workflow_continuations c where c.receipt is null)`
 
+const taskWorkflowImportStageColumns = `r.import_id::text, r.generation, r.tasks, coalesce(c.legacy, r.legacy),
+	r.payload, r.imported_at is not null, coalesce(c.run::text, ''), c.request`
+
+func scanTaskWorkflowImportStage(row pgx.Row) (TaskWorkflowImportStage, error) {
+	var stage TaskWorkflowImportStage
+	err := row.Scan(&stage.ID, &stage.Generation, &stage.Tasks, &stage.Legacy, &stage.Payload, &stage.Imported,
+		&stage.PendingRun, &stage.PendingRequest)
+	return stage, err
+}
+
 func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (TaskWorkflowImportStage, error) {
 	return ReadOnly(ctx, pool, "read the staged task workflow", func(ctx context.Context, tx pgx.Tx) (TaskWorkflowImportStage, error) {
-		var stage TaskWorkflowImportStage
-		err := tx.QueryRow(ctx, `select r.import_id::text, r.generation, r.tasks, coalesce(c.legacy, r.legacy),
-			r.payload, r.imported_at is not null, coalesce(c.run::text, ''), c.request
+		stage, err := scanTaskWorkflowImportStage(tx.QueryRow(ctx, `select `+taskWorkflowImportStageColumns+`
 			from task_workflow_recovery r left join `+owedTaskContinuations+` c on c.issue = r.issue and c.place = 1
-			where r.issue = $1`, issue).Scan(&stage.ID, &stage.Generation, &stage.Tasks, &stage.Legacy, &stage.Payload,
-			&stage.Imported, &stage.PendingRun, &stage.PendingRequest)
+			where r.issue = $1`, issue))
 		if errors.Is(err, pgx.ErrNoRows) {
 			err = nil
 		}
@@ -605,8 +612,7 @@ func ReadTaskWorkflowImport(ctx context.Context, pool TxPool, issue string) (Tas
 // PendingTaskImportsForClaim reads unsettled stages that captured a process of the claim on session.
 func PendingTaskImportsForClaim(ctx context.Context, pool TxPool, issue string, token claim.Token, session string) ([]TaskWorkflowImportStage, error) {
 	return ReadOnly(ctx, pool, "read unsettled task import for the retained process", func(ctx context.Context, tx pgx.Tx) ([]TaskWorkflowImportStage, error) {
-		rows, err := tx.Query(ctx, `select r.import_id::text, r.generation, r.tasks, coalesce(c.legacy, r.legacy),
-			r.payload, r.imported_at is not null, coalesce(c.run::text, ''), c.request
+		rows, err := tx.Query(ctx, `select `+taskWorkflowImportStageColumns+`
 			from task_workflow_recovery r
 			left join `+owedTaskContinuations+` c on c.issue = r.issue
 			where r.issue = $1 and (r.imported_at is null or c.run is not null)
@@ -617,10 +623,7 @@ func PendingTaskImportsForClaim(ctx context.Context, pool TxPool, issue string, 
 			return nil, err
 		}
 		return pgx.CollectRows(rows, func(row pgx.CollectableRow) (TaskWorkflowImportStage, error) {
-			var stage TaskWorkflowImportStage
-			err := row.Scan(&stage.ID, &stage.Generation, &stage.Tasks, &stage.Legacy, &stage.Payload, &stage.Imported,
-				&stage.PendingRun, &stage.PendingRequest)
-			return stage, err
+			return scanTaskWorkflowImportStage(row)
 		})
 	})
 }
@@ -1371,8 +1374,7 @@ func KeepTaskContinuation(ctx context.Context, pool TxPool, issue string, stage 
 	return kept, err
 }
 
-// CompleteTaskContinuation binds the existing process to the continued attempt and records its receipt atomically. It
-// returns the custody it wrote for the process.
+// CompleteTaskContinuation binds the existing process to the continued attempt and records its receipt atomically.
 func CompleteTaskContinuation(ctx context.Context, pool TxPool, issue string, stage TaskWorkflowImportStage, p *ImportedTaskProcess,
 	receipt json.RawMessage) (CapturedProcessCustody, error) {
 	var custody CapturedProcessCustody
@@ -1538,22 +1540,23 @@ func (c CapturedClaim) Custody(p ImportedTaskProcess, end ReleaseEnd) CapturedPr
 
 func capturedProcessCustody(ctx context.Context, tx pgx.Tx, p ImportedTaskProcess) (CapturedProcessCustody, []byte, bool, error) {
 	var (
-		c                        CapturedClaim
-		generation               int64
-		role, issue, tree, state string
-		locator                  []byte
+		held        supervise.Claim
+		generation  int64
+		role, state string
+		locator     []byte
 	)
 	err := tx.QueryRow(ctx, `select c.session, c.generation, c.role, c.issue, c.tree, c.state, c.release_stopped, c.locator,
 		c.over is not false from claims c where c.issue = $1 and c.token = $2 for update`, p.Issue, p.Claim).
-		Scan(&c.Session, &generation, &role, &issue, &tree, &state, &c.ReleaseStopped, &locator, &c.Over)
+		Scan(&held.Session, &generation, &role, &held.Issue, &held.Tree, &state, &held.ProjectReleaseStopped, &locator, &held.Over)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CapturedProcessHeld, nil, false, nil
 	}
 	if err != nil {
 		return 0, nil, false, err
 	}
-	c.Generation, c.Located = uint64(generation), locator != nil
-	c.TreeArchitect, c.Queued = claim.IsTreeArchitect(claim.Role(role), issue, tree), state == string(supervise.StateQueued)
+	held.Generation, held.Role, held.State = uint64(generation), claim.Role(role), supervise.ClaimState(state)
+	c := CapturedClaimOf(held)
+	c.Located = locator != nil
 	return c.Custody(p, p.ReleaseEnd), locator, true, nil
 }
 

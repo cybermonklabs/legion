@@ -215,8 +215,7 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 	}
 	save := upsertClaimAndWork
 	if c.Issue != "" {
-		var taskClaim bool
-		err := tx.QueryRow(ctx, `select exists (select 1 from task_agent_launches where claim_token = $1)`, c.Token).Scan(&taskClaim)
+		taskClaim, err := TaskClaimHeldTx(ctx, tx, c.Token)
 		if err != nil {
 			return false, false, err
 		}
