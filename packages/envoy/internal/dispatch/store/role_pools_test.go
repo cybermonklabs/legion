@@ -9,7 +9,9 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -211,6 +213,73 @@ func TestEachPoolOpensAtTheSizeItsSettingGives(t *testing.T) {
 				t.Errorf("MaxConns = %d, want %d", got, want)
 			}
 		})
+	}
+}
+
+func TestEveryPoolKeepsAConnectionForHoursNotOne(t *testing.T) {
+	t.Parallel()
+	p := openTestStore(t).Pool
+	request, err := OpenRequestPool(t.Context(), p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, pc := range roleTestPools(p) {
+		openTestPool(t, pc.open)
+	}
+	openTestPool(t, p.listenerPool)
+	for _, bulk := range []bool{true, false} {
+		openTestPool(t, func() (*pgxpool.Pool, error) { return p.githubGraphQLPool(bulk) })
+	}
+	if err := p.OpenRelay(); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := p.RegistryConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	configs := map[string]*pgxpool.Config{"request": request.pool.Config(), "relay": p.relay.Load().Config(), "registry": registry}
+	for field, value := range reflect.ValueOf(p).Elem().Fields() {
+		if field.Type != reflect.TypeFor[*pgxpool.Pool]() {
+			continue
+		}
+		if value.IsNil() {
+			t.Errorf("this test opens no pool for the field %s", field.Name)
+			continue
+		}
+		configs[field.Name] = (*pgxpool.Pool)(value.UnsafePointer()).Config()
+	}
+	for name, config := range configs {
+		if config.MaxConnLifetime != 8*time.Hour || config.MaxConnLifetimeJitter != 2*time.Hour {
+			t.Errorf("the %s pool keeps a connection %v and up to %v more, want 8h and up to 2h", name, config.MaxConnLifetime, config.MaxConnLifetimeJitter)
+		}
+	}
+}
+
+func TestAConnectionLifetimeInTheDatabaseURLReplacesTheDefault(t *testing.T) {
+	t.Parallel()
+	dsn := testDatabaseURL(t)
+	for _, declared := range []struct {
+		params           map[string]string
+		lifetime, jitter time.Duration
+	}{
+		{map[string]string{connLifetimeParam: "1h"}, time.Hour, 0},
+		{map[string]string{connLifetimeParam: "30m", connLifetimeJitterParam: "5m"}, 30 * time.Minute, 5 * time.Minute},
+		{map[string]string{connLifetimeJitterParam: "5m"}, 8 * time.Hour, 5 * time.Minute},
+	} {
+		parsed, err := url.Parse(dsn)
+		if err != nil {
+			t.Fatal("the test database URL does not parse")
+		}
+		query := parsed.Query()
+		for name, value := range declared.params {
+			query.Set(name, value)
+		}
+		parsed.RawQuery = query.Encode()
+		config := openRolePoolStore(t, parsed.String()).Pool.Config()
+		if config.MaxConnLifetime != declared.lifetime || config.MaxConnLifetimeJitter != declared.jitter {
+			t.Errorf("with %v the pool keeps a connection %v and up to %v more, want %v and up to %v",
+				declared.params, config.MaxConnLifetime, config.MaxConnLifetimeJitter, declared.lifetime, declared.jitter)
+		}
 	}
 }
 
@@ -416,6 +485,8 @@ func TestAPoolOutsideTheProcessesRolesIsRefused(t *testing.T) {
 	_, err = apiPool.IndexBuilds()
 	checkOutsideRoles(t, err, "background index builds", api)
 	checkListenerOutsideRoles(t, apiPool, OutboxListenerApplicationName, "listener: outbox LISTEN", api)
+	openTestPool(t, apiPool.Rooms)
+	openTestPool(t, apiPool.Horizon)
 
 	rooms := roles.Of(roles.Rooms)
 	roomsPool := openRolePoolStore(t, dsn, WithRoles(rooms)).Pool
@@ -439,12 +510,16 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 		t.Fatal("the test database URL does not parse")
 	}
 	t.Setenv("PGAPPNAME", "")
-	for _, base := range []string{"", "x"} {
-		name := "bare"
-		if base != "" {
-			name = "prefixed"
-		}
-		t.Run(name, func(t *testing.T) {
+	for _, row := range []struct {
+		name, base string
+		identity   uuid.UUID
+	}{
+		{name: "bare"},
+		{name: "prefixed", base: "x"},
+		{name: "of a server process", base: "a-büro-deployment", identity: uuid.New()},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			base := row.base
 			q := dsn.Query()
 			q.Del("application_name")
 			q.Set("pool_min_conns", "2")
@@ -454,15 +529,15 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 			}
 			configured := *dsn
 			configured.RawQuery = q.Encode()
-			p := openRolePoolStore(t, configured.String()).Pool
+			p := openRolePoolStore(t, configured.String(), WithIdentity(row.identity)).Pool
 			prefixed := func(name string) string {
-				if base == "" {
-					return name
+				if base != "" {
+					name = base + "/" + name
 				}
-				return base + "/" + name
+				return SessionName(name, row.identity)
 			}
 			for _, pc := range roleTestPools(p) {
-				want := base
+				want := SessionName(base, row.identity)
 				if pc.kind != sharedPool {
 					want = prefixed(pc.applicationName)
 				}
@@ -484,9 +559,9 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 			}{
 				{RelayListenerApplicationName, prefixed("dispatch-event-relay")},
 				{OutboxListenerApplicationName, prefixed("dispatch-outbox-listen")},
-				{"dispatch-listener test", "dispatch-listener test"},
-				{"dispatch-sender test", "dispatch-sender test"},
-				{"custom test", "custom test"},
+				{"dispatch-listener test", SessionName("dispatch-listener test", row.identity)},
+				{"dispatch-sender test", SessionName("dispatch-sender test", row.identity)},
+				{"custom test", SessionName("custom test", row.identity)},
 			} {
 				t.Run(listener.name, func(t *testing.T) {
 					conn, err := p.Dedicated(t.Context(), listener.name)
@@ -498,6 +573,25 @@ func TestEachSeparatePoolNamesItsConnections(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestASessionNameEndsWithTheWholeIdentity(t *testing.T) {
+	t.Parallel()
+	const id = "0b9f6a1c-2d3e-4f50-8a61-7b8c9d0e1f23"
+	for _, row := range []struct{ name, want string }{
+		{"", id},
+		{"dispatch-health", "dispatch-health " + id},
+		{"büro/dispatch-health", "b??ro/dispatch-health " + id},
+		{"dispatch-listener " + id, "dispatch-listener " + id},
+		{"a-long-deployment-name/dispatch-rooms", "oyment-name/dispatch-rooms " + id},
+	} {
+		if got := SessionName(row.name, uuid.MustParse(id)); got != row.want {
+			t.Errorf("SessionName(%q) = %q, want %q", row.name, got, row.want)
+		}
+		if got := SessionName(row.name, uuid.Nil); got != row.name {
+			t.Errorf("SessionName(%q) with no identity = %q, want the name as it is", row.name, got)
+		}
 	}
 }
 
