@@ -83,8 +83,8 @@ list_processes='AGENT_STOP_LISTS=1 sh -c "grep -qsz ^AGENT_STOP_LISTS= /proc/[0-
   issue=$1
   shift
   {
-    for each; do echo "/proc/${each%:*}/environ $each"; done
     grep -slzx -e "LEGION_ISSUE=$issue" /proc/[0-9]*/environ | xargs -r grep -slz "^LEGION_ROLE="
+    for each; do echo "/proc/${each%:*}/environ $each"; done
   } | sort -u -k 1,1 |
   while read -r file known; do
     each=${file%/environ}
