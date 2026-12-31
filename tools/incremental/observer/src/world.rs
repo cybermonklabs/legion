@@ -21,6 +21,7 @@ use crate::guard::Guard;
 use crate::looks::{self, Listens};
 use crate::mem::Whose;
 use crate::name::{Place, Turn};
+use crate::order::{self, Order};
 use crate::own::{Doer, Owned, Owner, below, join, number_of, split, ups};
 use crate::races::{self, Look as Looked};
 use crate::span::{By, FILE, GONE, Gap, Item, LINK, Mark, NAMES, READ, RUN, SHARED, Spans, UNKNOWN, WRITE, right};
@@ -169,6 +170,8 @@ struct State {
     has_netlink: bool,
     /// The processes that set a timer. Its signal ends a wait.
     timers: HashSet<i32>,
+    /// Those of whom a call waited too long for another one ([`order`]). The record says so, and no more of their calls wait.
+    late: HashSet<usize>,
     /// As [`World::doings`].
     doings: Arc<Doings>,
 }
@@ -210,6 +213,8 @@ pub struct World {
     /// How many such calls ever came.
     moved: AtomicUsize,
     ways: Mutex<Ways>,
+    /// Which call of a unit comes first where two of them meet at one name.
+    order: Order,
     met: Mutex<Met>,
     pub doings: Arc<Doings>,
 }
@@ -295,6 +300,7 @@ impl World {
             canary: false,
             has_netlink: false,
             timers: HashSet::new(),
+            late: HashSet::new(),
             doings: Arc::default(),
         };
         state.owned.races.now = state.spans.now.clone();
@@ -320,6 +326,7 @@ impl World {
             moving: AtomicUsize::new(0),
             moved: AtomicUsize::new(0),
             ways: Mutex::default(),
+            order: Order::default(),
             met: Mutex::default(),
             doings,
         }
@@ -571,6 +578,7 @@ impl State {
     /// its call, so that it did nothing.
     fn doer(&mut self, tid: i32) -> Option<Doer> {
         let span = self.spans.target(tid);
+        order::is_of(tid, span);
         (span != GONE).then(|| Doer { span, program: self.spans.program(tid) })
     }
 
@@ -695,6 +703,7 @@ impl World {
                 known = None;
             }
             let to = state.leads(known, path, kind);
+            order::comes_to(&to);
             if let Some(place) = known
                 && state.spans.has_with(target, &Item::Path(place, kind), who.program)
                 // What was shared until now is in records already, and nobody looks at it again at the end of a unit.
@@ -841,7 +850,82 @@ impl World {
                 break;
             }
         }
+        order::comes_to(&Arc::new(to.clone()));
         (state, to)
+    }
+
+    /// Waits for an earlier call of the unit that meets this one at this path ([`order`]). Says whether it did. Then the path can lead
+    /// elsewhere, and another call can be the next to wait for.
+    fn waits_for_earlier(&self, tid: i32, path: &[u8]) -> bool {
+        let Some((earlier, changes)) = order::earlier() else { return false };
+        // Said first, so that a call of another unit does not wait here to hear it.
+        let target = self.state().spans.target(tid);
+        order::is_of(tid, target);
+        let is_late = |what: &str| {
+            self.gap_at(tid, "process", path, what);
+            self.state().late.insert(target);
+        };
+        let mut own = None;
+        for one in earlier {
+            let Some(span) = one.span() else {
+                is_late("an earlier call was read for too long, and it can have changed what this one finds here");
+                return false;
+            };
+            {
+                let state = self.state();
+                let is_ours = |span| state.spans.is_own(span, target) || state.spans.is_own(target, span);
+                if target == GONE || state.late.contains(&target) || !span.is_some_and(is_ours) {
+                    continue;
+                }
+            }
+            if !one.is_on_its_way() {
+                continue;
+            }
+            let Some(places) = one.places() else {
+                is_late(
+                    "an earlier call of the unit was read for too long, and it can have changed what this one finds here",
+                );
+                return false;
+            };
+            let own = own.get_or_insert_with(|| {
+                let mut state = self.state();
+                [false, true].map(|follow| Arc::new(state.owned.place(path, follow)))
+            });
+            // To open anything but a file or a directory can take until another call comes there, and that can be this one.
+            let is_file = |at: &[u8]| {
+                let kind = answer::stat(at, false).map(|there| there.st_mode & S_IFMT);
+                kind.is_err() || [Ok(S_IFREG), Ok(S_IFDIR), Ok(S_IFLNK)].contains(&kind)
+            };
+            if order::meet(own, places, [changes, one.changes]).is_some_and(is_file) {
+                if !one.ends() {
+                    is_late(
+                        "an earlier call of the unit that meets this one here took too long, so nobody knows which one came first",
+                    );
+                }
+                return true;
+            }
+        }
+        false
+    }
+
+    /// A path of the call ([`mem::path`]), once no earlier call of the unit can turn it any more.
+    fn path_in_turn(&self, tid: i32, dir: i32, at: u64) -> Result<(Vec<u8>, bool, usize), i32> {
+        loop {
+            let got = mem::path(tid, dir, at)?;
+            if got.0.is_empty() || !self.waits_for_earlier(tid, &got.0) {
+                return Ok(got);
+            }
+        }
+    }
+
+    /// The same for what the process holds.
+    fn held_in_turn(&self, tid: i32, fd: i32) -> Result<Vec<u8>, i32> {
+        loop {
+            let path = mem::fd_path(tid, fd)?;
+            if !path.starts_with(b"/") || !self.waits_for_earlier(tid, &path) {
+                return Ok(path);
+            }
+        }
     }
 
     /// Asks what is at the end of a path and what is in it.
@@ -1377,7 +1461,7 @@ impl World {
 
     /// The call gives what is behind a descriptor other rights or another time.
     fn stamps_held(&self, tid: i32, fd: u64) {
-        if let Ok(path) = mem::fd_path(tid, fd as i32)
+        if let Ok(path) = self.held_in_turn(tid, fd as i32)
             && answer::directory(&path).is_some()
         {
             self.state().owned.stamps_dir(&path);
@@ -1585,6 +1669,7 @@ impl World {
     /// the thread, and as that thread.
     fn named_by(&self, tid: i32, word: &[u8]) -> Option<Vec<u8>> {
         let path = self.own_view(tid, &mem::absolute(tid, AT_FDCWD, word))?;
+        while self.waits_for_earlier(tid, &path) {}
         self.followed(tid, &path).map(Cow::into_owned)
     }
 
@@ -2007,6 +2092,7 @@ impl World {
             self.was_not_made(lost);
         }
         crate::span::stops(Some(call.tid));
+        self.order.comes(call);
         let mut turns = self.comes(call);
         let mut read = mem::based(|| self.surely(call, || self.read(call)));
         let texts = std::mem::take(&mut read.texts);
@@ -2015,6 +2101,7 @@ impl World {
         if read.is_used {
             turns.iter().for_each(|to| self.read_from(call, &texts, to));
         }
+        order::is_read();
         crate::span::stops(None);
     }
 
@@ -2236,7 +2323,7 @@ impl World {
         let cwd = AT_FDCWD as u64;
         let tid = call.tid;
         let ends_in_slash = Cell::new(false);
-        let at = |dir: u64, named_at: u64| match mem::path(tid, dir as i32, named_at) {
+        let at = |dir: u64, named_at: u64| match self.path_in_turn(tid, dir as i32, named_at) {
             Ok((path, ..)) if path.is_empty() => Some(path),
             Ok((path, ends, base)) => {
                 ends_in_slash.set(ends);
@@ -2340,7 +2427,7 @@ impl World {
                 self.right_at(tid, path, RUN);
                 self.turns(tid, path);
             }),
-            SYS_fchdir => match mem::fd_path(tid, args[0] as i32) {
+            SYS_fchdir => match self.held_in_turn(tid, args[0] as i32) {
                 Ok(path) => {
                     if let Some(path) = self.opened(tid, &path, b"").and_then(|path| self.own_view(tid, &path)) {
                         self.right_at(tid, &path, RUN);
@@ -2363,7 +2450,7 @@ impl World {
                 self.look(tid, path);
                 self.right_at(tid, path, READ);
             }),
-            SYS_getdents | SYS_getdents64 => match mem::fd_path(tid, args[0] as i32) {
+            SYS_getdents | SYS_getdents64 => match self.held_in_turn(tid, args[0] as i32) {
                 Ok(path) => {
                     if let Some(path) = self.opened(tid, &path, b"").and_then(|path| self.own_view(tid, &path)) {
                         self.names(tid, &path);
@@ -2387,7 +2474,7 @@ impl World {
                 });
             }
             SYS_fgetxattr | SYS_flistxattr => {
-                let path = match mem::fd_path(tid, args[0] as i32) {
+                let path = match self.held_in_turn(tid, args[0] as i32) {
                     Ok(path) => path,
                     Err(EBADF | ENOENT) => return,
                     Err(error) => return self.unread(call, error),
@@ -2421,7 +2508,7 @@ impl World {
             SYS_execve => to_end(cwd, args[0], &|path| self.exec(tid, path, args[2])),
             SYS_execveat => {
                 if args[4] & EMPTY != 0 && mem::is_empty(tid, args[1]) {
-                    match mem::fd_path(tid, args[0] as i32) {
+                    match self.held_in_turn(tid, args[0] as i32) {
                         Ok(path) if path.starts_with(b"/memfd:") => {
                             self.gap(tid, "program", "a program that was run from memory".to_owned());
                         }

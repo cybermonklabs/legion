@@ -100,6 +100,12 @@ A directory that was moved away and is back by then is the same one, and its two
 change and leaves that of its last write, while a name that comes there or goes changes both to the same time. So each directory on
 the way to what a unit uses, and each one above it, is looked at when the unit first comes there and once more when the unit ends.
 
+The kernel makes a call only after the recorder has looked. Where two calls of one unit meet at a name, such as one thread that reads
+through a link while another one turns it, the later one waits until the kernel is through with the earlier one, and only then the
+recorder looks (`src/order.rs`). So the record has what the unit saw in either order. The earlier one can itself end only once the later
+one is made. To open a pipe with a name is such a call, and there nobody waits. Any other wait ends after five seconds: the record names
+it, and no call of that unit waits again.
+
 So these units are not kept, or not each time:
 
 - **A unit that waits in a loop for a file that another one makes**, such as a socket or a "ready" file of a server. It saw
@@ -307,12 +313,9 @@ pairs by_chance` takes other pairs than the 400 of each run, and says for each o
   without a recorder nobody can say which of the two files it reads. To see it, each `close` would have to stop, and so each file that is
   opened. For the directory of the process itself that is not so: who changes it is held too, and a call that is on its way then counts
   for both directories.
-- **A link that one thread turns while another thread of the same unit reads through it** (`rename`, `symlink`). The recorder looks where
-  the path leads before the kernel makes the call. If the link is turned in between, the work reads the file of the new place, and the
-  record can name the one of the old. So its result can be kept wrongly once the new file changes. This matters for a program that
-  switches a link such as `current` while its other threads read through it. None is known that does so with files that it did not make
-  itself. The tests of viper come close (`TestWatchFile`): a thread reads a configuration through a link that the test switches. The
-  test made these files, so its record asks for none of them.
+- **A file system that the work serves itself** (FUSE). The recorder looks at a file before the work opens it, and the calls of the
+  program that serves the file wait for the recorder meanwhile. If that program needs one of them to answer the look, both wait for good.
+  This is so by reading the code: no machine at hand has `/dev/fuse`. Do not have such work watched.
 - **Files on another machine's clock.** The times of a file say whether it changed while the work ran, and a file that changed
   just now is waited for until the clock of the files has moved on. ext4, XFS, Btrfs, F2FS and tmpfs take their times from the
   kernel that the recorder runs on. Of any other file system the recorder does not know that. There a file that is younger than

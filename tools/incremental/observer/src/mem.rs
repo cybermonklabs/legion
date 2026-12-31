@@ -245,17 +245,38 @@ pub fn is_in(tid: i32, calls: &[c_long]) -> bool {
     }
 }
 
-/// Waits until the kernel is through with a call that the recorder let go on. Before it makes the call, the thread can have to wait long for
-/// a processor. One that runs is through once it has run for a while: no call that makes a file takes a processor for so long.
+/// How long anybody waits for a call that the recorder let go on.
+pub const MADE_WITHIN: Duration = Duration::from_secs(5);
+
+/// A call that the recorder let go on, since somebody first asked whether the kernel is through with it.
+pub struct Way {
+    call: Call,
+    since: Instant,
+    /// How long its thread had run by then.
+    had: Option<Duration>,
+}
+
+impl Way {
+    pub fn of(call: &Call) -> Self {
+        Self { call: *call, since: Instant::now(), had: has_run(call.tid) }
+    }
+
+    /// Whether the kernel is through with it. Before it makes the call, the thread can have to wait long for a processor. One that runs is
+    /// through once it has run for a while: no call that makes a file takes a processor for so long.
+    pub fn is_over(&self) -> bool {
+        const RUNS_FOR: Duration = Duration::from_millis(2);
+        let has_run_on = || match (self.had, has_run(self.call.tid)) {
+            (Some(had), Some(now)) => now >= had + RUNS_FOR || now < had, // or it is another thread by now
+            _ => self.since.elapsed() >= RUNS_FOR,                        // the kernel does not count it
+        };
+        !is_in_call(&self.call).unwrap_or_else(|| !has_run_on())
+    }
+}
+
+/// Waits until the kernel is through with a call that the recorder let go on.
 pub fn until_made(call: &Call) {
-    const RUNS_FOR: Duration = Duration::from_millis(2);
-    const MADE_WITHIN: Duration = Duration::from_secs(5);
-    let (began, had) = (Instant::now(), has_run(call.tid));
-    let has_run_on = || match (had, has_run(call.tid)) {
-        (Some(had), Some(now)) => now >= had + RUNS_FOR || now < had, // or it is another thread by now
-        _ => began.elapsed() >= RUNS_FOR,                             // the kernel does not count it
-    };
-    while is_in_call(call).unwrap_or_else(|| !has_run_on()) && began.elapsed() < MADE_WITHIN {
+    let way = Way::of(call);
+    while !way.is_over() && way.since.elapsed() < MADE_WITHIN {
         std::thread::sleep(Duration::from_micros(200));
     }
 }

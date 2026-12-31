@@ -24,6 +24,7 @@ mod mem;
 mod name;
 mod net;
 mod notify;
+mod order;
 mod own;
 mod races;
 mod span;
