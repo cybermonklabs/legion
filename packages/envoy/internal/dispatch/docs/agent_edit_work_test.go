@@ -72,7 +72,7 @@ func TestAnAgentEditOfAMebibyteDocumentReadsAndRendersItsBlockAlone(t *testing.T
 	service.settle = time.Hour
 	holdRoomsResident(t, service)
 	artifactID := createIssueDocument(t, service.store, 1, "# First")
-	seedSettledDocument(t, service, artifactID, proseMarkdown(t, 1<<20))
+	seedSettledDocument(t, service, artifactID, strings.TrimSuffix(proseMarkdown(t, 1<<20), "\n"))
 	tree := liveTree(t, service, artifactID)
 	edited := tree.Children[len(tree.Children)/2]
 	for edited.Type != "paragraph" {

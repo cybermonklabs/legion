@@ -232,7 +232,8 @@ func agentEditRows(t *testing.T) []agentEditRow {
 		agentEditRow{
 			name:   "an empty paragraph and a line break alone, and a paragraph comes",
 			blocks: []*pmdoc.Node{inline(), inline(&pmdoc.Node{Type: "hardbreak"})},
-			ops:    []model.EditOp{{Op: "insert", After: "end", Markdown: "A paragraph comes."}}, cause: "a block that reads as none or several",
+			ops:    []model.EditOp{{Op: "insert", After: "end", Markdown: "A paragraph comes."}},
+			want:   "A paragraph comes.\n", check: "nothing but empty paragraphs",
 		},
 		agentEditRow{
 			name: "a heading after a text struck once", blocks: []*pmdoc.Node{alpha(), inline(words("Struck text.", struck)), bravo()}, ops: heading,
@@ -244,7 +245,7 @@ func agentEditRows(t *testing.T) []agentEditRow {
 		},
 		agentEditRow{
 			name: "an edit apart from a text struck twice", blocks: []*pmdoc.Node{inline(words("Struck text.", struck)), bravo(), alpha()}, craft: strikeAgain(0), ops: editAlpha(),
-			cause: "a mark type carried twice",
+			cause: "a mark type carried twice", check: "unmeasured blocks",
 		},
 		agentEditRow{
 			name: "a touched list with a misread it already had", blocks: []*pmdoc.Node{alpha(), staleSpread(blocksOfMarkdown(t, "- Body.\n- two\n")[0])},
