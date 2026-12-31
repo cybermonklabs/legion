@@ -6550,7 +6550,8 @@ function installAgentStream(
   const recordStreamBranchEvents = (
     session: string,
     context: SessionContext,
-    readBranch = () => context.sessionManager.getBranch?.() ?? [],
+    readBranch = () =>
+      context.sessionManager.getBranchView?.() ?? context.sessionManager.getBranch?.() ?? [],
     settled = false
   ): void => {
     if (
@@ -6581,9 +6582,10 @@ function installAgentStream(
           entry.type === "reset_boundary";
       }
       if (replace) {
+        const held = branch.slice();
         refreshAgentStreamBranch(session, context, {
-          branch,
-          live: liveContext(branch),
+          branch: held,
+          live: liveContext(held),
           entries: context.sessionManager.getEntries(),
         });
         return;
@@ -6607,7 +6609,7 @@ function installAgentStream(
         return recordedDispatchTurn(handled, message);
       };
       if (from === -1) {
-        const inspectedBranch = end === branch.length ? branch : branch.slice(0, end);
+        const inspectedBranch = branch.slice(0, end);
         const messages = projectStreamBranch(
           stream,
           inspectedBranch,

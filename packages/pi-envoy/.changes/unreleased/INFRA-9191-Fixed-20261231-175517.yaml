@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The end of a turn in a long session holds Oh My Pi's screen and keyboard for less time. To send
+  the turn's new entries to the agent stream, the plugin reads Oh My Pi's branch view and no longer
+  copies the whole branch for each message: in a session of 326,000 entries, about 25 copies of 4 to
+  5 ms each held every turn's end. The walk of card ages before the first model request after a
+  resume lets Oh My Pi draw and read input after each of its 50 ms slices, where before the first
+  two slices ran without a break.
+time: 2026-12-31T17:55:17Z
+custom:
+  Issue: INFRA-9191
