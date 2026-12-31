@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"testing"
 	"time"
@@ -223,6 +224,18 @@ func (d *failingRootDispatch) IssueEvent(ctx context.Context, key string, id int
 	return d.backlogStopDispatch.IssueEvent(ctx, key, id)
 }
 
+type slowWarningHandler struct {
+	slog.Handler
+	message string
+}
+
+func (h slowWarningHandler) Handle(ctx context.Context, r slog.Record) error {
+	if r.Message == h.message {
+		time.Sleep(300 * time.Millisecond)
+	}
+	return h.Handler.Handle(ctx, r)
+}
+
 // TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails: the listing holds the
 // stopped root at its record and hands its person's todo to the issue worker as that event
 // (listingHoldsStoppedTodo, offerListedEvents), and the stream never delivers the todo or the retitle
@@ -236,10 +249,12 @@ func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *tes
 	for _, tc := range []struct {
 		name          string
 		history, read int
+		slowWarning   bool
 	}{
 		{name: "control: every read answers"},
 		{name: "the listing cannot read the root's event log", history: 1},
 		{name: "the issue worker cannot read the stored todo back", read: 1},
+		{name: "the issue worker cannot read the stored todo back and warns slowly", read: 1, slowWarning: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -253,6 +268,9 @@ func TestAStoppedRootsListedTodoIsHandedOverAgainWhenTheListingsReadFails(t *tes
 			retitle := rig.client.move(t, backlogStopRoot, "title", backlogStopPerson, func(summary *dispatch.IssueSummary) { summary.Title = "retitled in Dispatch" })
 			failing := &failingRootDispatch{backlogStopDispatch: rig.client, todo: 1000 + todo.Seq, history: tc.history, read: tc.read}
 			rig.w.dispatch = failing
+			if tc.slowWarning {
+				rig.w.log = slog.New(slowWarningHandler{Handler: rig.w.log.Handler(), message: "could not replay an event a listing left to the issue worker"})
+			}
 			rig.pass(t)
 			queue := rig.w.taskIssues
 			for due := 0; queue.owesRetry() || rig.w.owesIssueReconcile(); due++ {
