@@ -18,7 +18,7 @@ type sendLimitIdentity struct {
 	before func()
 }
 
-func (i sendLimitIdentity) token(context.Context, time.Time) (string, error) {
+func (i sendLimitIdentity) read(context.Context) (string, error) {
 	if i.before != nil {
 		i.before()
 	}

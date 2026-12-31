@@ -103,6 +103,7 @@ func RequireNoMoreWork(t *testing.T, targets []string, spare float64, read func(
 	lengthen()
 	for _, target := range targets {
 		after := read(target)
+		t.Logf("GET %s as of the cut read %.0f rows, and then %.0f", target, before[target].Rows, after.Rows)
 		if after.Rows > before[target].Rows+spare {
 			t.Errorf("GET %s as of the cut read %.0f rows, and %.0f once the database had thousands more that it is not built from:\n%s\nbefore:\n%s",
 				target, before[target].Rows, after.Rows, strings.Join(after.Scans, "\n"), strings.Join(before[target].Scans, "\n"))
