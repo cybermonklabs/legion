@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"slices"
 
@@ -74,13 +75,19 @@ func cachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer
 	return lazy.Viewer, true
 }
 
-func HoldListed(lazy *LazyViewer, viewer model.Viewer, listed string) {
+// WritesByItsListAlone reports whether token writes for the project it lists and not for the person
+// its entry names: a CI run's results token and a Legion daemon's own token.
+func WritesByItsListAlone(token *model.Credential) bool {
+	return token != nil && (token.ResultsOnly || token.Holds(model.ScopeLegionStatus))
+}
+
+func HoldListed(lazy *LazyViewer, token *model.Credential, viewer model.Viewer, listed string) {
 	lazy.listed.Store(&listed)
 	if access.SeesEveryRow(viewer) {
 		return
 	}
 	at, seen := slices.BinarySearch(viewer.Sees, listed)
-	if seen {
+	if seen || !viewer.Restricted && !WritesByItsListAlone(token) {
 		return
 	}
 	viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)
@@ -88,8 +95,8 @@ func HoldListed(lazy *LazyViewer, viewer model.Viewer, listed string) {
 }
 
 func ListedCredential(ctx context.Context, caller string) access.Credential {
-	viewer, _ := ViewerFrom(ctx)
-	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted}
+	viewer, held := ViewerFrom(ctx)
+	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted, Unseen: held && !viewer.Reads(caller)}
 }
 
 func ViewerHidesRows(ctx context.Context) bool {
@@ -113,13 +120,9 @@ func ProjectSeen(ctx context.Context) func(project string) bool {
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
 }
 
-// ShownIssueKey is key, the key of an issue that a row names beside its own, or nil where the request's
-// viewer does not read that issue's project.
-func ShownIssueKey(ctx context.Context, key *string) *string {
-	if viewer, held := ViewerFrom(ctx); key != nil && held && !access.ShowsIssueKey(viewer, *key) {
-		return nil
-	}
-	return key
+func IssueKeySeen(ctx context.Context) func(key string) bool {
+	seen := ProjectSeen(ctx)
+	return func(key string) bool { return seen(LegionProjectOf(key)) }
 }
 
 // SeenProjects narrows a read's project filter, nil for every project, to the projects the caller
@@ -133,6 +136,15 @@ func SeenProjects(ctx context.Context, named []string) []string {
 		return append([]string{}, viewer.Sees...)
 	}
 	return slices.DeleteFunc(append([]string{}, named...), func(project string) bool { return !slices.Contains(viewer.Sees, project) })
+}
+
+// ShownIssueKey is key, the key of an issue that a row names beside its own, or nil where the request's
+// viewer does not read that issue's project.
+func ShownIssueKey(ctx context.Context, key *string) *string {
+	if key == nil || IssueKeySeen(ctx)(*key) {
+		return key
+	}
+	return nil
 }
 
 // ProjectRowsSeen is what a statement that binds no argument adds to its where clause to keep only the rows whose
@@ -310,6 +322,16 @@ func HiddenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[s
 		delete(hidden, key)
 	}
 	return hidden, nil
+}
+
+// WithheldIssueKeys tells which of keys an answer leaves out: the ones the request's viewer does not
+// see, and every key where that read fails.
+func WithheldIssueKeys(ctx context.Context, q store.Queryer, keys []string) func(string) bool {
+	hidden, err := HiddenIssueKeys(ctx, q, keys)
+	if err != nil {
+		slog.WarnContext(ctx, "dispatch: omit unverified issue keys from an answer", "route", RouteName(ctx), "error", err)
+	}
+	return func(key string) bool { return err != nil || hidden[key] }
 }
 
 func seenDescendants(ctx context.Context, q store.Queryer, root string, descendants []string) ([]string, error) {

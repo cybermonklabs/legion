@@ -18,6 +18,7 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -507,7 +508,7 @@ func callerGET(drive apitest.RowDrive) callerRequest {
 		return w.readsBuild(mount, func(t *testing.T) callerSend {
 			target := cmp.Or(drive.StepReportTarget, drive.Target)
 			if (strings.Contains(target, "$workflow") || strings.Contains(target, "$liveLaunch")) && w.drive.Values["workflowIssue"] == "" {
-				w.drive.SeedWorkflowReads(t)
+				w.seedWorkflowReads(t)
 			}
 			if strings.Contains(target, "$outsideExecutor") && w.drive.Values["outsideExecutor"] == "" {
 				w.drive.SeedOutsideGrantRead(t)
@@ -528,6 +529,24 @@ func callerGET(drive apitest.RowDrive) callerRequest {
 				return value
 			})}
 		})
+	}
+}
+
+func (w *callerWorld) seedWorkflowReads(t *testing.T) {
+	t.Helper()
+	private := slices.Contains(w.strings(t, `select key from projects where visibility = $1`, model.ProjectPrivate), apitest.DriveProject)
+	show := func(visibility string) {
+		apitest.AccessWrite(t, w.database, "make "+apitest.DriveProject+" "+visibility, func(tx pgx.Tx) error {
+			_, _, err := access.SetVisibility(t.Context(), tx, w.deps.Events, apitest.DriveProject, visibility, model.Actor{Kind: "user", ID: "alice"})
+			return err
+		})
+	}
+	if private {
+		show(model.ProjectPublic)
+	}
+	w.drive.SeedWorkflowReads(t)
+	if private {
+		show(model.ProjectPrivate)
 	}
 }
 
