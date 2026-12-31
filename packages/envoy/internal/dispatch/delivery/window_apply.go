@@ -211,7 +211,7 @@ func windowPushMarkerFields(repos []string, repo, ref string, marker *contracts.
 	}
 	after := payload["after"]
 	if marker.HeadSha == "" {
-		return len(after) == 40 && commitid.Zero(after)
+		return commitid.Zero(after)
 	}
 	return after == marker.HeadSha
 }

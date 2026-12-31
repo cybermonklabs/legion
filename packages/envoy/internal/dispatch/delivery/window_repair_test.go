@@ -588,11 +588,12 @@ func TestAPushMarkerMovesTheBaseByItsForceFlag(t *testing.T) {
 
 // A push marker takes the force flag, the push time and a deleted branch's zero tip from its
 // envelope's fields only where those fields are the same push's: the same repository, branch, and
-// old and new tips. The listener's marker keeps no zero tip, so a deletion matches the zero tip of
-// its fields, and its force flag counts only as true or false.
+// old and new tips. The listener's marker keeps no zero tip of either object format, so a deletion
+// matches the zero tip of its fields, and its force flag counts only as true or false. A marker that
+// names no new tip and takes no fields stays a move the window cannot judge.
 //
 // Fails where the window takes the flag from the fields of another push, or drops a deletion's zero
-// tip and so leaves the deleted branch's file lists current.
+// tip, of either object format, and so records the deletion as a move it cannot judge.
 func TestAPushMarkerTakesOnlyItsOwnPushsFields(t *testing.T) {
 	t.Parallel()
 	zero := strings.Repeat("0", 40)
@@ -604,12 +605,12 @@ func TestAPushMarkerTakesOnlyItsOwnPushsFields(t *testing.T) {
 	}{
 		{name: "an ordinary push", before: "base", after: "base-2", forced: "false", wantAfter: "base-2", wantForced: "false", wantPushedAt: windowTestPushedAt},
 		{name: "a branch deletion", before: "base", after: zero, forced: "false", wantAfter: zero, wantForced: "false", wantPushedAt: windowTestPushedAt, wantMoved: true},
-		{name: "a deletion whose marker retains the 64-digit zero tip", before: strings.Repeat("a", 64), after: zero256, forced: "false",
+		{name: "a SHA-256 branch deletion", before: strings.Repeat("a", 64), after: zero256, forced: "false",
 			wantAfter: zero256, wantForced: "false", wantPushedAt: windowTestPushedAt, wantMoved: true},
 		{name: "neither marker nor payload names the old tip", after: "base-2", forced: "true", wantAfter: "base-2"},
-		{name: "neither marker nor payload names the new tip", before: "base", forced: "true"},
-		{name: "the marker omits the new tip and the payload names a 64-digit zero tip", before: "base", forced: "true",
-			edit: func(p map[string]string) { p["after"] = zero256 }},
+		{name: "neither marker nor payload names the new tip", before: "base", forced: "true", wantMoved: true},
+		{name: "the marker omits the new tip and the payload names a nonzero tip", before: "base", forced: "true", wantMoved: true,
+			edit: func(p map[string]string) { p["after"] = "base-3" }},
 		{name: "the fields of a push to another tip", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
 			edit: func(p map[string]string) { p["after"] = "base-3" }},
 		{name: "the fields of another repository", before: "base", after: "base-2", forced: "true", wantAfter: "base-2", wantMoved: true,
