@@ -2,8 +2,10 @@ package bus_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -11,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -71,6 +74,10 @@ func TestAReaderIsRefusedAtAnAddressThatDoesNotNameItsStreamsAccount(t *testing.
 			_, err := held.JS().AddConsumer("KV_"+bucket, &nats.ConsumerConfig{Durable: "added-" + strings.ReplaceAll(t.Name(), "/", "-"), DeliverSubject: held.NewInbox(), AckPolicy: nats.AckExplicitPolicy})
 			return err
 		}},
+		{"UpdateConsumer", func(t *testing.T, held *bus.Client, bucket string) error {
+			_, err := held.JS().UpdateConsumer("KV_"+bucket, &nats.ConsumerConfig{Durable: durable, DeliverSubject: held.NewInbox(), AckPolicy: nats.AckExplicitPolicy})
+			return err
+		}},
 		{"UpdateExistingConsumer", func(t *testing.T, held *bus.Client, bucket string) error {
 			_, err := held.UpdateExistingConsumer(testwait.Context(t), "KV_"+bucket, nats.ConsumerConfig{Durable: durable, DeliverSubject: held.NewInbox(), AckPolicy: nats.AckExplicitPolicy})
 			return err
@@ -101,15 +108,106 @@ func TestAReaderIsRefusedAtAnAddressThatDoesNotNameItsStreamsAccount(t *testing.
 	}
 	t.Run("a-correction-may-keep-the-address", func(t *testing.T) {
 		held := bustest.HeldClient(t, uri, named)
-		info, err := held.JS().ConsumerInfo("KV_reader_own", durable)
+		info, err := maker.JS().AddConsumer("KV_reader_own", &nats.ConsumerConfig{Durable: "kept-address", DeliverSubject: nats.NewInbox(), AckPolicy: nats.AckExplicitPolicy})
 		if err != nil {
-			t.Fatalf("read the consumer: %v", err)
+			t.Fatalf("make a consumer at an address without an account: %v", err)
 		}
-		info.Config.DeliverSubject = nats.NewInbox()
-		if _, err := held.JS().UpdateConsumer("KV_reader_own", &info.Config); err != nil {
-			t.Fatalf("correct a consumer that another client's address holds: %v", err)
+		corrected := info.Config
+		corrected.MaxAckPending = 7
+		read, err := held.JS().UpdateConsumer("KV_reader_own", &corrected)
+		if err != nil || read.Config.MaxAckPending != 7 || read.Config.DeliverSubject != info.Config.DeliverSubject {
+			t.Fatalf("correct a consumer and keep its address: %+v, %v", read, err)
+		}
+		corrected.DeliverSubject = nats.NewInbox()
+		if _, err := held.JS().UpdateConsumer("KV_reader_own", &corrected); err == nil || !strings.Contains(err.Error(), own) {
+			t.Fatalf("a correction that gives the consumer another address without an account = %v, want the refusal that names %s", err, own)
 		}
 	})
+}
+
+func TestAPublishTakesItsAnswerUnderTheStoresWordUnlessItsSubjectLeavesNoRoom(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.team."
+	prefix := "_INBOX_envoy.listener." + strings.Repeat("m", 246) + ".notifications"
+	longest := topic + strings.Repeat("t", contracts.SubjectMaxBytes-len(topic))
+	for place, hub := range testnats.StorePlaces(prefix + ".>") {
+		t.Run(place, func(t *testing.T) {
+			t.Parallel()
+			_, uri := hub(t)
+			client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1), bus.WithName("long-publisher"),
+				bus.WithStoreReplies(bus.Stream, func(string) (string, error) { return prefix, nil }))
+			if err != nil {
+				t.Fatalf("connect: %v", err)
+			}
+			t.Cleanup(client.Close)
+			hearer := testnats.Connect(t, uri)
+			hear := func(subject string) func() int {
+				replies, err := hearer.SubscribeSync(subject)
+				if err != nil {
+					t.Fatalf("subscribe to %s: %v", subject, err)
+				}
+				return func() (acks int) {
+					for {
+						msg, err := replies.NextMsg(0)
+						if err != nil {
+							return acks
+						}
+						var ack struct {
+							Type, Stream string
+							Seq          uint64
+						}
+						if json.Unmarshal(msg.Data, &ack) == nil && ack.Type == "" && ack.Stream == bus.Stream && ack.Seq > 0 {
+							acks++
+						}
+					}
+				}
+			}
+			named, atRoot := hear(prefix+".>"), hear("_INBOX.>")
+			if err := hearer.Flush(); err != nil {
+				t.Fatalf("flush the subscriptions: %v", err)
+			}
+			for _, send := range []struct {
+				name    string
+				publish func(string, contracts.Envelope, string) (bus.StoredAck, error)
+			}{
+				{"publish", func(subject string, item contracts.Envelope, id string) (bus.StoredAck, error) {
+					return client.PublishStoredAck(testwait.Context(t), subject, item, id)
+				}},
+				{"forward", func(subject string, item contracts.Envelope, id string) (bus.StoredAck, error) {
+					forward, err := client.StartRequestStoredWithin(testwait.Context(t), subject, item, id, bus.Keep{})
+					if err != nil {
+						return bus.StoredAck{}, err
+					}
+					return forward.Wait()
+				}},
+			} {
+				for _, row := range []struct {
+					subject       string
+					named, atRoot int
+				}{
+					{subject: topic + "usual", named: 1},
+					{subject: longest, atRoot: 1},
+				} {
+					id := send.name + "-" + strconv.Itoa(len(row.subject))
+					ack, err := send.publish(row.subject, contracts.Envelope{EventID: id, Source: "agent", SourceEventID: id, Topic: row.subject,
+						DedupeKey: id, IssuedAt: contracts.NowMillis(), PayloadSummary: "a message"}, id)
+					if err != nil || ack.Sequence == 0 {
+						t.Fatalf("%s on a subject of %d bytes = %+v, %v; want it stored", send.name, len(row.subject), ack, err)
+					}
+					if err := hearer.Flush(); err != nil {
+						t.Fatalf("flush the answers: %v", err)
+					}
+					if got, root := named(), atRoot(); got != row.named || root != row.atRoot {
+						t.Errorf("%s on a subject of %d bytes was answered %d times under the store's word and %d times under _INBOX., want %d and %d",
+							send.name, len(row.subject), got, root, row.named, row.atRoot)
+					}
+				}
+				if _, err := send.publish(longest+"t", contracts.Envelope{EventID: "over", Topic: topic + "over"}, "over"); !errors.Is(err, bus.ErrTooLarge) {
+					t.Errorf("%s on a subject one byte too long = %v, want it refused as too large", send.name, err)
+				}
+			}
+		})
+	}
 }
 
 func TestAConnectWhoseGrantRefusesItsStoreRepliesNamesTheRightItLacks(t *testing.T) {

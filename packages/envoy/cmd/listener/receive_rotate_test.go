@@ -667,6 +667,133 @@ func connectReleaseBefore(t *testing.T, uri, consumer string) *releasedBuild {
 	return before
 }
 
+func TestADurableKeptAtAnAddressWithoutItsStoresWordMovesWithoutARestart(t *testing.T) {
+	t.Parallel()
+	const held, during = "in hand the whole time", "during the try"
+	for _, row := range []struct {
+		name, machineID string
+		inHand, stays   bool
+	}{
+		{name: "the-other-subscriber-leaves", machineID: "box-kept-leaves"},
+		{name: "one-message-stays-in-hand", machineID: "box-kept-in-hand", inHand: true},
+		{name: "the-other-subscriber-stays", machineID: "box-kept-stays", stays: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			uri := testnats.URL(t)
+			consumer := bus.ListenerDurable(row.machineID)
+			before := connectReleaseBefore(t, uri, consumer)
+			bustest.Close(t, before.client)
+			publisher := connectStreamOwner(t, uri)
+			kept := awaitDurableInfo(t, publisher, consumer, false).Config.DeliverSubject
+			other := testnats.Connect(t, uri)
+			hearsAll, err := other.Subscribe(">", func(*natsgo.Msg) {})
+			if err != nil {
+				t.Fatalf("subscribe to everything: %v", err)
+			}
+			if err := other.Flush(); err != nil {
+				t.Fatalf("flush the subscription to everything: %v", err)
+			}
+			record, received := recordingHandler()
+			holding, release := make(chan struct{}, 8), make(chan struct{})
+			letGo := sync.OnceFunc(func() { close(release) })
+			defer letGo()
+			handle := func(ctx context.Context, msg *natsgo.Msg) {
+				if string(msg.Data) == held {
+					holding <- struct{}{}
+					<-release
+				}
+				record(ctx, msg)
+			}
+			timing := testReceiveTiming()
+			next := startReceiverRigOnHeldLeaseClock(t, uri, row.machineID, "pod-new", handle, timing, patientLeaseTiming(),
+				bus.WithStoreReplies(bus.Stream, natslayout.ListenerReplies(row.machineID)))
+			next.awaitState(t, receiveActive, 20*time.Second)
+			term := next.term()
+			look := func(due bool) {
+				t.Helper()
+				if due {
+					next.receiver.mu.Lock()
+					term.moveTried = time.Now().Add(-timing.moveAgain)
+					next.receiver.mu.Unlock()
+				}
+				if err := next.receiver.probe(testwait.Context(t)); err != nil {
+					t.Fatalf("the look at the durable: %v", err)
+				}
+			}
+			requireErrors := func(want int) {
+				t.Helper()
+				lines := linesIn(next.logs.String(), durableUnnamedLine, map[string]any{"level": "ERROR", "deliver_subject": kept, "reason": durableHeardByAnother})
+				if len(lines) != want {
+					t.Fatalf("%d ERROR lines name the address %s, want %d", len(lines), kept, want)
+				}
+			}
+			look(false)
+			if got := next.requireReceivesWhereTheDurableDelivers(t); got != kept {
+				t.Fatalf("the durable delivers to %q before a try is due, want %q", got, kept)
+			}
+			requireErrors(1)
+
+			var messages []string
+			if row.inHand {
+				publishDurable(t, publisher, held)
+				messages = append(messages, held)
+				testwait.Receive(t, "the message to be in hand", holding)
+			}
+			var sent []string
+			asked, err := publisher.Connection().Subscribe("$JS.API.CONSUMER.*."+bus.Stream+"."+consumer, func(*natsgo.Msg) {
+				data := fmt.Sprintf("%s %d", during, len(sent)+1)
+				if publisher.Connection().Publish(receiveTestSubject, []byte(data)) == nil {
+					sent = append(sent, data)
+				}
+			})
+			if err == nil {
+				err = publisher.Connection().Flush()
+			}
+			if err == nil && !row.stays {
+				if err = hearsAll.Unsubscribe(); err == nil {
+					err = other.Flush()
+				}
+			}
+			if err != nil {
+				t.Fatalf("set up the try: %v", err)
+			}
+			messages = append(messages, publishNumbered(t, publisher, "before the try")...)
+			look(true)
+			ended := make(chan struct{})
+			asked.SetClosedHandler(func(string) { close(ended) })
+			if err := asked.Drain(); err != nil {
+				t.Fatalf("end the messages of the try: %v", err)
+			}
+			testwait.Receive(t, "the last message of the try to be sent", ended)
+			if len(sent) < 3 {
+				t.Fatalf("%d messages were sent during the try, want one at each of its requests, the move included", len(sent))
+			}
+			messages = append(messages, sent...)
+			messages = append(messages, publishNumbered(t, publisher, "after the try")...)
+			subject := next.requireReceivesWhereTheDurableDelivers(t)
+			letGo()
+			requireEachHandledOnceBy(t, "new", nil, received, messages)
+			if row.stays {
+				requireErrors(2)
+				look(true)
+				requireErrors(3)
+				if again := next.requireReceivesWhereTheDurableDelivers(t); subject != kept || again != kept {
+					t.Fatalf("the durable delivers to %q and then to %q, want the refused moves to leave it at %q", subject, again, kept)
+				}
+			} else {
+				requireErrors(1)
+				if prefix := "_INBOX_envoy.listener." + row.machineID + ".notifications."; !strings.HasPrefix(subject, prefix) {
+					t.Fatalf("the durable delivers to %q, want an address under %s", subject, prefix)
+				}
+			}
+			if next.term() != term {
+				t.Fatal("the pod began another receive term, want the one that it had")
+			}
+		})
+	}
+}
+
 func TestADurableAtAnAddressWithoutItsStoresWordMovesAndNoMessageIsLost(t *testing.T) {
 	t.Parallel()
 	start := func(t *testing.T, uri, machineID string) (*receiverRig, <-chan receivedMessage) {

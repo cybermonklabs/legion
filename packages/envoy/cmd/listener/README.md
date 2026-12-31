@@ -610,6 +610,10 @@ Two pods of this build keep the durable's subject.
 A wildcard subscriber can make NATS refuse the move even while the durable reads unbound.
 After dropping its new subscription and reading again after 250 ms, the holder retries the move every 250 ms for 10 s while the durable stays unbound.
 If the move is still refused, it receives on the durable's existing subject and logs a WARN.
+Where that subject is not under this listener's reply prefix, it also logs `the durable's deliver subject does not name the account that holds the stream` at ERROR, and its self-health check tries the move again every 10 min, with one such line for each try that fails.
+A try first ends the pod's own subscription, which NATS counts too, then moves the durable, and then subscribes wherever the durable delivers, all in the same receive term.
+On a move the server sends each unacknowledged message again at once, and the pod drops the copy of a message that it still has in hand.
+While the other subscriber stays, a message sent during a try comes again after its ack wait, up to 6 s later.
 
 After a replaced connection or reconnect in place, the holder checks the durable before correcting its policy.
 Another policy, or a push binding on another subject, ends its subscription, and it waits again under the same lease term.
