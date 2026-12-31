@@ -81,7 +81,7 @@ func legionCIDeliveries(t *testing.T) []ciCopyDelivery {
 // Dispatch's intake does not read (ciCopyReads), and each that it reads as the body holds it: a
 // check run's output text cut to its first 2,000 characters but U+0000, all the intake keeps of
 // it, and a check suite's pull requests as empty objects, as many as the body lists. The receipt
-// is the one the whole body gives.
+// pair is the one the whole body gives.
 func TestTheStoredCICopyHoldsTheFieldsDispatchReads(t *testing.T) {
 	t.Parallel()
 	rows := legionCIDeliveries(t)
@@ -142,13 +142,13 @@ func TestTheStoredCICopyHoldsTheFieldsDispatchReads(t *testing.T) {
 			if err := json.Unmarshal(row.body, &body); err != nil {
 				t.Fatal(err)
 			}
-			want, err := contracts.GitHubCIReceiptForCopy(contracts.GithubEnvelopeInput{Event: row.event, Delivery: delivery, Body: body}, copies[0].Sequence, epoch)
+			want, err := contracts.GitHubCIAcceptedCopy(contracts.GithubEnvelopeInput{Event: row.event, Delivery: delivery, Body: body}, copies[0].Sequence, epoch)
 			if err != nil {
 				t.Fatal(err)
 			}
 			receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS")
-			if len(receipts) != 1 || envelopeOf(t, receipts[0]).Payload != want.Payload {
-				t.Fatalf("the receipts stream holds %d messages, want one with the whole body's receipt %s", len(receipts), want.Payload)
+			if len(receipts) != 2 || envelopeOf(t, receipts[1]).Payload != want.Payload {
+				t.Fatalf("the receipts stream holds %d messages, want the receipt pair, the second the whole body's receipt %s", len(receipts), want.Payload)
 			}
 		})
 	}
@@ -269,7 +269,7 @@ func jsonEqual(a, b any) bool {
 }
 
 // A workflow job delivered without its status is answered as one with it: HTTP 200, one copy, and
-// the receipt the whole body gives. The listener checks no member Dispatch reads, as when it stored
+// the receipt pair the whole body gives. The listener checks no member Dispatch reads, as when it stored
 // the whole body; the copy lacks the status as the body does, and Dispatch parks it.
 func TestAWorkflowJobWithoutItsStatusIsAnsweredAsOneWithIt(t *testing.T) {
 	t.Parallel()
@@ -299,12 +299,12 @@ func TestAWorkflowJobWithoutItsStatusIsAnsweredAsOneWithIt(t *testing.T) {
 			if err := json.Unmarshal(raw, &body); err != nil {
 				t.Fatal(err)
 			}
-			want, err := contracts.GitHubCIReceiptForCopy(contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: delivery, Body: body}, copies[0].Sequence, epoch)
+			want, err := contracts.GitHubCIAcceptedCopy(contracts.GithubEnvelopeInput{Event: "workflow_job", Delivery: delivery, Body: body}, copies[0].Sequence, epoch)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS"); len(receipts) != 1 || envelopeOf(t, receipts[0]).Payload != want.Payload {
-				t.Fatalf("the receipts stream holds %d messages, want one with the whole body's receipt %s", len(receipts), want.Payload)
+			if receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS"); len(receipts) != 2 || envelopeOf(t, receipts[1]).Payload != want.Payload {
+				t.Fatalf("the receipts stream holds %d messages, want the receipt pair, the second the whole body's receipt %s", len(receipts), want.Payload)
 			}
 		})
 	}

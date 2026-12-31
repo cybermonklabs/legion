@@ -655,11 +655,11 @@ func TestACutCheckRunCopyFitsWhereTheWholeCopyFits(t *testing.T) {
 				t.Fatal("the whole-body control did not route to the copy stream")
 			}
 			whole.Topic = contracts.GitHubCICopyReferenceStreamSubject(whole.Topic)
-			if _, err := rig.client.PublishStoredEachWithin(t.Context(), whole, stream, ciWebhookStoreKey("s", whole.DedupeKey), nil); err != nil {
+			if _, err := rig.client.PublishCICopyWithin(t.Context(), whole, ciWebhookStoreKey("s", whole.DedupeKey), epoch, nil); err != nil {
 				t.Fatalf("the old whole-body copy must fit: %v", err)
 			}
 			wholeInfo, err := rig.js.StreamInfo(stream)
-			if err != nil || wholeInfo.State.Msgs != 1 {
+			if err != nil || wholeInfo.State.Msgs != 2 {
 				t.Fatalf("read the whole-body copy's size: %+v, %v", wholeInfo, err)
 			}
 			if err := rig.js.PurgeStream(stream); err != nil {
@@ -684,11 +684,11 @@ func TestACutCheckRunCopyFitsWhereTheWholeCopyFits(t *testing.T) {
 				t.Fatalf("the cut copy's stream state = %+v, %v; want fewer than %d stored bytes", info, err, wholeInfo.State.Bytes)
 			}
 			receipts := rig.streamMessages(t, "ENVOY_CI_RECEIPTS")
-			if len(receipts) != 1 {
-				t.Fatalf("stored %d receipts, want one", len(receipts))
+			if len(receipts) != 2 {
+				t.Fatalf("stored %d receipts, want the pair", len(receipts))
 			}
-			receipt, err := contracts.DecodeGitHubCIReceipt(receipts[0].Subject, envelopeOf(t, receipts[0]))
-			if err != nil || receipt.RawSequence != copies[0].Sequence || receipt.DeliveryGUID != delivery {
+			receipt, err := contracts.DecodeGitHubCIReceipt(receipts[1].Subject, envelopeOf(t, receipts[1]))
+			if err != nil || !receipt.CopyAccepted || receipt.RawSequence != copies[0].Sequence || receipt.DeliveryGUID != delivery {
 				t.Fatalf("receipt %+v, %v; want the retained copy at sequence %d", receipt, err, copies[0].Sequence)
 			}
 			t.Logf("whole copy used %d stored bytes, cut copy used %d at a %d-byte limit", wholeInfo.State.Bytes, info.State.Bytes, limit)
