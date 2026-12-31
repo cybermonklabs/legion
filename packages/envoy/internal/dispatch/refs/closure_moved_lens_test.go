@@ -91,7 +91,7 @@ func TestTheClosureAnswersTheLensACitedDocumentMovedTo(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read the references of %s: %v", key, err)
 		}
-		return references.Members
+		return withoutLinks(t, references.Members)
 	}
 	movedDocument := documentMember(t, database.Pool, movedRef, model.ReferenceVia{Kind: "comment", ID: addressCitation})
 	lensMember := movedDocument

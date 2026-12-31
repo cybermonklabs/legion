@@ -23,11 +23,13 @@ type Member struct {
 	RefKey  string
 	Depth   int
 	Via     model.ReferenceVia
+	Link    model.ReferenceLink
+	// DocumentID is the id of the document at RefKey. Link.Node is a lens where that document moved to one.
+	DocumentID string
 }
 
 type References struct {
 	Members           []Member
-	MemberLinks       map[string]model.ReferenceLink
 	Links, LinkedFrom []model.ReferenceLink
 }
 
@@ -414,10 +416,11 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 		return References{}, err
 	}
 	members := []Member{}
-	memberLinks := map[string]model.ReferenceLink{}
-	join := func(node resolvedNode, refKey string, row linkRow) {
-		members = append(members, Member{Kind: node.Kind, Address: node.Ref, RefKey: refKey, Depth: 1, Via: row.via})
-		memberLinks[refKey] = model.ReferenceLink{Node: node.GraphNode, Name: node.name(origins), Kinds: row.kinds, Via: row.via}
+	join := func(node resolvedNode, refKey, documentID string, row linkRow) {
+		members = append(members, Member{
+			Kind: node.Kind, Address: node.Ref, RefKey: refKey, DocumentID: documentID, Depth: 1, Via: row.via,
+			Link: model.ReferenceLink{Node: node.GraphNode, Name: node.name(origins), Kinds: row.kinds, Via: row.via},
+		})
 	}
 	for _, row := range out {
 		node, found := nodes[[2]string{row.kind, row.id}]
@@ -426,20 +429,19 @@ func Closure(ctx context.Context, q store.Queryer, who model.Actor, issueKey str
 		}
 		if row.movedTo != nil {
 			if lens, seen := nodes[[2]string{graphstore.KindLens, *row.movedTo}]; seen {
-				join(lens, row.id, row)
+				join(lens, row.id, node.documentID, row)
 				continue
 			}
 		}
 		if node.Kind == graphstore.KindArtifact {
-			join(node, node.refKey, row)
+			join(node, node.refKey, node.documentID, row)
 		}
 	}
 	slices.SortFunc(members, func(left, right Member) int { return strings.Compare(left.RefKey, right.RefKey) })
 	return References{
-		Members:     members,
-		MemberLinks: memberLinks,
-		Links:       related(out, nodes, origins),
-		LinkedFrom:  related(in, nodes, origins),
+		Members:    members,
+		Links:      related(out, nodes, origins),
+		LinkedFrom: related(in, nodes, origins),
 	}, nil
 }
 
@@ -481,8 +483,11 @@ func related(rows []linkRow, nodes map[[2]string]resolvedNode, origins text.Orig
 		listed[key] = len(list)
 		list = append(list, model.ReferenceLink{Node: node.GraphNode, Name: node.name(origins), Kinds: row.kinds, Via: row.via})
 	}
-	slices.SortFunc(list, func(left, right model.ReferenceLink) int {
-		return cmp.Or(strings.Compare(left.Node.Kind, right.Node.Kind), strings.Compare(left.Node.ID, right.Node.ID))
-	})
+	slices.SortFunc(list, CompareLinks)
 	return list
+}
+
+// CompareLinks orders the rows of an issue's references: by the node's kind, then by its id.
+func CompareLinks(left, right model.ReferenceLink) int {
+	return cmp.Or(strings.Compare(left.Node.Kind, right.Node.Kind), strings.Compare(left.Node.ID, right.Node.ID))
 }

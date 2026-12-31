@@ -566,7 +566,7 @@ func (f oneHopFixture) checkAnswer(t *testing.T, references References) {
 				field.name, len(got), len(field.want), lineDiff(got, field.want))
 		}
 	}
-	if diff, _ := membersDiff(references.Members, f.members, "documents of links, each at depth 1 with its via"); diff != "" {
+	if diff, _ := membersDiff(withoutLinks(t, references.Members), f.members, "documents of links, each at depth 1 with its via"); diff != "" {
 		t.Error(diff)
 	}
 }

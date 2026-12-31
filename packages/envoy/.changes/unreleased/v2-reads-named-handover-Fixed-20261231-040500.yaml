@@ -1,8 +1,9 @@
 kind: Fixed
 body: |-
-  Three `/api/v2` reads answer what their `/api/v1` reads do. `GET /api/v2/comments/{id}` takes
-  `delivery_session`, `delivery_target` and `delivery_attempt`, and `GET /api/v2/messages/{id}`
-  answers a session that took over the thread; both name the session it took over in
+  Three `/api/v2` reads each answer a fact that only `/api/v1` answered. `GET
+  /api/v2/comments/{id}` takes `delivery_session`, `delivery_target` and `delivery_attempt`, and
+  then names the session that was replaced in `replaced_session`. `GET /api/v2/messages/{id}`
+  answers a session that took over the thread, and names the session it replaced in
   `replaced_session`. `GET /api/v2/issues/{key}/references?relation=members` gives a row for a
   linked document that a pre-mortem's conversion moved to a lens: the lens as its `node`, the
   retired document as its `artifact`.

@@ -165,15 +165,28 @@ func closureStatementRows(t *testing.T, database *store.Store, statement string,
 func documentMember(t *testing.T, q store.Queryer, refKey string, via model.ReferenceVia) Member {
 	t.Helper()
 	var issue, session *string
-	var project, slug, kind string
+	var id, project, slug, kind string
 	var primary bool
 	if err := q.QueryRow(context.Background(), `
-		select issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary from artifacts where ref_key = $1
-	`, refKey).Scan(&issue, &project, &session, &slug, &kind, &primary); err != nil {
+		select id::text, issue_key, coalesce(project_key, ''), session_id, slug, kind, is_primary from artifacts where ref_key = $1
+	`, refKey).Scan(&id, &issue, &project, &session, &slug, &kind, &primary); err != nil {
 		t.Fatalf("read the document at %s: %v", refKey, err)
 	}
 	return Member{Kind: graphstore.KindArtifact, Address: ArtifactRef(issue, project, session, slug, kind, primary),
-		RefKey: refKey, Depth: 1, Via: via}
+		RefKey: refKey, DocumentID: id, Depth: 1, Via: via}
+}
+
+func withoutLinks(t *testing.T, members []Member) []Member {
+	t.Helper()
+	bare := slices.Clone(members)
+	for index := range bare {
+		member := &bare[index]
+		if link := member.Link; link.Node.Kind != member.Kind || link.Node.Ref != member.Address || link.Via != member.Via || len(link.Kinds) == 0 {
+			t.Errorf("the member %s, %s %s via %+v, holds the link %#v; want a link of that node by that via", member.RefKey, member.Kind, member.Address, member.Via, link)
+		}
+		member.Link = model.ReferenceLink{}
+	}
+	return bare
 }
 
 func TestTheClosureAnswersWhatMainsStatementDid(t *testing.T) {
@@ -184,7 +197,7 @@ func TestTheClosureAnswersWhatMainsStatementDid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read the closure: %v", err)
 	}
-	members := references.Members
+	members := withoutLinks(t, references.Members)
 	if !reflect.DeepEqual(members, wantMembers) {
 		t.Fatalf("Closure = %#v; want main's rows of depth 1 %#v", members, wantMembers)
 	}
@@ -735,7 +748,7 @@ func depthOneDiff(t *testing.T, database *store.Store, issueKey string, reached 
 	if err != nil {
 		t.Fatalf("read %s's references: %v", issueKey, err)
 	}
-	return membersDiff(references.Members, want, "rows of depth 1 of main's statement")
+	return membersDiff(withoutLinks(t, references.Members), want, "rows of depth 1 of main's statement")
 }
 
 func memberOf(members []Member, refKey string) (Member, bool) {

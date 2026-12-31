@@ -1,7 +1,6 @@
 package api
 
 import (
-	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -26,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
@@ -309,36 +309,25 @@ type issueReferenceCountsV2 struct {
 
 type listedReferenceV2 struct {
 	link           model.ReferenceLink
-	document       string
+	documentID     string
 	alsoReferences bool
 }
 
-func referenceRowsV2Statement(named string) string {
-	return `
+var referenceRowsV2Statement = `
 	select ` + docs.ArtifactColumns + `, latest.number, latest.written_at, latest.size, ` + model.KeptVersionCount + `
 	from artifacts` + docs.ArtifactDeletionJoin + `
 	join lateral (
 		select v.number, v.created_at as written_at, ` + versions.SizeOf("v") + ` as size
 		from artifact_versions v where v.artifact_id = artifacts.id order by v.number desc limit 1
 	) latest on true
-	where ` + named
-}
+	where artifacts.id = any($1::uuid[])`
 
-var (
-	referenceRowsV2ByID     = referenceRowsV2Statement(`artifacts.id = any($1::uuid[])`)
-	referenceRowsV2ByRefKey = referenceRowsV2Statement(`artifacts.ref_key = any($1)`)
-)
-
-func loadReferenceRowsV2(ctx context.Context, q core.Queryer, relation string, listed []string) (map[string]core.ArtifactV2, error) {
+func loadReferenceRowsV2(ctx context.Context, q core.Queryer, listed []string) (map[string]core.ArtifactV2, error) {
 	documents := make(map[string]core.ArtifactV2, len(listed))
 	if len(listed) == 0 {
 		return documents, nil
 	}
-	statement := referenceRowsV2ByID
-	if relation == "members" {
-		statement = referenceRowsV2ByRefKey
-	}
-	rows, err := q.Query(ctx, statement, listed)
+	rows, err := q.Query(ctx, referenceRowsV2Statement, listed)
 	if err != nil {
 		return nil, err
 	}
@@ -349,8 +338,7 @@ func loadReferenceRowsV2(ctx context.Context, q core.Queryer, relation string, l
 		if err != nil {
 			return nil, err
 		}
-		document := core.NewArtifactV2(ctx, artifact, head)
-		documents[artifact.ID], documents[artifact.RefKey] = document, document
+		documents[artifact.ID] = core.NewArtifactV2(ctx, artifact, head)
 	}
 	return documents, rows.Err()
 }
@@ -367,7 +355,7 @@ func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key,
 		for _, link := range closure.Links {
 			row := listedReferenceV2{link: link}
 			if link.Node.Kind == graphstore.KindArtifact {
-				row.document = link.Node.ID
+				row.documentID = link.Node.ID
 			}
 			listed = append(listed, row)
 		}
@@ -382,10 +370,10 @@ func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key,
 		}
 	default:
 		for _, member := range closure.Members {
-			listed = append(listed, listedReferenceV2{link: closure.MemberLinks[member.RefKey], document: member.RefKey})
+			listed = append(listed, listedReferenceV2{link: member.Link, documentID: member.DocumentID})
 		}
 		slices.SortStableFunc(listed, func(left, right listedReferenceV2) int {
-			return cmp.Or(strings.Compare(left.link.Node.Kind, right.link.Node.Kind), strings.Compare(left.link.Node.ID, right.link.Node.ID))
+			return refs.CompareLinks(left.link, right.link)
 		})
 	}
 	linkedBack := make(map[string]bool, len(opposite))
@@ -398,13 +386,13 @@ func (s *server) issueReferenceRowsV2(ctx context.Context, who model.Actor, key,
 	return listed, nil
 }
 
-func referenceRowsV2(ctx context.Context, q core.Queryer, relation string, listed []listedReferenceV2, trees bool) ([]referenceRowV2, error) {
+func referenceRowsV2(ctx context.Context, q core.Queryer, listed []listedReferenceV2, trees bool) ([]referenceRowV2, error) {
 	rows := make([]referenceRowV2, len(listed))
 	var named []string
 	for index, reference := range listed {
 		rows[index].ReferenceLink, rows[index].AlsoReferences = reference.link, reference.alsoReferences
-		if reference.document != "" {
-			named = append(named, reference.document)
+		if reference.documentID != "" {
+			named = append(named, reference.documentID)
 		}
 	}
 	texttrees.ShapeBuilt(trees, func(reader *texttrees.Reader) {
@@ -412,17 +400,17 @@ func referenceRowsV2(ctx context.Context, q core.Queryer, relation string, liste
 			reader.TextIn(core.GraphTextMode(rows[index].Node), &rows[index].NameTree, rows[index].Name)
 		}
 	})
-	documents, err := loadReferenceRowsV2(ctx, q, relation, named)
+	documents, err := loadReferenceRowsV2(ctx, q, named)
 	if err != nil {
 		return nil, err
 	}
 	for index, reference := range listed {
-		if reference.document == "" {
+		if reference.documentID == "" {
 			continue
 		}
-		document, ok := documents[reference.document]
+		document, ok := documents[reference.documentID]
 		if !ok {
-			return nil, fmt.Errorf("reference target %q disappeared while loading closure", reference.document)
+			return nil, fmt.Errorf("reference target %q disappeared while loading closure", reference.documentID)
 		}
 		rows[index].Artifact = &document
 	}
@@ -814,7 +802,7 @@ func (s *server) listIssueReferencesV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	listed := core.PageOf(references, query.PageQuery)
-	rows, err := referenceRowsV2(r.Context(), s.Deps.Store.Pool, query.Relation, listed.Items, texttrees.Wanted(r))
+	rows, err := referenceRowsV2(r.Context(), s.Deps.Store.Pool, listed.Items, texttrees.Wanted(r))
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

@@ -40,7 +40,7 @@ func closureOf(t *testing.T, tx pgx.Tx, who model.Actor) []Member {
 	if err != nil {
 		t.Fatalf("read the closure as %s: %v", who.ID, err)
 	}
-	return references.Members
+	return withoutLinks(t, references.Members)
 }
 
 func TestTheClosureAnswersANodeReservedForItsAuthorToThatAuthorAlone(t *testing.T) {
@@ -97,14 +97,14 @@ func TestTheClosureAnswersADocumentReservedForItsAuthorTwoHopsAwayToThatAuthorAl
 		return rows
 	}
 	other := referencesOf(t, tx, privateReader)
-	if got, want := other.Members, []Member{firstHop}; !reflect.DeepEqual(got, want) {
+	if got, want := withoutLinks(t, other.Members), []Member{firstHop}; !reflect.DeepEqual(got, want) {
 		t.Errorf("another person's closure = %#v; want %#v, without the private document %s", got, want, privateDocumentKey)
 	}
 	if got := linkedFrom(other); len(got) != 0 {
 		t.Errorf("another person's linked_from = %v; want nothing of the private document %s", got, privateDocumentKey)
 	}
 	author := referencesOf(t, tx, privateAuthor)
-	if got, want := author.Members, []Member{firstHop}; !reflect.DeepEqual(got, want) {
+	if got, want := withoutLinks(t, author.Members), []Member{firstHop}; !reflect.DeepEqual(got, want) {
 		t.Errorf("the author's closure = %#v; want %#v: the private document is two hops away", got, want)
 	}
 	if got, want := linkedFrom(author), []string{"artifact " + privateDocument + " via comment " + comment}; !slices.Equal(got, want) {
