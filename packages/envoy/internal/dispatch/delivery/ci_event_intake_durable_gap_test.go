@@ -1288,25 +1288,15 @@ func TestAJumpHeldPastTheCopyAgeIsRecordedThoughOthersArePending(t *testing.T) {
 // the hand-back is stale, and the tail runs from the first copy it handed back.
 // The applies fail until the span is recorded: a copy the lane still held when the stream dropped
 // it would apply once commits work again, and the tail would rightly start after it.
+// The lane writes no fetch row, as a build before ci_copy_fetches does: with its rows the lane
+// proves these copies lost (TestAHandedBackCopyThatExpiresIsProvedLostOnce).
 // Mutants: hand-backs kept until a gap is found (no tail; fails); the tail starting after the
 // copies the lane fetched (no tail; fails).
 func TestAHandedBackCopyThatExpiresWithNothingAfterItIsAnUnprovedTail(t *testing.T) {
 	t.Parallel()
 	r := newDurableGapRig(t, time.Minute)
-	r.run()
-	r.awaitFloor(r.copy(91221))
-	failingCommits(r.ciRig)
-	first := r.copy(91222)
-	last := r.copy(91223)
-	testwait.Until(t, "the lane to fetch both copies and hand them back", func() (string, bool) {
-		info, err := r.js.ConsumerInfo(cievidence.CopiesStream, bus.DispatchCIDurable)
-		if err != nil {
-			return err.Error(), false
-		}
-		return fmt.Sprintf("delivered %d, %d redelivered", info.Delivered.Stream, info.NumRedelivered),
-			info.Delivered.Stream >= last && info.NumRedelivered > 0
-	})
-	r.expire(last)
+	r.noFetchRows()
+	first, last := r.handBackAndExpire(91221, 91222, 91223)
 	r.awaitUnprovedSpan(first, last)
 }
 

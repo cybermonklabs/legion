@@ -17,8 +17,10 @@ import (
 // CILaneGeneration is the writer generation of this code for the copy lane: an ordered number each
 // release that changes what a writer of ci_event_gaps, ci_loss_recovery or the copy position means
 // raises by one. A writer records it in ci_lane_writers when it takes the lane (TakeCILane).
-// Generation 1 wrote no durable proof; generation 2 writes the copy durable's delivery proofs.
-const CILaneGeneration int64 = 2
+// Generation 1 wrote no durable proof; generation 2 writes the copy durable's delivery proofs;
+// generation 3 keeps the copy lane's fetch record (ci_copy_fetches) and proves lost the copies it
+// fetched that the durable's floor passed unapplied.
+const CILaneGeneration int64 = 3
 
 // The writers of the copy lane, as ci_lane_writers.writer names them.
 const (
@@ -62,8 +64,22 @@ func LockCILane(ctx context.Context, tx pgx.Tx) error {
 // start: the position's fetched copy, consumer sequence -1 and no publish time. No delivery
 // follows a fence start, so the first delivery after it proves nothing, and a jump from the fetched
 // copy to it is held as an unattributable jump and then recorded unproved, so a copy an older
-// release may have lost inside it is still recorded.
+// release may have lost inside it is still recorded. When the generation before this take keeps no
+// fetch record and w's does, it fences the fetch record (fenceCIFetchLedger), with the database's
+// clock as the cutoff of the spans it writes.
 func TakeCILane(ctx context.Context, tx pgx.Tx, w CILaneWriter) (int64, error) {
+	return TakeCILaneAt(ctx, tx, w, time.Time{})
+}
+
+// CIFetchLedgerGeneration is the first writer generation of the copy lane that keeps the fetch
+// record (ci_copy_fetches): a writer of a lower generation fetches and applies copies without fetch
+// rows and never clears the rows a later one left. It stays 3 when CILaneGeneration rises, so a
+// roll forward from a generation that keeps the record keeps its rows.
+const CIFetchLedgerGeneration int64 = 3
+
+// TakeCILaneAt is TakeCILane with at, the writer's own clock for the cutoff of the unverified spans
+// a fence of the fetch record writes; a zero at reads the database's clock instead.
+func TakeCILaneAt(ctx context.Context, tx pgx.Tx, w CILaneWriter, at time.Time) (int64, error) {
 	if err := LockCILane(ctx, tx); err != nil {
 		return 0, err
 	}
@@ -108,7 +124,56 @@ func TakeCILane(ctx context.Context, tx pgx.Tx, w CILaneWriter) (int64, error) {
 			return 0, fmt.Errorf("clear the copy position's publish provenance and fence its saved delivery: %w", err)
 		}
 	}
+	if prior < CIFetchLedgerGeneration && w.Generation >= CIFetchLedgerGeneration {
+		if err := fenceCIFetchLedger(ctx, tx, at); err != nil {
+			return 0, err
+		}
+	}
 	return prior, nil
+}
+
+// fenceCIFetchLedger runs at the first take of the copy lane, by any of its writers, that keeps the
+// fetch record after a writer that keeps none held the lane (POLL ruling C). That writer may have
+// applied a row's copy and PruneAppliedDeliveries may since have removed its claim, so no row left
+// from before it proves its copy lost. It deletes every row unjudged and records, for each stream
+// epoch the rows named, one row over their span that is unmeasured and never a proof
+// (CIGapFetchLedgerUnverified), from the epoch's creation, a bound no copy of the epoch precedes, to
+// at, or where at is zero to the database's clock at the delete, after every fetch the rows
+// record. The intake's next watch counts it. It holds the lane until a backfill covers the head,
+// and a later fence of the same span keeps its own cutoff (InsertCIGap).
+func fenceCIFetchLedger(ctx context.Context, tx pgx.Tx, at time.Time) error {
+	rows, err := tx.Query(ctx, `with dropped as (delete from ci_copy_fetches returning stream_epoch, stream_seq)
+		select stream_epoch, min(stream_seq), max(stream_seq), clock_timestamp() from dropped group by stream_epoch order by stream_epoch`)
+	if err != nil {
+		return fmt.Errorf("delete the fetch record a writer that keeps none left: %w", err)
+	}
+	type span struct {
+		epoch, first, last int64
+		clock              time.Time
+	}
+	var spans []span
+	for rows.Next() {
+		var s span
+		if err := rows.Scan(&s.epoch, &s.first, &s.last, &s.clock); err != nil {
+			rows.Close()
+			return fmt.Errorf("read the fetch record a writer that keeps none left: %w", err)
+		}
+		spans = append(spans, s)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("delete the fetch record a writer that keeps none left: %w", err)
+	}
+	for _, s := range spans {
+		cutoff := at
+		if cutoff.IsZero() {
+			cutoff = s.clock
+		}
+		if _, _, err := InsertCIGap(ctx, tx, CIGapRow{Epoch: s.epoch, First: uint64(s.first), Last: uint64(s.last),
+			From: time.UnixMicro(s.epoch), To: cutoff, Unmeasured: true, Reason: CIGapFetchLedgerUnverified}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // The stored reasons of ci_event_gaps rows that this release writes (ci_event_gaps.reason). A row

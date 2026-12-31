@@ -41,24 +41,28 @@ const (
 )
 
 // ciGapMeasuredReasons are the stored reasons of rows that name their copies exactly: PR-α's metadata
-// prefix, and the rows of the copy durable's deliveries (a proof, a quiet tail, a jump).
+// prefix, the rows of the copy durable's deliveries (a proof, a quiet tail, a jump), and a run of
+// the copy lane's fetch record.
 var ciGapMeasuredReasons = map[string]bool{
 	cievents.CIGapMetadataPrefix:   true,
 	cievents.CIGapRetentionPrefix:  true,
 	cievents.CIGapRetentionTail:    true,
 	cievents.CIGapUnattributedJump: true,
 	cievents.CIGapFilterNarrowed:   true,
+	ciGapFetchedNotApplied:         true,
 	ciGapAbsenceUnconfirmed:        true,
 }
 
 // ciGapRetainedThroughOwnEnd are the stored reasons whose work row is retained through its own last
 // copy: a loss the copy durable's deliveries proved names copies the stream no longer holds, so no
-// copy of it can still be applied and the repair's applied gate asks nothing past it. A tail or a
-// jump is unproved: another reader may still hold its copies, so its work row is retained through
-// the stream's last sequence at the watch, as a metadata prefix's is, and the gate waits for the
-// durable's acknowledgement floor or the same consumer's position.
+// copy of it can still be applied and the repair's applied gate asks nothing past it. A run of the
+// copy lane's fetch record is the same: the durable's floor passed those copies, so it delivers
+// none of them again. A tail or a jump is unproved: another reader may still hold its copies, so
+// its work row is retained through the stream's last sequence at the watch, as a metadata prefix's
+// is, and the gate waits for the durable's acknowledgement floor or the same consumer's position.
 var ciGapRetainedThroughOwnEnd = map[string]bool{
 	cievents.CIGapRetentionPrefix: true,
+	ciGapFetchedNotApplied:        true,
 }
 
 type ciStreamReading struct {
@@ -645,6 +649,20 @@ var errCIDurableGone = errors.New("the durable is no longer on the hub")
 
 var errCIHoldLost = errors.New("the CI intake's hold is no longer this process's")
 
+func lockCIIntakeHold(ctx context.Context, tx pgx.Tx, writer cievents.CILaneWriter) error {
+	if writer.Holder == uuid.Nil || writer.HoldName == "" {
+		return nil
+	}
+	var live bool
+	err := tx.QueryRow(ctx, `select h.holder = $2 and h.expires_at > clock_timestamp()
+		from (select holder, expires_at from duty_holds where name = $1 for update) h`,
+		writer.HoldName, writer.Holder).Scan(&live)
+	if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
+		return errCIHoldLost
+	}
+	return err
+}
+
 // watchCIPosition is watchCIPositionAs for a copy-lane writer of this generation that holds the
 // lane only under the lane lock and keeps nothing between watches, as a test's watch does.
 func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, read func(context.Context, ciPosition) (ciStreamReading, error),
@@ -672,9 +690,10 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 	defer func() { _ = tx.Rollback(ctx) }()
 	watchLoss := positionKey == bus.DispatchCIDurable || positionKey == bus.DispatchCICopiesPosition
 	copyLane := positionKey == bus.DispatchCICopiesPosition
+	var unverified map[int64]int64
 	switch {
 	case copyLane:
-		prior, err := cievents.TakeCILane(ctx, tx, writer)
+		prior, err := cievents.TakeCILaneAt(ctx, tx, writer, now)
 		if err != nil {
 			return ciGapFinding{}, nil, err
 		}
@@ -683,6 +702,10 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 			// the saved delivery pair with a fence start, and the frontier this process reached
 			// before that proves nothing either.
 			memory.frontier = ciDeliveryFrontier{}
+		}
+		// Count the unverified spans left by an uncertain fetch or by a writer generation change.
+		if unverified, err = uncountedUnverifiedSpans(ctx, tx); err != nil {
+			return ciGapFinding{}, nil, err
 		}
 	case watchLoss:
 		if err := cievents.LockCILane(ctx, tx); err != nil {
@@ -699,16 +722,8 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 	}
 	// Check the duty hold after obtaining the observation. The role's statement timeout bounds
 	// the row-lock wait. A lost hold or a timeout leaves the watch's writes uncommitted.
-	if writer.Holder != uuid.Nil && writer.HoldName != "" {
-		var live bool
-		err := tx.QueryRow(ctx, `select h.holder = $2 and h.expires_at > clock_timestamp() from duty_holds h
-			where h.name = $1 for update`, writer.HoldName, writer.Holder).Scan(&live)
-		if errors.Is(err, pgx.ErrNoRows) || err == nil && !live {
-			return ciGapFinding{}, nil, errCIHoldLost
-		}
-		if err != nil {
-			return ciGapFinding{}, nil, err
-		}
+	if err := lockCIIntakeHold(ctx, tx, writer); err != nil {
+		return ciGapFinding{}, nil, err
 	}
 	if reading.oldEnd {
 		return ciGapFinding{position: stored}, nil, nil
@@ -725,6 +740,17 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 			}
 		}
 		finding.gaps = append(carried, finding.gaps...)
+		// The fetch rows the durable's floor passed unapplied are proofs of their own, judged
+		// before the capture below, so each run's work row is timed by this watch's reading.
+		inHand := make([]uint64, len(reading.deliveries))
+		for i, d := range reading.deliveries {
+			inHand[i] = d.seq
+		}
+		lost, err := judgeCopyFetches(ctx, tx, reading.epoch, reading.ackFloor, inHand)
+		if err != nil {
+			return finding, nil, err
+		}
+		finding.gaps = append(finding.gaps, lost...)
 	}
 	if !watchLoss {
 		finding.gaps = nil
@@ -835,6 +861,11 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 	if finding.recreated && stored.epoch != reading.epoch {
 		gapEpochs = append(gapEpochs, stored.epoch)
 	}
+	for _, epoch := range unverified {
+		if !slices.Contains(gapEpochs, epoch) {
+			gapEpochs = append(gapEpochs, epoch)
+		}
+	}
 	if copyLane && finding.first {
 		rows, err := tx.Query(ctx, `select distinct stream_epoch from ci_event_gaps where operator_purge and counted_at is null`)
 		if err != nil {
@@ -855,7 +886,10 @@ func watchCIPositionAs(ctx context.Context, pool *store.Pool, positionKey string
 		if err != nil {
 			return finding, nil, err
 		}
-		if changed {
+		for id := range unverified {
+			inserted[id] = cievents.CIGapFetchLedgerUnverified
+		}
+		if changed || len(unverified) > 0 {
 			if err := cievents.MarkOpenHeadsOwed(ctx, tx); err != nil {
 				return finding, nil, err
 			}
@@ -1138,17 +1172,15 @@ func readCIPosition(ctx context.Context, q store.Queryer, durable string, forUpd
 	return position, nil
 }
 
-func recordCIFetch(ctx context.Context, pool *store.Pool, durable string, epoch int64, newestSeq uint64, newest, oldest time.Time) error {
-	tag, err := pool.Exec(ctx, `update ci_event_positions set
+func recordCIFetch(ctx context.Context, q store.Queryer, durable string, epoch int64, newestSeq uint64, newest, oldest time.Time) error {
+	var recorded int
+	err := q.QueryRow(ctx, `update ci_event_positions set
 			fetched_seq = greatest(coalesce(fetched_seq, last_applied_seq), $3),
 			fetched_published_at = greatest(coalesce(fetched_published_at, $4), $4),
 			oldest_open_published_at = $5
-		where durable = $1 and worker = 0 and stream_epoch = $2`, durable, epoch, int64(newestSeq), newest, oldest)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() != 1 {
+		where durable = $1 and worker = 0 and stream_epoch = $2 returning 1`, durable, epoch, int64(newestSeq), newest, oldest).Scan(&recorded)
+	if errors.Is(err, pgx.ErrNoRows) {
 		return errors.New("dispatch ci intake: fetch position has no row for the stream epoch")
 	}
-	return nil
+	return err
 }

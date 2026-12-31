@@ -106,10 +106,8 @@ func (c *CIIntake) recordPosition(ctx context.Context,
 	var consumer bus.CIConsumerState
 	var checked ciStreamReading
 	var was ciPosition
-	writer := cievents.CILaneWriter{Writer: cievents.CILaneIntake, Generation: cievents.CILaneGeneration,
-		Holder: c.holder, HoldName: intakeHoldName(c.positionKey)}
 	memory := ciLaneMemory{frontier: c.frontier, carry: c.unsaved, held: c.jumps}
-	finding, recorded, err := watchCIPositionAs(ctx, c.pool, c.positionKey, writer, memory, func(ctx context.Context, stored ciPosition) (ciStreamReading, error) {
+	finding, recorded, err := watchCIPositionAs(ctx, c.pool, c.positionKey, c.ciLaneWriter(), memory, func(ctx context.Context, stored ciPosition) (ciStreamReading, error) {
 		was = stored
 		var err error
 		checked, consumer, err = read(ctx, stored)

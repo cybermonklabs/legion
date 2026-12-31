@@ -63,6 +63,7 @@ go_test(
         "apply_test.go",
         "awaited_receipts_test.go",
         "changed_test.go",
+        "ci_copy_ledger_repair_test.go",
         "ci_lane_delivery_repair_test.go",
         "ci_lane_evidence_repair_test.go",
         "copy_token_test.go",

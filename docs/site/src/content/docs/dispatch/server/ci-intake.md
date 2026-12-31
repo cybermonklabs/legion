@@ -90,8 +90,10 @@ a writer inserts a row and never changes the evidence of a stored row, and each 
 A row keeps the reason it was recorded for, and a row written before migration `20261230053321` has none.
 The copy lane writes `retention_prefix` with `durable_proved` when the broker confirms that the skipped copies are absent from their stream epoch.
 It records retained copies and unresolved checks as `delivery_gap_absence_unconfirmed`.
+It also writes `fetched_not_applied` with `durable_proved` when the acknowledgement floor passes ledger entries for copies the lane fetched but never applied ([CI repair](/legion/dispatch/server/ci-repair/), "What proves a loss").
 Other observations include a quiet tail the stream's first sequence passed (`retention_tail_unproved`), a jump this process cannot attribute (`unattributed_delivery_jump`), and a span passed by the durable's filter or delivery policy (`consumer_filter_not_the_whole_stream`).
 This release writes no `metadata_prefix` or `oldest_uncommitted` row: those come from an earlier release.
+The first writer to take the lane after a writer of an earlier generation held it records the span of the fetch rows that writer left, one row per stream epoch, as an observation of unknown extent, and the intake's next watch counts it (`fetch_ledger_unverified`, [CI lane](/legion/dispatch/server/ci-lane/), "Writers of the copy lane").
 A replaced `dispatch-ci` that delivers from the stream's first copy delivers every copy stored after it was created, so its row names the copies after the fetched position up to the stream's last sequence as the check read it (`consumer_recreated`), and that span holds the lane until covered loss ranges hold it.
 A replacement with no copy in that span names an empty span, which holds nothing.
 A replacement that does not deliver from the stream's first copy names only the first copy after the fetched position (`consumer_recreated_unguarded`), and its extent is unknown.
@@ -107,10 +109,11 @@ The first check of the copy stream also counts the uncounted rows of an operator
 `envoy_dispatch_ci_intake_gap_copies_total` counts copies of possible loss:
 at the first check after rows are written, whoever wrote them (the intake, `envoy-dispatch ci-purge`, or an operator), it adds the copies a row names that no row of the same stream epoch counted before named.
 It counts possible loss, not proved loss: a delivery proof says that the stream no longer holds the copies, not that no consumer applied them, and a quiet tail or a jump's span says only that the copies may have left.
-`envoy_dispatch_ci_intake_gap_unknown_extent_total` adds 1 for each counted row whose copies are unknown: an age finding, a replaced consumer, an empty replacement span, and a re-created stream.
+`envoy_dispatch_ci_intake_gap_unknown_extent_total` adds 1 for each counted row whose copies are unknown: an age finding, a replaced consumer, an empty replacement span, a re-created stream, and the unverified span of fetch rows an earlier release left.
 The two replace `envoy_dispatch_ci_intake_gap_messages_total`, which counted rows; a dashboard or monitor that read it reads the two instead.
 Each counted row that adds a copy or has an unknown extent logs one ERROR line, `dispatch ci intake: messages left the stream before Dispatch read them`, with `durable`, `stream_epoch`, `reason`, `first_seq`, `last_seq`, `copies` (the copies the row added), `unknown_extent`, `proved` (whether a durable proof of the copy durable names its copies), `gap_from` and `gap_to`.
 The `reason` identifies the observation.
+The intake logs `fetch_ledger_unverified` for an uncertain fetch epoch or fetch rows invalidated by an earlier writer.
 A row another writer recorded, such as an operator purge, logs `recorded_outside_the_intake`.
 A row whose copies a counted row named before logs no line.
 `envoy_dispatch_ci_intake_gap_unproved_total{durable, reason}` adds each jump in `dispatch-ci`'s deliveries that this process cannot attribute, at the watch that sees it, by its reason (`unattributed_delivery_jump` or `consumer_filter_not_the_whole_stream`).

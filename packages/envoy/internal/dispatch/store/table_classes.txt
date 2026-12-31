@@ -69,6 +69,7 @@ ci_check_maps owned repositories
 ci_check_runs link repositories
 ci_check_suites link repositories
 ci_commit_statuses link repositories
+ci_copy_fetches server repositories
 ci_event_gaps none repositories
 ci_event_held server repositories
 ci_event_parked server repositories

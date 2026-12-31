@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -83,6 +84,18 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 	readinessPolicyRead := func(ctx context.Context, tx pgx.Tx) error {
 		return lockReadinessPolicyShared(ctx, tx, "example/wait")
 	}
+	if _, err := database.Pool.Exec(t.Context(), `insert into ci_event_positions
+			(durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
+		values ($1, 0, 1, 5, now(), now())`, envoybustest.DispatchCICopiesPosition); err != nil {
+		t.Fatalf("seed the copy position the watch holds: %v", err)
+	}
+	copyPositionWatch := func(ctx context.Context, tx pgx.Tx) error {
+		_, err := readCIPosition(ctx, tx, envoybustest.DispatchCICopiesPosition, true)
+		return err
+	}
+	copyPositionApply := func(ctx context.Context, tx pgx.Tx) error {
+		return lockCopyPosition(ctx, tx, 1)
+	}
 	keptHead := func(ctx context.Context, tx pgx.Tx) error {
 		stored, err := readKeptHead(ctx, tx, "example/wait", 7, "head-7", "main", keptRead{digest: "kept-inputs"})
 		if err != nil {
@@ -110,6 +123,7 @@ func TestTheDeliveryWritersLocksWaitPastTheRolesDefault(t *testing.T) {
 		{Name: "a commit's readiness check runs (lockReadinessChecks)", Hold: readinessChecks, Wait: readinessChecks},
 		{Name: "a repository's readiness policy (lockReadinessPolicy)", Hold: readinessPolicy, Wait: readinessPolicy},
 		{Name: "a readiness read behind a policy write (lockReadinessPolicyShared)", Hold: readinessPolicy, Wait: readinessPolicyRead},
+		{Name: "the copy lane's apply behind a watch at the copy position (lockCopyPosition)", Hold: copyPositionWatch, Wait: copyPositionApply},
 		{Name: "a pull request's kept attribution (readKeptHead)", Hold: keptHead, Wait: keptHead},
 	})
 	t.Run("a repository's default-branch write (writeRepositoryBranch)", func(t *testing.T) {

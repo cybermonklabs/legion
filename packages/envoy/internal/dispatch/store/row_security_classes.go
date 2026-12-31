@@ -975,6 +975,7 @@ var RowSecurityClasses = RowSecurityList{
 	"check_run_post_attempts":              {Class: RowSecurityServer, Holds: "a repository, a commit and a check"},
 	"check_run_verdicts":                   {Class: RowSecurityServer, Holds: "a repository, a commit and a check's title"},
 	"check_states_owed":                    {Class: RowSecurityServer, Holds: "an issue whose check states a worker owes a read", Requests: true},
+	"ci_copy_fetches":                      {Class: RowSecurityServer, Holds: "a fetched CI delivery identifier and its copy position"},
 	"ci_event_parked":                      {Class: RowSecurityServer, Holds: "a GitHub event, with its text"},
 	"ci_head_evidence":                     {Class: RowSecurityServer, Holds: "a repository and a commit", Requests: true},
 	"ci_lane_covers":                       {Class: RowSecurityServer, Holds: "a repository and a commit", Requests: true},
