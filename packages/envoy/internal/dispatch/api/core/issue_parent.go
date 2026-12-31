@@ -189,6 +189,21 @@ func visibleBlockers(ctx context.Context, q Queryer, caller string, keys []strin
 	return slices.DeleteFunc(slices.Clone(keys), func(key string) bool { return !visible[key] }), nil
 }
 
+func movesSeenParent(ctx context.Context, q Queryer, key string, parent *string, named bool) (bool, error) {
+	if !named || parent != nil || !ViewerHidesRows(ctx) {
+		return named, nil
+	}
+	var current *string
+	if err := q.QueryRow(ctx, parentKeyRead, key).Scan(&current); err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return false, err
+	}
+	return parentSeen(ctx, current), nil
+}
+
+func parentSeen(ctx context.Context, parent *string) bool {
+	return parent == nil || IssueKeySeen(ctx)(*parent)
+}
+
 func IssuesVisibleTo(ctx context.Context, q Queryer, caller string, keys []string) (map[string]bool, error) {
 	named, err := readDependencyKeys(ctx, q, keys)
 	if err != nil {
