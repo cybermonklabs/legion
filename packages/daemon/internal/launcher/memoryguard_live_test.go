@@ -2794,7 +2794,7 @@ func issueLiveJudge(f issueLiveFacts) []issueLiveCheck {
 		check("stopped_nothing_to_end", f.stopped, "stopped_line=%t", f.stopped)
 		testerEnded, testerReported := named(f.tester)
 		reviewerEnded, reviewerReported := named(f.reviewer)
-		check("no_agent_ended", !testerEnded && !testerReported && !reviewerEnded && !reviewerReported && f.held >= issueLiveHoldFor,
+		check("no_agent_ended", !testerEnded && !testerReported && !reviewerEnded && !reviewerReported && f.held > issueLiveHoldFor,
 			"held=%s want=%s tester_agent=%d ended=%t reported=%t reviewer_agent=%d ended=%t reported=%t",
 			f.held.Round(time.Millisecond), issueLiveHoldFor, f.tester, testerEnded, testerReported, f.reviewer, reviewerEnded, reviewerReported)
 		check("agents_alive", f.alive[f.tester] && f.alive[f.reviewer], "tester_agent=%d alive=%t reviewer_agent=%d alive=%t",
