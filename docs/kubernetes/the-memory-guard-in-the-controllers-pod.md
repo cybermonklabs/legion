@@ -24,7 +24,7 @@ With no guard, the last `AnonPages` reading before the sandbox was stopped `OOMK
 Across the ten waves of 2026-11-17 and 2026-11-18 at `b895ae8a` to `1c9d541d`, that last reading moved by 34.8 MiB at 4 GiB (96.75% to 97.60%) and 15.5 MiB at 8 GiB (98.42% to 98.61%).
 The live test needs a gVisor container with a memory limit.
 Build it with `bazel build //packages/daemon/internal/launcher:launcher_live_binary` and run that binary as the container's PID 1 with `-test.run` naming the test.
-CI runs its judges in `//packages/daemon/internal/launcher:launcher_live_judge_test`.
+`//packages/daemon/internal/launcher:launcher_controller_memoryguard_test` checks the controller’s kill reports and log lines on fixture cgroup files in CI.
 
 **Where it runs.**
 Only the launcher's single-role form runs this guard, and only as the first process of its container, PID 1: the `legion launcher --role controller` of the controller's pod, under `runtime: kubernetes` and `controller: daemon`, in gVisor.

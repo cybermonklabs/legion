@@ -6,16 +6,11 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 # keep
 LIVE_TESTS = ["TestMemoryGuardLiveSandbox"]
 
-# The live test's judges (live_judge_test.go) run in memoryguard_live_judge_test, a small part.
+# The guard runs these scenarios on fixture files in memoryguard_live_scenarios_test.
 # keep
-LIVE_JUDGE_TESTS = [
-    "TestTheLiveV2JudgeFailsAGrowerTheGuardDidNotEnd",
-    "TestTheLiveV2JudgeFailsAProcessesLineItCannotRead",
-    "TestTheLiveV2JudgeFailsARunWithNoProcessesLineAfterTheKill",
-    "TestTheLiveV2JudgePassesAGuardThatEndsTheGrowerAtTheMarkAndNamesItsProcesses",
-    "TestTheLiveV7JudgeFailsAGrowerTheGuardDidNotEnd",
-    "TestTheLiveV7JudgeFailsARunWithNoGiveUp",
-    "TestTheLiveV7JudgePassesAGuardThatGivesUpAndThenEndsTheGrowerSinceTheStop",
+LIVE_SCENARIO_TESTS = [
+    "TestMemoryGuardEndsTheGrowerAtTheMarkAndNamesItsProcesses",
+    "TestMemoryGuardStopsThenEndsTheGrowerAtTheSinceStopMark",
 ]
 
 go_library(
@@ -54,7 +49,7 @@ go_test(
         "guest_linux_test.go",
         "guest_processes_test.go",
         "guest_test.go",
-        "live_judge_test.go",
+        "live_scenarios_test.go",
         "live_test.go",
         "memoryguard_sim_test.go",
         "memoryguard_test.go",
@@ -64,7 +59,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(LIVE_TESTS + LIVE_JUDGE_TESTS),
+        anchored(LIVE_TESTS + LIVE_SCENARIO_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/memoryguard/memoryguard_test.tsv",
     data = glob(["testdata/**"]),
@@ -87,13 +82,13 @@ go_test(
 
 # A pull request's ci runs small tests alone, and memoryguard_test is medium.
 go_test_part(
-    name = "memoryguard_live_judge_test",
+    name = "memoryguard_live_scenarios_test",
     size = "small",
     timeout = "short",
     of = "memoryguard_test",
     args = [
         "-test.run",
-        anchored(LIVE_JUDGE_TESTS),
+        anchored(LIVE_SCENARIO_TESTS),
     ],
     deadline = 60,
     tags = ["x86_64"],
@@ -103,7 +98,7 @@ go_test_part(
 # container it runs in, so it needs a gVisor pod with a memory limit and python3, and its scenario's
 # settings in LEGION_MEMORY_GUARD_LIVE_* (live_test.go); no test target can give it those. Run it
 # in such a pod with `bazel run //packages/daemon/internal/memoryguard:memoryguard_live`, or run
-# memoryguard_live_binary there. Its judges run in memoryguard_live_judge_test (live_judge_test.go).
+# memoryguard_live_binary there. CI exercises related scenarios on fixture files.
 # keep
 go_test_by_hand(
     name = "memoryguard_live",

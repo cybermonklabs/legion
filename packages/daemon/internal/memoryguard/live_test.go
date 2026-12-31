@@ -806,7 +806,6 @@ type guardWatch struct {
 	act    int
 	notify chan struct{}
 	keep   bool
-	now    func() time.Time
 
 	mu        sync.Mutex
 	last      time.Time
@@ -866,13 +865,9 @@ func (w *guardWatch) line(text string) {
 	if !w.keep {
 		return
 	}
-	at := time.Now()
-	if w.now != nil {
-		at = w.now()
-	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.lines = append(w.lines, liveGuardLine{text: text, reading: len(w.readings) - 1, at: at})
+	w.lines = append(w.lines, liveGuardLine{text: text, reading: len(w.readings) - 1, at: time.Now()})
 	w.poke()
 }
 

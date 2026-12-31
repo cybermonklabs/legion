@@ -10,16 +10,8 @@ LIVE_TESTS = [
     "TestIssuePodMemoryGuardLiveSandbox",
 ]
 
-# The live tests' judges and the readers of the guard's lines (memoryguard_live_judge_test.go) need
-# no user namespace and no database, so they run in launcher_live_judge_test, a small part.
 # keep
-LIVE_JUDGE_TESTS = [
-    "TestTheControllerLiveTestBoundsTheFirstKillByTwoIntervalsAfterTheFirstReadingAtTheMark",
-    "TestTheControllerLiveTestFailsAReadingTheGuardSkippedAndANonGrowerItEndedAfterAKill",
-    "TestTheControllerLiveTestReadsTheLinesTheControllersGuardWrites",
-    "TestTheIssueLiveJudgeNamesTheFactThatFails",
-    "TestTheIssueLiveWarmUpJudgeNamesTheDecisionThatFails",
-]
+CONTROLLER_MEMORYGUARD_TESTS = ["TestControllerPodMemoryGuardReportsTheReadingAndFieldsOfEachKill"]
 
 # keep
 POOL_WSS_TESTS = [
@@ -196,8 +188,8 @@ go_test(
         "main_test.go",
         "memoryguard_agent_test.go",
         "memoryguard_census_test.go",
+        "memoryguard_controller_reports_test.go",
         "memoryguard_linux_test.go",
-        "memoryguard_live_judge_test.go",
         "memoryguard_live_test.go",
         "memoryguard_reaping_test.go",
         "memoryguard_test.go",
@@ -262,7 +254,7 @@ go_test(
     ],
     args = [
         "-test.skip",
-        anchored(POOL_WSS_TESTS + LIVE_TESTS + LIVE_JUDGE_TESTS),
+        anchored(POOL_WSS_TESTS + LIVE_TESTS + CONTROLLER_MEMORYGUARD_TESTS),
     ],  # keep
     case_caps = "//bazel/casecap/fragments:packages/daemon/internal/launcher/launcher_test.tsv",
     data = glob(["testdata/**"]) + [
@@ -371,28 +363,33 @@ go_test_part(
     ],
 )
 
-# A pull request's ci runs small tests alone, and launcher_test is medium and needs a user namespace.
+# The controller guard cases use fixture cgroup files and need no user namespace.
+# keep
 go_test_part(
-    name = "launcher_live_judge_test",
+    name = "launcher_controller_memoryguard_test",
     size = "small",
     timeout = "short",
     of = "launcher_test",
     args = [
         "-test.run",
-        anchored(LIVE_JUDGE_TESTS),
+        anchored(CONTROLLER_MEMORYGUARD_TESTS),
     ],
     deadline = 60,
     env = {},
     race = "on",
     services = [],
     tags = ["x86_64"],
+    tools = [
+        "git",
+        "jj",
+    ],
 )
 
 # On demand: each live test must be PID 1 of a gVisor container with a cgroup v1 memory limit and
 # python3, and reads its scenario in LEGION_CONTROLLER_LIVE_SCENARIO or LEGION_ISSUE_LIVE_*
 # (memoryguard_live_test.go); no test target can give it those. Build launcher_live_binary, and in
-# such a container exec it as PID 1 with -test.run naming one of them. Its judges and the parsers
-# of the launcher's lines run in launcher_live_judge_test (memoryguard_live_judge_test.go).
+# such a container exec it as PID 1 with -test.run naming one of them. The controller's guard
+# also runs on fixture cgroup files in launcher_controller_memoryguard_test.
 # keep
 go_test_by_hand(
     name = "launcher_live",
