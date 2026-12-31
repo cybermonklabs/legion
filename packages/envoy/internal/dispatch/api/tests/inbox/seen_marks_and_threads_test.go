@@ -18,7 +18,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -193,9 +194,9 @@ func (rig seenRig) threads(t *testing.T, project string) map[string]string {
 
 func dismissedRowOf(kind, thread string) string {
 	if kind == "a direct message to an agent" {
-		return api.InboxDismissAgentPrefixForTest + thread
+		return apiMoveInbox.InboxDismissAgentPrefixForTest + thread
 	}
-	return api.InboxDismissReplyPrefixForTest + thread
+	return apiMoveInbox.InboxDismissReplyPrefixForTest + thread
 }
 
 func (rig seenRig) dismiss(t *testing.T, kind, thread string) {
@@ -306,7 +307,7 @@ func TestADismissedPagePassesOverAnAgentConversationItsCallerCannotRead(t *testi
 		if response.Code != http.StatusOK {
 			t.Fatalf("GET /api/v2/me/threads?kind=agent&%s: %d %s", query, response.Code, response.Body.String())
 		}
-		page := apitest.DecodeBody[api.MyThreadsV2ForTest](t, response)
+		page := apitest.DecodeBody[apiMoveInbox.MyThreadsV2ForTest](t, response)
 		return threadsOf(page.Items), page.Total
 	}
 	position := func(thread string) string {
