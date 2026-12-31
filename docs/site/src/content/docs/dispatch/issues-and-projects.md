@@ -249,7 +249,7 @@ lane sets the issue's own priority. A card that inherits its priority does not m
 
 Priority runs from P0, the highest, to P3. An issue with no priority shows a muted **Priority**
 tag. The badge is a picker wherever it appears: the issue header, a Board card, a List row, and an
-Inbox row. Choose it and pick a value. Closed issues cannot change priority.
+Inbox card's head band. Choose it and pick a value. Closed issues cannot change priority.
 
 An issue with no priority of its own takes the priority of the nearest issue above it that has
 one, in any project. Its badge shows that priority and the issue it comes from, such as
@@ -439,7 +439,8 @@ as an upload whose file it could not save, or had not saved yet when your sign-i
 lookup, approval or denial of a machine login
 code, because Dispatch does not write the code to the browser's storage. The sign-in page lists
 these apart, under **Leaving this page drops this. Check it after you sign in as …, and do it again
-if needed**. Signing out asks you first,
+if needed**. A stopped change that a later one replaced is listed there too, because Dispatch no
+longer keeps it. Signing out asks you first,
 listing each change it would discard, in this tab and in your other Dispatch tabs (when a tab does
 not answer at once, it says it would also discard **any unsent changes in your other Dispatch
 tabs**), and discards nothing until Dispatch has signed you out: meanwhile none of your changes

@@ -9,25 +9,11 @@ import (
 // What the tests of documents alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-const AgentArtifactByNameOrSlugSQLForTest = agentArtifactByNameOrSlugSQL
-
-const AgentArtifactSlugTakenSQLForTest = agentArtifactSlugTakenSQL
-
 var AgentOwnerKeyForTest = agentOwnerKey
 
 const AgentOwnsFilesOnlyForTest = agentOwnsFilesOnly
 
 var ApiRouteKeyedForTest = ApiRoute.Keyed
-
-var ApplyApprovePolicyForTest = ApplyApprovePolicy
-
-type ApproveRouteFieldsForTest struct {
-	ApprovalsOnly bool
-	State         string
-	V1            string
-}
-
-type ApproveRouteForTest = approveRoute
 
 const ApprovedCheckHistorySQLForTest = ApprovedCheckHistorySQL
 
@@ -63,8 +49,6 @@ var ContainerPlacementsForTest = containerPlacements
 
 var ContainerPrefixForTest = containerPrefix
 
-var DeletedForForTest = DeletedFor
-
 var DocumentsNearestForTest = documentsNearest
 
 type EditLostErrorForTest = EditLostError
@@ -86,10 +70,6 @@ const KeyedBodyMaxForTest = keyedBodyMax
 var LineStartForTest = lineStart
 
 const MaxArtifactBlobSizeForTest = maxArtifactBlobSize
-
-func NewApproveRouteForTest(f ApproveRouteFieldsForTest) *approveRoute {
-	return &approveRoute{approvalsOnly: f.ApprovalsOnly, state: f.State, v1: f.V1}
-}
 
 var NewContainerIndexForTest = newContainerIndex
 
@@ -130,8 +110,6 @@ const SearchMeaningSimilarityForTest = searchMeaningSimilarity
 var SearchPresentTextsForTest = searchPresentTexts
 
 var ServerNextArtifactSlugForTest = (*Server).nextArtifactSlug
-
-type SuccessorForTest = Successor
 
 type SuggestionSourceForTest = suggestionSource
 

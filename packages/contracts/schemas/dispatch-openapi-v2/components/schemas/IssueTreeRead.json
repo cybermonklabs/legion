@@ -1,9 +1,6 @@
 {
   "additionalProperties": false,
   "properties": {
-    "agent_threads": {
-      "type": "integer"
-    },
     "comments_before": {
       "type": [
         "null",

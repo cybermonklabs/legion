@@ -224,11 +224,12 @@ A daemon that gets its tokens from the secrets broker through `token_command`, a
 A daemon that mints with its own App key counts every installation and keeps no list of owners.
 An account that installs the implement App gets a directory with that App's write token in the gh bundle of each role that acts as that App (the implementer, the merger and each role of an issue's plan of type `implementation`).
 An install of the review App gives each other such role that App's token and gives the controller its read-only token.
-The daemon reads the installations at every bundle it builds, so a running pane holds the new directory within a minute, and loses it within a minute of an uninstall.
+A daemon on `token_command` reads the installations at each minute's refresh, so a running pane holds the new directory within a minute, and loses it within a minute of an uninstall.
+A daemon that mints with its own App key keeps each App's installation list for five minutes and reads it again at once for an owner a mint needs and the list lacks, so a pane holds the directory of a new installation that no pane's issue repository is on, and loses the directory of an uninstall, within about six minutes.
 The one exception is the account that holds the pane's own issue repository: that directory cannot be left out, and its token is that owner's cached lease, which stays in use until its expiry is no more than `refreshWindow` (20 minutes, `internal/appauth`) away.
 Until then every bundle built for the pane succeeds and the refresh keeps writing all of its directories, that one holding a token GitHub would no longer mint.
 The first build that mints that owner for real fails, naming the owner; from then every bundle built for the pane fails, no refresh writes any of its directories, and the pane keeps its last tokens until they expire.
-The controller's default owner is refused at once instead, because `ControllerCredential` reads the installations before it mints anything.
+The controller's default owner is refused once `ControllerCredential` reads the installations without it: at once on `token_command`, and within about six minutes with an App key, when the kept list ends.
 The account's name is among the owners that each later launch of that App's roles is told in its `Legion addressing` line.
 What an install changes for a running pod is in `docs/kubernetes/anatomy-of-a-sandbox-pod.md`.
 
@@ -516,7 +517,10 @@ A 422 to a keyed dispatch may be the key's fault, which GitHub answers where a w
 Before that send, the relay marks the attempt answered, so nothing it records holds a later identical dispatch, which goes out at once. That send carries no `request_id`, so no look could tell its run from another agent's, and the relay never answers gh with a run it found by listing. An identical dispatch made while that send is in flight finds the new read, which takes no key, and goes out as written with nothing journaled: the relay records no keyed attempt for a send that carried no key.
 Where that send's answer is lost, or GitHub answers it with a 5xx, the call fails with the relay's own answer, a 502 for a lost answer and GitHub's status for a 5xx. Its message says that the outcome is unknown and a run may have started, to check `gh run list --workflow <w> --event workflow_dispatch` (`<w>` the workflow dispatched) before dispatching again, and carries GitHub's 422 message. Where the relay's new read showed the workflow without `request_id`, the message also says that the workflow would need to declare it, as a string input carried in its `run-name`, to have its dispatches keyed; where that read failed, it says nothing of it, since the workflow may declare it already and the 422 be the agent's own.
 The `release.yaml`, `docs-pages.yaml` and `test-target.yaml` dispatches declare `request_id` and carry it in their run names.
-To build test images, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>`.
+To build test images, run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` with a commit descended from the latest published daemon release on `main`.
+The workflow checks rollback compatibility against that release. A refusal stops publication of all test images in the run.
+For a commit that lacks that release, add `-f rollback_target=legion-v<version>` with the newest published daemon release that the commit contains. The workflow then checks against that release, and the publisher's summary names it.
+Such a check does not cover the latest release, so do not deploy the worker image of such a run as a daemon.
 The release workflow builds the worker, Listener, merge window, intake receiver and NATS hub images from that commit without registry write permission.
 It builds the loadtest image only if the selected commit contains `packages/envoy/docker/loadtest.Dockerfile`.
 It builds the PostgreSQL fixture only if the selected commit contains `bazel/images/postgres/BUILD.bazel`.
@@ -1281,12 +1285,12 @@ When `dispatch_token_file` holds one of the deployment's shared agent tokens
 (`DISPATCH_AGENT_TOKEN`), Dispatch matches the bearer against them (`MatchesSharedAgentToken`,
 `packages/envoy/internal/dispatch/auth/agent_token.go`) and reads no person, no service and no
 project from it. Whatever the bearer, the acting session is the one the request body names
-(`bearerSessionActor`, `packages/envoy/internal/dispatch/api/server.go`). Dispatch takes any other
-bearer as a service token or a personal token (`optionalActor`, the same file), and every Claude
+(`BearerSessionActor`, `packages/envoy/internal/dispatch/api/core/server.go`). Dispatch takes any other
+bearer as a service token or a personal token (`OptionalActor`, the same file), and every Claude
 Code pane's session then carries that token's service or owner as well. A personal token acts for its owner,
 so Dispatch refuses it the routes only the daemon writes (a step record, its rating, its
 experiment and its commits, a plan, an issue's role holders) whatever session the body names
-(`isIssueDaemon`, `packages/envoy/internal/dispatch/api/issue_role_holders.go`): the daemon writes
+(`isIssueDaemon`, `packages/envoy/internal/dispatch/api/core/issue_role_holders.go`): the daemon writes
 them with its own traded token, never with the file's. Nor may a personal token name a session
 that a secrets-broker token proved last for another person: Dispatch records whose each such session is
 (`session_owners`), and a request that names one in its body's `actor`, its `session` parameter or,
@@ -1416,8 +1420,8 @@ Under `runtime: kubernetes` an issue pod is built with a launcher and a role Sec
 An issue pod built before the plan named such an agent runs it once the pod's update round replaces the pod.
 The round opens when the agent has to start, not when the plan names it.
 Until then a start of the agent waits on its row, and a launch the supervisor makes itself, such as a retry, waits too: it is refused with a wait that names the pod, is charged nothing, and is tried again every minute.
-Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and replaces the pod only when no work that origin does not hold is left on it; where an earlier read of the pod's workspace, made after the wait began, found such work or failed, the round waits until a role of the issue starts or runs a turn, an hour after a read that failed, or until the pod goes, and the project's controller is told once.
-Where no claim records the pod, no round opens, and no idle time ends the pod; the project's controller is told once where the decline of the pod on record holds it ([Releasing a pod nothing uses](kubernetes/releasing-a-pod-nothing-uses.md#releasing-a-pod-nothing-uses)), and the start waits until one of the ends in [The disk dies with its pod](kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
+Where a claim of the issue records the pod, either wait opens the pod's update round, which asks each role in the pod to push first and then replaces the pod without a read of its workspace.
+Where no claim records the pod, no round opens, and no idle time ends the pod; the start waits until one of the ends in [The disk dies with its pod](kubernetes/the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod) ends the pod.
 
 ## Phase workers on Claude Code
 
@@ -1492,13 +1496,15 @@ Set `model_key_command` to a shell command that prints the current model gateway
 The file or program it names must be available inside the role.
 Legion checks the command at launch and resume, and Claude Code runs it again after its cached credential expires.
 The cached credential expires after five minutes by default.
-The bridge supplies the helper and uses the host's destination, proxy and TLS trust for model requests.
+Legion supplies the helper and uses the host's destination, proxy and TLS trust for model requests.
+For a role in `acp_roles`, the pod's launcher supplies it: it checks the command as the role, and never holds the credential itself.
+That check runs before `runtime.kubernetes.setup` and in a home without the role's own files, so for such a role the command must work without a file that the setup makes or that the role wrote into its home.
 The role and repository keep their other settings and hooks.
 Put `ANTHROPIC_BASE_URL` and `ANTHROPIC_MODEL` in `runtime.kubernetes.pod.env` or `runtime.tmux.pane_env`.
 Leave `ANTHROPIC_AUTH_TOKEN` unset in the role's environment when using `model_key_command`: Legion does not remove one that the deployment supplies.
 
 For an environment key, name `ANTHROPIC_API_KEY` in `provider_keys`.
-Where `ANTHROPIC_API_KEY` is in the role's environment, `legion claude-bridge` sets `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1` for Claude Code.
+Where `ANTHROPIC_API_KEY` is in the role's environment, Legion sets `CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST=1` for Claude Code.
 Claude Code then takes its model address, its proxy and its key from that environment and from no settings file, so the repository's `.claude/settings.json` and `.claude/settings.local.json` cannot send a role's model calls to another address.
 It also ignores the variables of a settings file that it counts to a model route, a proxy, certificates, or git's TLS, proxy or configuration (such as `GIT_SSL_CAINFO` and `GIT_CONFIG_GLOBAL`), `AWS_REGION` and `GOOGLE_CLOUD_PROJECT` among them: put one that a role needs in the role's environment.
 The same holds for the role's own `settings.json`; the hooks of both still load.
@@ -1966,21 +1972,25 @@ A name in no row of this table is the pane's as the daemon holds it.
   does.
   `docs/kubernetes/operator-configuration.md` ("Operator configuration") has what the block does under `runtime:
   kubernetes`, where an arm's newly declared overlay file reaches a role at its next launch if its pod's mounts hold the file, and else at the issue's next pod.
-- **An arm's `plan`** says how the issues drawn into it are done, `owner` or `default`.
+- **An arm's `plan`** says how the issues drawn into it are done: `owner`, `default` or
+  `owner-alone`.
   An issue of `owner` takes the plan its owner gives with `register_plan`.
   An issue of `default` normally runs the project's `default_steps`.
-  Its owner can edit only the text of a running task; other `register_plan` calls and `stop_task`
-  are answered `409 PLAN_NOT_TAKEN`.
+  An issue of `owner-alone` is done by its owner alone, as both its implementer and its acceptance.
+  The owner of a `default` or `owner-alone` issue can change only the text of its work task:
+  `implementer`, or `default` in a plan moved into Dispatch from an earlier daemon's record.
+  `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch
+  refuses it for the experiment group, the reason is "the recorded plan experiment allows only the
+  default work task's text to change".
   The first step passes over an earlier plan without implementation work. If that would drop
   unmerged work, it keeps the plan instead. In either case the `plan-not-taken` notice explains the choice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,
   whatever the file says later.
   An experiment that names `plan` in one arm names it in every arm and is `unit: issue`, and at
   most one experiment of a project sets it.
-  The loader refuses a `plan` that is neither `owner` nor `default` (`owner-alone`, which this
-  release does not carry out, among them), an arm that names no `plan` beside one that does, an
-  experiment that sets `plan` at `unit: tree`, and a second experiment of one project that sets
-  `plan`; `legion config check` makes each of these refusals.
+  The loader refuses a `plan` that is not one of those three words, an arm that names no `plan`
+  beside one that does, an experiment that sets `plan` at `unit: tree`, and a second experiment of
+  one project that sets `plan`; `legion config check` makes each of these refusals.
 - **`projects.<KEY>.commit_issue_trailer_repos`**, the project's own list, names the repositories
   whose commits carry their issue key
   (`commit_issue_trailer_repos: [acme/widgets]`).

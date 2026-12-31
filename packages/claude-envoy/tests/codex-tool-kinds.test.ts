@@ -2,11 +2,13 @@ import { describe, expect, test } from "bun:test"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
+  AGENT_STREAM_LIMITS,
   type AgentStreamFrame,
   type AgentStreamPart,
   type AgentStreamToolResult,
   agentStreamControlSubject,
   agentStreamFramesSubject,
+  capAgentStreamText,
   UNKNOWN_TRANSCRIPT_SOURCES,
 } from "@legion/contracts"
 import { until } from "@legion/test-fixtures/wait"
@@ -538,5 +540,328 @@ describe("what a Codex session keeps to describe its calls", () => {
       kind: "plan",
       plan: { entries: [{ content: "given", status: "pending" }] },
     })
+  })
+})
+
+const NESTED_CALLS = "work-0.174.0-nested-calls.jsonl"
+const NESTED_OK = "exec-d164d523-4107-45cc-beba-d1b5bc2c6d32"
+const NESTED_ADD = "exec-14c5d2b7-d7d4-4c1a-be62-d3c354259ea3"
+const NESTED_UPDATE = "exec-a4433521-9b2b-4610-9f8d-395d4a4f42df"
+const NESTED_FAIL = "exec-1f27db29-ddfa-405a-a0c5-d425c9d29c96"
+const NESTED_LATE = "exec-6d30d14d-546e-4ef9-81e6-d65bbf09caa8"
+
+function order(frames: readonly AgentStreamFrame[]): string[] {
+  const seen = new Set<string>()
+  for (const frame of frames) {
+    if (frame.kind === "tool-result") seen.add(`result ${frame.result.toolCallId}`)
+    if (frame.kind !== "message") continue
+    for (const part of frame.message.parts) {
+      if (part.type === "tool-call") seen.add(`call ${part.toolCallId}`)
+    }
+  }
+  return [...seen]
+}
+
+function rowsOfCalls(frames: readonly AgentStreamFrame[]): Map<string, Set<string>> {
+  const rows = new Map<string, Set<string>>()
+  for (const frame of frames) {
+    if (frame.kind !== "message") continue
+    for (const part of frame.message.parts) {
+      if (part.type !== "tool-call") continue
+      rows.set(part.toolCallId, (rows.get(part.toolCallId) ?? new Set()).add(frame.message.id))
+    }
+  }
+  return rows
+}
+
+function directCallIds(rollout: readonly string[]): string[] {
+  return rollout.flatMap((line) => {
+    const { payload } = JSON.parse(line)
+    return payload?.type === "function_call" || payload?.type === "custom_tool_call"
+      ? [payload.call_id]
+      : []
+  })
+}
+
+function scriptLines(items: readonly object[]): string[] {
+  return [
+    callLine({
+      call_id: "script_1",
+      id: "ctc_script_1",
+      input: "text(await tools.example({}));",
+      name: "exec",
+      type: "custom_tool_call",
+    }),
+    ...items.map((item) => itemLine(item, { completed_at_ms: 1_798_496_600_020 })),
+    JSON.stringify({
+      payload: { call_id: "script_1", output: "Script completed", type: "custom_tool_call_output" },
+      timestamp: "2026-12-28T22:23:02.300Z",
+      type: "response_item",
+    }),
+  ]
+}
+
+describe("a call that Codex runs inside a code-mode script", () => {
+  test("draws one call row and one result row per command and patch the script ran, where Codex recorded each, between the script's call and its result", async () => {
+    const { live, replay } = await shown(lines(NESTED_CALLS))
+    const expected = [
+      "call exec_1",
+      `call ${NESTED_OK}`,
+      `result ${NESTED_OK}`,
+      `call ${NESTED_ADD}`,
+      `result ${NESTED_ADD}`,
+      `call ${NESTED_UPDATE}`,
+      `result ${NESTED_UPDATE}`,
+      `call ${NESTED_FAIL}`,
+      `result ${NESTED_FAIL}`,
+      "result exec_1",
+      "call exec_2",
+      "result exec_2",
+      "call wait_1",
+      `call ${NESTED_LATE}`,
+      `result ${NESTED_LATE}`,
+      "result wait_1",
+    ]
+    expect(order(live)).toEqual(expected)
+    expect(order(replay)).toEqual(expected)
+  })
+
+  test("a command is exec_command with its command and directory, and its kind, times and exit code come from its record", async () => {
+    const { live, replay } = await shown(lines(NESTED_CALLS))
+    const call = calls(replay).get(NESTED_OK)
+    expect(call).toMatchObject({
+      kind: "execute",
+      startedAt: 1_798_586_932_605,
+      toolName: "exec_command",
+      view: { command: "printf nested-ok", cwd: "/workspace", kind: "execute" },
+    })
+    expect(JSON.parse(call?.argsText ?? "")).toEqual({
+      cmd: "printf nested-ok",
+      workdir: "/workspace",
+    })
+    expect(calls(live).get(NESTED_OK)?.startedAt).toBe(1_798_586_932_605)
+    expect(results(live).get(NESTED_OK)).toMatchObject({
+      endedAt: 1_798_586_932_613,
+      isError: false,
+      output: "nested-ok",
+      status: "completed",
+      toolName: "exec_command",
+      view: { exitCode: 0, kind: "execute" },
+    })
+  })
+
+  test("a patch is apply_patch, an edit of the file it names, and its result holds the hunks Codex applied", async () => {
+    const { live } = await shown(lines(NESTED_CALLS))
+    const added = calls(live).get(NESTED_ADD)
+    expect(added).toMatchObject({
+      kind: "edit",
+      toolName: "apply_patch",
+      view: { kind: "edit", path: "/workspace/notes.txt" },
+    })
+    expect(JSON.parse(added?.argsText ?? "")).toBe(
+      "*** Begin Patch\n*** Add File: /workspace/notes.txt\n+first line\n*** End Patch\n",
+    )
+    expect(results(live).get(NESTED_ADD)).toMatchObject({
+      isError: false,
+      output: "Success. Updated the following files:\nA notes.txt\n",
+      view: {
+        diff: {
+          files: [
+            {
+              hunks: [{ lines: [{ kind: "added", text: "first line" }], newStart: 1, oldStart: 0 }],
+              path: "/workspace/notes.txt",
+            },
+          ],
+        },
+        kind: "edit",
+      },
+    })
+    expect(JSON.parse(calls(live).get(NESTED_UPDATE)?.argsText ?? "")).toBe(
+      "*** Begin Patch\n*** Update File: /workspace/notes.txt\n@@ -1 +1 @@\n-first line\n+second line\n*** End Patch\n",
+    )
+    expect(results(live).get(NESTED_UPDATE)?.view).toEqual({
+      diff: {
+        files: [
+          {
+            hunks: [
+              {
+                lines: [
+                  { kind: "removed", text: "first line" },
+                  { kind: "added", text: "second line" },
+                ],
+                newStart: 1,
+                oldStart: 1,
+              },
+            ],
+            path: "/workspace/notes.txt",
+          },
+        ],
+      },
+      kind: "edit",
+    })
+  })
+
+  test("a command that failed says failed, with the code it left with", async () => {
+    const { live } = await shown(lines(NESTED_CALLS))
+    expect(results(live).get(NESTED_FAIL)).toMatchObject({
+      endedAt: 1_798_586_932_758,
+      isError: true,
+      output: "nested-fail\n",
+      status: "failed",
+      view: { exitCode: 3, kind: "execute" },
+    })
+  })
+
+  test("a record that comes after the script's result draws where it stands", async () => {
+    const { live } = await shown(lines(NESTED_CALLS))
+    const seen = order(live)
+    expect(seen.indexOf(`call ${NESTED_LATE}`)).toBeGreaterThan(seen.indexOf("result exec_2"))
+    expect(results(live).get(NESTED_LATE)).toMatchObject({
+      endedAt: 1_798_586_934_940,
+      output: "late-ok",
+      status: "completed",
+    })
+  })
+
+  test("a tool of an MCP server or of the host is other under the tool's own name, failed when its record says so, and a declined patch reads failed", async () => {
+    const { live } = await shown(
+      scriptLines([
+        {
+          arguments: { query: "find it" },
+          id: "nested_mcp",
+          result: { content: [{ text: "the lookup failed", type: "text" }], isError: true },
+          server: "fx",
+          status: "completed",
+          tool: "exec_command",
+          type: "McpToolCall",
+        },
+        {
+          arguments: { topic: "notes" },
+          content_items: [{ text: "reported", type: "inputText" }],
+          id: "nested_dynamic",
+          namespace: "host",
+          status: "completed",
+          success: true,
+          tool: "report",
+          type: "DynamicToolCall",
+        },
+        {
+          changes: { "notes.txt": { content: "kept\n", type: "add" } },
+          id: "nested_declined",
+          status: "declined",
+          stderr: "patch rejected",
+          stdout: "",
+          type: "FileChange",
+        },
+      ]),
+    )
+    expect(calls(live).get("nested_mcp")).toMatchObject({ kind: "other", toolName: "exec_command" })
+    expect(calls(live).get("nested_mcp")?.view).toBeUndefined()
+    expect(JSON.parse(calls(live).get("nested_mcp")?.argsText ?? "")).toEqual({ query: "find it" })
+    expect(results(live).get("nested_mcp")).toMatchObject({
+      isError: true,
+      output: "the lookup failed",
+      status: "failed",
+    })
+    expect(calls(live).get("nested_dynamic")).toMatchObject({ kind: "other", toolName: "report" })
+    expect(results(live).get("nested_dynamic")).toMatchObject({
+      isError: false,
+      output: "reported",
+      status: "completed",
+    })
+    expect(results(live).get("nested_declined")).toMatchObject({
+      isError: true,
+      output: "patch rejected",
+      status: "failed",
+    })
+    expect(results(live).get("nested_declined")?.view).toBeUndefined()
+  })
+
+  test("a command's output is cut as every tool output is", async () => {
+    const long = "x".repeat(AGENT_STREAM_LIMITS.toolChars + 50)
+    const { live } = await shown(
+      scriptLines([
+        {
+          aggregated_output: long,
+          command: ["/bin/bash", "-lc", "yes x"],
+          exit_code: 0,
+          id: "nested_long",
+          status: "completed",
+          type: "CommandExecution",
+        },
+      ]),
+    )
+    expect(results(live).get("nested_long")?.output).toBe(
+      capAgentStreamText(long, AGENT_STREAM_LIMITS.toolChars),
+    )
+  })
+
+  test("a record of a call that has its own row draws no second row", async () => {
+    for (const name of [
+      "dynamic-script-text-0.174.0.jsonl",
+      "failed-calls-0.174.0.jsonl",
+      "late-failures-0.174.0.jsonl",
+    ]) {
+      const rollout = lines(name)
+      const { live, replay } = await shown(rollout)
+      const direct = new Set(directCallIds(rollout))
+      expect(new Set(calls(live).keys())).toEqual(direct)
+      expect(new Set(results(live).keys())).toEqual(direct)
+      expect([...calls(replay).keys()].filter((id) => !direct.has(id))).toEqual([])
+      for (const frames of [live, replay]) {
+        const drawn = [...rowsOfCalls(frames).values()]
+        expect(drawn.filter((messages) => messages.size !== 1)).toEqual([])
+      }
+    }
+  })
+
+  test("a subagent that the script started draws a spawn_agent call named by its task, and its result, where Codex recorded the start", async () => {
+    const started = "exec-25f44c0e-9c64-4a36-8943-e4cd02c99e3a"
+    const { live, replay } = await shown(lines("work-0.174.0-code-mode.jsonl"))
+    for (const frames of [live, replay]) {
+      expect(order(frames).filter((row) => row.endsWith(started))).toEqual([
+        `call ${started}`,
+        `result ${started}`,
+      ])
+      const call = calls(frames).get(started)
+      expect(call).toMatchObject({
+        kind: "subagent",
+        startedAt: 1_798_493_361_435,
+        toolName: "spawn_agent",
+        view: { kind: "subagent", tasks: [{ title: "code_child" }] },
+      })
+      expect(JSON.parse(call?.argsText ?? "")).toEqual({ task_name: "code_child" })
+      expect(results(frames).get(started)).toMatchObject({
+        endedAt: 1_798_493_361_436,
+        isError: false,
+        output: "",
+        status: "completed",
+        toolName: "spawn_agent",
+      })
+    }
+  })
+
+  test("a message to a subagent inside a script, and a command the person ran in Codex's own shell, draw no row", async () => {
+    const rollout = [
+      ...lines("work-0.174.0-followup-code-mode.jsonl"),
+      itemLine({
+        aggregated_output: "listed\n",
+        command: ["/bin/bash", "-lc", "ls"],
+        exit_code: 0,
+        id: "person_shell",
+        source: "user_shell",
+        status: "completed",
+        type: "CommandExecution",
+      }),
+    ]
+    const { live } = await shown(rollout)
+    const started = rollout.flatMap((line) => {
+      const item = JSON.parse(line).payload?.item
+      return item?.type === "SubAgentActivity" && item.kind === "started" ? [item.id] : []
+    })
+    expect(started).not.toEqual([])
+    const drawn = new Set([...directCallIds(rollout), ...started])
+    expect(new Set(calls(live).keys())).toEqual(drawn)
+    expect(new Set(results(live).keys())).toEqual(drawn)
   })
 })

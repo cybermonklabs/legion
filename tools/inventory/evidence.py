@@ -39,7 +39,7 @@ LEAVES_TESTS_ALONE = re.compile(
     r"config|enable_platform_specific_config|color|experimental_ui_max_stdouterr_bytes|"
     r"test_output|zip_undeclared_test_outputs|verbose_failures|build_metadata|build_event_\w+|"
     r"execution_log_compact_file|symlink_prefix|downloader_config|lockfile_mode|disk_cache|"
-    r"repository_cache|repo_contents_cache|remote_\w+|experimental_remote_\w+|"
+    r"build_runfile_links|repository_cache|repo_contents_cache|remote_\w+|experimental_remote_\w+|"
     r"experimental_circuit_breaker_strategy|incompatible_remote_local_fallback_for_remote_cache|"
     # How it runs its actions.
     r"keep_going|jobs|local_resources|rewind_lost_inputs|sandbox_\w+|spawn_strategy|"

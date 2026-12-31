@@ -3,6 +3,7 @@ import { existsSync } from "node:fs"
 import * as fs from "node:fs/promises"
 import { mkdir, readFile, rename, rm, stat, utimes, writeFile } from "node:fs/promises"
 import { dirname, join, resolve } from "node:path"
+import { setImmediate as nextTurn } from "node:timers/promises"
 import { type TranscriptSources, UNKNOWN_TRANSCRIPT_SOURCES } from "@legion/contracts"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled } from "@legion/test-fixtures/wait"
@@ -688,8 +689,10 @@ test("the server searches for a list until the transcript stands beside it, and 
   expect(server(NEW, NEW)).toEqual(NONE)
 
   await keep(two, false, [OTHER])
+  await nextTurn()
   expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
   await writeRows(two, [OWN_ROW])
+  await nextTurn()
   expect(server(NEW, NEW)).toEqual(NAMED_AT_LEAST)
   await writeRows(three, [OWN_ROW])
   expect(server(NEW, NEW)).toEqual(NAMED_AT_LEAST)
@@ -708,6 +711,7 @@ test("a row of a cloud session counts in a file that took the transcript's place
   await rename(`${transcript}.new`, transcript)
   expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
   await rm(transcript)
+  await nextTurn()
   expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
   await writeRows(transcript, [OWN_ROW])
   expect(server(NEW, NEW)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
@@ -786,6 +790,7 @@ test("a transcript that moved to another folder is read beside its new place, an
 
   await mkdir(dirname(moved), { recursive: true })
   await rename(there, moved)
+  await nextTurn()
   expect(served(first.session_id, first.session_id)).toEqual(UNKNOWN_TRANSCRIPT_SOURCES)
   await writeFile(there, await readFile(moved, "utf8"))
   expect(claudeTranscriptSources(config)(first.session_id, first.session_id)).toEqual(

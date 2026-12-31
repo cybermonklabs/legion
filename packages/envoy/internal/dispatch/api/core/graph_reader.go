@@ -49,7 +49,9 @@ func (s *Server) ReadsProjectOf(w http.ResponseWriter, r *http.Request, resolve 
 	if !ok {
 		return false
 	}
+	stop := AuthTimeOf(r.Context()).Span()
 	project, _, err := resolve(r.Context(), s.Deps.Store.Pool, r)
+	stop()
 	if err != nil {
 		s.WriteHandlerError(w, r, fmt.Errorf("read the project of %s: %w", r.URL.Path, err))
 		return false
@@ -78,7 +80,7 @@ func (s *Server) RequestCredentialArgument(r *http.Request) ([]byte, error) {
 }
 
 func (s *Server) ViewerOf(ctx context.Context, caller model.Actor) (model.Viewer, error) {
-	return access.Resolve(asof.WithoutCut(ctx), s.Deps.Store.Pool, caller)
+	return access.Resolve(asof.WithoutCut(ctx), s.Database(), caller)
 }
 
 func (s *Server) ViewerAt(ctx context.Context, caller model.Actor) (model.Viewer, error) {
@@ -180,6 +182,12 @@ func (s *Server) RequestViewer(ctx context.Context) (model.Viewer, error) {
 		lazy.Read.Store(true)
 	})
 	return lazy.Viewer, lazy.Err
+}
+
+// ViewerHidingRows is the caller's own view, and whether any row is hidden from it.
+func (s *Server) ViewerHidingRows(r *http.Request, caller model.Actor) (viewer model.Viewer, hides bool, err error) {
+	viewer, err = s.RequestViewer(RequestWithViewer(r, caller).Context())
+	return viewer, err == nil && !access.SeesEveryRow(viewer), err
 }
 
 func (s *Server) RequestReader(r *http.Request) model.Actor {

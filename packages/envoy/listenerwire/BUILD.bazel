@@ -3,15 +3,20 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 go_library(
     name = "listenerwire",
     srcs = [
+        "delegation_only_token_generated.go",
         "delivery_ready_generated.go",
+        "dispatch_endpoints.go",
+        "dispatch_endpoints_generated.go",
         "envelope_generated.go",
         "expects_reply.go",
         "github_repository_cache.go",
         "legion_project_token_generated.go",
+        "legion_wake.go",
         "listenerwire.go",
         "moveback_sender.go",
         "role_lane_exception.go",
         "session_access.go",
+        "sessions_query.go",
         "stored_header_block.go",
     ],
     importpath = "github.com/sjawhar/envoy/listenerwire",
@@ -27,6 +32,7 @@ go_test(
     size = "small",
     srcs = [
         "delivery_ready_test.go",
+        "dispatch_endpoints_vectors_test.go",
         "envelope_blank_fields_test.go",
         "envelope_send_test.go",
         "envelope_sources_test.go",
@@ -37,22 +43,29 @@ go_test(
         "moveback_sender_test.go",
         "moveback_sender_vectors_test.go",
         "outage_test.go",
+        "sessions_query_test.go",
         "stored_header_block_test.go",
     ],
     data = glob(["testdata/headerblocks/*.json"]) + [
         "//packages/contracts:fixtures/envelope-blank-fields.json",
+        "//packages/contracts:fixtures/envoy-native/dispatch-endpoints.json",
         "//packages/contracts:fixtures/legion-wake-report/delivery-ready.json",
         "//packages/envoy/internal/dispatch/envoy:reads_listenerwire",
     ],  # keep
     embed = [":listenerwire"],
-    deps = ["@com_github_nats_io_nats_go//:nats_go"],
+    deps = [
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
 )
 
 # keep
 filegroup(
     name = "reads_contracts",
     srcs = [
+        "delegation_only_token_generated.go",
         "delivery_ready_generated.go",
+        "dispatch_endpoints_generated.go",
         "envelope_generated.go",
         "legion_project_token_generated.go",
     ],

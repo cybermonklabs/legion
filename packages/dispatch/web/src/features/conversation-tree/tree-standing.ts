@@ -26,7 +26,7 @@ export function keepStanding(
         break;
       }
     }
-    kept.splice(after + 1, 0, isRemoved(node.state) ? node : { ...node, state: "gone" });
+    kept.splice(after + 1, 0, isRemoved(node.state) ? node : { ...node, state: "withdrawn" });
   }
   return kept;
 }

@@ -94,7 +94,7 @@ if [ -z "$broker_bin" ]; then
   broker_bin=$work/bin/broker
   go -C "$root/packages/envoy" build -buildvcs=false -o "$broker_bin" ./cmd/cipherd
 else broker_bin=$(absolute_binary "$broker_bin"); fi
-go -C "$root/packages/envoy" test -c -tags e2e,testhooks -o "$work/bin/receiver.test" ./cmd/dispatch
+go -C "$root/packages/envoy" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -tags e2e,testhooks -o "$work/bin/receiver.test" ./cmd/dispatch
 
 run_case() {
   local label=$1 binary=$2 broker=${3:-$broker_bin}

@@ -367,11 +367,11 @@ func TestAListenerDecidesTheDeletesItsCallsFinishFromItsConsumerNamingsStart(t *
 	lines.RequireSessionEnds(t, lapsing, "once the info read finished the delete", lapsedOnce)
 }
 
-// A read of a session consumer's floor on the listener's own client (bus.Client.SessionReadFloor,
-// as a held copy's decision, a takeover's start and an agent message with no record make it) whose
-// selection step finishes the delete a lapsed session's sweep left open writes the session's one
-// lapsed line: the start of the consumer naming hooks that client as well as the session
-// consumers' (startConsumerNaming). The same read again writes none, and neither does the retry by
+// A read of a session consumer's floor (bus.Client.SessionReadFloor, as a held copy's decision, a
+// takeover's start and an agent message with no record make it) whose selection step finishes the
+// delete a lapsed session's sweep left open writes the session's one lapsed line: it asks for the
+// consumer over the session consumers' client, which the start of the consumer naming hooks
+// (startConsumerNaming). The same read again writes none, and neither does the retry by
 // name of the failed delete, which finds the consumer gone.
 //
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.

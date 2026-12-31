@@ -33,7 +33,8 @@ var (
 
 var (
 	// OpenedHitNotAtItsRank is an opened hit whose search's record holds no result of the hit's
-	// kind and id at the hit's rank, its place in the answer's results plus the answer's offset.
+	// kind and id that the caller may see now at the hit's rank, its place in the answer's results
+	// plus the answer's offset.
 	OpenedHitNotAtItsRank = Condition{"opened hit not at its rank"}
 	// SearchRecordsWindowOverADay is a read of the search records (GET /api/v2/search-records)
 	// whose window is no window of at most 24 hours: from or to left out, or to more than 24 hours

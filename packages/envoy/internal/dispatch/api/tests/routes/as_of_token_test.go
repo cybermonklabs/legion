@@ -17,11 +17,14 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // cutTokenRoutes are one route of each API version. What a cut token's as_of does is decided once,
@@ -37,7 +40,7 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 	rig.Settle(t)
 	cut := rig.Cut(t)
 	apitest.AwaitDatabasePast(t, rig.Database, cut.Time())
-	world.WriteAfterTheCut(t, rig.Handler)
+	world.WriteAfterTheCut(t, rig.Database, rig.Handler)
 	rig.Settle(t)
 	apitest.FillTextVersionsPast(t, rig.Database, cut)
 	later := rig.Cut(t)
@@ -82,6 +85,9 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 					{"an as_of before the cut", testserver.WithAsOf(t, read.Target, earlier)},
 					{"an as_of after the cut", testserver.WithAsOf(t, read.Target, later)},
 					{"an as_of that is no time", testserver.WithAsOfValue(t, read.Target, apitest.MalformedAsOf)},
+					{"an as_of sent twice", withRawPair(read.Target, "as_of=now&as%5Fof=then")},
+					{"an as_of that does not decode", withRawPair(read.Target, "as_of=%zz")},
+					{"an as_of that holds a semicolon", withRawPair(read.Target, "as_of="+later.String()+";x")},
 				} {
 					got := rig.Read(t, token, form.target, false)
 					if difference := cutTokenAnswerDifference(want, got); difference != "" {
@@ -94,6 +100,13 @@ func aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends(t *testing.T, routes []cor
 	if sent != len(cutTokenRoutes) {
 		t.Fatalf("the token was sent to %d routes of kind asOfAnswers, want each of %v", sent, cutTokenRoutes)
 	}
+}
+
+func withRawPair(target, pair string) string {
+	if strings.Contains(target, "?") {
+		return target + "&" + pair
+	}
+	return target + "?" + pair
 }
 
 func answeredAsOfTheCut(read apitest.AsOfRead, want apitest.AsOfAnswer, cut asof.Cut) string {
@@ -157,7 +170,7 @@ func cutClassOf(credential *model.Credential, route core.ApiRouteForTest) string
 		return cutReadsOfAMember
 	case route.CallerIntrospection:
 		return cutAnswersThePresent
-	case name == api.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest:
+	case name == access.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest:
 		return cutNamesTheCaller
 	default:
 		return cutHoldsNoPast
@@ -175,13 +188,13 @@ func missingCallerScope(credential *model.Credential, route core.ApiRouteForTest
 
 func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	caller := testserver.NewBrokerCaller(t)
 	clock := apitest.DatabaseClock(t, rig.Database)
 	cut := asof.CutAt(clock.Add(-time.Hour))
 	const token = "a-cut-token-walking-the-table"
 	credential := testserver.SayCutToken(t, rig, caller, token, cut)
-	table := testserver.ReadOnlyTable()
+	table := apptest.ReadOnlyTable()
 	mounted := len(api.ServerRouteIndexForTest(rig.Served)) + len(api.ServerRouteIndexV2ForTest(rig.Served))
 	// The chain that every row shares answers a cut token, so one row of each class and API version
 	// stands for its class under each as_of that the token may send.
@@ -210,7 +223,7 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				name := route.Method + " " + route.Pattern
 				recorder := &apitest.CutRecorder{}
 				route.Handler = recorder.Handler
-				if name == api.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest {
+				if name == access.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest {
 					own := api.ServerWhoamiFuncForTest(rig.Served)
 					if name == api.AsOfCallerV2RowForTest {
 						own = api.ServerGetMeV2FuncForTest(rig.Served)

@@ -11,7 +11,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/search"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -50,7 +51,7 @@ func requireBM25ReadRejectsPrivate(t *testing.T, f testserver.ProjectAccessFixtu
 ) {
 	t.Helper()
 	ctx := context.Background()
-	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: text, Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer})
+	parameters := authorOnItsPath(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: text, Limit: core.SearchDefaultLimitForTest, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}), path, "alice")
 	statement := core.SearchStatementsBm25ReadForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))[path]
 	if rankedTitle {
 		statement = rankedTitleScansAlone(t, statement, parameters)
@@ -106,11 +107,11 @@ func TestBM25PrivateCrowdTakesNoCandidatePlace(t *testing.T) {
 	if err != nil {
 		t.Fatalf("resolve bob: %v", err)
 	}
-	kinds, _ := api.ParseSearchKindsForTest([]string{"comment"})
+	kinds, _ := search.ParseSearchKindsForTest([]string{"comment"})
 	for _, query := range []string{apitest.ProjectAccessWord, "the -ferryboat"} {
 		for path := range core.SearchBM25PathsForTest {
 			t.Run(fmt.Sprintf("%s on path %d", query, path), func(t *testing.T) {
-				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: query, Kinds: kinds, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer})
+				parameters := authorOnItsPath(*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: query, Kinds: kinds, Who: model.Actor{Kind: "user", ID: "bob"}, Viewer: viewer}), path, "alice")
 				statement := core.SearchStatementsBm25ReadForTest(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))[path]
 				requirePublicCommentKept(t, ctx, f, statement, path, parameters, publicComment)
 			})

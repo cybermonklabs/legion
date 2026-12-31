@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
 	"os"
 	"slices"
 	"strings"
@@ -20,19 +19,13 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
-	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/push/pushstore"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush"
 	"github.com/sjawhar/envoy/internal/dispatch/push/webpush/webpushtest"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
-	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -86,7 +79,7 @@ func (f *senderTest) config() Config {
 	return Config{
 		DB: f.db, Leases: f.db, Clock: f.clock,
 		WaitingPairs: func(ctx context.Context, q store.Queryer, logins []string, now time.Time) ([]WaitingPair, error) {
-			rows, err := api.WaitingPairs(ctx, q, logins, now)
+			rows, err := platform.WaitingPairs(ctx, q, logins, now)
 			out := make([]WaitingPair, len(rows))
 			for i, pair := range rows {
 				out[i] = WaitingPair{AskID: pair.AskID, Login: pair.Login, ProjectKey: pair.ProjectKey,
@@ -95,7 +88,7 @@ func (f *senderTest) config() Config {
 			}
 			return out, err
 		},
-		AskWaitsOn: api.AskWaitsOn, Key: f.key, Client: f.service.Client(),
+		AskWaitsOn: platform.AskWaitsOn, Key: f.key, Client: f.service.Client(),
 		CanonicalOrigin: canonical, ServedOrigins: []string{served}, FormerOrigins: []string{former}, EndpointOrigins: []string{f.service.URL()},
 	}
 }
@@ -155,7 +148,7 @@ func (f *senderTest) put(s pushstore.Subscription) {
 func (f *senderTest) storeDevice(ctx context.Context, s pushstore.Subscription) error {
 	return pushstore.Put(ctx, f.db, s, canonical, []string{former},
 		func(ctx context.Context, q store.Queryer, login string, now time.Time) ([]string, error) {
-			pairs, err := api.WaitingPairs(ctx, q, []string{login}, now)
+			pairs, err := platform.WaitingPairs(ctx, q, []string{login}, now)
 			if err != nil {
 				return nil, err
 			}
@@ -487,6 +480,7 @@ func TestARepeatedPushKeepsItsTagAndTopic(t *testing.T) {
 	if n := f.number(`select count(*) from push_deliveries where sent_at is null`); n != 1 {
 		t.Fatalf("deliveries still due after cancellation = %d, want 1", n)
 	}
+	f.clock.Advance(claimLapse)
 	f.sender = NewSender(f.config())
 	f.pass()
 	wantTopic := uuid.MustParse(id)
@@ -637,7 +631,7 @@ func TestTwoServersSendOnePush(t *testing.T) {
 		beforeSend <- struct{}{}
 		select {
 		case <-release:
-			return api.AskWaitsOn(ctx, q, askID, login, now)
+			return platform.AskWaitsOn(ctx, q, askID, login, now)
 		case <-ctx.Done():
 			return false, ctx.Err()
 		}
@@ -697,7 +691,8 @@ func TestSenderMeetsItsDelayUnderLoad(t *testing.T) {
 	f.pass()
 	hub, listen := f.hub()
 	cfg := f.config()
-	cfg.Events = hub.Wake(core.EventsChannel)
+	cfg.Events = hub.Wake(events.EventsChannel)
+	cfg.Clock = clocktest.TimeoutsAtGiveUp(t, f.clock)
 	type receipt struct {
 		ask string
 		at  time.Time
@@ -909,32 +904,7 @@ func TestSignOutStopsPushes(t *testing.T) {
 
 func (f *senderTest) logout(sessions *peoplestore.PgSessionStore, generation int64) {
 	f.t.Helper()
-	signing := auth.SingleSigningKey("push-test-signing-key")
-	people := peoplestore.NewPgPeopleStore(f.db, signing, nil)
-	browser := identity.CookieIdentity{SigningKey: signing, Sessions: sessions, RecordRequest: people.RecordRequest}
-	database, broker := &store.Store{Pool: f.db}, events.NewBroker()
-	documents := docs.New(docs.Deps{Store: database, Events: broker, Identity: browser})
-	f.t.Cleanup(func() { checkTest(f.t, docstest.Shutdown(f.t, context.WithoutCancel(f.ctx), documents)) })
-	ctx, cancel := context.WithCancel(f.ctx)
-	app, err := routes.BuildAppContext(routes.AppContextOptions{
-		SigningKey: signing, People: people, Sessions: sessions, Identity: browser, Store: database,
-		Events: broker, Docs: documents, Lifetime: ctx, ServerURL: canonical,
-	})
-	if err != nil {
-		cancel()
-		f.t.Fatal(err)
-	}
-	handler, background := routes.New(app, api.Register, roles.All)
-	f.t.Cleanup(func() { cancel(); testwait.Returns(f.t, "router background stopped", background.Wait) })
-	cookie, err := http.ParseSetCookie(auth.IssueSessionCookie(subscriberLogin, generation, signing, true))
-	checkTest(f.t, err)
-	req := httptest.NewRequest(http.MethodPost, canonical+"/auth/logout", nil)
-	req.Header.Set("Origin", canonical)
-	req.Header.Set("Sec-Fetch-Site", "same-origin")
-	req.AddCookie(cookie)
-	response := httptest.NewRecorder()
-	handler.ServeHTTP(response, req)
-	if response.Code != http.StatusOK {
+	if response := f.signOut(sessions, generation)(); response.Code != http.StatusOK {
 		f.t.Fatalf("POST /auth/logout = %d: %s", response.Code, response.Body.String())
 	}
 }
@@ -1050,6 +1020,46 @@ func TestALateResultOfAPushLeavesTheNextWaitsDelivery(t *testing.T) {
 			f.service.SetStatus(http.StatusCreated)
 			f.send()
 			f.requests(2)
+		})
+	}
+}
+
+func TestAGoneResponseKeepsAFreshDeviceThatAcceptedALaterPush(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusNotFound, http.StatusGone} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			t.Parallel()
+			f := newSenderTest(t)
+			device := f.device(canonical, 0)
+			f.pass()
+			first := f.ask("Is the first push answered last?")
+			f.reconcile()
+			waiting := f.waiting
+			var second string
+			cfg := f.config()
+			client := *cfg.Client
+			client.Transport = duringSend{client.Transport, sync.OnceFunc(func() {
+				second = f.ask("Is a later push accepted first?")
+				f.pass()
+				f.service.SetStatus(status)
+			})}
+			cfg.Client = &client
+			_, err := NewSender(cfg).sendDue(f.ctx, waiting)
+			checkTest(t, err)
+			f.requests(2)
+			if n := f.number(`select count(*) from push_subscriptions where endpoint = $1`, device.Endpoint); n != 1 {
+				t.Fatalf("a late HTTP %d of the first push deleted a device that has accepted a later one", status)
+			}
+			if n := f.number(`select count(*) from push_deliveries where ask_id = $1 and sent_at is not null`, second); n != 1 {
+				t.Fatalf("accepted deliveries of the later push = %d, want 1", n)
+			}
+			f.service.SetStatus(http.StatusCreated)
+			f.clock.Advance(time.Second)
+			f.send()
+			f.requests(3)
+			if n := f.number(`select count(*) from push_deliveries where ask_id = $1 and sent_at is not null`, first); n != 1 {
+				t.Fatalf("accepted deliveries of the first push = %d, want 1", n)
+			}
 		})
 	}
 }

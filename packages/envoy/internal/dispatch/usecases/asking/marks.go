@@ -66,10 +66,9 @@ func (a *Asks) SnoozeIn(ctx context.Context, tx store.Tx, askID string, until *t
 	if err != nil || !changed {
 		return stored, nil, err
 	}
-	return stored, &model.Event{
-		ProjectKey: &project, Type: "user_state.updated", Actor: who,
-		Payload: map[string]any{"login": login, "changed": []string{"snoozed"}},
-	}, nil
+	event := model.UserStateUpdated.New(model.Event{ProjectKey: &project}, who,
+		model.UserStateEventPayload{Login: login, Changed: []string{"snoozed"}})
+	return stored, &event, nil
 }
 
 // Agreement is what a person's mark on an answer came to.
@@ -82,21 +81,23 @@ type Agreement struct {
 // Agree puts a person's mark on the answer that an ask holds, or takes it off. answerEvent is the
 // event that recorded the answer.
 func (a *Asks) Agree(ctx context.Context, askID string, answerEvent int64, agreed bool, who model.Actor) (Agreement, error) {
-	tx, err := a.Server.Begin(ctx)
+	var marked asks.Marked
+	tx, err := a.Server.BeginInTurn(ctx, func(ctx context.Context, tx store.Tx) error {
+		facts, err := asks.FactsUnchecked(ctx, tx, askID)
+		if err != nil {
+			return err
+		}
+		marked, err = asks.HoldMarked(ctx, tx, facts.Owner(), askID, answerEvent)
+		return err
+	})
+	if errors.Is(err, asks.ErrNone) {
+		return Agreement{}, apicode.Refuse(apicode.NotFound, "no ask %s", askID)
+	}
 	if err != nil {
 		return Agreement{}, err
 	}
 	defer tx.Rollback(ctx)
-	facts, err := asks.FactsUnchecked(ctx, tx, askID)
-	var marked asks.Marked
-	if err == nil {
-		marked, err = asks.HoldMarked(ctx, tx, facts.Owner(), askID, answerEvent)
-	}
 	switch {
-	case errors.Is(err, asks.ErrNone):
-		return Agreement{}, apicode.Refuse(apicode.NotFound, "no ask %s", askID)
-	case err != nil:
-		return Agreement{}, err
 	case marked.Answer == nil:
 		return Agreement{}, apicode.Refuse(apicode.AnswerNotFound,
 			"event %d records no answer of ask %s: name the event_id GET /api/v1/me/answers carries on the answer's row", answerEvent, askID)

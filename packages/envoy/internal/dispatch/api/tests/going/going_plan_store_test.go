@@ -19,9 +19,11 @@ import (
 
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -38,8 +40,8 @@ const (
 
 func e4StartRun(t *testing.T, mux http.Handler, db *store.Store, login string) string {
 	t.Helper()
-	res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{
-		Words: e4PlanWords, Context: &api.GoingContextInputForTest{Path: e4PlanPath, Block: e4PlanBlock},
+	res := apitest.DispatchRequest(t, mux, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{
+		Words: e4PlanWords, Context: &going.GoingContextInputForTest{Path: e4PlanPath, Block: e4PlanBlock},
 	}, login)
 	if res.Code != http.StatusCreated {
 		t.Fatalf("create run as %s: %d %s", login, res.Code, res.Body)
@@ -125,7 +127,7 @@ func TestE4AgentStoresOrderedPendingPlanAndOwnerReadsIt(t *testing.T) {
 	different := request
 	different.Proposal = &agentwire.PlanProposal{Summary: "A different proposal for the same step", Changes: request.Proposal.Changes}
 	_, err := client.Call(t.Context(), different)
-	apitest.RequireAgentCode(t, err, agentwire.CodeCallRefused)
+	apitest.RequireAgentCode(t, err, apicode.AgentCallRefused.FrameName())
 	var plans, frames int
 	if err := db.Pool.QueryRow(t.Context(), `select
 		(select count(*) from going_plans where run_id = $1),
@@ -204,12 +206,12 @@ func TestE4OwnerReadsRunWithoutPlanOrRawContext(t *testing.T) {
 func TestE4RefusedAgentPlanDoesNotPersistOrWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ name, code string }{
-		{"revoked grant", agentwire.CodeGrantEnded},
-		{"other person's run", agentwire.CodeStaleLease},
-		{"other person's grant", agentwire.CodeGrantEnded},
-		{"forbidden target", agentwire.CodeCallRefused},
-		{"invalid plan route", agentwire.CodeCallRefused},
-		{"unapproved route call", agentwire.CodeWriteNotApproved},
+		{"revoked grant", apicode.AgentGrantEnded.FrameName()},
+		{"other person's run", apicode.AgentStaleLease.FrameName()},
+		{"other person's grant", apicode.AgentGrantEnded.FrameName()},
+		{"forbidden target", apicode.AgentCallRefused.FrameName()},
+		{"invalid plan route", apicode.AgentCallRefused.FrameName()},
+		{"unapproved route call", apicode.AgentWriteNotApproved.FrameName()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			mux, db, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
@@ -507,7 +509,7 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 	fresh := req
 	fresh.Step++
 	freshReply, err := client.Call(ctx, fresh)
-	e4RequirePlanRefusal(t, freshReply, err, agentwire.CodeCallRefused, "")
+	e4RequirePlanRefusal(t, freshReply, err, apicode.AgentCallRefused.FrameName(), "")
 
 	replay, err := client.Call(ctx, req)
 	var answer agentwire.PlanAnswer
@@ -529,7 +531,7 @@ func TestE4PlanAuthorityReplaysSavedClaimOnlyWhileVisible(t *testing.T) {
 	e4RequireProjectAccess(t, served, "bob", "TAKE", false)
 	e4RequireProjectAccess(t, served, "alice", "TAKE", true)
 	replay, err = client.Call(ctx, req)
-	e4RequirePlanRefusal(t, replay, err, agentwire.CodeCallRefused, "")
+	e4RequirePlanRefusal(t, replay, err, apicode.AgentCallRefused.FrameName(), "")
 	e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 1, 1})
 	path := apitest.CommandBarRuns + "/" + id
 	hiddenPlan := apitest.DispatchRequest(t, mux, http.MethodGet, path+"/plan", nil, "bob")
@@ -697,7 +699,7 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 			})
 			first := testserver.CreateTestIssue(t, asAlice, "OPEN", "First public issue")
 			second := testserver.CreateProjectIssue(t, asAlice, "OPEN", "Second public issue", "")
-			created := apitest.DispatchRequest(t, asAlice, http.MethodPost, apitest.CommandBarRuns, api.GoingRunInputForTest{Words: e4PlanWords}, "")
+			created := apitest.DispatchRequest(t, asAlice, http.MethodPost, apitest.CommandBarRuns, going.GoingRunInputForTest{Words: e4PlanWords}, "")
 			if created.Code != http.StatusCreated {
 				t.Fatalf("create run with Alice's sign-in: %d %s", created.Code, created.Body)
 			}
@@ -765,7 +767,7 @@ func TestE4PlanAuthorityRollsBackWhenTheSignInEndsDuringConfirmation(t *testing.
 				e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 2, 1})
 				return
 			}
-			e4RequirePlanRefusal(t, got.answer, got.err, agentwire.CodeGrantEnded, tc.reason)
+			e4RequirePlanRefusal(t, got.answer, got.err, apicode.AgentGrantEnded.FrameName(), tc.reason)
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 		})
 	}
@@ -941,7 +943,7 @@ func TestE4PlanAuthorityRechecksProjectAccessAfterConfirmation(t *testing.T) {
 				t.Fatal("call did not answer after final membership resumed")
 			}
 			if tc.revoke {
-				e4RequirePlanRefusal(t, got.answer, got.err, agentwire.CodeCallRefused, "")
+				e4RequirePlanRefusal(t, got.answer, got.err, apicode.AgentCallRefused.FrameName(), "")
 				if got.err != nil && strings.Contains(got.err.Error(), title) {
 					t.Errorf("the refusal disclosed the private observation: %v", got.err)
 				}
@@ -1069,7 +1071,7 @@ func TestE4PlanAuthorityRollsBackWhenTheLeaseExpiresDuringEventAppend(t *testing
 				e4RequirePlanCounts(t, db, id, e4PlanCounts{1, 2, 1})
 				return
 			}
-			e4RequirePlanRefusal(t, got.answer, got.err, agentwire.CodeStaleLease, "")
+			e4RequirePlanRefusal(t, got.answer, got.err, apicode.AgentStaleLease.FrameName(), "")
 			e4RequirePlanCounts(t, db, id, e4PlanCounts{})
 		})
 	}

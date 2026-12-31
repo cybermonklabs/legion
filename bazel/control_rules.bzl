@@ -188,7 +188,7 @@ def _test_invocation_impl(_target, ctx):
             tags = tags,
         )]
     service_invocation = kind in ("service_test", "service_test_binary")
-    if not service_invocation and kind not in ("go_test", "sh_test"):
+    if not service_invocation and kind not in ("go_test", "go_test_binary", "sh_test"):
         fail("%s: control runner cannot invoke a %s" % (ctx.label, kind))
     args = [
         ctx.expand_location(arg, targets = attr.data).replace("$$", "$")

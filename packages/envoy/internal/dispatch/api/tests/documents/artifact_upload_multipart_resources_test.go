@@ -13,10 +13,11 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 func TestArtifactMultipartEligibilityDoesNotRetainFilePayload(t *testing.T) {
@@ -43,7 +44,7 @@ func TestArtifactMultipartEligibilityDoesNotRetainFilePayload(t *testing.T) {
 		return r, file
 	}
 	warm, _ := request(4096)
-	if _, err := api.RepeatedUploadActorForTest(warm, core.ArtifactUploadMediaTypeForTest(warm)); err != nil {
+	if _, err := documents.RepeatedUploadActorForTest(warm, core.ArtifactUploadMediaTypeForTest(warm)); err != nil {
 		t.Fatalf("warm upload inspection: %v", err)
 	}
 	for _, size := range []int64{256 << 10, 20 << 20} {
@@ -51,7 +52,7 @@ func TestArtifactMultipartEligibilityDoesNotRetainFilePayload(t *testing.T) {
 		media := core.ArtifactUploadMediaTypeForTest(r)
 		var before, after runtime.MemStats
 		runtime.ReadMemStats(&before)
-		actor, err := api.RepeatedUploadActorForTest(r, media)
+		actor, err := documents.RepeatedUploadActorForTest(r, media)
 		runtime.ReadMemStats(&after)
 		if err != nil || actor == nil || actor.Kind != "session" || actor.ID != apitest.AgentSession {
 			t.Fatalf("inspect %d-byte file: actor=%+v err=%v", size, actor, err)
@@ -86,12 +87,12 @@ func TestArtifactMultipartEligibilityStopsAtOrdinaryMetadataBudget(t *testing.T)
 	body := &apitest.CountingBody{Reader: io.MultiReader(readers...)}
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/agents/"+apitest.AgentSession+"/artifacts", body)
 	r.Header.Set("Content-Type", "multipart/form-data; boundary="+boundary)
-	_, err := api.RepeatedUploadActorForTest(r, core.ArtifactUploadMediaTypeForTest(r))
+	_, err := documents.RepeatedUploadActorForTest(r, core.ArtifactUploadMediaTypeForTest(r))
 	var refusal *apicode.Refused
 	if !errors.As(err, &refusal) {
 		t.Fatalf("metadata inspection error=%v, want an ordinary parser refusal", err)
 	}
-	code, status, _ := core.CodePairForTest(core.ApiV1ForTest, refusal.Code)
+	code, status, _ := apirefusal.VersionPair(apirefusal.V1, refusal.Code)
 	if status != http.StatusRequestEntityTooLarge || code != "CAP_EXCEEDED" {
 		t.Errorf("metadata inspection=%d %s, want 413 CAP_EXCEEDED", status, code)
 	}

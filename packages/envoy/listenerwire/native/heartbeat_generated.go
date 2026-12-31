@@ -25,6 +25,18 @@ const HeartbeatAnswerWaitMs = 10000
 // HEARTBEAT_PAUSE_MAX_MS.
 const HeartbeatPauseMaxMs = 30000
 
+// HeartbeatMailRetryMs is the service's wait after unreadable request mail; the valid presence is still stored.
+// Generated from HEARTBEAT_MAIL_RETRY_MS.
+const HeartbeatMailRetryMs = 60000
+
+const (
+	HeartbeatMailStateKnown   = "known"
+	HeartbeatMailStateUnknown = "unknown"
+)
+
+// heartbeatMailStates is every state, in HEARTBEAT_MAIL_STATES's order.
+var heartbeatMailStates = []string{HeartbeatMailStateKnown, HeartbeatMailStateUnknown}
+
 // HeartbeatPresence is what a heartbeat did: the presence stands as it was sent, or the process's
 // presence is ended. Generated from HEARTBEAT_PRESENCES.
 type HeartbeatPresence string

@@ -82,12 +82,10 @@ const secretHeaders: Record<string, true> = {
 // recorded answer whose declared schema holds a minted token and holds this list to those routes.
 const CREDENTIAL_ANSWERS = /^\/api\/v[12]\/me\/agent-tokens$/;
 
-/** The URLs a row records and replays: every `/api/v1`, `/api/github` and `/auth/whoami` request,
- *  the Board's `/api/v2/projects/{key}/issues` and the project's documents,
- *  `/api/v2/projects/{key}/artifacts`. Playwright routes by URL alone, so `recordable` and
- *  `capturable` decide by method within them. */
-export const REPLAYED_ROUTES =
-  /\/(api\/v1\/|api\/v2\/projects\/[^/?]+\/(?:issues|artifacts)(?:\?|$)|api\/github\/|auth\/whoami)/;
+/** The URLs a row records and replays: every `/api/v1`, `/api/v2`, `/api/github` and
+ *  `/auth/whoami` request. Playwright routes by URL alone, so `recordable` and `capturable`
+ *  decide by method within them. */
+export const REPLAYED_ROUTES = /\/(api\/v1\/|api\/v2\/|api\/github\/|auth\/whoami)/;
 
 /** Whether a row records and replays this request: every request to the routes above but a write
  *  under `/api/v2`. */
@@ -119,8 +117,10 @@ function harContent(body: Buffer, mimeType: string) {
  * written. Playwright's own HAR recording filters on the URL alone and writes each request it
  * takes to a raw file before `normalise` reads it.
  */
-export async function captureReads(page: Pick<Page, "route">): Promise<Har> {
-  const har: Har = { log: { entries: [], version: "1.2" } };
+export async function captureReads(
+  page: Pick<Page, "route">,
+  har: Har = { log: { entries: [], version: "1.2" } }
+): Promise<Har> {
   await page.route(REPLAYED_ROUTES, async (route) => {
     const request = route.request();
     if (!capturable(request.method(), request.url())) {
@@ -267,8 +267,14 @@ function refuseACredential(har: Har): void {
   }
 }
 
-export function retargeted(text: string, origin: string): string {
-  return text.replaceAll(recordedOrigin, origin);
+export function retargeted(text: string, origin: string): Har {
+  const har = JSON.parse(text) as Har;
+  for (const { request } of har.log.entries) {
+    if (!request.url.startsWith(recordedOrigin)) continue;
+    const suffix = request.url.slice(recordedOrigin.length);
+    if (suffix === "" || /^[/?#]/.test(suffix)) request.url = `${origin}${suffix}`;
+  }
+  return har;
 }
 
 export const READS_ROUTE = "/api/v1/reference-reads";

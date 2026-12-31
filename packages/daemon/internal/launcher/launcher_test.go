@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"crypto/tls"
 	"errors"
@@ -69,6 +70,7 @@ type rig struct {
 	result   chan error
 	*roleConn
 	stderr *lockedBuffer
+	root   string
 }
 
 type roleConn struct {
@@ -103,7 +105,7 @@ func newSessionRigWith(t *testing.T, cfg Config, ack shimwire.LauncherHelloAck) 
 	t.Helper()
 	token := ownToken("launcher-token")
 	listener := listenForLauncher(t, token)
-	private := shortTempDir(t)
+	private := cmp.Or(cfg.PrivateDir, shortTempDir(t))
 	ctx, cancel := context.WithCancel(context.Background())
 	g := &rig{t: t, listener: listener, private: private, cancel: cancel, result: make(chan error, 1), stderr: &lockedBuffer{}, ack: ack}
 	keepRigLog(t, g.stderr)

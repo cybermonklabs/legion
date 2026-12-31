@@ -13,10 +13,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -65,10 +67,10 @@ func tokensOfEveryRow(t *testing.T, tokens []testserver.ReadOnlyWalkToken) map[s
 // that answer who the caller is.
 func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
+	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	caller := testserver.NewBrokerCaller(t)
 	tokens := readOnlyWalkTokens(t, rig, caller)
-	table := testserver.ReadOnlyTable()
+	table := apptest.ReadOnlyTable()
 	process := documentProcessOf(t, rig.Deps.Docs)
 
 	everyRow := tokensOfEveryRow(t, tokens)
@@ -78,7 +80,7 @@ func TestTheMountedServerAnswersEachReadOnlyTokenByItsClass(t *testing.T) {
 			name := route.Method + " " + route.Pattern
 			want := readOnlyAnswer(route, token)
 			class := fmt.Sprintf("%q by the caller rule %v", want, route.Caller.Kind)
-			namesTheCaller := name == api.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest
+			namesTheCaller := name == access.AsOfCallerRowForTest || name == api.AsOfCallerV2RowForTest
 			if met[class] && !everyRow[token.Name] && !namesTheCaller && name != apitest.IntrospectionDocument {
 				continue
 			}

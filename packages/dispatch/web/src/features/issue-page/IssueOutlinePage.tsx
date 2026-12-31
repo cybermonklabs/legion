@@ -10,8 +10,8 @@ import { NotFoundPage } from "../shell/NotFoundPage";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { IssueContentsPane, PAGE_INSET, useContentsPaneWidth } from "./contents-frame";
 import { useDrawerPage } from "./drawer-page";
-import { presetPath } from "./issue-address";
 import { IssueLoadError } from "./IssueLoadError";
+import { presetPath } from "./issue-address";
 import { useIssuePageDrawn } from "./issue-page-drawn";
 import { FollowingReaderActsProvider } from "./reader-acts";
 import type { SlotProps } from "./slot-props";
@@ -82,7 +82,7 @@ function IssueOutline({ route }: { route: IssueRoute }): ReactNode {
         className={`pt-2 ${PAGE_INSET}`}
         error={issue.error}
         issueKey={route.key}
-        onRetry={() => void issue.refetch()}
+        onRetry={() => issue.refetch()}
         retrying={issue.isFetching}
       />
     );

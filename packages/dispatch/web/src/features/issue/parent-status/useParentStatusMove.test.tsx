@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 import { MemoryRouter, type NavigateFunction, useNavigate } from "react-router-dom";
 
 import { realClock, settle, tick } from "../../../__tests__/fake-clock";
-import { heldNotDisabled, pressHeld } from "../../../__tests__/held-press";
+import { heldNotDisabled, pressHeld, tabComesBackTo } from "../../../__tests__/held-press";
 import { keyedAttempt } from "../../../__tests__/keyed-attempt";
 import { answerRequests } from "../../../__tests__/network";
 import { ApiError } from "../../../api/client";
@@ -492,6 +492,8 @@ test("asking: a choice whose dry run is still out cannot be confirmed yet", asyn
     expect(unlink).toHaveFocus();
     expect(requests(statusChanges)).not.toContain("write of done with unlink_children");
     expect(question()).toBeInTheDocument();
+    expect(await tabComesBackTo(user, unlink)).toBe(false);
+    expect(await tabComesBackTo(user, choice("Move them with it"))).toBe(true);
   } finally {
     surface.unmount();
   }
@@ -521,6 +523,7 @@ test("asking: a choice whose dry run is refused is held and gives that refusal a
     await user.click(unlink);
     expect(unlink).toHaveFocus();
     expect(requests(statusChanges)).not.toContain("write of done with unlink_children");
+    expect(await tabComesBackTo(user, unlink)).toBe(false);
   } finally {
     surface.unmount();
   }
@@ -734,6 +737,8 @@ test("a choice keeps the focus while its move runs and after the move is refused
     }
     await user.keyboard("{Enter}");
     expect(sent()).toBe(1);
+    expect(await tabComesBackTo(user, pressed)).toBe(true);
+    expect(await tabComesBackTo(user, sibling)).toBe(true);
   } finally {
     surface.unmount();
   }

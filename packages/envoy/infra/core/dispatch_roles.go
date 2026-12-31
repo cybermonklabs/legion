@@ -2,7 +2,7 @@ package core
 
 import "slices"
 
-var dispatchRoles = []string{"dispatch_app", "dispatch_row_limited", "dispatch_reader"}
+var dispatchRoles = []string{"dispatch_app", "dispatch_open", "dispatch_row_limited", "dispatch_reader"}
 
 // RefuseDispatchRoleAsLogin refuses a login for Dispatch that has the name of a role its
 // migrations use. That login would own the tables, and Dispatch refuses to run requests as a role
