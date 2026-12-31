@@ -45,6 +45,7 @@ import {
   sessionCostReason,
   sessionWorkReason,
 } from "./read";
+import { readExperimentRecord } from "./record";
 import { hourMs } from "./storage";
 import {
   readStoredSplits,
@@ -273,7 +274,6 @@ const lanesUnready = {
     "the store does not yet show whether its records of asks to people and of lost time are complete, and a missing record would move time from one wait cause to another",
 } as const;
 const laneFed: ReadonlySet<string> = new Set(waitMembers);
-const recordReason = "this server reads no MLflow record of the experiment yet";
 // A label's tie whose session has no published hour in the window: its span, clipped to the tie,
 // meets no hour of the window, or it has no span. Its hours, calls and every figure of its hours
 // are unknown (API design: "A tied session with no publication has null `hours`", and "A tied
@@ -1011,6 +1011,57 @@ function timedSource(observedAt: string | null, publishedAt: string | null, reas
   };
 }
 
+/** The item's own record and its source, as the item sends them. */
+type ItemRecord = {
+  record: NonNullable<ItemFacts["record"]>;
+  source: ItemFacts["sources"]["record"];
+};
+
+/**
+ * The item's own record and its source, from the record of the item's one experiment
+ * (`readExperimentRecord`): one selection keeps one record, so it has one run. The run's reason is
+ * the record's `reason` while the window shows no reading of it; beside readings it is
+ * `readings_unknown`, which says what they may miss, such as a window past the record's last read.
+ * A run kept without a name has a null `run_name`, as one without an ID has a null `run_id`.
+ */
+function itemRecord(
+  record: Experiment["record"],
+  source: Experiment["sources"]["record"]
+): ItemRecord {
+  const [run, ...more] = record.runs;
+  if (run === undefined || more.length > 0)
+    throw new Error(`The record of one experiment gave ${record.runs.length} runs.`);
+  const unknown = run.readings.length === 0;
+  return {
+    record: {
+      metrics: record.metrics,
+      run_id: run.runId || null,
+      run_name: run.runName || null,
+      repository: run.repository || null,
+      readings: run.readings,
+      reason: unknown ? (run.reason ?? "the record holds no reading in the window") : null,
+      readings_unknown: unknown ? null : run.reason,
+    },
+    source: timedSource(
+      source.observedAt,
+      source.version,
+      source.reason ?? (unknown ? run.reason : null)
+    ),
+  };
+}
+
+/** The record of the selection's one experiment over the exact window, as the item sends it. */
+function windowRecord(db: Database, member: string, window: ExactWindow) {
+  const ceilMs = (ns: bigint) => Number((ns + nanosPerMs - 1n) / nanosPerMs);
+  const { record, source } = readExperimentRecord(
+    db,
+    [member],
+    ceilMs(window.fromNs),
+    ceilMs(window.toNs)
+  );
+  return itemRecord(record, source);
+}
+
 /**
  * The item of a window wholly outside the read model: every number null, with the reader's own
  * coverage text as its reason. Nothing of the window is admitted, so it names the window the
@@ -1018,7 +1069,8 @@ function timedSource(observedAt: string | null, publishedAt: string | null, reas
  */
 function uncoveredItem(
   selection: { experiment: string; label: string | null; window: ExactWindow },
-  coverage: string
+  coverage: string,
+  own: ItemRecord
 ): ItemFacts {
   const unknown = known(null, coverage);
   return {
@@ -1047,13 +1099,13 @@ function uncoveredItem(
       commits: [],
     },
     grades: { measures: [], reason: coverage },
-    record: null,
+    record: own.record,
     sources: {
       sessions: timedSource(null, null, coverage),
       calls: timedSource(null, null, coverage),
       merges: timedSource(null, null, coverage),
       grades: timedSource(null, null, coverage),
-      record: timedSource(null, null, recordReason),
+      record: own.source,
     },
     notes: [],
   };
@@ -1503,6 +1555,7 @@ export function readItemFromExperimentReader(
         if (own !== null) roleWorkNs.set(role.role, own.work);
       }
       const { cost, others, sources } = item;
+      const own = itemRecord(item.record, sources.record);
       // API design: "`version` names the newest publication that the server read for the window:
       // the newest `published_at` of the session-hour rows for `sessions` and `calls`". This read
       // model publishes its hours as one generation, so that is the generation's time once the
@@ -1599,7 +1652,7 @@ export function readItemFromExperimentReader(
               },
         delivered: deliveredOf(item.delivered),
         grades: itemGrades(item.graded),
-        record: null,
+        record: own.record,
         sources: {
           sessions: timedSource(
             sources.sessions.observedAt,
@@ -1625,7 +1678,7 @@ export function readItemFromExperimentReader(
             sources.grades.publishedAt ?? null,
             sources.grades.reason
           ),
-          record: timedSource(null, null, recordReason),
+          record: own.source,
         },
         ...coverageNotices(item.receipt.coverage, item.notes),
       };
@@ -1661,7 +1714,7 @@ export function readItemFromExperimentReader(
     (coverage) => {
       if (selection.project !== null) requireProject(model.db, selection.project);
       requireExperiment(model.db, member);
-      return uncoveredItem(selection, coverage);
+      return uncoveredItem(selection, coverage, windowRecord(model.db, member, selection.window));
     }
   );
 }

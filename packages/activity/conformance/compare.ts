@@ -379,6 +379,18 @@ function pageRows(api: Json, page: Experiment): Compared[] {
         `grades.measures[${measure.measure}]`,
         "the page shows the measure and the answer does not"
       );
+  // The page's one run of the experiment's own record: each reading it shows is a reading of the
+  // answer's record, by its time and step.
+  const readings = rows(held(held(api, "record"), "readings")).map(
+    (reading) => `${canonicalInstant(text(held(reading, "at")))}/${text(held(reading, "step"))}`
+  );
+  for (const run of page.record.runs)
+    for (const reading of run.readings)
+      if (!readings.includes(`${canonicalInstant(reading.at)}/${reading.step}`))
+        missing(
+          `record.readings[${reading.at}/${reading.step}]`,
+          "the page shows the reading and the answer's record does not"
+        );
   return out;
 }
 

@@ -644,9 +644,13 @@ const itemMembers = z.strictObject({
     reason,
   }),
   /**
-   * The experiment's own MLflow record (plan T2b); unknown is `readings: []` with a reason, and no
-   * reading in the window makes it unknown. Null where the server has no MLflow access configured,
-   * with the reason in `sources.record`.
+   * The experiment's own MLflow record (plan T2b): the one run the experiment keeps, as recorded.
+   * Unknown is `readings: []` with a reason, and no reading in the window makes it unknown.
+   * `readings_unknown` follows `tools_unknown`: readings that may miss some of the window say so
+   * as a whole beside the readings they hold, such as a window that runs past the record's last
+   * read; it is null while the record is unknown, whose `reason` then says why. A run the record
+   * names without a name has a null `run_name`. Null where the server reads no record, with the
+   * reason in `sources.record`.
    */
   record: z
     .strictObject({
@@ -658,6 +662,7 @@ const itemMembers = z.strictObject({
         z.strictObject({ at: timestampSchema, step: z.int(), values: readingValues })
       ),
       reason,
+      readings_unknown: reason,
     })
     .superRefine((record, ctx) => {
       if ((record.readings.length === 0) !== (record.reason !== null))
@@ -665,6 +670,12 @@ const itemMembers = z.strictObject({
           code: "custom",
           path: ["reason"],
           message: "the record is unknown, with a reason, exactly when it has no reading",
+        });
+      if (record.readings.length === 0 && record.readings_unknown !== null)
+        ctx.addIssue({
+          code: "custom",
+          path: ["readings_unknown"],
+          message: "readings_unknown stands beside readings; with none, the reason says why",
         });
     })
     .nullable(),

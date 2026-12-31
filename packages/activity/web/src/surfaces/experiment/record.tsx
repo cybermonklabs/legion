@@ -49,10 +49,11 @@ const sentence = (label: string, reason: string) =>
 
 /**
  * The run of the experiment's own record: the run it names, if any, its repository for audit,
- * and each reading in the window. A record with no reading says why in its reason. Values and
- * steps are printed as recorded, so no rounding or grouping changes them, and a value the record
- * does not hold stays absent. When the table is wider than the page, it scrolls sideways in its
- * own box under a line that says so.
+ * and each reading in the window. A record with no reading says why in its reason, and readings
+ * that may miss some of the window say so above them. Values and steps are printed as recorded,
+ * so no rounding or grouping changes them, and a value the record does not hold stays absent.
+ * When the table is wider than the page, it scrolls sideways in its own box under a line that
+ * says so.
  */
 function RecordRun({ record, experiment }: { record: ExperimentRecord; experiment: string }) {
   return (
@@ -73,41 +74,48 @@ function RecordRun({ record, experiment }: { record: ExperimentRecord; experimen
           {sentence("Unknown", record.reason ?? "the answer gives no reason")}
         </p>
       ) : (
-        <TableScroll label={`Readings of ${experiment}`}>
-          <table className="w-full text-sm tabular-nums">
-            <thead>
-              <tr className={`text-xs ${textMutedOnSurface}`}>
-                <th className={`${cell} whitespace-nowrap text-start align-bottom font-medium`}>
-                  Time (UTC)
-                </th>
-                <th className={`${cell} text-end align-bottom font-medium`}>Step</th>
-                {record.metrics.map((metric) => (
-                  <th key={metric} className={`${cell} text-end align-bottom font-medium`}>
-                    <MetricName name={metric} />
+        <>
+          {record.readings_unknown !== null && (
+            <p className={`mb-2 text-xs ${textSecondaryOnSurface}`}>
+              {sentence("Not complete", record.readings_unknown)}
+            </p>
+          )}
+          <TableScroll label={`Readings of ${experiment}`}>
+            <table className="w-full text-sm tabular-nums">
+              <thead>
+                <tr className={`text-xs ${textMutedOnSurface}`}>
+                  <th className={`${cell} whitespace-nowrap text-start align-bottom font-medium`}>
+                    Time (UTC)
                   </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {record.readings.map((reading) => (
-                <tr key={`${reading.at}\u0000${reading.step}`}>
-                  <td className={`${cell} whitespace-nowrap`}>
-                    {readingTime.format(answerInstant(reading.at))}
-                  </td>
-                  <td className={`${cell} text-end`}>{String(reading.step)}</td>
-                  {record.metrics.map((metric) => {
-                    const value = reading.values[metric];
-                    return (
-                      <td key={metric} className={`${cell} text-end`}>
-                        {value === undefined ? "—" : String(value)}
-                      </td>
-                    );
-                  })}
+                  <th className={`${cell} text-end align-bottom font-medium`}>Step</th>
+                  {record.metrics.map((metric) => (
+                    <th key={metric} className={`${cell} text-end align-bottom font-medium`}>
+                      <MetricName name={metric} />
+                    </th>
+                  ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </TableScroll>
+              </thead>
+              <tbody>
+                {record.readings.map((reading) => (
+                  <tr key={`${reading.at}\u0000${reading.step}`}>
+                    <td className={`${cell} whitespace-nowrap`}>
+                      {readingTime.format(answerInstant(reading.at))}
+                    </td>
+                    <td className={`${cell} text-end`}>{String(reading.step)}</td>
+                    {record.metrics.map((metric) => {
+                      const value = reading.values[metric];
+                      return (
+                        <td key={metric} className={`${cell} text-end`}>
+                          {value === undefined ? "—" : String(value)}
+                        </td>
+                      );
+                    })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </TableScroll>
+        </>
       )}
     </section>
   );

@@ -93,12 +93,9 @@ export const pageSkips: readonly PageSkip[] = [
       "the driver compares the totals of each listed run; `before` is compared member by member",
   },
   {
-    shape: "/record/**",
-    reason: "the page's read keeps the MLflow record, and the v2 answer does not send it yet",
-  },
-  {
-    shape: "/sources/record/**",
-    reason: "the page's read keeps the MLflow record, and the v2 answer does not send it yet",
+    shape: "/record/runs/*/experiment",
+    reason:
+      "the MLflow experiment the page's run is kept under; the answer's record is the item's own experiment's, so it does not name it again",
   },
 ];
 

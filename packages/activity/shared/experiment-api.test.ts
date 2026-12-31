@@ -282,6 +282,7 @@ function item() {
         },
       ],
       reason: null,
+      readings_unknown: null,
     },
     sources: {
       sessions: source,
@@ -995,6 +996,39 @@ describe("the item's answer", () => {
     expect(accepts(experimentItemSchema, noAccess)).toBe(false);
     const { record: __, ...noRecord } = item();
     expect(accepts(experimentItemSchema, noRecord)).toBe(false);
+  });
+
+  test("readings that may miss some of the window say so beside them, and with no reading the reason says why alone", () => {
+    const pastRead = "Its record was last read at 2026-12-26T23:00:00Z.";
+    const withRecord = (record: object) =>
+      accepts(
+        experimentItemSchema,
+        changed(item(), (whole) => whole.record, record)
+      );
+    expect(withRecord({ readings_unknown: pastRead })).toBe(true);
+    expect(withRecord({ readings_unknown: null })).toBe(true);
+    expect(withRecord({ readings_unknown: "" })).toBe(false);
+    // Beside readings the record's own reason stays null: it means the record is unknown.
+    expect(withRecord({ reason: pastRead })).toBe(false);
+    const unknownSource = { version: null, published_at: null, reason: pastRead };
+    const unknown = (record: object) => {
+      const answer = changed(item(), (whole) => whole.record, record);
+      Object.assign(answer.sources.record, unknownSource);
+      return accepts(experimentItemSchema, answer);
+    };
+    expect(unknown({ readings: [], reason: pastRead, readings_unknown: null })).toBe(true);
+    expect(unknown({ readings: [], reason: pastRead, readings_unknown: pastRead })).toBe(false);
+    const { readings_unknown: _, ...withoutMember } = item().record;
+    expect(accepts(experimentItemSchema, { ...item(), record: withoutMember })).toBe(false);
+  });
+
+  test("a run the record names without a name has a null run_name, never an empty one", () => {
+    const named = (run_name: string | null) =>
+      accepts(
+        experimentItemSchema,
+        changed(item(), (whole) => whole.record, { run_name })
+      );
+    expect([named("exp-a"), named(null), named("")]).toEqual([true, true, false]);
   });
 
   test("a known record's source names its newest reading", () => {

@@ -35,6 +35,7 @@ import {
   recordNewest,
   recordNoReading,
   recordNotSent,
+  recordPastRead,
   recordRepository,
   recordRunId,
   recordRunName,
@@ -1674,7 +1675,7 @@ test("membership proved, a label with no tie in the day shows 0 sessions in its 
   expect(served.asked).toHaveLength(1);
 });
 
-test("the record panel of the server's own v2 answer shows the record source's reason and no run, while the server sends no record", async () => {
+test("the record panel of the server's own v2 answer shows the record's one run, unknown with its own reason while no record is stored", async () => {
   using model = provedExperimentModel();
   const id = launched(model);
   using served = serveModel(model);
@@ -1693,14 +1694,20 @@ test("the record panel of the server's own v2 answer shows the record source's r
   };
   view.unmount();
   const reason = answer.sources.record.reason;
-  expect({ record: answer.record, reason: typeof reason }).toEqual({
-    record: null,
-    reason: "string",
-  });
+  const record = answer.record;
+  expect({
+    readings: record?.readings,
+    record: typeof record?.reason,
+    source: typeof reason,
+  }).toEqual({ readings: [], record: "string", source: "string" });
   expect(shown).toEqual({
     heading: "The experiment's own record",
-    lines: [expect.stringContaining(`: ${reason}`), expect.stringContaining("writes this record")],
-    runs: 0,
+    lines: [
+      expect.stringContaining(`: ${reason}`),
+      expect.stringContaining("writes this record"),
+      `Unknown: ${record?.reason}.`,
+    ],
+    runs: 1,
     tables: 0,
   });
   expect(new Set(served.asked.map(({ pathname }) => pathname))).toEqual(
@@ -1798,6 +1805,22 @@ function recordRun(experiment: ExperimentItem) {
   view.unmount();
   return shown;
 }
+
+test("a run with readings whose window passes its last read says so above its readings, in its own reason", () => {
+  const complete = recordRun(fixture({ record: "readings" }));
+  expect(complete.lines.filter((line) => line.startsWith("Not complete"))).toEqual([]);
+  const past = recordRun(fixture({ record: "partial" }));
+  expect(past.rows).toBeGreaterThan(0);
+  expect(past.rows).toBe(complete.rows);
+  expect(past.lines.filter((line) => line.startsWith("Not complete"))).toEqual([
+    `Not complete: ${recordPastRead}.`,
+  ]);
+  expect(past.text.indexOf("Not complete")).toBeLessThan(past.text.indexOf("Time (UTC)"));
+  // With no reading, the record's reason says why alone, and nothing says "Not complete".
+  const unknown = recordRun(fixture({ record: "unknown" }));
+  expect(unknown.lines.filter((line) => line.startsWith("Not complete"))).toEqual([]);
+  expect(unknown.lines).toContain(`Unknown: ${recordNoReading}.`);
+});
 
 test("the record's table scrolls sideways in its own box, under a line that says so while it does not fit", () => {
   const narrow = withBoxWidth(390, () => recordRun(fixture({ record: "readings" })));

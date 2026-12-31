@@ -21,6 +21,10 @@ export const collectionPath = `/api/v2/projects/${project}/activity/experiments`
 /** The sources' own observation, and when the read model's generation was published. */
 const observed = window.to;
 const generationPublished = "2026-12-27T00:02:00Z";
+/** The record's one reading in the window, and its last read, before the window's end. */
+const recordAt = "2026-12-26T06:00:00Z";
+const recordReadAt = "2026-12-26T20:00:00Z";
+const recordPastRead = `its record was last read at ${recordReadAt}, so the window after that read is not read yet`;
 const published = "2026-12-26T23:00:00Z";
 const shellMs = 600_000;
 const workMs = 7_200_000;
@@ -162,7 +166,23 @@ export function pageAnswer(): Experiment {
       tools: [{ class: "shell", ms: 1_000, calls: 2 }],
       toolsReason: null,
     },
-    record: { metrics: [], runs: [], reason: "the record of grove-run is not read yet" },
+    record: {
+      metrics: ["checked.points", "total.points"],
+      runs: [
+        {
+          experiment: "grove-run",
+          runId: "grove-run-1",
+          runName: "",
+          repository: "fixture-grove/oak-lab",
+          readings: [
+            { at: recordAt, step: 3, values: { "checked.points": 7, "total.points": 12 } },
+          ],
+          reason: recordPastRead,
+          version: recordAt,
+        },
+      ],
+      reason: null,
+    },
     sources: {
       sessions: { observedAt: observed, reason: null },
       calls: { observedAt: observed, reason: null },
@@ -174,9 +194,9 @@ export function pageAnswer(): Experiment {
         publishedAt: null,
       },
       record: {
-        observedAt: null,
-        version: null,
-        reason: "the record of grove-run is not read yet",
+        observedAt: recordReadAt,
+        version: recordAt,
+        reason: `grove-run's record was last read at ${recordReadAt}`,
       },
     },
     notes: ["the window's edges are read from timed rows"],
@@ -362,7 +382,17 @@ export function itemAnswer(): Json {
       ],
       reason: "no grade run of the experiment is registered",
     },
-    record: null,
+    // The page's one record run, as the design maps it: its empty name is null, and the reason
+    // beside its readings says what they may miss.
+    record: {
+      metrics: ["checked.points", "total.points"],
+      run_id: "grove-run-1",
+      run_name: null,
+      repository: "fixture-grove/oak-lab",
+      readings: [{ at: recordAt, step: 3, values: { "checked.points": 7, "total.points": 12 } }],
+      reason: null,
+      readings_unknown: recordPastRead,
+    },
     sources: {
       sessions: {
         observed_at: observed,
@@ -389,10 +419,10 @@ export function itemAnswer(): Json {
         reason: "no grade run of the experiment is registered",
       },
       record: {
-        observed_at: observed,
-        version: null,
-        published_at: null,
-        reason: "this server reads no MLflow record yet",
+        observed_at: recordReadAt,
+        version: recordAt,
+        published_at: recordAt,
+        reason: `grove-run's record was last read at ${recordReadAt}`,
       },
     },
     notes: ["the window's edges are read from timed rows"],

@@ -28,6 +28,7 @@ import {
   proofMerged,
   provedExperimentModel,
   read as readExperimentItem,
+  recordStored,
   sessionOf,
   toolHour,
   uncounted,
@@ -427,6 +428,19 @@ test("the collection answers a window wholly outside the read model at 200, with
 test("an item answers a window wholly outside the read model at 200, every count null with the reader's words; an unknown ID stays NOT_FOUND", async () => {
   using model = experimentModel();
   withProject(model);
+  // The record is not of the read model, so a window outside it still reads the record.
+  const reading = {
+    at: Date.parse("2026-12-28T06:00:00Z"),
+    step: 9,
+    values: { "checked.points": 5 },
+  };
+  for (const experiment of ["forest-exp-a", "ACME/experiment:forest-exp-a"])
+    recordStored(model, {
+      experiment,
+      recordExperiment: "forest-exp-a",
+      readings: [reading],
+      observedAt: Date.parse("2026-12-29T01:00:00Z"),
+    });
   const coverage = readerRefusal(model, outside)?.message;
   expect(coverage).toEqual(expect.any(String));
   const schema = await itemSchema(model);
@@ -440,6 +454,12 @@ test("an item answers a window wholly outside the read model at 200, every count
       sessions: [],
       cost: { usd: null, usd_unknown: coverage, model_calls: null, calls_unknown: coverage },
       delivered: { merges: null, proofs: null, reason: coverage },
+      record: {
+        readings: [{ at: "2026-12-28T06:00:00.000Z", step: 9, values: { "checked.points": 5 } }],
+        reason: null,
+        readings_unknown: null,
+      },
+      sources: { record: { version: "2026-12-28T06:00:00.000Z", reason: null } },
     });
   }
   const missing = await get(model, "/api/v2/activity/experiments/exp-z", outside);
@@ -703,7 +723,8 @@ test("the label item answers from the experiment reader, valid against the v2 do
     experiment: "forest-exp-a",
     label: "experiment:forest-exp-a",
     window: { from: "2026-12-26T00:00:00.000Z", to: "2026-12-27T00:00:00.000Z" },
-    record: null,
+    // No record is stored for the label, so its record is unknown with the reason, never 0.
+    record: { readings: [], readings_unknown: null, run_id: null, reason: expect.any(String) },
   });
   // Four sessions, each open through the whole day: 24 published hours each.
   expect([served.body.total.sessions, served.body.total.hours]).toEqual([4, 96]);
@@ -714,6 +735,97 @@ test("the label item answers from the experiment reader, valid against the v2 do
   // The total's work is unknown, as two sessions' work reads failed; the reader's reason stays.
   expect(served.body.total.parts.work).toBeNull();
   expect(served.body.grades).toEqual({ measures: [], reason: expect.any(String) });
+});
+
+// A v2 read selects one experiment, so its record is the one run that experiment keeps. Fails if
+// the item drops the record, sends readings past the record's last read as complete, sends an
+// empty run name, or gives the record's source a version other than its newest reading.
+test("the label item sends the label's record: its run and readings, what they may miss past the last read, and no empty name", async () => {
+  using model = provedExperimentModel();
+  withProject(model);
+  const lastRead = day.from + 20 * hour;
+  recordStored(model, {
+    experiment: "ACME/experiment:forest-exp-a",
+    recordExperiment: "forest-exp-a",
+    runName: "",
+    observedAt: lastRead,
+    readings: [
+      { at: day.from + 6 * hour, step: 3, values: { "checked.points": 0, "total.points": 12 } },
+      { at: day.from + 9 * hour, step: 5, values: { "checked.points": 4 } },
+    ],
+  });
+  const served = await get(model, liveItem, window);
+  expect(served.status).toBe(200);
+  expect(experimentItemSchema.safeParse(served.body).success).toBe(true);
+  const pastRead = `its record was last read at ${new Date(lastRead).toISOString()}`;
+  expect(served.body.record).toEqual({
+    metrics: expect.any(Array),
+    run_id: "5e0b7c3d9a1f42d8b6c0e7a9d3f15b84",
+    run_name: null,
+    repository: "fixture-orchard/pear-lab",
+    readings: [
+      {
+        at: "2026-12-26T06:00:00.000Z",
+        step: 3,
+        values: { "checked.points": 0, "total.points": 12 },
+      },
+      { at: "2026-12-26T09:00:00.000Z", step: 5, values: { "checked.points": 4 } },
+    ],
+    reason: null,
+    readings_unknown: expect.stringContaining(pastRead),
+  });
+  expect(served.body.sources.record).toMatchObject({
+    observed_at: new Date(lastRead).toISOString(),
+    version: "2026-12-26T09:00:00.000Z",
+    published_at: "2026-12-26T09:00:00.000Z",
+  });
+  // Read after the window's end, the same readings are the record for the whole window.
+  recordStored(model, {
+    experiment: "ACME/experiment:forest-exp-a",
+    recordExperiment: "forest-exp-a",
+    runName: "A run",
+    readings: [],
+  });
+  const complete = await get(model, liveItem, window);
+  expect(complete.body.record).toMatchObject({
+    run_name: "A run",
+    reason: null,
+    readings_unknown: null,
+  });
+  expect(complete.body.record.readings).toHaveLength(2);
+});
+
+// The package README says a server without the MLflow settings shows the record as unknown and
+// names the missing setting. Fails if the item drops the stored read's reason. A failed read
+// with no good read before it keeps no record, so `observedAt` is null.
+test("a failed read of the record with no good read before it sends it unknown with that read's own reason, which names what is missing", async () => {
+  using model = provedExperimentModel();
+  withProject(model);
+  const missing = "MLflow is not configured: set ACTIVITY_MLFLOW_URL";
+  recordStored(model, {
+    experiment: "ACME/experiment:forest-exp-a",
+    recordExperiment: "forest-exp-a",
+    runId: null,
+    runName: null,
+    repository: null,
+    observedAt: null,
+    failedAt: day.to + hour,
+    reason: missing,
+    failure: "read",
+  });
+  const served = await get(model, liveItem, window);
+  expect(experimentItemSchema.safeParse(served.body).success).toBe(true);
+  expect(served.body.record).toMatchObject({
+    run_id: null,
+    readings: [],
+    reason: expect.stringContaining(missing),
+    readings_unknown: null,
+  });
+  expect(served.body.sources.record).toMatchObject({
+    version: null,
+    published_at: null,
+    reason: expect.stringContaining(missing),
+  });
 });
 
 test("a session of known work sends model_work and failed_request_in_model as null with the design's reason", async () => {

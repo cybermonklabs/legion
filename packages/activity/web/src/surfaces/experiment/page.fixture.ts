@@ -35,6 +35,9 @@ export const recordRunId = "5e0b7c3d9a1f42d8b6c0e7a9d3f15b84";
 export const recordRunName = "Wren one";
 export const recordRepository = "fixture-orchard/pear-lab";
 export const recordNoReading = "the fixture's run holds no reading in this window";
+/** What the fixture run's readings may miss: the window runs past the record's last read. */
+export const recordPastRead =
+  "its record was last read at 2026-12-21T13:00:00.000Z, so the window after that read is not read yet";
 /** The record source's reason while the answer sends no record, as this fixture gives it. */
 export const recordNotSent = "this fixture reads no record";
 /** The record's six metrics, from the shared cases' expected record, not from the page's code. */
@@ -124,9 +127,10 @@ export function fixture({
   commits?: Item["delivered"]["commits"];
   /**
    * The record the answer sends: none (null, as a server with no record read sends it), one run
-   * with readings, or one run with no reading in the window, unknown with its reason.
+   * with readings, the same readings that may miss the window past the record's last read, or one
+   * run with no reading in the window, unknown with its reason.
    */
-  record?: "none" | "readings" | "unknown";
+  record?: "none" | "readings" | "partial" | "unknown";
 } = {}): Item {
   const proofs = noProofs ? 0 : 9;
   const totalWork = 22.5 * hour;
@@ -289,6 +293,7 @@ export function fixture({
                     },
                   ],
             reason: record === "unknown" ? recordNoReading : null,
+            readings_unknown: record === "partial" ? recordPastRead : null,
           },
     sources: {
       sessions: known(published, published),
@@ -301,7 +306,7 @@ export function fixture({
       },
       grades: known(published, published),
       record:
-        record === "readings"
+        record === "readings" || record === "partial"
           ? known(published, recordNewest)
           : {
               observed_at: published,

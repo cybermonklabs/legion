@@ -73,7 +73,6 @@ const noToolStarts = "the page's read gives no call count for a session's classe
 const noMayInclude = "the page's read runs no may-include rule";
 const noSessionStates = "the page's session rows give no R6 state by its raw name";
 const noSessionTimes = "the page's session rows give no recorded start or end in the window";
-const noRecord = "the page's read keeps the MLflow record, and the v2 answer does not send it yet";
 const noVersion = "the page's sessions and calls sources carry no publication version";
 const pageTopOnly = "the page lists only the sessions of each role with the most work";
 const noCallsRead = "the page's calls were not read, so it shows no model cost";
@@ -136,6 +135,35 @@ const runOf = (measure: PageMeasure | undefined, keys: Keys): PageRun | undefine
 
 /** A reason member: the page's own reason text, or null when the page's number is known. */
 const reasonReading = (reason: string | null | undefined): Reading => ({ value: reason ?? null });
+
+type PageRecordRun = Page["record"]["runs"][number];
+type PageReading = PageRecordRun["readings"][number];
+
+/** A reading of the page's one record run: a selection keeps one record, so the page has one run. */
+function recordRun(read: (run: PageRecordRun) => Reading) {
+  return (page: Page): Reading => {
+    const [run, ...more] = page.record.runs;
+    return run === undefined || more.length > 0
+      ? { missing: `the page's record has ${page.record.runs.length} runs for one experiment` }
+      : read(run);
+  };
+}
+
+/**
+ * A member of the page run's reading at the answer reading's time and step. The row's `at` key is
+ * already the instant it names (`keysOfRow`).
+ */
+function recordReading(read: (reading: PageReading) => Scalar) {
+  return (page: Page, keys: Keys): Reading =>
+    recordRun((run) => {
+      const reading = run.readings.find(
+        ({ at, step }) => canonicalInstant(at) === keys.at && String(step) === keys.step
+      );
+      return reading === undefined
+        ? { missing: "the page's record run has no reading at that time and step" }
+        : { value: read(reading) };
+    })(page);
+}
 
 function sessionRules(prefix: string, find: (page: Page, keys: Keys) => PageSession | undefined) {
   const row = (read: (session: PageSession, keys: Keys) => Reading) => (page: Page, keys: Keys) => {
@@ -781,9 +809,106 @@ export const itemRules: readonly Rule[] = [
     runOf(measureOf(page, keys), keys)
   ),
 
-  // The experiment's own record, and where each number was read.
-  { shape: "/record", notCompared: noRecord },
-  { shape: "/sources/record", notCompared: noRecord },
+  // The experiment's own record: the page's one run of the selected experiment (a selection keeps
+  // one record), and where it was read.
+  {
+    shape: "/record",
+    leafOnly: true,
+    kind: "reason",
+    api: (node) => (node === null ? null : "a record"),
+    page: () => ({ value: "a record" }),
+  },
+  {
+    shape: "/record/metrics",
+    kind: "identifier",
+    pageShape: ["/record/metrics/*"],
+    api: (node) => (Array.isArray(node) ? node.join(" ") : null),
+    page: (page) => ({ value: page.record.metrics.join(" ") }),
+  },
+  {
+    shape: "/record/run_id",
+    kind: "identifier",
+    pageShape: ["/record/runs/*/runId"],
+    page: recordRun((run) => ({ value: run.runId || null })),
+  },
+  {
+    shape: "/record/run_name",
+    kind: "identifier",
+    pageShape: ["/record/runs/*/runName"],
+    page: recordRun((run) => ({ value: run.runName || null })),
+  },
+  {
+    shape: "/record/repository",
+    kind: "identifier",
+    pageShape: ["/record/runs/*/repository"],
+    page: recordRun((run) => ({ value: run.repository || null })),
+  },
+  {
+    shape: "/record/readings/*/at",
+    kind: "timestamp",
+    pageShape: ["/record/runs/*/readings/*/at"],
+    page: recordReading((reading) => reading.at),
+  },
+  {
+    shape: "/record/readings/*/step",
+    kind: "number",
+    pageShape: ["/record/runs/*/readings/*/step"],
+    page: recordReading((reading) => reading.step),
+  },
+  {
+    shape: "/record/readings/*/values/{metric}",
+    kind: "number",
+    pageShape: ["/record/runs/*/readings/*/values/*"],
+    page: (page, keys) =>
+      recordReading((reading) => {
+        const value = reading.values[keys.metric as keyof typeof reading.values];
+        return value === undefined ? null : value;
+      })(page, keys),
+  },
+  // While the run has no reading, the page's whole record and its run give one reason; beside
+  // readings, the run's reason says what they may miss.
+  {
+    shape: "/record/reason",
+    kind: "reason",
+    pageShape: ["/record/reason"],
+    page: (page) => reasonReading(page.record.reason),
+  },
+  {
+    shape: "/record/readings_unknown",
+    kind: "reason",
+    pageShape: ["/record/runs/*/reason"],
+    page: recordRun((run) => reasonReading(run.readings.length === 0 ? null : run.reason)),
+  },
+  {
+    shape: "/sources/record/observed_at",
+    kind: "timestamp",
+    pageShape: ["/sources/record/observedAt"],
+    page: (page) => ({ value: page.sources.record.observedAt }),
+  },
+  // The record's version is its newest reading's time, which names its publication.
+  {
+    shape: "/sources/record/version",
+    kind: "timestamp",
+    pageShape: ["/sources/record/version", "/record/runs/*/version"],
+    page: (page) => ({ value: page.sources.record.version }),
+  },
+  {
+    shape: "/sources/record/published_at",
+    kind: "timestamp",
+    pageShape: ["/sources/record/version"],
+    page: (page) => ({ value: page.sources.record.version }),
+  },
+  // A null publication needs the source's reason: the page's, or else its run's own.
+  {
+    shape: "/sources/record/reason",
+    kind: "reason",
+    pageShape: ["/sources/record/reason"],
+    page: (page) =>
+      reasonReading(
+        page.sources.record.reason ??
+          (page.sources.record.version === null ? (page.record.runs[0]?.reason ?? null) : null)
+      ),
+  },
   ...sourceNames.flatMap((source) => [
     {
       shape: `/sources/${source}/observed_at`,

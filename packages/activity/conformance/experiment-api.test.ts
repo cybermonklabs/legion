@@ -62,10 +62,17 @@ test("a clean run passes, and lists each member it compared", async () => {
     "grades.measures[proofs].coverage[#0].listed_at",
     "sources.merges.version",
     "notes",
+    "record.metrics",
+    "record.run_id",
+    "record.run_name",
+    "record.readings_unknown",
+    "sources.record.version",
+    "sources.record.published_at",
   ])
     expect(text).toContain(`equal        ${member}`);
+  expect(text).toMatch(/equal {8}record\.readings\[[^\]]+\]\.values\.checked\.points/);
   expect(text).toContain("not compared total.hours");
-  expect(text).toContain("not compared record");
+  expect(text).not.toContain("not compared record");
   expect(text).not.toContain("UNEXPLAINED");
   expect(text).not.toContain("UNREAD");
 });
@@ -98,8 +105,40 @@ test("a mutated count, dollar amount, identifier and timestamp each fail", async
   }
 });
 
+// The record is the page's one run, member by member; a record reason, like every reason, is
+// compared as present or absent, so a changed text alone is not a difference.
+test("a mutated record identifier, reading value or record time each fail", async () => {
+  for (const [pointer, member] of [
+    ["/record/run_id", "record.run_id"],
+    ["/record/run_name", "record.run_name"],
+    ["/record/readings/0/values/checked.points", "values.checked.points"],
+    ["/sources/record/version", "sources.record.version"],
+  ] as const) {
+    const { ok, report: text } = await report({}, pointer);
+    expect([pointer, ok]).toEqual([pointer, false]);
+    expect(text).toContain("the comparison fails at");
+    expect(text).toContain(member);
+  }
+});
+
+test("a reading the page shows and the answer's record does not hold fails", async () => {
+  const { ok, report: text } = await report({
+    page: (answer) => {
+      const [run] = answer.record.runs;
+      if (run === undefined) throw new Error("The fake page has no record run.");
+      const extra = { at: "2026-12-26T07:00:00Z", step: 4, values: { "checked.points": 8 } };
+      return {
+        ...answer,
+        record: { ...answer.record, runs: [{ ...run, readings: [...run.readings, extra] }] },
+      };
+    },
+  });
+  expect(ok).toBe(false);
+  expect(text).toContain("the page shows the reading and the answer's record does not");
+});
+
 test("a mutation of a member the driver does not compare says not compared", async () => {
-  for (const pointer of ["/total/hours", "/record", "/sessions/0/model_calls"]) {
+  for (const pointer of ["/total/hours", "/sessions/0/model_calls"]) {
     const { ok, report: text } = await report({}, pointer);
     expect(ok).toBe(false);
     expect(text).toContain("Mutation control");
