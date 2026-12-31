@@ -196,6 +196,7 @@ test("registers once the transcript exists, claims the claim token's role soft, 
       },
     },
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
@@ -349,6 +350,7 @@ test.each([
     clientInstanceID: INSTANCE,
     client,
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
@@ -415,6 +417,7 @@ test("a claim that landed logs each of the listener's warnings about it on the p
       }),
     },
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
@@ -464,7 +467,11 @@ test("a registration the daemon refuses logs the refusal, stops the pane, and cl
         return { claimed: false, holder: "x" }
       },
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -501,7 +508,11 @@ test("a role another live session holds stops the pane after it has said it is r
     }),
     clientInstanceID: INSTANCE,
     client: { setRole: async () => ({ claimed: false, holder: "ses_other" }) },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -555,6 +566,7 @@ test("a claim refused by a standing claim under this session's own id is asked a
       },
     },
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },
@@ -632,7 +644,11 @@ test("the wait asks on its own interval until the live window passes, and the gr
         }
       },
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: () => undefined,
     stop: () => {
@@ -683,7 +699,11 @@ test("a claim under this session's own id that is never granted stops the pane o
         return { claimed: false, holder: SESSION }
       },
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -727,7 +747,11 @@ test("a registration the daemon failed (5xx) stops the pane without replaying", 
     }),
     clientInstanceID: INSTANCE,
     client: { setRole: async () => ({ claimed: false, holder: "x" }) },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -782,7 +806,11 @@ async function bootOn(
         warnings: [],
       }),
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      onRoleRegained: () => undefined,
+    },
     signal: new AbortController().signal,
     log: () => undefined,
     stop: () => undefined,
@@ -831,7 +859,11 @@ async function coldClaim(env: NodeJS.ProcessEnv) {
         }
       },
     },
-    session: { rememberRole: async () => undefined, onRoleRegained: () => undefined },
+    session: {
+      ensureRegistered: async () => undefined,
+      rememberRole: async () => undefined,
+      onRoleRegained: () => undefined,
+    },
     signal: stop.signal,
     log: (line) => lines.push(line),
     stop: () => {
@@ -1028,6 +1060,7 @@ async function registeredPane(options: {
       },
     },
     session: {
+      ensureRegistered: async () => undefined,
       rememberRole: async (role) => {
         remembered.push(role)
       },

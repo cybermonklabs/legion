@@ -159,6 +159,7 @@ const toolSession: ChannelSession = {
   follow: async () => ({ added: [], warnings: [] }),
   unfollow: async () => ({ removed: [] }),
   rememberRole: async () => undefined,
+  ensureRegistered: async () => undefined,
   stopping: () => false,
   onRoleRegained: () => undefined,
   capabilitiesChanged: () => undefined,
