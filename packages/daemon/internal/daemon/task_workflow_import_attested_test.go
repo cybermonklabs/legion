@@ -17,8 +17,8 @@ import (
 // task_attestations came after it), so a review it left with a counted start, or one whose earlier
 // steps kept no head at all, names no commit it started at. Its steps ran in order: the review read
 // the work the pass before it ended with. The import gives the review's attempt that pass as the
-// input it attests, so Dispatch can let the review go on. An attestation row, or a commit the review
-// started at, still decides by itself.
+// input it attests, so Dispatch can let the review go on. An attestation row decides by itself, over
+// the commit the review started at; with no row, that commit decides.
 func TestTaskWorkflowImportGivesALeftReviewThePassBeforeIt(t *testing.T) {
 	t.Parallel()
 	const (
@@ -62,6 +62,14 @@ func TestTaskWorkflowImportGivesALeftReviewThePassBeforeIt(t *testing.T) {
 		{name: "an opened review after a pass that kept its commit", reviewID: opened, implementedAt: head, want: attested},
 		{name: "an attestation of another head", reviewID: opened,
 			attestation: fmt.Sprintf(`{"generation":1,"task":"a","attester":"a","position":2,"entry":1,"source_head":%q}`, other)},
+		{name: "an attestation of another head of a review that started at the pass's commit", reviewID: counted, implementedAt: head,
+			review: fmt.Sprintf(`,{"task":"a","kind":"step","place":2,"starts":1,"generation":1,"entry":1,"run":"open","claim":%q,"role":"reviewer",
+				"started_at":"2026-12-27T23:00:00Z","start_commit":%q,"record":{"id":%q,"type":"review","session":%q}}`, reviewer, head, counted, session),
+			attestation: fmt.Sprintf(`{"generation":1,"task":"a","attester":"a","position":2,"entry":1,"source_head":%q}`, other)},
+		{name: "an attestation of the pass's head of a review that started at another commit", reviewID: counted, implementedAt: head, want: attested,
+			review: fmt.Sprintf(`,{"task":"a","kind":"step","place":2,"starts":1,"generation":1,"entry":1,"run":"open","claim":%q,"role":"reviewer",
+				"started_at":"2026-12-27T23:00:00Z","start_commit":%q,"record":{"id":%q,"type":"review","session":%q}}`, reviewer, other, counted, session),
+			attestation: fmt.Sprintf(`{"generation":1,"task":"a","attester":"a","position":2,"entry":1,"source_head":%q}`, head)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

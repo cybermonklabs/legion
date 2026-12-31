@@ -147,6 +147,53 @@ func TestTaskWorkflowImportGivesNoHandoffHeadToARunAtThePosition(t *testing.T) {
 	}
 }
 
+// The phases table keeps one row per role, task and place. The import gives a passed run before the
+// running one the head its phase row handed off only where that row is the one the run wrote: of the
+// run's claim and entry, completed after the run started, and of the run's session and report where
+// the row and the run both name one. A failed run takes no head.
+func TestTaskWorkflowImportGivesAHandoffHeadOnlyToTheRunThatWroteIt(t *testing.T) {
+	t.Parallel()
+	const (
+		implementer = "legion-trc0ff20-trc0ff20-1-implementer"
+		session     = "ses_implementer_trc0ff20-1"
+		head        = "7777777777777777777777777777777777777777"
+	)
+	row := func(claim string, entry int, completed, session, report string) string {
+		return fmt.Sprintf(`{"role":"implementer","claim":%q,"entry":%d,"step_task":"a","step_place":1,"completed_at":"2026-12-27T%s:00Z",
+			"handoff_commit":%q,"handoff_session":%q,"handoff_record":%q}`, claim, entry, completed, head, session, report)
+	}
+	for _, tc := range []struct {
+		name, row, result, want string
+	}{
+		{name: "the row the run wrote", row: row(implementer, 1, "22:00", session, "rec-own"), result: "passed", want: head},
+		{name: "a row of another claim", row: row(implementer+"-2", 1, "22:00", session, "rec-own"), result: "passed"},
+		{name: "a row that completed before the run started", row: row(implementer, 1, "20:30", session, "rec-own"), result: "passed"},
+		{name: "a row of another entry", row: row(implementer, 2, "22:00", session, "rec-own"), result: "passed"},
+		{name: "a row of another session", row: row(implementer, 1, "22:00", "ses_other", "rec-own"), result: "passed"},
+		{name: "a row of another report", row: row(implementer, 1, "22:00", session, "rec-other"), result: "passed"},
+		{name: "a failed run", row: row(implementer, 1, "22:00", session, "rec-own"), result: "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var source store.LegacyTaskSource
+			if err := json.Unmarshal([]byte(fmt.Sprintf(`{
+				"tasks":[{"task":"a","generation":1,"state":"running","running_kind":"step","position":2,"step_wait":"","plan_version":1}],
+				"phases":[%s],
+				"runs":[{"task":"a","kind":"step","place":1,"starts":1,"generation":1,"entry":1,"run":"ended","claim":%q,"role":"implementer",
+					"started_at":"2026-12-27T21:00:00Z","record":{"id":"run-1","type":"implementation","session":%q,"report":"rec-own",
+					"result":%q,"ended_at":"2026-12-27T22:00:00Z"}}]
+			}`, tc.row, implementer, session, tc.result)), &source); err != nil {
+				t.Fatal(err)
+			}
+			runs := source.WithFinishedStepCommits(1).Runs
+			if len(runs) != 1 || runs[0].EndCommit != tc.want || runs[0].Record.Result != tc.result {
+				t.Fatalf("the runs are %+v, want one run that ends at %q with the result %q: the run of claim %s that started at 21:00 in the "+
+					"session %s with the report rec-own takes the head only of the phase row %s", runs, tc.want, tc.result, implementer, session, tc.row)
+			}
+		})
+	}
+}
+
 // No release kept a run's result in step_starts: a start wrote the run's record, and an end marked
 // the run ended, with the commit it ended at from migration 20261208143936 on. The walk of the
 // release before moved a task past a step only when the step passed. The import gives a counted run
