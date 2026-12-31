@@ -144,14 +144,14 @@ func newComposedOutsideWithGitHub(t *testing.T, name string, handle func(http.Re
 	return newComposedOutsideOn(t, name, handle, true)
 }
 
-func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWriter, *http.Request) bool, activate bool) *composedOutside {
+func newComposedOutsideOn(t *testing.T, name string, handle func(http.ResponseWriter, *http.Request) bool, activate bool, dispatchEnv ...string) *composedOutside {
 	t.Helper()
 	root := liveCLICheckout(t)
 	_, nats := testnats.StartInProcess(t)
-	return newComposedOutsideWithServices(t, name, handle, activate, root, nats)
+	return newComposedOutsideWithServices(t, name, handle, activate, root, nats, dispatchEnv...)
 }
 
-func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.ResponseWriter, *http.Request) bool, activate bool, root, nats string) *composedOutside {
+func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.ResponseWriter, *http.Request) bool, activate bool, root, nats string, dispatchEnv ...string) *composedOutside {
 	t.Helper()
 	if os.Getenv("BROKER_TEST_DATABASE_URL") == "" {
 		dsn := os.Getenv("LEGION_TEST_PG_DSN")
@@ -168,6 +168,7 @@ func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.
 	otherGit.Identify(82)
 	sourceAccess := &composedSourceApp{}
 	pullObservations := &sync.Map{}
+	reviewWindow := slices.Contains(dispatchEnv, "DISPATCH_MERGE_WINDOW_REPOS="+composedSourceRepo)
 	readPermissions := map[string]string{"contents": "read", "metadata": "read", "pull_requests": "read"}
 	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, req *http.Request) {
 		if handle != nil && handle(w, req) {
@@ -241,6 +242,8 @@ func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.
 		}, req.URL.Path):
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = io.WriteString(w, `{"total_count":0,"workflow_runs":[]}`)
+		case reviewWindow && (req.URL.Path == "/graphql" || req.URL.Path == "/repos/"+composedSourceRepo+"/rules/branches/main"):
+			composedReviewGitHub(t, w, req, name, homeGit, pullObservations)
 		case req.Method == http.MethodGet && (strings.Contains(req.URL.Path, "/contents/.legion/roles") || strings.HasSuffix(req.URL.Path, "/protection/required_status_checks")):
 			rigGitHub(w, req)
 		case req.Method == http.MethodPost && req.URL.Path == "/graphql":
@@ -257,13 +260,13 @@ func newComposedOutsideWithServices(t *testing.T, name string, handle func(http.
 	board := startScratchDispatchOn(t, scratchDispatchOptions{
 		root: root, natsURL: nats, github: github,
 		log: evidenceFile(t, filepath.Join(composedEvidence(t), name+"-dispatch.log")),
-		env: []string{
+		env: append([]string{
 			"DISPATCH_AGENT_SECRETS_URL=" + broker.URL,
 			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + brokerRig.file("dispatch-token", broker.UIToken),
 			"DISPATCH_PROOF_ORIGINS=" + front.URL,
 			"DISPATCH_TEST_CREATE_STAGED=1",
 			"ENVOY_URL=" + listener.URL,
-		},
+		}, dispatchEnv...),
 	})
 	if activate {
 		activateFreshComposedDispatch(t, board)
