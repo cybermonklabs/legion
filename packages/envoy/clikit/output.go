@@ -3,19 +3,40 @@ package clikit
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/spf13/cobra"
 )
 
-// Output stores a command's output format flags.
+// Output stores a command's output format flags. Cut, when set, cuts long text output for a host
+// that caps what it reads. Color makes the labels of several selected fields bold in text.
 type Output struct {
 	JSON   bool
 	Fields string
+	Cut    *TextCut
+	Color  bool
+}
+
+// HostTextLimit is the most characters of text output that a host which caps what it reads,
+// such as Claude Code or Codex, takes whole.
+const HostTextLimit = 25000
+
+// TextCut cuts text output longer than Limit characters when Capped reports a host that caps
+// what it reads. The output keeps the start of the text and ends with a line that names a new
+// file in Dir that holds the rest of the text byte for byte; when the file cannot be written, the
+// line says why. With a Limit longer than that line, the whole output is at most Limit
+// characters. JSON output is never cut.
+type TextCut struct {
+	Limit  int
+	Dir    string
+	Capped func() bool
 }
 
 // AddOutputFlags adds --json and --fields to a result command.
@@ -95,8 +116,7 @@ func (o Output) Write(w io.Writer, kind Kind, body []byte, text string) error {
 			_, err := w.Write(body)
 			return err
 		}
-		_, err := io.WriteString(w, text)
-		return err
+		return o.writeText(w, text)
 	}
 	selection := strings.Split(o.Fields, ",")
 	var rows []json.RawMessage
@@ -123,8 +143,10 @@ func (o Output) Write(w io.Writer, kind Kind, body []byte, text string) error {
 			value := fieldValue(row, field)
 			object[field] = value
 			if !o.JSON {
-				if len(selection) > 1 {
-					rendered.WriteString(field + ": ")
+				if label := field + ":"; len(selection) > 1 && o.Color {
+					rendered.WriteString(bold(label) + " ")
+				} else if len(selection) > 1 {
+					rendered.WriteString(label + " ")
 				}
 				fmt.Fprintln(&rendered, fieldText(value))
 			}
@@ -132,8 +154,7 @@ func (o Output) Write(w io.Writer, kind Kind, body []byte, text string) error {
 		objects = append(objects, object)
 	}
 	if !o.JSON {
-		_, err := io.WriteString(w, rendered.String())
-		return err
+		return o.writeText(w, rendered.String())
 	}
 	encoder := json.NewEncoder(w)
 	switch {
@@ -149,6 +170,54 @@ func (o Output) Write(w io.Writer, kind Kind, body []byte, text string) error {
 		envelope["items"] = items
 		return encoder.Encode(envelope)
 	}
+}
+
+func (o Output) writeText(w io.Writer, text string) error {
+	if o.Cut != nil {
+		text = o.Cut.apply(text)
+	}
+	_, err := io.WriteString(w, text)
+	return err
+}
+
+func (c *TextCut) apply(text string) string {
+	if utf8.RuneCountInString(text) <= c.Limit || c.Capped == nil || !c.Capped() {
+		return text
+	}
+	start := func(note string) (string, string) {
+		keep := max(c.Limit-utf8.RuneCountInString(note)-1, 0)
+		at := 0
+		for range keep {
+			_, size := utf8.DecodeRuneInString(text[at:])
+			at += size
+		}
+		return text[:at] + "\n" + note, text[at:]
+	}
+	unsaved := func(err error) string {
+		out, _ := start(fmt.Sprintf("[The answer is longer than %d characters, and the rest could not be saved: %v]\n", c.Limit, err))
+		return out
+	}
+	file, err := c.create()
+	if err != nil {
+		return unsaved(err)
+	}
+	out, rest := start(fmt.Sprintf("[The answer is longer than %d characters; the rest is in %s]\n", c.Limit, file.Name()))
+	_, err = io.WriteString(file, rest)
+	if err = errors.Join(err, file.Close()); err != nil {
+		_ = os.Remove(file.Name())
+		return unsaved(err)
+	}
+	return out
+}
+
+func (c *TextCut) create() (*os.File, error) {
+	if c.Dir == "" {
+		return nil, errors.New("no directory was given for it")
+	}
+	if err := os.MkdirAll(c.Dir, 0o700); err != nil {
+		return nil, err
+	}
+	return os.CreateTemp(c.Dir, "answer-*.txt")
 }
 
 func decodePointerToken(token string) (string, bool) {
