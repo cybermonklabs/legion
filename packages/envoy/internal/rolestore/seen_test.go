@@ -2,9 +2,11 @@ package rolestore_test
 
 import (
 	"bytes"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -149,6 +151,26 @@ func TestWhatAProcessKnowsOfALease(t *testing.T) {
 		all := whole(s.opens(r.cluster.URL()).Held)
 		if value, listed := all[role]; !listed || value != nil {
 			t.Errorf("the copy of the new bucket holds %q, want a role whose lease nobody can know", all)
+		}
+	})
+	t.Run("a crossed answer leaves nothing behind", func(t *testing.T) {
+		s := newMemoryScene(t, r)
+		const other = "ACME.writer"
+		r.put(t, bus.RoleLeasesBucket, other, s.newer)
+		var crossed atomic.Bool
+		leases := s.opens(testnats.StartPublishRewriteRelayOn(t, r.cluster.Servers[0].URL(), leaseReads, func(data []byte) ([]byte, error) {
+			if crossed.Load() {
+				return bytes.Replace(data, []byte(role), []byte(other), 1), nil
+			}
+			return data, nil
+		}).URL()).Leases
+		crossed.Store(true)
+		if record, err := leases.Read(t.Context(), role); !errors.Is(err, bus.ErrCrossed) {
+			t.Errorf("a read that is answered for %s: %+v (%v), want %v", other, record, err, bus.ErrCrossed)
+		}
+		crossed.Store(false)
+		if record, err := leases.Read(t.Context(), role); err != nil || !bytes.Equal(record.Value, s.older) || record.Revision != s.olderRevision {
+			t.Errorf("then the role's own lease is read as %+v (%v), want revision %d", record, err, s.olderRevision)
 		}
 	})
 	t.Run("one that was asked for before a noted loss is forgotten", func(t *testing.T) {

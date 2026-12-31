@@ -53,6 +53,78 @@ func TestAReadOfAStreamWithoutALeaderEnds(t *testing.T) {
 	}
 }
 
+const (
+	ownSummary   = `{"config":{"name":"S","metadata":{"envoy_stream_id":"own"}},"state":{"last_seq":7},"cluster":{"leader":"n1"}}`
+	otherSummary = `{"config":{"name":"T","metadata":{"envoy_stream_id":"other"}},"state":{"last_seq":9},"cluster":{"leader":"n1"}}`
+	ownValue     = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
+	otherValue   = `{"message":{"subject":"t.a","seq":9,"data":"eQ=="}}`
+	ownPage      = `{"total":1,"config":{"name":"S"},"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
+	otherPage    = `{"total":1,"config":{"name":"S"},"state":{"subjects":{"t.a":1}},"cluster":{"leader":"n1"}}`
+)
+
+var readsOfAStream = map[string]struct {
+	own, other string
+	want       any
+	read       func(ctx context.Context, api bus.JetStreamAPI) (any, error)
+}{
+	"the summary": {ownSummary, otherSummary, bus.StreamSummary{ID: "own", LastSeq: 7}, func(ctx context.Context, api bus.JetStreamAPI) (any, error) {
+		return bus.ReadStreamSummary(ctx, api, "S")
+	}},
+	"the last value": {ownValue, otherValue, bus.StreamValue{Subject: "s.a", Seq: 7, Data: []byte("x")}, func(ctx context.Context, api bus.JetStreamAPI) (any, error) {
+		return bus.LastValue(ctx, api, "S", "s.a", "test")
+	}},
+	"the next value": {ownValue, otherValue, bus.StreamValue{Subject: "s.a", Seq: 7, Data: []byte("x")}, func(ctx context.Context, api bus.JetStreamAPI) (any, error) {
+		return bus.NextValue(ctx, api, "S", "s.>", 1)
+	}},
+	"the subjects": {ownPage, otherPage, []string{"s.a"}, func(ctx context.Context, api bus.JetStreamAPI) (any, error) {
+		return bus.ListSubjects(ctx, api, "S", "s.>")
+	}},
+}
+
+func TestAReadOfAStreamRefusesACrossedAnswer(t *testing.T) {
+	for name, row := range readsOfAStream {
+		t.Run(name, func(t *testing.T) {
+			once := answers{row.other, row.own}
+			got, err := row.read(t.Context(), bus.JetStreamAPI{Requests: &once})
+			require.NoError(t, err)
+			require.Equal(t, row.want, got)
+			require.Empty(t, once)
+			twice := answers{row.other, row.other}
+			_, err = row.read(t.Context(), bus.JetStreamAPI{Requests: &twice})
+			require.ErrorIs(t, err, bus.ErrCrossed)
+			require.Empty(t, twice)
+		})
+	}
+}
+
+type lateThenSilent struct {
+	unanswered
+	late string
+}
+
+func (l *lateThenSilent) RequestWithContext(ctx context.Context, subject string, data []byte) (*nats.Msg, error) {
+	if l.late == "" {
+		return l.unanswered.RequestWithContext(ctx, subject, data)
+	}
+	time.Sleep(bus.RequestTimeout - time.Second)
+	late := l.late
+	l.late = ""
+	return &nats.Msg{Data: []byte(late)}, nil
+}
+
+func TestTheTryAfterACrossedAnswerHasOnlyTheTimeThatIsLeft(t *testing.T) {
+	for name, row := range readsOfAStream {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				began := time.Now()
+				_, err := row.read(t.Context(), bus.JetStreamAPI{Requests: &lateThenSilent{late: row.other}})
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+				require.Equal(t, bus.RequestTimeout, time.Since(began))
+			})
+		})
+	}
+}
+
 type answers []string
 
 func (a *answers) RequestWithContext(context.Context, string, []byte) (*nats.Msg, error) {
@@ -64,7 +136,7 @@ func (a *answers) RequestWithContext(context.Context, string, []byte) (*nats.Msg
 func TestAValueThatTheFirstReadMissesIsJudgedByTheIndex(t *testing.T) {
 	const (
 		missing = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
-		listed  = `{"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
+		listed  = `{"config":{"name":"S"},"state":{"subjects":{"s.a":1}},"cluster":{"leader":"n1"}}`
 		value   = `{"message":{"subject":"s.a","seq":7,"data":"eA=="}}`
 	)
 	for name, row := range map[string]struct {

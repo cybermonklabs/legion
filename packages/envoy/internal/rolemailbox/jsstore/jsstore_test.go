@@ -347,6 +347,116 @@ func TestEachRefusedRequestOfTheMailboxWritesItsLine(t *testing.T) {
 	}
 }
 
+func TestACrossedAnswerIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	const stream, empty, asked, other = "CROSSED", "CROSSED_EMPTY", "crossed.ACME.reviewer", "crossed.ACME.writer"
+	_, url := testnats.Start(t)
+	direct := connect(t, url)
+	testnats.CreateStreamOn(t, direct, streamConfig(stream, "crossed.", 1))
+	testnats.CreateStreamOn(t, direct, streamConfig(empty, "empty.", 1))
+	for _, box := range []string{other, asked} {
+		if err := jsstore.New(direct, stream).Put(testwait.Context(t), box+".1", nil, []byte(box)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(ctx context.Context, s *jsstore.Store) (string, error) {
+		got, err := s.Read(ctx, asked+".1")
+		return string(got.Body), err
+	}
+	list := func(ctx context.Context, s *jsstore.Store) (string, error) {
+		got, err := s.Subjects(ctx, asked)
+		return strings.Join(got, " "), err
+	}
+	identity := func(ctx context.Context, s *jsstore.Store) (string, error) { return s.Identity(ctx) }
+	for _, row := range []struct {
+		name, api, other, want string
+		call                   func(context.Context, *jsstore.Store) (string, error)
+	}{
+		{"a read answered for another copy", "STREAM.MSG.GET.", "", asked, read},
+		{"a list answered for another mailbox", "STREAM.INFO.", "", asked + ".1", list},
+		{"a list answered by an empty stream", "STREAM.INFO.", empty, asked + ".1", list},
+		{"an identity answered by another stream", "STREAM.INFO.", empty, stream + "-identity", identity},
+	} {
+		for others, fails := range map[int]error{1: nil, 2: bus.ErrCrossed} {
+			left := others
+			relay := testnats.StartPublishRewriteRelayOn(t, url, "$JS.API."+row.api+stream, func(request []byte) ([]byte, error) {
+				if row.other != "" || left == 0 {
+					return request, nil
+				}
+				left--
+				return bytes.Replace(request, []byte(asked), []byte(other), 1), nil
+			})
+			if row.other != "" {
+				relay.Misdirect(0, others, "$JS.API."+row.api+row.other)
+			}
+			got, err := row.call(testwait.Context(t), jsstore.New(connect(t, relay.URL()), stream))
+			switch {
+			case fails == nil && (err != nil || got != row.want):
+				t.Errorf("%s once: %q, %v; want %q", row.name, got, err, row.want)
+			case fails != nil && (!errors.Is(err, fails) || !errors.Is(err, rolemailbox.ErrTryAgain)):
+				t.Errorf("%s twice: %q, %v; want %v and %v", row.name, got, err, rolemailbox.ErrTryAgain, fails)
+			}
+			if relay.Sent() != 2 {
+				t.Errorf("%s: %d requests, want 2", row.name, relay.Sent())
+			}
+		}
+	}
+}
+
+func TestACrossedAnswerOfAPutIsNoAnswer(t *testing.T) {
+	t.Parallel()
+	const stream, subject = "CROSSED_PUT", "put.ACME.reviewer.1"
+	_, url := testnats.Start(t)
+	direct := connect(t, url)
+	testnats.CreateStreamOn(t, direct, streamConfig(stream, "put.", 1))
+	relay := testnats.StartUnansweredRelayOn(t, url, subject)
+	store := jsstore.New(connect(t, relay.URL()), stream)
+	for name, answer := range map[string]string{
+		"acknowledgement": `{"stream":"OTHER","seq":1}`,
+		"refusal":         `{"error":{"code":400,"err_code":10071,"description":"wrong last sequence: 1"},"stream":"OTHER","seq":0}`,
+	} {
+		testnats.RespondOn(t, direct, "crossed."+name, answer)
+		relay.Misdirect(0, 1, "crossed."+name)
+		err := store.Put(testwait.Context(t), subject, nil, []byte("x"))
+		if !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrCrossed) || errors.Is(err, rolemailbox.ErrThere) || relay.Sent() != 1 {
+			t.Errorf("a put that hears the %s of another stream: %v after %d sends, want %v and %v after 1", name, err, relay.Sent(), rolemailbox.ErrTryAgain, bus.ErrCrossed)
+		}
+	}
+	if err := store.Put(testwait.Context(t), subject, nil, []byte("x")); err != nil {
+		t.Errorf("the same put with its own answer: %v", err)
+	}
+	if got, err := store.Read(testwait.Context(t), subject); err != nil || string(got.Body) != "x" {
+		t.Errorf("then the copy is %+v, %v", got, err)
+	}
+}
+
+func TestACrossedAnswerOfAPurgeEndsNoCopy(t *testing.T) {
+	t.Parallel()
+	const stream, subject = "CROSSED_PURGE", "purge.ACME.reviewer.1"
+	_, url := testnats.Start(t)
+	direct := connect(t, url)
+	testnats.CreateStreamOn(t, direct, streamConfig(stream, "purge.", 1))
+	relay := testnats.StartUnansweredRelayOn(t, url, "$JS.API.STREAM.PURGE."+stream)
+	store := jsstore.New(connect(t, relay.URL()), stream)
+	if err := store.Put(testwait.Context(t), subject, nil, []byte("x")); err != nil {
+		t.Fatal(err)
+	}
+	testnats.RespondOn(t, direct, "crossed.purge", `{"success":true,"purged":1}`)
+	relay.Misdirect(0, 1, "crossed.purge")
+	if err := store.End(testwait.Context(t), subject, 1); !errors.Is(err, rolemailbox.ErrTryAgain) || !errors.Is(err, bus.ErrCrossed) || relay.Sent() != 1 {
+		t.Errorf("an end that hears of another purge: %v after %d sends, want %v and %v after 1", err, relay.Sent(), rolemailbox.ErrTryAgain, bus.ErrCrossed)
+	}
+	if got, err := store.Read(testwait.Context(t), subject); err != nil || string(got.Body) != "x" {
+		t.Errorf("then the copy is %+v, %v; want it unchanged", got, err)
+	}
+	if err := store.End(testwait.Context(t), subject, 1); err != nil {
+		t.Errorf("the same end with its own answer: %v", err)
+	}
+	if got, err := store.Read(testwait.Context(t), subject); !errors.Is(err, rolemailbox.ErrGone) {
+		t.Errorf("then the copy is %+v, %v; want %v", got, err, rolemailbox.ErrGone)
+	}
+}
+
 func TestWhatTheServerRefuses(t *testing.T) {
 	t.Parallel()
 	const stream, prefix = "MAILBOXES", "notifications.envoy.mailbox.refused."

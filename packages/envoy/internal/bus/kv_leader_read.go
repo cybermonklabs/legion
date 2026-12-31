@@ -30,11 +30,41 @@ func kvOperation(header nats.Header) nats.KeyValueOp {
 	return nats.KeyValuePut
 }
 
-func refuseCrossed(asked, answered string) error {
-	if answered != asked {
-		return fmt.Errorf("the read of %s was answered with the newest message of %s", asked, answered)
+// ErrCrossed is wrapped by the error of a read or a write whose answer belongs to another request. It says nothing
+// of what the stream holds, nor of whether the write was stored.
+var ErrCrossed = errors.New("the answer belongs to another request")
+
+// RefuseCrossed compares what an answer names, subjects or the stream, with what was asked for, which can be a
+// filter. A page that lists nothing has no subject to compare, so it passes.
+func RefuseCrossed(asked string, answered ...string) error {
+	for _, name := range answered {
+		if name != asked && !SubjectContains(asked, name) {
+			return fmt.Errorf("%w: asked for %s, answered for %s", ErrCrossed, asked, name)
+		}
 	}
 	return nil
+}
+
+func refuseOlder(from, answered uint64) error {
+	if answered < from {
+		return fmt.Errorf("%w: asked from sequence %d on, answered at %d", ErrCrossed, from, answered)
+	}
+	return nil
+}
+
+// AskTwice asks once more after an answer that belongs to another request (ErrCrossed), and never a third time. Both
+// tries have to share one deadline, which the caller gives to ask. As with AskLeader, only the first answer can say
+// that the stream is missing.
+func AskTwice[A any](ask func() (A, error)) (A, error) {
+	answer, err := ask()
+	if !errors.Is(err, ErrCrossed) {
+		return answer, err
+	}
+	again, second := ask()
+	if BucketMissing(second) {
+		return answer, err
+	}
+	return again, second
 }
 
 func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStreamMsg, error) {
@@ -60,7 +90,7 @@ func (kv KeyValue) newestMessage(key string, opts ...nats.JSOpt) (*nats.RawStrea
 		storedThenServers := message.Header.Values(nats.JSSubject)
 		answered = storedThenServers[len(storedThenServers)-1]
 	}
-	return message, refuseCrossed(subject, answered)
+	return message, RefuseCrossed(subject, answered)
 }
 
 type leaderEntry struct {
@@ -245,9 +275,8 @@ type LeaderReads interface {
 	NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error)
 }
 
-// NewestFromLeader reads key's newest message from the leader of the bucket's stream. A server can,
-// very rarely, give one request the answer of another, so an answer on another subject is a failed
-// read and never a value.
+// NewestFromLeader reads key's newest message from the leader of the bucket's stream. An answer on
+// another subject is a failed read (ErrCrossed) and never a value.
 func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	if err := refusedKey(key, kv.leaderReadCheck(key)); err != nil {
 		return nil, err
@@ -258,9 +287,6 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	message, err := kv.leaderMessage(ctx, key, 0, "KeyValue.NewestFromLeader")
 	if err != nil {
 		return nil, err
-	}
-	if err := refuseCrossed("$KV."+kv.Bucket()+"."+key, message.Subject); err != nil {
-		return nil, kv.leaderReadError(key, 0, err)
 	}
 	return kv.entryOf(key, message), nil
 }
@@ -297,7 +323,8 @@ func (kv KeyValue) leaderReadError(key string, revision uint64, err error) error
 }
 
 func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint64, caller string) (*storedAnswer, error) {
-	var asked any = lastStoredMessageRequest{LastFor: subjectsPrefix(kv.Bucket()) + key}
+	subject := subjectsPrefix(kv.Bucket()) + key
+	var asked any = lastStoredMessageRequest{LastFor: subject}
 	if revision != 0 {
 		asked = struct {
 			Seq uint64 `json:"seq"`
@@ -317,6 +344,9 @@ func (kv KeyValue) leaderMessage(ctx context.Context, key string, revision uint6
 			return readStoredMessage[storedAnswer](stream, answer.Data)
 		})
 		eventline.APIError(caller, "STREAM.MSG.GET", err)
+		if err == nil && revision == 0 {
+			err = RefuseCrossed(subject, message.Subject)
+		}
 		return message, err
 	})
 	if errors.Is(err, nats.ErrMsgNotFound) {
@@ -334,7 +364,9 @@ func leaderGet[T any](owner *Client, ctx context.Context, wait time.Duration, st
 		ctx, cancel = clock.WithShownTimeout(owner.ownClock(), ctx, wait)
 		defer cancel()
 	}
-	return refusedByContext(owner, ctx, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, get)
+	return refusedByContext(owner, ctx, func() []string { return []string{jsAPI("STREAM.MSG.GET", stream)} }, func(ctx context.Context) (T, error) {
+		return AskTwice(func() (T, error) { return get(ctx) })
+	})
 }
 
 func (kv KeyValue) entryOf(key string, message *storedAnswer) leaderEntry {
