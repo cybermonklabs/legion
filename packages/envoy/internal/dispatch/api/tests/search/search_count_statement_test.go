@@ -61,10 +61,10 @@ func presentPageStatement(parameters core.SearchParametersForTest, meaning bool)
 	case until:
 		return core.SearchStatementsMeaningJoinedUntilForTest(statements)
 	case several:
-		statement, _ := core.MeaningStatementForSeveralForTest(statements, core.SearchParametersFilteredForTest(parameters))
+		statement, _ := core.MeaningStatementForSeveralForTest(core.SearchStatementsSearchMeaningFormsForTest(statements), core.SearchParametersFilteredForTest(parameters))
 		return statement
 	}
-	statement, _ := core.MeaningStatementForForTest(statements, (*core.SearchParametersProjectForTest(&parameters)), core.SearchParametersFilteredForTest(parameters))
+	statement, _ := core.MeaningStatementForForTest(core.SearchStatementsSearchMeaningFormsForTest(statements), (*core.SearchParametersProjectForTest(&parameters)), core.SearchParametersFilteredForTest(parameters))
 	return statement
 }
 

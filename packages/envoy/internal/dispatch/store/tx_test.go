@@ -326,6 +326,51 @@ func TestRollbackAndReleaseLeavesNoSavepoint(t *testing.T) {
 	}
 }
 
+type unwrappingTx struct{ pgx.Tx }
+
+func (w unwrappingTx) Unwrapped() pgx.Tx { return w.Tx }
+
+func TestRollbackAndReleaseEndsASavepointBehindAWrapper(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool := store.OpenTestStore(t).Pool
+	if _, err := pool.Exec(ctx, `create table tx_items (id bigint generated always as identity, note text not null)`); err != nil {
+		t.Fatal(err)
+	}
+	steps := 0
+	tx, err := pool.Begin(store.WithBeforeCommit(ctx, func(context.Context, pgx.Tx) error { steps++; return nil }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	if err := store.RollbackAndRelease(ctx, unwrappingTx{tx}); !errors.Is(err, store.ErrNotSavepoint) {
+		t.Errorf("RollbackAndRelease of a wrapped transaction: %v, want %v", err, store.ErrNotSavepoint)
+	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := savepoint.Exec(ctx, recordedWrite); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.RollbackAndRelease(ctx, unwrappingTx{unwrappingTx{savepoint}}); err != nil {
+		t.Fatalf("end a savepoint behind two wrappers: %v", err)
+	}
+	if _, err := savepoint.Exec(ctx, `select 1`); !errors.Is(err, pgx.ErrTxClosed) {
+		t.Errorf("a statement on the ended savepoint: %v, want %v", err, pgx.ErrTxClosed)
+	}
+	var stored int
+	if err := tx.QueryRow(ctx, `select count(*) from tx_items`).Scan(&stored); err != nil || stored != 0 {
+		t.Errorf("the transaction reads %d rows of its ended savepoint, %v; want none", stored, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit after the savepoint ended: %v", err)
+	}
+	if steps != 0 {
+		t.Errorf("the commit took its step %d times for a write that was rolled back, want 0", steps)
+	}
+}
+
 func TestTheClassesOfStatementsAreKeptWithinTheirBound(t *testing.T) {
 	t.Parallel()
 	kept := store.NewClassCacheForTest()

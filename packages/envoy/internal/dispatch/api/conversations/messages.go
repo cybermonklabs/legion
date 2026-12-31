@@ -61,6 +61,12 @@ func (s *Server) createMessage(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input core.CreateMessageInput) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.postIssueMessage(w, r, actor, human, input)
+		})
+		return
+	}
 	var err error
 	if !human {
 		if actor, err = s.BearerSessionActor(r, actor, input.Actor); err != nil {
@@ -126,6 +132,12 @@ func hasLiveViewMessageSource(r *http.Request) bool {
 }
 
 func (s *Server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input CreateAgentMessageInput) {
+	if !core.DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.sendAgentMessage(w, r, actor, input)
+		})
+		return
+	}
 	messageInput := input.MessageTo(r.PathValue("session_id"))
 	messageInput.LiveView = hasLiveViewMessageSource(r)
 	messageInput.ReturnPending = actor.Act == nil && webcaps.RequestHasCapability(r, contracts.WebCapabilitySendAtCommit)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -103,8 +104,23 @@ func (p *Pool) ImportSnapshot(ctx context.Context, id string) (pgx.Tx, error) {
 	if err := p.guard(ctx); err != nil {
 		return nil, err
 	}
+	return p.importSnapshot(ctx, id, BeginOptions{})
+}
+
+// ImportSnapshotWithin is ImportSnapshot with at most wait for the connection, and with settings behind the
+// import in the message of the begin, judged as BeginSet's are. The begin itself runs under ctx alone, since
+// pgx closes a connection whose context ends in the middle of a statement.
+func (p *Pool) ImportSnapshotWithin(ctx context.Context, wait time.Duration, id, settings string) (pgx.Tx, error) {
+	if err := p.guard(ctx); err != nil {
+		return nil, err
+	}
+	return p.importSnapshot(ctx, id, BeginOptions{AcquireWait: wait, Settings: settings})
+}
+
+func (p *Pool) importSnapshot(ctx context.Context, id string, options BeginOptions) (pgx.Tx, error) {
 	if !exportedSnapshot.MatchString(id) {
 		return nil, &ImportSnapshotError{ID: id}
 	}
-	return p.conn.BeginTx(ctx, BeginOptions{TxOptions: snapshotOptions, Snapshot: true, Import: id})
+	options.TxOptions, options.Snapshot, options.Import = snapshotOptions, true, id
+	return p.conn.BeginTx(ctx, options)
 }

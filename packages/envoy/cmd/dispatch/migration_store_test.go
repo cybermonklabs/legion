@@ -21,7 +21,7 @@ import (
 func TestConfiguredStoreUsesAPIRoomsPoolLimits(t *testing.T) {
 	t.Parallel()
 	dsn := storetest.Empty(t)
-	for _, shared := range []int{2, 16} {
+	for _, shared := range []int{3, 16} {
 		t.Run(strconv.Itoa(shared), func(t *testing.T) {
 			boot := bootConfig{
 				DatabaseURL: dsn, Roles: roles.Of(roles.API, roles.Rooms),
@@ -144,11 +144,11 @@ func TestConfiguredStoreAppliesConditionalBudgetAndIdleSettings(t *testing.T) {
 		wantRetirement bool
 	}{
 		{"unset", 0, 16, 0, 16, 3, 7 * time.Minute, 13 * time.Second, false},
-		{"budget", store.MinBudget(), 16, 0, 2, 1, 7 * time.Minute, 13 * time.Second, false},
+		{"budget", store.MinBudget(), 16, 0, 3, 1, 7 * time.Minute, 13 * time.Second, false},
 		{"idle", 0, 16, 15 * time.Second, 16, 3, 15 * time.Second, 3 * time.Second, false},
 		{"short idle", 0, 16, 100 * time.Millisecond, 16, 3, 100 * time.Millisecond, time.Second, true},
-		{"budget and idle", store.MinBudget(), 16, 100 * time.Millisecond, 2, 1, 100 * time.Millisecond, time.Second, true},
-		{"budget keeps smaller explicit size", store.ConnectionsPerTestProcess, 2, 0, 2, 3, 7 * time.Minute, 13 * time.Second, false},
+		{"budget and idle", store.MinBudget(), 16, 100 * time.Millisecond, 3, 1, 100 * time.Millisecond, time.Second, true},
+		{"budget keeps smaller explicit size", store.ConnectionsPerTestProcess, 3, 0, 3, 3, 7 * time.Minute, 13 * time.Second, false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			boot := bootConfig{
@@ -259,20 +259,20 @@ func TestConfiguredStoreRefusesASharedPoolBelowItsFloor(t *testing.T) {
 	if database != nil {
 		database.Pool.Close()
 	}
-	if err == nil || !strings.Contains(err.Error(), "DISPATCH_POOL_SIZE_SHARED") || !strings.Contains(err.Error(), "floor of 2") {
+	if err == nil || !strings.Contains(err.Error(), "DISPATCH_POOL_SIZE_SHARED") || !strings.Contains(err.Error(), "floor of 3") {
 		t.Fatalf("open with shared size 1: %v, want the shared floor refusal", err)
 	}
 }
 
 func TestMigrateWithConfiguredStorePoolsRunsReleaseAndWait(t *testing.T) {
 	t.Parallel()
-	for _, shared := range []int{2, 16} {
+	for _, shared := range []int{3, 16} {
 		t.Run(strconv.Itoa(shared), func(t *testing.T) {
 			dsn := storetest.Empty(t)
 			env := migrateEnv(t, dsn)
 			env["DISPATCH_ROLES"], env["DISPATCH_POOL_SIZE_SHARED"] = "api,rooms", strconv.Itoa(shared)
 			env["DISPATCH_TEST_POOL_IDLE"] = "100ms"
-			if shared == 2 {
+			if shared == 3 {
 				env["DISPATCH_TEST_POOL_BUDGET"] = strconv.Itoa(store.MinBudget())
 			}
 			var calls atomic.Int64
@@ -301,7 +301,7 @@ func TestMigrateWaitRetiresConfiguredIdleConnections(t *testing.T) {
 	dsn := storetest.Empty(t)
 	database := openReleaseDB(t, dsn)
 	env := migrateEnv(t, dsn)
-	env["DISPATCH_ROLES"], env["DISPATCH_POOL_SIZE_SHARED"] = "api,rooms", "2"
+	env["DISPATCH_ROLES"], env["DISPATCH_POOL_SIZE_SHARED"] = "api,rooms", "3"
 	unlock := holdReleaseAssetLock(t, database)
 	migration := startReleaseCommand(t, env, "migrate")
 	waitForReleaseLock(t, database, "advisory", "%pg_advisory_xact_lock_shared%", 1, migration)
@@ -340,9 +340,9 @@ func TestMigrateReleaseReportsItsConfiguredSharedCeiling(t *testing.T) {
 		budget int
 		want   string
 	}{
-		{2, 0, "selected pool ceiling is 2."},
+		{3, 0, "selected pool ceiling is 3."},
 		{16, 0, "selected pool ceiling is 16."},
-		{16, store.MinBudget(), "selected pool ceiling is 2."},
+		{16, store.MinBudget(), "selected pool ceiling is 3."},
 	} {
 		t.Run(fmt.Sprintf("shared=%d/budget=%d", row.shared, row.budget), func(t *testing.T) {
 			boot := bootConfig{

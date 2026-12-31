@@ -123,6 +123,16 @@ func WithBeforeCommit(ctx context.Context, step BeforeCommit) context.Context {
 	return context.WithValue(ctx, beforeCommitKey{}, chainBeforeCommit(earlier, step))
 }
 
+type commitCheckKey struct{}
+
+// WithCommitCheck returns ctx carrying check for the one Commit that ctx is given to. The pool's
+// transaction calls it after every BeforeCommit step, with only the database's COMMIT left to send,
+// since a step runs statements and what check compares can change while they run. An error rolls the
+// transaction back, and Commit returns it as a *BeforeCommitError.
+func WithCommitCheck(ctx context.Context, check func() error) context.Context {
+	return context.WithValue(ctx, commitCheckKey{}, check)
+}
+
 // AsideFromRequest is ctx for a write that a request makes beside what it was asked for, such as the
 // record of a check, what GitHub answered or the settlement of a document before its issue closes.
 // Its transactions take none of the request's steps but the Legion fence's (WithFenceStep), so such a
@@ -284,6 +294,12 @@ func (t *classedTx) Commit(ctx context.Context) error {
 		_ = t.Rollback(ctx)
 		return &CommitNotSentError{Err: err}
 	}
+	if check, held := ctx.Value(commitCheckKey{}).(func() error); held {
+		if err := check(); err != nil {
+			_ = t.Rollback(ctx)
+			return &BeforeCommitError{Err: err}
+		}
+	}
 	var stored bool
 	err := t.inner.Commit(context.WithValue(ctx, commitStoredKey{}, &stored))
 	if stored {
@@ -362,13 +378,18 @@ var ErrNotSavepoint = errors.New("store: RollbackAndRelease takes a savepoint th
 // where Rollback alone leaves it open in Postgres until the transaction ends. Where Postgres
 // cancels it (SQLSTATE 57014) the savepoint is still open, and calling it again ends it.
 func RollbackAndRelease(ctx context.Context, savepoint pgx.Tx) error {
-	open, ok := savepoint.(interface {
-		RollbackAndRelease(ctx context.Context) error
-	})
-	if !ok {
-		return ErrNotSavepoint
+	for {
+		if open, ok := savepoint.(interface {
+			RollbackAndRelease(ctx context.Context) error
+		}); ok {
+			return open.RollbackAndRelease(ctx)
+		}
+		wrapped, ok := savepoint.(WrappedTx)
+		if !ok {
+			return ErrNotSavepoint
+		}
+		savepoint = wrapped.Unwrapped()
 	}
-	return open.RollbackAndRelease(ctx)
 }
 
 func (t *classedTx) RollbackAndRelease(ctx context.Context) error {
