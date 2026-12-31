@@ -439,7 +439,7 @@ func (r *WindowReconcile) endWindowRepairs(ctx context.Context, repo string, bat
 							and h.state = 'open')
 					end
 				and not (f.unread && $3::text[]) and (read.state <> 'OPEN' or f.stack_head = read.head))`,
-		repo, answers, windowNames(mergewindow.UnreadReviews, mergewindow.UnreadStack))
+		repo, answers, windowNames(mergewindow.UnreadReviews))
 	return err
 }
 
