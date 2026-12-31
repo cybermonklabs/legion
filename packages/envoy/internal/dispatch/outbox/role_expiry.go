@@ -394,16 +394,16 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder str
 	notices.hideOrigins(ctx, deps)
 	event.item.Topic = subjectnames.RoleTopic(held.role)
 	event.item.DedupeKey = held.dedupeKey
-	if !carriesMentionIntents(event.event) {
+	if !mayCarryIntents(event.event) {
 		return event, false, nil
 	}
 	found := &lookups{eventIntents: map[int64][]eventIntent{}}
 	if err := loadEventIntents(ctx, deps.Store.Pool, []int64{held.eventID}, found); err != nil {
 		return nil, false, err
 	}
-	if targets := intentTargetsOf(found.intentsOfEvent(held.eventID)); len(targets) > 0 {
-		comment, _ := commentOf(event.event)
-		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, comment.ID, held.eventID, held.role, holder, targets)
+	intents := found.intentsOfEvent(held.eventID)
+	if comment := intentCommentOf(intents); comment != "" {
+		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, comment, held.eventID, held.role, holder, intentTargetsOf(intents))
 	}
 	return event, taken, err
 }
