@@ -280,6 +280,11 @@ func (f *fakeGrants) AirlockConnection(_ context.Context, placeholder string) (r
 	if !ok {
 		return requests.AirlockConnection{}, requests.ErrGrantNotLive
 	}
+	if conn.Paused != nil {
+		// A paused grant (pauseGrant) opens no connection of its own: the broker's read refuses it
+		// with the pause, and answers the grant beside it, as requests' AirlockConnection does.
+		return conn, *conn.Paused
+	}
 	return conn, nil
 }
 

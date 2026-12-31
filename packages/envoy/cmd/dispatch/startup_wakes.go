@@ -99,6 +99,12 @@ func (state *startupState) configureWakes() {
 		pushReleased = wakeFor(jobPushSender, duty.HoldReleasedChannel)
 	}
 	searchItemsEventsWake := wakeFor(jobSearchItemsWorker, core.EventsChannel)
+	fileTextWakes := api.FileTextWakes{
+		Fresh:   wakeFor(jobFileTextExtractor, core.EventsChannel),
+		Backlog: wakeFor(jobFileTextExtractor, core.EventsChannel),
+		// kept for one release: file-search-roll-repair
+		Membership: wakeFor(jobFileTextExtractor, processes.MembershipChannel),
+	}
 	taskProgressOwedWake := wakeFor(jobTaskProgressReconciliation, docs.TaskProgressOwedChannel)
 	taskProgressMembershipWake := wakeFor(jobTaskProgressReconciliation, processes.MembershipChannel)
 	announcerMembershipWake := wakeFor(jobStartupAnnouncer, processes.MembershipChannel)
@@ -131,6 +137,7 @@ func (state *startupState) configureWakes() {
 		pushEvents:             pushEvents,
 		pushReleased:           pushReleased,
 		searchItemsEvents:      searchItemsEventsWake,
+		fileText:               fileTextWakes,
 		taskProgressOwed:       taskProgressOwedWake,
 		taskProgressMembership: taskProgressMembershipWake,
 		announcerMembership:    announcerMembershipWake,

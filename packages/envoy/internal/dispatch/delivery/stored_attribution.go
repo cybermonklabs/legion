@@ -20,9 +20,6 @@ func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool
 		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
-	if err := store.LockDeliveryEvidence(ctx, tx); err != nil {
-		return 0, fmt.Errorf("attribute stored pull requests: %w", err)
-	}
 	judged, err := a.judgeStoredPullRequests(ctx, tx, limit)
 	if err != nil {
 		return 0, err
