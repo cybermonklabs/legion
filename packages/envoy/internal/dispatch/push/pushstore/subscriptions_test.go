@@ -10,11 +10,11 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-// The server's cancel of a statement whose request's client ended it comes back as Postgres's
-// 57014, not context.Canceled. A subscription statement's error keeps only its code and its
-// operation (subscriptionDBError), so that 57014 is answered as context.Canceled, the error that
-// reads as the client's close; a 57014 on a live request is the statement's own bound and keeps its
-// code.
+// A statement that its own bound or another session's cancel ends as its request's client leaves
+// comes back as Postgres's 57014, not context.Canceled. A subscription statement's error keeps only
+// its code and its operation (subscriptionDBError), so that 57014 is answered as context.Canceled,
+// the error that reads as the client's close; a 57014 on a live request is the statement's own
+// bound and keeps its code.
 func TestASubscriptionStatementTheClientClosedEndsWithContextCanceled(t *testing.T) {
 	t.Parallel()
 	live := context.Background()

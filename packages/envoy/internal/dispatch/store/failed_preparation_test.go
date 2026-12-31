@@ -226,19 +226,17 @@ func preparationFrames(t *testing.T, wire *sessionLockWire) []string {
 	return frames
 }
 
-//nolint:paralleltest // the server's cancel must reach the database inside AbortedStatementBound, which the parallel tests' load could pass.
 func TestAFailedDescribeLeavesItsBackendUsable(t *testing.T) {
+	t.Parallel()
 	database := openEmptyTestStore(t)
 	for _, row := range []struct {
 		name, pool    string
 		answer        []pgproto3.FrontendMessage
 		timeout       string
-		leaves        bool
 		code, message string
 	}{
 		{name: "the server refuses the Describe", pool: "requests", answer: missingPreparation(), code: missingPreparationState, message: "does not exist"},
 		{name: "the server refuses the Describe on a separate pool", pool: "rooms", answer: missingPreparation(), code: missingPreparationState, message: "does not exist"},
-		{name: "the server's cancel ends the Describe", pool: "requests", answer: sleepingPreparation(), leaves: true, code: "57014", message: "due to user request"},
 		{name: "a live client's statement timeout ends the Describe", pool: "requests", answer: sleepingPreparation(), timeout: "500ms", code: "57014", message: "due to statement timeout"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -256,10 +254,6 @@ func TestAFailedDescribeLeavesItsBackendUsable(t *testing.T) {
 				var answer int
 				return pool.QueryRow(ctx, failedPreparationSQL, 1).Scan(&answer)
 			})
-			if row.leaves {
-				awaitRunning(t, database.Pool, failedPreparationSleep, false, 1, request)
-				request.End()
-			}
 			requireFailedDescribe(t, request.Answer(t, "the statement whose Describe fails"), row.code, row.message)
 			requirePreparationsUsable(t, pool, wire, sameBackend)
 		})
@@ -463,30 +457,6 @@ func TestAFailedPreparationsCleanupEndsAtItsBound(t *testing.T) {
 	}
 	aborttest.RequireBackendGone(t, database.Pool, backend)
 	batchTheFailedText(t, "next", pool.pool.SendBatch)
-}
-
-//nolint:paralleltest // the cancel must reach the database inside AbortedStatementBound, which the parallel tests' load could pass.
-func TestADescribeThatTimesOutAsItsClientLeavesKeepsItsBackend(t *testing.T) {
-	database := openEmptyTestStore(t)
-	proxy := aborttest.NewCancelProxy(t, database.Pool.Config().ConnConfig, aborttest.RelayCancelClose, nil, AbortedStatementBound)
-	pool, faults, wire := failedPreparationPool(t, database, proxy.Carries(1))
-	prepareOther(t, pool.pool)
-	if _, err := pool.pool.Exec(context.Background(), `set statement_timeout = '1s'`); err != nil {
-		t.Fatalf("bound the session's statements: %v", err)
-	}
-	sameBackend := requireOneBackend(t, pool.pool)
-	faults.answerDescribeWith(t, sleepingPreparation()...)
-	request := aborttest.Serve(t, func(ctx context.Context) error {
-		var answer int
-		return pool.QueryRow(ctx, failedPreparationSQL, 1).Scan(&answer)
-	})
-	awaitRunning(t, database.Pool, failedPreparationSleep, false, 1, request)
-	request.End()
-	held := testwait.Receive(t, "the server's cancel at the proxy", proxy.Held)
-	awaitIdle(t, database.Pool, held.PID)
-	proxy.Forward(t, held)
-	requireFailedDescribe(t, request.Answer(t, "the statement whose Describe timed out"), "57014", "due to statement timeout")
-	requirePreparationsUsable(t, pool.pool, wire, sameBackend)
 }
 
 //nolint:paralleltest // the probe must return at its 250 ms deadline, before the detached cleanup's 3 s bound.

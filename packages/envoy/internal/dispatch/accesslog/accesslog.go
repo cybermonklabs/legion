@@ -930,8 +930,8 @@ func EndsWithItsClient(ctx context.Context) context.Context {
 // request: it ended while a statement ran on ctx, so the line says StatusClientClosed whatever that
 // statement then answers, a result included, and whatever the handler then writes. The end of a socket
 // marks nothing, since its line names the upgrade. store's request-abort handler calls it, on pgx's
-// context-watcher goroutine, when it takes over such a statement; the mark is an atomic, so the line
-// reads it from the handler's goroutine.
+// context-watcher goroutine, as it ends such a statement; the mark is an atomic, so the line reads it
+// from the handler's goroutine.
 func MarkClientEnded(ctx context.Context) {
 	if ctx.Err() == context.Canceled && requestEnded(ctx) {
 		ctx.Value(callerKey{}).(*recorder).closedByClient.Store(true)
@@ -1574,11 +1574,11 @@ const closedByClientMessage = "dispatch: request closed by its client"
 // ClosedByClient reports whether err failed the request w answers because the request's own
 // client closed it before the answer (a page that navigated away, a closed tab, a search the bar
 // replaced): err is context.Canceled, a 57014 (query_canceled) or pgconn.ErrConnClosed, and the
-// client ended the request (MarkClosedByClient). Whether a 57014 came from the server's cancel of
-// the statement (store's request-abort handler) or from the statement's own bound, which can end
-// it while that cancel is on its way, the request's own context decides, as store.ClientLeft's
-// does. pgconn.ErrConnClosed is what a statement answers on a connection that handler closed
-// because it did not keep it, whatever context the request ran the statement on.
+// client ended the request (MarkClosedByClient). A 57014 can come from the statement's own bound
+// or from another session's cancel as the client leaves, so the request's own context decides, as
+// store.ClientLeft's does. pgconn.ErrConnClosed is what a later statement answers on the connection
+// that closed under the one the client left (store's request-abort handler), whatever context the
+// request ran the statement on.
 // When it did, the request's line says StatusClientClosed and one debug line stands in for the
 // warning or error line a failure writes, written to the logger the request's line goes to
 // (HandlerOn); for a Part, the line and the logger are its request's, and that request's handler

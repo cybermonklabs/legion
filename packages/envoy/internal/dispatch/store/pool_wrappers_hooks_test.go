@@ -21,7 +21,7 @@ import (
 // each connection twice, in the lock registry's write clock (advisorystore.TracePool) and in the
 // socket that notes a read that met its deadline (cancelOnRequestAbort), and each must find its
 // own wrapper under the other, whichever of the two is installed first. On plaintext and over TLS
-// alike, the connection carries a write clock, and a connection that met the abort bound is not
+// alike, the connection carries a write clock, and a connection that met its deadline is not
 // handed out again.
 func TestAPooledConnectionKeepsTheRegistrysClockAndTheAbortsSocketOnEitherTransport(t *testing.T) {
 	t.Parallel()

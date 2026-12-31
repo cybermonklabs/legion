@@ -15,7 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestASnapshotReadKeepsItsConnectionWhenItsClientLeavesDuringAStatement(t *testing.T) {
+func TestASnapshotReadClosesItsConnectionWhenItsClientLeavesDuringAStatement(t *testing.T) {
 	database := openEmptyTestStore(t)
 	for _, row := range []struct {
 		name string
@@ -60,8 +60,7 @@ func TestASnapshotReadKeepsItsConnectionWhenItsClientLeavesDuringAStatement(t *t
 			})
 			backend := awaitRunning(t, database.Pool, marker, false, 1, request)[0]
 			request.End()
-			requireKeptByTheAbort(t, pool.pool, backend, before, request.Answer(t, "the closed snapshot read"))
-			requireNextOutsideTheSnapshot(t, pool.pool, backend, before)
+			requireClosedByTheAbort(t, pool.pool, backend, before, request.Answer(t, "the closed snapshot read"))
 		})
 	}
 }

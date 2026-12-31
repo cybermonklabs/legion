@@ -49,9 +49,9 @@ func (left *leftBehind) any() bool { return left.largeArguments || left.preparat
 // meanwhile. On a pool that serves requests (cancelOnRequestAbort) the release and Commit take that
 // round trip themselves: the release within AbortedStatementBound, so no later request loses the
 // connection by leaving during it, and Commit on its caller's context, whose deadline it must not
-// outlast. pgx tells no tracer that it evicted a statement, so each
-// of the two clears once the connection has sent more statements than its cache holds. The other pools
-// close a connection on an ended context anyway, and a health probe must not wait past its own bound.
+// outlast. pgx tells no tracer that it evicted a statement, so each of the two clears once the
+// connection has sent more statements than its cache holds. The other pools close a connection on an
+// ended context anyway, and a health probe must not wait past its own bound.
 const ClearArguments = "clear the connection's kept arguments"
 
 var errUnsent = errors.New("store: the argument that keeps ClearArguments from being sent")

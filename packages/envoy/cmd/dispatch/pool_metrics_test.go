@@ -211,10 +211,9 @@ func TestTheMetricsCarryEveryPoolThatConnectionsPerProcessCounts(t *testing.T) {
 	}
 }
 
-// TestTheMetricsCountDroppedStatementsAndForeignCancelsByPool: a client's end and another session's
-// cancel each raise their own series of the pool whose statement they ended, and no other. The
-// pools whose connections close as their context ends have no series.
-func TestTheMetricsCountDroppedStatementsAndForeignCancelsByPool(t *testing.T) {
+// TestTheMetricsCountForeignCancelsByPool: another session's cancel raises the series of the pool whose
+// statement it ended, and no other, and a client's end raises none. The health pool has no series.
+func TestTheMetricsCountForeignCancelsByPool(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	watcher := storetest.Open(t)
@@ -273,7 +272,7 @@ func TestTheMetricsCountDroppedStatementsAndForeignCancelsByPool(t *testing.T) {
 		`dispatch_db_dropped_statements_total{pool="requests",outcome="cancel_refused"} 0`,
 		`dispatch_db_dropped_statements_total{pool="requests",outcome="cancel_undelivered"} 0`,
 		`dispatch_db_dropped_statements_total{pool="requests",outcome="connection_lost"} 0`,
-		`dispatch_db_dropped_statements_total{pool="requests",outcome="kept"} 1`,
+		`dispatch_db_dropped_statements_total{pool="requests",outcome="kept"} 0`,
 		`dispatch_db_dropped_statements_total{pool="requests",outcome="past_bound"} 0`,
 		`dispatch_db_dropped_statements_total{pool="rooms",outcome="cancel_refused"} 0`,
 		`dispatch_db_dropped_statements_total{pool="rooms",outcome="cancel_undelivered"} 0`,

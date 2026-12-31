@@ -239,11 +239,10 @@ func TestARequestItsClientClosedIsLoggedAs499(t *testing.T) {
 }
 
 // A 57014 reads as the client's close on a request its client ended, as context.Canceled does,
-// whether it is the answer to the server's cancel of the statement (store's request-abort
-// handler), the statement's own statement_timeout ending it while that cancel is on its way, or
-// a server's wording in another language; on a live request no 57014 does. So does a statement
-// on a connection that handler closed (pgconn.ErrConnClosed), and only on a request its client
-// ended.
+// whether another session cancelled the statement as the client left, its own statement_timeout
+// ended it then, or a server words it in another language; on a live request no 57014 does. So does
+// a statement on the connection that closed under the one the client left (pgconn.ErrConnClosed),
+// and only on a request its client ended.
 func TestClosedByClientReadsA57014AsTheClientsCloseOnlyOnARequestItsClientEnded(t *testing.T) {
 	if MarkedClosedByClient(context.Background()) {
 		t.Error("MarkedClosedByClient of a context no request made = true, want false")
@@ -260,7 +259,7 @@ func TestClosedByClientReadsA57014AsTheClientsCloseOnlyOnARequestItsClientEnded(
 	}{
 		{"the request's own cancel", false, fmt.Errorf("read the store: %w", context.Canceled), true},
 		{"a dependency's failure", false, errors.New("the store answered 500"), false},
-		{"the database's answer to the server's cancel of a request its client ended", false, cancelAnswered, true},
+		{"the database's answer to a cancel on a request its client ended", false, cancelAnswered, true},
 		{"the same answer on a live request", true, cancelAnswered, false},
 		{"a statement's own timeout on a live request", true, timedOut, false},
 		{"a statement's own timeout on a request its client ended", false, timedOut, true},

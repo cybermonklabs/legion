@@ -9,6 +9,8 @@ No later statement runs on that connection, so the cancel can end nothing else.
 The pool opens a new connection when it next needs one, so a burst of dropped requests costs one new connection each.
 The request's [access line](/legion/dispatch/server/access-log/) reads `499`.
 
+A statement that takes a session-level advisory lock and fails closes its connection too, also where its client stays.
+
 ### A socket whose client leaves
 
 When a live socket ends, the statements that its subscriptions run close their connections in the same way.

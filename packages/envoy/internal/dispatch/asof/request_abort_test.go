@@ -5,9 +5,7 @@ import (
 	"errors"
 	"testing"
 
-	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -17,15 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// A request that its client ends while a read at a cut runs keeps the read's pooled connection,
-// on each way the decorator sends a read: a cursor, a row, a statement and a batch, each in a
-// read-only transaction the decorator opens and rolls back itself, and a transaction the caller
-// opens. The database answers the server's cancel with 57014, the rollback runs although the
-// request's context has ended, the pool's next statement runs on the same backend, and the pool
-// dials no connection.
-//
-//nolint:paralleltest // a cancel answered after store.AbortedStatementBound closes its connection, which the parallel tests' load could cause.
-func TestAnAbortedReadAtACutKeepsItsPooledConnection(t *testing.T) {
+// A request that its client ends while a read at a cut runs closes the read's pooled connection, on
+// each way the decorator sends a read: a cursor, a row, a statement and a batch, each in a read-only
+// transaction the decorator opens and rolls back itself, and a transaction the caller opens. The
+// pool's next statement runs on another backend.
+func TestAnAbortedReadAtACutClosesItsPooledConnection(t *testing.T) {
+	t.Parallel()
 	database := storetest.Open(t)
 	ctx := context.Background()
 	cut := mustCut(t, "2026-11-10T00:00:00Z")
@@ -102,19 +97,18 @@ func TestAnAbortedReadAtACutKeepsItsPooledConnection(t *testing.T) {
 
 			request.End()
 			answer := request.Answer(t, "the aborted read")
-			var refused *pgconn.PgError
-			if !errors.As(answer, &refused) || refused.Code != pgerrcode.QueryCanceled {
-				t.Errorf("the aborted read answered %v, want the 57014 of the server's cancel", answer)
+			if !errors.Is(answer, context.Canceled) {
+				t.Errorf("the aborted read answered %v, want %v", answer, context.Canceled)
 			}
 			var next uint32
 			if err := opened.QueryRow(ctx, `select pg_backend_pid()`).Scan(&next); err != nil {
 				t.Fatalf("run the pool's next statement: %v", err)
 			}
-			if dialed := opened.Stat().NewConnsCount() - before; dialed != 0 {
-				t.Errorf("the pool dialed %d connections after the abort, want none", dialed)
+			if dialed := opened.Stat().NewConnsCount() - before; dialed != 1 {
+				t.Errorf("the pool dialed %d connections after the abort, want 1 in place of the closed one", dialed)
 			}
-			if next != running.backend {
-				t.Errorf("the next statement ran on backend %d, want %d, the one the abort kept", next, running.backend)
+			if next == running.backend {
+				t.Errorf("the next statement ran on backend %d, whose read the client left, want a new connection", next)
 			}
 		})
 	}

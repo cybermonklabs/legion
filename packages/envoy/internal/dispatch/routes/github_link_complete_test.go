@@ -217,10 +217,11 @@ func (r linkCompletionRig) completeWith(origin string, cookies []*http.Cookie, f
 	return response
 }
 
-// TestAnAbortedLinkStartKeepsItsPooledConnection: the link start, mounted beside the route table,
-// marks no transaction for the nested-acquire check and takes no step before a commit, and a client
-// that ends its request while the transaction waits for a lock still costs the pool no connection.
-func TestAnAbortedLinkStartKeepsItsPooledConnection(t *testing.T) {
+// TestAnAbortedLinkStartClosesItsPooledConnection: the link start, mounted beside the route table,
+// marks no transaction for the nested-acquire check and takes no step before a commit. A client that
+// ends its request while the transaction waits for a lock costs the pool that connection, as on every
+// route of the table.
+func TestAnAbortedLinkStartClosesItsPooledConnection(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	var closed sync.Map
@@ -253,16 +254,17 @@ func TestAnAbortedLinkStartKeepsItsPooledConnection(t *testing.T) {
 	})
 	endClient()
 	testwait.Receive(t, "the link start's handler to return", served)
-	testwait.Until(t, "the aborted link start's connection to be idle in the pool", func() (bool, bool) {
-		if _, gone := closed.Load(backend); gone {
-			t.Fatalf("the pool closed backend %d, which ran the aborted link start, want it kept", backend)
-		}
+	testwait.Until(t, "the pool to close the aborted link start's connection", func() (bool, bool) {
 		idle := false
 		for _, conn := range rig.served.Pool.AcquireAllIdle(ctx) {
 			idle = idle || conn.Conn().PgConn().PID() == backend
 			conn.Release()
 		}
-		return idle, idle
+		if idle {
+			t.Fatalf("the pool kept backend %d, which ran the aborted link start, want it closed", backend)
+		}
+		_, gone := closed.Load(backend)
+		return gone, gone
 	})
 }
 
