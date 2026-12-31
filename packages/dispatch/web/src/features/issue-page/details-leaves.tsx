@@ -13,7 +13,7 @@ import { StatusGlyph } from "../../components/list/status";
 import { ListMoreControl, type ListMoreValue, ShowMoreLabel } from "../../components/ShowMore";
 import { usePressAndFocus } from "../../hooks/usePressAndFocus";
 import { pageRowBorder } from "../../theme/classes";
-import { pageInkText, pageMutedText, pageQuietText } from "../../theme/shell-classes";
+import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import { IssueLine } from "./BlockedByControl";
 import { DETAILS_ROW_ATTRIBUTE, DETAILS_ROW_REQUEST_EVENT, type DetailsRow } from "./details-rows";
 import { authorText, MARGIN_SECTION_NAMES, type MarginSection, pageChrome } from "./page-structure";
@@ -28,8 +28,6 @@ export const LIST_MORE_WORDS = {
   show_more: CONTROL_LABELS.show_more,
   show_more_left: CONTROL_LABELS.show_more_left,
 };
-
-export const SHOW_MORE_CONTROL = `dispatch-inline-link text-xs font-medium underline ${pageMutedText}`;
 
 const SECTION_ROWS: Readonly<Record<MarginSection, readonly DetailsRow[]>> = {
   development: ["labels", "parent", "route"],
