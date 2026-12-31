@@ -527,8 +527,9 @@ func TestAResultThatTheDiskRefusedIsSavedLater(t *testing.T) {
 
 func TestAJobThatEndsAfterAStopIsNotLost(t *testing.T) {
 	t.Parallel()
-	for name, tc := range map[string]struct{ during, dies, command, cancel bool }{
-		"after the stop": {},
+	for name, tc := range map[string]struct{ during, dies, command, cancel, client bool }{
+		"after the stop":                                    {},
+		"after the stop of a client":                        {client: true},
 		"after the stop, and a command comes next":          {command: true},
 		"in the turn, before the stop":                      {during: true},
 		"after the stop, and the launcher dies":             {dies: true},
@@ -552,11 +553,15 @@ func TestAJobThatEndsAfterAStopIsNotLost(t *testing.T) {
 				if tc.during {
 					r.jobEnds("job:call_1", result)
 				}
-				if tc.cancel {
+				switch {
+				case tc.cancel:
 					if ok, err := r.daemon.orders().CancelTurn(t.Context(), r.opened, turn); !ok || err != nil {
 						t.Fatalf("the cancel of the turn gave %v and the error %v", ok, err)
 					}
-				} else {
+				case tc.client:
+					r.view("stop").stop(turn)
+					pass(time.Second)
+				default:
 					wantStop(t, r.stopTurn(turn).next(), launcherwire.StopOutcomeStopped)
 				}
 				if !tc.during {

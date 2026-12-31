@@ -420,7 +420,7 @@ func TestAPersonsStopWinsOverACancelByTheController(t *testing.T) {
 			if end := r.end(turn, launcherwire.EndReasonCompleted); end.Reason != launcherwire.EndReasonStopped || end.Cancelled != tc.cancelled {
 				t.Errorf("the end is %+v, want it stopped, and cancelled %v", end, tc.cancelled)
 			}
-			own, err := r.BeginTurn(KindProgram, "")
+			own, err := r.BeginTurn(KindProgram, "", "", 0, false)
 			r.must(err)
 			if cut := r.end(own.ID, launcherwire.EndReasonStopped); cut.Cancelled != tc.cancelled {
 				t.Errorf("the same stop cut off the program's next turn, and its end is %+v, want it cancelled %v", cut, tc.cancelled)
