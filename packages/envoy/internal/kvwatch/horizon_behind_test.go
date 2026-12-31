@@ -102,13 +102,13 @@ func TestWaitHorizonWaitsWhileANewerEntryOfAKeyTheCopyLacksIsBehindTheSequence(t
 	}
 	ended, end := context.WithCancel(context.Background())
 	end()
-	if err := w.WaitHorizon(ended, at); !errors.Is(err, context.Canceled) {
+	if _, err := w.WaitHorizon(ended, at); !errors.Is(err, context.Canceled) {
 		t.Fatalf("WaitHorizon(%+v) = %v once the copy applied c, sent with b's newer entry behind it in place of b's first one, which the stream"+
 			" no longer holds; want it to wait, since the copy lacks b", at, err)
 	}
 
 	lag.deliver <- entryBehind{behind[2], 0}
-	if err := w.WaitHorizon(testwait.Context(t), at); err != nil || !into.has("b") {
+	if _, err := w.WaitHorizon(testwait.Context(t), at); err != nil || !into.has("b") {
 		t.Fatalf("WaitHorizon(%+v) = %v once the copy applied b's newer entry with nothing behind it, b in the copy %v; want nil with b in the copy",
 			at, err, into.has("b"))
 	}

@@ -1201,7 +1201,10 @@ distinct ids (`listenerwire.MaxSessionQueryIDs`), and refuses more with `400` na
 `(@<name> subagent)`, `untitled=false` one with no title, and `exclude_ids=<id>,<id>` the sessions
 it names, such as the caller's own; `subagents` and `untitled` take only `true` or `false`, and
 `exclude_ids` takes the bounds of `ids`. A request that sends `machine`, `subagents`, `untitled`,
-`exclude_ids`, `limit` or `page_token` more than once is `400` naming the key.
+`exclude_ids`, `limit` or `page_token` more than once, or one of them with an escape that does not
+decode, is `400` naming the key. `machine`, `subagents`, `untitled` and `exclude_ids` apply after the
+caller's own view and the hold on private projects, so what they keep or leave out tells nothing of
+a session the caller may not see; `ids`, `dir` and `title` apply before them, as they always have.
 `listenerwire.SessionsQuery` holds these keys for a Go client.
 
 Without `limit` or `page_token`, the answer is one array of every session the selectors keep, in
@@ -1217,15 +1220,20 @@ The token is opaque. It binds the read to its selectors, the total of its first 
 the order, and its first page's commit horizon: the place in the session bucket that the
 listener's copy held when it answered the first page. A later page may name another `limit`, or
 none for every session after the token. Under other selectors the token is
-`400 page_token_filters`; an empty token, one that does not decode, and one from a session bucket
-that was since recreated are `400 page_token_invalid`, all with `expected: ["page_token"]`. Each
-page lists the sessions whose id follows the last id of the page before it, so no session comes on
-two pages. A listener answers a paged request only from a copy that follows the bucket, and a later
-page only from a copy that holds the bucket at the token's horizon: it waits up to two seconds for
-its copy to catch up, and then answers `503` with `Retry-After` and code `refilling`. So every
-session the first page counted, and the bucket still holds when its page is read, comes on exactly
-one page, whichever replica answers it, and a session that registers, leaves, turns unresponsive
-or changes what the selectors match during the read comes on at most one.
+`400 page_token_filters`; an empty token, one that does not decode or holds no horizon, and one
+from a session bucket that was since recreated are `400 page_token_invalid`, all with
+`expected: ["page_token"]`. A bucket recreated while a page is read makes that page
+`400 page_token_invalid`, or `503 refilling` for a first page. Each page lists the sessions whose id
+follows the last id of the page before it, so no session comes on two pages. A listener answers a
+paged request only from a copy that follows the bucket, and a later page only from a copy that
+holds the bucket whole at the token's horizon: one that has taken every session the bucket held
+there and still holds, and not only the bucket's entries up to that place, since the bucket drops
+a session's older entry once the session writes a newer one. It waits up to two seconds for its
+copy to catch up, and then answers `503` with `Retry-After` and code `refilling`; retry the same
+link. So every session the first page counted, and the bucket still holds and the selectors still
+match when its page is read, comes on exactly one page, whichever replica answers it, and a session
+that registers, leaves, turns unresponsive or changes what the selectors match during the read comes
+on at most one.
 Besides each session's id, title, directory, topics and roles, each answer carries the
 session's `state` and its `last_seen`, and the plugin the
 session registered through, which every registration sends:
@@ -2079,9 +2087,11 @@ The two list reads, `GET /v1/sessions` and `GET /v1/interests/`, answer `503` wi
 `Retry-After: 5` and the code `refilling` whenever the listener cannot stand behind its session or
 interest copy: before `/v1` opens, before the copy's first complete read, and once the copy has not
 followed its bucket for longer than 2 minutes (half the bucket's `MaxAge` when that is shorter),
-such as through a NATS outage. That answer is "try again", never an empty list: a session missing
-from it is not a session that ended, and neither is one whose row reads `unresponsive`. A read of
-the bucket again keeps every row until it completes.
+such as through a NATS outage. A paged `GET /v1/sessions` (one with `limit` or `page_token`) answers
+it sooner, after two seconds in which its copy does not follow its bucket, or, for a later page,
+does not yet hold the bucket whole at its token's horizon. That answer is "try again", never an
+empty list: a session missing from it is not a session that ended, and neither is one whose row
+reads `unresponsive`. A read of the bucket again keeps every row until it completes.
 
 `GET /v1/interests/?subject=<subject>` lists only the interests that follow the subject, stopped
 sessions included, each with only its topics that match the subject, in the spelling the session

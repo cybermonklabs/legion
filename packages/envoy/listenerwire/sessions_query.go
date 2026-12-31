@@ -58,11 +58,13 @@ const (
 // (SessionsNextPage), with the same selectors and limit and a new PageToken. A page token is
 // opaque and binds the read to its selectors, the total of its first page, its place in the order
 // and its first page's commit horizon: the place in the session bucket that the answering copy
-// held. A listener answers a later page only from a copy that holds the bucket at that horizon,
-// and otherwise answers 503 with Retry-After, so every session the first page counted and the
-// bucket still holds comes on exactly one page, and a session that registers or leaves during the
-// read comes on at most one. A client sends only a token that a Link named, under the same
-// selectors, with any limit, or with none for every matching session after it.
+// held. A listener answers a later page only from a copy that holds the bucket whole at that
+// horizon, and otherwise answers 503 with Retry-After, so every session the first page counted
+// that the bucket still holds and that still matches the selectors comes on exactly one page, and
+// a session that registers, leaves or changes what the selectors match during the read comes on at
+// most one. A token whose bucket was replaced is refused 400 with CodePageTokenInvalid, also when
+// the replacement comes while its page is read. A client sends only a token that a Link named,
+// under the same selectors, with any limit, or with none for every matching session after it.
 type SessionsQuery struct {
 	IDs                 []string
 	IncludeUnresponsive bool
@@ -115,28 +117,34 @@ func (q SessionsQuery) Values() url.Values {
 	return values
 }
 
-// ParseSessionsRawQuery reads GET /v1/sessions's raw query as the listener does. It refuses a limit
-// or page_token whose value url.ParseQuery cannot decode, which ParseQuery would drop, and reads
-// the rest as ParseSessionsQuery does; a pair of any other key that does not decode is dropped, as
-// the listener always did.
+// ParseSessionsRawQuery reads GET /v1/sessions's raw query as the listener does. It refuses a
+// limit, page_token, machine, subagents, untitled or exclude_ids whose value url.ParseQuery cannot
+// decode, which ParseQuery would drop, and so would read a wider list than the caller asked for. It
+// reads the rest as ParseSessionsQuery does; a pair of any other key that does not decode is
+// dropped, as the listener always did.
 func ParseSessionsRawQuery(raw string) (SessionsQuery, error) {
 	for pair := range strings.SplitSeq(raw, "&") {
 		key, value, _ := strings.Cut(pair, "=")
 		name, err := url.QueryUnescape(key)
-		if err != nil || (name != SessionsLimitKey && name != SessionsPageTokenKey) {
+		if err != nil || !slices.Contains(strictSessionsKeys, name) {
 			continue
 		}
 		if _, err := url.QueryUnescape(value); err == nil && !strings.Contains(pair, ";") {
 			continue
 		}
-		if name == SessionsLimitKey {
+		switch name {
+		case SessionsLimitKey:
 			return SessionsQuery{}, limitRefusal()
+		case SessionsPageTokenKey:
+			return SessionsQuery{}, pageTokenRefusal(SessionsPageTokenKey + " does not decode as a query value")
 		}
-		return SessionsQuery{}, pageTokenRefusal(SessionsPageTokenKey + " does not decode as a query value")
+		return SessionsQuery{}, &SessionsQueryError{Key: name, Reason: name + " does not decode as a query value"}
 	}
 	values, _ := url.ParseQuery(raw)
 	return ParseSessionsQuery(values)
 }
+
+var strictSessionsKeys = []string{SessionsLimitKey, SessionsPageTokenKey, SessionsMachineKey, SessionsSubagentsKey, SessionsUntitledKey, SessionsExcludeIDsKey}
 
 // ParseSessionsQuery reads GET /v1/sessions's query as the listener does. A refused query is a
 // *SessionsQueryError. A query that sends limit, page_token, machine, subagents, untitled, ids or

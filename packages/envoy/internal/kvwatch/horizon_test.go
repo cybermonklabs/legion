@@ -5,9 +5,11 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestWaitHorizonReturnsOnlyWhileTheCopyFollowsTheStreamThroughTheSequence(t *testing.T) {
+func TestWaitHorizonReturnsOnlyWhileTheCopyFollowsTheStreamWholeThroughTheSequence(t *testing.T) {
 	t.Parallel()
 	created := time.Unix(1798000000, 0)
 	at := Horizon{Stream: created, Applied: 7}
@@ -16,29 +18,32 @@ func TestWaitHorizonReturnsOnlyWhileTheCopyFollowsTheStreamThroughTheSequence(t 
 		following bool
 		stream    time.Time
 		applied   uint64
+		whole     uint64
 		at        Horizon
 		want      error
 	}{
-		{"at the sequence", true, created, 7, at, nil},
-		{"past the sequence", true, created, 9, at, nil},
-		{"any stream", true, created, 0, Horizon{}, nil},
-		{"behind the sequence", true, created, 6, at, context.Canceled},
-		{"re-reading the stream", false, created, 9, at, context.Canceled},
-		{"re-reading, any stream", false, created, 9, Horizon{}, context.Canceled},
-		{"no stream yet", true, time.Time{}, 9, at, context.Canceled},
-		{"an older stream", true, created.Add(-time.Hour), 9, at, context.Canceled},
-		{"a newer stream", true, created.Add(time.Hour), 9, at, ErrStreamReplaced},
+		{"whole at the sequence", true, created, 7, 7, at, nil},
+		{"whole past the sequence", true, created, 9, 9, at, nil},
+		{"any stream", true, created, 0, 0, Horizon{}, nil},
+		{"behind the sequence", true, created, 6, 6, at, context.Canceled},
+		{"applied past the sequence, whole only behind it", true, created, 9, 6, at, context.Canceled},
+		{"re-reading the stream", false, created, 9, 9, at, context.Canceled},
+		{"re-reading, any stream", false, created, 9, 9, Horizon{}, context.Canceled},
+		{"no stream yet", true, time.Time{}, 9, 9, at, context.Canceled},
+		{"an older stream", true, created.Add(-time.Hour), 9, 9, at, context.Canceled},
+		{"a newer stream", true, created.Add(time.Hour), 9, 9, at, ErrStreamReplaced},
 	} {
-		w := &Watcher{completeChanged: make(chan struct{}), following: test.following, stream: test.stream, applied: test.applied}
+		w := &Watcher{completeChanged: make(chan struct{}), following: test.following, stream: test.stream, applied: test.applied, wholeThrough: test.whole}
 		ctx, cancel := context.WithCancel(context.Background())
 		cancel()
-		if err := w.WaitHorizon(ctx, test.at); !errors.Is(err, test.want) {
-			t.Errorf("%s: WaitHorizon(%+v) = %v, want %v", test.name, test.at, err, test.want)
+		stream, err := w.WaitHorizon(ctx, test.at)
+		if !errors.Is(err, test.want) || (err == nil && !stream.Equal(test.stream)) || (err != nil && !stream.IsZero()) {
+			t.Errorf("%s: WaitHorizon(%+v) = %s, %v; want %v, with the stream the copy follows when it returns nil", test.name, test.at, stream, err, test.want)
 		}
 	}
 }
 
-func TestWaitHorizonWakesOnceTheCopyFollowsThroughTheSequence(t *testing.T) {
+func TestWaitHorizonWakesOnceTheCopyFollowsWholeThroughTheSequence(t *testing.T) {
 	t.Parallel()
 	created := time.Unix(1798000000, 0)
 	wakes := func(name string, w *Watcher, change func()) {
@@ -46,17 +51,25 @@ func TestWaitHorizonWakesOnceTheCopyFollowsThroughTheSequence(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		done := make(chan error, 1)
-		go func() { done <- w.WaitHorizon(ctx, Horizon{Stream: created, Applied: 5}) }()
+		go func() {
+			_, err := w.WaitHorizon(ctx, Horizon{Stream: created, Applied: 5})
+			done <- err
+		}()
+		testwait.Eventually(t, name+": WaitHorizon to wait", func() bool {
+			w.mu.Lock()
+			defer w.mu.Unlock()
+			return w.appliedChanged != nil
+		})
 		w.mu.Lock()
 		change()
 		w.mu.Unlock()
 		if err := <-done; err != nil {
-			t.Errorf("%s: WaitHorizon = %v, want it to return once the copy holds sequence 5", name, err)
+			t.Errorf("%s: WaitHorizon = %v, want it to return once the copy holds the stream whole through sequence 5", name, err)
 		}
 	}
-	applying := &Watcher{completeChanged: make(chan struct{}), epoch: 1, stream: created, following: true, applied: 3}
-	wakes("the copy applies sequence 5", applying, func() { applying.advanceApplied(1, 5) })
-	reading := &Watcher{completeChanged: make(chan struct{}), epoch: 1, stream: created, applied: 5}
+	applying := &Watcher{completeChanged: make(chan struct{}), epoch: 1, stream: created, following: true, applied: 5, wholeThrough: 3}
+	wakes("the copy holds the stream whole through sequence 5", applying, func() { applying.holdWhole(1, 5) })
+	reading := &Watcher{completeChanged: make(chan struct{}), epoch: 1, stream: created, applied: 5, wholeThrough: 5}
 	wakes("the copy completes its read", reading, func() {
 		reading.following = true
 		reading.wakeComplete()

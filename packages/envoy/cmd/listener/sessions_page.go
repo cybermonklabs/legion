@@ -32,8 +32,8 @@ type sessionsPageToken struct {
 	After     string `json:"after"`
 	Selectors string `json:"selectors"`
 	Total     int    `json:"total"`
-	Stream    int64  `json:"stream,omitempty"`
-	Applied   uint64 `json:"applied,omitempty"`
+	Stream    int64  `json:"stream"`
+	Applied   uint64 `json:"applied"`
 }
 
 type sessionsPage struct {
@@ -41,6 +41,7 @@ type sessionsPage struct {
 	after   string
 	total   int
 	horizon kvwatch.Horizon
+	stream  time.Time
 	first   bool
 	matched int
 	last    string
@@ -55,8 +56,13 @@ func writeSessionsQueryRefusal(w http.ResponseWriter, err error) {
 	writeJSON(w, http.StatusBadRequest, listenerwire.APIError{Code: refusal.Code, Error: refusal.Reason, Expected: []string{refusal.Key}})
 }
 
-func pageTokenRefusal(code, message string) *listenerwire.APIError {
-	return &listenerwire.APIError{Code: code, Error: message, Expected: []string{listenerwire.SessionsPageTokenKey}}
+func pageTokenRefusal(code, message string) listenerwire.APIError {
+	return listenerwire.APIError{Code: code, Error: message, Expected: []string{listenerwire.SessionsPageTokenKey}}
+}
+
+func writePageTokenGone(w http.ResponseWriter) {
+	writeJSON(w, http.StatusBadRequest, pageTokenRefusal(listenerwire.CodePageTokenInvalid,
+		"page_token belongs to a session list the listener no longer holds; read the list again from its first page"))
 }
 
 func sessionsPageOf(query listenerwire.SessionsQuery) (*sessionsPage, *listenerwire.APIError) {
@@ -69,17 +75,16 @@ func sessionsPageOf(query listenerwire.SessionsQuery) (*sessionsPage, *listenerw
 	if err == nil {
 		err = json.Unmarshal(raw, &token)
 	}
-	if err != nil || token.Version != sessionsPageTokenVersion || token.After == "" || token.Total < 0 {
-		return nil, pageTokenRefusal(listenerwire.CodePageTokenInvalid, "page_token is not a token a session list answered")
+	if err != nil || token.Version != sessionsPageTokenVersion || token.After == "" || token.Total < 0 || token.Stream == 0 || token.Applied == 0 {
+		refusal := pageTokenRefusal(listenerwire.CodePageTokenInvalid, "page_token is not a token a session list answered")
+		return nil, &refusal
 	}
 	if token.Selectors != sessionsSelectors(query) {
-		return nil, pageTokenRefusal(listenerwire.CodePageTokenFilters, "page_token belongs to a session list read under other selectors")
+		refusal := pageTokenRefusal(listenerwire.CodePageTokenFilters, "page_token belongs to a session list read under other selectors")
+		return nil, &refusal
 	}
 	page.after, page.total = token.After, token.Total
-	page.horizon = kvwatch.Horizon{Applied: token.Applied}
-	if token.Stream != 0 {
-		page.horizon.Stream = time.Unix(0, token.Stream)
-	}
+	page.horizon = kvwatch.Horizon{Stream: time.Unix(0, token.Stream), Applied: token.Applied}
 	return page, nil
 }
 
@@ -94,17 +99,35 @@ func (p *sessionsPage) paged() bool {
 }
 
 func (p *sessionsPage) awaitCopy(ctx context.Context, w http.ResponseWriter, sessions *session.SessionRegistry) bool {
-	err := sessions.WaitCopyHorizon(ctx, p.horizon)
+	stream, err := sessions.WaitCopyHorizon(ctx, p.horizon)
 	switch {
 	case errors.Is(err, kvwatch.ErrStreamReplaced):
-		writeJSON(w, http.StatusBadRequest, *pageTokenRefusal(listenerwire.CodePageTokenInvalid,
-			"page_token belongs to a session list the listener no longer holds; read the list again from its first page"))
+		writePageTokenGone(w)
 		return false
 	case err != nil:
 		writeListRefilling(w)
 		return false
 	}
+	p.stream = stream
 	return true
+}
+
+func (p *sessionsPage) keptStream(w http.ResponseWriter, sessions *session.SessionRegistry) bool {
+	if !p.paged() || (p.first && !p.more()) {
+		return true
+	}
+	if p.first {
+		p.horizon = sessions.CopyHorizon()
+	}
+	if p.horizon.Stream.Equal(p.stream) && sessions.CopyStream().Equal(p.stream) {
+		return true
+	}
+	if p.first {
+		writeListRefilling(w)
+	} else {
+		writePageTokenGone(w)
+	}
+	return false
 }
 
 func (p *sessionsPage) capacity(entries int) int {
@@ -124,11 +147,28 @@ func (p *sessionsPage) rest(entries []session.ListEntry) []session.ListEntry {
 	return entries[start:]
 }
 
+func (p *sessionsPage) judgesEvery(entries []session.ListEntry, hold *privateHold) error {
+	if p.first {
+		return nil
+	}
+	for _, entry := range entries {
+		if !p.listed(entry) {
+			continue
+		}
+		if _, err := hold.over(entry.SessionID).hidesScope(entryScope(entry.SessionEntry)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (p *sessionsPage) listed(entry session.ListEntry) bool {
+	return strings.Contains(entry.Dir, p.query.Dir) && strings.Contains(entry.Title, p.query.Title)
+}
+
 func (p *sessionsPage) selects(entry session.ListEntry) bool {
 	q := p.query
 	switch {
-	case !strings.Contains(entry.Dir, q.Dir), !strings.Contains(entry.Title, q.Title):
-		return false
 	case q.Machine != "" && entry.Host != q.Machine && entry.MachineID != q.Machine:
 		return false
 	case q.OmitSubagents && subagentTitle.MatchString(entry.Title):

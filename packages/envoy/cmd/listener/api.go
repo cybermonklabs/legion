@@ -1458,9 +1458,6 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 			writeJSONError(w, listenerwire.FaultStatus, err.Error())
 			return
 		}
-		if page.paged() && page.first {
-			page.horizon = sessions.CopyHorizon()
-		}
 		held, err := readRoles()
 		if err != nil {
 			writeBusUnavailable(w, err)
@@ -1468,10 +1465,14 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 		}
 		result := make([]listenerwire.SessionInfo, 0, page.capacity(len(entries)))
 		scope, hold := edgeScopeOf(r, repositories), private.holdOf(r)
+		if err := page.judgesEvery(entries, hold); err != nil {
+			writePrivateHoldError(w, err)
+			return
+		}
 		ctx, cancel := clock.WithShownTimeout(clk, r.Context(), sendRequestBound(roleHolderReadTimeout))
 		defer cancel()
 		for _, entry := range page.rest(entries) {
-			if !page.selects(entry) {
+			if !page.listed(entry) {
 				continue
 			}
 			hidden, err := hold.over(entry.SessionID).hidesScope(entryScope(entry.SessionEntry))
@@ -1487,7 +1488,7 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 				writeBusUnavailable(w, err)
 				return
 			}
-			if !shown {
+			if !shown || !page.selects(entry) {
 				continue
 			}
 			if !page.holds(entry) {
@@ -1507,6 +1508,9 @@ func sessionsHandler(clk clock.Timeouts, registry *store.Registry, sessions *ses
 				return
 			}
 			result = append(result, info)
+		}
+		if !page.keptStream(w, sessions) {
+			return
 		}
 		page.writeHeader(w, r)
 		writeJSON(w, http.StatusOK, result)

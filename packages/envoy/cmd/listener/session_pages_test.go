@@ -248,7 +248,7 @@ func TestALaterPageWaitsUntilItsCopyHoldsEverySessionTheFirstPageCounted(t *test
 	}
 
 	proxy.Restore()
-	if err := replica.sessions.WaitCopyHorizon(testwait.Context(t), d.sessions.CopyHorizon()); err != nil {
+	if _, err := replica.sessions.WaitCopyHorizon(testwait.Context(t), d.sessions.CopyHorizon()); err != nil {
 		t.Fatalf("wait for the lagging copy to hold the current copy's horizon: %v", err)
 	}
 	if caught := readSessionPage(t, lagging, first.next); !slices.Equal(caught.ids, []string{"b"}) || caught.total != 4 || caught.next == "" {
@@ -608,6 +608,15 @@ func (kv laggingSessionsKV) Watch(ctx context.Context, keys string, opts ...jets
 	return held, nil
 }
 
+func replaceSessionWatcher(t *testing.T, d *listenerDeps, wrap func(jetstream.KeyValue) jetstream.KeyValue) {
+	t.Helper()
+	at := d.sessions.CopyHorizon()
+	replaceWatcher(t, d.sessions, "watcher", "session registry", wrap)
+	if _, err := d.sessions.WaitCopyHorizon(testwait.Context(t), at); err != nil {
+		t.Fatalf("wait for the new session watcher to read the bucket through %+v: %v", at, err)
+	}
+}
+
 type sessionEntryBehind struct {
 	jetstream.KeyValueEntry
 	behind uint64
@@ -622,7 +631,7 @@ func TestALaterPageWaitsWhileItsCopyLacksASessionWrittenAgainBehindTheFirstPages
 	replica.clock = nil
 	register(t, d, "a", session.SessionEntry{MachineID: "test-machine", Title: "worker a"})
 	lag := newLaggingSessions()
-	replaceWatcher(t, replica.sessions, "watcher", "session registry", lag.wrap)
+	replaceSessionWatcher(t, replica, lag.wrap)
 	awaitSessionCopy(t, replica, "a")
 	register(t, d, "b", session.SessionEntry{MachineID: "test-machine", Title: "worker b"})
 	register(t, d, "c", session.SessionEntry{MachineID: "test-machine", Title: "worker c"})
@@ -661,8 +670,8 @@ func TestAFirstPagesHorizonHoldsASessionItsListenerWroteBeforeItsWatcherAppliedI
 		register(t, d, id, session.SessionEntry{MachineID: "test-machine", Title: "worker " + id})
 	}
 	own, other := newLaggingSessions(), newLaggingSessions()
-	replaceWatcher(t, d.sessions, "watcher", "session registry", own.wrap)
-	replaceWatcher(t, replica.sessions, "watcher", "session registry", other.wrap)
+	replaceSessionWatcher(t, d, own.wrap)
+	replaceSessionWatcher(t, replica, other.wrap)
 	awaitSessionCopy(t, d, "a", "c")
 	awaitSessionCopy(t, replica, "a", "c")
 	register(t, d, "b", session.SessionEntry{MachineID: "test-machine", Title: "worker b"})
