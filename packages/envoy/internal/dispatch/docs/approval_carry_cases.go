@@ -39,7 +39,18 @@ var readingCase = carryCase{
 
 var attributeRemovalCase = carryCase{
 	change: "the server-owned attributes of its ask blocks, which hold no answer",
-	neutral: func(tree *pmdoc.Node, _ carryInput, _ bool) (*pmdoc.Node, bool) {
+	neutral: func(tree *pmdoc.Node, _ carryInput, approved bool) (*pmdoc.Node, bool) {
+		earlier := false
+		pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
+			if pmdoc.TypeWaitsOnPerson(node.Type) {
+				state, _ := pmdoc.AskOf(node).State()
+				earlier = earlier || state == pmdoc.AskStateOpen
+			}
+			return true
+		})
+		if approved && earlier {
+			return tree, false
+		}
 		return withoutAskServerAttributes(tree)
 	},
 }
