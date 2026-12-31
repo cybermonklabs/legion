@@ -3,7 +3,6 @@ package pmdoc
 import (
 	"bytes"
 	"fmt"
-	"regexp"
 	"slices"
 
 	"github.com/yuin/goldmark"
@@ -13,6 +12,8 @@ import (
 	"github.com/yuin/goldmark/parser"
 	gmtext "github.com/yuin/goldmark/text"
 	"github.com/yuin/goldmark/util"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type lazyAwareTable struct{}
@@ -199,7 +200,7 @@ func findTableRows(lines tableLines, from int) (rows tableRows, found bool, next
 		if indent, _ := util.IndentWidth(header.Value(lines.source), 0); indent > 3 {
 			continue
 		}
-		if headerCells(header, lines.source) != width {
+		if text.TableHeaderCells(header.Value(lines.source)) != width {
 			continue
 		}
 		return tableRows{header: delimiter - 1, width: width}, true, -1
@@ -228,67 +229,18 @@ func (r tableRows) charge(count *parseCount, lines *gmtext.Segments) bool {
 	return false
 }
 
-var tableDelimiterCell = regexp.MustCompile(`^\s*:?-+:?\s*$`)
-
 func tableDelimiterWidth(segment gmtext.Segment, source []byte) (int, bool) {
 	line := segment.Value(source)
 	if indent, _ := util.IndentWidth(line, 0); indent > 3 {
 		return 0, false
 	}
-	allHyphens := true
-	for _, char := range line {
-		if char != '-' {
-			allHyphens = false
-		}
-		if !(util.IsSpace(char) || char == '-' || char == '|' || char == ':') {
-			return 0, false
-		}
-	}
-	if allHyphens {
-		return 0, false
-	}
-	cells := bytes.Split(line, []byte{'|'})
-	if util.IsBlank(cells[0]) {
-		cells = cells[1:]
-	}
-	if len(cells) > 0 && util.IsBlank(cells[len(cells)-1]) {
-		cells = cells[:len(cells)-1]
-	}
-	if len(cells) == 0 {
-		return 0, false
-	}
-	for _, cell := range cells {
-		if !tableDelimiterCell.Match(cell) {
-			return 0, false
-		}
-	}
-	return len(cells), true
+	return text.TableRuleCells(line)
 }
 
 func tableRowWidth(segment gmtext.Segment, source []byte) int {
 	width := 0
 	rowCells(segment, source, func(int, []byte) { width++ })
 	return width
-}
-
-func headerCells(segment gmtext.Segment, source []byte) int {
-	segment = segment.TrimLeftSpace(source)
-	segment = segment.TrimRightSpace(source)
-	line := segment.Value(source)
-	cells, open := 0, len(line) > 0 && line[0] != '|'
-	for index, char := range line {
-		if char == ' ' || char == '\t' {
-			continue
-		}
-		if open {
-			cells++
-			open = false
-		}
-		if char == '|' && !escapedByBackslashes(line, index) {
-			open = true
-		}
-	}
-	return cells
 }
 
 func rowCells(segment gmtext.Segment, source []byte, visit func(index int, value []byte)) {

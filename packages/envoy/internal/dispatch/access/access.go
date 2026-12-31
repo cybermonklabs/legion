@@ -29,7 +29,9 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
+	"github.com/sjawhar/envoy/internal/contracts/keyshape"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/accessrule"
@@ -446,13 +448,11 @@ func SessionContentClause(sessionExpr, viewerParam string) string {
 		ViewerFlag(viewerParam, "private")))
 }
 
-// roleProjectSQL is contracts.RoleProject in SQL, over the role name roleExpr gives: the project
-// key a Legion role's name, legion-<token>-…, gives, its token of lower-case letters and digits
-// upper-cased when that is a project key, and null for every other name. translate upper-cases the
-// token the same in every locale, as strings.ToUpper does the ASCII a token holds.
 func roleProjectSQL(roleExpr string) string {
-	return `translate(substring((` + roleExpr + `) from '^legion-([a-z][a-z0-9]{1,9})-.'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')`
+	return `translate(substring((` + roleExpr + `) from '` + roleProjectPattern + `'), 'abcdefghijklmnopqrstuvwxyz', 'ABCDEFGHIJKLMNOPQRSTUVWXYZ')`
 }
+
+var roleProjectPattern = `^legion-(` + strings.ToLower(keyshape.ProjectKeyShape) + `)-.`
 
 // RoleProjectClause passes the project key keyExpr gives - the project a Legion role's name works
 // for (contracts.RoleProject; roleProjectSQL reads it off a role's name) - unless it is a private

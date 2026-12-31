@@ -1089,7 +1089,7 @@ func decisionsRowsNaming(t *testing.T, handler http.Handler, issue string, docum
 	t.Helper()
 	ofDocument := func(node string) bool { return strings.HasPrefix(node, document.RefKey+"#") }
 	ofAddress := func(held string) bool { return held == ref || strings.HasPrefix(held, ref+"#") }
-	into := func(link model.DecisionLink) bool {
+	into := func(link displaymodel.DecisionLink) bool {
 		return ofDocument(link.To.ID) || ofAddress(link.To.Document) || ofAddress(link.To.Ref)
 	}
 	var rows []string

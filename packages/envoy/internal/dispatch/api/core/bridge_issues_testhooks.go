@@ -124,6 +124,10 @@ const GroupInWorkForTest = groupInWork
 
 const GroupNotStartedForTest = groupNotStarted
 
+func FootnotesCalledInForTest[K comparable](parse footnoteParse, texts map[K]DrawnText) map[K]BlockTreeSource {
+	return footnotesCalledIn(parse, texts)
+}
+
 var HoldClosedIssueForTest = holdClosedIssue
 
 type HolderLivenessFieldsForTest struct {
@@ -187,6 +191,8 @@ const IssueRunPartForTest = IssueRunPart
 var IssueStatusCaseForTest = IssueStatusCase
 
 var IssueSummaryColumnsForTest = IssueSummaryColumns
+
+var ReadFootnoteParseForTest = readFootnoteParse
 
 type IssueSummaryDocumentForTest = IssueSummaryDocument
 

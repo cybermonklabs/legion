@@ -486,3 +486,10 @@ func ReadSightRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path Pat
 	}
 	return ScanSeen(row, "the "+read.noun+" "+value)
 }
+
+func StatusProjectSeen(ctx context.Context) func(project string) bool {
+	if !ViewerHidesRows(ctx) {
+		return nil
+	}
+	return ProjectSeen(ctx)
+}

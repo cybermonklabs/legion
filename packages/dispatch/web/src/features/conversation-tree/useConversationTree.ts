@@ -2,10 +2,10 @@ import { type InfiniteData, useQuery } from "@tanstack/react-query";
 
 import { ApiError } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
+import { conversationTreeKey } from "./conversation-tree-key";
 import {
   type ConversationNode,
   type ConversationPage,
-  conversationTreeKey,
   readConversationPage,
 } from "./conversation-wire";
 

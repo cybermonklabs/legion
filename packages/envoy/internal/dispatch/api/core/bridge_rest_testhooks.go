@@ -50,7 +50,9 @@ const DelegationResolveForTest = DelegationResolveForAPI
 
 var DuplicateNamesAnotherIssueForTest = duplicateNamesAnotherIssue
 
-const DuplicateTitleKeyPatternForTest = duplicateTitleKeyPattern
+var ChildEventIssueKeyPatternForTest = childEventIssueKeyPattern
+
+var DuplicateTitleKeysForTest = duplicateTitleKeys
 
 var ErrJSONTooLargeForTest = ErrJSONTooLarge
 

@@ -13,7 +13,7 @@ import {
   unknownToShell,
 } from "../refs/page-routes";
 import { useUserPreference } from "../shell/userPreference";
-import { conversationTreeKey } from "./conversation-wire";
+import { conversationTreeKey } from "./conversation-tree-key";
 import type { ConversationPages } from "./useConversationTree";
 
 export function holdsNodes(read: ConversationPages): boolean {

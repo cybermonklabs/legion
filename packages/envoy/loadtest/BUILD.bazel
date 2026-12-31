@@ -181,6 +181,7 @@ go_library(
         "//packages/envoy/dispatchlog",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/contracts/keyshape",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
         "//packages/envoy/internal/dispatch/api/apicode",
@@ -929,6 +930,7 @@ _CLUSTER_DATA = glob(
     "open-docs-2026-11-30.json",
     "parser-flags.sh",
     ":common_scripts",
+    "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
     "//scripts/e2e/lib:reads_envoy_loadtest",
     "//scripts/e2e/lib:target_go",
 ]
@@ -1051,10 +1053,12 @@ go_test(
         "key_cases_test.go",
     ],
     data = [
+        "job/issue-list-run.sh",
         "//packages/envoy/internal/dispatch/text:testdata/cases/fences.json",
         "//packages/envoy/internal/dispatch/text:testdata/cases/keys.json",
     ],
     embed = [":loadtest_lib"],
+    tools = ["jq"],
     deps = ["//packages/envoy/internal/dispatch/text/fencecases"],
 )
 

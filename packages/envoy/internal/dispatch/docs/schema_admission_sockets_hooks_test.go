@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"slices"
@@ -38,13 +39,28 @@ func probeWritable(t *testing.T, connection *gws.Conn, artifactID string) bool {
 	return flag == 1
 }
 
-func admission(t *testing.T, serverURL, artifactID string, query url.Values, token string) (socket, authenticated bool) {
+func admission(t *testing.T, service *Service, serverURL, artifactID string, query url.Values, token string) (socket, authenticated bool) {
 	t.Helper()
+	before := heldSockets(service)
 	connection := mustDialPage(t, serverURL, artifactID, query)
 	socket = probeWritable(t, connection, artifactID)
 	authenticated = tokenWritable(t, connection, artifactID, token)
 	_ = connection.Close()
+	testwait.Eventually(t, "the server to drop the socket of the page that closed", func() bool {
+		for held := range heldSockets(service) {
+			if _, earlier := before[held]; !earlier {
+				return false
+			}
+		}
+		return true
+	})
 	return socket, authenticated
+}
+
+func heldSockets(service *Service) map[*schemaAdmission]struct{} {
+	service.schemaAdmissions.mu.Lock()
+	defer service.schemaAdmissions.mu.Unlock()
+	return maps.Clone(service.schemaAdmissions.sockets)
 }
 
 func paragraphMarkdown(paragraphs int) string {
