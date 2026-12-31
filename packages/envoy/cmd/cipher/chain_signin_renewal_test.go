@@ -191,7 +191,7 @@ func TestAPassedOverSignInIsNamedWhenTheNextSourceFails(t *testing.T) {
 		{name: "a stopped helper", source: "helper", want: "the helper is stopped", setup: func(t *testing.T, r *chainRig, _ *chainBroker) {
 			r.env["AGENT_SECRETS_HELPER_SOCK"] = filepath.Join(shortTempDir(t), "absent.sock")
 		}},
-		{name: "a refused machine exchange", source: "machine", want: "no exchange entry lists this machine", setup: func(_ *testing.T, r *chainRig, broker *chainBroker) {
+		{name: "a refused machine exchange", source: "machine", want: "no entry lists the Google account machine@example.iam.gserviceaccount.com", setup: func(_ *testing.T, r *chainRig, broker *chainBroker) {
 			r.withMetadata()
 			broker.refuseExchanges()
 		}},

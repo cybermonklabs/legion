@@ -142,7 +142,7 @@ func newChainBroker(t *testing.T, settings map[string]any) *chainBroker {
 		if refuse {
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadRequest)
-			_, _ = w.Write([]byte(`{"error":"invalid_grant","error_description":"no exchange entry lists this machine"}`))
+			_, _ = w.Write([]byte(`{"error":"invalid_request","error_description":"The subject token was refused: exchange: no entry lists this identity: no entry lists the Google account machine@example.iam.gserviceaccount.com."}`))
 			return
 		}
 		writeJSON(w, map[string]any{
@@ -1605,7 +1605,7 @@ func TestTheChainSkipsAbsenceAndStopsOnABrokenSource(t *testing.T) {
 						return r.withMetadata()
 					},
 					check: func(t *testing.T, _ *chainRig, _ *chainBroker, _ *gcptest.MetadataServer, code int, _, stderr string) {
-						if code != 1 || !strings.Contains(stderr, "invalid_grant") || strings.Contains(stderr, "no broker identity for this process") {
+						if code != 1 || !strings.Contains(stderr, "invalid_request") || strings.Contains(stderr, "no broker identity for this process") {
 							t.Fatalf("exit %d, stderr %q; want exit 1 naming the broker's refusal, as the refusal itself", code, stderr)
 						}
 					},
