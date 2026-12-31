@@ -723,7 +723,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 //
 // Exclusive takes its connection before it learns whether the lease is held, so a pass that skips
 // because the other process holds the lease holds a connection for that round trip too.
-// Thirty-five names are leased. The sixteen timer loops also record each pass in duty_passes
+// Thirty-four names are leased. The sixteen timer loops also record each pass in duty_passes
 // (migration 0115), in a row per lease and period:
 //   - delivery-reconcile: the delivery reconcile.
 //   - architecture-import: the architecture import.
@@ -832,7 +832,7 @@ func (p *Pool) Dedicated(ctx context.Context, applicationName string) (*pgx.Conn
 // Legion facts one more, the merge window reconcile one more, the merge window's evaluator one
 // more, the BM25 counts fill and the search word counts' walk one more, the anchor artifact spelling
 // fill one more, the meaning vector fill one more, the key fill one more, the check states settler
-// one more, the HNSW freeze one more, the delivery resume one more, the four sequential boot repairs
+// one more, the HNSW freeze one more, the delivery resume one more, the three sequential boot repairs
 // one more, the three CI intake holds and renewals six more, the push sender's hold and renewal two
 // more, and the search coverage report one more. The search upkeep (upkeep.LeaseCallers) and the
 // embedding queue (embedqueue.LeaseCallers) hold one hold each and renew it: four more, all of the
@@ -2577,6 +2577,18 @@ func WithoutBeforeCommit(ctx context.Context) context.Context {
 	return context.WithValue(WithoutRequestWriteCommit(WithoutTurnRequest(ctx)), beforeCommitKey{}, BeforeCommit(nil))
 }
 
+type commitCheckKey struct{}
+
+// WithCommitCheck returns ctx carrying check for the one Commit that ctx is given to. The pool's
+// transaction calls it after every BeforeCommit step, with only the database's COMMIT left to send,
+// since a step runs statements and what check compares can change while they run. An error rolls the
+// transaction back, and Commit returns it as a *BeforeCommitError. A transaction opened with no
+// BeforeCommit step on a context the pool does not track makes no such call: nothing runs between
+// its Commit and the database's, so its caller's own check there is already the last.
+func WithCommitCheck(ctx context.Context, check func() error) context.Context {
+	return context.WithValue(ctx, commitCheckKey{}, check)
+}
+
 type trackedTx struct {
 	pgx.Tx
 	release      func()
@@ -2598,6 +2610,12 @@ func (t *trackedTx) Commit(ctx context.Context) error {
 	}
 	if t.beforeCommit != nil && t.Tx.Conn().PgConn().TxStatus() == 'T' {
 		if err := t.beforeCommit(ctx, t.Tx); err != nil {
+			_ = Rollback(ctx, t.Tx)
+			return &BeforeCommitError{Err: err}
+		}
+	}
+	if check, held := ctx.Value(commitCheckKey{}).(func() error); held {
+		if err := check(); err != nil {
 			_ = Rollback(ctx, t.Tx)
 			return &BeforeCommitError{Err: err}
 		}
