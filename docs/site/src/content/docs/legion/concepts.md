@@ -313,9 +313,10 @@ an unfinished `blocked_by` dependency in any project, or an open child the daemo
 into the tree and runs.
 A wait on an open child the architect filed and has not released is not one, because releasing
 that child is the tree's own work.
-A parent whose phases started and that an open child holds is different: its phase stops, and it
-waits in `awaiting_children` with no slot and in no line until no child under it is open, as
-"The children do the work first" above says.
+An open child does not stop a parent whose plan names a role for its tasks.
+The parent's tasks that need the child wait for the child's verified close, and its other tasks run, as [Trees and the architect](#trees-and-the-architect) says.
+A parent whose phases started under a plan that names no role is different.
+An open child holds it: its phase stops, and it waits in `awaiting_children` with no slot and in no line until no child under it is open.
 
 An issue holding a slot starts its next phase whatever the cap says.
 A start into `accepting`, `retro` or `merging` for an issue without a live binding need not wait for a slot.
