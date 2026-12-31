@@ -100,11 +100,14 @@ func WaitMaintenance(h http.Handler) {
 }
 
 // EndMaintenance ends the maintenance passes of a handler that NewHandler made, with the git
-// commands that they run, and makes each later pass end at once. A pass outlives the request that
-// started it, and its git runs in a process group of its own that no terminal's interrupt reaches, so
-// a tool that stops before its passes end calls it.
+// commands that they run, and no pass starts once it has returned, so WaitMaintenance can follow it
+// while requests still run. A pass outlives the request that started it, and its git runs in a
+// process group of its own that no terminal's interrupt reaches, so a tool that stops before its
+// passes end calls it.
 func EndMaintenance(h http.Handler) {
 	if wh, ok := h.(*handler); ok {
+		wh.maintenanceMu.Lock()
+		defer wh.maintenanceMu.Unlock()
 		wh.endMaintenance()
 	}
 }

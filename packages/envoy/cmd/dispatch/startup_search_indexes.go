@@ -33,11 +33,13 @@ func buildSearchIndexesWhereSmall(ctx context.Context, database *store.Store, bo
 		return true
 	}
 	started := time.Now()
-	built, err := database.BuildSearchIndexes(ctx)
+	built, err := database.BuildSearchIndexesInStep(ctx)
 	switch {
 	case err == nil:
 		slog.Info(lines.built, "built", len(built), "search_items_bytes", size, "took", time.Since(started).String())
 		return false
+	case errors.Is(err, store.ErrIndexBuildGaveWay):
+		slog.Info(searchIndexesGaveWayLine, "why", err, "built", built)
 	case errors.Is(err, store.ErrIndexBuildDeferred), errors.Is(err, store.ErrSearchIndexBuildHeld):
 		slog.Info(lines.deferred, "why", err, "built", built)
 	default:
@@ -83,10 +85,16 @@ const (
 
 const searchIndexesReadFailedLine = "dispatch: reading whether the search indexes are built failed; building them in the background"
 
+const searchIndexesGaveWayLine = "dispatch: the search index build gave way to a migration run; the search indexes are built in the background"
+
 const searchIndexesOnceReadyLine = "dispatch: the search indexes are missing; this process builds them in the background now that it is ready"
 
 func (startup *startupState) startSearchIndexBuild() {
+	if startup.boot.MigrateStep || !startup.runner.allows(jobSearchIndexBuild) {
+		return
+	}
 	if !startup.searchIndexesInBackground {
+		go startup.clearSearchIndexFirstTries()
 		return
 	}
 	startup.runner.startJob(jobSearchIndexBuild, func() {
@@ -103,12 +111,19 @@ func (startup *startupState) startSearchIndexBuildOnceReady() {
 		case err != nil:
 			slog.Error(searchIndexesReadFailedLine, "error", err)
 		case ready:
+			startup.clearSearchIndexFirstTries()
 			return
 		default:
 			slog.Info(searchIndexesOnceReadyLine)
 		}
 		search.RunSearchIndexBuild(startup.ctx, startup.database, startup.searchIndexBuildRetry())
 	})
+}
+
+func (startup *startupState) clearSearchIndexFirstTries() {
+	if err := startup.database.ClearSearchIndexFirstTries(startup.ctx); err != nil && startup.ctx.Err() == nil {
+		slog.Error("dispatch: clearing settled search index first tries failed", "error", err)
+	}
 }
 
 func (startup *startupState) searchIndexBuildRetry() time.Duration {

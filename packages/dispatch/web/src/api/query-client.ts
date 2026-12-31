@@ -27,6 +27,7 @@ import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
 import {
   ApiError,
   isEventHeadUnavailable,
+  isMissingOrForbidden,
   isNotOfferedYet,
   isReadRefusal,
   isRetryableQueryError,
@@ -363,6 +364,7 @@ export class DispatchQueryClient extends QueryClient {
 
 interface FailedRead {
   readonly error: Error;
+  readonly gone: boolean;
   readonly nextPage: boolean;
 }
 
@@ -372,9 +374,15 @@ function noteRead(event: QueryCacheNotifyEvent): void {
   if (event.type !== "updated" || !answersAFetch(event)) return;
   const { action, query } = event;
   const nextPage = query.state.fetchMeta?.fetchMore !== undefined;
-  if (nextPage && failedReads.get(query)?.nextPage === false) return;
-  if (action.type === "error") failedReads.set(query, { error: action.error, nextPage });
-  else failedReads.delete(query);
+  const before = failedReads.get(query);
+  if (nextPage && before?.nextPage === false) return;
+  if (action.type !== "error") {
+    failedReads.delete(query);
+    return;
+  }
+  const { error } = action;
+  const gone = before?.gone === true || isMissingOrForbidden(error);
+  failedReads.set(query, { error, gone, nextPage });
 }
 
 function failedRead(client: QueryClient, queryKey: QueryKey): FailedRead | undefined {

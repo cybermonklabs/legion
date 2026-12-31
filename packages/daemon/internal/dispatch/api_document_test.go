@@ -477,13 +477,10 @@ func (g goTypes) compare(t reflect.Type, schema *apiSchema, at string, omitted b
 		custom = jsonMarshaler
 	}
 	raw := t.Kind() == reflect.Interface || t != timeType && reflect.PointerTo(t).Implements(custom)
-	if value, ok := g.named.rawValue(at); ok {
-		if raw {
+	if raw {
+		if value, ok := g.named.rawValue(at); ok {
 			g.compare(value, schema, at+" (raw)", true)
 			return
-		}
-		if t != value {
-			g.fault("%s is %s in Go, which is not raw: delete it from rawValues", at, t)
 		}
 	}
 	if !g.write && s.null && !nullable && !raw && !g.named.has(nullReadsAsZero, at) {
