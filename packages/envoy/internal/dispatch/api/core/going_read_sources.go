@@ -79,7 +79,7 @@ func goingReadRowsOf(route ApiRoute) (GoingReadRows, bool) {
 	if rows.id == goingSessionKey {
 		rows.kind = sourceSession
 	}
-	rows.unheld = route.Sight == SightUntilPrivate
+	rows.unheld = route.Sight == SightUntilPrivate || route.Sight == SightOpenOnly && rows.kind == sourceSession
 	rows.open = route.Sight == SightUntilPrivate || route.Sight == SightOpenOnly
 	rows.own = route.Sight == SightOwn || strings.HasPrefix(route.Pattern, "/api/v2/me/") || strings.HasPrefix(route.Pattern, "/api/v2/settings/")
 	switch {

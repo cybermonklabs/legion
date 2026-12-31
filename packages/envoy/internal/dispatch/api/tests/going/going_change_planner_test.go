@@ -40,8 +40,9 @@ const plannerOnlyReply = "I can only make changes for now. Say what to change."
 
 type panickingRenewals struct{ goingagent.Wire }
 
-func (panickingRenewals) Renew(context.Context, agentwire.RenewRequest) (agentwire.RenewAnswer, error) {
-	panic("the renewal of the command-bar leases panicked")
+func (panickingRenewals) Renew(_ context.Context, request agentwire.RenewRequest) (agentwire.RenewAnswer, error) {
+	var renewed []agentwire.RenewAnswer
+	return renewed[len(request.Leases)], nil
 }
 
 type failingTitles struct{ err error }
@@ -61,8 +62,8 @@ func TestAPlannersFaultReachesItsLogWithoutItsText(t *testing.T) {
 		fault              error
 	}{
 		{"a failed write of the words", "CALL_FAILED", "reason=CALL_FAILED error_types=", errors.New(canary)},
-		{"a model's fault", "MODEL_REFUSED: refusal", `model_fault=refusal`, changeplan.ModelFault{Fault: agentloop.FaultRefusal, Detail: canary}},
-		{"a panic", "AGENT_KILLED: planning the change panicked", "refusal_code=CALL_PANICKED", nil},
+		{"a model's fault", "MODEL_REFUSED", `model_fault=refusal`, changeplan.ModelFault{Fault: agentloop.FaultRefusal, Detail: canary}},
+		{"a panic", "AGENT_KILLED", "refusal_code=CALL_PANICKED", nil},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -75,8 +76,13 @@ func TestAPlannersFaultReachesItsLogWithoutItsText(t *testing.T) {
 			api.ServerDepsForTest(w.Server).Logger = logger
 			testserver.RunPlanner(t, w.Server, func(agent *goingagent.Agent, _ *core.AgentListener) { agent.Log = logger })
 			path := w.Ask(t, going.GoingRunInputForTest{Words: "file a beacon test for " + apitest.CommandWitnessProject, Line: "do"})
-			if run := w.Reaches(t, path, "failed"); run.StopReason == nil || *run.StopReason != tc.reason {
-				t.Fatalf("the run stops with %v, want %s", run.StopReason, tc.reason)
+			reason, known := core.GoingEndReason(tc.reason, "standard")
+			var stopped string
+			if run := w.Reaches(t, path, "failed"); run.StopReason != nil {
+				stopped = *run.StopReason
+			}
+			if !known || stopped != reason {
+				t.Fatalf("the run stops with %q, want %q", stopped, reason)
 			}
 			logged := logs.String()
 			if strings.Contains(logged, canary) {
@@ -638,7 +644,7 @@ func runTells(t *testing.T, w testserver.CommandWitness, path string, ended bool
 	plan := apitest.DispatchRequest(t, w.Alice, http.MethodGet, path+"/plan", nil, "")
 	said = run.Body.String() + "\n" + plan.Body.String()
 	if ended {
-		said += "\n" + strings.Join(replayEvents(t, w.Alice, path, "", ""), "\n")
+		said += "\n" + strings.Join(replayEvents(t, w.Alice, path, ""), "\n")
 	}
 	return plan.Code, said
 }

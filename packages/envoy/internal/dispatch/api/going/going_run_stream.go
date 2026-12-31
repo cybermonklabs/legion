@@ -320,11 +320,16 @@ func (s *Server) replayGoingStop(w http.ResponseWriter, r *http.Request, stored 
 		s.WriteHandlerError(w, r, err)
 		return false
 	}
+	_, hides, err := s.ViewerHidingRows(r, s.RequestReader(r))
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return false
+	}
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	var held struct {
 		Recipients *model.WriteRecipients `json:"write_recipients"`
 	}
-	if json.Unmarshal(stored, &held) != nil || held.Recipients == nil {
+	if hides || json.Unmarshal(stored, &held) != nil || held.Recipients == nil {
 		core.WriteJSON(w, http.StatusOK, answer)
 		return false
 	}

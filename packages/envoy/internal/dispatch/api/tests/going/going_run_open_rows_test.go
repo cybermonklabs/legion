@@ -60,6 +60,7 @@ var openReadsOfNoProject = map[string]string{
 	"/api/v2/merge-bot/tree-checks":                        openRowsOfRepositories,
 	"/api/v2/merge-window/decisions":                       openRowsOfRepositories,
 	"/api/v2/merge-window/labels":                          openRowsOfRepositories,
+	"/api/v2/merge-window/tail":                            openRowsOfRepositories,
 	"/api/v2/repositories/{owner}/{repo}/app-installation": openRowsOfRepositories,
 	"/api/v2/repositories/{owner}/{repo}/forward-merge":    openRowsOfRepositories,
 	"/api/v2/words":                                        "the words one person asked about, which are that person's and no project's record",

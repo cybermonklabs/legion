@@ -113,6 +113,7 @@ var readsWithoutASource = map[string]string{
 	"/api/v2/merge-bot/tree-checks":                        readOfRepositories,
 	"/api/v2/merge-window/decisions":                       readOfRepositories,
 	"/api/v2/merge-window/labels":                          readOfRepositories,
+	"/api/v2/merge-window/tail":                            readOfRepositories,
 	"/api/v2/repositories/{owner}/{repo}/forward-merge":    readOfRepositories,
 	"/api/v2/repositories/{owner}/{repo}/app-installation": "whether the GitHub App is installed on one repository: " + readOfCounts,
 	"/api/v2/projects":                                     "the list of projects, which the read's offer judges: it records each listed project its reader saw",
