@@ -70,7 +70,7 @@ func searchPlanAtTheCut(t *testing.T, database *store.Store, statement explainte
 // comparison, but the comparison would read every project's vectors for a search of one.
 func TestTheComparisonOfOneProjectReadsNoTextOfAnother(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
 	for _, project := range []*string{nil, &built.project} {
 		var answered, wanted, others int
 		if err := built.database.Pool.QueryRow(t.Context(), `
@@ -188,7 +188,7 @@ func (d *wordsAhead) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data p
 
 func TestASearchAtACutTakesTheTimeOfItsWordsFromItsBound(t *testing.T) {
 	t.Parallel()
-	built := newCutReadsCorpus(t, cutReadsCounts, false)
+	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
 	for _, c := range []struct {
 		name, page string
 		failure    error
@@ -681,7 +681,7 @@ func searchStatementSent(t *testing.T, statements *apitest.StatementCounter, han
 
 func TestASearchAtACutWhoseWordsRunOutOfTimeRecordsItsShape(t *testing.T) {
 	t.Parallel()
-	built, trace := newCutReadsCorpus(t, cutReadsCounts, false), &apitest.StatementTrace{}
+	built, trace := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{}), &apitest.StatementTrace{}
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: built.database, Tracer: trace, CutStatementBound: 2 * apitest.PastTheRun,
 		Embedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{searchAtCutQuery: apitest.QueryVector()}}})
 	(*api.ServerSearchCutKeywordBudgetForTest(served)) = apitest.PastTheRun
