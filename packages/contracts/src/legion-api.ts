@@ -1023,6 +1023,7 @@ const legionReleasedClaim = /* @__PURE__ */ lazySchema("legionReleasedClaim", ()
     session: nonEmptyString.optional(),
     ended: z.enum(LEGION_RELEASED_CLAIM_ENDS).optional(),
     bootStarts: z.boolean().optional(),
+    bootStartUnknown: z.boolean().optional(),
     detail: nonEmptyString.optional(),
   })
 );

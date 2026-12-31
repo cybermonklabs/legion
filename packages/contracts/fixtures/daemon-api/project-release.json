@@ -102,6 +102,16 @@
         "bootStarts": false
       },
       {
+        "token": "legion-legion-legion-211-architect",
+        "issue": "LEGION-211",
+        "role": "architect",
+        "session": "ses_architect_211",
+        "ended": "project_release",
+        "bootStarts": false,
+        "bootStartUnknown": true,
+        "detail": "LEGION-211 waits for an admission slot, and admission decides when the task roster starts its task"
+      },
+      {
         "token": "legion-legion-legion-212-planner",
         "issue": "LEGION-212",
         "role": "planner",
