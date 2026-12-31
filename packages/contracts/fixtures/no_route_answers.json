@@ -404,7 +404,11 @@
       "status": 404,
       "body": {
         "code": "COMMENT_NOT_FOUND",
-        "error": "comment not found"
+        "detail": "comment not found",
+        "error": "comment not found",
+        "status": 404,
+        "title": "Not Found",
+        "type": "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#comment_not_found"
       }
     }
   ]

@@ -57,9 +57,11 @@ func (s *server) resolveIDPrefixes(route core.ApiRoute, handler http.HandlerFunc
 			s.WriteAuthenticationError(w, r, err)
 			return
 		}
-		session, ok := (&conversations.Server{Server: s.Server}).DirectReader(w, r, actor)
-		if !ok {
-			return
+		session := core.RequestSession(r)
+		if entry.Kind == "comment" {
+			if session, ok = (&conversations.Server{Server: s.Server}).DirectReader(w, r, actor); !ok {
+				return
+			}
 		}
 		person, _ := refs.DirectPostReader(actor)
 		viewer := refs.Viewer{Human: person, Session: session, Origins: s.Deps.Origins, Projects: seen, Documents: true}

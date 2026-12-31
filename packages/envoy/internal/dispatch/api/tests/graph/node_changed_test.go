@@ -494,7 +494,7 @@ func TestAWriteThatLeavesANodeAsItWasNamesItInNoNodeChanged(t *testing.T) {
 	rig.write("alice deletes and restores a requirement and edits another in one write", "alice",
 		nodeOp("delete", live), nodeOp("restore", live), nodeOp("text", other, "text", "Every write keeps its order."))
 	logged := nodeChangedEvents(t, rig.database, rig.issue)
-	if got, want := describeAll(logged[len(logged)-1].payload.Nodes), []string{"edited requirement settled->settled under " + source}; !slices.Equal(got, want) {
+	if got, want := describeAll(logged[len(logged)-1].payload.Nodes), []string{"edited requirement settled->settled under " + strings.Replace(source, "/message/", "/comment/", 1)}; !slices.Equal(got, want) {
 		t.Errorf("control: the write that also edited another requirement names %q, want %q", got, want)
 	}
 }

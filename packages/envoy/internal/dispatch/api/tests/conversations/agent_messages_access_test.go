@@ -25,6 +25,7 @@ func makeVaultPrivateBesideItsAgent(t *testing.T, handler http.Handler, deps cor
 	testserver.MakeMessageProjectPrivate(t, deps)
 	apitest.CreateInteractionIssue(t, handler, "OPEN", "Public review", "Review in the open.")
 	apitest.SeedExec(t, deps.Store, "the marker of the filled session projects", `insert into session_projects_filled default values`)
+	apitest.SeedExec(t, deps.Store, "take s1 out of VAULT", `delete from session_projects where session_id = 's1'`)
 	apitest.SeedExec(t, deps.Store, "place s1 in OPEN", `insert into session_projects (session_id, project_key) values ('s1', 'OPEN')`)
 	apitest.SeedExec(t, deps.Store, "tie s1 to bob", `insert into session_owners (session_id, login) values ('s1', 'bob') on conflict do nothing`)
 }

@@ -441,9 +441,9 @@ func TestARequirementPlacedUnderAMessageStandsUnderItsComment(t *testing.T) {
 }
 
 // TestATreeWriteNamesAMovedPostBeforeItsNodeIsWritten: an older build's message is a comment at once,
-// and a pass writes its graph node later. Until then a requirement stands after the post, under it
-// and names it in informed_by, an ask moves under it, and the post itself moves, each as with its
-// node. Production change that fails it: a check that asks for the node of a comment.
+// and a pass writes its graph node later. Until then an ask moves after the post, a requirement
+// stands under it and names it in informed_by, another ask moves under it, and the post itself moves,
+// each as with its node. Production change that fails it: a check that asks for the node of a comment.
 func TestATreeWriteNamesAMovedPostBeforeItsNodeIsWritten(t *testing.T) {
 	t.Parallel()
 	rig := newNodeOperationsRig(t)
@@ -466,9 +466,10 @@ func TestATreeWriteNamesAMovedPostBeforeItsNodeIsWritten(t *testing.T) {
 	}
 	holds("before the writes", false)
 	here := "dispatch://" + rig.issue + "/message/" + post
-	after := rig.create("a requirement after the post", "alice", map[string]any{
-		"kind": "requirement", "text": "Writes keep their order.", "under": "dispatch://" + rig.issue, "after": here,
-	})
+	first := rig.item("ask", "/api/v1/issues/"+rig.issue+"/asks", map[string]any{"question": "Which first?", "type": "text"}, nodeOperationsAgent)
+	after := rig.write("an ask moves after the post", "alice", map[string]any{
+		"op": "move", "node": "dispatch://" + rig.issue + "/ask/" + first, "under": "dispatch://" + rig.issue, "after": here,
+	})[0]
 	under := rig.create("a requirement under the post, informed by it", "alice", map[string]any{
 		"kind": "requirement", "text": "Reads keep it too.", "under": here, "informed_by": []string{here},
 	})
@@ -492,7 +493,7 @@ func TestATreeWriteNamesAMovedPostBeforeItsNodeIsWritten(t *testing.T) {
 		}
 		parents[node.ID] = node.Parent.ID
 	}
-	if want := []string{addressedNode(after.Address).ID, post}; !slices.Equal(roots, want) {
+	if want := []string{first, post}; !slices.Equal(roots, want) {
 		t.Errorf("the tree's first level is %v, want %v", roots, want)
 	}
 	if want := map[string]string{addressedNode(under.Address).ID: post, ask: post}; !maps.Equal(parents, want) {
