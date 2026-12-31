@@ -39,11 +39,12 @@ var rigStaticIdentities = map[string][]string{
 }
 
 var calloutIdentities = map[string][]string{
-	natsgrant.KindListener:        {reviewed.IdentityListener},
-	natsgrant.KindWebhookListener: {reviewed.IdentityWebhookListener},
-	natsgrant.KindDispatch:        {reviewed.IdentityDispatchListener, reviewed.IdentityDispatchOutbox},
-	natsgrant.KindEdgeListener:    {reviewed.IdentityEdgeListener},
-	natsgrant.KindDaemon:          {reviewed.IdentityDaemon},
+	natsgrant.KindListener:         {reviewed.IdentityListener},
+	natsgrant.KindWebhookListener:  {reviewed.IdentityWebhookListener},
+	natsgrant.KindDispatch:         {reviewed.IdentityDispatchListener, reviewed.IdentityDispatchOutbox},
+	natsgrant.KindDispatchListener: {reviewed.IdentityDispatchListener},
+	natsgrant.KindEdgeListener:     {reviewed.IdentityEdgeListener},
+	natsgrant.KindDaemon:           {reviewed.IdentityDaemon},
 }
 
 func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
@@ -54,6 +55,8 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 	case natsgrant.KindDispatch:
 		grant = natsgrant.FamilyDeny(natsgrant.Dispatch(rigDispatch, natslayout.StoreAccountWords()), natsgrant.FamilyGrantDispatch)
 		grant.Publish = append(grant.Publish, natsgrant.PrivateProjectsWrite()...)
+	case natsgrant.KindDispatchListener:
+		grant = natsgrant.FamilyDeny(natsgrant.DispatchListener(rigDispatch, natslayout.StoreAccountWords()), natsgrant.FamilyGrantDispatchListener)
 	case natsgrant.KindListener:
 		grant = natsgrant.FamilyDeny(natsgrant.Listener(rigListener, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 	case natsgrant.KindWebhookListener:

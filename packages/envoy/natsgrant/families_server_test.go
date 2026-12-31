@@ -26,7 +26,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.agentinput.cut":                   {"notifications.envoy.agentinput.cut"},
 		"notifications.envoy.context.>":                        {"notifications.envoy.context.r.k", "notifications.envoy.context.sync"},
 		"notifications.envoy.retire.>":                         {"notifications.envoy.retire.s", "notifications.envoy.retire.a.b"},
-		"notifications.envoy.list.>":                           {"notifications.envoy.list.s", "notifications.envoy.list.a.b"},
+		"notifications.envoy.list.>":                           {"notifications.envoy.list.ses_a", "notifications.envoy.list.a.b"},
 		"notifications.envoy.fanout.>":                         {"notifications.envoy.fanout.owner.0", "notifications.envoy.fanout.x"},
 		"notifications.envoy.authority.>":                      {"notifications.envoy.authority.pass", "notifications.envoy.authority.repository.a.b"},
 		"notifications.envoy.deadletter.*.*":                   {"notifications.envoy.deadletter.s.c"},
@@ -216,8 +216,9 @@ func TestEarlyFamilyServer(t *testing.T) {
 	add("WebhookListener", listener(natsgrant.WebhookListener(machine, storeWords)))
 	add("WebhookListenerHost", listener(natsgrant.WebhookListenerHost(machine, storeWords)))
 	add("Dispatch", natsgrant.FamilyDeny(natsgrant.Dispatch(machine, storeWords), natsgrant.FamilyGrantDispatch))
+	add("DispatchListener", natsgrant.FamilyDeny(natsgrant.DispatchListener(machine, storeWords), natsgrant.FamilyGrantDispatchListener))
 	add("Host", natsgrant.FamilyDeny(natsgrant.Host(machine), natsgrant.FamilyGrantHost))
-	six := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "Host"}
+	built := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener", "Host"}
 	inboxes := map[string]string{
 		"Operator(prepare)": natsgrant.OperatorInbox, "Operator(released)": natsgrant.OperatorInbox, "Operator(held)": natsgrant.OperatorInbox, "OperatorHeldIn": natsgrant.OperatorInbox,
 		"kind:" + natsgrant.KindBrokerWake: bus.BrokerWakeInbox, "kind:" + natsgrant.KindRoleStorage: natsgrant.RoleStorageInbox, "kind:" + natsgrant.KindCatchupStore: natsgrant.CatchupStoreInbox,
@@ -270,7 +271,7 @@ func TestEarlyFamilyServer(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range six {
+	for _, name := range built {
 		conn, errs := intakeSeedConnection(t, server.URL(), seeds[name])
 		refused(name, conn, errs)
 	}
@@ -324,7 +325,10 @@ func TestEarlyFamilyServer(t *testing.T) {
 			published[name+" "+candidates[index]] = true
 		}
 	}
-	for _, name := range six[:5] {
+	for _, subject := range []string{"notifications.envoy.deadletter.s.c", "notifications.envoy.list.ses_a", notice} {
+		require.True(t, published["kind:"+natsgrant.KindCatchupStore+" "+subject], "kind:%s published no %s", natsgrant.KindCatchupStore, subject)
+	}
+	for _, name := range built[:6] {
 		for _, subject := range []string{notice, fence, "notifications.legion.INFRA.wake", "notifications.legion.wake",
 			"notifications.envoy.kept.role.example", "notifications.envoy.kept.cursor.example", "notifications.envoy.takeover.example"} {
 			require.True(t, published[name+" "+subject], "%s, a writer, published no %s", name, subject)

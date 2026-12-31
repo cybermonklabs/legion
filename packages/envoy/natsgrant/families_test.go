@@ -31,7 +31,7 @@ func barrierStores() []string {
 }
 
 func earlyFamilyRows() []earlyFamilyRow {
-	listeners := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"}
+	listeners := []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener"}
 	statics := []string{"static:gke", "static:envoy-hub", "static:dispatch", "static:dispatch-stg"}
 	writers := func(first []string, last ...string) []string { return slices.Concat(first, listeners, last, statics) }
 	edge := []string{"Edge", "static:edge-a", "static:edge-b"}
@@ -41,7 +41,7 @@ func earlyFamilyRows() []earlyFamilyRow {
 		{"notifications.envoy.agentinput.cut", "notifications.envoy.agentinput.cut", []string{"Operator(held)", "OperatorHeldIn"}},
 		{"notifications.envoy.context.>", "notifications.envoy.context.>", nil},
 		{"notifications.envoy.retire.*", "notifications.envoy.retire.>", []string{"kind:fanout"}},
-		{"notifications.envoy.list.*", "notifications.envoy.list.>", []string{"kind:catchup-store"}},
+		{"notifications.envoy.list.>", "notifications.envoy.list.>", []string{"kind:catchup-store"}},
 		{"notifications.envoy.fanout.owner.>", "notifications.envoy.fanout.>", []string{"kind:fanout"}},
 		{"notifications.envoy.authority.>", "notifications.envoy.authority.>", []string{"kind:fanout"}},
 		{"notifications.envoy.deadletter.*.*", "notifications.envoy.deadletter.*.*", []string{"kind:catchup-store"}},
@@ -140,7 +140,7 @@ func TestEarlyFamilyListenerLanesAreLostByTheStatedGrantsAlone(t *testing.T) {
 	} {
 		want := []string{"Host"}
 		if lane == relayReceipts {
-			want = []string{"Dispatch", "Host", "Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"}
+			want = []string{"Dispatch", "DispatchListener", "Host", "Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"}
 		}
 		var lost []string
 		for label, grant := range grants {
@@ -216,12 +216,16 @@ func TestEarlyFamilyGrants(t *testing.T) {
 		"WebhookListener":     natsgrant.WebhookListener(machine, storeWords),
 		"WebhookListenerHost": natsgrant.WebhookListenerHost(machine, storeWords),
 		"Dispatch":            natsgrant.Dispatch(machine, storeWords),
+		"DispatchListener":    natsgrant.DispatchListener(machine, storeWords),
 	}
 	host := natsgrant.Host(machine)
 	for name, built := range listeners {
 		class := natsgrant.FamilyGrantListener
-		if name == "Dispatch" {
+		switch name {
+		case "Dispatch":
 			class = natsgrant.FamilyGrantDispatch
+		case "DispatchListener":
+			class = natsgrant.FamilyGrantDispatchListener
 		}
 		requireEarlyFamilyDenies(t, name, built, natsgrant.FamilyDeny(built, class))
 	}
@@ -324,11 +328,11 @@ func TestEarlyFamilyExports(t *testing.T) {
 	require.Equal(t, []string{
 		"AuditDrill", "AuditDrillControl", "AuditRead",
 		"CaptureRead", "CatchupAnswer", "ClickHouse", "ConnectionCut", "ConsumerAge", "ConsumerDrill", "Daemon",
-		"Dispatch", "Edge",
+		"Dispatch", "DispatchListener", "Edge",
 		"HeldAPI(JSRead)", "HeldAPI(Measure)", "HeldAPI(StepDown)", "HeldClientsOperator", "HeldDaemon", "HeldSession", "HoldCensus", "HoldProbe", "Host",
 		"IntakeReceiver", "JSRead", "Listener", "ListenerHost", "Measure", "NativeSession", "OSSVFind", "OSSVFindConsumers",
 		"Operator(held)", "Operator(prepare)", "Operator(released)", "OperatorHeldIn", "ProofFrontier",
-		"RoleDispatch", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern",
+		"RoleDispatch", "RoleListener", "RolePassListener", "RoleService", "RoleSession", "Session", "SessionPattern",
 		"StepDown", "Topology", "WebhookListener", "WebhookListenerHost", "WithFlowControlDeny(HoldProbe)", "WithRoleLeaseKeyDeny(HoldProbe)",
 		"WithinProjects(Daemon)", "kind:broker-wake", "kind:catchup-store", "kind:role-storage", "kind:session-move",
 	}, names)
@@ -342,7 +346,7 @@ func TestEarlyFamilyExports(t *testing.T) {
 
 	for _, builder := range builders {
 		hears := len(builder.Grant.Subscribe) == 0 || slices.ContainsFunc(builder.Grant.Subscribe, func(entry string) bool {
-			return natsgrant.SubjectsOverlap(strings.Fields(entry)[0], "notifications.envoy.list.*")
+			return natsgrant.SubjectsOverlap(strings.Fields(entry)[0], "notifications.envoy.list.>")
 		})
 		if hears {
 			require.Contains(t, builder.Grant.SubscribeDeny, "notifications.envoy.list.>", "%s hears a session's list", builder.Name)

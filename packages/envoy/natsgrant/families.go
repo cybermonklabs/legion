@@ -65,10 +65,10 @@ func protectedFamilies() []protectedFamily {
 		return family(pattern, slices.Concat(others, sessionListenerBuilders(), []string{"static:gke", "static:envoy-hub"})...)
 	}
 	listenerWritten := func(pattern string, others ...string) protectedFamily {
-		return sessionListenerWritten(pattern, slices.Concat(others, []string{"Dispatch", "static:dispatch", "static:dispatch-stg"})...)
+		return sessionListenerWritten(pattern, slices.Concat(others, []string{"Dispatch", "DispatchListener", "static:dispatch", "static:dispatch-stg"})...)
 	}
 	edge := []string{"Edge", "static:edge-a", "static:edge-b"}
-	list := captured(envoyLane+"list.*", envoyLane+"list.>", writerCatchupStore)
+	list := family(native.SessionListPrefix+">", writerCatchupStore)
 	list.unheard = true
 	refused := sessionListenerWritten(bus.RefusedMessageEndSubjectPrefix+">", edge...)
 	refused.Capture = bus.RefusedMessageEndSubjectPrefix + "*"
@@ -198,13 +198,15 @@ const (
 	FamilyGrantListener
 	FamilyGrantHost
 	FamilyGrantDispatch
+	FamilyGrantDispatchListener
 	FamilyGrantEdge
 	FamilyGrantRoleStorage
 	FamilyGrantCatchupStore
 	FamilyGrantSessionMove
 )
 
-// The listener beside Dispatch, which signs in with Dispatch's grant, serves no session.
+// The listener beside Dispatch, which signs in with Dispatch's grant or with DispatchListener, serves no
+// session.
 func sessionListenerBuilders() []string {
 	return []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost"}
 }
@@ -220,6 +222,8 @@ func FamilyDeny(p Permissions, grant FamilyGrant) Permissions {
 		name = "Host"
 	case FamilyGrantDispatch:
 		name = "Dispatch"
+	case FamilyGrantDispatchListener:
+		name = "DispatchListener"
 	case FamilyGrantEdge:
 		name = "Edge"
 	case FamilyGrantRoleStorage:
@@ -291,6 +295,8 @@ func Builders() []Builder {
 			family = FamilyGrantHost
 		case name == "Dispatch":
 			family = FamilyGrantDispatch
+		case name == "DispatchListener":
+			family = FamilyGrantDispatchListener
 		case name == "Edge":
 			family = FamilyGrantEdge
 		case name == writerRoleStorage:

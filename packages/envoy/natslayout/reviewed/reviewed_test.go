@@ -329,7 +329,8 @@ func TestCatchupsRecordsHaveTheirRows(t *testing.T) {
 
 // The denies (natsgrant.ProtectedFamilies) and this table each hold a list of writers, written apart.
 // Each row that differs, or that one of the two lacks, is named here, but for a store's hold barrier,
-// which only the denies name.
+// which only the denies name. The listener beside Dispatch signs in with a grant of its own or with
+// Dispatch's, so the denies name both where this table names that listener.
 func TestBothTablesNameTheSameWriters(t *testing.T) {
 	wanted := map[string]string{
 		"$KV.envoy_fanout.>":                 "the operator writes the note of a turn of the lead outside a hold too, which this table names with that right's crossing",
@@ -354,10 +355,11 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 	identities := map[string]string{
 		"Listener": IdentityListener, "ListenerHost": IdentityListener,
 		"WebhookListener": IdentityWebhookListener, "WebhookListenerHost": IdentityWebhookListener,
-		"Edge": IdentityEdgeListener, "Daemon": IdentityDaemon, "WithinProjects(Daemon)": IdentityDaemon,
+		"DispatchListener": IdentityDispatchListener,
+		"Edge":             IdentityEdgeListener, "Daemon": IdentityDaemon, "WithinProjects(Daemon)": IdentityDaemon,
 		"Operator(held)": IdentityHeldOperator, "OperatorHeldIn": IdentityHeldOperator, "Operator(prepare)": "operator", "Operator(released)": "operator", "Topology": IdentityTopology,
 	}
-	dispatch := []string{IdentityDispatchListener, IdentityDispatchOutbox}
+	dispatch := map[string][]string{IdentityDispatchListener: {IdentityDispatchListener, "Dispatch"}, IdentityDispatchOutbox: {"Dispatch"}}
 	stem := func(pattern string) string { return strings.TrimSuffix(strings.TrimSuffix(pattern, ".>"), ".*") }
 	released := map[string][]string{}
 	for _, family := range natsgrant.ProtectedFamilies() {
@@ -385,11 +387,13 @@ func TestBothTablesNameTheSameWriters(t *testing.T) {
 	}
 	var alone []string
 	for _, family := range Families() {
-		writers := slices.Clone(family.Writers)
-		for index, writer := range writers {
-			if slices.Contains(dispatch, writer) {
-				writers[index] = "Dispatch"
+		var writers []string
+		for _, writer := range family.Writers {
+			if builders, ok := dispatch[writer]; ok {
+				writers = append(writers, builders...)
+				continue
 			}
+			writers = append(writers, writer)
 		}
 		slices.Sort(writers)
 		writers = slices.Compact(writers)
@@ -434,7 +438,7 @@ func TestThePublisherCoverageRowsNameTheStatedWriters(t *testing.T) {
 		"notifications.envoy.kept.unseen":                      {"dispatch-outbox"},
 		"notifications.envoy.github_rate.>":                    {"daemon", "dispatch-outbox"},
 		"notifications.envoy.notice.>":                         {"listener", "webhook-listener", "dispatch-listener", "catchup-store", "role-storage", "role-move"},
-		"notifications.envoy.list.*":                           {"catchup-store"},
+		"notifications.envoy.list.>":                           {"catchup-store"},
 		"notifications.envoy.brokerwake.>":                     {"broker-wake"},
 		"notifications.envoy.refused_message_end.>":            {"listener", "webhook-listener", "edge-listener"},
 		"notifications.envoy.mailbox.session.>":                {"fanout"},
@@ -481,7 +485,7 @@ func TestTheResidualExceptionsAreTheStatedOnes(t *testing.T) {
 
 func TestTheReviewedKindsAreNatsgrantKinds(t *testing.T) {
 	kinds := []string{
-		natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
+		natsgrant.KindDispatch, natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindDaemon,
 		natsgrant.KindMeasure, natsgrant.KindJSRead, natsgrant.KindProofFrontier, natsgrant.KindStepDown,
 		natsgrant.KindOSSVFind, natsgrant.KindOSSVFindConsumers, natsgrant.KindTopology, natsgrant.KindEdgeListener,
 		natsgrant.KindOperator, natsgrant.KindProbe, natsgrant.KindConsumerAge, natsgrant.KindConsumerDrill,

@@ -3,12 +3,12 @@
 # must fail: TestTheReleasedFamiliesAdmitTheEdgeListenersOfAHubsFile
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -61,7 +61,7 @@
+@@ -67,7 +67,7 @@
  	listenerWritten := func(pattern string, others ...string) protectedFamily {
- 		return sessionListenerWritten(pattern, slices.Concat(others, []string{"Dispatch", "static:dispatch", "static:dispatch-stg"})...)
+ 		return sessionListenerWritten(pattern, slices.Concat(others, []string{"Dispatch", "DispatchListener", "static:dispatch", "static:dispatch-stg"})...)
  	}
 -	edge := []string{"Edge", "static:edge-a", "static:edge-b"}
 +	edge := []string{"Edge"}
- 	list := captured(envoyLane+"list.*", envoyLane+"list.>", writerCatchupStore)
+ 	list := family(native.SessionListPrefix+">", writerCatchupStore)
  	list.unheard = true
  	refused := sessionListenerWritten(bus.RefusedMessageEndSubjectPrefix+">", edge...)

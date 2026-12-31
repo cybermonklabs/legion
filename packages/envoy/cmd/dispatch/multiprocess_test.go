@@ -66,6 +66,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
+	"github.com/sjawhar/envoy/internal/dispatch/textversions"
 	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -2900,6 +2901,7 @@ func waitForTakeOver(t *testing.T, pair *dispatchPair, js natsgo.JetStreamContex
 	untilWithin(t, within, 50*time.Millisecond, fmt.Sprintf("%s to take %s over from its frozen holder, which NATS had as %s. A frozen holder renews its hold no more, so the hold lapses within delivery.intakeHoldTTL and the standby's next poll of it takes the durable over",
 		pair.name(standby), durable, before), func() (withOutput[string], bool) {
 		binding = readDurableBinding(reading, pair, js, durable)
+		failOnAnswer(t, binding.err)
 		took := binding.bound() && binding.subject != before.subject && binding.hold.holder != before.hold.holder
 		binds := len(deliveryOutcomeFor(standby, durable).bound)
 		return readWith(fmt.Sprintf("NATS has it %s, and %s has logged %d binds of it against the %d it had logged by the freeze", binding, pair.name(standby), binds, bound), lazyText(pair.buffers)),
@@ -2951,9 +2953,10 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 	testwait.Until(t, fmt.Sprintf("two renewals of the original delivery hold and %d tries of the standby to take it while NATS is down", standbyTriesWatched), func() (string, bool) {
 		hold, err := readDurableHold(reading, pair.database, durable)
 		if err != nil {
+			failOnAnswer(t, err)
 			return err.Error(), false
 		}
-		if !hold.found || !hold.live || hold.holder != binding.hold.holder || !hold.recordsSubject(binding.subject) {
+		if !hold.found || !hold.live || hold.holder != binding.hold.holder || hold.subject != binding.subject {
 			t.Fatalf("%s's hold is %s %v into %s's NATS outage, want the same holder and deliver subject %s:\n%s",
 				durable, hold, time.Since(cutAt).Round(time.Millisecond), pair.name(holder), binding.subject, pair.buffers())
 		}
@@ -2991,6 +2994,7 @@ func TestAProcessBackFromANATSCutKeepsDeliveryEventsAndDeliversThemOnce(t *testi
 		durable, binding.subject, binding.hold.holder), func() (withOutput[durableBinding], bool) {
 		pair.requireNoneExited(t, fmt.Sprintf("while waiting for %s to return after the link came back", durable))
 		back := readDurableBinding(reading, pair, js, durable)
+		failOnAnswer(t, back.err)
 		return readWith(back, outputs{{"A", pair.a}, {"B", pair.b}}),
 			back.bound() && back.subject == binding.subject && back.hold.holder == binding.hold.holder
 	})
@@ -3111,7 +3115,7 @@ type durableBinding struct {
 
 func (b durableBinding) bound() bool {
 	return b.err == nil && b.exists && b.pushBound && len(b.subscribers) == 1 &&
-		b.hold.found && b.hold.live && b.hold.recordsSubject(b.subject)
+		b.hold.found && b.hold.live && b.hold.subject == b.subject
 }
 
 func (b durableBinding) sameBinderAs(other durableBinding) bool {
@@ -3135,6 +3139,8 @@ type durableHold struct {
 	found   bool
 	holder  string
 	token   string
+	subject string
+	start   uint64
 	live    bool
 	expires time.Time
 }
@@ -3179,7 +3185,7 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 					strings.Join(bound, "\n"), pair.buffers())
 			}
 			bindings[durable] = binding
-			advanced = advanced && binding.hold.savedStart() > first[durable].hold.savedStart()
+			advanced = advanced && binding.hold.start > first[durable].hold.start
 			tried = tried && standbyTries(standby, durable)-triesBefore[durable] >= standbyTriesWatched
 		}
 		return readWith(bindings, lazyText(pair.buffers)), advanced && tried
@@ -3191,7 +3197,7 @@ func requireOneBinderThroughout(t *testing.T, pair *dispatchPair, js natsgo.JetS
 				pair.name(standby), durable, pair.name(holders[durable]), pair.buffers())
 		}
 		t.Logf("%s's saved start went from %d to %d under one binder: %s", durable,
-			first[durable].hold.savedStart(), last[durable].hold.savedStart(), last[durable])
+			first[durable].hold.start, last[durable].hold.start, last[durable])
 	}
 }
 
@@ -3218,6 +3224,10 @@ func TestAnAdvancedSavedStartKeepsTheBinderButANewSubjectHolderOrSubscriberDoesN
 			binding := first
 			binding.hold.token = "_INBOX.held start=20"
 			row.change(&binding)
+			var err error
+			if binding.hold.subject, binding.hold.start, err = parseIntakeHoldToken(binding.hold.token); err != nil {
+				t.Fatal(err)
+			}
 			if !binding.bound() {
 				t.Fatalf("%s is not bound, so bound and not the comparison would refuse it", binding)
 			}
@@ -3304,17 +3314,6 @@ func natsSubscribers(ctx context.Context, server *testnats.Server, subject strin
 	return subscribers, nil
 }
 
-func (h durableHold) recordsSubject(subject string) bool {
-	recorded, _, _ := strings.Cut(h.token, " start=")
-	return recorded == subject
-}
-
-func (h durableHold) savedStart() uint64 {
-	_, start, _ := strings.Cut(h.token, " start=")
-	sequence, _ := strconv.ParseUint(start, 10, 64)
-	return sequence
-}
-
 func readDurableHold(ctx context.Context, database *store.Store, durable string) (durableHold, error) {
 	hold := durableHold{name: "delivery-intake-" + durable}
 	err := database.Pool.QueryRow(ctx,
@@ -3327,6 +3326,9 @@ func readDurableHold(ctx context.Context, database *store.Store, durable string)
 		return hold, fmt.Errorf("read the hold of %s: %w", durable, err)
 	}
 	hold.found = true
+	if hold.subject, hold.start, err = parseIntakeHoldToken(hold.token); err != nil {
+		return hold, answerError{fmt.Errorf("read the hold of %s: %w", durable, err)}
+	}
 	return hold, nil
 }
 
@@ -3374,6 +3376,7 @@ func waitForDurableBinder(t *testing.T, pair *dispatchPair, js natsgo.JetStreamC
 			}
 		}
 		read := readDurableBinding(reading, pair, js, durable)
+		failOnAnswer(t, read.err)
 		bound := boundBy(pair, durable)
 		if read.bound() && len(bound) == 1 {
 			binding, holder = read, bound[0]
@@ -6231,7 +6234,7 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		session, ok := f.session(sessionID)
-		if !ok || phase == takeOverUnknown {
+		if !ok {
 			w.WriteHeader(http.StatusNotFound)
 			_ = json.NewEncoder(w).Encode(map[string]string{"error": "no live session " + sessionID})
 			return
@@ -6245,7 +6248,7 @@ func (f *fakeListener) serve(w http.ResponseWriter, r *http.Request) {
 		f.sessionLists++
 		sessions := f.sessions
 		f.mu.Unlock()
-		if phase == takeOverUnknown || sessions == nil {
+		if sessions == nil {
 			sessions = []listenerSession{}
 		}
 		_ = json.NewEncoder(w).Encode(sessions)
@@ -6369,7 +6372,7 @@ func requireDeliveredOnce(t *testing.T, pair *dispatchPair, listener *fakeListen
 		})
 		waited := time.Since(began)
 		if !slices.Equal(states, []string{"1:sent"}) {
-			t.Errorf("%s reads %v %v after the row began waiting; want attempt 1 alone, sent", delivery.what, states, within)
+			t.Errorf("%s reads %v %v after the row began waiting; want attempt 1 alone, sent", delivery.what, states, waited.Round(time.Millisecond))
 			unsettled = true
 			continue
 		}
@@ -6400,8 +6403,8 @@ func recordChosenWaits(t *testing.T, database *store.Store) {
 		end $$;
 		create function record_event_wait() returns trigger language plpgsql as $$
 		begin
-			insert into chosen_waits select d.post_id, new.next_attempt_at - now()
-			from delivery_intents d where d.event_id = new.id;
+			insert into chosen_waits select d.post_id, greatest(new.next_attempt_at - now(), '0')
+			from delivery_intents d where d.event_id = new.id and d.state = 'pending';
 			return new;
 		end $$;
 		create trigger intent_wait after update of next_attempt_at on delivery_intents for each row
@@ -7695,7 +7698,7 @@ func TestAFrozenKeywordFillHolderIsTakenOverAndWritesNothingOnceResumed(t *testi
 	frozen.waitForLoggedLine(t, 30*time.Second, keywordFillLostHoldLine)
 	frozen.waitForLoggedLine(t, 30*time.Second, keywordFillStandbyLine)
 	t.Logf("the resumed process reported its hold lost and stood by %v after it resumed", time.Since(resumedAt).Round(time.Millisecond))
-	const hold = "search-text-versions-fill"
+	const hold = textversions.HoldName
 	tries := recordHoldTries(t, database, hold)
 	var afterResume []int64
 	for range 6 {

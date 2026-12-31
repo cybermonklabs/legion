@@ -23,10 +23,12 @@ from release_workflows_test import (
     check_test_image_tags,
     check_worker_notice_bazel,
     check_worker_notice_recipes,
+    eval_expr,
     expected_effects,
     load_workflow,
     rendered,
     string,
+    truthy,
     version_args,
 )
 
@@ -169,9 +171,39 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                 run.assert_published()
                 self.assertEqual((reached(run), run.artifacts), ({"image_source": "failure"}, {}))
 
+    def test_a_dispatch_run_builds_its_two_images_alone(self):
+        world = self.world("manual-dispatch")
+        run = WorkflowRun("dispatch", world, event="workflow_dispatch", source_commit=world.base_sha, images="dispatch")
+        run.assert_published()
+        reached = {job: result["result"] for job, result in run.results.items() if result["result"] != "skipped"}
+        self.assertEqual(reached, dict.fromkeys(("image_source", "envoy_image_test", "merge_window_docker"), "success"))
+        self.assertEqual(set(run.artifacts), {"envoy-image-oci-amd64", "merge-window-image-oci-amd64"})
+        for row in run.ledger("image-input"):
+            self.assertEqual(row[2:4], (world.base_sha, world.base_sha))
+
+    def test_a_dispatch_run_refuses_the_id_of_a_tag(self):
+        repo = self.work / "tagged"
+        def git(*args):
+            return subprocess.check_output(["git", "-C", str(repo), "-c", "user.name=x", "-c", "user.email=x@example.invalid", *args], text=True).strip()
+        repo.mkdir()
+        git("init", "-q")
+        git("commit", "-q", "--allow-empty", "-m", "source")
+        git("tag", "-a", "-m", "tag", "annotated")
+        commit, tag = git("rev-parse", "HEAD"), git("rev-parse", "annotated")
+        jobs = load_workflow("release.yaml")["jobs"]
+        for name in ("envoy_image_test", "merge_window_docker"):
+            step, = [step for step in jobs[name]["steps"] if step.get("name") == "Require the commit itself, not a tag's id"]
+            for selected, refused in ((commit, False), (tag, True)):
+                result = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", step["run"]], cwd=repo, env=dict(os.environ, RELEASE_SHA=selected),
+                                        capture_output=True, text=True)
+                self.assertEqual((result.returncode != 0, f"{tag} is not a commit" in result.stdout), (refused, refused), result)
+
     def test_manual_publisher_requires_the_build_attempt_rollback_pass(self):
         job = load_workflow("release-envoy-listener.yaml")["jobs"]["publish_test_images"]
         step, = [step for step in job["steps"] if step.get("name") == "Require the build run's daemon rollback check"]
+        for images, required in (("all", True), ("", True), ("dispatch", False)):
+            _, value = eval_expr(step["if"], {"steps": {"source": {"outputs": {"images": images}}}})
+            self.assertEqual(truthy(value), required, images)
         bin_dir = self.work / "rollback-bin"
         bin_dir.mkdir()
         gh = bin_dir / "gh"
@@ -244,7 +276,7 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
     def test_checksums_and_local_worker_tags(self):
         for filename, job, step_name, directory, assets in (
             ("worker-image.yaml", "publish_worker", "Publish Legion", "assets", {"legion-linux-amd64.tar.gz"}),
-            ("release-envoy-listener.yaml", "publish", "Publish the Listener archives and Dispatch grant", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json"}),
+            ("release-envoy-listener.yaml", "publish", "Publish the Listener archives and grants", "assets", {"legion-envoy-amd64.tar.gz", "agent-secrets-amd64.tar.gz", "dispatch-grant.json", "listener-grant.json"}),
             ("release-envoy-infra.yaml", "publish", "Publish the Pulumi component", "infra-assets", {"envoy-infra-linux-amd64.tar.gz"}),
         ):
             root = self.work / filename
@@ -284,6 +316,26 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
         step("worker_version", "true")
         step("worker_version", "true", "true")
         self.assertEqual(calls.read_text().splitlines(), [f"copy docker://{WORKER_IMAGE}@{IMAGE_DIGEST} docker://{WORKER_IMAGE}:{version}"])
+
+    def test_the_listener_release_is_not_created_without_each_grant(self):
+        [publish] = [step["run"] for step in load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]["steps"]
+                     if step.get("name") == "Publish the Listener archives and grants"]
+        grants = ("dispatch-grant.json", "listener-grant.json")
+        for missing in grants:
+            with self.subTest(missing=missing):
+                root = self.work / missing
+                assets, create, created = root / "assets", root / ".github/scripts/release-create.sh", root / "created"
+                assets.mkdir(parents=True)
+                create.parent.mkdir(parents=True)
+                for name in {"legion-envoy-amd64.tar.gz", *grants} - {missing}:
+                    (assets / name).write_text(name)
+                create.write_text('#!/bin/sh\ntouch "$CREATED"\n')
+                create.chmod(0o755)
+                env = os.environ | {"GITHUB_WORKSPACE": str(root), "VERSION": "1.2.3", "CREATED": str(created)}
+                run = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", publish], cwd=root, env=env, capture_output=True, text=True)
+                self.assertNotEqual(run.returncode, 0)
+                self.assertIn(missing, run.stderr)
+                self.assertFalse(created.exists())
 
     def test_listener_latest_never_moves_backwards(self):
         [step] = [step for step in load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]["steps"] if step.get("name") == "Advance the latest Listener image"]
@@ -348,7 +400,7 @@ esac
         listener = load_workflow("release-envoy-listener.yaml")["jobs"]["publish"]["steps"]
         [download] = [step for step in listener if step.get("uses", "").startswith("actions/download-artifact@")
                       and step.get("with", {}).get("path") == "assets" and "pattern" in step["with"]]
-        [publish] = [step["run"] for step in listener if step.get("name") == "Publish the Listener archives and Dispatch grant"]
+        [publish] = [step["run"] for step in listener if step.get("name") == "Publish the Listener archives and grants"]
         root = self.work / "writer"
         envoy = root / build["working-directory"]
         envoy.mkdir(parents=True)
@@ -423,7 +475,7 @@ esac
             destination = assets if download["with"].get("merge-multiple") else assets / arch
             destination.mkdir(exist_ok=True)
             shutil.copy(archive, destination)
-        for name in ("legion-envoy-amd64.tar.gz", "dispatch-grant.json"):
+        for name in ("legion-envoy-amd64.tar.gz", "dispatch-grant.json", "listener-grant.json"):
             (assets / name).write_text(name)
         create = published / ".github/scripts/release-create.sh"
         create.parent.mkdir(parents=True)
