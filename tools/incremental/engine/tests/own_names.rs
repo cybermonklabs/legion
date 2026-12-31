@@ -7,9 +7,10 @@ mod common;
 
 use common::*;
 use incremental::drive::End;
-use incremental::message::{Asked, PutAnswer};
+use incremental::message::{Asked, PutAnswer, Question};
 use incremental::plugin::OwnName;
 use incremental::world::{Stamp, digest, files_read};
+use std::cell::Cell;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -105,34 +106,270 @@ fn a_name_made_elsewhere_costs_one_read_and_no_start() {
     assert_eq!(second, 0, "and then no more");
 }
 
-/// While `u` runs, its output becomes one more name of its own input, as where the output has the input's bytes and the host
-/// links a cache entry of them in its place, and the input's rights are set as they were: its time of a change moves after its
-/// read, by nobody but the host. The next run reads it against its digest and keeps the unit, and the one after reads no more.
+/// `in` as [`input`] makes it, with two names, and then with these rights. Nothing reads it for a while after.
+fn input_with(scratch: &Scratch, mode: u32) {
+    input(scratch, true);
+    set_mode(&scratch.path("in"), mode);
+    sleep(Duration::from_millis(60));
+}
+
+/// `u` reads `in`, which it declares where `declared`, so that the engine finds its answer before each run. Then its output
+/// becomes one more name of `in`, as where the output has the input's bytes and the host links a cache entry of them in its
+/// place, and the rights of `in` are set to `mode` again: its time of a change moves after its read, by nobody but the host.
+/// An output of a run before is removed first, as a host does that puts the new one in its place. Where `says`, the run says
+/// by digest what it read of `in`. Where `edit` is set, somebody first writes other bytes of the same size into `in`, with
+/// its times and its rights put back.
+fn linker<'a>(scratch: &'a Scratch, declared: bool, says: bool, mode: u32, edit: &'a Cell<bool>) -> Closures<'a> {
+    let answer = move |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(_) if declared => value(serde_json::json!({"asks": [file("in")]})),
+        _ => yes(asked),
+    };
+    let run = move |name: &str| {
+        if edit.replace(false) {
+            write_in_place(&scratch.path("in"), b"TWO");
+        }
+        let read = fs::read(scratch.path("in")).unwrap();
+        fs::remove_file(scratch.path("out")).ok();
+        fs::hard_link(scratch.path("in"), scratch.path("out")).unwrap();
+        set_mode(&scratch.path("in"), mode);
+        let asked = match (says, declared) {
+            (true, _) => vec![got(file("in"), &digest(&read))],
+            (false, true) => Vec::new(),
+            (false, false) => vec![Asked::Alone(file("in"))],
+        };
+        with_path(done(name, asked), "out", "out")
+    };
+    Closures::new(vec![unit("u")], answer, run)
+}
+
+/// The files of the project and of the store that the engine read in one run, by their names in the project.
+fn read_in(scratch: &Scratch, run: impl FnOnce()) -> Vec<PathBuf> {
+    files_read();
+    run();
+    let store = scratch.store_dir();
+    let is_ours = |path: &PathBuf| path.starts_with(scratch.path("")) || path.starts_with(&store);
+    let read = files_read().into_iter().filter(is_ours);
+    read.map(|path| path.strip_prefix(scratch.path("")).map(Path::to_owned).unwrap_or(path)).collect()
+}
+
+/// How often a run read `in`.
+fn of_in(read: &[PathBuf]) -> usize {
+    read.iter().filter(|path| *path == Path::new("in")).count()
+}
+
+/// While `u` runs, its output becomes one more name of the input that it declares ([`linker`]), which nobody may write or
+/// everybody may: its device, inode, size, rights and time of a content change stay, and it has one name more than before.
+/// The end of the run reads the input against the digest that it had before, and the record is complete, whether the run
+/// says what it read or not. The next run reads the input at most once more, where the end came too soon after the link to
+/// keep what it read, and keeps the unit, and the one after reads nothing.
 #[test]
 fn an_output_that_its_run_links_to_its_own_input_costs_a_read_and_no_start() {
     let _alone = READS.lock().unwrap_or_else(PoisonError::into_inner);
-    let scratch = Scratch::new();
-    input(&scratch, true);
-    let run = |name: &str| {
-        fs::read(scratch.path("in")).unwrap();
-        // Of a run before, if there was one.
-        fs::remove_file(scratch.path("out")).ok();
+    for (mode, says) in [(0o444, false), (0o644, false), (0o444, true), (0o644, true)] {
+        let scratch = Scratch::new();
+        input_with(&scratch, mode);
+        let edit = Cell::new(false);
+        let mut plugin = linker(&scratch, true, says, mode, &edit);
+        let first = scratch.drive(&mut plugin);
+        assert!(matches!(first["u"], End::Ran(..)), "rights {mode:o}, says {says}: {first:?}");
+        sleep(Duration::from_millis(60));
+        let mut ends = None;
+        let second = read_in(&scratch, || ends = Some(scratch.drive(&mut plugin)));
+        assert_eq!(ends.unwrap()["u"], KEPT, "rights {mode:o}, says {says}: the run after the link");
+        assert!(of_in(&second) <= 1, "rights {mode:o}, says {says}: the input at most once: {second:?}");
+        let mut ends = None;
+        let third = read_in(&scratch, || ends = Some(scratch.drive(&mut plugin)));
+        assert_eq!(ends.unwrap()["u"], KEPT, "rights {mode:o}, says {says}: the run after that");
+        assert_eq!(third, Vec::<PathBuf>::new(), "rights {mode:o}, says {says}: and then no more");
+    }
+}
+
+/// The output of an earlier build is a name of the input already when the first run starts, and the run removes it before it
+/// links the new one, as a host does that puts the new output in its place: the input ends with as many names as it had.
+/// Where the run says by digest that it read what the input held before and holds again, the next run keeps the unit and
+/// the one after reads nothing. Where it says nothing, the times and the names of the input do not tell this apart from
+/// other bytes that stood at its path for a while, so each run starts the unit. An input that nobody may write and that was
+/// seen with more names has a rule of its own, which these runs do not decide: of it the run prints what the engine does.
+#[test]
+fn an_output_linked_again_in_place_of_the_old_one_rests_where_its_run_says_what_it_read() {
+    let _alone = READS.lock().unwrap_or_else(PoisonError::into_inner);
+    for (mode, says) in [(0o444, true), (0o644, true), (0o644, false), (0o444, false)] {
+        let scratch = Scratch::new();
+        input_with(&scratch, mode);
         fs::hard_link(scratch.path("in"), scratch.path("out")).unwrap();
-        set_mode(&scratch.path("in"), 0o444);
-        with_path(done(name, vec![Asked::Alone(file("in"))]), "out", "out")
+        sleep(Duration::from_millis(60));
+        let edit = Cell::new(false);
+        let mut plugin = linker(&scratch, true, says, mode, &edit);
+        let first = scratch.drive(&mut plugin);
+        assert!(matches!(first["u"], End::Ran(..)), "rights {mode:o}, says {says}: {first:?}");
+        assert_eq!(fs::metadata(scratch.path("in")).unwrap().nlink(), 3, "rights {mode:o}, says {says}: UNKNOWN");
+        sleep(Duration::from_millis(60));
+        let second = scratch.drive(&mut plugin);
+        sleep(Duration::from_millis(60));
+        let mut ends = None;
+        let third = read_in(&scratch, || ends = Some(scratch.drive(&mut plugin)));
+        let ends = ends.unwrap();
+        if mode == 0o444 && !says {
+            println!("test note: nobody may write it, says nothing: {second:?}, then {ends:?}");
+        } else if says {
+            assert_eq!(second["u"], KEPT, "rights {mode:o}: the run after the link");
+            assert_eq!(ends["u"], KEPT, "rights {mode:o}: the run after that");
+            assert_eq!(third, Vec::<PathBuf>::new(), "rights {mode:o}: and then no more");
+        } else {
+            let why = "as many names as before, and nothing says what the run read";
+            assert!(ran_without(&second["u"], "incomplete/changed", "in"), "rights {mode:o}: {why}: {second:?}");
+            assert!(ran_without(&ends["u"], "incomplete/changed", "in"), "rights {mode:o}: each run: {ends:?}");
+        }
+    }
+}
+
+/// The same as the first of these, where `u` does not declare its input. Where its run says by digest what it read, that
+/// answer is the record's, and the next run keeps the unit. Where it says nothing, the first run has no look at the input
+/// from before it, so its record stays incomplete, and each run after that removes the output that the one before linked:
+/// as many names as before, so each starts the unit.
+#[test]
+fn an_output_that_its_run_links_to_an_input_that_it_does_not_declare_rests_where_its_run_says_what_it_read() {
+    let _alone = READS.lock().unwrap_or_else(PoisonError::into_inner);
+    for (mode, says) in [(0o444, true), (0o644, true), (0o644, false), (0o444, false)] {
+        let scratch = Scratch::new();
+        input_with(&scratch, mode);
+        let edit = Cell::new(false);
+        let mut plugin = linker(&scratch, false, says, mode, &edit);
+        let first = scratch.drive(&mut plugin);
+        assert!(matches!(first["u"], End::Ran(..)), "rights {mode:o}, says {says}: {first:?}");
+        sleep(Duration::from_millis(60));
+        let second = scratch.drive(&mut plugin);
+        sleep(Duration::from_millis(60));
+        let mut ends = None;
+        let third = read_in(&scratch, || ends = Some(scratch.drive(&mut plugin)));
+        let ends = ends.unwrap();
+        if mode == 0o444 && !says {
+            println!("test note: undeclared, nobody may write it, says nothing: {second:?}, then {ends:?}");
+        } else if says {
+            assert_eq!(second["u"], KEPT, "rights {mode:o}: the run after the first link");
+            assert_eq!(ends["u"], KEPT, "rights {mode:o}: the run after that");
+            assert_eq!(third, Vec::<PathBuf>::new(), "rights {mode:o}: and then no more");
+        } else {
+            let why = "nobody looked at in before the first run";
+            assert!(ran_without(&second["u"], "incomplete/changed", "in"), "rights {mode:o}: {why}: {second:?}");
+            let why = "as many names as before, and nothing says what the run read";
+            assert!(ran_without(&ends["u"], "incomplete/changed", "in"), "rights {mode:o}: {why}: {ends:?}");
+        }
+    }
+}
+
+/// `u` declares `in`, which everybody may write and which has a second name. While `u` runs, other bytes stand at the path of
+/// `in` when `u` reads it, and before `u` ends the first bytes are back, with the times and the rights of `in` and as many
+/// names as before: written in place and then put back in place, or another file put at the path and the first one renamed
+/// back. Only the time of a change of `in` moved. A build from nothing makes "one", so the next run must run `u`: where its
+/// run says by digest what it read, that is another answer than that of before and after; where it says nothing, `in` has
+/// no name more.
+#[test]
+fn other_bytes_that_stood_at_an_input_while_its_unit_read_it_start_it_again() {
+    let mut kept = Vec::new();
+    for (how, says) in [("in place", false), ("another file", false), ("in place", true), ("another file", true)] {
+        let scratch = Scratch::new();
+        input_with(&scratch, 0o644);
+        let answer = |_: Option<&str>, asked: &Question| match asked {
+            Question::Asks(_) => value(serde_json::json!({"asks": [file("in")]})),
+            _ => yes(asked),
+        };
+        let run = |name: &str| {
+            let (at, aside) = (scratch.path("in"), scratch.path("aside"));
+            if how == "in place" {
+                write_in_place(&at, b"TWO");
+            } else {
+                fs::rename(&at, &aside).unwrap();
+                fs::write(&at, "TWO").unwrap();
+            }
+            let read = fs::read(&at).unwrap();
+            fs::write(scratch.path("out"), &read).unwrap();
+            if how == "in place" {
+                write_in_place(&at, b"one");
+            } else {
+                fs::rename(&aside, &at).unwrap();
+            }
+            let asked = if says { vec![got(file("in"), &digest(&read))] } else { Vec::new() };
+            with_path(done(name, asked), "out", "out")
+        };
+        let mut plugin = Closures::new(vec![unit("u")], answer, run);
+        let first = scratch.drive(&mut plugin);
+        assert!(matches!(first["u"], End::Ran(..)), "{how}, says {says}: {first:?}");
+        let (now, links) = (scratch.read("in"), fs::metadata(scratch.path("in")).unwrap().nlink());
+        assert_eq!(
+            (now.as_str(), scratch.read("out").as_str(), links),
+            ("one", "TWO", 2),
+            "{how}, says {says}: UNKNOWN"
+        );
+        sleep(Duration::from_millis(60));
+        let second = scratch.drive(&mut plugin);
+        println!("test note: {how}, says {says}: {second:?}");
+        if !matches!(second["u"], End::Ran(..)) {
+            kept.push((how, says));
+        }
+    }
+    assert!(kept.is_empty(), "WRONG KEEP, out holds TWO and in one: {kept:?}");
+}
+
+/// The control of the linked outputs of a run that says nothing: while the first run links its output to the input, somebody
+/// writes other bytes into the input in place, with its times and its rights put back. Its device, inode, size, rights and
+/// time of a content change stay as well, and only its digest tells: the record stays incomplete, and the next run starts
+/// the unit for that.
+#[test]
+fn an_input_written_in_place_while_its_run_links_it_is_changed() {
+    let _alone = READS.lock().unwrap_or_else(PoisonError::into_inner);
+    for (mode, declared) in [(0o444, true), (0o644, true), (0o444, false), (0o644, false)] {
+        let scratch = Scratch::new();
+        input_with(&scratch, mode);
+        let edit = Cell::new(false);
+        let mut plugin = linker(&scratch, declared, false, mode, &edit);
+        if !declared {
+            // A record of an earlier run, so that the decision of the next one looks at the input before that runs.
+            scratch.drive(&mut plugin);
+            sleep(Duration::from_millis(60));
+        }
+        edit.set(true);
+        let first = scratch.drive(&mut plugin);
+        assert!(matches!(first["u"], End::Ran(..)), "rights {mode:o}, declared {declared}: {first:?}");
+        assert_eq!(scratch.read("in"), "TWO");
+        sleep(Duration::from_millis(60));
+        let second = scratch.drive(&mut plugin);
+        let is_changed = ran_without(&second["u"], "incomplete/changed", "in");
+        assert!(is_changed, "rights {mode:o}, declared {declared}: in changed while it ran: {second:?}");
+    }
+}
+
+/// What the check costs: the end of a run whose input's time of a change moved reads the input once more than before, and the
+/// end of one whose input's time stayed reads it not at all, as before. Of the first run, which reads the input before the
+/// run, after it as before, and once more where its time of a change moved.
+#[test]
+fn the_check_of_an_input_whose_time_of_a_change_alone_moved_costs_one_read() {
+    let _alone = READS.lock().unwrap_or_else(PoisonError::into_inner);
+    let scratch = Scratch::new();
+    input_with(&scratch, 0o644);
+    let edit = Cell::new(false);
+    let mut plugin = linker(&scratch, true, false, 0o644, &edit);
+    let mut ends = None;
+    let linked = read_in(&scratch, || ends = Some(scratch.drive(&mut plugin)));
+    let ends = ends.unwrap();
+    let other = Scratch::new();
+    input_with(&other, 0o644);
+    let answer = |_: Option<&str>, asked: &Question| match asked {
+        Question::Asks(_) => value(serde_json::json!({"asks": [file("in")]})),
+        _ => yes(asked),
     };
-    let mut plugin = Closures::new(vec![unit("u")], |_, asked| yes(asked), run);
-    let first = scratch.drive(&mut plugin);
-    assert!(matches!(first["u"], End::Ran(..)), "{first:?}");
+    let run = |name: &str| {
+        fs::write(other.path("out"), fs::read(other.path("in")).unwrap()).unwrap();
+        with_path(done(name, Vec::new()), "out", "out")
+    };
+    let mut copier = Closures::new(vec![unit("u")], answer, run);
+    let copied = read_in(&other, || {
+        other.drive(&mut copier);
+    });
+    let counts = (of_in(&linked), of_in(&copied));
+    assert_eq!(counts, (3, 1), "linked {linked:?}, copied {copied:?}: {ends:?}");
     sleep(Duration::from_millis(60));
-    let mut ends = None;
-    let second = reads(&scratch, || ends = Some(scratch.drive(&mut plugin)));
-    assert_eq!(ends.unwrap()["u"], KEPT, "the run after the link");
-    assert!(second >= 1, "the input's time of a change moved by a name that the store did not make: it is read");
-    let mut ends = None;
-    let third = reads(&scratch, || ends = Some(scratch.drive(&mut plugin)));
-    assert_eq!(ends.unwrap()["u"], KEPT, "the run after that");
-    assert_eq!(third, 0, "and then no more");
+    assert_eq!(scratch.drive(&mut plugin)["u"], KEPT);
 }
 
 /// `u` makes `a`, `b` and `c`, and the plug-in has each put back as a name of the store's object.
