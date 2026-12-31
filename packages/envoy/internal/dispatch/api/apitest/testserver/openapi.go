@@ -14,7 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/openapifiles"
+	"github.com/sjawhar/envoy/internal/dispatch/openapifiles/openapifilestest"
 )
 
 var OpenAPIVersions = []core.ApiVersionForTest{core.ApiV1ForTest, core.ApiV2ForTest}
@@ -102,7 +102,7 @@ var committedOpenAPI = map[string]func() ([]byte, error){
 
 func committedOpenAPIReader(path string) func() ([]byte, error) {
 	return sync.OnceValues(func() ([]byte, error) {
-		return openapifiles.Read(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(path)))
+		return openapifilestest.Read(filepath.Join("../../..", "..", "..", "..", "..", filepath.FromSlash(path)))
 	})
 }
 

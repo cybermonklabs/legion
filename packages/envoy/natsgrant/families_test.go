@@ -105,11 +105,11 @@ func narrowedBuilders(deny, narrower string) []natsgrant.Builder {
 func TestEarlyFamilyGrants(t *testing.T) {
 	const machine = "m"
 	listeners := map[string]natsgrant.Permissions{
-		"Listener":            natsgrant.Listener(machine),
-		"ListenerHost":        natsgrant.ListenerHost(machine),
-		"WebhookListener":     natsgrant.WebhookListener(machine),
-		"WebhookListenerHost": natsgrant.WebhookListenerHost(machine),
-		"Dispatch":            natsgrant.Dispatch(machine),
+		"Listener":            natsgrant.Listener(machine, storeWords),
+		"ListenerHost":        natsgrant.ListenerHost(machine, storeWords),
+		"WebhookListener":     natsgrant.WebhookListener(machine, storeWords),
+		"WebhookListenerHost": natsgrant.WebhookListenerHost(machine, storeWords),
+		"Dispatch":            natsgrant.Dispatch(machine, storeWords),
 	}
 	host := natsgrant.Host(machine)
 	for name, built := range listeners {
@@ -132,9 +132,9 @@ func TestEarlyFamilyGrants(t *testing.T) {
 	require.Equal(t, pinned.PublishDeny, built.PublishDeny)
 	require.Equal(t, pinned.PublishDeny, natsgrant.FamilyDeny(built, natsgrant.FamilyGrantNone).PublishDeny)
 	require.Equal(t, pinned.PublishDeny, earlyFamilyBuilder(t, "Edge").PublishDeny)
-	require.Equal(t, []string{"notifications.envoy.resume.>"}, natsgrant.Dispatch(machine).PublishDeny, "a pin rule compares the builder's own list")
+	require.Equal(t, []string{"notifications.envoy.resume.>"}, natsgrant.Dispatch(machine, storeWords).PublishDeny, "a pin rule compares the builder's own list")
 
-	grants, err := natsgrant.Grants("ses_a", []string{machine}, []string{"FIXTURE"}, tableDaemonAccount, tableGeneration)
+	grants, err := natsgrant.Grants("ses_a", []string{machine}, []string{"FIXTURE"}, storeWords, tableDaemonAccount, tableGeneration)
 	require.NoError(t, err)
 	for label, grant := range grants {
 		name := earlyFamilyName(label)
@@ -196,7 +196,7 @@ func TestEarlyFamilyExports(t *testing.T) {
 	}
 	require.Equal(t, []string{
 		"AuditDrill", "AuditDrillControl", "AuditRead",
-		"CaptureRead", "ClickHouse", "ConsumerAge", "ConsumerDrill", "Daemon",
+		"CaptureRead", "ClickHouse", "ConnectionCut", "ConsumerAge", "ConsumerDrill", "Daemon",
 		"DaemonGenerationGrant(legion-go-FIXTURE-dispatch)", "DaemonGenerationGrant(legion-go-FIXTURE-github)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-kept)",
 		"DaemonGenerationGrant(legion-go-FIXTURE-private-dispatch)", "DaemonGenerationGrant(legion-go-FIXTURE-private-project)",

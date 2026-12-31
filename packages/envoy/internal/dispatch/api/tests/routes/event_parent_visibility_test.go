@@ -38,10 +38,11 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 			ServedBy(rig.Database).Read()
 	}
 	after := apitest.EventHead(t, rig.Database)
-	inside, outside := dial(t, true), dial(t, false)
+	inside := dial(t, true)
 	testserver.SubscribeEvents(t, inside, "events", nil)
-	testserver.SubscribeEvents(t, outside, "events", nil)
 	rig.MakePrivate(t)
+	outside := dial(t, false)
+	testserver.SubscribeEvents(t, outside, "events", nil)
 	apitest.RequireTaken(t, "read the private parent without access",
 		rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil), http.StatusNotFound)
 	apitest.RequireTaken(t, "change the public child's status",
@@ -99,8 +100,8 @@ func TestGlobalChildEventsConcealPrivateParent(t *testing.T) {
 	t.Run("replay", func(t *testing.T) {
 		for _, authorized := range []bool{true, false} {
 			client := dial(t, authorized)
-			if start := testserver.SubscribeEventsStart(t, client, "events", &after); !start.ReplayComplete {
-				t.Fatalf("resume skipped the backlog: %+v", start)
+			if start := testserver.SubscribeEventsStart(t, client, "events", &after); start.ReplayComplete != authorized {
+				t.Fatalf("a resume from before the parent was private began with %+v, want a complete replay only for the reader who still sees it, authorized=%t", start, authorized)
 			}
 			assert(t, readSocket(t, client), authorized)
 		}
@@ -161,7 +162,7 @@ func TestLiveProjectionReadsGrantsBeforeALowerEventIDArrives(t *testing.T) {
 	}
 	defer tx.Rollback(ctx)
 	queued, err := rig.Deps.Events.Append(ctx, tx, core.OwnerEventForTest(core.IssueOwnerForTest(child), "issue.updated",
-		model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, map[string]any{"key": child, "parent": parent}))
+		model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, model.IssueEventPayload{Issue: model.Issue{Key: child, Parent: &parent}}))
 	if err != nil {
 		t.Fatal(err)
 	}

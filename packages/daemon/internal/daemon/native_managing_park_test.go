@@ -133,7 +133,7 @@ func TestANativeManagingParentsParkHoldsTheOpenIssuesBeneathTheChild(t *testing.
 			pool, records := isolatedOutboxPool(t), record.NewStore()
 			seedNativeParkTree(t, pool, records)
 			queue := nativeStopQueue(t, pool, records, nativeParkBoard(map[int64]json.RawMessage{1002: tc.move}))
-			if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot(tc.status, 2), nativeLifecycleHint(nativeParkChild, 2)); err != nil {
+			if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot(tc.status, 2), nativeLifecycleHint(nativeParkChild, 2), queue.work.dispatch.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
 
@@ -191,14 +191,14 @@ func TestTheChildsOwnTodoOnTheNativeRouteResumesOnlyTheChild(t *testing.T) {
 				1002: nativeManagingPark,
 				1003: nativeParkMove(3, tc.actor, "todo", ""),
 			}))
-			if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot("backlog", 2), nativeLifecycleHint(nativeParkChild, 2)); err != nil {
+			if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot("backlog", 2), nativeLifecycleHint(nativeParkChild, 2), queue.work.dispatch.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
 			if got := readIssue(t, pool, nativeParkGrandchild).StoppedBy; got != nativeParkChild {
 				t.Fatalf("premise: the managing parent's park left %s stopped by %q, want %s", nativeParkGrandchild, got, nativeParkChild)
 			}
 
-			if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot("todo", 3), nativeLifecycleHint(nativeParkChild, 3)); err != nil {
+			if _, err := queue.applyLifecycle(ctx, nativeParkSnapshot("todo", 3), nativeLifecycleHint(nativeParkChild, 3), queue.work.dispatch.IssueEvent); err != nil {
 				t.Fatal(err)
 			}
 

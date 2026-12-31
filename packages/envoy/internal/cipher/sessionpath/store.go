@@ -7,23 +7,30 @@ import (
 	"slices"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/sjawhar/envoy/internal/cipher/ends"
 	"github.com/sjawhar/envoy/internal/cipher/logindb"
 )
 
-// Store holds the paths and their changes in the tables of Schema, which logindb makes.
+// Store holds the paths and their changes in the tables of Schema, which logindb makes. A path on Legacy
+// counts for 33 days after its last use. They are counted in hours, since a day of the database's time zone
+// can have 25, and in that hour a path that has lapsed would count again.
 type Store struct {
 	Pool   *pgxpool.Pool
 	Schema string
+	// PoolReadsByKey says that no connection of Pool reads a table in full where it has an index, as in a pool of
+	// logindb's OpenPool.
+	PoolReadsByKey bool
 }
 
 // ErrUnknownPath is a stored word that this release does not know for a path.
 var ErrUnknownPath = errors.New("sessionpath: a path is stored that this release does not know")
 
 const (
-	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '33 days')`
-	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '33 days')`
+	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '792 hours')`
+	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '792 hours')`
 )
 
 const overARowThatCountsAsNone = ` on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at,
@@ -40,6 +47,50 @@ type storedPath struct {
 type queryer interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
+
+type keyQueryer interface {
+	queryer
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+func (s Store) byKey() keyQueryer {
+	if s.PoolReadsByKey {
+		return s.Pool
+	}
+	return readsByKey{s.Pool}
+}
+
+// readsByKey turns full reads off for one statement at a time: a plan that was kept while the table was small would read all of it.
+type readsByKey struct{ pool *pgxpool.Pool }
+
+func (r readsByKey) send(ctx context.Context, sql string, args []any, answer func(*pgx.QueuedQuery)) error {
+	var batch pgx.Batch
+	batch.Queue(`select set_config('enable_seqscan', 'off', true)`)
+	answer(batch.Queue(sql, args...))
+	return r.pool.SendBatch(ctx, &batch).Close()
+}
+
+func (r readsByKey) Exec(ctx context.Context, sql string, args ...any) (tag pgconn.CommandTag, err error) {
+	err = r.send(ctx, sql, args, func(q *pgx.QueuedQuery) {
+		q.Exec(func(done pgconn.CommandTag) error {
+			tag = done
+			return nil
+		})
+	})
+	return tag, err
+}
+
+func (r readsByKey) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
+	return scanFunc(func(into ...any) error {
+		return r.send(ctx, sql, args, func(q *pgx.QueuedQuery) {
+			q.QueryRow(func(row pgx.Row) error { return row.Scan(into...) })
+		})
+	})
+}
+
+type scanFunc func(into ...any) error
+
+func (f scanFunc) Scan(into ...any) error { return f(into...) }
 
 func (s Store) table(name string) string { return pgx.Identifier{s.Schema, name}.Sanitize() }
 
@@ -63,7 +114,10 @@ func (s Store) storedPath(ctx context.Context, q queryer, session, lock string) 
 	return p, true, nil
 }
 
-const changeColumns = `c.place, c.link, c.transfer, c.from_path, c.to_path, c.at, c.from_path_ends, clock_timestamp() >= c.from_path_ends`
+func (s Store) changeColumns() string {
+	return `c.place, c.link, c.transfer, c.from_path, c.to_path, c.at, c.from_path_ends, clock_timestamp() >= c.from_path_ends or ` +
+		ends.Store{Schema: s.Schema}.PathIsCut("c.session", "c.cut_number")
+}
 
 func scanChange(row pgx.Row, before ...any) (RecordedChange, error) {
 	var c RecordedChange
@@ -79,7 +133,7 @@ func scanChange(row pgx.Row, before ...any) (RecordedChange, error) {
 }
 
 func (s Store) selectNewestChange() string {
-	return `select ` + changeColumns + ` from ` + s.table("session_path_changes") + ` c
+	return `select ` + s.changeColumns() + ` from ` + s.table("session_path_changes") + ` c
 		where c.session = $1 order by c.place desc limit 1`
 }
 
@@ -144,7 +198,7 @@ func (s Store) selectRowAndNewestChange() string {
 func (s Store) rowAndNewestChange(ctx context.Context, session, holder string, replaces []string) (rowAndNewestChange, error) {
 	var now rowAndNewestChange
 	var newest RecordedChange
-	if err := s.Pool.QueryRow(ctx, s.selectRowAndNewestChange(), session, holder, replaces[:min(len(replaces), ReplacesLimit)]).
+	if err := s.byKey().QueryRow(ctx, s.selectRowAndNewestChange(), session, holder, replaces[:min(len(replaces), ReplacesLimit)]).
 		Scan(&now.found, &now.row.path, &now.row.link, &now.row.holder, &now.row.programs, &now.row.actor, &now.row.usedLongAgo,
 			&newest.Place, &newest.Link, &newest.To, &now.replaced); err != nil {
 		return rowAndNewestChange{}, fmt.Errorf("sessionpath: read the stored path, the newest change and the path of a replaced session: %w", err)
@@ -310,7 +364,7 @@ func (s Store) note(ctx context.Context, session string, stored storedPath, hold
 	if !news {
 		return true, nil
 	}
-	tag, err := s.Pool.Exec(ctx, s.updateNote(), session, stored.link, holder, programs, actor, used)
+	tag, err := s.byKey().Exec(ctx, s.updateNote(), session, stored.link, holder, programs, actor, used)
 	if err != nil {
 		return false, fmt.Errorf("sessionpath: store what a program can run: %w", err)
 	}
@@ -411,9 +465,9 @@ func (s Store) storeFirst(ctx context.Context, l Login, path Path, link string, 
 // that another transaction has locked to a later sweep: a connection can be renewing its path, and a sweep
 // that waits for one row while it has others locked could hold up a batch of logins.
 func (s Store) Sweep(ctx context.Context) error {
-	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select p.session from `+s.table("session_paths")+` p
-		where not `+counts+` order by p.used_at limit $1 for update skip locked)
-		delete from `+s.table("session_paths")+` kept using over where kept.session = over.session`)
+	err := logindb.DeleteInBatches(ctx, s.Pool, logindb.Rows{
+		Table: s.table("session_paths"), Key: "session", Condition: "not " + counts, Order: "used_at",
+	})
 	if err != nil {
 		return fmt.Errorf("sessionpath: delete the paths that count as none: %w", err)
 	}

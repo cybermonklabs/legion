@@ -63,11 +63,11 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 		var grant natsgrant.Permissions
 		switch p.Kind {
 		case natsgrant.KindDispatch:
-			grant = natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantListener)
+			grant = natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 		case natsgrant.KindListener:
-			grant = natsgrant.FamilyDeny(natsgrant.Listener(testMachine), natsgrant.FamilyGrantListener)
+			grant = natsgrant.FamilyDeny(natsgrant.Listener(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 		case natsgrant.KindWebhookListener:
-			grant = natsgrant.FamilyDeny(natsgrant.WebhookListener(testMachine), natsgrant.FamilyGrantListener)
+			grant = natsgrant.FamilyDeny(natsgrant.WebhookListener(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 		case natsgrant.KindIntakeReceiver:
 			grant = natsgrant.IntakeReceiver()
 		case natsgrant.KindDaemon:
@@ -96,6 +96,8 @@ func kindGrants(t *testing.T, l natslayout.Layout) Grants {
 			grant = natsgrant.AuditDrill()
 		case natsgrant.KindAuditDrillControl:
 			grant = natsgrant.AuditDrillControl()
+		case natsgrant.KindConnectionCut:
+			grant = natsgrant.ConnectionCut()
 		case natsgrant.KindProbe:
 			grant = natsgrant.HoldProbe()
 		case natsgrant.KindConsumerAge:
@@ -174,8 +176,8 @@ func TestTheDeclaredStepsPass(t *testing.T) {
 // stream it creates consumers on or configures.
 func TestTheContainmentStepRefusesTodaysListenerGrant(t *testing.T) {
 	in := productionInput(t, natslayout.StepContainment)
-	in.CutWriters[natslayout.Occupant{Kind: natsgrant.KindListener, User: "service"}] = natsgrant.Listener(testMachine)
-	in.CutWriters[natslayout.Occupant{Kind: natsgrant.KindWebhookListener, User: "service"}] = natsgrant.WebhookListener(testMachine)
+	in.CutWriters[natslayout.Occupant{Kind: natsgrant.KindListener, User: "service"}] = natsgrant.Listener(testMachine, natslayout.StoreAccountWords())
+	in.CutWriters[natslayout.Occupant{Kind: natsgrant.KindWebhookListener, User: "service"}] = natsgrant.WebhookListener(testMachine, natslayout.StoreAccountWords())
 	refusals := Check(in)
 	require.NotEmpty(t, refusals)
 	for _, r := range refusals {
@@ -624,6 +626,9 @@ func verifierRows() []verifierRow {
 		{"census-kind-in-system-account", firstHold, func(t *testing.T, in *Input) {
 			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindCatchupCensus, User: "hold-census"}, natslayout.SystemAccount)
 		}, RuleSystemAccount, "catchup-census/hold-census", false},
+		{"another-kind-as-connection-cut-in-system-account", firstHold, func(t *testing.T, in *Input) {
+			place(&in.Layout, natslayout.Occupant{Kind: natsgrant.KindDaemon, User: "connection-cut"}, natslayout.SystemAccount)
+		}, RuleSystemAccount, "daemon/connection-cut", false},
 		{"roleclaims-imports-api", containment, func(t *testing.T, in *Input) {
 			importService(t, &in.Layout, natslayout.RoleClaimsAccount, natslayout.LegacyAccount, "$JS.API.>", "")
 		}, RuleOperatorImport, "$JS.API.>", false},
@@ -1051,7 +1056,7 @@ func verifierRows() []verifierRow {
 		}, RuleControlDirectGet, controlKeyGets, false},
 		{"control-direct-get-in-static-dispatch", firstHold, func(t *testing.T, in *Input) {
 			static := natslayout.Occupant{Kind: natslayout.KindStatic, User: "example-dispatch"}
-			grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantListener)
+			grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 			grant.Publish = append(grant.Publish, controlKeyGets)
 			in.Grants[static] = grant
 			in.StaticKinds = map[string]string{static.User: natsgrant.KindDispatch}
@@ -1109,7 +1114,7 @@ func verifierRows() []verifierRow {
 			}, RuleControlDirectGet, get.subject, false},
 			verifierRow{"control-direct-get-" + get.label + "-in-static-dispatch", firstHold, func(t *testing.T, in *Input) {
 				static := natslayout.Occupant{Kind: natslayout.KindStatic, User: "example-dispatch"}
-				grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine), natsgrant.FamilyGrantListener)
+				grant := natsgrant.FamilyDeny(natsgrant.Dispatch(testMachine, natslayout.StoreAccountWords()), natsgrant.FamilyGrantListener)
 				grant.Publish = append(grant.Publish, get.subject)
 				in.Grants[static] = grant
 				in.StaticKinds = map[string]string{static.User: natsgrant.KindDispatch}

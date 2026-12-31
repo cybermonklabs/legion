@@ -7,7 +7,11 @@ import (
 )
 
 func (s *Server) InSettingsRead(ctx context.Context, settings string, read func(tx pgx.Tx) error) error {
-	tx, err := s.Begin(ctx)
+	return s.InSettingsReadWith(ctx, pgx.TxOptions{}, settings, read)
+}
+
+func (s *Server) InSettingsReadWith(ctx context.Context, options pgx.TxOptions, settings string, read func(tx pgx.Tx) error) error {
+	tx, err := s.beginWith(ctx, options)
 	if err != nil {
 		return err
 	}

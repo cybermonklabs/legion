@@ -1,0 +1,15 @@
+# nats-sweep-token-path-with-an-old-plan: a copy without a hub reads every path for a token, by a plan that was kept while the table was small.
+# package: ./internal/cipher/logindb/
+# must fail: TestATokenOfACopyWithoutAHubFindsItsPathByItsKeyAfterTheTablesFilled/plans_kept_from_0_rows
+# must fail: TestATokenOfACopyWithoutAHubFindsItsPathByItsKeyAfterTheTablesFilled/plans_kept_from_1_rows
+# must fail: TestATokenOfACopyWithoutAHubFindsItsPathByItsKeyAfterTheTablesFilled/plans_kept_from_20_rows
+--- a/packages/envoy/internal/cipher/sessionpath/store.go
++++ b/packages/envoy/internal/cipher/sessionpath/store.go
+@@ -62,7 +62,6 @@
+ 
+ func (r readsByKey) send(ctx context.Context, sql string, args []any, answer func(*pgx.QueuedQuery)) error {
+ 	var batch pgx.Batch
+-	batch.Queue(`select set_config('enable_seqscan', 'off', true)`)
+ 	answer(batch.Queue(sql, args...))
+ 	return r.pool.SendBatch(ctx, &batch).Close()
+ }

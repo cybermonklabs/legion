@@ -1,0 +1,18 @@
+# nats-sweep-use-costs-confirmed-past-their-page: the page of costs to confirm is picked again for each row of the table, so a measurement confirms more than one page.
+# package: ./internal/cipher/oauthstore/
+# must fail: TestAMeasurementConfirmsAndDeletesOnePageOfCosts
+--- a/packages/envoy/internal/cipher/oauthstore/use_costs.go
++++ b/packages/envoy/internal/cipher/oauthstore/use_costs.go
+@@ -58,10 +58,9 @@
+ func (s *Store) MeasureUseCosts(ctx context.Context, at time.Time, wait time.Duration) ([]UseCost, error) {
+ 	result := []UseCost{}
+ 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+-		if _, err := tx.Exec(ctx, `with page as materialized (
++		if _, err := tx.Exec(ctx, `update oauth_use_costs set confirmed_at=$1 where number in (
+  select c.number from oauth_use_costs c join oauth_confirmed_uses u on u.number=c.number
+- where c.confirmed_at is null order by c.number limit $2 for update of c skip locked)
+- update oauth_use_costs c set confirmed_at=$1 from page where c.number=page.number`, at, oauthwire.MaxNumberedUses); err != nil {
++ where c.confirmed_at is null order by c.number limit $2 for update of c skip locked)`, at, oauthwire.MaxNumberedUses); err != nil {
+ 			return err
+ 		}
+ 		rows, err := tx.Query(ctx, `select number,person,service,project,refused,
