@@ -1,9 +1,11 @@
 package main
 
 import (
+	cryptorand "crypto/rand"
 	"fmt"
 	"math/rand/v2"
 	"os"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -18,10 +20,14 @@ func main() {
 	switch {
 	case len(os.Args) == 4 && os.Args[1] == "compare":
 		err = storetest.CompareSnapshotServers(os.Args[2], os.Args[3])
+	case len(os.Args) == 3 && os.Args[1] == "fill-copy":
+		err = fillCopy(os.Args[2])
+	case len(os.Args) == 2 && os.Args[1] == "dump-key":
+		fmt.Println(cryptorand.Text())
 	case len(os.Args) == 2:
 		err = run(os.Args[1])
 	default:
-		fmt.Fprintln(os.Stderr, "usage: buildnearestcorpus clock | <PostgreSQL socket directory> | compare <socket directory> <socket directory>")
+		fmt.Fprintln(os.Stderr, "usage: buildnearestcorpus clock | <socket directory> | compare <socket directory> <socket directory> | fill-copy <socket directory> | dump-key")
 		os.Exit(2)
 	}
 	if err != nil {
@@ -70,20 +76,20 @@ func run(argument string) error {
 		return err
 	}
 	fmt.Printf("buildnearestcorpus: built %s in %s\n", name, time.Since(began).Round(time.Millisecond))
-	began = time.Now()
-	reader := searchcorpus.NearestFewFilled()
-	checked, err := storetest.BuildSnapshotFilled(argument, name, reader)
+	return os.WriteFile(filepath.Join(argument, "nearest-base-template"), []byte(name), 0o600)
+}
+
+func fillCopy(socket string) error {
+	base, err := os.ReadFile(filepath.Join(socket, "nearest-base-template"))
 	if err != nil {
 		return err
 	}
-	reader.Key += ", fresh setup for the dump check"
-	fresh, err := storetest.BuildSnapshotFilled(argument, name, reader)
+	began := time.Now()
+	reader, err := storetest.BuildSnapshotFilled(socket, string(base), searchcorpus.NearestFewFilled())
 	if err != nil {
 		return err
 	}
-	if err := storetest.CheckSnapshotCopy(argument, os.Getenv("PG_SNAPSHOT_DUMP"), checked, fresh); err != nil {
-		return err
-	}
-	fmt.Printf("buildnearestcorpus: built and checked %s in %s\n", checked, time.Since(began).Round(time.Millisecond))
+	fmt.Fprintf(os.Stderr, "buildnearestcorpus: built %s in %s\n", reader, time.Since(began).Round(time.Millisecond))
+	fmt.Println(reader)
 	return nil
 }

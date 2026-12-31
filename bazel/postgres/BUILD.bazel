@@ -291,8 +291,8 @@ postgres_snapshot(
     name = "search_nearest_corpus_snapshot",
     testonly = True,
     builder = "//packages/envoy/internal/dispatch/api/searchcorpus/cmd/buildnearestcorpus",
-    # PostgreSQL assigns random artifact-version IDs in a column default.
-    check = False,
+    # Both fills start from one base, including its already assigned artifact-version IDs.
+    check_fill = True,
     stepped_clock = True,
 )
 

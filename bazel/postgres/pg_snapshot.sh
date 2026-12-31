@@ -48,8 +48,37 @@ if [[ $collation != "c|en_US.utf8|${libc#glibc }" ]]; then
 fi
 printf 'PostgreSQL snapshot: %s; collation %s\n' "$libc" "$collation"
 
-PG_SNAPSHOT_DUMP="$bin/pg_dump" "$builder" "$work" || fail "$builder failed"
+"$builder" "$work" || fail "$builder failed"
 "$bin/pg_ctl" -D "$data" -w -m fast stop
+if [[ ${PG_SNAPSHOT_CHECK_FILL:-} == 1 ]]; then
+  # The fill's triggers store transaction IDs. Independent copies of the stopped base have
+  # the same next ID, so the check can compare every byte, including the stored IDs.
+  cp -a --reflink=auto -- "$data" "$work/fresh"
+  key=$("$builder" dump-key)
+  for side in checked fresh; do
+    # At this path pg_ctl can reuse the initial server's command line from postmaster.opts.
+    LD_PRELOAD=$clock LOCPATH="$PWD/${locale%/C.utf8/LC_CTYPE}" TZ=UTC \
+      "$bin/pg_ctl" -D "$data" -l "$log" -w restart || fail "start the $side copy"
+    reader=$("$builder" fill-copy "$work") || fail "fill the $side copy"
+    [[ $reader =~ ^dispatch_snapshot_[0-9a-f]{16}$ ]] || fail "invalid filled template name"
+    "$bin/psql" -Xq -h "$work" -U postgres -d postgres -v ON_ERROR_STOP=1 \
+      -c "alter database \"$reader\" with allow_connections true" || fail "open the $side template to dump it"
+    "$bin/pg_dump" --no-password --restrict-key="$key" -h "$work" -U postgres -d "$reader" \
+      >"$work/$side.dump" || fail "dump the $side template"
+    "$bin/psql" -Xq -h "$work" -U postgres -d postgres -v ON_ERROR_STOP=1 \
+      -c "alter database \"$reader\" with allow_connections false" || fail "close the $side template"
+    "$bin/pg_ctl" -D "$data" -w -m fast stop
+    if [[ $side == checked ]]; then
+      mv -- "$data" "$work/checked"
+      mv -- "$work/fresh" "$data"
+    fi
+  done
+  [[ -s $work/checked.dump && -s $work/fresh.dump ]] || fail "empty reader dump"
+  cmp -- "$work/checked.dump" "$work/fresh.dump" || fail "the reader dumps differ"
+  printf 'snapshot dump check: independently filled copies agree on all %s bytes\n' "$(wc -c <"$work/checked.dump")"
+  mv -- "$data" "$work/fresh"
+  mv -- "$work/checked" "$data"
+fi
 # PostgreSQL leaves unset bytes between the records of its log. The stopped cluster needs no record.
 LD_PRELOAD=$clock "$bin/pg_resetwal" -D "$data"
 # pg_server.sh reads it before it starts a copy. The archive holds the file's mode.

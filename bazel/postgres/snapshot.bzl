@@ -18,6 +18,8 @@ def _postgres_snapshot_impl(ctx):
     ]
     scripts = [ctx.file._script]
     command = 'bash "$@"'
+    if ctx.attr.check and ctx.attr.check_fill:
+        fail("check and check_fill are separate snapshot checks")
     if ctx.attr.check:
         # The check's script reads the archive pg_snapshot.sh wrote, so the action fails before Bazel
         # keeps an archive the check refused.
@@ -37,6 +39,8 @@ def _postgres_snapshot_impl(ctx):
         outputs = [output],
         env = tar.tarinfo.default_env | {"PATH": "/usr/bin:/bin"} | (
             {"PG_SNAPSHOT_STEPPED_CLOCK": "1"} if ctx.attr.stepped_clock else {}
+        ) | (
+            {"PG_SNAPSHOT_CHECK_FILL": "1"} if ctx.attr.check_fill else {}
         ),
         execution_requirements = {"block-network": "1"} | (
             {"no-remote-exec": "1"} if ctx.attr.client else {}
@@ -55,6 +59,10 @@ postgres_snapshot = rule(
             doc = "Whether the action also runs pg_snapshot_check.sh: the builder answers `compare`, " +
                   "and the archive, restored on a test service's settings, must equal a second build " +
                   "made as pg_snapshot.sh makes the first.",
+        ),
+        "check_fill": attr.bool(
+            doc = "Have the builder fill two copies of the same stopped base cluster and " +
+                  "archive the first only if their complete PostgreSQL dumps agree.",
         ),
         "client": attr.bool(doc = "Build on the same client that restores the snapshot."),
         "stepped_clock": attr.bool(
