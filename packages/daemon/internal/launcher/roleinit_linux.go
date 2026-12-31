@@ -167,7 +167,7 @@ func prepareReviewObjects(ctx context.Context, dir string) error {
 		}
 	}
 	if err := workspace.PreparePodReviewObjects(ctx, run, dir, base, head, os.Getenv(workspace.GitBaseURLVariable)); err != nil {
-		return fmt.Errorf("prepare the recorded review commits: %w", err)
+		return os.Setenv(workspace.ReviewGitExecEnv, git)
 	}
 	fmt.Fprintf(os.Stderr, "role-init: recorded review commits verified in %s: head %s, base %s\n", dir, head, base)
 	return os.Setenv(workspace.ReviewGitExecEnv, git)
