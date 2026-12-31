@@ -66,8 +66,11 @@ The [configuration reference](/legion/dispatch/reference/configuration/) is gene
   route: one squash `merge-async` call on the top layer.
 - `DISPATCH_BROKER_URL`, `DISPATCH_BROKER_PROXY_URL` and `DISPATCH_BROKER_CA_FILE` name the secrets
   broker the bot writes to GitHub through, its airlock proxy and the proxy's authority, all three
-  or none. Dispatch trades its purpose account's identity token for a session the broker serves as
-  `dispatch-writer`, and takes each write's token from a profile of App 5341240: a staging push takes `GITHUB_MERGE_BOT_STAGE`, the `merge-bot` check
+  or none. `DISPATCH_BROKER_SERVICE_ACCOUNT` names the Google service account the broker serves as
+  `dispatch-writer`: Dispatch trades that account's identity token for a session, and Legion names
+  no default account. While the three are set, a merge window that writes with the App's key
+  refuses to start without it, in any mode, naming the setting; the read-only merge window,
+  `dispatch config check` and `dispatch migrate` open no writer session at the broker and accept it unset. Dispatch takes each write's token from a profile of App 5341240: a staging push takes `GITHUB_MERGE_BOT_STAGE`, the `merge-bot` check
   `GITHUB_DISPATCH_CHECKS`, and a squash merge or a stack merge `GITHUB_MERGE_BOT_LAND`. A staging
   push or a merge whose unit has a member that changes a file under `.github/workflows/` takes the
   `_WORKFLOWS` profile of the same write, read from the members' changed files. So does one whose

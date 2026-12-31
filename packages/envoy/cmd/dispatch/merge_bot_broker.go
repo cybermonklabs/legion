@@ -69,6 +69,9 @@ func openBroker(boot bootConfig, log *slog.Logger) (*brokertokens.Client, error)
 		return nil, nil
 	}
 	cfg := boot.MergeBotBroker
+	if cfg.Account == "" {
+		return nil, errors.New("DISPATCH_BROKER_SERVICE_ACCOUNT is unset: set it to the Google service account that the secrets broker at DISPATCH_BROKER_URL serves as dispatch-writer")
+	}
 	cfg.Log = log
 	return brokertokens.New(cfg)
 }
@@ -108,7 +111,7 @@ func openMergeBotWriter(ctx context.Context, boot bootConfig, app *auth.AppConfi
 		return mergeBotWriter{}, nil
 	}
 	if broker == nil {
-		return mergeBotWriter{}, fmt.Errorf("the merge bot of %s writes to GitHub with the secrets broker's profiles: set DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL and DISPATCH_BROKER_CA_FILE", strings.Join(writing, ", "))
+		return mergeBotWriter{}, fmt.Errorf("the merge bot of %s writes to GitHub with the secrets broker's profiles: set DISPATCH_BROKER_URL, DISPATCH_BROKER_PROXY_URL, DISPATCH_BROKER_CA_FILE and DISPATCH_BROKER_SERVICE_ACCOUNT", strings.Join(writing, ", "))
 	}
 	var refusals []string
 	for _, repo := range writing {
