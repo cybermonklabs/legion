@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http/httptest"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -511,6 +513,97 @@ func TestAFrontThatMovesDuringAJudgementIsToldOnce(t *testing.T) {
 			if !moved.Load() {
 				t.Fatal("UNKNOWN: no write of the session's record moved the front")
 			}
+		})
+	}
+}
+
+type frontMoves struct {
+	*expiryRig
+	standIn *sessionStandIn
+	gone    []session.ExpiryKey
+}
+
+func (r *frontMoves) move(t *testing.T) {
+	t.Helper()
+	last := r.storeBeside(t)
+	for sequence := streamFirstSeq(t, r.harness.client); sequence <= last; sequence++ {
+		if err := r.harness.client.JS().DeleteMsg(bus.Stream, sequence); err != nil && !errors.Is(err, natsgo.ErrMsgNotFound) {
+			t.Fatalf("remove the message at %d from the stream's front: %v", sequence, err)
+		}
+	}
+	r.gone = append(r.gone, r.frontKey(t, last))
+}
+
+func (r *frontMoves) awaitReported(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, fmt.Sprintf("the record to report %+v", r.gone), func() ([]session.ExpiryReport, bool) {
+		record, held := r.deps.known.Get(r.sessionID)
+		if !held || record.Expiry == nil {
+			return nil, false
+		}
+		return record.Expiry.Reports, slices.EqualFunc(record.Expiry.Reports, r.gone, func(report session.ExpiryReport, gone session.ExpiryKey) bool { return report.Key == gone })
+	})
+}
+
+func (r *frontMoves) frameTells(t *testing.T, gone session.ExpiryKey) {
+	t.Helper()
+	r.store(t, r.inbox())
+	r.requireFrameNames(t, r.standIn.receive(t, 1)[0], gone)
+}
+
+func TestARegistrationThatARelayStartsAfterLeavesItsFrontGapsToItsFrames(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		start func(t *testing.T, rig *frontMoves)
+	}{
+		{"a start on the consumer as it was listed before the registration", func(*testing.T, *frontMoves) {}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			relay := expiryRelay(t)
+			onStillClock(relay.deps, heldToTheGiveUpOn(t, clocktest.New(time.Now())))
+			rig := &frontMoves{expiryRig: expiryRigOn(t, relay)}
+			rig.join(t, expirySession)
+			rig.requireNoLoss(t, "before any mail left", expiryReturn{})
+			rig.standIn = startSessionStandIn(t, rig.url, rig.sessionID, answerDone)
+			rig.move(t)
+
+			consumers := rig.deps.consumers
+			hold := func(hook *func()) (reached chan struct{}, release func()) {
+				reached, held := make(chan struct{}), make(chan struct{})
+				release = sync.OnceFunc(func() { close(held) })
+				t.Cleanup(release)
+				*hook = sync.OnceFunc(func() {
+					close(reached)
+					<-held
+				})
+				return reached, release
+			}
+			registering, register := hold(&consumers.beforeRegister)
+			answering, answer := hold(&consumers.beforeAnswer)
+			body, answers := rig.registration(t, expiryReturn{confirms: true}), make(chan *httptest.ResponseRecorder, 1)
+			go func() { answers <- rig.send(t, body) }()
+			testwait.Receive(t, "the registration to come to its consumer call", registering)
+			unlock := consumers.locks.lock(rig.sessionID)
+			register()
+			awaitLockUsers(t, &consumers.locks, rig.sessionID, 2)
+			rig.relays.setOwned(true)
+			awaitLockUsers(t, &consumers.locks, rig.sessionID, 3)
+			unlock()
+			testwait.Receive(t, "the registration to come to its record's write", answering)
+			rig.awaitReported(t)
+			rig.relays.framesMu.Lock()
+			for record := range rig.relays.records {
+				if run := record.owner; run.listedAt == 0 || run.restartedAt.Load() != run.listedAt {
+					t.Errorf("UNKNOWN: the relay started at mark %d, want it to keep its consumer as it was listed at mark %d", run.restartedAt.Load(), run.listedAt)
+				}
+			}
+			rig.relays.framesMu.Unlock()
+			row.start(t, rig)
+			answer()
+			requireNoLossIn(t, "at the registration, with each front gap left to the first frame of its relay's start", expiryAnswerOf(t, testwait.Receive(t, "the registration's answer", answers)))
+			rig.frameTells(t, rig.gone[len(rig.gone)-1])
 		})
 	}
 }

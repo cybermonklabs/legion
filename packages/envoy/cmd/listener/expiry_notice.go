@@ -223,7 +223,7 @@ func (m *sessionRelays) readForNotice(ctx context.Context, sessionID, streamID s
 // judgeExpiryStart judges the session's record beside its relay's first pull, from the position that the restart
 // answered. It asks nothing about the consumer: the server would answer only after its search for the first message.
 func (m *sessionRelays) judgeExpiryStart(ctx context.Context, run *relayRun, start bus.SessionConsumerStart, gone *session.ExpiryKey) <-chan *expiryNotice {
-	sessionID, at := run.sessionID, run.restartedAt.Load()
+	sessionID, at := run.sessionID, run.startedAt
 	judged := make(chan *expiryNotice, 1)
 	answer := &session.ExpiryAnswer{Position: start.ExpiryPosition(), Relay: m.expiryRelay(sessionID, start.StreamID)}
 	m.runs.Go(func() {

@@ -610,6 +610,7 @@ type relayRun struct {
 	unresolvedNamed   bool
 	restartedAt       atomic.Uint64
 	attemptedAt       atomic.Uint64
+	startedAt         uint64
 	resume            chan uint64
 	pausedOn          uint64
 	probe             *relayFrame
@@ -1813,6 +1814,7 @@ func relayRestartCallBudget() time.Duration {
 
 func (m *sessionRelays) restarted(run *relayRun, at uint64, start bus.SessionConsumerStart, filter []string) (publish func()) {
 	run.restartedAt.Store(at)
+	run.startedAt = m.delivery.mark()
 	run.consumerName, run.consumerCreated, run.filter, run.requestLeft, run.unfollowed = start.Name, start.CreatedAt, filter, time.Time{}, false
 	m.consumerCounts().started(run.sessionID, start)
 	return m.relayStarted(run, start)
