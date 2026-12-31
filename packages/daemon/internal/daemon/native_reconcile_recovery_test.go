@@ -292,8 +292,8 @@ func TestAStoppedRootsTodoTheReconcileReadPastALaterEditResumesItOnItsEvent(t *t
 func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResumesItOnce(t *testing.T) {
 	t.Parallel()
 	const child = "CAPTURE-972"
-	for _, throughDaemon := range []bool{false, true} {
-		t.Run(map[bool]string{false: "controller session", true: "controller request through the daemon"}[throughDaemon], func(t *testing.T) {
+	for _, readFirst := range []bool{false, true} {
+		t.Run(map[bool]string{false: "event first", true: "give-up read first"}[readFirst], func(t *testing.T) {
 			for _, key := range []string{child, backlogStopRoot} {
 				t.Run(key, func(t *testing.T) {
 					rig := newBacklogStopRig(t, true)
@@ -318,15 +318,13 @@ func TestAControllersTodoOfAStoppedChildTheReconcileReadPastALaterStatusEditResu
 					if stopped == nil || stopped.StoppedBy != parent || stopped.Generation != 1 {
 						t.Fatalf("premise: %s = %+v, want it stopped by %s in generation 1", key, stopped, parent)
 					}
-					actor, fields := dispatch.Actor{Kind: "session", ID: "ses-controller"}, map[string]any{"status_role": "controller"}
-					if throughDaemon {
-						recordOwnWriteIn(t, rig.w.pool, record.OwnWriteAsker{Issue: key, ReadingSeq: stopped.LastDispatchSeq, Status: "todo",
-							Requester: claim.RoleController, Operation: "legion:set_status:" + key + ":controller-todo"})
-						actor, fields = dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(key)}, nil
-					}
+					actor := dispatch.Actor{Kind: "session", ID: "ses-controller"}
+					fields := map[string]any{"status_role": string(claim.RoleController)}
 					todo := rig.client.moveWith(t, key, "status", actor, fields, backlogStopTo("todo"))
 					later := rig.client.move(t, key, "status", backlogStopPerson, backlogStopTo("in_progress"))
-					rig.giveUp(t, key)
+					if readFirst {
+						rig.giveUp(t, key)
+					}
 					rig.receive(t, todo)
 					rig.receive(t, later)
 					rig.receive(t, todo)
