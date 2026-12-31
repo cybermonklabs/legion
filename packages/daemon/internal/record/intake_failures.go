@@ -412,18 +412,20 @@ func GiveUpIssue(project, subject string) (string, bool) {
 	return key, ok && claim.KeyOfProject(project, key)
 }
 
-// countGiveUps tells the architect of a Legion issue of each give-up of that issue's event. Any other
-// give-up is deleted: no Legion issue owns it, so the give-up log line is all that is kept of it.
+// countGiveUps tells the architect of a Legion issue of each give-up of that issue's event. A
+// give-up of an event of an issue no Legion tree records is deleted: no Legion issue owns it, so the
+// give-up log line is all that is kept of it. A give-up of any other event keeps its record for an
+// operator.
 func (s *Postgres) countGiveUps(ctx context.Context, tx pgx.Tx, project string, failures []IntakeFailure, now time.Time) error {
 	for i := range failures {
 		failure := &failures[i]
 		key, ok := GiveUpIssue(project, failure.Subject)
-		var issue *Issue
-		if ok {
-			var err error
-			if issue, err = s.Issue(ctx, tx, key); err != nil {
-				return fmt.Errorf("read the issue of intake record %d: %w", failure.ID, err)
-			}
+		if !ok {
+			continue
+		}
+		issue, err := s.Issue(ctx, tx, key)
+		if err != nil {
+			return fmt.Errorf("read the issue of intake record %d: %w", failure.ID, err)
 		}
 		if issue == nil || !TreeMember(*issue) {
 			if _, err := tx.Exec(ctx, `delete from intake_failures where id = $1`, failure.ID); err != nil {

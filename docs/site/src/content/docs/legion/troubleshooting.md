@@ -2513,14 +2513,14 @@ with `consumer`, `subject`, `stream_seq`, `delivered`, `reason`, `record`, `reco
 start of the `error`. Where the error is cut, the lines `intake: a given-up message's error in
 full; …` with the same `record` carry the whole of it.
 
-The daemon keeps a record of a give-up only when the message is an event of an issue that it
-records in a Legion tree. That record stays open until a replay or a discard closes it, and the
-issue's architect is told: one `message-refused` notice goes a minute after the issue's first
-give-up, counts each give-up of that minute and names up to 20 of them by record id, consumer and
-subject, with the commands an operator runs on them. Of every other give-up (an event of an issue
-the daemon does not record, a GitHub event, a wake report, a handoff, or a message that does not
-decode as an event of a recorded issue) the daemon keeps only the error line, with
-`record_kept=false`: no record and no notice. The controller is not told of give-ups.
+A give-up of an event of an issue that the daemon records in a Legion tree keeps its record, which
+stays open until a replay or a discard closes it, and the issue's architect is told: one
+`message-refused` notice goes a minute after the issue's first give-up, counts each give-up of
+that minute and names up to 20 of them by record id, consumer and subject, with the commands an
+operator runs on them. A give-up of an event of an issue that no Legion tree records keeps only
+the error line, with `record_kept=false`: no record and no notice. Any other give-up (a GitHub
+event, a wake report, a handoff, or a message whose subject names no issue) keeps its record for
+an operator, and nobody is told. The controller is not told of give-ups.
 
 A give-up of a Dispatch message also has the daemon read the issue it was about from Dispatch at
 once, and apply that issue's status, `legion` label or parent, where its record shows another,
@@ -2558,9 +2558,15 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
    The issue's architect reads the record ids in its `message-refused` notice, and the controller
    reads the counts in `read_state`'s summary, as `intake give-ups <consumer> open <n> newest seq <seq>`.
 2. **Find the cause in the last error.** An issue event uses `notifications.dispatch.issue.<KEY>.…`.
+   A wake report uses `notifications.legion.wake`, which every project shares, or a subject of its
+   own project: `notifications.legion.<token>.wake`, where `<token>` is the project's letters and
+   digits in lower case, or the private `private.<PROJECT>.notifications.legion.wake`.
+   A notice about a message to a role uses `notifications.envoy.kept.daemon.<PROJECT>.<role>`.
+   To decode that notice, the daemon needs its `Nats-Msg-Id` header and a role-lane exception
+   as a JSON object with fields of the expected types.
    Search the daemon's log for the give-up line with `record=<id>`.
    A replay of the record by its id shows the error again. A replay that returns `failed`
-   leaves the record as it was.
+   leaves the record as it was. [Notice body and handling](/legion/dispatch/envoy/#notices-of-a-role-message-envoy-did-not-deliver)
 3. **Clear the cause.** If the database or Dispatch is unavailable, continue once it answers again.
    Retry after a rate limit clears.
    If the daemon caused the failure, hand the defect over as an issue for Legion.
@@ -2579,9 +2585,12 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 
    Read the outcome of each record. Outcomes of `applied`, `already applied` and `no fact` close
    the record. A Dispatch event that Dispatch does not store is one example of `no fact`.
-   A record that an earlier release kept of another message, such as a wake report, replays and
-   discards the same way.
-   `failed` leaves the record open with its error.
+   `no fact` can also mean that somebody discarded another copy of the same wake report: a replay of
+   a consumer's records skips it and closes its record as discarded, with a reason that names the
+   other give-up.
+   A replay by the id of either record applies the wake.
+   `failed` leaves the record open with its error. A replay from the retired GitHub consumer
+   fails with an unsupported durable subject.
    One call takes at most 100 records, the lowest stream sequences first, and `remaining` counts
    the open records left after it. Run the same call again. A record that fails stays open and comes
    first again at the next call, so once 100 records keep failing, no bulk call reaches the

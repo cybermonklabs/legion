@@ -21,8 +21,9 @@ body: |-
       architect above it stays queued for the issue's own architect. The daemon no longer turns it
       into an `architect-escalation` notice to the controller. An architect's own `escalate` still
       reaches the controller.
-    A notice of these kinds that an earlier release queued is still delivered. Rolling back needs no
-    step: every earlier release decodes `message-refused` notices.
+    A queued `pod-wait-held`, `update-stalled`, `memory-guard-kill`, `production-check-held` or
+    `core-obligation-controller` notice that an earlier release wrote is settled unsent, with one
+    log line. Rolling back needs no step: every earlier release decodes `message-refused` notices.
 time: 2026-12-31T08:03:56.000000000Z
 custom:
     Issue: INFRA-3570

@@ -77,8 +77,8 @@ func storedGiveUpOf(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessa
 }
 
 // keptByAnEarlierRelease writes the given-up record of message that a release before this one kept.
-// Today's give-up keeps a record only while a Legion issue owns the message's event, but the
-// records an earlier release kept of other messages stay, and replay and discard act on them.
+// Today's give-up of an event of an issue that no Legion tree records keeps no record, but the
+// records an earlier release kept of such events stay, and replay and discard act on them.
 func keptByAnEarlierRelease(ctx context.Context, tx pgx.Tx, message record.IntakeMessage, deliveries int,
 	reason record.IntakeGiveUpReason, lastError string, at time.Time) (record.IntakeFailure, error) {
 	records := record.NewStore()
@@ -187,6 +187,7 @@ func TestAReplayAppliesTheStoredMessageOnceThroughTheLiveHandling(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	raw := migratedPool(t)
+	recordCaptureIssue(t, raw, "CAPTURE-3")
 	pool := testpg.ForProject(raw)
 	js, stream := testJetStream(t)
 	spec := boundSpec(&lockedBuffer{}, 1, time.Nanosecond)

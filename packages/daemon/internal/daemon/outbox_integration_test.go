@@ -939,8 +939,8 @@ func controllerNoticesOf(t *testing.T, pool *store.Pool, issue string) int {
 	return notices
 }
 
-// An earlier release queued controller notices of kinds this one neither sends nor decodes. The lane
-// settles each without sending it, so a row left by that release neither waits on a retry nor fails.
+// An earlier release queued controller notices of kinds this one no longer sends. The lane settles
+// each without sending it, so a row left by that release neither waits on a retry nor fails.
 func TestAQueuedControllerNoticeOfAKindNoLongerSentIsSettledUnsent(t *testing.T) {
 	t.Parallel()
 	const settled = "outbox: a queued controller notice of a kind this daemon no longer sends is settled unsent"
@@ -950,7 +950,8 @@ func TestAQueuedControllerNoticeOfAKindNoLongerSentIsSettledUnsent(t *testing.T)
 	var logs syncBuffer
 	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: &outboxDispatch{}, log: slog.New(slog.NewJSONHandler(&logs, nil)),
 		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, now: time.Now}
-	kinds := []string{"todo", "slot-free", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up"}
+	kinds := []string{"todo", "slot-free", "triage", "parked-decision", "project-paused", "project-resumed", "intake-gave-up",
+		"pod-wait-held", "update-stalled", "memory-guard-kill", "production-check-held", "core-obligation-controller"}
 	for _, kind := range kinds {
 		if _, err := pool.Exec(context.Background(), `insert into outbox (kind, issue, payload, attempts, next_at, last_error)
 			values ($1, 'LEGION', jsonb_build_object('kind', $2::text), 0, $3, '')`,
