@@ -492,14 +492,16 @@ func (rig *dispatchRelaunchRig) endProcess() {
 }
 
 // reconcile runs the done issue's task reconcile on a fresh read of Dispatch, as the daemon's task issue
-// queue does.
-func (rig *dispatchRelaunchRig) reconcile(why string) {
+// queue does, and answers that read.
+func (rig *dispatchRelaunchRig) reconcile(why string) dispatch.WorkflowSnapshot {
 	rig.t.Helper()
-	if err := rig.w.applyTaskSnapshot(rig.ctx, rig.snapshot(), nil, nil); err != nil {
+	read := rig.snapshot()
+	if err := rig.w.applyTaskSnapshot(rig.ctx, read, nil, nil); err != nil {
 		rig.t.Logf("%s: the reconcile returned: %v", why, err)
 		rig.errs = append(rig.errs, fmt.Errorf("%s: %w", why, err))
 	}
 	testwait.Returns(rig.t, "the checker's machine's decisions in flight to end", rig.machine.Wait)
+	return read
 }
 
 // starts counts the processes the runtime started for the checker's claim, new and resumed.
@@ -662,14 +664,30 @@ func TestADoneIssuesCheckerWhoseProcessEndsStartsAgainOnceWithDispatch(t *testin
 	rig.endProcess()
 	_, totalBefore := rig.dispatchLaunches(rig.snapshot())
 	before := rig.starts()
-	rig.reconcile("the first reconcile after the checker's process ended")
+	// Dispatch settles the close and the releases in the background and moves the production slot's readiness
+	// revision. A confirm sent at the revision the reconcile read before such a move is refused as stale, and the
+	// daemon leaves the launch to its next reconcile, which the move's task change wakes (settleRefusedLaunch,
+	// taskLaunchOwed). So the test reconciles again only when the slot's revision moved past the one the last
+	// reconcile read and that reconcile started nothing, at most three times: a reconcile whose read stands must
+	// start the replacement.
+	reconciles := 0
+	for {
+		read, _ := relaunchSlot(rig.reconcile("a reconcile after the checker's process ended"), rig.key)
+		reconciles++
+		now, _ := relaunchSlot(rig.snapshot(), rig.key)
+		if rig.starts() != before || now.ReadinessRevision == read.ReadinessRevision || reconciles == 3 {
+			break
+		}
+		t.Logf("reconcile %d read the production slot at readiness revision %d, Dispatch moved it to %d, and the reconcile started nothing",
+			reconciles, read.ReadinessRevision, now.ReadinessRevision)
+	}
 	snapshot := rig.snapshot()
 	launches, total := rig.dispatchLaunches(snapshot)
 	if got := rig.starts() - before; got != 1 {
-		t.Fatalf("the done issue's reconcile started %d replacement processes of the checker %s, whose process ended while its "+
+		t.Fatalf("%d reconciles of the done issue started %d replacement processes of the checker %s, whose process ended while its "+
 			"production check is open after an ordinary close, want exactly one (R13 spec#b-w-retro-merge, R22 spec#b-w-done, "+
 			"concepts.md:928-934); Dispatch holds launches %s; reconcile errors %v",
-			got, rig.launch.Claim, relaunchShowLaunches(launches), rig.errs)
+			reconciles, got, rig.launch.Claim, relaunchShowLaunches(launches), rig.errs)
 	}
 	second := relaunchLaunchOf(snapshot, rig.attempt, 2)
 	if len(launches) != 2 || !launches[0].Retired || second == nil || second.Retired || second.Placement == nil ||
