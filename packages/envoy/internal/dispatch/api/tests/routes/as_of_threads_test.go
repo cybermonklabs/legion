@@ -878,6 +878,143 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 
 const deliveredPosts = apitest.DeliveredPosts
 
+func skippedGrowthWriteRelations(t *testing.T, queryRow func(context.Context, string, ...any) pgx.Row) map[string]bool {
+	t.Helper()
+	start := time.Now()
+	// The fixture inserts root posts, deliveries and issue events. An empty entry
+	// means the callback only changes NEW, notifies, or has no writes for these inputs.
+	destinations := map[string][]string{
+		"comment_deliveries.zz_row_security_stamp":   nil,
+		"comments.comments_block_grammar_owed":       {"block_grammar_owed"},
+		"comments.comments_item_blocks_owed":         {"comment_block_state"},
+		"comments.comments_refs_forms_owed_insert":   {"refs_forms_owed"},
+		"comments.comments_refs_grammar_owed_insert": {"refs_grammar_owed"},
+		"comments.comments_search":                   nil,
+		"comments.comments_search_items_queue":       {"search_items_queue"},
+		"comments.comments_search_term_queue":        {"search_term_queue"},
+		"comments.comments_written_version":          nil,
+		"comments.meaning_vectors_comment_insert":    {"meaning_vectors_owner_repairs"},
+		"comments.person_answers_reply_written":      nil, // The fixture sets no ask_id.
+		"comments.user_threads_comment":              {"user_threads"},
+		"comments.zz_row_security_propagate":         {"going_request_posts", "search_text_versions", "embeddings", "comment_fallback_copies", "embedding_window_states", "kept_delivery_expiries"},
+		"comments.zz_row_security_stamp":             nil,
+		"events.delivery_rank_finalization_inputs":   nil, // No pull request finalization.
+		"events.events_controller_feed":              nil, // No issue or priority changes.
+		"events.events_controller_feed_lock":         nil,
+		"events.events_issue_last_event_insert":      {"issue_last_event"},
+		"events.events_issue_sessions_inserted":      {"issue_sessions", "session_projects"},
+		"events.events_notify":                       nil,
+		"events.events_session_projects_inserted":    nil, // Every fixture event has an issue.
+		"events.events_session_title":                nil, // Fixture actors do not carry a session title.
+		"events.merge_window_event_rows":             {"merge_window_dispatch_changes"},
+		"events.person_answers_event_written":        nil, // No ask answers.
+		"events.zz_row_security_propagate":           nil, // This callback writes only on update.
+		"events.zz_row_security_stamp":               nil,
+		"message_deliveries.zz_row_security_stamp":   nil,
+		"messages.meaning_vectors_message_insert":    {"meaning_vectors_owner_repairs"},
+		"messages.messages_block_grammar_owed":       {"block_grammar_owed"},
+		"messages.messages_item_blocks_owed":         {"message_block_state"},
+		"messages.messages_refs_forms_owed":          {"refs_forms_owed"},
+		"messages.messages_refs_grammar_owed":        {"refs_grammar_owed"},
+		"messages.messages_search":                   nil,
+		"messages.messages_search_items_queue":       {"search_items_queue"},
+		"messages.messages_search_term_queue":        {"search_term_queue"},
+		"messages.user_agent_thread_dismissed_clear": nil, // Every message is a new root.
+		"messages.user_threads_message":              {"user_threads"},
+		// No replies refer to the newly generated message IDs and no message names a broadcast.
+		"messages.zz_row_security_propagate": {"going_request_posts", "search_text_versions", "embeddings", "embedding_window_states", "kept_delivery_expiries", "message_send_request_keys", "user_agent_thread_dismissed"},
+		"messages.zz_row_security_stamp":     nil,
+	}
+
+	var skipped []string
+	if err := queryRow(t.Context(), `
+		select array_agg(c.relname || '.' || t.tgname order by c.relname, t.tgname)
+		from pg_catalog.pg_trigger t
+		join pg_catalog.pg_class c on c.oid = t.tgrelid
+		where t.tgrelid in ('public.comments'::regclass, 'public.comment_deliveries'::regclass,
+		                   'public.messages'::regclass, 'public.message_deliveries'::regclass, 'public.events'::regclass)
+		  and (t.tgtype & 4) <> 0 and t.tgenabled = 'O' and not t.tgisinternal
+	`).Scan(&skipped); err != nil {
+		t.Fatalf("read the growth fixture's origin INSERT triggers: %v", err)
+	}
+	if len(skipped) == 0 {
+		t.Fatal("read no origin INSERT triggers for the growth fixture")
+	}
+	forbidden := make(map[string]bool)
+	for _, trigger := range skipped {
+		tables, known := destinations[trigger]
+		if !known {
+			t.Fatalf("unlisted growth fixture trigger %s", trigger)
+		}
+		for _, table := range tables {
+			forbidden[table] = true
+		}
+	}
+	t.Logf("checked %d skipped growth fixture triggers in %s", len(skipped), time.Since(start))
+	return forbidden
+}
+
+type growthSessionRows struct {
+	issues   string
+	projects string
+}
+
+func readGrowthSessionRows(ctx context.Context, tx pgx.Tx) (growthSessionRows, error) {
+	var rows growthSessionRows
+	err := tx.QueryRow(ctx, `
+		select coalesce((select jsonb_agg(to_jsonb(i) order by i.issue_key)
+		                 from public.issue_sessions i where i.session_id = 'another-author'), '[]')::text,
+		       coalesce((select jsonb_agg(to_jsonb(p) order by p.project_key)
+		                 from public.session_projects p where p.session_id = 'another-author'), '[]')::text
+	`).Scan(&rows.issues, &rows.projects)
+	return rows, err
+}
+
+func triggerBuiltGrowthSessionRows(ctx context.Context, tx pgx.Tx, issue string, earliest time.Time) (growthSessionRows, error) {
+	var origin int
+	if err := tx.QueryRow(ctx, `
+		select count(*) from pg_catalog.pg_trigger
+		where tgenabled = 'O' and (tgrelid, tgname) in (
+		  ('public.events'::regclass, 'events_issue_sessions_inserted'),
+		  ('public.issue_sessions'::regclass, 'issue_sessions_session_projects_inserted'),
+		  ('public.issue_sessions'::regclass, 'zz_row_security_stamp'))
+	`).Scan(&origin); err != nil {
+		return growthSessionRows{}, err
+	}
+	if origin != 3 {
+		return growthSessionRows{}, fmt.Errorf("found %d of 3 session-placement triggers in origin mode", origin)
+	}
+	control, err := tx.Begin(ctx)
+	if err != nil {
+		return growthSessionRows{}, err
+	}
+	defer control.Rollback(ctx)
+	if _, err := control.Exec(ctx, `set local session_replication_role = origin`); err != nil {
+		return growthSessionRows{}, err
+	}
+	// One event is enough to derive both rows. The savepoint gives the control
+	// and the real growth the same transaction timestamp for session_projects.
+	if _, err := control.Exec(ctx, `
+		insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
+		select $1, coalesce(max(seq), 0) + 1, 'result.recorded', '{"kind":"session","id":"another-author"}',
+		       jsonb_build_object('id', gen_random_uuid()), false, $2, $2
+		from events where issue_key = $1
+	`, issue, earliest); err != nil {
+		return growthSessionRows{}, err
+	}
+	if _, err := control.Exec(ctx, `set constraints public.events_issue_sessions_inserted immediate`); err != nil {
+		return growthSessionRows{}, err
+	}
+	want, err := readGrowthSessionRows(ctx, control)
+	if err != nil {
+		return growthSessionRows{}, err
+	}
+	if want.issues == "[]" || want.projects == "[]" {
+		return growthSessionRows{}, fmt.Errorf("the ordinary growth trigger control wrote no session rows: %+v", want)
+	}
+	return want, control.Rollback(ctx)
+}
+
 // TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog: neither read at a cut reads
 // more rows of events, nor of the attempts of mentions and of messages, once its issue has
 // thousands more events of a kind the read is not built from, and other agents have thousands more
@@ -921,13 +1058,32 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 			t.Fatal(err)
 		}
 	}
+	firstGrowth := cut.Time().Add(-10 * time.Minute)
+	var wantSessions growthSessionRows
 	lengthen := func() {
 		t.Helper()
 		if err := storetest.WithoutStatementTimeout(t.Context(), database.Pool, func(tx pgx.Tx) error {
-			if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
+			ctx := t.Context()
+			if wantSessions.issues == "" {
+				var err error
+				wantSessions, err = triggerBuiltGrowthSessionRows(ctx, tx, other, firstGrowth.Add(time.Millisecond))
+				if err != nil {
+					return fmt.Errorf("build the ordinary growth trigger control: %w", err)
+				}
+			}
+			if _, err := tx.Exec(ctx, `
+				set local session_replication_role = replica;
+				alter table public.events enable always trigger events_issue_sessions_inserted;
+				alter table public.issue_sessions
+					enable always trigger issue_sessions_session_projects_inserted,
+					enable always trigger zz_row_security_stamp
+			`); err != nil {
 				return err
 			}
-			for _, from := range []time.Time{cut.Time().Add(-10 * time.Minute), cut.Time().Add(time.Millisecond)} {
+			if recorder.ForbiddenRelations == nil {
+				recorder.ForbiddenRelations = skippedGrowthWriteRelations(t, tx.QueryRow)
+			}
+			for _, from := range []time.Time{firstGrowth, cut.Time().Add(time.Millisecond)} {
 				if _, err := tx.Exec(t.Context(), `insert into events (issue_key, seq, type, actor, payload, notify, created_at, published_at)
 					select $1, (select max(seq) from events where issue_key = $1) + g, 'result.recorded', '{"kind":"user","id":"alice"}',
 						jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
@@ -938,6 +1094,23 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 					return err
 				}
 			}
+			if _, err := tx.Exec(ctx, `
+				set constraints public.events_issue_sessions_inserted immediate;
+				alter table public.events enable trigger events_issue_sessions_inserted;
+				alter table public.issue_sessions
+					enable trigger issue_sessions_session_projects_inserted,
+					enable trigger zz_row_security_stamp
+			`); err != nil {
+				return err
+			}
+			got, err := readGrowthSessionRows(ctx, tx)
+			if err != nil {
+				return err
+			}
+			if got != wantSessions {
+				return fmt.Errorf("growth fixture session rows differ from the ordinary trigger control: got %+v, want %+v", got, wantSessions)
+			}
+			t.Log("growth fixture session rows match the ordinary trigger control")
 			return nil
 		}); err != nil {
 			t.Fatalf("lengthen the log: %v", err)
