@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -25,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/podview"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -146,7 +148,7 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 	testcleanup.Add(t, envoy.Close)
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{
 		Metrics: metrics.New(), Tracer: gates, EnvoyURL: envoy.URL, PushPublicKey: apitest.PushTestPublicKey,
-		PodView: &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"ses-of-a-pod": {Owner: person}}}, Serve: gates.Serve,
+		PodView: &apitest.FakePodReader{BindingsField: map[string]podview.Binding{"ses-of-a-pod": {Owner: person}}}, AgentStream: agentstream.NewMemory(), Serve: gates.Serve,
 	}, apitest.ServeDelegationForTest)
 	caller := testserver.NewBrokerCaller(t)
 	scoped := apitest.LiveNamedToken(caller.Jkt)
@@ -185,6 +187,12 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 	asPerson := func(method, path string, body any) func() *httptest.ResponseRecorder {
 		return func() *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, rig.Handler, method, path, body, person)
+		}
+	}
+	createsStaged := func(send func() *httptest.ResponseRecorder) func() *httptest.ResponseRecorder {
+		return func() *httptest.ResponseRecorder {
+			defer pmdoc.CreateStagedForTest()()
+			return send()
 		}
 	}
 	by := func(token, method, path string, body any) func() *httptest.ResponseRecorder {
@@ -262,6 +270,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a person's read of the roster, where an agent's role names a hidden project", Gate: "access.(*Server).withoutHiddenRoles", Status: http.StatusOK, Send: asPerson(http.MethodGet, "/api/v1/agents", nil)},
 		{What: "a person's read of that agent's state", Gate: "access.(*Server).withoutHiddenRoles", Status: http.StatusOK,
 			Send: asPerson(http.MethodGet, "/api/v2/agents/states?id=ses-of-a-pod", nil)},
+		{What: "a person's read of the earlier messages of an agent", Gate: "access.(*Server).readsSessionContent", Status: http.StatusConflict,
+			Send: asPerson(http.MethodGet, "/api/v2/agents/"+uuid.NewString()+"/stream/history?before="+contracts.AgentStreamHistoryProbe, nil)},
 		{What: "a person's marks on a document", Gate: "access.(*Server).hiddenDocuments", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/marks",
 			map[string]any{"items": []map[string]any{{"kind": "document", "id": own.Document, "read_version": 1}}})},
 		{What: "a person's marks on an ask", Gate: "access.(*Server).unseenAsks", Status: http.StatusOK, Send: asPerson(http.MethodPatch, "/api/v2/me/marks",
@@ -326,8 +336,8 @@ func twoProjectGateRows(t *testing.T, gates *testserver.GateReads) []apitest.Gat
 		{What: "a report whose key asks for the launch it reports", Gate: "issues.readReportSubmissionLaunch", Status: http.StatusNotFound, Send: keyedReport},
 		{What: "a daemon's check of a prepared pull request", Gate: "legion.(*Server).preparedPullBasis", Status: http.StatusOK, Send: asDaemon(http.MethodPost, workflow+apitest.PreparedPullRoute, apitest.PreparedPullBody(own.Issue))},
 		{What: "a session's read of an issue's workflow", Gate: "core.readWorkflowPeopleFor", Status: http.StatusOK, Send: asDaemon(http.MethodGet, workflow+"/workflow", nil)},
-		{What: "a person's plan whose task needs an issue they cannot see", Gate: "refs.issueNeedTargets", Status: http.StatusBadRequest, Send: asPerson(http.MethodPost, issue+"/artifacts",
-			map[string]any{"name": "plan.md", "content": ":::plan_task{#after role=\"implementer\" needs=\"dispatch://" + hidden.Issue + "\"}\nUse its result.\n:::\n"})},
+		{What: "a person's plan whose task needs an issue they cannot see", Gate: "refs.issueNeedTargets", Status: http.StatusBadRequest, Send: createsStaged(asPerson(http.MethodPost, issue+"/artifacts",
+			map[string]any{"name": "plan.md", "content": ":::plan_task{#after role=\"implementer\" needs=\"dispatch://" + hidden.Issue + "\"}\nUse its result.\n:::\n"}))},
 		{What: "a daemon's repeat of an admission whose receipt names events", Gate: "issues.(*Server).visibleAdmissionEventIDs", Status: http.StatusOK, Send: admit},
 		{What: "a controller's check of whether it may make an issue P0", Gate: "core.readProjectP0ControllerMatch", Status: http.StatusOK, Send: by(controller, http.MethodPost, "/api/v2/me/capability-checks",
 			map[string]any{"command": "dispatch_issue_update", "targets": map[string]string{"issue": own.Issue}, "policy": map[string]any{"priority": 0, "actor": apitest.NamedSession(apitest.BrokerTestSession)}})},
