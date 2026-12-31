@@ -36,8 +36,9 @@ type columnChange struct {
 	renameTo string
 	risk     string
 	finding  string
-	// check marks a refusal of a CHECK on an added column from how the CHECK reads.
-	check bool
+	// evaluated marks a refusal of a CHECK on an added column from what the CHECK evaluator decides
+	// with PostgreSQL's built-in types and operators: false, or undecided, for the column's default.
+	evaluated bool
 }
 
 type statementRefusal struct {
@@ -112,11 +113,11 @@ func classifyMigration(sql, earlier string) (migration, error) {
 	// first for types, or in a schema the search path can name.
 	created := make(map[string]bool)
 	// The CHECK evaluator reads types and operators as PostgreSQL's built-in ones. A refused
-	// statement that a record accepts, other than CREATE TRIGGER, can change that: a SET of the
-	// search path, a DO block, a CREATE OPERATOR or CAST. A SET lasts only to the end of its
-	// migration, since the migration's session ends with DISCARD ALL; any other such statement can
-	// last into later migrations. A CHECK on an added column after one then refuses on its own, and
-	// an audit of its statement's finding decides it in place of the evaluator.
+	// statement that a record accepts, other than CREATE TRIGGER, can change that: a DO block, a
+	// CREATE OPERATOR or CAST. A SET lasts only to the end of its migration, since the migration's
+	// session ends with DISCARD ALL; any other such statement can last into later migrations. A CHECK
+	// on an added column after one then refuses on its own, and an audit of its statement's finding
+	// decides it in place of the evaluator. A change of the search path refuses with no finding.
 	unsettled := earlier
 	for _, statement := range parsed.GetStmts() {
 		stmt := statement.GetStmt()
@@ -127,17 +128,21 @@ func classifyMigration(sql, earlier string) (migration, error) {
 			}
 		}
 		part, refusal := classifyStatement(stmt)
+		pathChange := searchPathChange(stmt)
+		if pathChange != "" {
+			refusal = errors.New(pathChange)
+		}
 		checks := addedColumnChecks(stmt)
 		changes := part.changes
 		for _, c := range checks {
 			if c.typeName != "" && created[c.typeName] {
-				changes = append(changes, columnChange{column: column{relation: c.column.relation}, check: true,
+				changes = append(changes, columnChange{column: column{relation: c.column.relation},
 					risk: fmt.Sprintf("adds a CHECK constraint to %s whose type %s names a relation or type the migration creates, which PostgreSQL can find before pg_catalog's", c.column, c.typeName)})
 			}
 		}
 		settle := refusal == nil && unsettled != "" && len(checks) > 0
 		if settle {
-			changes = slices.DeleteFunc(changes, func(change columnChange) bool { return change.check })
+			changes = slices.DeleteFunc(changes, func(change columnChange) bool { return change.evaluated })
 		}
 		result.changes = append(result.changes, changes...)
 		if name := createdName(stmt); name != "" {
@@ -167,8 +172,15 @@ func classifyMigration(sql, earlier string) (migration, error) {
 		}
 		if refusal != nil {
 			problem := fmt.Errorf("%w: %s\nrecord finding: %s", refusal, text, finding)
+			refused := statementRefusal{finding: finding, err: problem}
+			if pathChange != "" {
+				// The evaluator reads each operator as pg_catalog's, which PostgreSQL finds first unless
+				// the search path names pg_catalog after another schema.
+				problem = fmt.Errorf("%s, and no record can accept a change of the search path: %s", pathChange, text)
+				refused = statementRefusal{err: problem}
+			}
 			problems = append(problems, problem)
-			result.refusals = append(result.refusals, statementRefusal{finding: finding, err: problem})
+			result.refusals = append(result.refusals, refused)
 			if stmt.GetCreateTrigStmt() == nil && unsettled == "" {
 				unsettled = "the refused statement " + finding
 			}
@@ -216,8 +228,9 @@ func addedColumnChecks(stmt *pgquery.Node) []addedCheck {
 	return checks
 }
 
-// createdName is the name of the relation or type a statement creates without a schema or in
-// pg_temp, or "".
+// createdName is the name of the relation or type a statement creates or renames a relation to
+// without a schema, or in the session's temporary schema, which PostgreSQL searches for types before
+// pg_catalog: by the alias pg_temp or by its own name pg_temp_N. Otherwise it is "".
 func createdName(stmt *pgquery.Node) string {
 	var schema, name string
 	switch {
@@ -235,11 +248,80 @@ func createdName(stmt *pgquery.Node) string {
 		if len(names) > 0 {
 			name = names[len(names)-1].GetString_().GetSval()
 		}
+	case stmt.GetRenameStmt() != nil:
+		// A relation keeps its schema when renamed, and its row type takes the new name.
+		switch rename := stmt.GetRenameStmt(); rename.GetRenameType() {
+		case pgquery.ObjectType_OBJECT_TABLE, pgquery.ObjectType_OBJECT_VIEW, pgquery.ObjectType_OBJECT_MATVIEW:
+			schema, name = rename.GetRelation().GetSchemaname(), rename.GetNewname()
+		}
 	}
-	if schema != "" && schema != "pg_temp" {
+	if schema != "" && schema != "pg_temp" && !strings.HasPrefix(schema, "pg_temp_") {
 		return ""
 	}
 	return name
+}
+
+// searchPathChange says how a statement can change the search path, for its session or for sessions
+// that start later, or is "". A function's own SET search_path clause applies only while the
+// function runs, so it is no such change. Of a DO block or function body, which is procedural text,
+// only the name search_path is read.
+func searchPathChange(stmt *pgquery.Node) string {
+	setsPath := func(set *pgquery.VariableSetStmt) bool {
+		return set != nil && (strings.EqualFold(set.GetName(), "search_path") || set.GetKind() == pgquery.VariableSetKind_VAR_RESET_ALL)
+	}
+	switch {
+	case setsPath(stmt.GetVariableSetStmt()):
+		return "sets or resets search_path"
+	case setsPath(stmt.GetAlterRoleSetStmt().GetSetstmt()), setsPath(stmt.GetAlterDatabaseSetStmt().GetSetstmt()), setsPath(stmt.GetAlterSystemStmt().GetSetstmt()):
+		return "sets or resets the search_path that later sessions start with"
+	case bodyNamesSearchPath(stmt.GetDoStmt().GetArgs()), bodyNamesSearchPath(stmt.GetCreateFunctionStmt().GetOptions()):
+		return "has a body that names search_path"
+	}
+	var change string
+	walkSQL(stmt.ProtoReflect(), func(message protoreflect.ProtoMessage) {
+		switch node := message.(type) {
+		case *pgquery.FuncCall:
+			names := node.GetFuncname()
+			if change != "" || len(names) == 0 || names[len(names)-1].GetString_().GetSval() != "set_config" {
+				return
+			}
+			var setting *pgquery.String
+			if args := node.GetArgs(); len(args) > 0 {
+				setting = args[0].GetAConst().GetSval()
+			}
+			if setting == nil {
+				change = "calls set_config with a setting name that is not a literal"
+			} else if strings.EqualFold(setting.GetSval(), "search_path") {
+				change = "calls set_config on search_path"
+			}
+		case *pgquery.UpdateStmt:
+			// An update of the view pg_settings calls set_config.
+			if change == "" && node.GetRelation().GetRelname() == "pg_settings" {
+				change = "updates pg_settings"
+			}
+		}
+	})
+	return change
+}
+
+// bodyNamesSearchPath says whether the AS option of a DO block or function names search_path.
+func bodyNamesSearchPath(options []*pgquery.Node) bool {
+	for _, option := range options {
+		elem := option.GetDefElem()
+		if elem.GetDefname() != "as" {
+			continue
+		}
+		texts := []*pgquery.Node{elem.GetArg()}
+		if list := elem.GetArg().GetList(); list != nil {
+			texts = list.GetItems()
+		}
+		for _, text := range texts {
+			if strings.Contains(strings.ToLower(text.GetString_().GetSval()), "search_path") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // statementFinding names a refused statement for a record: a trigger by its name and table, and any
@@ -452,8 +534,8 @@ func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange
 	}
 	// A column constraint may come before the DEFAULT, so the checks wait for the whole definition.
 	for _, check := range checks {
-		if problem := checkOnAddedColumn(c, def, defaultExpr, check.GetRawExpr()); problem != "" {
-			changes = append(changes, columnChange{column: column{relation: table}, check: true, risk: "adds a CHECK constraint to " + c.String() + " " + problem})
+		if problem, evaluated := checkOnAddedColumn(c, def, defaultExpr, check.GetRawExpr()); problem != "" {
+			changes = append(changes, columnChange{column: column{relation: table}, evaluated: evaluated, risk: "adds a CHECK constraint to " + c.String() + " " + problem})
 		}
 	}
 	if required && !hasDefault {

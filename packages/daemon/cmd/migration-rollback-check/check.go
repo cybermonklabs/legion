@@ -19,16 +19,19 @@ import (
 // true or unknown (SQL NULL) for that value. checkOnAddedColumn decides this from the migration's
 // text, or says why it cannot.
 //
-// The text decides it only where PostgreSQL compares with a pg_catalog operator for exactly the
-// operand types: a smallint, integer or bigint column with an integer literal, which PostgreSQL
-// types as integer or bigint, and a text column with a text literal. Each such pair has an exact
-// operator in pg_catalog, and PostgreSQL searches pg_catalog first unless the search path names it
-// later, so no operator defined elsewhere for the same types is chosen instead. A number literal
-// that PostgreSQL types as numeric is undecided, since an operator defined elsewhere for exactly
-// that pair would be chosen before pg_catalog's, which needs a cast. The column's type must be
-// PostgreSQL's own: classifyMigration refuses a CHECK whose unqualified type name a relation or
-// type of the migration could take, and a CHECK after a refused statement that a record accepts,
-// such as a SET of the search path, refuses on its own.
+// The text decides it only where PostgreSQL compares the column with a literal by a pg_catalog
+// operator for exactly the operand types: a smallint, integer or bigint column with an integer
+// literal, which PostgreSQL types as integer or bigint, and a text column with a text literal, which
+// takes the column's type. Each such pair has an exact operator in pg_catalog, and PostgreSQL
+// searches pg_catalog first unless the search path names it later, so no operator defined elsewhere
+// for the same types is chosen instead. A number literal that PostgreSQL types as numeric is
+// undecided, since an operator defined elsewhere for exactly that pair would be chosen before
+// pg_catalog's, which needs a cast; so is a comparison of two literals, two text literals having no
+// type until PostgreSQL chooses one from the operators it can find. The column's type must be
+// PostgreSQL's own: classifyMigration refuses a CHECK whose unqualified type name a relation or type
+// of the migration could take, and a CHECK after a refused statement that a record accepts refuses on
+// its own. A statement that changes the search path refuses with no finding a record can list, so
+// what remains is the search path a migration's session starts with.
 // Two settings can change how PostgreSQL reads a CHECK's text, and the parts they change are
 // undecided here: an = with a NULL operand, which transform_null_equals rewrites as IS NULL, and a
 // text literal with a backslash, which standard_conforming_strings reads. With that setting off, a
@@ -93,6 +96,7 @@ type sqlValue struct {
 	number *big.Rat
 	text   string
 	shown  string
+	column bool // the added column's value, where a literal is not
 }
 
 func (v sqlValue) String() string {
@@ -114,13 +118,14 @@ var integerBounds = map[string][2]int64{
 }
 
 // checkOnAddedColumn returns why the CHECK expression on the added column c can reject a row that
-// the previous daemon inserts, or "" when it cannot.
-func checkOnAddedColumn(c column, def *pgquery.ColumnDef, defaultExpr, expr *pgquery.Node) string {
+// the previous daemon inserts, or "" when it cannot. evaluated says the reason is what the evaluator
+// decides with PostgreSQL's built-in types and operators, not what the CHECK's text shows it reads.
+func checkOnAddedColumn(c column, def *pgquery.ColumnDef, defaultExpr, expr *pgquery.Node) (problem string, evaluated bool) {
 	if expr == nil {
-		return "whose expression the rollback check cannot read"
+		return "whose expression the rollback check cannot read", false
 	}
 	if other := otherColumnRead(c, expr); other != "" {
-		return "that reads " + other
+		return "that reads " + other, false
 	}
 	value, err := effectiveDefault(def, defaultExpr)
 	if err == nil {
@@ -128,12 +133,12 @@ func checkOnAddedColumn(c column, def *pgquery.ColumnDef, defaultExpr, expr *pgq
 		truth, err = addedColumnCheck{column: c, defaultValue: value}.truth(expr)
 		if err == nil {
 			if truth == truthFalse {
-				return "that is false for its default " + value.String()
+				return "that is false for its default " + value.String(), true
 			}
-			return ""
+			return "", false
 		}
 	}
-	return "whose result for its default the rollback check cannot decide: " + err.Error()
+	return "whose result for its default the rollback check cannot decide: " + err.Error(), true
 }
 
 // otherColumnRead names a column, other than c, that expr reads.
@@ -374,7 +379,9 @@ func (e addedColumnCheck) aExpr(expr *pgquery.A_Expr) (sqlTruth, error) {
 
 func (e addedColumnCheck) value(node *pgquery.Node) (sqlValue, error) {
 	if ref := node.GetColumnRef(); ref != nil && refersTo(ref, e.column) {
-		return e.defaultValue, nil
+		value := e.defaultValue
+		value.column = true
+		return value, nil
 	}
 	if literal := node.GetAConst(); literal != nil {
 		return literalValue(literal)
@@ -384,10 +391,14 @@ func (e addedColumnCheck) value(node *pgquery.Node) (sqlValue, error) {
 
 // compare applies a built-in comparison, which is strict: a NULL operand gives unknown. A NULL
 // literal takes the other operand's type. Text compares for equality alone, since its order
-// depends on the collation.
+// depends on the collation. One operand must be the column, since two literals can have no type
+// until PostgreSQL chooses an operator for them.
 func compare(left sqlValue, operator string, right sqlValue) (sqlTruth, error) {
 	if !slices.Contains([]string{"=", "<>", "<", "<=", ">", ">="}, operator) {
 		return truthUnknown, undecided("it has the operator " + operator)
+	}
+	if !left.column && !right.column {
+		return truthUnknown, undecided("it compares two literals, which PostgreSQL types from the operators it can find")
 	}
 	if left.family != "" && right.family != "" && left.family != right.family {
 		return truthUnknown, undecided(fmt.Sprintf("it compares a %s with a %s", left.family, right.family))
