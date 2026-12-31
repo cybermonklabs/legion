@@ -587,7 +587,7 @@ func medianSeconds(times []time.Duration) float64 {
 	return sorted[middle].Seconds()
 }
 
-func (m *editTimeMeasure) printMedians() {
+func (m *editTimeMeasure) printMedians() (missed int) {
 	over := func(seconds, goal float64) string {
 		if seconds > goal {
 			return "over"
@@ -597,10 +597,14 @@ func (m *editTimeMeasure) printMedians() {
 	for _, cell := range m.cells {
 		for index, times := range m.times[cell] {
 			hold, request := medianSeconds(times.hold), medianSeconds(times.request)
+			if hold > holdGoal || request > requestGoal {
+				missed++
+			}
 			fmt.Printf("MEDIAN %s edit=%d runs=%d hold=%.3f (%s %.1f) request=%.3f (%s %.1f)\n", cell, index+1, len(times.hold),
 				hold, over(hold, holdGoal), holdGoal, request, over(request, requestGoal), requestGoal)
 		}
 	}
+	return missed
 }
 
 func (m *editTimeMeasure) profiled(t *testing.T, cell editCell, run int, edits func()) {
@@ -790,5 +794,7 @@ func TestEditTimeHold(t *testing.T) {
 	if len(measure.cells) == 0 {
 		t.Fatalf("no edit was timed: none of the operations %s is one of the shapes %s", os.Getenv(editTimeOperationsEnv), os.Getenv(editTimeShapesEnv))
 	}
-	measure.printMedians()
+	if missed := measure.printMedians(); missed > 0 {
+		t.Errorf("%d rows are over a limit: the median hold of an edit is at most %.1f s and its median request at most %.1f s", missed, holdGoal, requestGoal)
+	}
 }
