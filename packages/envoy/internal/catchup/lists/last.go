@@ -144,6 +144,6 @@ func (k *Keeper) entry(c *call, r *reading, got stores.MessageReading) (*mailrul
 	if err != nil {
 		return nil, k.failed(r.Session, "an entry of the log is not readable", err)
 	}
-	r.know(c, entry, last.List)
+	r.know(c, entry, last.List, r.loggedAt(entry, got.Value.StoredAt))
 	return entry, nil
 }

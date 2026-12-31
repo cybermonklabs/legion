@@ -284,6 +284,7 @@ func (k *Keeper) adopt(ctx context.Context, c *call, r *reading, entry mailrules
 	if err != nil {
 		return k.failed(r.Session, "an entry of the log does not fit into the copy", err)
 	}
+	kept.LoggedAt = r.logged[numbered{entry.WriteID, entry.Number}]
 	next := r.Copy
 	next.WholeWanted = storedMark(r.Copy, r.Log.Name, mark)
 	switch {

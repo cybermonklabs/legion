@@ -138,6 +138,7 @@ func TestTheReplacedNamesLiveAsLongAsTheList(t *testing.T) {
 	}
 	r.put(recordsSubject+"replaced.ses_a", []byte(`{"v":1,"sessions":[{"session":"ses_x","since":1}],"left_out":0}`))
 	names := written()
+	r.clock.Set(names.Value.StoredAt.Add(time.Minute))
 	r.stores("ses_a", "one")
 	passes := func(seen Attendance) {
 		t.Helper()
@@ -200,4 +201,67 @@ func TestAListIsRenewedForWhoeverStillNeedsIt(t *testing.T) {
 	require.NoError(t, err)
 	r.clock.Advance(7 * time.Hour)
 	require.False(t, renews("ses_d", Attendance{Present: true}), "an end")
+}
+
+func TestAFailedTryLeavesTheListAsOldAsItWas(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	renews := func(session string, seen Attendance) (bool, error) { return r.Renew(r.ctx(), r.store, session, seen) }
+	refuses := func(session string, seen Attendance) {
+		t.Helper()
+		r.limit(int64(r.last()))
+		for range 2 {
+			_, err := renews(session, seen)
+			require.ErrorContains(t, err, "the log is full")
+		}
+		r.limit(-1)
+	}
+	now := r.clock.Now()
+	for _, row := range []struct {
+		name    string
+		session string
+		age     time.Duration
+		wanted  bool
+		seen    Attendance
+	}{
+		{"a session that is present", "ses_here", 49 * time.Hour, false, Attendance{Present: true}},
+		{"a session that has left", "ses_left", time.Hour, false, Attendance{Last: now.Add(-time.Minute)}},
+		{"a session whose whole list is wanted", "ses_asked", 49 * time.Hour, true, Attendance{Last: now.Add(-50 * time.Hour)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r.clock.Set(now.Add(-row.age))
+			r.stores(row.session, "one")
+			taken := r.loggedAt(row.session)
+			require.Equal(t, r.clock.Now().UnixMilli(), taken)
+			if row.wanted {
+				r.clock.Set(now.Add(-time.Minute))
+				base := mailrules.LogPosition{LogID: r.logID(), LogSeq: r.last() + 1}
+				got, err := r.Settle(r.ctx(), r.store, row.session, Ask{AllSlices: true, Base: &base, BaseWrite: hex32("ff")})
+				require.NoError(t, err)
+				require.NotNil(t, got.Mark)
+				require.Equal(t, taken, r.loggedAt(row.session), "a mark makes an old list look new")
+				r.others(1)
+			}
+			r.clock.Set(now)
+			refuses(row.session, row.seen)
+			require.Equal(t, taken, r.loggedAt(row.session))
+			for _, want := range []bool{true, false} {
+				renewed, err := renews(row.session, row.seen)
+				require.NoError(t, err)
+				require.Equal(t, want, renewed)
+				require.Equal(t, now.UnixMilli(), r.loggedAt(row.session))
+			}
+		})
+	}
+	t.Run("a copy that does not say when the log took its list", func(t *testing.T) {
+		r.stores("ses_unsaid", "one")
+		at, copied := r.copyOf("ses_unsaid")
+		copied.Newest.LoggedAt = 0
+		r.rewrites(at, copied)
+		at, copied = r.copyOf("ses_unsaid")
+		require.Equal(t, at.Value.StoredAt.UnixMilli(), copied.Newest.LoggedAt)
+		r.clock.Set(at.Value.StoredAt.Add(7 * time.Hour))
+		refuses("ses_unsaid", Attendance{Present: true})
+		require.Equal(t, at.Value.StoredAt.UnixMilli(), r.loggedAt("ses_unsaid"))
+	})
 }

@@ -256,9 +256,12 @@ func (k *Keeper) landed(ctx context.Context, c *call, r *reading, attempt mailru
 	last := &r.Log.Info.State.LastSeq
 	*last = max(*last, got.Revision, got.Current.Value.Seq)
 	if got.Operation == stores.Stored {
-		found := attempt.Entry
+		found, loggedAt := attempt.Entry, c.now
 		found.LogID, found.Number, found.Before, found.BeforeID = attempt.LogID, got.Revision, 0, ""
-		r.know(c, &found, r.bodies[found.WriteID])
+		if got.Current.Value.Seq == got.Revision {
+			loggedAt = got.Current.Value.StoredAt.UnixMilli()
+		}
+		r.know(c, &found, r.bodies[found.WriteID], loggedAt)
 		if !mailrules.ListWriteLanded(attempt, found) {
 			r.landing, r.met = &found, true
 			return k.rewrite(ctx, c, r, nil, nil, r.Mark)

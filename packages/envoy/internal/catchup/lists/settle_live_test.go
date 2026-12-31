@@ -265,6 +265,7 @@ func TestAnOwnEndThatIsTakenOverIsNoEmptyList(t *testing.T) {
 	r.rewrites(at, held)
 	r.reads("ses_a")
 	r.heard.take()
+	r.clock.Advance(time.Hour)
 
 	got, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true, Base: position(open), BaseWrite: hex32("ff")})
 	require.NoError(t, err)
@@ -272,6 +273,7 @@ func TestAnOwnEndThatIsTakenOverIsNoEmptyList(t *testing.T) {
 	require.True(t, got.BaseLost, "the base is judged only by the entry that was taken over")
 	require.Equal(t, "session_end", got.Newest.Kind)
 	require.Equal(t, ended.Newest.WriteID, got.Newest.WriteID)
+	require.Equal(t, r.takenAt(got.Newest.Number), r.loggedAt("ses_a"))
 	_, did, _ := r.heard.take()
 	require.Contains(t, did, TakenOver)
 	require.Len(t, r.entries("ses_a"), 2)
@@ -504,6 +506,7 @@ func TestAPassedOverListIsWrittenOnceAnHour(t *testing.T) {
 	r.clock.Advance(passedOverFor + time.Minute)
 	got := settle(3)
 	require.Greater(t, got.Newest.Number, passed.Newest.Number)
+	require.Equal(t, r.clock.Now().UnixMilli(), r.loggedAt("ses_a"), "the log has taken the list again")
 	_, _, gaps = r.recordOf("ses_a")
 	require.Len(t, gaps, 1)
 	r.places(r.last())

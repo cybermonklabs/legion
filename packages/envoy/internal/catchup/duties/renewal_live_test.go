@@ -173,6 +173,8 @@ func TestAWantedListIsRenewedAfterAMinute(t *testing.T) {
 	})
 
 	t.Run("by the next pass once that replica has stopped", func(t *testing.T) {
+		hub.follow(t, "ses_left_over", wanted)
+		hub.places(t, "1")
 		other := hub.replica(t, "b")
 		other.clock.Set(since)
 		keeper := &counted{renewer: other.keeper(), times: map[string]int{}}
@@ -181,7 +183,7 @@ func TestAWantedListIsRenewedAfterAMinute(t *testing.T) {
 		other.passed(t)
 		require.Empty(t, keeper.renewed())
 		other.pass(t)
-		require.Equal(t, map[string]int{"ses_asked": 1}, keeper.renewed())
+		require.Equal(t, map[string]int{"ses_left_over": 1}, keeper.renewed())
 	})
 }
 

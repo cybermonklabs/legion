@@ -40,7 +40,13 @@ type reading struct {
 	landing    *mailrules.ListEntry
 	met        bool
 	bodies     map[string]listentry.List
+	logged     map[numbered]int64
 	owes       *mailrules.Gap
+}
+
+type numbered struct {
+	write  string
+	number uint64
 }
 
 type found struct {
@@ -84,7 +90,7 @@ func (k *Keeper) derive(c *call, r *reading) error {
 	r.fanout = forms.Place(r.Place)
 	r.row, r.rowID = forms.Row(r.Row)
 	if r.bodies == nil {
-		r.bodies = make(map[string]listentry.List)
+		r.bodies, r.logged = make(map[string]listentry.List), make(map[numbered]int64)
 	}
 	var err error
 	if r.finished, err = r.kept(c, r.Copy.Newest); err != nil {
@@ -115,13 +121,21 @@ func (r *reading) kept(c *call, stored *stores.FinishedList) (*mailrules.ListEnt
 	if err != nil {
 		return nil, err
 	}
-	r.know(c, entry, list)
+	r.know(c, entry, list, stored.LoggedAt)
 	return entry, nil
 }
 
-func (r *reading) know(c *call, entry *mailrules.ListEntry, list listentry.List) {
+func (r *reading) know(c *call, entry *mailrules.ListEntry, list listentry.List, loggedAt int64) {
 	entry.BeforeMove = entry.BeforeMove || c.ask.Move != 0 && (list.CameBy == nil || *list.CameBy < c.ask.Move)
 	r.bodies[entry.WriteID] = list
+	r.logged[numbered{entry.WriteID, entry.Number}] = loggedAt
+}
+
+func (r *reading) loggedAt(entry *mailrules.ListEntry, inLog time.Time) int64 {
+	if copied, stands := r.logged[numbered{entry.WriteID, entry.Number}]; stands {
+		return copied
+	}
+	return inLog.UnixMilli()
 }
 
 func (r *reading) names(entry *mailrules.ListEntry) bool {
@@ -156,7 +170,7 @@ func (k *Keeper) readAt(ctx context.Context, c *call, r *reading, seq uint64) (*
 		if err != nil {
 			return nil, k.failed(r.Session, "an entry of the log is not readable", err)
 		}
-		r.know(c, entry, landed.List)
+		r.know(c, entry, landed.List, r.loggedAt(entry, got.Value.StoredAt))
 		at.SessionMatches, at.Entry, at.storedAt = true, entry, got.Value.StoredAt
 	case !errors.Is(err, bus.ErrNoMessage):
 		return nil, k.failed(r.Session, "a number of the log was not read", err)

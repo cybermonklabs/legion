@@ -302,6 +302,29 @@ func (r *rig) copyOf(session string) (stores.Record, stores.ListCopy) {
 	return at, value
 }
 
+func (r *rig) loggedAt(session string) int64 {
+	r.t.Helper()
+	at, _ := r.copyOf(session)
+	stored, err := stores.DecodeListCopy(at.Value.Data)
+	require.NoError(r.t, err)
+	return stored.Newest.LoggedAt
+}
+
+func (r *rig) takenAt(seq uint64) int64 {
+	r.t.Helper()
+	entry, err := r.js.GetMsg(bus.Stream, seq)
+	require.NoError(r.t, err)
+	return entry.Time.UnixMilli()
+}
+
+func (r *rig) limit(messages int64) {
+	r.t.Helper()
+	config := r.log
+	config.MaxMsgs, config.Discard = messages, nats.DiscardNew
+	_, err := r.js.UpdateStream(&config)
+	require.NoError(r.t, err)
+}
+
 func (r *rig) recordOf(session string) (stores.Record, stores.Session, []stores.StoredGap) {
 	r.t.Helper()
 	at, value, err := r.store.ReadSession(r.ctx(), session)

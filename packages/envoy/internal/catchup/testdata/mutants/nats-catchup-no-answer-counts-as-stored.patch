@@ -10,7 +10,7 @@
 -		return false, k.failed(r.Session, "nobody can say whether the log took the list", got.WriteError)
 +		found := attempt.Entry
 +		found.LogID, found.Number = attempt.LogID, *last+1
-+		r.know(c, &found, r.bodies[found.WriteID])
++		r.know(c, &found, r.bodies[found.WriteID], c.now)
 +		return true, k.adopt(ctx, c, r, found, r.Mark, nil)
  	}
  	if r.landing, err = k.entry(c, r, got.Current); err != nil {

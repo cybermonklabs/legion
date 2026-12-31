@@ -1,4 +1,4 @@
-# nats-lists-renewal-passes-over-an-open-entry: a renewal that was cut stays unfinished, since the copy is as young as the entry that is being written, and the last writing after the session has left never comes.
+# nats-lists-renewal-passes-over-an-open-entry: an entry whose writing was cut stays unfinished until the age of its list asks for a renewal.
 # package: ./internal/catchup/lists/
 # must fail: TestARenewalFinishesAnEntryThatIsBeingWritten
 --- a/packages/envoy/internal/catchup/lists/renew.go

@@ -7,7 +7,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -61,6 +60,11 @@ func TestAWritingIsFinishedByWhoeverMeetsIt(t *testing.T) {
 			require.Len(t, entries, 2)
 			require.Equal(t, entries[1].seq, got.Newest.Number)
 			require.Equal(t, before.Newest.WriteID, entries[1].WriteBefore)
+			taken := r.clock.Now().UnixMilli()
+			if stop.landed == 2 {
+				taken = r.takenAt(got.Newest.Number)
+			}
+			require.Equal(t, taken, r.loggedAt(stop.session))
 
 			_, err = r.Write(r.ctx(), r.store, before, Next{List: list("late"), Kind: "list", Why: Change})
 			require.ErrorIs(t, err, ErrChanged)
@@ -238,14 +242,8 @@ func TestARefusalAloneTellsNoLoss(t *testing.T) {
 func TestAFullLogLeavesTheListInForce(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
-	limit := func(messages int64) {
-		config := r.log
-		config.MaxMsgs, config.Discard = messages, nats.DiscardNew
-		_, err := r.js.UpdateStream(&config)
-		require.NoError(t, err)
-	}
 	before := r.stores("ses_a", "one")
-	limit(int64(r.last()))
+	r.limit(int64(r.last()))
 	_, err := r.Write(r.ctx(), r.store, before, Next{List: list("two"), Kind: "list", Why: Change})
 	require.Equal(t, "the log is full", requireAgain(t, err).Why)
 	got, err := r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
@@ -262,7 +260,7 @@ func TestAFullLogLeavesTheListInForce(t *testing.T) {
 	_, copied := r.copyOf("ses_a")
 	require.NotNil(t, copied.Writing)
 	require.NotNil(t, copied.Writing.TakenUp)
-	limit(-1)
+	r.limit(-1)
 	r.clock.Advance(WriterHas)
 	got, err = r.Settle(r.ctx(), r.store, "ses_a", Ask{AllSlices: true})
 	require.NoError(t, err)
