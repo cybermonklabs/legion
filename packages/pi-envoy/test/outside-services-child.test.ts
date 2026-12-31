@@ -3,6 +3,17 @@ import { brokerTokenClient } from "@legion/cipher-client/environment";
 import { envoyConfigPath, readEnvoyConfig } from "@legion/envoy-client/envoy-config";
 
 const child = process.env.ENVOY_TEST_OUTSIDE_SERVICES_CHILD === "1";
+const inheritedEnvironment: Record<string, string> = JSON.parse(
+  process.env.ENVOY_TEST_INHERITED_ENVIRONMENT ?? "{}"
+);
+
+function inheritedStill(): string[] {
+  return Object.entries(inheritedEnvironment).flatMap(([name, value]) =>
+    process.env[name] === value ? [name] : []
+  );
+}
+
+const atStart = inheritedStill();
 
 async function tradeWithInheritedEnvironment(): Promise<void> {
   const made = await brokerTokenClient(process.env, "ses_outside_services").catch(() => undefined);
@@ -20,10 +31,14 @@ if (child) {
   afterAll(tradeWithInheritedEnvironment);
 }
 
-test.skipIf(!child)("a row trades with no broker the run inherited", async () => {
-  await tradeWithInheritedEnvironment();
-  expect(child).toBe(true);
-});
+test.skipIf(!child)(
+  "a row trades with no broker and reads no broker, Dispatch or NATS setting the run inherited",
+  async () => {
+    await tradeWithInheritedEnvironment();
+    expect(Object.keys(inheritedEnvironment).length).toBeGreaterThan(0);
+    expect({ atStart, inRow: inheritedStill() }).toEqual({ atStart: [], inRow: [] });
+  }
+);
 
 const inherited = process.env.DISPATCH_TEST_INHERITED_SETTINGS;
 test.skipIf(inherited === undefined)(

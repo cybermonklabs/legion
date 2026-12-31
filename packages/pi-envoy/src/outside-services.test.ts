@@ -17,18 +17,24 @@ test("a test run of the extension trades no credential of the machine it runs on
   const token = join(home, "token");
   writeFileSync(token, "header.payload.signature\n");
   try {
+    const inherited = {
+      AGENT_SECRETS_URL: broker.url.origin,
+      AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
+      AGENT_SECRETS_MACHINE_TOKEN_FILE: token,
+      NATS_AUTH: "broker",
+      ENVOY_NATS_URL: `nats://127.0.0.1:${broker.port}`,
+      ENVOY_TOKEN: "inherited-envoy-token",
+      DISPATCH_URL: broker.url.origin,
+      DISPATCH_TOKEN: "inherited-dispatch-token",
+    };
     const child = Bun.spawn([process.execPath, "test", "./test/outside-services-child.test.ts"], {
       cwd: join(import.meta.dir, ".."),
       env: {
         PATH: process.env.PATH ?? "",
         HOME: home,
         ENVOY_TEST_OUTSIDE_SERVICES_CHILD: "1",
-        AGENT_SECRETS_URL: broker.url.origin,
-        AGENT_SECRETS_MACHINE_IDENTITY: "kubernetes",
-        AGENT_SECRETS_MACHINE_TOKEN_FILE: token,
-        NATS_AUTH: "broker",
-        ENVOY_NATS_URL: `nats://127.0.0.1:${broker.port}`,
-        DISPATCH_URL: broker.url.origin,
+        ENVOY_TEST_INHERITED_ENVIRONMENT: JSON.stringify(inherited),
+        ...inherited,
       },
       stdout: "pipe",
       stderr: "pipe",
