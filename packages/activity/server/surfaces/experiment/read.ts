@@ -4,6 +4,8 @@ import {
   type Coverage,
   replicaStatusUnavailable,
   sessionsBeingAddedSource,
+  type Withheld,
+  withheldReason,
 } from "../../../shared/contract";
 import { type TimeParts, workTimeParts } from "../../../shared/timeline";
 import { HttpError } from "../../http";
@@ -15,7 +17,7 @@ import {
   unknownSessionsSource,
 } from "../../model";
 import { experimentRefusals } from "../../model/experiment-refusals";
-import { sessionTitleSql } from "../../model/issue-timeline";
+import { withheldSessionSql } from "../../model/issue-timeline";
 import { sessionSpans } from "../../model/session-spans";
 import {
   readWork,
@@ -112,6 +114,9 @@ const missingHosts = (hosts: readonly string[]) =>
     : `hosts whose calls were not read: ${hostList.format(hosts)}`;
 const sessionCount = (sessions: number) =>
   sessions === 1 ? "1 session" : `${sessions.toLocaleString("en-US")} sessions`;
+/** The `withheldSessions` of a count that includes `withheld` withheld sessions; none when 0. */
+const withheldCount = (withheld: number): { withheldSessions?: Withheld } =>
+  withheld > 0 ? { withheldSessions: { count: withheld, reason: withheldReason } } : {};
 const unpricedText = (calls: number) =>
   `unpriced calls (${calls === 1 ? "1 model call" : `${calls.toLocaleString("en-US")} model calls`} with no price)`;
 const uncostedText = (sessions: number) =>
@@ -391,7 +396,9 @@ export function readExperimentWithCost(
   // table for every statement of this read; as a CTE, each statement derived them again (about
   // 90 ms each, ten times a read). `memberships` is keyed by issue, so one grouped pass over it
   // gives each session its role and issue. A read that failed midway leaves the table, so the
-  // next read drops it first.
+  // next read drops it first. A session that links to an issue a hold withdraws keeps neither its
+  // title nor its issue.
+  const withheldSql = withheldSessionSql(db, "e.host", "e.session_id");
   db.run("DROP TABLE IF EXISTS temp.experiment_read_sessions");
   db.query(
     `CREATE TEMP TABLE experiment_read_sessions AS WITH ${members}, legion AS (
@@ -399,25 +406,31 @@ export function readExperimentWithCost(
       WHERE (host, session_id) IN (SELECT host, session_id FROM scoped_experiment_members)
       GROUP BY host, session_id
     )
-    SELECT e.host, e.session_id, e.from_at, e.to_at, ${sessionTitleSql(db, "e")} AS title,
-      coalesce(l.role, e.role, 'unknown') AS role, l.issue_key
+    SELECT e.host, e.session_id, e.from_at, e.to_at, ${withheldSql} AS withheld,
+      CASE WHEN ${withheldSql} THEN NULL ELSE e.title END AS title,
+      coalesce(l.role, e.role, 'unknown') AS role,
+      CASE WHEN ${withheldSql} THEN NULL ELSE l.issue_key END AS issue_key
     FROM scoped_experiment_members e LEFT JOIN legion l USING (host, session_id)`
   ).run(bindings);
   const sessions = "WITH sessions AS (SELECT * FROM temp.experiment_read_sessions)";
-  const counts = new Map(
-    db
-      .query<{ role: string; sessions: number }, Bindings>(
-        `${sessions} SELECT role, count(DISTINCT host || char(0) || session_id) AS sessions FROM sessions GROUP BY role`
-      )
-      .all(bindings)
-      .map(({ role, sessions: n }) => [role, n])
-  );
-  const totalSessions =
-    db
-      .query<{ n: number }, Bindings>(
-        `${sessions} SELECT count(DISTINCT host || char(0) || session_id) AS n FROM sessions`
-      )
-      .get(bindings)?.n ?? 0;
+  // A session that links to an issue a hold withdraws stays in each count, which says how many of
+  // them are withheld.
+  const distinctSessions = "count(DISTINCT host || char(0) || session_id)";
+  const distinctWithheld = "count(DISTINCT CASE WHEN withheld THEN host || char(0) || session_id END)";
+  const roleCounts = db
+    .query<{ role: string; sessions: number; withheld: number }, Bindings>(
+      `${sessions} SELECT role, ${distinctSessions} AS sessions, ${distinctWithheld} AS withheld
+       FROM sessions GROUP BY role`
+    )
+    .all(bindings);
+  const counts = new Map(roleCounts.map(({ role, sessions: n }) => [role, n]));
+  const withheldByRole = new Map(roleCounts.map(({ role, withheld }) => [role, withheld]));
+  const totalCount = db
+    .query<{ n: number; withheld: number }, Bindings>(
+      `${sessions} SELECT ${distinctSessions} AS n, ${distinctWithheld} AS withheld FROM sessions`
+    )
+    .get(bindings);
+  const totalSessions = totalCount?.n ?? 0;
   const unmeasuredKnown =
     db.query<{ known: number }, []>(`SELECT ${workNotMeasuredKnownSql} AS known`).get()?.known ===
     1;
@@ -456,7 +469,7 @@ export function readExperimentWithCost(
   const work = readWork(
     db,
     `${sessions}, population AS (
-      SELECT json_array(role, host, session_id, issue_key, title) AS rowKey, host, session_id, from_at, to_at
+      SELECT json_array(role, host, session_id, issue_key, title, withheld) AS rowKey, host, session_id, from_at, to_at
       FROM sessions
     )`,
     bindings,
@@ -468,21 +481,23 @@ export function readExperimentWithCost(
     sessionId: string;
     issueKey: string | null;
     title: string | null;
+    withheld: number;
   };
   const bySession = new Map<string, { row: Row; rows: typeof work }>();
   for (const entry of work) {
     const session = bySession.get(entry.rowKey);
     if (session) session.rows.push(entry);
     else {
-      const [role, host, sessionId, issueKey, title] = JSON.parse(entry.rowKey) as [
+      const [role, host, sessionId, issueKey, title, withheld] = JSON.parse(entry.rowKey) as [
         string,
         string,
         string,
         string | null,
         string | null,
+        number,
       ];
       bySession.set(entry.rowKey, {
-        row: { role, host, sessionId, issueKey, title },
+        row: { role, host, sessionId, issueKey, title, withheld },
         rows: [entry],
       });
     }
@@ -737,10 +752,12 @@ export function readExperimentWithCost(
         ? (cutCoverage?.detail ?? null)
         : hostList.format([...sessionGaps].map(workSessionGapText));
     const through = cutoffByHost.get(row.host);
+    const { withheld, ...fields } = row;
     role.top.push({
       measured: parts?.work ?? 0,
       session: {
-        ...row,
+        ...fields,
+        ...(withheld === 1 && { withheldSessions: { count: 1, reason: withheldReason } }),
         workMs: workReason === null ? Math.round(parts?.work ?? 0) : null,
         workMsReason: workReason,
         workMeasuredThrough: workReason === null && through !== undefined ? iso(through) : null,
@@ -779,6 +796,7 @@ export function readExperimentWithCost(
         role: {
           role,
           sessions: counts.get(role) ?? 0,
+          ...withheldCount(withheldByRole.get(role) ?? 0),
           parts: shown,
           workMsReason:
             workReason ??
@@ -903,7 +921,14 @@ export function readExperimentWithCost(
     };
     const spent = db
       .query<
-        { sessions: number; usd: number; unpriced: number; uncosted: number; negative: number },
+        {
+          sessions: number;
+          withheld: number;
+          usd: number;
+          unpriced: number;
+          uncosted: number;
+          negative: number;
+        },
         Bindings
       >(
         `${members}, spent AS (
@@ -913,6 +938,8 @@ export function readExperimentWithCost(
          )
          SELECT
            (SELECT count(*) FROM (SELECT host, session_id FROM spent UNION SELECT host, session_id FROM used)) AS sessions,
+           (SELECT count(*) FROM (SELECT host, session_id FROM spent UNION SELECT host, session_id FROM used) o
+             WHERE ${withheldSessionSql(db, "o.host", "o.session_id")}) AS withheld,
            (SELECT coalesce(sum(max(usd, 0)), 0) FROM spent) AS usd,
            (SELECT coalesce(sum(unpriced), 0) FROM spent) AS unpriced,
            (SELECT coalesce(sum(usd < 0), 0) FROM spent) AS negative,
@@ -929,6 +956,7 @@ export function readExperimentWithCost(
     others = {
       hosts,
       sessions: spent?.sessions ?? 0,
+      ...withheldCount(spent?.withheld ?? 0),
       usd: outsideCost.value,
       usdReason: outsideCost.reason,
       tools: db
@@ -1039,6 +1067,7 @@ export function readExperimentWithCost(
     roles: roleList,
     total: {
       sessions: totalSessions,
+      ...withheldCount(totalCount?.withheld ?? 0),
       parts: totalWork.value === null ? null : rounded(totalParts),
       workMsReason: totalWork.reason,
       workMeasuredThrough:
@@ -1194,10 +1223,12 @@ export function readExperimentList(
       SELECT experiment_id, host, session_id, 0 AS rowless FROM observed
       ${rowless}
     ), members AS (
-      SELECT experiment_id, host, session_id, max(rowless) AS rowless
-      FROM observed_or_rowless GROUP BY experiment_id, host, session_id
+      SELECT o.experiment_id, o.host, o.session_id, max(o.rowless) AS rowless,
+        ${withheldSessionSql(db, "o.host", "o.session_id")} AS withheld
+      FROM observed_or_rowless o GROUP BY o.experiment_id, o.host, o.session_id
     ), counted AS (
       SELECT experiment_id AS id, count(*) FILTER (WHERE rowless = 0) AS sessions,
+        count(*) FILTER (WHERE rowless = 0 AND withheld) AS withheld,
         json_group_array(json_array(host, session_id) ORDER BY host, session_id)
           FILTER (WHERE rowless = 1) AS missing
       FROM members GROUP BY experiment_id
@@ -1214,12 +1245,12 @@ export function readExperimentList(
           .get(window)?.n ?? 0)
       : null;
   const rows = db
-    .query<{ id: string; sessions: number; missing: string }, Bindings>(
-      `${counted} SELECT id, sessions, missing FROM counted ORDER BY sessions DESC, id LIMIT $limit OFFSET $offset`
+    .query<{ id: string; sessions: number; withheld: number; missing: string }, Bindings>(
+      `${counted} SELECT id, sessions, withheld, missing FROM counted ORDER BY sessions DESC, id LIMIT $limit OFFSET $offset`
     )
     .all({ ...window, ...page });
   return {
-    items: rows.map(({ id, sessions, missing }) => {
+    items: rows.map(({ id, sessions, withheld, missing }) => {
       const rowlessByHost = Map.groupBy(
         JSON.parse(missing) as [string, string][],
         ([host]) => host
@@ -1237,6 +1268,7 @@ export function readExperimentList(
         experiment: id,
         sessions: details.length === 0 ? sessions : null,
         sessions_unknown: details.join(" ") || null,
+        ...(withheld > 0 && { sessions_withheld: { count: withheld, reason: withheldReason } }),
       };
     }),
     total,

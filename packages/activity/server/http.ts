@@ -270,13 +270,14 @@ const genericFailures = {
   },
 };
 
-const heldFailure = {
-  403: {
-    description:
-      "Code access_denied: a recorded withdrawal covers a project in the selection, so the route returns no rows",
-    content: errorContent,
-  },
-};
+const heldDescription =
+  "Code access_denied: a recorded withdrawal covers a project in the selection, so the route returns no rows";
+const heldFailure = { 403: { description: heldDescription, content: errorContent } };
+/**
+ * The 403 description, for `failures`, of a route that reads one session's transcript or what is
+ * read from it: it also refuses a withheld session while the rest of the selection is served.
+ */
+export const transcriptWithheldFailure = `${heldDescription}. Code transcript_withheld: the session links to an issue that a recorded withdrawal covers, or to an issue of no known project while a withdrawal is recorded, so its title and transcript are withheld`;
 
 function routeOperation(route: Route): RouteOperation {
   const checksHolds = route.usesSelection !== false && route.projectRows !== false;

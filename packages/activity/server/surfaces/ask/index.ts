@@ -10,7 +10,7 @@ import {
 } from "../../../shared/ask";
 import { type Scope, type Selection, selectionParams } from "../../../shared/contract";
 import { accessDenied, accessUnavailable, grantRevision, transcriptWithheld } from "../../access";
-import { defineRoute, HttpError } from "../../http";
+import { defineRoute, HttpError, transcriptWithheldFailure } from "../../http";
 import { withheldSessions } from "../../model/issue-timeline";
 import { iso, readHostCoverage, staleGeneration, withSelection } from "../../selection";
 import { createSources, TranscriptObservationError } from "../../sources";
@@ -583,7 +583,7 @@ export function routes(deps: SurfaceDependencies) {
       schema: askTranscriptSchema,
       // The handler waits on the transcript store, so the read pool keeps a worker free of it.
       readsStore: true,
-      failures: { 502: "The transcript store read failed" },
+      failures: { 403: transcriptWithheldFailure, 502: "The transcript store read failed" },
       summary:
         "Read the first transcript entries of a session in the selected issues or experiments, on the current snapshot.",
       handle: async ({ selection, signal, url }): Promise<AskTranscript> => {

@@ -1,6 +1,8 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { withheldReason } from "../../../shared/contract";
 import { workTimeClassification } from "../../../shared/timeline";
 import type { Model, SurfacePreparation } from "../../model";
+import { holdIssueTimelineVisibility } from "../../model/issue-timeline";
 import { experimentScopeSql, iso, withSelection, workNotMeasuredSql } from "../../selection";
 import { TimelineRead, workCoverageByHost } from "../timeline/read";
 import { type Experiment, experimentSchema } from "./contract";
@@ -1082,6 +1084,54 @@ describe("the count, the cost and both figures for each proof over a window's wh
       ),
       others: bash(experiment.others?.tools),
     }).toEqual({ classes: 110, listed: 110, others: 110 });
+  });
+
+  // Fails if a session that links to an issue a recorded hold withdraws keeps its title or its
+  // issue, or if a count that includes it (its role, the total, the other sessions on the
+  // experiment's hosts) does not say that it is withheld and why.
+  test("a session linked to a withdrawn issue stays in each count without its title or issue, and each count says it is withheld", () => {
+    using model = edges([
+      costRow(window.from, 10),
+      toolRow("measured", window.from, 1000),
+      toolRow("helper", window.from, 1000),
+    ]);
+    model.db.run(
+      "UPDATE experiment_memberships SET title = 'Measured title' WHERE session_id = 'measured'"
+    );
+    model.db.run("INSERT INTO issues VALUES ('HELD-1', 'HELD', NULL, NULL)");
+    for (const session of ["measured", "helper"])
+      model.db.run(
+        `INSERT INTO memberships VALUES ('HELD-1', 'box-1', ?, NULL, NULL, ?, NULL, '["title"]')`,
+        [session, day.from]
+      );
+    const shown = () => {
+      const experiment = read(model, window);
+      const prover = roleOf(experiment, "prover");
+      const session = sessionOf(experiment, "measured");
+      return {
+        session: [session?.title, session?.issueKey, session?.withheldSessions ?? null],
+        prover: [prover?.sessions, prover?.withheldSessions ?? null],
+        total: [experiment.total.sessions, experiment.total.withheldSessions ?? null],
+        others: [experiment.others?.sessions, experiment.others?.withheldSessions ?? null],
+      };
+    };
+    const before = shown();
+    holdIssueTimelineVisibility(model.db, "g", ["HELD"]);
+    const withheld = { count: 1, reason: withheldReason } as const;
+    expect({ before, after: shown() }).toEqual({
+      before: {
+        session: ["Measured title", "HELD-1", null],
+        prover: [3, null],
+        total: [4, null],
+        others: [1, null],
+      },
+      after: {
+        session: [null, null, withheld],
+        prover: [3, withheld],
+        total: [4, withheld],
+        others: [1, withheld],
+      },
+    });
   });
 
   test("a session whose model call falls in the hour before the window, beside its tool calls in the window, is not a session with no model call", () => {

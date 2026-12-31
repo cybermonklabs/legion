@@ -37,7 +37,7 @@ import {
   transcriptWithheld,
 } from "../../access";
 import type { Parameter, Route, RouteContext } from "../../http";
-import { defineRoute, HttpError } from "../../http";
+import { defineRoute, HttpError, transcriptWithheldFailure } from "../../http";
 import { readSessionCutCoverage } from "../../model";
 import {
   issueTimelineRequestVisibility,
@@ -195,6 +195,7 @@ function skillsRoute(
       ? "List the selected session's subagents."
       : "Read skill evidence for one session.",
     failures: {
+      403: transcriptWithheldFailure,
       409: subagents
         ? `The generation changed or the child list is incomplete: skill_transcript_absent, skill_transcript_loading, skill_transcript_changed, ${skillSubagentsLoadingCode}, or ${skillSubagentsReplacedCode}.`
         : `The generation changed or the requested child cannot be verified: ${skillSubagentsLoadingCode} or ${skillSubagentsReplacedCode}.`,
@@ -980,6 +981,7 @@ export function routes({
       readsStore: true,
       schema: transcriptSchema,
       summary: "Read recorded entries for a scoped session.",
+      failures: { 403: transcriptWithheldFailure },
       parameters: transcriptParameters,
       handle: withReplicaScope(async (context: RouteContext) => {
         const {

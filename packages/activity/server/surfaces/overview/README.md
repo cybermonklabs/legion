@@ -37,6 +37,7 @@ The Overview adds the open prerequisite only when the pull request has no record
 A merge shows the issues it was credited to when it merged if Dispatch later moved the credit.
 It does not name an issue of a project that a recorded withdrawal covers, also in the Overview of another project.
 While any withdrawal is recorded, it also does not name an issue that has no snapshot, because the project of that issue is not known.
+The same rule covers open prerequisites: a Work row counts the prerequisites it does not name in `withheldPrerequisites`, its prerequisite chain stops before the first one (`prerequisiteChainWithheld`), and Check-in says that a pull request waits on a prerequisite withheld because access to a project was withdrawn.
 When a deployment read finds a build that contains a merge, the row names when the builds were read and how many of the affected programs they cover in that read.
 
 **Done** also lists each host whose agent records are not complete through the cutoff, with the time they were read through and the receipt's detail.

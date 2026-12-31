@@ -62,6 +62,8 @@ That rule holds for the core's own reads.
 When a source withdraws visibility proof, the writer records a withdrawal for each affected project separately from the publication.
 Every route that serves rows of a selection returns 403 `access_denied` while a recorded withdrawal covers a project in the selection: the main process reads the holds for the selection's scope before a worker reads and again before it returns the rows, and returns 503 `access_unverified` when it cannot read them.
 Routes that serve no project rows, such as the preview, the experiment list and the change-effect reads, do not check.
+In a selection that no withdrawal covers, a session that links to an issue of a covered project, or to an issue of no known project while any withdrawal is recorded, keeps its place in every count without its title, its issue or its transcript (`withheldSessionSql` in `server/model/issue-timeline.ts`); each count that includes it says how many of its sessions are withheld, and its transcript, Skills and subagents routes return 403 `transcript_withheld` before they read the store, the transcript routes again after.
+An open prerequisite from a covered project, or one with no snapshot while a withdrawal is recorded, is counted as withheld instead of named (`withdrawnIssues`).
 Timeline marker requests also return 403 `access_denied` while the requested issue has a recorded withdrawal, including when the request continues a saved page.
 For an issue that moved projects, the reader checks both its saved project and the project that supplied each certified mark.
 Marker continuations bind the caller and the issue's withdrawal revision, so a continuation from before a withdrawal returns 409 `stale_generation` after access is restored.

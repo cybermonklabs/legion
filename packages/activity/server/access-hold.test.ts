@@ -590,15 +590,12 @@ for (const [name, query] of [
     holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
     try {
       const after = await read();
-      // A count that includes the shared session says that one session is withheld. In this
-      // model the issue rows of OTHER, read from the prepared ties, include none of OTHER-1's
-      // sessions, and so does the total of the scope project OTHER; the total of the scope
-      // root OTHER-1 includes all three, the shared one among them.
-      const includes = (sessions: unknown) =>
-        typeof sessions === "number" && sessions > 0 ? withheld : null;
+      // Each count includes the shared session, and says that one session is withheld: the
+      // prepared issue row of OTHER-1 and the total of each scope include all three of OTHER-1's
+      // sessions.
       expect(before).toEqual({
         status: [200, 200, 200, 200],
-        sessions: before.sessions,
+        sessions: { issue: 3, total: 3 },
         counts: { issue: null, role: null, total: null },
         session: { title: sharedTitle, withheld: null },
         transcripts: [
@@ -609,12 +606,8 @@ for (const [name, query] of [
       });
       expect(after).toEqual({
         status: [200, 200, 200, 200],
-        sessions: before.sessions,
-        counts: {
-          issue: includes(before.sessions.issue),
-          role: withheld,
-          total: includes(before.sessions.total),
-        },
+        sessions: { issue: 3, total: 3 },
+        counts: { issue: withheld, role: withheld, total: withheld },
         session: { title: null, withheld },
         transcripts: [
           { status: 403, code: "transcript_withheld" },
@@ -627,11 +620,112 @@ for (const [name, query] of [
     }
   });
 
-// Fails if the OpenAPI document leaves out the 403 of a route that a hold refuses, or lists it for
-// a route that serves no project rows.
+// Fails if a route reads the store for the transcript, the Skills or the subagents of a session
+// whose transcript a hold withholds: each route refuses before its read, not only after it.
+test("no route reads the store for a session whose transcript a hold withholds", async () => {
+  const scope = { ...window, project: "OTHER" };
+  const shared = { issue: "OTHER-1", host: "gamma", session: "shared-run" };
+  const read = async () => {
+    const generation = service.generation();
+    const answers: Record<string, { code: string | null; reads: number }> = {};
+    for (const [path, query] of [
+      ["/api/timeline/transcript", { ...shared, generation }],
+      ["/api/timeline/skills", { ...shared, generation }],
+      ["/api/timeline/skill-subagents", { ...shared, generation }],
+      ["/api/ask/transcript", { host: shared.host, session: shared.session }],
+    ] as const) {
+      const reads = service.storeReads.length;
+      const answer = await call(path, { ...scope, ...query });
+      answers[path] = {
+        code: answer.status === 403 ? body(answer).error.code : null,
+        reads: service.storeReads.length - reads,
+      };
+    }
+    return answers;
+  };
+  const before = await read();
+  holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
+  try {
+    const after = await read();
+    // Without the hold, each route reads the store for this session. The store answers no rows,
+    // so the Skills routes fail after their first read; the read is what this test counts.
+    expect(
+      Object.entries(before).map(([path, { code, reads }]) => [path, code, reads > 0])
+    ).toEqual(Object.keys(before).map((path) => [path, null, true]));
+    expect(after).toEqual(
+      Object.fromEntries(
+        Object.keys(before).map((path) => [path, { code: "transcript_withheld", reads: 0 }])
+      )
+    );
+  } finally {
+    restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+  }
+});
+
+// Fails if the Experiment list, or the page of an experiment that a hold does not refuse, counts a
+// withheld session without saying so. The session of exp-held links to DEMO-2; while a hold is
+// recorded, the session of exp-free also links to an issue of no known project.
+test("the Experiment list and page say how many of the sessions they count are withheld", async () => {
+  const ghost = "issue_key = 'GHOST-9' AND session_id = 'free-run'";
+  const read = async () => {
+    const [list, page, heldPage] = await Promise.all([
+      call("/api/experiment/list", window),
+      call("/api/experiment", { ...window, experiment: "exp-free" }),
+      call("/api/experiment", { ...window, experiment: "exp-held" }),
+    ]);
+    const role = byKey(body(page).roles, "role", "worker");
+    return {
+      list: Object.fromEntries(
+        body(list).items.map(
+          (item: { experiment: string; sessions: number; sessions_withheld?: unknown }) => [
+            item.experiment,
+            [item.sessions, item.sessions_withheld ?? null],
+          ]
+        )
+      ),
+      status: [page.status, heldPage.status],
+      role: [role?.sessions, role?.withheldSessions ?? null],
+      total: [body(page).total.sessions, body(page).total.withheldSessions ?? null],
+    };
+  };
+  const before = await read();
+  service.db.run(
+    `INSERT INTO memberships (issue_key, host, session_id, title, role, started_at, ended_at, evidence)
+     SELECT 'GHOST-9', host, session_id, title, role, started_at, ended_at, evidence
+     FROM memberships WHERE session_id = 'free-run'`
+  );
+  holdIssueTimelineVisibility(service.db, service.generation(), ["DEMO"]);
+  try {
+    const after = await read();
+    expect({ before, after }).toEqual({
+      before: {
+        list: { "exp-free": [1, null], "exp-held": [1, null] },
+        status: [200, 200],
+        role: [1, null],
+        total: [1, null],
+      },
+      after: {
+        list: { "exp-free": [1, withheld], "exp-held": [1, withheld] },
+        status: [200, 403],
+        role: [1, withheld],
+        total: [1, withheld],
+      },
+    });
+  } finally {
+    restoreIssueTimelineVisibility(service.db, ["DEMO"]);
+    service.db.run(`DELETE FROM memberships WHERE ${ghost}`);
+  }
+});
+
+// Fails if the OpenAPI document leaves out the 403 of a route that a hold refuses, lists it for a
+// route that serves no project rows, or leaves out `transcript_withheld` on a route that refuses a
+// withheld session's transcript (or names it on any other route).
 test("the OpenAPI document lists a 403 for each route that a hold refuses, and for no route without project rows", async () => {
   const { paths } = JSON.parse((await call("/api/openapi.json", {})).text) as {
-    paths: Record<string, Record<string, { responses: Record<string, unknown> }>>;
+    paths: Record<
+      string,
+      Record<string, { responses: Record<string, { description: string } | undefined> }>
+    >;
   };
   const lists403 = (path: string, method = "get") =>
     paths[path]?.[method]?.responses[403] !== undefined;
@@ -642,6 +736,23 @@ test("the OpenAPI document lists a 403 for each route that a hold refuses, and f
   const withoutRows = ["/api/preview", "/api/experiment/list", "/api/change-effect/cases"];
   expect(withoutRows.filter((path) => !paths[path]?.get)).toEqual([]);
   expect(withoutRows.filter((path) => lists403(path))).toEqual([]);
+  const namesWithheld = Object.entries(paths)
+    .filter(([, methods]) =>
+      Object.values(methods).some(({ responses }) =>
+        responses[403]?.description.includes("transcript_withheld")
+      )
+    )
+    .map(([path]) => path)
+    .sort();
+  expect(namesWithheld).toEqual([
+    "/api/ask/transcript",
+    "/api/timeline/skill-subagents",
+    "/api/timeline/skills",
+    "/api/timeline/transcript",
+  ]);
+  expect(paths["/api/timeline/transcript"]?.get?.responses[403]?.description).toContain(
+    "access_denied"
+  );
 });
 
 test("a fresh Ask in a scope that includes a held project is refused before any job starts", async () => {

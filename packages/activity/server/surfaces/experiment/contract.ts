@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { receiptSchema, timestampSchema } from "../../../shared/contract";
+import { receiptSchema, timestampSchema, withheldSchema } from "../../../shared/contract";
 import { experimentWindowSchema } from "../../../shared/experiment-window";
 import { timePartsSchema } from "../../../shared/timeline";
 
@@ -110,8 +110,15 @@ const sessionSchema = z.strictObject({
   host: z.string().min(1),
   sessionId: z.string().min(1),
   role: z.string().min(1),
+  /** Null when the session links to no issue, or while it is withheld (see `withheldSessions`). */
   issueKey: z.string().min(1).nullable(),
+  /** Null while the session is withheld (see `withheldSessions`). */
   title: z.string().nullable(),
+  /**
+   * Present, with a count of 1, when the session links to an issue that a recorded hold
+   * withdraws: its title, its issue and its transcript are withheld.
+   */
+  withheldSessions: withheldSchema.optional(),
   /**
    * The session's agent work in the window. Null, with `workMsReason`, if a recovery read failed,
    * its host has no confirmed transcript cutoff, or certification misses part of its possible
@@ -334,6 +341,8 @@ export const experimentSchema = z.strictObject({
     z.strictObject({
       role: z.string().min(1),
       sessions: count,
+      /** Of `sessions`, those whose title and transcript are withheld. Absent when none. */
+      withheldSessions: withheldSchema.optional(),
       /** Null, with `workMsReason`, as `total.parts` is, for the role's sessions alone. */
       parts: timePartsSchema.nullable(),
       workMsReason: reasonSchema,
@@ -356,6 +365,8 @@ export const experimentSchema = z.strictObject({
   ),
   total: z.strictObject({
     sessions: count,
+    /** Of `sessions`, those whose title and transcript are withheld. Absent when none. */
+    withheldSessions: withheldSchema.optional(),
     /**
      * Null, with `workMsReason`, if no work is recorded or a session has incomplete work under
      * the session rule. The intervals receipt names incomplete coverage for the affected host.
@@ -447,6 +458,8 @@ export const experimentSchema = z.strictObject({
     .strictObject({
       hosts: z.array(z.string().min(1)),
       sessions: count,
+      /** Of `sessions`, those whose title and transcript are withheld. Absent when none. */
+      withheldSessions: withheldSchema.optional(),
       usd: dollars.nullable(),
       usdReason: reasonSchema,
       tools: z.array(classTime),
@@ -492,6 +505,8 @@ export const experimentListSchema = z.strictObject({
       experiment: z.string().min(1),
       sessions: z.int().positive().nullable(),
       sessions_unknown: z.string().min(1).nullable(),
+      /** Of `sessions`, those whose title and transcript are withheld. Absent when none. */
+      sessions_withheld: withheldSchema.optional(),
     })
   ),
   total: count.nullable(),

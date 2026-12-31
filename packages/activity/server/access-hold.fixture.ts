@@ -152,23 +152,50 @@ function plantCheckinPages(db: Database) {
       );
 }
 
+/**
+ * The Timeline's prepared ties of OTHER-1 and of the project OTHER: its three sessions, the one
+ * also linked to DEMO-2 among them, so the issue row and the project total of OTHER count them.
+ */
+function plantOtherTies(db: Database) {
+  const insert = db.query(
+    `INSERT INTO timeline_ties (kind, target, host, session_id, from_at, to_at)
+      VALUES (?, ?, ?, ?, ?, ?)`
+  );
+  for (const [kind, target] of [
+    ["issue", "OTHER-1"],
+    ["project", "OTHER"],
+  ] as const)
+    for (const [host, session] of [
+      ["gamma", "session-three"],
+      ["gamma", "shared-run"],
+      ["trial", "free-run"],
+    ] as const)
+      insert.run(kind, target, host, session, to - 10 * 3_600_000, to);
+}
+
 export type HoldService = {
   db: Database;
   generation: () => string;
   handle: (request: Request) => Promise<Response>;
   spawned: string[];
+  /** The SQL of each store read, in order. The store answers no rows. */
+  storeReads: string[];
   close: () => void;
 };
 
 /**
  * Every surface served from one Overview fixture model at `dbPath`, as the production entry serves
- * them: no current grant, so recorded holds alone refuse. The model also holds the project OTHER,
- * an experiment whose session links to DEMO-2 and one whose session links to OTHER-1, and
- * Check-in rows past one page on each project.
+ * them: no current grant, so recorded holds alone refuse. The model also holds the project OTHER
+ * with prepared Timeline ties, an experiment whose session links to DEMO-2 and one whose session
+ * links to OTHER-1, a session linked to both projects, and Check-in rows past one page on each
+ * project. The store answers no rows and records each read.
  */
 export async function holdService(dbPath: string): Promise<HoldService> {
   const surfaces = await loadSurfaceModules();
-  const store: StoreReader = async function* () {};
+  const storeReads: string[] = [];
+  const store: StoreReader = async function* (sql: string) {
+    storeReads.push(sql);
+  };
   const registry = registerSurfaces(surfaces, store);
   const fixture = await overviewFixture(dbPath, {
     migrations: surfaces.flatMap((surface) => surface.migrations ?? []),
@@ -176,6 +203,7 @@ export async function holdService(dbPath: string): Promise<HoldService> {
     snapshots: otherWork,
   });
   plantCheckinPages(fixture.db);
+  plantOtherTies(fixture.db);
   // The routes run as in a read worker, over their own read model of the file.
   const model = openReadModel(dbPath);
   const spawned: string[] = [];
@@ -208,6 +236,7 @@ export async function holdService(dbPath: string): Promise<HoldService> {
     generation: fixture.generation,
     handle: createHandler([main, pool], access),
     spawned,
+    storeReads,
     close() {
       model.close();
       fixture.close();
