@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/copyform"
+	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
@@ -46,7 +47,11 @@ func isLowerHex64(id string) bool {
 
 func idOf(t *testing.T, m Message) string {
 	t.Helper()
-	form, err := copyform.Read(copyform.Message{LogID: m.LogID, Seq: m.Seq, StoredAt: m.StoredAt, Subject: m.Subject, Header: m.Header, Data: m.Data}, m.First)
+	frame, refusal := copyrules.ReadStoredFrame(m.Subject, m.Data)
+	if refusal != "" {
+		t.Fatalf("the message on %s at %d is refused: %s", m.Subject, m.Seq, refusal)
+	}
+	form, err := copyform.Read(copyform.Message{LogID: m.LogID, Seq: m.Seq, StoredAt: m.StoredAt, Header: m.Header, Frame: frame}, m.First)
 	if err != nil {
 		t.Fatalf("copyform.Read(%s at %d): %v", m.Subject, m.Seq, err)
 	}

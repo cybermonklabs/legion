@@ -64,6 +64,8 @@ const (
 	dispatchItself = `{"kind":"system","id":"dispatch"}`
 )
 
+var longestFirstName = contracts.AgentTopicPrefix + strings.Repeat("s", native.SubjectMaxBytes-len(contracts.AgentTopicPrefix))
+
 var twoProjects = `{"project":"ACME",` + strings.TrimPrefix(event("PRIV", "issue.updated", `{}`), "{")
 
 type oldMail struct {
@@ -94,6 +96,7 @@ func TestMailUnderANameOfTheOldDelivery(t *testing.T) {
 		{name: "handed over without a project", subject: agentC, first: agentA, data: envelope(agentC), all: true, few: true, header: agentA, counts: onName},
 		{name: "handed over with a private first name", subject: agentC, first: issueOfPRIV, data: envelope(agentC), all: true, header: issueOfPRIV, counts: onName},
 		{name: "handed over with a public first name", subject: agentC, first: issueOfACME, data: envelope(agentC), all: true, few: true, header: issueOfACME, counts: onName},
+		{name: "handed over with the longest first name", subject: agentC, first: longestFirstName, data: envelope(agentC), all: true, few: true, header: longestFirstName, counts: onName},
 		{name: "handed over without a first name", subject: agentC, data: envelope(agentC), all: true, header: "unknown", counts: untold},
 		{name: "handed over twice without a project", subject: agentC, first: agentB, data: envelope(agentC), all: true, few: true, header: agentB, counts: onName},
 		{name: "handed over twice with a private event", subject: agentC, first: agentB, data: dispatchText(agentC, event("PRIV", "issue.updated", `{}`)), all: true, header: agentB, counts: onName},

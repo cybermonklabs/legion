@@ -73,13 +73,13 @@ type Copy struct {
 // The kinds of a copy route makes.
 const (
 	// KindMessage is the message's stored text, after the cut of what the session may not see, and
-	// without github_body and what a Dispatch event holds for the servers alone. Where the message's
-	// mention keys pass their bound, the copy goes without them, and a mention may then show twice.
+	// without github_body and what a Dispatch event holds for the servers alone. Its mention keys are those
+	// whose name is a session id. Where these pass their bound, the copy goes without them, and a mention
+	// may then show twice.
 	KindMessage = native.SessionMailCopyKindMessage
-	// KindTooLarge is Envoy's word in place of a text whose finished body passes copyrules' bound. Its
-	// size, its summary and its other fields are those of the text that the session may see, never of
-	// what is cut out of it. Where the word does not fit with the mention keys they go, and then all of
-	// the word but its topic.
+	// KindTooLarge is Envoy's word in place of a text that is over copyrules.MaxFinishedBody as the copy
+	// would hold it. Its size, its repository and its other fields are those of the text that the session
+	// may see, never of what is cut out of it. It has the mention keys that a message would have.
 	KindTooLarge = native.SessionMailCopyKindTooLarge
 	// KindGap is fan-out's entry that mail may be missing.
 	KindGap = native.SessionLiveGap
@@ -125,7 +125,8 @@ const (
 	DropBeforeBorder = "before_border"
 	// DropNoBorder is a daemon instruction while no border of instructions is set.
 	DropNoBorder = "no_border"
-	// DropUnreadable is a message whose envelope no copy can be built from.
+	// DropUnreadable is a message of which no copy can be made, for this session or any other, however
+	// often it is tried: a copy cannot hold its text, its name or its first name.
 	DropUnreadable = "unreadable"
 )
 

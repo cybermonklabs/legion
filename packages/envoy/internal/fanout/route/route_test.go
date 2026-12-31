@@ -1,9 +1,11 @@
 package route
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -633,6 +635,7 @@ func TestForgedMessagesGetNoCopy(t *testing.T) {
 	}{
 		{"a notice with no header block", nil, noticeA, nil, envelope(noticeA), "lane_message_id"},
 		{"a notice in a direct get's answer", nil, noticeA, []byte("NATS/1.0\r\nNats-Msg-Id: notice.kept." + nonce + "\r\nNats-Stream: KV_x\r\n\r\n"), envelope(noticeA), "lane_direct_get"},
+		{"a team's message that is no JSON", nil, "notifications.team.alpha", nil, []byte("hello"), copyrules.ForgedTopic},
 		{"a wake in no writer's form", nil, wakeA, laneBlock("brokerwake.short"), envelope(wakeA), "lane_message_id"},
 		{"Dispatch stated off its lane, sources checked", []Option{CheckSources()}, "notifications.team.alpha", nil, envelope("notifications.team.alpha", "source", "dispatch"), native.ForgedSourceReason},
 		{"Dispatch stated off its lane, sources not checked", nil, "notifications.team.alpha", nil, envelope("notifications.team.alpha", "source", "dispatch"), ""},
@@ -650,8 +653,8 @@ func TestForgedMessagesGetNoCopy(t *testing.T) {
 			if v.Forged != row.forged {
 				t.Fatalf("Forged = %q, want %q", v.Forged, row.forged)
 			}
-			if forged := row.forged != ""; forged == (len(v.Copies) != 0) {
-				t.Errorf("copies %+v for a message forged %t", v.Copies, forged)
+			if forged := row.forged != ""; forged == (len(v.Copies) != 0) || len(v.Dropped) != 0 {
+				t.Errorf("copies %+v and drops %+v for a message forged %t", v.Copies, v.Dropped, forged)
 			}
 		})
 	}
@@ -699,24 +702,39 @@ func TestAnyEventIDGivesAMessageWithTheMessagesID(t *testing.T) {
 	}
 }
 
-func TestAMessageWhoseEnvelopeDoesNotReadIsDropped(t *testing.T) {
+func notUTF8(topic string) []byte {
+	return bytes.Replace(envelope(topic), []byte("hello"), []byte("hell\xff"), 1)
+}
+
+func TestAMessageOfWhichNoCopyCanBeMadeIsDropped(t *testing.T) {
 	t.Parallel()
-	const subject = "notifications.github.acme.widgets.push"
+	const push, updated, team = "notifications.github.acme.widgets.push", "notifications.dispatch.project.ACME.updated", "notifications.team.alpha"
 	for _, row := range []struct {
-		name string
-		data []byte
+		name, subject, first string
+		data                 []byte
+		says                 string
 	}{
-		{"an event id alone", []byte(`{"event_id":"evt-1"}`)},
-		{"no event id", envelope(subject, "event_id", nil)},
-		{"an empty event id", envelope(subject, "event_id", "")},
+		{"an event id alone", push, push, []byte(`{"event_id":"evt-1"}`), "malformed envelope"},
+		{"no event id", push, push, envelope(push, "event_id", nil), "event_id"},
+		{"an empty event id", push, push, envelope(push, "event_id", ""), "event_id"},
+		{"a text that is no JSON", updated, updated, []byte("hello"), "not JSON"},
+		{"a text that is not UTF-8", updated, updated, notUTF8(updated), "not UTF-8"},
+		{"a team's message that is not UTF-8", team, team, notUTF8(team), "not UTF-8"},
+		{"a first name longer than a subject can be", agentA, longestFirstName + "s", envelope(agentA), "first_subject"},
+		{"a first name with a control character", agentA, agentB + "\x01", envelope(agentA), "first_subject"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			w := newWorld(t)
-			w.list("ses_a", subject)
-			v := w.apply(w.message(subject, row.data))
-			if len(v.Copies) != 0 || len(v.Dropped) != 1 || v.Dropped[0].Session != "ses_a" || v.Dropped[0].Reason != DropUnreadable || v.Dropped[0].Err == nil {
-				t.Errorf("verdict %+v, want ses_a dropped as unreadable, with the error", v)
+			w.list("ses_a", row.subject)
+			m := w.message(row.subject, row.data)
+			m.First = row.first
+			v := w.apply(m)
+			if len(v.Copies) != 0 || v.Forged != "" || len(v.Dropped) != 1 || v.Dropped[0].Session != "ses_a" || v.Dropped[0].Reason != DropUnreadable {
+				t.Fatalf("%s: copies for %v, %d dropped and forged %q, want ses_a dropped as unreadable", row.name, copied(v), len(v.Dropped), v.Forged)
+			}
+			if err := v.Dropped[0].Err; err == nil || !strings.Contains(err.Error(), row.says) {
+				t.Errorf("%s: the drop's error is %v, want one that names %q", row.name, err, row.says)
 			}
 		})
 	}
@@ -880,7 +898,7 @@ func TestAnEntryThatDropsAProjectGivesAProjectRemovedWord(t *testing.T) {
 func TestTheCopyBodyHoldsTheMessagesFields(t *testing.T) {
 	t.Parallel()
 	subject := "notifications.dispatch.project.ACME.updated"
-	data := envelope(subject, "mention_dedupe_keys", map[string]string{"ses_b": "mention-b"}, "sender", map[string]string{"session_id": "ses_sender"})
+	data := envelope(subject, "mention_dedupe_keys", map[string]string{"ses_b": "mention-b", "no session": "mention-c"}, "sender", map[string]string{"session_id": "ses_sender"})
 	w := newWorld(t)
 	w.list("ses_a", subject)
 	m := w.message(subject, data)
@@ -928,25 +946,19 @@ func kinds(v Verdict) []string {
 	return kinds
 }
 
-func paddedTo(t *testing.T, subject string, size int64, set ...any) []byte {
+func paddedBy(t *testing.T, size int64, text func(pad string) []byte) []byte {
 	t.Helper()
-	measured := func(data []byte) int64 {
-		item, err := listenerwire.DecodeEnvelope(data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		n, _, err := copyrules.FinishedBody(item)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return n
-	}
-	base := measured(envelope(subject, append(set, "payload", "x")...))
-	data := envelope(subject, append(set, "payload", strings.Repeat("x", int(size-base+1)))...)
-	if got := measured(data); got != size {
-		t.Fatalf("padded envelope measures %d, want %d", got, size)
+	bare, _ := copyrules.FinishedText(text(""))
+	data := text(strings.Repeat("x", int(size-bare)))
+	if got, _ := copyrules.FinishedText(data); got != size {
+		t.Fatalf("the padded text measures %d, want %d", got, size)
 	}
 	return data
+}
+
+func paddedTo(t *testing.T, subject string, size int64, set ...any) []byte {
+	t.Helper()
+	return paddedBy(t, size, func(pad string) []byte { return envelope(subject, append(slices.Clone(set), "payload", pad)...) })
 }
 
 func TestTheSizeBoundMakesAWordInPlaceOfTheText(t *testing.T) {
@@ -980,15 +992,52 @@ func TestTheSizeBoundMakesAWordInPlaceOfTheText(t *testing.T) {
 			t.Errorf("word envelope %+v, want envoy's word on the message's topic", word)
 		}
 		payload := wordPayload(t, word)
-		for name, want := range map[string]any{"reason": "too_large", "event_id": "evt-1", "original_topic": subject, "stream_seq": float64(m.Seq), "size": float64(len(data)), "max_payload": float64(maxFinishedBody), "payload_summary": "a summary"} {
+		for name, want := range map[string]any{"reason": "too_large", "event_id": "evt-1", "original_topic": subject, "stream_seq": float64(m.Seq), "size": float64(len(data)), "frame_size": float64(maxFinishedBody + 1), "max_payload": float64(maxFinishedBody), "payload_summary": "a summary"} {
 			if got := payload[name]; got != want {
 				t.Errorf("word payload %s = %v, want %v", name, got, want)
 			}
 		}
-		if frame, _ := payload["frame_size"].(float64); frame <= maxFinishedBody {
-			t.Errorf("word payload frame_size = %v, want the size past the bound", payload["frame_size"])
-		}
 	})
+}
+
+func TestTheWordTellsOfTheTextThatGoesOutAlone(t *testing.T) {
+	t.Parallel()
+	const subject = "notifications.github.acme.my_lib.push.branch.main"
+	text := func(repo, pad string) []byte {
+		return envelope(subject, "payload", `{"repo":"`+repo+`","text":"`+pad+`"}`, "mention_dedupe_keys", map[string]string{"ses_b": "mention-b", "no session": "mention-c"})
+	}
+	shown := paddedBy(t, maxFinishedBody+1, func(pad string) []byte { return text("acme/my.lib", pad) })
+	pad := strings.Repeat("x", 2*maxFinishedBody)
+	for _, row := range []struct {
+		name   string
+		answer Answer
+		stored []byte
+	}{
+		{"the whole text", Whole, shown},
+		{"a text without the body that GitHub sent", Whole, bytes.Replace(shown, []byte(`"issued_at"`), []byte(`"github_body":"`+pad+`","issued_at"`), 1)},
+		{"the part that the session may see", Cut, text("acme/hidden", pad)},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			w := newWorld(t)
+			w.list("ses_a", subject)
+			w.vis.answers["ses_a"], w.vis.cut["ses_a"] = row.answer, shown
+			v := w.apply(w.message(subject, row.stored))
+			if len(v.Copies) != 1 || v.Copies[0].Kind != KindTooLarge {
+				t.Fatalf("%s: copies of the kinds %v, want one word", row.name, kinds(v))
+			}
+			body := bodyOf(t, v.Copies[0])
+			payload := wordPayload(t, readWord(t, body.Body))
+			for name, want := range map[string]any{"size": float64(len(shown)), "frame_size": float64(maxFinishedBody + 1), "repo": "acme/my.lib"} {
+				if got := payload[name]; got != want {
+					t.Errorf("%s: the word's %s = %v, want %v", row.name, name, got, want)
+				}
+			}
+			if !maps.Equal(body.MentionDedupeKeys, map[string]string{"ses_b": "mention-b"}) {
+				t.Errorf("%s: the word's mention keys = %v, want the one of a session", row.name, body.MentionDedupeKeys)
+			}
+		})
+	}
 }
 
 func readWord(t *testing.T, text string) contracts.Envelope {
