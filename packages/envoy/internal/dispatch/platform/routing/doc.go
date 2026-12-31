@@ -3,4 +3,10 @@
 // Server admission and permission checks consume these values without becoming routing dependencies.
 // The interfaces of a decoded body and of a response writer let modules supply their checks and
 // answers without importing the server.
+//
+// It declares the HTTP operations of Dispatch's modules in Huma's form too. A module states each
+// route once, as an Operation with its input and output types and its policy, and binds it to a
+// handler (Bind, BindHandler). The server's layers, the published document and the module's Go client
+// all read that one declaration. The package links neither the server nor a store, so a program that
+// writes the document, or calls an operation, links neither.
 package routing

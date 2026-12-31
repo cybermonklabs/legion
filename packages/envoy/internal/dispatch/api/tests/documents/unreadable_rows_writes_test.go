@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -32,7 +33,7 @@ type unreadableRowCallers struct {
 
 func newUnreadableRowSeeds(t *testing.T, issuer *apitest.ServiceTokenIssuer) (*testserver.PrivateProjectRig, *testserver.UnreadableRowSeeds) {
 	t.Helper()
-	rig := &testserver.PrivateProjectRig{BrokerTokenRig: testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: apitest.LiveSessionListener(t).URL, Oidc: issuer.Verifier(t)}, apitest.ServeDelegationForTest),
+	rig := &testserver.PrivateProjectRig{BrokerTokenRig: testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: apitest.LiveSessionListener(t).URL, Oidc: issuer.Verifier(t), Register: apptest.RegisterModules}, apitest.ServeDelegationForTest),
 		Caller: testserver.NewBrokerCaller(t)}
 	for _, project := range []string{apitest.BrokerTestProject, apitest.PrivateTestProject, unreadableRowRestrictedProject} {
 		apitest.RequireTaken(t, "create project "+project, rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": project, "name": project}), http.StatusCreated)
