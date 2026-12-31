@@ -1,0 +1,14 @@
+# nats-visible-limited-member-gets-topics-of-no-project: every message of no project counts as one that is addressed to the session.
+# package: ./internal/visible/
+# must fail: TestJudge/limited-other-topic-of-no-project
+--- a/packages/envoy/internal/visible/visible.go
++++ b/packages/envoy/internal/visible/visible.go
+@@ -421,7 +421,7 @@
+ 	if owner, ofSubagent := contracts.TaskSubagentTopicOwner(subject); ofSubagent {
+ 		session = owner
+ 	}
+-	return r.is(session) || strings.HasPrefix(subject, contracts.RoleTopicPrefix)
++	return r.is(session) || strings.HasPrefix(subject, "")
+ }
+ 
+ func (r Reader) is(session string) bool {
