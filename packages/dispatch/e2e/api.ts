@@ -952,10 +952,10 @@ export function listMyDefinitions(
 
 export function getReaderWords(
   login: string,
-  query: Omit<Query<"/api/v1/words", "get">, "reader"> = {},
+  query: Omit<Query<"/api/v2/words", "get">, "reader"> = {},
   options: ApiOptions = {}
 ) {
-  return get("/api/v1/words", { query: { ...query, reader: login } }, { login, ...options });
+  return get("/api/v2/words", { query: { ...query, reader: login } }, { login, ...options });
 }
 
 export function getEventLog(
