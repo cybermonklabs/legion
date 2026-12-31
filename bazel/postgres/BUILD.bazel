@@ -236,7 +236,7 @@ sh_test(
     size = "small",
     srcs = ["dispatch_snapshot_bytes.test.sh"],
     args = ["$(rootpath %s)" % file for file in [":dispatch_cold_start_snapshot"] + _COLD_START_SNAPSHOT_INPUTS],
-    data = _COLD_START_SNAPSHOT_INPUTS + [
+    data = depset(_COLD_START_SNAPSHOT_INPUTS).to_list() + [
         "bin/locale",
         ":dispatch_cold_start_snapshot",
         ":locale",
