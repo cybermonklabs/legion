@@ -27,10 +27,11 @@ After a restart and another copy of the Retry, that is still the only one.
 
 `piRetryKilledAtTheRow` is `handled/retry-killed-at-the-row`, on Oh My Pi.
 A message in `aside` and its Retry in `steer` wait for the end of the turn, and both attempts are in the journal.
-[`host-records-row-freeze.ts`](host-records-row-freeze.md) stops the program as soon as the person's line is there, and the program is killed and started again.
-A record can be faster, so the schedule goes on with further messages until one kill came before the record, and fails when none of 12 did.
+With files, [`host-records-row-freeze.ts`](host-records-row-freeze.md) stops the program at the person's saved line; a record can win that race, so the schedule tries further messages.
+With PostgreSQL, the row watcher holds the record behind the committed line, stops the process and removes its trigger before restart.
 
-It does so twice: once with the first attempt given to the session before the Retry is sent, and once with the Retry sent at once, which Dispatch then gives the session in place of the first.
+It does so twice: once with the first attempt given to the session before the Retry is sent, and once with the Retry sent before the first attempt can be accepted.
+On PostgreSQL, the latter holds the first acceptance-attempt save until Dispatch has created the Retry, then lets the save continue.
 
 After the restart both attempts must end with `done`, the person's own words must stand once, and the other attempt is one card or nothing.
 A copy of each must then change nothing.
