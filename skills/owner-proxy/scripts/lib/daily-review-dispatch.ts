@@ -367,7 +367,6 @@ export function dailyReviewDispatch(config: ProxyConfig, session: string) {
       return withDailyPublicationDelivery(
         JSON.stringify([isolatedReportOrigin(), requestKey(0)]),
         async (journal) => {
-          const expired = requestExpired(journal);
           const unconfirmed = async () => {
             if (!journal.committed) await journal.recordUnknown();
             throw new DispatchPublicationUnconfirmed(
@@ -380,14 +379,15 @@ export function dailyReviewDispatch(config: ProxyConfig, session: string) {
             try {
               return await readDailyReport(key, undefined, journal.senders);
             } catch (error) {
-              if (journal.committed || journal.unknown || expired) return unconfirmed();
+              if (journal.committed || journal.unknown || requestExpired(journal))
+                return unconfirmed();
               throw error;
             }
           };
-          const readback = await readCurrent();
+          let readback = await readCurrent();
           if (readback) return readback;
           if (journal.committed || journal.unknown) return unconfirmed();
-          if (expired) await journal.renewAfterAbsence();
+          if (requestExpired(journal)) await journal.renewAfterAbsence();
           const receipt = await create(
             path,
             requestKey(journal.generation),
@@ -400,9 +400,9 @@ export function dailyReviewDispatch(config: ProxyConfig, session: string) {
           );
           const id = field(receipt, "id");
           if (typeof id === "string") return { link: `${base}/comment/${id}` };
-          if (journal.committed) {
-            return (await readCurrent()) ?? unconfirmed();
-          }
+          readback = await readCurrent();
+          if (readback) return readback;
+          if (journal.committed) return unconfirmed();
           throw new Error(`Cannot confirm the report on ${issue}`);
         }
       );

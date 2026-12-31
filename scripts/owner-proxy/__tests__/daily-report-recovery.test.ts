@@ -408,6 +408,8 @@ test.each([false, true])(
           type: "start",
           kind: "proxy",
           state: "running",
+          at: `${yesterday}T00:00:00Z`,
+          event_cursor: 0,
           session,
           actor: `agent:${session}`,
           grants: [],
@@ -471,7 +473,7 @@ test.each([false, true])(
       );
       expect(await f.invoke("wake", `${today}T00:07:00Z`)).toMatchObject({
         code: 0,
-        json: { work: [] },
+        json: { work: [{ kind: "proxy", reason: "review", entry_id: yesterday }] },
       });
     }),
   30_000
@@ -1100,13 +1102,15 @@ test.each(["parent", "personal token"])(
       const rows = await f.ledger.readDays();
       expect(rows.filter((row) => row.type === "daily_review" && row.state === "sent")).toEqual([]);
       const failures = rows.filter((row) => row.state === "committed_unattributed");
+      const failureKey = failures[0]?.failure_key;
+      expect(typeof failureKey).toBe("string");
       expect(failures).toMatchObject([
         {
           type: "report",
           kind: "proxy",
           failure_type: "dispatch_committed_unattributed",
           failure_item: `${destination}/artifact/owner-proxy-review-${roundSixDay}-md`,
-          failure_key: expect.any(String),
+          failure_key: failureKey,
           write_operation: "daily_review_ask",
         },
       ]);
@@ -1115,9 +1119,7 @@ test.each(["parent", "personal token"])(
         .split("\n")
         .map((line) => JSON.parse(line));
       expect(
-        reports.filter(
-          (row) => row.type === "report" && row.failure_key === failures[0]?.failure_key
-        )
+        reports.filter((row) => row.type === "report" && row.failure_key === failureKey)
       ).toHaveLength(1);
       expect(JSON.parse(await readFile(f.statePath, "utf8")).askWrites).toHaveLength(1);
     }, "12:00Z"),

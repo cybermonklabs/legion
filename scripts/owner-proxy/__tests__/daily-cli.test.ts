@@ -660,7 +660,7 @@ test("round 6 replays the saved report key after the accepted receipt was lost",
 }, 40_000);
 
 test.each([false, true])(
-  "an unfinished prior-day report is delivered once when its earlier post was accepted: %s",
+  "an unfinished prior-day report reads back before sending (previously accepted: %s)",
   async (accepted) => {
     const f = await fixture();
     const today = new Date().toISOString().slice(0, 10);
@@ -718,7 +718,6 @@ test.each([false, true])(
         asks: [],
         comments: accepted ? [published] : [],
         reportWrites: [],
-        commentReceipts: accepted ? { [key]: published } : {},
       })
     );
     expect((await f.invoke("review")).state).toBe("empty");
@@ -728,8 +727,12 @@ test.each([false, true])(
     expect(posts).toHaveLength(2);
     expect(posts.filter((post: { body: string }) => post.body.includes(item))).toHaveLength(1);
     expect(posts[0].body).toEqual(published.body);
-    expect(source.reportWrites[0].key).toBe(key);
-    expect(source.reportReads).toBeUndefined();
+    expect(source.reportReads).toBe(1);
+    expect(source.reportWrites).toHaveLength(accepted ? 1 : 2);
+    const priorWrites = source.reportWrites.filter(
+      (write: { input: { body: string } }) => write.input.body === published.body
+    );
+    expect(priorWrites.map((write: { key: string }) => write.key)).toEqual(accepted ? [] : [key]);
     if (accepted) expect(posts[0].id).toBe(published.id);
     expect((await f.ledger.readDays()).filter((row) => row.type === "daily_report")).toEqual(
       expect.arrayContaining([
