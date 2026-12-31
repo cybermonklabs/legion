@@ -52,6 +52,7 @@ go_test(
         "outside_test.go",
         "question_test.go",
         "refused_test.go",
+        "roster_test.go",
         "spans_test.go",
         "thread_and_cut_test.go",
         "threads_test.go",

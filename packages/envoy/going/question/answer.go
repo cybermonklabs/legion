@@ -41,6 +41,7 @@ const (
 	peoplePages     = 5
 	rosterPage      = 200
 	rosterPages     = 5
+	rosterPasses    = 3
 )
 
 var issueKey = regexp.MustCompile(`(?i)\b` + text.IssueKeyShape + `\b`)
@@ -379,22 +380,20 @@ type rosterRow struct {
 func (a *answer) readRoster(ctx context.Context) error {
 	var roster []rosterRow
 	whole := false
-	for offset := 0; offset < rosterPages*rosterPage && !whole; offset += rosterPage {
-		label := "Read the agent roster"
-		if offset > 0 {
-			label += fmt.Sprintf(", from row %d", offset+1)
-		}
-		read, err := a.run.Get(ctx, label, "/api/v2/agents?"+query(map[string]string{"limit": strconv.Itoa(rosterPage), "offset": strconv.Itoa(offset)}))
+	for pass := 0; pass < rosterPasses && !whole; pass++ {
+		rows, steady, read, err := a.rosterPass(ctx, pass)
 		if err != nil {
 			return err
 		}
-		var page list[rosterRow]
-		if read.Status != http.StatusOK || decode(read.Body, &page) != nil {
+		if !read {
 			a.facts = append(a.facts, "Dispatch could not read whether a session is live, unresponsive or gone. When the question is about an agent, say so in a few words and answer from the records.")
 			return nil
 		}
-		roster = append(roster, page.Items...)
-		whole = len(page.Items) == 0 || offset+len(page.Items) >= page.Total
+		roster, whole = rows, steady
+	}
+	if !whole {
+		a.facts = append(a.facts, "Dispatch could not read the whole agent roster, as sessions started or ended while it read it. The sessions below are live or unresponsive as said, "+
+			"but the roster may miss some: never say that a session is gone, and say in a few words that the roster may be incomplete when the question is about an agent.")
 	}
 	a.roster = roster
 	on := map[string]bool{}
@@ -413,6 +412,43 @@ func (a *answer) readRoster(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+func (a *answer) rosterPass(ctx context.Context, pass int) (rows []rosterRow, whole, read bool, err error) {
+	seen := map[string]bool{}
+	total, steady := -1, true
+	for offset, pages := 0, 0; pages < rosterPages; pages++ {
+		label := "Read the agent roster"
+		if pass > 0 {
+			label += " again"
+		}
+		if offset > 0 {
+			label += fmt.Sprintf(", from row %d", offset+1)
+		}
+		got, err := a.run.Get(ctx, label, "/api/v2/agents?"+query(map[string]string{"limit": strconv.Itoa(rosterPage), "offset": strconv.Itoa(offset)}))
+		if err != nil {
+			return nil, false, false, err
+		}
+		var page list[rosterRow]
+		if got.Status != http.StatusOK || decode(got.Body, &page) != nil {
+			return nil, false, false, nil
+		}
+		if total >= 0 && page.Total != total {
+			steady = false
+		}
+		total = page.Total
+		for _, row := range page.Items {
+			if !seen[row.SessionID] {
+				seen[row.SessionID] = true
+				rows = append(rows, row)
+			}
+		}
+		offset += len(page.Items)
+		if len(page.Items) == 0 || offset >= page.Total {
+			break
+		}
+	}
+	return rows, steady && len(rows) == total, true, nil
 }
 
 func seenAt(at int64, now time.Time) string {

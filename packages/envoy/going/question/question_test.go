@@ -49,6 +49,7 @@ type fakeRun struct {
 	records  []string
 	states   []string
 	refused  map[string]string
+	inTurn   map[string][]string
 
 	holding     bool
 	held        []shownFrame
@@ -63,6 +64,10 @@ func (r *fakeRun) Get(_ context.Context, label, path string) (Read, error) {
 		r.readOnce.Do(func() { close(r.readFirst) })
 	}
 	body, found := r.reads[path]
+	if answers := r.inTurn[path]; len(answers) != 0 {
+		body, found = answers[0], true
+		r.inTurn[path] = answers[1:]
+	}
 	status := cmp.Or(r.statuses[path], 200)
 	if !found {
 		body, status = `{"code":"NOT_FOUND"}`, 404

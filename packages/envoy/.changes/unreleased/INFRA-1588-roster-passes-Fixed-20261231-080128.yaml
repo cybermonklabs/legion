@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The command bar no longer calls a live agent session gone when a session ended or started while it read the pages of the agent roster. A read of the roster counts only when one pass read as many different sessions as its last page's total and that total held through the pass. Otherwise it reads again, at most three passes of at most 25 pages, and then says that the roster could not be read whole: it names no session gone, in the answer of a question and in the roster that the agent's read_roster tool gives.
+time: 2026-12-31T08:01:28Z
+custom:
+  Issue: INFRA-1588
