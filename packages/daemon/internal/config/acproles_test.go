@@ -38,13 +38,14 @@ func TestACPRolesNamesTheImplementerOfAClaudeDeployment(t *testing.T) {
 
 func TestACPRolesTakesAModelKeyFromACommand(t *testing.T) {
 	const command = "cat /etc/model-key"
-	file := kubernetesFile + claudeImplementer + "acp_roles: [implementer]\nmodel_key_command: " + command + "\n"
-	cfg, err := LoadForValidation(writeConfigFile(t, file), noEnv)
-	if err != nil {
-		t.Fatalf("LoadForValidation: %v", err)
-	}
-	if !cfg.ACPRole(claim.RoleImplementer) || cfg.ModelKeyCommand != command {
-		t.Errorf("ACPRole(implementer) = %t with the command %q, want true with %q", cfg.ACPRole(claim.RoleImplementer), cfg.ModelKeyCommand, command)
+	for name, file := range map[string]string{"Kubernetes": kubernetesFile, "tmux": minimalFile} {
+		cfg, err := LoadForValidation(writeConfigFile(t, file+claudeImplementer+"acp_roles: [implementer]\nmodel_key_command: "+command+"\n"), noEnv)
+		if err != nil {
+			t.Fatalf("under %s: %v", name, err)
+		}
+		if !cfg.ACPRole(claim.RoleImplementer) || cfg.ModelKeyCommand != command {
+			t.Errorf("under %s ACPRole(implementer) = %t with the command %q, want true with %q", name, cfg.ACPRole(claim.RoleImplementer), cfg.ModelKeyCommand, command)
+		}
 	}
 }
 

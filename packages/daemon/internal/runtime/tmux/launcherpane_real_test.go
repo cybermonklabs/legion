@@ -300,6 +300,66 @@ func TestRealTmuxTheLauncherStartsAnAgentWhoseStateDirectoryLiesBehindASymlink(t
 	l.wantNoWork(t, loc, job, lines)
 }
 
+// The environment of the pane names the file of the command, and the launcher has that environment.
+func TestRealTmuxTheAgentOfAPanesLauncherTakesItsModelKeyFromTheCommand(t *testing.T) {
+	t.Parallel()
+	l := newLauncherPaneRig(t)
+	const key = "synthetic-pane-model-credential"
+	messages, program := filepath.Join(l.dir, "messages"), filepath.Join(l.dir, "program")
+	script := "#!/bin/sh\ntee " + shellprefix.Word(messages) + " | " + shellprefix.Word(l.launch.Adapter[0]) + "\n"
+	if err := execfile.Write(program, []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	l.launch.Adapter = []string{program}
+	l.restart(t)
+	ctx := testwait.Context(t)
+	spec := l.agentSpec("LEGION-30")
+	spec.Secrets[runtime.ClaudeModelKeyCommandSecret] = "printf '%s\\n' " + key
+	loc, err := l.rt.Spawn(ctx, spec)
+	if err != nil {
+		t.Fatal(err)
+	}
+	job, lines := l.writer(t, spec)
+	path := testwait.Until(t, "the request for a conversation", func() (string, bool) {
+		sent, _ := os.ReadFile(messages)
+		for _, line := range strings.Split(string(sent), "\n") {
+			var message struct {
+				Method string
+				Params struct {
+					Meta struct {
+						Claude struct {
+							Options struct{ Settings json.RawMessage }
+						} `json:"claudeCode"`
+					} `json:"_meta"`
+				}
+			}
+			if json.Unmarshal([]byte(line), &message) == nil && message.Method == "session/new" {
+				var path string
+				_ = json.Unmarshal(message.Params.Meta.Claude.Options.Settings, &path)
+				return path, true
+			}
+		}
+		return "", false
+	})
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("the settings %q that the agent was given: %v", path, err)
+	}
+	var settings struct {
+		Helper string `json:"apiKeyHelper"`
+	}
+	if err := json.Unmarshal(raw, &settings); err != nil {
+		t.Fatal(err)
+	}
+	if printed, err := exec.CommandContext(ctx, "/bin/sh", "-c", settings.Helper).Output(); err != nil || strings.TrimSpace(string(printed)) != key {
+		t.Errorf("the helper %q of the agent printed %q (%v), want the output of model_key_command", settings.Helper, printed, err)
+	}
+	if err := l.rt.Stop(ctx, loc); err != nil {
+		t.Fatal(err)
+	}
+	l.wantNoWork(t, loc, job, lines)
+}
+
 // The two agents work in one working copy.
 func TestRealTmuxAStopEndsNoOtherAgentOfTheIssue(t *testing.T) {
 	t.Parallel()
