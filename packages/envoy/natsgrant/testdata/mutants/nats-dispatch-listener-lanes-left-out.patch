@@ -13,4 +13,4 @@
 +		return sessionListenerWritten(pattern, slices.Concat(others, []string{"Dispatch", "static:dispatch", "static:dispatch-stg"})...)
  	}
  	edge := []string{"Edge", "static:edge-a", "static:edge-b"}
- 	list := captured(envoyLane+"list.*", envoyLane+"list.>", writerCatchupStore)
+ 	list := family(native.SessionListPrefix+">", writerCatchupStore)
