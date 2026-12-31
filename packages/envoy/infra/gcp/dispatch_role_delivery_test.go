@@ -5,7 +5,6 @@ import (
 
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/gcp"
 )
 
@@ -53,9 +52,7 @@ func TestTheComponentRendersTheRoleDelivery(t *testing.T) {
 			args := dispatchArgs()
 			args.RoleDelivery = value
 			_, err := gcp.ResolveDispatch(args)
-			var refused *core.InputError
-			require.ErrorAs(t, err, &refused)
-			require.Equal(t, "roleDelivery", refused.Input)
+			requireInputError(t, err, "roleDelivery")
 			require.ErrorContains(t, err, "must be listener or service")
 		})
 	}
