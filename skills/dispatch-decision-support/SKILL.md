@@ -85,6 +85,6 @@ Use `kind` values `answer`, `review` or `principle`.
 2. **Use settled answers.** If an earlier answer still settles the question, follow it and skip the ask.
 3. **Ask only if needed.** Follow `skill://using-dispatch`. Leave the list, its quotations and principle lines out of the ask.
    For a repeat, link that one earlier answer and say what changed, if anything.
-4. **Read a refusal of the ask.** `dispatch ask` compares the question with earlier answers itself, and can find one that this list lacks. Follow `skill://asking-well/references/sending.md#a-refused-ask`.
+4. **Read a refusal of the ask.** `dispatch ask` compares the question with earlier answers itself, and can find one that this list lacks. The refusal says what to do. Send no `--force` before one.
 5. **No authority.** It chooses no option, approves no version, grants no access and marks nothing Done.
    Owner proxies use their own judging procedure, not the finder's judgment.
