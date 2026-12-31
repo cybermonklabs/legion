@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiMoveCore "github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
@@ -95,7 +96,8 @@ func (s *Server) importTaskWorkflow(w http.ResponseWriter, r *http.Request) {
 				return nil, false, err
 			}
 		}
-		return answer, true, settleImportedRunReports(ctx, tx, workflow.Issue, input.Attempts)
+		notices, err := settleImportedRunReports(ctx, tx, s.Deps.Events, workflow.Issue, input.Attempts)
+		return taskAnswerWithEvents{answer: answer, Events: notices}, true, err
 	})
 }
 
@@ -173,19 +175,20 @@ func (s *Server) importTaskPersonWait(ctx context.Context, tx pgx.Tx, issue stri
 	return err
 }
 
-func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, imported []workflowstore.TaskImportAttempt) error {
+func settleImportedRunReports(ctx context.Context, tx pgx.Tx, broker *events.Broker, issue string, imported []workflowstore.TaskImportAttempt) ([]model.Event, error) {
 	if len(imported) == 0 {
-		return nil
+		return nil, nil
 	}
 	workflow, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	before, failed := workflow.TaskNoticeBasis(), false
 	for _, converted := range imported {
 		attempt := workflow.Attempt(converted.ID)
 		if converted.LegacyReviewID != 0 {
 			if err := settleImportedReview(ctx, tx, workflow, attempt, converted); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
@@ -197,21 +200,21 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 			// R34: the undecided report of a superseded or cancelled attempt is history only, with no
 			// decision and no defect.
 			if err := settleImportedReceipt(ctx, tx, receipt, report.Historical); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
 		launch, err := workflowstore.ReadRunLaunch(ctx, tx, issue, attempt.ID, int64(receipt.Launch))
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if launch.Placement == nil {
-			return workflowstore.ErrTaskStale
+			return nil, workflowstore.ErrTaskStale
 		}
 		if !workflow.Open || launch.Retired {
 			// History only: the receipt keeps the converted empty decision and records no defect.
 			if err := settleImportedReceipt(ctx, tx, receipt, report.Historical); err != nil {
-				return err
+				return nil, err
 			}
 			continue
 		}
@@ -226,15 +229,27 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 			}
 			facts.ReturnTo = nil
 		}
-		decision, serial, failed, err := apiMoveCore.TaskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
+		decision, serial, failedTasks, err := apiMoveCore.TaskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, decision, serial, failed); err != nil {
-			return err
+		if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, decision, serial, failedTasks); err != nil {
+			return nil, err
 		}
+		failed = failed || decision == report.TaskFail
 	}
-	return nil
+	if !failed {
+		return nil, nil
+	}
+	after, err := workflowstore.ReadTaskWorkflow(ctx, tx, issue)
+	if err != nil {
+		return nil, err
+	}
+	messages, err := apiMoveCore.TaskDefectNotices(ctx, tx, issue, after, before)
+	if err != nil {
+		return nil, err
+	}
+	return apiMoveCore.AppendTaskNotices(ctx, tx, broker, issue, messages)
 }
 
 // settleImportedReceipt sets the state of a receipt that the cutover import converted. The import
