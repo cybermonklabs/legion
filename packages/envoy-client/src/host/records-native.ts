@@ -228,7 +228,6 @@ export function createNativeProjection(): NativeProjection {
     for (const notice of news.notices ?? []) {
       if (noticeIds.has(notice.id)) continue;
       noticeIds.add(notice.id);
-      if (notice.gapId !== undefined) gapIds.add(notice.gapId);
       if (notice.replaces !== undefined) notices.delete(notice.replaces);
       notices.set(notice.id, notice);
     }

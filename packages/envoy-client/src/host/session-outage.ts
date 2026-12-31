@@ -339,7 +339,10 @@ export function createSessionOutage({
       lostRoles.add(key);
       endRole(key);
     },
-    roleRefused: (role) => endRole(roleKey(role)),
+    roleRefused(role) {
+      lostRoles.add(roleKey(role));
+      endRole(roleKey(role));
+    },
     releaseRole(role) {
       const key = roleKey(role);
       givenUpRoles.set(key, "released");

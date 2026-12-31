@@ -1426,7 +1426,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     return {
       given,
       gapId,
-      lineId: `gap:${gapId}`,
+      lineId: gap.kind === "went_back" ? `old-path:${gap.session}` : `gap:${gapId}`,
       admit,
       ...lossOf(gap, given.followsSlept, current),
     };
@@ -1856,7 +1856,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     },
 
     async save(saved) {
-      if (!isNewsOld || clock.now() > nextOldSaveBy) mailFlows();
+      if (!isNewsOld || nextOldSaveBy > 0) mailFlows();
       nextOldSaveBy = Infinity;
       await inOrder(async () => {
         const current = await view();
@@ -1868,7 +1868,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
               gap,
               [lossOf(gap, gap.followsSlept, current)],
               current,
-              saved.list?.topics ?? slept
+              slept
             ),
         });
         if (step !== undefined) await keep(step);
