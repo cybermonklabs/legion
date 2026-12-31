@@ -180,16 +180,29 @@ func (w *TaskWorkflow) DeliveryMerge(pull *TaskPull) string {
 	return w.pullFacts(pull).joinedMerge
 }
 
+// AttemptDeliveryMerge returns the merge commit that delivered a delivered attempt's work into its
+// repository's default branch, or "" when the workflow knows none. A review that merged an existing
+// pull request without naming its identity uses the checked pull it reviewed.
+func (w *TaskWorkflow) AttemptDeliveryMerge(attempt *TaskAttempt) string {
+	if attempt == nil || !attempt.Delivered {
+		return ""
+	}
+	if pull := w.DeliveryPull(attempt); pull != nil {
+		return w.DeliveryMerge(pull)
+	}
+	if len(w.checkedPullDeliveryBasis(attempt)) != 0 {
+		return w.ReportedPull(attempt).Merge
+	}
+	return ""
+}
+
 // TaskCloseMerge returns the selected task's delivering merge for verified close.
 // An attributed join uses the terminal issue's finalization as judged by DeliveryReady.
 func (w *TaskWorkflow) TaskCloseMerge(slot *TaskSlot) string {
 	attempt := w.TaskResultAttempt(slot)
 	pull := w.DeliveryPull(attempt)
 	if pull == nil {
-		if attempt != nil && attempt.Delivered && len(w.checkedPullDeliveryBasis(attempt)) != 0 {
-			return w.ReportedPull(attempt).Merge
-		}
-		return ""
+		return w.AttemptDeliveryMerge(attempt)
 	}
 	if pull.Protected || w.pullFacts(pull).unownedJoin {
 		if attempt.Delivered {
@@ -1154,7 +1167,7 @@ func (w *TaskWorkflow) taskPullChecks(set *TaskCheckSet, facts taskCheckState, p
 }
 
 // A revision-only launch can name a pull through the work it was taken to
-// attest. Only its recorded inputs at that revision can supply pull authority.
+// attest, or use the repository and head of a producer that reported without one.
 func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *report.Placement, head string, visit func(string, *TaskPull, int)) bool {
 	if head == "" {
 		return false
@@ -1168,14 +1181,22 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		visit(repo, pull, number)
 		return true
 	}
-	hasProducer, matched, known := false, false, true
+	bound, tryNeeds := w.visitTestingInputTargets(a, repo, head, true, visit)
+	if tryNeeds && head == placement.Revision {
+		bound, _ = w.visitTestingInputTargets(a, repo, head, false, visit)
+	}
+	return bound
+}
+
+func (w *TaskWorkflow) visitTestingInputTargets(a *TaskAttempt, repo, head string, attests bool, visit func(string, *TaskPull, int)) (bound, tryNeeds bool) {
+	hasProducer, matchedPull, matchedHead, known := false, false, false, true
 	for _, edge := range a.Inputs {
-		if !edge.Attests {
+		if edge.Attests != attests {
 			continue
 		}
 		input := w.Attempt(edge.Attempt)
 		if input == nil {
-			known = false
+			known = known && !attests
 			continue
 		}
 		if !PlanTask(input.Definition).ProducesWork() {
@@ -1183,25 +1204,40 @@ func (w *TaskWorkflow) visitTestingCheckTargets(a *TaskAttempt, placement *repor
 		}
 		hasProducer = true
 		if input.Report == nil {
-			known = false
+			known = known && !attests
 			continue
 		}
-		if input.Report.Commit != head {
+		if input.Report.Commit != head || !attests && reportLaunch(input, repo) == nil {
 			continue
 		}
-		pull := w.ReportedPull(input)
+		named := ResultPullRequest(input)
+		if named == nil {
+			if reportLaunch(input, repo) == nil {
+				known = false
+			} else {
+				matchedHead = true
+			}
+			continue
+		}
+		pull := w.Pull(named.Repository, named.Number)
 		if pull == nil || !strings.EqualFold(repo, pull.Repository) && !strings.EqualFold(repo, w.pullCheckRepository(pull)) {
 			known = false
 			continue
 		}
-		matched = true
+		matchedPull = true
 		visit(w.pullCheckRepository(pull), pull, pull.Number)
 	}
-	if !hasProducer && known {
-		visit(repo, nil, 0)
-		return true
+	if !known {
+		return false, false
 	}
-	return matched && known
+	if matchedPull {
+		return true, false
+	}
+	if matchedHead || attests && !hasProducer {
+		visit(repo, nil, 0)
+		return true, false
+	}
+	return false, attests
 }
 
 // ReviewInputPull finds the current pull named by the review's attested producer results.

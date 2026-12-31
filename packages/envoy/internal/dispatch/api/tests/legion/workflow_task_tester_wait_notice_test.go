@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -34,8 +35,8 @@ type testerWait struct {
 	receipt   report.Receipt
 	received  time.Time
 	architect string
-	proof     api.CheckStateAtForTest
-	suite     api.CheckStateAtForTest
+	proof     delivery.CheckStateAtForTest
+	suite     delivery.CheckStateAtForTest
 }
 
 // newTesterWait records a waiting tester report; with publish false, no check set at the tested
@@ -49,8 +50,8 @@ func newTesterWait(t *testing.T, publish bool) testerWait {
 		map[string]any{"holders": []map[string]any{{"role": "architect", "session": architect.Token}}}), http.StatusOK)
 	w := testerWait{f: f, architect: architect.Token, attempt: f.Take(t, "test", f.Team), tester: f.Worker(t, "session-tester")}
 	w.binding = f.ConfirmAt(t, w.attempt, w.tester, apitest.TaskWorkflowHead)
-	w.proof = *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "functional-proof", State: "no", Reason: "no_result", Version: 1})
-	w.suite = *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "unit-suite", State: "yes", Version: 1})
+	w.proof = *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "no", Reason: "no_result", Version: 1})
+	w.suite = *delivery.NewCheckStateAtForTest(delivery.CheckStateAtFieldsForTest{Check: "unit-suite", State: "yes", Version: 1})
 	if publish {
 		f.PublishAt(t, apitest.TaskWorkflowHead, nil, w.proof, w.suite)
 	}
@@ -99,7 +100,7 @@ func (w testerWait) notices(t *testing.T) []string {
 
 func (w testerWait) resolve(t *testing.T) {
 	t.Helper()
-	(*api.CheckStateAtStateForTest(&w.proof)), (*api.CheckStateAtReasonForTest(&w.proof)) = "yes", ""
+	(*delivery.CheckStateAtStateForTest(&w.proof)), (*delivery.CheckStateAtReasonForTest(&w.proof)) = "yes", ""
 	w.f.PublishAt(t, apitest.TaskWorkflowHead, nil, w.proof, w.suite)
 	w.f.RequireStoredDecision(t, w.receipt.ID, "pass")
 }

@@ -167,7 +167,7 @@ func TestEachHeartbeatIsAnsweredOnceAcrossRenewalsOfTheLogins(t *testing.T) {
 		}
 		r.awaitAtRest(t)
 		r.advance(t, r.untilRenewal())
-		require.Less(t, r.clock.Now().Sub(signedIn), natsgrant.MailLoginLife, "the hub ends the logins before renewal %d", renewal)
+		require.Less(t, r.clock.Now().Sub(signedIn), natsgrant.ShortestCalloutLife(natsgrant.MailLoginLife), "the hub can end the logins before renewal %d", renewal)
 		signedIn = r.clock.Now()
 		r.awaitOverlap(t)
 		r.endOverlap(t, h)
