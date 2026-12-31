@@ -1838,10 +1838,13 @@ var privateListLosses = []struct {
 		if err != nil {
 			t.Fatalf("open %s: %v", bus.PrivateProjectsBucket, err)
 		}
-		for _, key := range append(slices.Clone(private), bus.PrivateProjectsSyncedKey) {
-			if _, err := bucket.Put(key, []byte("private")); err != nil {
-				t.Fatalf("put %s: %v", key, err)
+		for _, project := range private {
+			if _, err := bucket.Put(project, []byte("private")); err != nil {
+				t.Fatalf("make %s private: %v", project, err)
 			}
+		}
+		if _, err := bucket.Put(bus.PrivateProjectsSyncedKey, []byte("2026-12-21T00:00:00Z")); err != nil {
+			t.Fatalf("put %s's completion marker: %v", bus.PrivateProjectsBucket, err)
 		}
 	}},
 }
