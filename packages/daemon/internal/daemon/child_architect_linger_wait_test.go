@@ -292,13 +292,13 @@ func wantAdmittedChild(rig *childArchitectRig) {
 		var slots []string
 		var lifecycles, gates string
 		if err := rig.pool.QueryRow(rig.ctx, `select coalesce(array_agg(issue order by issue), '{}'),
-			(select coalesce(json_agg(l)::text, '[]') from tree_lifecycles l where l::text like '%' || $1 || '%'),
-			(select coalesce(json_agg(g)::text, '[]') from design_gates g where g.issue = $1) from slots`, doorRoot).Scan(&slots, &lifecycles, &gates); err != nil {
+			(select coalesce(json_agg(l)::text, '[]') from tree_lifecycles l where l::text like '%' || $1::text || '%'),
+			(select coalesce(json_agg(g)::text, '[]') from design_gates g where g.issue = $1::text) from slots`, doorRoot).Scan(&slots, &lifecycles, &gates); err != nil {
 			rig.t.Fatalf("read the slots: %v", err)
 		}
 		view, err := rig.board.WorkflowSnapshot(rig.ctx, doorChild)
-		rig.t.Fatalf("the child = %+v, want admitted/in_progress in the tree of %s without a stop (the root stands %s/%s at generation %d, members owed %t; slots %v; lifecycles %s; gates %s; Dispatch's workflow of the child %+v, %v)",
-			got, doorRoot, root.Phase, root.Status, root.Generation, root.MembersOwed, slots, lifecycles, gates, view.Admission, err)
+		rig.t.Fatalf("the child = %+v, want admitted/in_progress in the tree of %s without a stop (the root stands %s/%s at generation %d, lingers until %v, stopped by %q, members owed %t; slots %v; lifecycles %s; gates %s; Dispatch's workflow of the child %+v, %v)",
+			got, doorRoot, root.Phase, root.Status, root.Generation, root.LingerUntil, root.StoppedBy, root.MembersOwed, slots, lifecycles, gates, view.Admission, err)
 	}
 }
 
