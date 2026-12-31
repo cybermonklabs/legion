@@ -57,7 +57,6 @@ test("the Dismissed view draws a window of its rows over thousands dismissed", a
           from pg_stat_user_tables
           where relname in ('user_threads', 'comments', 'comment_list_marks', 'issue_facts',
                             'artifact_approval_requests', 'asks', 'graph_nodes', 'graph_tuples')) t`) : null;
-  await sql("vacuum (analyze) public.comments, public.comment_list_marks, public.user_threads");
   const beforeIndexes = profiling ? await cursorIndexes() : null;
   if (profiling) {
     await sql(`select pg_stat_statements_reset(0,
