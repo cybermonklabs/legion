@@ -885,19 +885,23 @@ func backfillScopes(ctx context.Context, database *store.Store) ([]KindBackfill,
 // comment's node is written under no fence, and its fill takes the node rows alone.
 func writeScopeBatch(ctx context.Context, database *store.Store, kind string, scopes []graphstore.Scope) (int64, error) {
 	var filled int64
+	var documents []string
 	if err := database.Pool.InBackground(ctx, store.BackgroundStep{
 		Name: "graph-repair", Subject: kind + " scopes",
-		Opening: func(ctx context.Context, tx pgx.Tx, _ int) error {
+		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
 			if kind != refs.BlockNodeKind {
 				return nil
 			}
-			documents, err := blockDocuments(ctx, tx, scopes)
-			if err != nil {
+			if documents, err = blockDocuments(ctx, tx, scopes); err != nil {
 				return err
 			}
-			return lockBlockDocuments(ctx, tx, documents)
+			return lockDocumentOwners(ctx, tx, `id = any($1::uuid[])`, documents)
 		},
 		Work: func(ctx context.Context, tx pgx.Tx) (err error) {
+			// An opening only tries a row's lock, so the fences wait here, within the step's limit.
+			if err := lockBlockIndexRows(ctx, tx, documents); err != nil {
+				return err
+			}
 			filled, err = graphstore.FillScopes(ctx, tx, scopes)
 			return err
 		},

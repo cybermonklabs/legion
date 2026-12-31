@@ -370,7 +370,8 @@ var (
 	}
 	wholeBuild = excerptBuild{
 		frozen: true, record: RecordExcerpts, queueRecord: wholeQueueRecordExcerpts, moved: wholeExcerptsMoved,
-		clear: ClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt, mark: MarkStaleExcerpts,
+		clear: ClearExcerpts, stored: storedExcerptsOfEveryCitingDocument, drifted: DriftedExcerptsAt,
+		mark: func(ctx context.Context, pool *store.Pool) (int64, error) { return MarkStaleExcerpts(ctx, pool) },
 	}
 )
 

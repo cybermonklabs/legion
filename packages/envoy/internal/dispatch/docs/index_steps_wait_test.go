@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphcensus"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -147,7 +148,7 @@ var waitingIndexSteps = []waitingIndexStep{
 			excerpts := refs.MentionExcerpts(markdown, blockOffsetsOf(blocks), located, testOrigins)
 			return indexStepScene{
 				run: func(ctx context.Context) (bool, error) {
-					outcome, err := service.recordReconciledExcerpts(ctx, refs.ExcerptDrift{FromID: document, Version: 1}, excerpts, &markdown)
+					outcome, err := service.recordReconciledExcerpts(ctx, refs.ExcerptDrift{FromID: document, Version: 1}, excerpts, &markdown, pmdoc.ServedSchema())
 					return outcome == excerptRecorded, err
 				},
 				change: writeNextVersion(document),

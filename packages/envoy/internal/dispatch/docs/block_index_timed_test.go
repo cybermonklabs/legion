@@ -1019,7 +1019,7 @@ func editAsAgent(service *Service, document string, op model.EditOp, stores stor
 		refs.QueueStamp(b, "artifact", document)
 		return nil
 	}); err != nil {
-		return backend, fmt.Errorf("stamp the links of the edit's version: %w", err)
+		return in, fmt.Errorf("stamp the links of the edit's version: %w", err)
 	}
 	if err := ledger.Commit(ctx); err != nil {
 		return in, fmt.Errorf("commit the edit: %w", err)
