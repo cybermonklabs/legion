@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sidebyside"
 )
 
 var tourRefusals = map[string][]testserver.TourRefusal{
@@ -694,6 +695,8 @@ func heldPlanSuggestionAccept(t *testing.T, tour *testserver.RouteTour, issue ap
 func heldPlanInsertionDelete(t *testing.T, tour *testserver.RouteTour, issue apitest.TourIssue, plan model.Artifact) (map[string]string, any) {
 	t.Helper()
 	const mark, inserted = "tour-held-plan-insertion", "A step the tour suggests."
+	testserver.AwaitSettled(t, tour.Database, plan.ID)
+	tour.Set(t, sidebyside.State{Evicted: plan.ID})
 	apitest.WriteBrowserMark(t, tour.Database, testserver.RoutedDocuments(t, tour.Served), plan.ID, docs.MarkSpec{
 		Kind: docs.MarkSuggestion, ID: mark, Attrs: apitest.BrowserSuggestionAttrs(mark, "user:alice", "insert"),
 	}, inserted)
