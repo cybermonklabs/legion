@@ -1991,14 +1991,14 @@ fn text_of<'r>(record: &'r Record, keeps: Option<&Keeps>) -> Option<&'r str> {
 
 /// Takes those of these records of a unit from the ones that go that alone say what a result left in a project.
 ///
-/// Where a result is put back, the engine takes away what others left. It knows that from their records alone, whether they are
-/// complete or not, and only what is as one of them had it goes: a file at a place where this result has nothing, and a
-/// directory at the place of an output that is none in this result, without which it could not be put back at all. Any other
-/// directory stays. So a record stays where one of those that stay would need to know what it left, and none of them has the
-/// same content there. One that stays by this counts with the others then, so this goes on until none is found. Where all
-/// results of a unit have files at the same places, whichever is put back writes over the other one, and none stays by this.
-/// Where none of a unit would stay, as where each of its runs may miss something, the newest does: the next run can have other
-/// places.
+/// Where a result is put back, the engine takes away what others left, or says that it was left, so that nobody is kept who looks
+/// there. It knows that from their records alone, whether they are complete or not, and only of what is as one of them had it: a file
+/// or a directory at a place where this result has nothing, and a directory at the place of an output that is none in this result,
+/// without which it could not be put back at all. So a record stays where one of those that stay would need to know what it left,
+/// and none of them has the same content there. One that stays by this counts with the others then, so this goes on until none is
+/// found. Where all results of a unit have files at the same places, whichever is put back writes over the other one, and none
+/// stays by this. Where none of a unit would stay, as where each of its runs may miss something, the newest does: the next run can
+/// have other places.
 ///
 /// Two cases are left, both with a file or a directory in one project whose record went, and a result with other places that
 /// another project made after that: all records of the unit went, since nobody used one for so long, or all had the same places
@@ -2022,9 +2022,8 @@ fn keep_who_left_something(all: &[Rc<Record>], goes: &mut HashSet<String>) {
                 }
             }
         }
-        let is_needed = |at: &At, is_dir: bool| match is_dir {
-            true => count == 0 || no_dirs.contains(at),
-            false => there.get(at).is_none_or(|records| *records < count),
+        let is_needed = |at: &At, is_dir: bool| {
+            is_dir && no_dirs.contains(at) || there.get(at).is_none_or(|records| *records < count)
         };
         let says_alone = |(name, places): &&(&str, HashMap<At, (&str, bool)>)| {
             let says = |(at, (content, is_dir)): (&At, &(&str, bool))| {
@@ -2058,7 +2057,7 @@ fn leaves_something(all: &[Rc<Record>], goes: &HashSet<String>, go: &[Ranked]) -
     go.iter().any(|(_, record)| {
         let own = places_of(record);
         let needs = |at: &At, is_dir: bool| match own.get(at) {
-            None => !is_dir,
+            None => true,
             Some((_, has_dir)) => is_dir && !has_dir,
         };
         open.iter().any(|((at, is_dir), since)| *since <= record.at_ms && needs(at, *is_dir))
