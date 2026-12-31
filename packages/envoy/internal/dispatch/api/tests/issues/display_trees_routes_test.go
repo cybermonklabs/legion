@@ -439,17 +439,18 @@ var storedTextReads = map[string]storedTextRead{
 		body:   relatedAsked,
 		why:    "a read served over POST, which the read drive's registry of GET rows does not hold",
 	},
-	},
-	},
 	"GET /api/v1/agents/{session_id}/answers": {
 		also: []string{"/api/v1/agents/$session/answers?after=$answersCursor"},
 		why:  "an after read answers what changed since an earlier read's cursor, which the walk takes before one answer it writes",
+	},
 	"GET /api/v1/references": {
 		also: []string{"/api/v1/references?to=$runRef"},
 		why:  "a run target answers the run's whole words at node.text",
-		why:  "a run target answers the run's whole words at node.text",
+	},
 	"GET /api/v2/references": {
 		also: []string{"/api/v2/references?to=$runRef"},
+		why:  "a run target answers the run's whole words at node.text",
+	},
 	"GET /api/v2/asks": {
 		also: []string{
 			"/api/v2/asks?project=$project&include=thread&limit=10&state=answered",
@@ -457,6 +458,7 @@ var storedTextReads = map[string]storedTextRead{
 			"/api/v2/asks?project=$project&include=thread&limit=10&state=all",
 		},
 		why: "an answered or resolved ask carries its answer, its thread's answers and its resolution's reason, which no open ask does",
+	},
 	"GET /api/v1/projects/{key}/related": {
 		target: "/api/v1/projects/$project/related?title=The+ledger+and+the+rows+of+its+page" +
 			"&text=Which+ledger+posts+each+row%2C+and+which+ledger+does+the+page+draw+its+rows+from%3F",
