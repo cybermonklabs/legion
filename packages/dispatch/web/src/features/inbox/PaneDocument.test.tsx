@@ -498,7 +498,8 @@ test("a reply that arrives while the document is away is read once its thread is
       });
     });
     await act(async () => runtime.refuse());
-    const { comment, replies } = anchoredRead();
+    const read = anchoredRead();
+    const replies = read.replies ?? [];
     const late = {
       ...(replies[0] as Comment),
       body: "Make it four.",
@@ -507,7 +508,7 @@ test("a reply that arrives while the document is away is read once its thread is
     };
     act(() => {
       client.setQueryData(commentQuery("comment-1").queryKey, {
-        comment,
+        ...read,
         replies: [...replies, late],
       });
     });
