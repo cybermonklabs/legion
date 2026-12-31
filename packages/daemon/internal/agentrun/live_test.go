@@ -310,6 +310,16 @@ func liveSettings(t *testing.T, adapter string) (install, gateway, token string)
 	return install, gateway, strings.TrimSpace(string(text))
 }
 
+// liveAdapter is the command of the adapter with this name in an install.
+func liveAdapter(t *testing.T, install, name string) []string {
+	t.Helper()
+	node, err := exec.LookPath("node")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []string{node, filepath.Join(install, "node_modules/@agentclientprotocol", name, "dist/index.js")}
+}
+
 func eventually(t *testing.T, wait time.Duration, not string, holds func() bool) {
 	t.Helper()
 	for deadline := time.Now().Add(wait); !holds(); time.Sleep(200 * time.Millisecond) {
@@ -347,7 +357,7 @@ func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 	}, "\n")
 	r := liveRig(t, map[string]string{"codex/config.toml": config}, "LEGION_TEST_MODEL_KEY="+token)
 	settings := codex.Settings{
-		Adapter:     []string{"/usr/local/bin/node", filepath.Join(install, "node_modules/@agentclientprotocol/codex-acp/dist/index.js")},
+		Adapter:     liveAdapter(t, install, "codex-acp"),
 		Codex:       program,
 		Environment: r.settings.Environment,
 		Directory:   r.settings.Directory,
@@ -369,7 +379,7 @@ func liveClaude(t *testing.T, install, gateway, token, model string) *liveRun {
 	}
 	r := liveRig(t, map[string]string{"claude/settings.json": "{}", "tmp/empty": ""}, environment...)
 	settings := claudecode.Settings{
-		Adapter:     []string{"/usr/local/bin/node", filepath.Join(install, "node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js")},
+		Adapter:     liveAdapter(t, install, "claude-agent-acp"),
 		Claude:      cmp.Or(os.Getenv("LEGION_TEST_CLAUDE"), filepath.Join(install, "node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude")),
 		Environment: r.settings.Environment,
 		Directory:   r.settings.Directory,
@@ -447,7 +457,15 @@ func (r *liveRun) open(t *testing.T) {
 	r.listener, r.clients, r.ended, r.stop = listener, clients, ended, stop
 	settings, seen, host, known := r.settings, r.seen, r.host, len(r.daemon.all())
 	go func() { ended <- agentrun.RunOn(ctx, settings, seen, host, r.daemon, listener, clients, time.Now) }()
-	eventually(t, 2*time.Minute, "the conversation did not open", func() bool { return len(r.daemon.all()) > known && r.daemon.last().Conversation != "" })
+	eventually(t, 2*time.Minute, "the conversation did not open", func() bool {
+		select {
+		case err := <-ended:
+			ended <- err
+			t.Fatalf("the runner ended before the conversation opened: %v", err)
+		default:
+		}
+		return len(r.daemon.all()) > known && r.daemon.last().Conversation != ""
+	})
 	r.opened = r.daemon.last().Conversation
 }
 
