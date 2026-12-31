@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -58,14 +57,6 @@ func IssuesUnder(root string) string {
    select key from issues where key = ` + root + `
    union select child.key from issues child join subtree parent on child.parent_key = parent.key
   ) select key from subtree)`
-}
-
-// IssuesUnderSeen is IssuesUnder for the viewer that viewerParam binds: under an issue of a project
-// that the viewer does not read it selects no key, as under a key that no issue holds.
-func IssuesUnderSeen(viewerParam string) func(root string) string {
-	return func(root string) string {
-		return `(select under.key from ` + IssuesUnder(root) + ` under where ` + access.ProjectClause(access.KeyProjectSQL(root), viewerParam) + `)`
-	}
 }
 
 func IssueDescendants(ctx context.Context, q store.Queryer, who model.Actor, key string) ([]string, error) {

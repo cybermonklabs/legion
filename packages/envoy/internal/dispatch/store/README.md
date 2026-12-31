@@ -291,7 +291,7 @@ Keep `api.RunIssueAskRepair` off read paths because it can write documents; its 
 During a roll, such a write can stay unrepaired for `api.IssueAskRepairInterval` and one pass or more; meanwhile the Inbox and the list of open asks across issues still list no open ask of a closed issue as an ask, though a reader's Reply thread on it stays, and the issue's own ask list shows them.
 
 A migration that gives up a lock wait can name the holders that its lock watch saw, with their queries redacted, so that the values in the query stay out of the log; a deadlock (`40P01`) names none of them, but its error can name by its process id a session of the background index job, or a process that has ended (`pgmigrate.GiveWayDeadlockError`).
-A migration that goes on although something is wrong raises a `WARNING`: the runner logs its text at WARN under the name of the file (`pgmigrate.LogWarning`), so the text holds no words of a row.
+A migration that goes on although something is wrong raises a `WARNING`: the runner logs its text at WARNING under the name of the file (`pgmigrate.LogWarning`), so the text holds no words of a row.
 For an operator's unredacted read of a holder `<pid>` on the live database, with a login in `pg_read_all_stats`:
 
 ```sql
@@ -563,8 +563,9 @@ So no release may prune `server_build_announcements`.
 To undo the `text_trees` partitioning, run the down files in order `20261221081302`, `20261221081301`, `20261221081300`.
 A release that reverts the partitioning keeps the three up files, since the edit check refuses a head that drops a landed version.
 It ships one forward migration, above every other, whose text is the three down files in that order, not one migration per file, which could stop part-way or run out of order.
-When boot or `envoy-dispatch migrate` refuses a plain `text_trees` with partitioning versions recorded, use its printed `store.TextTreesRecoveryCommand` to run the three files and delete those versions in one transaction before migrating again.
-The recovery, with its delete, is only for when a build that stores `text_trees` in partitions is the deployment's target, though pods of the revert may still serve while it rolls out; a printed command is no proof of that.
+When boot or `envoy-dispatch migrate` refuses a plain `text_trees` with partitioning versions recorded, use the command that ends its refusal, `store.TextTreesRecoveryCommand`, to run the three files and delete those versions in one transaction before migrating again.
+A server writes that refusal in the `error` of its log line, and `jq -r .error` prints it with the command as it runs; `migrate` prints it as text.
+The recovery, with its delete, is only for when a build that stores `text_trees` in partitions is the deployment's target, though pods of the revert may still serve while it rolls out; a refusal that names the command is no proof of that.
 Never run it while a revert build is the target: that build keeps the three up files, so after the delete its next migrations can run them again and partition the table under a build that cannot make a partition for a new version.
 Once the table is partitioned again, a later redeploy of the revert runs the three down files in that order without the delete, by hand with the command of [Migration guardrails](#migration-guardrails) or as a forward migration of the revert under a new version.
 
@@ -658,12 +659,13 @@ Each process reads every few seconds how many segments each index has.
 After pg_textsearch has said that an index has none to join, the process asks it again only once those counts have changed or ten minutes have passed, because on a large index the answer is slow.
 
 One step runs at a time over all the indexes and all the processes, under the lease `search-index-compaction`, which each step takes for its own transaction.
-PostgreSQL ends the session of a step that sits idle inside its transaction for 30 seconds (`store.SearchIndexStepIdleTimeout`), so a process that freezes between two statements keeps the lease no longer than that.
+PostgreSQL ends the session of a step that sits idle inside its transaction for 30 seconds (`store.SearchIndexStepIdleTimeout`), and a session whose statement still runs is not idle.
+So a process that freezes between two statements of a step keeps the lease for about 30 seconds, and one that freezes while a statement runs keeps it until 30 seconds after that statement ends.
 `pg_stat_activity` shows a running step by its `application_name`, `dispatch-search-index-compaction`.
 Add nothing to a step's transaction that writes a row, because the reads that wait for each open writer of events pass over a session with that name and that lease (`textVersionsOpenWritersQuery`).
 
 A step of more than five seconds logs `dispatch: joined segments of a search index`, with its time and the index's segments at each level before and after it.
-A step that is cut off logs a warning, and its join starts again from the beginning.
+A step that its limit cuts off logs a warning, and its join starts again from the beginning.
 After two in a row on one index, an ERROR line names the index and the time, and that process leaves the index alone for an hour.
 A step that gives up on a lock before it joins anything logs an INFO line, and a later poll tries again.
 One that fails otherwise logs an ERROR line, and the process goes on with the other indexes.
@@ -679,9 +681,51 @@ A step can still end an automatic one in two moments, and a later poll then sees
 
 After 30 minutes in which a process has left one index to them, a WARN line `dispatch: this process has long left a search index to a VACUUM or an ANALYZE of search_items` names the index and how long ago the process first found one of them there, which need not be the same one all that time.
 
-A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step, and a concurrent index build of any table does too, so a step ends before such a build gives up (`store.SearchIndexStepTimeout`); a build within the run's 30-second budget can give up first, and is then recorded as owed.
+A join has at most 15 minutes (`store.SearchIndexStepTimeout`), and a step holds a snapshot all that time.
+Meanwhile nothing that was deleted or updated after the step began can be vacuumed, so each read and each update of the small busy tables (`issue_facts_cursor`, `backlink_pending`, `check_states_owed`, `search_coverage_deltas`, `dpop_proofs`) passes over the dead rows too, and takes the longer the longer the step runs.
+A concurrent build of an index of any table waits for that snapshot, each kind for as long as it may:
+- A release's own builds of small tables have 30 seconds together (`store.SmallIndexBuildBudget`). What they do not finish is recorded as owed, and the release goes on.
+- The background job builds the owed indexes and waits without a limit ([Background index builds](background-index-builds.md)).
+- The other builds give up after 5 minutes (`pgmigrate.IndexBuildLockTimeout`).
+
+A drop does not wait for it: only a drop of the very index that the step joins waits, for the index's lock, which no look sees.
+So the step's process looks every 2 seconds, and cancels the step at its limit, or before it as soon as a session waits for the step's transaction.
+The step gives back the pages that it wrote before its transaction ends, and the build waits for that too: after 110 seconds of work it took about a second, and after 625 seconds of work and 10 GB it took 107.
+A step that was cancelled before its limit logs `dispatch: a step that joins segments of a search index was cancelled`, does not count towards the two cuts in a row, and starts from the beginning at a later poll.
+
+The limit is measured for a step that writes one segment, which has at most 4,095 MB.
+A step takes 8 segments of a level that holds 8, and writes several where they do not fit into one.
+That needs 8 segments of more than 512 MB, which is 8 at the fourth place of `bm25_level_counts`.
+The clean-up after the cancel of such a step took 88 to 139 seconds, and the search items worker's writes beside it took up to 27 seconds of the 30 that they have.
+So before an index comes to 8 there, measure again.
+
+A process that stops leaves its step to PostgreSQL, which goes on with it as with the step of a process that was killed.
+The step keeps the lease until it ends, so no other process begins one, and its join stands once it is published.
+Each process with the role `worker` looks at each of its polls, about every 5 seconds and up to a minute apart after passes that failed, whether a session waits for the running step, of whichever process, and cancels it then (`store.EndSearchIndexStepWaitedFor`).
+No process cancels a step that is older than 16 minutes (a minute past the limit), its own process included.
+The step's `statement_timeout`, at 20 minutes, also counts through the clean-up after a cancel and would end it, so an older step is left to that timeout.
+An index build that comes to wait for so old a step waits for up to 4 minutes and the clean-up, or until its own limit.
+Where no process with the role `worker` runs, nobody looks: the step ends by itself, or after 20 minutes (its `statement_timeout`, a third longer than the limit) and its clean-up, and an index build waits for that or until its own limit.
+A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step to its end, and so does `pg_repack`, which waits for old snapshots by asking for them again and again, where no look can see it.
+
+To end a step by hand, run `envoy-dispatch end-search-index-step` with the server's `DATABASE_URL`.
+It cancels the running step as the processes do, whoever waits for it, and returns once the step has ended.
+Do not use `pg_cancel_backend` for that.
+After a cancel pg_textsearch gives back the pages that the join wrote, and a second cancel in the middle of that ends it, so the rest of those pages is lost to the index until a `REINDEX`.
+A process that finds a build waiting would send that second cancel, because a cancel by hand takes no lease.
+`pg_terminate_backend` loses all of the pages at once.
+The command and the processes cancel under the lease `search-index-compaction-end`, which the session that cancelled holds until the step has ended (20 minutes at most, also where its process stops or is killed).
+Each look of a process has that lease for a moment too, so the command tries for it for about five seconds before it says that another session has cancelled the step already.
+Like the processes, the command cancels no step that is older than 16 minutes, and says then that there is no step to end: its `statement_timeout` ends it after 20 minutes, and would end the clean-up after a cancel too.
+
+Nothing bounds the clean-up after that timeout, and a disk that stands still can keep it from its end.
+After 30 minutes each `worker` process logs one WARN line for such a step, `dispatch: a step that joins segments of a search index still runs long after its time limit`, with the `pid` of its session.
+First read which index it is, for the `REINDEX` afterwards: `select distinct relation::regclass from pg_locks where locktype = 'relation' and pid = <pid>`.
+Then `select pg_terminate_backend(<pid>)` ends the step, and the pages that it has not given back by then are lost to the index until a `REINDEX`.
+A step that fails by itself, as at a lock timeout, gives its pages back in the same way, and a process that cancels it in that time ends this too: nothing shows from outside that it is no longer joining.
+
 Before a `REINDEX` by hand of one of these indexes without `CONCURRENTLY`, take the lease in the same session, with `statement_timeout` at 0: `select pg_advisory_lock(1280266064, hashtext('search-index-compaction'))`.
-Without it the `REINDEX` can wait for a step for minutes, and every search and every write of `search_items` waits behind it.
+Taking it can wait for a step as long as a join may take, and without it the `REINDEX` waits that long, and every search and every write of `search_items` waits behind it.
 
 **BM25 word counts.**
 The counts in `search_items_bm25_terms` live in a table of their own because pg_textsearch keeps an old row version in its bm25 indexes' document count, total length and term frequencies: writing them into `search_items` would rewrite every long row, and move the scores and the ranks of the read.

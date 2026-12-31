@@ -105,15 +105,6 @@ func ProjectSeen(ctx context.Context) func(project string) bool {
 	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
 }
 
-// ShownIssueKey is key, the key of an issue that a row names beside its own, or nil where the request's
-// viewer does not read that issue's project.
-func ShownIssueKey(ctx context.Context, key *string) *string {
-	if viewer, held := ViewerFrom(ctx); key != nil && held && !access.ShowsIssueKey(viewer, *key) {
-		return nil
-	}
-	return key
-}
-
 // SeenProjects narrows a read's project filter, nil for every project, to the projects the caller
 // sees. It answers a filter that withholds nothing unchanged, and never nil where rows are hidden.
 func SeenProjects(ctx context.Context, named []string) []string {
@@ -144,6 +135,10 @@ func SeenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]strin
 		return keys, nil
 	}
 	defer AuthTimeOf(ctx).Span()()
+	return seenIssueKeysOf(ctx, q, viewer, keys)
+}
+
+func seenIssueKeysOf(ctx context.Context, q store.Queryer, viewer model.Viewer, keys []string) ([]string, error) {
 	rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
 		where not `+access.IssueKeyHiddenClause("k.key", "$2")+`
 		order by k.ordinality`, keys, access.VisibilityArgument(viewer))

@@ -1,8 +1,7 @@
-import { type InfiniteData, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useCallback } from "react";
+import { type InfiniteData, useQuery } from "@tanstack/react-query";
 
 import { ApiError } from "../../api/client";
-import { queryRetry, readFailed } from "../../api/query-client";
+import { queryRetry } from "../../api/query-client";
 import {
   type ConversationNode,
   type ConversationPage,
@@ -19,7 +18,6 @@ export interface ConversationTreeRead {
   readonly first: ConversationPage | undefined;
   readonly loading: boolean;
   readonly error: Error | null;
-  readonly refreshFailed: boolean;
   readonly retrying: boolean;
   retry(): void;
 }
@@ -76,21 +74,18 @@ function nodesOf(data: ConversationPages | undefined): readonly ConversationNode
 }
 
 export function useConversationTree(issueKey: string, visible: boolean): ConversationTreeRead {
-  const client = useQueryClient();
   const read = useQuery({
     ...conversationTreeQuery(issueKey),
     refetchOnWindowFocus: visible ? "always" : false,
   });
   const { data, refetch } = read;
   const nodes = nodesOf(data);
-  const retry = useCallback(() => void refetch(), [refetch]);
   return {
     error: read.error,
     first: data?.pages[0],
     loading: read.isPending,
     nodes,
-    refreshFailed: data !== undefined && readFailed(client, conversationTreeKey(issueKey)),
-    retry,
+    retry: () => void refetch(),
     retrying: read.isFetching,
   };
 }

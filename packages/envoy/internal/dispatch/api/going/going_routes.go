@@ -357,7 +357,7 @@ func (s *Server) streamGoingAnswer(w http.ResponseWriter, r *http.Request) {
 	defer stopShutdown()
 	ctx, done := s.Clock().WithDeadline(reading, until)
 	defer done()
-	endWithdrawn := func(state goingRunState) {
+	endWithdrawn := func(state GoingRunState) {
 		ending, err := s.goingWithdrawal(ctx, id, state)
 		if err != nil {
 			slog.Warn("dispatch going: end a withdrawn run", "request", id, "error", err)

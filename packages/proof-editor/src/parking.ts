@@ -57,3 +57,13 @@ export function addsParking(scratch: Y.Doc, update: Uint8Array): boolean {
   );
   return addsMissingClient || addsPendingDeletes(beforeDeletes, scratch.store.pendingDs);
 }
+
+export function documentClients(doc: Y.Doc): ReadonlySet<number> {
+  return new Set([...doc.store.clients.keys()].filter((client) => client !== doc.clientID));
+}
+
+export function ofAnotherHistory(held: ReadonlySet<number>, copy: Uint8Array): boolean {
+  if (held.size === 0) return false;
+  const clients = [...Y.parseUpdateMeta(copy).to.keys()];
+  return clients.length > 0 && clients.every((client) => !held.has(client));
+}

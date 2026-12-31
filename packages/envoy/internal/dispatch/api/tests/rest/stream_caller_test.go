@@ -347,7 +347,7 @@ func TestAnEventStreamEndsOnceItsCallersSignInDoes(t *testing.T) {
 
 	t.Run("a definition's, before it claims its stopped run", func(t *testing.T) {
 		t.Parallel()
-		held := apitest.NewHeldStatement(t, "select draft, "+api.PendingDefinitionForTest)
+		held := apitest.NewHeldStatement(t, "select draft, "+core.PendingDefinition)
 		s, rig, id := stoppedDefine(t, held)
 		signIn := endable(s)
 		held.Armed.Store(true)

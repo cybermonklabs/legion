@@ -126,26 +126,9 @@ func (h *Routes) PutAgreement(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (h *Routes) personAndViewer(w http.ResponseWriter, r *http.Request) (model.Actor, model.Viewer, bool) {
-	person, ok := h.person(w, r)
-	if !ok {
-		return model.Actor{}, model.Viewer{}, false
-	}
-	caller, ok := h.caller(w, r)
-	if !ok {
-		return model.Actor{}, model.Viewer{}, false
-	}
-	viewer, err := h.Kit.Viewer(r.Context(), caller.Actor)
-	if err != nil {
-		h.Kit.Refuse(w, r, err)
-		return model.Actor{}, model.Viewer{}, false
-	}
-	return person, viewer, true
-}
-
 // ListMyAgreements lists the marks of the person who asks, on /api/v1.
 func (h *Routes) ListMyAgreements(w http.ResponseWriter, r *http.Request) {
-	person, viewer, ok := h.personAndViewer(w, r)
+	person, ok := h.person(w, r)
 	if !ok {
 		return
 	}
@@ -159,7 +142,7 @@ func (h *Routes) ListMyAgreements(w http.ResponseWriter, r *http.Request) {
 		h.Kit.Refuse(w, r, err)
 		return
 	}
-	marks, total, err := h.Asks.Reads.Agreements(r.Context(), model.CanonicalLogin(person.ID), viewer, ids, asks.Page{Limit: limit, Offset: offset})
+	marks, total, err := h.Asks.Reads.AgreementsUnchecked(r.Context(), model.CanonicalLogin(person.ID), ids, asks.Page{Limit: limit, Offset: offset})
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
@@ -201,7 +184,7 @@ type MyAnswersV2Query struct {
 
 // ListMyAnswers lists what the person who asks answered and replied, on /api/v1.
 func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
-	person, viewer, ok := h.personAndViewer(w, r)
+	person, ok := h.person(w, r)
 	if !ok {
 		return
 	}
@@ -216,7 +199,7 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	page := asks.Page{Limit: limit, Offset: offset}
-	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, filters, page)
+	said, total, err := h.Asks.Reads.SaidByUnchecked(r.Context(), person, filters, page)
 	if err == nil {
 		err = h.Asks.Reads.ScopeTokens(r.Context(), person, said)
 	}
@@ -233,12 +216,12 @@ func (h *Routes) ListMyAnswers(w http.ResponseWriter, r *http.Request) {
 
 // ListMyAnswersV2 lists what the person who asks answered and replied, on /api/v2.
 func (h *Routes) ListMyAnswersV2(w http.ResponseWriter, r *http.Request, query MyAnswersV2Query) {
-	person, viewer, ok := h.personAndViewer(w, r)
+	person, ok := h.person(w, r)
 	if !ok {
 		return
 	}
 	page := asks.Page(query.PageQuery)
-	said, total, err := h.Asks.Reads.SaidBy(r.Context(), person, viewer, ownhistory.Filters{}, page)
+	said, total, err := h.Asks.Reads.SaidByUnchecked(r.Context(), person, ownhistory.Filters{}, page)
 	if err != nil {
 		h.Kit.Refuse(w, r, err)
 		return
