@@ -67,6 +67,9 @@ MANIFESTS = (".github/ci-tools.yaml", "bazel/tools/pins.yaml")
 ROOT = Path(__file__).resolve().parents[2]
 # OCI's tag grammar (distribution-spec, "Pulling manifests").
 TAG = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}")
+# What mirror_from may be. curl reads an argument that starts with `-` as an option, so a value it
+# could take for one (`--config=...`) never reaches it.
+SOURCE = re.compile(r"https?://[^\s]+")
 MEDIA_TYPE = "application/octet-stream"
 # The download every reader of a copy makes, so a row this script calls cold is one a reader could
 # not fetch either.
@@ -152,8 +155,8 @@ def mirror_rows(root, manifests, ref=None):
             )
             if not re.fullmatch(r"[0-9a-f]{64}", row.digest):
                 raise RowError(f"{manifest}: row {name} has digest {row.digest!r}, not 64 lowercase hex")
-            if not row.source:
-                raise RowError(f"{manifest}: row {name} is ghcr-mirror and names no mirror_from")
+            if not SOURCE.fullmatch(row.source):
+                raise RowError(f"{manifest}: row {name} has mirror_from {row.source!r}, not an http or https URL")
             if not TAG.fullmatch(row.tag):
                 raise RowError(f"{manifest}: row {name} gives the tag {row.tag!r}, which OCI does not allow")
             rows.append(row)

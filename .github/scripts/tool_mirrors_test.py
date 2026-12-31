@@ -175,13 +175,10 @@ class CoverageTest(unittest.TestCase):
         # One group for every writer, no expression in it, and no waiting run replaced.
         self.assertEqual({"group": "tool-mirrors-publish", "cancel-in-progress": False, "queue": "max"},
                          publish["concurrency"])
-        # A new head cancels the check in progress; another event at the same head waits for it.
-        cancel = str(check["concurrency"]["cancel-in-progress"]).strip()
-        self.assertTrue(cancel.startswith("${{") and cancel.endswith("}}"), cancel)
-        for action, cancels in (("synchronize", True), ("opened", False), ("reopened", False),
-                                ("ready_for_review", False)):
-            context = {"github": {"event_name": "pull_request", "event": {"action": action}}}
-            self.assertEqual(cancels, truthy(Expression(cancel[3:-2], context).evaluate()), action)
+        # One check group per head, and no check cancelled: no event can stop a check of the same
+        # head, and a late event for an older head lands in that head's group.
+        self.assertEqual({"group": "tool-mirrors-check-${{ github.event.pull_request.head.sha }}",
+                          "cancel-in-progress": False}, check["concurrency"])
         # Every step of both jobs runs: a step's `if` could switch off the fill or the check while
         # its job still starts.
         self.assertEqual([], [(name, step.get("name") or step.get("uses")) for name, job in workflow["jobs"].items()
@@ -197,11 +194,14 @@ class Assets(http.server.SimpleHTTPRequestHandler):
 
       /truncated   promises eight bytes and sends four.
       /slow        sends 40 bytes, one each quarter second: 10 s, past a max_time of 1.
-      /once/NAME   answers 404 to its first request, then serves the asset NAME."""
+      /once/NAME   answers 404 to its first request, then serves the asset NAME.
 
-    asked = set()
+    Each request's path is added to `seen`."""
+
+    asked, seen = set(), []
 
     def do_GET(self):
+        Assets.seen.append(self.path)
         if self.path.startswith("/once/"):
             if self.path not in Assets.asked:
                 Assets.asked.add(self.path)
@@ -581,6 +581,15 @@ class PublishTest(unittest.TestCase):
         status, _, err = self.publish()
         self.assertEqual(1, status)
         self.assertIn("nothing was checked", err)
+
+    def test_a_mirror_from_curl_could_read_as_an_option_fails_before_any_download(self):
+        config = self.work / "curl-config"
+        config.write_text(f'url = "{self.base}/from-config"\n')
+        self.row("option", b"x", f"--config={config}")
+        status, out, err = self.publish("--check")
+        self.assertEqual(1, status, out)
+        self.assertIn("not an http or https URL", err)
+        self.assertNotIn("/from-config", Assets.seen)
 
 
 if __name__ == "__main__":
