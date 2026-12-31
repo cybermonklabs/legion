@@ -1,0 +1,101 @@
+package cievents
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+)
+
+// TestReceiptsOfABatchAreStoredAsOneByOne applies a batch of receipts in one insert and one by one,
+// each in a database of its own, and wants the same rows and the same results: a receipt that comes
+// twice is stored as its first copy, one whose delivery is applied is not stored and one whose
+// delivery is applied and held back is, and each receipt of an object takes the reads that the
+// object's receipts had before the batch, in its own epoch.
+// Mutants: the insert takes the last of two copies; it takes no earlier reads; it stores the receipt
+// of an applied delivery.
+func TestReceiptsOfABatchAreStoredAsOneByOne(t *testing.T) {
+	t.Parallel()
+	together, apart := storetest.Open(t), storetest.Open(t)
+	sent := &storetest.SentStatements{}
+	recorded := storetest.SentStore(t, together, sent, storetest.SentStoreWithMaxConns(1)).Pool
+	for _, pool := range []*store.Pool{together.Pool, apart.Pool} {
+		if _, err := pool.Exec(t.Context(), `insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt,
+				delivery_guid, stream_epoch, raw_seq, received_at, claimed_through, answered_through, receipt_seq, raw_stream)
+			values ('octo-org/octo-repo', 1, $1, 'check_run', 91, '', 0, 'stored', 700, 20, now(), 40, 30, 1, 'ENVOY_CI_COPIES')`, readerSHA); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(t.Context(), `insert into applied_deliveries (delivery_id, effect) values ('applied', 'ci_check_run'), ('held', 'ci_check_run')`); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(t.Context(), `insert into ci_event_held (delivery_id, effect) values ('held', 'ci_check_run')`); err != nil {
+			t.Fatal(err)
+		}
+	}
+	batch := []struct {
+		raw    Raw
+		stored string
+	}{
+		{splitReceipt(t, 91, "first", 700, 50, 11, 900), "91 first 700:50 by 11, claimed 40, answered 30"},
+		{splitReceipt(t, 91, "first", 700, 51, 12, 900), ""},
+		{splitReceipt(t, 91, "second", 700, 52, 13, 900), "91 second 700:52 by 13, claimed 40, answered 30"},
+		{splitReceipt(t, 92, "applied", 700, 53, 14, 900), ""},
+		{splitReceipt(t, 92, "held", 700, 54, 15, 900), "92 held 700:54 by 15, claimed 0, answered 0"},
+		{splitReceipt(t, 91, "stored", 700, 55, 16, 900), ""},
+		{splitReceipt(t, 91, "epoch", 701, 56, 17, 900), "91 epoch 701:56 by 17, claimed 0, answered 0"},
+		{splitReceipt(t, 93, "refused", 0, 57, 18, 900), ""},
+	}
+	var raws []Raw
+	want := []string{"91 stored 700:20 by 1, claimed 40, answered 30"}
+	for _, receipt := range batch {
+		raws = append(raws, receipt.raw)
+		if receipt.stored != "" {
+			want = append(want, receipt.stored)
+		}
+	}
+	slices.Sort(want)
+
+	from := sent.RoundTripCount()
+	inOne, back := applyAsTheIntake(t, recorded, NewRegistry(), raws)
+	inserts := 0
+	for _, trip := range sent.RoundTripsSince(from) {
+		for _, statement := range trip.Statements {
+			if strings.Contains(statement.SQL, "insert into ci_receipt_debts") {
+				inserts++
+			}
+		}
+	}
+	if inserts != 1 || back != "" {
+		t.Errorf("the batch's receipts took %d inserts and went back for %q, want one insert and no way back", inserts, back)
+	}
+	alone := applyOneByOne(t, apart.Pool, NewRegistry(), raws)
+	for i, receipt := range batch {
+		if len(inOne[i].Applied) != min(len(receipt.stored), 1) {
+			t.Errorf("receipt %d = %s, want it stored: %t", i, resultText(inOne[i]), receipt.stored != "")
+		}
+		if got, single := resultText(inOne[i]), resultText(alone[i]); got != single {
+			t.Errorf("receipt %d in the batch = %s, alone = %s", i, got, single)
+		}
+	}
+	for where, pool := range map[string]*store.Pool{"in one insert": together.Pool, "one by one": apart.Pool} {
+		rows, err := pool.Query(t.Context(), `select object_id, delivery_guid, stream_epoch, raw_seq, receipt_seq, claimed_through, answered_through from ci_receipt_debts`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		stored, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (string, error) {
+			var object, epoch, raw, receipt, claimed, answered int64
+			var guid string
+			err := row.Scan(&object, &guid, &epoch, &raw, &receipt, &claimed, &answered)
+			return fmt.Sprintf("%d %s %d:%d by %d, claimed %d, answered %d", object, guid, epoch, raw, receipt, claimed, answered), err
+		})
+		slices.Sort(stored)
+		if err != nil || !slices.Equal(stored, want) {
+			t.Errorf("%s the receipts are stored as\n  %s\n(%v), want\n  %s", where, strings.Join(stored, "\n  "), err, strings.Join(want, "\n  "))
+		}
+	}
+}

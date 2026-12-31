@@ -58,6 +58,7 @@ go_test(
     srcs = [
         "apply_group_test.go",
         "apply_lock_conflict_test.go",
+        "apply_receipts_test.go",
         "apply_test.go",
         "awaited_receipts_test.go",
         "changed_test.go",

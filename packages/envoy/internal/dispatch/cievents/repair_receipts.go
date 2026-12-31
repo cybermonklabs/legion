@@ -23,50 +23,98 @@ import (
 
 const receiptNeed = "11"
 
-func applyReceipt(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error) {
-	var applied Applied
+type receiptKey struct {
+	repo, headSHA, kind string
+	objectID            int64
+	context             string
+	attempt             int32
+	streamEpoch         int64
+	delivery            string
+}
+
+func receiptKeyOf(msg Message) (receiptKey, bool) {
 	r := msg.Receipt
 	attempt := int32(0)
 	switch r.Kind {
 	case contracts.GithubCheckRun, contracts.GithubCheckSuite, contracts.GithubStatusKind:
 		if r.Attempt != 0 {
-			return applied, nil
+			return receiptKey{}, false
 		}
 	case contracts.GithubWorkflowJob:
 	case contracts.GithubWorkflowRun:
 		if r.Attempt == 0 || r.Attempt > math.MaxInt32 {
-			return applied, nil
+			return receiptKey{}, false
 		}
 		attempt = int32(r.Attempt)
 	default:
-		return applied, nil
+		return receiptKey{}, false
 	}
 	if r.ObjectID > math.MaxInt64 || r.Repository.ID > math.MaxInt64 || r.Attempt > math.MaxInt32 ||
 		msg.StreamSeq > math.MaxInt64 || r.RawSequence > math.MaxInt64 {
+		return receiptKey{}, false
+	}
+	return receiptKey{repo: strings.ToLower(r.Repository.FullName), headSHA: r.HeadSHA, kind: r.Kind, objectID: int64(r.ObjectID),
+		context: r.Context, attempt: attempt, streamEpoch: r.RawEpoch, delivery: r.DeliveryGUID}, true
+}
+
+const storeReceipts = `insert into ci_receipt_debts
+	(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
+		received_at, claimed_through, answered_through, receipt_seq, raw_stream)
+	select r.repo, r.repository_id, r.head_sha, r.kind, r.object_id, r.context, r.attempt, r.delivery_guid, r.stream_epoch, r.raw_seq,
+		r.received_at, held.claimed, held.answered, r.receipt_seq, r.raw_stream
+	from unnest($1::text[], $2::bigint[], $3::text[], $4::text[], $5::bigint[], $6::text[], $7::integer[], $8::text[], $9::bigint[],
+		$10::bigint[], $11::timestamptz[], $12::bigint[], $13::text[]) as r (repo, repository_id, head_sha, kind, object_id, context,
+		attempt, delivery_guid, stream_epoch, raw_seq, received_at, receipt_seq, raw_stream)
+	cross join lateral (
+		select coalesce(max(d.claimed_through), 0) as claimed, coalesce(max(d.answered_through), 0) as answered,
+			exists (select 1 from applied_deliveries a where a.delivery_id = r.delivery_guid and a.effect = 'ci_' || r.kind
+				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect)) as applied
+		from ci_receipt_debts d where d.repo = r.repo and d.head_sha = r.head_sha and d.kind = r.kind and d.object_id = r.object_id
+			and d.context = r.context and d.attempt = r.attempt and d.stream_epoch = r.stream_epoch and d.raw_stream = r.raw_stream
+	) held
+	where not held.applied
+	on conflict do nothing
+	returning repo, head_sha, kind, object_id, context, attempt, stream_epoch, delivery_guid`
+
+func applyReceipts(ctx context.Context, tx pgx.Tx, msgs []Message) ([]Applied, error) {
+	applied := make([]Applied, len(msgs))
+	first := map[receiptKey]int{}
+	var repos, heads, kinds, names, deliveries, rawStreams []string
+	var repositories, objects, epochs, rawSeqs, receiptSeqs []int64
+	var attempts []int32
+	var received []time.Time
+	for i, msg := range msgs {
+		key, counts := receiptKeyOf(msg)
+		if _, copied := first[key]; !counts || copied {
+			continue
+		}
+		first[key] = i
+		r := msg.Receipt
+		rawStream := r.RawStream
+		if rawStream == "" {
+			rawStream = bus.Stream
+		}
+		repos, heads, kinds, names = append(repos, key.repo), append(heads, key.headSHA), append(kinds, key.kind), append(names, key.context)
+		deliveries, rawStreams = append(deliveries, key.delivery), append(rawStreams, rawStream)
+		repositories, objects = append(repositories, int64(r.Repository.ID)), append(objects, key.objectID)
+		epochs, rawSeqs = append(epochs, key.streamEpoch), append(rawSeqs, int64(r.RawSequence))
+		receiptSeqs, attempts = append(receiptSeqs, int64(msg.StreamSeq)), append(attempts, key.attempt)
+		received = append(received, msg.PublishedAt)
+	}
+	if len(first) == 0 {
 		return applied, nil
 	}
-	rawStream := r.RawStream
-	if rawStream == "" {
-		rawStream = bus.Stream // Decode accepts the legacy receipt only on this transport.
+	rows, err := tx.Query(ctx, storeReceipts, repos, repositories, heads, kinds, objects, names, attempts, deliveries, epochs,
+		rawSeqs, received, receiptSeqs, rawStreams)
+	if err != nil {
+		return applied, err
 	}
-	tag, err := tx.Exec(ctx, `insert into ci_receipt_debts
-		(repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch, raw_seq,
-			received_at, claimed_through, answered_through, receipt_seq, raw_stream)
-		select $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, held.claimed, held.answered, $12, $13
-		from (
-			select coalesce(max(claimed_through), 0) as claimed, coalesce(max(answered_through), 0) as answered
-			from ci_receipt_debts where repo = $1 and head_sha = $3 and kind = $4 and object_id = $5
-				and context = $6 and attempt = $7 and stream_epoch = $9 and raw_stream = $13
-		) held
-		where not exists (
-			select 1 from applied_deliveries a where a.delivery_id = $8 and a.effect = 'ci_' || $4
-				and not exists (select 1 from ci_event_held h where h.delivery_id = a.delivery_id and h.effect = a.effect))
-		on conflict do nothing`,
-		strings.ToLower(r.Repository.FullName), int64(r.Repository.ID), r.HeadSHA, r.Kind, int64(r.ObjectID),
-		r.Context, attempt, r.DeliveryGUID, r.RawEpoch, int64(r.RawSequence), msg.PublishedAt, int64(msg.StreamSeq), rawStream)
-	if err == nil && tag.RowsAffected() > 0 {
-		applied = Applied{Repo: strings.ToLower(r.Repository.FullName), SHA: r.HeadSHA, Changed: true}
-	}
+	var key receiptKey
+	_, err = pgx.ForEachRow(rows, []any{&key.repo, &key.headSHA, &key.kind, &key.objectID, &key.context, &key.attempt, &key.streamEpoch,
+		&key.delivery}, func() error {
+		applied[first[key]] = Applied{Repo: key.repo, SHA: key.headSHA, Changed: true}
+		return nil
+	})
 	return applied, err
 }
 

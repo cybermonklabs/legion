@@ -177,13 +177,21 @@ type batchApply struct {
 }
 
 func (b *batchApply) inGroups(ctx context.Context) error {
-	for at, d := range b.messages {
+	for at := 0; at < len(b.messages); at++ {
+		d := b.messages[at]
 		if next := groupedOf(b.registry, at, d); next != nil {
 			b.add(next)
 			continue
 		}
 		if err := b.sendStretch(ctx); err != nil {
 			return err
+		}
+		if receipts := receiptsFrom(b.messages[at:]); len(receipts) > 0 {
+			if err := b.storeReceipts(ctx, at, receipts); err != nil {
+				return err
+			}
+			at += len(receipts) - 1
+			continue
 		}
 		if err := b.alone(ctx, at, d); err != nil {
 			return err
@@ -212,6 +220,31 @@ func (b *batchApply) add(next *grouped) {
 	}
 	b.rounds[round] = append(b.rounds[round], next)
 	b.stretch = append(b.stretch, next)
+}
+
+func receiptsFrom(messages []decoded) []Message {
+	var receipts []Message
+	for _, d := range messages {
+		if d.err != nil || d.msg.Receipt == nil {
+			break
+		}
+		receipts = append(receipts, d.msg)
+	}
+	return receipts
+}
+
+func (b *batchApply) storeReceipts(ctx context.Context, at int, receipts []Message) error {
+	applied, err := applyReceipts(ctx, b.tx, receipts)
+	if err != nil {
+		return err
+	}
+	for i, msg := range receipts {
+		b.results[at+i] = Result{Kind: msg.Kind, Replay: msg.Replayed, Repair: msg.Repair}
+		if applied[i].Changed {
+			b.results[at+i].Applied = applied[i : i+1 : i+1]
+		}
+	}
+	return nil
 }
 
 func (b *batchApply) alone(ctx context.Context, at int, d decoded) error {

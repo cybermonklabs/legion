@@ -286,8 +286,9 @@ func payloadKind(payload string) string {
 
 // ApplyBatch applies batch in stream order in tx, a transaction of pool. The messages whose kind has
 // one handler with a Plan go out in groups of statements, each group in one round trip: in rounds,
-// where a message is in a later round than each earlier message of the same delivery or object. Every
-// other message stands alone between two groups (applyOne), under a savepoint of its own: its claim
+// where a message is in a later round than each earlier message of the same delivery or object. The
+// receipts that follow each other are one insert (applyReceipts). Every other message stands alone
+// between two groups (applyOne), under a savepoint of its own: its claim
 // of (its id, each handler's effect) in applied_deliveries, then each handler's Apply. An undecodable
 // message is parked undecodable; a kind with no handler parks its message no_handler with its whole
 // envelope; a handler's ErrPoison, or a write Postgres refused with a data or integrity error
@@ -368,9 +369,9 @@ func applyOne(ctx context.Context, tx pgx.Tx, registry *Registry, d decoded, par
 	}
 	result := Result{Kind: msg.Kind, Replay: msg.Replayed, Repair: msg.Repair}
 	if msg.Receipt != nil {
-		applied, err := applyReceipt(ctx, tx, msg)
-		if applied.Changed {
-			result.Applied = append(result.Applied, applied)
+		applied, err := applyReceipts(ctx, tx, []Message{msg})
+		if applied[0].Changed {
+			result.Applied = applied
 		}
 		return result, err
 	}
