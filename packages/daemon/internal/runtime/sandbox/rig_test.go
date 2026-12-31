@@ -543,10 +543,10 @@ func (s *fakeStore) IssueSandboxHome(_ context.Context, _, issue string) (string
 	return home, nil
 }
 
-func (s *fakeStore) ReadIssueHome(_ context.Context, _, issue string) (runtime.IssueHome, error) {
+func (s *fakeStore) ReadIssueHome(_ context.Context, _, issue, label, outside string) (runtime.IssueHome, error) {
 	s.runBeforeHomeRead()
 	s.mu.Lock()
-	home := s.issueHome(issue)
+	home := s.issueHome(issue, label, outside)
 	read := s.takeHomeRead()
 	s.mu.Unlock()
 	if read != nil {
@@ -557,9 +557,10 @@ func (s *fakeStore) ReadIssueHome(_ context.Context, _, issue string) (runtime.I
 
 // ActOnIssueHome reads the home as ReadIssueHome does and runs act with it. A change that afterHomeRead set stands for
 // a writer that commits right after the read: the store's hold makes that writer wait until act has returned.
-func (s *fakeStore) ActOnIssueHome(ctx context.Context, _, issue, _ string, act func(context.Context, runtime.IssueHome) error) error {
+func (s *fakeStore) ActOnIssueHome(ctx context.Context, _, issue, tree string, act func(context.Context, runtime.IssueHome) error) error {
+	s.runBeforeHomeRead()
 	s.mu.Lock()
-	home := s.issueHome(issue)
+	home := s.issueHome(issue, tree, "")
 	held := s.takeHomeRead()
 	s.mu.Unlock()
 	err := act(ctx, home)
@@ -569,10 +570,15 @@ func (s *fakeStore) ActOnIssueHome(ctx context.Context, _, issue, _ string, act 
 	return err
 }
 
-func (s *fakeStore) issueHome(issue string) runtime.IssueHome {
+// issueHome is what ReadIssueHome answers, for a caller that holds s.mu.
+func (s *fakeStore) issueHome(issue, label, outside string) runtime.IssueHome {
 	tree := s.homes[issue]
-	home := runtime.IssueHome{Tree: tree, TreeLive: tree != "" && !s.closed[tree], OwnTreeLive: !s.closed[issue], TreeWaits: tree != "" && s.waiting[tree]}
-	if c, ok := s.running[issue]; ok && c.tree != tree {
+	home := runtime.IssueHome{Tree: tree, TreeLive: tree != "" && !s.closed[tree], OwnTreeLive: !s.closed[issue],
+		LabelLive: label != "" && !s.closed[label], TreeWaits: tree != "" && s.waiting[tree]}
+	if outside == "" {
+		outside = tree
+	}
+	if c, ok := s.running[issue]; ok && c.tree != outside {
 		home.RunsElsewhere = c.claim
 	}
 	return home
@@ -612,15 +618,6 @@ func (s *fakeStore) TreeLive(_ context.Context, _, tree string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return !s.closed[tree], nil
-}
-
-func (s *fakeStore) IssueRunsElsewhere(_ context.Context, _, issue, tree string) (string, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if c, ok := s.running[issue]; ok && c.tree != tree {
-		return c.claim, nil
-	}
-	return "", nil
 }
 
 func (s *fakeStore) close(tree string) {
