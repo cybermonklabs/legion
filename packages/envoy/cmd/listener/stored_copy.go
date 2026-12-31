@@ -192,7 +192,7 @@ func decodeStoredCopy(stored bus.StoredMessage, subject string, seq uint64, dedu
 }
 
 func readCopyAt(ctx context.Context, reader copyReader, subject string, seq uint64) (bus.StoredMessage, error) {
-	agent, session := subject, sessionNamedBy(subject)
+	agent, session := subject, contracts.SubjectSession(subject)
 	onForm := contracts.DispatchFormFor(subject, session)
 	if seq == 0 || !onForm && !strings.HasPrefix(subject, contracts.AgentTopicPrefix) {
 		return storedMessageOn(ctx, reader, subject, seq)
@@ -247,7 +247,7 @@ func readKeyedCopy(ctx context.Context, reader storedReader, item contracts.Enve
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", errStoredCopyUnread, err)
 	}
-	session := sessionNamedBy(item.Topic)
+	session := contracts.SubjectSession(item.Topic)
 	switch {
 	case stored.Subject == item.Topic || stored.Subject == contracts.LegacyAgentSubject(session) || contracts.DispatchFormFor(stored.Subject, session):
 		held, err := decodeStoredCopy(stored, stored.Subject, seq, item.DedupeKey)

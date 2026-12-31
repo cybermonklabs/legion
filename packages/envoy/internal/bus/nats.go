@@ -277,8 +277,8 @@ func WithRefusedSubscriptions() DialOption {
 // try that failed and of each connection that ended. nats.go's first round reports the error of its last
 // address alone, once it has tried them all. So a Dial under WithConnectInBackground gives nats.go its
 // first address as the last one and dials at most that one in that round, as PrepareDial says: changed
-// hears each address's own error, in the order of the list. It then also leaves out each address that a
-// server advertises.
+// hears each address's own error, in the order of the list. Under After of a StartTries the order begins at
+// the server that first is on. It then also leaves out each address that a server advertises.
 func WithConnectionChanges(changed func(up bool, err error)) DialOption {
 	return func(o *connectOpts) { o.connectionChanged = changed }
 }
@@ -543,7 +543,7 @@ func DialContext(ctx context.Context, name string, urls []string, environment fu
 // dial that is left, which opens no connection before the caller runs it. Under
 // WithConnectInBackground that dial still tries each server once before it returns, or the first alone
 // under WithConnectionChanges, and a server that takes the connection and says nothing holds it for
-// the connect timeout. Each server whose try has not begun once firstRoundBound has passed is left to
+// the connect timeout, its dial included. Each server whose try has not begun once firstRoundBound has passed is left to
 // the background. StartTries says how the connections of one start share that bound. A caller that
 // cannot wait for that runs it in a goroutine of its own.
 func PrepareDial(name string, urls []string, environment func(string) (string, bool), options ...DialOption) (func() (*nats.Conn, error), error) {
@@ -2388,8 +2388,8 @@ func (c *Client) sendStored(ctx context.Context, msg *nats.Msg, room int64) (Sto
 					return nil, c.lostOrClosed(errHandleReplaced, true)
 				}
 				if room > 0 {
-					limit, answered := c.payloadLimitOf(handleConn)
-					if !answered || limit <= 0 {
+					limit, known := c.payloadLimitOf(handleConn)
+					if !known || limit <= 0 {
 						return nil, c.lostOrClosed(ErrReconnecting, true)
 					}
 					if err := tooLargeLeaving(room, int64(MessageBytes(out)), limit); err != nil {
