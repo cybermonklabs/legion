@@ -836,6 +836,9 @@ func (o *Ops) Broadcast(ctx context.Context, in BroadcastInput) (BroadcastResult
 		step := BroadcastStep{Session: recipient.SessionID, Key: key}
 		if r.socket != nil {
 			prepared, err := o.socket.PrepareWrite(ctx, agentsocket.Write{Route: "envoy.send", Destination: recipient.SessionID})
+			if errors.Is(err, agentsession.ErrInvalidSocketSession) {
+				err = o.socketSessionError(err)
+			}
 			if err != nil {
 				step.Err = err
 				result.Failed = append(result.Failed, step)
