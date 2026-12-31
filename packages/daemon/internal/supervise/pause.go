@@ -86,6 +86,7 @@ func pauseStopDue(m *Machine, ctx context.Context, _ Event) error {
 	if _, holds := m.pauseHolds(); !holds {
 		m.log.Info("supervise: the pause ended before the gate's end of this claim; the launch goes to the wake pacing",
 			"pause", pause, "kind", waiting.kind)
+		m.owesNoPauseLaunch()
 		return m.letOutHeldLaunch(ctx)
 	}
 	if errors.Is(owed, ErrPauseEnded) {
@@ -118,15 +119,13 @@ func (m *Machine) owePauseLaunch(ctx context.Context, pause int64) error {
 			return fmt.Errorf("record that pause %d owes %s its launch: %w", pause, m.claim.Token, err)
 		}
 	}
-	// The end that owes the launch reports whether it stops a running process: the claim's own record at the end,
-	// under the machine, not a view read before it. An end decided again for the same pause before its write commits
-	// keeps a process that the earlier decision reported, which that decision may have stopped. The rebuild after a
-	// refused write keeps both fields (rebuildFields), so the end decided again for the pause reports it too.
 	live := m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() && !m.processGone
 	m.pauseOwedProcess = live || m.pauseOwedProcess && m.pauseOwed == pause
 	m.pauseOwed = pause
 	return nil
 }
+
+func (m *Machine) owesNoPauseLaunch() { m.pauseOwed, m.pauseOwedProcess = 0, false }
 
 func (m *Machine) withPauseOwed(write func(context.Context) error) func(context.Context) error {
 	pause := m.pauseOwed
@@ -138,7 +137,7 @@ func (m *Machine) withPauseOwed(write func(context.Context) error) func(context.
 		if err := m.deps.PauseLaunchOwed(ctx, c, pause, process, write); err != nil {
 			return err
 		}
-		m.pauseOwed, m.pauseOwedProcess = 0, false
+		m.owesNoPauseLaunch()
 		m.log.Info("supervise: the launch owed by the pause was recorded with the claim's end", "pause", pause)
 		return nil
 	}

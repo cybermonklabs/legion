@@ -15,11 +15,12 @@ import (
 )
 
 type owedLaunches struct {
-	mu     sync.Mutex
-	pauses []int64
-	refuse error
-	asked  int
-	onAsk  func(asked int)
+	mu      sync.Mutex
+	pauses  []int64
+	stopped []bool
+	refuse  error
+	asked   int
+	onAsk   func(asked int)
 }
 
 func (o *owedLaunches) deps(d *Deps) { d.PauseStands, d.PauseLaunchOwed = o.stands, o.record }
@@ -35,7 +36,7 @@ func (o *owedLaunches) stands(_ context.Context, _ int64) error {
 	return refuse
 }
 
-func (o *owedLaunches) record(ctx context.Context, _ Claim, pause int64, _ bool, write func(context.Context) error) error {
+func (o *owedLaunches) record(ctx context.Context, _ Claim, pause int64, stopped bool, write func(context.Context) error) error {
 	o.mu.Lock()
 	refuse := o.refuse
 	o.mu.Unlock()
@@ -47,8 +48,15 @@ func (o *owedLaunches) record(ctx context.Context, _ Claim, pause int64, _ bool,
 	}
 	o.mu.Lock()
 	o.pauses = append(o.pauses, pause)
+	o.stopped = append(o.stopped, stopped)
 	o.mu.Unlock()
 	return nil
+}
+
+func (o *owedLaunches) stoppedProcesses() []bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return slices.Clone(o.stopped)
 }
 
 func (o *owedLaunches) askedTimes() int {
@@ -135,6 +143,83 @@ func TestTheGatesEndOfAWorkersHeldLaunchRecordsTheLaunchItsPauseOwes(t *testing.
 			h.wantStarts(h.token, 1)
 			owed.want(t, pause, false)
 		})
+	}
+}
+
+// The pause's end of a claim records the launch the pause owes it (withPauseOwed). Where that end is not made,
+// because the pause ended before the gate's end or because the end's stop failed, a later end that is not the
+// pause's records no launch that pause owes.
+func TestAPausesEndThatIsNotMadeOwesThatPauseNoLaunchAtALaterEnd(t *testing.T) {
+	t.Parallel()
+	const pause = int64(7)
+	const later = "a later end that is not the pause's"
+	t.Run("the pause ends between the gate's read of it and the gate's end", func(t *testing.T) {
+		t.Parallel()
+		owed := &owedLaunches{}
+		h, flag := pauseHarness(t, queuedClaim(), owed.deps)
+		owed.onAsk = func(asked int) {
+			if asked == 1 {
+				flag.set(0)
+			}
+		}
+		flag.set(pause)
+		h.must(RequestSpawn{Claim: h.token})
+		h.advance(0)
+		h.wantStarts(h.token, 1)
+		owed.want(t, pause, false)
+
+		h.must(RequestEnd{Claim: h.token, Reason: later})
+
+		h.wantState(StateQueued)
+		owed.want(t, pause, false)
+	})
+	t.Run("the end's stop fails and the pause ends before it asks again", func(t *testing.T) {
+		t.Parallel()
+		owed := &owedLaunches{}
+		h, flag := pauseHarness(t, queuedClaim(), owed.deps)
+		h.launch()
+		flag.set(pause)
+		h.rt.FailStop(errors.New("planted: the runtime refused the stop"))
+		if err := h.handle(pauseEnd(h.token, pause)); err == nil {
+			t.Fatal("premise: the pause's end over a stop the runtime refused answered nil")
+		}
+		h.wantState(StateLaunching)
+		h.rt.FailStop(nil)
+		flag.set(0)
+
+		h.must(RequestEnd{Claim: h.token, Reason: later})
+
+		h.wantState(StateQueued)
+		owed.want(t, pause, false)
+	})
+}
+
+// The pause's end records whether it stopped a running process, and the daemon logs the pause's stop line only for
+// an end that did. An end whose stop failed stopped nothing, so when the process then dies by itself, the end the
+// pause asks again reports no stopped process.
+func TestAPausesEndAskedAgainAfterItsStopFailedReportsNoStoppedProcessForAProcessThatDiedByItself(t *testing.T) {
+	t.Parallel()
+	const pause = int64(7)
+	owed := &owedLaunches{}
+	h, flag := pauseHarness(t, queuedClaim(), owed.deps)
+	h.launch()
+	flag.set(pause)
+	h.rt.FailStop(errors.New("planted: the runtime refused the stop"))
+	if err := h.handle(pauseEnd(h.token, pause)); err == nil {
+		t.Fatal("premise: the pause's end over a stop the runtime refused answered nil")
+	}
+	h.rt.FailStop(nil)
+	h.observe(runtime.Gone)
+
+	h.must(pauseEnd(h.token, pause))
+
+	c := h.claim()
+	if c.State != StateQueued || c.Locator != nil {
+		t.Fatalf("the pause's end asked again left the claim %s with process %v, want it queued with no process", c.State, c.Locator)
+	}
+	owed.want(t, pause, true)
+	if stopped := owed.stoppedProcesses(); slices.Contains(stopped, true) {
+		t.Fatalf("the ends that recorded the launch the pause owes report stopped processes %v, want none: the pause's only stop failed, and the process died by itself", stopped)
 	}
 }
 

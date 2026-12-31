@@ -194,8 +194,6 @@ func TestAPauseStopThatEndsABootingProcessLogsItsStopLine(t *testing.T) {
 	r.requireOneStopLine(worker.Token, issue, pause)
 }
 
-// requireOneStopLine waits for the stop line of the claim, lets two outbox sweeps pass, and requires exactly one line,
-// naming the issue, the pause and the end stopped.
 func (r *pauseDaemonRig) requireOneStopLine(token claim.Token, issue string, pause int64) {
 	r.t.Helper()
 	r.eventually(fmt.Sprintf("the stop line of %s", token), func() bool { return len(r.linesOf(pauseStoppedLine, token)) != 0 })
@@ -325,8 +323,6 @@ func TestAPauseStopWhoseEndCannotWriteTheClaimLeavesNoStopOwingALaunchOverALiveC
 		return r.count(`select count(*) from project_pause_stops s join claims c on c.token = s.claim
 			where s.pause_id = $1 and s.claim = $2 and s.ended_as = 'stopped' and s.launch_owed and c.state = 'queued'`, pause, string(worker.Token)) == 1
 	})
-	// The end that commits on the machine's retry stopped the worker's booting process, so its stop logs the line,
-	// once, although the stop's outbox row ran while the end could not commit.
 	r.requireOneStopLine(worker.Token, issue, pause)
 }
 
