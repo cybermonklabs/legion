@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -67,21 +66,11 @@ type PrivateProjects struct {
 var ErrPrivateProjectsProvenance = errors.New("stores: private project completion or deletion has no valid conditional-write proof")
 
 func privateProjectsProvenance(value bus.StreamValue) error {
-	if !value.Marker {
-		if err := listenerwire.CheckOperatorEndKey(value.Header); err != nil {
-			return fmt.Errorf("%w: %w", ErrPrivateProjectsProvenance, err)
-		}
-		return nil
+	check := listenerwire.CheckOperatorEndKey
+	if value.Marker {
+		check = bus.CheckPrivateProjectsDeletion
 	}
-	const expected = "Nats-Expected-Last-Subject-Sequence"
-	header, err := listenerwire.CheckStoredHeaderBlock(value.Header, []string{"KV-Operation", expected})
-	if err != nil {
-		return fmt.Errorf("%w: %w", ErrPrivateProjectsProvenance, err)
-	}
-	if len(header) != 2 || len(header["KV-Operation"]) != 1 || header["KV-Operation"][0] != "DEL" || len(header[expected]) != 1 {
-		return ErrPrivateProjectsProvenance
-	}
-	if _, err := strconv.ParseUint(header[expected][0], 10, 62); err != nil {
+	if err := check(value.Header); err != nil {
 		return fmt.Errorf("%w: %w", ErrPrivateProjectsProvenance, err)
 	}
 	return nil
@@ -113,7 +102,7 @@ func (s *Store) ReadPrivateProjects(ctx context.Context) (PrivateProjects, error
 			facts.last = max(facts.last, value.Seq)
 			if value.Marker || key == bus.PrivateProjectsSyncedKey {
 				if err := privateProjectsProvenance(value); err != nil {
-					return readFacts[PrivateProjects]{}, err
+					return readFacts[PrivateProjects]{}, fmt.Errorf("stores: the key %s of the private projects: %w", key, err)
 				}
 			}
 			if value.Marker {

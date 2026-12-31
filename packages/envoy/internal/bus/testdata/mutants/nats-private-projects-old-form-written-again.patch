@@ -3,12 +3,12 @@
 # must fail: TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread/a_value_of_the_old_form_that_the_database_does_not_explain
 --- a/packages/envoy/internal/bus/private_projects_writer.go
 +++ b/packages/envoy/internal/bus/private_projects_writer.go
-@@ -348,7 +348,7 @@
- 			continue
+@@ -404,7 +404,7 @@
+ 			return privateProjectsStanding{}, err
  		}
  		for _, key := range listed.FromCopy {
--			if key != PrivateProjectsSyncedKey && (listed.Deleted[key] != 0 || standing.keys[key].state != "") {
-+			if key != PrivateProjectsSyncedKey && (listed.Deleted[key] != 0 || standing.keys[key].at != 0) {
+-			if projectKeyPattern.MatchString(key) && (listed.Deleted[key] != 0 || standing.keys[key].state != "") {
++			if projectKeyPattern.MatchString(key) && (listed.Deleted[key] != 0 || standing.keys[key].at != 0) {
  				standing.copied = append(standing.copied, key)
  			}
  		}

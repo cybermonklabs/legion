@@ -1417,8 +1417,18 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Every Dispatch process, whatever its roles, writes `envoy_private_projects` with no lease, since a process that serves requests must compare the two stores before it serves them.
   A pass that needs a full comparison reads the keys before the database and writes or deletes each key only over the revision it read, or a first write over no delete that is newer than its list, so a slow pass undoes no newer key, and the next pass writes what another process's write kept it from writing.
   An unread project key can hold a private value or a public project's deletion marker, so an incomplete list stops every project write, restoration and completion-marker write.
-  A key that only another copy of the stream gave is whole, and the pass writes it again over its own revision: a deletion as a deletion, and a key that no switch explains with the bytes that it holds.
+  A key that only another copy of the stream gave is whole, and the pass writes it again over its own revision: a deletion as a deletion where the database says that the project is public, and a key that no switch explains with the bytes that it holds.
   Otherwise each reader that asks the leader would go on failing there.
+  These writes come last, because all writes of a pass share one limit and none of them may keep a private project off the list.
+  The other writes of keys that only a copy gave come just before them, after those of the keys that the leader gave.
+  A leader that cannot open the block of a deletion does not answer the first write of a private project over it, and stores nothing more.
+  The other copies store that write, and the next pass finds it at a new leader.
+  A leader that cannot open the block of a key finds no revision for it and refuses each write over the revision that it has, so the key stays as it is and the pass logs it.
+  The completion marker waits for such a key unless the database calls its project public.
+  A deletion without the header of Dispatch's conditional write, such as one by hand, makes the read service refuse the whole list, so the pass does not leave it, although the leader gives it.
+  Where the database says that the project is public, the pass writes the deletion again as its own.
+  Where the database does not have the project, the pass writes the key again as that of a private project.
+  Dispatch never deletes a project, so only a database restored from an older backup lacks one, and a key of such a project makes the next pass create the project again as private.
   A key that somebody wrote by hand without a switch stands for the time at which NATS stored it, so it stays as it is until a switch explains it.
   The writer returns the error naming the unread keys and retries without inventing or replacing a privacy decision.
 

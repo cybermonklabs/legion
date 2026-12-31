@@ -5,10 +5,10 @@
 # must fail: TestThePrivateProjectsAreWrittenWhereOnlyTheLeadersCopyIsUnread/a_switch_that_the_database_does_not_explain
 --- a/packages/envoy/internal/bus/private_projects_writer.go
 +++ b/packages/envoy/internal/bus/private_projects_writer.go
-@@ -349,7 +349,7 @@
+@@ -405,7 +405,7 @@
  		}
  		for _, key := range listed.FromCopy {
- 			if key != PrivateProjectsSyncedKey && (listed.Deleted[key] != 0 || standing.keys[key].state != "") {
+ 			if projectKeyPattern.MatchString(key) && (listed.Deleted[key] != 0 || standing.keys[key].state != "") {
 -				standing.copied = append(standing.copied, key)
 +				continue
  			}

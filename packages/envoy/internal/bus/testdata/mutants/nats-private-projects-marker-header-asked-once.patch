@@ -1,17 +1,17 @@
-# nats-private-projects-marker-header-asked-once: the stored header of the completion marker is asked for once, so a server that knows no leader ends the pass.
+# nats-private-projects-marker-header-asked-once: the stored header of the completion marker or of a deletion is asked for once, so a server that knows no leader ends the pass.
 # package: ./envoybus/
 # must fail: TestAProjectIsMadePrivateAgainBesideAServerThatKnowsNoLeader
 --- a/packages/envoy/internal/bus/private_projects_writer.go
 +++ b/packages/envoy/internal/bus/private_projects_writer.go
-@@ -328,10 +328,7 @@
- 				if slices.Contains(listed.FromCopy, PrivateProjectsSyncedKey) {
- 					continue
- 				}
--				block, err := askLeader(ctx, p.kv.owner, func(_ []byte, err error) bool { return !notTheLeaders(err) },
--					func(ctx context.Context) ([]byte, error) {
--						return p.client.StoredHeaderBlock(ctx, listed.State.Name, entry.Revision())
--					})
-+				block, err := p.client.StoredHeaderBlock(ctx, listed.State.Name, entry.Revision())
- 				if errors.Is(err, ErrNoMessage) {
- 					changed = true
- 					continue
+@@ -449,10 +449,7 @@
+ }
+ 
+ func (p *PrivateProjects) headerBlock(ctx context.Context, listed Held, seq uint64) ([]byte, error) {
+-	block, err := askLeader(ctx, p.kv.owner, func(_ []byte, err error) bool { return !notTheLeaders(err) },
+-		func(ctx context.Context) ([]byte, error) {
+-			return p.client.StoredHeaderBlock(ctx, listed.State.Name, seq)
+-		})
++	block, err := p.client.StoredHeaderBlock(ctx, listed.State.Name, seq)
+ 	return block, noLeader(err)
+ }
+ 
