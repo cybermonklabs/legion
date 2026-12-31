@@ -78,7 +78,7 @@ func decidePostIntentCopy(
 	}
 	switch {
 	case taken:
-		return true, "", nil
+		return false, "", nil
 	case pending:
 		return false, "", errIntentCopyWaits
 	case failed.target != "":
