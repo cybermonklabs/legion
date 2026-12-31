@@ -22,6 +22,7 @@ export async function coveredPresses(page: Page, roots: string): Promise<string[
 
 export const wordsUnder = (note: Locator): Promise<string[]> =>
   note.evaluate((element, nothingRead) => {
+    element.scrollIntoView({ block: "nearest" });
     const box = element.getBoundingClientRect();
     if (box.width === 0 || box.height === 0) return [`${nothingRead} the note draws no box`];
     const found: string[] = [];
