@@ -70,7 +70,7 @@ func TestTheV2EventFeedExcludesTypesBeforeItCountsThePageAndTheTotal(t *testing.
 		{"?limit=2&exclude_types=%20", []model.Event{created, first}, 11},
 	} {
 		target := feed + row.query
-		got, want := readFeedV2(t, handler, target), pagedEventsOf(row.want...)
+		got, want := readFeedV2(t, handler, target), apitest.PagedEventsOf(core.ScopedEvents(row.want))
 		if !slices.Equal(got.Items, want) || got.Total != row.total {
 			t.Errorf("GET %s answers\n\t%+v\nwant the total %d and\n\t%+v", target, got, row.total, want)
 		}
