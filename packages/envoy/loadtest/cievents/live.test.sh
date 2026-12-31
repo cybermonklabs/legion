@@ -89,11 +89,15 @@ load_rc=0
   >"$tmp/load-out" 2>"$tmp/load-said" || load_rc=$?
 tree_changed=$(tree_files | diff "$tmp/tree-before" - | sed -n 's/^[<>] //p' | tr '\n' ' ') || true
 if [ ! -e "$tmp/load-usage" ]; then
-  fail "load.sh replaced the test's EXIT trap before its argument check, so it gave the test no usage line and no live_snapshot: it exited $load_rc and said [$(tr '\n' ' ' <"$tmp/load-said")]"
+  fail "load.sh replaced the test's EXIT trap, so it gave the test no usage line and no live_snapshot (it set its own trap before it refused --not-an-option, or it did not refuse it): it exited $load_rc and said [$(tr '\n' ' ' <"$tmp/load-said")]"
 else
   usage=$(<"$tmp/load-usage")
-  [[ -n $usage && $load_rc == 2 && ! -s $tmp/load-out && $(<"$tmp/load-said") == "$usage" && -z $(find "$tmp/run" -mindepth 1 -print -quit) && -z $tree_changed ]] ||
-    fail "load.sh did more than read its arguments: it exited $load_rc, printed [$(tr '\n' ' ' <"$tmp/load-out")], said [$(tr '\n' ' ' <"$tmp/load-said")], left [$(find "$tmp/run" -mindepth 1 -printf '%P ')] and changed [$tree_changed] in its tree, want exit 2, its usage line [$usage] and nothing else"
+  if [ -z "$usage" ]; then
+    fail "load.sh has no USAGE, the usage line this test reads from it: it exited $load_rc and said [$(tr '\n' ' ' <"$tmp/load-said")]"
+  else
+    [[ $load_rc == 2 && ! -s $tmp/load-out && $(<"$tmp/load-said") == "$usage" && -z $(find "$tmp/run" -mindepth 1 -print -quit) && -z $tree_changed ]] ||
+      fail "load.sh did more than read its arguments: it exited $load_rc, printed [$(tr '\n' ' ' <"$tmp/load-out")], said [$(tr '\n' ' ' <"$tmp/load-said")], left [$(find "$tmp/run" -mindepth 1 -printf '%P ')] and changed [$tree_changed] in its tree, want exit 2, its usage line [$usage] and nothing else"
+  fi
   if [ -s "$tmp/live_snapshot.sh" ]; then
     # shellcheck source=/dev/null
     source "$tmp/live_snapshot.sh"
