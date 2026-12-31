@@ -114,6 +114,13 @@ test.each(STARTS.map((start) => [start.name, start] as const))(
   },
 )
 
+const WITHOUT_A_REQUEST: Start = {
+  ...NEWEST,
+  name: "a typed turn, a card before its first step",
+  mail: ["card", "card"],
+  before: ["a person presses Enter", "a turn begins", "a message comes"],
+}
+
 const FOUND: readonly (readonly [string, Start, Start["before"]])[] = [
   [
     "each message starts at most one more turn over a /clear and a /resume back",
@@ -149,6 +156,28 @@ const FOUND: readonly (readonly [string, Start, Start["before"]])[] = [
     "a card whose quote is dropped, and then starts no turn, is quoted again",
     TYPED,
     ["the turn fails", "a quote is dropped", "a quote starts no turn"],
+  ],
+  [
+    "a card that Claude Code answers as its turn ends is in the one quote of that end",
+    WITHOUT_A_REQUEST,
+    ["a write is answered as its turn ends", "a message comes", "the turn fails"],
+  ],
+  [
+    "a card that Claude Code answers as an Escape takes its row out is written again",
+    WITHOUT_A_REQUEST,
+    ["a write is answered as its turn ends", "a message comes", "an Escape"],
+  ],
+  [
+    "a held card that Claude Code answers as its turn ends is written once",
+    TAKEN_BACK,
+    [
+      "a person presses Enter",
+      "a turn begins",
+      "a write is answered as its turn ends",
+      "a step begins",
+      "the step ends before its request",
+      "the turn fails",
+    ],
   ],
 ]
 

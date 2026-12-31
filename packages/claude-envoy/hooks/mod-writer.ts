@@ -236,6 +236,8 @@ function contentText(content: readonly ModContentBlock[]): string {
 export function createMessageWriter(options: MessageWriterOptions): MessageWriter {
   const { send, sleep } = options
   let turn: string | undefined
+  let ending: string | undefined
+  let aborted: string | undefined
   let prompting = false
   let promptEpoch = 0
   let turnsStarted = 0
@@ -590,7 +592,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   const appendRow = <Answer>(
     engine: WriterHost,
     content: readonly ModContentBlock[],
-    stored: (answer: SessionAppendResult) => Answer,
+    stored: (answer: SessionAppendResult, during: string | undefined) => Answer,
     isOver?: () => boolean,
     person?: UnwrittenMessage,
   ): Promise<Answer | undefined> => {
@@ -603,8 +605,9 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       }
       const row = { text: contentText(content) }
       appendedRows.add(row)
+      const during = turn
       try {
-        return stored(await engine.append({ message: { type: "user", content } }))
+        return stored(await engine.append({ message: { type: "user", content } }), during)
       } finally {
         appendedRows.delete(row)
         answered.resolve()
@@ -654,6 +657,19 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     ...(name === undefined ? {} : { name }),
   })
 
+  const placeOf = (
+    during: string | undefined,
+  ): Pick<WatchedRow, "isHeld" | "isLeft" | "turnId"> => {
+    const turnId = turn ?? (prompting ? undefined : ending)
+    const mayBeGone = during !== undefined && during !== turn && during === aborted
+    const isNoted = claudeAtLeast(MOD_NOTED_ROW_CLAUDE_VERSION)
+    return {
+      isHeld: mayBeGone && !isNoted && !responded,
+      isLeft: mayBeGone && isNoted,
+      ...(turnId === undefined ? {} : { turnId }),
+    }
+  }
+
   const watch = (key: string, row: WatchedRow): void => {
     watched.set(key, row)
     const cards = [...watched.values()].filter(
@@ -678,20 +694,21 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       const stored = await appendRow(
         engine,
         row.content,
-        (answer) => {
+        (answer, during) => {
           if (answer.deny !== undefined) return answer
           if (named === undefined) report(answer, stamp)
           if (session !== sessionsEnded) return answer
+          const place = placeOf(during)
           watch(answer.uuid, {
             ...row,
+            ...place,
             id: answer.uuid,
-            isHeld: false,
             isStored: turn === undefined,
             awaitsAnswer: turn !== undefined && !isAnswered,
             isBelowPrompt: turn === undefined && prompting,
-            ...(turn === undefined ? {} : { turnId: turn }),
           })
-          if (turn === undefined && !prompting && dropped === undefined) {
+          const mayWake = place.turnId === undefined && isIdleByItself() && !prompting
+          if (mayWake && dropped === undefined) {
             pointAtUnread((uuid) => uuid === answer.uuid)
           }
           return answer
@@ -752,23 +769,21 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
       const isOver = (): boolean => session !== sessionsEnded || !watched.has(key)
       const stamp = messageStamp(row.message)
       const write = async (named?: (uuid: string) => Promise<unknown>): Promise<void> => {
-        const during = turn
         const stored = await appendRow(
           engine,
           row.content,
-          (answer) => {
+          (answer, during) => {
             if (answer.deny !== undefined || session !== sessionsEnded) return undefined
             if (named === undefined) report(answer, stamp)
             if (!watched.delete(key)) return undefined
             watched.set(answer.uuid, {
               ...row,
+              ...placeOf(during),
               id: row.id ?? answer.uuid,
-              isHeld: during !== undefined && turn !== during,
               isStored: during === undefined,
               awaitsAnswer: turn !== undefined && !isAnswered,
               isRequested: false,
               isCarried: false,
-              ...(turn === undefined ? {} : { turnId: turn }),
             })
             return answer
           },
@@ -1210,6 +1225,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     reason: ModTurnReason,
   ): Promise<ModWithdrawal | undefined> => {
     if (turn === turnId) turn = undefined
+    ending = turnId
+    if (reason === "aborted") aborted = turnId
     const armed = withdrawal?.turnId === turnId ? withdrawal : undefined
     if (armed !== undefined) withdrawal = undefined
     const engine = options.engine()
@@ -1252,6 +1269,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     writeOnce,
     turnStarted: (turnId: string): void => {
       turn = turnId
+      ending = undefined
       turnsStarted += 1
       interrupted = false
       abortsItself = false
@@ -1277,7 +1295,8 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     },
     turnEnded,
     pointAtTurnEnd: (turnId): void => {
-      if (![...turnPrompts].some(({ dropped }) => !dropped)) {
+      if (ending === turnId) ending = undefined
+      if (!interrupted && ![...turnPrompts].some(({ dropped }) => !dropped)) {
         pointAtUnread((_, row) => row.turnId === turnId, true)
         return
       }
@@ -1317,6 +1336,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     },
     sessionEnded: (): void => {
       sessionsEnded += 1
+      ending = undefined
       interrupted = false
       readStep = undefined
       watched.clear()

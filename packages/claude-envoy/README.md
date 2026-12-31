@@ -1226,11 +1226,11 @@ request brings one too), or once the step is still open after 0.25 seconds (`UNS
 that ends before that without a piece, for example by an Escape, sent no request, so its rows go on
 waiting, also where the turn ends with it. A turn can also end by itself before its next request, as
 where the conversation is full and the model refuses to compact it. One prompt of this plugin then
-quotes the messages that wait and starts a turn. If that turn fails too, no further one starts: the
-rows stand in the conversation, and the next request reads them. Where the prompt itself starts no
-turn, the mod sends it again a second later, three times at most (`WAKES_MAX`), unless a person
-stopped the session. A prompt that Claude Code enters only after the model has read each message
-that it quotes is refused.
+quotes the messages that wait and starts a turn. A row that Claude Code answers while the turn ends
+is among them. If that turn fails too, no further one starts: the rows stand in the conversation,
+and the next request reads them. Where the prompt itself starts no turn, the mod sends it again a
+second later, three times at most (`WAKES_MAX`), unless a person stopped the session. A prompt that
+Claude Code enters only after the model has read each message that it quotes is refused.
 A message that came after the turn began, and before the model's first text, thought or tool call in
 that turn, counts only at a step that begins after this answer. The same holds for a message whose
 row the mod wrote again in that time, and for one that came after the person pressed Enter and
@@ -1245,7 +1245,8 @@ A Stop cannot tell whether a request went out with a message that was there when
 where such a message of a person has not counted yet, the mod lets go of it: with host records its
 person hears that the outcome is not known, and without them the message counts as read.
 After an aborted turn it asks Claude Code which rows stand (`$.session.messages` with `after`; one
-that does not take `after`, such as 2.1.311, keeps the rows of a turn with a response). A row that
+that does not take `after`, such as 2.1.311, keeps the rows of a turn with a response), also for a
+row that Claude Code answers only after the Escape. A row that
 stands is not written again, and ends once the next request carried it. From 2.1.326 on, a lookup
 that fails decides nothing: the row goes on waiting, and the next request asks again. The end of a
 turn whose request had the row asks once more too, so no prompt quotes what the model has read. In

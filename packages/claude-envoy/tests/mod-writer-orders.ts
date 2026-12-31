@@ -19,6 +19,7 @@ export type MessageKind = "card" | "direct message as a card" | "person's messag
 export type HostEvent =
   | "a message comes"
   | "a write is refused"
+  | "a write is answered as its turn ends"
   | "a person presses Enter"
   | "a turn begins"
   | "a quote is dropped"
@@ -118,6 +119,10 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
   let isStopped = false
   let isRefusing = false
   let refusals = 0
+  let isAnsweredLate = false
+  let lateAnswers: (() => void)[] = []
+  let lates = 0
+  let endingQuotes: number | undefined
   let isLosing = false
   let losses = 0
   let lostQuotes = 0
@@ -226,15 +231,23 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
       own === processes ? await act() : await never<Answer>()
     const engine: WriterHost = {
       append: ({ message }) =>
-        alive((): SessionAppendResult => {
+        alive(async (): Promise<SessionAppendResult> => {
           const text = textOf(message.content)
           if (refuses()) return { deny: "not now" }
           const { uuid } = addRow(text, true)
+          if (isAnsweredLate) {
+            isAnsweredLate = false
+            await new Promise<void>((resolve) => lateAnswers.push(resolve))
+          }
           return { uuid, message: { ...message, isMeta: true, role: "user" } }
         }),
       submit: ({ text, asUser, wait }: PromptSubmitArgs) =>
         alive((): PromptSubmitResult | Promise<PromptSubmitResult> => {
           if (isStopped && asUser !== true) return { drop: HOST_STOPPED }
+          if (endingQuotes !== undefined && writtenIn(text) === undefined) {
+            endingQuotes += 1
+            if (endingQuotes > 1) fault("one turn's end sends two quotes")
+          }
           const { promise, resolve } = Promise.withResolvers<PromptSubmitResult>()
           queue.push({ text, answer: resolve, entersTurn: wait === false })
           return promise
@@ -368,13 +381,21 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     step = undefined
     for (const prompt of queue) prompt.entersTurn = false
     const own = writer
-    void own.turnEnded(id, reason).then((stop) => {
+    endingQuotes = 0
+    isAnsweredLate = false
+    const ended = own.turnEnded(id, reason)
+    const late = lateAnswers.splice(0)
+    for (const answer of late) answer()
+    void ended.then(async (stop) => {
       for (const message of messages) {
         if (stop?.withdrawn.includes(message.id) === true) tell(message, "withdrawn")
       }
+      if (late.length > 0) await settled()
       own.pointAtTurnEnd(id)
+      endingQuotes = undefined
     })
     await settled()
+    if (late.length > 0) await settled()
   }
 
   const abort = async (): Promise<void> => {
@@ -441,6 +462,10 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     "a write is refused": () => {
       refusals += 1
       isRefusing = true
+    },
+    "a write is answered as its turn ends": () => {
+      lates += 1
+      isAnsweredLate = true
     },
     "a person presses Enter": async () => {
       isStopped = false
@@ -542,6 +567,9 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     const isOwn = session === OWN_SESSION
     if (toCome.length > 0 && isOwn) events.push("a message comes")
     if (!isRefusing && refusals === 0) events.push("a write is refused")
+    if (turn !== undefined && lates === 0 && toCome.length > 0 && isOwn) {
+      events.push("a write is answered as its turn ends")
+    }
     const isLookedUp = turn !== undefined || isStopped
     if (losses === 0 && isLookedUp && messages.some(({ state }) => state === "open")) {
       events.push("a lookup fails")
@@ -644,6 +672,9 @@ export function createWorld({ version, hasRecords, mail }: Start, startWriter: S
     step = undefined
     entered = undefined
     isRefusing = false
+    isAnsweredLate = false
+    lateAnswers = []
+    endingQuotes = undefined
     isLosing = false
     ;({ writer, engine } = startProcess())
     openSession(OWN_SESSION)

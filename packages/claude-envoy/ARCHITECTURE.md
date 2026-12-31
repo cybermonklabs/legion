@@ -46,6 +46,7 @@ The Codex CLI plugin, `@sjawhar/codex-envoy` (`codex/`, `src/codex/`), is built 
   The completion record is confirmed separately before the relay receives `done`.
   A step that ends at once without a piece sent no request, so the rows it began with go on waiting (`stepBegins` in `hooks/mod-writer.ts`).
   Where a turn ends by itself and a message still waits, one prompt quotes it and starts a turn (`pointAtUnread`).
+  A row that Claude Code answers while a turn ends waits for that prompt with the others (`ending`).
   No second prompt quotes it where that turn fails too: its row stands in the conversation, so whatever request comes next reads it.
   A prompt that starts no turn is sent again, four times in all (`WAKES_MAX`), and one that comes after its messages were read is refused (`isNeeded`).
   A message whose row Claude Code still refuses then goes back to Envoy, which sends it again (`rows-given-back`), so an idle session keeps no message that nothing shows.

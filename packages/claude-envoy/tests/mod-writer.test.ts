@@ -1395,6 +1395,8 @@ test("a card is quoted once though another turn fails while its quote waits", as
   expect(submits).toHaveLength(1)
 })
 
+const REFUSED = "a hook of another plugin refused it"
+
 test("a card that comes behind a quote is quoted at once where that quote is refused, and one quote holds both after the next turn", async () => {
   const { card, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
   const quotes = () =>
@@ -1417,6 +1419,83 @@ test("a card that comes behind a quote is quoted at once where that quote is ref
   expect(quotes().slice(2)).toEqual([["first card", "second card"]])
 })
 
+test.each(["answer", "error"] as const)(
+  "a card whose row Claude Code answers while a turn ends is in the one quote after the %s",
+  async (reason) => {
+    const { card, holdAppends, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    writer.turnStarted("turn")
+    await card("first card")
+    const answer = holdAppends()
+    const late = card("second card")
+    await settled()
+    const ended = writer.turnEnded("turn", reason)
+    answer()
+    await late
+    await ended
+    expect(submits).toEqual([])
+    writer.pointAtTurnEnd("turn")
+    expect(submits.map(({ args }) => args.text)).toEqual([
+      expect.stringMatching(/first card.*second card/s),
+    ])
+  },
+)
+
+test("a prompt that Claude Code drops as its turn ends becomes a row in the one quote of that end", async () => {
+  const { card, person, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  writer.turnStarted("turn")
+  await card("The build is green.")
+  await person("m1", "Ship it.")
+  submits[0]?.answer({ drop: REFUSED })
+  const ended = writer.turnEnded("turn", "error")
+  await settled()
+  await ended
+  expect(submits).toHaveLength(1)
+  writer.pointAtTurnEnd("turn")
+  expect(submits.slice(1).map(({ args }) => args.text)).toEqual([
+    expect.stringMatching(/The build is green\..*Ship it\./s),
+  ])
+})
+
+test.each(["while an Escape ends its turn", "only after an Escape"] as const)(
+  "a card whose row Claude Code answers %s starts no turn, and is written again where that row is gone",
+  async (when) => {
+    const { appends, card, holdAppends, submits, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+    writer.turnStarted("turn")
+    const answer = holdAppends()
+    const late = card("The build is green.")
+    await settled()
+    await writer.turnEnded("turn", "aborted")
+    if (when === "only after an Escape") writer.pointAtTurnEnd("turn")
+    answer()
+    await late
+    if (when === "while an Escape ends its turn") writer.pointAtTurnEnd("turn")
+    expect(submits).toEqual([])
+    await writer.promptEnters()
+    expect(appends).toEqual(["The build is green.", "The build is green."])
+  },
+)
+
+test("a held card whose row Claude Code answers while a turn ends by itself is quoted, and does not go back to Envoy", async () => {
+  const { appends, card, events, holdAppends, stop, submits, writer } = rig(
+    MOD_TURN_PROMPT_CLAUDE_VERSION,
+  )
+  stop()
+  await card("The build is green.")
+  writer.turnStarted("turn")
+  const answer = holdAppends()
+  writer.stepBegins()
+  await settled()
+  const ended = writer.turnEnded("turn", "error")
+  answer()
+  await ended
+  writer.pointAtTurnEnd("turn")
+  expect(givenBack(events)).toEqual([])
+  expect(appends).toEqual(["The build is green."])
+  expect(submits.slice(1).map(({ args }) => args.text)).toEqual([
+    expect.stringContaining("The build is green."),
+  ])
+})
+
 async function quotedCard(running: ReturnType<typeof rig>): Promise<void> {
   const { card, writer } = running
   writer.turnStarted("turn")
@@ -1425,8 +1504,6 @@ async function quotedCard(running: ReturnType<typeof rig>): Promise<void> {
   writer.pointAtTurnEnd("turn")
   await settled()
 }
-
-const REFUSED = "a hook of another plugin refused it"
 
 const LOSSES: readonly (readonly [string, (sent: Submitted) => void])[] = [
   ["drops", ({ answer }) => answer({ drop: REFUSED })],
