@@ -84,7 +84,7 @@ func patches(r *http.Request, _ []byte) bool { return r.Method == http.MethodPat
 
 func approvedRename(t *testing.T, w testserver.CommandWitness) (key, path string) {
 	t.Helper()
-	key = w.FileIssue(t, heldTitle)
+	key = testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, heldTitle)
 	path, _ = w.Propose(t, "rename it", apitest.CommandCall(t, http.MethodPatch, "/api/v2/issues/"+key, map[string]any{"title": renamedTitle}))
 	apitest.RequireCommandStatus(t, "approve the rename", w.Review(t, path, w.ReadPlan(t, path), apitest.CommandTick{Row: 0, Tick: true}), http.StatusOK)
 	return key, path
