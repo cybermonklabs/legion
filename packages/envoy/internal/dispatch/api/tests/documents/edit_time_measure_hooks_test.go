@@ -80,6 +80,7 @@ const (
 	repeats            = 4
 	editsBeforeACell   = 6
 	bareShapeSuffix    = "-no-statistics"
+	specShapeSuffix    = "-spec"
 	repeatNeeds        = 5 * time.Minute
 )
 
@@ -155,6 +156,7 @@ type editShape struct {
 	name     string
 	archived bool
 	bare     bool
+	spec     bool
 	markdown func(t *testing.T) string
 	stored   func(t *testing.T, uploaded []byte) []byte
 }
@@ -181,20 +183,24 @@ func builtInShapes() map[string]editShape {
 		"prose":  {name: "prose", markdown: text(editedProse), stored: grown},
 	}
 	for name, shape := range maps.Clone(shapes) {
+		shape.name, shape.spec = name+specShapeSuffix, true
+		shapes[shape.name] = shape
+	}
+	for name, shape := range maps.Clone(shapes) {
 		shape.name, shape.bare = name+bareShapeSuffix, true
 		shapes[shape.name] = shape
 	}
 	return shapes
 }
 
-func oftenShape() editShape {
-	return editShape{
-		name: "blocks-often", markdown: func(*testing.T) string { return oftenEditedBlocks() },
-		stored: func(t *testing.T, uploaded []byte) []byte {
-			t.Helper()
-			return grownState(t, rewrittenState(t, uploaded), grownStateBytes)
-		},
+func (s editShape) oftenEdited() editShape {
+	s.name += "-often"
+	s.markdown = func(*testing.T) string { return oftenEditedBlocks() }
+	s.stored = func(t *testing.T, uploaded []byte) []byte {
+		t.Helper()
+		return grownState(t, rewrittenState(t, uploaded), grownStateBytes)
 	}
+	return s
 }
 
 func storedShapes(t *testing.T, name, directory string) []editShape {
@@ -523,13 +529,30 @@ func (p editPlaces) between(number int) model.EditOp {
 func (s *editServer) linkIssues(t *testing.T) {
 	t.Helper()
 	for n := range linkedIssues {
-		s.issue(t, fmt.Sprintf("Linked work %d", n+1))
+		s.issue(t, fmt.Sprintf("Linked work %d", n+1), shortSpec)
 	}
 }
 
 func (s *editServer) uploadWarmUp(t *testing.T) editedDocument {
 	t.Helper()
 	return s.upload(t, warmUpDocument, "# Warm-up\n\n"+warmUpPhrase+" of a small document.\n\nIts second place.\n")
+}
+
+func (s *editServer) uploadMeasured(t *testing.T, shape editShape) editedDocument {
+	t.Helper()
+	if !shape.spec {
+		return s.upload(t, measuredDocument, shape.markdown(t))
+	}
+	s.issue(t, measuredDocument, shape.markdown(t))
+	return s.measured(t, shape)
+}
+
+func (s *editServer) measured(t *testing.T, shape editShape) editedDocument {
+	t.Helper()
+	if !shape.spec {
+		return s.named(t, measuredDocument)
+	}
+	return s.found(t, measuredDocument, `select a.issue_key, a.id from artifacts a join issues i on i.key = a.issue_key where a.is_primary and i.title = $1`)
 }
 
 func filledShape(t *testing.T, shape editShape) storetest.Filled {
@@ -539,7 +562,7 @@ func filledShape(t *testing.T, shape editShape) storetest.Filled {
 		server := newEditServer(t, database, nil)
 		server.linkIssues(t)
 		server.uploadWarmUp(t)
-		document := server.upload(t, measuredDocument, shape.markdown(t))
+		document := server.uploadMeasured(t, shape)
 		server.index(t)
 		server.replaceStored(t, document, shape.stored(t, server.stored(t, document)))
 		op, _, ok := placesOf(t, server.stored(t, document)).operation(editChange, 1)
@@ -713,7 +736,7 @@ func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, ru
 	}
 	rig := newEditRig(t, storetest.OpenFilled(t, filledShape(t, shape)), customize...)
 	loadsFirst := warmUp(t, rig, rig.named(t, warmUpDocument)).loadedBeforeTheLock()
-	document := rig.named(t, measuredDocument)
+	document := rig.measured(t, shape)
 	places := placesOf(t, rig.stored(t, document))
 	if cell.situation == situationWrite && len(places.change) < editPlacesWanted {
 		shape.lacks(t, "the document has %d places, want %d for the edits and the writes in between", len(places.change), editPlacesWanted)
@@ -729,7 +752,7 @@ func (m *editTimeMeasure) edits(t *testing.T, cell editCell, shape editShape, ru
 	if cell.operation == editOften {
 		last = 1
 	}
-	control := m.controls[shape.name].session(t, rig.database)
+	control := m.controls[cell.shape].session(t, rig.database)
 	m.profiled(t, cell, run, func() {
 		for number := 1; number <= last; number++ {
 			op, place, ok := places.operation(cell.operation, number)
@@ -788,8 +811,8 @@ func (m *editTimeMeasure) freshEdit(t *testing.T, cell editCell, shape editShape
 	small := rig.uploadWarmUp(t)
 	rig.index(t)
 	warmUp(t, rig, small)
-	control := m.controls[shape.name].session(t, rig.database)
-	document := rig.upload(t, measuredDocument, shape.markdown(t))
+	control := m.controls[cell.shape].session(t, rig.database)
+	document := rig.uploadMeasured(t, shape)
 	op, place, ok := placesOf(t, rig.stored(t, document)).operation(editChange, 1)
 	if !ok {
 		t.Fatal("the uploaded document has no place to change")
@@ -841,7 +864,7 @@ func (m *editTimeMeasure) run(t *testing.T, shape editShape, run int) {
 		}
 		measured := shape
 		if operation == editOften {
-			measured = oftenShape()
+			measured = shape.oftenEdited()
 		}
 		situations := []string{situationNone, situationPage, situationWrite}
 		if operation == editChange {
@@ -858,7 +881,7 @@ func (m *editTimeMeasure) run(t *testing.T, shape editShape, run int) {
 }
 
 func timesOperation(operation, shape string) bool {
-	shape = strings.TrimSuffix(shape, bareShapeSuffix)
+	shape = strings.TrimSuffix(strings.TrimSuffix(shape, bareShapeSuffix), specShapeSuffix)
 	switch operation {
 	case editRow:
 		return shape != "blocks" && shape != "prose"

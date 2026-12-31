@@ -3,7 +3,7 @@ set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-readonly built_in_shapes='table blocks prose table-no-statistics blocks-no-statistics prose-no-statistics'
+readonly built_in_shapes='table blocks prose'
 readonly default_operations='change,change-unguarded,row,paragraph,two,list,list-beside,often'
 readonly edit_tests='internal/dispatch/api/tests/documents'
 readonly history_test='TestFiftyRewritesThroughTheRoute'
@@ -13,8 +13,9 @@ usage() {
   cat >&2 <<USAGE
 usage: edit-time.sh <processor|any> [shapes] [runs] [operations] [profile]
   processor   a part of the processor's model name, such as 8481C, or any for a trial
-  shapes      with commas: table, blocks, prose (these three by default), each with
-              -no-statistics for a database that has none, history,
+  shapes      with commas: table, blocks, prose (these three by default), each with -spec for
+              the spec of an issue, and then with -no-statistics for a database that has none,
+              history,
               or the name of an archive of stored states in \$RT_INPUTS
   runs        3 by default. An edit counts when the control writes right before and right after it
               are quiet; the run takes up to four more to have that many that count, and else
@@ -37,6 +38,11 @@ refuse() {
 
 is_one_of() {
   [[ " ${2//,/ } " == *" $1 "* ]]
+}
+
+is_built_in() {
+  local kind=${1%-no-statistics}
+  is_one_of "${kind%-spec}" "$built_in_shapes"
 }
 
 arguments=("$@")
@@ -67,10 +73,10 @@ for shape in "${named_shapes[@]}"; do
   if [[ $shape == history ]]; then
     grep -rqs "^func $history_test(" "$edit_tests" || refuse "the shape history needs $history_test, which this checkout has not"
     tests+=("$history_test")
-  elif is_one_of "$shape" "$built_in_shapes"; then
+  elif is_built_in "$shape"; then
     timed+=("$shape")
   elif [[ -n ${RT_INPUTS:-} && $shape =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ && -f $RT_INPUTS/$shape ]]; then
-    is_one_of "${shape%%.*}" "$built_in_shapes history" && refuse "the archive '$shape' has the name of a shape that is built in"
+    { is_built_in "${shape%%.*}" || [[ ${shape%%.*} == history ]]; } && refuse "the archive '$shape' has the name of a shape that is built in"
     archives+=("$shape")
     timed+=("${shape%%.*}")
   else

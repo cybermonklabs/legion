@@ -79,7 +79,7 @@ func newEditControl(t *testing.T, shape editShape) editControl {
 	t.Helper()
 	rig := newEditRig(t, storetest.OpenFilled(t, filledShape(t, shape)))
 	warmUp(t, rig, rig.named(t, warmUpDocument))
-	document := rig.named(t, measuredDocument)
+	document := rig.measured(t, shape)
 	places := placesOf(t, rig.stored(t, document))
 	session := editControl{body: []byte{}}.session(t, rig.database)
 	written := make([]int, 0, editsInACell)

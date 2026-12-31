@@ -239,7 +239,10 @@ type editServer struct {
 	stop      func()
 }
 
-const editProject = "EDIT"
+const (
+	editProject = "EDIT"
+	shortSpec   = "The issue of an edited document."
+)
 
 func newEditServer(t *testing.T, database *store.Store, tracer pgx.QueryTracer, customize ...func(*testserver.TestServerOptions)) *editServer {
 	t.Helper()
@@ -259,12 +262,12 @@ func newEditServer(t *testing.T, database *store.Store, tracer pgx.QueryTracer, 
 	return &editServer{handler: handler, database: database, documents: deps.Docs.(*docs.Service), stop: stop}
 }
 
-func (s *editServer) issue(t *testing.T, title string) string {
+func (s *editServer) issue(t *testing.T, title, spec string) string {
 	t.Helper()
 	apitest.SeedExec(t, s.database, "the project of the edited documents",
 		`insert into projects (key, name, default_assignee) values ($1, 'Edits', 'alice') on conflict do nothing`, editProject)
 	response := apitest.DispatchRequest(t, s.handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": editProject, "title": title, "spec": "The issue of an edited document.", "force": true,
+		"project": editProject, "title": title, "spec": spec, "force": true,
 	}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("create issue %q: status=%d body=%s", title, response.Code, response.Body.String())
@@ -274,15 +277,19 @@ func (s *editServer) issue(t *testing.T, title string) string {
 
 func (s *editServer) upload(t *testing.T, name, markdown string) editedDocument {
 	t.Helper()
-	issue := s.issue(t, "The issue of "+name)
+	issue := s.issue(t, "The issue of "+name, shortSpec)
 	return editedDocument{issue: issue, id: testserver.UploadIssueDocument(t, s.handler, issue, name, markdown).ID}
 }
 
 func (s *editServer) named(t *testing.T, name string) editedDocument {
 	t.Helper()
+	return s.found(t, name, `select issue_key, id from artifacts where name = $1`)
+}
+
+func (s *editServer) found(t *testing.T, name, query string) editedDocument {
+	t.Helper()
 	var document editedDocument
-	if err := s.database.Pool.QueryRow(context.Background(), `select issue_key, id from artifacts where name = $1`, name).
-		Scan(&document.issue, &document.id); err != nil {
+	if err := s.database.Pool.QueryRow(context.Background(), query, name).Scan(&document.issue, &document.id); err != nil {
 		t.Fatalf("find the document %s: %v", name, err)
 	}
 	return document
