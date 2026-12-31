@@ -14,8 +14,7 @@ Write every ask in ASD-STE100 (`skill://asd-ste100`), as a 20-second read, with 
 
 - **No coined terms.** Use the standard names for everything.
   This does not mean "avoid jargon". Technical jargon is how domain experts communicate concisely.
-  Write "microVMs", not "computers". Do not use vague verbs such as "names" and "pays".
-  Say first what happens. Then give the setting or flag by its exact name.
+  Do not use vague verbs such as "names" and "pays". Say the literal thing.
 
 - **In the right section of the spec.** Put each question in context, in the section that it is about.
   Do not put all the questions together at the beginning or at the end.
