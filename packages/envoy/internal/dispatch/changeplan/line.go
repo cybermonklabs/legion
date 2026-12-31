@@ -10,43 +10,32 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-// Survive is deferred in each goroutine that ReadLine starts. It recovers a panic of the decision
-// that the goroutine reads, says so, and calls then, which leaves the decision unread.
+// Survive is deferred by ReadLine around its decision. It recovers a panic of the decision, says
+// so, and calls then, which leaves the decision unread.
 type Survive func(doing, run string, then func())
 
-// ReadLine reads the words with the two typed decisions the first line needs, at the same time:
-// what the words would write, and question.AsksQuestions. Words that are an issue key or one
+// ReadLine reads the words with the one typed decision the first line needs, AskLine's: what the
+// words would write and question.AsksQuestions, together. Words that are an issue key or one
 // quoted phrase are a thing to find, which the words alone show, so no decision is asked. The
 // caller bounds the time, and question.FirstLine turns the reading into the line. A decision that
-// fails, panics or runs out of time is left unread, which FirstLine takes as not decided. The
-// command bar's line route reads the line of words as they are typed, and a run that starts with
-// no line reads its own with it.
-func ReadLine(ctx context.Context, decide Decide, request Request, survive Survive) question.Reading {
-	if text.IsIssueKey(request.Words) || question.Quoted(request.Words) {
-		return question.Reading{Finds: true}
+// fails, panics or runs out of time is left unread, which FirstLine takes as not decided. Found
+// are the decision's answers by question, nil where none came. The command bar's line route reads
+// the line of words as they are typed, and a run of the same words on the same page takes Found
+// as its own first line.
+func ReadLine(ctx context.Context, decide Decide, request Request, survive Survive) (reading question.Reading, found map[string]agentloop.Decision) {
+	ask := AskLine(request)
+	if len(ask.Questions) == 0 {
+		return ask.Read(nil), nil
 	}
-	writes, asked := make(chan *question.Writes, 1), make(chan *question.Asked, 1)
-	go func() {
-		defer survive("read what a first line changes", "", func() { writes <- nil })
-		wants, err := ReadWants(ctx, decide, request)
-		if err != nil {
-			writes <- nil
-			return
-		}
-		writes <- &question.Writes{Create: wants.Create, Change: wants.Change}
-	}()
-	go func() {
-		defer survive("read whether a first line asks", "", func() { asked <- nil })
-		state, _ := json.Marshal(map[string]string{"request": request.Words})
-		found, err := decide(ctx, state, question.AsksQuestions())
-		if err != nil {
-			asked <- nil
-			return
-		}
-		asked <- question.ReadAsked(found)
-	}()
-	read := <-asked
-	return question.Reading{Writes: <-writes, Asked: read}
+	defer survive("read the first line", "", func() { reading, found = question.Reading{}, nil })
+	state, err := json.Marshal(ask.State)
+	if err != nil {
+		return question.Reading{}, nil
+	}
+	if found, err = decide(ctx, state, ask.Questions); err != nil {
+		return question.Reading{}, nil
+	}
+	return ask.Read(found), found
 }
 
 // LineAsk is the judgment of the first line as one typed decision, which a caller asks together

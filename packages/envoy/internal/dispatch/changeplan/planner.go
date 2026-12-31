@@ -85,7 +85,9 @@ type Source interface {
 // Selection is the text the person selected in a document, given only where the person may read
 // every block that it touches and those blocks show the same words; nothing else of those blocks
 // is given. Blocks are the references of those blocks, given with Selection alone and never shown
-// to a model.
+// to a model. Line holds the answers of the first line's one typed decision of the same words on
+// the same page, AskLine's, by question: the planner takes each question of its own that Line
+// answers from it and asks only the rest.
 type Request struct {
 	Words     string
 	Earlier   []Turn
@@ -99,6 +101,7 @@ type Request struct {
 	Session   string
 	Person    string
 	Now       time.Time
+	Line      map[string]agentloop.Decision
 }
 
 func (r Request) selectionInto(input map[string]any) {
