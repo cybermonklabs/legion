@@ -531,6 +531,155 @@ test("a wait sends no poll that its longest host statement so far could not end 
   expect(slow.now()).toBe(slowEndsAt);
 });
 
+// A store whose host statements take, in turn, the times given on the wait's clock (the last one
+// repeats), and answer the host rows given in turn (the last one repeats).
+function timedStore(
+  clock: { advance: (ms: number) => unknown },
+  hosts: HostRow[][],
+  times: number[]
+) {
+  const store = fakeStore(hosts);
+  const read: StoreReader = (...args) => {
+    clock.advance(times[Math.min(store.calls.length, times.length - 1)] ?? 0);
+    return store.read(...args);
+  };
+  return { read, calls: store.calls };
+}
+
+// Fails if a wait bounds its polls by its own check's first statement and its own polls alone: the
+// second wait of one check would send a 0.7 s poll at 5.7 s that ends 0.7 s past the 6 s end.
+test("a second wait of one check bounds its polls by the guard's longest host statement so far", async () => {
+  const clock = waitClock();
+  const start = clock.now();
+  // The check takes no time and finds load 4 open; a poll of 0.7 s finds it committed and load 5 open.
+  const store = timedStore(
+    clock,
+    [
+      [committed("a", 3), open("a", 4)],
+      [committed("a", 3), open("a", 5)],
+    ],
+    [0, 700]
+  );
+  const waitEndsAt = start + 6_000;
+  const guard = cutGuard(store.read, {
+    observedAt,
+    depends: { messages: true },
+    wait: clock.wait,
+    waitEndsAt,
+  });
+  expect(await guard.before([key("a", "s1")], signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "open_load" }],
+    sessions: [],
+    waitedMs: 5_700,
+  });
+  // The poll ends at 5.7 s, and 0.3 s is left: less than the 0.7 s poll, so the second wait sends none.
+  expect(store.calls.length).toBe(2);
+  expect(clock.now()).toBe(start + 5_700);
+});
+
+// Fails if a poll's bound is the last poll's time and not the longest: after a 1.5 s poll and a
+// 0.1 s one, a third poll sent with 1.4 s left would take 1.5 s and end past the end.
+test("a short poll after a long one keeps the long one as the bound of the next poll", async () => {
+  const clock = waitClock();
+  const start = clock.now();
+  const store = timedStore(clock, [[committed("a", 3), open("a", 4)]], [0, 1_500, 100, 1_500]);
+  const waitEndsAt = start + 9_000;
+  const guard = cutGuard(store.read, {
+    observedAt,
+    depends: { messages: true },
+    wait: clock.wait,
+    waitEndsAt,
+  });
+  expect((await guard.before([key("a", "s1")], signal)).proven).toBe(false);
+  // Polls end at 6.5 s and 7.6 s; 1.4 s is then left, less than the 1.5 s bound.
+  expect(store.calls.length).toBe(3);
+  expect(clock.now()).toBe(start + 7_600);
+});
+
+// Fails if the after-check bounds its polls by its own first statement alone: with a 0.7 s
+// before-check and a 10 ms after-check, its poll would end 0.69 s past the end.
+test("the after-check bounds its polls by the before-check's longer host statement", async () => {
+  const clock = waitClock();
+  const start = clock.now();
+  const store = timedStore(
+    clock,
+    [[committed("a", 3)], [committed("a", 3), open("a", 4)]],
+    [700, 10, 700]
+  );
+  const waitEndsAt = start + 700 + 10 + 4_800;
+  const guard = cutGuard(store.read, {
+    observedAt,
+    depends: { messages: true },
+    wait: clock.wait,
+    waitEndsAt,
+  });
+  expect(await guard.before([key("a", "s1")], signal)).toEqual({ proven: true });
+  expect(await guard.after(signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "open_load" }],
+    sessions: [],
+    waitedMs: 4_800,
+  });
+  // The after-check ends at 0.71 s; it sleeps 4.1 s and its 0.7 s poll ends at the end exactly.
+  expect(store.calls.length).toBe(3);
+  expect(clock.now()).toBe(waitEndsAt);
+});
+
+// Fails if the after-check's own first statement does not count: with 0.5 s left after a 0.7 s
+// after-check, it would sleep 0.5 s and send a poll that ends 0.7 s past the end.
+test("an after-check with less time left than its own host statement refuses at once", async () => {
+  const clock = waitClock();
+  const start = clock.now();
+  const store = timedStore(
+    clock,
+    [[committed("a", 3)], [committed("a", 3), open("a", 4)]],
+    [0, 700]
+  );
+  const waitEndsAt = start + 700 + 500;
+  const guard = cutGuard(store.read, {
+    observedAt,
+    depends: { messages: true },
+    wait: clock.wait,
+    waitEndsAt,
+  });
+  expect(await guard.before([key("a", "s1")], signal)).toEqual({ proven: true });
+  expect(await guard.after(signal)).toEqual({
+    proven: false,
+    hosts: [{ host: "a", status: "open_load" }],
+    sessions: [],
+  });
+  expect(store.calls.length).toBe(2);
+  expect(clock.now()).toBe(start + 700);
+  expect(clock.lines).toEqual([]);
+});
+
+// Fails if an end that is not a finite number reaches a wait: NaN sleeps 0 ms and polls until the
+// signal stops it. With committed hosts the plant answers proven where the test wants a refusal.
+test("a wait end that is not a finite number is refused at the guard and at a check", async () => {
+  for (const end of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+    const clock = waitClock();
+    const store = fakeStore([[committed("a", 3)]]);
+    expect(() =>
+      cutGuard(store.read, {
+        observedAt,
+        depends: { messages: true },
+        wait: clock.wait,
+        waitEndsAt: end,
+      })
+    ).toThrow(RangeError);
+    const guard = cutGuard(store.read, {
+      observedAt,
+      depends: { messages: true },
+      wait: clock.wait,
+    });
+    await expect(guard.before([key("a", "s1")], signal, { waitEndsAt: end })).rejects.toThrow(
+      RangeError
+    );
+    expect(store.calls.length).toBe(0);
+  }
+});
+
 // Fails if a check's own end does not end its waits, or lets them pass the guard's end.
 test("a check's own end ends its waits before the guard's end, and never after it", async () => {
   const clock = waitClock();

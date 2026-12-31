@@ -233,7 +233,7 @@ export interface CutGuard {
    * Checks the hosts of these keys that no earlier call checked, before the first statement that
    * reads them, and keeps the keys for `after`. `waitEndsAt` ends this check's waits earlier than
    * the guard's own end, never later: a read that may start its statements only until some time
-   * names it here.
+   * names it here. An end that is not a finite number is refused.
    */
   before(
     keys: readonly SessionKey[],
@@ -276,7 +276,8 @@ export interface CutGuard {
  * every wait by `waitEndsAt` (on `wait.now`'s clock) as well: a read with a budget names there the
  * time by which its waits must end, so that a wait never takes the time its later work needs. A
  * wait sends a poll only where one as long as the longest host statement of this guard so far would
- * end by then, so a wait does not end a poll past its end.
+ * end by then, so a wait does not end a poll past its end. An end that is not a finite number is
+ * refused: a read with no end names none.
  */
 export function cutGuard(
   read: StoreReader,
@@ -284,11 +285,15 @@ export function cutGuard(
 ): CutGuard {
   const { observedAt, depends, wait: openWait, waitEndsAt = Number.POSITIVE_INFINITY } = cut;
   if (!Number.isSafeInteger(observedAt)) throw new RangeError("Use an integer cut observation.");
+  refuseEndless(cut.waitEndsAt);
   const checked = new Map<string, HostState>();
   const keys = new Map<string, SessionKey>();
   const refused: HostRefusal[] = [];
   let waits = 0;
   let waitedMs = 0;
+  // The longest host statement of this guard so far, on the wait's clock: each check's first
+  // statement and each poll, of every check and every wait.
+  let longestHostMs = 0;
   const verdict = (hosts: HostRefusal[], sessions: SessionRefusal[] = []): CutVerdict =>
     hosts.length === 0 && sessions.length === 0
       ? { proven: true }
@@ -300,18 +305,22 @@ export function cutGuard(
         };
   const onlyOpen = (refusals: readonly HostRefusal[]) =>
     refusals.length > 0 && refusals.every(({ status }) => status === "open_load");
+  const readHostsTimed = async (hosts: readonly string[], signal: AbortSignal) => {
+    const from = openWait?.now() ?? 0;
+    const states = await readHosts(read, hosts, observedAt, signal);
+    longestHostMs = Math.max(longestHostMs, (openWait?.now() ?? 0) - from);
+    return states;
+  };
   const awaitCommits = async (
     states: ReadonlyMap<string, HostState>,
     signal: AbortSignal,
-    endsAt: number,
-    pollMs: number
+    endsAt: number
   ) => {
     if (openWait === undefined || waits >= openWait.waits) return null;
     const start = openWait.now();
     const aged = observedAt + openWait.cutAgeMs;
     const deadline = Math.min(aged, endsAt);
-    let longest = pollMs;
-    if (deadline - longest <= start) return null;
+    if (deadline - longestHostMs <= start) return null;
     const pending = new Map<string, number>();
     for (const [host, state] of states)
       if (state.open && state.openBatch !== null) pending.set(host, state.openBatch);
@@ -321,7 +330,7 @@ export function cutGuard(
     waits += 1;
     for (;;) {
       // The time left to sleep before a poll that ends by the deadline.
-      const left = deadline - openWait.now() - longest;
+      const left = deadline - openWait.now() - longestHostMs;
       if (left <= 0) {
         const took = openWait.now() - start;
         waitedMs += took;
@@ -335,9 +344,7 @@ export function cutGuard(
         return null;
       }
       await openWait.sleep(Math.min(openWait.intervalMs, left), signal);
-      const polledAt = openWait.now();
-      const polled = await readHosts(read, [...pending.keys()].sort(), observedAt, signal);
-      longest = Math.max(longest, openWait.now() - polledAt);
+      const polled = await readHostsTimed([...pending.keys()].sort(), signal);
       const committed = [...pending].every(([host, batch]) => {
         const state = polled.get(host);
         return state === undefined || !state.open || (state.openBatch ?? batch) > batch;
@@ -352,12 +359,6 @@ export function cutGuard(
       }
     }
   };
-  // How long a host statement takes, on the wait's clock, for the first poll's bound.
-  const timed = async <T>(work: () => Promise<T>): Promise<[T, number]> => {
-    const from = openWait?.now() ?? 0;
-    const result = await work();
-    return [result, (openWait?.now() ?? 0) - from];
-  };
   const checkHosts = async (
     given: readonly string[],
     signal: AbortSignal,
@@ -365,11 +366,11 @@ export function cutGuard(
   ) => {
     const hosts = [...new Set(given)].filter((host) => !checked.has(host)).sort();
     if (hosts.length > 0) {
-      const [first, firstMs] = await timed(() => readHosts(read, hosts, observedAt, signal));
+      const first = await readHostsTimed(hosts, signal);
       let states: ReadonlyMap<string, HostState> = first;
       let refusals = hostRefusals(first);
       while (onlyOpen(refusals)) {
-        const polled = await awaitCommits(states, signal, endsAt, firstMs);
+        const polled = await awaitCommits(states, signal, endsAt);
         if (polled === null) break;
         states = polled;
         refusals = hostRefusals(states, first);
@@ -380,7 +381,8 @@ export function cutGuard(
     return verdict([...refused]);
   };
   return {
-    before(given, signal, options) {
+    async before(given, signal, options) {
+      refuseEndless(options?.waitEndsAt);
       for (const { host, sessionId } of given)
         keys.set(`${host}\u0000${sessionId}`, { host, sessionId });
       return checkHosts(
@@ -393,12 +395,10 @@ export function cutGuard(
     async after(signal, { waitForOpenLoads = true } = {}) {
       if (refused.length > 0) return verdict([...refused]);
       if (checked.size === 0) return verdict([]);
-      let [states, firstMs] = await timed<ReadonlyMap<string, HostState>>(() =>
-        readHosts(read, [...checked.keys()].sort(), observedAt, signal)
-      );
+      let states = await readHostsTimed([...checked.keys()].sort(), signal);
       let hosts = hostRefusals(states, checked);
       while (waitForOpenLoads && onlyOpen(hosts)) {
-        const polled = await awaitCommits(states, signal, waitEndsAt, firstMs);
+        const polled = await awaitCommits(states, signal, waitEndsAt);
         if (polled === null) break;
         states = polled;
         hosts = hostRefusals(states, checked);
@@ -423,6 +423,12 @@ export function cutGuard(
       return verdict([], sessions);
     },
   };
+}
+
+/** Refuses a wait end that is given and is not a finite number (NaN would poll with no sleep). */
+function refuseEndless(endsAt: number | undefined) {
+  if (endsAt !== undefined && !Number.isFinite(endsAt))
+    throw new RangeError("Use a finite wait end, or name none.");
 }
 
 /**
