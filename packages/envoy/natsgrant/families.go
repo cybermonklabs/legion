@@ -62,13 +62,12 @@ func protectedFamilies() []protectedFamily {
 	mailboxes := strings.TrimSuffix(native.SessionMailboxPrefix, "session.") + ">"
 	list := captured(envoyLane+"list.*", envoyLane+"list.>", writerCatchupStore)
 	list.unheard = true
-	return []protectedFamily{
+	rows := []protectedFamily{
 		family(mailboxes, writerRoleStorage, writerFanout, writerHeldOperator, writerStoreOperator),
 		captured(native.SessionMailboxPrefix+">", mailboxes, writerFanout),
 		captured(native.MailboxFencePrefix+">", mailboxes, writerFanout),
 		captured(bus.MailboxHoldBarrier, mailboxes, writerHeldOperator, writerStoreOperator),
 		captured(native.RoleMailboxPrefix+">", mailboxes, writerRoleStorage, writerHeldOperator, writerStoreOperator),
-		captured(bus.RoleMailboxHoldBarrier, mailboxes, writerHeldOperator, writerStoreOperator),
 		family(native.AgentInputCutSubject, writerHeldOperator, writerStoreOperator),
 		family(native.ContextPrefix + ">"),
 		captured(native.RetirePrefix+"*", native.RetirePrefix+">", writerFanout),
@@ -96,6 +95,10 @@ func protectedFamilies() []protectedFamily {
 		family(kvSubjects+bus.RoleGroupsBucket+".>", writerRoleStorage),
 		family(kvSubjects+bus.RoleOutcomesBucket+".>", writerRoleStorage),
 	}
+	for _, barrier := range RoleMailBarriers() {
+		rows = append(rows, captured(barrier, mailboxes, writerHeldOperator, writerStoreOperator))
+	}
+	return rows
 }
 
 func ProtectedFamilies() []ProtectedFamily {

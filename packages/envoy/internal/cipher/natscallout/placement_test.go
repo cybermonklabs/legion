@@ -697,7 +697,7 @@ func ungranted(operations []reviewed.SupportedOperation, grants map[string][]nat
 // kind's grants are read as admittedServiceGrants reads them (the operator's in the phases its
 // service user holds under a step), built for the reviewed rows' projects, beside ClickHouse's and
 // the reviewed rows' session's. An operation the list marks as one that does not cross, a lane that
-// stays in the kind's account, is admitted too and crosses through no service import at all. The three
+// stays in the kind's account, is admitted too and crosses through no service import at all. The six
 // barrier publishes alone are admitted by no grant: the listener's denies them. No issued grant of a
 // listener admits a subject of a protected family that another client writes, such as a role's kept
 // session or daemon lane, and no service import carries one out of its account. Only the reviewed
@@ -720,13 +720,20 @@ func TestEveryAdmittedKindsStoreOperationCrossesIntoItsAccount(t *testing.T) {
 	}
 	operations := reviewed.SupportedOperations()
 	require.NotEmpty(t, operations)
-	barriers := []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier", "notifications.envoy.mailbox.role.hold.barrier"}
+	barriers := []string{
+		"notifications.envoy.hold.barrier",
+		"notifications.envoy.mailbox.hold.barrier",
+		"notifications.envoy.mailbox.role.0.hold.barrier",
+		"notifications.envoy.mailbox.role.1.hold.barrier",
+		"notifications.envoy.mailbox.role.2.hold.barrier",
+		"notifications.envoy.mailbox.role.3.hold.barrier",
+	}
 	refusedToListeners := []string{
 		"notifications.envoy.kept.session.p1.s1",
 		"notifications.envoy.kept.daemon.p1.r1",
 		"notifications.envoy.mailbox.session.s1",
 		"notifications.envoy.mailbox.fence.p0",
-		"notifications.envoy.mailbox.role.p1.r1.c1",
+		"notifications.envoy.mailbox.role.1.p1.r1.c1",
 		"notifications.envoy.fanout.p0",
 		"notifications.envoy.authority.pass",
 		"notifications.envoy.retire.s1",

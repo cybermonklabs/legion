@@ -359,18 +359,20 @@ user and the session user are named by their inputs in the same refusals, as
 as the listener's user repeating it, as `listener "<h>": name repeats users[<index>]`, naming
 `users`, since that entry is the one to rename.
 
-Last, a hub refuses a user whose publish rules admit either stream barrier,
-`notifications.envoy.hold.barrier` or `notifications.envoy.mailbox.hold.barrier`, which only the
-held operator publishes, or either flow-control form of the context records,
-`$JS.FC.KV_envoy_context_records.>` and `$JS.FC._.*.KV_envoy_context_records.>`, as
-`users[1]: its publish rules admit notifications.envoy.hold.barrier, notifications.envoy.mailbox.hold.barrier, $JS.FC.KV_envoy_context_records.>, $JS.FC._.*.KV_envoy_context_records.>, which every static user of the hub must be refused: deny each explicitly in publish.deny`,
-naming the listener's input or `sessionUser` for those two users. An allow that overlaps one of
-them passes beside an explicit deny of each it admits, judged by nats-server's own matcher: a deny
-that covers only part of a subject leaves the rest of it admitted. Every user the hub builds from a
-kind passes; a `permissions` user that publishes `>` needs all four denies (the example in
-[A NATS hub, in YAML](#a-nats-hub-in-yaml)). So every render a hub applies, and the one a refused
-reload leaves a server on, refuses all four to every static user. No hub refuses a user over the
-three role-lease keys, `$KV.envoy_role_leases.dropped.rebuilt.>`,
+Last, a hub refuses a user whose publish rules admit a stream barrier,
+`notifications.envoy.hold.barrier`, `notifications.envoy.mailbox.hold.barrier` or, for `<n>` from 0
+to 3, `notifications.envoy.mailbox.role.<n>.hold.barrier`, which only the held operator publishes, or
+either flow-control form of the context records, `$JS.FC.KV_envoy_context_records.>` and
+`$JS.FC._.*.KV_envoy_context_records.>`, as
+`users[1]: its publish rules admit notifications.envoy.hold.barrier, …, which every static user of the hub must be refused: deny each explicitly in publish.deny`,
+naming each subject that they admit, and the listener's input or `sessionUser` for those two users.
+An allow that overlaps one of them passes beside an explicit deny of each it admits, judged by
+nats-server's own matcher: a deny that covers only part of a subject leaves the rest of it admitted.
+Every user the hub builds from a kind passes; a `permissions` user that publishes `>` needs a deny of
+each (the example in [A NATS hub, in YAML](#a-nats-hub-in-yaml)), where
+`notifications.envoy.mailbox.role.*.hold.barrier` covers the barriers of role mail. So every render a
+hub applies, and the one a refused reload leaves a server on, refuses each of them to every static
+user. No hub refuses a user over the three role-lease keys, `$KV.envoy_role_leases.dropped.rebuilt.>`,
 `$KV.envoy_role_leases.hold.barrier` and `$KV.envoy_role_leases.accounts.moved`, which the held
 operator alone writes; `envoy-infra barrier-read --role-lease-keys` refuses a user that admits one
 (`envoy-infra barrier-read` and `step-read`).
@@ -492,11 +494,11 @@ outside the writer hold: the operator's grant holds a stream create or update on
 held. The topology table does not declare `ENVOY_NOTIFICATIONS`, nor the buckets
 `envoy_session_consumers`, `envoy_interests`, `envoy_roles`, `envoy_sessions`,
 `envoy_known_sessions`, `envoy_ci_state`, `legion_agents` and `envoy_dpop_proofs`, so the Job cannot
-make them. The same holds for five stores of the role service: the buckets `envoy_role_leases`,
-`envoy_role_succession`, `envoy_role_groups` and `envoy_role_outcomes`, and the stream
-`ENVOY_ROLE_MAILBOXES`. Before you set the two settings to `true`, the hub must hold every store that
+make them. The same holds for eight stores of the role service: the buckets `envoy_role_leases`,
+`envoy_role_succession`, `envoy_role_groups` and `envoy_role_outcomes`, and the streams
+`ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`. Before you set the two settings to `true`, the hub must hold every store that
 a running program needs. When one of these stores except `envoy_session_consumers` and the role
-service's five is missing later:
+service's eight is missing later:
 
 1. Set `BROKER_NATS_STREAMS_OPERATOR_MADE` to `false`, and the hub's `streamsOperatorMade` input too.
 2. Make the store. [`envoy-infra buckets create`](buckets.md) makes a copied bucket. The start of the
@@ -1649,8 +1651,8 @@ change of `protectedConsumers` does the same.
 
 ### The stream barriers' release
 
-The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit either stream barrier or either flow-control form of the context records without an explicit deny of each ([The hub's users](#the-hubs-users)).
-So before a hub's pin moves to it, give each hand-written `permissions` user whose allow covers one of the four, such as one that publishes `>`, an explicit deny of each.
+The release that adds the stream barriers' deny changes every grant built on the listener grant (above), and from it every hub refuses to render a static user whose publish rules admit a stream barrier or either flow-control form of the context records without an explicit deny of each ([The hub's users](#the-hubs-users)).
+So before a hub's pin moves to it, give each hand-written `permissions` user whose allow covers one of these subjects, such as one that publishes `>`, an explicit deny of each.
 The upgrade:
 
 - replaces each `gcp:NatsHub` VM that renders a user built on the listener grant, once, with the outage above;
@@ -1895,7 +1897,7 @@ tailnet auth key from a secret config value. `example-hub`, `example-project`, t
 `example.invalid` images and each `<...>` are placeholders for your own values. Its users are
 `example-host-a`, the host whose listener the module's YAML example
 runs; `example-operator`, a client with permissions of its own, which publishes every subject but
-those its seven denies name: the two stream barriers and both flow-control forms of the context records, each of which
+those its eight denies name: the stream barriers, where one deny covers those of role mail, and both flow-control forms of the context records, each of which
 the hub refuses every static user unless it denies them explicitly, and the three role-lease keys,
 which `envoy-infra barrier-read --role-lease-keys` holds every static user to; and `example-dispatch`, the user
 `envoy-dispatch` shares with its listener. It runs a listener of its own, whose seed is in the secret `example-hub-listener-seed`, and admits a client presenting no
@@ -1951,6 +1953,7 @@ resources:
               deny:
                 - "notifications.envoy.hold.barrier"
                 - "notifications.envoy.mailbox.hold.barrier"
+                - "notifications.envoy.mailbox.role.*.hold.barrier"
                 - "$JS.FC.KV_envoy_context_records.>"
                 - "$JS.FC._.*.KV_envoy_context_records.>"
                 - "$KV.envoy_role_leases.dropped.rebuilt.>"
@@ -2231,7 +2234,7 @@ nats-server copies the tag into each authorization request, and the auth service
 A step needs `authCallout`, since it places every client the callout admits.
 A step refuses a `clickHouse` user, naming `accountLayout`, the step and the user's index (`users[<i>]`), never its name: the step would write it into `CLIENTS`, where its subscription of every reply inbox would receive every other client's replies, so at a step the event store's reader connects through the auth service, which places it.
 A step also refuses, naming the user, a static user whose publish rules admit catch-up's session subjects, `envoy.catchup.v1.*.session.>`, which only a session's own native user, outside `CLIENTS`, may publish on.
-So before the first hold, a `permissions` user that publishes `>` needs a deny of these subjects beside the four denies every hub requires; a hub with no step asks for no such deny.
+So before the first hold, a `permissions` user that publishes `>` needs a deny of these subjects beside the denies every hub requires; a hub with no step asks for no such deny.
 
 Every store sits in `JETSTREAM` at the first hold, and the containment cut moves each into its store account; `envoy_merge_state` and `envoy_private_projects` move into `CISTATE` beside `envoy_ci_state`, and `envoy_consumer_repairs`, the claims of a session consumer's repair, into `STORE` beside `envoy_session_consumers`, where `CLIENTS` imports its key writes and calls but no create of its stream.
 From `CISTATE`, `CLIENTS` imports the private-projects bucket's key writes, which Dispatch makes, the `STREAM.INFO` and `STREAM.MSG.GET` calls of each listing of it, and the create and delete of the consumer that a listing makes where the stream's leader cannot read a key.
@@ -2249,7 +2252,8 @@ The intake receiver sits in `INTAKE`, an account of its own with no JetStream: t
 `CATCHUP_STORE`, catch-up's storage identity's account, has no JetStream either: each of catch-up's storage calls is a same-name service import into it from the account that holds the call's target, and its own stores, `ENVOY_CATCHUP_REQUESTS`, `KV_envoy_transfers` and `KV_envoy_sender_budget`, sit in `JETSTREAM` at the first hold and in `STORE` at the containment cut, crossing into no account but `CATCHUP_STORE`, none into `CLIENTS`.
 The calls and the subjects of catch-up's streams are the declaration's inputs; production gives none, so no catch-up import renders.
 `ROLE`, the account of the role service's storage identity, has no JetStream: each entry of `natsgrant.RoleStorage` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
-Its store `ENVOY_ROLE_MAILBOXES` moves into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups` and `KV_envoy_role_outcomes` into `STORE`; no call of the three crosses into `CLIENTS`.
+Its stores `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` move into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups` and `KV_envoy_role_outcomes` into `STORE`; no call of the six crosses into `CLIENTS`.
+While the hold is held, the operator may also purge each of the four streams, since a stream refuses a barrier as long as the one of an earlier hold is in it.
 
 The `broker-wake` kind sits alone in `BROKER_WAKE`, with no JetStream and only a same-name service import of `notifications.envoy.brokerwake.*` from `JETSTREAM`.
 The notification stream's acknowledgement returns through that service response to the brokers' `_INBOX_envoy._broker_wake` prefix.

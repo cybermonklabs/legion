@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/presence"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 var errNobodyKnows = errors.New("nobody can say whether the project is public")
@@ -475,10 +476,11 @@ func TestACrossedAnswerOpensNoStore(t *testing.T) {
 		stream, other string
 		pass          int
 	}{
-		"the bucket":              {leasesStream, linksStream, 0},
-		"the handle of its watch": {leasesStream, linksStream, 1},
-		"the bucket's settings":   {leasesStream, linksStream, 2},
-		"the mail's settings":     {native.RoleMailboxStream, bus.Stream, 0},
+		"the bucket":                          {leasesStream, linksStream, 0},
+		"the handle of its watch":             {leasesStream, linksStream, 1},
+		"the bucket's settings":               {leasesStream, linksStream, 2},
+		"a mail stream's settings":            {topology.RoleMailStream(2).Name(), bus.Stream, 0},
+		"the settings of another mail stream": {topology.RoleMailStream(2).Name(), topology.RoleMailStream(1).Name(), 0},
 	} {
 		for others, fails := range map[int]error{1: nil, 2: bus.ErrCrossed} {
 			t.Run(fmt.Sprintf("%s, %d", name, others), func(t *testing.T) {

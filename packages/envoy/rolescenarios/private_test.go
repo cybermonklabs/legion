@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolecaller"
 	"github.com/sjawhar/envoy/rolelease"
+	"github.com/sjawhar/envoy/topology"
 )
 
 func issueEvent(t *testing.T, project, title string, blockedBy ...string) string {
@@ -251,13 +252,15 @@ func (r *rig) copyIDs() []string {
 	if err != nil {
 		r.t.Fatal(err)
 	}
-	info, err := js.StreamInfo(native.RoleMailboxStream, &nats.StreamInfoRequest{SubjectsFilter: ">"})
-	if err != nil {
-		r.t.Fatal(err)
-	}
 	var ids []string
-	for subject := range info.State.Subjects {
-		ids = append(ids, subject[strings.LastIndex(subject, ".")+1:])
+	for n := range topology.RoleMailStreams {
+		info, err := js.StreamInfo(n.Name(), &nats.StreamInfoRequest{SubjectsFilter: ">"})
+		if err != nil {
+			r.t.Fatal(err)
+		}
+		for subject := range info.State.Subjects {
+			ids = append(ids, subject[strings.LastIndex(subject, ".")+1:])
+		}
 	}
 	return ids
 }
