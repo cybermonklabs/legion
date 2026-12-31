@@ -902,7 +902,7 @@ probe_served() {
 }
 probe_refused() {
   local other=notifications.envoy.deliver.$2 refusal
-  probe "$1" --subscribe "$other" --wait 2s
+  probe "$1" --subscribe "notifications.envoy.deliver.$1" --wait 2s
   refusal=$(printf '%s\n' "$probe_out" | sed -n 's/^refused: //p' | head -n1)
   { [ "$probe_rc" -eq 3 ] && [ "$refusal" = "Permissions Violation for Subscription to \"$other\"" ]; } ||
     printf 'the probe as %s was not refused %s by name (exit %s): %s' "$1" "$other" "$probe_rc" "$probe_out"
