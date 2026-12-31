@@ -518,7 +518,7 @@ func TestPublishKeep(t *testing.T) {
 
 func TestBroadcastKeysEachRecipientAndSendsToTheRest(t *testing.T) {
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
-	r.Listener.Pages(false, []listenerwire.SessionInfo{{SessionID: sessionB}}, []listenerwire.SessionInfo{{SessionID: sessionC}})
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Body: `[{"session_id":"` + sessionB + `"},{"session_id":"` + sessionC + `"}]`})
 	r.Listener.Script(http.MethodPost, "/v1/messages/send",
 		listenerclienttest.Answer{Body: `{"recipient":"` + sessionB + `","state":"connected"}`},
 		listenerclienttest.Answer{Status: http.StatusServiceUnavailable, Body: `{"error":"busy"}`})
@@ -539,8 +539,8 @@ func TestBroadcastKeysEachRecipientAndSendsToTheRest(t *testing.T) {
 		t.Errorf("failed %+v; want %s with applied unknown", result.Failed, sessionC)
 	}
 	list := r.Requests("/v1/sessions")[0].Query
-	if list.Get("exclude_ids") != sessionA || list.Get("machine") != envoyopstest.Machine || list.Get("subagents") != "false" || list.Get("untitled") != "false" || list.Get("limit") != "1000" {
-		t.Errorf("list query %v; want the caller excluded, this machine, no subagents, no untitled, limit 1000", list)
+	if list.Get("exclude_ids") != sessionA || list.Get("machine") != envoyopstest.Machine || list.Get("subagents") != "false" || list.Get("untitled") != "false" || list.Has("limit") || list.Has("page_token") {
+		t.Errorf("list query %v; want the caller excluded, this machine, no subagents, no untitled, and no limit or page token", list)
 	}
 	for _, request := range r.Requests("/v1/messages/send") {
 		sent := body(t, request.Body)
@@ -689,7 +689,7 @@ func TestAKeptOrTakenWriteReturnsTheListenersAnswer(t *testing.T) {
 
 func TestABroadcastEncodesItsStepsAndItsProblem(t *testing.T) {
 	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
-	r.Listener.Pages(false, []listenerwire.SessionInfo{{SessionID: sessionB}, {SessionID: sessionC}})
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Body: `[{"session_id":"` + sessionB + `"},{"session_id":"` + sessionC + `"}]`})
 	sent := `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`
 	r.Listener.Script(http.MethodPost, "/v1/messages/send",
 		listenerclienttest.Answer{Body: sent},
@@ -739,8 +739,6 @@ func TestProblemMapsEachErrorOfTheOperations(t *testing.T) {
 		{"slack refused", &slackpost.Error{Code: slackpost.SlackRefused, Outcome: slackpost.NotPosted, Detail: "Slack refused the post", SlackError: "channel_not_found"},
 			`{"type":"","title":"","detail":"Slack refused the post.","code":"SLACK_REFUSED","applied":"no","problems":["Slack answered channel_not_found."]}`},
 		{"other", errors.New("boom"), `{"type":"","title":"","detail":"Boom.","code":"FAILED"}`},
-		{"one page only", &listenerclient.Error{Code: "ALL_NEEDS_ONE_PAGE", Detail: "the session list needs another page and the listener gave no next link to follow", Applied: "no"},
-			`{"type":"","title":"","detail":"The session list needs another page and the listener gave no next link to follow.","code":"ALL_NEEDS_ONE_PAGE","applied":"no","hint":"This listener answers one page only. Narrow the selectors (machine, dir, title) until one page of 1000 holds every session, or read one page with a limit."}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := json.Marshal(envoyops.Problem(tc.err))

@@ -34,5 +34,9 @@ func runTopicPublish(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return opsFailure(err)
 	}
-	return emit(cmd, clikit.Resource, result.Raw, fmt.Sprintf("Published %s to %s: %d recipients\n", result.Value.EventID, args[0], result.Value.Recipients))
+	shown := fmt.Sprintf("Published %s to %s\n", result.Value.EventID, args[0])
+	if recipients := result.Value.Recipients; recipients != nil {
+		shown = fmt.Sprintf("Published %s to %s: %d recipients\n", result.Value.EventID, args[0], *recipients)
+	}
+	return emit(cmd, clikit.Resource, result.Raw, shown)
 }

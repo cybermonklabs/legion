@@ -8,7 +8,7 @@ fake-route socket POST /role claimed.route
 
 envoy-exit 0 role claim example-lead
 stdout '^Claimed example-lead$'
-stdout '^Released old-lead$'
+stdout '^Released: old-lead$'
 
 envoy-exit 0 role claim example-lead --json
 cmp stdout claimed.json
