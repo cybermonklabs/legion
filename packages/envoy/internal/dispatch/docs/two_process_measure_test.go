@@ -160,7 +160,7 @@ func TestTheNewestVersionHoldsWhatTwoProcessesWroteAtOneMoment(t *testing.T) {
 			case awaited:
 				update = transactedEdit(t, agent.srv.GetDoc(document), replaceRun(agentsText, strings.TrimSuffix(agentsText, ".")+", bob."))
 			case awaitedBold:
-				update = transactedEdit(t, agent.srv.GetDoc(document), boldBlock(t, agentsText))
+				update = transactedEdit(t, agent.srv.GetDoc(document), boldWithin(t, ", agent"))
 			case awaitedRemoval:
 				update = transactedEdit(t, agent.srv.GetDoc(document), replaceRun(agentsText, "Second."))
 			case commented:
@@ -314,6 +314,26 @@ func transactedEdit(t *testing.T, room *crdt.Doc, edit func(*pmdoc.Node) *pmdoc.
 		t.Fatalf("edit the page's document: %v", err)
 	}
 	return update
+}
+
+func boldWithin(t *testing.T, part string) func(*pmdoc.Node) *pmdoc.Node {
+	return func(tree *pmdoc.Node) *pmdoc.Node {
+		for _, block := range tree.Children {
+			for index, run := range block.Children {
+				before, after, found := strings.Cut(run.Text, part)
+				if !found {
+					continue
+				}
+				block.Children = slices.Replace(block.Children, index, index+1,
+					&pmdoc.Node{Type: "text", Text: before},
+					&pmdoc.Node{Type: "text", Text: part, Marks: []pmdoc.Mark{{Type: "strong"}}},
+					&pmdoc.Node{Type: "text", Text: after})
+				return tree
+			}
+		}
+		t.Fatalf("no text holds %q", part)
+		return nil
+	}
 }
 
 func setLastHeadingID(id string) func(*pmdoc.Node) *pmdoc.Node {
