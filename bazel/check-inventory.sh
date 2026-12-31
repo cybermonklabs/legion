@@ -143,7 +143,10 @@ run_inventory() {
     receipt_env=("LEGION_BUN_RECEIPTS=$artifact" "LEGION_BUN_RECEIPT_SIDE=$side"
       "LEGION_BUN_RECEIPT_PACKAGES=$artifact/packages.json")
   fi
-  (cd "$tree" && env -u LEGION_BUN_RECEIPTS -u LEGION_BUN_RECEIPT_SIDE -u LEGION_BUN_RECEIPT_PACKAGES \
+  # Only the candidate run writes the step summary. The base checker replays feed the comparison alone.
+  local -a quiet=()
+  [[ $name == head ]] || quiet=(-u GITHUB_STEP_SUMMARY)
+  (cd "$tree" && env -u LEGION_BUN_RECEIPTS -u LEGION_BUN_RECEIPT_SIDE -u LEGION_BUN_RECEIPT_PACKAGES "${quiet[@]}" \
     TMPDIR="$result_dir" LEGION_INVENTORY_FINDINGS="$records" PYTHONSAFEPATH=1 "${receipt_env[@]}" \
     timeout "${timeout_flags[@]}" 360 "${command[@]}" "$@") > "$log" 2>&1 || status=$?
   printf '::group::Test inventory on %s, exit %s, elapsed %s s\n' "$where" "$status" "$((SECONDS - started))"

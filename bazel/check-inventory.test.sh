@@ -11,6 +11,7 @@ trap 'chmod -R u+w -- "$work"; rm -rf -- "$work"' EXIT
 root=$work/candidate
 export STUB_LOG=$work/commands RULE_LOG=$work/rules QUERY_LOG=$work/queries TMPDIR="$work/tmp #1"
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+unset GITHUB_STEP_SUMMARY
 mkdir -p "$root/bazel" "$TMPDIR" "$work/trusted"
 cp "$script_dir/check-inventory.sh" "$script_dir/bazel_patterns.py" "$root/bazel/"
 
@@ -163,6 +164,9 @@ PY
 "$BAZEL" build //bazel/bun:typescript
 "$BAZEL" info bazel-bin
 printf '{"file":"","message":"%s build //bazel/bun:typescript failed"}\n' "$BAZEL" > "$LEGION_INVENTORY_FINDINGS"
+if [[ -v GITHUB_STEP_SUMMARY ]]; then
+  printf 'base checker on %s\n' "${PWD##*/}" >> "$GITHUB_STEP_SUMMARY"
+fi
 echo "test inventory: complete"
 exit 1
 INVENTORY
@@ -190,6 +194,9 @@ if [[ ${EXPECT_LIVE_INVENTORY:-} == yes && ${PWD##*/} == candidate && ${1:-} != 
   "$BAZEL" query --output=streamed_jsonproto "--query_file=$query_file" >/dev/null
 fi
 "$BAZEL" build //a:tool
+if [[ -v GITHUB_STEP_SUMMARY ]]; then
+  printf 'candidate checker on %s\n' "${PWD##*/}" >> "$GITHUB_STEP_SUMMARY"
+fi
 if [[ $(<bazel/query-input.py) != "${EXPECTED_CANDIDATE_SOURCE:-# candidate}" ]]; then
   printf '%s\n' '{"file":"bazel/query-input.py","message":"the checker read dirty source bytes"}' > "$LEGION_INVENTORY_FINDINGS"
   echo "test inventory: complete"
@@ -209,10 +216,12 @@ git -C "$root" commit -q -am "change the checker"
 : > "$RULE_LOG"
 : > "$QUERY_LOG"
 printf '# dirty\n' > "$root/bazel/query-input.py"
+step_summary=$work/step-summary.md
+: > "$step_summary"
 status=0
 output=$(env -u LEGION_TARGET_BAZEL -u LEGION_INVENTORY_BAZEL BAZEL="$work/bazel" LEGION_BASE_SHA="$base" \
   LEGION_BUN_RECEIPTS=stale LEGION_BUN_RECEIPT_SIDE=head LEGION_BUN_RECEIPT_PACKAGES=stale \
-  bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
+  GITHUB_STEP_SUMMARY="$step_summary" bash "$root/bazel/check-inventory.sh" 2>&1) || status=$?
 
 commands() { awk -F '\t' -v tree="$1" '$1 == tree && $2 != "clean" { print $2 }' "$STUB_LOG" | LC_ALL=C sort | paste -sd ' ' -; }
 caches() { awk -F '\t' -v tree="$1" '$1 == tree && $2 != "clean" { print $3 }' "$STUB_LOG" | LC_ALL=C sort -u; }
@@ -241,6 +250,8 @@ check "a source-only run reports the absent native evidence once" \
   "$(is "$(grep -c '^Bun runtime registration comparison did not run\.' <<< "$output" || true)" 1)"
 check "the dirty checkout itself was left intact" "$(is "$(<"$root/bazel/query-input.py")" '# dirty')"
 check "the base tree's contents cache is deleted" "$(is "$(ls -A "$TMPDIR")" "")"
+check "only the candidate checker writes the step summary, once" \
+  "$(is "$(<"$step_summary")" 'candidate checker on candidate-tree')"
 [[ $FAIL == 0 ]] || printf '%s\n' "$output"
 printf '# candidate\n' > "$root/bazel/query-input.py"
 
