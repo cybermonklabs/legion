@@ -35,6 +35,7 @@ type Launchers struct {
 	Reported  func(token claim.Token)
 	podReport func(session *Session, report shimwire.Frame)
 	AgentRuns AgentRuns
+	Now       func() time.Time
 	log       *slog.Logger
 }
 
@@ -66,7 +67,7 @@ type Session struct {
 }
 
 func New(agentRuns AgentRuns, podReport func(session *Session, report shimwire.Frame), log *slog.Logger) *Launchers {
-	return &Launchers{sessions: map[claim.Token]*Session{}, AgentRuns: agentRuns, podReport: podReport, log: log}
+	return &Launchers{sessions: map[claim.Token]*Session{}, AgentRuns: agentRuns, podReport: podReport, Now: time.Now, log: log}
 }
 
 func (d *Launchers) Accept(token claim.Token, issue string, keptSince time.Time, hello shimwire.LauncherHello) *Session {
@@ -105,6 +106,7 @@ func (s *Session) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shi
 		if err != nil {
 			return
 		}
+		received := s.owner.Now()
 		frame, err := shimwire.Decode(line)
 		if err != nil {
 			return
@@ -157,7 +159,8 @@ func (s *Session) ServeLauncher(conn net.Conn, reader *bufio.Reader, writer *shi
 		case shimwire.LauncherStartTask:
 			go s.startTask(serving, value)
 		case shimwire.LauncherTurnEnded:
-			go s.turnEnded(serving, value)
+			current := s.currentTurnEnd(value)
+			go s.turnEnded(serving, value, received, current)
 		case shimwire.LauncherSavedReport:
 			go s.savedReport(serving, value)
 		default:

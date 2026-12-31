@@ -253,6 +253,7 @@ go_test(
         "//packages/daemon/internal/intake",
         "//packages/daemon/internal/issuelock",
         "//packages/daemon/internal/launcher",
+        "//packages/daemon/internal/launcherconn",
         "//packages/daemon/internal/leakguard",
         "//packages/daemon/internal/leakguard/leakguardtest",
         "//packages/daemon/internal/modelfake",

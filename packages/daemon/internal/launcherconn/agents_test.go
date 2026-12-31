@@ -227,7 +227,7 @@ func (a *tellingAgentRuns) StartTask(context.Context, claim.Token, string, shimw
 	return shimwire.LauncherStartTaskAnswer{State: shimwire.StartTaskWait}
 }
 
-func (a *tellingAgentRuns) TurnEnded(context.Context, claim.Token, string, shimwire.LauncherTurnEnded, func() bool) error {
+func (a *tellingAgentRuns) TurnEnded(context.Context, claim.Token, string, shimwire.LauncherTurnEnded, time.Time, bool) error {
 	return nil
 }
 

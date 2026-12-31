@@ -27,14 +27,14 @@ var (
 )
 
 // AgentRuns decides what the launcher of an agent program asks. TurnEnded returns nil only after the
-// end is saved, because the launcher then forgets it. Its current predicate checks whether the
-// authenticated connection still serves the generation and session of the end. SendReport sends a
-// report that an agent saved, and returns an error while there is no final answer to it.
+// end is saved, because the launcher then forgets it. The reader supplies its receipt time and
+// whether that connection served the reported generation and session when the end arrived.
+// SendReport returns an error until there is a final answer to the agent's saved report.
 // AgentStateTold runs in the reader of the launcher's connection, so it must not wait for anything.
 type AgentRuns interface {
 	Ordered(ctx context.Context, token claim.Token, podUID string, generation uint64, conversation string) error
 	StartTask(ctx context.Context, token claim.Token, podUID string, ask shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer
-	TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded, current func() bool) error
+	TurnEnded(ctx context.Context, token claim.Token, podUID string, ended shimwire.LauncherTurnEnded, received time.Time, current bool) error
 	SendReport(ctx context.Context, token claim.Token, file json.RawMessage) (status int, body string, err error)
 	AgentStateTold(token claim.Token, podUID string, connection uint64, child shimwire.LauncherChild)
 }
@@ -73,9 +73,9 @@ func (s *Session) startTask(ctx context.Context, ask shimwire.LauncherStartTask)
 	}
 }
 
-func (s *Session) turnEnded(ctx context.Context, ended shimwire.LauncherTurnEnded) {
+func (s *Session) turnEnded(ctx context.Context, ended shimwire.LauncherTurnEnded, received time.Time, current bool) {
 	answer := shimwire.LauncherTurnEndedAnswer{ID: ended.ID}
-	if err := s.saveTurnEnd(ctx, ended); err != nil {
+	if err := s.saveTurnEnd(ctx, ended, received, current); err != nil {
 		answer.Error = err.Error()
 		s.owner.log.Warn("launcher: the end of a turn is not saved; the launcher sends it again",
 			"launcher", s.Token, "pod", s.PodUID, "session", ended.Session, "turn", ended.End.Turn, "error", err)
@@ -83,7 +83,7 @@ func (s *Session) turnEnded(ctx context.Context, ended shimwire.LauncherTurnEnde
 	s.answer(ctx, answer)
 }
 
-func (s *Session) saveTurnEnd(ctx context.Context, ended shimwire.LauncherTurnEnded) error {
+func (s *Session) saveTurnEnd(ctx context.Context, ended shimwire.LauncherTurnEnded, received time.Time, current bool) error {
 	if err := ended.Validate(); err != nil {
 		return err
 	}
@@ -92,9 +92,18 @@ func (s *Session) saveTurnEnd(ctx context.Context, ended shimwire.LauncherTurnEn
 	}
 	saving, cancel := context.WithTimeout(ctx, turnEndedSaveBound)
 	defer cancel()
-	return s.owner.AgentRuns.TurnEnded(saving, s.Token, s.PodUID, ended, func() bool {
-		return s.owner.agentSession(s.Token, s.PodUID, ended.Generation) == s && s.agent().Session == ended.Session
-	})
+	return s.owner.AgentRuns.TurnEnded(saving, s.Token, s.PodUID, ended, received, current)
+}
+
+func (s *Session) currentTurnEnd(ended shimwire.LauncherTurnEnded) bool {
+	if s.owner.forPod(s.Token, s.PodUID) != s || len(s.agentPrograms) == 0 {
+		return false
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	child := s.state.Child
+	return !s.closed && child != nil && child.Generation == ended.Generation &&
+		child.Agent != nil && child.Agent.Session == ended.Session
 }
 
 func (s *Session) savedReport(ctx context.Context, saved shimwire.LauncherSavedReport) {
