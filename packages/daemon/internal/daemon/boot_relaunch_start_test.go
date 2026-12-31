@@ -377,8 +377,8 @@ func TestAnImportedLaunchWhoseBootRelaunchIsDeclinedIsStartedByTheTaskPass(t *te
 					[]store.ImportedTaskProcess{imported}); err != nil {
 					t.Fatal(err)
 				}
-				if row := p.launch(); row.Session != session || row.ProcessGeneration != generation || row.ProcessLocator != nil || row.Claim != worker {
-					t.Fatalf("the import recorded %+v, want session %s at generation %d with no process", row, session, generation)
+				if row := p.launch(); row.Session != session || row.ProcessGeneration != 0 || row.ProcessLocator != nil || row.Claim != worker {
+					t.Fatalf("the import recorded %+v, want session %s at generation 0 with no process", row, session)
 				}
 				p.dispatch.change(func() {
 					p.dispatch.snapshot.Attempts[0].Launches = []dispatch.WorkflowLaunch{{Number: generation, Session: session, BindingID: proof.BindingID,
@@ -640,8 +640,8 @@ func TestALaunchImportedBehindItsBootRelaunchGivesTheResumedAgentItsTask(t *test
 			}
 			imported := launched()
 			if imported.Claim != worker || imported.Launch != generation || imported.Session != session ||
-				imported.ProcessGeneration != generation || imported.ProcessLocator != nil {
-				t.Fatalf("the import recorded %+v, want session %s at generation %d with no process", imported, session, generation)
+				imported.ProcessGeneration != 0 || imported.ProcessLocator != nil {
+				t.Fatalf("the import recorded %+v, want session %s at generation 0 with no process", imported, session)
 			}
 			if c := m.Claim(); c.Generation != generation+1 || c.Session != session || c.Locator == nil {
 				t.Fatalf("the boot's relaunch left %+v, want session %s running at generation %d", c, session, generation+1)
@@ -703,9 +703,7 @@ func TestALaunchImportedAfterItsBootRelaunchLostTheSessionPassesItsTaskToTheAgen
 				}
 			})
 			p.rt.ScriptResume(fake.SpawnResult{Err: runtime.ErrSessionFileMissing})
-			recorded := uint64(generation)
 			if tc.cleared {
-				recorded = 0
 				p.rt.OnResume = func(context.Context) error {
 					if err := p.importWorkflow(); err != nil {
 						return err
@@ -724,9 +722,9 @@ func TestALaunchImportedAfterItsBootRelaunchLostTheSessionPassesItsTaskToTheAgen
 				}
 			}
 			imported := p.launched()
-			if imported.Launch != generation || imported.Session != lost || imported.ProcessGeneration != recorded ||
+			if imported.Launch != generation || imported.Session != lost || imported.ProcessGeneration != 0 ||
 				imported.ProcessLocator != nil || imported.EndedAt != nil {
-				t.Fatalf("the import recorded %+v, want session %s at generation %d with no process", imported, lost, recorded)
+				t.Fatalf("the import recorded %+v, want session %s at generation 0 with no process", imported, lost)
 			}
 			running := m.Claim()
 			if running.Generation != generation+1 || running.Session != "" || running.Abandoned.Session != lost || running.Locator == nil {
@@ -873,8 +871,8 @@ func TestAnImportedQueuedLaunchStartsOnceItsProcessExitedUnlessAPersonStoppedIt(
 				t.Fatalf("import the task workflow: %v", err)
 			}
 			imported := p.launched()
-			if imported.Session != session || imported.ProcessGeneration != generation || imported.ProcessLocator != nil {
-				t.Fatalf("the import recorded %+v, want session %s at generation %d with no process", imported, session, generation)
+			if imported.Session != session || imported.ProcessGeneration != 0 || imported.ProcessLocator != nil {
+				t.Fatalf("the import recorded %+v, want session %s at generation 0 with no process", imported, session)
 			}
 			specs := &unfetchedCommitSpecs{}
 			if tc.missing {

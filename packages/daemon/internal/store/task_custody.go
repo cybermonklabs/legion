@@ -593,8 +593,9 @@ func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, saved SavedTaskLa
 }
 
 // FollowTaskSession moves a launch that has no recorded process to the generation and process its
-// claim now holds the launch's session at, and returns the launch as stored. An import records the
-// generation that the previous daemon left, and the boot's own relaunch can move the claim past it.
+// claim now holds the launch's session at, and returns the launch as stored. An import leaves a
+// launch at generation 0 where the previous daemon recorded no process for it, and the process that
+// resumes its session has a generation of its own.
 func (s *Store) FollowTaskSession(ctx context.Context, saved SavedTaskLaunch) (SavedTaskLaunch, error) {
 	var followed SavedTaskLaunch
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
