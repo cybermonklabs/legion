@@ -11,29 +11,29 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
-var RoutePolicyViolations struct {
-	Mu       sync.Mutex
-	Recorded []apirefusal.Violation
+var routePolicyViolations struct {
+	mu       sync.Mutex
+	recorded []apirefusal.Violation
 }
 
 func RecordRoutePolicyViolation(violation apirefusal.Violation) {
-	RoutePolicyViolations.Mu.Lock()
-	defer RoutePolicyViolations.Mu.Unlock()
-	RoutePolicyViolations.Recorded = append(RoutePolicyViolations.Recorded, violation)
-}
-
-func LeftRoutePolicyViolations() []apirefusal.Violation {
-	RoutePolicyViolations.Mu.Lock()
-	defer RoutePolicyViolations.Mu.Unlock()
-	return slices.Clone(RoutePolicyViolations.Recorded)
+	routePolicyViolations.mu.Lock()
+	defer routePolicyViolations.mu.Unlock()
+	routePolicyViolations.recorded = append(routePolicyViolations.recorded, violation)
 }
 
 func TakeRoutePolicyViolations(route string) []apirefusal.Violation {
-	RoutePolicyViolations.Mu.Lock()
-	defer RoutePolicyViolations.Mu.Unlock()
-	taken := slices.DeleteFunc(slices.Clone(RoutePolicyViolations.Recorded), func(v apirefusal.Violation) bool { return v.Route != route })
-	RoutePolicyViolations.Recorded = slices.DeleteFunc(RoutePolicyViolations.Recorded, func(v apirefusal.Violation) bool { return v.Route == route })
+	routePolicyViolations.mu.Lock()
+	defer routePolicyViolations.mu.Unlock()
+	taken := slices.DeleteFunc(slices.Clone(routePolicyViolations.recorded), func(v apirefusal.Violation) bool { return v.Route != route })
+	routePolicyViolations.recorded = slices.DeleteFunc(routePolicyViolations.recorded, func(v apirefusal.Violation) bool { return v.Route == route })
 	return taken
+}
+
+func LeftRoutePolicyViolations() []apirefusal.Violation {
+	routePolicyViolations.mu.Lock()
+	defer routePolicyViolations.mu.Unlock()
+	return slices.Clone(routePolicyViolations.recorded)
 }
 
 func FormatRoutePolicyViolations(violations []apirefusal.Violation) string {
@@ -42,7 +42,7 @@ func FormatRoutePolicyViolations(violations []apirefusal.Violation) string {
 	for _, violation := range violations {
 		fmt.Fprintf(&out, "  %s: the %s wrote %s: %s\n", violation.Route, violation.Scope, violation.Code, violation.Detail)
 	}
-	out.WriteString("A handler's refusal is declared by its row (Refusals) or is a code the row's columns derive (handlerRefusalCodes);\n")
+	out.WriteString("A handler's refusal is declared by its row (Refusals) or is a code the row's columns derive (routeRefusalPolicy);\n")
 	out.WriteString("a layer's is one the published document names for the row (routeRefusalPolicy).\n")
 	return out.String()
 }

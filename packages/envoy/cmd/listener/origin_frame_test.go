@@ -13,14 +13,17 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func handOverOne(t *testing.T, cfg listenerDeliveryHandlerConfig, client *bus.Client, previous, successor string, item contracts.Envelope) {
 	t.Helper()
-	from := contracts.LegacyAgentSubject(previous)
+	handOverOneFrom(t, cfg, client, contracts.LegacyAgentSubject(previous), previous, successor, item)
+}
+
+func handOverOneFrom(t *testing.T, cfg listenerDeliveryHandlerConfig, client *bus.Client, from, previous, successor string, item contracts.Envelope) {
+	t.Helper()
 	ack, err := client.JS().Publish(from, marshalListenerEnvelope(t, item))
 	if err != nil {
 		t.Fatalf("store a message on %s: %v", from, err)
@@ -29,10 +32,7 @@ func handOverOne(t *testing.T, cfg listenerDeliveryHandlerConfig, client *bus.Cl
 	if err != nil {
 		t.Fatalf("read the message at %d: %v", ack.Sequence, err)
 	}
-	frame, err := roleframe.Read(message.Data)
-	if err != nil {
-		t.Fatalf("read the message's frame: %v", err)
-	}
+	frame := checkedStoredFrame(t, message.Subject, message.Data)
 	if err := handOverDirectFrame(testwait.Context(t), cfg, previous, successor, frame, message); err != nil {
 		t.Fatalf("hand the message over: %v", err)
 	}
@@ -58,13 +58,18 @@ func TestAFrameTooLargeOnlyForItsScopeSubjectReachesTheHostWholeUnlessTheScopeDe
 			return item
 		}
 	}
-	handedOver := func(body func(text string) contracts.Envelope) send {
+	handedOver := func(from string, body func(text string) contracts.Envelope) send {
 		return func(t *testing.T, rig *relayRig, text string) contracts.Envelope {
 			t.Helper()
 			item := body(text)
-			handOverOne(t, rig.harness.config, rig.harness.client, previous, holder, item)
+			handOverOneFrom(t, rig.harness.config, rig.harness.client, from, previous, holder, item)
 			return item
 		}
+	}
+	sessionsMessage := func(text string) contracts.Envelope {
+		item := listenerTestEnvelope(contracts.LegacyAgentSubject(previous), "scope-frame-"+text[:8])
+		item.Payload = text
+		return item
 	}
 	for _, row := range []struct {
 		name, role, scope string
@@ -72,14 +77,10 @@ func TestAFrameTooLargeOnlyForItsScopeSubjectReachesTheHostWholeUnlessTheScopeDe
 		whole             bool
 	}{
 		{"a role message whose topic names the project too", "ACME.scope-frame", contracts.RoleTopicPrefix + "ACME.scope-frame", onLane("ACME.scope-frame", "ACME.scope-frame", ""), true},
-		{"a session's message handed over", "", contracts.LegacyAgentSubject(previous), handedOver(func(text string) contracts.Envelope {
-			item := listenerTestEnvelope(contracts.LegacyAgentSubject(previous), "scope-frame-"+text[:8])
-			item.Payload = text
-			return item
-		}), true},
-		{"a role message whose subject alone names the project", "scope-frame", contracts.RoleTopicPrefix + "PRIV.scope-frame", onLane("PRIV.scope-frame", "scope-frame", ""), false},
-		{"a role message with a role mark whose project no reader finds", "scope-frame", contracts.RoleTopicPrefix + "PRIV.scope-frame", onLane("PRIV.scope-frame", "scope-frame", "PRIV.scope-frame.x"), false},
-		{"a person's message handed over", "", contracts.LegacyAgentSubject(previous), handedOver(func(text string) contracts.Envelope {
+		{"a session's message handed over", "", contracts.LegacyAgentSubject(previous), handedOver(contracts.LegacyAgentSubject(previous), sessionsMessage), true},
+		{"a session's message handed over from its project agent subject, which alone names the project", "", contracts.AgentSubject("PRIV", previous),
+			handedOver(contracts.AgentSubject("PRIV", previous), sessionsMessage), false},
+		{"a person's message handed over", "", contracts.LegacyAgentSubject(previous), handedOver(contracts.LegacyAgentSubject(previous), func(text string) contracts.Envelope {
 			return personsLongMessage(t, previous, text)
 		}), true},
 	} {
@@ -142,10 +143,7 @@ func TestAFrameThatMayNotLoseItsScopeSubjectReachesTheEdgeAsItsNotice(t *testing
 			item := formsEnvelope(t, personsSend(t, previous, previous, issue, text, "", id.New()+":steer"))
 			item.Topic = contracts.AgentSubject(relaySocketProject, previous)
 			stored := rig.store(t, scope, item, nil)
-			frame, err := roleframe.Read(stored.Data)
-			if err != nil {
-				t.Fatalf("read the message's frame: %v", err)
-			}
+			frame := checkedStoredFrame(t, stored.Subject, stored.Data)
 			if err := handOverDirectFrame(testwait.Context(t), rig.cfg, previous, session, frame, stored); err != nil {
 				t.Fatalf("hand the message over: %v", err)
 			}
