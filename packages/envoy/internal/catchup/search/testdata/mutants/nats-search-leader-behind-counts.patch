@@ -1,0 +1,14 @@
+# nats-search-leader-behind-counts: a leader whose log ends before a number that the page knows counts for it.
+# package: ./internal/catchup/search/
+# must fail: TestHowAFirstPageEnds/the_answer_of_the_leader_ends_before_the_log_did
+--- a/packages/envoy/internal/catchup/search/first.go
++++ b/packages/envoy/internal/catchup/search/first.go
+@@ -44,7 +44,7 @@
+ 
+ func (r *run) state(ctx context.Context, topic string) (bus.TopicState, error) {
+ 	state, err := bus.ReadTopicState(ctx, r.api(), bus.Stream, topic)
+-	if err == nil && state.LastSeq < r.last {
++	if err == nil && state.LastSeq == 0 && r.last > 0 {
+ 		err = bus.ErrStreamWentBack
+ 	}
+ 	return state, err

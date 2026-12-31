@@ -1,0 +1,14 @@
+# nats-search-first-page-ignores-the-order: a first page takes an entry although the one before it got lost on the way.
+# package: ./internal/catchup/search/
+# must fail: TestHowAFirstPageEnds/the_count_jumps
+--- a/packages/envoy/internal/catchup/search/first.go
++++ b/packages/envoy/internal/catchup/search/first.go
+@@ -100,7 +100,7 @@
+ 		entries, err := from.pull(ctx, most, wait)
+ 		inTime := r.clock.Now().Sub(now) < wait
+ 		for _, one := range entries {
+-			if count++; one.count != count || one.Seq <= r.reached {
++			if count++; one.Seq <= r.reached {
+ 				return false, nil
+ 			}
+ 			if r.meet(ctx, one.Message, true); r.reached < one.Seq {

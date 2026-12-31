@@ -1,0 +1,14 @@
+# nats-search-newer-message-fills-the-count: a message that the leader did not have when it counted stands in for one that did not come.
+# package: ./internal/catchup/search/
+# must fail: TestHowAFirstPageEnds/a_newer_message_does_not_fill_the_count
+--- a/packages/envoy/internal/catchup/search/first.go
++++ b/packages/envoy/internal/catchup/search/first.go
+@@ -143,7 +143,7 @@
+ func (c counted) lacks(came []Message) bool {
+ 	held := uint64(0)
+ 	for _, m := range came {
+-		if c.Holds(m.Seq) && bus.SubjectContains(c.filter, m.Subject) {
++		if m.Seq > 0 && bus.SubjectContains(c.filter, m.Subject) {
+ 			held++
+ 		}
+ 	}

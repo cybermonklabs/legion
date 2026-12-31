@@ -1,0 +1,14 @@
+# nats-search-long-gap-is-passed-over: behind a hundred missing numbers the page goes on without a word about the others.
+# package: ./internal/catchup/search/
+# must fail: TestHowAPageBehindAPlaceEnds/more_than_a_hundred_numbers_are_missing
+--- a/packages/envoy/internal/catchup/search/run.go
++++ b/packages/envoy/internal/catchup/search/run.go
+@@ -216,7 +216,7 @@
+ func (r *run) gap(ctx context.Context, to uint64) {
+ 	for seq := r.reached + 1; seq <= to && !r.stopped; seq++ {
+ 		if r.asks == 0 {
+-			r.stopped = true
++			r.reached = to
+ 			return
+ 		}
+ 		r.asks--

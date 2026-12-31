@@ -1,0 +1,15 @@
+# nats-search-one-try-to-delete: a reader whose deletion got no answer stays.
+# package: ./internal/catchup/search/
+# must fail: TestTheNamesOfTheReaders/a_page_holds_its_name_until_its_reader_is_gone
+--- a/packages/envoy/internal/catchup/search/reader.go
++++ b/packages/envoy/internal/catchup/search/reader.go
+@@ -96,8 +96,7 @@
+ 	ctx, cancel := r.clock.WithTimeout(ctx, readerLasts)
+ 	defer cancel()
+ 	for _, name := range r.made {
+-		for !r.removed(ctx, name) && r.clock.Sleep(ctx, removeAgain) == nil {
+-		}
++		r.removed(ctx, name)
+ 		r.free(name)
+ 	}
+ }

@@ -1,0 +1,14 @@
+# nats-search-two-texts-at-once: the pages of one copy of the service read two texts at once.
+# package: ./internal/catchup/search/
+# must fail: TestTwoPagesReadOneTextAtATime
+--- a/packages/envoy/internal/catchup/search/search.go
++++ b/packages/envoy/internal/catchup/search/search.go
+@@ -19,7 +19,7 @@
+ 	"github.com/sjawhar/envoy/internal/catchup/stores"
+ )
+ 
+-const textsAtOnce = 1
++const textsAtOnce = 2
+ 
+ // ErrBusy means that no further search can begin now, since each of the names of topology.CatchupTopicDurables is in
+ // use.

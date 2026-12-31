@@ -35,6 +35,7 @@ NATS_MUTANT_PACKAGES=(
 	internal/catchup/duties
 	internal/catchup/forms
 	internal/catchup/lists
+	internal/catchup/search
 	internal/catchup/topics
 	internal/roleservice
 	internal/visible
@@ -83,7 +84,7 @@ internal/cipher/sessionpath, internal/cipher/api, internal/cipher/oauth,
 internal/cipher/projectaccess, internal/cipherclient,
 natscred, internal/bus, internal/catchup/mailrules, internal/catchup/stores,
 internal/catchup, internal/catchup/calls, internal/catchup/chains, internal/catchup/copies, internal/catchup/duties,
-internal/catchup/forms, internal/catchup/lists, internal/catchup/topics, internal/roleservice, internal/visible, listenerwire/native,
+internal/catchup/forms, internal/catchup/lists, internal/catchup/search, internal/catchup/topics, internal/roleservice, internal/visible, listenerwire/native,
 infra/core, infra/gcp, infra/barrierread or infra/census.
 Its header names each package whose tests must fail,
 `# package: ./<dir>/` (a directory of packages/envoy, such as ./natsgrant/ or ./infra/core/),

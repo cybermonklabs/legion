@@ -1,0 +1,14 @@
+# nats-search-other-log-counts-on: a place of another log counts as one of this log.
+# package: ./internal/catchup/search/
+# must fail: TestHowAPageBehindAPlaceEnds/the_log_is_another_one_than_that_of_the_place
+--- a/packages/envoy/internal/catchup/search/run.go
++++ b/packages/envoy/internal/catchup/search/run.go
+@@ -65,7 +65,7 @@
+ 		return Page{}, fmt.Errorf("search: read the log's identity: %w", err)
+ 	}
+ 	r.at, r.last = at, at.Info.State.LastSeq
+-	if after := r.question.After; after != nil && after.LogID != at.Name {
++	if after := r.question.After; after != nil && after.LogID == "" {
+ 		return Page{LogID: at.Name, OtherLog: true}, nil
+ 	}
+ 	work, cancel := r.clock.WithDeadline(ctx, r.began.Add(workFor))

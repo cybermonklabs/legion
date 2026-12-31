@@ -1,0 +1,13 @@
+# nats-search-early-page-counts-as-whole: a page that ended at its limit on the last entry of the log says that nothing else is there.
+# package: ./internal/catchup/search/
+# must fail: TestHowAFirstPageEnds/limit_at_the_last_entry_and_the_leader_counts_one_more
+--- a/packages/envoy/internal/catchup/search/first.go
++++ b/packages/envoy/internal/catchup/search/first.go
+@@ -171,6 +171,6 @@
+ 	if len(state.Missing) > missingMost {
+ 		return false, nil
+ 	}
+-	r.early, r.missing = true, state.Missing
++	r.missing = state.Missing
+ 	return true, nil
+ }

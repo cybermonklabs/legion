@@ -111,6 +111,7 @@ go_library(
         "subscription_state.go",
         "takeover.go",
         "testhooks.go",
+        "topic_state.go",
         "window_answers.go",
         "window_batch.go",
         "write_admission.go",
