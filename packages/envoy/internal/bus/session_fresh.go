@@ -291,10 +291,11 @@ func (s *SessionConsumers) freshConfig(name, sessionID string, startSeq uint64, 
 
 type loweredStart struct {
 	lowered             bool
+	unplaced            bool
 	asked, floor, start uint64
 }
 
-func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStopped bool, lowered *loweredStart) func(context.Context) (consumernames.Start, error) {
+func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStopped bool, unplaced Unplaced, lowered *loweredStart) func(context.Context) (consumernames.Start, error) {
 	return func(ctx context.Context) (consumernames.Start, error) {
 		state, err := s.streamState(ctx)
 		if err != nil {
@@ -305,6 +306,11 @@ func (s *SessionConsumers) freshFirst(sessionID string, startSeq uint64, wasStop
 			return consumernames.Start{}, err
 		}
 		switch {
+		case !recorded && unplaced == NotCreated:
+			return consumernames.Start{}, fmt.Errorf("%w: session %q", ErrPlaceUnknown, sessionID)
+		case !recorded && unplaced == AtOldestKept:
+			lowered.unplaced = true
+			return consumernames.Start{Seq: state.firstStart()}, nil
 		case startSeq > 0:
 			if recorded && floor+1 < startSeq {
 				*lowered = loweredStart{lowered: true, asked: startSeq, floor: floor, start: floor + 1}
@@ -337,7 +343,7 @@ func (s *SessionConsumers) published(ctx context.Context, sel consumernames.Sele
 	return start, err
 }
 
-func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped bool) (SessionConsumerStart, error) {
+func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, subjects []string, startSeq uint64, wasStopped bool, unplaced Unplaced) (SessionConsumerStart, error) {
 	filters, err := freshTarget(sessionID, subjects)
 	if err != nil {
 		return SessionConsumerStart{}, err
@@ -346,7 +352,7 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 	var lowered loweredStart
 	sel, created, err := s.fresh.names.Ensure(ctx, sessionID, consumernames.CreateRequest{
 		Create: s.freshCreate(sessionID, filters, &result, &lowered, nil),
-		First:  s.freshFirst(sessionID, startSeq, wasStopped, &lowered),
+		First:  s.freshFirst(sessionID, startSeq, wasStopped, unplaced, &lowered),
 		Lower:  startSeq,
 	})
 	s.deleteFinished(sessionID, sel.Deleted)
@@ -354,7 +360,9 @@ func (s *SessionConsumers) freshEnsure(ctx context.Context, sessionID string, su
 		return SessionConsumerStart{}, err
 	}
 	if created {
-		return s.published(ctx, sel, result, filters)
+		start, err := s.published(ctx, sel, result, filters)
+		start.Unplaced = lowered.unplaced
+		return start, err
 	}
 	changed, err := s.update(ctx, sessionID, sel.Record.Current, sel.Info, filters)
 	return SessionConsumerStart{Name: sel.Record.Current, StartSeq: sel.Info.Config.OptStartSeq, AckFloor: ackFloor(sel.Info), Updated: changed, CreatedAt: sel.Info.Created}.withPrior(sel.Info), err
