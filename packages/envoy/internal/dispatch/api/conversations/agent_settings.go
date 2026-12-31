@@ -5,9 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
-	"strings"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -28,7 +26,7 @@ type agentSettingResponse struct {
 const noSettingResponder = "no session is listening for the change"
 
 func (s *Server) showsAgent(w http.ResponseWriter, r *http.Request, sessionID, unseen string) bool {
-	seen, err := s.seesAgent(r.Context(), sessionID)
+	seen, err := s.SeesAgent(r.Context(), sessionID)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return false
@@ -37,24 +35,6 @@ func (s *Server) showsAgent(w http.ResponseWriter, r *http.Request, sessionID, u
 		writeAgentInterruptNoAnswer(w, r, unseen, "no_responder")
 	}
 	return seen
-}
-
-// RefusesRepeat is whether the caller no longer sees the agent of the path. Then it has answered as for an agent that
-// nobody knows.
-func (s *Server) RefusesRepeat(w http.ResponseWriter, r *http.Request) bool {
-	seen, err := s.seesAgent(r.Context(), r.PathValue("session_id"))
-	switch {
-	case err != nil:
-		s.WriteHandlerError(w, r, err)
-	case !seen:
-		unseen := noSettingResponder
-		if strings.HasSuffix(r.URL.Path, "/interrupts") {
-			unseen = noStopResponder
-		}
-		w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
-		writeAgentInterruptNoAnswer(w, r, unseen, "no_responder")
-	}
-	return err != nil || !seen
 }
 
 func (s *Server) createAgentSetting(w http.ResponseWriter, r *http.Request) {

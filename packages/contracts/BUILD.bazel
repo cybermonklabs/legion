@@ -623,10 +623,12 @@ exports_files(
 )
 
 exports_files(
-    [
-        "fixtures/envoy-native/delivery-mode.json",
-        "fixtures/envoy-native/source-session.json",
-    ],
+    ["fixtures/envoy-native/delivery-mode.json"],
+    visibility = ["//packages/envoy/listenerwire/native:__pkg__"],
+)
+
+exports_files(
+    ["fixtures/envoy-native/source-session.json"],
     visibility = ["//packages/envoy/cmd/listener:__pkg__"],
 )
 
