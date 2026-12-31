@@ -59,6 +59,9 @@ build:remote --remote_timeout=120s
 build:remote --remote_retries=3
 build:remote --build_event_publish_all_actions
 build:remote --jobs=256
+# Experiment only, do not merge: let the build service cache the root Bun store.
+build:remote --incompatible_modify_execution_info_additive
+build:remote --modify_execution_info=BunStore=-no-remote-cache
 
 build:race --@rules_go//go/config:race
 
