@@ -23,6 +23,9 @@ The controls run on a commit that renames the window's check in `merger.md`, `po
 Each planted fault is run alone on that commit and changes no test file.
 
 1. Naming `` `merge-window` `` in place of `` `Legion merge order` `` in the window read in `packages/daemon/internal/prompts/roles/merger.md` makes `window-read` fail at `window-read-line`.
+
 2. Removing `or the check has not passed` from that read makes `window-read` fail at `window-read-rule`.
+
 3. Naming `` `merge-window` `` in place of `` `Legion merge order` `` in the merge-checks line of `packages/daemon/internal/prompts/roles/pod.md` makes `every-reader` fail at `merge-checks-names`.
+
 4. Naming `` `merge-window` `` in place of `` `Legion merge order` `` in ``read the newest `Legion merge order` run for the head`` in `merger.md` makes `window-read` fail at `window-read-rule`.
