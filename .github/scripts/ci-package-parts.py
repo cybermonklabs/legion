@@ -79,7 +79,7 @@ def plan(packages):
             return ['tools', 'other']
         if {CLIENT, API, 'packages/pi-legion'} <= packages:
             return ['client', 'vets', 'other']
-        if {'packages/contracts', ENVOY + '/internal/dispatch/text', TELEMETRY} <= packages:
+        if not dispatch and {'packages/contracts', ENVOY + '/internal/dispatch/text', TELEMETRY} <= packages:
             return ['client', 'tools', 'events', 'vets', 'other']
         return []
     parts = []

@@ -53,7 +53,9 @@ class RoutingTest(unittest.TestCase):
             with self.subTest(missing=missing):
                 self.assertEqual([], ROUTER['plan'](packages - {missing}))
                 self.assertEqual([], ROUTER['plan'](packages - {missing} | {missing + '-old'}))
-        self.assertNotIn('client', ROUTER['plan'](packages | {'packages/envoy/cmd/dispatch'}))
+        shared = {label[2:].partition(':')[0] for label in (contracts, telemetry, text)}
+        self.assertEqual(['client', 'tools', 'events', 'vets', 'other'], ROUTER['plan'](shared))
+        self.assertEqual([], ROUTER['plan'](shared | {'packages/envoy/cmd/dispatch'}))
 
     def test_programs_shares_api_when_load_and_store_run_together(self):
         load = '//packages/envoy/loadtest:cluster_test'
