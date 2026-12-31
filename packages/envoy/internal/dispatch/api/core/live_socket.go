@@ -337,37 +337,20 @@ func (socket *LiveSocket) writeFrame(ctx context.Context, frame any) bool {
 }
 
 type LiveSocketSet struct {
-	mu      sync.Mutex
-	open    map[*LiveSocket]struct{}
 	Serving duty.Work `json:"-" dispatch:"private"`
+
+	openSocketsTestHooks
 }
 
 func (set *LiveSocketSet) Add(socket *LiveSocket) bool {
-	set.mu.Lock()
-	defer set.mu.Unlock()
 	if !set.Serving.Begin(1) {
 		return false
 	}
-	if set.open == nil {
-		set.open = map[*LiveSocket]struct{}{}
-	}
-	set.open[socket] = struct{}{}
+	set.afterOpen(socket)
 	return true
 }
 
 func (set *LiveSocketSet) Remove(socket *LiveSocket) {
-	set.mu.Lock()
-	delete(set.open, socket)
-	set.mu.Unlock()
+	set.afterClose(socket)
 	set.Serving.Done()
-}
-
-func (set *LiveSocketSet) all() []*LiveSocket {
-	set.mu.Lock()
-	defer set.mu.Unlock()
-	sockets := make([]*LiveSocket, 0, len(set.open))
-	for socket := range set.open {
-		sockets = append(sockets, socket)
-	}
-	return sockets
 }

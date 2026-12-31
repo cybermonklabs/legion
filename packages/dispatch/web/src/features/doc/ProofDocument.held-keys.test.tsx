@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, onTestFinished, spyOn } from "bun:test";
+import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import { holdModal } from "@legion/design/ui";
 import type { CursorReturn } from "@legion/proof-editor";
 import { showUnsavedInput } from "@legion/proof-editor/editing-session";
@@ -32,9 +33,14 @@ beforeEach(() => {
   liveBuild = "/assets/index-current.js";
   questions = [];
   answerRequests(
-    http.get("/api/v1/dashboard/builds", () => {
+    http.get("/api/v2/dashboard-builds", () => {
       asked += 1;
-      return Response.json({ live: [liveBuild], serving: liveBuild });
+      return Response.json({
+        items: [{ entry: liveBuild, serving: true }],
+        limit: 50,
+        offset: 0,
+        total: 1,
+      } satisfies PageOfDashboardBuildV2);
     }),
     ...documentSurfaceHandlers({
       asks: () => questions.map((ask) => ({ ...ask, last_reply: null })),

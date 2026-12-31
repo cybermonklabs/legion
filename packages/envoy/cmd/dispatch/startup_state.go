@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/privateprojects"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
@@ -131,6 +132,7 @@ type startupState struct {
 	logWaker                *events.LogWaker
 	wakes                   startupWakes
 	privateProjectsCompared <-chan error
+	privateProjects         *privateprojects.Writer
 	registered              atomic.Pointer[processes.Registration]
 
 	recordGitHubRead       githubreads.Recorder
@@ -145,23 +147,24 @@ type startupState struct {
 	windowReconcileRecords delivery.CIRecords
 	reconcile              *delivery.Reconcile
 
-	intakes          *intakeJoin
-	waitFill         func()
-	waitCounts       func()
-	waitPush         func()
-	waitKeepWarm     func()
-	waitCancel       func()
-	waitMergeReads   func()
-	waitMergeBot     func()
-	upkeepStopped    <-chan struct{}
-	embeddingStopped <-chan struct{}
-	stopGitHubRate   func()
-	exitAfterIntakes func()
-	announcer        *startup.Announcer
-	background       api.Background
-	routesHandler    http.Handler
-	serving          chan struct{}
-	exitDeadline     time.Time
+	intakes            *intakeJoin
+	waitFill           func()
+	waitCounts         func()
+	waitPush           func()
+	waitKeepWarm       func()
+	waitCancel         func()
+	waitMergeReads     func()
+	waitMergeBot       func()
+	upkeepStopped      <-chan struct{}
+	testerWaitsStopped <-chan struct{}
+	embeddingStopped   <-chan struct{}
+	stopGitHubRate     func()
+	exitAfterIntakes   func()
+	announcer          *startup.Announcer
+	background         api.Background
+	routesHandler      http.Handler
+	serving            chan struct{}
+	exitDeadline       time.Time
 }
 
 type startupWakes struct {

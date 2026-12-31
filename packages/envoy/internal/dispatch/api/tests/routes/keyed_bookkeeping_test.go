@@ -258,7 +258,7 @@ func keyedBookkeepingOperations() []keyedBookkeepingOperation {
 				}
 			},
 			call: func(served *api.ServerForTest, response *httptest.ResponseRecorder, request *http.Request) keyedBookkeepingEnd {
-				claim, answered := api.ServerClaimRequestKeyForTest(served, response, request, "alice", keyedBookkeepingKey, "digest", core.KeyedRouteForTest{})
+				claim, answered := api.ServerClaimRequestKeyForTest(served, response, request, "alice", keyedBookkeepingKey, "digest", core.ApiRouteForTest{Sight: core.SightPathForTest}, core.KeyedRouteForTest{})
 				return keyedBookkeepingEnd{claim: claim, answered: answered}
 			},
 			freed: func(t *testing.T, database *store.Store, end keyedBookkeepingEnd, response *httptest.ResponseRecorder) {

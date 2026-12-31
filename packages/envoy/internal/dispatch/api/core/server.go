@@ -259,6 +259,9 @@ type Deps struct {
 	// Metrics is the process's registry, which register adds the API's own gauges and counters
 	// to; nil adds none, as this package's tests run.
 	Metrics *metrics.Registry
+	// TreeLocks counts in Metrics what the issue-tree locks of each server of these Deps cost: the API's
+	// writes and the boot repair's.
+	TreeLocks TreeLockSeries
 	// Shares is the process's ledger of each caller's database time (accesslog.Shares), which
 	// every access line this package writes charges: the table's routes (routeHandler), the
 	// document socket and the live socket. Nil charges nothing, as this package's tests run.
@@ -455,20 +458,15 @@ func joinedCallback(schedule func(run func()) (stop func() bool), callback func(
 	}
 }
 
+// GoReadWorker runs work on ReadWork, which a shutdown joins. ReadWorkers counts it too, for the tests
+// that wait for the read workers alone: ReadWork also holds work that lasts as long as the server.
 func (s *Server) GoReadWorker(work func()) bool {
-	observed := s.ReadWorkers
-	if observed != nil && !observed.Begin(1) {
-		return false
-	}
+	s.ReadWorkers.Begin(1)
 	if !s.ReadWork.Go(func() {
-		if observed != nil {
-			defer observed.Done()
-		}
+		defer s.ReadWorkers.Done()
 		work()
 	}) {
-		if observed != nil {
-			observed.Done()
-		}
+		s.ReadWorkers.Done()
 		return false
 	}
 	return true
@@ -1378,7 +1376,7 @@ func (s *Server) actingPersonFrom(r *http.Request, actor model.Actor) (model.Act
 		return model.Actor{}, err
 	}
 	if named := strings.TrimSpace(sent); person.Act != nil && named != "" {
-		if err := s.actThroughSession(r, actor, named); err != nil {
+		if err := s.ActThroughSession(r, named); err != nil {
 			return model.Actor{}, err
 		}
 	}
@@ -1461,11 +1459,7 @@ func (s *Server) ActSessionFromBody(w http.ResponseWriter, r *http.Request, acto
 		return model.Actor{}, false
 	}
 	if session != "" {
-		caller, _, ok := s.AdmittedCaller(w, r)
-		if !ok {
-			return model.Actor{}, false
-		}
-		if err := s.actThroughSession(r, caller, session); err != nil {
+		if err := s.ActThroughSession(r, session); err != nil {
 			s.WriteHandlerError(w, r, err)
 			return model.Actor{}, false
 		}
@@ -1797,7 +1791,7 @@ func (s *Server) beginWith(ctx context.Context, options pgx.TxOptions) (pgx.Tx, 
 		_ = tx.Rollback(ctx)
 		return nil, fmt.Errorf("set the transaction's bound: %w", err)
 	}
-	return tx, nil
+	return docs.FenceTransactionSchema(ctx, tx), nil
 }
 
 // BeginInTurn opens a write's transaction once the write has its turn (store.Pool.BeginInTurn). Under
@@ -1809,9 +1803,11 @@ func (s *Server) BeginInTurn(ctx context.Context, opening func(ctx context.Conte
 	}
 	bound, bounded := ctx.Value(turnBoundKey{}).(*TransactionBound)
 	if !bounded {
-		return pool.BeginInTurn(ctx, opening)
+		return fencedInTurn(ctx, opening, pool.BeginInTurn)
 	}
-	tx, err := pool.BeginInTurnWithin(ctx, bound.start, opening)
+	tx, err := fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
+		return pool.BeginInTurnWithin(ctx, bound.start, opening)
+	})
 	if err != nil && bound.passed {
 		return nil, fmt.Errorf("%w: %w", ErrTransactionPastBound, err)
 	}
@@ -1825,7 +1821,22 @@ func (s *Server) BeginInTurnLoading(ctx context.Context, load store.TurnLoad, op
 	if err != nil {
 		return nil, err
 	}
-	return pool.BeginInTurnLoading(ctx, load, opening)
+	return fencedInTurn(ctx, opening, func(ctx context.Context, opening turnOpening) (pgx.Tx, error) {
+		return pool.BeginInTurnLoading(ctx, load, opening)
+	})
+}
+
+type turnOpening = func(ctx context.Context, tx pgx.Tx) error
+
+func fencedInTurn(ctx context.Context, opening turnOpening, begin func(ctx context.Context, opening turnOpening) (pgx.Tx, error)) (pgx.Tx, error) {
+	var fenced pgx.Tx
+	if _, err := begin(ctx, func(turn context.Context, tx pgx.Tx) error {
+		fenced = docs.FenceTransactionSchema(ctx, tx)
+		return opening(turn, fenced)
+	}); err != nil {
+		return nil, err
+	}
+	return fenced, nil
 }
 
 // Database is what a rule reads through: the pool, or, where this server has none, a Queryer whose
