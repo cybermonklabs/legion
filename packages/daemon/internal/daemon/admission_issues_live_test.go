@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -20,9 +21,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -97,6 +101,20 @@ func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
 		previous.claims = append(previous.claims, architect)
 	}
 	putPreviousRun(t, cfg, previous)
+	local, err := testpg.OpenStore(ctx, cfg.PostgresDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(local.Close)
+	// Child admission uses the retained root's approved spec even with design prompts disabled.
+	if err := store.Transact(ctx, local.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		return record.NewStore().PutGate(ctx, tx, record.DesignGate{
+			Issue: root, ArtifactID: "previously-approved-spec", LatestVersion: 1,
+			ApprovedVersion: new(1), EverOpened: true,
+		})
+	}); err != nil {
+		t.Fatalf("seed the parent's approved gate: %v", err)
+	}
 
 	rt := fake.NewRuntime()
 	rt.InPod = true
@@ -206,6 +224,14 @@ func TestTheCapCountsIssuesAndAParentWaitsForItsChildrenLive(t *testing.T) {
 	}
 	closeChild(first)
 	requireWaitingParent("after only the first verified close")
+	setDispatchStatus(t, board.base, second, "done")
+	ordinary, err := client.ReadCloseState(ctx, second)
+	if err != nil || ordinary.State != "closed" || ordinary.Disposition != "ordinary" {
+		t.Fatalf("Dispatch close of %s = %+v, %v, want ordinary", second, ordinary, err)
+	}
+	requireWaitingParent("after the second child closed without verification")
+
+	setDispatchStatus(t, board.base, second, "backlog")
 	closeChild(second)
 	state, _ = settled(t, d, "start the parent's dependent task", func(s api.State) bool {
 		return s.Issues[root].Slot != nil && launched(root)
