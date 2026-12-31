@@ -136,6 +136,24 @@ func (h *memoryHarness) start(t *testing.T) *memoryServer {
 	return server
 }
 
+func (h *memoryHarness) startWithBlockIndexLease(t *testing.T) *memoryServer {
+	t.Helper()
+	release, err := tryHoldBlockIndexLease(testwait.Context(t), t.Name(), h.database.Pool, func() string { return "" })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	}()
+	server := h.start(t)
+	if err := server.waitForBlockedIndexAttempt(0, time.Time{}); err != nil {
+		t.Fatalf("the periodic block-index worker's first attempt: %v", err)
+	}
+	return server
+}
+
 func (h *memoryHarness) startWriter(t *testing.T, env ...string) *memoryServer {
 	t.Helper()
 	server := h.launch(t, append([]string{"GOGC=100"}, env...)...)
@@ -144,6 +162,15 @@ func (h *memoryHarness) startWriter(t *testing.T, env ...string) *memoryServer {
 		t.Fatal(err)
 	}
 	return server
+}
+
+// startIndexWokenWriter is startWriter with the block-index worker run on wake
+// (DISPATCH_TEST_BLOCK_INDEX_WAKE, as twobuild_excerpts_test.go wakes it), so unindexed can wake
+// the worker while the harness holds the block-index lease and see the lease turn that attempt
+// away. The worker still runs its boot pass and each due pass; a wake adds an attempt.
+func (h *memoryHarness) startIndexWokenWriter(t *testing.T) *memoryServer {
+	t.Helper()
+	return h.startWriter(t, blockIndexWakeSetting+"=1")
 }
 
 func (h *memoryHarness) launch(t *testing.T, env ...string) *memoryServer {
@@ -650,6 +677,104 @@ func (p *memoryServer) peakAboveIdle(t *testing.T, during func()) int64 {
 		t.FailNow()
 	}
 	return peak
+}
+
+// unindexed runs during with the block-index lease held, so the server's block-index worker
+// cannot index inside it. Before during, it wakes the worker and requires the worker to report
+// that attempt skipped for the lease: a worker that took another lease, or none, would index
+// inside the window at its next pass, and at the 30-second cadence that pass may never fall in
+// the window, so the check after during would pass without the lease holding anything off.
+func (p *memoryServer) unindexed(t *testing.T, during func()) {
+	t.Helper()
+	release, err := p.holdBlockIndexLease()
+	if err != nil {
+		reportMemoryWindowError(t, "", err)
+		t.FailNow()
+	}
+	defer func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := p.blockedIndexAttempt(); err != nil {
+		t.Fatal(err)
+	}
+	opened := time.Now()
+	written := p.output.Len()
+	during()
+	if err := noBlockIndexPass(p.outputFrom(written), opened); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The lines duty.Exclusive (duty/exclusive.go) writes for a leased attempt: skipped when the
+// lease is held, ran after a pass under the lease.
+const (
+	indexLeaseSkipped = "dispatch duty: leased pass skipped"
+	indexLeaseRan     = "dispatch duty: leased pass ran"
+)
+
+// blockedIndexAttempt wakes the block-index worker in a later log millisecond than the
+// harness took the lease. A previous pass can still have output buffered in the pipe.
+// The worker must report a timestamped skip. A pass it runs instead fails at once.
+func (p *memoryServer) blockedIndexAttempt() error {
+	written := p.output.Len()
+	since := time.Now().Truncate(time.Millisecond).Add(time.Millisecond)
+	timer := time.NewTimer(time.Until(since))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-p.waitCtx.Done():
+		return fmt.Errorf("wait for the block-index wake's log timestamp: %w", p.waitCtx.Err())
+	}
+	if _, err := p.database.Pool.Exec(p.waitCtx, `select pg_notify($1, '')`, blockIndexTestWakeChannel); err != nil {
+		return fmt.Errorf("wake the block-index worker: %w", err)
+	}
+	return p.waitForBlockedIndexAttempt(written, since)
+}
+
+func (p *memoryServer) waitForBlockedIndexAttempt(written int, since time.Time) error {
+	return waitForMemory(p.waitCtx, p.testName, "the block-index worker to find its lease held", func() (string, bool, error) {
+		logged := p.outputFrom(written)
+		if line, found := blockIndexPassIn(logged, since); found {
+			return "", false, fmt.Errorf("the block-index worker indexed while the harness held the %q lease, so the lease does not hold it off: %s", docs.BlockIndexLease, line)
+		}
+		if line, found := indexLeaseLineIn(logged, indexLeaseRan, since); found {
+			return "", false, fmt.Errorf("the block-index worker ran a pass while the harness held the %q lease, so the lease does not hold it off: %s", docs.BlockIndexLease, line)
+		}
+		if _, found := indexLeaseLineIn(logged, indexLeaseSkipped, since); found {
+			return "", true, nil
+		}
+		select {
+		case <-p.exited:
+			return "", false, fmt.Errorf("the server exited before its block-index worker tried a pass:\n%s", p.outputTail())
+		default:
+		}
+		return "what the server wrote since the attempt began: " + tailOf(logged), false, nil
+	})
+}
+
+// indexLeaseLineIn finds a lease outcome at or after since. A skip proves the worker
+// saw the held lease only when its timestamp falls inside that window.
+func indexLeaseLineIn(window, message string, since time.Time) (string, bool) {
+	for _, line := range dispatchlog.EmbeddedServerLines(window) {
+		if line.Message != message {
+			continue
+		}
+		lease, _ := line.Field("lease")
+		if lease != docs.BlockIndexLease && (message == indexLeaseSkipped || !strings.HasPrefix(lease, docs.BlockIndexLease)) {
+			continue
+		}
+		stamp, err := parseLineTime(line)
+		if err != nil && message == indexLeaseSkipped {
+			continue
+		}
+		if err == nil && stamp.Before(since) {
+			continue
+		}
+		return line.Raw, true
+	}
+	return "", false
 }
 
 func (p *memoryServer) tryPeakAboveIdle(during func() error) (int64, error) {

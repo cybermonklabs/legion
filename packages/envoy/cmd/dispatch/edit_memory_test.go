@@ -11,9 +11,10 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestAColdEditOfTheHeaviestDocumentsStaysWithinTheMemoryBound(t *testing.T) {
 	t.Parallel()
-	for _, shape := range heaviestAdmittedShapes(t) {
-		t.Run(shape.name, func(t *testing.T) {
+	for _, build := range heaviestAdmittedBuilds() {
+		t.Run(build.subtestName(), func(t *testing.T) {
 			t.Parallel()
+			shape := requireAdmittedShape(t, build)
 			memory, artifactID := storedCopyForConsumer(t, shape).open(t)
 			server := memory.start(t)
 			peak := server.peakAboveIdle(t, func() {

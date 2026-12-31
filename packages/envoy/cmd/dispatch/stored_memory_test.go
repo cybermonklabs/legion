@@ -8,6 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"os"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -15,7 +18,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
-var storedMemoryRun atomic.Int64
+var storedMemoryRuns sync.Map
+
+const storedMemoryGroupsEnv = "DISPATCH_TEST_STORED_MEMORY_GROUPS"
+
+func storedMemoryRun(shape string) *atomic.Int64 {
+	run, _ := storedMemoryRuns.LoadOrStore(shape, new(atomic.Int64))
+	return run.(*atomic.Int64)
+}
 
 type storedReading struct {
 	uploadResult
@@ -25,7 +35,7 @@ type storedReading struct {
 func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) memoryTemplate[string] {
 	t.Helper()
 	requireMemoryLinux(t)
-	key := fmt.Sprintf("stored %s #%d", shape.name, storedMemoryRun.Load())
+	key := fmt.Sprintf("stored %s #%d", shape.name, storedMemoryRun(shape.name).Load())
 	return memorySnapshotFromSeed(t, key, func(t *testing.T, h *memoryHarness) string {
 		markdown := withSentinelWord(t, shape.markdown)
 		requireStoredCopyWeight(t, shape, markdown)
@@ -48,7 +58,10 @@ func storedCopy(t *testing.T, shape admittedShape, onBuilt func(storedReading)) 
 func storedCopyForConsumer(t *testing.T, shape admittedShape) memoryTemplate[string] {
 	t.Helper()
 	return storedCopy(t, shape, func(reading storedReading) {
-		t.Logf("built the stored copy of %s: %d MiB above idle in %s (want at most %d MiB, not asserted here: TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound asserts it)",
+		if os.Getenv(storedMemoryGroupsEnv) != "" {
+			t.Fatalf("the paired cold edit built its own stored copy of %s, want the copy from the measured upload", shape.name)
+		}
+		t.Logf("built the stored copy of %s: %d MiB above idle in %s (want at most %d MiB, not asserted here: the TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound part that holds this shape asserts it)",
 			shape.name, reading.peak>>20, reading.elapsed, requestMemoryBound>>20)
 	})
 }
@@ -150,14 +163,54 @@ func requireStoredCopyWeight(t *testing.T, shape admittedShape, markdown string)
 	}
 }
 
+func requireStoredMemoryGroups(t *testing.T) {
+	t.Helper()
+	value := os.Getenv(storedMemoryGroupsEnv)
+	if value == "" {
+		return
+	}
+	var groups struct {
+		Paired  [][]string
+		Escaped []string
+	}
+	if err := json.Unmarshal([]byte(value), &groups); err != nil {
+		t.Fatalf("read the stored-memory groups selected by Bazel: %v", err)
+	}
+	requireMemoryShapeCoverage(t, heaviestAdmittedBuilds(), groups.Paired)
+	requireMemoryShapeCoverage(t, escapedAdmittedBuilds(), [][]string{groups.Escaped})
+}
+
+func requireMemoryShapeCoverage(t *testing.T, builds []admittedBuild, groups [][]string) {
+	t.Helper()
+	counts := make(map[string]int)
+	for _, group := range groups {
+		for _, name := range group {
+			counts[name]++
+		}
+	}
+	for _, build := range builds {
+		name := build.subtestName()
+		if counts[name] != 1 {
+			t.Fatalf("the shape %q is selected by %d Bazel parts, want exactly one", name, counts[name])
+		}
+		delete(counts, name)
+	}
+	if len(counts) != 0 {
+		t.Fatalf("Bazel parts name unknown memory shapes: %v", counts)
+	}
+}
+
 // If this test fails because it is brittle, delete it.
 //
-//nolint:paralleltest // it builds the stored copies that the parallel tests clone, so it ends before they resume.
+//nolint:paralleltest // the paired cold edits clone the copies whose uploads this test measures.
 func TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound(t *testing.T) {
-	storedMemoryRun.Add(1)
-	for _, shape := range append(heaviestAdmittedShapes(t), escapedAdmittedShapes(t)...) {
-		t.Run(shape.name, func(t *testing.T) {
+	requireStoredMemoryGroups(t)
+	for _, build := range slices.Concat(heaviestAdmittedBuilds(), escapedAdmittedBuilds()) {
+		t.Run(build.subtestName(), func(t *testing.T) {
 			t.Parallel()
+			requireMemoryLinux(t)
+			shape := requireAdmittedShape(t, build)
+			storedMemoryRun(shape.name).Add(1)
 			var reading storedReading
 			var built bool
 			stored := storedCopy(t, shape, func(measured storedReading) {
