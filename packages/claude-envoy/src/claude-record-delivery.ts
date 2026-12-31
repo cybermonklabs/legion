@@ -1349,7 +1349,7 @@ export function createClaudeRecordDelivery(
           start()
           if (isHeld) return undefined
           if (entry !== undefined) entry.isHandedCard = !isBridged
-          await hostRecordsProof("hand-over", { binding: runtime.binding, identity })
+          await hostRecordsProof("hand-over", { binding: runtime.binding, identity, recordIds: ["a-card"] })
           input.deliveryWritten?.(deliveryKey)
           if (input.notifier.card === undefined) {
             return await input.notifier.notification(notification, deliveryKey)
