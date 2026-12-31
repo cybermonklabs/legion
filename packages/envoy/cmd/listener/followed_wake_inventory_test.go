@@ -96,6 +96,19 @@ func TestADurableSkipsAPrivateSubjectFollowedByAStoppedRow(t *testing.T) {
 	}
 }
 
+func TestTheDurableAcknowledgesAPrivateProjectsWakeAndReportsNone(t *testing.T) {
+	t.Parallel()
+	harness := newListenerDeliveryHarness(t)
+	const follower = "ses_stopped_on_private"
+	putWakeFollower(t, harness, follower, "private.>", true)
+	item := listenerTestEnvelope("private.PRIV.notifications.legion.wake", "private-wake")
+	run := startEnvelopeDeliveryThrough(t, harness, jetStreamDeliveryHandler(wireTestRoleForwarder(t, harness.config)), follower, item)
+	awaitDurableState(t, harness.client, run.consumer, 0, run.seq)
+	if got := storedWakeCount(t, harness.client); got != 0 {
+		t.Errorf("the stream holds %d wake reports after a message on %s, want none", got, item.Topic)
+	}
+}
+
 func TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval(t *testing.T) {
 	t.Parallel()
 	harness := newListenerDeliveryHarness(t)
