@@ -31,6 +31,8 @@ var (
 	// Admin does not stand in for it: only the reader roles turn off the query condition cache,
 	// which can hide a row a test just inserted.
 	DispatchRows = telemetry.Login{User: "legion_dispatch_rows", Password: "rows"}
+	// ReaderPlans holds Reader's role without its limit on settings, for the tests whose queries set others.
+	ReaderPlans = telemetry.Login{User: "legion_read_plans", Password: "plans"}
 )
 
 func schemaGrants() []string {
@@ -190,7 +192,7 @@ func PrebuiltStoreReady(ctx context.Context, admin *telemetry.Client) (bool, err
 func emptyStore(ctx context.Context, admin *telemetry.Client) error {
 	for _, statement := range []string{
 		"DROP DATABASE IF EXISTS control SYNC",
-		"DROP USER IF EXISTS " + Reader.User + ", " + DispatchReader.User + ", " + DispatchRows.User,
+		"DROP USER IF EXISTS " + Reader.User + ", " + DispatchReader.User + ", " + DispatchRows.User + ", " + ReaderPlans.User,
 	} {
 		if err := admin.Exec(ctx, statement); err != nil {
 			return fmt.Errorf("empty the store: %s: %w", statement, err)
@@ -224,7 +226,7 @@ func ResetStore(ctx context.Context, admin *telemetry.Client, servers []Server) 
 		}
 	}
 	for _, statement := range []string{
-		"DROP USER IF EXISTS " + Schema.User + ", " + Reader.User + ", " + DispatchReader.User + ", " + DispatchRows.User + ", " + Connect.User,
+		"DROP USER IF EXISTS " + Schema.User + ", " + Reader.User + ", " + DispatchReader.User + ", " + DispatchRows.User + ", " + ReaderPlans.User + ", " + Connect.User,
 		"DROP ROLE IF EXISTS legion_reader, legion_dispatch_reader, legion_bus_writer",
 	} {
 		if err := admin.Exec(ctx, statement); err != nil {
@@ -358,6 +360,8 @@ func (s *Store) GrantReaders(t testing.TB) {
 		"GRANT legion_dispatch_reader TO " + DispatchReader.User,
 		"CREATE USER " + DispatchRows.User + " IDENTIFIED WITH sha256_password BY '" + DispatchRows.Password + "' SETTINGS max_execution_time = 0",
 		"GRANT legion_dispatch_reader TO " + DispatchRows.User,
+		"CREATE USER " + ReaderPlans.User + " IDENTIFIED WITH sha256_password BY '" + ReaderPlans.Password + "' SETTINGS readonly = 0",
+		"GRANT legion_reader TO " + ReaderPlans.User,
 	} {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("grant the readers: %s: %v", statement, err)

@@ -128,7 +128,7 @@ func testCrossRankCollidingKeys(t *testing.T) {
 	var rr string
 	if err := r.Db.Pool.QueryRow(context.Background(), `select p from (select 'K' || n as p from generate_series(1, 400000) as n) names
 		where p collate "C" > $1::text collate "C" and p collate "C" < $2::text collate "C"
-			and hashtext('issue-rank:' || p) <> hashtext('issue-rank:' || $1::text)
+			and hashtext('issue-rank:' || p) <> hashtext('issue-rank:' || $1)
 		order by p collate "C" limit 1`, p, tt).Scan(&rr); err != nil {
 		t.Fatalf("find a project name between %s and %s: %v", p, tt, err)
 	}
@@ -338,5 +338,36 @@ func testCrossRankEqualVersusDependencyWrite(t *testing.T, field string) {
 	}
 	if field == "priority" && (issue.Priority == nil || *issue.Priority != 2) {
 		t.Fatalf("the combined move's priority: %v, want 2", issue.Priority)
+	}
+}
+
+func testCrossRankNamesIssueCreatedMeanwhile(t *testing.T) {
+	for _, naming := range []struct {
+		field, code string
+		value       func(unborn string) any
+	}{
+		{"parent", "PARENT_INPUT", func(unborn string) any { return unborn }},
+		{"blocked_by", "BLOCKED_BY_INPUT", func(unborn string) any { return []string{unborn} }},
+		{"needs_add", "BLOCKED_BY_INPUT", func(unborn string) any { return []string{unborn} }},
+	} {
+		t.Run(naming.field, func(t *testing.T) {
+			r := testserver.NewCrossRankRig(t, nil)
+			a, b, moved := r.Issue("AA", "M", 1), r.Issue("BB", "M", 2), r.Issue("PP", "z", 3)
+			unborn := apitest.NextIssueKey(t, r.Db, "PP")
+			holder := r.HoldRankKey("BB")
+			ctx, cancel := crossRankContext(t)
+			defer cancel()
+			body := apitest.CrossRankPlace(a, b)
+			body[naming.field] = naming.value(unborn)
+			move := r.Send(ctx, "equal move", http.MethodPatch, "/api/v1/issues/"+moved, body)
+			r.RankKeyWaiter("BB", "equal move", move)
+			if created := r.Issue("PP", "zz", 4); created != unborn {
+				t.Fatalf("PP's next issue is %s, want %s", created, unborn)
+			}
+			if err := holder.Commit(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			apitest.RequireRefusedNaming(t, "the equal move", testwait.Receive(t, "equal move to finish", move), http.StatusBadRequest, naming.code, unborn)
+		})
 	}
 }

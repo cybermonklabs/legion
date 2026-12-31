@@ -225,6 +225,13 @@ func TestClusteredNatsHubResolverRefusesInvalidInputs(t *testing.T) {
 		}, "tailnetIdentity.googleServiceAccount", []string{"tailnetIdentity.googleServiceAccount"}},
 		{"natsReplicas without a listener", func(a *A) { withoutTailnet(a).NatsReplicas = pulumi.IntRef(3) }, "natsReplicas",
 			[]string{"natsReplicas is given without a session listener (listener or tailnet.listener)"}},
+		{"streamsOperatorMade without a listener or a callout", func(a *A) { withoutTailnet(a).StreamsOperatorMade = pulumi.BoolRef(true) }, "streamsOperatorMade",
+			[]string{"streamsOperatorMade is given without a session listener (listener or tailnet.listener) or authCallout"}},
+		{"streamsOperatorMade with an auth service that may update a stream", func(a *A) {
+			service := authServiceUser()
+			service.Permissions.Publish.Allow = append(service.Permissions.Publish.Allow, "$JS.API.STREAM.UPDATE.KV_example")
+			a.Users, a.AuthCallout, a.StreamsOperatorMade = append(a.Users, service), authCallout(), pulumi.BoolRef(true)
+		}, "streamsOperatorMade", []string{`callout.serviceUser "example-auth": publish.allow[1] "$JS.API.STREAM.UPDATE.KV_example"`}},
 		{"notificationsRetention without a listener", func(a *A) { withoutTailnet(a).NotificationsRetention = str("interest") }, "notificationsRetention",
 			[]string{"notificationsRetention is given without a session listener (listener or tailnet.listener)", "ENVOY_NOTIFICATIONS_RETENTION"}},
 		{"a tailnet service name with an uppercase letter", func(a *A) { a.Tailnet.ServiceName = "Envoy-hub" }, "tailnet.serviceName",
@@ -379,6 +386,7 @@ func clusteredSeedRows() []clusteredSeedRow {
 		{"clientNamespaces", "clientNamespaces[1]", "clientNamespaces", func(a *A, s string) { a.ClientNamespaces[1] = strings.ToLower(s) }},
 		{"monitorNamespaces", "monitorNamespaces[0]", "monitorNamespaces", func(a *A, s string) { a.MonitorNamespaces = []string{splitSeed(s, "-")} }},
 		{"metricsNamespaces", "metricsNamespaces[0]", "metricsNamespaces", func(a *A, s string) { a.MetricsNamespaces = []string{s} }},
+		{"privateProjectsDaemon", "privateProjectsDaemon", "privateProjectsDaemon", func(a *A, s string) { a.PrivateProjectsDaemon = s }},
 		{"accountLayout", "accountLayout", "accountLayout", func(a *A, s string) { a.AccountLayout = s }},
 		{"accountLayoutEdgeMachines", "accountLayoutEdgeMachines[0]", "accountLayoutEdgeMachines", func(a *A, s string) {
 			a.AccountLayoutEdgeMachines = []string{s}

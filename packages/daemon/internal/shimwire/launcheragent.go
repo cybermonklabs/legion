@@ -1,6 +1,8 @@
 package shimwire
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
 	"path/filepath"
 	"time"
@@ -14,11 +16,26 @@ const (
 	TypeLauncherStartTaskAnswer = "launcher_start_task_answer"
 	TypeLauncherTurnEnded       = "launcher_turn_ended"
 	TypeLauncherTurnEndedAnswer = "launcher_turn_ended_answer"
+
+	TypeLauncherSavedReport       = "launcher_saved_report"
+	TypeLauncherSavedReportAnswer = "launcher_saved_report_answer"
+
+	TypeLauncherCancelTurn       = "launcher_cancel_turn"
+	TypeLauncherCancelTurnAnswer = "launcher_cancel_turn_answer"
+	TypeLauncherCompact          = "launcher_compact"
+	TypeLauncherCompactAnswer    = "launcher_compact_answer"
 )
 
 // AgentProgramClaudeCode is the program of a run that the launcher speaks to itself: Claude Code
 // behind its adapter. LauncherHello.AgentPrograms names it, and LauncherAgentOrder.Program carries it.
 const AgentProgramClaudeCode = "claude-code"
+
+// The orders of the controller, as LauncherHello.Orders names them: LauncherCancelTurn and
+// LauncherCompact.
+const (
+	LauncherOrderCancelTurn = "cancel-turn"
+	LauncherOrderCompact    = "compact"
+)
 
 // LauncherExitConversationUnknown is the code of a run whose program did not know the conversation of
 // its order. The launcher then ends the program, and opens no other conversation in its place.
@@ -132,6 +149,131 @@ type LauncherTurnEndedAnswer struct {
 	Error string `json:"error,omitempty"`
 }
 
+// LauncherSavedReport gives the daemon a report that an agent saved and that has no final answer yet.
+// Request is the saved file, a launcherwire.SavedReport, and a Writer writes its characters as they
+// are: an escape could make the largest file longer than MaxFrameBytes. The launcher sends it again
+// until a LauncherSavedReportAnswer without an Error comes.
+type LauncherSavedReport struct {
+	ID         string          `json:"id"`
+	Generation uint64          `json:"generation"`
+	Request    json.RawMessage `json:"request"`
+}
+
+// LauncherSavedReportAnswer is the final answer to a saved report: the status and the body that
+// Dispatch gave, or the daemon's own refusal in the same form. Without a final answer it comes with an
+// Error, which says why.
+type LauncherSavedReportAnswer struct {
+	ID     string `json:"id"`
+	Status int    `json:"status,omitempty"`
+	Body   string `json:"body,omitempty"`
+	Error  string `json:"error,omitempty"`
+}
+
+// LauncherCancelTurn orders the end of Turn, the open turn that the controller saw, and of no other.
+// The end of the turn comes as a LauncherTurnEnded with the reason stopped.
+type LauncherCancelTurn struct {
+	ID         string `json:"id"`
+	Generation uint64 `json:"generation"`
+	Session    string `json:"session"`
+	Turn       string `json:"turn"`
+}
+
+// LauncherCancelTurnAnswer has either Cancelled or an Error. Cancelled is false when the turn had ended
+// already.
+type LauncherCancelTurnAnswer struct {
+	ID        string              `json:"id"`
+	Cancelled *bool               `json:"cancelled,omitempty"`
+	Error     *LauncherOrderError `json:"error,omitempty"`
+}
+
+// LauncherCompact orders a compaction of the conversation of Session. Instructions say what the summary
+// must keep.
+type LauncherCompact struct {
+	ID           string `json:"id"`
+	Generation   uint64 `json:"generation"`
+	Session      string `json:"session"`
+	Instructions string `json:"instructions"`
+}
+
+// LauncherCompactAnswer has either Compacted or an Error. When Compacted is false, Reason says why.
+type LauncherCompactAnswer struct {
+	ID        string              `json:"id"`
+	Compacted *bool               `json:"compacted,omitempty"`
+	Reason    string              `json:"reason,omitempty"`
+	Error     *LauncherOrderError `json:"error,omitempty"`
+}
+
+type LauncherOrderError struct {
+	Code    LauncherOrderErrorCode `json:"code"`
+	Message string                 `json:"message"`
+}
+
+func (e *LauncherOrderError) Error() string { return e.Message }
+
+type LauncherOrderErrorCode string
+
+// OrderStale says that the generation or the session of the order is not the present one, and that
+// nothing changed. OrderBusy says that a turn runs, and a compaction needs an agent that is idle.
+// OrderNotKnown says that the program did not confirm a cancel in time, so the turn may still run.
+const (
+	OrderStale    LauncherOrderErrorCode = "stale"
+	OrderBusy     LauncherOrderErrorCode = "busy"
+	OrderNotKnown LauncherOrderErrorCode = "not-known"
+)
+
+func (LauncherCancelTurn) FrameType() string       { return TypeLauncherCancelTurn }
+func (LauncherCancelTurnAnswer) FrameType() string { return TypeLauncherCancelTurnAnswer }
+func (LauncherCompact) FrameType() string          { return TypeLauncherCompact }
+func (LauncherCompactAnswer) FrameType() string    { return TypeLauncherCompactAnswer }
+
+func (f LauncherCancelTurn) MarshalJSON() ([]byte, error) {
+	type plain LauncherCancelTurn
+	return marshalFrame(TypeLauncherCancelTurn, plain(f))
+}
+
+func (f LauncherCancelTurnAnswer) MarshalJSON() ([]byte, error) {
+	type plain LauncherCancelTurnAnswer
+	return marshalFrame(TypeLauncherCancelTurnAnswer, plain(f))
+}
+
+func (f LauncherCompact) MarshalJSON() ([]byte, error) {
+	type plain LauncherCompact
+	return marshalFrame(TypeLauncherCompact, plain(f))
+}
+
+func (f LauncherCompactAnswer) MarshalJSON() ([]byte, error) {
+	type plain LauncherCompactAnswer
+	return marshalFrame(TypeLauncherCompactAnswer, plain(f))
+}
+
+func (LauncherSavedReport) FrameType() string       { return TypeLauncherSavedReport }
+func (LauncherSavedReportAnswer) FrameType() string { return TypeLauncherSavedReportAnswer }
+
+func (f LauncherSavedReport) MarshalJSON() ([]byte, error) {
+	return f.line()
+}
+
+func (f LauncherSavedReport) line() ([]byte, error) {
+	if !json.Valid(f.Request) {
+		return nil, fmt.Errorf("%w: launcher_saved_report carries a request that is no JSON", ErrMalformedFrame)
+	}
+	head, err := marshalFrame(TypeLauncherSavedReport, struct {
+		ID         string `json:"id"`
+		Generation uint64 `json:"generation"`
+	}{f.ID, f.Generation})
+	if err != nil {
+		return nil, err
+	}
+	line := append(bytes.TrimSuffix(head, []byte("}")), `,"request":`...)
+	line = append(line, bytes.ReplaceAll(f.Request, []byte("\n"), []byte(" "))...)
+	return append(line, '}'), nil
+}
+
+func (f LauncherSavedReportAnswer) MarshalJSON() ([]byte, error) {
+	type plain LauncherSavedReportAnswer
+	return marshalFrame(TypeLauncherSavedReportAnswer, plain(f))
+}
+
 func (LauncherStartTask) FrameType() string       { return TypeLauncherStartTask }
 func (LauncherStartTaskAnswer) FrameType() string { return TypeLauncherStartTaskAnswer }
 func (LauncherTurnEnded) FrameType() string       { return TypeLauncherTurnEnded }
@@ -226,6 +368,74 @@ func (f LauncherStartTaskAnswer) Validate() error {
 		return fmt.Errorf("%w: launcher_start_task_answer %s carries a launch", ErrMalformedFrame, f.State)
 	case f.State == StartTaskWait && f.Reason == "":
 		return fmt.Errorf("%w: launcher_start_task_answer wait carries no reason", ErrMalformedFrame)
+	}
+	return nil
+}
+
+func (f LauncherSavedReport) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_saved_report carries no id", ErrMalformedFrame)
+	case f.Generation == 0:
+		return fmt.Errorf("%w: launcher_saved_report carries no generation", ErrMalformedFrame)
+	case len(f.Request) == 0:
+		return fmt.Errorf("%w: launcher_saved_report carries no request", ErrMalformedFrame)
+	}
+	return nil
+}
+
+func (f LauncherSavedReportAnswer) Validate() error {
+	switch {
+	case f.ID == "":
+		return fmt.Errorf("%w: launcher_saved_report_answer carries no id", ErrMalformedFrame)
+	case (f.Status == 0) == (f.Error == ""):
+		return fmt.Errorf("%w: launcher_saved_report_answer status is %d with the error %q, want one of them", ErrMalformedFrame, f.Status, f.Error)
+	}
+	return nil
+}
+
+func (f LauncherCancelTurn) Validate() error {
+	if err := validateAgentRequest(TypeLauncherCancelTurn, f.ID, f.Generation, f.Session); err != nil {
+		return err
+	}
+	if f.Turn == "" {
+		return fmt.Errorf("%w: launcher_cancel_turn carries no turn", ErrMalformedFrame)
+	}
+	return nil
+}
+
+func (f LauncherCompact) Validate() error {
+	if err := validateAgentRequest(TypeLauncherCompact, f.ID, f.Generation, f.Session); err != nil {
+		return err
+	}
+	if f.Instructions == "" {
+		return fmt.Errorf("%w: launcher_compact carries no instructions", ErrMalformedFrame)
+	}
+	return nil
+}
+
+func (f LauncherCancelTurnAnswer) Validate() error {
+	return validateOrderAnswer(TypeLauncherCancelTurnAnswer, f.ID, "cancelled", f.Cancelled, f.Error)
+}
+
+func (f LauncherCompactAnswer) Validate() error {
+	if err := validateOrderAnswer(TypeLauncherCompactAnswer, f.ID, "compacted", f.Compacted, f.Error); err != nil {
+		return err
+	}
+	if f.Compacted != nil && !*f.Compacted && f.Reason == "" {
+		return fmt.Errorf("%w: launcher_compact_answer compacted nothing and carries no reason", ErrMalformedFrame)
+	}
+	return nil
+}
+
+func validateOrderAnswer(kind, id, field string, outcome *bool, failure *LauncherOrderError) error {
+	switch {
+	case id == "":
+		return fmt.Errorf("%w: %s carries no id", ErrMalformedFrame, kind)
+	case (outcome == nil) == (failure == nil):
+		return fmt.Errorf("%w: %s wants either %s or an error", ErrMalformedFrame, kind, field)
+	case failure != nil && failure.Code != OrderStale && failure.Code != OrderBusy && failure.Code != OrderNotKnown:
+		return fmt.Errorf("%w: %s error code is %q", ErrMalformedFrame, kind, failure.Code)
 	}
 	return nil
 }

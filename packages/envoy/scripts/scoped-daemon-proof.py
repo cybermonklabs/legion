@@ -50,25 +50,31 @@ def inbox(account):
 
 
 def wake(project, private):
-    subject = f'notifications.legion.{project.lower()}.wake'
-    return f'private.{project}.{subject}' if private else subject
+    if private:
+        return f'private.{project}.notifications.legion.wake'
+    return f'notifications.legion.{project.lower()}.wake'
 
 
 def wake_reader(project, private):
-    return f'legion-go-{project}-wake-project' + ('%2' if private else '')
+    return f'legion-go-{project}-' + ('private-wake' if private else 'wake-project')
 
 
-def run(args, env, argv, *, timeout=COMMAND_TIMEOUT):
+def reads_wakes(consumer, project, private):
+    generation = '(~[A-Za-z0-9]{22})?' if private else ''
+    return re.fullmatch(wake_reader(project, private) + generation, consumer) is not None
+
+
+def run(args, env, argv):
     cmd = ['nats', '--no-context', '--server', args.server, '--timeout', '2s', *argv]
     try:
         return subprocess.run(cmd, env=env, check=False, capture_output=True, text=True,
-                              errors='replace', timeout=timeout)
+                              errors='replace', timeout=COMMAND_TIMEOUT)
     except subprocess.TimeoutExpired as err:
         return subprocess.CompletedProcess(cmd, 124, err.stdout or b'', err.stderr or b'')
 
 
-def request(args, env, options, subject, body='', *, timeout=COMMAND_TIMEOUT):
-    result = run(args, env, [*options, 'request', '--raw', subject, body], timeout=timeout)
+def request(args, env, options, subject, body=''):
+    result = run(args, env, [*options, 'request', '--raw', subject, body])
     if result.returncode == 124:
         raise TimeoutError(f'timed out waiting for a reply to {subject}')
     if result.returncode:
@@ -83,14 +89,18 @@ def request(args, env, options, subject, body='', *, timeout=COMMAND_TIMEOUT):
 
 
 def refused(args, env, options, subject, action, argv):
-    result = run(args, env, [*options, *argv])
-    stderr = result.stderr if isinstance(result.stderr, str) else result.stderr.decode(errors='replace')
-    if f'Permissions Violation for {action} to "{subject}"'.casefold() not in stderr.casefold():
+    for first in (True, False):
+        result = run(args, env, [*options, *argv])
+        stderr = result.stderr if isinstance(result.stderr, str) else result.stderr.decode(errors='replace')
+        if f'Permissions Violation for {action} to "{subject}"'.casefold() in stderr.casefold():
+            if first:
+                return
+            raise Unreadable(f'the hub refused {action} to {subject} at the second try alone; run the proof again on a new scratch hub')
         request(args, env, options, API + 'STREAM.INFO.' + STREAM)
-        raise CheckFailed(f'no broker permission refusal for {action} to {subject}')
+    raise CheckFailed(f'no broker permission refusal for {action} to {subject}')
 
 
-def applied(args, event, *, timeout=COMMAND_TIMEOUT):
+def applied(args, event):
     env = {'PGCONNECT_TIMEOUT': '2', 'PGSSLMODE': 'disable', 'PGGSSENCMODE': 'disable',
            'PGPASSFILE': str(args.scratch_db_passfile or '/dev/null'),
            'PGOPTIONS': '-c default_transaction_read_only=on -c statement_timeout=2000'}
@@ -101,7 +111,7 @@ def applied(args, event, *, timeout=COMMAND_TIMEOUT):
            '-p', str(args.scratch_db_port), '-U', args.scratch_db_user, '-d', db, '-v', f'event_id={event}']
     sql = "select exists (select 1 from public.processed_events where source = 'envoy' and event_id = :'event_id');\n"
     try:
-        result = subprocess.run(cmd, input=sql, env=env, check=False, capture_output=True, text=True, timeout=timeout)
+        result = subprocess.run(cmd, input=sql, env=env, check=False, capture_output=True, text=True, timeout=COMMAND_TIMEOUT)
     except subprocess.TimeoutExpired:
         raise TimeoutError('timed out reading the candidate scratch database') from None
     except (OSError, UnicodeError):
@@ -197,22 +207,16 @@ def prove(args):
     refused(args, daemon_env, own_inbox, foreign_reply, 'Subscription',
             ['subscribe', '--count', '1', '--wait', '2s', foreign_reply])
     deadline = time.monotonic() + ACK_TIMEOUT
-    floor, recorded = 0, False
-    while (remaining := deadline - time.monotonic()) > 0:
-        try:
-            floor = request(args, env, admin, consumer, timeout=min(COMMAND_TIMEOUT, remaining)).get(
-                'ack_floor', {}).get('stream_seq', 0)
-            if floor > seq:
-                raise CheckFailed('unexpected traffic moved the scratch consumer past the proof wake')
-            if not recorded and (remaining := deadline - time.monotonic()) > 0:
-                recorded = applied(args, event, timeout=min(COMMAND_TIMEOUT, remaining))
-        except TimeoutError:
-            if time.monotonic() < deadline:
-                raise
+    recorded = False
+    while True:
+        last = time.monotonic() >= deadline
+        floor = request(args, env, admin, consumer).get('ack_floor', {}).get('stream_seq', 0)
+        if floor > seq:
+            raise CheckFailed('unexpected traffic moved the scratch consumer past the proof wake')
+        recorded = recorded or applied(args, event)
+        if last or (floor == seq and recorded):
             break
-        if floor == seq and recorded:
-            break
-        time.sleep(min(0.1, max(0, deadline - time.monotonic())))
+        time.sleep(0.1)
     if floor != seq:
         raise CheckFailed('the broker did not acknowledge the proof wake on the project consumer')
     if not recorded:
@@ -226,12 +230,15 @@ def prove(args):
 def main():
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog='Use a Legion release with the per-project wake consumer from #12670 enabled. '
+        epilog='Without --private, use a Legion release whose daemon opens legion-go-<KEY>-wake-project, '
+               'the reader of its project\'s public wakes. With --private, --consumer is '
+               'legion-go-<KEY>-private-wake, or that name and ~<id> for a daemon with consumer_names: fresh. '
                'The scratch NATS admin may publish fixtures, but may not publish $JS.ACK.>. '
                'Give only the candidate daemon write access to a disposable PostgreSQL database '
                'named after --scratch-name with underscores in place of hyphens. '
                'Exit codes: 0 every check passed, 1 a check failed, 2 an input is invalid, '
-               '3 UNKNOWN: the candidate or the scratch data could not be read.')
+               '3 UNKNOWN: the candidate or the scratch data could not be read, '
+               'or the hub refused a check at the second try alone.')
     for name in ('server', 'monitor', 'scratch-name', 'project', 'peer', 'revision', 'account', 'nats-account', 'consumer'):
         parser.add_argument('--' + name, required=True)
     parser.add_argument('--scratch-admin-seed', required=True, type=Path)
@@ -244,7 +251,7 @@ def main():
     args = parser.parse_args()
     if (not args.nats_account or not re.fullmatch(r'[0-9a-f]{40}', args.revision)
             or any(not re.fullmatch(r'[A-Z][A-Z0-9]{1,9}', key) for key in (args.project, args.peer))
-            or args.project == args.peer or args.consumer != wake_reader(args.project, args.private)
+            or args.project == args.peer or not reads_wakes(args.consumer, args.project, args.private)
             or not re.fullmatch(r'system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+', args.account)):
         parser.error('invalid full revision, project pair, daemon ServiceAccount, NATS account, or project consumer name')
     if not re.fullmatch(r'legion-scoped-proof-[a-z0-9-]{1,43}', args.scratch_name):

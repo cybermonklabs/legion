@@ -21,7 +21,7 @@ import {
   setGatedSteps,
 } from "./api";
 import { setDefaultFont } from "./default-font";
-import { pickFromList } from "./filters";
+import { listOf, pickFromList } from "./filters";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import {
   acrossABreakpoint,
@@ -84,7 +84,7 @@ import { COLUMN_WIDTHS, columnProblems } from "./page-column";
 import { spendPageClock } from "./round-trips";
 import { safariPress } from "./safari-press";
 import { answeredPost, holdPosts, navigateInApp } from "./sends";
-import { settledState } from "./settled";
+import { settledState, settledValue } from "./settled";
 import { expect, type Locator, type Page, type Request, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
@@ -267,12 +267,12 @@ test("the header shows issue properties and opens its controls @phone", async ({
         await expect(first, `the first label is outside the ${width} px viewport`).toBeInViewport();
         await assertWhole(first);
       }
-      expect(
-        await header.getByRole("combobox", { name: "Status" }).inputValue(),
-        `the status reads otherwise at ${width} px`
-      ).toBe("in_progress");
       await expect(
-        header.locator('label:has(> select[aria-label="Status"]) svg[data-status-glyph]'),
+        header.getByRole("combobox", { name: "Status" }),
+        `the status reads otherwise at ${width} px`
+      ).toHaveText("In progress");
+      await expect(
+        header.locator('[role="combobox"][aria-label="Status"] svg[data-status-glyph]'),
         `the status draws another status's rings icon, or none, at ${width} px`
       ).toHaveAttribute("data-status-glyph", "in_progress");
 
@@ -905,21 +905,28 @@ test("a press on the status straight out of the title's editor lands on the stat
     await edit.click();
     await expect(editor).toBeFocused();
     await status.click();
-    await expect(status, "the status took no focus with nothing edited").toBeFocused();
+    await expect(
+      listOf(status).getByRole("option", { selected: true }),
+      "the status opened no list with nothing edited"
+    ).toBeFocused();
     await page.keyboard.press("Escape");
+    await expect(status, "Escape in the list did not come back to the status").toBeFocused();
     await page.keyboard.press("Escape");
 
     await edit.click();
     await expect(editor).toBeFocused();
     await editor.pressSequentially("edited ");
     await status.click();
-    await expect(status, "the press out of an edited title landed on nothing").toBeFocused();
+    await expect(
+      listOf(status).getByRole("option", { selected: true }),
+      "the press out of an edited title landed on nothing"
+    ).toBeFocused();
     await expect
       .poll(async () => (await getIssue(seeded.key)).title, {
         message: "the title the reader left was not saved",
       })
       .toContain("edited");
-    await status.selectOption("todo");
+    await listOf(status).getByRole("option", { exact: true, name: "Todo" }).click();
     await expect
       .poll(async () => (await getIssue(seeded.key)).status, {
         message: "the status picked straight after the title was not written",
@@ -948,9 +955,9 @@ test("a press on the status straight out of the title's editor lands on the stat
     await editor.pressSequentially("held ");
     await status.click();
     await expect.poll(() => holding, { message: "the title's write was not sent" }).toBe(true);
-    await status.selectOption("testing");
-    await expect(status, "the status picked while the title saved was not drawn").toHaveValue(
-      "testing"
+    await listOf(status).getByRole("option", { exact: true, name: "Testing" }).click();
+    await expect(status, "the status picked while the title saved was not drawn").toHaveText(
+      "Testing"
     );
     release.resolve();
     await expect
@@ -1038,6 +1045,10 @@ test("the press that ends a title edit reaches the control under it @phone", asy
         await expect(
           status,
           `the press out of a ${lines}-line title's edit at ${width} px did not reach the status`
+        ).toHaveAttribute("aria-expanded", "true");
+        await expect(
+          listOf(status).getByRole("option", { selected: true }),
+          `the press out of a ${lines}-line title's edit at ${width} px left the focus outside the list`
         ).toBeFocused();
         await page.keyboard.press("Escape");
 
@@ -1436,7 +1447,7 @@ test("the header's keys and the palette reach their controls", async ({ browser 
       }
       await route.continue();
     });
-    await status.selectOption("todo");
+    await pickFromList(status, "Todo");
     await expect.poll(() => holding, { message: "the status's write was not sent" }).toBe(1);
     await expect(priority, "the priority refuses input while the status is saved").toBeEnabled();
     await focusThePage(page);
@@ -1483,6 +1494,98 @@ async function openScrollingPage(page: Page, key: string, width: number): Promis
     window.scrollTo(0, 0);
   });
   await nextFrames(page);
+}
+
+for (const width of [IPHONE_13.width, 1366]) {
+  // SLOW(>=2s): the header's seed and a load of the issue on a touch screen
+  test(`on a touch screen ${width} px wide Status takes a press over 44 px and covers no control above or below it`, async ({
+    browser,
+  }) => {
+    const seeded = await seedHeader();
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: viewportAt(width),
+    });
+    try {
+      await withIssuePage(context, "alice");
+      const page = await context.newPage();
+      await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+      await expectHeaderDrawn(page);
+      expect(
+        await page.evaluate(() => matchMedia("(any-pointer: coarse)").matches),
+        "UNKNOWN: the window has no touch screen, so no press area stands"
+      ).toBe(true);
+      const status = issueHeader(page).getByRole("combobox", { name: "Status" });
+      const readPressArea = () =>
+        status.evaluate((pill, height) => {
+          const { left, right, top, bottom } = pill.getBoundingClientRect();
+          const middle = (top + bottom) / 2;
+          const covered: string[] = [];
+          let near = 0;
+          for (const other of document.querySelectorAll("a, button")) {
+            const box = other.getBoundingClientRect();
+            if (other === pill || !other.checkVisibility() || box.width === 0) continue;
+            if (Math.min(right, box.right) - Math.max(left, box.left) < 1) continue;
+            near += 1;
+            const over =
+              Math.min(middle + height / 2, box.bottom) - Math.max(middle - height / 2, box.top);
+            if (over > 0.5) {
+              covered.push(`${other.getAttribute("aria-label") ?? other.textContent}: ${over} px`);
+            }
+          }
+          const missed: number[] = [];
+          for (let away = 1 - height / 2; away < height / 2; away += 1) {
+            const hit = document.elementFromPoint((left + right) / 2, middle + away);
+            if (!pill.contains(hit)) missed.push(away);
+          }
+          return { covered, missed, near };
+        }, 44);
+      const clear = { covered: [], missed: [], near: expect.any(Number) };
+      const apart = await readPressArea();
+      expect.soft(apart, "the press area with the line at its full width").toEqual(clear);
+      expect(apart.near, "UNKNOWN: no control stands over or under Status").toBeGreaterThan(1);
+
+      const tap = async (edge: "the title's last" | "the area's first" | "the area's last") => {
+        const pill = await status.boundingBox();
+        const title = await editTitleButton(page).boundingBox();
+        if (pill === null || title === null) throw new Error("the header lost a control");
+        const middle = pill.y + pill.height / 2;
+        const y = {
+          "the area's first": middle - 21,
+          "the area's last": middle + 21,
+          "the title's last": title.y + title.height - 1,
+        }[edge];
+        await page.touchscreen.tap(pill.x + pill.width / 2, y);
+      };
+      await tap("the title's last");
+      const editor = issueHeader(page).getByRole("textbox", { name: "Issue title" });
+      await expect.soft(editor, "a tap on the title's lower edge edits no title").toBeFocused();
+      await page.keyboard.press("Escape");
+      await expect(editor).toHaveCount(0);
+      for (const edge of ["the area's first", "the area's last"] as const) {
+        await tap(edge);
+        await expect
+          .soft(status, `a tap on ${edge} pixel opens no list`)
+          .toHaveAttribute("aria-expanded", "true");
+        await page.keyboard.press("Escape");
+        await expect(status).toHaveAttribute("aria-expanded", "false");
+      }
+
+      await status.evaluate((pill) => {
+        const line = pill.closest<HTMLElement>('[data-testid="issue-state-actions"]');
+        if (line === null) throw new Error("Status stands in no properties line");
+        const right = Number.parseFloat(getComputedStyle(line).paddingRight);
+        const width = pill.getBoundingClientRect().right - line.getBoundingClientRect().left;
+        line.style.maxWidth = `${Math.ceil(width + right)}px`;
+      });
+      await nextFrames(page);
+      expect
+        .soft(await readPressArea(), "the press area with the next control on a line under it")
+        .toEqual(clear);
+    } finally {
+      await context.close();
+    }
+  });
 }
 
 // SLOW(>=2s): 3,328 ms on chromium and 1,642 ms on iphone (one worker, Job e2e-rows-rdf2g at
@@ -1778,8 +1881,11 @@ test("the labels' count names every label the line does not draw whole after the
         .toEqual(["loading"]);
 
       await holdLabelsAtTheirChips(swapping);
-      await framesDrawn(swapping, 4);
-      const inTheFallback = await labelsAgainstTheCount(swapping);
+      const labelsOnceDrawn = async () => {
+        await framesDrawn(swapping, 4);
+        return labelsAgainstTheCount(swapping);
+      };
+      const inTheFallback = await settledValue("the labels in the fallback", labelsOnceDrawn);
       expect(inTheFallback.whole, "the line draws no label in the fallback").toBeGreaterThan(0);
       expect(inTheFallback.cut, "a label is cut in the fallback").toEqual([]);
       expect(
@@ -1793,8 +1899,7 @@ test("the labels' count names every label the line does not draw whole after the
           message: `the ${TYPEFACE} face did not load once its file was let go`,
         })
         .toEqual(["loaded"]);
-      await framesDrawn(swapping, 4);
-      const inTheFace = await labelsAgainstTheCount(swapping);
+      const inTheFace = await settledValue("the labels in the loaded face", labelsOnceDrawn);
       expect(inTheFace.cut, `a label is cut once ${TYPEFACE} has loaded`).toEqual([]);
       expect(
         inTheFace.whole + inTheFace.left,
@@ -1858,8 +1963,8 @@ test("a keyboard pick of the status keeps the focus on the status while it saves
     await expectOpeningLanded(page);
     await focusThePage(page);
     const status = issueHeader(page).getByRole("combobox", { name: "Status" });
-    await expect(status).toHaveValue("in_progress");
-    const statusFocused = () => status.evaluate((select) => select === document.activeElement);
+    await expect(status).toHaveText("In progress");
+    const statusFocused = () => status.evaluate((control) => control === document.activeElement);
 
     const held: (() => void)[] = [];
     const writes: unknown[] = [];
@@ -1877,18 +1982,32 @@ test("a keyboard pick of the status keeps the focus on the status while it saves
 
     await page.keyboard.press("s");
     await expect(status, "s did not put the focus on the status").toBeFocused();
-    await page.keyboard.press("ArrowDown");
-    await expect(status).toHaveValue("testing");
+    const step = async (row: string) => {
+      await page.keyboard.press("ArrowDown");
+      await expect(
+        listOf(status).getByRole("option", { exact: true, name: row }),
+        `an arrow key did not reach ${row} in the list of the status`
+      ).toBeFocused();
+    };
+    await step("In progress");
+    await step("Testing");
+    expect(writes, "an arrow key wrote a status").toEqual([]);
+    await page.keyboard.press("Enter");
+    await expect(status).toHaveText("Testing");
+    await expect(status).toBeFocused();
     await framesDrawn(page, 2);
     expect(
       await statusFocused(),
       "a keyboard pick of the status moved the focus off the status"
     ).toBe(true);
 
-    await page.keyboard.press("ArrowDown");
-    await expect(status, "a second arrow key while the status saved picked nothing").toHaveValue(
-      "needs_review"
+    await step("Testing");
+    await step("Needs review");
+    await page.keyboard.press("Enter");
+    await expect(status, "a second pick while the status saved picked nothing").toHaveText(
+      "Needs review"
     );
+    await expect(status).toBeFocused();
     await framesDrawn(page, 2);
     expect(
       await statusFocused(),

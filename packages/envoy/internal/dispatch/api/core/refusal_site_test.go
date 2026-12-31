@@ -13,7 +13,7 @@ import (
 )
 
 func TestInvalidRefusalLogsItsCaller(t *testing.T) {
-	// Not parallel: renderCode logs through the process-wide default logger.
+	// Not parallel: apirefusal.RenderCode logs through the process-wide default logger.
 	logs := &logtest.Recorder{}
 	logtest.SetDefault(t, logs)
 
@@ -47,10 +47,6 @@ func TestInvalidRefusalLogsItsCaller(t *testing.T) {
 	_, _, line, _ := runtime.Caller(0)
 	WriteError(response, request, invalid, "invalid code")
 	checkSite("WriteError", line+1)
-
-	_, _, line, _ = runtime.Caller(0)
-	RefusalPair(request, invalid)
-	checkSite("RefusalPair", line+1)
 
 	var server Server
 	err := Errorf(invalid, "invalid code")

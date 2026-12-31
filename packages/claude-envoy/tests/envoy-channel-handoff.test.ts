@@ -4,11 +4,13 @@ import { dirname, join } from "node:path"
 import type { EnvoyClient } from "@legion/envoy-client/transport"
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock"
 import { settled as waitSettled } from "@legion/test-fixtures/wait"
+import { claudeHostRecordsFile } from "../src/claude-session"
 import {
   type ChannelNotifier,
   executeEnvoyTool,
   startChannelSession,
 } from "../src/envoy-channel-server"
+import { replayStateFile } from "../src/replay-state"
 import {
   pruneStaleSessionRoles,
   readPersistedRole,
@@ -31,13 +33,16 @@ import {
   FakeNotifier,
   noInterest,
   observedClient,
+  optionsWithoutRecords,
   recordingClient,
   sessionOptions,
   settled,
+  testOnBothPaths,
   useScratchState,
   waitFor,
 } from "./channel-session-harness"
 import { isolatePaneEnvironment } from "./pane-environment"
+import { runHook } from "./transcript-sources-harness"
 
 isolatePaneEnvironment()
 
@@ -127,6 +132,101 @@ test("follows the session id its Claude process hands off: new subject first, th
     ])
     expect(calls.at(-1)).toBe("unregister ses_new")
     expect(await readdir(join(stateDirectory, "sessions"))).toEqual(["777"])
+  } finally {
+    await session.shutdown()
+  }
+})
+
+test("a /clear of a session without host records leaves behind the topics that the earlier session followed", async () => {
+  const stateDirectory = scratchState()
+  const identity = new SessionIdentity("ses_old", "/tmp")
+  const handoff = sessionHandoffFile(stateDirectory, 779)
+  await writeSessionHandoff(handoff, "ses_old")
+  const topic = "notifications.dispatch.issue.DSP-9"
+  const registered: Record<string, (readonly string[])[]> = {}
+  const client = recordingClient([], {
+    subscribe: async ({ sessionID, topics }) => {
+      registered[sessionID] = [...(registered[sessionID] ?? []), topics]
+      return noInterest(sessionID)
+    },
+  })
+  const session = await startChannelSession(
+    optionsWithoutRecords(identity, stateDirectory, { client, heartbeatMs: 25, handoffPid: 779 }),
+  )
+
+  try {
+    await session.follow([topic])
+    expect(registered["ses_old"]?.flat()).toContain(topic)
+
+    await writeSessionHandoff(handoff, "ses_new")
+    await waitFor(
+      async () => (registered["ses_new"]?.length ?? 0) >= 2,
+      "two registrations of ses_new",
+    )
+    expect(registered["ses_new"]?.flat()).not.toContain(topic)
+
+    await session.follow([topic])
+    expect(registered["ses_new"]?.flat()).toContain(topic)
+  } finally {
+    await session.shutdown()
+  }
+})
+
+testOnBothPaths("a fork keeps the followed topics and a /clear drops them", async (optionsOn) => {
+  const stateDirectory = scratchState()
+  const identity = new SessionIdentity("ses_old", "/tmp")
+  const handoff = sessionHandoffFile(stateDirectory, process.pid)
+  await writeSessionHandoff(handoff, "ses_old")
+  const ended = "notifications.dispatch.issue.DSP-8"
+  const kept = "notifications.dispatch.issue.DSP-9"
+  const savedBy = async (sessionID: string): Promise<string> => {
+    const files = [claudeHostRecordsFile, replayStateFile].map((file) =>
+      file(stateDirectory, sessionID),
+    )
+    return (await Promise.all(files.map((file) => readFile(file, "utf8").catch(() => "")))).join("")
+  }
+  const registrations: {
+    readonly id: string
+    readonly topics: readonly string[]
+    readonly saved: string
+  }[] = []
+  const client = recordingClient([], {
+    subscribe: async ({ sessionID, topics }) => {
+      registrations.push({ id: sessionID, topics, saved: await savedBy(sessionID) })
+      return noInterest(sessionID)
+    },
+  })
+  const session = await startChannelSession(
+    optionsOn(identity, stateDirectory, { client, heartbeatMs: 25, handoffPid: process.pid }),
+  )
+  const registeredAs = async (id: string, source: "clear" | "fork" | "resume") => {
+    const before = registrations.length
+    await runHook(
+      ["session-hook.ts", "open-asks"],
+      { cwd: stateDirectory, hook_event_name: "SessionStart", session_id: id, source },
+      { CLAUDE_PLUGIN_DATA: stateDirectory, HOME: stateDirectory },
+    )
+    const after = () => registrations.slice(before).filter((one) => one.id === id)
+    await waitFor(async () => after().length >= 2, `two registrations of ${id}`)
+    return after()
+  }
+
+  try {
+    await session.follow([ended, kept])
+    await session.unfollow([ended])
+
+    const fork = await registeredAs("ses_fork", "fork")
+    expect(fork[0]?.topics).toContain(kept)
+    expect(fork[0]?.saved).toContain(kept)
+    expect(fork.flatMap((one) => one.topics)).not.toContain(ended)
+
+    const cleared = (await registeredAs("ses_cleared", "clear")).flatMap((one) => one.topics)
+    expect(cleared).not.toContain(kept)
+    expect(cleared).not.toContain(ended)
+
+    const resumed = (await registeredAs("ses_fork", "resume")).flatMap((one) => one.topics)
+    expect(resumed).toContain(kept)
+    expect(resumed).not.toContain(ended)
   } finally {
     await session.shutdown()
   }
@@ -422,7 +522,7 @@ test("a heartbeat tick that outlives the interval is never overlapped by the nex
   }
 })
 
-test("a subscription made while a handoff deregisters the old id registers under the new id only", async () => {
+test("a follow made while a handoff deregisters the old id registers nothing more under the old id", async () => {
   const stateDirectory = scratchState()
   const calls: string[] = []
   const identity = new SessionIdentity("ses_old", "/tmp")

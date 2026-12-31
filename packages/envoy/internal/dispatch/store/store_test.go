@@ -236,7 +236,7 @@ func TestOpenRefusesAConnectionStringThatSetsThePoolSize(t *testing.T) {
 			}
 			refused := err != nil &&
 				strings.Contains(err.Error(), poolSizeParam) &&
-				strings.Contains(err.Error(), strconv.Itoa(sharedPoolSize))
+				strings.Contains(err.Error(), strconv.Itoa(workerSharedPoolSize))
 			if refused != tc.refused {
 				t.Fatalf("refused = %v, want %v; open returned %v", refused, tc.refused, err)
 			}
@@ -320,6 +320,18 @@ func TestMigrateCreatesEmptySchemaAndIsIdempotent(t *testing.T) {
 	// records every version the set holds, the baseline's and those of the files it covers among
 	// them, and nothing the next run refuses.
 	assertRecordsEveryVersion(t, store)
+	read, err := store.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the read of the unapplied migrations: %v", err)
+	}
+	unapplied, err := UnappliedMigrations(ctx, read)
+	_ = read.Rollback(ctx)
+	if err != nil {
+		t.Fatalf("read the unapplied migrations: %v", err)
+	}
+	if len(unapplied) != 0 {
+		t.Errorf("after the first migrate the database owes the versions %v, want none", unapplied)
+	}
 	check, err := CheckVersions(ctx, store.Pool.Config().ConnString())
 	if err != nil {
 		t.Fatalf("check the recorded versions: %v", err)
@@ -980,7 +992,18 @@ func openTestStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, latestVersion)
-	return storeWithPool(t, copyOfTemplate(t, admin, template), configure)
+	databaseURL := copyOfTemplate(t, admin, template)
+	if withoutOwableIndexes {
+		checked, err := Open(context.Background(), databaseURL)
+		if err != nil {
+			t.Fatalf("open the copy of %s: %v", template, err)
+		}
+		func() {
+			defer checked.Pool.Close()
+			requireNoOwableIndexStands(t, checked, template)
+		}()
+	}
+	return storeWithPool(t, databaseURL, configure)
 }
 
 // storeWithPool is a store on databaseURL whose pool is built as the shared pool is (PoolConfig),
@@ -1413,6 +1436,26 @@ func shippedMigrations(t testing.TB) []pgmigrate.Migration {
 	return shipped.migrations
 }
 
+func newestBaseline(t testing.TB, migrations []pgmigrate.Migration) pgmigrate.Migration {
+	t.Helper()
+	for _, migration := range slices.Backward(migrations) {
+		if migration.Baseline != nil {
+			return migration
+		}
+	}
+	t.Fatal("the set holds no baseline")
+	return pgmigrate.Migration{}
+}
+
+func countBaselineRuns(store *Store) *int {
+	runs := new(int)
+	store.beforeBaseline = func(context.Context) error {
+		*runs++
+		return nil
+	}
+	return runs
+}
+
 // latestVersion stands for every migration of the shipped set: openMigratedTestStore(t,
 // latestVersion) is a database Migrate has brought up to date.
 const latestVersion = math.MaxInt
@@ -1421,6 +1464,7 @@ type templateLadder struct {
 	useBaseline bool
 	migrations  func(t *testing.T) []pgmigrate.Migration
 	migrateHead func(t *testing.T, database *Store)
+	atEach      func(t *testing.T, database *Store)
 	apply       func(*Store, context.Context, []pgmigrate.Migration, pgmigrate.Migration) error
 
 	mu    sync.Mutex
@@ -1475,8 +1519,21 @@ var migratedTemplates = func() *templateLadder {
 			t.Fatalf("build the search indexes on the head template: %v", err)
 		}
 	}
+	if withoutOwableIndexes {
+		ladder.atEach = dropOwableIndexesOfTemplate
+	}
 	return ladder
 }()
+
+func requireNoOwableIndexStands(t *testing.T, database *Store, template string) {
+	t.Helper()
+	if !withoutOwableIndexes {
+		return
+	}
+	if err := checkNoOwableIndexStands(context.Background(), database); err != nil {
+		t.Fatalf("the copy of %s: %v", template, err)
+	}
+}
 
 // openMigratedTestStore returns a store on a database of the test's own, dropped when the test
 // ends, carrying exactly the shipped migrations numbered up to version: what an empty database
@@ -1486,7 +1543,9 @@ func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, version)
-	return openTemplateCopy(t, admin, template)
+	store := openTemplateCopy(t, admin, template)
+	requireNoOwableIndexStands(t, store, template)
+	return store
 }
 
 func execFixture(t *testing.T, ctx context.Context, database *Store, what, sql string, arguments ...any) {
@@ -1605,6 +1664,9 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		}
 	} else {
 		applyAboveWith(t, database, l.migrations(t), from, rung.version, l.apply)
+	}
+	if l.atEach != nil {
+		l.atEach(t, database)
 	}
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.

@@ -6,6 +6,8 @@ listener serves `127.0.0.1:9020` for local session registration and webhook ingr
 serves `127.0.0.1:8766` by default for the SPA, Google sign-in through a Cognito sign-in pool or
 with Google directly, and the native Dispatch API.
 
+[Session mail](session-mail.md) gives the operator's report and give-again commands, the response to each session-mail alarm and the steps after a restore.
+
 ## Host configuration lives in `compose/.env`
 
 Docker Compose reads `compose/.env` next to the compose files on every
@@ -161,12 +163,12 @@ Keep no project private while a listener of the hub runs under a host's user: gi
 
 | Var | Required | Notes |
 | --- | --- | --- |
-| `ENVOY_MACHINE_ID` | yes | Logical machine name used in published metadata and the fixed durable consumer name (`listener-<machine id>`). Pods for the same machine share that consumer; in a leased deployment only the holder receives from it. A space in the ID becomes a hyphen in the name, and a tab, carriage return, line feed, form feed, `.`, `*`, `>`, `/` or `\` is `%` and two hex digits. The listener refuses IDs containing `%`, producing the reserved durable name `listener-ci-repairs`, or producing a durable name longer than the NATS limit of 255 bytes. The fresh naming mode appends `~` and 22 characters to the durable name, so an unescaped ID may be at most 223 bytes. |
+| `ENVOY_MACHINE_ID` | yes | Logical machine name used in published metadata and the fixed durable consumer name (`listener-<machine id>`). Pods for the same machine share that consumer; in a leased deployment only the holder receives from it. A space in the ID becomes a hyphen in the name, and a tab, carriage return, line feed, form feed, `.`, `*`, `>`, `/` or `\` is `%` and two hex digits. The listener refuses IDs containing `%`, producing the reserved durable name `listener-ci-repairs`, or producing a durable name longer than the NATS limit of 255 bytes. An unescaped ID may be at most 246 bytes, whatever the session naming mode. |
 | `NATS_URLS` | yes | Comma-separated NATS URLs. A URL after the first that carries a user name or password names its scheme (`nats://`, `tls://`, `ws://` or `wss://`), and a comma in a credential is written `%2C`; otherwise the start refuses the list, naming the URL by its position. |
 | `ENVOY_ALLOW_REMOTE_NATS` | yes, for a shared NATS | Set to `1` to reach NATS on another host. Otherwise the listener refuses a non-loopback entry in `NATS_URLS` and names its position. `compose/listener.compose.yml` sets it. Point it only at the intended deployment, because a stream-owning listener can reconcile shared topology. |
 | `NATS_NKEY_SEED_FILE` | no | Path to a file holding the NATS user seed. The listener trims its contents and uses it instead of `NATS_NKEY_SEED`. An empty path, an unreadable file or contents that are not a user seed refuses startup. An unreadable file is reported without its path; the listener never logs the seed. With `NATS_SERVICE_TOKEN_FILE` or `NATS_SERVICE_GOOGLE_AUDIENCE` set, the listener uses that identity instead, and it refuses startup when a seed setting stands beside it. With none of the four set, it connects without a credential. Startup waits up to 180 seconds for NATS to accept a refused credential, measured from the first attempt. A credential still refused at the end of that wait stops the listener. A connection that gets in but lacks a required grant is a separate case; see [listener startup](../cmd/listener/README.md#start-what-ends-it-and-what-it-waits-out). |
 | `NATS_NKEY_SEED` | no | The NATS nkey user seed itself, when `NATS_NKEY_SEED_FILE` is unset. |
-| `ENVOY_NO_SESSION_CONSUMER_GRANT` | no | `true` for a listener whose NATS user holds none of the session consumers' calls and no read of their selection bucket, as Dispatch's user (`natsgrant.Dispatch`) holds none; `false`, empty or unset otherwise, and any other value refuses startup naming the variable. Such a listener sends none of those calls, each of which its hub would refuse and both sides would log at ERROR: it answers every registration `503 no_grant` with no call, runs no takeover pass, holds no copy for a session's consumer, sends no request for ClickHouse's durable, deletes no consumer of a session its reaper takes (it still deletes the session's record), relays no session and lists no consumers when it gains its durable binding, writes no session's consumer filter after an unsubscribe or a role takeover (answering as a refused write answers), and reads no cutover marker at its start or at a reconnect, running fixed names as a refused read would have it. A role claim through it keeps the machine the session's record names and writes that machine on its interest row too, so the session's own listener goes on relaying it and holding its messages. It reads no list of private projects either, so it may take no broker token. `ENVOY_CONSUMER_NAMES=fresh`, `ENVOY_EDGE_PROJECTS` and `ENVOY_AGENT_SECRETS_URL` beside it each refuse startup naming both variables. Set it only while the user's grant holds none of those calls: a grant that gains the bucket's read, as Dispatch's fresh-names change gives Dispatch's user, needs the marker read, so that change unsets it. `gcp:Dispatch` renders it on the dispatch-listener. A listener build older than the variable ignores it. |
+| `ENVOY_NO_SESSION_CONSUMER_GRANT` | no | `true` for a listener whose NATS user holds none of the session consumers' calls and no read of their selection bucket, as Dispatch's user (`natsgrant.Dispatch`) holds none; `false`, empty or unset otherwise, and any other value refuses startup naming the variable. Such a listener sends none of those calls, each of which its hub would refuse and both sides would log at ERROR: it answers every registration `503 no_grant` with no call, runs no takeover pass, never takes the expiry walk (it may not read where a session's consumer stands, so mail that the session has read would count as unread), holds no copy for a session's consumer, sends no request for ClickHouse's durable, deletes no consumer of a session its reaper takes (it still deletes the session's record), relays no session and lists no consumers when it gains its durable binding, writes no session's consumer filter after an unsubscribe or a role takeover (answering as a refused write answers), and reads no cutover marker at its start or at a reconnect, running fixed names as a refused read would have it. A role claim through it keeps the machine the session's record names and writes that machine on its interest row too, so the session's own listener goes on relaying it and holding its messages. It reads no list of private projects either, so it may take no broker token. Its lists, role and session reads, claims, publishes and sends require `ENVOY_DISPATCH_PRINCIPAL`'s verified identity; the shared bearer is no fallback. It raises no followed-topic wake. `ENVOY_CONSUMER_NAMES=fresh`, `ENVOY_EDGE_PROJECTS` and `ENVOY_AGENT_SECRETS_URL` beside it each refuse startup naming both variables. Set it only while the user's grant holds none of those calls: a grant that gains the bucket's read, as Dispatch's fresh-names change gives Dispatch's user, needs the marker read, so that change unsets it. `gcp:Dispatch` renders it on the dispatch-listener. A listener build older than the variable ignores it. |
 | `ENVOY_LISTENER_PORT` | no | Defaults to `9020`. |
 | `ENVOY_LISTEN_HOST` | no | Defaults to `127.0.0.1`. |
 | `ENVOY_TRUSTED_PROXY_RANGES` | no | Comma-separated CIDRs of the proxies whose `X-Forwarded-For` the listener reads its caller from, such as an internal Application Load Balancer's proxy-only subnet; each is written as the network it names, none is `/0` and none is an IPv4-mapped IPv6 prefix, or the listener refuses to start, naming the entry's position. From a peer in them, the caller is the second-to-last entry of the one `X-Forwarded-For` line, the client the proxy appended, an IPv6 client by its /64; entries left of it choose nothing. That address is the caller record's `peer` and the broker-token check's per-address bucket. A `/v1` request from such a peer without that line gets `400`, logged as `listener: request from a forwarding proxy without the address it forwards`. A `/v1` request from such a peer without a broker token that verifies (no credential, the `ENVOY_API_TOKEN` bearer, an identity token, or a broker token the broker refuses) gets `401`, counted in `envoy_listener_proxy_refusals_total{path}` and logged as `listener: request through a trusted proxy without a broker token` with its forwarded `caller`, the class it `presented` and the `reason`, since every machine that reaches the proxy reaches the listener through it; a peer outside the ranges is served as before. A body-less request from such a peer that a route answers `503` gets its DPoP proof back, so the balancer's one retry of it is served. Unset, a listener that is no edge trusts no proxy, and every caller is its connection's address or, on `ENVOY_PROXY_PORT`, the one that the PROXY header names; an edge listener (`ENVOY_EDGE_PROJECTS`) trusts Google's front ends whether this is set or not. The boot line `listener API forwarding proxies:` names the ranges read. Every listener keeps an idle client connection open for 650 seconds, above the 600 seconds such a balancer keeps one to a backend. |
@@ -219,14 +221,6 @@ When Dispatch holds no position for `dispatch-ci-copies`, or its `stream_epoch` 
 
 ## Recreating a listener's durable
 
-This procedure holds in the fixed naming mode alone: `ENVOY_CONSUMER_NAMES` unset or `fixed`. In
-the fresh mode the durable is `listener-<machine id>~<random>`, and its record in the KV bucket
-`envoy_session_consumers` names it ([the consumer names' record](../consumernames/README.md#the-record)).
-No consumer named `listener-<machine id>` exists there, and a consumer added under that name is
-one the listener never reads. In the fresh mode the durable changes only through its record, by
-the operator's recovery inside a writer hold
-([`consumernames/README.md`](../consumernames/README.md#recovery)).
-
 Each listener reads the `ENVOY_NOTIFICATIONS` stream through one durable consumer of its machine,
 `listener-<machine id>` (`bus.ListenerDurable`). A space in the machine id becomes `-`. Each other
 character that NATS refuses in a consumer name is escaped as `%` and its byte in two upper-case hex
@@ -245,12 +239,14 @@ includes each message the old durable had not acknowledged. Each session's own c
 delivers such a message to its session. But this listener's own decision on the message goes with
 the old durable. For a message on a session's agent subject, that decision is the wake report of
 a session with no record, which brings a released Legion pod back. Only another listener's
-durable can still decide the message. Another listener leaves a message to a session whose
-interest row names this listener (`session.AgentOwnedElsewhere`). With no other listener to
-decide the message, its wake is lost, and the released pod that it would wake stays released.
+durable can still decide the message. Each other listener whose user holds the session consumers'
+calls decides such a message, whichever listener the session's interest row names. While the
+session has a record, another listener leaves its messages to this one where the row names this one
+(`session.AgentOwnedElsewhere`). With no other listener to decide the message, its wake is lost,
+and the released pod that it would wake stays released.
 
-To keep the durable's cursor, recreate it from its own config at one past its ack floor. Do it
-while no listener runs for that machine. A listener that holds the machine's delivery lease, or runs without one, and
+To keep the durable's cursor, recreate it from its own config at the start that "Where the new
+durable starts" gives. Do it while no listener runs for that machine. A listener that holds the machine's delivery lease, or runs without one, and
 reads the durable between the delete and the add creates it again at deliver policy `new` before
 the add can recreate it at its cursor.
 
@@ -262,17 +258,152 @@ That delete is refused until a later release gives Dispatch's grant the delete o
 
 ```bash
 d='listener-<machine id>'
-nats consumer info ENVOY_NOTIFICATIONS "$d" --json > "$d.json"
-jq '(.ack_floor.stream_seq + 1) as $next | .config | del(.idle_heartbeat, .flow_control) | .ack_policy = "explicit" | .deliver_policy = "by_start_sequence" | .opt_start_seq = $next' "$d.json" > "$d.recreate.json"
-nats consumer rm ENVOY_NOTIFICATIONS "$d" -f
-nats consumer add ENVOY_NOTIFICATIONS --config "$d.recreate.json"
+nats consumer info ENVOY_NOTIFICATIONS "$d" --json > old.json
 ```
+
+Set `start` from `old.json` as the next section says, and then:
+
+```bash
+jq -e --argjson start "$start" '.config | del(.idle_heartbeat, .flow_control, .opt_start_seq, .opt_start_time, .filter_subject, .filter_subjects) + $start | .ack_policy = "explicit"' old.json > new.json &&
+  nats consumer add ENVOY_NOTIFICATIONS --config new.json --validate &&
+  nats consumer rm ENVOY_NOTIFICATIONS "$d" -f &&
+  nats consumer add ENVOY_NOTIFICATIONS --config new.json
+```
+
+The new config leaves out the old filters, and the listener sets its own when it starts. With several
+filters, NATS moves a start by time forward to the first stored message of another one, and so skips
+messages.
+
+If the `rm` worked and the last line did not, keep `old.json` and `new.json`, and run that last
+line alone again before any listener of the machine starts. A listener that has started has made the
+durable at new messages: stop it, delete that durable, and then run the last line.
 
 The next holder of the machine's delivery lease, or the next listener that runs without one, applies the rest of its consumer policy to the
 recreated durable (its filter, the full wildcard `>`, ack wait, max ack pending, max deliver and
 inactive threshold) and subscribes to its deliver subject. It keeps the durable's start. The
-durable then delivers again each message past the ack floor that the old durable had acknowledged
-out of order.
+durable then delivers again each message past its start that the old durable had acknowledged.
+
+### Where the new durable starts
+
+Start one past the old durable's ack floor, the position up to which it had acknowledged every
+message. That skips no message, and delivers again each one past the floor that was acknowledged
+already:
+
+```bash
+start=$(jq -c '{deliver_policy: "by_start_sequence", opt_start_seq: (.ack_floor.stream_seq + 1)}' old.json)
+```
+
+But the floor that `nats consumer info` shows can stand still for days while the durable goes on:
+after a message that NATS stopped delivering without an acknowledgement, it moves only once no
+message waits for one. A start there delivers again everything that the stream still holds. So look
+first:
+
+```bash
+nats stream info ENVOY_NOTIFICATIONS --json > stream.json
+jq --slurpfile stream stream.json '{next: (.ack_floor.stream_seq + 1), first: $stream[0].state.first_seq, delivered: .delivered.stream_seq, waiting: .num_ack_pending, to_deliver: .num_pending}' old.json
+```
+
+The floor stands still where `next` lies below `first`, or where `delivered` is far past `next`
+while only a few messages are `waiting`. There, and nowhere else, you can start by time instead: two
+hours before the listener last ran normally, in UTC. It ran normally while it was up and had nearly
+nothing `to_deliver`. This leaves `start` empty for a time that is not a past one in this form, and
+the recipes then stop before they change anything:
+
+```bash
+start=$(jq -cn --arg at '<YYYY-MM-DDThh:mm:ssZ>' 'if ($at | fromdate | todate) == $at and ($at | fromdate) < now then {deliver_policy: "by_start_time", opt_start_time: $at} else error("not a past time as YYYY-MM-DDThh:mm:ssZ") end')
+```
+
+Two hours, because the listener can keep giving a message back for about 88 minutes before it gives
+it up, and a restart begins that anew. With `ENVOY_UNPLACEABLE_RETRY_WINDOW` above 5 minutes (it is
+60 seconds by default), go back 20 times that window and half an hour more. A start by time delivers
+every message stored since then again, and skips an older one that the old durable still owes. In
+doubt, start at the floor.
+
+### Moving a listener off a fresh durable name
+
+A listener of an earlier build that ran with `ENVOY_CONSUMER_NAMES=fresh` read the stream through
+a durable named `listener-<machine id>~` and 22 random characters. This build reads through
+`listener-<machine id>` alone. Where that consumer does not exist, the listener creates it at
+deliver policy `new`, and skips each message that the old one had not acknowledged.
+
+So before such a listener gets this build, look for the old consumer. List the names with the
+operator's login: its grant reads them in every phase of the writer hold, and an edge machine's
+grant does not.
+
+```bash
+names=$(nats --inbox-prefix _INBOX_envoy._operator consumer ls ENVOY_NOTIFICATIONS --names) &&
+  { grep -E '^listener-.*~[0-9A-Za-z]{22}$' <<< "$names" || echo 'no old consumer'; }
+```
+
+An error of `nats` is no answer: go on only after a name or `no old consumer`.
+This list only says whether there is one: take the name that you paste below from the machine's record.
+Any listener's login can create a consumer, and one with a `'` in its name would run as a command there.
+
+A machine can have two such consumers: the one that its listener reads through, and one that the
+listener gave up while its create was still under way. Take the first. The second can stand at a
+later place, and a copy of that place skips messages that the old listener still owes. The machine's
+record in `envoy_session_consumers` names the first as `current`. Read it with the operator's login,
+whose grant holds this one read of the bucket and not the direct read that `nats kv get` sends.
+
+```bash
+d='listener-<machine id>'
+key="durable.$(jq -rn --arg d "$d" '$d | @uri | gsub("%"; "=") | gsub("~"; "=7E")')"
+nats --inbox-prefix _INBOX_envoy._operator req --raw '$JS.API.STREAM.MSG.GET.KV_envoy_session_consumers' \
+  "$(jq -cn --arg key "$key" '{last_by_subj: ("$KV.envoy_session_consumers." + $key)}')" |
+  jq -er --arg d "$d" '.message.data // empty | @base64d | fromjson | .current // empty
+    | select(startswith($d + "~") and (ltrimstr($d + "~") | length == 22 and (test("[^0-9A-Za-z]") | not)))'
+```
+
+While the old listener runs, `nats consumer info` of that consumer also shows `push_bound: true`.
+The command prints only a name of this machine's durable, `~` and 22 letters or digits.
+Stop if it prints none, or if another one is the bound one, and find out why first.
+
+If there is an old consumer, and `listener-<machine id>` does not exist, make the fixed durable first, with
+that machine's own listener credential, as above. The old listener can run meanwhile, and nothing
+is deleted. The new consumer takes one thing from the old one, its position. Copy no other setting: another listener can have changed one, such as `headers_only`,
+and the new listener's start corrects only its own consumer policy. The deliver subject is a new
+one too, since the old listener holds the old one and would get the new consumer's messages.
+For an edge machine, `inbox` starts with the prefix that `--inbox-prefix` takes, not `_INBOX`.
+
+```bash
+old='listener-<machine id>~<22 characters>'
+d="${old%~*}"
+inbox="_INBOX.$RANDOM$RANDOM$RANDOM"
+nats consumer info ENVOY_NOTIFICATIONS "$old" --json > old.json
+```
+
+Set `start` from `old.json` as "Where the new durable starts" says. For a start by time, count back
+from now if the old listener runs and has nearly nothing `to_deliver`. Then:
+
+```bash
+jq -n --arg d "$d" --arg inbox "$inbox" --argjson start "$start" '{name: $d, durable_name: $d, deliver_subject: $inbox, ack_policy: "explicit", replay_policy: "instant"} + $start' > new.json &&
+  nats consumer add ENVOY_NOTIFICATIONS --config new.json --validate &&
+  nats consumer add ENVOY_NOTIFICATIONS --config new.json
+```
+
+Then stop the old listener, and start the first listener of this build only once the old one has ended.
+The two read through different consumers, so this build does not wait for the old one, as it does for an old build that is bound to `listener-<machine id>`.
+Beside an old build without the delivery lease, or without the grant for it, both deliver each message and both relay each session.
+An old build that holds the lease shares it with this one, so only one of the two receives, each from its own consumer.
+A Deployment that starts its new pod before it stops the old one goes to zero replicas first.
+
+The new listener delivers again each message that the old one acknowledged after the `info`. With a
+start at the floor, none is skipped. Once the new listener has bound `listener-<machine id>`, delete the old consumer
+by hand, or leave it: NATS removes it after 7 days with no listener bound to it.
+
+If `listener-<machine id>` exists too, the new listener goes on at that consumer's own place.
+That skips nothing, and delivers again what the old listener has acknowledged since the change to fresh names.
+To start at the old listener's place instead, go through the same two blocks with that machine's own listener credential, and put this line before the last line of the second:
+
+```bash
+  nats consumer rm ENVOY_NOTIFICATIONS "$d" -f &&
+```
+
+Where that `rm` worked and the last line did not, go on as "Recreating a listener's durable" says.
+The delete gives up each message that `listener-<machine id>` still owes from before the change to fresh names: the fresh-named consumer was made at new messages then, so no other consumer owes them.
+
+A listener that goes back to an earlier build with `ENVOY_CONSUMER_NAMES=fresh` reads through its old consumer again, and delivers again what this build acknowledged meanwhile.
+Where that consumer is gone, it makes one at new messages, and skips what this build had not acknowledged.
 
 ## Dispatch configuration
 
@@ -288,13 +419,21 @@ scripts/up-dispatch.sh
 curl "http://$(tailscale ip -4):8766/healthz"
 ```
 
-Compose passes `DISPATCH_SERVER_URL` and `NATS_URLS` from `compose/.env` to Dispatch, but not `DISPATCH_SERVED_ORIGINS` or `DISPATCH_FORMER_ORIGINS`.
+Compose passes `DISPATCH_SERVER_URL`, `NATS_URLS` and `DISPATCH_MACHINE_ID` (as `ENVOY_MACHINE_ID`) from `compose/.env` to Dispatch, but not `DISPATCH_SERVED_ORIGINS` or `DISPATCH_FORMER_ORIGINS`.
 The service does not mount an agent's `envoy.json`.
 Set `DISPATCH_NATS_DISABLED=1` when no NATS connection is available.
 When NATS is enabled, provision `ENVOY_NOTIFICATIONS` on the bus before starting Dispatch.
 A shared Envoy listener creates it.
 If NATS confirms the stream is missing, Dispatch exits before serving.
 If NATS is unreachable or the stream read fails, Dispatch starts and checks again in the background.
+The service's health check reads `/healthz`, which answers `503` while Postgres does not answer, and, until the NATS server has once confirmed the outbox's inbox, while a subscription to it is sent and unanswered or was refused, so `docker compose ps` shows Dispatch unhealthy then.
+Docker restarts a container only when it exits, never for a failed health check, and no service here waits on Dispatch's health; the auto-deployer reads `/healthz` itself and stops a release that fails it ([Auto-deployer](#auto-deployer)).
+
+`DISPATCH_MACHINE_ID` is optional: the machine id of Dispatch's NATS grant, which Dispatch reads as `ENVOY_MACHINE_ID`.
+The outbox's NATS connection takes its replies under the inbox that it keys, and the outbox sends a lane's events in fast batches where the stream allows them (`allow_batched`), which the listener does not turn on.
+Missing or empty, the outbox takes its replies under `_INBOX.` and sends one publish at a time.
+It is a line of its own beside the listener's `ENVOY_MACHINE_ID` in the same `compose/.env`, so the listener's id does not set it before the hub's grant holds the inbox.
+Grant the row on the NATS hub before you set `DISPATCH_MACHINE_ID`: without it a new Dispatch fails the health check, and the auto-deployer stops it and restores the previous image, unless the failed image changed the applied migrations.
 
 ## Dispatch's identity at the Envoy listener
 

@@ -56,7 +56,8 @@ type CommittedSubscription struct {
 // Each event carries the payload its writer stored, so a consumer reads what the ordered feed takes
 // from other rows, such as the deletion of a post whose body the event still holds, from those rows.
 // The feed checks no reader. Before a person sees anything of an event, the consumer checks that this
-// person may see the event and each project that its references name.
+// person may see the event and each project that its references name. The access by which a person
+// may see a recorded plan also decides what that person sees of it.
 // A reset of the log, or a statement that rewrites its table into a new file, ends the subscription
 // at the relay's next look at the log. A reset that leaves the log empty brings about no look, so
 // the subscription then stands until the next commit.

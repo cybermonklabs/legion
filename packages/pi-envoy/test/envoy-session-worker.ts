@@ -1,4 +1,7 @@
+import { appendFileSync, readFileSync } from "node:fs";
+import path from "node:path";
 import { parentPort } from "node:worker_threads";
+import type { SessionContext } from "@legion/pi-shared/pi-types";
 import {
   createWorkerDirectReplyLink,
   recordEnvoySession,
@@ -6,18 +9,24 @@ import {
   resolveEnvoySession,
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
+import { ENVOY_MESSAGE } from "../src/missed-messages";
+import { SubagentInbox } from "../src/subagent-inbox";
 
 export type WorkerTask =
   | { readonly kind: "resolve"; readonly transcript: string; readonly sessionID: string }
   | { readonly kind: "asked-wait"; readonly transcript: string; readonly sessionID: string }
   | { readonly kind: "direct-start"; readonly transcript: string; readonly sessionID: string }
+  | { readonly kind: "inbox-start"; readonly transcript: string; readonly sessionID: string }
+  | { readonly kind: "model-ends"; readonly stopReason: string }
   | {
       readonly kind:
         | "direct-address"
         | "direct-received"
         | "direct-written"
         | "direct-written-close"
-        | "direct-close";
+        | "direct-close"
+        | "inbox-copies"
+        | "inbox-close";
     }
   | {
       readonly kind: "record";
@@ -37,6 +46,76 @@ const instance = {};
 let directLink: WorkerDirectReplyLink | undefined;
 let received = Promise.withResolvers<string>();
 let written = Promise.withResolvers<void>();
+let subagent: ReturnType<typeof startSubagent> | undefined;
+
+function startSubagent(transcript: string, sessionID: string) {
+  const entries: unknown[] = readFileSync(transcript, "utf8")
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line));
+  const append = (entry: unknown): void => {
+    entries.push(entry);
+    appendFileSync(transcript, `${JSON.stringify(entry)}\n`);
+  };
+  const context = {
+    cwd: path.dirname(transcript),
+    hasUI: false,
+    setInterval: () => undefined,
+    setTimeout: () => undefined,
+    ui: { notify: () => undefined },
+    sessionManager: {
+      getSessionId: () => sessionID,
+      getSessionFile: () => transcript,
+      ensureOnDisk: async () => undefined,
+      flushSyncThenConfirm: async () => undefined,
+      getEntries: () => entries,
+    },
+  } satisfies SessionContext;
+  const copies: string[] = [];
+  let open = true;
+  const inbox: SubagentInbox = new SubagentInbox({
+    context: () => context,
+    open: () => open,
+    send(content, details) {
+      copies.push(typeof content === "string" ? content : JSON.stringify(content));
+      const line = { customType: ENVOY_MESSAGE, content, details };
+      append({ type: "custom_message", ...line });
+      inbox.written({ role: "custom", ...line }, context);
+    },
+    notice: () => undefined,
+    log: () => undefined,
+  });
+  const link = createWorkerDirectReplyLink(transcript, sessionID, {
+    topics: new Map(),
+    open: () => open,
+    async deliver(_frame, render) {
+      if (render?.subagentIdentity === undefined) {
+        throw new Error("a direct message came without its identity");
+      }
+      await inbox.deliver(render.subagentIdentity, render.content, render.mayBeRepeat);
+    },
+  });
+  if (link === undefined) throw new Error("no worker direct reply link");
+  return {
+    link,
+    copies,
+    modelEnds(stopReason: string): void {
+      const message = { role: "assistant", stopReason, content: [] };
+      append({ type: "message", message });
+      inbox.written(message, context);
+    },
+    async close(): Promise<void> {
+      open = false;
+      await inbox.close();
+      await link.close();
+    },
+  };
+}
+
+function startedSubagent(): ReturnType<typeof startSubagent> {
+  if (subagent === undefined) throw new Error("no subagent runs on this worker thread");
+  return subagent;
+}
 
 async function answer(request: WorkerRequest): Promise<string> {
   switch (request.kind) {
@@ -94,6 +173,19 @@ async function answer(request: WorkerRequest): Promise<string> {
       await link?.close();
       return "";
     }
+    case "inbox-start":
+      subagent = startSubagent(request.transcript, request.sessionID);
+      directLink = subagent.link;
+      return "";
+    case "model-ends":
+      startedSubagent().modelEnds(request.stopReason);
+      return "";
+    case "inbox-copies":
+      return JSON.stringify(startedSubagent().copies);
+    case "inbox-close":
+      directLink = undefined;
+      await startedSubagent().close();
+      return "";
     case "record":
       recordEnvoySession({
         previousKey: undefined,

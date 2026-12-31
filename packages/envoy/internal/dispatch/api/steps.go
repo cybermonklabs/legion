@@ -274,15 +274,15 @@ func (s *server) writeIssueStep(w http.ResponseWriter, r *http.Request, write wo
 		return
 	}
 	record := steps[index].Record()
-	s.commitRecordWrite(w, r, tx, nil, actor, set, model.StepRecordedEventType, func(changed []string) any {
-		return model.StepRecordedEventPayload{StepRecord: record, Changed: changed}
+	s.commitRecordWrite(w, r, tx, set, func(changed []string) model.Event {
+		return model.StepRecorded.New(model.Event{}, actor, model.StepRecordedEventPayload{StepRecord: record, Changed: changed})
 	}, record)
 }
 
-func (s *server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, issue *string, actor model.Actor, set []string, eventType string, payloadOf func(changed []string) any, record any, appended ...model.Event) {
+func (s *server) commitRecordWrite(w http.ResponseWriter, r *http.Request, tx pgx.Tx, set []string, eventOf func(changed []string) model.Event, record any, appended ...model.Event) {
 	changed := workflowstore.RecordFields(set)
 	if len(changed) > 0 {
-		event, err := s.AppendEvent(r.Context(), tx, model.Event{IssueKey: issue, Type: eventType, Actor: actor, Payload: payloadOf(changed)})
+		event, err := s.AppendEvent(r.Context(), tx, eventOf(changed))
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
 			return
@@ -360,56 +360,10 @@ func (s *server) lockRecordedIssue(w http.ResponseWriter, r *http.Request, tx pg
 
 func (s *server) listIssueSteps(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")
-	read, err := s.readIssueSteps(r.Context(), key)
+	read, err := s.ReadIssueSteps(r.Context(), key)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	core.WriteJSON(w, http.StatusOK, read)
-}
-
-func (s *server) readIssueSteps(ctx context.Context, key string) (model.IssueSteps, error) {
-	q := s.Deps.Store.Pool
-	steps, err := workflowstore.IssueSteps(ctx, q, key)
-	if err != nil {
-		return model.IssueSteps{}, err
-	}
-	if len(steps) == 0 {
-		var held bool
-		if err := q.QueryRow(ctx, `select exists(select 1 from issues where key = $1)`, key).Scan(&held); err != nil {
-			return model.IssueSteps{}, err
-		}
-		if !held {
-			return model.IssueSteps{}, pgx.ErrNoRows
-		}
-	}
-	plans, err := workflowstore.IssuesPlans(ctx, q, []string{key})
-	if err != nil {
-		return model.IssueSteps{}, err
-	}
-	native, err := workflowstore.IssueNativeSteps(ctx, q, key, plans[key].Versions, core.ReferenceSeen(ctx))
-	if err != nil {
-		return model.IssueSteps{}, err
-	}
-	read := core.IssueStepTasks(key, plans[key].Versions, steps)
-	tasks, recorded := make(map[string]int), make(map[string]bool)
-	for index, task := range read.Tasks {
-		tasks[task.Task] = index
-		for _, step := range task.Steps {
-			recorded[step.ID] = true
-		}
-	}
-	for _, step := range native {
-		if recorded[step.ID] {
-			continue
-		}
-		index, known := tasks[step.Task]
-		if !known {
-			index = len(read.Tasks)
-			tasks[step.Task] = index
-			read.Tasks = append(read.Tasks, model.StepTask{Task: step.Task, Document: step.PlanDocument})
-		}
-		read.Tasks[index].Steps = append(read.Tasks[index].Steps, step)
-	}
-	return read, nil
 }

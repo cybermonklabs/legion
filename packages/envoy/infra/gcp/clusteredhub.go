@@ -66,18 +66,35 @@ func clusteredHubSelector(release string) map[string]string {
 
 // ClusteredNatsHubArgs are the inputs of gcp:ClusteredNatsHub.
 //
+// StreamsOperatorMade says that the operator and the topology Job make the hub's streams: true
+// renders ENVOY_STREAMS_OPERATOR_MADE=1 on the session listener, whose start then reads its streams
+// and makes none, and beside AuthCallout it narrows the static users
+// (core.Authorization.StreamsOperatorMade). It is refused with neither a session listener nor
+// AuthCallout, where nothing takes it. Unset or false, the render is as if the input did not exist.
+//
+// SyncAlways sets JetStream's sync_interval to always on every server, so an acknowledged write to a
+// store of three copies is on disk on two servers. No nats-server build released so far may have it
+// on where the hub has more than one server (docs/nats-hub.md, "Synced writes"). Unset or false, the
+// render is as if the input did not exist. Either change rolls the pods.
+//
 // AccountLayout is the account layout step the hub's auth.conf declares, as natslayout.ParseStep
-// reads it: unset or "", the single-account text with no step tag; first-hold or containment, that
-// step's accounts block, its callout account and its server tag, which need AuthCallout. Any other
-// value is refused. A change of step rolls the pods, since the step's tag sits in the callout lines
-// the pod template's annotation hashes. AccountLayoutEdgeMachines are the machine ids of the edge
-// listeners whose inbox prefixes the step's delivery exports name; refused without AccountLayout.
+// reads it: unset or "", the single-account text with no step tag; first-hold or containment,
+// that step's accounts block, its callout account and its server tag, which need AuthCallout. Any
+// other value is refused. A change of step rolls the pods, since the step's tag sits in the
+// callout lines the pod template's annotation hashes. An auth.conf with a step or a LoginLevel
+// also names itself to the servers, by natslayout.FileEntryKey, which rolls no pod.
+// AccountLayoutEdgeMachines are the machine ids of the edge listeners whose inbox prefixes the
+// step's delivery exports name; refused without AccountLayout.
 //
 // HeldRender is the held render (core.Authorization.Held): the static writers with no stop path,
 // the session user, each daemon user and each permissions user whose publish allow overlaps the
 // JetStream API or the acknowledgements, hold their held grants for a hold's length. Unset or
 // false, it is the release render, which gives each such grant back. Either change rolls the pods,
 // since only the held render's pod template carries core.HeldRenderAnnotation.
+//
+// PrivateProjectsDaemon names the one user, beside AuthCallout's, that PrivateProjects takes
+// (core.Authorization.PrivateProjectsDaemon): the login that daemons share until its key is gone. It
+// is refused without PrivateProjects, and with a user that has more rights than a daemon.
 //
 // LoginLevel is the login level of the hub (core.Authorization.LoginLevel): only an auth service that
 // offers this level answers a sign-in. It needs AuthCallout, and a level that this release has no
@@ -94,8 +111,10 @@ type ClusteredNatsHubArgs struct {
 	ExporterImage             string                              `pulumi:"exporterImage"`
 	NatsReplicas              *int                                `pulumi:"natsReplicas,optional"`
 	StreamMaxBytes            *int                                `pulumi:"streamMaxBytes,optional"`
+	StreamsOperatorMade       *bool                               `pulumi:"streamsOperatorMade,optional"`
 	NotificationsRetention    *string                             `pulumi:"notificationsRetention,optional"`
 	MaxFileStoreGb            *int                                `pulumi:"maxFileStoreGb,optional"`
+	SyncAlways                bool                                `pulumi:"syncAlways,optional"`
 	DiskSizeGb                *int                                `pulumi:"diskSizeGb,optional"`
 	StorageClassName          *string                             `pulumi:"storageClassName,optional"`
 	NatsCpu                   *string                             `pulumi:"natsCpu,optional"`
@@ -110,6 +129,7 @@ type ClusteredNatsHubArgs struct {
 	AuthCallout               *nats.AuthCalloutArgs               `pulumi:"authCallout,optional"`
 	Websocket                 *ClusteredHubWebsocketArgs          `pulumi:"websocket,optional"`
 	PrivateProjects           bool                                `pulumi:"privateProjects,optional"`
+	PrivateProjectsDaemon     string                              `pulumi:"privateProjectsDaemon,optional"`
 	AccountLayout             string                              `pulumi:"accountLayout,optional"`
 	AccountLayoutEdgeMachines []string                            `pulumi:"accountLayoutEdgeMachines,optional"`
 	HeldRender                bool                                `pulumi:"heldRender,optional"`
@@ -195,6 +215,7 @@ type clusteredHubSettings struct {
 	images                       struct{ nats, reloader, exporter string }
 	natsReplicas, streamMaxBytes int
 	notificationsRetention       string
+	syncAlways                   bool
 	size                         clusteredHubSize
 	storageClassName             string
 	natsComputeClassName         string
@@ -255,7 +276,7 @@ func clusteredHubSeededInput(args *ClusteredNatsHubArgs) (string, bool) {
 	list("clientNamespaces", args.ClientNamespaces)
 	list("monitorNamespaces", args.MonitorNamespaces)
 	list("metricsNamespaces", args.MetricsNamespaces)
-	fields = append(fields, field{"accountLayout", args.AccountLayout})
+	fields = append(fields, field{"privateProjectsDaemon", args.PrivateProjectsDaemon}, field{"accountLayout", args.AccountLayout})
 	list("accountLayoutEdgeMachines", args.AccountLayoutEdgeMachines)
 	list("staticPublishDeny", args.StaticPublishDeny)
 	for i, u := range args.Users {
@@ -374,6 +395,7 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 		}
 		s.notificationsRetention = *args.NotificationsRetention
 	}
+	s.syncAlways = args.SyncAlways
 	var err error
 	if s.size, err = hubSizing(args); err != nil {
 		return clusteredHubSettings{}, err
@@ -436,15 +458,24 @@ func newClusteredHubSettings(args *ClusteredNatsHubArgs) (clusteredHubSettings, 
 	if err != nil {
 		return clusteredHubSettings{}, err
 	}
+	auth.StreamsOperatorMade = args.StreamsOperatorMade != nil && *args.StreamsOperatorMade
 	if auth.Layout, err = natslayout.ParseStep(args.AccountLayout); err != nil {
 		return clusteredHubSettings{}, core.InputErrorf("accountLayout", "accountLayout: %w", err)
 	}
 	auth.EdgeMachines = args.AccountLayoutEdgeMachines
 	auth.Held = args.HeldRender
 	auth.LoginLevel = args.LoginLevel
+	auth.PrivateProjectsDaemon = args.PrivateProjectsDaemon
 	auth.StaticUsersTCPOnly = s.websocket != nil
 	if s.authConf, err = auth.Render([]string{confHeader}); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)
+	}
+	if auth.LoginLevel != nil || auth.Layout != natslayout.StepNone {
+		named, err := natslayout.WithFileEntry(clusteredHubConfigMap(s.name), []byte(s.authConf))
+		if err != nil {
+			return clusteredHubSettings{}, err
+		}
+		s.authConf = string(named)
 	}
 	if s.podAnnotations, err = core.PodTemplateAnnotations(auth); err != nil {
 		return clusteredHubSettings{}, authorizationRefusal(err, listenerPath, false)

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"maps"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -31,6 +33,14 @@ const (
 	issueStateSettleBudget     = 3 * time.Second
 	issueStateSettleRetryPause = 20 * time.Millisecond
 )
+
+func issueStateArms() map[string]reflect.Type {
+	arms := make(map[string]reflect.Type, len(model.IssueStatuses))
+	for _, status := range model.IssueStatuses {
+		arms[status] = reflect.TypeFor[issues.StateInput]()
+	}
+	return arms
+}
 
 func (s *server) putIssueStateV2(w http.ResponseWriter, r *http.Request) {
 	input, ok := core.V2BodyArm(r).(issues.StateInput)
@@ -128,6 +138,14 @@ type issueStatePreparation struct {
 	checks   map[string]issueStateCheck
 }
 
+func (preparation *issueStatePreparation) lockDeploys(ctx context.Context, tx pgx.Tx) error {
+	reads := make([]*core.CloseCheckRead, 0, len(preparation.checks))
+	for _, check := range preparation.checks {
+		reads = append(reads, check.read)
+	}
+	return core.LockCloseReads(ctx, tx, reads...)
+}
+
 type issueStateDiscovery struct {
 	projections map[string]*core.IssueStateVerification
 	keys        []string
@@ -215,6 +233,11 @@ func (run *issueStateRun) attempt(
 		return core.StatusChangeAnswer{}, nil, err
 	}
 	defer tx.Rollback(ctx)
+	if !run.change.DryRun {
+		if err := preparation.lockDeploys(ctx, tx); err != nil {
+			return core.StatusChangeAnswer{}, nil, err
+		}
+	}
 	documentCtx, ledger := s.Deps.Docs.Join(ctx, tx)
 	defer ledger.Discard()
 	planned, discovery, err := run.plan(ctx, documentCtx, tx, ledger, preparation)
@@ -722,9 +745,9 @@ func (run *issueStateRun) publish(ctx context.Context, planned *issueStatePlan) 
 		s.StoreBodyDisplayTrees(ctx, key, bodies...)
 	}
 	for _, sweep := range planned.sweeps {
-		withdrawn := make([]model.Ask, 0, len(sweep.Withdrawn))
+		withdrawn := make([]asks.Ask, 0, len(sweep.Withdrawn))
 		for _, id := range sweep.Withdrawn {
-			withdrawn = append(withdrawn, model.Ask{ID: id})
+			withdrawn = append(withdrawn, asks.Ask{ID: id})
 		}
 		s.SweepClosedIssueAsks(run.outliving, sweep.Issue, withdrawn, sweep.Actor)
 	}

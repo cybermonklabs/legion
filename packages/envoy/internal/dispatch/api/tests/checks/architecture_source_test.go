@@ -166,6 +166,7 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 	apitest.CreateTestProject(t, handler, "CORE")
 	testserver.PutSource(t, handler, "CORE", "legion/arch", "main")
 	testserver.PutSource(t, handler, "CORE", "acme/infra", "main")
+	requireSourceEvent(t, database, "settings.architecture_source.updated-writer.json", listedSource(t, handler, "CORE", "architecture-sources", "acme/infra"), false)
 	syncSources(t, handler, "CORE")
 	issue := apitest.CreateComponentIssue(t, handler, "Both sources", nil, map[string]any{"mode": "explicit", "ids": []string{"api", "deploy"}})
 
@@ -202,16 +203,18 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 		t.Fatalf("component facts before the delete = %q, want %q", got, want)
 	}
 
+	removed := listedSource(t, handler, "CORE", "architecture-sources", "legion/arch")
 	if deleted := apitest.DispatchRequest(t, handler, http.MethodDelete, apitest.SourcePath("CORE", "Legion/Arch"), nil, "alice"); deleted.Code != http.StatusNoContent {
 		t.Fatalf("delete legion/arch: status=%d body=%s", deleted.Code, deleted.Body.String())
 	}
+	requireSourceEvent(t, database, "settings.architecture_source.updated-writer-delete.json", removed, true)
 	if got, want := projection(), "acme/infra deploy; depends=0 snapshots=2"; got != want {
 		t.Fatalf("projection after the delete = %q, want %q", got, want)
 	}
 	if got, want := facts(), "deploy made=true"; got != want {
 		t.Fatalf("component facts after the delete = %q, want %q", got, want)
 	}
-	read := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice"))
+	read := apitest.DecodeBody[core.IssueDetailForTest](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key, nil, "alice"))
 	if !reflect.DeepEqual(read.Components.IDs, []string{"deploy"}) || !reflect.DeepEqual(read.Components.Unknown, []string{"api"}) {
 		t.Fatalf("issue components after the delete = %+v, want deploy live and api retired", read.Components)
 	}
@@ -223,7 +226,7 @@ func TestArchitectureSourceDeleteRemovesOnlyItsComponents(t *testing.T) {
 
 	for _, repo := range []string{"legion/arch", "other/repo"} {
 		again := apitest.DispatchRequest(t, handler, http.MethodDelete, apitest.SourcePath("CORE", repo), nil, "alice")
-		if again.Code != http.StatusNotFound || apitest.DecodeBody[map[string]string](t, again)["code"] != "SOURCE_NOT_FOUND" {
+		if again.Code != http.StatusNotFound || apitest.DecodeBody[core.ErrorBody](t, again).Code != "SOURCE_NOT_FOUND" {
 			t.Fatalf("delete %s, not a source: status=%d body=%s", repo, again.Code, again.Body.String())
 		}
 	}

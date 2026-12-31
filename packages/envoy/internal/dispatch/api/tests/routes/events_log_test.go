@@ -383,7 +383,7 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	}
 	joined := func(ctx context.Context, who model.Actor, prefix, condition string, arguments ...any) string {
 		t.Helper()
-		return encode(rig.Served.ReadEventRows(ctx, who, prefix+core.EventSelect+`
+		return encode(rig.Served.ReadEventLog(ctx, who, prefix+core.EventLogSelect+`
 			where e.id > $1 and e.id <= $2`+condition+`
 			order by e.id asc limit $3
 		`, arguments...))
@@ -394,7 +394,7 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 		if err != nil {
 			t.Fatalf("read what the reader may see: %v", err)
 		}
-		if prefix != "" {
+		if prefix != core.NoRecordVisibility {
 			joined := `(e.type not in ` + api.WorkflowRecordTypesSQLForTest + ` or ` + access.ProjectClause(`(case when e.issue_key is null then
 				(select project_key from issues where key = e.payload->>'issue')
 				else i.project_key end)`, `(select arg from record_visibility)`) + `)`
@@ -452,7 +452,7 @@ func TestEventLogAnswersAsOneJoinedStatement(t *testing.T) {
 	}
 	pages(func(after, through int64, limit int) {
 		page, _, _, err := core.ServerReadEventsAfterIDOnLogForTest(rig.Served.Server, t.Context(), model.Actor{}, after, through, limit)
-		if got, want := encode(page, err), joined(t.Context(), model.Actor{}, "", "", after, through, limit); got != want {
+		if got, want := encode(page, err), joined(t.Context(), model.Actor{}, core.NoRecordVisibility, "", after, through, limit); got != want {
 			t.Errorf("the relay after %d through %d limit %d reads %s, want %s", after, through, limit, got, want)
 		}
 	})

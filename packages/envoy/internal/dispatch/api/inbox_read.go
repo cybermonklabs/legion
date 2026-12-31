@@ -433,8 +433,8 @@ func (s *server) markInboxReadThreads(
 		}
 		marked += projects.marked
 		for _, project := range projects.keys {
-			events = append(events, core.ProjectOwner(project).Event(
-				"user_thread_state.updated", actor, model.UserThreadStateEventPayload{Login: login},
+			events = append(events, model.UserThreadStateUpdated.New(
+				model.Event{ProjectKey: &project}, actor, model.UserThreadStateEventPayload{Login: login},
 			))
 		}
 	}
@@ -565,7 +565,7 @@ func readInboxAgentRows(
 
 func lockInboxReadOwners(
 	ctx context.Context, tx pgx.Tx, read inboxReadThreads,
-	lock func(context.Context, store.OwnerLocker, ...store.Owner) error,
+	lock func(context.Context, pgx.Tx, ...store.Owner) error,
 ) error {
 	documents := make([]store.Owner, 0, len(read.documents))
 	for _, document := range read.documents {

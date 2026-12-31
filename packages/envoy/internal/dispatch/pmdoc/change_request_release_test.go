@@ -10,15 +10,15 @@ const (
 	roleTask   = ":::plan_task{#build role=\"builder\"}\nBuild it.\n:::\n"
 )
 
-// TestThisBuildCreatesTheDefectReferenceAndTheTaskForm pins what this build of schema version 25
+// TestThisBuildCreatesTheDefectReferenceAndTheTaskForm pins what this build of schema version 26
 // does with plan_task.fixes_defect, read from 24 and created from 25, and with role, agent and
 // model, read and created from 25: version 24 (#13831's build) does not know those three
-// (TestAServerOfAnEarlierVersionRefusesADocumentHoldingAFieldItDoesNotKnow), so creating them
-// makes this build's SchemaCreatable 25.
+// (TestAServerOfAnEarlierVersionRefusesADocumentHoldingAFieldItDoesNotKnow). The image's link, read
+// and created from 26, makes this build's SchemaCreatable 26.
 func TestThisBuildCreatesTheDefectReferenceAndTheTaskForm(t *testing.T) {
 	t.Parallel()
-	if version, creatable := SchemaVersion(), SchemaCreatable(); version != 25 || creatable != 25 {
-		t.Errorf("this build serves schema version %d, creatable %d, want 25, 25", version, creatable)
+	if version, creatable := SchemaVersion(), SchemaCreatable(); version != 26 || creatable != 26 {
+		t.Errorf("this build serves schema version %d, creatable %d, want 26, 26", version, creatable)
 	}
 	written, err := ParseForWrite(defectTask, nil)
 	if err != nil {
@@ -37,8 +37,8 @@ func TestThisBuildCreatesTheDefectReferenceAndTheTaskForm(t *testing.T) {
 		"agent":        {Since: 25, CreatableSince: 25},
 		"model":        {Since: 25, CreatableSince: 25},
 		"attests":      {Since: 20, CreatableSince: 25},
-		"pull_request": {Since: 20, CreatableSince: 26},
-		"workspace":    {Since: 22, CreatableSince: 26},
+		"pull_request": {Since: 20, CreatableSince: 27},
+		"workspace":    {Since: 22, CreatableSince: 27},
 	} {
 		versions, declared := Element{Kind: AttributeElement, Block: "plan_task", Name: name}.Versions()
 		if !declared || versions != want {
