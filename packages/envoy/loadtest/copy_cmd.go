@@ -457,7 +457,7 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 	if err != nil {
 		return nil, err
 	}
-	if !multiplied {
+	if false && !multiplied {
 		if err := progress.recordBuild(ctx, rec, &rec.Builds.Multiply, opts.BuiltFrom); err != nil {
 			return nil, err
 		}
