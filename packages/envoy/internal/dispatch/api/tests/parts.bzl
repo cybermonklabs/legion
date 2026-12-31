@@ -7,8 +7,7 @@ none, needs no edit of a BUILD file.
 
 A part runs the binary of its package's go_test, which the race detector instruments. The parts that
 hold a test to a plan, a count or a time that the race detector changes run one plain build of the
-package, which they share. So does each part that _PARTS lists after the package's first plain part: a
-part whose tests need the race detector comes before it.
+package, which they share: each says plain = True.
 """
 
 load("//bazel/go:defs.bzl", "anchored", "go_test_part")
@@ -144,7 +143,7 @@ _NO_DATABASE = {
 }
 
 # Each part by its target's name. `limit` is for a package that names the part in long_parts; in every
-# other package the part ends at 60 s.
+# other package the part ends at 60 s. The caller_reads groups hold tests of about the same total time.
 _PARTS = {
     group + "_test": _part(
         [group],
@@ -635,7 +634,7 @@ def skipped_tests():
     return ["-test.skip", anchored(left)] if left else []
 
 def _declare(name, part, pattern, plain, long, capped, groups):
-    """Declares one part. `plain` names the plain part that the package already has, if any."""
+    """Declares one part. For a plain part, `plain` names the part whose build it shares, if any."""
     limit = part.limit if long else _SHORT
     own_build = part.plain and not plain
     data = part.data
@@ -681,7 +680,8 @@ def test_parts(long_parts = [], capped_parts = []):
             tests = [part.pattern]
         if not tests:
             continue
-        _declare(name, part, part.pattern or anchored(tests), plain, name in long_parts, name in capped_parts, groups)
+        shared_plain = plain if part.plain else None
+        _declare(name, part, part.pattern or anchored(tests), shared_plain, name in long_parts, name in capped_parts, groups)
         declared.append(name)
         if part.plain and not plain:
             plain = name
