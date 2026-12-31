@@ -128,7 +128,7 @@ type DepsInput struct {
 	EnvoyToken string
 	// EnvoyAccountTokenFile is the file holding Dispatch's own projected service-account token for
 	// the listener's audience (cmd/dispatch: ENVOY_ACCOUNT_TOKEN_FILE), which every listener call
-	// reads and presents in EnvoyToken's place (envoy.WithAccountTokenFile); empty presents
+	// presents in EnvoyToken's place (envoy.WithAccountTokenFile); empty presents
 	// EnvoyToken. It is the one credential the listener takes a send's source dispatch and role
 	// mark, and the post a role publish delivers, from.
 	EnvoyAccountTokenFile string

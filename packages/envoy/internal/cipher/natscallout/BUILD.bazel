@@ -923,6 +923,7 @@ go_tagged_test(
     of = "natscallout_test",
     data = [
         ":hub_image_nats_server",
+        "//bazel/go:nats_server_stamp.bzl",
         "//packages/envoy:go.mod",
     ],
     deadline = 60,
