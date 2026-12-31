@@ -42,6 +42,7 @@ go_test(
         "capability_status_change_rule_elsewhere_test.go",
         "capability_stored_state_hooks_test.go",
         "capability_stored_state_test.go",
+        "capability_tree_place_test.go",
         "cli_metadata_test.go",
         "client_closed_routes_test.go",
         "code_key_mention_test.go",
