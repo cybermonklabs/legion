@@ -481,7 +481,7 @@ The four share one module, which pins their dependency versions, and one image; 
 - A document's room state, its history generation, its head and whether it was removed, is a row of `doc_room_state` that the transaction changing the document's stored history writes, in the statement that announces the change: a browser append, an API write's appends, a prune's checkpoint, a rebuild, a history delete and a removal.
   A prune, a rebuild and a history delete raise the generation once, and a room that reads a higher generation than the one it loaded closes and loads again, since the bounds of the stored versions cannot tell every new history from the old one.
   A write keeps the generation of its fork through commit and publication, because equal version numbers do not make a resident room of an older generation a source for its cursor, classification or loss verdict.
-  The build before neither reads nor writes the row, so a reader that finds the row's head unlike the stored history's reads the history (`docs.ReadRoomHead`), and the rule from the bounds stays beside the generation.
+  The build before neither reads nor writes the row, so a reader that finds the row's head unlike the stored history's must read the history, as `docs.ReadRoomHead` does in a build with the tag `testhooks`, and the rule from the bounds stays beside the generation.
   The row takes its keys from its document as that stands now, and it outlives the document, so a removal writes the row before it deletes the document.
 
 - `docs.LoadBeforeLock` names what an edit loads before its transaction, and `store.Pool.BeginInTurnLoading` runs that load as a step of the edit's turn, with no connection held by the turn and no lock.
@@ -694,6 +694,11 @@ The four share one module, which pins their dependency versions, and one image; 
   Every `/api/v2` route takes the plain form from its module's defaults until its declaration states the problem form, and only a row the rules of `/api/v2` bind may state it.
   The router's refusals that write through `apirefusal` follow the version of the path.
   The route's refusal policy and the test binary's check of each refusal body against the committed document hold only the routes in the problem form.
+
+- A `/api/v2` row answers a past time only where its own read class says so (`core.AnswersAtACut`), since a handler that reads the present for one part would show present data as past data.
+  Its handler calls the readers that the `/api/v1` route calls at a cut, and names each member that the records of that time do not give by its place in the `/api/v2` answer.
+  The row declares those places in `AbsentFields`, and the `/api/v2` document then requires none of these members in any answer that holds them, except a member whose field says in `StillRequired` which client needs it.
+  A form of the read that the row does not answer at a past time, a parameter or one value of it, is refused `400 AS_OF_NOT_SERVED`.
 
 - Each route of the table and each socket declares who may call it, its caller rule, and the router refuses a caller the rule does not admit before the handler runs (`internal/dispatch/api/route_callers.go`).
   The server refuses to start with a route or a socket that declares none, so a new route cannot leave it out.
