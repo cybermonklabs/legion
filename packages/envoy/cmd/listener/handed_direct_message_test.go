@@ -64,11 +64,24 @@ func TestHandoverDeliberateCopyPassesBlockedRoutineCopy(t *testing.T) {
 				}
 			}
 			var firstSequence uint64
+			recordedUnsettled := func(data []byte) bus.ControllerDeliveryAnswer {
+				return keptDeliveryTestReply(data, func(req bus.ControllerHistoricalMailRequest) (any, error) {
+					if req.SessionID != previous || req.Sequence != firstSequence {
+						return nil, fmt.Errorf("unexpected historical copy %s at %d", req.SessionID, req.Sequence)
+					}
+					return bus.ControllerHistoricalMailAnswer{Recorded: true}, nil
+				})
+			}
 			if fault == "retained_unclassified" {
 				routine.EventID, routine.ControllerDelivery = "handover-retained-unclassified-copy", ""
 				ack, err := client.JS().Publish(original, marshalListenerEnvelope(t, routine))
 				require.NoError(t, err)
 				firstSequence = ack.Sequence
+				custody, err := bus.SubscribeControllerDeliveryOperation(ctx, client.Conn, bus.ControllerHistoricalMailOperation,
+					func(_ context.Context, _ string, data []byte) bus.ControllerDeliveryAnswer { return recordedUnsettled(data) })
+				require.NoError(t, err)
+				t.Cleanup(func() { _ = custody.Unsubscribe() })
+				require.NoError(t, client.Conn.FlushWithContext(ctx))
 			} else {
 				ack, err := client.PublishStoredAckKeptFor(ctx, original, routine, routine.DedupeKey, bus.Keep{})
 				require.NoError(t, err)
@@ -199,6 +212,8 @@ func TestHandoverDeliberateCopyPassesBlockedRoutineCopy(t *testing.T) {
 					})
 				case bus.ControllerDeliveryReserveOperation, bus.ControllerDeliveryFinishOperation:
 					return bus.ControllerDeliveryAnswer{Value: json.RawMessage(`{}`)}
+				case bus.ControllerHistoricalMailOperation:
+					return recordedUnsettled(data)
 				case bus.ControllerDeliveryReturnArchitectOperation:
 					return keptDeliveryTestReply(data, func(req bus.ControllerArchitectReturnRequest) (any, error) {
 						returned <- req
