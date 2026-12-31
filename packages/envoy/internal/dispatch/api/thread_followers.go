@@ -12,7 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -37,7 +36,7 @@ func (s *server) changeThreadFollowerV1(w http.ResponseWriter, r *http.Request, 
 func (s *server) followCommentThreadV2(w http.ResponseWriter, r *http.Request) {
 	var following conversations.CommentThreadFollower
 	if s.changeThreadFollowerV2(w, r, true, func(ctx context.Context, tx pgx.Tx, root, sessionID, stamped string) error {
-		followers, err := conversations.ReadCommentThreadFollowers(ctx, tx, root)
+		followers, err := (&conversations.Server{Server: s.Server}).ReadCommentThreadFollowers(ctx, tx, root)
 		if err != nil {
 			return err
 		}
