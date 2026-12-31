@@ -398,7 +398,7 @@ send POST "/api/v1/issues/$key/artifacts" "$(jq -cn --arg s "$session" \
     content: "How this issue is proved.\n\n:::check{#k-v2 surface=\"api\" run=\"true\"}\nCheck for lens v2.\n:::\n"}')"
 want_status 201 V2 "upload verification document for result kind"
 
-person_send POST "/api/v1/issues/$key/results" \
+person_send POST "/api/v2/issues/$key/results" \
   '{"check": "k-v2", "verdict": "pass", "commit": "1111111111111111111111111111111111111111", "negative_control": "Broke the route and saw the failure."}'
 want_status 201 V2 "record a check result on $key"
 result_id="$(jq -er '.result.id' "$work/body")" || fail V2 "record a check result on $key" "no result id: $(body)"

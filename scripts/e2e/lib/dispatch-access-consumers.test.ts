@@ -4,7 +4,7 @@ import { oldPluginRefusals } from "./live-conversation-codex";
 import { paneDelivery } from "./live-conversation-sender-origin";
 
 const session = "019b2c4e-7a10-7d3e-9c55-0d1f2e3a4b5c";
-const history = `/api/v1/agents/${session}/stream/history`;
+const history = `/api/v2/agents/${session}/stream/history`;
 const agent = 'probe status=503 level=ERROR path="/another-path"';
 
 for (const encoding of ["text", "json"] as const) {

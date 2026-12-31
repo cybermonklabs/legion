@@ -149,10 +149,11 @@ export async function writeHandoff(
   phase: HandoffPhase,
   token: string
 ): Promise<string> {
-  const answer = await fetch(new URL(`/api/v1/issues/${key}/handoffs/${phase}`, baseUrl), {
+  const answer = await fetch(new URL(`/api/v2/issues/${key}/handoffs`, baseUrl), {
     body: JSON.stringify({
       actor: PLANNER,
       body: JSON.stringify({ phase, schemaVersion: 1, summary: roundSummary(key, phase) }),
+      phase,
     }),
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     method: "POST",

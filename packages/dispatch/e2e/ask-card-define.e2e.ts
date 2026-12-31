@@ -140,7 +140,7 @@ async function defineOn(page: Page, surface: Surface): Promise<void> {
   expect(ask.question).toContain(WORDS);
   expect(ask.rewrite).toBeUndefined();
   expect(await callsOf(DEFINE_PROMPT)).toBe(1);
-  const appended = JSON.stringify(await getEventLog({ after: eventsBefore }));
+  const appended = JSON.stringify(await getEventLog({ after: String(eventsBefore) }));
   for (const text of [WORDS, MEANING, AGENT_MEANING]) expect(appended).not.toContain(text);
   const issueEvents = await getIssueEvents(seeded.issueKey);
   expect(editsOf(issueEvents, seeded.askId)).toHaveLength(editsBefore);

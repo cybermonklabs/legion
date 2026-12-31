@@ -300,17 +300,15 @@ export function judge(e: Evidence): string[] {
   return lines;
 }
 
-type ResultsRecord = {
-  checks: {
-    block_id: string;
-    pass_stands?: { answer: string; results?: string[] };
-    results?: CheckResult[];
-  }[];
+type CheckRecord = {
+  block_id: string;
+  pass_stands?: { answer: string; results?: string[] };
+  results?: CheckResult[];
 };
 
-function checksOf(record: ResultsRecord): Check[] {
-  observed(Array.isArray(record.checks), "Dispatch results names no check list");
-  return record.checks.flatMap((c) => {
+function checksOf(records: CheckRecord[]): Check[] {
+  observed(Array.isArray(records), "results.json holds no check list");
+  return records.flatMap((c) => {
     const answer = c.pass_stands?.answer ?? "";
     const results = c.results ?? [];
     const row = { check: c.block_id, answer, results };
@@ -368,7 +366,7 @@ async function evidence(repo: string, capture: string, restartFile: string): Pro
       read<{ issue: string; tasks: { task: string; steps: Omit<Step, "task">[] }[] }>("steps.json"),
       read<{ key: string; status: string; closed_at: string; repo: string }>("issue.json"),
       read<Event[]>("events.json"),
-      read<ResultsRecord>("results.json"),
+      read<CheckRecord[]>("results.json"),
       read<Pull[]>("prs.json"),
       read<{ full_name: string; default_branch: string }>("repository.json"),
       read<Rule[]>("default-branch-rules.json"),

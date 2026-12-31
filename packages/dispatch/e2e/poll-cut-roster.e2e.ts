@@ -177,31 +177,29 @@ test("a page reads the states of the sessions it draws: a heartbeat, a join and 
             .find((path) => entry.test(path)) ?? "";
         const headers = new Headers({ "Dispatch-Trees": "1" });
         if (build !== "") headers.set(buildHeader, build);
-        const response = await fetch("/api/v1/agents", { credentials: "same-origin", headers });
-        return {
-          body: (await response.json()) as Record<string, unknown>[],
-          status: response.status,
-        };
+        const response = await fetch("/api/v2/agents", { credentials: "same-origin", headers });
+        const body = (await response.json()) as { items: Record<string, unknown>[] };
+        return { rows: body.items, status: response.status };
       },
       { buildHeader: DISPATCH_WEB_BUILD_HEADER, entryChunk: DASHBOARD_ENTRY_CHUNK_PATTERN.source }
     );
     expect(listed.status, "step 5: the agents list's status").toBe(200);
-    expect(listed.body.map((row) => row.session_id).sort()).toEqual(
+    expect(listed.rows.map((row) => row.session_id).sort()).toEqual(
       [builder.session_id, reviewer.session_id, joining.session_id].sort()
     );
-    for (const row of listed.body) {
+    for (const row of listed.rows) {
       expect(Object.keys(row).sort(), `step 5: the fields of ${String(row.session_id)}`).toEqual(
         AGENT_LIST_FIELDS
       );
       expect(typeof row.last_seen, `step 5: ${String(row.session_id)}'s last_seen`).toBe("number");
     }
-    const ordered = [...listed.body].sort(
+    const ordered = [...listed.rows].sort(
       (left, right) =>
         Number(right.last_seen) - Number(left.last_seen) ||
         String(left.session_id).localeCompare(String(right.session_id))
     );
     expect(
-      listed.body.map((row) => row.session_id),
+      listed.rows.map((row) => row.session_id),
       "step 5: newest heartbeat first, then by id"
     ).toEqual(ordered.map((row) => row.session_id));
 

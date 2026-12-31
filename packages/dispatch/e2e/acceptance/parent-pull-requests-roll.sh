@@ -55,8 +55,6 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-keep() { [[ -z "$evidence" ]] || cp -- "$1" "$evidence/$2"; }
-
 db() {
   query "$1" "$2" "$3"
   [[ -z "$evidence" ]] || printf -- '-- %s: %s\n%s\n=> %s\n\n' "$1" "$2" "$3" "$answer" >>"$evidence/psql-answers.txt"
@@ -94,28 +92,6 @@ fake() {
     "http://127.0.0.1:$github_port/__fixture/repos" 2>"$work/curl")" || fail "$section" "$what" "$(<"$work/curl")"
   [[ "$code" == 2?? ]] || fail "$section" "$what" "the fake GitHub answered HTTP $code: $(<"$work/fake-body")"
   pass "$section" "$what"
-}
-
-results_json() {
-  cli api --path "/api/v1/issues/$key/results" >"$work/api.out" 2>"$work/api.err" ||
-    fail "$1" "dispatch api --path /api/v1/issues/$key/results" "it exited $?: $(<"$work/api.out") $(<"$work/api.err")"
-  sed -n '/^{/,$p' "$work/api.out" >"$work/body"
-  jq -e '.checks | arrays' "$work/body" >/dev/null 2>&1 ||
-    fail "$1" "dispatch api --path /api/v1/issues/$key/results" "no checks in: $(head -c 600 "$work/api.out")"
-  keep "$work/body" "$1-results.json"
-}
-
-stands() {
-  local want compared
-  want="$(jq -cn --arg p "$parent" --arg h "$h1" '{kind: "pull_request", repo: $p, pull_request: 7, commit: $h}')"
-  compared="$(jq -c --arg c "$2" '[.checks[] | select(.block_id == $c) | .compared_with[]? | {kind, repo, pull_request, commit}]' "$work/body")"
-  jq -e --argjson want "$want" 'any(.[]; . == $want)' <<<"$compared" >/dev/null ||
-    fail "$1" "$2 is compared with the head of $parent#7 at $h1" "it is compared with $compared"
-  pass "$1" "$2 is compared with $want"
-  printf 'OBSERVED: %s %s pass_stands and commit_stands of its results: %s\n' "$1" "$2" \
-    "$(jq -c --arg c "$2" '[.checks[] | select(.block_id == $c) | {pass_stands, results: [.results[]? | {id, commit_repo, commit_stands}]}]' "$work/body")"
-  expect "$1" "a pass of $2 stands: pass_stands.answer is yes" '["yes"]' \
-    --arg c "$2" '[.checks[] | select(.block_id == $c) | .pass_stands.answer]'
 }
 
 

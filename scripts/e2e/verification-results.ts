@@ -108,11 +108,12 @@ function asPerson(method: string, path: string, body?: Json): Promise<unknown> {
 }
 
 async function checksOf(key: string, at?: string): Promise<readonly CheckBlock[]> {
-  const query = at === undefined ? "" : `?at=${encodeURIComponent(at)}`;
-  const body = (await asSession("GET", issuePath(key, `/results${query}`))) as {
-    checks: CheckBlock[];
-  };
-  return body.checks;
+  const query = at === undefined ? "" : `&at=${encodeURIComponent(at)}`;
+  const body = (await asSession(
+    "GET",
+    `/api/v2/issues/${encodeURIComponent(key)}/checks?limit=200${query}`
+  )) as { items: CheckBlock[] };
+  return body.items;
 }
 
 async function checkOf(key: string, blockID: string): Promise<CheckBlock> {

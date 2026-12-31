@@ -374,12 +374,12 @@ api() {
   curl -fsS -H "X-Dispatch-User: ${person}" -H 'Content-Type: application/json' "$@"
 }
 
-capability="$(api "${base}/api/v1/going/capability" | tr -d '[:space:]')" ||
-  refuse 'the capability route could not be read'
-want_capability='{"model_configured":true,"answer":{"configured":true,"model":"going-smoke-fake"},"can_change":false}'
-[[ "$capability" == "$want_capability" ]] ||
-  refuse "the capability route answered ${capability}, want ${want_capability}"
-printf 'going-smoke: capability %s\n' "$capability"
+text_model="$(api "${base}/api/v2/settings/text-model" | tr -d '[:space:]')" ||
+  refuse 'the text model setting could not be read'
+want_text_model='{"model_configured":true}'
+[[ "$text_model" == "$want_text_model" ]] ||
+  refuse "the text model setting answered ${text_model}, want ${want_text_model}"
+printf 'going-smoke: text model setting %s\n' "$text_model"
 
 readonly project="GOING${RANDOM}"
 readonly title="The pager handover at the end of the night watch"

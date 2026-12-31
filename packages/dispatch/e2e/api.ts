@@ -488,22 +488,26 @@ export function changeIssueStatus(
 
 export function recordCheckResult(
   issue: string,
-  input: Body<"/api/v1/issues/{key}/results", "post">,
+  input: Body<"/api/v2/issues/{key}/results", "post">,
   options: ApiOptions = { as: "agent" }
 ) {
-  return post("/api/v1/issues/{key}/results", { body: input, params: { key: issue } }, options);
+  return post("/api/v2/issues/{key}/results", { body: input, params: { key: issue } }, options);
 }
 
-export function recordDeploy(input: Body<"/api/v1/deploys", "post">, options: ApiOptions = {}) {
-  return post("/api/v1/deploys", { body: input }, options);
+export function recordDeploy(input: Body<"/api/v2/deploys", "post">, options: ApiOptions = {}) {
+  return post("/api/v2/deploys", { body: input }, options);
 }
 
 export function retractCheckResult(
   id: string,
-  input: Body<"/api/v1/results/{id}/retract", "post">,
+  input: Omit<Body<"/api/v2/results/{id}/state", "put">, "state">,
   options: ApiOptions = { as: "agent" }
 ) {
-  return post("/api/v1/results/{id}/retract", { body: input, params: { id } }, options);
+  return put(
+    "/api/v2/results/{id}/state",
+    { body: { ...input, state: "retracted" }, params: { id } },
+    options
+  );
 }
 
 export function getIssueChecks(issue: string, options: ApiOptions = {}) {
@@ -614,7 +618,10 @@ export function unsnoozeAsk(id: string, options: ApiOptions = {}) {
 }
 
 export function listAgents(options: ApiOptions = {}) {
-  return get("/api/v1/agents", {}, options);
+  return everyRow(
+    (page) => get("/api/v2/agents", { query: page }, options),
+    ({ session_id }) => session_id
+  );
 }
 
 export function listAgentMessages(sessionID: string, options: ApiOptions = {}) {
@@ -965,15 +972,16 @@ export function getReaderWords(
   return get("/api/v1/words", { query: { ...query, reader: login } }, { login, ...options });
 }
 
-export function getEventLog(
-  query: Query<"/api/v1/events/log", "get"> = {},
+export async function getEventLog(
+  query: Query<"/api/v2/events", "get"> = {},
   options: ApiOptions = {}
 ): Promise<DispatchEvent[]> {
-  return getAnswering<DispatchEvent[], "/api/v1/events/log">(
-    "/api/v1/events/log",
+  const page = await getAnswering<{ items: DispatchEvent[] | null }, "/api/v2/events">(
+    "/api/v2/events",
     { query },
     options
   );
+  return page.items ?? [];
 }
 
 export function listAskFollowers(id: string, options: ApiOptions = {}) {
@@ -1263,10 +1271,10 @@ export function createHandoff(
   actor: Actor = seedActor
 ) {
   return post(
-    "/api/v1/issues/{key}/handoffs/{phase}",
+    "/api/v2/issues/{key}/handoffs",
     {
-      body: { body: typeof body === "string" ? body : JSON.stringify(body) },
-      params: { key: issue, phase },
+      body: { body: typeof body === "string" ? body : JSON.stringify(body), phase },
+      params: { key: issue },
     },
     { actor, as: "agent" }
   );

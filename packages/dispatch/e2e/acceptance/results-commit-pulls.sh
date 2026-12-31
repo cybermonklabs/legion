@@ -240,18 +240,18 @@ want_ended() {
 }
 
 results() {
-  on "$1" GET "/api/v1/issues/$2/results"
+  on "$1" GET "/api/v2/issues/$2/checks"
   if [[ "$status" == 200 ]]; then
     cp "$work/body" "$work/results.json"
   else
     printf '{}' >"$work/results.json"
-    miss read "process $1's GET /api/v1/issues/$2/results answered $status: $(body)"
+    miss read "process $1's GET /api/v2/issues/$2/checks answered $status: $(body)"
   fi
 }
 
 standing() {
   jq -r --arg id "${result_id[$1]}" \
-    'first(.checks[]?.results[]? | select(.id == $id) | .commit_stands.answer // "none") // "absent"' \
+    'first(.items[]?.results[]? | select(.id == $id) | .commit_stands.answer // "none") // "absent"' \
     "$work/results.json" 2>/dev/null || printf 'unreadable'
 }
 
@@ -322,7 +322,7 @@ fake_github "name $key in the bodies of #97 and #99" PATCH "repos/$repo" \
   "$(jq -cn --argjson pulls "$(widgets_pulls "$key")" '{pulls: $pulls}')"
 declare -A result_id=()
 record() {
-  on a POST "/api/v1/issues/$1/results" "$(jq -cn --arg c "${sha[$2]}" --argjson a "$(actor)" \
+  on a POST "/api/v2/issues/$1/results" "$(jq -cn --arg c "${sha[$2]}" --argjson a "$(actor)" \
     '{check: "k1", verdict: "pass", commit: $c, negative_control: "Broke the check and saw it fail.", actor: $a}')"
   want_status 201 setup "record a pass of k1 on $1 at $2"
   result_id[$2]="$(jq -er '.result.id' "$work/body")" || fail setup "record a pass of k1 on $1 at $2" "no id: $(body)"
@@ -448,9 +448,9 @@ deploy() {
   local deployed first
   deployed="$(jq -cn --arg r "$repo" --arg c "${sha[$2]}" --arg g "${3:-}" \
     '{repo: $r, program: "e2e-held", commit: $c} + (if $g == "" then {} else {generation: ($g | tonumber)} end)')"
-  on c POST /api/v1/deploys "$deployed"
+  on c POST /api/v2/deploys "$deployed"
   first="$status"
-  on c POST /api/v1/deploys "$deployed"
+  on c POST /api/v2/deploys "$deployed"
   [[ "$first" == 201 && "$status" == 200 ]] ||
     miss "$1" "the deploy at $2 answered $first, then $status: $(body); want 201, then 200"
   read_requests

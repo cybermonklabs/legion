@@ -25,19 +25,31 @@ function json(body: unknown, status = 200): Response {
 }
 
 async function copy(
-  source: { asks?: object[]; comments?: object[] },
+  source: { asks?: object[]; checks?: object[]; comments?: object[] },
   failEdit = false
 ): Promise<{ calls: Call[]; tally: Tally }> {
   const dir = mkdtempSync(join(tmpdir(), "preview-copy-"));
   dirs.push(dir);
   const reads: Record<string, unknown> = {
     "/api/v1/projects": [{ key: "DEMO", name: "Demo" }],
-    [`/api/v1/issues/${KEY}`]: { created_by: SESSION, key: KEY, status: "triage", title: "Demo" },
+    [`/api/v1/issues/${KEY}`]: {
+      created_by: SESSION,
+      key: KEY,
+      status: "triage",
+      title: "Demo",
+      verification_artifact_id: source.checks && "verification",
+    },
     [`/api/v1/issues/${KEY}/artifacts`]: [],
     [`/api/v1/issues/${KEY}/asks?thread=1`]: source.asks ?? [],
     [`/api/v1/issues/${KEY}/comments`]: source.comments ?? [],
     [`/api/v1/issues/${KEY}/messages`]: [],
   };
+  for (const offset of [0, 199]) {
+    reads[`/api/v2/issues/${KEY}/checks?limit=200&offset=${offset}`] = {
+      items: source.checks?.slice(offset, offset + 200),
+      total: source.checks?.length,
+    };
+  }
   writeFileSync(join(dir, "reads.json"), JSON.stringify(reads));
   writeFileSync(
     join(dir, "read.mjs"),
@@ -182,5 +194,16 @@ test("a resolved comment counts its resolution as copied", async () => {
   const { calls, tally } = await copy({ comments: [comment] });
   expect(calls.some((c) => c.path === "/api/v1/comments/comment-copy/resolve")).toBe(true);
   expect(tally.copied).toMatchObject({ comment: 1, "comment resolution": 1 });
+  expect(tally.refused).toEqual([]);
+});
+
+test("the results of every page of checks are read", async () => {
+  const checks = Array.from({ length: 201 }, (_, index) => ({
+    block_id: `c${index}`,
+    issue_key: KEY,
+    results: [{ check_issue_key: "DEMO-2", issue_key: KEY }],
+  }));
+  const { tally } = await copy({ checks });
+  expect(tally.left_out).toEqual({ "result recorded by or on another issue": 201 });
   expect(tally.refused).toEqual([]);
 });

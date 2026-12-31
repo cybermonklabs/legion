@@ -208,10 +208,17 @@ curl -sS -o /dev/null -c "$work/jar" "$base/auth/_dev/signin?login=$(q "$person"
   fail "$section" "sign $person in" "$(<"$work/curl")"
 [[ -s "$work/jar" ]] || fail "$section" "sign $person in" "the dev sign-in route left no cookie"
 pass "$section" "signed $person in"
-send GET /api/v1/agents
-want_status 200 "$section" "list the agents"
-jq -e --arg s "$agent" 'any(.. | objects | select(has("session_id")); .session_id == $s)' "$work/body" >/dev/null ||
-  fail "$section" "the listener lists $agent" "it lists $(jq -c '[.. | objects | .session_id? // empty]' "$work/body")"
+listed=0
+: >"$work/agents"
+while :; do
+  send GET "/api/v2/agents?limit=200&offset=$listed"
+  want_status 200 "$section" "list the agents from $listed on"
+  jq -r '.items[].session_id' "$work/body" >>"$work/agents" || fail "$section" "list the agents from $listed on" "$(body)"
+  listed=$((listed + 200))
+  ((listed < $(jq '.total' "$work/body"))) || break
+done
+grep -qxF -- "$agent" "$work/agents" ||
+  fail "$section" "the listener lists $agent" "it lists $(paste -sd ' ' "$work/agents")"
 pass "$section" "the listener lists $agent"
 
 printf '\x89PNG\r\n\x1a\nnode-projects %s' "$stamp" >"$work/photo.png"

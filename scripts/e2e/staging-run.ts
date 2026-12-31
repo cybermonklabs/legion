@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rmdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { parseArgs } from "node:util";
+import { everyRow } from "../../packages/dispatch/web/src/api/whole-list";
 
 type Wire = {
   key: string;
@@ -348,7 +349,7 @@ const routeNames = {
   steps: "steps",
   handoffs: "handoffs",
   roles: "role-holders",
-  results: "results",
+  checks: "checks",
 };
 
 export type DiscoveryReads = {
@@ -450,7 +451,18 @@ async function capture(
   const files: string[] = [];
   const errors: Record<string, string> = {};
   const path = `/api/v1/issues/${run.issue}`;
+  const lists = `/api/v2/issues/${run.issue}`;
   const api = (p: string) => dispatch(target, dir, p);
+  const rows = <Row>(p: string, keyOf: (row: Row) => string) =>
+    everyRow(
+      ({ limit, offset }) =>
+        dispatch<{ items: Row[] | null; total: number }>(
+          target,
+          dir,
+          `${p}?limit=${limit}&offset=${offset}`
+        ),
+      keyOf
+    );
   const get = async <T>(name: string, read: () => Promise<T>) => {
     try {
       const data = await read();
@@ -471,9 +483,11 @@ async function capture(
   const steps = await get("steps.json", () => api(`${path}/${routeNames.steps}`));
   const holders = await get("role-holders.json", () => api(`${path}/${routeNames.roles}`));
   const handoffs = await get("handoffs.json", () =>
-    dispatch<Wire[]>(target, dir, `${path}/${routeNames.handoffs}`)
+    rows<Wire>(`${lists}/${routeNames.handoffs}`, ({ id }) => id)
   );
-  await get("results.json", () => api(`${path}/${routeNames.results}`));
+  await get("results.json", () =>
+    rows<{ block_id: string }>(`${lists}/${routeNames.checks}`, ({ block_id }) => block_id)
+  );
   await get("results.txt", () => cli(target, dir, ["results", "--issue", run.issue]));
   await get("board.json", () => api(`/api/v1/projects/${target.project}/legion/board`));
   await get("daemon.json", () => api(`/api/v1/projects/${target.project}/legion/daemon`));
@@ -491,7 +505,7 @@ async function capture(
   await mkdir(join(out, "handoff-bodies"), { mode: 0o700 });
   for (const { id } of handoffs ?? []) {
     if (typeof id === "string" && idPattern.test(id))
-      await get(`handoff-bodies/${id}.json`, () => api(`/api/v1/handoffs/${id}`));
+      await get(`handoff-bodies/${id}.json`, () => api(`/api/v2/handoffs/${id}`));
   }
   let pulls: Wire[] | undefined;
   if (inventory === undefined)

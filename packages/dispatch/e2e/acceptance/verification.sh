@@ -218,7 +218,7 @@ record() {
 
 refused_result() {
   local want_code="$5" want_status_code="$6"
-  send POST "/api/v1/issues/$3/results" "$4"
+  send POST "/api/v2/issues/$3/results" "$4"
   want_status "$want_status_code" "$1" "$2 is refused $want_status_code"
   expect "$1" "$2 is refused $want_code" "\"$want_code\"" '.code'
 }

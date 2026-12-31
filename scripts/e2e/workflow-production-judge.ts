@@ -426,12 +426,16 @@ function merged(capture: Capture): string {
 function adoptedChecks(capture: Capture): CheckBlock[] {
   const { adopted } = capture.run;
   const name = `end/${adopted}/results.json`;
-  const { issue: owner, checks } = capture.read<{ issue: string; checks: CheckBlock[] }>(name);
+  const {
+    issue: owner,
+    items,
+    total,
+  } = capture.read<{ issue: string; items: CheckBlock[]; total: number }>(name);
   requireEvidence(
-    owner === adopted && Array.isArray(checks),
-    `${name} has no check list for ${adopted}`
+    owner === adopted && Array.isArray(items) && items.length === total,
+    `${name} has no whole check list for ${adopted}`
   );
-  const own = checks.filter((block) => block.issue_key === adopted);
+  const own = items.filter((block) => block.issue_key === adopted);
   requireEvidence(own.length > 0, `${name} has no check of ${adopted}`);
   return own;
 }

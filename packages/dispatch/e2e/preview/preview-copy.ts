@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import { DISPATCH_ASK_QUESTION_MAX_UNITS } from "@legion/contracts/dispatch-tools";
 import type { Result } from "../../web/src/api/paths";
 import type { Actor } from "../../web/src/api/types";
+import { everyRow } from "../../web/src/api/whole-list";
 
 type Scope = { public_projects: string[]; issues: string[] };
 type Writer = { login: string } | { as: "agent"; actor: Actor };
@@ -12,7 +13,7 @@ type Comment = Row<Result<"/api/v1/issues/{key}/comments", "get">>;
 type Ask = Row<Result<"/api/v1/issues/{key}/asks", "get">>;
 type Artifact = Result<"/api/v1/issues/{key}/artifacts", "get">[number];
 type Thread = Row<Result<"/api/v1/issues/{key}/messages", "get">>;
-type Checks = Result<"/api/v1/issues/{key}/results", "get">;
+type Checks = Result<"/api/v2/issues/{key}/checks", "get">;
 type Blocks = Result<"/api/v1/artifacts/{id}/blocks", "get">;
 type DocumentText = Result<"/api/v1/issues/{key}/artifacts/{slug}/text", "get">;
 type Projects = Result<"/api/v1/projects", "get">;
@@ -65,11 +66,11 @@ function checkScope(): void {
   }
 }
 
-async function prod<T>(path: string): Promise<T> {
+async function prod<T>(path: string, version = "v1"): Promise<T> {
   const named = /^issues\/([A-Z][A-Z0-9]*)-[0-9]+/.exec(path);
   if (named && !scope.public_projects.includes(named[1]))
     throw new ScopeRefused(`a read of ${path} names project ${named[1]}`);
-  const child = Bun.spawn(["dispatch", "api", "--path", `/api/v1/${path}`], {
+  const child = Bun.spawn(["dispatch", "api", "--path", `/api/${version}/${path}`], {
     stderr: "pipe",
     stdin: "ignore",
     stdout: "pipe",
@@ -243,8 +244,12 @@ async function copyIssue(key: string): Promise<void> {
     prod<Artifact[]>(`issues/${key}/artifacts`),
     prod<Thread[]>(`issues/${key}/messages`),
   ]);
-  const checks: NonNullable<Checks["checks"]> = issue.verification_artifact_id
-    ? ((await prod<Checks>(`issues/${key}/results`)).checks ?? [])
+  const checks = issue.verification_artifact_id
+    ? await everyRow(
+        ({ limit, offset }) =>
+          prod<Checks>(`issues/${key}/checks?limit=${limit}&offset=${offset}`, "v2"),
+        ({ block_id }) => block_id
+      )
     : [];
   const documents = artifacts.filter(
     (a) =>
