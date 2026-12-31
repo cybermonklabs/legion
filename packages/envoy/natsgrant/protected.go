@@ -33,6 +33,7 @@ const (
 	consumerClickHouse
 	consumerOSSVFind
 	consumerCatchup
+	consumerCatchupTopic
 	consumerRetention
 	consumerListener
 	consumerDaemon
@@ -93,6 +94,7 @@ const (
 	ownerOSSVFind
 	ownerOSSVFindConsumers
 	ownerTopology
+	ownerCatchupStore
 )
 
 type ConsumerOwner struct {
@@ -144,6 +146,12 @@ func OSSVFindConsumersOwner() ConsumerOwner {
 
 func TopologyOwner() ConsumerOwner {
 	return ConsumerOwner{kind: ownerTopology}
+}
+
+// CatchupStoreOwner owns the twelve pull durables with which catch-up looks through its topics. It makes and deletes
+// them, and acknowledges nothing.
+func CatchupStoreOwner() ConsumerOwner {
+	return ConsumerOwner{kind: ownerCatchupStore}
 }
 
 var protectedProjectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
@@ -216,7 +224,7 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc := &ProtectedConsumers{
 		projects:           slices.Clone(projects),
 		listenerMachineIDs: slices.Clone(listenerMachineIDs),
-		names:              make([]protectedConsumer, 0, 48+2*len(listenerMachineIDs)+25*len(projects)),
+		names:              make([]protectedConsumer, 0, 60+2*len(listenerMachineIDs)+25*len(projects)),
 	}
 	for _, name := range DispatchDurables() {
 		pc.addPair(name, consumerDispatch, "")
@@ -230,6 +238,9 @@ func NewProtectedConsumers(projects, listenerMachineIDs []string) (*ProtectedCon
 	pc.add(bus.ClickHouseDurable, consumerClickHouse, "", 0)
 	pc.add(OSSVFindDurable, consumerOSSVFind, "", 0)
 	pc.add(catchupRetirementsDurable, consumerCatchup, "", 0)
+	for _, name := range topology.CatchupTopicDurables() {
+		pc.add(name, consumerCatchupTopic, "", 0)
+	}
 	pc.addOn(catchupRequestsStream, catchupRequestsDurable, consumerCatchup, "", 0)
 	for generation := 1; generation <= protectedRetentionCeiling; generation++ {
 		name := bus.RetentionDurableName(generation)
@@ -346,6 +357,10 @@ func (owner ConsumerOwner) keeps(name *protectedConsumer, retentionGeneration in
 	case ownerTopology:
 		if name.family == consumerProvisioned {
 			return consumerCreate
+		}
+	case ownerCatchupStore:
+		if name.family == consumerCatchupTopic {
+			return consumerCreate | consumerPull | consumerDelete
 		}
 	}
 	return 0

@@ -234,6 +234,8 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.OSSVFindConsumersOwner()
 	case config.NATSTopology:
 		return natsgrant.TopologyOwner()
+	case config.NATSCatchupStore:
+		return natsgrant.CatchupStoreOwner()
 	default:
 		return natsgrant.ConsumerOwner{}
 	}

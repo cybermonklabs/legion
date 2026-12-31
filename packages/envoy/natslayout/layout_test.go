@@ -1177,11 +1177,20 @@ func TestTopologyInputsDerivesCatchupStorageCallsFromTheProductionGrant(t *testi
 		{Call: "notifications.envoy.list.*", Target: "ENVOY_NOTIFICATIONS", Response: single},
 		{Call: "notifications.envoy.deadletter.*.*", Target: "ENVOY_NOTIFICATIONS", Response: single},
 		{Call: "notifications.envoy.notice.>", Target: "ENVOY_NOTIFICATIONS", Response: single},
+		{Call: "$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES", Target: "ENVOY_CI_COPIES", Response: single},
 	}
 	for _, stream := range []string{"ENVOY_NOTIFICATIONS", "ENVOY_MAILBOXES", "KV_envoy_session_records", "KV_envoy_fanout", "KV_envoy_private_projects", "KV_envoy_session_marks", "KV_envoy_transfers", "KV_envoy_presence"} {
 		want = append(want,
 			CatchupStorageCall{Call: "$JS.API.STREAM.INFO." + stream, Target: stream, Response: single},
 			CatchupStorageCall{Call: "$JS.API.STREAM.MSG.GET." + stream, Target: stream, Response: single},
+		)
+	}
+	for topic := 1; topic <= 12; topic++ {
+		durable := fmt.Sprintf("ENVOY_NOTIFICATIONS.catchup-topic-%d", topic)
+		want = append(want,
+			CatchupStorageCall{Call: "$JS.API.CONSUMER.CREATE." + durable, Target: "ENVOY_NOTIFICATIONS", Response: single},
+			CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT." + durable, Target: "ENVOY_NOTIFICATIONS", Response: topology.ResponseStream},
+			CatchupStorageCall{Call: "$JS.API.CONSUMER.DELETE." + durable, Target: "ENVOY_NOTIFICATIONS", Response: single},
 		)
 	}
 	require.ElementsMatch(t, want, in.CatchupStorageCalls)
@@ -1207,6 +1216,8 @@ func TestEachCatchupStorageCallTakesItsResponseFromTheCall(t *testing.T) {
 		{"stream-info", CatchupStorageCall{Call: "$JS.API.STREAM.INFO.KV_envoy_transfers", Target: "KV_envoy_transfers", Response: single}, Response{}},
 		{"leader-get", CatchupStorageCall{Call: "$JS.API.STREAM.MSG.GET.KV_envoy_transfers", Target: "KV_envoy_transfers", Response: single}, Response{}},
 		{"direct-get-of-a-key", CatchupStorageCall{Call: "$JS.API.DIRECT.GET.KV_envoy_transfers.$KV.envoy_transfers.k1", Target: "KV_envoy_transfers", Response: single}, Response{}},
+		{"consumer-create", CatchupStorageCall{Call: "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.fixture-reader", Target: "ENVOY_NOTIFICATIONS", Response: single}, Response{}},
+		{"consumer-delete", CatchupStorageCall{Call: "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.fixture-reader", Target: "ENVOY_NOTIFICATIONS", Response: single}, Response{}},
 		{"pull", CatchupStorageCall{Call: "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.fixture-reader", Target: "ENVOY_MAILBOXES", Response: stream}, Response{Type: stream}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -1223,7 +1234,7 @@ func TestEachCatchupStorageCallTakesItsResponseFromTheCall(t *testing.T) {
 
 	for _, row := range []struct{ name, call string }{
 		{"unknown-purge", "$JS.API.STREAM.PURGE.KV_envoy_transfers"},
-		{"unknown-consumer-create", "$JS.API.CONSUMER.CREATE.ENVOY_MAILBOXES.fixture-reader"},
+		{"unknown-durable-create", "$JS.API.CONSUMER.DURABLE.CREATE.ENVOY_NOTIFICATIONS.fixture-reader"},
 		{"unknown-batch-get", "$JS.API.DIRECT.GET.KV_envoy_transfers"},
 		{"unknown-acknowledgement", "$JS.ACK.ENVOY_MAILBOXES.fixture-reader.>"},
 	} {

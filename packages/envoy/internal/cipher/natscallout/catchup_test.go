@@ -59,7 +59,7 @@ func requestAs(user, token string) Request {
 func TestOneTokenOfTheReadServiceGetsEachOfItsTwoLogins(t *testing.T) {
 	t.Parallel()
 	now := time.Now().Truncate(time.Second)
-	for name, row := range map[string]struct{ token, login time.Duration }{
+	for name, life := range map[string]struct{ token, login time.Duration }{
 		"a token of an hour":    {time.Hour, 10 * time.Minute},
 		"a token of 10 minutes": {10 * time.Minute, 10 * time.Minute},
 		"a token of 7 minutes":  {7 * time.Minute, 7 * time.Minute},
@@ -67,16 +67,19 @@ func TestOneTokenOfTheReadServiceGetsEachOfItsTwoLogins(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			deps := Deps{
 				Now:          func() time.Time { return now },
-				ServiceToken: serviceTokens(map[string]platformToken{"token": {account: catchupAccount, issued: now, expiry: now.Add(row.token)}}),
+				ServiceToken: serviceTokens(map[string]platformToken{"token": {account: catchupAccount, issued: now, expiry: now.Add(life.token)}}),
 			}
-			for user, grant := range map[string]natsgrant.Permissions{
-				"catchup-store":  natsgrant.CatchupStore(),
-				"catchup-answer": natsgrant.CatchupAnswer(),
+			for user, row := range map[string]struct {
+				grant natsgrant.Permissions
+				owner natsgrant.ConsumerOwner
+			}{
+				"catchup-store":  {natsgrant.CatchupStore(), natsgrant.CatchupStoreOwner()},
+				"catchup-answer": {natsgrant.CatchupAnswer(), natsgrant.ConsumerOwner{}},
 			} {
 				decision, err := Decide(t.Context(), deps, catchupServices(t), requestAs(user, "token"))
 				require.NoError(t, err, user)
-				require.Equal(t, Decision{Name: user + "/" + catchupAccount, Grant: grant, Expires: now.Add(row.login)}, decision)
-				require.Equal(t, grant, issued(fixtureInventory(t), decision), "the grant that %s is issued", user)
+				require.Equal(t, Decision{Name: user + "/" + catchupAccount, Grant: row.grant, Owner: row.owner, Expires: now.Add(life.login)}, decision)
+				require.Equal(t, row.grant, issued(fixtureInventory(t), decision), "the grant that %s is issued", user)
 				require.Nil(t, guard(config.GlobalNATSAccount, decision), user)
 			}
 		})

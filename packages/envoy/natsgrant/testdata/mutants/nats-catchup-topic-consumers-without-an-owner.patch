@@ -1,0 +1,14 @@
+# nats-catchup-topic-consumers-without-an-owner: the read service is denied its own readers of topics.
+# package: ./natsgrant/
+# must fail: TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn
+--- a/packages/envoy/natsgrant/protected.go
++++ b/packages/envoy/natsgrant/protected.go
+@@ -360,7 +360,7 @@
+ 		}
+ 	case ownerCatchupStore:
+ 		if name.family == consumerCatchupTopic {
+-			return consumerCreate | consumerPull | consumerDelete
++			return 0
+ 		}
+ 	}
+ 	return 0
