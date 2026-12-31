@@ -95,8 +95,7 @@ type CiGate struct {
 	Records       []string        `json:"-" dispatch:"private"`
 	ListenerHeads int             `json:"-" dispatch:"private"`
 	AtHead        bool            `json:"-" dispatch:"private"`
-	// Reader names the reader in the read's log lines; empty is the merge gate.
-	Reader string `json:"-" dispatch:"private"`
+	Reader        string          `json:"-" dispatch:"private"`
 }
 
 // LogName is the reader a log line of the read names: Reader, or "merge gate" where it is empty.

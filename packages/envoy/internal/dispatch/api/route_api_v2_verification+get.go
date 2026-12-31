@@ -22,19 +22,19 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"and an acceptance task's report at the head as the acceptance, each with its session, attempt and report. " +
 			"It counts a report only where the merge gate counts it. " +
 			"A checking task's report other than an acceptance is missing where its attempt was made for another role or type than its task has now, where the attempt did not have as attested inputs the work its task attests now, " +
-			"or where the report or its launch names another pull request; only a testing or review task's report counts, as an attestation. " +
-			"An acceptance task's report counts only where its attempt was made for its task's role and type, neither it nor its launch names another pull request, and it or its launch names this pull request, or, where neither names one, its attempt took the attempt of the work that binds this pull request as an input, directly or through the attempts it took, when it was made. " +
+			"or where the report or its launch names another pull request; only a testing or review task's report counts as an attestation, and any other checking task's report that passes counts as a check. " +
+			"An acceptance task's report counts only where its attempt was made for its task's role and type, neither it nor its launch names another pull request, and the report names this pull request or, where it names none, its attempt took an attempt of the task whose attempt binds this pull request as an input, directly or through the attempts it took, when it was made (a later attempt of that task, such as a CI fix, keeps it). " +
 			"Each other acceptance report the merge gate counts is missing, whether or not another counts. " +
-			"Where one counts and the merge gate's acceptance fails, the decision counts it and names an acceptance task the merge gate needs as missing. " +
+			"Where one counts and the merge gate's acceptance fails, the decision counts it and reports that an acceptance pass the merge gate needs is missing. " +
 			"A work task that no testing or review task of the plan attests is missing, and a Legion pull request needs an acceptance task's report at the head. " +
 			"A check result an agent recorded at the head as carried from an earlier commit names that commit in carried.from. " +
 			"missing lists each item the decision found missing, with its kind and a detail that names it. pass is true when missing is empty. " +
 			"A record at another commit than the head counts nothing. " +
 			"Each read of a decision is its own statement, so one answer can join records read at two moments. The route stores nothing, and its next read decides again; " +
-			"a writer that stores or posts a decision must decide again with its database reads in one transaction that holds one snapshot (REPEATABLE READ or SERIALIZABLE), outside which the listener's CI record stays. " +
+			"a writer that stores or posts a decision must hold it by the merge gate's rule for a write: take the locks of the owners of its evidence, read again under them, and write only where the evidence still stands. " +
 			"To a caller who cannot see the issue's project, issue is null, and each counted or missing item gives its kind alone, and a counted item its commit; " +
 			"a decision that fails to read answers that caller 500 INTERNAL and no detail. " +
-			"A repo that is not owner/name returns 400 INVALID_REPOSITORY, and a number below 1 or above 2147483647 returns 400 INVALID_QUERY. " +
+			"A repo that is not owner/name returns 400 INVALID_REPOSITORY, and a missing number, or one below 1 or above 2147483647, returns 400 INVALID_QUERY. " +
 			"Then, while DISPATCH_VERIFICATION is off, the route returns 404 FEATURE_OFF and reads no pull request, check or workflow record. " +
 			"A pull request with no open or merged stored head, or that no issue owns, returns 404 NOT_FOUND. " +
 			"The stored head row, open or merged, places the pull request among its issue's heads for the check read, with no merge bot claim filter. " +

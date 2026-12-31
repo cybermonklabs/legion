@@ -41,16 +41,13 @@ func (d *decider) taskEvidence() error {
 		named, elsewhere := workflowstore.ResultPullRequest(a), d.namedElsewhere(a, deciding.Launch)
 		record := Record{ID: deciding.Receipt, Commit: deciding.Commit, Source: reportSource(a, deciding)}
 		if task.Role == workflowstore.RoleAcceptance {
-			// The merge gate counted this report by its own rule (MergeEvidence): the decision only
-			// refuses more. The report counts where it or its launch names pr, or, where neither
-			// names a pull request, where its attempt took the work that binds pr.
 			switch {
 			case !made:
 				refusedAcceptances = append(refusedAcceptances, fmt.Sprintf("task %s (acceptance): report %s was made for %s", task.ID, deciding.Receipt, madeFor(a)))
 			case elsewhere != nil:
 				refusedAcceptances = append(refusedAcceptances, fmt.Sprintf("task %s (acceptance): report %s names %s#%d, not #%d", task.ID, deciding.Receipt,
 					elsewhere.Repository, elsewhere.Number, d.pr.Number))
-			case d.namedHere(named) || d.launchedHere(a, deciding.Launch) || named == nil && d.took(a, decided.Producer):
+			case named != nil || d.took(a, decided.Producer):
 				record.Kind, record.Detail = KindAcceptance, "task "+task.ID+" (acceptance): pass"
 				acceptances = append(acceptances, record)
 			default:
@@ -59,9 +56,6 @@ func (d *decider) taskEvidence() error {
 			}
 			continue
 		}
-		// Any other checking report the gate counted is refused where its attempt was made for
-		// another role or type, did not attest the work its task attests now, or names another pull
-		// request; only an attester's report counts, as an attestation.
 		role := cmp.Or(task.Role, task.Type)
 		unattested := d.unattestedWhenMade(a, *task)
 		switch {
@@ -76,6 +70,9 @@ func (d *decider) taskEvidence() error {
 		case attester(*task):
 			record.Kind, record.Detail = KindAttestation, "task "+task.ID+" ("+role+") attests "+strings.Join(task.Attests, ", ")+": pass"
 			d.count(record)
+		default:
+			record.Kind, record.Detail = KindCheck, "task "+task.ID+" ("+role+"): pass"
+			d.count(record)
 		}
 	}
 	for _, item := range workflowstore.ValidMissingEvidence(decided.Missing) {
@@ -84,9 +81,6 @@ func (d *decider) taskEvidence() error {
 	if decided.Producer != nil {
 		d.unattestedWork(w, decided.Producer)
 	}
-	// Each acceptance report the gate counted and the decision refuses is missing, whether or not
-	// another counts, and each one the decision counts is counted, whether or not the gate's
-	// acceptance passes.
 	for _, detail := range refusedAcceptances {
 		d.miss(KindAcceptance, "%s", detail)
 	}
@@ -121,14 +115,6 @@ func (d *decider) namedElsewhere(a *workflowstore.TaskAttempt, launch uint64) *r
 	return nil
 }
 
-// launchedHere reports whether the launch that made the report is placed on pr.
-func (d *decider) launchedHere(a *workflowstore.TaskAttempt, launch uint64) bool {
-	return slices.ContainsFunc(a.Launches, func(made workflowstore.AttemptLaunch) bool {
-		return uint64(made.Number) == launch && made.Placement != nil &&
-			d.namedHere(&report.ResultPullRequest{Repository: made.Placement.Repository, Number: made.Placement.PullRequest})
-	})
-}
-
 func (d *decider) unattestedWhenMade(a *workflowstore.TaskAttempt, task workflowstore.PlanTask) []string {
 	var unattested []string
 	for _, name := range task.Attests {
@@ -150,15 +136,10 @@ func madeFor(a *workflowstore.TaskAttempt) string {
 	return "role " + orNone(a.Definition.Role) + ", type " + orNone(a.Definition.Type)
 }
 
-// attester reports whether task attests the work it names: a testing or review task (spec R25
-// (2)). An acceptance task attests nothing, whatever its type and attests say.
 func attester(task workflowstore.PlanTask) bool {
 	return task.Role != workflowstore.RoleAcceptance && (task.Testing() || task.ReviewsWork())
 }
 
-// took reports whether attempt a took work, the attempt of the work that binds the pull request,
-// as an input, directly or through the attempts it took. Inputs are saved when an attempt is made,
-// so a later plan edit gives a report no new subject.
 func (d *decider) took(a, work *workflowstore.TaskAttempt) bool {
 	if work == nil {
 		return false
@@ -169,13 +150,15 @@ func (d *decider) took(a, work *workflowstore.TaskAttempt) bool {
 		at := next[0]
 		next = next[1:]
 		for _, edge := range at.Inputs {
-			if edge.Attempt == work.ID {
+			input := d.workflow.Attempt(edge.Attempt)
+			if input == nil || seen[edge.Attempt] {
+				continue
+			}
+			if input.TaskKey == work.TaskKey {
 				return true
 			}
-			if input := d.workflow.Attempt(edge.Attempt); input != nil && !seen[edge.Attempt] {
-				seen[edge.Attempt] = true
-				next = append(next, input)
-			}
+			seen[edge.Attempt] = true
+			next = append(next, input)
 		}
 	}
 	return false

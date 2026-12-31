@@ -103,29 +103,30 @@ type Reader interface {
 // role or type than its task has now, where the attempt did not have as attested inputs the work
 // its task attests now, or where the report or its launch names another pull request (spec R25: a
 // run that names another pull request decides nothing for it). Only a testing or review task attests
-// (spec R25 (2)), so only its report counts, as an attestation. An acceptance task's report counts
-// where its attempt was made for its task's role and type, neither it nor its launch names another
-// pull request, and it or its launch names pr, or, where neither names one, its attempt took the
-// attempt of the work that binds pr as an input, directly or through the attempts it took: the
-// inputs saved when it was made, not the plan read now. Each other acceptance report the gate
-// counted is missing, whether or not another counts. A work task that no testing or review task
-// attests is missing, and an acceptance task's report must accept the head: with none, the item
-// says no acceptance names pr; with one, while the gate's acceptance fails, it says an acceptance
-// task the gate needs has no standing pass. Under a plan of steps each task the
-// pull request carries must hold a passing attestation of each of its attesters, and the daemon's
-// acceptance must name the head. There an attestation record that names no pull request counts
-// only where its task's daemon run names pr and its attesting run's step record names no other pull
-// request. On any other pull request the assignee's acceptance must name the head. Each applicable
-// before-merge check must hold a standing pass at the head. A record at another commit counts
-// nothing. Each counted record names its source (spec R31).
+// (spec R25 (2)), so only its report counts as an attestation; any other checking task's report that
+// passes counts as a check. An acceptance task's report counts where its attempt was made for its
+// task's role and type, neither it nor its launch names another pull request, and the report names
+// pr or, where it names none, its attempt took an attempt of the task whose attempt binds pr as an
+// input, directly or through the attempts it took: the inputs saved when it was made, not the plan
+// read now, matched by task, so a later attempt of that task, such as a CI fix, keeps it. Each
+// other acceptance report the gate counted is missing, whether or not another counts. A work task
+// that no testing or review task attests is missing, and an acceptance task's report must accept
+// the head: with none, the item says no acceptance names pr; with one, while the gate's acceptance
+// fails, it says an acceptance task the gate needs has no standing pass. Under a plan of steps each
+// task the pull request carries must hold a passing attestation of each of its attesters, and the
+// daemon's acceptance must name the head. There an attestation record that names no pull request
+// counts only where its task's daemon run names pr and its attesting run's step record names no
+// other pull request. On any other pull request the assignee's acceptance must name the head. Each
+// applicable before-merge check must hold a standing pass at the head. A record at another commit
+// counts nothing. Each counted record names its source (spec R31).
 //
 // Each read of r is its own statement, so one decision can join records of two moments: a pass
 // read before it was retracted and an acceptance read after it arrived. A caller that only answers
 // the decision, as GET /api/v2/verification does, stores nothing, and its next read decides again.
-// A caller that stores or posts a decision must decide again before it does, with its database
-// reads in one transaction that holds one snapshot (REPEATABLE READ or SERIALIZABLE: at READ
-// COMMITTED each statement takes its own). The listener's CI record, read from its bucket, stays
-// outside that snapshot.
+// A caller that stores or posts a decision must hold it by the merge gate's rule for a write
+// (lockMergeEvidence in package api): take the locks of the owners of the decision's evidence, read
+// the workflow again under them, and write only where TaskWorkflow.MergeEvidenceStands holds the
+// decision's basis.
 func Decide(ctx context.Context, r Reader, issueKey string, pr PR) (Decision, error) {
 	d := decider{ctx: ctx, r: r, issue: issueKey, pr: pr}
 	if err := d.classify(); err != nil {

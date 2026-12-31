@@ -21,7 +21,8 @@ An entry does not change the merge window's approval settings.
 `GET /api/v2/verification?repo=<owner/name>&number=<n>` answers Dispatch verification's decision for a pull request at the head that Dispatch stores for it, and `dispatch verification --repo <owner/name> --pr <n>` prints it.
 Dispatch makes the decision for each read and stores it nowhere, so its `revision` is 0.
 Each read of a decision is its own statement, so one answer can join records read at two moments, such as a pass read before it was retracted and an acceptance read after it arrived.
-The route stores nothing, so its next read decides again; a writer that stores or posts a decision must decide again with its database reads in one transaction that holds one snapshot (`REPEATABLE READ` or `SERIALIZABLE`; at `READ COMMITTED` each statement takes its own). The listener's CI record, read from its bucket, stays outside that snapshot.
+The route stores nothing, so its next read decides again. A writer that stores or posts a decision must hold it by the merge gate's rule for a write (`lockMergeEvidence`): take the locks of the owners of the decision's evidence, read the workflow again under them, and write only where the evidence still stands (`TaskWorkflow.MergeEvidenceStands`).
+A request with no `number`, or a number below 1 or above 2147483647, answers `400 INVALID_QUERY` before the setting below is read.
 The setting `DISPATCH_VERIFICATION` turns the route on: `on` serves it, and while the setting is unset, empty or `off` the route answers `404 FEATURE_OFF` and reads no pull request, check or workflow record.
 Any other value refuses startup.
 The Dispatch component renders `DISPATCH_VERIFICATION=on` from its `verification` input.
@@ -41,10 +42,10 @@ A Legion pull request is one whose stored head branch is its issue's Legion bran
 On a Legion pull request the issue's design gate must also be open.
 Under a plan of steps, each task that the pull request carries must hold a passing attestation record at the head from each of its attesters, and the daemon's acceptance step record must accept the head.
 Under a task plan, the decision reads the task evidence that the merge gate reads, with no carry, so a task's report counts only at the head.
-Only a testing or review task attests: its report counts as an attestation, and an acceptance task's report as the acceptance.
+Only a testing or review task attests: its report counts as an attestation, an acceptance task's report as the acceptance, and the passing report of any other checking task that the merge gate needs as a check.
 A report counts only where the merge gate counts it.
 A checking task's report other than an acceptance is missing where its attempt was made for another role or type than its task has now, where the attempt did not have as attested inputs the work that its task attests now, or where the report or its launch names another pull request.
-An acceptance task's report counts only where its attempt was made for its task's role and type, neither it nor its launch names another pull request, and it or its launch names this pull request, or, where neither names one, its attempt took the attempt of the work that binds this pull request as an input, directly or through the attempts it took, when it was made: a later plan edit gives it no new work.
+An acceptance task's report counts only where its attempt was made for its task's role and type, neither it nor its launch names another pull request, and the report names this pull request or, where it names none, its attempt took an attempt of the task whose attempt binds this pull request as an input, directly or through the attempts it took, when it was made: a later plan edit gives it no new work, and a later attempt of that task, such as a CI fix, keeps it.
 Each other acceptance report that the merge gate counts is missing, whether or not another acceptance counts.
 Where an acceptance report counts and the merge gate's acceptance fails, because it needs another acceptance task, the decision counts the report and names the missing acceptance as `an acceptance task the merge gate needs has no standing pass`.
 A work task that no testing or review task of the plan attests is missing, even where the plan's group needs no independent pass, and the pull request needs an acceptance task's report at the head, even where the plan has no acceptance task.
