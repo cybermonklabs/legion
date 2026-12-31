@@ -1,0 +1,18 @@
+package main
+
+import "github.com/sjawhar/envoy/internal/dispatch/reposettings"
+
+func repositorySettings(env settingValues) (reposettings.Settings, error) {
+	return reposettings.Parse(env.get("DISPATCH_REPOSITORY_SETTINGS"))
+}
+
+var _ = declareSettingGroup(settingGroup{
+	Order: 86,
+	Settings: []setting{
+		{Name: "DISPATCH_REPOSITORY_SETTINGS", Default: "no repository: every test report is refused", Required: "no",
+			Description: "The settings of each repository whose CI sends test reports to `POST /api/v2/projects/{key}/test-reports`, which a pull request cannot change: a JSON object keyed by GitHub `owner/name`, each value " +
+				"`{\"id\": <the repository's GitHub ID>, \"default_branch\": \"main\", \"publisher\": \".github/workflows/<reusable workflow>.yaml\", \"producers\": [{\"workflow\": \".github/workflows/<file>.yaml\", \"timeout\": \"3h\", \"merge_group\": false}], \"suite_jobs\": [\"<job>\"]}`. " +
+				"A report is taken only from a results token whose `repository_id` is the entry's `id`, whose job runs the publisher at the default branch, and whose calling workflow is a producer; a producer's merge group runs report only with `merge_group` true. " +
+				"A value that is not such an object, an unknown member, a missing or non-positive `id`, a publisher that is also a producer, or a timeout that is not a positive Go duration refuses startup. Unset or empty, no repository reports."},
+	},
+})

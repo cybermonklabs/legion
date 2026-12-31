@@ -3,6 +3,7 @@ package core
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/reposettings"
 )
 
 type ChecksDeps struct {
@@ -23,6 +24,11 @@ type ChecksDeps struct {
 	// results routes, the settler and the merge bot gate never count as CI evidence (ciSelect). The
 	// zero value still lists the merge window's own runs by name, and no verdict or approval run.
 	DispatchChecks cievents.DispatchChecks
+	// RepositorySettings are the repositories' settings (cmd/dispatch:
+	// DISPATCH_REPOSITORY_SETTINGS): the GitHub ID, default branch, publisher and producers that
+	// POST /api/v2/projects/{key}/test-reports holds a report's token to. A repository that they do
+	// not name sends no report.
+	RepositorySettings reposettings.Settings
 }
 
 // ciEvidence is the reader of Dispatch's CI record (Deps.CIEvidence): the one deps holds, else the

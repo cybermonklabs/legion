@@ -239,6 +239,7 @@ type RouteRow struct {
 	// the limited-token gate (refuseLimitedToken) lets a results-only, an approve-only, a read-only
 	CallerIntrospection bool
 	DelegationRead      bool
+	ResultsScope        bool
 	Judge               *JudgeAdmission
 	PublisherReads      bool
 	DeploysScope        bool

@@ -66,3 +66,17 @@ var (
 	CIVerificationQueryInvalid = Condition{"ci verification query invalid"}
 	CIVerificationNotFound     = Condition{"ci verification context or head not found"}
 )
+
+// The conditions of POST /api/v2/projects/{key}/test-reports (INFRA-4843 R11a).
+var (
+	TestReportNeedsResultsToken   = Condition{"a test report sent with a credential that is not a CI job's results token"}
+	TestReportInputInvalid        = Condition{"a test report whose repository, commit, run, attempt, kind, event or parents are malformed"}
+	TestReportListIncomplete      = Condition{"a test report with no declaration list, or one that is not complete or cannot be read"}
+	TestReportCommitNotTheTokens  = Condition{"a test report whose commit is not the commit the results token names"}
+	TestReportRunNotTheTokens     = Condition{"a test report whose repository, run, attempt or event is not the results token's"}
+	TestReportRepositoryElsewhere = Condition{"a test report from a repository that is not the project's default repository"}
+	TestReportSourceNotAllowed    = Condition{"a test report from a run that the repository's settings and Dispatch's records do not let report"}
+	TestReportCheckRunUnrecorded  = Condition{"a pull request's test report whose check run Dispatch has not recorded yet"}
+	TestReportCheckRunElsewhere   = Condition{"a pull request's test report whose check run Dispatch recorded on another head than the merge commit's second parent"}
+	TestReportUnbound             = Condition{"a test report whose pull request head or merge group commit Dispatch has not recorded yet"}
+)
