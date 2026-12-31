@@ -1275,7 +1275,8 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			}
 			// The workflow re-enters the issue on the same authorized move back to todo, so a stop
 			// this write clears never leaves the issue unheld outside its tree.
-			if !workflow.TodoMoveClearsStop(*current, issue) {
+			custody := workflow.CustodyOfTodo(*current, issue, existing.by, existing.seq)
+			if !custody.Move {
 				held := current.StoppedBy
 				pg.OnCommit(ctx, func() {
 					q.work.log.Info(todoNotMoveLine, "issue", hint.Issue, "seq", issue.Seq, "stopped_by", held)
@@ -1284,13 +1285,13 @@ func (q *taskIssueQueue) applyTaskLifecycle(ctx context.Context, snapshot dispat
 			}
 			// A hold whose record names no event is proven from the issue's own log, read before
 			// this transaction: a todo after that event clears it, as one after a recorded event does.
-			if current.StopSeq == 0 && existing.seq > 0 && existing.seq < issue.Seq && current.StoppedBy == existing.by {
-				if _, err = records.HoldStopSeq(ctx, tx, hint.Issue, existing.by, existing.seq); err != nil {
+			if custody.Hold > 0 {
+				if _, err = records.HoldStopSeq(ctx, tx, hint.Issue, existing.by, custody.Hold); err != nil {
 					return err
 				}
-				current.StopSeq = existing.seq
+				current.StopSeq = custody.Hold
 			}
-			if !current.TodoClearsHold(issue.Seq) {
+			if !custody.Clears {
 				held, at := current.StoppedBy, current.StopSeq
 				pg.OnCommit(ctx, func() {
 					q.work.log.Info(todoBeforeHoldLine, "issue", hint.Issue, "todo", issue.Seq, "stopped_by", held, "stop_seq", at)

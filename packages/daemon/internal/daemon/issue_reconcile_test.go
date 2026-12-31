@@ -270,9 +270,21 @@ func (r *issueReconcileRig) deliver(t *testing.T, id string, event intake.Dispat
 		if recorded.TaskRootNeedsHistory(event.Seq) {
 			event.TaskRootHistory = &intake.TaskRootHistoryRead{After: recorded.LastDispatchSeq, Through: event.Seq}
 		}
-		if recorded.StoppedBy != "" && recorded.Behind(event.Seq) && workflow.TodoMoveClearsStop(*recorded, event) &&
-			(recorded.StopSeq == 0 || recorded.TodoClearsHold(event.Seq)) {
-			resumeAsTheIssueWorker(t, r.w.pool, event.Key)
+		if recorded.StoppedBy != "" && recorded.Behind(event.Seq) {
+			proven := int64(0)
+			if recorded.StoppedBy == recorded.Key {
+				proven = recorded.LastDispatchSeq
+			}
+			custody := workflow.CustodyOfTodo(*recorded, event, recorded.StoppedBy, proven)
+			if custody.Hold > 0 {
+				seedCatchUp(t, r.w.pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+					_, err := records.HoldStopSeq(ctx, tx, event.Key, recorded.StoppedBy, custody.Hold)
+					return err
+				})
+			}
+			if custody.Clears {
+				resumeAsTheIssueWorker(t, r.w.pool, event.Key)
+			}
 		}
 	}
 	if _, err := intake.ApplyFact(context.Background(), r.w.pool, "dispatch", id, event, r.w.handlers...); err != nil {

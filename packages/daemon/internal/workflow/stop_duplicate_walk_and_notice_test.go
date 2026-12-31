@@ -681,14 +681,16 @@ type stopHistory struct {
 func (history stopHistory) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	move := fact.(intake.DispatchIssue)
 	issue, err := history.records.Issue(ctx, tx, move.Key)
-	if err != nil || issue == nil || issue.StoppedBy == "" || !workflow.TodoMoveClearsStop(*issue, move) {
+	if err != nil || issue == nil || issue.StoppedBy == "" {
 		return intake.Result{}, err
 	}
-	if _, err := history.records.HoldStopSeq(ctx, tx, issue.Key, issue.StoppedBy, history.seq); err != nil {
-		return intake.Result{}, err
+	custody := workflow.CustodyOfTodo(*issue, move, issue.StoppedBy, history.seq)
+	if custody.Hold > 0 {
+		if _, err := history.records.HoldStopSeq(ctx, tx, issue.Key, issue.StoppedBy, custody.Hold); err != nil {
+			return intake.Result{}, err
+		}
 	}
-	issue.StopSeq = max(issue.StopSeq, history.seq)
-	if !issue.TodoClearsHold(move.Seq) {
+	if !custody.Clears {
 		return intake.Result{}, nil
 	}
 	_, err = history.records.ResumeStopped(ctx, tx, issue.Key)

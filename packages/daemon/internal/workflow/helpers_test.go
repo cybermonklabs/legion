@@ -86,8 +86,21 @@ func (custody custodyResume) Apply(ctx context.Context, tx pgx.Tx, fact intake.F
 		return intake.Result{}, nil
 	}
 	issue, err := custody.records.Issue(ctx, tx, move.Key)
-	if err != nil || issue == nil || !authorizedStoppedTodo(*issue, move) || !issue.TodoClearsHold(move.Seq) {
+	if err != nil || issue == nil || issue.StoppedBy == "" {
 		return intake.Result{}, err
+	}
+	proven := int64(0)
+	if issue.StoppedBy == issue.Key {
+		proven = issue.LastDispatchSeq
+	}
+	ruling := CustodyOfTodo(*issue, move, issue.StoppedBy, proven)
+	if ruling.Hold > 0 {
+		if _, err := custody.records.HoldStopSeq(ctx, tx, move.Key, issue.StoppedBy, ruling.Hold); err != nil {
+			return intake.Result{}, err
+		}
+	}
+	if !ruling.Clears {
+		return intake.Result{}, nil
 	}
 	_, err = custody.records.ResumeStopped(ctx, tx, move.Key)
 	return intake.Result{}, err

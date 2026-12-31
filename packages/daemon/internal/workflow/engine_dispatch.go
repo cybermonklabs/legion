@@ -342,6 +342,34 @@ func TodoMoveClearsStop(issue record.Issue, fact intake.DispatchIssue) bool {
 		(fact.DispatchUser() != "" || fact.PersonAskedOwnStatus() || !claim.IsTreeRoot(issue.Key, issue.Tree) && controllerStatusWrite(fact))
 }
 
+// TodoCustody is the native custody write's ruling on a todo of a stopped issue. Move says the todo
+// is an authorized move back to todo (TodoMoveClearsStop). Hold is the sequence the write records
+// first as the event that holds the issue, zero for none. Clears says the todo clears the stop.
+type TodoCustody struct {
+	Move   bool
+	Hold   int64
+	Clears bool
+}
+
+// CustodyOfTodo rules on fact, a todo of the stopped issue, as the daemon's custody write applies it
+// ahead of the workflow. A todo that is no authorized move back to todo leaves the stop. Where the
+// record names no event that holds the issue (StopSeq 0), provenBy and proven are that event as the
+// issue's own Dispatch event log shows it, read before the write: its stop source and its sequence,
+// zero where the log shows none. A todo after it records it as the event that holds the issue. The
+// todo clears the stop only when it is later than that event (record.Issue.TodoClearsHold), so a
+// hold that no event proves stays.
+func CustodyOfTodo(issue record.Issue, fact intake.DispatchIssue, provenBy string, proven int64) TodoCustody {
+	if !TodoMoveClearsStop(issue, fact) {
+		return TodoCustody{}
+	}
+	custody := TodoCustody{Move: true}
+	if issue.StopSeq == 0 && proven > 0 && proven < fact.Seq && issue.StoppedBy == provenBy {
+		custody.Hold, issue.StopSeq = proven, proven
+	}
+	custody.Clears = issue.TodoClearsHold(fact.Seq)
+	return custody
+}
+
 // authorizedStoppedTodo is a todo that clears a stop: an authorized move back to todo of a stopped
 // issue. The status-move clause is the same for each mover, so a person's edit that only carries an
 // earlier move's status and sequence stays refused.

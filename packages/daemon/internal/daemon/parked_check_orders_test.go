@@ -253,8 +253,21 @@ func (r *parkOrderRig) custodyResume(ctx context.Context, tx pgx.Tx, fact intake
 		return intake.Result{}, nil
 	}
 	issue, err := r.records.Issue(ctx, tx, move.Key)
-	if err != nil || issue == nil || issue.StoppedBy == "" || !workflow.TodoMoveClearsStop(*issue, move) || !issue.TodoClearsHold(move.Seq) {
+	if err != nil || issue == nil || issue.StoppedBy == "" {
 		return intake.Result{}, err
+	}
+	proven := int64(0)
+	if issue.StoppedBy == issue.Key {
+		proven = issue.LastDispatchSeq
+	}
+	custody := workflow.CustodyOfTodo(*issue, move, issue.StoppedBy, proven)
+	if custody.Hold > 0 {
+		if _, err := r.records.HoldStopSeq(ctx, tx, move.Key, issue.StoppedBy, custody.Hold); err != nil {
+			return intake.Result{}, err
+		}
+	}
+	if !custody.Clears {
+		return intake.Result{}, nil
 	}
 	_, err = r.records.ResumeStopped(ctx, tx, move.Key)
 	return intake.Result{}, err
