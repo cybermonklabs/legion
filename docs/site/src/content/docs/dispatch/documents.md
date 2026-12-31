@@ -23,6 +23,9 @@ it: the page renews its presence every 15 to 18 seconds and Dispatch answers eac
 that can only read gets an empty answer, since it cannot change who is shown present), so neither
 the page nor a proxy in front of Dispatch takes the quiet connection for a dead one.
 
+If a document stops taking text while you type, as when its connection closes or Dispatch is updated, the keys you press do nothing, and a line at the cursor says why.
+When the document takes text again, the cursor and the selection are back where they were, unless you have clicked or moved elsewhere; if their place is gone, the line asks you to click into the text.
+
 A list item in a priority description can start with a heading, also a heading that holds a line
 break. When Dispatch saves the description, the heading stays in its item.
 
