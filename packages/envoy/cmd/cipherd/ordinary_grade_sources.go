@@ -64,7 +64,7 @@ func newOrdinaryGradeService(settings *config.OrdinaryGrades, st *store.Store, v
 		InstallationID: settings.GitHubInstallationID, PublicationBucket: settings.PublicationBucket,
 		SharedLayoutRepository: settings.SharedLayoutRepository,
 		AllowsRead:             s.allowsRead,
-		InstallationToken:      s.installationToken, ReadRate: s.readRate, Transport: transport,
+		RepositoryToken:        s.repositoryToken, ReadRate: s.readRate, Transport: transport,
 	})
 }
 

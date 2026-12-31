@@ -38,11 +38,11 @@ func TestOrdinaryGradeRosterReadsTheRateThroughTheNextRepository(t *testing.T) {
 			var mu sync.Mutex
 			rateReads := map[int64]int{}
 			f := newRosterFixture(t, func(sources *OrdinaryGradeSources) {
-				sources.InstallationToken = func(_ context.Context, _, repositoryID int64) (string, error) {
+				sources.RepositoryToken = func(_ context.Context, _, repositoryID int64) (string, string, error) {
 					if repositoryID == tc.gone {
-						return "", errors.New("installation token request failed")
+						return "", "", errors.New("installation token request failed")
 					}
-					return transportToken, nil
+					return transportToken, rosterRepository(repositoryID), nil
 				}
 				sources.ReadRate = func(_ context.Context, installationID, repositoryID int64) (store.OrdinaryGradeRateReading, error) {
 					mu.Lock()

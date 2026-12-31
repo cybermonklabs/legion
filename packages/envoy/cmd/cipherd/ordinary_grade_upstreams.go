@@ -18,11 +18,6 @@ import (
 
 const ordinaryGradeProviderTimeout = 8 * time.Second
 
-func (s ordinaryGradeSources) installationToken(ctx context.Context, installation, repository int64) (string, error) {
-	token, _, err := s.repositoryToken(ctx, installation, repository)
-	return token, err
-}
-
 // errOrdinaryGradeRepositoryUnreadable is unknown evidence to a forward or a roster, and a refusal
 // to an admission: GitHub reports that the installation cannot read the repository ID.
 var errOrdinaryGradeRepositoryUnreadable = fmt.Errorf("%w: %w", ordinarygrade.ErrForwardUnknown, secrets.ErrRepositoryUnreadable)
@@ -69,7 +64,7 @@ func (s ordinaryGradeSources) repositoryToken(ctx context.Context, installation,
 }
 
 func (s ordinaryGradeSources) readRate(ctx context.Context, installation, repository int64) (store.OrdinaryGradeRateReading, error) {
-	token, err := s.installationToken(ctx, installation, repository)
+	token, _, err := s.repositoryToken(ctx, installation, repository)
 	if err != nil {
 		return store.OrdinaryGradeRateReading{}, err
 	}

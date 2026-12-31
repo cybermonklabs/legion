@@ -18,12 +18,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/ordinarygrade"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
@@ -36,19 +39,27 @@ const (
 )
 
 // rosterFixture serves the ordinary grade routes over a fresh store for the configured writer.
-// upstream answers each GitHub request after latency, or fails it when the request's context
-// ends first, as a real transport does. calls records the requests in the order they reach the
-// transport, and maxInFlight the most that were in it at once; mu guards both while a request runs.
+// upstream answers each GitHub request after latency on clock, the roster's clock, or fails it
+// when the request's context ends first, as a real transport does. calls records the requests in
+// the order they reach the transport, and maxInFlight the most that were in it at once; mu guards
+// both while a request runs. The token source names repository 42 example/grades and repository 43
+// example/second (rosterRepository).
 type rosterFixture struct {
 	st          *store.Store
 	mux         *http.ServeMux
 	sign        func(method, target string) string
+	clock       clock.Clock
 	upstream    func(uri string) (int, string)
 	latency     time.Duration
 	mu          sync.Mutex
 	calls       []string
 	inFlight    int
 	maxInFlight int
+}
+
+// rosterRepository is the full name the fixture's token source reports for a repository ID.
+func rosterRepository(repositoryID int64) string {
+	return map[int64]string{42: "example/grades", 43: "example/second"}[repositoryID]
 }
 
 func newRosterFixture(t *testing.T, configure func(*OrdinaryGradeSources)) *rosterFixture {
@@ -58,11 +69,17 @@ func newRosterFixture(t *testing.T, configure func(*OrdinaryGradeSources)) *rost
 	sources := OrdinaryGradeSources{
 		Writer:         OrdinaryGradeWriter{Service: rosterService, Issuer: rosterIssuer, Subject: rosterAccount},
 		InstallationID: 123, PublicationBucket: "example-copies",
-		AllowsRead:        func(ordinarygrade.InstallAdmission) bool { return true },
-		InstallationToken: func(context.Context, int64, int64) (string, error) { return transportToken, nil },
+		AllowsRead: func(ordinarygrade.InstallAdmission) bool { return true },
+		RepositoryToken: func(_ context.Context, _, repositoryID int64) (string, string, error) {
+			return transportToken, rosterRepository(repositoryID), nil
+		},
 	}
 	if configure != nil {
 		configure(&sources)
+	}
+	f.clock = sources.Clock
+	if f.clock == nil {
+		f.clock = clock.Real()
 	}
 	key, err := proof.NewKey()
 	if err != nil {
@@ -101,10 +118,10 @@ func newRosterFixture(t *testing.T, configure func(*OrdinaryGradeSources)) *rost
 			f.mu.Unlock()
 		}()
 		if latency > 0 {
-			answer := time.NewTimer(latency)
+			answer := f.clock.NewTimer(latency)
 			defer answer.Stop()
 			select {
-			case <-answer.C:
+			case <-answer.C():
 			case <-req.Context().Done():
 				return nil, req.Context().Err()
 			}
@@ -144,23 +161,93 @@ func (f *rosterFixture) roster(t *testing.T) (OrdinaryGradeRoster, map[string]js
 	return roster, raw
 }
 
-// rosterWithin asks for a roster under a request deadline, as the broker's listener sets one on
-// every request. It decodes the answer when it is 200.
-func (f *rosterFixture) rosterWithin(t *testing.T, deadline time.Duration) (OrdinaryGradeRoster, *httptest.ResponseRecorder) {
+// rosterRequest is a roster request under a request deadline on the fixture's clock, as the
+// broker's listener sets one on every request.
+func (f *rosterFixture) rosterRequest(t *testing.T, deadline time.Duration) (*http.Request, context.CancelFunc) {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(t.Context(), deadline)
-	defer cancel()
+	ctx, cancel := f.clock.WithTimeout(t.Context(), deadline)
 	req := httptest.NewRequest(http.MethodGet, rosterInstalls, nil).WithContext(ctx)
 	req.Header.Set("Proof", f.sign(http.MethodGet, req.URL.EscapedPath()))
-	out := httptest.NewRecorder()
-	f.mux.ServeHTTP(out, req)
+	return req, cancel
+}
+
+// decodeRoster decodes a roster answer when it is 200.
+func decodeRoster(t *testing.T, out *httptest.ResponseRecorder) OrdinaryGradeRoster {
+	t.Helper()
 	var roster OrdinaryGradeRoster
 	if out.Code == http.StatusOK {
 		if err := json.Unmarshal(out.Body.Bytes(), &roster); err != nil {
 			t.Fatalf("roster body %s: %v", out.Body, err)
 		}
 	}
-	return roster, out
+	return roster
+}
+
+// rosterWithin asks for a roster under a request deadline, as the broker's listener sets one on
+// every request. It decodes the answer when it is 200.
+func (f *rosterFixture) rosterWithin(t *testing.T, deadline time.Duration) (OrdinaryGradeRoster, *httptest.ResponseRecorder) {
+	t.Helper()
+	req, cancel := f.rosterRequest(t, deadline)
+	defer cancel()
+	out := httptest.NewRecorder()
+	f.mux.ServeHTTP(out, req)
+	return decodeRoster(t, out), out
+}
+
+// rosterTurning asks for a roster as rosterWithin does, on a fixture whose clock is fake, and
+// turns the fake while the roster runs. With first set, it first moves the fake to the first timer
+// armed within first of its present, as the rate read's. Then, each time four timers are armed
+// within the fixture's latency, as the four tip reads' waits on their replies, it moves the fake to
+// the earliest of them, until the roster answers.
+func (f *rosterFixture) rosterTurning(t *testing.T, fake *clocktest.Fake, deadline, first time.Duration) (OrdinaryGradeRoster, *httptest.ResponseRecorder) {
+	t.Helper()
+	req, cancel := f.rosterRequest(t, deadline)
+	defer cancel()
+	out := httptest.NewRecorder()
+	answered := make(chan struct{})
+	go func() {
+		defer close(answered)
+		f.mux.ServeHTTP(out, req)
+	}()
+	if first > 0 {
+		turnRosterClock(t, fake, answered, first, 1)
+	}
+	for turnRosterClock(t, fake, answered, f.latency, ordinaryGradeRosterReaders) {
+	}
+	return decodeRoster(t, out), out
+}
+
+// turnRosterClock waits until n timers are armed within step after the fake's present, and then
+// moves the fake to the earliest of them. A timer armed off the step, as a retry of a lease the
+// in-flight limit refused, still counts, so a roster whose reads fall out of step keeps turning.
+// It reports false, and moves nothing, once the roster has answered.
+func turnRosterClock(t *testing.T, fake *clocktest.Fake, answered <-chan struct{}, step time.Duration, n int) bool {
+	t.Helper()
+	now := fake.Now()
+	end := now.Add(step)
+	var next time.Time
+	done := testwait.Until(t, fmt.Sprintf("%d timers armed within %s of %s, or the roster's answer", n, step, now.Format(time.RFC3339Nano)), func() (bool, bool) {
+		select {
+		case <-answered:
+			return true, true
+		default:
+		}
+		armed := 0
+		for _, due := range fake.Armed() {
+			if due.After(now) && !due.After(end) {
+				if armed == 0 {
+					next = due
+				}
+				armed++
+			}
+		}
+		return false, armed >= n
+	})
+	if done {
+		return false
+	}
+	fake.Advance(next.Sub(now))
+	return true
 }
 
 // callsSince copies the GitHub requests after the first n.
@@ -225,14 +312,14 @@ type rosterTokens struct {
 	count map[int64]int
 }
 
-func (c *rosterTokens) source(_ context.Context, _, repositoryID int64) (string, error) {
+func (c *rosterTokens) source(_ context.Context, _, repositoryID int64) (string, string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.count == nil {
 		c.count = make(map[int64]int)
 	}
 	c.count[repositoryID]++
-	return transportToken, nil
+	return transportToken, rosterRepository(repositoryID), nil
 }
 
 // take returns the counts so far and starts new ones.
@@ -280,6 +367,7 @@ func rosterRef(sha string) string {
 // list of rows and no unavailable evidence. Only a failed read of the broker's own store is 503
 // population_unknown.
 func TestOrdinaryGradeEmptyPopulationIsAVerifiedEmptyRoster(t *testing.T) {
+	t.Parallel()
 	f := newRosterFixture(t, nil)
 	roster, raw := f.roster(t)
 	if string(raw["rows"]) != "[]" || roster.PendingEvidenceUnavailable || raw["oldest_deferred"] != nil || len(f.calls) != 0 {
@@ -300,6 +388,7 @@ func TestOrdinaryGradeEmptyPopulationIsAVerifiedEmptyRoster(t *testing.T) {
 // is the installation push, and two when it moved: the moved tip's caller joins the row. Tip
 // reads spend the installation's allowance and not the writer's forward ceiling.
 func TestOrdinaryGradeRosterReadsTheTipUnderTheBudget(t *testing.T) {
+	t.Parallel()
 	f := newRosterFixture(t, nil)
 	at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 	admission := f.admit(t, at, 0)
@@ -353,6 +442,7 @@ func TestOrdinaryGradeRosterReadsTheTipUnderTheBudget(t *testing.T) {
 // The configured shared layout repository, compared without regard to case, is the one whose
 // rows name the shared layout; every other repository's rows name the ordinary layout.
 func TestOrdinaryGradeRosterNamesTheSharedLayoutOfTheConfiguredRepository(t *testing.T) {
+	t.Parallel()
 	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) { sources.SharedLayoutRepository = "Example/Second" })
 	f.admitAcross(t, time.Now().UTC().Truncate(time.Second).Add(-time.Hour), 2)
 	f.seedBudget(t, 6000)
@@ -371,6 +461,7 @@ func TestOrdinaryGradeRosterNamesTheSharedLayoutOfTheConfiguredRepository(t *tes
 // deferred admission with a pending grade is the roster's oldest_deferred, so the writer still
 // sees the age of the grade it waits on.
 func TestOrdinaryGradeRosterDefersAnAdmissionTheBudgetRefuses(t *testing.T) {
+	t.Parallel()
 	f := newRosterFixture(t, nil)
 	at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 	first, second := f.admit(t, at, 1), f.admit(t, at, 2)
@@ -403,6 +494,7 @@ func TestOrdinaryGradeRosterDefersAnAdmissionTheBudgetRefuses(t *testing.T) {
 // The pending grade is the newest producer an observation recorded without an import receipt.
 // The same receipt again is 204; another journal reference is 409 import_conflict.
 func TestOrdinaryGradeRosterPendingProducerAndImportConflict(t *testing.T) {
+	t.Parallel()
 	f := newRosterFixture(t, nil)
 	at := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
 	admission := f.admit(t, at, 0)
@@ -450,6 +542,7 @@ func TestOrdinaryGradeRosterPendingProducerAndImportConflict(t *testing.T) {
 // admission and 403 for an unknown one. A retired admission has no row and no resume, and a newer
 // admission of the same run is listed. The removed activation route is the router's 404.
 func TestOrdinaryGradeRetireInstall(t *testing.T) {
+	t.Parallel()
 	f := newRosterFixture(t, nil)
 	at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
 	admission := f.admit(t, at, 0)
@@ -508,9 +601,10 @@ func TestOrdinaryGradeRetireInstall(t *testing.T) {
 // slots, so the roster's reads wait for the one slot left and run one at a time, in the roster's
 // order. A roster asks for one installation token per repository.
 func TestOrdinaryGradeRosterTimeBudgetReportsUnreachedRowsAndReadsThemFirstNext(t *testing.T) {
+	t.Parallel()
 	const admissions = 20
 	tokens := &rosterTokens{}
-	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) { sources.InstallationToken = tokens.source })
+	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) { sources.RepositoryToken = tokens.source })
 	refs := f.admitAcross(t, time.Now().UTC().Truncate(time.Second).Add(-time.Hour), admissions)
 	f.seedBudget(t, 6000)
 	for range 3 {
@@ -602,18 +696,22 @@ func TestOrdinaryGradeRosterTimeBudgetReportsUnreachedRowsAndReadsThemFirstNext(
 // once the roster is done. Under the broker's 45-second request deadline, with tip reads that take
 // 1 second each and more rows than the reads can reach, the roster answers 200 within 20 seconds
 // and reports the rows it did not reach: no row, pending_evidence_unavailable, and the oldest of
-// them as oldest_deferred. The reads still use their time: at least 40 of the 150 rows are listed.
+// them as oldest_deferred. The reads still use their time: at least 40 of the 80 rows are listed.
+// The roster runs on a fake clock, which the test turns each time the four tip reads wait on their
+// replies, so the 15 seconds of reads pass in far less real time.
 func TestOrdinaryGradeRosterAnswersWellInsideTheWritersTimeout(t *testing.T) {
-	const admissions = 150
-	f := newRosterFixture(t, nil)
+	t.Parallel()
+	const admissions = 80
+	fake := clocktest.New(time.Now().Round(0))
+	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) { sources.Clock = fake })
 	f.admitAcross(t, time.Now().UTC().Truncate(time.Second).Add(-time.Hour), admissions)
 	f.seedBudget(t, 6000)
 	f.latency = time.Second
-	started := time.Now()
-	roster, out := f.rosterWithin(t, 45*time.Second)
-	took := time.Since(started)
+	started := fake.Now()
+	roster, out := f.rosterTurning(t, fake, 45*time.Second, 0)
+	took := fake.Now().Sub(started)
 	if out.Code != http.StatusOK || took > 20*time.Second {
-		t.Fatalf("roster under a 45-second request deadline answered %d after %v (%d rows); want 200 within 20 seconds, well inside the writer's 25-second timeout",
+		t.Fatalf("roster under a 45-second request deadline answered %d after %v on its clock (%d rows); want 200 within 20 seconds, well inside the writer's 25-second timeout",
 			out.Code, took, len(roster.Rows))
 	}
 	listed := make(map[string]bool, len(roster.Rows))
@@ -642,17 +740,22 @@ func TestOrdinaryGradeRosterAnswersWellInsideTheWritersTimeout(t *testing.T) {
 // under the request's context and not the tip reads' budget. That budget counts from the roster's
 // start, so a slow rate read leaves less time for the tip reads, and the answer still comes within
 // 20 seconds, well inside the writer's 25-second timeout. Here the rate read takes 12 seconds and
-// each tip read 1 second, so the 3 seconds left cannot reach all 40 admissions.
+// each tip read 1 second, so the 3 seconds left cannot reach all 40 admissions. The roster runs on
+// a fake clock, which the test turns to the rate read's answer and then each time the four tip
+// reads wait on their replies.
 func TestOrdinaryGradeRosterCountsASlowRateReadAgainstItsReadBudget(t *testing.T) {
+	t.Parallel()
 	const admissions = 40
 	var rateReads atomic.Int32
+	fake := clocktest.New(time.Now().Round(0))
 	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) {
+		sources.Clock = fake
 		sources.ReadRate = func(ctx context.Context, installationID, _ int64) (store.OrdinaryGradeRateReading, error) {
 			rateReads.Add(1)
-			wait := time.NewTimer(12 * time.Second)
+			wait := fake.NewTimer(12 * time.Second)
 			defer wait.Stop()
 			select {
-			case <-wait.C:
+			case <-wait.C():
 			case <-ctx.Done():
 				return store.OrdinaryGradeRateReading{}, ctx.Err()
 			}
@@ -663,11 +766,11 @@ func TestOrdinaryGradeRosterCountsASlowRateReadAgainstItsReadBudget(t *testing.T
 	})
 	f.admitAcross(t, time.Now().UTC().Truncate(time.Second).Add(-time.Hour), admissions)
 	f.latency = time.Second
-	started := time.Now()
-	roster, out := f.rosterWithin(t, 45*time.Second)
-	took := time.Since(started)
+	started := fake.Now()
+	roster, out := f.rosterTurning(t, fake, 45*time.Second, 12*time.Second)
+	took := fake.Now().Sub(started)
 	if out.Code != http.StatusOK || took > 20*time.Second {
-		t.Fatalf("roster with a 12-second rate read answered %d after %v (%d rows); want 200 within 20 seconds, well inside the writer's 25-second timeout",
+		t.Fatalf("roster with a 12-second rate read answered %d after %v on its clock (%d rows); want 200 within 20 seconds, well inside the writer's 25-second timeout",
 			out.Code, took, len(roster.Rows))
 	}
 	if got := rateReads.Load(); got != 1 {
@@ -688,9 +791,10 @@ func TestOrdinaryGradeRosterCountsASlowRateReadAgainstItsReadBudget(t *testing.T
 // budget's in-flight limit, and never more. One installation token per repository serves every row,
 // and the rows stay in pending grade order.
 func TestOrdinaryGradeRosterReadsUpToFourTipsAtOnce(t *testing.T) {
+	t.Parallel()
 	const admissions = 12
 	tokens := &rosterTokens{}
-	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) { sources.InstallationToken = tokens.source })
+	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) { sources.RepositoryToken = tokens.source })
 	f.admitAcross(t, time.Now().UTC().Truncate(time.Second).Add(-time.Hour), admissions)
 	f.seedBudget(t, 6000)
 	f.latency = 150 * time.Millisecond
@@ -724,18 +828,19 @@ func TestOrdinaryGradeRosterReadsUpToFourTipsAtOnce(t *testing.T) {
 // other repository's rows are listed with tickets, the failed token is asked for once, and no
 // GitHub read is made for the repository without a token.
 func TestOrdinaryGradeRosterTokenFailureDropsThatRepository(t *testing.T) {
+	t.Parallel()
 	const admissions = 6
 	var mu sync.Mutex
 	asked := map[int64]int{}
 	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) {
-		sources.InstallationToken = func(_ context.Context, _, repositoryID int64) (string, error) {
+		sources.RepositoryToken = func(_ context.Context, _, repositoryID int64) (string, string, error) {
 			mu.Lock()
 			defer mu.Unlock()
 			asked[repositoryID]++
 			if repositoryID == 42 {
-				return "", errors.New("installation token request failed")
+				return "", "", errors.New("installation token request failed")
 			}
-			return transportToken, nil
+			return transportToken, rosterRepository(repositoryID), nil
 		}
 	})
 	f.admitAcross(t, time.Now().UTC().Truncate(time.Second).Add(-time.Hour), admissions)
@@ -773,6 +878,7 @@ func TestOrdinaryGradeRosterTokenFailureDropsThatRepository(t *testing.T) {
 // tip reads: they go to run 1,001 and then run 1. The admissions and the earlier tickets are
 // written to the store directly, so the test stays fast.
 func TestOrdinaryGradeRosterTurnsOverMoreThanAThousandAdmissions(t *testing.T) {
+	t.Parallel()
 	const admissions = 1001
 	f := newRosterFixture(t, nil)
 	at := time.Now().UTC().Truncate(time.Second).Add(-time.Hour)
@@ -839,6 +945,7 @@ func TestOrdinaryGradeRosterTurnsOverMoreThanAThousandAdmissions(t *testing.T) {
 // name another repository can hold now, gets no row and sets pending_evidence_unavailable, and the
 // roster reads nothing under the old name. The other repository's row keeps its ticket.
 func TestOrdinaryGradeRosterRefusesARenamedRepository(t *testing.T) {
+	t.Parallel()
 	f := newRosterFixture(t, func(sources *OrdinaryGradeSources) {
 		sources.RepositoryToken = func(_ context.Context, _, repositoryID int64) (string, string, error) {
 			if repositoryID == 42 {

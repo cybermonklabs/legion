@@ -2527,6 +2527,8 @@ Every row of one roster has the same `cutoff`: the broker's clock at the start o
 `caller_blobs` holds the installation push, the pending producer's commit, and the ref's current revision when the caller file exists there.
 The broker reads that tip for each listed row, `GET /repos/{owner}/{repo}/git/ref/heads/{branch}`, and the caller file at the tip when the tip is a revision it has not verified: one or two GitHub requests per row.
 It asks for one installation token per repository for the whole roster, and reads up to four rows at a time.
+GitHub's answer to that token request names the repository it holds for the ID, and the roster reads a repository by the name its admission stored only while the two names are the same, compared without regard to case, as an admission compares them.
+A repository renamed since its admission is not read under its old name, which another repository can hold now: its admissions get no row and set `pending_evidence_unavailable`.
 Each read takes a roster lease of the durable budget: it spends the installation allowance (`remaining`) under the same reserve floor and in-flight limit as a forward, and not the writer's hourly forward limit (`writer_remaining`), which stays for the writer's own reads.
 When the in-flight limit refuses that lease, the read waits for a free slot.
 When the budget refuses it for another reason, such as the reserve floor, the admission waits for a later roster: it has no row and does not set `pending_evidence_unavailable`.
@@ -2545,10 +2547,11 @@ The rows are read in turn: first each admission with no observation ticket, then
 An observation verifies a producer when its successor holds the completed `grade / merge` job of the selected completed run, at a revision with the admitted caller, or, for a publication-only retry, the merge job of the origin attempt; the broker records it in `ordinary_grade_producers` in the transaction that saves the successor.
 Two `grade / merge` jobs in one run make the producer ambiguous: the jobs page that holds both is unknown evidence, and the broker records no producer for that run and permits no read of either job's log.
 A fresh admission has no `pending_grade` and is not an unavailable-evidence case.
-The roster flags `pending_evidence_unavailable` when an admission in scope has no row because the broker could not read its tip or caller from GitHub, the roster's time ran out before that read, its producer or scope failed the check, or the forwarding check denied its ticket.
+The roster flags `pending_evidence_unavailable` when an admission in scope has no row because the broker could not read its tip or caller from GitHub, its repository was renamed, the roster's time ran out before that read, its producer or scope failed the check, or the forwarding check denied its ticket.
 It keeps the other admissions eligible.
-The broker selects the oldest pending producers first, up to 1,000 rows.
-`oldest_deferred` names the oldest admission with a pending grade that has no row: the oldest one the budget deferred or the roster's time left unreached, else the oldest one the limit excluded.
+The broker selects at most 1,000 admissions for a roster, in the order of its reads: first each admission with no observation ticket, then the others by their newest ticket, oldest first, so with more than 1,000 admissions in scope each one still gets its ticket in turn.
+The rows are listed oldest pending producer first.
+`oldest_deferred` names the oldest admission with a pending grade that has no row: the one the budget deferred, the roster's time left unreached or the 1,000-admission limit left out.
 If the broker cannot establish a forwarding budget, it reports any known pending producer without an observation ticket and reads nothing from GitHub.
 If there is no known pending producer to report, it returns `503 install_unverified`.
 

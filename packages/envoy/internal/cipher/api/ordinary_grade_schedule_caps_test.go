@@ -16,6 +16,7 @@ import (
 // numbers are literals: the 1,000-row limit is a contract with the writer, so the test must not
 // read it from the code under test.
 func TestOrdinaryGradeScheduledRosterCaps(t *testing.T) {
+	t.Parallel()
 	tests := []struct {
 		name           string
 		admissions     int
@@ -42,6 +43,7 @@ func TestOrdinaryGradeScheduledRosterCaps(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 			lastUUID := fmt.Sprintf("%032x", tt.admissions)
 			f := newRosterFixture(t, func(sources *OrdinaryGradeSources) {
 				sources.AllowsRead = func(a ordinarygrade.InstallAdmission) bool {

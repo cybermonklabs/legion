@@ -40,6 +40,7 @@ func ordinaryGradeTestInstallClaim(at time.Time) ordinarygrade.InstallClaim {
 }
 
 func TestOrdinaryGradeAPIComposesScopedReadsWithDurableBudgetAndResume(t *testing.T) {
+	t.Parallel()
 	const (
 		installs    = "/v1/linux/ordinary/installs"
 		publicURL   = "https://broker.example"
