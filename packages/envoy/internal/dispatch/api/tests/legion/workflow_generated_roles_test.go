@@ -1100,7 +1100,7 @@ func newRecordsIssue(t *testing.T, heads map[int]string, tasks ...map[string]any
 		"source": "owner", "generation": 1, "artifact_id": doc.ID, "version": 1, "tasks": tasks,
 	}), http.StatusOK)
 	r := &recordsIssue{TaskSettlementFixture: testserver.TaskSettlementFixture{TaskWorkflowRig: rig, Team: uuid.NewString(),
-		Settler: api.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})},
+		Settler: apiMoveDelivery.NewCheckStatesSettlerForTest((*api.ServerDepsForTest(rig.Served)), nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})},
 		plan: report.StepPlanDocument{ArtifactID: doc.ID, Version: 1}, trace: map[string]recordedAttempt{}}
 	if _, err := r.Database.Pool.Exec(t.Context(), `
 		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
@@ -1278,7 +1278,7 @@ func TestTheIssueReadTakesEachAttemptFromItsLaunchAndItsReport(t *testing.T) {
 
 	test := r.take(t, "test")
 	worker, binding = r.launch(t, test, "test", "step", "tester", pull, pushed)
-	r.PublishAt(t, pushed, nil, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{Check: "functional-proof", State: "yes", Version: 1}))
+	r.PublishAt(t, pushed, nil, *apiMoveDelivery.NewCheckStateAtForTest(apiMoveDelivery.CheckStateAtFieldsForTest{Check: "functional-proof", State: "yes", Version: 1}))
 	tested := report.Facts{Summary: "Tests pass", Verdict: "pass", Commit: pushed, Body: "{}"}
 	rated := tested
 	rated.Rating, rated.RatingReason = new(2), new("The tests came late.")
