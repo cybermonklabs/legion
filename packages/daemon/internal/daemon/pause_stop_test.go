@@ -3,11 +3,14 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -569,6 +572,52 @@ func TestAPauseStopTheResumeOvertakesStopsNothing(t *testing.T) {
 
 func TestAPauseStopsEndOfAStartItCutShortRunsTheResumesStartPassAgainWhenTheResumeLandsMeanwhile(t *testing.T) {
 	t.Parallel()
+	passes := &factCollector{}
+	ended, logs, rosters := endAStartCutShortAfterTheResume(t, passes, nil)
+	var again []int64
+	for _, fact := range passes.facts {
+		if resume, ok := fact.(intake.ProjectResumed); ok {
+			again = append(again, resume.Pause)
+		}
+	}
+	if len(again) != 1 || again[0] != ended.ID {
+		t.Fatalf("the resume's start pass ran for pauses %v after the late end, want it once for pause %d; log:\n%s", again, ended.ID, logs)
+	}
+	if got := strings.Count(logs, `"msg":"outbox pause stop's end landed after its pause's resume; the resume's start pass ran again for the claim"`); got != 1 {
+		t.Fatalf("the row's lines that the late end ran the resume's start pass again = %d, want 1; log:\n%s", got, logs)
+	}
+	if rosters != 1 {
+		t.Fatalf("the late end asked the task roster %d times, want once: a task claim starts only on the roster's path, and the resume's own roster read may have run while the end's runtime call still showed the claim launching; log:\n%s",
+			rosters, logs)
+	}
+}
+
+func TestAPauseStopsLateEndAsksTheTaskRosterWhenTheResumesPassFails(t *testing.T) {
+	t.Parallel()
+	_, logs, rosters := endAStartCutShortAfterTheResume(t, refusingFacts{}, nil)
+	if !strings.Contains(logs, `"msg":"outbox pause stop could not run the resume's pass again`) {
+		t.Fatalf("the late end logged no failure of the resume's pass, want the injected failure; log:\n%s", logs)
+	}
+	if rosters != 1 {
+		t.Fatalf("the late end whose resume pass failed asked the task roster %d times, want once: the stop row has ended, so nothing else asks it; log:\n%s", rosters, logs)
+	}
+}
+
+func TestAPauseStopsLateEndAsksTheTaskRosterWhenItCannotReadItsPause(t *testing.T) {
+	t.Parallel()
+	_, logs, rosters := endAStartCutShortAfterTheResume(t, &factCollector{}, func(trees outboxTrees) outboxTrees {
+		return &pauseUnreadAfterFirst{outboxTrees: trees}
+	})
+	if !strings.Contains(logs, `"msg":"outbox pause stop could not read its pause after the end`) {
+		t.Fatalf("the late end logged no failed read of its pause, want the injected failure; log:\n%s", logs)
+	}
+	if rosters != 1 {
+		t.Fatalf("the late end that could not read its pause asked the task roster %d times, want once: the stop row has ended, so nothing else asks it; log:\n%s", rosters, logs)
+	}
+}
+
+func endAStartCutShortAfterTheResume(t *testing.T, handler intake.Handler, trees func(outboxTrees) outboxTrees) (store.Pause, string, int32) {
+	t.Helper()
 	r := newPauseRig(t)
 	sup, rt := r.supervisor()
 	sup.deps.PauseStands, sup.deps.PauseLaunchOwed = r.pauses.pauseStands, r.pauses.launchOwed
@@ -593,10 +642,15 @@ func TestAPauseStopsEndOfAStartItCutShortRunsTheResumesStartPassAgainWhenTheResu
 	go func() { launched <- machine.Handle(r.ctx, supervise.RequestSpawn{Claim: queued.Token}) }()
 	testwait.Receive(t, "the launch reaching the runtime", entered)
 	held := r.pauseLegion()
-	passes, logs := &factCollector{}, &testlog.Buffer{}
-	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: r.st, project: "legion",
-		dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, handlers: []intake.Handler{passes},
-		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	logs := &testlog.Buffer{}
+	var rosters atomic.Int32
+	var stores outboxTrees = r.st
+	if trees != nil {
+		stores = trees(stores)
+	}
+	runner := &outbox{pool: r.pool, records: record.NewStore(), supervisor: sup, trees: stores, project: "legion",
+		dispatchProject: "LEGION", log: slog.New(slog.NewJSONHandler(logs, nil)), now: time.Now, handlers: []intake.Handler{handler},
+		owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now, requestRoster: func() { rosters.Add(1) }}
 	stopped := make(chan error, 1)
 	go func() {
 		stopped <- runner.execute(r.ctx, mustOutboxRow(t, pauseIssue, record.SuperviseRequest{Op: "pause_stop", Tree: pauseIssue,
@@ -607,23 +661,29 @@ func TestAPauseStopsEndOfAStartItCutShortRunsTheResumesStartPassAgainWhenTheResu
 	close(resumed)
 	launchErr := testwait.Receive(t, "the cut-short launch's answer", launched)
 	stopErr := testwait.Receive(t, "the stop row's answer", stopped)
-
 	if c := machine.Claim(); stopErr != nil || c.State != supervise.StateQueued || c.Locator != nil {
 		t.Fatalf("the stop that cut the start short (launch answered %v), with the resume landed meanwhile, answered %v and left the implementer %s with process %+v; want it ended and queued",
 			launchErr, stopErr, c.State, c.Locator)
 	}
-	var again []int64
-	for _, fact := range passes.facts {
-		if resume, ok := fact.(intake.ProjectResumed); ok {
-			again = append(again, resume.Pause)
-		}
+	return ended, logs.String(), rosters.Load()
+}
+
+type refusingFacts struct{}
+
+func (refusingFacts) Apply(context.Context, pgx.Tx, intake.Fact) (intake.Result, error) {
+	return intake.Result{}, errors.New("the resume's pass is refused for the test")
+}
+
+type pauseUnreadAfterFirst struct {
+	outboxTrees
+	reads atomic.Int32
+}
+
+func (p *pauseUnreadAfterFirst) PauseByID(ctx context.Context, id int64) (store.Pause, error) {
+	if p.reads.Add(1) > 1 {
+		return store.Pause{}, errors.New("the pause cannot be read for the test")
 	}
-	if len(again) != 1 || again[0] != ended.ID {
-		t.Fatalf("the resume's start pass ran for pauses %v after the late end, want it once for pause %d; log:\n%s", again, ended.ID, logs.String())
-	}
-	if got := strings.Count(logs.String(), `"msg":"outbox pause stop's end landed after its pause's resume; the resume's start pass ran again for the claim"`); got != 1 {
-		t.Fatalf("the row's lines that the late end ran the resume's start pass again = %d, want 1; log:\n%s", got, logs.String())
-	}
+	return p.outboxTrees.PauseByID(ctx, id)
 }
 
 func TestTheRuntimesPauseFlagReadsTheStoresPauseOnceTheBootBuildsThePause(t *testing.T) {

@@ -964,6 +964,13 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 					t.Fatalf("hold the migration key before both boots: %v", err)
 				}
 			}
+			var older *pgx.Conn
+			if attempt == 1 {
+				older = connectForTest(t, ctx, first)
+				if _, err := older.Exec(ctx, "begin"); err != nil {
+					t.Fatalf("open a transaction older than both boots: %v", err)
+				}
+			}
 			// Each boot sends its result on a channel of its own, so the wait for it names
 			// the boot that has not returned.
 			release := make(chan struct{})
@@ -1005,6 +1012,18 @@ func TestTwoBootsAtOnceOverAnInvalidLeftoverNeverDeadlock(t *testing.T) {
 				})
 				if err := gate.Close(ctx); err != nil {
 					t.Fatalf("release the migration key for both boots: %v", err)
+				}
+			}
+			if older != nil {
+				testwait.Until(t, "the boot with the migration key to wait for the older transaction", func() (bool, bool) {
+					if len(boots[0].returned) == 1 && len(boots[1].returned) == 1 {
+						t.Fatalf("both boots returned before one waited for the older transaction: %v; %v", <-boots[0].returned, <-boots[1].returned)
+					}
+					drains := migrationKeyHolderDrains(t, first)
+					return drains, drains
+				})
+				if err := older.Close(ctx); err != nil {
+					t.Fatalf("end the older transaction: %v", err)
 				}
 			}
 			receiveEveryRunnerMovingPastTheKeyPauses(t, first, fake, "both boots' migrate to return", boots)
