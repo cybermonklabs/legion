@@ -84,13 +84,24 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 		return artifact.Versions[0]
 	}
 
-	issueList := "/api/v1/issues/" + issue.Key + "/artifacts"
-	listed := apitest.DecodeBody[[]model.Artifact](t, read(issueList))
-	apitest.RequireSize(t, issueList, only(issueList, find(issueList, listed, document.ID)), len(nearCap))
-	apitest.RequireSize(t, issueList, only(issueList, find(issueList, listed, issue.PrimaryArtifactID)), len(spec))
-
-	projectList := "/api/v1/projects/TEST/artifacts"
-	apitest.RequireSize(t, projectList, only(projectList, find(projectList, apitest.DecodeBody[[]model.Artifact](t, read(projectList)), document.ID)), len(nearCap))
+	requireRowSize := func(read string, row core.ArtifactV2ForTest, want int) {
+		t.Helper()
+		if row.VersionCount != 1 || row.LatestVersionSize == nil || *row.LatestVersionSize != want {
+			t.Fatalf("GET %s: version_count=%d latest_version_size=%s, want 1 version of %d bytes", read, row.VersionCount, apitest.AsJSON(t, row.LatestVersionSize), want)
+		}
+	}
+	for list, sizes := range map[string]map[string]int{
+		"/api/v2/issues/" + issue.Key + "/artifacts": {document.ID: len(nearCap), issue.PrimaryArtifactID: len(spec)},
+		"/api/v2/projects/TEST/artifacts":            {document.ID: len(nearCap)},
+	} {
+		rows := map[string]core.ArtifactV2ForTest{}
+		for _, row := range apitest.EveryRow[core.ArtifactV2ForTest](t, handler, list, "alice") {
+			rows[row.ID] = row
+		}
+		for id, size := range sizes {
+			requireRowSize(list+" "+id, rows[id], size)
+		}
+	}
 
 	issueRead := "/api/v1/issues/" + issue.Key
 	detail := apitest.DecodeBody[struct {
@@ -99,15 +110,13 @@ func TestArtifactListsGiveANearCapDocumentsStoredSizeWithoutRenderingIt(t *testi
 	apitest.RequireSize(t, issueRead, only(issueRead, find(issueRead, detail.Artifacts, document.ID)), len(nearCap))
 
 	byID := "/api/v2/artifacts/" + document.ID
-	if row := apitest.DecodeBody[core.ArtifactV2ForTest](t, read(byID)); row.VersionCount != 1 || row.LatestVersionSize == nil || *row.LatestVersionSize != len(nearCap) {
-		t.Fatalf("GET %s: version_count=%d latest_version_size=%s, want 1 version of %d bytes", byID, row.VersionCount, apitest.AsJSON(t, row.LatestVersionSize), len(nearCap))
-	}
-	bySlug := "/api/v1/issues/" + issue.Key + "/artifacts/" + document.Slug
-	apitest.RequireSize(t, bySlug, only(bySlug, apitest.DecodeBody[model.Artifact](t, read(bySlug))), len(nearCap))
+	requireRowSize(byID, apitest.DecodeBody[core.ArtifactV2ForTest](t, read(byID)), len(nearCap))
+	bySlug := "/api/v2/artifacts/" + apitest.IssueDocumentID(t, handler, issue.Key, document.Slug)
+	requireRowSize(bySlug, apitest.DecodeBody[core.ArtifactV2ForTest](t, read(bySlug)), len(nearCap))
 
 	for _, path := range []string{
 		"/api/v2/artifacts/" + document.ID + "/versions/1",
-		"/api/v1/issues/" + issue.Key + "/artifacts/" + document.Slug + "/versions/1",
+		bySlug + "/versions/1",
 	} {
 		apitest.RequireSize(t, path, apitest.DecodeBody[model.Version](t, read(path)), len(nearCap))
 	}
@@ -200,9 +209,11 @@ func TestEveryVersionAWriteOrAReferenceReadAnswersCarriesItsStoredSize(t *testin
 	}
 	apitest.RequireSize(t, "the reference closure", closure.Members[0].Artifact.Versions[0], len(cited))
 
-	outgoing := apitest.DecodeBody[model.ArtifactReferences](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+source.PrimaryArtifactID+"/references", nil, "alice"))
-	if len(outgoing.Outgoing) != 1 || outgoing.Outgoing[0].Artifact == nil || len(outgoing.Outgoing[0].Artifact.Versions) != 1 {
-		t.Fatalf("the citing spec's outgoing references = %+v, want the cited spec with its one version", outgoing)
+	outgoing := apitest.EveryRow[struct {
+		Artifact *core.ArtifactV2ForTest `json:"artifact"`
+	}](t, handler, "/api/v2/artifacts/"+source.PrimaryArtifactID+"/references?direction=out", "alice")
+	if len(outgoing) != 1 || outgoing[0].Artifact == nil || outgoing[0].Artifact.VersionCount != 1 ||
+		outgoing[0].Artifact.LatestVersionSize == nil || *outgoing[0].Artifact.LatestVersionSize != len(cited) {
+		t.Fatalf("the citing spec's outgoing references = %s, want the cited spec with its one version of %d bytes", apitest.AsJSON(t, outgoing), len(cited))
 	}
-	apitest.RequireSize(t, "the outgoing references", outgoing.Outgoing[0].Artifact.Versions[0], len(cited))
 }

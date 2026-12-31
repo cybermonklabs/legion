@@ -76,21 +76,21 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 		map[string]any{"external_links": []map[string]string{{"url": apitest.AsOfExternalURL}}}, "alice")
 	apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.child+"/claim", map[string]any{})
 
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "The spec's second paragraph.\n"}},
 		"summary": "The second version of the spec",
 	}, "alice")
-	notes := apitest.AsOfUpload(t, handler, "/api/v1/issues/"+w.Parent, "notes.md", "# Notes\n\nThe notes as first written.\n")
-	apitest.AsOfUpload(t, handler, "/api/v1/issues/"+w.Parent, "notes.md", "# Notes\n\nThe notes as written again before the cut.\n")
+	notes := apitest.AsOfUpload(t, handler, "/api/v2/issues/"+w.Parent, "notes.md", "# Notes\n\nThe notes as first written.\n")
+	apitest.AsOfUpload(t, handler, "/api/v2/issues/"+w.Parent, "notes.md", "# Notes\n\nThe notes as written again before the cut.\n")
 	w.notes, w.notesSlug = notes.ID, notes.Slug
-	w.verification = apitest.AsOfUpload(t, handler, "/api/v1/issues/"+w.Parent, "verification.md", apitest.TwoChecks).ID
+	w.verification = apitest.AsOfUpload(t, handler, "/api/v2/issues/"+w.Parent, "verification.md", apitest.TwoChecks).ID
 	recordedResult := RecordResult(t, handler, w.Parent, apitest.ResultBody("k1", "pass", apitest.HeadCommit, map[string]any{
 		"surface": "cli", "run": "go test ./...", "observed": "ok",
 	}))
 	if recordedResult.Code != http.StatusCreated {
 		t.Fatalf("record the check's result: status=%d body=%s", recordedResult.Code, recordedResult.Body.String())
 	}
-	w.Removed = apitest.AsOfUpload(t, handler, "/api/v1/issues/"+w.Parent, "Scratch", "").ID
+	w.Removed = apitest.AsOfUpload(t, handler, "/api/v2/issues/"+w.Parent, "Scratch", "").ID
 
 	w.threadRoot = apitest.DecodeBody[model.Comment](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.Parent+"/comments",
 		map[string]any{"body": "The " + apitest.AsOfSearchWord + " keeps its first log."}, "alice")).ID
@@ -141,23 +141,23 @@ func SeedAsOfWorld(t *testing.T, handler http.Handler, database *store.Store) *A
 	summary := map[string]any{"summary": "Reads the past as it was."}
 	requested := apitest.DecodeBody[struct {
 		Ask model.Ask `json:"ask"`
-	}](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/approval-requests", maps.Clone(summary)))
+	}](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.spec+"/approval-requests", maps.Clone(summary)))
 	w.approval = requested.Ask.ID
 	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/issues/"+w.Parent+"/comments",
 		map[string]any{"body": "Say which cut the reads answer.", "ask_id": w.approval}, "alice")
-	apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/approval-requests", maps.Clone(summary))
+	apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.spec+"/approval-requests", maps.Clone(summary))
 
 	handbook := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`
-	}](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/projects/"+apitest.AsOfProject+"/artifacts", map[string]string{
+	}](t, apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/projects/"+apitest.AsOfProject+"/artifacts", map[string]string{
 		"name": "handbook.md", "content": "# Handbook\n\nThe " + apitest.AsOfSearchWord + " handbook.\n",
 	}, "alice")).Artifact
 	w.handbook, w.handbookSlug = handbook.ID, handbook.Slug
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/comments",
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.handbook+"/comments",
 		map[string]any{"body": "The handbook's first remark."}, "alice")
-	w.handbookAsk = apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/asks",
+	w.handbookAsk = apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.handbook+"/asks",
 		map[string]any{"question": "Does the handbook name the cut?"})).ID
-	upload := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+apitest.AsOfAgentSession+"/artifacts", map[string]string{"name": "brief.txt"},
+	upload := apitest.MultipartRequest(t, handler, "/api/v2/agents/"+apitest.AsOfAgentSession+"/artifacts", map[string]string{"name": "brief.txt"},
 		"brief.txt", "text/plain", []byte("The brief as first sent."), "alice")
 	if upload.Code != http.StatusCreated {
 		t.Fatalf("upload the agent's brief: status=%d body=%s", upload.Code, upload.Body.String())
@@ -244,17 +244,17 @@ func (w *AsOfWorld) WriteAfterTheCut(t *testing.T, handler http.Handler) {
 	apitest.AsOfWrite(t, handler, http.MethodPut, "/api/v1/projects/"+apitest.AsOfProject+"/default-assignee", map[string]any{"assignee": "bob"}, "alice")
 	apitest.PublishGatedSteps(t, handler, apitest.AsOfProject, []string{model.GatedStepSpec})
 
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.spec+"/edits", map[string]any{
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.spec+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A paragraph the spec gained after the cut.\n"}},
 		"summary": "The spec after the cut",
 	}, "alice")
-	apitest.AsOfUpload(t, handler, "/api/v1/issues/"+w.Parent, "notes.md", "# Notes\n\nThe notes as written after the cut.\n")
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/edits", map[string]any{
+	apitest.AsOfUpload(t, handler, "/api/v2/issues/"+w.Parent, "notes.md", "# Notes\n\nThe notes as written after the cut.\n")
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.handbook+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "The handbook after the cut.\n"}},
 		"summary": "The handbook after the cut",
 	}, "alice")
-	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v1/artifacts/"+w.handbook+"/comments", map[string]any{"body": "A remark after the cut."}, "alice")
-	if again := apitest.MultipartRequest(t, handler, "/api/v1/agents/"+apitest.AsOfAgentSession+"/artifacts", map[string]string{"name": "brief.txt"},
+	apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+w.handbook+"/comments", map[string]any{"body": "A remark after the cut."}, "alice")
+	if again := apitest.MultipartRequest(t, handler, "/api/v2/agents/"+apitest.AsOfAgentSession+"/artifacts", map[string]string{"name": "brief.txt"},
 		"brief.txt", "text/plain", []byte("The brief as sent again after the cut."), "alice"); again.Code != http.StatusCreated {
 		t.Fatalf("upload the agent's brief again: status=%d body=%s", again.Code, again.Body.String())
 	}

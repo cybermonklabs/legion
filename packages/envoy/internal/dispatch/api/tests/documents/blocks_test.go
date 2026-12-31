@@ -32,11 +32,7 @@ func TestArtifactBlocksReferenceCanonicalMarkdownByteRanges(t *testing.T) {
 		Markdown string `json:"markdown"`
 		Token    string `json:"token"`
 	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifact.ID+"?include=text", nil, "alice"))
-	blocksResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifact.ID+"/blocks", nil, "alice")
-	if blocksResponse.Code != http.StatusOK {
-		t.Fatalf("get blocks: status=%d body=%s", blocksResponse.Code, blocksResponse.Body.String())
-	}
-	blocks := apitest.DecodeBody[[]model.ArtifactBlock](t, blocksResponse)
+	blocks := apitest.DocumentBlocks(t, handler, artifact.ID, "alice")
 	if len(blocks) != 2 {
 		t.Fatalf("blocks = %#v, want heading and paragraph", blocks)
 	}
@@ -56,10 +52,7 @@ func TestArtifactBlocksReferenceCanonicalMarkdownByteRanges(t *testing.T) {
 	if got := text.Markdown[blocks[1].From:blocks[1].To]; got != "Second paragraph" || blocks[1].Type != "paragraph" {
 		t.Fatalf("paragraph block = %q (%s), want Second paragraph", got, blocks[1].Type)
 	}
-	bySlug := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/artifacts/blocks-md/blocks", nil, "alice")
-	if bySlug.Code != http.StatusOK {
-		t.Fatalf("get blocks by issue slug: status=%d body=%s", bySlug.Code, bySlug.Body.String())
-	}
+	apitest.DocumentBlocks(t, handler, apitest.IssueDocumentID(t, handler, issue.Key, "blocks-md"), "alice")
 }
 
 func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
@@ -72,11 +65,7 @@ func TestTheBlocksRoutesSayWhereMeaningSearchStands(t *testing.T) {
 	testserver.WindowOwedOwners(t, deps)
 	documentBlocks := func(step string) []model.ArtifactBlock {
 		t.Helper()
-		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks", nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("%s: get the document's blocks: status=%d body=%s", step, response.Code, response.Body.String())
-		}
-		return apitest.DecodeBody[[]model.ArtifactBlock](t, response)
+		return apitest.DocumentBlocks(t, handler, issue.PrimaryArtifactID, "alice")
 	}
 	itemBlocks := func(step, path string) []displaymodel.ItemBlock {
 		t.Helper()
@@ -185,13 +174,13 @@ func TestTheTextRoutesCarryTheBlocksTheirMarkdownHolds(t *testing.T) {
 	if comment.Code != http.StatusCreated {
 		t.Fatalf("comment on the heading: status=%d body=%s", comment.Code, comment.Body.String())
 	}
-	withComment := apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet,
-		"/api/v1/artifacts/"+artifact.ID+"/blocks", nil, "alice"))
+	withComment := apitest.DocumentBlocks(t, handler, artifact.ID, "alice")
+	projectListing := testserver.CreateProjectDocument(t, handler, "TEST", "listing.md", "# Heading\n\nSecond paragraph\n")
 
 	for _, route := range []struct{ name, path, addBlocks string }{
 		{"by id", "/api/v2/artifacts/" + artifact.ID + "?include=text", ",blocks"},
-		{"by issue slug", "/api/v1/issues/" + issue.Key + "/artifacts/listing-md/text", "?blocks=true"},
-		{"by project slug", "/api/v1/projects/TEST/artifacts/" + testserver.CreateProjectDocument(t, handler, "TEST", "listing.md", "# Heading\n\nSecond paragraph\n").Slug + "/text", "?blocks=true"},
+		{"by issue slug", "/api/v2/artifacts/" + apitest.IssueDocumentID(t, handler, issue.Key, "listing-md") + "?include=text", ",blocks"},
+		{"by project slug", "/api/v2/artifacts/" + apitest.ProjectDocumentID(t, handler, "TEST", projectListing.Slug) + "?include=text", ",blocks"},
 	} {
 		t.Run(route.name, func(t *testing.T) {
 			plain := apitest.DispatchRequest(t, handler, http.MethodGet, route.path, nil, "alice")
@@ -215,7 +204,7 @@ func TestTheTextRoutesCarryTheBlocksTheirMarkdownHolds(t *testing.T) {
 				t.Fatalf("answer token=%q version=%v, want a token and version 1", answer.Token, answer.Version)
 			}
 			if len(answer.Blocks) != 2 {
-				t.Fatalf("the text route lists %#v, want a heading and a paragraph", answer.Blocks)
+				t.Fatalf("the read of the text lists %#v, want a heading and a paragraph", answer.Blocks)
 			}
 			for _, want := range []struct {
 				index int
@@ -237,7 +226,7 @@ func TestTheTextRoutesCarryTheBlocksTheirMarkdownHolds(t *testing.T) {
 		Blocks []model.ArtifactBlock `json:"blocks"`
 	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifact.ID+"?include=text,blocks", nil, "alice")).Blocks
 	if !reflect.DeepEqual(withText, withComment) {
-		t.Fatalf("the text route's blocks are\n%#v\nand the blocks route's are\n%#v", withText, withComment)
+		t.Fatalf("the blocks read with the text are\n%#v\nand those read alone are\n%#v", withText, withComment)
 	}
 	if withComment[0].References.Comments != 1 {
 		t.Fatalf("the heading block carries %#v, want one comment", withComment[0].References)

@@ -22,9 +22,9 @@ func BlockIDsByText(t *testing.T, handler http.Handler, artifactID string) map[s
 	t.Helper()
 	markdown := apitest.DecodeBody[struct {
 		Markdown string `json:"markdown"`
-	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/text", nil, "alice")).Markdown
+	}](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+artifactID+"?include=text", nil, "alice")).Markdown
 	ids := map[string]string{}
-	for _, block := range apitest.DecodeBody[[]model.ArtifactBlock](t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+artifactID+"/blocks", nil, "alice")) {
+	for _, block := range apitest.DocumentBlocks(t, handler, artifactID, "alice") {
 		ids[markdown[block.From:block.To]] = block.ID
 	}
 	return ids
@@ -42,7 +42,7 @@ func EditIssueDocument(t *testing.T, handler http.Handler, key, slug string, ops
 
 func EditIssueDocumentAs(t *testing.T, handler http.Handler, key, slug, login string, ops []map[string]any) model.Version {
 	t.Helper()
-	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+key+"/artifacts/"+slug+"/edits", map[string]any{
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+apitest.IssueDocumentID(t, handler, key, slug)+"/edits", map[string]any{
 		"ops": ops, "summary": "edit",
 	}, login)
 	if response.Code != http.StatusOK {

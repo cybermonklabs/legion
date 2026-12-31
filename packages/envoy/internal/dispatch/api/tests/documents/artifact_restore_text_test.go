@@ -25,7 +25,7 @@ func TestRestoreAnswersRestoreNotAvailable(t *testing.T) {
 	t.Parallel()
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Restores withheld", "# Spec\n")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := "/api/v2/issues/" + issue.Key
 	live := apitest.UploadDocument(t, handler, owner, "Live notes", "# Live\n\nWritten in.\n").Artifact
 	marked := apitest.UploadDocument(t, handler, owner, "Marked notes", "# Marked\n\nWritten in.\n").Artifact
 	picture := apitest.UploadImage(t, handler, issue.Key, "diagram.png", "pixels").Artifact
@@ -104,8 +104,7 @@ func TestByIdTextOfAMissingDocumentAnswersTextNotFound(t *testing.T) {
 	t.Parallel()
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Texts read by id", "# Spec\n")
-	owner := "/api/v1/issues/" + issue.Key
-	live := apitest.UploadDocument(t, handler, owner, "Live notes", "# Live\n\nWritten in.\n").Artifact
+	live := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "Live notes", "# Live\n\nWritten in.\n").Artifact
 	removed := apitest.EmptyDocument(t, handler, issue.Key, "Removed notes")
 	apitest.RemovedDocument(t, handler, removed.ID)
 
@@ -135,7 +134,7 @@ func TestByIdTextOfAMissingDocumentAnswersTextNotFound(t *testing.T) {
 	if response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+live.ID+"/text", nil, "alice"); response.Code != http.StatusOK {
 		t.Fatalf("the by-id text of a live document: status=%d body=%s, want 200", response.Code, response.Body.String())
 	}
-	bySlug := apitest.DispatchRequest(t, handler, http.MethodGet, owner+"/artifacts/"+removed.Slug+"/text", nil, "alice")
+	bySlug := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+issue.Key+"/artifacts/"+removed.Slug+"/text", nil, "alice")
 	if code, _ := testserver.RefusalOf(t, bySlug); bySlug.Code != http.StatusNotFound || code != "ARTIFACT_NOT_FOUND" {
 		t.Fatalf("the text of the removed document by its slug: status=%d body=%s, want 404 ARTIFACT_NOT_FOUND", bySlug.Code, bySlug.Body.String())
 	}
@@ -165,7 +164,7 @@ func TestARestoreIsAnsweredWhileTheDocumentsOwnerLockIsHeld(t *testing.T) {
 	ctx := context.Background()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Restores beside a held lock", "# Spec\n")
-	owner := "/api/v1/issues/" + issue.Key
+	owner := "/api/v2/issues/" + issue.Key
 	live := apitest.UploadDocument(t, handler, owner, "Live notes", "# Live\n\nWritten in.\n").Artifact
 	untouched := apitest.EmptyDocument(t, handler, issue.Key, "Untouched notes")
 

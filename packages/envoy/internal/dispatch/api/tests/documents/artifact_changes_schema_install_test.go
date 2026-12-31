@@ -61,8 +61,8 @@ func TestAChangeSetReadTwoInstallsOvertakeAnswers503(t *testing.T) {
 	apitest.CreateReferenceAPIProject(t, handler, "CORE")
 	issue := apitest.CreateReferenceAPIIssue(t, handler, "CORE")
 	text := strings.Repeat("A paragraph that both versions hold.\n\n", 3000)
-	notes := apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", text)
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "notes.md", text+"A paragraph of the later version.\n")
+	notes := apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "notes.md", text)
+	apitest.UploadDocument(t, handler, "/api/v2/issues/"+issue.Key, "notes.md", text+"A paragraph of the later version.\n")
 	read := func() *httptest.ResponseRecorder {
 		t.Helper()
 		return apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+notes.Artifact.ID+"/changes?version_from=1&version_to=2", nil, "alice")
