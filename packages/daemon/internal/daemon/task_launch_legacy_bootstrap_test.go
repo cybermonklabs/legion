@@ -347,7 +347,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 			}
 			if tc.continuation {
 				original := fmt.Sprintf(`{"import_id":%q,"plan_id":%q}`, id, id)
-				if err := store.CompleteTaskWorkflowImport(ctx, st.Pool(), owner.Issue, id, json.RawMessage(original), nil); err != nil {
+				if _, err := store.CompleteTaskWorkflowImportCustody(ctx, st.Pool(), owner.Issue, id, json.RawMessage(original), nil); err != nil {
 					t.Fatal(err)
 				}
 				next := fmt.Sprintf(`{"import_id":%q,"plan_id":%q,"generation":1,"start":1,"attempt":%s}`, id, id, attempt)
@@ -607,7 +607,7 @@ func TestTaskImportOrdersCustodyWithAReleasedArchitectStart(t *testing.T) {
 					starts(), got.Generation, got.LastStartRow, got.Session)
 			}
 			if tc.settles {
-				if err := store.CompleteTaskWorkflowImport(ctx, st.Pool(), owner.Issue, id, nil, nil); err != nil {
+				if _, err := store.CompleteTaskWorkflowImportCustody(ctx, st.Pool(), owner.Issue, id, nil, nil); err != nil {
 					t.Fatal(err)
 				}
 				if err := machine.Handle(ctx, start); err != nil {
