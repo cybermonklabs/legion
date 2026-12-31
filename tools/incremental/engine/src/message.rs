@@ -1145,6 +1145,11 @@ pub struct ToPut {
 pub enum PutAnswer {
     /// Put it back.
     Put,
+    /// Put it back as another name of the store's file of each file in it, where the system lets that name be made and the
+    /// file's rights fit what is put there: no right to run where a file is put, the owner's where a program is. Each other
+    /// file is put back as a copy, as [`PutAnswer::Put`] puts it. Whoever writes through such a name writes the store's
+    /// file, which the store finds with other bytes before it gives the file out again.
+    Link,
     /// Put nothing of the unit back, in these words: the unit has no result, and it does not run ([`Step::Refused`]).
     Refuse(String),
     /// Leave what is in its place as it is, and keep the unit, with this note to the user. Only for an output that no unit

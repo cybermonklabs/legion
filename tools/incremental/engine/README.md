@@ -319,8 +319,10 @@ Before you write the `ran` line of a unit with a `path` output, wait until the c
 To do that, make a file without a name in the output's directory (`O_TMPFILE`) and wait until its change time is later than that of every output.
 Where that cannot be done, wait 10 ms, the longest tick of a kernel's clock.
 A plug-in in Rust can call `incremental::clock::settle`.
-When the line comes, the engine takes the time of each file system that holds an output, and then copies the outputs.
+When the line comes, the engine looks at each file of the outputs that nobody may write, then takes the time of each file system that holds an output, and then copies the outputs.
 An output with that time or a later one changed after the unit ended, so the record is incomplete.
+A file that nobody may write and that has more than one name is the exception: where only its change time moved since that look, and it was last written before the line, a name of it was made or removed, by the store as it keeps it or by another project that shares it, and the record stays complete.
+Who writes it after the line and then puts its times and its rights back is not seen, as anywhere else where only a file's change time moved.
 A plug-in that does not wait gets such records too, and its units are not kept; `incremental-engine check` lists them.
 An edit of an output while its own unit runs, before the line, is taken as the unit's result, and each record says so.
 Some file systems give no time to a file without a name, and the store can be on another one; on some the clock moves in steps of 10 ms or more.
@@ -363,7 +365,7 @@ Where something else is now at the place of such a file, the line says `stays: s
 What a unit reads and none makes, which the plug-in names with that list, was left by nobody, and the engine never takes it away.
 An output has to be below the project, and no two units can have the same one, or one inside the other.
 Where an output can not be put back, as in a directory that the engine may not write, its unit fails without a run, `failed    <unit>: its output <name> can not be put back: <path>: <reason>`; a unit that needs it gets `no run`, and all others go on.
-A plug-in that keeps files of people beside outputs says, before any output of a unit is put back, what happens to each one that is not in its place (the trait's `before_put`, or that of a Python host; a plug-in program has none): `"put"`; `{"refuse": "<words>"}`, where nothing of the unit is put back and it fails with `failed    <unit>: its output <name> is not put back: <words>`; or `{"leave": "<note>"}`, where what is there stays as it is, the engine says the note once in the run, and the unit is kept where it put nothing else back.
+A plug-in that keeps files of people beside outputs says, before any output of a unit is put back, what happens to each one that is not in its place (the trait's `before_put`, or that of a Python host; a plug-in program has none): `"put"`; `"link"`, where each file of it is put there as one more name of the store's file where the system lets that name be made and the file's rights fit (nobody may write it, and it may be run exactly where a program is put), and as a copy where not: whoever writes through that name writes the store's file, which the store reads again before it gives it out; `{"refuse": "<words>"}`, where nothing of the unit is put back and it fails with `failed    <unit>: its output <name> is not put back: <words>`; or `{"leave": "<note>"}`, where what is there stays as it is, the engine says the note once in the run, and the unit is kept where it put nothing else back.
 Leave only an output that no unit reads, such as a file that the plug-in writes beside a result for itself: the next run asks again.
 A status says the same as the run, and a unit whose outputs are all in place asks nothing; a plug-in without it gets each output put back.
 
