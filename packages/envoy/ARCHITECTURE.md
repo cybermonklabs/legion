@@ -1759,6 +1759,12 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A clean stop judges its conditions on one live revision, copies that revision's credential and admission token onto the record only while the leader still holds that revision, whatever registration the record names, and deletes that same revision, fenced on it, so the record always holds the scope of the revision deleted and never an older revision's over a newer registration's; a claim whose record write comes after that delete writes nothing, since the stop copied the scope the entry then had.
   A broker token's entry with no scope recorded leaves the record with none, since what the record named before can be more than the session had left.
 
+- A removal takes no topic off an interest row that the session followed again after it, on the same listener.
+  An unsubscribe that names an ordinary topic sends no write later than `listenerSendRequestBudget` after its request arrived, or after its caller went (`unsubscribeContext`).
+  A removal whose write got no answer can still land, so until the row moves the session's next registration or role claim writes the row even where nothing changed, and the heartbeat's unchanged path is closed to it (`store.Registry.RemovalUnanswered`).
+  The registry forgets such a removal at the next one, once it is older than `store.InterestRefreshAge`: a registration then writes the row for its age, and a session silent for that long takes the full path.
+  The registry's record of such removals is one process's, so another listener of the session, or this one after a restart, is not held to this.
+
 - A Slack message waits unless the listener holds a fresh synced private-project list, or the static user's empty one: a Slack subject names no project that can independently permit its channel.
   That holds for every session, one without a broker token too.
   The followed-topic wake of a stopped session does not wait: it holds none of the message's text, and the relay holds the message itself for the woken session until the list stands.
