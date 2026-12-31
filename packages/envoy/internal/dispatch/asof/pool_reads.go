@@ -75,6 +75,8 @@ var ErrImportNeedsACut = errors.New("asof: BeginImport opens a transaction at a 
 // Bind refuses one that sets the transaction's modes or its read-only flag. A context with no cut
 // (ErrImportNeedsACut), a snapshot that is not of pg_export_snapshot's form and a setting that is not
 // such a statement are refused before a connection is taken.
+// SET TRANSACTION SNAPSHOT takes no parameter, so keep its check of the snapshot id's form, which
+// keeps any other text out of the statement.
 func BeginImport(ctx context.Context, pool *store.Pool, wait time.Duration, snapshot string, settings ...string) (pgx.Tx, error) {
 	cut, atCut := CutFrom(ctx)
 	if !atCut {

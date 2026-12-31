@@ -179,6 +179,10 @@ type SearchIndexBuildResult struct {
 //
 // BuildSearchIndexes returns completed builds and swaps in build order, including those completed
 // before an error. Unchanged indexes and leftover-only cleanup have no result.
+//
+// Keep every concurrent build but the meaning graphs' serial: pg_textsearch 1.5.1's parallel build
+// has defects of its own with HOT chains and with partial indexes, and a parallel build asks the host
+// for a shared-memory segment that a container's 64 MB /dev/shm refuses.
 func (s *Store) BuildSearchIndexes(ctx context.Context) ([]SearchIndexBuildResult, error) {
 	return s.buildSearchIndexes(ctx, searchIndexes)
 }
