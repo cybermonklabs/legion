@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { bunTestExtensions, bunTestForms, outputs, root } from "./package-files.fixture";
+import { bunTestExtensions, bunTestForms, everyFile, outputs, root } from "./package-files.fixture";
 
 // A Starlark file of the package without its comments, each string in double quotes and each
 // docstring empty. A string that this cannot write so (one that holds a double quote, or a single
@@ -152,9 +152,9 @@ test("bun_tests.bzl's rule for those names is Bun's, as written above, and leave
   ).toEqual([]);
 });
 
-// The files the build loads, and the names each may give. A macro of another file could make a
-// bun_test target that activity_bun_tests never checks, so a load not here fails until this list,
-// after a read of that file, takes it.
+// The files the build loads, and the names each may give, each under its own name. A macro of
+// another file could make a bun_test target that activity_bun_tests never checks, so a load not
+// here fails until this list, after a read of that file, takes it.
 const loads: Record<string, Record<string, string[]>> = {
   "BUILD.bazel": {
     "//bazel/bun:defs.bzl": ["bun_script_test"],
@@ -166,21 +166,79 @@ const loads: Record<string, Record<string, string[]>> = {
   "preview.bzl": { "//bazel/bun:defs.bzl": ["bun_build", "bun_script_test"] },
 };
 
-// The checks and the targets, as activity_bun_tests ends: no target before every check has passed.
-const makeAfterChecks = [
-  'if faults: fail("Each file that bun test runs needs exactly one bun_test target. The runs give:\\n" + "\\n".join(faults))',
-  'for run in runs: bun_test(size = "small", **run)',
+// activity_bun_tests and its data check, word for word as bun_tests.bzl writes them: the checks
+// of the runs as Bazel gets them, then the targets. Checks in other words fail here until this text
+// says them too.
+const checks = [
+  "def _data_faults(name, data, files, tests, named):",
+  '""',
+  "reviewed = [str(Label(label)) for label in REVIEWED_LABELS]",
+  "faults = []",
+  "for item in data:",
+  'if type(item) == "string" and not item.startswith("@") and not item.startswith("//") and ":" not in item:',
+  "path = item",
+  "else:",
+  "label = native.package_relative_label(item)",
+  "if str(label) in reviewed:",
+  "continue",
+  'path = label.name if label.repo_name == "" and label.package == native.package_name() else None',
+  "if path != None and native.existing_rule(path) != None:",
+  'faults.append("%s has %s in its data, which names a rule of this package" % (name, item))',
+  "elif path not in files:",
+  'faults.append("%s has %s in its data, which is no file of this package and no reviewed label" % (name, item))',
+  "elif path in tests and not named:",
+  'faults.append("%s has %s in its data, which bun test runs there" % (name, path))',
+  "return faults",
+  "def activity_bun_tests(runs):",
+  '""',
+  "tests = bun_test_files()",
+  'files = {path: True for path in native.glob(["**/*"], exclude = OUTPUTS)}',
+  "owners = {path: [] for path in tests}",
+  "faults = []",
+  "for run in runs:",
+  'name = run["name"]',
+  'bun_args = run.get("bun_args", [])',
+  'named = [arg for arg in bun_args if not arg.startswith("-")]',
+  'faults += ["%s gives %s, which can change the files Bun runs" % (name, key) for key in run if key not in _RUN_KEYS]',
+  'if run.get("script") != None:',
+  'faults.append("%s gives the script %s; a run takes the package\'s test script or None" % (name, run["script"]))',
+  'for path in run["srcs"]:',
+  "if native.existing_rule(path) != None:",
+  'faults.append("%s has %s in srcs, which names a rule of this package" % (name, path))',
+  "elif path in owners:",
+  "owners[path].append(name)",
+  "else:",
+  'faults.append("%s has %s in srcs, which bun test does not run" % (name, path))',
+  'if named and bun_args != ["./" + path for path in run["srcs"]]:',
+  'faults.append("%s gives bun_args %s, which are not its srcs, each from ./" % (name, bun_args))',
+  "if not named and [arg for arg in bun_args if arg not in _OPTIONS]:",
+  'faults.append("%s gives bun_args %s; a run that names no file takes only %s" % (name, bun_args, _OPTIONS))',
+  'faults += _data_faults(name, run.get("data", []), files, owners, named)',
+  "faults += [",
+  '"%s runs in %s" % (path, " and ".join(names) if names else "no target")',
+  "for path, names in owners.items()",
+  "if len(names) != 1",
+  "]",
+  "faults += [",
+  '"%s is a package of its own, so the files bun test runs there are in no run" % folder',
+  'for folder in native.subpackages(include = ["**"], exclude = OUTPUTS, allow_empty = True)',
+  "]",
+  "if faults:",
+  'fail("Each file that bun test runs needs exactly one bun_test target. The runs give:\\n" + "\\n".join(faults))',
+  "for run in runs:",
+  'bun_test(size = "small", **run)',
 ].join(" ");
 
-test("the bun_test targets are made only by activity_bun_tests, after its checks of the runs as Bazel gets them, and no other target or setting runs the files bun test runs", () => {
+test("the bun_test targets are made only by activity_bun_tests, last in BUILD.bazel, after its checks, as written above, of the runs as Bazel gets them", () => {
   const faults: string[] = [];
   for (const [file, allowed] of Object.entries(loads)) {
     const text = source(file);
     for (const args of calls(text, "load")) {
       const [from = "", ...names] = split(args, ",");
       const loaded = strings(from)[0] ?? from;
-      const given = names.map((part) => strings(part).at(-1) ?? part);
-      const unread = given.filter((name) => !allowed[loaded]?.includes(name));
+      const unread = names.filter(
+        (part) => !allowed[loaded]?.includes(/^"(\w+)"$/.exec(part)?.[1] ?? "")
+      );
       if (unread.length) faults.push(`${file} loads ${unread.join(", ")} from ${loaded}`);
     }
     const uses = code(text).match(/\bbun_test\b/g)?.length ?? 0;
@@ -188,49 +246,174 @@ test("the bun_test targets are made only by activity_bun_tests, after its checks
       faults.push(`${file} names bun_test ${uses} times`);
   }
 
-  const start = bzl.search(/^def activity_bun_tests\(runs\):\n/m);
-  if (!statement(bzl, start).endsWith(makeAfterChecks))
-    faults.push("activity_bun_tests does not end with its checks and then its targets");
-  const made = code(build).match(/\bactivity_bun_tests\b/g)?.length ?? 0;
-  if (made !== 1 || !/^activity_bun_tests\(\n {4}runs = \[/m.test(build))
-    faults.push(`BUILD.bazel calls activity_bun_tests ${made} times, not once with runs = [...]`);
+  // The defs of bun_tests.bzl are these three, so none can stand for a function the checks call.
+  const defs = Array.from(bzl.matchAll(/^def (\w+)\(/gm), ([, name]) => name);
+  if (defs.join() !== "bun_test_files,_data_faults,activity_bun_tests")
+    faults.push(`bun_tests.bzl defines ${defs.join(", ")}`);
+  const body = ["_data_faults", "activity_bun_tests"]
+    .map((name) => statement(bzl, bzl.search(new RegExp(`^def ${name}\\(`, "m"))))
+    .join(" ");
+  if (body !== checks) faults.push("activity_bun_tests or _data_faults is not as written above");
 
-  // A step that runs `bun test`, itself or through a package script, would run every test file in
-  // its data.
-  const pack = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  for (const file of ["BUILD.bazel", "preview.bzl"]) {
-    for (const args of calls(source(file), "bun_script_test")) {
-      const given = keywords(args);
-      // The command's words (each string, or "?" for one that is not), or `bun run <script>`.
-      const words = given.has("command")
-        ? split((given.get("command") ?? "").replace(/^\[|\]$/g, ""), ",").map(
-            (word) => /^"[^"]*"$/.exec(word)?.[0].slice(1, -1) ?? "?"
-          )
-        : [
-            "bun",
-            "run",
-            /^"([^"]*)"$/.exec(given.get("script") ?? given.get("name") ?? "")?.[1] ?? "?",
-          ];
-      const script = words[0] === "bun" && words[1] === "run" ? (words[2] ?? "") : "";
-      const runsTests =
-        words[0] === "?" ||
-        (words[0] === "bun" && (words.includes("?") || words.includes("test"))) ||
-        /\bbun test\b/.test(pack.scripts?.[script] ?? "");
-      if (given.has("") || runsTests)
-        faults.push(`${file}: bun_script_test(${args.slice(0, 60)}) may run bun test`);
+  // Last, so every rule of the package is made before its checks, which refuse a srcs or data item
+  // that names one.
+  const made = code(build).match(/\bactivity_bun_tests\b/g)?.length ?? 0;
+  const start = build.search(/^activity_bun_tests\(\n {4}runs = \[/m);
+  if (made !== 1 || start < 0)
+    faults.push(`BUILD.bazel calls activity_bun_tests ${made} times, not once with runs = [...]`);
+  else if (/\n[^\s)\]}]/.test(build.slice(start).trimEnd()))
+    faults.push("BUILD.bazel has a statement after activity_bun_tests");
+  expect(faults).toEqual([]);
+});
+
+// The functions each build file may call: each makes targets that a person has read. A call of any
+// other (sh_test, filegroup, genrule, a native rule) fails here until this list takes it, and each of
+// these names, and `native`, is used only in such a call, so no other name stands for one of them.
+const callable: Record<string, string[]> = {
+  "BUILD.bazel": [
+    "load",
+    "glob",
+    "any",
+    "len",
+    "fail",
+    "bun_test_files",
+    "bun_script_test",
+    "activity_preview_targets",
+    "exports_files",
+    "all_files",
+    "activity_bun_tests",
+  ],
+  "preview.bzl": [
+    "load",
+    "range",
+    "activity_preview_targets",
+    "bun_build",
+    "bun_script_test",
+    "native.glob",
+    "native.test_suite",
+  ],
+};
+const starlarkWords = ["and", "else", "for", "if", "in", "not", "or", "return"];
+
+// The steps of the package that are no bun_test target, each by what it runs: its command, or with
+// none the package script `bun run <name>` runs, and the environment it gives. A person has read
+// each: none runs `bun test`, itself or through a script, a shell, `env` or Bun's own environment
+// (BUN_OPTIONS). Another command, script name or environment fails here until this list takes it
+// after such a read. What these programs do (the shell scripts, perf/preview.ts, Playwright) is
+// not read here.
+const reviewedSteps = [
+  "bun run typecheck",
+  "bun run build",
+  'command = ["bash","stage-preview.test.sh"]',
+  'command = ["bash","deploy/activity-preview.test.sh"]',
+  'command = ["bun","perf/preview.ts"]; env = _PREVIEW_RUNFILE; env_inherit = ["ACTIVITY_PERF_DROP_PROJECT_INDEX"]',
+  'command = ["node","node_modules/@playwright/test/cli.js","test","--config","playwright.config.ts","--shard=%d/%d"%(shard,browser_shard_count)]; env = _PREVIEW_RUNFILE',
+];
+const stepKeys = [
+  "name",
+  "size",
+  "data",
+  "tags",
+  "tools",
+  "install",
+  "command",
+  "env",
+  "env_inherit",
+];
+
+// The package's scripts as a person read them. `bun run <name>` runs pre<name>, the script and
+// post<name>, and a script can run another, so a script that is not here, or says other words, fails
+// until this list takes it. Only "test" runs `bun test`: the bun_test targets run it.
+const reviewedScripts = {
+  build: "vite build",
+  "build:server": "bun server/build.ts",
+  start: "bun server/index.ts",
+  test: "bun test --timeout 22000",
+  typecheck: "bun x --no-install tsgo --noEmit",
+};
+
+// The text without the space outside its strings, and without a comma before a closing bracket.
+function tight(text: string): string {
+  let out = "";
+  for (let index = 0; index < text.length; index++) {
+    const char = text[index] ?? "";
+    if (char === '"') {
+      const end = stringEnd(text, index);
+      out += text.slice(index, end + 1);
+      index = end;
+    } else if (")]}".includes(char) && out.endsWith(",")) out = out.slice(0, -1) + char;
+    else if (!/\s/.test(char)) out += char;
+  }
+  return out;
+}
+
+test("no other step or setting of the package runs the files bun test runs: each build file calls only reviewed functions, each other step runs a reviewed command or script, and bunfig.toml gives only the preload", () => {
+  const faults: string[] = [];
+  for (const [file, names] of Object.entries(callable)) {
+    const text = code(source(file));
+    for (const [, name = ""] of text.matchAll(/(?<![\w.])([A-Za-z_]\w*(?:\.\w+)*)\s*\(/g)) {
+      const native = name.startsWith("native.");
+      if (!starlarkWords.includes(name) && !names.includes(name) && (native || !name.includes(".")))
+        faults.push(`${file} calls ${name}`);
+    }
+    for (const name of [...names, "native"]) {
+      const word = name.replace(".", "\\.");
+      const mentions = text.match(new RegExp(`(?<![\\w.])${word}\\b`, "g"))?.length ?? 0;
+      const called =
+        name === "native"
+          ? names
+              .filter((other) => other.startsWith("native."))
+              .map((other) => other.replace(".", "\\."))
+          : [word];
+      const asCalls = called
+        .map((call) => text.match(new RegExp(`(?<![\\w.])${call}\\s*\\(`, "g"))?.length ?? 0)
+        .reduce((sum, count) => sum + count, 0);
+      if (mentions !== asCalls) faults.push(`${file} uses ${name} other than in a call`);
     }
   }
 
-  // The package's test script names no file and no folder, and bunfig.toml's [test] gives only the
-  // preload, so every run reaches each test file of its runfiles.
-  if (!/^bun test --timeout \d+$/.test(pack.scripts?.test ?? ""))
-    faults.push(`package.json's test script is ${pack.scripts?.test}`);
-  let section = "";
-  for (const line of readFileSync(join(root, "bunfig.toml"), "utf8").split("\n")) {
-    const trimmed = line.trim();
-    if (/^\[.*\]$/.test(trimmed)) section = trimmed;
-    else if (section === "[test]" && /^[^#\s]/.test(trimmed) && !/^preload\s*=/.test(trimmed))
-      faults.push(`bunfig.toml's [test] gives ${trimmed}`);
+  // Each bun_script_test: a reviewed step, with no key that changes where or how it runs. The
+  // runner runs the command from this package with the pinned Bun first on PATH.
+  const preview = source("preview.bzl");
+  let previewRunfile = 0;
+  for (const file of ["BUILD.bazel", "preview.bzl"]) {
+    for (const args of calls(source(file), "bun_script_test")) {
+      const given = keywords(args);
+      const name = /^"([^"]*)"$/.exec(given.get("name") ?? "")?.[1] ?? "?";
+      const runs = [
+        given.has("command") ? `command = ${tight(given.get("command") ?? "")}` : `bun run ${name}`,
+        ...["env", "env_inherit"].flatMap((key) =>
+          given.has(key) ? [`${key} = ${tight(given.get(key) ?? "")}`] : []
+        ),
+      ].join("; ");
+      const other = [...given.keys()].filter((key) => !stepKeys.includes(key));
+      if (other.length || !reviewedSteps.includes(runs))
+        faults.push(`${file}: bun_script_test(${args.slice(0, 60)}) runs ${runs}, gives ${other}`);
+      if (file === "preview.bzl" && given.get("env") === "_PREVIEW_RUNFILE") previewRunfile++;
+    }
   }
+  // The environment those steps give, and nothing else binds that name.
+  if (
+    definition(preview, "_PREVIEW_RUNFILE") !==
+    '{"BUN_RUNNER_RUNFILE_ONLY_ACTIVITY_PREVIEW": "$(rlocationpath :preview)"}'
+  )
+    faults.push(`preview.bzl's _PREVIEW_RUNFILE is ${definition(preview, "_PREVIEW_RUNFILE")}`);
+  if ((code(preview).match(/\b_PREVIEW_RUNFILE\b/g)?.length ?? 0) !== previewRunfile + 1)
+    faults.push("preview.bzl uses _PREVIEW_RUNFILE other than as a reviewed step's env");
+
+  const pack = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  if (!Bun.deepEquals(pack.scripts, reviewedScripts))
+    faults.push(`package.json's scripts are ${JSON.stringify(pack.scripts)}`);
+
+  // bunfig.toml as Bun reads it: [test] gives only the preload, so every run reaches each test file
+  // of its runfiles, and nothing else is set for `bun test` or `bun run`.
+  const bunfig = Bun.TOML.parse(readFileSync(join(root, "bunfig.toml"), "utf8"));
+  if (!Bun.deepEquals(bunfig, { test: { preload: ["@legion/test-fixtures/row-deadline"] } }))
+    faults.push(`bunfig.toml gives ${JSON.stringify(bunfig)}`);
+
+  // A folder with a BUILD file of its own is another package: the package's glob does not reach it,
+  // so a test file there runs in no target here (activity_bun_tests stops the load for one too).
+  const packages = everyFile().filter((path) => /\/BUILD(?:\.bazel)?$/.test(path));
+  if (packages.length) faults.push(`these folders are packages of their own: ${packages}`);
   expect(faults).toEqual([]);
 });

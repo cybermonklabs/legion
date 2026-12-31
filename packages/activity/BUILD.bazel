@@ -215,10 +215,35 @@ _UNLISTED_DATA = _TEST_DATA + _PERF_SCRIPTS + _OTHER_FILES + [
     "scripts/prepare-comparison-calibration.ts",
 ]
 
+bun_script_test(
+    name = "typecheck",
+    size = "small",
+    data = _TYPECHECK_DATA,
+    tags = ["cpu:4"],
+    tools = ["node"],
+)
+
+bun_script_test(
+    name = "build",
+    size = "small",
+    data = _APP,
+    tools = ["node"],
+)
+
+activity_preview_targets()
+
+exports_files(
+    ["package.json"],
+    visibility = ["//:__pkg__"],
+)
+
+all_files()
+
 # One bun_test target for each run. activity_bun_tests (bun_tests.bzl) checks the runs as Bazel
 # gets them first: each file that bun test runs is in the srcs of exactly one run, and a run's data
 # holds none of them unless the run names its files, each from ./ (bun_test_markers and
-# bun_test_source_names), and holds only this package's files and reviewed labels.
+# bun_test_source_names), and holds only this package's files and reviewed labels. It comes last, so
+# every rule of the package is made before it, and a srcs or data item that names one stops the load.
 activity_bun_tests(
     runs = [
         {
@@ -289,27 +314,3 @@ activity_bun_tests(
         if paths
     ],
 )
-
-bun_script_test(
-    name = "typecheck",
-    size = "small",
-    data = _TYPECHECK_DATA,
-    tags = ["cpu:4"],
-    tools = ["node"],
-)
-
-bun_script_test(
-    name = "build",
-    size = "small",
-    data = _APP,
-    tools = ["node"],
-)
-
-activity_preview_targets()
-
-exports_files(
-    ["package.json"],
-    visibility = ["//:__pkg__"],
-)
-
-all_files()

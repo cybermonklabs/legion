@@ -4,8 +4,9 @@ Bun 1.4.4 runs a file whose name ends, in any case, in one of BUN_TEST_FORMS and
 extension, outside hidden folders and node_modules. A run's `bun run test` runs every such file in
 its runfiles unless the run names its files, each from ./ (Bun reads a name without ./ as part of a
 path). activity_bun_tests() checks the values Bazel gives the runs, so each such file runs in exactly
-one target. shared/test-names.test.ts checks these lists against the names web/test/dom-load.test.ts
-reads, this rule word for word, and that BUILD.bazel makes its bun_test targets only here.
+one of its targets. shared/test-names.test.ts checks these lists against the names
+web/test/dom-load.test.ts reads, this rule and the checks word for word, that BUILD.bazel makes its
+bun_test targets only here, and that each other step of the package is a reviewed one.
 """
 
 load("//bazel/bun:defs.bzl", "bun_test")
@@ -28,7 +29,9 @@ BUN_TEST_EXTENSIONS = [
     "cts",
 ]
 
-# The build outputs and installs, which hold no file of the package's source.
+# The build outputs and installs. Bun runs a file of these folders that has a test name too; they
+# are left out because they hold only what a build or an install writes, which Git leaves out
+# (.gitignore), not a file of the package's source.
 OUTPUTS = [
     "**/node_modules/**",
     "preview/**",
@@ -84,8 +87,9 @@ def bun_test_files():
 def _data_faults(name, data, files, tests, named):
     """The faults of one run's data.
 
-    An item that is no file of the package and no reviewed label is one, and so, in a run that names
-    no file, is a file that bun test runs.
+    An item that is no file of the package and no reviewed label is one, and so is an item that
+    names a rule of the package (its name is that of a file, and Bazel reads it as the rule), and,
+    in a run that names no file, a file that bun test runs.
     """
     reviewed = [str(Label(label)) for label in REVIEWED_LABELS]
     faults = []
@@ -97,7 +101,9 @@ def _data_faults(name, data, files, tests, named):
             if str(label) in reviewed:
                 continue
             path = label.name if label.repo_name == "" and label.package == native.package_name() else None
-        if path not in files:
+        if path != None and native.existing_rule(path) != None:
+            faults.append("%s has %s in its data, which names a rule of this package" % (name, item))
+        elif path not in files:
             faults.append("%s has %s in its data, which is no file of this package and no reviewed label" % (name, item))
         elif path in tests and not named:
             faults.append("%s has %s in its data, which bun test runs there" % (name, path))
@@ -109,10 +115,12 @@ def activity_bun_tests(runs):
     """One small bun_test target for each run, when the runs give each file bun test runs one target.
 
     It stops the load with every fault it finds: a file that bun test runs in the srcs of no run, or
-    of two; a srcs item that bun test does not run; a run that names its files with bun_args that are
-    not exactly its srcs, each from ./; a run that names none with bun_args other than options that
-    leave its files as they are, or with such a file in its data; a data item that is no file of the
-    package and no reviewed label; a script other than None; and any other key.
+    of two; a srcs item that bun test does not run, or that names a rule; a run that names its files
+    with bun_args that are not exactly its srcs, each from ./; a run that names none with bun_args
+    other than options that leave its files as they are, or with such a file in its data; a data item
+    that is no file of the package and no reviewed label, or that names a rule; a script other than
+    None; any other key; and a folder that is a package of its own, where the glob does not reach.
+    BUILD.bazel calls it last, so every rule of the package is made before these checks.
 
     Args:
       runs: dicts of bun_test's name, srcs, data, bun_args, script and tools.
@@ -129,7 +137,9 @@ def activity_bun_tests(runs):
         if run.get("script") != None:
             faults.append("%s gives the script %s; a run takes the package's test script or None" % (name, run["script"]))
         for path in run["srcs"]:
-            if path in owners:
+            if native.existing_rule(path) != None:
+                faults.append("%s has %s in srcs, which names a rule of this package" % (name, path))
+            elif path in owners:
                 owners[path].append(name)
             else:
                 faults.append("%s has %s in srcs, which bun test does not run" % (name, path))
@@ -142,6 +152,10 @@ def activity_bun_tests(runs):
         "%s runs in %s" % (path, " and ".join(names) if names else "no target")
         for path, names in owners.items()
         if len(names) != 1
+    ]
+    faults += [
+        "%s is a package of its own, so the files bun test runs there are in no run" % folder
+        for folder in native.subpackages(include = ["**"], exclude = OUTPUTS, allow_empty = True)
     ]
     if faults:
         fail("Each file that bun test runs needs exactly one bun_test target. The runs give:\n" + "\n".join(faults))
