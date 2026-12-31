@@ -1321,7 +1321,7 @@ func TestARetryAfterALostCreatePastTheStreamsEndCountsOneRestart(t *testing.T) {
 	r.takesOver()
 	r.losesNextAnswer(t, 1, func() {})
 	if start := r.starts(t).start; start.Created || start.CreatedAt.Equal(planted.Created) {
-		t.Fatalf("the plant did not take: the restart after the lost answer = %+v, want the consumer that the lost create made", start)
+		t.Errorf("the restart after the lost answer = %+v, want the consumer that the lost create made", start)
 	}
 	r.read[byEarlierStart] = marker
 	want := []countedRestart{{reason: metrics.Other, from: byEarlierStart}}
