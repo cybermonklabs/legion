@@ -88,17 +88,36 @@ func TestWebhookIntakeBacklogAlarmsUseTheEvaluatorAndSeparateMissingState(t *tes
 		return query
 	}
 	for _, lane := range []string{"ci", "other"} {
-		backlog := promql("example-"+lane+"-backlog", "CRITICAL", "pageNotificationChannels")
-		require.Contains(t, backlog, fmt.Sprintf(`lane=%q`, lane))
-		otherLane := "ci"
-		if lane == "ci" {
-			otherLane = "other"
+		alarm := m.Named(t, webhookIntakeTestAlertPolicy, "example-"+lane+"-backlog")
+		routed := webhookIntakeRoutedCondition(t, alarm, "CRITICAL", "pageNotificationChannels")
+		require.True(t, routed["conditionMonitoringQueryLanguage"].IsObject(),
+			"the lane condition must support holding an open incident when data stops")
+		condition := routed["conditionMonitoringQueryLanguage"].ObjectValue()
+		require.Equal(t, "EVALUATION_MISSING_DATA_NO_OP", condition["evaluationMissingData"].StringValue())
+		require.Equal(t, "60s", condition["duration"].StringValue(), "Monitoring applies missing-data handling at a retest of at least 60 seconds")
+		strategy := alarm.Inputs["alertStrategy"].ObjectValue()
+		require.Equal(t, "604800s", strategy["autoClose"].StringValue())
+		require.Equal(t, resource.NewProperty([]resource.PropertyValue{resource.NewProperty("OPENED"), resource.NewProperty("CLOSED")}), strategy["notificationPrompts"])
+		require.Contains(t, alarm.RPC.GetPropertyDependencies()["conditions"].GetUrns(), webhookIntakeChildURN(t, state))
+		require.Contains(t, alarm.RPC.GetPropertyDependencies()["conditions"].GetUrns(), webhookIntakeChildURN(t, evaluator))
+		relay := m.Named(t, webhookIntakeTestService, "example-backlog-relay")
+		require.Contains(t, alarm.RPC.GetDependencies(), webhookIntakeChildURN(t, relay),
+			"the lane policy needs the state metric to propagate while the evaluator and relay start")
+		query := condition["query"].StringValue()
+		for _, term := range []string{
+			`fetch cloud_run_revision`, `'logging.googleapis.com/user/` + state.Name + `-physical'`,
+			fmt.Sprintf("resource.project_id == '%s'", project),
+			fmt.Sprintf("resource.service_name == '%s'", service),
+			fmt.Sprintf("resource.location == '%s'", location),
+			fmt.Sprintf("metric.lane == '%s'", lane),
+			"metric.state == 'open' || (metric.state == 'closed' && metric.measurement == 'current')",
+			"filter val() > 0",
+			"if(metric.state == 'open', 1, 0)",
+			"group_by [metric.lane], [is_open: max(val())]",
+			"condition val() > 0",
+		} {
+			require.Contains(t, query, term)
 		}
-		require.NotContains(t, backlog, fmt.Sprintf(`lane=%q`, otherLane))
-		open, close, compares := strings.Cut(backlog, " >= ")
-		require.True(t, compares, "the latest open report must be at least as recent as a measured close")
-		require.Contains(t, open, `, state="open"}`, "open reports still count when measurement is unreconciled")
-		require.Contains(t, close, `, state="closed", measurement="current"}`, "only a measured close can clear a page")
 	}
 	blind := promql("example-backlog-blind", "CRITICAL", "pageNotificationChannels")
 	require.Contains(t, blind, `lane="ci"`)

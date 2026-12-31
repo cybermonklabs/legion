@@ -3,8 +3,12 @@ package gcp_test
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/tokens"
@@ -22,6 +26,7 @@ const (
 	webhookIntakeTestBucketIAM  = "gcp:storage/bucketIAMMember:BucketIAMMember"
 	webhookIntakeTestCustomRole = "gcp:projects/iAMCustomRole:IAMCustomRole"
 	webhookIntakeTestProjectIAM = "gcp:projects/iAMMember:IAMMember"
+	webhookIntakeTestMetric     = "gcp:logging/metric:Metric"
 )
 
 func webhookIntakeChildURN(t *testing.T, reg pulumitest.Registration) string {
@@ -125,7 +130,7 @@ func TestWebhookIntakeBacklogConstructIsolatesEvaluatorAndPreservesCheckpoint(t 
 	monitoringGrant := m.One(t, webhookIntakeTestProjectIAM)
 	checkpointGrant := m.One(t, webhookIntakeTestBucketIAM)
 	project := service.Inputs["project"].StringValue()
-	subscription := m.Named(t, webhookIntakeTestSubscription, "example-backlog-counts")
+	subscription := m.Named(t, webhookIntakeTestSubscription, "example-backlog-batches")
 	subscriptionID := "projects/" + project + "/subscriptions/" + webhookIntakePhysicalName(subscription.Name, "subscriptions")
 	member := "serviceAccount:" + webhookIntakeTestEvaluatorEmail
 	subscribers := webhookIntakeDeclaredQueueGrants(t, m)[subscriptionID]
@@ -191,14 +196,27 @@ func TestWebhookIntakeBacklogConstructIsolatesEvaluatorAndPreservesCheckpoint(t 
 
 func TestWebhookIntakeBacklogConstructUsesPregrantedIdentity(t *testing.T) {
 	t.Parallel()
-	const email = "bootstrap-evaluator@example-intake.iam.gserviceaccount.com"
-	m, _, err := constructWebhookIntake(t, map[string]property.Value{"backlogServiceAccount": property.New(email)})
+	const evaluatorEmail = "bootstrap-evaluator@example-intake.iam.gserviceaccount.com"
+	const relayEmail = "bootstrap-relay@example-intake.iam.gserviceaccount.com"
+	relayIdentity := resource.URN("urn:pulumi:stack::project::gcp:serviceaccount/account:Account::bootstrap-relay")
+	m, response, err := constructWebhookIntake(t, map[string]property.Value{
+		"backlogServiceAccount":      property.New(evaluatorEmail),
+		"backlogRelayServiceAccount": property.New(relayEmail).WithDependencies([]resource.URN{relayIdentity}),
+	})
 	require.NoError(t, err)
-	m.One(t, webhookIntakeTestAccount)
+	require.Equal(t, "example-receiver", m.One(t, webhookIntakeTestAccount).Name)
 	require.NotContains(t, m.Types(), webhookIntakeTestCustomRole)
 	require.NotContains(t, m.Types(), webhookIntakeTestProjectIAM)
-	service := m.Named(t, webhookIntakeTestService, "example-backlog")
-	require.Equal(t, email, service.Inputs["template"].ObjectValue()["serviceAccount"].StringValue())
+	pipeline := webhookIntakeBacklogPipelineOf(t, m, response.State.Get("backlogTopic").AsString())
+	require.Equal(t, evaluatorEmail, pipeline.evaluator.Inputs["template"].ObjectValue()["serviceAccount"].StringValue())
+	require.Equal(t, relayEmail, pipeline.relay.Inputs["template"].ObjectValue()["serviceAccount"].StringValue())
+	requireWebhookIntakeSeparateCountRights(t, m, pipeline)
+	require.Contains(t, pipeline.relay.RPC.GetPropertyDependencies()["template"].GetUrns(), string(relayIdentity))
+	grants := webhookIntakeDeclaredQueueGrants(t, m)
+	for _, target := range []string{pipeline.rawSubscriptionID, pipeline.batchTopicID} {
+		grant := grants[target]["serviceAccount:"+relayEmail]
+		require.Contains(t, grant.RPC.GetPropertyDependencies()["member"].GetUrns(), string(relayIdentity))
+	}
 }
 
 func TestWebhookIntakeBacklogConstructRequiresAnImage(t *testing.T) {
@@ -213,10 +231,393 @@ func TestWebhookIntakeBacklogConstructRejectsUnpinnedImageAndSharedIdentity(t *t
 		{"backlogImage", "example/evaluator:current", "backlogImage: must be pinned by digest"},
 		{"backlogServiceAccount", "resend@example-intake.iam.gserviceaccount.com", "backlogServiceAccount: must differ"},
 		{"backlogServiceAccount", webhookIntakeTestReceiverEmail, "backlogServiceAccount: must differ"},
+		{"backlogRelayServiceAccount", webhookIntakeTestEvaluatorEmail, "backlogRelayServiceAccount: must differ"},
+		{"backlogRelayServiceAccount", webhookIntakeTestReceiverEmail, "backlogRelayServiceAccount: must differ"},
+		{"backlogRelayServiceAccount", "resend@example-intake.iam.gserviceaccount.com", "backlogRelayServiceAccount: must differ"},
 	} {
 		t.Run(tc.value, func(t *testing.T) {
 			_, _, err := constructWebhookIntake(t, map[string]property.Value{tc.field: property.New(tc.value)})
 			require.ErrorContains(t, err, tc.message)
 		})
 	}
+}
+
+type webhookIntakeBacklogPipeline struct {
+	rawSubscriptionID, batchTopicID, batchSubscriptionID string
+	rawSubscription, batchSubscription, relay, evaluator pulumitest.Registration
+	relayContainer                                       resource.PropertyMap
+	relayEnvs, evaluatorEnvs                             map[string]string
+}
+
+func webhookIntakeBacklogPipelineOf(t *testing.T, m *pulumitest.Mocks, rawTopicID string) webhookIntakeBacklogPipeline {
+	t.Helper()
+	var relays []pulumitest.Registration
+	for _, reg := range m.Registrations() {
+		if reg.Type != webhookIntakeTestService {
+			continue
+		}
+		if args := webhookIntakeContainer(t, reg)["args"]; args.IsArray() && slices.Equal(webhookIntakeStrings(args), []string{"relay"}) {
+			relays = append(relays, reg)
+		}
+	}
+	if len(relays) != 1 {
+		t.Fatalf("%d Cloud Run services run container args [relay], want 1 relay from the raw count subscription to the evaluator", len(relays))
+	}
+	pipeline := webhookIntakeBacklogPipeline{relay: relays[0], evaluator: m.Named(t, webhookIntakeTestService, "example-backlog")}
+	pipeline.relayContainer = webhookIntakeContainer(t, pipeline.relay)
+	pipeline.relayEnvs = webhookIntakeContainerEnvs(pipeline.relayContainer)
+	pipeline.evaluatorEnvs = webhookIntakeContainerEnvs(webhookIntakeContainer(t, pipeline.evaluator))
+	pipeline.rawSubscription = webhookIntakeSubscriptionOn(t, m, rawTopicID)
+	pipeline.rawSubscriptionID = webhookIntakeTestID(pipeline.rawSubscription)
+	pipeline.batchTopicID = pipeline.relayEnvs["ENVOY_INTAKE_BACKLOG_RELAY_TOPIC"]
+	require.NotEmpty(t, pipeline.batchTopicID, "the relay names its downstream topic")
+	pipeline.batchSubscription = webhookIntakeSubscriptionOn(t, m, pipeline.batchTopicID)
+	pipeline.batchSubscriptionID = webhookIntakeTestID(pipeline.batchSubscription)
+	return pipeline
+}
+
+func webhookIntakeTestID(reg pulumitest.Registration) string {
+	collection := "subscriptions"
+	if reg.Type == webhookIntakeTestTopic {
+		collection = "topics"
+	}
+	return "projects/" + webhookIntakeTestProject + "/" + collection + "/" + webhookIntakePhysicalName(reg.Name, collection)
+}
+
+func webhookIntakeSubscriptionOn(t *testing.T, m *pulumitest.Mocks, topicID string) pulumitest.Registration {
+	t.Helper()
+	var found []pulumitest.Registration
+	for _, reg := range m.Registrations() {
+		if topic := reg.Inputs["topic"]; reg.Type == webhookIntakeTestSubscription && topic.IsString() && topic.StringValue() == topicID {
+			found = append(found, reg)
+		}
+	}
+	if len(found) != 1 {
+		t.Fatalf("%d subscriptions read %s, want 1", len(found), topicID)
+	}
+	return found[0]
+}
+
+func webhookIntakeContainer(t *testing.T, service pulumitest.Registration) resource.PropertyMap {
+	t.Helper()
+	containers := service.Inputs["template"].ObjectValue()["containers"].ArrayValue()
+	require.Len(t, containers, 1, service.Name)
+	return containers[0].ObjectValue()
+}
+
+func webhookIntakeContainerEnvs(container resource.PropertyMap) map[string]string {
+	envs := make(map[string]string)
+	if !container["envs"].IsArray() {
+		return envs
+	}
+	for _, item := range container["envs"].ArrayValue() {
+		env := item.ObjectValue()
+		if value := env["value"]; value.IsString() {
+			envs[env["name"].StringValue()] = value.StringValue()
+		}
+	}
+	return envs
+}
+
+func webhookIntakeStrings(values resource.PropertyValue) []string {
+	items := make([]string, 0, len(values.ArrayValue()))
+	for _, value := range values.ArrayValue() {
+		if !value.IsString() {
+			return nil
+		}
+		items = append(items, value.StringValue())
+	}
+	return items
+}
+
+func webhookIntakeReaches(t *testing.T, m *pulumitest.Mocks, from, to pulumitest.Registration) bool {
+	t.Helper()
+	children := make(map[string]pulumitest.Registration)
+	for _, reg := range m.Registrations() {
+		if parent := resource.URN(reg.RPC.GetParent()); parent.IsValid() && string(parent.Type()) == webhookIntakeTestComponent {
+			children[webhookIntakeChildURN(t, reg)] = reg
+		}
+	}
+	target, seen := webhookIntakeChildURN(t, to), make(map[string]bool)
+	for queue := []string{webhookIntakeChildURN(t, from)}; len(queue) > 0; queue = queue[1:] {
+		reg, child := children[queue[0]]
+		if !child || seen[queue[0]] {
+			continue
+		}
+		seen[queue[0]] = true
+		next := slices.Clone(reg.RPC.GetDependencies())
+		for _, dependencies := range reg.RPC.GetPropertyDependencies() {
+			next = append(next, dependencies.GetUrns()...)
+		}
+		if slices.Contains(next, target) {
+			return true
+		}
+		queue = append(queue, next...)
+	}
+	return false
+}
+
+func requireWebhookIntakeSeparateCountRights(t *testing.T, m *pulumitest.Mocks, pipeline webhookIntakeBacklogPipeline) {
+	t.Helper()
+	runsAs := func(service pulumitest.Registration) string {
+		return "serviceAccount:" + service.Inputs["template"].ObjectValue()["serviceAccount"].StringValue()
+	}
+	relay, evaluator := runsAs(pipeline.relay), runsAs(pipeline.evaluator)
+	scope := webhookIntakeTestInputs()
+	for _, other := range []string{
+		evaluator, runsAs(m.Named(t, webhookIntakeTestService, "example-receiver")),
+		scope["listenerMember"].AsString(), scope["resendMember"].AsString(),
+	} {
+		require.NotEqual(t, other, relay, "the relay runs as its own identity")
+	}
+
+	grants := webhookIntakeDeclaredQueueGrants(t, m)
+	holders := func(target string) []string { return slices.Sorted(maps.Keys(grants[target])) }
+	require.Equal(t, []string{relay}, holders(pipeline.rawSubscriptionID), "the relay alone pulls raw counts")
+	require.Equal(t, []string{relay}, holders(pipeline.batchTopicID), "the relay alone publishes batches")
+	require.Equal(t, []string{evaluator}, holders(pipeline.batchSubscriptionID), "the evaluator alone pulls batches")
+	var evaluatorQueues []string
+	for target, members := range grants {
+		if _, held := members[evaluator]; held {
+			evaluatorQueues = append(evaluatorQueues, target)
+		}
+	}
+	require.Equal(t, []string{pipeline.batchSubscriptionID}, evaluatorQueues, "the evaluator holds no right on raw counts or work queues")
+	require.True(t, webhookIntakeReaches(t, m, pipeline.evaluator, grants[pipeline.batchSubscriptionID][evaluator]),
+		"the evaluator starts after it can pull batches")
+
+	relayGrants := make(map[string]bool)
+	for _, grant := range []pulumitest.Registration{grants[pipeline.rawSubscriptionID][relay], grants[pipeline.batchTopicID][relay]} {
+		relayGrants[webhookIntakeChildURN(t, grant)] = true
+		require.True(t, webhookIntakeReaches(t, m, pipeline.relay, grant), "the relay starts after %s", grant.Name)
+	}
+	held := make(map[string]bool)
+	for _, reg := range m.Registrations() {
+		if grantee := reg.Inputs["member"]; grantee.IsString() && grantee.StringValue() == relay {
+			held[webhookIntakeChildURN(t, reg)] = true
+		}
+	}
+	require.Equal(t, relayGrants, held, "the relay holds no right beyond pulling raw counts and publishing batches")
+}
+
+var (
+	webhookIntakePromQLAbsent   = regexp.MustCompile(`\babsent(?:_over_time)?\(`)
+	webhookIntakePromQLSelector = regexp.MustCompile(`(?:[A-Za-z_:][A-Za-z0-9_:]*)?\{[^{}]*\}`)
+)
+
+type webhookIntakePromQLTerm struct {
+	selector string
+	absent   bool
+}
+
+func webhookIntakePromQLSelectors(query string) []webhookIntakePromQLTerm {
+	var calls [][2]int
+	for _, call := range webhookIntakePromQLAbsent.FindAllStringIndex(query, -1) {
+		depth, end := 1, call[1]
+		for ; end < len(query) && depth > 0; end++ {
+			switch query[end] {
+			case '(':
+				depth++
+			case ')':
+				depth--
+			}
+		}
+		calls = append(calls, [2]int{call[1], end})
+	}
+	var terms []webhookIntakePromQLTerm
+	for _, at := range webhookIntakePromQLSelector.FindAllStringIndex(query, -1) {
+		terms = append(terms, webhookIntakePromQLTerm{
+			selector: strings.Join(strings.Fields(query[at[0]:at[1]]), ""),
+			absent:   slices.ContainsFunc(calls, func(call [2]int) bool { return call[0] <= at[0] && at[1] <= call[1] }),
+		})
+	}
+	return terms
+}
+
+func TestWebhookIntakeBacklogRelayCarriesRawCountsToTheEvaluatorInBatches(t *testing.T) {
+	t.Parallel()
+	m, response, err := constructWebhookIntake(t, nil)
+	require.NoError(t, err)
+	rawTopicID := response.State.Get("backlogTopic").AsString()
+	pipeline := webhookIntakeBacklogPipelineOf(t, m, rawTopicID)
+	location := webhookIntakeTestInputs()["location"].AsString()
+
+	require.Equal(t, "pubsub.googleapis.com/"+rawTopicID, m.One(t, webhookIntakeTestSink).Inputs["destination"].StringValue(),
+		"the Logging sink still fills the exported raw topic")
+	require.Equal(t, pipeline.rawSubscriptionID, pipeline.relayEnvs["ENVOY_INTAKE_BACKLOG_SUBSCRIPTION"], "the relay pulls the raw count subscription")
+	require.Equal(t, webhookIntakeTestProject, pipeline.relayEnvs["ENVOY_INTAKE_BACKLOG_PROJECT"])
+	require.Equal(t, location, pipeline.relayEnvs["ENVOY_INTAKE_BACKLOG_REGION"])
+	require.NotEqual(t, rawTopicID, pipeline.batchTopicID, "batches go to a topic of their own")
+	var batchTopics int
+	for _, reg := range m.Registrations() {
+		if reg.Type == webhookIntakeTestTopic && webhookIntakeTestID(reg) == pipeline.batchTopicID {
+			batchTopics++
+		}
+	}
+	require.Equal(t, 1, batchTopics, "the component creates the batch topic")
+
+	require.Equal(t, pipeline.batchSubscriptionID, pipeline.evaluatorEnvs["ENVOY_INTAKE_BACKLOG_SUBSCRIPTION"], "the evaluator pulls batches, not raw counts")
+	require.Equal(t, "1", pipeline.evaluatorEnvs["ENVOY_INTAKE_BACKLOG_BATCHED"])
+	require.Equal(t, webhookIntakeTestProject, pipeline.evaluatorEnvs["ENVOY_INTAKE_BACKLOG_PROJECT"])
+	require.Equal(t, location, pipeline.evaluatorEnvs["ENVOY_INTAKE_BACKLOG_REGION"])
+
+	for _, subscription := range []pulumitest.Registration{pipeline.rawSubscription, pipeline.batchSubscription} {
+		if mode := subscription.Inputs["enableExactlyOnceDelivery"]; !mode.IsNull() {
+			require.Equal(t, resource.NewProperty(false), mode, "%s uses standard delivery", subscription.Name)
+		}
+		require.True(t, subscription.Inputs["expirationPolicy"].IsObject(), subscription.Name)
+		require.Equal(t, "", subscription.Inputs["expirationPolicy"].ObjectValue()["ttl"].StringValue(), "%s never expires", subscription.Name)
+		require.Equal(t, "2678400s", subscription.Inputs["messageRetentionDuration"].StringValue(), "%s keeps counts 31 days", subscription.Name)
+		require.True(t, subscription.RPC.GetProtect(), "%s is protected against deletion", subscription.Name)
+	}
+	require.True(t, webhookIntakeReaches(t, m, pipeline.relay, pipeline.batchSubscription),
+		"Pub/Sub drops a batch published before the batch subscription exists")
+	require.True(t, webhookIntakeReaches(t, m, pipeline.relay, pipeline.evaluator),
+		"the batch evaluator must be ready before the relay forwards waiting raw records")
+}
+
+func TestWebhookIntakeBacklogRelayAndEvaluatorHoldSeparateCountRights(t *testing.T) {
+	t.Parallel()
+	m, response, err := constructWebhookIntake(t, nil)
+	require.NoError(t, err)
+	pipeline := webhookIntakeBacklogPipelineOf(t, m, response.State.Get("backlogTopic").AsString())
+	requireWebhookIntakeSeparateCountRights(t, m, pipeline)
+
+	relayAccount := m.Named(t, webhookIntakeTestAccount, pipeline.relay.Name)
+	require.Contains(t, pipeline.relay.RPC.GetPropertyDependencies()["template"].GetUrns(), webhookIntakeChildURN(t, relayAccount))
+	accountID := relayAccount.Inputs["accountId"].StringValue()
+	require.Regexp(t, `^[a-z][-a-z0-9]{4,28}[a-z0-9]$`, accountID, "Google creates a service account only for an ID of 6 to 30 characters")
+	require.NotEqual(t, m.Named(t, webhookIntakeTestAccount, pipeline.evaluator.Name).Inputs["accountId"].StringValue(), accountID,
+		"the relay and the evaluator are different accounts")
+	require.Equal(t, webhookIntakeTestProject, relayAccount.Inputs["project"].StringValue())
+}
+
+func TestWebhookIntakeBacklogRelayScalesApartOnTheEvaluatorImage(t *testing.T) {
+	t.Parallel()
+	imageSource := resource.URN("urn:pulumi:stack::project::pulumi:pulumi:StackReference::backlog-image")
+	m, response, err := constructWebhookIntake(t, map[string]property.Value{
+		"backlogImage": property.New(webhookIntakeTestBacklogImage).WithDependencies([]resource.URN{imageSource}),
+	})
+	require.NoError(t, err)
+	pipeline := webhookIntakeBacklogPipelineOf(t, m, response.State.Get("backlogTopic").AsString())
+	relay, container := pipeline.relay, pipeline.relayContainer
+
+	require.NotEqual(t, pipeline.evaluator.Inputs["name"].StringValue(), relay.Inputs["name"].StringValue(), "the relay is a Cloud Run service of its own")
+	require.Equal(t, webhookIntakeTestBacklogImage, container["image"].StringValue(), "the relay runs the evaluator's image")
+	require.Contains(t, relay.RPC.GetPropertyDependencies()["template"].GetUrns(), string(imageSource))
+
+	scaling := relay.Inputs["scaling"]
+	if scaling.IsObject() {
+		require.True(t, scaling.ObjectValue()["manualInstanceCount"].IsNull())
+		require.NotEqual(t, resource.NewProperty("MANUAL"), scaling.ObjectValue()["scalingMode"], "the relay scales on its own; only the evaluator is one manual instance")
+	}
+	var least float64
+	var most []float64
+	for _, bounds := range []resource.PropertyValue{scaling, relay.Inputs["template"].ObjectValue()["scaling"]} {
+		if !bounds.IsObject() {
+			continue
+		}
+		if count := bounds.ObjectValue()["minInstanceCount"]; count.IsNumber() {
+			least = max(least, count.NumberValue())
+		}
+		if count := bounds.ObjectValue()["maxInstanceCount"]; count.IsNumber() {
+			most = append(most, count.NumberValue())
+		}
+	}
+	require.GreaterOrEqual(t, least, 1.0, "a relay scaled to zero leaves raw counts unread")
+	for _, ceiling := range most {
+		require.Greater(t, ceiling, 1.0, "the relay can add instances")
+		require.GreaterOrEqual(t, ceiling, least)
+	}
+
+	resources := container["resources"]
+	require.True(t, resources.IsObject(), "the relay sets its CPU allocation")
+	require.Equal(t, resource.NewProperty(false), resources.ObjectValue()["cpuIdle"], "a pull consumer needs CPU while no request is open")
+	for probe, path := range map[resource.PropertyKey]string{"startupProbe": "/readyz", "livenessProbe": "/healthz"} {
+		require.True(t, container[probe].IsObject(), probe)
+		require.Equal(t, path, container[probe].ObjectValue()["httpGet"].ObjectValue()["path"].StringValue(), probe)
+	}
+}
+
+func TestWebhookIntakeBacklogBlindPageWatchesBothCountSubscriptions(t *testing.T) {
+	t.Parallel()
+	m, response, err := constructWebhookIntake(t, nil)
+	require.NoError(t, err)
+	pipeline := webhookIntakeBacklogPipelineOf(t, m, response.State.Get("backlogTopic").AsString())
+	relayName := pipeline.relay.Inputs["name"].StringValue()
+
+	var progress []pulumitest.Registration
+	for _, reg := range m.Registrations() {
+		if filter := reg.Inputs["filter"]; reg.Type == webhookIntakeTestMetric && filter.IsString() &&
+			strings.Contains(filter.StringValue(), "intake backlog relay progress") {
+			progress = append(progress, reg)
+		}
+	}
+	require.Equal(t, 1, len(progress), "one log metric counts the relay's progress reports")
+	metric := progress[0]
+	for label, value := range map[string]string{
+		"project_id": webhookIntakeTestProject, "service_name": relayName, "location": webhookIntakeTestInputs()["location"].AsString(),
+	} {
+		require.Regexp(t, `resource\.labels\.`+label+`\s*=\s*`+regexp.QuoteMeta(fmt.Sprintf("%q", value)), metric.Inputs["filter"].StringValue(),
+			"the metric counts only the relay's reports")
+	}
+	require.True(t, webhookIntakeReaches(t, m, pipeline.relay, metric), "the metric exists before the relay's first report")
+
+	var pages []pulumitest.Registration
+	for _, reg := range m.Registrations() {
+		if reg.Type == webhookIntakeTestAlertPolicy && reg.Inputs["severity"].StringValue() == "CRITICAL" &&
+			slices.Contains(reg.RPC.GetPropertyDependencies()["conditions"].GetUrns(), webhookIntakeChildURN(t, metric)) {
+			pages = append(pages, reg)
+		}
+	}
+	require.Equal(t, 1, len(pages), "one page watches the relay's progress")
+	blind := pages[0]
+	require.Equal(t, "example-backlog-blind", blind.Name, "the evaluator's blind page keeps its resource and open incidents")
+	condition := webhookIntakeRoutedCondition(t, blind, "CRITICAL", "pageNotificationChannels")["conditionPrometheusQueryLanguage"]
+	require.True(t, condition.IsObject())
+	query := condition.ObjectValue()["query"].StringValue()
+	selects := func(absent bool, parts ...string) bool {
+		for _, term := range webhookIntakePromQLSelectors(query) {
+			matched := term.absent == absent
+			for _, part := range parts {
+				matched = matched && strings.Contains(term.selector, part)
+			}
+			if matched {
+				return true
+			}
+		}
+		return false
+	}
+	userMetric := func(reg pulumitest.Registration) string {
+		return fmt.Sprintf("%q", "logging.googleapis.com/user/"+reg.Name+"-physical")
+	}
+	require.True(t, selects(true, userMetric(metric), fmt.Sprintf("service_name=%q", relayName)), "the page fires when the relay's progress reports stop")
+	t.Run("raw_age_survives_regional_metric_loss", func(t *testing.T) {
+		require.True(t, selects(false, `"pubsub.googleapis.com/subscription/oldest_unacked_message_age_by_region"`,
+			fmt.Sprintf(`subscription_id=%q`, webhookIntakePhysicalName(pipeline.rawSubscription.Name, "subscriptions"))),
+			"the page must use regional raw ages when a storage region cannot contribute to the global metric")
+	})
+	t.Run("oldest_batch_pages_while_raw_is_current", func(t *testing.T) {
+		require.True(t, selects(false, `"pubsub.googleapis.com/subscription/oldest_unacked_message_age_by_region"`,
+			fmt.Sprintf(`subscription_id=%q`, webhookIntakePhysicalName(pipeline.batchSubscription.Name, "subscriptions"))),
+			"old undelivered batches can page independently of raw age and active reports")
+	})
+	state := m.Named(t, webhookIntakeTestMetric, "example-backlog-state")
+	for _, lane := range []string{"ci", "other"} {
+		require.True(t, selects(true, userMetric(state), fmt.Sprintf("lane=%q", lane)), "the page still fires when the evaluator stops reporting lane %s", lane)
+	}
+	t.Run("one_arm_suffices_after_both_services_have_settled", func(t *testing.T) {
+		expression, guard, found := strings.Cut(query, " and on() ")
+		require.True(t, found, "the cold-start guard must apply to all five alternatives")
+		require.Len(t, strings.Split(expression, " or "), 5, "each fault can page by itself")
+		require.Len(t, regexp.MustCompile(`\}\)\s*>\s*120\)`).FindAllString(expression, -1), 2, "either count subscription can page above two minutes")
+		earliest := time.Date(2026, time.January, 1, 0, 8, 1, 0, time.UTC).Unix()
+		require.Equal(t, fmt.Sprintf("(vector(time()) >= %d)", earliest), guard,
+			"use the first whole second at least six minutes after the later service creation")
+	})
+	dependencies := blind.RPC.GetPropertyDependencies()["conditions"].GetUrns()
+	require.Contains(t, dependencies, webhookIntakeChildURN(t, pipeline.rawSubscription), "the query names the raw subscription's actual ID")
+	require.Contains(t, dependencies, webhookIntakeChildURN(t, pipeline.batchSubscription), "the query names the batch subscription's actual ID")
+	require.Contains(t, dependencies, webhookIntakeChildURN(t, pipeline.relay),
+		"the relay check follows the created relay service, whose creation time delays its new metric's absence page")
 }

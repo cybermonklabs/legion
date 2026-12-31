@@ -29,14 +29,14 @@ import (
 const receiverEntry = `{"logName":"projects/example-one/logs/run.googleapis.com%2Fstdout","insertId":"log-id","timestamp":"2026-01-01T04:40:01Z","receiveTimestamp":"2026-01-01T04:40:32Z","resource":{"type":"cloud_run_revision","labels":{"project_id":"example-one","service_name":"receiver-example"}},"jsonPayload":{"msg":"intake backlog count","operation":"not_stored","lane":"other","producer":"receiver"}}`
 
 func TestCountLogUsesThePhysicalTimestampAndIdentity(t *testing.T) {
-	got, err := readCount([]byte(receiverEntry), "example-one")
+	got, err := (countPodScope{}).readCount([]byte(receiverEntry), "example-one")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if time.Unix(0, got.At).UTC().Format(time.RFC3339) != "2026-01-01T04:40:01Z" || got.Op != notStored || got.Lane != other {
 		t.Fatalf("parsed count = %+v", got)
 	}
-	repeat, err := readCount([]byte(strings.Replace(receiverEntry, "04:40:32Z", "04:40:35Z", 1)), "example-one")
+	repeat, err := (countPodScope{}).readCount([]byte(strings.Replace(receiverEntry, "04:40:32Z", "04:40:35Z", 1)), "example-one")
 	if err != nil || repeat.ID != got.ID {
 		t.Fatalf("redelivery changed the physical log identity: %+v, %v", repeat, err)
 	}
@@ -54,16 +54,82 @@ func TestRejectCountPayloadOutsideScopeOrSchema(t *testing.T) {
 		{"missing identity", `"log-id"`, `""`},
 	} {
 		t.Run(bad.name, func(t *testing.T) {
-			if _, err := readCount([]byte(strings.Replace(receiverEntry, bad.from, bad.to, 1)), "example-one"); err == nil {
+			if _, err := (countPodScope{}).readCount([]byte(strings.Replace(receiverEntry, bad.from, bad.to, 1)), "example-one"); err == nil {
 				t.Fatal("accepted invalid count record")
 			}
 		})
 	}
 }
 
+func TestRigCountTransportRequiresExactPodScope(t *testing.T) {
+	const receiver = `{"logName":"projects/example-one/logs/stdout","insertId":"rig-count","timestamp":"2026-01-01T04:40:01Z","resource":{"type":"k8s_container","labels":{"project_id":"example-one","cluster_name":"trial-cluster","location":"us-west1","namespace_name":"trial-space","container_name":"trial-receiver"}},"jsonPayload":{"msg":"intake backlog count","operation":"store_started","lane":"ci","producer":"receiver"}}`
+	env := map[string]string{
+		"ENVOY_INTAKE_BACKLOG_PROJECT":              "example-one",
+		"ENVOY_INTAKE_BACKLOG_SUBSCRIPTION":         "projects/example-one/subscriptions/raw-counts",
+		"ENVOY_INTAKE_BACKLOG_REGION":               "us-west1",
+		"ENVOY_INTAKE_BACKLOG_RELAY_TOPIC":          "projects/example-one/topics/batch-counts",
+		"ENVOY_INTAKE_BACKLOG_KUBERNETES_CLUSTER":   "trial-cluster",
+		"ENVOY_INTAKE_BACKLOG_KUBERNETES_LOCATION":  "us-west1",
+		"ENVOY_INTAKE_BACKLOG_KUBERNETES_NAMESPACE": "trial-space",
+		"ENVOY_INTAKE_BACKLOG_RECEIVER_CONTAINER":   "trial-receiver",
+		"ENVOY_INTAKE_BACKLOG_LISTENER_CONTAINER":   "trial-listener",
+	}
+	for key := range env {
+		if strings.Contains(key, "KUBERNETES_") || strings.HasSuffix(key, "_CONTAINER") {
+			_, err := readConfig(func(name string) string {
+				if name == key {
+					return ""
+				}
+				return env[name]
+			}, true)
+			if err == nil {
+				t.Errorf("accepted partial scope without %s", key)
+			}
+		}
+	}
+	cfg, err := readConfig(func(key string) string { return env[key] }, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := countSubscription{project: cfg.project, name: cfg.subscription, pods: cfg.pods}
+	listener := strings.NewReplacer("trial-receiver", "trial-listener", "store_started", "acknowledged", `"producer":"receiver"`, `"producer":"listener"`).Replace(receiver)
+	for _, bad := range []string{
+		strings.Replace(receiver, "trial-cluster", "other-cluster", 1),
+		strings.Replace(receiver, "us-west1", "us-east1", 1),
+		strings.Replace(receiver, "trial-space", "production", 1),
+		strings.Replace(receiver, "trial-receiver", "trial-listener", 1),
+		strings.Replace(receiver, "/stdout", "/stderr", 1),
+		strings.Replace(receiver, "store_started", "acknowledged", 1),
+		strings.Replace(listener, "trial-space", "production", 1),
+		strings.Replace(listener, "trial-listener", "sidecar", 1),
+		strings.Replace(listener, "acknowledged", "not_stored", 1),
+		receiverEntry,
+	} {
+		var d delivery
+		if err := source.readDelivery(&d, []byte(bad), false); err != nil || d.event != nil {
+			t.Fatalf("accepted wrong count transport %s: %+v, %v", bad, d.event, err)
+		}
+	}
+	for _, good := range []struct {
+		row string
+		op  operation
+	}{{receiver, storeStarted}, {strings.Replace(receiver, "store_started", "not_stored", 1), notStored}, {listener, acknowledged}} {
+		var d delivery
+		if err := source.readDelivery(&d, []byte(good.row), false); err != nil || d.event == nil || d.event.Op != good.op {
+			t.Fatalf("count from %s = %+v, %v", good.row, d.event, err)
+		}
+		if err := source.readDelivery(&delivery{}, []byte(good.row), true); err == nil {
+			t.Fatal("the batched transport accepted a raw Kubernetes count")
+		}
+	}
+	if _, err := (countPodScope{}).readCount([]byte(receiver), "example-one"); err == nil {
+		t.Fatal("Cloud Run mode accepted a Kubernetes receiver count")
+	}
+}
+
 func TestDirectResendUsesTheCountOnlyLogEntryEnvelope(t *testing.T) {
 	const resend = `{"logName":"projects/example-one/logs/intake-backlog-resend","insertId":"resend-log-id","timestamp":"2026-01-01T04:40:02Z","resource":{"type":"global","labels":{"project_id":"example-one"}},"jsonPayload":{"msg":"intake backlog count","operation":"store_started","lane":"ci","producer":"resend"}}`
-	got, err := readCount([]byte(resend), "example-one")
+	got, err := (countPodScope{}).readCount([]byte(resend), "example-one")
 	if err != nil || got.Lane != ci || got.Op != storeStarted {
 		t.Fatalf("resend count = %+v, %v", got, err)
 	}
@@ -107,7 +173,7 @@ func TestPubSubDuplicateLogCountsOnceAndBothDeliveriesAckAfterCheckpoint(t *test
 	if err != nil {
 		t.Fatal(err)
 	}
-	source := countSubscription{client, "example-one", subscription}
+	source := countSubscription{service: client, project: "example-one", name: subscription}
 	batch, err := source.pull(t.Context())
 	if err != nil || len(batch) != 2 {
 		t.Fatalf("pulled %d count records, error %v", len(batch), err)

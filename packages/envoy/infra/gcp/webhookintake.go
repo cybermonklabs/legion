@@ -21,6 +21,8 @@ const webhookIntakeType = "envoy-infra:gcp:WebhookIntake"
 type WebhookIntake struct {
 	pulumi.ResourceState
 	ReceiverURL                 pulumi.StringOutput `pulumi:"receiverUrl"`
+	ReceiverCI                  pulumi.StringOutput `pulumi:"receiverCi"`
+	ReceiverOther               pulumi.StringOutput `pulumi:"receiverOther"`
 	ListenerCI                  pulumi.StringOutput `pulumi:"listenerCi"`
 	ListenerOther               pulumi.StringOutput `pulumi:"listenerOther"`
 	FailedWrite                 pulumi.StringOutput `pulumi:"failedWrite"`
@@ -32,7 +34,7 @@ type WebhookIntake struct {
 	ReceiverServiceName         pulumi.StringOutput `pulumi:"receiverServiceName"`
 }
 
-// NewWebhookIntake deploys the Google Cloud webhook receiver, its queues and monitoring.
+// NewWebhookIntake provisions webhook queues and monitoring, with a managed Cloud Run receiver unless the caller supplies a Kubernetes receiver.
 func NewWebhookIntake(ctx *pulumi.Context, name string, args *WebhookIntakeArgs, opts ...pulumi.ResourceOption) (*WebhookIntake, error) {
 	if err := validateWebhookIntakeArgs(name, args); err != nil {
 		return nil, fmt.Errorf("%s: %w", webhookIntakeType, err)
@@ -50,7 +52,10 @@ func NewWebhookIntake(ctx *pulumi.Context, name string, args *WebhookIntakeArgs,
 	intakeID := fmt.Sprintf("%x", accountID[:10])
 	receiverName := "intake-" + intakeID + "-receiver"
 	var receiverEmail, receiverMember pulumi.StringOutput
-	if args.ReceiverServiceAccount != nil {
+	if args.KubernetesReceiver != nil {
+		receiverEmail = pulumi.String("").ToStringOutput()
+		receiverMember = webhookIntakeKubernetesMember(args)
+	} else if args.ReceiverServiceAccount != nil {
 		receiverEmail = webhookIntakeAccountEmail("receiverServiceAccount", args.ReceiverServiceAccount)
 		receiverMember = pulumi.Sprintf("serviceAccount:%s", receiverEmail)
 	} else {
@@ -86,6 +91,41 @@ func NewWebhookIntake(ctx *pulumi.Context, name string, args *WebhookIntakeArgs,
 		return nil, err
 	}
 	prerequisites = append(prerequisites, backlogReady...)
+
+	comp.ReceiverURL = pulumi.String("").ToStringOutput()
+	comp.ReceiverServiceName = pulumi.String("").ToStringOutput()
+	var receiver *cloudrunv2.Service
+	if args.KubernetesReceiver == nil {
+		receiver, err = newWebhookIntakeCloudRunReceiver(ctx, name, receiverName, args, lanes, receiverEmail, receiverMember, prerequisites, child)
+		if err != nil {
+			return nil, err
+		}
+		comp.ReceiverURL = receiver.Uri
+		comp.ReceiverServiceName = receiver.Name
+	}
+	if err := webhookIntakeServiceAlarms(ctx, name, args, receiver, channels, child); err != nil {
+		return nil, err
+	}
+
+	receiverWorkAddress := func(lane string) pulumi.StringOutput {
+		return pulumi.All(lanes[lane].publishAddress, backlogTopic).ApplyT(func(values []any) string {
+			return values[0].(string)
+		}).(pulumi.StringOutput)
+	}
+	comp.ReceiverCI = receiverWorkAddress(core.IntakeCILane)
+	comp.ReceiverOther = receiverWorkAddress(core.IntakeOtherLane)
+	comp.ListenerCI = lanes[core.IntakeCILane].read
+	comp.ListenerOther = lanes[core.IntakeOtherLane].read
+	comp.FailedWrite = lanes[core.IntakeFailedLane].write
+	comp.FailedRead = lanes[core.IntakeFailedLane].read
+	comp.ResendCI = lanes[core.IntakeCILane].write
+	comp.ResendOther = lanes[core.IntakeOtherLane].write
+	comp.BacklogTopic = backlogTopic
+	comp.ReceiverServiceAccountEmail = receiverEmail
+	return comp, nil
+}
+
+func newWebhookIntakeCloudRunReceiver(ctx *pulumi.Context, name, receiverName string, args *WebhookIntakeArgs, lanes map[string]webhookIntakeLane, receiverEmail, receiverMember pulumi.StringOutput, prerequisites []pulumi.Resource, child pulumi.ResourceOption) (*cloudrunv2.Service, error) {
 
 	envs := cloudrunv2.ServiceTemplateContainerEnvArray{
 		cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String(core.IntakeQueueCI), Value: lanes[core.IntakeCILane].publishAddress},
@@ -123,7 +163,7 @@ func NewWebhookIntake(ctx *pulumi.Context, name string, args *WebhookIntakeArgs,
 		})
 	}
 
-	receiver, err := cloudrunv2.NewService(ctx, name+"-receiver", &cloudrunv2.ServiceArgs{
+	return cloudrunv2.NewService(ctx, name+"-receiver", &cloudrunv2.ServiceArgs{
 		Name:               pulumi.String(receiverName),
 		Project:            pulumi.String(args.Project),
 		Location:           pulumi.String(args.Location),
@@ -146,24 +186,6 @@ func NewWebhookIntake(ctx *pulumi.Context, name string, args *WebhookIntakeArgs,
 			}},
 		},
 	}, child, pulumi.DependsOn(prerequisites))
-	if err != nil {
-		return nil, err
-	}
-	if err := webhookIntakeServiceAlarms(ctx, name, args, receiver, channels, child); err != nil {
-		return nil, err
-	}
-
-	comp.ReceiverURL = receiver.Uri
-	comp.ListenerCI = lanes[core.IntakeCILane].read
-	comp.ListenerOther = lanes[core.IntakeOtherLane].read
-	comp.FailedWrite = lanes[core.IntakeFailedLane].write
-	comp.FailedRead = lanes[core.IntakeFailedLane].read
-	comp.ResendCI = lanes[core.IntakeCILane].write
-	comp.ResendOther = lanes[core.IntakeOtherLane].write
-	comp.BacklogTopic = backlogTopic
-	comp.ReceiverServiceAccountEmail = receiverEmail
-	comp.ReceiverServiceName = receiver.Name
-	return comp, nil
 }
 
 type webhookIntakeLane struct {
@@ -190,7 +212,6 @@ func newWebhookIntakeLane(ctx *pulumi.Context, name, project string, access core
 	}
 	lane.topic = topic
 	lane.subscription = subscription
-	lane.publishAddress = pulumi.Sprintf("pubsub://%s/%s", project, topic.Name)
 	dependencies := []pulumi.Resource{subscription}
 	for _, publisher := range access.Publishers {
 		grant, err := pubsub.NewTopicIAMMember(ctx, name+"-"+publisher, &pubsub.TopicIAMMemberArgs{
@@ -203,6 +224,7 @@ func newWebhookIntakeLane(ctx *pulumi.Context, name, project string, access core
 			return lane, nil, err
 		}
 		if publisher == core.IntakeReceiver {
+			lane.publishAddress = webhookIntakeAddress(project, topic.Name, grant)
 			dependencies = append(dependencies, grant)
 		} else {
 			lane.write = webhookIntakeAddress(project, topic.Name, grant)

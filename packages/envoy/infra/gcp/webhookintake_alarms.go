@@ -70,9 +70,9 @@ func webhookIntakeBacklogMetrics(ctx *pulumi.Context, name, serviceName string, 
 	return state, count, err
 }
 
-func webhookIntakeEvaluatorAlarms(ctx *pulumi.Context, name string, args *WebhookIntakeArgs, service *cloudrunv2.Service, metric *logging.Metric, channels webhookIntakeAlertChannels, child pulumi.ResourceOption) error {
-	series := pulumi.Sprintf(`__name__="logging.googleapis.com/user/%s", monitored_resource="cloud_run_revision", project_id=%q, service_name=%q, location=%q`,
-		metric.Name, args.Project, service.Name, args.Location)
+func webhookIntakeEvaluatorAlarms(ctx *pulumi.Context, name string, args *WebhookIntakeArgs, service, relay *cloudrunv2.Service, state, progress *logging.Metric, rawSubscription, batchSubscription pulumi.StringOutput, channels webhookIntakeAlertChannels, child pulumi.ResourceOption) error {
+	selector := `__name__="logging.googleapis.com/user/%s", monitored_resource="cloud_run_revision", project_id=%q, service_name=%q, location=%q`
+	series := pulumi.Sprintf(selector, state.Name, args.Project, service.Name, args.Location)
 	latestPositive := func(selector string) string {
 		return fmt.Sprintf(`max_over_time((max(timestamp(%[1]s) and (%[1]s > 0)))[1h:30s])`, selector)
 	}
@@ -80,33 +80,66 @@ func webhookIntakeEvaluatorAlarms(ctx *pulumi.Context, name string, args *Webhoo
 		return latestPositive("{" + base + ", " + labels + "}")
 	}
 	lanes := []string{core.IntakeCILane, core.IntakeOtherLane}
+	lanePolicy := pulumi.Composite(child, pulumi.DependsOn([]pulumi.Resource{relay}))
 	for _, lane := range lanes {
-		query := series.ApplyT(func(labels string) string {
-			base := fmt.Sprintf(`%s, lane=%q`, labels, lane)
-			open := latest(base, `state="open"`)
-			closed := latest(base, `state="closed", measurement="current"`)
-			return fmt.Sprintf(`%s >= (%s or vector(0))`, open, closed)
-		}).(pulumi.StringOutput)
+		query := pulumi.Sprintf(`fetch cloud_run_revision
+| metric 'logging.googleapis.com/user/%s'
+| filter resource.project_id == '%s' && resource.service_name == '%s' && resource.location == '%s' && metric.lane == '%s'
+| filter metric.state == 'open' || (metric.state == 'closed' && metric.measurement == 'current')
+| group_by 1m, [reports: sum(val())]
+| every 1m
+| filter val() > 0
+| value [is_open: if(metric.state == 'open', 1, 0)]
+| group_by [metric.lane], [is_open: max(val())]
+| condition val() > 0`, state.Name, args.Project, service.Name, args.Location, lane)
+		condition := monitoring.AlertPolicyConditionArgs{
+			ConditionMonitoringQueryLanguage: &monitoring.AlertPolicyConditionConditionMonitoringQueryLanguageArgs{
+				Query:                 query,
+				Duration:              pulumi.String("60s"),
+				EvaluationMissingData: pulumi.String("EVALUATION_MISSING_DATA_NO_OP"),
+			},
+		}
+		strategy := &monitoring.AlertPolicyAlertStrategyArgs{
+			AutoClose:           pulumi.String("604800s"),
+			NotificationPrompts: pulumi.StringArray{pulumi.String("OPENED"), pulumi.String("CLOSED")},
+		}
 		if err := webhookIntakeAlarm(ctx, name+"-"+lane+"-backlog", args,
-			"Webhook intake "+lane+" backlog", "CRITICAL", channels.page,
-			webhookIntakePrometheusCondition(query, "0s"), nil, child); err != nil {
+			"Webhook intake "+lane+" backlog", "CRITICAL", channels.page, condition, strategy, lanePolicy); err != nil {
 			return err
 		}
 	}
-	blind := pulumi.All(series, service.CreateTime).ApplyT(func(values []any) (string, error) {
-		labels := values[0].(string)
-		created, err := time.Parse(time.RFC3339Nano, values[1].(string))
+	relaySeries := pulumi.Sprintf(selector, progress.Name, args.Project, relay.Name, args.Location)
+	countAge := func(subscription pulumi.StringOutput) pulumi.StringOutput {
+		return pulumi.Sprintf(`max({__name__="pubsub.googleapis.com/subscription/oldest_unacked_message_age_by_region", monitored_resource="pubsub_subscription", project_id=%q, subscription_id=%q}) > 120`,
+			args.Project, subscription)
+	}
+	blind := pulumi.All(series, relaySeries, countAge(rawSubscription), countAge(batchSubscription), service.CreateTime, relay.CreateTime).ApplyT(func(values []any) (string, error) {
+		evaluatorCreated, err := time.Parse(time.RFC3339Nano, values[4].(string))
 		if err != nil {
-			return "", fmt.Errorf("read webhook intake backlog service creation time: %w", err)
+			return "", fmt.Errorf("read webhook intake backlog evaluator creation time: %w", err)
 		}
-		checks := make([]string, 0, len(lanes))
+		relayCreated, err := time.Parse(time.RFC3339Nano, values[5].(string))
+		if err != nil {
+			return "", fmt.Errorf("read webhook intake count relay creation time: %w", err)
+		}
+		checks := []string{
+			fmt.Sprintf(`absent(max(max_over_time({%s}[2m])) > 0)`, values[1].(string)),
+			"(" + values[2].(string) + ")",
+			"(" + values[3].(string) + ")",
+		}
 		for _, lane := range lanes {
-			checks = append(checks, fmt.Sprintf(`absent(max(max_over_time({%s, lane=%q}[2m])) > 0)`, labels, lane))
+			checks = append(checks, fmt.Sprintf(`absent(max(max_over_time({%s, lane=%q}[2m])) > 0)`, values[0].(string), lane))
 		}
-		// Only the first deployment needs time for the new log metric to reach Monitoring.
-		return fmt.Sprintf("(%s) and on() (vector(time()) >= %d)", strings.Join(checks, " or "), created.Add(6*time.Minute).Unix()), nil
+		readyAfter := evaluatorCreated.Add(6 * time.Minute)
+		if relayCreated.After(evaluatorCreated) {
+			readyAfter = relayCreated.Add(6 * time.Minute)
+		}
+		if readyAfter.Nanosecond() != 0 {
+			readyAfter = readyAfter.Truncate(time.Second).Add(time.Second)
+		}
+		return fmt.Sprintf("(%s) and on() (vector(time()) >= %d)", strings.Join(checks, " or "), readyAfter.Unix()), nil
 	}).(pulumi.StringOutput)
-	if err := webhookIntakeAlarm(ctx, name+"-backlog-blind", args, "Webhook intake backlog evaluator stopped reporting a lane", "CRITICAL", channels.page,
+	if err := webhookIntakeAlarm(ctx, name+"-backlog-blind", args, "Webhook intake backlog measurement unavailable", "CRITICAL", channels.page,
 		webhookIntakePrometheusCondition(blind, "0s"), nil, child); err != nil {
 		return err
 	}
@@ -125,18 +158,31 @@ func webhookIntakeEvaluatorAlarms(ctx *pulumi.Context, name string, args *Webhoo
 }
 
 func webhookIntakeServiceAlarms(ctx *pulumi.Context, name string, args *WebhookIntakeArgs, receiver *cloudrunv2.Service, channels webhookIntakeAlertChannels, child pulumi.ResourceOption) error {
-	receiverLogFilter := pulumi.Sprintf(`resource.type = "cloud_run_revision" AND resource.labels.project_id = %q AND resource.labels.service_name = %q AND resource.labels.location = %q AND log_id("run.googleapis.com/requests") AND httpRequest.requestMethod = "POST" AND httpRequest.requestUrl =~ "^https?://[^/]+/webhook/(github|slack)([?].*)?$" AND ((httpRequest.status >= 500 AND httpRequest.status < 600) OR httpRequest.status = 429)`,
-		args.Project, receiver.Name, args.Location)
+	var receiverLogFilter, receiverLabels pulumi.StringOutput
+	var description string
+	if receiver != nil {
+		receiverLogFilter = pulumi.Sprintf(`resource.type = "cloud_run_revision" AND resource.labels.project_id = %q AND resource.labels.service_name = %q AND resource.labels.location = %q AND log_id("run.googleapis.com/requests") AND httpRequest.requestMethod = "POST" AND httpRequest.requestUrl =~ "^https?://[^/]+/webhook/(github|slack)([?].*)?$" AND ((httpRequest.status >= 500 AND httpRequest.status < 600) OR httpRequest.status = 429)`,
+			args.Project, receiver.Name, args.Location)
+		receiverLabels = pulumi.Sprintf(`monitored_resource="cloud_run_revision", project_id=%q, service_name=%q, location=%q`,
+			args.Project, receiver.Name, args.Location)
+		description = "Cloud Run webhook POSTs answered with HTTP 5xx or 429"
+	} else {
+		container := args.KubernetesReceiver.Container
+		receiverLogFilter = pulumi.String(webhookIntakePodFilter(args, container) +
+			` AND log_id("stderr") AND jsonPayload.msg = "intake refused" AND jsonPayload.route = ("github" OR "slack") AND jsonPayload.reason = ("no_room" OR "store_timeout" OR "store_error")`).ToStringOutput()
+		receiverLabels = pulumi.Sprintf(`monitored_resource="k8s_container", project_id=%q, container_name=%q, cluster_name=%q, location=%q, namespace_name=%q`,
+			args.Project, container, args.ListenerCluster, args.ListenerLocation, args.ListenerNamespace)
+		description = "Temporary webhook refusals reported by the Kubernetes receiver application"
+	}
 	refusals, err := logging.NewMetric(ctx, name+"-receiver-refusals", &logging.MetricArgs{
 		Project:     pulumi.String(args.Project),
 		Filter:      receiverLogFilter,
-		Description: pulumi.String("Cloud Run webhook POSTs answered with HTTP 5xx or 429"),
+		Description: pulumi.String(description),
 	}, child)
 	if err != nil {
 		return err
 	}
-	selector := pulumi.Sprintf(`{__name__="logging.googleapis.com/user/%s", monitored_resource="cloud_run_revision", project_id=%q, service_name=%q, location=%q}`,
-		refusals.Name, args.Project, receiver.Name, args.Location)
+	selector := pulumi.Sprintf(`{__name__="logging.googleapis.com/user/%s", %s}`, refusals.Name, receiverLabels)
 	query := selector.ApplyT(func(series string) string {
 		minuteChecks := make([]string, core.IntakeSustainedMinutes)
 		for minute := range minuteChecks {
@@ -179,8 +225,12 @@ func webhookIntakePrometheusCondition(query pulumi.StringInput, duration string)
 }
 
 func webhookIntakeListenerFilter(args *WebhookIntakeArgs) string {
+	return webhookIntakePodFilter(args, args.ListenerContainer)
+}
+
+func webhookIntakePodFilter(args *WebhookIntakeArgs, container string) string {
 	return fmt.Sprintf(`resource.type = "k8s_container" AND resource.labels.project_id = %q AND resource.labels.container_name = %q AND resource.labels.cluster_name = %q AND resource.labels.location = %q AND resource.labels.namespace_name = %q`,
-		args.Project, args.ListenerContainer, args.ListenerCluster, args.ListenerLocation, args.ListenerNamespace)
+		args.Project, container, args.ListenerCluster, args.ListenerLocation, args.ListenerNamespace)
 }
 
 func webhookIntakeThreshold(filter pulumi.StringInput, aligner, alignmentPeriod string, sustainedMinutes, threshold int) monitoring.AlertPolicyConditionArgs {

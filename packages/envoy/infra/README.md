@@ -221,7 +221,7 @@ The program counts each publish attempt before it can store a copy. Only a defin
 The program reconciles against Pub/Sub because native backlog samples can arrive after the page deadline or omit work that is already queued.
 If one store is interrupted before it reaches Pub/Sub, the estimate can read 21 when 20 other deliveries are waiting and open an early page. The extra count clears when reconciliation uses a sample that covers the interruption.
 If a listener acknowledgment is missing from the count records, the program keeps the previous usable point and marks the reading `unreconciled` until a later sample covers the gap.
-The last measured backlog state survives a program restart. Cloud Monitoring pages separately when the program stops reporting.
+The Google evaluator saves the lane state in its checkpoint. When an evaluator stops reporting, Cloud Monitoring keeps an open lane incident up to its seven-day auto-close limit. A separate blind page detects silent services and stalled raw or batch count deliveries. A replacement revision restores the open lane state from the checkpoint and keeps the same incident within that limit. The evaluator uses a verified native sample taken at or after its last settled above-threshold reading to confirm that the work subscription drained. It then commits `closed/current`, which clears the lane incident.
 
 Keep the current webhook entry point until the receiver can store a signed event and the listener can take it from the intended queue.
 Preview an existing stack before updating it.

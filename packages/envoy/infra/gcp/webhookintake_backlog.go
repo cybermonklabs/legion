@@ -21,31 +21,28 @@ func newWebhookIntakeBacklog(ctx *pulumi.Context, componentName, intakeID, recei
 	var topicReady pulumi.StringOutput
 	project := pulumi.String(args.Project)
 	name := componentName + "-backlog"
-	countName := name + "-counts"
-	topic, err := pubsub.NewTopic(ctx, countName, &pubsub.TopicArgs{Project: project}, child)
+	countName, batchName := name+"-counts", name+"-batches"
+	topicID, rawSubscription, err := newWebhookIntakeCountQueue(ctx, countName, project, child)
 	if err != nil {
 		return topicReady, nil, err
 	}
-	topicID := topic.ID().ToStringOutput()
-	subscription, err := pubsub.NewSubscription(ctx, countName, &pubsub.SubscriptionArgs{
-		Project:                  project,
-		Topic:                    topicID,
-		AckDeadlineSeconds:       pulumi.Int(60),
-		ExpirationPolicy:         &pubsub.SubscriptionExpirationPolicyArgs{Ttl: pulumi.String("")},
-		MessageRetentionDuration: pulumi.String("2678400s"),
-	}, child, pulumi.Protect(true))
+	batchTopicID, batchSubscription, err := newWebhookIntakeCountQueue(ctx, batchName, project, child)
 	if err != nil {
 		return topicReady, nil, err
 	}
 
+	receiver := webhookIntakeCloudRunStdoutFilter(args, receiverName)
+	if args.KubernetesReceiver != nil {
+		receiver = webhookIntakePodFilter(args, args.KubernetesReceiver.Container) + ` AND log_id("stdout")`
+	}
 	filter := fmt.Sprintf(`jsonPayload.msg =~ "^intake backlog count$" AND jsonPayload.lane =~ "^(ci|other)$" AND ((%s AND jsonPayload.producer =~ "^receiver$" AND jsonPayload.operation =~ "^(store_started|not_stored)$") OR (%s AND log_id("stdout") AND jsonPayload.producer =~ "^listener$" AND jsonPayload.operation =~ "^acknowledged$"))`,
-		webhookIntakeCloudRunStdoutFilter(args, receiverName), webhookIntakeListenerFilter(args))
+		receiver, webhookIntakeListenerFilter(args))
 	sink, err := logging.NewProjectSink(ctx, countName, &logging.ProjectSinkArgs{
 		Project:              project,
 		Filter:               pulumi.String(filter),
 		Destination:          pulumi.Sprintf("pubsub.googleapis.com/%s", topicID),
 		UniqueWriterIdentity: pulumi.Bool(true),
-	}, child, pulumi.DependsOn([]pulumi.Resource{subscription}))
+	}, child, pulumi.DependsOn([]pulumi.Resource{rawSubscription}))
 	if err != nil {
 		return topicReady, nil, err
 	}
@@ -57,7 +54,7 @@ func newWebhookIntakeBacklog(ctx *pulumi.Context, componentName, intakeID, recei
 	}
 	resendPublisher, err := pubsub.NewTopicIAMMember(ctx, countName+"-resend", &pubsub.TopicIAMMemberArgs{
 		Project: project, Topic: topicID, Role: pulumi.String("roles/pubsub.publisher"), Member: members[core.IntakeResend],
-	}, child, pulumi.DependsOn([]pulumi.Resource{subscription}))
+	}, child, pulumi.DependsOn([]pulumi.Resource{rawSubscription}))
 	if err != nil {
 		return topicReady, nil, err
 	}
@@ -67,9 +64,9 @@ func newWebhookIntakeBacklog(ctx *pulumi.Context, componentName, intakeID, recei
 		return topicReady, nil, err
 	}
 	member := pulumi.Sprintf("serviceAccount:%s", email)
-	subscriptionID := subscription.ID().ToStringOutput()
-	subscriber, err := pubsub.NewSubscriptionIAMMember(ctx, countName+"-evaluator", &pubsub.SubscriptionIAMMemberArgs{
-		Project: project, Subscription: subscriptionID, Role: pulumi.String("roles/pubsub.subscriber"), Member: member,
+	batchSubscriptionID := batchSubscription.ID().ToStringOutput()
+	subscriber, err := pubsub.NewSubscriptionIAMMember(ctx, batchName+"-evaluator", &pubsub.SubscriptionIAMMemberArgs{
+		Project: project, Subscription: batchSubscriptionID, Role: pulumi.String("roles/pubsub.subscriber"), Member: member,
 	}, child)
 	if err != nil {
 		return topicReady, nil, err
@@ -104,6 +101,16 @@ func newWebhookIntakeBacklog(ctx *pulumi.Context, componentName, intakeID, recei
 	}
 
 	serviceName := "intake-" + intakeID + "-backlog"
+	image := webhookIntakeImage("backlogImage", args.BacklogImage)
+	relayName := serviceName + "-relay"
+	progress, err := logging.NewMetric(ctx, name+"-relay-progress", &logging.MetricArgs{
+		Project:     project,
+		Filter:      pulumi.String(webhookIntakeCloudRunStdoutFilter(args, relayName) + ` AND jsonPayload.msg = "intake backlog relay progress"`),
+		Description: pulumi.String("Webhook intake relay progress after reading raw counts and publishing batches"),
+	}, child)
+	if err != nil {
+		return topicReady, nil, err
+	}
 	stateMetric, countMetric, err := webhookIntakeBacklogMetrics(ctx, name, serviceName, args, child)
 	if err != nil {
 		return topicReady, nil, err
@@ -113,20 +120,19 @@ func newWebhookIntakeBacklog(ctx *pulumi.Context, componentName, intakeID, recei
 		deps = append(deps, monitoringGrant)
 	}
 	ci, other := lanes[core.IntakeCILane], lanes[core.IntakeOtherLane]
-	envs := cloudrunv2.ServiceTemplateContainerEnvArray{}
-	for _, env := range []struct {
-		key   string
-		value pulumi.StringInput
-	}{
-		{"PROJECT", project}, {"SUBSCRIPTION", subscriptionID},
-		{"BUCKET", bucket.Name}, {"OBJECT", pulumi.String(webhookIntakeCheckpointObject)},
-		{"CI_TOPIC", ci.topic.Name}, {"CI_SUBSCRIPTION", ci.subscription.Name},
-		{"OTHER_TOPIC", other.topic.Name}, {"OTHER_SUBSCRIPTION", other.subscription.Name},
-	} {
-		envs = append(envs, cloudrunv2.ServiceTemplateContainerEnvArgs{
-			Name: pulumi.String("ENVOY_INTAKE_BACKLOG_" + env.key), Value: env.value,
-		})
+	evaluatorEnv := cloudrunv2.ServiceTemplateContainerEnvArray{
+		webhookIntakeBacklogEnv("PROJECT", project),
+		webhookIntakeBacklogEnv("REGION", pulumi.String(args.Location)),
+		webhookIntakeBacklogEnv("SUBSCRIPTION", batchSubscriptionID),
+		webhookIntakeBacklogEnv("BATCHED", pulumi.String("1")),
+		webhookIntakeBacklogEnv("BUCKET", bucket.Name),
+		webhookIntakeBacklogEnv("OBJECT", pulumi.String(webhookIntakeCheckpointObject)),
+		webhookIntakeBacklogEnv("CI_TOPIC", ci.topic.Name),
+		webhookIntakeBacklogEnv("CI_SUBSCRIPTION", ci.subscription.Name),
+		webhookIntakeBacklogEnv("OTHER_TOPIC", other.topic.Name),
+		webhookIntakeBacklogEnv("OTHER_SUBSCRIPTION", other.subscription.Name),
 	}
+	container := webhookIntakeCountContainer(image, "2", "2Gi", append(evaluatorEnv, webhookIntakeKubernetesCountEnv(args)...))
 	service, err := cloudrunv2.NewService(ctx, name, &cloudrunv2.ServiceArgs{
 		Name:               pulumi.String(serviceName),
 		Project:            project,
@@ -140,38 +146,148 @@ func newWebhookIntakeBacklog(ctx *pulumi.Context, componentName, intakeID, recei
 		},
 		Template: &cloudrunv2.ServiceTemplateArgs{
 			ServiceAccount: email,
-			Containers: cloudrunv2.ServiceTemplateContainerArray{cloudrunv2.ServiceTemplateContainerArgs{
-				Image: webhookIntakeImage("backlogImage", args.BacklogImage),
-				Envs:  envs,
-				Ports: &cloudrunv2.ServiceTemplateContainerPortsArgs{ContainerPort: pulumi.Int(8080)},
-				Resources: &cloudrunv2.ServiceTemplateContainerResourcesArgs{
-					CpuIdle: pulumi.Bool(false),
-					Limits:  pulumi.StringMap{"cpu": pulumi.String("2"), "memory": pulumi.String("2Gi")},
-				},
-				StartupProbe: &cloudrunv2.ServiceTemplateContainerStartupProbeArgs{
-					HttpGet:          &cloudrunv2.ServiceTemplateContainerStartupProbeHttpGetArgs{Path: pulumi.String("/readyz")},
-					PeriodSeconds:    pulumi.Int(4),
-					TimeoutSeconds:   pulumi.Int(2),
-					FailureThreshold: pulumi.Int(30),
-				},
-				LivenessProbe: &cloudrunv2.ServiceTemplateContainerLivenessProbeArgs{
-					HttpGet:        &cloudrunv2.ServiceTemplateContainerLivenessProbeHttpGetArgs{Path: pulumi.String("/healthz")},
-					PeriodSeconds:  pulumi.Int(10),
-					TimeoutSeconds: pulumi.Int(2),
-				},
-			}},
+			Containers:     cloudrunv2.ServiceTemplateContainerArray{container},
 		},
 	}, child, pulumi.DependsOn(deps))
 	if err != nil {
 		return topicReady, nil, err
 	}
-	if err := webhookIntakeEvaluatorAlarms(ctx, componentName, args, service, stateMetric, channels, child); err != nil {
+	relay, err := newWebhookIntakeCountRelay(ctx, name+"-relay", relayName, intakeID, args, image,
+		email, members, rawSubscription, batchTopicID, batchSubscription, progress, service, child)
+	if err != nil {
 		return topicReady, nil, err
 	}
-	topicReady = pulumi.All(topicID, resendPublisher.ID(), sinkPublisher.ID(), service.ID()).ApplyT(func(values []any) string {
+	if err := webhookIntakeEvaluatorAlarms(ctx, componentName, args, service, relay, stateMetric, progress,
+		rawSubscription.Name, batchSubscription.Name, channels, child); err != nil {
+		return topicReady, nil, err
+	}
+	topicReady = pulumi.All(topicID, resendPublisher.ID(), sinkPublisher.ID(), service.ID(), relay.ID()).ApplyT(func(values []any) string {
 		return values[0].(string)
 	}).(pulumi.StringOutput)
-	return topicReady, []pulumi.Resource{sink, sinkPublisher, service}, nil
+	return topicReady, []pulumi.Resource{sink, sinkPublisher, service, relay}, nil
+}
+
+func newWebhookIntakeCountQueue(ctx *pulumi.Context, name string, project pulumi.String, child pulumi.ResourceOption) (pulumi.StringOutput, *pubsub.Subscription, error) {
+	topic, err := pubsub.NewTopic(ctx, name, &pubsub.TopicArgs{Project: project}, child)
+	if err != nil {
+		return pulumi.StringOutput{}, nil, err
+	}
+	topicID := topic.ID().ToStringOutput()
+	subscription, err := pubsub.NewSubscription(ctx, name, &pubsub.SubscriptionArgs{
+		Project:                  project,
+		Topic:                    topicID,
+		AckDeadlineSeconds:       pulumi.Int(60),
+		ExpirationPolicy:         &pubsub.SubscriptionExpirationPolicyArgs{Ttl: pulumi.String("")},
+		MessageRetentionDuration: pulumi.String("2678400s"),
+	}, child, pulumi.Protect(true))
+	return topicID, subscription, err
+}
+
+func newWebhookIntakeCountRelay(ctx *pulumi.Context, name, serviceName, intakeID string, args *WebhookIntakeArgs, image pulumi.StringOutput, evaluator pulumi.StringOutput, members map[string]pulumi.StringOutput, raw *pubsub.Subscription, batchTopic pulumi.StringOutput, batches *pubsub.Subscription, progress *logging.Metric, writer *cloudrunv2.Service, child pulumi.ResourceOption) (*cloudrunv2.Service, error) {
+	project := pulumi.String(args.Project)
+	const field = "backlogRelayServiceAccount"
+	var email pulumi.StringOutput
+	if args.BacklogRelayServiceAccount != nil {
+		email = webhookIntakeAccountEmail(field, args.BacklogRelayServiceAccount)
+	} else {
+		account, err := serviceaccount.NewAccount(ctx, name, &serviceaccount.AccountArgs{
+			AccountId: pulumi.String("intake-r-" + intakeID), DisplayName: pulumi.String("Webhook intake count relay"), Project: project,
+		}, child)
+		if err != nil {
+			return nil, err
+		}
+		email = account.Email
+	}
+	email = pulumi.All(email, evaluator, members[core.IntakeReceiver], members[core.IntakeListener], members[core.IntakeResend]).ApplyT(func(values []any) (string, error) {
+		relay := values[0].(string)
+		if strings.EqualFold(relay, values[1].(string)) {
+			return "", core.InputErrorf(field, "backlogRelayServiceAccount: must differ from the evaluator identity")
+		}
+		for _, actor := range values[2:] {
+			if strings.EqualFold("serviceAccount:"+relay, actor.(string)) {
+				return "", core.InputErrorf(field, "backlogRelayServiceAccount: must differ from the receiver, listener and resend identities")
+			}
+		}
+		return relay, nil
+	}).(pulumi.StringOutput)
+	member := pulumi.Sprintf("serviceAccount:%s", email)
+	rawID := raw.ID().ToStringOutput()
+	subscriber, err := pubsub.NewSubscriptionIAMMember(ctx, name+"-subscriber", &pubsub.SubscriptionIAMMemberArgs{
+		Project: project, Subscription: rawID, Role: pulumi.String("roles/pubsub.subscriber"), Member: member,
+	}, child)
+	if err != nil {
+		return nil, err
+	}
+	publisher, err := pubsub.NewTopicIAMMember(ctx, name+"-publisher", &pubsub.TopicIAMMemberArgs{
+		Project: project, Topic: batchTopic, Role: pulumi.String("roles/pubsub.publisher"), Member: member,
+	}, child)
+	if err != nil {
+		return nil, err
+	}
+	relayEnv := cloudrunv2.ServiceTemplateContainerEnvArray{
+		webhookIntakeBacklogEnv("PROJECT", project),
+		webhookIntakeBacklogEnv("REGION", pulumi.String(args.Location)),
+		webhookIntakeBacklogEnv("SUBSCRIPTION", rawID),
+		webhookIntakeBacklogEnv("RELAY_TOPIC", batchTopic),
+	}
+	container := webhookIntakeCountContainer(image, "1", "512Mi", append(relayEnv, webhookIntakeKubernetesCountEnv(args)...))
+	container.Args = pulumi.StringArray{pulumi.String("relay")}
+	return cloudrunv2.NewService(ctx, name, &cloudrunv2.ServiceArgs{
+		Name:               pulumi.String(serviceName),
+		Project:            project,
+		Location:           pulumi.String(args.Location),
+		Ingress:            pulumi.String("INGRESS_TRAFFIC_INTERNAL_ONLY"),
+		InvokerIamDisabled: pulumi.Bool(false),
+		DefaultUriDisabled: pulumi.Bool(true),
+		DeletionProtection: pulumi.Bool(false),
+		Scaling: &cloudrunv2.ServiceScalingArgs{
+			ScalingMode: pulumi.String("AUTOMATIC"), MinInstanceCount: pulumi.Int(4), MaxInstanceCount: pulumi.Int(12),
+		},
+		Template: &cloudrunv2.ServiceTemplateArgs{
+			ServiceAccount: email,
+			Containers:     cloudrunv2.ServiceTemplateContainerArray{container},
+		},
+	}, child, pulumi.DependsOn([]pulumi.Resource{subscriber, publisher, batches, progress, writer}))
+}
+
+func webhookIntakeBacklogEnv(key string, value pulumi.StringInput) cloudrunv2.ServiceTemplateContainerEnvArgs {
+	return cloudrunv2.ServiceTemplateContainerEnvArgs{Name: pulumi.String("ENVOY_INTAKE_BACKLOG_" + key), Value: value}
+}
+
+func webhookIntakeKubernetesCountEnv(args *WebhookIntakeArgs) cloudrunv2.ServiceTemplateContainerEnvArray {
+	if args.KubernetesReceiver == nil {
+		return nil
+	}
+	return cloudrunv2.ServiceTemplateContainerEnvArray{
+		webhookIntakeBacklogEnv("KUBERNETES_CLUSTER", pulumi.String(args.ListenerCluster)),
+		webhookIntakeBacklogEnv("KUBERNETES_LOCATION", pulumi.String(args.ListenerLocation)),
+		webhookIntakeBacklogEnv("KUBERNETES_NAMESPACE", pulumi.String(args.ListenerNamespace)),
+		webhookIntakeBacklogEnv("RECEIVER_CONTAINER", pulumi.String(args.KubernetesReceiver.Container)),
+		webhookIntakeBacklogEnv("LISTENER_CONTAINER", pulumi.String(args.ListenerContainer)),
+	}
+}
+
+func webhookIntakeCountContainer(image pulumi.StringOutput, cpu, memory string, envs cloudrunv2.ServiceTemplateContainerEnvArray) cloudrunv2.ServiceTemplateContainerArgs {
+	return cloudrunv2.ServiceTemplateContainerArgs{
+		Image: image,
+		Envs:  envs,
+		Ports: &cloudrunv2.ServiceTemplateContainerPortsArgs{ContainerPort: pulumi.Int(8080)},
+		Resources: &cloudrunv2.ServiceTemplateContainerResourcesArgs{
+			CpuIdle: pulumi.Bool(false),
+			Limits:  pulumi.StringMap{"cpu": pulumi.String(cpu), "memory": pulumi.String(memory)},
+		},
+		StartupProbe: &cloudrunv2.ServiceTemplateContainerStartupProbeArgs{
+			HttpGet:          &cloudrunv2.ServiceTemplateContainerStartupProbeHttpGetArgs{Path: pulumi.String("/readyz")},
+			PeriodSeconds:    pulumi.Int(4),
+			TimeoutSeconds:   pulumi.Int(2),
+			FailureThreshold: pulumi.Int(30),
+		},
+		LivenessProbe: &cloudrunv2.ServiceTemplateContainerLivenessProbeArgs{
+			HttpGet:        &cloudrunv2.ServiceTemplateContainerLivenessProbeHttpGetArgs{Path: pulumi.String("/healthz")},
+			PeriodSeconds:  pulumi.Int(10),
+			TimeoutSeconds: pulumi.Int(2),
+		},
+	}
 }
 
 func webhookIntakeCloudRunStdoutFilter(args *WebhookIntakeArgs, serviceName string) string {

@@ -32,6 +32,7 @@ const (
 	webhookIntakeTestService           = "gcp:cloudrunv2/service:Service"
 	webhookIntakeTestAlertPolicy       = "gcp:monitoring/alertPolicy:AlertPolicy"
 	webhookIntakeTestServiceCreated    = "2026-01-01T00:00:00Z"
+	webhookIntakeTestRelayCreated      = "2026-01-01T00:02:00.250Z"
 )
 
 func constructWebhookIntake(t *testing.T, inputs map[string]property.Value) (*pulumitest.Mocks, p.ConstructResponse, error) {
@@ -40,6 +41,11 @@ func constructWebhookIntake(t *testing.T, inputs map[string]property.Value) (*pu
 	for key, value := range inputs {
 		request[key] = value
 	}
+	return constructWebhookIntakeWithInputs(t, request)
+}
+
+func constructWebhookIntakeWithInputs(t *testing.T, request map[string]property.Value) (*pulumitest.Mocks, p.ConstructResponse, error) {
+	t.Helper()
 	providers := map[tokens.Package]p.ProviderReference{
 		"gcp": {Urn: resource.URN("urn:pulumi:s::p::pulumi:providers:gcp::example"), ID: "example-id"},
 	}
@@ -56,11 +62,18 @@ func constructWebhookIntake(t *testing.T, inputs map[string]property.Value) (*pu
 			}
 			return "", resource.PropertyMap{"name": resource.NewProperty(args.Name + "-physical")}
 		case webhookIntakeTestService:
-			return "", resource.PropertyMap{"createTime": resource.NewProperty(webhookIntakeTestServiceCreated)}
+			created := webhookIntakeTestServiceCreated
+			if args.Name == "example-backlog-relay" {
+				created = webhookIntakeTestRelayCreated
+			}
+			return "", resource.PropertyMap{"createTime": resource.NewProperty(created)}
 		case webhookIntakeTestAccount:
 			email := webhookIntakeTestReceiverEmail
-			if args.Name == "example-backlog" {
+			switch args.Name {
+			case "example-backlog":
 				email = webhookIntakeTestEvaluatorEmail
+			case "example-backlog-relay":
+				email = "relay@example-intake.iam.gserviceaccount.com"
 			}
 			return "", resource.PropertyMap{
 				"email":  resource.NewProperty(email),
@@ -155,13 +168,13 @@ func TestWebhookIntakeConstructLinksEachLaneToItsOwnTopicAndSubscription(t *test
 	receiver := "serviceAccount:" + template["serviceAccount"].StringValue()
 	evaluatorMember := "serviceAccount:" + webhookIntakeTestEvaluatorEmail
 	grants := webhookIntakeDeclaredQueueGrants(t, m)
-	countSub := m.Named(t, webhookIntakeTestSubscription, "example-backlog-counts")
-	if mode := countSub.Inputs["enableExactlyOnceDelivery"]; !mode.IsNull() {
-		require.Equal(t, resource.NewProperty(false), mode, "the count subscription uses standard delivery")
+	countPath := webhookIntakeBacklogPipelineOf(t, m, response.State.Get("backlogTopic").AsString())
+	knownTargets := map[string]bool{
+		countPath.rawSubscriptionID:                   true,
+		countPath.batchSubscriptionID:                 true,
+		response.State.Get("backlogTopic").AsString(): true,
+		countPath.batchTopicID:                        true,
 	}
-	knownTargets := make(map[string]bool)
-	knownTargets[countSub.Inputs["topic"].StringValue()] = true
-	knownTargets["projects/"+webhookIntakeTestProject+"/subscriptions/"+webhookIntakePhysicalName(countSub.Name, "subscriptions")] = true
 	lanes := []struct {
 		name, read, write string
 		failed            bool
@@ -232,8 +245,8 @@ func TestWebhookIntakeConstructLinksEachLaneToItsOwnTopicAndSubscription(t *test
 			subscriptions++
 		}
 	}
-	require.Equal(t, len(lanes)+1, topics)
-	require.Equal(t, len(lanes)+1, subscriptions)
+	require.Equal(t, len(lanes)+2, topics)
+	require.Equal(t, len(lanes)+2, subscriptions)
 
 	require.Contains(t, service.RPC.GetPropertyDependencies()["template"].GetUrns(), string(image))
 	containers := template["containers"].ArrayValue()
@@ -365,7 +378,7 @@ func TestWebhookIntakeConstructUsesReceiverAccountAndPageLabels(t *testing.T) {
 		}
 		var topics, secrets []string
 		for _, reg := range m.Registrations() {
-			if reg.Type == webhookIntakeTestSubscription && reg.Name != "example-backlog-counts" {
+			if reg.Type == webhookIntakeTestSubscription && !strings.HasPrefix(reg.Name, "example-backlog-") {
 				require.Contains(t, deps, webhookIntakeChildURN(t, reg))
 			}
 			if member := reg.Inputs["member"]; !member.IsString() || member.StringValue() != "serviceAccount:"+email {

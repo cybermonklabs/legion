@@ -8,6 +8,7 @@ import (
 	"slices"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -49,7 +50,7 @@ func nativePoint(at time.Time, count *int64) map[time.Time]int64 {
 
 func wantState(t *testing.T, c *checkpoint, now time.Time, wantCount int64, wantState, wantMeasurement string) {
 	t.Helper()
-	got := c.evaluate(other, now, false)
+	got := c.evaluate(other, now, false, false)
 	if got.Count != wantCount || got.State != wantState || got.Measurement != wantMeasurement {
 		t.Fatalf("other reading = %+v, want count=%d state=%s measurement=%s", got, wantCount, wantState, wantMeasurement)
 	}
@@ -62,7 +63,7 @@ func TestStartBeforePublishOpensWithoutMoreTraffic(t *testing.T) {
 	wantState(t, &state, start, 21, "closed", "unreconciled")
 	wantState(t, &state, start.Add(4*time.Minute+59*time.Second), 21, "closed", "unreconciled")
 	wantState(t, &state, start.Add(6*time.Minute), 21, "open", "unreconciled")
-	if got := state.evaluate(ci, start.Add(6*time.Minute), false); got.State != "closed" || got.Count != 0 {
+	if got := state.evaluate(ci, start.Add(6*time.Minute), false, false); got.State != "closed" || got.Count != 0 {
 		t.Fatalf("CI reading = %+v after only other-lane counts", got)
 	}
 }
@@ -150,7 +151,7 @@ func TestVerifiedSampleKeepsAStartedPublishThatFinishesAfterTheCut(t *testing.T)
 	cut := epoch.Add(time.Minute)
 	now := epoch.Add(7 * time.Minute)
 	state.reconcile(other, now, fixture(0, cut, new(int64(0)), new(int64(0))))
-	got := state.evaluate(other, now, false)
+	got := state.evaluate(other, now, false, false)
 	if got.Count != 21 || got.State != "open" {
 		t.Fatalf("reading with 21 starts and a pre-publication native sample = %+v", got)
 	}
@@ -278,7 +279,7 @@ func TestMissingConfirmationDoesNotMaskLaterAcknowledgments(t *testing.T) {
 	samples.published[epoch.Add(time.Minute)] = 21
 	now := epoch.Add(7*time.Minute - time.Second)
 	state.reconcile(other, now, samples)
-	if got := state.evaluate(other, now, false); got.Measurement == "current" && got.Count != 17 {
+	if got := state.evaluate(other, now, false, false); got.Measurement == "current" && got.Count != 17 {
 		t.Fatalf("missing first confirmation masked a later removal: got %+v, physical backlog 17", got)
 	}
 
@@ -517,7 +518,7 @@ func TestSettledAcknowledgmentsReturnLaneToHealthy(t *testing.T) {
 	}
 	wantState(t, &state, now.Add(time.Minute), 20, "open", "unreconciled")
 	state.reconcile(other, now.Add(time.Minute), fixture(22, epoch.Add(time.Minute), new(int64(22)), new(int64(0))))
-	if got := state.evaluate(other, now.Add(time.Minute), true); got.State != "open" || got.Measurement != "unreconciled" {
+	if got := state.evaluate(other, now.Add(time.Minute), true, false); got.State != "open" || got.Measurement != "unreconciled" {
 		t.Fatalf("incomplete count batch ended the incident: %+v", got)
 	}
 	wantState(t, &state, now.Add(time.Minute), 20, "closed", "current")
@@ -631,7 +632,7 @@ func TestBacklogClosesWhenBothNativeAndSettledCountsFallUnderContinuousTraffic(t
 	wantState(t, &state, now, 20, "closed", "current")
 	again := now.Add(time.Second)
 	applyAt(t, &state, again, event("second-breach", again, storeStarted))
-	if got := state.evaluate(other, again.Add(4*time.Minute+59*time.Second), false); got.State != "closed" || got.Count != 21 {
+	if got := state.evaluate(other, again.Add(4*time.Minute+59*time.Second), false, false); got.State != "closed" || got.Count != 21 {
 		t.Fatalf("second breach before five minutes = %+v", got)
 	}
 	wantState(t, &state, again.Add(6*time.Minute), 21, "open", "unreconciled")
@@ -712,6 +713,66 @@ func (m *memoryCheckpoint) replace(ctx context.Context, generation int64, body [
 	m.generation++
 	m.body = slices.Clone(body)
 	return m.generation, nil
+}
+
+type slowCheckpoint struct {
+	*memoryCheckpoint
+	delay time.Duration
+}
+
+func (s slowCheckpoint) replace(ctx context.Context, generation int64, body []byte) (int64, error) {
+	timer := time.NewTimer(s.delay)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return 0, ctx.Err()
+	case <-timer.C:
+		return s.memoryCheckpoint.replace(ctx, generation, body)
+	}
+}
+
+func TestRestartCanDurablyWriteBeforeAcknowledgingAfterSlowStorage(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		state := newCheckpoint(epoch)
+		at := epoch.Add(time.Second)
+		applyAt(t, &state, at, starts(2, at)...)
+		store := &memoryCheckpoint{generation: 7}
+		published, acknowledged := 0, 0
+		worker := evaluator{
+			store: slowCheckpoint{memoryCheckpoint: store, delay: 11 * time.Second}, generation: 7, state: state,
+			emit: func(reading) error {
+				if store.generation != 8 {
+					t.Fatal("reported before durable replacement")
+				}
+				published++
+				return nil
+			},
+			ack: func(context.Context, []string) error {
+				if store.generation != 8 {
+					t.Fatal("acknowledged before durable replacement")
+				}
+				acknowledged++
+				return nil
+			},
+		}
+		next := event("after-restart", at.Add(time.Second), storeStarted)
+		batch := []delivery{{ackID: "after-restart", event: &next}}
+		now := at.Add(time.Minute)
+		if err := worker.commit(t.Context(), now, batch, nil); err != nil {
+			t.Fatalf("first commit of a populated restart: %v", err)
+		}
+		saved, err := decodeCheckpoint(store.body, epoch)
+		if err != nil || saved.Lanes[other].estimate(now.UnixNano(), 20).count != 3 {
+			t.Fatalf("restart write did not retain both prior counts and the newly acknowledged count: %v", err)
+		}
+		if err := worker.commit(t.Context(), now.Add(checkpointInterval), batch, nil); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("slow committed writer's next attempt = %v, want deadline exceeded", err)
+		}
+		if store.generation != 8 || published != int(laneCount) || acknowledged != 1 {
+			t.Fatalf("one durable commit must produce one acknowledgment and %d lane reports, got generation %d, %d, %d",
+				laneCount, store.generation, acknowledged, published)
+		}
+	})
 }
 
 func TestSameGenerationWriterCannotAcknowledgeOrReport(t *testing.T) {

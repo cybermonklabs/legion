@@ -12,16 +12,18 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 )
 
-// WebhookIntakeArgs supplies the receiver image, two Secret Manager references, workload identities and alert channels.
+// WebhookIntakeArgs supplies the webhook receiver configuration, workload identities and alert channels.
 type WebhookIntakeArgs struct {
 	Project                     string                  `pulumi:"project"`
 	Location                    string                  `pulumi:"location"`
-	ReceiverImage               pulumi.StringInput      `pulumi:"receiverImage"`
+	ReceiverImage               pulumi.StringInput      `pulumi:"receiverImage,optional"`
 	BacklogImage                pulumi.StringInput      `pulumi:"backlogImage"`
 	BacklogServiceAccount       pulumi.StringInput      `pulumi:"backlogServiceAccount,optional"`
+	BacklogRelayServiceAccount  pulumi.StringInput      `pulumi:"backlogRelayServiceAccount,optional"`
 	ReceiverServiceAccount      pulumi.StringInput      `pulumi:"receiverServiceAccount,optional"`
-	GitHubSecret                pulumi.StringInput      `pulumi:"githubSecret"`
-	SlackSecret                 pulumi.StringInput      `pulumi:"slackSecret"`
+	KubernetesReceiver          *WebhookIntakeKubernetesReceiverArgs `pulumi:"kubernetesReceiver,optional"`
+	GitHubSecret                pulumi.StringInput      `pulumi:"githubSecret,optional"`
+	SlackSecret                 pulumi.StringInput      `pulumi:"slackSecret,optional"`
 	ListenerMember              pulumi.StringInput      `pulumi:"listenerMember"`
 	ResendMember                pulumi.StringInput      `pulumi:"resendMember"`
 	PageNotificationChannels    pulumi.StringArrayInput `pulumi:"pageNotificationChannels"`
@@ -34,21 +36,36 @@ type WebhookIntakeArgs struct {
 	ListenerContainer           string                  `pulumi:"listenerContainer"`
 }
 
+// WebhookIntakeKubernetesReceiverArgs identifies a receiver that the caller runs alongside the listener.
+type WebhookIntakeKubernetesReceiverArgs struct {
+	Member    pulumi.StringInput `pulumi:"member"`
+	Container string             `pulumi:"container"`
+}
+
+// Annotate defines the caller-owned receiver schema.
+func (r *WebhookIntakeKubernetesReceiverArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "WebhookIntakeKubernetesReceiver")
+	a.Describe(&r.Member, "Single GKE service account principal in the component project's Workload Identity pool. A name-based principal can act from any cluster in the pool with the same namespace and service account name.")
+	a.Describe(&r.Container, "Receiver container name in the listener's GKE cluster, location and namespace. It writes backlog counts to stdout and application refusals to stderr.")
+}
+
 // Annotate describes the resource references and alert routing in the Pulumi schema.
 func (a *WebhookIntakeArgs) Annotate(an infer.Annotator) {
 	an.Describe(&a.Project, "Google Cloud project ID for Pub/Sub, Cloud Run and Monitoring.")
-	an.Describe(&a.Location, "Google Cloud region for the Cloud Run receiver.")
-	an.Describe(&a.ReceiverImage, "Receiver container image pinned to a SHA-256 digest.")
-	an.Describe(&a.BacklogImage, "Backlog evaluator container image pinned to a SHA-256 digest.")
+	an.Describe(&a.Location, "Google Cloud region for the Cloud Run services.")
+	an.Describe(&a.ReceiverImage, "Cloud Run receiver container image pinned to a SHA-256 digest. Required in Cloud Run mode.")
+	an.Describe(&a.BacklogImage, "Backlog evaluator and count relay container image pinned to a SHA-256 digest.")
 	an.Describe(&a.BacklogServiceAccount, "Email of an existing dedicated service account with monitoring.timeSeries.list in this project. If omitted, the component creates the account and grants that permission.")
-	an.Describe(&a.ReceiverServiceAccount, "Email of an existing Google Cloud service account for the receiver. If omitted, the component creates an account.")
-	an.Describe(&a.GitHubSecret, "Secret Manager resource path projects/<project>/secrets/<secret> for the GitHub webhook secret.")
-	an.Describe(&a.SlackSecret, "Secret Manager resource path projects/<project>/secrets/<secret> for the Slack signing secret.")
+	an.Describe(&a.BacklogRelayServiceAccount, "Email of an existing dedicated service account for the count relay. If omitted, the component creates the account.")
+	an.Describe(&a.ReceiverServiceAccount, "Email of an existing Google Cloud service account for the Cloud Run receiver. If omitted in Cloud Run mode, the component creates an account.")
+	an.Describe(&a.KubernetesReceiver, "Caller-owned GKE receiver. Omit to deploy the Cloud Run receiver. The caller supplies the receiver's webhook secrets.")
+	an.Describe(&a.GitHubSecret, "Secret Manager resource path projects/<project>/secrets/<secret> for the GitHub webhook secret. Required in Cloud Run mode.")
+	an.Describe(&a.SlackSecret, "Secret Manager resource path projects/<project>/secrets/<secret> for the Slack signing secret. Required in Cloud Run mode.")
 	member := "Use serviceAccount:<email>, a single subject in an external workload identity pool, or a Google Kubernetes Engine principal by service account UID: " +
 		"principal://iam.googleapis.com/projects/<number>/locations/global/workloadIdentityPools/<project>.svc.id.goog/kubernetes.serviceaccount.uid/<uid>."
-	an.Describe(&a.ListenerMember, "Identity that reads the work queues and publishes failed deliveries. "+member)
+	an.Describe(&a.ListenerMember, "Identity that reads the work queues and publishes failed deliveries. "+member+" With kubernetesReceiver, also accepts a name-based GKE service account principal in listenerNamespace.")
 	an.Describe(&a.ResendMember, "Identity that reads failed deliveries, publishes to the work queues, and publishes count records to the backlog topic. "+member)
-	an.Describe(&a.PageNotificationChannels, "Cloud Monitoring notification channels for receiver refusals, work backlog, missing evaluator state and listener restarts.")
+	an.Describe(&a.PageNotificationChannels, "Cloud Monitoring notification channels for receiver refusals, work backlog, missing backlog measurement and listener restarts.")
 	an.Describe(&a.PageUserLabels, "User labels to attach to CRITICAL Cloud Monitoring policies that page.")
 	an.Describe(&a.WarningNotificationChannels, "Nonpaging Cloud Monitoring notification channels for repeated delivery failures, native backlog and unreconciled measurements.")
 	an.Describe(&a.FailedNotificationChannels, "Nonpaging Cloud Monitoring notification channels for the failed subscription.")
@@ -67,6 +84,7 @@ var (
 	webhookIntakeSecretPattern  = regexp.MustCompile(`^projects/([a-z][a-z0-9-]*|[0-9]+)/secrets/[A-Za-z0-9_-]{1,255}$`)
 	webhookIntakeAccountPattern = regexp.MustCompile(`^serviceAccount:[a-z0-9._-]+@[a-z0-9.-]+\.gserviceaccount\.com$`)
 	webhookIntakeGKEUIDPattern  = regexp.MustCompile(`^` + webhookIntakePoolPattern + `[a-z][a-z0-9-]{4,28}[a-z0-9]\.svc\.id\.goog/kubernetes\.serviceaccount\.uid/[A-Za-z0-9_-]+$`)
+	webhookIntakeGKENamePattern = regexp.MustCompile(`^` + webhookIntakePoolPattern + `[a-z][a-z0-9-]{4,28}[a-z0-9]\.svc\.id\.goog/subject/ns/[^/]+/sa/[^/]+$`)
 	webhookIntakeExternalMember = regexp.MustCompile(`^` + webhookIntakePoolPattern + `[a-z0-9-]{4,32}/subject/[A-Za-z0-9_.:/@-]+$`)
 	webhookIntakeChannelID      = regexp.MustCompile(`^[0-9]+$`)
 )
@@ -92,11 +110,38 @@ func validateWebhookIntakeArgs(name string, args *WebhookIntakeArgs) error {
 			return core.InputErrorf(field.path, "%s: must be a nonempty Kubernetes or GKE resource name", field.path)
 		}
 	}
-	for _, field := range []struct {
+	receiverInputs := []struct {
 		path  string
 		value pulumi.Input
 	}{
 		{"receiverImage", args.ReceiverImage}, {"githubSecret", args.GitHubSecret}, {"slackSecret", args.SlackSecret},
+	}
+	if receiver := args.KubernetesReceiver; receiver != nil {
+		for _, field := range receiverInputs {
+			if field.value != nil {
+				return core.InputErrorf(field.path, "%s configures the Cloud Run receiver and cannot be used with kubernetesReceiver", field.path)
+			}
+		}
+		if args.ReceiverServiceAccount != nil {
+			return core.InputErrorf("receiverServiceAccount", "receiverServiceAccount configures the Cloud Run receiver and cannot be used with kubernetesReceiver")
+		}
+		if receiver.Member == nil {
+			return core.InputErrorf("kubernetesReceiver.member", "kubernetesReceiver.member is required")
+		}
+		if !webhookIntakeScopePattern.MatchString(receiver.Container) || receiver.Container == args.ListenerContainer {
+			return core.InputErrorf("kubernetesReceiver.container", "kubernetesReceiver.container must be a Kubernetes container name distinct from listenerContainer")
+		}
+	} else {
+		for _, field := range receiverInputs {
+			if field.value == nil {
+				return core.InputErrorf(field.path, "%s is required in Cloud Run mode", field.path)
+			}
+		}
+	}
+	for _, field := range []struct {
+		path  string
+		value pulumi.Input
+	}{
 		{"backlogImage", args.BacklogImage},
 		{"listenerMember", args.ListenerMember}, {"resendMember", args.ResendMember},
 		{"pageNotificationChannels", args.PageNotificationChannels}, {"warningNotificationChannels", args.WarningNotificationChannels},
@@ -154,11 +199,36 @@ func webhookIntakeSecretRefs(args *WebhookIntakeArgs) pulumi.StringArrayOutput {
 	}).(pulumi.StringArrayOutput)
 }
 
+func webhookIntakeKubernetesPrincipal(args *WebhookIntakeArgs, member string) bool {
+	pool := "/workloadIdentityPools/" + args.Project + ".svc.id.goog/"
+	if webhookIntakeGKEUIDPattern.MatchString(member) {
+		return strings.Contains(member, pool)
+	}
+	if !webhookIntakeGKENamePattern.MatchString(member) {
+		return false
+	}
+	_, account, ok := strings.Cut(member, pool+"subject/ns/"+args.ListenerNamespace+"/sa/")
+	return ok && webhookIntakeScopePattern.MatchString(account)
+}
+
+func webhookIntakeKubernetesMember(args *WebhookIntakeArgs) pulumi.StringOutput {
+	return args.KubernetesReceiver.Member.ToStringOutput().ApplyT(func(member string) (string, error) {
+		if !webhookIntakeKubernetesPrincipal(args, member) {
+			return "", core.InputErrorf("kubernetesReceiver.member", "kubernetesReceiver.member must be a single GKE service account principal in the component project's pool")
+		}
+		return member, nil
+	}).(pulumi.StringOutput)
+}
+
 func webhookIntakeMembers(args *WebhookIntakeArgs, receiver pulumi.StringOutput) map[string]pulumi.StringOutput {
 	members := pulumi.All(args.ListenerMember, args.ResendMember, receiver).ApplyT(func(vals []any) ([]string, error) {
 		listener, resend, receiver := vals[0].(string), vals[1].(string), vals[2].(string)
+		if args.KubernetesReceiver != nil && !webhookIntakeKubernetesPrincipal(args, listener) {
+			return nil, core.InputErrorf("listenerMember", "listenerMember must be a single GKE service account principal in the component project's pool when using kubernetesReceiver")
+		}
 		for _, field := range []struct{ path, value string }{{"listenerMember", listener}, {"resendMember", resend}} {
-			if !webhookIntakeAccountPattern.MatchString(field.value) &&
+			if !(field.path == "listenerMember" && args.KubernetesReceiver != nil) &&
+				!webhookIntakeAccountPattern.MatchString(field.value) &&
 				!webhookIntakeGKEUIDPattern.MatchString(field.value) &&
 				!webhookIntakeExternalMember.MatchString(field.value) {
 				return nil, core.InputErrorf(field.path, "%s: must be a single service account, GKE service account UID principal, or external workload identity subject", field.path)

@@ -133,6 +133,7 @@ type laneState struct {
 	NativeOK       bool          `json:"native_ok"`
 	BlindThrough   int64         `json:"blind_through"`
 	Open           bool          `json:"open"`
+	CloseAfter     int64         `json:"close_after,omitempty"`
 	Replay         *nativeReplay `json:"native_replay,omitempty"`
 }
 
@@ -190,7 +191,8 @@ func decodeCheckpoint(body []byte, created time.Time) (checkpoint, error) {
 		if s.BaseAt < state.Seed || s.BaseAt > state.Last || s.BaseAboveSince < 0 || s.BaseAboveSince > s.BaseAt ||
 			s.NativeAt < time.Unix(0, state.Seed).Truncate(time.Minute).UnixNano() || s.NativeAt > state.Last ||
 			s.NativeAt%int64(time.Minute) != 0 || s.NativeCount < 0 || s.VerifiedAt < 0 || s.VerifiedAt > s.NativeAt ||
-			s.BlindThrough < 0 || s.BlindThrough > state.Last {
+			s.BlindThrough < 0 || s.BlindThrough > state.Last ||
+			s.CloseAfter < 0 || s.CloseAfter > state.Last || (!s.Open && s.CloseAfter != 0) {
 			return checkpoint{}, errors.New("invalid checkpoint lane state")
 		}
 		if a := s.Replay; a != nil && (a.At < s.BaseAt || a.At > s.VerifiedAt ||
@@ -237,6 +239,12 @@ func decodeLane(body []byte) (laneState, error) {
 			}
 		}
 		delete(fields, "native_replay")
+	}
+	if raw, exists := fields["close_after"]; exists {
+		if bytes.Equal(bytes.TrimSpace(raw), []byte("null")) {
+			return laneState{}, errors.New("invalid checkpoint close time")
+		}
+		delete(fields, "close_after")
 	}
 	if len(fields) != len(required) {
 		return laneState{}, errors.New("invalid checkpoint lane fields")
@@ -365,18 +373,34 @@ type reading struct {
 	Measurement string `json:"measurement"`
 }
 
-func (c *checkpoint) evaluate(l lane, now time.Time, pending bool) reading {
+func (c *checkpoint) evaluate(l lane, now time.Time, pending, relayRequired bool) reading {
 	s := &c.Lanes[l]
 	settled := now.Add(-countSettle).UnixNano()
 	observed := s.estimate(settled, l.threshold())
 	count := s.estimate(now.UnixNano(), l.threshold()).count
 	known := !pending && s.BlindThrough == 0
 	current := known && observed.count >= 0 && count >= 0 && s.NativeOK && s.VerifiedAt >= now.Add(-maxNativeAge).UnixNano()
+	if relayRequired && s.Open {
+		if s.CloseAfter == 0 {
+			s.CloseAfter = c.Last
+		}
+		if known && observed.count > l.threshold() {
+			s.CloseAfter = max(s.CloseAfter, settled)
+		}
+	}
 	if s.Open && current && count <= l.threshold() && observed.count <= l.threshold() {
-		s.Open = false
+		// A partial delivery can leave the journal low while the work subscription remains above threshold.
+		current = !relayRequired || (s.NativeAt == s.VerifiedAt && s.VerifiedAt >= s.CloseAfter && s.NativeCount <= l.threshold())
+		if current {
+			s.Open = false
+			s.CloseAfter = 0
+		}
 	}
 	if !s.Open && known && observed.since > 0 && settled-observed.since >= int64(5*time.Minute) {
 		s.Open = true
+		if relayRequired {
+			s.CloseAfter = settled
+		}
 	}
 	result := reading{"intake backlog state", l.name(), "closed", max(count, 0), "unreconciled"}
 	if s.Open {

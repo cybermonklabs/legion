@@ -19,10 +19,11 @@ import (
 var errConflict = errors.New("checkpoint generation changed")
 
 const (
-	pollNativeEvery = 30 * time.Second
-	maxPending      = 64 * pullBatchSize
-	countPullers    = 6
-	staleReadiness  = 3 * checkpointInterval
+	pollNativeEvery             = 30 * time.Second
+	maxPending                  = 64 * pullBatchSize
+	countPullers                = 6
+	staleReadiness              = 3 * checkpointInterval
+	firstCheckpointWriteTimeout = 30 * time.Second
 )
 
 type checkpointObject struct {
@@ -93,16 +94,20 @@ type checkpointWriter interface {
 }
 
 type evaluator struct {
-	store        checkpointWriter
-	generation   int64
-	state        checkpoint
-	ack          func(context.Context, []string) error
-	emit         func(reading) error
-	logger       *slog.Logger
-	countPending bool
+	store             checkpointWriter
+	generation        int64
+	checkpointWritten bool
+	state             checkpoint
+	ack               func(context.Context, []string) error
+	emit              func(reading) error
+	logger            *slog.Logger
+	countPending      bool
+	relayRequired     bool
+	relayAt           time.Time
 }
 
 func (e *evaluator) commit(ctx context.Context, now time.Time, pending []delivery, native *nativeRead) error {
+	started := time.Now()
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -114,18 +119,40 @@ func (e *evaluator) commit(ctx context.Context, now time.Time, pending []deliver
 			e.state.Lanes[l].BlindThrough = now.UnixNano()
 		}
 	}
-	var dropped int
+	var dropped, missingPublication int
+	var oldestPublication time.Time
 	ids := make([]string, 0, len(pending))
 	events := make([]countEvent, 0, len(pending))
+	latestAcceptable := now.Add(checkpointInterval)
+	add := func(member countMember) {
+		if member.published.IsZero() {
+			missingPublication++
+		} else if oldestPublication.IsZero() || member.published.Before(oldestPublication) {
+			oldestPublication = member.published
+		}
+		if member.event == nil || member.event.At > latestAcceptable.UnixNano() {
+			dropped++
+			return
+		}
+		event := *member.event
+		event.late = !member.published.IsZero() && now.Sub(member.published) > countSettle
+		events = append(events, event)
+	}
 	for _, d := range pending {
 		ids = append(ids, d.ackID)
-		if d.event == nil || d.event.At > now.Add(checkpointInterval).UnixNano() {
-			dropped++
-			continue
+		switch {
+		case !e.relayRequired:
+			add(countMember{event: d.event, published: d.published})
+		case d.batch == nil:
+			add(countMember{})
+		default:
+			if !d.batch.observed.After(latestAcceptable) && d.batch.observed.After(e.relayAt) {
+				e.relayAt = d.batch.observed
+			}
+			for _, member := range d.batch.members {
+				add(member)
+			}
 		}
-		event := *d.event
-		event.late = !d.published.IsZero() && now.Sub(d.published) > countSettle
-		events = append(events, event)
 	}
 	if dropped > 0 {
 		for l := range laneCount {
@@ -136,29 +163,41 @@ func (e *evaluator) commit(ctx context.Context, now time.Time, pending []deliver
 	if err != nil {
 		return err
 	}
+	relayWaiting := e.relayRequired && (e.relayAt.IsZero() || now.Sub(e.relayAt) > countSettle)
+	waiting := e.countPending || relayWaiting
 	var results [laneCount]reading
 	for l := range laneCount {
-		if native != nil && !e.countPending {
+		if native != nil && !waiting {
 			e.state.reconcile(l, now, native.samples[l])
 		}
-		results[l] = e.state.evaluate(l, now, e.countPending || late)
+		results[l] = e.state.evaluate(l, now, waiting || late, e.relayRequired)
 	}
 	e.state.Last = now.UnixNano()
 	e.state.initial = false
+	encodeStarted := time.Now()
 	body, err := json.Marshal(e.state)
+	encodeTime := time.Since(encodeStarted)
 	if err != nil {
 		return fmt.Errorf("encode checkpoint: %w", err)
 	}
 	if len(body) > maxCheckpointBytes {
 		return errors.New("checkpoint exceeds its size bound")
 	}
-	write, stopWrite := context.WithTimeout(ctx, checkpointInterval)
+	writeStarted := time.Now()
+	timeout := checkpointInterval
+	if !e.checkpointWritten {
+		// A starting process can have to replace a full checkpoint over a fresh storage connection.
+		timeout = firstCheckpointWriteTimeout
+	}
+	write, stopWrite := context.WithTimeout(ctx, timeout)
 	generation, err := e.store.replace(write, e.generation, body)
+	durableAt := time.Now()
 	stopWrite()
 	if err != nil {
 		return err
 	}
 	e.generation = generation
+	e.checkpointWritten = true
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -170,12 +209,32 @@ func (e *evaluator) commit(ctx context.Context, now time.Time, pending []deliver
 			return fmt.Errorf("report checkpointed backlog state: %w", err)
 		}
 	}
+	ackStarted := time.Now()
+	var ackErr error
 	if len(ids) > 0 {
 		confirm, stopConfirm := context.WithTimeout(ctx, checkpointInterval)
-		defer stopConfirm()
-		if err := e.ack(confirm, ids); err != nil {
-			return fmt.Errorf("acknowledge checkpointed count records: %w", err)
+		ackErr = e.ack(confirm, ids)
+		stopConfirm()
+	}
+	ackFinished := time.Now()
+	if e.logger != nil && (len(ids) != 0 || relayWaiting) {
+		var age, durableAge time.Duration
+		if !oldestPublication.IsZero() {
+			age, durableAge = now.Sub(oldestPublication), durableAt.Sub(oldestPublication)
 		}
+		e.logger.Info("intake backlog checkpoint",
+			"generation", generation, "tick_ns", now.UnixNano(), "durable_ns", durableAt.UnixNano(),
+			"journal", len(e.state.Lanes[ci].Journal)+len(e.state.Lanes[other].Journal),
+			"pending", len(events)+dropped, "parsed", len(events), "rejected", dropped, "ack_ids", len(ids),
+			"ack_ok", ackErr == nil, "ack_started_ns", ackStarted.UnixNano(), "ack_report_ns", ackFinished.UnixNano(),
+			"ack_ns", ackFinished.Sub(ackStarted).Nanoseconds(), "missing_publish_time", missingPublication,
+			"max_publish_age_ns", age.Nanoseconds(), "max_publish_to_durable_ns", durableAge.Nanoseconds(),
+			"compute_ns", encodeStarted.Sub(started).Nanoseconds(), "encode_ns", encodeTime.Nanoseconds(),
+			"durable_write_ns", durableAt.Sub(writeStarted).Nanoseconds(),
+			"capacity_waiting", e.countPending, "relay_waiting", relayWaiting)
+	}
+	if ackErr != nil {
+		return fmt.Errorf("acknowledge checkpointed count records: %w", ackErr)
 	}
 	return nil
 }
@@ -204,10 +263,10 @@ func (s *serviceHealth) handler() http.Handler {
 	return mux
 }
 
-func pullCounts(ctx context.Context, source countSubscription, batches chan<- []delivery) error {
+func pullCounts(ctx context.Context, pull func(context.Context) ([]delivery, error), batches chan<- []delivery) error {
 	for ctx.Err() == nil {
 		call, stop := context.WithTimeout(ctx, checkpointInterval)
-		batch, err := source.pull(call)
+		batch, err := pull(call)
 		stop()
 		if err != nil {
 			return fmt.Errorf("pull count subscription: %w", err)
@@ -240,9 +299,13 @@ func (e *evaluator) run(ctx context.Context, source countSubscription, monitor m
 	defer health.last.Store(0)
 	batches := make(chan []delivery, 4)
 	pullResult := make(chan error, countPullers)
+	pull := source.pull
+	if e.relayRequired {
+		pull = source.pullBatches
+	}
 	for range countPullers {
 		pullers.Go(func() {
-			pullResult <- pullCounts(ctx, source, batches)
+			pullResult <- pullCounts(ctx, pull, batches)
 		})
 	}
 
@@ -271,9 +334,22 @@ func (e *evaluator) run(ctx context.Context, source countSubscription, monitor m
 	var native *nativeRead
 	var pending []delivery
 	var lastPull time.Time
+	var pendingMembers int
+	stage := func(batch []delivery) {
+		lastPull = time.Now()
+		pending = append(pending, batch...)
+		for _, item := range batch {
+			if item.batch != nil {
+				pendingMembers += len(item.batch.members)
+			}
+		}
+	}
+	hasRoom := func() bool {
+		return len(pending) <= maxPending-pullBatchSize && pendingMembers < maxPending
+	}
 	for {
 		in := batches
-		if len(pending) > maxPending-pullBatchSize {
+		if !hasRoom() {
 			in = nil
 		}
 		select {
@@ -282,8 +358,7 @@ func (e *evaluator) run(ctx context.Context, source countSubscription, monitor m
 		case err := <-pullResult:
 			return err
 		case batch := <-in:
-			lastPull = time.Now()
-			pending = append(pending, batch...)
+			stage(batch)
 		case <-nativePolls.C:
 			startPoll(time.Now())
 		case observations := <-polls:
@@ -294,11 +369,10 @@ func (e *evaluator) run(ctx context.Context, source countSubscription, monitor m
 			}
 		case <-checkpoints.C:
 		drain:
-			for len(pending) <= maxPending-pullBatchSize {
+			for hasRoom() {
 				select {
 				case batch := <-batches:
-					lastPull = time.Now()
-					pending = append(pending, batch...)
+					stage(batch)
 				default:
 					break drain
 				}
@@ -317,6 +391,7 @@ func (e *evaluator) run(ctx context.Context, source countSubscription, monitor m
 			health.last.Store(time.Now().UnixNano())
 			clear(pending)
 			pending = pending[:0]
+			pendingMembers = 0
 			if !e.countPending {
 				native = nil
 			}

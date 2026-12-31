@@ -240,6 +240,7 @@ go_test(
         "user_kind_test.go",
         "webhookintake_alarms_test.go",
         "webhookintake_backlog_test.go",
+        "webhookintake_kubernetes_test.go",
         "webhookintake_test.go",
     ],
     check = "//packages/envoy/infra/scripts:component_inputs_check",  # keep

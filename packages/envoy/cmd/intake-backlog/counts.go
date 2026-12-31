@@ -6,7 +6,9 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 
@@ -57,7 +59,18 @@ func text(raw json.RawMessage) string {
 	return value
 }
 
-func readCount(data []byte, project string) (countEvent, error) {
+type countPodScope struct {
+	cluster, location, namespace, receiver, listener string
+}
+
+func (p countPodScope) matches(labels map[string]json.RawMessage, container string) bool {
+	return text(labels["cluster_name"]) == p.cluster &&
+		text(labels["location"]) == p.location &&
+		text(labels["namespace_name"]) == p.namespace &&
+		text(labels["container_name"]) == container
+}
+
+func (p countPodScope) readCount(data []byte, project string) (countEvent, error) {
 	if len(data) > maxLogBytes {
 		return countEvent{}, errors.New("count record exceeds its size bound")
 	}
@@ -120,12 +133,17 @@ func readCount(data []byte, project string) (countEvent, error) {
 	}
 	kind := text(resource["type"])
 	prefix := "projects/" + project + "/logs/"
+	podStdout := kind == "k8s_container" && name == prefix+"stdout"
 	valid := false
 	switch text(payload["producer"]) {
 	case "receiver":
-		valid = kind == "cloud_run_revision" && name == prefix+"run.googleapis.com%2Fstdout" && op != acknowledged
+		if p.cluster == "" {
+			valid = kind == "cloud_run_revision" && name == prefix+"run.googleapis.com%2Fstdout" && op != acknowledged
+		} else {
+			valid = podStdout && p.matches(labels, p.receiver) && op != acknowledged
+		}
 	case "listener":
-		valid = kind == "k8s_container" && name == prefix+"stdout" && op == acknowledged
+		valid = podStdout && op == acknowledged && (p.cluster == "" || p.matches(labels, p.listener))
 	case "resend":
 		valid = kind == "global" && name == prefix+"intake-backlog-resend" && op != acknowledged
 	}
@@ -140,14 +158,24 @@ type delivery struct {
 	ackID     string
 	event     *countEvent
 	published time.Time
+	batch     *countBatch
 }
 
 type countSubscription struct {
 	service       *pubsub.Service
 	project, name string
+	pods          countPodScope
 }
 
 func (s countSubscription) pull(ctx context.Context) ([]delivery, error) {
+	return s.pullMode(ctx, false)
+}
+
+func (s countSubscription) pullBatches(ctx context.Context) ([]delivery, error) {
+	return s.pullMode(ctx, true)
+}
+
+func (s countSubscription) pullMode(ctx context.Context, batched bool) ([]delivery, error) {
 	request := &pubsub.PullRequest{MaxMessages: pullBatchSize, ReturnImmediately: true}
 	response, err := s.service.Projects.Subscriptions.Pull(s.name, request).Context(ctx).Do()
 	if err != nil {
@@ -162,19 +190,44 @@ func (s countSubscription) pull(ctx context.Context) ([]delivery, error) {
 			return nil, errors.New("count subscription returned no acknowledgment identity")
 		}
 		d := delivery{ackID: item.AckId}
-		if item.Message != nil && len(item.Message.Data) <= base64.StdEncoding.EncodedLen(maxLogBytes) {
-			data, decodeErr := base64.StdEncoding.DecodeString(item.Message.Data)
-			if decodeErr == nil {
-				parsed, countErr := readCount(data, s.project)
-				if countErr == nil {
-					d.event = &parsed
+		if item.Message != nil {
+			if !batched {
+				d.published, _ = time.Parse(time.RFC3339Nano, item.Message.PublishTime)
+			}
+			if len(item.Message.Data) <= base64.StdEncoding.EncodedLen(maxLogBytes) {
+				if data, decodeErr := base64.StdEncoding.DecodeString(item.Message.Data); decodeErr == nil {
+					if err := s.readDelivery(&d, data, batched); err != nil {
+						return nil, err
+					}
 				}
 			}
-			d.published, _ = time.Parse(time.RFC3339Nano, item.Message.PublishTime)
 		}
 		batch = append(batch, d)
 	}
 	return batch, nil
+}
+
+func (s countSubscription) readDelivery(d *delivery, data []byte, batched bool) error {
+	if batched {
+		if d.batch = readRelayBatch(data); d.batch == nil {
+			if _, err := s.pods.readCount(data, s.project); err == nil {
+				return fmt.Errorf("batch count subscription %s delivered a raw count record; the subscription and the count mode disagree", s.name)
+			}
+		}
+		return nil
+	}
+	parsed, err := s.pods.readCount(data, s.project)
+	if err == nil {
+		d.event = &parsed
+		return nil
+	}
+	if relayed := readRelayBatch(data); relayed != nil {
+		hasCount := slices.ContainsFunc(relayed.members, func(member countMember) bool { return member.event != nil })
+		if hasCount || !relayed.observed.IsZero() {
+			return fmt.Errorf("raw count subscription %s delivered a relay batch; the subscription and the count mode disagree", s.name)
+		}
+	}
+	return nil
 }
 
 func (s countSubscription) ack(ctx context.Context, ids []string) error {
