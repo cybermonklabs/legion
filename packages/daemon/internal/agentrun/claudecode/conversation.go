@@ -48,21 +48,30 @@ type queued struct {
 
 // Shows reads the file in which Claude Code keeps the conversation. The ID that Claude Code gave to
 // a prompt is the ID of the row, or stands in the row of a prompt that went into a running turn.
-func (c *Claude) Shows(id string, sought agentrun.Sought) (bool, error) {
+func (c *Claude) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	path, err := c.path(id)
 	if err != nil || path == "" {
-		return false, err
+		return nil, err
 	}
 	if sought.ID != "" {
-		return c.took(path, sought.ID)
+		if took, err := c.took(path, sought.ID); !took || err != nil {
+			return nil, err
+		}
 	}
-	found := false
+	var places []agentrun.Place
 	_, err = rows.Read(path, 0, marks, func(line row) bool {
-		_, found = line.holds(sought)
-		found = found && line.prompt() != ""
-		return !found
+		prompt := line.prompt()
+		if prompt == "" || sought.ID != "" && prompt != sought.ID {
+			return true
+		}
+		held := line.places(sought)
+		if len(held) == 0 && sought.ID != "" {
+			held = []agentrun.Place{{Row: line.ID, Message: prompt}}
+		}
+		places = append(places, held...)
+		return true
 	})
-	return found, err
+	return places, err
 }
 
 // Place looks for the newest such row after the last compaction, because the model sees no older one.
@@ -73,13 +82,14 @@ func (c *Claude) Place(id string, sought agentrun.Sought) (agentrun.Place, error
 	}
 	var place agentrun.Place
 	_, err = rows.Read(path, 0, marks, func(line row) bool {
-		held, found := line.holds(sought)
+		held := line.places(sought)
 		switch {
 		case line.Subtype == "compact_boundary":
 			place = agentrun.Place{}
-		case found, sought.ID != "" && (line.ID == sought.ID || line.prompt() == sought.ID):
-			place = held
-			place.Row = line.ID
+		case len(held) > 0:
+			place = held[0]
+		case sought.ID != "" && (line.ID == sought.ID || line.prompt() == sought.ID):
+			place = agentrun.Place{Row: line.ID}
 			place.Message, _ = line.message()
 		case place.Row != "":
 			if _, from := line.message(); from.Kind == "human" || from.AsUser {
@@ -152,11 +162,13 @@ func (r row) prompt() string {
 	return ""
 }
 
-func (r row) holds(sought agentrun.Sought) (part agentrun.Place, found bool) {
+func (r row) places(sought agentrun.Sought) (places []agentrun.Place) {
 	want, whole := written(sought.Blocks)
 	if !whole || !sought.At(r.Timestamp) {
-		return part, false
+		return nil
 	}
+	place := agentrun.Place{Row: r.ID}
+	place.Message, _ = r.message()
 	held, before := r.content(), beforeAnother(want)
 	for first := range len(held) - len(want) + 1 {
 		end := first + len(want)
@@ -164,11 +176,11 @@ func (r row) holds(sought agentrun.Sought) (part agentrun.Place, found bool) {
 			continue
 		}
 		if len(held) > len(want) {
-			part.Block, part.Blocks = first, len(want)
+			place.Block, place.Blocks = first, len(want)
 		}
-		return part, true
+		places = append(places, place)
 	}
-	return part, false
+	return places
 }
 
 func beforeAnother(message []any) []any {

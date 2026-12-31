@@ -317,15 +317,14 @@ func (r *runner) given(it *item, t *turn, sought Sought, inside bool) {
 	r.hub.Message(acphub.Message{ID: it.id, Actor: legionacp.ActorLegion, Blocks: it.blocks})
 	r.seek(it, func() bool {
 		over := !t.runs()
-		shown, read := r.shows(t.conversation, sought)
+		shown, read := r.find(&sent{id: it.id, conversation: t.conversation, went: sought.Since.Add(time.Millisecond), sought: []Sought{sought}})
 		if shown || over && it.quiet && t.answered() {
 			r.mu.Lock()
 			r.went(it)
-			r.hub.MessageState(it.id, legionacp.MessageSaved)
-			r.mu.Unlock()
-			if shown {
-				r.keepWriter(written{Conversation: t.conversation, Delivery: it.id, Actor: legionacp.ActorLegion, At: sought.Since.Add(time.Millisecond)}, sought)
+			if !shown {
+				r.hub.MessageState(it.id, legionacp.MessageSaved)
 			}
+			r.mu.Unlock()
 			return true
 		}
 		return over && read && inside
@@ -343,7 +342,7 @@ func (r *runner) settled(it *item) bool {
 	if message.State == journal.MessageStarted {
 		return true
 	}
-	if !r.absent(launcherwire.TurnRequest{Message: it.id, Blocks: it.blocks}, message, legionacp.ActorLegion) {
+	if !r.absent(launcherwire.TurnRequest{Message: it.id, Blocks: it.blocks}, message) {
 		return false
 	}
 	r.mu.Lock()

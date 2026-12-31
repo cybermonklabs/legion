@@ -221,8 +221,8 @@ func TestConversationShowsAMessage(t *testing.T) {
 	t.Parallel()
 	program, settings := prepare(t)
 	text := func(text string) []acp.ContentBlock { return []acp.ContentBlock{acp.TextBlock(text)} }
-	if found, err := program.Shows(conversation, agentrun.Sought{Blocks: text("What is the role word?")}); found || err != nil {
-		t.Fatalf("a conversation without a file: %t, %v", found, err)
+	if places, err := program.Shows(conversation, agentrun.Sought{Blocks: text("What is the role word?")}); len(places) > 0 || err != nil {
+		t.Fatalf("a conversation without a file: %+v, %v", places, err)
 	}
 	keep(t, settings, first, surroundings, question, everything, compacted)
 	keep(t, settings, second, steered, shownSteered, noted)
@@ -252,12 +252,31 @@ func TestConversationShowsAMessage(t *testing.T) {
 			More: true}, true, agentrun.Place{Row: "msg_4", Blocks: 1}},
 		"nothing to look for": {agentrun.Sought{}, false, none},
 	} {
-		if found, err := program.Shows(conversation, tc.sought); found != tc.want || err != nil {
-			t.Errorf("%s: shown %t (%v), want %t", name, found, err, tc.want)
+		places, err := program.Shows(conversation, tc.sought)
+		if len(places) > 0 != tc.want || err != nil {
+			t.Errorf("%s: shown at %+v (%v), want %t", name, places, err, tc.want)
+		}
+		if want := tc.place; len(places) == 1 && want != none {
+			if want.Later = 0; places[0] != want {
+				t.Errorf("%s: shown at %+v, want %+v", name, places[0], want)
+			}
 		}
 		if place, err := program.Place(conversation, tc.sought); place != tc.place || err != nil {
 			t.Errorf("%s: the place %+v (%v), want %+v", name, place, err, tc.place)
 		}
+	}
+}
+
+func TestEachPlaceOfAMessage(t *testing.T) {
+	t.Parallel()
+	program, settings := prepare(t)
+	again := strings.NewReplacer("msg_3", "msg_5", "item_3", "item_5", "05:37:05", "05:37:07").Replace
+	keep(t, settings, first, question, shown, steered)
+	keep(t, settings, second, again(steered), again(shownSteered))
+	want := []agentrun.Place{{Row: "msg_3"}, {Row: "msg_5", Message: "item_5"}}
+	places, err := program.Shows(conversation, agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Say also the word STEER.")}})
+	if !slices.Equal(places, want) || err != nil {
+		t.Fatalf("the message is at %+v (%v), want %+v", places, err, want)
 	}
 }
 

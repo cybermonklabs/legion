@@ -44,6 +44,7 @@ type state struct {
 
 type entry struct {
 	Turn      string             `json:"turn,omitempty"`
+	Actor     string             `json:"actor,omitempty"`
 	Proof     launcherwire.Proof `json:"proof,omitempty"`
 	ProofTurn string             `json:"proof_turn,omitempty"`
 	Deferred  bool               `json:"deferred,omitempty"`

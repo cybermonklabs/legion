@@ -125,9 +125,9 @@ func (p jobs) Ending(response acp.PromptResponse, failure error) journal.Ending 
 	}
 }
 
-func (p jobs) Shows(conversation string, sought agentrun.Sought) (bool, error) {
+func (p jobs) Shows(conversation string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	if p.unread.Load() {
-		return false, errors.New("the disk is away")
+		return nil, errors.New("the disk is away")
 	}
 	return p.Program.Shows(conversation, sought)
 }

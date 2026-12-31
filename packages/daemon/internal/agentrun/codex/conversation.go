@@ -37,16 +37,27 @@ type part struct {
 }
 
 // Shows reads each file of the conversation, because Codex begins a new one when a message is taken back.
-func (c *Codex) Shows(id string, sought agentrun.Sought) (bool, error) {
+func (c *Codex) Shows(id string, sought agentrun.Sought) ([]agentrun.Place, error) {
 	files, err := c.files(id)
-	found := false
-	for i := len(files) - 1; i >= 0 && !found && err == nil; i-- {
-		_, err = rows.Read(files[i], 0, marks, func(line row) bool {
-			found = line.is(sought)
-			return !found
+	var places []agentrun.Place
+	for _, file := range files {
+		if err != nil {
+			break
+		}
+		newest := false
+		_, err = rows.Read(file, 0, marks, func(line row) bool {
+			switch {
+			case line.is(sought):
+				places, newest = append(places, line.place(sought)), true
+			case newest && line.Payload.Item.ID != "":
+				places[len(places)-1].Message, newest = line.Payload.Item.ID, false
+			case line.isMessage():
+				newest = false
+			}
+			return true
 		})
 	}
-	return found, err
+	return places, err
 }
 
 // Place looks only into the newest file and after its last compaction. The model can still see an older
