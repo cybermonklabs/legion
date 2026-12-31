@@ -60,7 +60,8 @@ The fake matches the pinned fork in three areas:
    A missing actor template or egress policy parent is a failed precondition.
    A template can have an external volume (`"external_volume": true`).
    `CreateActor` from such a template refuses a request without the header with the fork's `InvalidArgument`, and refuses a tag with the fork's failed precondition, before it looks for a duplicate name.
-   Such an actor gets the volume's name at create and its `ExternalVolume` at its first resume, as the fork's `initialExternalVolumes` (`cmd/ateapi/internal/controlapi/volumes.go`) gives them.
+   Such an actor gets the volume's name at create, as the fork's `initialExternalVolumes` (`cmd/ateapi/internal/controlapi/volumes.go`) gives it.
+   Its first resume records the volume's `ExternalVolume` with one version step before it looks for a worker, as the fork's `ensureVolumesCreated` (`cmd/ateapi/internal/controlapi/workflow_resume.go`) does, so a resume that finds no worker still leaves the volume recorded.
    `UpdateActor` refuses a template change that changes the volumes, with the fork's message.
    `UpdateActor` refuses an actor that is being deleted.
    The handlers turn most of these outcomes into codes and messages with the fork's own error mappers,
