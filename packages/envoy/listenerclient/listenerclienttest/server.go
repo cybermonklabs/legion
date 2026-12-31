@@ -3,13 +3,11 @@ package listenerclienttest
 
 import (
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"slices"
-	"strconv"
 	"sync"
 	"testing"
 
@@ -44,8 +42,6 @@ type Server struct {
 	scripts     map[string][]Answer
 	credentials map[string]string
 	requests    []Request
-	paged       [][]listenerwire.SessionInfo
-	missingLink bool
 }
 
 // New starts a temporary listener.
@@ -74,17 +70,6 @@ func (s *Server) Script(method, path string, answers ...Answer) {
 	s.scripts[method+" "+path] = slices.Clone(answers)
 }
 
-// Pages serves a fixed snapshot through relative next links, or omits them when broken is true.
-func (s *Server) Pages(broken bool, pages ...[]listenerwire.SessionInfo) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.missingLink = broken
-	s.paged = slices.Clone(pages)
-	for i := range s.paged {
-		s.paged[i] = slices.Clone(pages[i])
-	}
-}
-
 // Requests returns a copy of the requests received so far.
 func (s *Server) Requests() []Request {
 	s.mu.Lock()
@@ -108,12 +93,10 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.Method + " " + r.URL.Path
-	query := r.URL.Query()
 	s.mu.Lock()
 	s.requests = append(s.requests, Request{Method: r.Method, Path: r.URL.Path, Query: r.URL.Query(), Header: r.Header.Clone(), Body: body})
 	owner, bound := s.credentials[r.Header.Get("Authorization")]
 	sequence := s.scripts[key]
-	pages, broken := s.paged, s.missingLink
 	if len(sequence) > 1 {
 		s.scripts[key] = sequence[1:]
 	}
@@ -144,10 +127,6 @@ func (s *Server) handle(w http.ResponseWriter, r *http.Request) {
 		reply(w, answer)
 		return
 	}
-	if key == "GET /v1/sessions" && len(pages) > 0 {
-		page(w, query, pages, broken)
-		return
-	}
 	http.NotFound(w, r)
 }
 
@@ -167,31 +146,4 @@ func reply(w http.ResponseWriter, answer Answer) {
 		w.WriteHeader(answer.Status)
 	}
 	_, _ = io.WriteString(w, answer.Body)
-}
-
-func page(w http.ResponseWriter, query url.Values, pages [][]listenerwire.SessionInfo, broken bool) {
-	index := 0
-	if token := query.Get("page_token"); token != "" {
-		parsed, err := strconv.Atoi(token)
-		if err != nil || parsed < 1 || parsed >= len(pages) {
-			http.Error(w, "invalid page token", 400)
-			return
-		}
-		index = parsed
-	}
-	total := 0
-	for _, page := range pages {
-		total += len(page)
-	}
-	w.Header().Set(listenerwire.SessionsTotalHeader, strconv.Itoa(total))
-	if !broken && index+1 < len(pages) {
-		query.Set("page_token", strconv.Itoa(index+1))
-		w.Header().Set("Link", fmt.Sprintf(`</v1/sessions?%s>; rel="next"`, query.Encode()))
-	}
-	w.Header().Set("Content-Type", "application/json")
-	data := pages[index]
-	if data == nil {
-		data = []listenerwire.SessionInfo{}
-	}
-	_ = json.NewEncoder(w).Encode(data)
 }
