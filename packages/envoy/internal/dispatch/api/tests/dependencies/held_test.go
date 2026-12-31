@@ -116,3 +116,25 @@ func TestACloseLocksTheOwnersOfClosedIssuesThatWaitOnIt(t *testing.T) {
 	holder.release(t)
 	apitest.WantStatus(t, "the close", write.answers(t), http.StatusOK)
 }
+
+//nolint:paralleltest // The rig turns on the process-wide writer of qualified plan needs.
+func TestAStateWriteHoldsTheTreeOfAnIssueThatClosesWhileItWaits(t *testing.T) {
+	rig := newDependencyRig(t)
+	roles := planting("issue")(t, rig, "MOVED")
+	closing := hold(t, rig.Database, func(ctx context.Context, tx pgx.Tx) error {
+		if err := store.LockOwner(ctx, tx, store.IssueOwner(roles.key("issue"))); err != nil {
+			return err
+		}
+		return statement(`update issues set `+closedIssue+` where key = $1`, roles.key("issue"))(ctx, tx)
+	})
+	write := start(t, rig.Handler, putting("issue", map[string]any{"state": "in_progress"})(roles), appendsEvent)
+	write.waitsBehind(t, rig.Database, closing)
+	if err := closing.tx.Commit(t.Context()); err != nil {
+		t.Fatalf("close the issue: %v", err)
+	}
+	want := dependencyKind{exclusive: []string{"issue"}}.locks(roles)
+	if held := dependencyLocksOf(t, rig.Database, write.arrives(t)); !maps.Equal(held, want) {
+		t.Errorf("the state write that reopens the issue holds\n%v\nwant\n%v", held, want)
+	}
+	apitest.WantStatus(t, "the state write", write.answers(t), http.StatusOK)
+}

@@ -3,6 +3,7 @@ package treelocks
 import (
 	"context"
 	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"strings"
@@ -368,6 +369,58 @@ func TestTheRoundsAnswerEachEvent(t *testing.T) {
 			g.commit(holder)
 			if trees := w.trees(); trees.Rounds != 2 || trees.Count() != 602 {
 				t.Fatalf("rounds = %d, trees = %d, want 2 and 602", trees.Rounds, trees.Count())
+			}
+			g.commit(w.tx)
+
+			g.child("LEG-3", "LEG-2")
+			others := make([]string, 1022)
+			for i := range others {
+				others[i] = fmt.Sprintf("LEG-%d", 1001+i)
+			}
+			for _, leaving := range []struct {
+				name  string
+				write func(read func(context.Context, pgx.Tx) ([]string, error)) Write
+			}{
+				{"that a walk reads", func(read func(context.Context, pgx.Tx) ([]string, error)) Write {
+					return Write{Exclusive: []string{"LEG-1"}, Shared: others, Walk: func(ctx context.Context, tx pgx.Tx, holder Holder) error {
+						issues, err := read(ctx, tx)
+						if err != nil {
+							return err
+						}
+						return holder.Hold(ctx, issues)
+					}}
+				}},
+				{"that the write names", func(read func(context.Context, pgx.Tx) ([]string, error)) Write {
+					again := func(ctx context.Context, tx pgx.Tx) (Write, error) {
+						issues, err := read(ctx, tx)
+						return Write{Exclusive: append([]string{"LEG-1"}, issues...), Shared: others}, err
+					}
+					write, err := again(t.Context(), g.begin())
+					if err != nil {
+						t.Fatal(err)
+					}
+					write.Again = again
+					return write
+				}},
+			} {
+				g.exec(moveSQL, "LEG-3", "LEG-2")
+				reads := 0
+				w := g.writer()
+				trees := w.lockNow(leaving.write(func(ctx context.Context, tx pgx.Tx) ([]string, error) {
+					rows, err := tx.Query(ctx, `select key from issues where key = 'LEG-2' or parent_key = 'LEG-2'`)
+					if err != nil {
+						return nil, err
+					}
+					issues, err := pgx.CollectRows(rows, pgx.RowTo[string])
+					if reads++; reads == 1 {
+						g.exec(moveSQL, "LEG-3", nil)
+					}
+					return issues, err
+				}))
+				if trees.Rounds != 2 || trees.Count() != 1024 {
+					t.Fatalf("a child %s left its tree while the write counted: rounds = %d, trees = %d, want 2 and the 1024 that a write may lock", leaving.name, trees.Rounds, trees.Count())
+				}
+				g.commit(w.tx)
 			}
 		},
 		"the caller's lock_timeout ends the wait": func(t *testing.T, g graph) {

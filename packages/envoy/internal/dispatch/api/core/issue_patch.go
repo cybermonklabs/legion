@@ -293,7 +293,7 @@ func (read issueWriteRead) ordinaryClose() bool {
 }
 
 func (read issueWriteRead) writesGraph(input UpdateIssueInput) bool {
-	return read.waits.Provided || read.changesBlockers || read.parentProvided || read.priorityProvided || input.RefuseOpenForeignChildren
+	return read.waits.Provided || read.changesBlockers || read.parentProvided || read.priorityProvided
 }
 
 func (read issueWriteRead) setsTreeFields(input UpdateIssueInput) bool {
