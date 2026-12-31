@@ -1,0 +1,125 @@
+//go:build cgo
+
+package main
+
+import (
+	"fmt"
+	"go/ast"
+	"go/types"
+	"os"
+	"strings"
+	"testing"
+)
+
+// partTarget is an expression, by its text, inside a function of a file whose path ends in file.
+type partTarget struct{ file, fn, expr string }
+
+// partTargets are the expressions whose values make the program and the sh argument of the
+// os/exec call at internal/capabilities/image.go:487 at PR 1s's head, and the values they read.
+var partTargets = []partTarget{
+	{"internal/capabilities/image.go", "Image.launch", "img.Launch"},
+	{"internal/capabilities/image.go", "Image.launch", "args"},
+	{"internal/capabilities/image.go", "Image.launch", `"exec " + img.Launch + " " + args`},
+	{"internal/capabilities/image.go", "envValue", "env[i]"},
+	{"internal/capabilities/image.go", "envValue", "env"},
+	{"internal/capabilities/image.go", "Image.browser", "img.WorkDir"},
+	{"internal/capabilities/image.go", "Image.browser", "path"},
+	{"internal/lookpath/lookpath.go", "Dir", "searchPath"},
+	{"internal/lookpath/lookpath.go", "Dir", "dir"},
+	{"internal/lookpath/lookpath.go", "On", "name"},
+}
+
+// TestPR1sParts2 is a scratch run for INFRA-10310 PR 1 (not for merge): it scans PR 1s's head and
+// prints the refusals of the os/exec calls in internal/capabilities, then each value of each
+// expression of partTargets with the place that makes it.
+func TestPR1sParts2(t *testing.T) {
+	t.Chdir("../../../..")
+	ref := "5e5f78677851c70c80f0eccbc45b2efb1aaf26f2"
+	sources, err := releaseSources(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := shippedSources(sources)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := code.summary
+	fmt.Printf("SHIPPED2 %s mains=%d packages=%d images=%q mainlist=%v\n", ref[:8], len(s.Mains), s.Packages, s.Images, s.Mains)
+	data := map[string]string{}
+	for _, file := range code.embedded {
+		data[file.path] = file.text
+	}
+	flow, err := scanGoSQL(code.files, code.modules, goScope{data: data, conforming: conformingScope(code.conforming)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Printf("BOUND2 %s sinks=%d bounded=%q\n", ref[:8], len(flow.sinks), flow.bounded)
+	for _, sink := range flow.sinks {
+		at := flow.program.position(sink.pos)
+		if !sink.exec || !strings.Contains(at, "internal/capabilities/") {
+			continue
+		}
+		for _, o := range sink.values.sorted() {
+			kind := partKinds[o.kind]
+			if kind == "" {
+				kind = fmt.Sprint(o.kind)
+			}
+			fmt.Printf("VALUE2 sink=%s kind=%s text=%q at=%s\n", at, kind, o.text, flow.program.position(o.pos))
+		}
+	}
+	for _, target := range partTargets {
+		found := 0
+		for _, pkg := range flow.program.packages {
+			for _, file := range pkg.files {
+				name := flow.program.fileset.Position(file.Pos()).Filename
+				if !strings.HasSuffix(name, target.file) {
+					continue
+				}
+				for _, decl := range file.Decls {
+					fn, ok := decl.(*ast.FuncDecl)
+					if !ok || fn.Body == nil {
+						continue
+					}
+					fnName := fn.Name.Name
+					if fn.Recv != nil && len(fn.Recv.List) > 0 {
+						fnName = strings.TrimPrefix(types.ExprString(fn.Recv.List[0].Type), "*") + "." + fnName
+					}
+					if fnName != target.fn {
+						continue
+					}
+					seen := map[string]bool{}
+					ast.Inspect(fn.Body, func(n ast.Node) bool {
+						expr, ok := n.(ast.Expr)
+						if !ok || types.ExprString(expr) != target.expr {
+							return true
+						}
+						found++
+						for _, o := range flow.eval(expr, nil).sorted() {
+							kind := partKinds[o.kind]
+							if kind == "" {
+								kind = fmt.Sprint(o.kind)
+							}
+							where, fnAt, line := "nopos", "-", "-"
+							if o.pos.IsValid() {
+								where, fnAt, line = flow.program.position(o.pos), partFunc(flow, o.pos), partLine(flow, code.files, o.pos)
+							}
+							text := o.text
+							if len(text) > 200 {
+								text = text[:200] + "..."
+							}
+							key := kind + text + where
+							if seen[key] {
+								continue
+							}
+							seen[key] = true
+							fmt.Printf("TARGET %s %s %q kind=%s text=%q at=%s func=%s line=%q\n", target.file, target.fn, target.expr, kind, text, where, fnAt, line)
+						}
+						return false
+					})
+				}
+			}
+		}
+		fmt.Printf("TARGET_DONE %s %s %q found=%d\n", target.file, target.fn, target.expr, found)
+		os.Stdout.Sync()
+	}
+}
