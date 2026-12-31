@@ -141,13 +141,13 @@ func TestALaunchTryItsContextEndsIsChargedNothing(t *testing.T) {
 func TestLaunchBoundSumsTheTrysWaitsAndCalls(t *testing.T) {
 	t.Parallel()
 	boot, provision, grace := 120*time.Second, 295*time.Minute, 10*time.Second
-	if relaunchCalls(len(claim.Roles)) != 105 || cacheEnsureCalls != 15 {
-		t.Fatalf("relaunchCalls = %d, want 105: %d per try (%d of them the repository cache's ensure) and %d per each of %d roles", relaunchCalls(len(claim.Roles)), relaunchPodCalls, cacheEnsureCalls, relaunchRoleCalls, len(claim.Roles))
+	if relaunchCalls(len(claim.Roles)) != 107 || cacheEnsureCalls != 15 {
+		t.Fatalf("relaunchCalls = %d, want 107: %d per try (%d of them the repository cache's ensure) and %d per each of %d roles", relaunchCalls(len(claim.Roles)), relaunchPodCalls, cacheEnsureCalls, relaunchRoleCalls, len(claim.Roles))
 	}
 	cache := 5*boot + 15*apiTimeout
 	waits := 3*boot + cache + (boot + boot + provision + 2*recheckInterval) + grace
-	if got, want := launchBound(boot, boot, provision, grace, len(claim.Roles)), waits+105*apiTimeout; got != want || want != 6*time.Hour+15*time.Minute+11*time.Second {
-		t.Fatalf("launchBound = %s, want %s (6h15m11s)", got, want)
+	if got, want := launchBound(boot, boot, provision, grace, len(claim.Roles)), waits+107*apiTimeout; got != want || want != 6*time.Hour+16*time.Minute+11*time.Second {
+		t.Fatalf("launchBound = %s, want %s (6h16m11s)", got, want)
 	}
 	production := testOptions()
 	production.BootTimeout, production.TerminationGrace = boot, grace
@@ -163,8 +163,8 @@ func TestLaunchBoundSumsTheTrysWaitsAndCalls(t *testing.T) {
 	if r, err = configure(kept); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := r.LaunchBound(), launchBound(boot, keptVolumeAttachWait, provision, grace, len(claim.Roles)); got != want || want != 6*time.Hour+20*time.Minute+11*time.Second {
-		t.Fatalf("LaunchBound with keep_volume on = %s, want %s (6h20m11s)", got, want)
+	if got, want := r.LaunchBound(), launchBound(boot, keptVolumeAttachWait, provision, grace, len(claim.Roles)); got != want || want != 6*time.Hour+21*time.Minute+11*time.Second {
+		t.Fatalf("LaunchBound with keep_volume on = %s, want %s (6h21m11s)", got, want)
 	}
 	g := newRig(t, nil)
 	if got, want := g.r.LaunchBound(), launchBound(g.opts.BootTimeout, g.opts.BootTimeout, g.r.ProvisionBound(), g.opts.TerminationGrace, len(claim.Roles)); got != want {
