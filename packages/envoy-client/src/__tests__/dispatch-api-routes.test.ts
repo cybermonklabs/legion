@@ -13,6 +13,8 @@ const NO_COMMAND: Readonly<Partial<Record<ClientMethod, string>>> = {
   acceptCommentDelivery:
     "the plugins' take of a person's direct post as their user's turn (pi-shared's accept-user-turn.ts)",
   nameArtifactVersion: "no caller outside DispatchClient's own tests",
+  reportUnsubscribeRequest:
+    "the plugins' report that a session follows a topic no longer (src/host/removals.ts)",
   reportWorkflowRun: "the Legion phase tool reports a task's bound launch, not a handoff CLI write",
   writePersonWait: "the Legion architect declares a wait or acknowledges its wake with its session",
   sendRoute: "dispatch api's write of the route its caller names (src/dispatch-commands/api.ts)",
