@@ -263,6 +263,14 @@ func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (
 		Store: filepath.Join(b.scratch, "store"), Repo: b.request.Repo, Branch: b.request.DefaultBranch,
 		SourceClone: filepath.Join(b.scratch, "source"), Commit: b.request.Commit, Generation: generation,
 		RepositoryID: b.request.RepositoryID, observePhase: j.recordEnginePhase,
+		// The line and the measurements hold the bound before the engine starts, so that a run
+		// that ends out of memory still has both.
+		observeMemoryBound: func(bound memoryBound) {
+			fmt.Fprintln(b.stderr, bound)
+			if b.measurements != nil {
+				b.measurements.recordMemoryBound(bound)
+			}
+		},
 	}
 	if j.kind == jobspec.Update {
 		if err := j.phase(ctx, "parent", func() error {
@@ -298,10 +306,8 @@ func (b jobStorage) build(ctx context.Context, j *buildJob, generation string) (
 		return preparedBuild{}, err
 	}
 	fmt.Fprintf(b.stderr, "codegraph peak RSS: %d bytes\n", output.PeakRSSBytes)
-	fmt.Fprintf(b.stderr, "codegraph heap limit: %d bytes (%s)\n", output.NodeHeapLimitBytes, output.NodeHeapLimitSource)
 	if b.measurements != nil {
 		b.measurements.ProcessPeakRSSBytes = output.PeakRSSBytes
-		b.measurements.NodeHeapLimitBytes, b.measurements.NodeHeapLimitSource = output.NodeHeapLimitBytes, output.NodeHeapLimitSource
 	}
 	if output.WriteBytes != nil {
 		fmt.Fprintf(b.stderr, "codegraph update wrote %d bytes\n", *output.WriteBytes)
