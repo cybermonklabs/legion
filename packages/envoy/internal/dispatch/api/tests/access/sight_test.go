@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -87,7 +88,7 @@ func refusesEveryBrowserLate(rule routing.Caller) bool {
 // gate passes (refusesEveryBrowserLate). Each pass's count is held to the rows the server mounts.
 func TestEveryRowHoldsAHiddenViewerByItsClass(t *testing.T) {
 	t.Parallel()
-	fixture := testserver.NewSightFixture(t)
+	fixture := testserver.NewSightFixtureServing(t, apptest.RegisterModules)
 	table := api.ServerRoutesForTest(fixture.Rig.Served)
 	mounted := len(api.ServerRouteIndexForTest(fixture.Rig.Served)) + len(api.ServerRouteIndexV2ForTest(fixture.Rig.Served))
 	walk := func(t *testing.T, hiddenPrivate bool) {
@@ -216,7 +217,7 @@ func TestProjectIssuePageWithholdsPrivateCardsAndCountFromFullOutsider(t *testin
 // holds; sightControl's comment is taken.
 func TestAWriteToAHiddenRowAnswersAsMissing(t *testing.T) {
 	t.Parallel()
-	fixture := testserver.NewSightFixture(t)
+	fixture := testserver.NewSightFixtureServing(t, apptest.RegisterModules)
 	handler := fixture.Rig.Handler
 	token := apitest.MintPersonalToken(t, handler, apitest.SightOutsider, "a writer", []string{model.ScopePerson}).Token
 	writes := []struct{ hidden, missing string }{
@@ -484,12 +485,12 @@ func TestTheListAnswerKeyNamesTheViewersSight(t *testing.T) {
 // own served it.
 func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	apitest.CreateArtifactIssue(t, handler)
 	flaky := &testserver.FlakyIdentity{Inner: api.ServerDepsForTest(served).Identity}
 	api.ServerDepsForTest(served).Identity = flaky
 	refusedBy := map[routing.SightClass]int{}
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.Table(true) {
 		if route.Sight == routing.SightOwn || route.Sight == routing.SightDeployment || route.Caller.Kind == routing.CallerBearer {
 			continue
 		}
@@ -543,11 +544,11 @@ func TestTheGateRefusesACallerWhoseLookupFails(t *testing.T) {
 // sight gate, and runs no handler either.
 func TestTheGateRefusesACallerThatCarriesNoCredential(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{TestHooks: true, Register: apptest.RegisterModules})
 	apitest.CreateArtifactIssue(t, handler)
 	nobody := *core.NewResolvedCallerForTest(core.ResolvedCallerFieldsForTest{Actor: model.Actor{Kind: "user", ID: "alice"}})
 	classes := map[routing.SightClass]int{}
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range apptest.Table(true) {
 		if route.Sight == routing.SightOwn || route.Sight == routing.SightDeployment || route.Caller.Kind == routing.CallerBearer {
 			continue
 		}

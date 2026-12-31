@@ -15,12 +15,12 @@ import (
 )
 
 // TestARowsPolicyKeepsEachGate holds, for every row and every route file's declaration, each field
-// of each apiRoute the table mounts for it, before applyApprovePolicy stamps the approve-only
-// admission and applyDelegationPolicy the delegation grant, to the field routeFromPolicy builds
-// from the route's Policy: a gate fact the Policy does not carry would be lost to every route built
-// from one. It holds each fact a route file's declaration states to the field the table mounts too,
-// so v1Route cannot leave one out. Each field of apiRoute is either compared or excluded by name, so
-// a field added later fails here until it is one or the other.
+// of each core.ApiRoute the table mounts for it, before core.ApplyApprovePolicy stamps the
+// approve-only admission and core.ApplyDelegationPolicy the delegation grant, to the field
+// core.RouteFromPolicy builds from the route's Policy: a gate fact the Policy does not carry would
+// be lost to every route built from one. It holds each fact a route file's declaration states to the
+// field the table mounts too, so v1Route cannot leave one out. Each field of core.ApiRoute is either
+// compared or excluded by name, so a field added later fails here until it is one or the other.
 func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	t.Parallel()
 	compared := map[string]bool{
@@ -55,7 +55,9 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 		"Columns":                "which kind of declaration mounted the route",
 		"TestHook":               "stamped by testHookRoutes",
 		"Ref":                    "the declaration's reference",
+		"Replaces":               "the reference of the row whose route a module's operation serves, which no row has",
 		"HandlerKey":             "the declaration's handler key, which binds its handler",
+		"Hooks":                  "the lookups of a module operation's binding, which no row has",
 		"GoingExempt":            "why the going catalogue leaves the route's write out, which the going test reads and no layer reads",
 		"ProjectScopedCallers":   "that every caller holds a project-scoped credential, which the route tour reads and no layer reads",
 		"WritesContent":          "that the route writes a document's content, which the document emitter reads for the request body's delete count and no layer reads",
@@ -77,7 +79,7 @@ func TestARowsPolicyKeepsEachGate(t *testing.T) {
 	walked := 0
 	hold := func(mounted core.ApiRouteForTest, policy routing.Policy, query any, body routing.RequestBody, response any) {
 		walked++
-		built := api.RouteFromPolicyForTest(mounted.Method, mounted.Pattern, policy, query, body, reflect.TypeOf(response))
+		built := core.RouteFromPolicy(mounted.Method, mounted.Pattern, policy, query, body, reflect.TypeOf(response))
 		name := mounted.Method + " " + mounted.Pattern
 		want, got := reflect.ValueOf(mounted), reflect.ValueOf(built)
 		for field := range compared {

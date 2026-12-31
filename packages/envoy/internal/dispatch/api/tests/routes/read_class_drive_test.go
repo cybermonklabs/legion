@@ -5,6 +5,11 @@ package routes_test
 import (
 	"context"
 	"fmt"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest/callerfixture"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -14,16 +19,11 @@ import (
 	"strings"
 	"sync"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 const driveRowsVariable = "DISPATCH_READ_DRIVE_ROWS"
 
-func drivenRows(t *testing.T, class routing.ReadWrites) ([]string, map[string]apitest.RowDrive) {
+func drivenRows(t *testing.T, inventory routeInventory, class routing.ReadWrites) ([]string, map[string]apitest.RowDrive) {
 	t.Helper()
 	only := map[string]bool{}
 	if class == routing.ReadWritesNothing {
@@ -35,7 +35,7 @@ func drivenRows(t *testing.T, class routing.ReadWrites) ([]string, map[string]ap
 	}
 	var rows, missing []string
 	drives := map[string]apitest.RowDrive{}
-	for _, route := range testserver.ReadOnlyTable() {
+	for _, route := range inventory.routes {
 		name := route.Method + " " + route.Pattern
 		if route.Method != http.MethodGet || route.Read.Writes != class {
 			continue
@@ -43,10 +43,7 @@ func drivenRows(t *testing.T, class routing.ReadWrites) ([]string, map[string]ap
 		if len(only) > 0 && !only[name] {
 			continue
 		}
-		drive, ok := testserver.ReadRowDrives[name]
-		if !ok {
-			drive, ok = apitest.GetWriteDrives[name]
-		}
+		drive, ok := inventory.drives[name]
 		if !ok {
 			missing = append(missing, name)
 			continue
@@ -147,14 +144,18 @@ func drivenRows(t *testing.T, class routing.ReadWrites) ([]string, map[string]ap
 // If this test fails because it is brittle, delete it.
 func TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing.T) {
 	t.Parallel()
-	rows, drives := drivenRows(t, routing.ReadWritesNothing)
+	everyReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t, tableInventory(t, callerfixture.ComposedTable(true)))
+}
+
+func everyReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter(t *testing.T, inventory routeInventory) {
+	rows, drives := drivenRows(t, inventory, routing.ReadWritesNothing)
 	worlds := max(1, min(len(rows), driveWorlds))
 	t.Run("worlds", func(t *testing.T) {
 		var running sync.WaitGroup
 		for first := range worlds {
 			running.Go(func() {
 				t.Run(fmt.Sprintf("world %d of %d", first+1, worlds), func(t *testing.T) {
-					world := newDriveWorld(t)
+					world := newDriveWorld(t, inventory)
 					world.Calibrate(t)
 					world.Precheck(t)
 					tally := apitest.DriveTally{Writes: map[string]int{}}
@@ -190,7 +191,11 @@ const driveWorlds = 2
 // the row's rows before it and one after.
 func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 	t.Parallel()
-	rows, drives := drivenRows(t, routing.ReadWritesState)
+	everyGETThatWritesMakesItsWrite(t, tableInventory(t, callerfixture.ComposedTable(true)))
+}
+
+func everyGETThatWritesMakesItsWrite(t *testing.T, inventory routeInventory) {
+	rows, drives := drivenRows(t, inventory, routing.ReadWritesState)
 	worlds := map[string]*testserver.DriveWorld{}
 	stored := func(t *testing.T, world *testserver.DriveWorld, drive apitest.RowDrive) int {
 		t.Helper()
@@ -204,7 +209,7 @@ func TestEveryGETThatWritesMakesItsWrite(t *testing.T) {
 		version, _, _ := strings.Cut(strings.TrimPrefix(name, "GET /api/"), "/")
 		world := worlds[version]
 		if world == nil {
-			world = testserver.NewDriveRig(t)
+			world = testserver.NewDriveRigServing(t, inventory.register)
 			world.SeedWrites(t)
 			api.ServerDepsForTest(world.Rig.Served).PodView = testserver.AgentPodDemandReader(t, world)
 			worlds[version] = world
