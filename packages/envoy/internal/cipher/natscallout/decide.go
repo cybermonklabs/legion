@@ -9,7 +9,6 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
@@ -102,7 +101,6 @@ type Request struct {
 	Nonce              string
 	Token, Sig         string
 	User, Password     string
-	ClientName         string
 	Host               string
 	ServerTags         []string
 }
@@ -256,6 +254,8 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return natsgrant.AuditDrill()
 	case config.NATSAuditDrillControl:
 		return natsgrant.AuditDrillControl()
+	case config.NATSSessionMove:
+		return natsgrant.SessionMove()
 	case config.NATSConnectionCut:
 		return natsgrant.ConnectionCut()
 	case config.NATSProbe:
@@ -747,7 +747,7 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if unread != nil {
 		return Decision{}, refuse(labelLoginDatabase, "whether the operator has ended this pod or this account cannot be read").because(unread)
 	}
-	grant, err := entryGrant(deps, *entry, caller.Issuer, req.ClientName)
+	grant, err := entryGrant(deps, *entry, caller.Issuer)
 	if err != nil {
 		return Decision{}, err
 	}
@@ -794,7 +794,7 @@ func serviceDecision(entry config.NATSService, user string, grant natsgrant.Perm
 	return Decision{Name: entry.Name(), Grant: grant, Owner: ownerOf(entry), Families: familiesOf(entry.Kind), Drawn: entry.Kind != config.NATSTopology, Account: account}
 }
 
-func entryGrant(deps Deps, entry config.NATSService, issuer, clientName string) (natsgrant.Permissions, error) {
+func entryGrant(deps Deps, entry config.NATSService, issuer string) (natsgrant.Permissions, error) {
 	if entry.Kind != config.NATSDaemon || entry.AllProjects || deps.DaemonProjects == nil {
 		return scopeGrant(entry, serviceGrant(entry))
 	}
@@ -803,13 +803,7 @@ func entryGrant(deps Deps, entry config.NATSService, issuer, clientName string) 
 	if !ok || len(projects) == 0 {
 		return natsgrant.Permissions{}, refuse(labelHeldToProjects, "daemon account has no exchange projects").because(fmt.Errorf("no exchange entry of %s under the issuer %q names a project", account, issuer))
 	}
-	var grant natsgrant.Permissions
-	var err error
-	if strings.HasPrefix(clientName, "legion-go-") && strings.Contains(clientName, "/") {
-		grant, err = natsgrant.DaemonGenerationGrant(projects, account, clientName)
-	} else {
-		grant, err = natsgrant.WithinProjects(natsgrant.Daemon(), projects, account)
-	}
+	grant, err := natsgrant.WithinProjects(natsgrant.Daemon(), projects, account)
 	if err != nil {
 		return natsgrant.Permissions{}, refuse(labelHeldToProjects, "daemon account's exchange projects cannot scope its grant").because(err)
 	}

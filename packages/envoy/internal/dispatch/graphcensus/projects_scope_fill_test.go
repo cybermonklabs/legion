@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -243,7 +244,7 @@ func requireScopeFilled(t *testing.T, database *store.Store, node scopeFillNode,
 	if column != node.value {
 		t.Errorf("node %s/%s carries %s %q in its column, want %q", node.kind, node.id, node.attribute, column, node.value)
 	}
-	value, stands, err := graphstore.CurrentValue(ctx, database.Pool, node.kind, node.id, node.attribute)
+	value, stands, err := graphstoretest.CurrentValue(ctx, database.Pool, node.kind, node.id, node.attribute)
 	if err != nil {
 		t.Fatalf("read the %s of %s/%s: %v", node.attribute, node.kind, node.id, err)
 	}
