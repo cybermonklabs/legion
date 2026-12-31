@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -344,6 +345,7 @@ func callerWrites() map[string]callerRequest {
 			map[string]any{"repo": callerResultsRepo}, "alice"); set.Code != http.StatusOK {
 			t.Fatalf("set %s's default repository to %s: status=%d body=%s", key, callerResultsRepo, set.Code, apitest.CutBody(set.Body.String()))
 		}
+		cieventstest.New(t, tour.Database.Pool).Runs(apitest.SpecResultCheckRun(apitest.SpecResultsCheckRun, "go-checks", apitest.SpecResultsCommit))
 		return apitest.PassOf(apitest.ProbeCheck)
 	}))
 

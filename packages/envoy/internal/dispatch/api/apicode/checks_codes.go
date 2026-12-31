@@ -59,14 +59,16 @@ var (
 )
 
 var (
-	ResultsScopeRequired = v1Only("RESULTS_SCOPE_REQUIRED", http.StatusForbidden)
+	ResultsScopeRequired = both("RESULTS_SCOPE_REQUIRED", http.StatusForbidden, "Only a CI job's results token, which the secrets broker gives the job of a named workflow, may call this route, and this request's credential is not one.")
 
-	CommitNotTheRuns = v1Only("COMMIT_NOT_THE_RUNS", http.StatusForbidden)
+	CommitNotTheRuns = both("COMMIT_NOT_THE_RUNS", http.StatusForbidden, "The commit that the body names is not the commit of the CI run that the results token names: a job writes only for the commit that its run tested.")
 
-	RepositoryNotTheProjects = v1Only("REPOSITORY_NOT_THE_PROJECTS", http.StatusForbidden)
+	RepositoryNotTheProjects = both("REPOSITORY_NOT_THE_PROJECTS", http.StatusForbidden, "The repository of the results token's CI run is not the default repository of the project in the path.")
 
-	CheckRunNotTheRuns = v1Only("CHECK_RUN_NOT_THE_RUNS", http.StatusForbidden)
+	CheckRunNotTheRuns = both("CHECK_RUN_NOT_THE_RUNS", http.StatusForbidden, "Dispatch recorded the check run that the results token names at another commit than the one the write needs, so the run's job did not produce this write.")
 
+	// No route answers CheckRunNotShown: the spec-file results route takes a result's check run
+	// from Dispatch's own record, and reads no check run from GitHub.
 	CheckRunNotShown = v1Only("CHECK_RUN_NOT_SHOWN", http.StatusForbidden)
 	SpecFilesRefused = v1Only("SPEC_FILES_REFUSED", http.StatusConflict)
 
@@ -74,10 +76,10 @@ var (
 
 	CheckNotThisJobs = v1Only("CHECK_NOT_THIS_JOBS", http.StatusConflict)
 	WorkflowNotShown = v1Only("WORKFLOW_NOT_SHOWN", http.StatusConflict)
-	// CheckRunUnreadable, FilesUnreadable and WorkflowUnreadable are GitHub not answering the read of
-	// the check run, the spec files or the workflow file: the result was not judged, and the job
-	// writes it again.
-	CheckRunUnreadable = v1Only("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable)
+	// CheckRunUnreadable is Dispatch holding no readable record of the token's check run, and
+	// FilesUnreadable and WorkflowUnreadable are GitHub not answering the read of the spec files or
+	// the workflow file: the result was not judged, and the job writes it again.
+	CheckRunUnreadable = both("CHECK_RUN_UNREADABLE", http.StatusServiceUnavailable, "Dispatch does not yet hold a readable record of the check run that the results token names, which its CI intake records from GitHub's check_run event. Nothing was stored. Send the same write again.")
 	FilesUnreadable    = v1Only("FILES_UNREADABLE", http.StatusServiceUnavailable)
 	WorkflowUnreadable = v1Only("WORKFLOW_UNREADABLE", http.StatusServiceUnavailable)
 
@@ -97,4 +99,13 @@ var (
 
 	ArtifactNotItsDigest = v1Only("ARTIFACT_NOT_ITS_DIGEST", http.StatusConflict)
 	ArtifactShapeRefused = v1Only("ARTIFACT_SHAPE_REFUSED", http.StatusConflict)
+)
+
+// The codes of POST /api/v2/projects/{key}/test-reports, which takes a CI run's test report. Each
+// refusal stores nothing from the report.
+var (
+	ReportDeclarationsIncomplete = v2Only("REPORT_DECLARATIONS_INCOMPLETE", http.StatusBadRequest, "The test report has no declaration list, or one that is not complete or that Dispatch cannot read: it must name the tested Git tree, the count of its declarations and the path, Git blob and count of the files read for them, and hold as many of each as its counts say, with at most one outcome for each declaring test and no test, issue or check name longer than 1,024 bytes. Dispatch stored nothing from the report and never reads it as an empty list.")
+	ReportNotTheRuns             = v2Only("REPORT_NOT_THE_RUNS", http.StatusForbidden, "The test report names a repository, run, attempt or event other than the claims of the results token that sent it. A publisher sends only its own attempt's report. Dispatch stored nothing.")
+	ReportSourceRefused          = v2Only("REPORT_SOURCE_REFUSED", http.StatusForbidden, "The repository's settings in Dispatch do not let this run report: the repository has no settings, its GitHub ID is not the token's, the job is not the repository's publisher at its default branch, the calling workflow is not a producer the settings name, or the run's event and ref are not a pull request's merge ref, a push to the default branch, a merge bot staging push the bot recorded, or a merge group run the settings allow. Dispatch stored nothing.")
+	ReportNotBound               = v2Only("REPORT_NOT_BOUND", http.StatusServiceUnavailable, "Dispatch has not yet recorded the commit that the test report must bind to: a pull request head with that check run, or the merge group commit. Dispatch stored nothing. Send the same report again later; a report that never binds is no evidence.")
 )

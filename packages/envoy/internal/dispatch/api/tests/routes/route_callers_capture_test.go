@@ -616,6 +616,8 @@ var callerUnadmitted = map[string]string{
 	"POST /api/v2/session-moves":           callerNoBoxSession,
 	"POST /api/v2/session-moves/consume":   callerNoBoxSession,
 	"POST /api/v2/session-moves/assign":    "an assignment reads the session's owner from the Envoy listener's registration of the session (sessionMoveRegistryOwner), which no world's listener serves",
+	"POST /api/v2/projects/{key}/test-reports": "a test report is taken only from the results token of the publisher job that the repository's settings name, " +
+		"and the worlds' one results token is of a job that records results at /results; tests/checks/test_reports_test.go makes the admitted call",
 }
 
 const callerNoRestore = "no build of Dispatch restores a document yet: restoreArtifact answers 409 RESTORE_NOT_AVAILABLE once it has read the document"

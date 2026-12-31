@@ -1,0 +1,28 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "block": {
+      "type": "string"
+    },
+    "current_revision": {
+      "type": "integer"
+    },
+    "issue": {
+      "type": "string"
+    },
+    "revision": {
+      "type": "integer"
+    },
+    "test_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "issue",
+    "block",
+    "test_id",
+    "revision",
+    "current_revision"
+  ],
+  "type": "object"
+}

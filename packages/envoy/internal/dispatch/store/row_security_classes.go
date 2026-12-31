@@ -804,6 +804,7 @@ var RowSecurityClasses = RowSecurityList{
 	"spec_check_results":           {Class: RowSecurityProject, Placed: projectsOwn},
 	"spec_check_run_reads":         {Class: RowSecurityProject, Placed: projectsOwn},
 	"spec_sources":                 {Class: RowSecurityProject, Placed: projectsOwn},
+	"test_reports":                 {Class: RowSecurityProject, Placed: projectsOwn, Key: "project", Surface: "relationships"},
 	"user_issue_state":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Unkeyed: true},
 	"user_threads":                 {Class: RowSecurityProject, MeetsInOneRow: "the statement takes one person's threads, and a post gives its keys to one row of each person"},
 	"workflow_run_launch_seals":    {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "relationships", Activated: true},
@@ -958,6 +959,7 @@ var RowSecurityClasses = RowSecurityList{
 	"search_opened_hits":               {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
 	"search_records":                   {Class: RowSecurityLink, CustomKeyColumns: searchRecordKeyColumns},
 	"search_text_versions":             {Class: RowSecurityLink, NobodyWhen: "t.project_key = '' and " + noneOf(from{rowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), rowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}), Key: "subject_project", Parents: from{rowOf("projects", "p.key = t.project_key"), lateRowOf("asks", "t.kind = 'ask' and p.id::text = t.id"), lateRowOf("comments", "t.kind = 'comment' and p.id::text = t.id")}, Targets: secondProjectsOf(from{lateRowOf("messages", "t.kind = 'message' and p.id::text = t.id")}), EachTarget: true, KeyOrder: []string{"kind", "id", "event_seq"}, LockOrder: 1800},
+	"test_report_bindings":             {Class: RowSecurityLink, Parents: from{requiredRowOf("test_reports", "p.id = t.report_id", "true")}, Targets: from{issueOf("issue_key")}, Surface: "relationships"},
 	"word_questions":                   {Class: RowSecurityLink, Unfound: "it is the person's own question, and its project places it where its definition is gone", Key: "subject_project", NobodyWhen: "t.person is null and " + noneOf(wordQuestionSources), Parents: wordQuestionSources, Owner: `case when t.person is null then 'deployment' else 'person:' || t.person end`, Targets: secondProjectsOf(wordQuestionSources[:2]), EachTarget: true},
 	"write_suggestions":                {Class: RowSecurityLink, Parents: from{issueOf("source_issue_key"), documentOf("source_artifact_id"), askOf("source_ask_id")}, Targets: append(from{issueOf("suggested_issue_key"), rowOf("projects", `p.key = t.suggested_project_key`)}, withSecondProjects(itemNamed("suggested_kind", "suggested_id"))...), EachTarget: true},
 

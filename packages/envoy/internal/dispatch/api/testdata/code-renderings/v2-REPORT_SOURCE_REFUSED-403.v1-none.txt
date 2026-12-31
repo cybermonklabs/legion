@@ -1,0 +1,2 @@
+v2 problem v2 REPORT_SOURCE_REFUSED 403, v1 none	403	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#report_source_refused","title":"Forbidden","status":403,"detail":"m","code":"REPORT_SOURCE_REFUSED","error":"m"}
+v2 v2 REPORT_SOURCE_REFUSED 403, v1 none	403	application/json	{}	{"code":"REPORT_SOURCE_REFUSED","error":"m"}

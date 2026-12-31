@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-infra:gcp:Dispatch` takes the optional plain input `repositorySettings` and renders it as `DISPATCH_REPOSITORY_SETTINGS` on Dispatch's pods. It names, for each repository, the GitHub ID, default branch, publisher workflow and producer workflows from which Dispatch takes CI test reports. The component refuses a blank value or one Dispatch would refuse at boot. Unset, nothing renders and Dispatch refuses every test report.
+time: 2026-12-31T01:51:40Z
+custom:
+  Issue: INFRA-4843

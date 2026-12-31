@@ -116,7 +116,7 @@ func (p *Provider) resultRun(token map[string]any, repository, workflow, workflo
 		}
 		return exchange.Claims{}, fmt.Errorf("%w: the result entries of the workflow %s of %s under the ref patterns %s all match %s; list the workflow under patterns no ref matches two of", exchange.ErrTwoEntries, key.workflow, key.repository, strings.Join(patterns, ", "), ref)
 	}
-	run, err := readCIRun(token, key.repository, jobRef, ref)
+	run, err := readCIRun(token, key.repository, workflowRef, jobRef, ref)
 	if err != nil {
 		return exchange.Claims{}, err
 	}
@@ -198,9 +198,7 @@ func readClaimStrings(token map[string]any, claims []claimString) error {
 	return nil
 }
 
-// readCIRun reads the run's repository and ref, the matched job_workflow_ref, and its
-// ResultClaims. ParseCIRun holds every field to the same form every resource server requires.
-func readCIRun(token map[string]any, repository, jobRef, ref string) (oauthwire.CIRun, error) {
+func readCIRun(token map[string]any, repository, workflowRef, jobRef, ref string) (oauthwire.CIRun, error) {
 	read, err := ReadResultClaims(token)
 	if err != nil {
 		return oauthwire.CIRun{}, err
@@ -209,6 +207,17 @@ func readCIRun(token map[string]any, repository, jobRef, ref string) (oauthwire.
 		Repository: repository, WorkflowRef: jobRef, Ref: ref, JobWorkflowSHA: read.JobWorkflowSHA, SHA: read.SHA,
 		EventName: read.EventName, RunID: read.RunID, RunAttempt: read.RunAttempt, RunnerEnvironment: read.RunnerEnvironment,
 		CheckRunID: read.CheckRunID,
+	}
+	_, hasRepositoryID := token["repository_id"]
+	_, hasOwnerID := token["repository_owner_id"]
+	if hasRepositoryID || hasOwnerID {
+		err := readClaimStrings(token, []claimString{
+			{"repository_id", &run.RepositoryID}, {"repository_owner_id", &run.RepositoryOwnerID},
+		})
+		if err != nil {
+			return oauthwire.CIRun{}, err
+		}
+		run.CallingWorkflowRef = workflowRef
 	}
 	if _, err := oauthwire.ParseCIRun(run); err != nil {
 		return oauthwire.CIRun{}, fmt.Errorf("%w: the subject token's %w", exchange.ErrClaimMissing, err)

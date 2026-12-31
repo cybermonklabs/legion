@@ -1200,9 +1200,8 @@ function resultProblem(value: unknown): string | undefined {
 
 const RESULTS_OWNER_RULE =
   "Exactly one of issue and project is required. With issue, the read prints the checks of the " +
-  "issue's Verification document. With project, it prints the results that CI jobs and " +
-  "Dispatch's own reads of CI-results runs stored for checks of the spec files at commit, or " +
-  "with reads the reads Dispatch recorded of the project's CI-results runs at commit.";
+  "issue's Verification document. With project, it prints stored spec-file check results at " +
+  "the commit. Use reads to list the project's historical CI-results run receipts there.";
 
 function resultsProblem(value: unknown): string | undefined {
   const input = value as Record<string, unknown>;
@@ -1216,10 +1215,10 @@ function resultsProblem(value: unknown): string | undefined {
       return `With project, the read takes commit, check, reads and json alone, and this call also carries ${issueOnly.join(", ")}.`;
     }
     if (commit === undefined) {
-      return `With project, the read needs commit, the commit (${COMMIT_ID_RULE_WORDS}) whose results, or with reads whose CI-results run reads, it prints.`;
+      return `With project, the read needs commit (${COMMIT_ID_RULE_WORDS}) to list results or historical run receipts.`;
     }
     if (input["reads"] === true && input["check"] !== undefined) {
-      return "reads (--reads) lists the project's CI-results run reads at commit rather than results, so it does not go with check (--check): drop --check to read the run reads, or drop --reads to read that check's results.";
+      return "reads (--reads) lists historical CI-results run receipts and cannot be used with check (--check). Drop --check to read receipts or --reads to read that check's results.";
     }
     return undefined;
   }

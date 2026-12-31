@@ -599,7 +599,7 @@ type checkStateExpiry struct {
 
 func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkStatesComputed, error) {
 	var computed checkStatesComputed
-	artifact, held, err := verificationOf(ctx, c.pool, issue)
+	artifact, held, err := VerificationOf(ctx, c.pool, issue)
 	if err != nil {
 		return computed, err
 	}
@@ -819,7 +819,7 @@ func placedDerived(result displaymodel.CheckResult) displaymodel.CheckResult {
 	return result
 }
 
-func verificationOf(ctx context.Context, q core.Queryer, issue string) (model.Artifact, bool, error) {
+func VerificationOf(ctx context.Context, q core.Queryer, issue string) (model.Artifact, bool, error) {
 	artifact, err := docs.ScanArtifact(q.QueryRow(ctx, core.VerificationDocumentQuery, issue, ""))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return model.Artifact{}, false, nil

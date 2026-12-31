@@ -1,0 +1,33 @@
+{
+  "properties": {
+    "declaration_count": {
+      "type": "integer"
+    },
+    "declarations": {
+      "items": {
+        "$ref": "#/components/schemas/TestDeclaration"
+      },
+      "type": "array"
+    },
+    "file_count": {
+      "type": "integer"
+    },
+    "files": {
+      "items": {
+        "$ref": "#/components/schemas/DeclarationFile"
+      },
+      "type": "array"
+    },
+    "tree": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "tree",
+    "file_count",
+    "declaration_count",
+    "files",
+    "declarations"
+  ],
+  "type": "object"
+}
