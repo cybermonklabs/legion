@@ -1,0 +1,245 @@
+# Slice controls
+
+Each patch breaks one rule of this package.
+Apply it to a private repository copy with `patch --batch --forward --fuzz=0 -p1`, then run `go test -tags natslive ./internal/fanout/slice/` from `packages/envoy`.
+Each must fail in the case named below; the release source contains no fault switch.
+
+`adopt-older-row.patch` takes the fields of an older stored row into memory.
+`TestARunningOwnerWritesItsWholeRowBackOverAnOlderOne` must fail: the row goes back to an earlier copy.
+
+`older-row-no-alert.patch` writes an older row over without counting or logging it.
+`TestARunningOwnerWritesItsWholeRowBackOverAnOlderOne` must fail on the count.
+
+`running-owner-number-only.patch` puts only the copy numbers back into an older row.
+`TestARunningOwnerWritesItsWholeRowBackOverAnOlderOne` must fail: the change, the removal and the owed ready note are lost.
+
+`running-owner-restores-stale-revision.patch` repeats the refused write on the old revision.
+`TestARunningOwnerWritesItsWholeRowBackOverAnOlderOne` must fail on the condition of the write.
+
+`row-before-copy.patch` writes a row that names a copy without an answer.
+`TestEveryMessageIsCopiedOnceThenItsRowThenThePlace` must fail while the copy is held.
+
+`read-before-fence.patch` claims the slice after it has read the place, rows and marks.
+`TestAFormerOwnerStoresNothingThatTheNewOneHasNotRead` must fail: the former owner stores a mark that the new one never sees.
+
+`marks-after-copy.patch` takes up the standing marks a second after the start.
+`TestOwedMailOfATakenSliceGoesBeforeLaterMail` must fail: later mail goes first.
+
+`place-passes-during-hold.patch` lets the mailbox place follow the slice's own copies during the hold.
+`TestTheMailboxPlaceStaysAtWhatTheNewOwnerHasRead` must fail: a later owner would never find the former owner's late copy.
+
+`no-takeover-row-read.patch` skips the read of the newest copy where a row stands.
+`TestANewOwnerReadsEachRowsNewestCopyOnceBeforeItsFirstWrite` must fail on the counted reads.
+
+`row-reads-before-copies.patch` puts the reads of all sessions in one lane.
+`TestQuietRowsDoNotHoldUpOtherSessions` must fail: a live session's copy waits for a hundred quiet rows.
+
+`copied-judged-before-b.patch` judges whether a message is copied before it reads the newest copy.
+`TestACopyThatLandsAfterTheTakeoversReadingIsNotWrittenAgain` must fail: the message is copied twice.
+
+`ended-copy-own-condition.patch` tells the copy writer only the ended copy's own number, never the lower one that the mailboxes name.
+`TestASessionWhoseNewestCopyEndedGetsItsNextOne` must fail: the session never gets another copy.
+
+`first-list-starts-at-zero.patch` starts the first row of a session at copy zero, whatever its mailbox holds.
+`TestAFirstRowAfterALostBucketKeepsTheUnreadCopiesInTheChain` must fail: the session never hears of the unread copies that ended.
+
+`written-back-as-new.patch` ignores the first writing that a renewed list names.
+`TestAListWrittenBackAfterALogLossTellsTheLostRow` must fail: the session's lost mail stays untold.
+
+`sign-stops-own-slice.patch` reads only its own slice's note.
+`TestANoteOfAnotherSliceStopsThisOneUntilItIsGone` must fail.
+
+`stop-without-reason.patch` stands still without saying why.
+`TestANoteOfAnotherSliceStopsThisOneUntilItIsGone` must fail.
+
+`damaged-copy-no-gap.patch` goes on past a damaged copy without a gap.
+`TestADamagedNewestCopyGivesItsSessionAGapAndStopsNoSlice` must fail.
+
+`write-during-tail-check.patch` writes other sessions' copies while a copy number lies above the mailboxes.
+`TestACopyNumberAboveTheMailboxesStopsTheSliceUntilTheyReachIt` must fail.
+
+`aged-mark-without-look.patch` passes a mark's missing mail without a look.
+`TestOwedMailThatIsGoneIsPassedOnlyAfterALookWithoutASign` must fail.
+
+`redraw-on-bucket-loss.patch` draws a new value although a copy names the present one.
+`TestALostBucketKeepsTheValuesThatItsCopiesName` must fail.
+
+`adopt-other-stream-value.patch` adopts the value that a copy of an earlier stream names.
+`TestALostBucketKeepsTheValuesThatItsCopiesName` must fail.
+
+`rebuild-unproven-through.patch` counts the store as proven up to its end after a rebuild.
+`TestALostBucketKeepsTheValuesThatItsCopiesName` must fail.
+
+`no-draw-after-recovery.patch` keeps both loss values after a recovery.
+`TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain` must fail.
+
+`recovery-keeps-stream-id.patch` writes the drawn value under the earlier stream.
+`TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain` must fail.
+
+`draw-without-through.patch` draws without the proven number.
+`TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain` must fail.
+
+`through-at-clearing.patch` takes the store's present end as proven.
+`TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain` must fail.
+
+`at-72h-before-draw.patch` counts the time back from the draw.
+`TestARecoveryWithNothingLeftCountsItsTimeFromThePlaces` must fail.
+
+`at-from-place-key-time.patch` takes the log's time for the mailboxes.
+`TestARecoveryWithNothingLeftCountsItsTimeFromThePlaces` must fail.
+
+`mailbox-resume-kept.patch` ignores the mailboxes' proven time.
+`TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain` must fail.
+
+`later-resume-wins.patch` takes the later of the two resume points.
+`TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain` must fail.
+
+`log-later-resume-wins.patch` goes on from the slice's own later place.
+`TestTheLowerResumePointOfTheTwoKeysWins` must fail.
+
+`log-place-kept.patch` keeps the place's number under the new identity.
+`TestTheLowerResumePointOfTheTwoKeysWins` must fail.
+
+`recovery-keeps-represented-log.patch` keeps the old message that the mailbox place represents.
+`TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain` must fail.
+
+`mark-kept-above-through.patch` keeps a mark's position above the proven number.
+`TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain` must fail.
+
+`literal-old-mark-position.patch` reads an earlier identity's mark as it stands.
+`TestARecoveryDrawsBothValuesAndMakesLostCopiesAgain` must fail.
+
+`empty-row-always-new.patch` takes a session without a row for a new one.
+`TestAListWrittenBackAfterALogLossTellsTheLostRow` must fail.
+
+`alarm-keeps-row-list.patch` judges mail by the older list that a row names.
+`TestAnOldRowDoesNotChooseTheListOfLaterMail` must fail.
+
+`running-look-clears-sign.patch` lets a look that began before a sign was found end the stop.
+`TestASignStopsTheSliceWhileItsNoteIsNotStoredYet` must fail.
+
+`row-lost-keeps-mark.patch` forgets, at the gap `row_lost`, the message of the copy below it.
+`TestALostRowTakesTheNumberOfACopyThatLandedLate` must fail for both of its sessions.
+
+`row-lost-told-again.patch` looks for a former owner's `row_lost` at the newest entry alone.
+`TestALostRowThatStandsBelowAWordIsToldOnce` must fail: the session gets that gap twice.
+
+`gap-hides-copy.patch` takes the source mark from the newest entry alone, also where that is a gap that names no message.
+`TestTheNextOwnerFindsTheCopyBelowAGap` must fail.
+
+`late-word-hides-copy.patch` does the same where the newest entry is a word that was written late.
+`TestTheNextOwnerFindsWhatStandsBelowALateWord` must fail: the message below the word is copied again.
+
+`late-word-lowers-number.patch` gives the row the number of a word that was written late.
+`TestALateWordLeavesTheRowAtTheHigherNumber` must fail.
+
+`held-back-as-served.patch` counts a message that the copy writer held back as served.
+`TestAMessageMissingBelowALateCopyHoldsItsSessionAndThePlace` must fail: the place passes a message that has no copy.
+
+`refusal-takes-list.patch` takes the list too from a former owner's later row.
+`TestARefusedRowTakesTheLaterCopyAndKeepsItsOwnList` must fail.
+
+`no-chain-compare.patch` compares no entry with the one before it while its slice runs on.
+`TestOneOwnerTellsABrokenChainBeforeTheNewListsCopies` must fail.
+
+`gap-on-written-back.patch` takes the same entry written back for a new one.
+`TestOneOwnerTellsABrokenChainBeforeTheNewListsCopies` must fail.
+
+`running-owner-no-chain-compare.patch` leaves the comparison out for a list that this owner has seen come in.
+`TestOneOwnerTellsABrokenChainBeforeTheNewListsCopies` must fail.
+
+`written-back-keeps-old-number.patch` keeps the first-writing number of the row for an entry that was written back.
+`TestAListWrittenBackCountsFromItsNewNumber` must fail.
+
+`chain-order-by-own-number.patch` orders a replacement chain by the entries' own numbers.
+`TestAReplacementOlderByItsFirstWritingLeadsOn` must fail.
+
+`no-takeover-list-sign.patch` never looks for a list that only a row names.
+`TestARowsListThatNobodyHoldsStopsTheTakeover` must fail.
+
+`place-before-list-row.patch` lets the place pass a list before the row names it.
+`TestThePlaceWaitsForTheRowThatNamesAList` must fail.
+
+`place-before-gap.patch` lets the place pass a list before its gap is stored.
+`TestThePlaceWaitsForTheGapOfABrokenChain` must fail.
+
+`reconstruction-drops-own-cause-gap.patch` tells no missing list and no early subagent mail once the place was lost.
+`TestALostPlaceStillTellsWhatALostListAndEarlySubagentMailMean` must fail.
+
+`start-from-record.patch` starts a move again at each later list of the same stay.
+`TestATakenMoveDoesNotStartAgain` must fail.
+
+`newest-copy-decides.patch` takes a move as started only once a copy of its stay exists.
+`TestATakenMoveDoesNotStartAgain` must fail.
+
+`earlier-stay-copied-again.patch` takes a row for no proof of what an earlier stay owed.
+`TestTheNextOwnerCopiesNoMailOfAnEarlierStayAgain` must fail.
+
+`row-without-move-note.patch` does not note the start of a move in the row.
+`TestAMoveStartsAtItsRecordedNumberUnderEachIdentity` must fail.
+
+`recovery-bound-without-identity.patch` counts a number of an unknown identity as if it were one of the identity before.
+`TestAMoveStartsAtItsRecordedNumberUnderEachIdentity/an unknown stream` must fail.
+
+`compare-whole-text.patch` takes the whole text of an identity for its stream part.
+`TestAMoveStartsAtItsRecordedNumberUnderEachIdentity/this log` must fail.
+
+`move-start-by-own-number.patch` starts a move at the list's own number.
+`TestAMoveStartsAtItsRecordedNumberUnderEachIdentity/this log` must fail.
+
+`note-first.patch` notes a move's start in the row before the mark is stored.
+`TestAStopWithinAMovesStartLosesNothingAndAppliesNoLaterFollow` must fail.
+
+`takeover-by-newest-list.patch` routes a mark's owed mail by the newest list.
+`TestAStopWithinAMovesStartLosesNothingAndAppliesNoLaterFollow` must fail.
+
+`sign-across-identities.patch` looks for a list of an earlier log under the present one.
+`TestARowsListOfAnEarlierLogIsNoSign` must fail.
+
+`copies-before-compare.patch` copies a new session's waiting mail before it has compared the counts.
+`TestWaitingMailThatEndsBeforeItsTurnIsToldBeforeTheFirstCopy` must fail.
+
+`count-only-in-memory.patch` leaves the counts out of the stored mark.
+`TestWaitingMailThatEndsBeforeItsTurnIsToldBeforeTheFirstCopy/takeover true` must fail.
+
+`new-session-by-own-number.patch` starts a new session at its first list.
+`TestAFirstListCountsFromTheFirstDirectMailThatWaited` must fail.
+
+`subagent-only-from-list.patch` gives a subagent's mail only to a parent whose list names the subject.
+`TestASubagentsMailGoesToTheEndOfItsParentsChain` must fail.
+
+`no-subagent-note.patch` forgets a subagent's message from before its parent's first list.
+`TestSubagentMailBeforeTheParentsListIsToldAndHidesNoDirectMail` must fail.
+
+`subagent-gap-has-number.patch` gives the row of that gap the number of the subagent's message.
+`TestSubagentMailBeforeTheParentsListIsToldAndHidesNoDirectMail` must fail.
+
+`handover-tells-nobody.patch` tells nobody of a changed list or chain.
+`TestOwedMailOfAReplacedSessionFollowsTheChainOfItsOwnNumber` must fail.
+
+`route-by-present-chain.patch` routes owed mail by the chain as it is now.
+`TestOwedMailOfAReplacedSessionFollowsTheChainOfItsOwnNumber` must fail.
+
+`instruction-by-chain.patch` sends a daemon's instruction to the end of the chain.
+`TestAnInstructionStaysWithTheReplacedSessionItNames` must fail.
+
+`own-end-stops-direct-mail.patch` drops direct mail of a session that ended by itself.
+`TestEndsLeadDirectMailWhereTheyShould` must fail.
+
+`move-end-as-own-end.patch` treats an end by a move back as the session's own end.
+`TestEndsLeadDirectMailWhereTheyShould` must fail.
+
+`chain-ends-at-moved-back.patch` ends a chain at a session that moved back.
+`TestEndsLeadDirectMailWhereTheyShould` must fail.
+
+`unfinished-by-slice-place.patch` answers by the slice's place alone, without the session's mark.
+`TestAReplacedSessionIsUnfinishedUntilItsMailIsStoredAndHandled` must fail.
+
+`sign-in-is-no-place.patch` asks only for the handover's number, not for the last sign-in's.
+`TestAReplacedSessionIsUnfinishedUntilItsMailIsStoredAndHandled` must fail.
+
+`name-without-a-handover-counts.patch` counts the mail of a session that has a list again.
+`TestAReplacedSessionIsUnfinishedUntilItsMailIsStoredAndHandled` must fail.
+
+`mark-before-place.patch` reads the mark before the place.
+`TestAMarkThatComesBetweenTheTwoReadsLeavesTheSessionUnfinished` must fail.

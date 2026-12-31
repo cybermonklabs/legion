@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/fanout/slice/row.go b/packages/envoy/internal/fanout/slice/row.go
+--- a/packages/envoy/internal/fanout/slice/row.go
++++ b/packages/envoy/internal/fanout/slice/row.go
+@@ -41,6 +41,9 @@
+ 	row.LogID, row.LogSeq, row.LogTime = r.Header.LogID, logSeq, logTime
+ 	row.Change, row.Gap = r.Header.Change, gap
+ 	if gap && r.Gap.Reason == native.FanoutGapSubagentMailBeforeList {
++		if row.SubagentBeforeList != nil {
++			row.LogSeq = row.SubagentBeforeList.LogSeq
++		}
+ 		row.SubagentBeforeList = nil
+ 	}
+ }

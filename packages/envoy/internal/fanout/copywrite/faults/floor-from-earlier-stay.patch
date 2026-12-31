@@ -1,0 +1,12 @@
+diff --git a/packages/envoy/internal/fanout/copywrite/copywrite.go b/packages/envoy/internal/fanout/copywrite/copywrite.go
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -372,7 +372,7 @@
+ func (e entries) floor(req request) (Result, bool) {
+ 	var highest *Result
+ 	for i := range e {
+-		if e[i].stay() == req.stay() && (highest == nil || e[i].number() > highest.number()) {
++		if highest == nil || e[i].number() > highest.number() {
+ 			highest = &e[i]
+ 		}
+ 	}

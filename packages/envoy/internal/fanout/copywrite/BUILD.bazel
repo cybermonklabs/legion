@@ -1,0 +1,159 @@
+load("//bazel:controls.bzl", "control_run_inventory_test", "go_control_run_test")  # keep
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+# gazelle:build_tags natslive
+
+go_library(
+    name = "copywrite",
+    srcs = ["copywrite.go"],
+    importpath = "github.com/sjawhar/envoy/internal/fanout/copywrite",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/unanswered",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+    ],
+)
+
+go_test(
+    name = "copywrite_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "cause_test.go",
+        "copywrite_live_test.go",
+        "ended_copy_live_test.go",
+        "gap_floor_live_test.go",
+        "hold_live_test.go",
+        "owners_live_test.go",
+        "recovery_live_test.go",
+        "refusal_live_test.go",
+        "standing_live_test.go",
+        "unanswered_live_test.go",
+    ],
+    deadline = 60,  # keep
+    embed = [":copywrite"],
+    gotags = ["natslive"],  # keep
+    shards = 5,  # keep
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/seededcases",
+        "//packages/envoy/internal/fanout/unanswered",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
+
+# keep
+go_test(
+    name = "copywrite_control_test",
+    size = "small",
+    timeout = "short",
+    srcs = [
+        "cause_test.go",
+        "copywrite_live_test.go",
+        "ended_copy_live_test.go",
+        "gap_floor_live_test.go",
+        "hold_live_test.go",
+        "owners_live_test.go",
+        "recovery_live_test.go",
+        "refusal_live_test.go",
+        "standing_live_test.go",
+        "unanswered_live_test.go",
+    ],
+    deadline = 60,
+    embed = [":copywrite"],
+    gotags = ["natslive"],
+    tags = ["manual"],
+    target_compatible_with = ["@platforms//os:linux"],
+    deps = [
+        "//packages/envoy/internal/fanout/route",
+        "//packages/envoy/internal/fanout/seededcases",
+        "//packages/envoy/internal/fanout/unanswered",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
+    ],
+)
+
+# keep
+exports_files(
+    [
+        "copywrite.go",
+        "faults/one-copy-in-flight.patch",
+    ],
+    visibility = ["//packages/envoy/internal/fanout/fanouttest/pace:__pkg__"],
+)
+
+# keep
+_CONTROLS = [
+    ("one-copy-in-flight", "TestSessionOrderAndOtherSessionsPass", "one held answer delayed an unrelated session's copy"),
+    ("refusal-drops-first-only", "TestRefusalDiscardsBothWaitingCopiesWithoutPublishingAgain", "refusal did not discard both waiting copies: publishes=2 copies=3, want 1 and 2"),
+    ("refusal-floor-not-kept", "TestRefusalFloorCoversCopiesQueuedLater", "copy queued after refusal was written again:"),
+    ("own-word-not-kept", "TestEachProjectsRemovalWordOfOneEntryStandsOnce", "entries with each project's word once"),
+    ("known-keeps-what-was-read", "TestTwoOwnersStoreEachOwedWordOnceInOrder", "the owner holds a session that lost nothing"),
+    ("floor-from-earlier-stay", "TestRefusalFloorDoesNotCoverAnEarlierStay", "earlier-stay floor suppressed source 51:"),
+    ("gap-loses-copy-floor", "TestNoNumberGapKeepsTheQualifyingCopyFloor", "no-number gap lost or invented a copy floor:"),
+    ("gap-floor-ignored", "TestRefusalGapFloorCoversWaitingCopies", "gap floor did not cover source 40 with the standing gap:"),
+    ("copy-with-message-id", "TestSettleDoesNotReuseTheSameSourceFromAnEarlierStay", "settle reused the same source from an earlier stay:"),
+    ("same-source-from-earlier-stay", "TestSettleDoesNotReuseTheSameSourceFromAnEarlierStay", "settle reused the same source from an earlier stay:"),
+    ("removal-floor-by-number", "TestEachProjectsRemovalWordOfOneEntryStandsOnce", "want 3 entries with each project's word once"),
+    ("known-words-not-read", "TestEachProjectsRemovalWordOfOneEntryStandsOnce", "want 2 entries with each project's word once"),
+    ("words-behind-a-gap-not-read", "TestEachProjectsRemovalWordOfOneEntryStandsOnce", "want 3 entries with each project's word once"),
+    ("gap-held-before-the-end-is-read", "TestWhatEntriesOweStandsOnceForTheNextOwner", "a copy of a later stay stands in the mailbox; recovery is required"),
+    ("held-before-the-end-is-read", "TestAWordIsNotWrittenBehindWhatAnotherOwnerWroteAfterIt", "a copy of a later stay stands in the mailbox; recovery is required"),
+    ("nothing-kept-without-an-answer", "TestWhatStandsIsKeptWithoutAnAnswerToo", "after 2 writes, want 10 and 11 once each after one"),
+    ("floor-proves-a-message", "TestAMissingMessageBelowALaterNumberIsHeldBack", "a message that stands nowhere:"),
+    ("word-by-floor", "TestAMissingWordBelowALaterNumberIsWritten", "the project_removed at 10:"),
+    ("word-below-a-message-not-read", "TestAWordThatStandsBelowALaterNumberIsNotWrittenAgain", "a word that stands, with 3 entries known:"),
+    ("written-behind-another-owners-gap", "TestAWordIsNotWrittenBehindWhatAnotherOwnerWroteAfterIt", ", where it stood"),
+    ("written-behind-a-later-stay", "TestACopyIsNotWrittenBehindALaterStay", "want nothing of the earlier stay behind the later one"),
+    ("another-log-asked-once", "TestAnotherLogsEntryIsAskedAboutUntilTheSessionIsKnownAnew", "want nothing of it behind the next owner's gap"),
+    ("written-behind-another-log", "TestOnlyTheSessionsProcessWritesBehindAnotherLog", "want nothing of the older log behind the other one"),
+    ("known-gap-not-read", "TestWhatEntriesOweStandsOnceForTheNextOwner", "want what each entry owes once for both owners"),
+    ("gap-not-looked-for-behind-its-message", "TestWhatEntriesOweStandsOnceForTheNextOwner", "want what each entry owes once for both owners"),
+    ("read-ends-at-an-earlier-word", "TestWhatEntriesOweStandsOnceForTheNextOwner", "want what each entry owes once for both owners"),
+    ("read-ends-at-a-proof", "TestWhatEntriesOweStandsOnceForTheNextOwner", "want what each entry owes once for both owners"),
+    ("own-word-counts-as-another-owners", "TestAnOwnersOwnWordStartsNoReadToTheEnd", "want the newest alone"),
+    ("gap-told-twice", "TestAGapStandsOnceForTwoOwners", "want each copy and each gap once"),
+    ("definite-refusal-tried-again", "TestADefiniteRefusalEndsTheCopyAndHoldsItsSession", "want its refusal"),
+    ("refused-does-not-hold", "TestFullStoreEndsTheCopyAndHoldsItsSession", "a later copy of the refused session went out before Known:"),
+    ("condition-as-the-one-before", "TestCopyAfterAnEndedOneNamesItAsTheOneBefore", "the copy after an ended one names 0 as the one before, want"),
+]
+
+# keep
+[
+    go_control_run_test(
+        name = "control_" + fault.replace("-", "_"),
+        size = "small",
+        timeout = "short",
+        deadline = 60,
+        filter = case,
+        library = ":copywrite",
+        message = message,
+        patch = "faults/" + fault + ".patch",
+        services = [],
+        target_compatible_with = ["@platforms//os:linux"],
+        test = ":copywrite_control_test",
+    )
+    for fault, case, message in _CONTROLS
+]
+
+# keep
+control_run_inventory_test(
+    name = "control_run_inventory_test",
+    size = "small",
+    timeout = "short",
+    patches = glob(["faults/*.patch"]),
+    roots = ["packages/envoy/internal/fanout/copywrite/faults/"],
+    runs = [":control_" + fault.replace("-", "_") for fault, _, _ in _CONTROLS],
+)

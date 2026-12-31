@@ -1,0 +1,419 @@
+package slice
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
+
+	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/fanout/logread"
+	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/route"
+	"github.com/sjawhar/envoy/internal/fanout/state"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
+)
+
+const requestTimeout = 10 * time.Second
+
+type core struct {
+	r       *Runner
+	d       Dependencies
+	cfg     Config
+	ctx     context.Context
+	stop    context.CancelCauseFunc
+	workers sync.WaitGroup
+	reads   nats.JetStreamContext
+
+	owner            state.Owner
+	logID, mailboxID string
+	route            *route.State
+	sessions         map[string]*session
+	front            *frontier
+
+	arrived        []route.Message
+	retrying       bool
+	read, applied  uint64
+	room           chan uint64
+	limit, roomFor uint64
+
+	rowsOpen int
+	rowQueue []*session
+
+	short map[*session]bool
+
+	placed        native.FanoutPlace
+	placedMessage *route.Message
+	written       bool
+	passing       []uint64
+	placeDue      bool
+	stopCause     string
+	holed         bool
+	signed        bool
+	noting        bool
+	noted         int
+	unlooked      bool
+	held          bool
+	watching      bool
+	looked        *native.FanoutPlace
+	lookedMessage *route.Message
+	lastRead      readMessage
+	stores        Stores
+	bucket        string
+	stoodSince    time.Time
+	ownerBusy     bool
+	renewal       bool
+	marks         []markWrite
+
+	began          *native.FanoutBegan
+	taken, clockAt time.Time
+	quiet, reading readLane
+
+	mailRoom chan struct{}
+	endMail  context.CancelFunc
+	holdEnds bool
+	holdLast uint64
+}
+
+func newCore(r *Runner) *core {
+	return &core{
+		r: r, d: r.d, cfg: r.cfg, sessions: make(map[string]*session), short: make(map[*session]bool), room: make(chan uint64, 1),
+		quiet: readLane{limit: r.cfg.QuietReads}, reading: readLane{limit: r.cfg.RowWrites}, mailRoom: make(chan struct{}, r.cfg.Window),
+	}
+}
+
+func (c *core) run(parent context.Context, start Start) error {
+	c.ctx, c.stop = context.WithCancelCause(parent)
+	defer c.workers.Wait()
+	defer c.stop(nil)
+	reads, err := bus.JetStreamOn(c.d.Mailboxes.Conn())
+	if err != nil {
+		return err
+	}
+	c.reads = reads
+	c.load(start)
+	c.hold(c.taken)
+	c.workers.Add(1)
+	go c.readLog(c.read+1, c.owner.Process)
+	ticker := time.NewTicker(c.cfg.PlaceEvery)
+	defer ticker.Stop()
+	for {
+		c.pump()
+		select {
+		case <-c.ctx.Done():
+			return context.Cause(c.ctx)
+		case <-ticker.C:
+			c.watch()
+		case <-c.r.queue.wake:
+			for _, event := range c.r.queue.take() {
+				if c.ctx.Err() != nil {
+					return context.Cause(c.ctx)
+				}
+				event()
+			}
+		}
+	}
+}
+
+func (c *core) load(start Start) {
+	c.owner, c.placed, c.began = start.Owner, start.Place, start.Place.Began
+	c.taken, c.clockAt = start.Taken, start.LogTime
+	if c.taken.IsZero() {
+		c.taken = time.Now()
+	}
+	c.logID, c.mailboxID = start.Place.LogID, start.Place.MailboxID
+	c.stores, c.bucket = start.Stores, start.bucket
+	c.read, c.applied = start.Place.LogSeq, start.Place.LogSeq
+	c.front = newFrontier(start.Place)
+	c.front.holding = true
+	c.route = route.New(c.d.Lists, c.d.Visible, c.d.Routing...)
+	c.route.Owns(c.owns)
+	for name, row := range start.Rows {
+		s := c.session(name)
+		s.row, s.revision, s.named = c.underPresent(row.Row), row.Revision, row.Row.List
+		s.rowCopy = s.row.Copy
+		if !s.row.Gap {
+			s.source = s.row.MessageID
+		}
+	}
+	passed := newestPassed(start.Lists, start.Place.LogSeq)
+	entries := c.lookAtLists(start, passed)
+	for _, list := range start.Lists {
+		entries = append(entries, list.Entry)
+		if c.owns(list.Entry.Session) {
+			c.session(list.Entry.Session).addList(list)
+		}
+	}
+	c.route.Load(entries)
+	for name, list := range passed {
+		if !c.owns(name) {
+			continue
+		}
+		s := c.session(name)
+		s.passed = &list
+		if named := s.row.List; named == nil || named.LogID != c.logID || named.LogSeq < list.Entry.Seq {
+			applyList(&s.row, c.accepted(list))
+		}
+	}
+	for name, mark := range start.Behind {
+		s := c.session(name)
+		s.behind = &behind{mark: c.markUnderPresent(mark), stored: true}
+		c.tellMarked(s)
+	}
+	c.tellStoodStill(start.Unread, passed)
+	c.tellNotReadable(start.NotReadable)
+}
+
+func (c *core) accepted(list StoredList) native.FanoutListEntry {
+	return native.FanoutListEntry{
+		LogSeq: list.Entry.Seq, WriteID: list.Entry.WriteID, FirstSeq: list.firstSeq(), WriteBefore: list.Entry.WriteBefore,
+		StoredAt: list.Entry.StoredAt, LogID: c.logID, RecordsID: c.cfg.RecordsID,
+	}
+}
+
+func (c *core) owns(session string) bool { return topology.FanoutSliceOf(session) == c.cfg.Slice }
+
+func (c *core) session(name string) *session {
+	s := c.sessions[name]
+	if s == nil {
+		s = &session{name: name, tell: true}
+		c.sessions[name] = s
+	}
+	return s
+}
+
+func (c *core) work(do func(context.Context) func()) {
+	c.workers.Add(1)
+	go func() {
+		defer c.workers.Done()
+		ctx, cancel := context.WithTimeout(c.ctx, requestTimeout)
+		defer cancel()
+		c.r.queue.put(do(ctx))
+	}()
+}
+
+func (c *core) later(event func()) {
+	time.AfterFunc(c.cfg.RetryEvery, func() { c.r.queue.put(event) })
+}
+
+func (c *core) pump() {
+	c.makeRoom()
+	if limit := c.front.p.LogSeq + uint64(c.cfg.Window); limit != c.limit {
+		c.limit = limit
+		select {
+		case <-c.room:
+		default:
+		}
+		c.room <- limit
+	}
+	c.pumpOwner()
+}
+
+func (c *core) makeRoom() {
+	from := c.front.p.LogSeq
+	if c.read < from+uint64(c.cfg.Window) || c.roomFor == from+1 || len(c.short) > 0 {
+		return
+	}
+	c.roomFor = from + 1
+	half := from + uint64(c.cfg.Window+1)/2
+	for _, s := range c.sessions {
+		if s.holdsUpTo(half) {
+			c.fallBehind(s, native.FanoutBehindCopiesInLine)
+		}
+	}
+}
+
+func (c *core) readLog(next uint64, process string) {
+	defer c.workers.Done()
+	var reader *logread.Reader
+	closeReader := func() {
+		if reader != nil {
+			_ = reader.Close()
+			reader = nil
+		}
+	}
+	defer closeReader()
+	for limit := uint64(0); ; {
+		for next > limit {
+			select {
+			case limit = <-c.room:
+			case <-c.ctx.Done():
+				return
+			}
+		}
+		var m route.Message
+		var err error
+		if reader == nil {
+			reader, err = logread.OpenDurable(c.ctx, c.d.Log, bus.Stream, topology.FanoutLogReaderName(c.cfg.Slice), next,
+				logread.WithWindow(min(c.cfg.Window, logread.DefaultWindow)))
+		}
+		if err == nil {
+			m, err = reader.Next(c.ctx)
+		}
+		var hole *logread.Hole
+		switch {
+		case err == nil:
+			next = m.Seq + 1
+			c.r.queue.put(func() { c.arrive(m) })
+		case c.ctx.Err() != nil:
+			return
+		case errors.As(err, &hole):
+			c.r.queue.put(func() { c.hole(hole) })
+			return
+		default:
+			slog.WarnContext(c.ctx, "fanout: a slice's log reader is opened again", "slice", c.cfg.Slice, "next", next, "error", err)
+			closeReader()
+			if errors.Is(err, logread.ErrSetBack) && c.anotherOwns(process) {
+				c.stop(ErrClaimLost)
+				return
+			}
+			select {
+			case <-time.After(c.cfg.RetryEvery):
+			case <-c.ctx.Done():
+				return
+			}
+		}
+	}
+}
+
+func (c *core) anotherOwns(process string) bool {
+	ctx, cancel := context.WithTimeout(c.ctx, requestTimeout)
+	defer cancel()
+	owner, err := c.d.State.ReadOwner(ctx, c.cfg.Slice)
+	return (err == nil || errors.Is(err, nats.ErrKeyNotFound)) && owner.Process != process
+}
+
+func (c *core) arrive(m route.Message) {
+	c.r.count.read.Add(1)
+	if m.LogID != c.stores.Log.Now.Stream {
+		c.stop(ErrStoreChanged)
+		return
+	}
+	m.LogID = c.logID
+	c.read, c.lastRead = m.Seq, readMessage{Known: look.Known{LogID: c.logID, Seq: m.Seq, StoredAt: m.StoredAt}, m: &m}
+	c.arrived = append(c.arrived, m)
+	if !c.retrying {
+		c.apply()
+	}
+}
+
+func (c *core) apply() {
+	c.retrying = false
+	for len(c.arrived) > 0 {
+		m := c.arrived[0]
+		if err := c.message(m); err != nil {
+			slog.ErrorContext(c.ctx, "fanout: a slice cannot route a message and waits at it", "slice", c.cfg.Slice, "log_seq", m.Seq, "error", err)
+			c.retrying = true
+			c.later(c.apply)
+			return
+		}
+		c.arrived[0] = route.Message{}
+		c.arrived = c.arrived[1:]
+	}
+}
+
+func (c *core) message(m route.Message) error {
+	listed, named := strings.CutPrefix(m.Subject, native.SessionListPrefix)
+	var list StoredList
+	onList := named && c.owns(listed)
+	if onList {
+		entry, err := c.d.Lists.DecodeList(m.Subject, m.Header, m.Data)
+		if err != nil {
+			return err
+		}
+		entry.Seq, entry.StoredAt = m.Seq, m.StoredAt
+		origin, err := c.d.Lists.ListOrigin(m.Subject, m.Header, m.Data)
+		if err != nil {
+			return err
+		}
+		list = StoredList{Entry: entry, Raw: m.Data, Origin: origin}
+	}
+	verdict, err := c.route.Apply(m)
+	if err != nil {
+		return err
+	}
+	c.applied = m.Seq
+	work := c.front.add(m.Seq, m.StoredAt, 1)
+	work.m = &m
+	if onList {
+		s := c.session(listed)
+		s.keepList(list)
+		if s.row.List == nil {
+			s.entry, s.judged = &list, false
+		}
+		applyList(&s.row, c.accepted(list))
+		if missing := s.missing; missing != nil && missing.at == m.Seq {
+			s.missing = nil
+			gap := native.FanoutGap{Reason: native.FanoutGapListMissing, LastLostLogSeq: missing.last, Since: c.sincePlace()}
+			if o := c.ownGap(s, list, gap, m, work); o != nil {
+				s.open = append(s.open, o)
+			}
+		}
+		c.passing = append(c.passing, m.Seq)
+		c.listRead(s, list, m, work)
+		work.open++
+		c.rowOwed(s, due{work: work})
+	}
+	if named {
+		c.chainChanged(listed, m)
+	}
+	for _, name := range verdict.BeforeList {
+		if s := c.session(name); s.row.SubagentBeforeList == nil {
+			s.row.SubagentBeforeList = &native.FanoutSubagentBeforeList{LogSeq: m.Seq, StoredAt: m.StoredAt}
+			if s.row.LogID == "" {
+				s.row.LogID = m.LogID
+			}
+			work.open++
+			c.rowOwed(s, due{work: work})
+		}
+	}
+	for name, copies := range bySession(m, verdict.Copies) {
+		c.takeLive(c.session(name), work, copies)
+	}
+	for _, name := range verdict.Behind {
+		s := c.session(name)
+		c.takeLive(s, work, []*openCopy{{m: m, unjudged: true}})
+		if s.behind == nil || s.behind.joined {
+			c.fallBehind(s, native.FanoutBehindRightsNotReadable)
+		}
+	}
+	c.front.complete(work)
+	return nil
+}
+
+func (c *core) takeLive(s *session, work *logWork, copies []*openCopy) {
+	st := s.starting()
+	if st == nil && s.behind != nil && s.behind.stored && !s.behind.joined {
+		return
+	}
+	for _, o := range copies {
+		o.work, o.own = work, st != nil && st.list.Entry.Seq == o.m.Seq
+		work.open++
+		s.open = append(s.open, o)
+	}
+	c.send(s)
+}
+
+type storeInfo struct {
+	id          string
+	first, last uint64
+	at          time.Time
+	config      jetstream.StreamConfig
+}
+
+func storeOf(ctx context.Context, js jetstream.JetStream, stream string) (storeInfo, error) {
+	handle, err := js.Stream(ctx, stream)
+	if err != nil {
+		return storeInfo{}, err
+	}
+	info := handle.CachedInfo()
+	return storeInfo{
+		id: info.Config.Metadata[bus.StreamIDMetadataKey], first: info.State.FirstSeq, last: info.State.LastSeq, at: info.TimeStamp, config: info.Config,
+	}, nil
+}
