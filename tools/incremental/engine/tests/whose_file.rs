@@ -1710,6 +1710,26 @@ fn what_a_unit_left_counts_in_a_run_of_another_one_however_long_ago() {
     assert_eq!(drive(&now, &["read"]), "read kept");
 }
 
+/// Two units make one file, and the second one fails for that: its only result has the file and is not whole. No build that ends well has
+/// what it wrote there, so that counts as left, also in a run that does not come to it.
+#[test]
+fn what_a_unit_wrote_that_failed_for_it_counts_in_a_run_of_another_one() {
+    let scratch = Scratch::new();
+    let says = Says::new(&scratch);
+    let drive = |one: &str, wanted: &[&str]| {
+        words(&says.drive(&[("one", one), ("two", "out/b = two"), ("read", "read 1 reads out/b")], wanted))
+    };
+    let first = drive("out/b = one", &["one", "two"]);
+    assert!(first.contains("two failed") && scratch.read("out/b") == "two", "{first}");
+    assert_eq!(drive("far/1", &["one"]), "one ran");
+    for _ in 0..3 {
+        assert_eq!(drive("far/1", &["read"]), "read ran");
+    }
+    fs::remove_file(scratch.path("out/b")).unwrap();
+    drive("far/1", &["read"]);
+    assert_eq!(drive("far/1", &["read"]), "read kept");
+}
+
 /// The project had the unit `p/bbb` once and has `p/aaa` now, and the plug-in says so. What the first one left stays, each run names it,
 /// and nobody is kept who looks there, until somebody deletes it. Where the plug-in gives no list, all is as if nobody knew.
 #[test]
