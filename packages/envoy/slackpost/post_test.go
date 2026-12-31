@@ -146,7 +146,7 @@ func TestPostRepliesWithTheNamedSecretsToken(t *testing.T) {
 		t.Errorf("posted %+v, want %+v", posted, want)
 	}
 	calls := slack.Calls()
-	if len(calls) != 1 || calls[0].Path != slackposttest.PostPath || calls[0].Authorization != "Bearer "+slackposttest.Token ||
+	if len(calls) != 1 || calls[0].Method != http.MethodPost || calls[0].Path != slackposttest.PostPath || calls[0].Authorization != "Bearer "+slackposttest.Token ||
 		calls[0].ContentType != "application/json; charset=utf-8" {
 		t.Fatalf("calls %+v", calls)
 	}

@@ -18,12 +18,15 @@ import (
 )
 
 // Tool is one of today's tools: its name, each of its arguments with true when the tool requires
-// it, and the JSON Schema that today's server advertises for each argument, without its
-// description.
+// it, the JSON Schema that today's server advertises for each argument, without its description,
+// and the whole input schema, as z.toJSONSchema renders the arguments object with its default
+// options: draft 2020-12, its output form, so no other member is allowed, and the required
+// arguments in name order.
 type Tool struct {
 	Name      string
 	Arguments map[string]bool
 	Schemas   map[string]map[string]any
+	Input     map[string]any
 }
 
 // Added are the tools that envoy mcp serve gives beyond today's: envoy_broadcast for session
@@ -46,6 +49,8 @@ var (
 )
 
 const zodSafeInteger = 1<<53 - 1
+
+const zodDraft = "https://json-schema.org/draft/2020-12/schema"
 
 // Today reads today's tools from packages/envoy-client/src/tool-contract.ts: each tool of
 // envoyToolSpecs, with the arguments that ToolArgumentsByOperation gives its operation and the
@@ -93,7 +98,22 @@ func Today(t testing.TB) []Tool {
 		if !sameArguments(required, args) {
 			t.Fatalf("%s: tool %s's arguments function gives %v, and ToolArgumentsByOperation gives %v: UNKNOWN", path, match[1], required, args)
 		}
-		tools = append(tools, Tool{Name: match[1], Arguments: args, Schemas: schemas})
+		properties := map[string]any{}
+		for name, schema := range schemas {
+			properties[name] = schema
+		}
+		input := map[string]any{"$schema": zodDraft, "type": "object", "properties": properties, "additionalProperties": false}
+		var names []string
+		for name, required := range args {
+			if required {
+				names = append(names, name)
+			}
+		}
+		if len(names) > 0 {
+			slices.Sort(names)
+			input["required"] = names
+		}
+		tools = append(tools, Tool{Name: match[1], Arguments: args, Schemas: schemas, Input: input})
 	}
 	if len(tools) == 0 || len(tools) != len(namePattern.FindAllString(specs, -1)) {
 		t.Fatalf("%s: read %d tools with an operation from envoyToolSpecs, which names %d: UNKNOWN", path, len(tools), len(namePattern.FindAllString(specs, -1)))

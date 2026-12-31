@@ -89,29 +89,33 @@ func TestTheServerListsTodaysToolsWithTheirArgumentsAndTheAddedTools(t *testing.
 		}
 	}
 	compared := 0
+	var todaysDraft any
 	for _, tool := range today {
 		got := byName[tool.Name]
 		if got == nil {
 			continue
 		}
-		properties, _ := inputOf(t, got)
-		for name, want := range tool.Schemas {
-			var advertised map[string]any
-			if err := json.Unmarshal(properties[name], &advertised); err != nil {
-				t.Errorf("%s.%s: the server advertises %s, which is no JSON Schema object", tool.Name, name, properties[name])
-				continue
-			}
-			delete(advertised, "description")
-			gotSchema, _ := json.Marshal(advertised)
-			wantSchema, _ := json.Marshal(want)
-			if string(gotSchema) != string(wantSchema) {
-				t.Errorf("%s.%s: the server advertises %s; today's server advertises %s", tool.Name, name, gotSchema, wantSchema)
-			}
-			compared++
+		if gotSchema, wantSchema := schemaWithoutDescriptions(t, got.InputSchema), schemaWithoutDescriptions(t, tool.Input); gotSchema != wantSchema {
+			t.Errorf("%s: the server advertises %s; today's server advertises %s", tool.Name, gotSchema, wantSchema)
 		}
+		todaysDraft = tool.Input["$schema"]
+		compared++
 	}
 	if compared == 0 {
-		t.Error("no argument schema of today's tools was compared: UNKNOWN")
+		t.Error("no input schema of today's tools was compared: UNKNOWN")
+	}
+	for _, name := range envoytoolstest.Added {
+		got := byName[name]
+		if got == nil {
+			t.Errorf("%s is not listed", name)
+			continue
+		}
+		var top map[string]any
+		data, _ := json.Marshal(got.InputSchema)
+		_ = json.Unmarshal(data, &top)
+		if top["$schema"] != todaysDraft || top["additionalProperties"] != false {
+			t.Errorf("%s advertises $schema %v and additionalProperties %v; want today's tools' %v and false", name, top["$schema"], top["additionalProperties"], todaysDraft)
+		}
 	}
 	if contacts := r.Listener.Requests(); len(contacts) != 0 {
 		t.Errorf("listing the tools made listener requests: %v", contacts)
@@ -360,4 +364,28 @@ func TestTheStandalonePathBesideARegisteredTerminalRegistersNothing(t *testing.T
 	if got := control.Listener.Requests(); len(registrations(got)) != 3 || slices.ContainsFunc(got, allowedListenerRoute) {
 		t.Errorf("control: the registration requests %v pass the checks", got)
 	}
+}
+
+func schemaWithoutDescriptions(t *testing.T, schema any) string {
+	t.Helper()
+	data, err := json.Marshal(schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var object map[string]any
+	if err := json.Unmarshal(data, &object); err != nil {
+		t.Fatalf("the input schema %s is no JSON object: %v", data, err)
+	}
+	if properties, ok := object["properties"].(map[string]any); ok {
+		for _, property := range properties {
+			if p, ok := property.(map[string]any); ok {
+				delete(p, "description")
+			}
+		}
+	}
+	if required, ok := object["required"].([]any); ok {
+		slices.SortFunc(required, func(a, b any) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+	}
+	out, _ := json.Marshal(object)
+	return string(out)
 }

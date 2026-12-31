@@ -171,7 +171,7 @@ func TestServeSendsTheReplyItWasGiven(t *testing.T) {
 	if len(calls) != 2 {
 		t.Fatalf("calls %+v", calls)
 	}
-	if calls[0].Path != slackposttest.PostPath || calls[0].Authorization != "Bearer "+slackposttest.Token || calls[0].ContentType != "application/json; charset=utf-8" {
+	if calls[0].Method != http.MethodPost || calls[1].Method != http.MethodPost || calls[0].Path != slackposttest.PostPath || calls[0].Authorization != "Bearer "+slackposttest.Token || calls[0].ContentType != "application/json; charset=utf-8" {
 		t.Errorf("call %+v", calls[0])
 	}
 	if got, want := string(calls[0].Body), `{"channel":"C00000000","thread_ts":"1700000000.000100","text":"<hello> & `+"\u2028"+`"}`; got != want {

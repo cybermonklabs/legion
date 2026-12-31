@@ -9,10 +9,14 @@ import (
 	"maps"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -609,5 +613,200 @@ func TestACancelledCallStopsItsRequest(t *testing.T) {
 	}
 	if trades := r.Broker.Sessions(); len(trades) != 0 {
 		t.Errorf("the cancel case traded a credential: %v", trades)
+	}
+}
+
+func TestASendOrPublishAnswerWithoutAnEventIDIsAnInvalidAnswer(t *testing.T) {
+	for _, tc := range []struct {
+		tool, path, valid string
+		args              map[string]any
+	}{
+		{"envoy_send", "/v1/messages/send", `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`, map[string]any{"session_id": sessionB, "message": "hi"}},
+		{"envoy_publish", "/v1/messages/publish", `{"event_id":"e-2","topic":"notifications.team.example","recipients":1}`, map[string]any{"topic": "notifications.team.example", "message": "hi"}},
+	} {
+		for _, status := range []int{http.StatusOK, http.StatusAccepted} {
+			for _, body := range []string{`{}`, `null`} {
+				for _, choices := range []envoytools.Choices{{}, {TodaysErrorTexts: true}} {
+					r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+					r.Listener.Script(http.MethodPost, tc.path, listenerclienttest.Answer{Status: status, Body: body})
+					text, failed := call(t, openWith(t, r, choices), tc.tool, tc.args)
+					if len(r.Requests(tc.path)) == 0 {
+						t.Errorf("%s %d %s: no request reached the listener (%q): UNKNOWN", tc.tool, status, body, text)
+						continue
+					}
+					switch {
+					case !failed:
+						t.Errorf("%s answered %d %s, %+v: %q; want an invalid answer, as today's server gives", tc.tool, status, body, choices, text)
+					case choices.TodaysErrorTexts && strings.Contains(text, "\n"):
+						t.Errorf("%s answered %d %s, today's form: %q; want one line", tc.tool, status, body, text)
+					case !choices.TodaysErrorTexts && (!strings.HasPrefix(text, "INVALID_ANSWER: ") || !strings.Contains(text, "\nApplied: answer_lost\n")):
+						t.Errorf("%s answered %d %s: %q; want INVALID_ANSWER with its answer lost", tc.tool, status, body, text)
+					}
+				}
+			}
+		}
+		r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+		r.Listener.Script(http.MethodPost, tc.path, listenerclienttest.Answer{Body: tc.valid})
+		if text, failed := call(t, open(t, r), tc.tool, tc.args); failed {
+			t.Errorf("control: %s answered %s: %q; want success", tc.tool, tc.valid, text)
+		}
+	}
+}
+
+func TestAnIncompleteBroadcastNamesItsInvocationIDForTheResend(t *testing.T) {
+	const want = "Send it again with the same invocation_id and inputs: each recipient's key comes from it, and the listener does not deliver one key twice."
+	invocation := "0f8fad5b-d9cb-469f-a165-70867728950e"
+	for _, choices := range []envoytools.Choices{{}, {TodaysErrorTexts: true}} {
+		r := envoyopstest.New(t).UnderOhMyPi(sessionC)
+		r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t, sessionInfo(sessionA, envoyopstest.Machine, "", ""), sessionInfo(sessionB, envoyopstest.Machine, "", "")))
+		r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"` + sessionA + `","state":"connected"}`},
+			listenerclienttest.Answer{Drop: true})
+		text, failed := call(t, openWith(t, r, choices), "envoy_broadcast", map[string]any{"message": "rebase on main", "invocation_id": invocation})
+		if len(r.Requests("/v1/messages/send")) == 0 {
+			t.Errorf("%+v: no send reached the listener (%q): UNKNOWN", choices, text)
+			continue
+		}
+		if !failed || !strings.Contains(text, want) || strings.Contains(text, "idempotency key") || strings.Contains(text, "envoy session send") {
+			t.Errorf("%+v, a broadcast with a lost answer: %q (error %t); want the resend named by invocation_id, %q", choices, text, failed, want)
+		}
+	}
+}
+
+func TestSessionAndRoleResultsKeepEveryMemberTheListenerSent(t *testing.T) {
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listenerclienttest.Answer{Body: `[{"session_id":"` + sessionB + `","machine_id":"m-2","host":"","machine_label":"","dir":"/work","port":4100,"title":"peer",` +
+		`"topics":[],"roles":[],"capabilities":[],"self_subscribed":false,"last_seen":0,"plugin":"","plugin_version":"0.9.1","delivery":""}]`})
+	r.Listener.Script(http.MethodGet, "/v1/roles/lead", listenerclienttest.Answer{Body: `{"role":"lead","holder":"` + sessionB + `","host":"","last_seen":1762000000000,"state":"live","holder_state":"live"}`})
+	session := open(t, r)
+	sameJSON(t, "envoy_sessions", succeed(t, session, "envoy_sessions", map[string]any{}),
+		`[{"session_id":"`+sessionB+`","machine_id":"m-2","host":"","machine_label":"","dir":"/work","port":4100,"title":"peer","topics":[],"roles":[],"capabilities":[],`+
+			`"self_subscribed":false,"last_seen":0,"state":"live","plugin":"","plugin_version":"0.9.1","delivery":""}]`)
+	sameJSON(t, "envoy_role_get", succeed(t, session, "envoy_role_get", map[string]any{"role": "lead"}),
+		`{"role":"lead","holder":"`+sessionB+`","host":"","last_seen":1762000000000,"state":"live","holder_state":"live"}`)
+}
+
+func TestAnArgumentTheToolDoesNotNameIsIgnored(t *testing.T) {
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t))
+	text, failed := call(t, open(t, r), "envoy_sessions", map[string]any{"dir": "/work", "colour": "blue"})
+	reads := r.Requests("/v1/sessions")
+	if failed || len(reads) != 1 {
+		t.Fatalf("envoy_sessions with a member it does not name: %q (error %t) after %d reads; want today's result, which strips the member", text, failed, len(reads))
+	}
+	sameQuery(t, "envoy_sessions with a member it does not name", reads[0].Query, url.Values{"dir": {"/work"}, "include": {"unresponsive"}})
+}
+
+func TestACancelledCallNamesTheCancelAndKeepsItsOutcome(t *testing.T) {
+	for _, tc := range []struct {
+		name, tool, method, path, answer, applied string
+		args                                      map[string]any
+	}{
+		{"a read", "envoy_sessions", http.MethodGet, "/v1/sessions", `[]`, "", map[string]any{}},
+		{"a write", "envoy_send", http.MethodPost, "/v1/messages/send", `{"event_id":"e-1","recipient":"` + sessionB + `","state":"connected"}`, "\nApplied: unknown\n",
+			map[string]any{"session_id": sessionB, "message": "hi"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			arrived := make(chan struct{}, 4)
+			var hold atomic.Bool
+			hold.Store(true)
+			held := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				_, _ = io.Copy(io.Discard, req.Body)
+				if req.Method == tc.method && req.URL.Path == tc.path && hold.Load() {
+					arrived <- struct{}{}
+					<-req.Context().Done()
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tc.answer)
+			}))
+			t.Cleanup(held.Close)
+			r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+			r.Env["ENVOY_URL"] = held.URL
+			server, err := envoytools.NewServer(envoytools.Options{Config: r.Config()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			results := make(chan string, 4)
+			server.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+				return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+					result, err := next(ctx, method, req)
+					if called, ok := result.(*mcp.CallToolResult); ok && method == "tools/call" && len(called.Content) > 0 {
+						if text, ok := called.Content[0].(*mcp.TextContent); ok {
+							results <- text.Text
+						}
+					}
+					return result, err
+				}
+			})
+			session := connectServer(t, server)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				_, err := session.CallTool(ctx, &mcp.CallToolParams{Name: tc.tool, Arguments: tc.args})
+				done <- err
+			}()
+			select {
+			case <-arrived:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the call reached no listener request within 5 s: UNKNOWN")
+			}
+			cancel()
+			var text string
+			select {
+			case text = <-results:
+			case <-time.After(5 * time.Second):
+				t.Fatal("the cancelled call gave the server no result within 5 s: UNKNOWN")
+			}
+			<-done
+			if !strings.Contains(strings.ToLower(text), "cancel") || strings.HasPrefix(text, "TRANSPORT: ") || !strings.Contains(text, tc.applied) {
+				t.Errorf("%s cancelled by the client: %q; want the cancel named, with the outcome the operation reports%s", tc.name, text, tc.applied)
+			}
+			hold.Store(false)
+			if later, failed := call(t, session, tc.tool, tc.args); failed {
+				t.Errorf("the call after the cancelled one: %q; want it to work", later)
+			}
+		})
+	}
+}
+
+func TestACallCancelledWhileTheBearerCommandRunsLeavesTheNextCallItsBearer(t *testing.T) {
+	r := envoyopstest.New(t).UnderOhMyPi(sessionA)
+	r.Listener.Script(http.MethodGet, "/v1/sessions", listing(t))
+	path := settingsFile(t, `{"envoy":{"enabled":true,"url":"`+r.Listener.URL()+`","token":"!touch started; sleep 2; printf command-token-7c1d"}}`)
+	started := filepath.Join(filepath.Dir(path), "started")
+	config := r.Config()
+	config.SettingsPath = path
+	session := connect(t, envoytools.Options{Config: config})
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := session.CallTool(ctx, &mcp.CallToolParams{Name: "envoy_sessions", Arguments: map[string]any{}})
+		done <- err
+	}()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Stat(started); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the bearer command did not start within 5 s: UNKNOWN")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	cancel()
+	<-done
+	if text, failed := call(t, session, "envoy_sessions", map[string]any{}); failed {
+		t.Errorf("the call after one cancelled while the bearer command ran: %q; want it to get a bearer and work", text)
+	}
+	reads := r.Requests("/v1/sessions")
+	if len(reads) == 0 || !strings.Contains(reads[len(reads)-1].Header.Get("Authorization"), "command-token-7c1d") {
+		t.Errorf("the listener got %d reads, the last with Authorization %q; want the bearer command's token", len(reads), func() string {
+			if len(reads) == 0 {
+				return ""
+			}
+			return reads[len(reads)-1].Header.Get("Authorization")
+		}())
 	}
 }

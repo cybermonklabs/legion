@@ -563,8 +563,8 @@ func TestSendKeptChangeAndAlternative(t *testing.T) {
 			r := envoyopstest.New(t).UnderOhMyPi(sessionA)
 			r.Listener.Script(http.MethodPost, "/v1/messages/send", listenerclienttest.Answer{Status: http.StatusAccepted, Body: body})
 			text, failed := call(t, openWith(t, r, choices), "envoy_send", map[string]any{"session_id": sessionB, "message": "hi"})
-			if !failed || !strings.HasPrefix(text, "INVALID_ANSWER: ") || !strings.Contains(text, "\nApplied: yes") {
-				t.Errorf("%+v, a kept message whose receipt is %s: %q (error %t); want INVALID_ANSWER with the message applied", choices, body, text, failed)
+			if !failed || !strings.HasPrefix(text, "INVALID_ANSWER: ") || !strings.Contains(text, "\nApplied: answer_lost\n") {
+				t.Errorf("%+v, a kept message whose receipt is %s: %q (error %t); want INVALID_ANSWER with its answer lost", choices, body, text, failed)
 			}
 		}
 	}

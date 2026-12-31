@@ -198,6 +198,7 @@ go_test(
     deps = [
         "//packages/envoy/agentsession",
         "//packages/envoy/agentsession/agentsessiontest",
+        "//packages/envoy/agentsocket",
         "//packages/envoy/agentsocket/agentsockettest",
         "//packages/envoy/cipherclient",
         "//packages/envoy/clitest",

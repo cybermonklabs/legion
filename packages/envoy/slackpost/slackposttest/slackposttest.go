@@ -175,6 +175,7 @@ func Fixed(answer Answer) func(authorization string) Answer {
 
 // Call is one chat.postMessage call.
 type Call struct {
+	Method        string
 	Path          string
 	Authorization string
 	ContentType   string
@@ -229,7 +230,7 @@ func (s *Slack) serve(w http.ResponseWriter, r *http.Request) {
 		s.reads = append(s.reads, Read{authorization, r.URL.Query().Get("channel"), r.URL.RawQuery})
 		answer = s.info(authorization)
 	default:
-		s.calls = append(s.calls, Call{r.URL.Path, authorization, r.Header.Get("Content-Type"), body})
+		s.calls = append(s.calls, Call{r.Method, r.URL.Path, authorization, r.Header.Get("Content-Type"), body})
 		answer = s.post(authorization)
 	}
 	s.mu.Unlock()
