@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // stagingPassedAtSQL is when staging s's run passed: tested_at, or ended_at for a passing
@@ -381,12 +382,16 @@ func (s *Store) EndStaging(ctx context.Context, repo string, id uuid.UUID, expec
 			return false, err
 		}
 		for _, l := range left {
-			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, repo, id, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, l.Log, l.Named); err != nil {
+			if _, err := tx.Exec(ctx, `insert into merge_bot_staging_left(repo,staging,number,head,issue_key,reason,run,test,log,named_pull_requests) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, stagingLeftRow(repo, id, l)...); err != nil {
 				return false, err
 			}
 		}
 		return true, nil
 	})
+}
+
+func stagingLeftRow(repo string, staging uuid.UUID, l mergebot.StagingLeft) []any {
+	return []any{repo, staging, l.Number, l.Head, l.IssueKey, l.Reason, l.Run, l.Test, text.StorableReplacement(l.Log), l.Named}
 }
 
 // runVerdictAfterLostWork answers whether verdict is a run's and push n of staging id holds stored

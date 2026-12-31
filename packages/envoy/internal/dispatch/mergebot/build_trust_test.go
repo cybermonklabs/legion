@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -17,7 +18,54 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		passes bool
 		want   string
 	}{
-		{name: "own_job", passes: true, run: func(t *testing.T, r *buildRig) BuildRead { return r.partsRun(nil) }},
+		{name: "own_job", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
+			read := r.partsRun(nil)
+			for _, job := range append(r.jobsOf(BuildRolePlan), r.jobsOf(BuildRolePart)...) {
+				r.requireWorkerWitness(job)
+			}
+			return read
+		}},
+		{name: "other_job", want: "the manifest names worker Job", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) { m.JobUID = "uid-worker-of-another-job" }}})
+		}},
+		{name: "replacement_pod", want: "Dispatch recorded no end of pod first-pod", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {pods: []runPod{{name: "first-pod"}, {publishes: true}}, claim: "first-pod"}})
+		}},
+		{name: "pod_owner_mismatch", want: "whose owner uid-another-job is not the worker copy", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {pods: []runPod{{publishes: true, owner: "uid-another-job"}}}})
+		}},
+		{name: "pod_unwitnessed", want: "which Dispatch did not see on the worker", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {pods: []runPod{{publishes: true, hidden: true}}}})
+		}},
+		{name: "arm_part_succeeded_pod", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{r.armPart(): {}})
+		}},
+		{name: "arm_part_other_pod", want: "the manifest names pod", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{r.armPart(): {manifest: func(m *buildManifest) {
+				m.Pod, m.PodUID = "another-pod", "uid-another-pod"
+			}}})
+		}},
+		{name: "arm_part_replacement_pod", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{r.armPart(): {pods: []runPod{{fails: true}, {publishes: true}}}})
+		}},
+		{name: "arm_part_end_not_recorded", want: "Dispatch recorded no end of a pod of the arm64 part", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{r.armPart(): {pods: []runPod{{publishes: true, endHidden: true}}}})
+		}},
+		{name: "other_worker_copy", want: "Dispatch saw no copy of the Job on worker dispatch", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {workerToken: "token-of-another-job"}})
+		}},
+		{name: "foreign_publication_matching_fields", want: "is not the termination message's", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {foreign: func(m buildManifest) []byte {
+				data := mustJSON(m)
+				return append(data[:len(data)-1], []byte(`,"by":"another writer"}`)...)
+			}}})
+		}},
+		{name: "digest_from_other_container", want: "gives no manifest digest", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {otherContainer: true, message: func(string) string { return "LEGION_REMOTE_TEST_EXIT=0\n" }}})
+		}},
+		{name: "termination_message_missing", want: "gives no manifest digest", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {message: func(string) string { return "" }}})
+		}},
 		{name: "previous_attempt_manifest", want: "stored no manifest", run: func(t *testing.T, r *buildRig) BuildRead {
 			r.read()
 			previous := r.jobsOf(BuildRolePlan)[0]
@@ -32,8 +80,11 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			if !strings.Contains(command, "MB_JOB='"+current+"'") || strings.Contains(command, "MB_JOB='"+previous+"'") {
 				t.Fatalf("the submitted command does not set the output path for %q", current)
 			}
-			r.admit(current)
-			r.mgr.edit(r.jobName(current), func(j *fakeBuildJob) { j.job.Complete = true })
+			r.run(current, jobRun{afterPublish: func(r *buildRig, job string, _ buildManifest) {
+				r.bkt.mu.Lock()
+				delete(r.bkt.objects, r.tester.Settings.object(job, BuildManifestObject))
+				r.bkt.mu.Unlock()
+			}})
 			return r.read()
 		}},
 		{name: "same_name_replacement", want: "uid-replacement", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -44,9 +95,9 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		}},
 		{name: "replacement_after_restart", want: "uid-replacement", run: func(t *testing.T, r *buildRig) BuildRead {
 			parts := r.toParts(jobRun{})
-			r.tester = &BuildTester{Settings: r.tester.Settings, Manager: r.mgr, Bucket: r.bkt, Journal: r.jr}
-			r.mgr.edit(r.jobName(parts[1]), func(j *fakeBuildJob) { j.job.UID = "uid-replacement" })
 			r.run(parts[0], jobRun{objects: r.partObjects(1, 0, nil)})
+			r.restart(nil)
+			r.mgr.edit(r.jobName(parts[1]), func(j *fakeBuildJob) { j.job.UID = "uid-replacement" })
 			return r.read()
 		}},
 		{name: "arm_part_at_its_service_prefix", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
@@ -118,8 +169,8 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		}},
 		{name: "service_manifest_with_historical_fields", passes: true, run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {manifestBytes: func(m buildManifest) []byte {
-				data := mustJSON(m)
-				return append(data[:len(data)-1], []byte(`,"pod":"legacy-pod","pod_uid":"legacy-pod-uid","job_uid":"legacy-job-uid"}`)...)
+				data := mustJSON(map[string]any{"commit": m.Commit, "objects": m.Objects, "targets_sha256": m.TargetsSHA256})
+				return append(data[:len(data)-1], fmt.Sprintf(`,"pod":%q,"pod_uid":%q,"job_uid":%q}`, m.Pod, m.PodUID, m.JobUID)...)
 			}}})
 		}},
 		{name: "foreign_plan_output", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
@@ -133,7 +184,12 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 			}})
 			return r.read()
 		}},
-		{name: "manifest_digest_mismatch", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
+		{name: "manifest_digest_mismatch", want: "is not the termination message's", run: func(t *testing.T, r *buildRig) BuildRead {
+			return r.partsRun(map[int]jobRun{1: {afterPublish: func(r *buildRig, job string, m buildManifest) {
+				r.bkt.write(r.tester.Settings.object(job, BuildManifestObject), append(mustJSON(m), '\n'))
+			}}})
+		}},
+		{name: "manifest_object_digest_mismatch", want: "is not the one its manifest gives", run: func(t *testing.T, r *buildRig) BuildRead {
 			return r.partsRun(map[int]jobRun{1: {manifest: func(m *buildManifest) {
 				for i := range m.Objects {
 					if m.Objects[i].Name == BuildBEPObject {
@@ -332,7 +388,7 @@ func TestMergeBotBuildServiceTrust(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newBuildRig(t)
-			read := tc.run(t, r)
+			read := r.atReadAgain(tc.run(t, r))
 			if tc.passes {
 				if read.State != BuildPassed {
 					t.Fatalf("state %v, reason %q; want passed", read.State, read.Reason)
@@ -414,7 +470,6 @@ func TestBuildServicePreflightsParts(t *testing.T) {
 			r.run(planJob, jobRun{objects: objects, manifest: tc.manifest, manifestBytes: tc.manifestBytes,
 				afterPublish: func(_ *buildRig, _ string, m buildManifest) { published = m }})
 
-			r.now = r.now.Add(r.tester.Settings.Interval)
 			read, err := r.tester.Read(t.Context(), r.s, r.push, r.now)
 			parts := r.jobsOf(BuildRolePart)
 			if tc.reason == "" {
@@ -654,13 +709,19 @@ func TestBuildServiceRequiresTheKataRunKey(t *testing.T) {
 				t.Fatalf("Kata Job was submitted under %q", kata)
 			}
 			if wrongKey {
+				r.restart(nil)
+				r.jr.mu.Lock()
 				invalid := strings.Replace(kata, "mbb-kata-", "mbb-", 1)
 				for i := range r.jr.events {
 					if r.jr.events[i].Job == kata {
 						r.jr.events[i].Job = invalid
 					}
 				}
+				r.jr.mu.Unlock()
 				parts[len(parts)-1] = invalid
+				if read := r.read(); read.State != BuildPending {
+					t.Fatalf("starting worker readers after the run key changed: state %v (%s), want pending", read.State, read.Reason)
+				}
 			}
 			for i, part := range parts {
 				r.completeServiceJob(part, r.partObjects(i+1, 0, nil))

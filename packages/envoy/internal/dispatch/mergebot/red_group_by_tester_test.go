@@ -243,6 +243,21 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		}
 	})
 
+	t.Run("build_base_match_with_a_nul_lands", func(t *testing.T) {
+		withNUL := func() *mergebot.FailedTargetsFile {
+			file := testerBuildFailure(testerReachedTarget, "pkg/x.go")
+			file.Targets[0].Records = []string{testerFailureRecord + "\x00 at a NUL"}
+			return file
+		}
+		r, g, _, finish := testerBuildStaging(t)
+		recordTesterBuildBase(t, r, withNUL())
+		r.step(t)
+		finish(r.first(t), withNUL())
+		r.step(t)
+		r.step(t)
+		requireBuildTesterLanding(t, r, g, mergebot.StagingLands)
+	})
+
 	t.Run("build_named_leaves", func(t *testing.T) {
 		r, g, records, finish := testerBuildStaging(t)
 		r.step(t)
@@ -326,11 +341,7 @@ func TestMergeBotRedGroupByTester(t *testing.T) {
 		}
 		tester := r.b.BuildTester
 		requireSubmittedMainPlan(t, r, main)
-		r.b.BuildTester = &mergebot.BuildTester{
-			Settings: tester.Settings, Manager: tester.Manager, Bucket: tester.Bucket,
-			Journal: r.s, MainRunsAt: r.s.MainBuildRunsAt,
-			PublishTargetReports: tester.PublishTargetReports,
-		}
+		r.b.BuildTester = mergebot.RestartBuildTesterForTest(t, tester)
 		failure := testerBuildFailure(testerReachedTarget, "pkg/x.go")
 		mainStaging := mergebot.Staging{Repo: stagingRepo, ID: first.ID, SHA: landed, BaseSHA: main.MainBase, Tree: main.MainTree,
 			Tester: mergebot.TesterBuild, Pushes: []mergebot.StagingPush{{N: main.Push, SentAt: main.At, Ref: "refs/heads/main"}}}
@@ -929,7 +940,7 @@ func recordTesterBuildBaseOn(t *testing.T, r *stagingRig, file *mergebot.FailedT
 		t.Fatal(err)
 	}
 	result := intent
-	result.Kind, result.Result = mergebot.BuildResult, "failed"
+	result.Kind, result.Result, result.Bound = mergebot.BuildResult, "failed", true
 	result.FailedParts = []mergebot.BuildFailedPart{{Job: "base-p2", File: file}}
 	if err := r.s.AppendBuildEvent(t.Context(), result); err != nil {
 		t.Fatal(err)

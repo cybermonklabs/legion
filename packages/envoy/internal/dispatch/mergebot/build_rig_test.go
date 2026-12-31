@@ -5,15 +5,20 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"maps"
 	"path"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+
+	"github.com/sjawhar/envoy/clock/clocktest"
 )
 
 type fakeBuildJob struct {
@@ -23,18 +28,40 @@ type fakeBuildJob struct {
 }
 
 type fakeManager struct {
+	*fakeWatch
 	mu               sync.Mutex
 	jobs             map[string]*fakeBuildJob
 	uids             int
 	creates          []string
 	deletes          []string
+	reads            int
 	noAnswer, refuse bool
+	silent           bool
 	beforeDelete     func()
 	beforeWorkload   func()
+	beforeGet        func()
 	getError         error
 }
 
-func newFakeManager() *fakeManager { return &fakeManager{jobs: map[string]*fakeBuildJob{}} }
+func newFakeManager() *fakeManager {
+	return &fakeManager{fakeWatch: newFakeWatch(), jobs: map[string]*fakeBuildJob{}}
+}
+
+// changed sends the Job's new version to the manager's watch.
+func (m *fakeManager) changed(job BuildJob, deleted bool) {
+	m.send(BuildWatchJobs, BuildWatchObject{Token: job.Labels[rigLabel], Job: &job}, deleted)
+}
+
+// remove deletes a Job as a person or another controller would, outside Dispatch.
+func (m *fakeManager) remove(name string) {
+	m.mu.Lock()
+	j, ok := m.jobs[name]
+	delete(m.jobs, name)
+	m.mu.Unlock()
+	if ok {
+		m.changed(j.job, true)
+	}
+}
 
 func (m *fakeManager) newUID() string { m.uids++; return fmt.Sprintf("uid-manager-%d", m.uids) }
 
@@ -68,7 +95,20 @@ func buildJobsAdmission(raw json.RawMessage) error {
 
 func (m *fakeManager) CreateJob(_ context.Context, raw json.RawMessage) (string, string, error) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
+	name, uid, err := m.createLocked(raw)
+	job, created := m.jobs[name]
+	silent := m.silent
+	m.mu.Unlock()
+	if created && !silent {
+		m.changed(job.job, false)
+	}
+	if err != nil {
+		return "", "", err
+	}
+	return name, uid, nil
+}
+
+func (m *fakeManager) createLocked(raw json.RawMessage) (string, string, error) {
 	if err := buildJobsAdmission(raw); err != nil {
 		return "", "", err
 	}
@@ -89,14 +129,18 @@ func (m *fakeManager) CreateJob(_ context.Context, raw json.RawMessage) (string,
 	m.creates = append(m.creates, name)
 	m.jobs[name] = &fakeBuildJob{job: BuildJob{Name: name, UID: uid, Labels: job.Metadata.Labels}, raw: raw}
 	if m.noAnswer {
-		return "", "", ErrBuildNoAnswer
+		return name, "", ErrBuildNoAnswer
 	}
 	return name, uid, nil
 }
 
 func (m *fakeManager) GetJob(_ context.Context, name string) (BuildJob, bool, error) {
+	if m.beforeGet != nil {
+		m.beforeGet()
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.reads++
 	if m.getError != nil {
 		return BuildJob{}, false, m.getError
 	}
@@ -110,6 +154,7 @@ func (m *fakeManager) GetJob(_ context.Context, name string) (BuildJob, bool, er
 func (m *fakeManager) ListJobs(_ context.Context, key, value string) ([]BuildJob, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.reads++
 	var out []BuildJob
 	for _, name := range slices.Sorted(maps.Keys(m.jobs)) {
 		if j := m.jobs[name]; j.job.Labels[key] == value {
@@ -124,16 +169,19 @@ func (m *fakeManager) DeleteJob(_ context.Context, name, uid string) error {
 		m.beforeDelete()
 	}
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.deletes = append(m.deletes, name+"/"+uid)
 	j, ok := m.jobs[name]
 	if !ok {
+		m.mu.Unlock()
 		return errors.New("NotFound")
 	}
 	if j.job.UID != uid {
+		m.mu.Unlock()
 		return fmt.Errorf("%w: UID in precondition: %s, UID in object meta: %s", ErrBuildPreconditionFailed, uid, j.job.UID)
 	}
 	delete(m.jobs, name)
+	m.mu.Unlock()
+	m.changed(j.job, true)
 	return nil
 }
 
@@ -143,6 +191,7 @@ func (m *fakeManager) Workload(_ context.Context, uid string) (BuildWorkload, bo
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.reads++
 	for _, j := range m.jobs {
 		if j.job.UID == uid {
 			return j.workload, j.workload != (BuildWorkload{}), nil
@@ -153,16 +202,27 @@ func (m *fakeManager) Workload(_ context.Context, uid string) (BuildWorkload, bo
 
 func (m *fakeManager) put(job BuildJob) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	m.jobs[job.Name] = &fakeBuildJob{job: job}
+	m.mu.Unlock()
+	m.changed(job, false)
 }
 
 func (m *fakeManager) edit(name string, f func(*fakeBuildJob)) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if j, ok := m.jobs[name]; ok {
+	j, ok := m.jobs[name]
+	if ok {
 		f(j)
 	}
+	m.mu.Unlock()
+	if ok {
+		m.changed(j.job, false)
+	}
+}
+
+func (m *fakeManager) managerReads() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.reads
 }
 
 type fakeBucket struct {
@@ -224,22 +284,51 @@ func (b *fakeBucket) Read(_ context.Context, object string, generation, limit in
 }
 
 type memJournal struct {
-	mu       sync.Mutex
-	events   []BuildEvent
-	readFail bool
+	mu           sync.Mutex
+	events       []BuildEvent
+	readFail     bool
+	afterAppend  func(BuildEvent)
+	afterIntents func()
+	afterEvents  func()
+	refuseAppend func(BuildEvent) error
 }
 
 func (j *memJournal) AppendBuildEvent(_ context.Context, e BuildEvent) error {
 	j.mu.Lock()
-	defer j.mu.Unlock()
-	j.events = append(j.events, e)
+	if j.refuseAppend != nil {
+		if err := j.refuseAppend(e); err != nil {
+			j.mu.Unlock()
+			return err
+		}
+	}
+	kept, err := journaled(e)
+	if err != nil {
+		j.mu.Unlock()
+		return err
+	}
+	j.events = append(j.events, kept)
+	after := j.afterAppend
+	j.mu.Unlock()
+	if after != nil {
+		after(e)
+	}
 	return nil
+}
+
+func journaled(e BuildEvent) (BuildEvent, error) {
+	payload, err := json.Marshal(e)
+	if err != nil {
+		return BuildEvent{}, err
+	}
+	var kept BuildEvent
+	err = json.Unmarshal(payload, &kept)
+	return kept, err
 }
 
 func (j *memJournal) BuildEvents(_ context.Context, repo string, staging uuid.UUID, push int) ([]BuildEvent, error) {
 	j.mu.Lock()
-	defer j.mu.Unlock()
 	if j.readFail {
+		j.mu.Unlock()
 		return nil, errors.New("the journal's database is unreachable")
 	}
 	var out []BuildEvent
@@ -248,7 +337,267 @@ func (j *memJournal) BuildEvents(_ context.Context, repo string, staging uuid.UU
 			out = append(out, e)
 		}
 	}
+	after := j.afterEvents
+	j.mu.Unlock()
+	if after != nil {
+		after()
+	}
 	return out, nil
+}
+
+func (j *memJournal) UnfinishedBuildIntents(context.Context) ([]BuildEvent, error) {
+	j.mu.Lock()
+	if j.readFail {
+		j.mu.Unlock()
+		return nil, errors.New("the journal's database is unreachable")
+	}
+	finished := map[string]bool{}
+	for _, e := range j.events {
+		if e.Kind == BuildResult {
+			finished[buildRunKey(e.Repo, e.Staging, e.Push)] = true
+		}
+	}
+	var out []BuildEvent
+	for _, e := range j.events {
+		if e.Kind == BuildJobIntent && !finished[buildRunKey(e.Repo, e.Staging, e.Push)] {
+			out = append(out, e)
+		}
+	}
+	after := j.afterIntents
+	j.mu.Unlock()
+	if after != nil {
+		after()
+	}
+	return out, nil
+}
+
+type fakeWatchEvent struct {
+	object  BuildWatchObject
+	deleted bool
+}
+
+type fakeWatchStream struct {
+	events        []fakeWatchEvent
+	starts        []int
+	ack           int
+	lists         int
+	listErrors    []error
+	listBlock     chan struct{}
+	endEmpty      int
+	lose          bool
+	active        int
+	expiresBefore int
+	openErrors    []error
+	replayBlock   chan struct{}
+	hold          chan struct{}
+	holdAt        int
+	listAt        int
+}
+
+type fakeWatch struct {
+	mu      sync.Mutex
+	t       *testing.T
+	changed chan struct{}
+	streams map[string]*fakeWatchStream
+}
+
+func newFakeWatch() *fakeWatch {
+	return &fakeWatch{changed: make(chan struct{}), streams: map[string]*fakeWatchStream{}}
+}
+
+func (w *fakeWatch) stream(resource string) *fakeWatchStream {
+	if w.streams[resource] == nil {
+		w.streams[resource] = &fakeWatchStream{}
+	}
+	return w.streams[resource]
+}
+
+func (w *fakeWatch) notify() {
+	close(w.changed)
+	w.changed = make(chan struct{})
+}
+
+func (w *fakeWatch) ListWatch(ctx context.Context, q BuildWatchQuery) (BuildWatchBatch, error) {
+	w.mu.Lock()
+	block := w.stream(q.Resource).listBlock
+	w.mu.Unlock()
+	if block != nil {
+		select {
+		case <-block:
+		case <-ctx.Done():
+			return BuildWatchBatch{}, ctx.Err()
+		}
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s := w.stream(q.Resource)
+	s.lists++
+	w.notify()
+	if len(s.listErrors) != 0 {
+		err := s.listErrors[0]
+		s.listErrors = s.listErrors[1:]
+		return BuildWatchBatch{}, err
+	}
+	listed := len(s.events)
+	if s.listAt > 0 {
+		listed, s.listAt = s.listAt, 0
+	}
+	latest := map[string]BuildWatchObject{}
+	for _, e := range s.events[:listed] {
+		var uid string
+		if e.object.Pod != nil {
+			uid = e.object.Pod.UID
+		} else {
+			uid = e.object.Job.UID
+		}
+		if e.deleted {
+			delete(latest, uid)
+		} else {
+			latest[uid] = e.object
+		}
+	}
+	batch := BuildWatchBatch{Version: strconv.Itoa(listed), Snapshot: true}
+	for _, uid := range slices.Sorted(maps.Keys(latest)) {
+		batch.Objects = append(batch.Objects, latest[uid])
+	}
+	return batch, nil
+}
+
+func (w *fakeWatch) Watch(ctx context.Context, q BuildWatchQuery, version string, consume func(BuildWatchBatch) error) error {
+	cursor, err := strconv.Atoi(version)
+	if err != nil {
+		return err
+	}
+	w.mu.Lock()
+	s := w.stream(q.Resource)
+	s.starts = append(s.starts, cursor)
+	if len(s.openErrors) != 0 {
+		err := s.openErrors[0]
+		s.openErrors = s.openErrors[1:]
+		w.notify()
+		w.mu.Unlock()
+		return err
+	}
+	if cursor < s.expiresBefore {
+		w.notify()
+		w.mu.Unlock()
+		return ErrBuildWatchExpired
+	}
+	s.ack = max(s.ack, cursor)
+	s.active++
+	replay := s.replayBlock
+	w.notify()
+	w.mu.Unlock()
+	defer func() {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		s.active--
+		w.notify()
+	}()
+	if replay != nil {
+		select {
+		case <-replay:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	for ctx.Err() == nil {
+		w.mu.Lock()
+		switch {
+		case s.lose:
+			s.lose = false
+			w.mu.Unlock()
+			return io.ErrUnexpectedEOF
+		case s.endEmpty > 0:
+			s.endEmpty--
+			w.mu.Unlock()
+			return nil
+		}
+		changed := w.changed
+		if cursor >= len(s.events) {
+			w.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-changed:
+			}
+			continue
+		}
+		if hold := s.hold; hold != nil && cursor == s.holdAt {
+			w.mu.Unlock()
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-hold:
+			}
+			w.mu.Lock()
+			s.hold = nil
+			w.mu.Unlock()
+			continue
+		}
+		e := s.events[cursor]
+		w.mu.Unlock()
+		o := e.object
+		o.Deleted = e.deleted
+		if err := consume(BuildWatchBatch{Version: o.Version, Objects: []BuildWatchObject{o}}); err != nil {
+			return err
+		}
+		cursor++
+		w.mu.Lock()
+		s.ack = max(s.ack, cursor)
+		w.notify()
+		w.mu.Unlock()
+	}
+	return ctx.Err()
+}
+
+func (w *fakeWatch) emit(resource string, o BuildWatchObject, deleted bool) int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s := w.stream(resource)
+	version := len(s.events) + 1
+	o.Version = strconv.Itoa(version)
+	s.events = append(s.events, fakeWatchEvent{o, deleted})
+	w.notify()
+	return version
+}
+
+func (w *fakeWatch) send(resource string, o BuildWatchObject, deleted bool) {
+	version := w.emit(resource, o, deleted)
+	w.mu.Lock()
+	t, open := w.t, w.stream(resource).active > 0
+	w.mu.Unlock()
+	if t != nil && open {
+		w.await(t, resource, func(s *fakeWatchStream) bool { return s.ack >= version })
+	}
+}
+
+func (w *fakeWatch) await(t *testing.T, resource string, done func(*fakeWatchStream) bool) {
+	t.Helper()
+	timeout := time.NewTimer(10 * time.Second)
+	defer timeout.Stop()
+	for {
+		w.mu.Lock()
+		s := w.stream(resource)
+		ok, changed := done(s), w.changed
+		w.mu.Unlock()
+		if ok {
+			return
+		}
+		select {
+		case <-changed:
+		case <-timeout.C:
+			t.Fatalf("the %s watch did not reach the expected state", resource)
+		}
+	}
+}
+
+func (w *fakeWatch) streamState(resource string) fakeWatchStream {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	s := *w.stream(resource)
+	s.starts = slices.Clone(s.starts)
+	return s
 }
 
 func (j *memJournal) BuildJobEvents(_ context.Context, repo, job string) ([]BuildEvent, error) {
@@ -282,8 +631,12 @@ func (j *memJournal) RecordBuildCause(_ context.Context, e BuildEvent) (Cause, e
 		}
 	}
 	e.Kind = BuildEvidence
-	j.events = append(j.events, e)
-	return *e.Cause, nil
+	kept, err := journaled(e)
+	if err != nil {
+		return Cause{}, err
+	}
+	j.events = append(j.events, kept)
+	return *kept.Cause, nil
 }
 
 func (j *memJournal) kinds(kind string) []BuildEvent {
@@ -304,7 +657,14 @@ var rigNativeJob = json.RawMessage(`{"apiVersion":"batch/v1","kind":"Job","metad
 "annotations":{"theorem.dev/run":"legion-rt-template-run"}},
 "spec":{"template":{"metadata":{"labels":{"legion-remote-test/run":"legion-rt-template-run"}},"spec":{"initContainers":[{"name":"claim","env":[{"name":"RT_RUN","value":"legion-rt-template-run"},
 {"name":"RT_CLAIM","value":"out/legion/legion-rt-template-run/one-shot-claim"}]}],
-"containers":[{"name":"test","env":[{"name":"RT_REF","value":"ffffffffffffffffffffffffffffffffffffffff"},{"name":"RT_RUN","value":"legion-rt-template-run"},{"name":"RT_CMD","value":"x"}]}]}}}}`)
+"containers":[{"name":"test","env":[{"name":"RT_REF","value":"ffffffffffffffffffffffffffffffffffffffff"},{"name":"RT_RUN","value":"legion-rt-template-run"},{"name":"RT_CMD","value":"x"},{"name":"RT_ONE_SHOT","value":"1"}]}]}}}}`)
+
+var rigArmJob = json.RawMessage(strings.Replace(string(rigNativeJob), `,{"name":"RT_ONE_SHOT","value":"1"}`, "", 1))
+
+const (
+	rigWorker       = "dispatch"
+	rigSecondWorker = "second-worker"
+)
 
 type buildReportPublication struct {
 	batch  BuildTargetReportBatch
@@ -314,7 +674,11 @@ type buildReportPublication struct {
 type buildRig struct {
 	t          *testing.T
 	tester     *BuildTester
+	stopWatch  func()
+	wakes      atomic.Int64
 	mgr        *fakeManager
+	workers    *fakeWatch
+	second     *fakeWatch
 	bkt        *fakeBucket
 	jr         *memJournal
 	s          Staging
@@ -332,7 +696,7 @@ func newBuildRig(t *testing.T) *buildRig {
 	t.Helper()
 	id := uuid.MustParse("01940000-0000-7000-8000-000000000001")
 	r := &buildRig{
-		t: t, mgr: newFakeManager(), bkt: newFakeBucket(), jr: &memJournal{},
+		t: t, mgr: newFakeManager(), bkt: newFakeBucket(), jr: &memJournal{}, workers: newFakeWatch(), second: newFakeWatch(),
 		s: Staging{Repo: "acme/widgets", ID: id, BaseSHA: strings.Repeat("b", 40), SHA: strings.Repeat("c", 40), Tester: TesterBuild,
 			Members: []Member{{Number: 1, Head: strings.Repeat("1", 40)}, {Number: 2, Head: strings.Repeat("2", 40)}}},
 		push:      StagingPush{N: 1, Ref: "automation/merge-bot-build/x/1"},
@@ -340,15 +704,68 @@ func newBuildRig(t *testing.T) *buildRig {
 		targets:   []buildTarget{{Label: "//a:a_test", Test: true}, {Label: "//b:b_test", Test: true}},
 		baseFiles: map[string]string{"go.mod": strings.Repeat("d", 64)},
 	}
+	watchClock := clocktest.New(r.now)
+	watchClock.MoveAtEachArm(t)
 	r.tester = &BuildTester{
 		Settings: BuildSettings{Namespace: "builds", TokenLabel: rigLabel, Bucket: "bucket", Prefix: "out/legion/",
-			NativeJob: rigNativeJob, ArmJob: rigNativeJob, Parts: 2, Interval: time.Nanosecond,
+			NativeJob: rigNativeJob, ArmJob: rigArmJob, Parts: 2,
 			RemoteCache: "grpcs://cache.example.invalid"}.WithDefaults(),
-		Manager: r.mgr, Bucket: r.bkt, Journal: r.jr,
-
+		Manager: r.mgr, Workers: map[string]BuildWatchSource{rigWorker: r.workers, rigSecondWorker: r.second},
+		Bucket: r.bkt, Journal: r.jr, Clock: watchClock,
 		PublishTargetReports: r.publishTargetReports,
 	}
+	r.mgr.t, r.workers.t, r.second.t = t, t, t
+	r.startWatch()
+	t.Cleanup(func() { r.stopWatch() })
 	return r
+}
+
+func (r *buildRig) startWatch() {
+	r.t.Helper()
+	r.runWatch()
+	r.awaitWatches(1)
+}
+
+func (r *buildRig) runWatch() {
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	tester := r.tester
+	go func() {
+		defer close(stopped)
+		tester.Watch(ctx, func() { r.wakes.Add(1) })
+	}()
+	r.stopWatch = func() {
+		cancel()
+		<-stopped
+	}
+}
+
+func (r *buildRig) awaitWatches(open int) {
+	r.t.Helper()
+	r.tester.Manager.(*fakeManager).await(r.t, BuildWatchJobs, func(s *fakeWatchStream) bool { return s.active == open })
+	for _, source := range r.tester.Workers {
+		for _, resource := range []string{BuildWatchJobs, BuildWatchPods} {
+			source.(*fakeWatch).await(r.t, resource, func(s *fakeWatchStream) bool { return s.active == open })
+		}
+	}
+}
+
+func (r *buildRig) restart(edit func(*BuildTester)) {
+	r.t.Helper()
+	r.restartWithoutWaiting(edit)
+	r.awaitWatches(1)
+}
+
+func (r *buildRig) restartWithoutWaiting(edit func(*BuildTester)) {
+	r.stopWatch()
+	old := r.tester
+	r.tester = &BuildTester{Settings: old.Settings, Manager: old.Manager, Workers: old.Workers, Bucket: old.Bucket,
+		Journal: old.Journal, Log: old.Log, Clock: old.Clock, PublishTargetReports: old.PublishTargetReports,
+		MainRunsAt: old.MainRunsAt}
+	if edit != nil {
+		edit(r.tester)
+	}
+	r.runWatch()
 }
 
 func (r *buildRig) publishTargetReports(_ context.Context, repo, run, commit string, body []byte) error {
@@ -382,6 +799,7 @@ func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, mi
 	for _, label := range labels {
 		r.targets = append(r.targets, buildTarget{Label: label, Test: true})
 	}
+	landingRigs.Store(r.tester, r)
 	finish := func(s Staging, failed *FailedTargetsFile) {
 		t.Helper()
 		if s.Tester != TesterBuild || s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() {
@@ -409,9 +827,50 @@ func newBuildLandingRig(t *testing.T, journal BuildJournal, options []string, mi
 			}
 			r.run(name, jobRun{objects: objects})
 		}
-		clear(r.tester.lastRead)
 	}
 	return r.tester, finish
+}
+
+var landingRigs sync.Map
+
+// RestartBuildTesterForTest replaces tester, which a landing fixture returned, with a new process's:
+// the old one's watches stop, and the new one's start with nothing in memory.
+func RestartBuildTesterForTest(t *testing.T, tester *BuildTester) *BuildTester {
+	t.Helper()
+	rig, ok := landingRigs.Load(tester)
+	if !ok {
+		t.Fatal("the tester is not one that a landing fixture returned")
+	}
+	r := rig.(*buildRig)
+	r.restart(nil)
+	landingRigs.Store(r.tester, r)
+	return r.tester
+}
+
+// BuildWatchForTest gives how many run tokens the watch of tester, which a landing fixture
+// returned, reads, and how many wakes it gave.
+func BuildWatchForTest(t *testing.T, tester *BuildTester) (tokens int, wakes int64) {
+	t.Helper()
+	rig, ok := landingRigs.Load(tester)
+	if !ok {
+		t.Fatal("the tester is not one that a landing fixture returned")
+	}
+	tester.mu.Lock()
+	defer tester.mu.Unlock()
+	return len(tester.watched.tokens), rig.(*buildRig).wakes.Load()
+}
+
+// RemoveBuildJobsForTest deletes each Job on the manager of tester, which a landing fixture
+// returned, as a person would.
+func RemoveBuildJobsForTest(t *testing.T, tester *BuildTester) {
+	t.Helper()
+	m := tester.Manager.(*fakeManager)
+	m.mu.Lock()
+	names := slices.Sorted(maps.Keys(m.jobs))
+	m.mu.Unlock()
+	for _, name := range names {
+		m.remove(name)
+	}
 }
 
 func NewBuildLandingRigWithoutTestOutputForTest(t *testing.T, journal BuildJournal, label, output string) (*BuildTester, func(Staging, *FailedTargetsFile)) {
@@ -546,30 +1005,54 @@ func (r *buildRig) armPart() int {
 }
 
 type jobRun struct {
-	objects       map[string][]byte
-	upload        func() []byte
-	manifest      func(*buildManifest)
-	manifestBytes func(buildManifest) []byte
-	end           string
-	afterPublish  func(r *buildRig, job string, m buildManifest)
+	objects        map[string][]byte
+	upload         func(BuildPod, string) []byte
+	manifest       func(*buildManifest)
+	manifestBytes  func(buildManifest) []byte
+	end            string
+	afterPublish   func(r *buildRig, job string, m buildManifest)
+	pods           []runPod
+	claim          string
+	workerToken    string
+	workerCluster  string
+	foreign        func(buildManifest) []byte
+	message        func(string) string
+	otherContainer bool
+}
+
+type runPod struct {
+	name, owner                         string
+	hidden, endHidden, fails, publishes bool
+}
+
+func rigPodProofEnv(pod BuildPod, workerUID string) []string {
+	return []string{"PROOF_POD_NAME=" + pod.Name, "PROOF_POD_UID=" + pod.UID, "PROOF_JOB_UID=" + workerUID}
 }
 
 func (r *buildRig) admit(name string) {
 	r.mgr.edit(r.jobName(name), func(j *fakeBuildJob) {
-		j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now}
+		j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now, Cluster: rigWorker}
 	})
 }
 
 func (r *buildRig) run(name string, run jobRun) {
 	r.t.Helper()
 	r.publish(name, run)
+	r.finishJob(name, run)
+}
+
+func (r *buildRig) finishJob(name string, run jobRun) {
 	r.mgr.edit(r.jobName(name), func(j *fakeBuildJob) {
 		switch {
 		case run.end == "":
 			if j.workload == (BuildWorkload{}) {
-				j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now}
+				cluster := run.workerCluster
+				if cluster == "" {
+					cluster = rigWorker
+				}
+				j.workload = BuildWorkload{Admitted: true, AdmittedAt: r.now, Cluster: cluster}
 			}
-			j.job.Complete = true
+			j.job.Complete, j.job.CompletedAt = true, r.now
 		case strings.HasPrefix(run.end, "failed:"):
 			j.job.Failed, j.job.FailedReason = true, strings.TrimPrefix(run.end, "failed:")
 		default:
@@ -580,10 +1063,61 @@ func (r *buildRig) run(name string, run jobRun) {
 
 func (r *buildRig) publish(name string, run jobRun) {
 	r.t.Helper()
-	m := buildManifest{Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256}
+	r.publishForJob(name, r.jobName(name), run)
+}
+
+func (r *buildRig) publishForJob(name, jobName string, run jobRun) {
+	r.t.Helper()
+	cluster := run.workerCluster
+	if cluster == "" {
+		cluster = rigWorker
+	}
+	token := r.token(name)
+	workerToken := run.workerToken
+	if workerToken == "" {
+		workerToken = token
+	}
+	workerUID := "uid-worker-" + name
+	worker, watched := r.tester.Workers[cluster].(*fakeWatch)
+	if !watched {
+		worker = newFakeWatch()
+	}
+	worker.send(BuildWatchJobs, BuildWatchObject{Token: workerToken, Job: &BuildJob{Name: jobName, UID: workerUID, Labels: map[string]string{rigLabel: workerToken}}}, false)
+	pods := run.pods
+	if len(pods) == 0 {
+		pods = []runPod{{publishes: true}}
+	}
+	observed := make([]BuildPod, len(pods))
+	var publisher BuildPod
+	for i, pod := range pods {
+		p := BuildPod{Name: pod.name, OwnerUID: pod.owner, Phase: "Running"}
+		if p.Name == "" {
+			p.Name = fmt.Sprintf("%s-pod-%d", name, i+1)
+		}
+		p.UID = "uid-" + p.Name
+		if p.OwnerUID == "" {
+			p.OwnerUID = workerUID
+		}
+		if pod.publishes {
+			publisher = p
+		}
+		observed[i] = p
+		if !pod.hidden {
+			worker.send(BuildWatchPods, BuildWatchObject{Token: token, Pod: &p}, false)
+		}
+	}
+	arch := r.jobEvent(name, BuildJobIntent).Arch
+	if claim := run.claim; claim != "-" && arch != BuildArchArm {
+		if claim == "" {
+			claim = publisher.Name
+		}
+		r.bkt.write(r.tester.Settings.object(name, "one-shot-claim"), []byte(claim+" 2026-12-25T12:00:00Z"))
+	}
+	m := buildManifest{Commit: r.s.SHA, TargetsSHA256: r.plan().TargetsSHA256,
+		Pod: publisher.Name, PodUID: publisher.UID, JobUID: workerUID}
 	var data []byte
 	if run.upload != nil {
-		data = run.upload()
+		data = run.upload(publisher, workerUID)
 	} else {
 		for _, objName := range slices.Sorted(maps.Keys(run.objects)) {
 			obj := run.objects[objName]
@@ -598,10 +1132,60 @@ func (r *buildRig) publish(name string, run jobRun) {
 			data = run.manifestBytes(m)
 		}
 	}
+	digest := sha256Hex(data)
+	if run.foreign != nil {
+		data = run.foreign(m)
+	}
 	r.bkt.write(r.tester.Settings.object(name, BuildManifestObject), data)
 	if run.afterPublish != nil {
 		run.afterPublish(r, name, m)
 	}
+	for i, pod := range pods {
+		if pod.hidden || pod.endHidden || (!pod.publishes && !pod.fails) {
+			continue
+		}
+		p := observed[i]
+		if pod.fails {
+			p.Phase = "Failed"
+			p.Ended = []BuildContainerEnd{{Name: "test", ExitCode: 137}}
+		} else {
+			p.Phase = "Succeeded"
+			message := "LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=" + digest + "\nLEGION_REMOTE_TEST_DISPATCHED=1\n"
+			if run.otherContainer {
+				p.Ended = append(p.Ended, BuildContainerEnd{Name: "sidecar", Message: message})
+			}
+			if run.message != nil {
+				message = run.message(message)
+			}
+			p.Ended = append(p.Ended, BuildContainerEnd{Name: "test", Message: message})
+		}
+		worker.send(BuildWatchPods, BuildWatchObject{Token: token, Pod: &p}, false)
+	}
+}
+
+func (r *buildRig) requireWorkerWitness(run string) {
+	r.t.Helper()
+	job := r.jobEvent(run, BuildJobWorker)
+	end := r.jobEvent(run, BuildPodEnd)
+	if job.Worker != rigWorker || job.Name != r.jobName(run) || job.UID != "uid-worker-"+run {
+		r.t.Fatalf("worker copy of %s: %+v", run, job)
+	}
+	if end.Worker != rigWorker || end.Pod == nil || end.Pod.Name != run+"-pod-1" || end.Pod.UID != "uid-"+end.Pod.Name ||
+		end.Pod.OwnerUID != job.UID || end.Pod.Phase != "Succeeded" || len(end.Pod.Ended) != 1 || end.Pod.Ended[0].Name != "test" ||
+		!strings.Contains(end.Pod.Ended[0].Message, "LEGION_REMOTE_TEST_MANIFEST_SHA256=") {
+		r.t.Fatalf("worker pod of %s: end %+v", run, end.Pod)
+	}
+}
+
+func (r *buildRig) publishedEnd(run, phase string) BuildPod {
+	r.t.Helper()
+	object, found, err := r.bkt.Read(r.t.Context(), r.tester.Settings.object(run, BuildManifestObject), 0, maxBuildManifestBytes)
+	if err != nil || !found {
+		r.t.Fatalf("manifest of %s: present = %t, error = %v", run, found, err)
+	}
+	name := run + "-pod-1"
+	return BuildPod{Name: name, UID: "uid-" + name, OwnerUID: "uid-worker-" + run, Phase: phase,
+		Ended: []BuildContainerEnd{{Name: "test", Message: "LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=" + sha256Hex(object.Data) + "\n"}}}
 }
 
 func (r *buildRig) completeServiceJob(run string, objects map[string][]byte) {
@@ -750,6 +1334,15 @@ func (r *buildRig) partsRun(runs map[int]jobRun) BuildRead {
 	return r.read()
 }
 
+func (r *buildRig) atReadAgain(read BuildRead) BuildRead {
+	r.t.Helper()
+	if read.State != BuildPending || read.ReadAgainAt.IsZero() {
+		return read
+	}
+	r.now = read.ReadAgainAt
+	return r.read()
+}
+
 func wantNoResult(t *testing.T, read BuildRead, reason string) {
 	t.Helper()
 	if read.State != BuildNoResult {
@@ -766,4 +1359,73 @@ func mustJSON(v any) []byte {
 		panic(err)
 	}
 	return data
+}
+
+func TestBuildWaitsForTheSuccessfulReplacementPod(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	arm := r.armPart()
+	parts := r.toParts(jobRun{})
+	for i, part := range parts {
+		run := jobRun{objects: r.partObjects(i+1, 0, nil)}
+		if i+1 == arm {
+			run.pods = []runPod{{fails: true}, {publishes: true, endHidden: true}}
+		}
+		r.run(part, run)
+	}
+	read := r.read()
+	if want := r.now.Add(-time.Second).Add(r.tester.Settings.EndGrace); read.State != BuildPending || len(r.jr.kinds(BuildJobLost)) != 0 || !read.ReadAgainAt.Equal(want) {
+		t.Fatalf("while the replacement's end is in flight: state %v, reason %q, read again at %v; want pending until %v", read.State, read.Reason, read.ReadAgainAt, want)
+	}
+	reads := r.mgr.managerReads()
+	if read := r.read(); read.State != BuildPending || r.mgr.managerReads() != reads {
+		t.Fatalf("a read with no change: state %v, %d manager reads; want pending and none", read.State, r.mgr.managerReads()-reads)
+	}
+	part := parts[arm-1]
+	object, found, err := r.bkt.Read(t.Context(), r.tester.Settings.object(part, BuildManifestObject), 0, maxBuildManifestBytes)
+	if err != nil || !found {
+		t.Fatalf("replacement's manifest: present = %t, error = %v", found, err)
+	}
+	pod := BuildPod{Name: part + "-pod-2", UID: "uid-" + part + "-pod-2", OwnerUID: "uid-worker-" + part, Phase: "Succeeded",
+		Ended: []BuildContainerEnd{{Name: "test", Message: "LEGION_REMOTE_TEST_EXIT=0\nLEGION_REMOTE_TEST_MANIFEST_SHA256=" + sha256Hex(object.Data) + "\n"}}}
+	r.workers.send(BuildWatchPods, BuildWatchObject{Token: r.token(part), Pod: &pod}, false)
+	if read := r.read(); read.State != BuildPassed {
+		t.Fatalf("after the replacement's end was saved: state %v, reason %q; want passed", read.State, read.Reason)
+	}
+}
+
+func TestBuildAdmissionBindsTheWorker(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, placement, reason string
+		refused                 bool
+	}{
+		{name: "placement is not reported yet"},
+		{name: "unknown worker", placement: "unconfigured", refused: true,
+			reason: `is refused: the manager placed the Job on cluster "unconfigured", which is not one of the workers Dispatch reads (dispatch, second-worker)`},
+		{name: "placement changed", placement: "other-worker", reason: "the manager Workload's admission changed"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newBuildRig(t)
+			r.read()
+			plan := r.jobsOf(BuildRolePlan)[0]
+			r.admit(plan)
+			if row.name == "placement changed" {
+				r.read()
+				r.completeServiceJob(plan, r.planObjects())
+			}
+			r.mgr.edit(r.jobName(plan), func(j *fakeBuildJob) { j.workload.Cluster = row.placement })
+			read := r.read()
+			if row.reason != "" {
+				wantNoResult(t, read, row.reason)
+				if refused, lost, deleted := r.jr.kinds(BuildJobRefused), r.jr.kinds(BuildJobLost), r.jr.kinds(BuildJobDeleted); row.refused &&
+					(len(refused) != 1 || len(lost) != 0 || len(deleted) != 1 || deleted[0].Name != r.jobName(plan)) {
+					t.Fatalf("a Job placed outside the workers: refusals %+v, losses %+v, deletes %+v; want one refusal, no loss and the manager Job deleted", refused, lost, deleted)
+				}
+			} else if read.State != BuildPending || len(r.jr.kinds(BuildJobAdmitted)) != 0 {
+				t.Fatalf("Workload with no worker gave state %v and admission events %v", read.State, r.jr.kinds(BuildJobAdmitted))
+			}
+		})
+	}
 }

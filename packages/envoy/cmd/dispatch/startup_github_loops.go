@@ -192,6 +192,9 @@ func (startup *startupState) startGitHubLoops() func() {
 		}
 		startMergeBotLoop(bot, mergeWindow, func() {
 			runner.startJob(jobMergeBot, func() {
+				if bot.BuildTester != nil {
+					go bot.BuildTester.Watch(ctx, bot.Wake)
+				}
 				go bot.RunMainFailureRecords(ctx)
 				bot.Run(ctx)
 			})
