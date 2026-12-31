@@ -54,7 +54,7 @@ lenses_on() {
 }
 
 new_issue() {
-  send POST /api/v1/issues "$(jq -cn --arg p "$project" --arg s "$session" --arg t "$2" \
+  send POST /api/v2/issues "$(jq -cn --arg p "$project" --arg s "$session" --arg t "$2" \
     '{project: $p, title: $t, force: true, actor: {kind: "session", id: $s},
       spec: "The spec of \($t), which lenses are invoked on."}')"
   want_status 201 "$1" "create the issue for $2"

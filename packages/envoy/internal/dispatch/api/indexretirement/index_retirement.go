@@ -39,6 +39,8 @@ func runIndexRetirementOn(ctx context.Context, c clock.Clock, retire func(contex
 			slog.Info(indexRetirementDeferredLine, "error", err, "dropped", dropped, "retry", retry.String())
 		case errors.Is(err, store.ErrIndexRetirementDeferred):
 			slog.Warn(indexRetirementDeferredLine, "error", err, "dropped", dropped, "retry", retry.String())
+		case errors.Is(err, store.ErrIndexBuildGaveWay):
+			slog.Info("dispatch: the index retirement gave way to a migration; trying again later", "dropped", dropped, "retry", retry.String())
 		default:
 			slog.Error(indexRetirementFailedLine, "error", err, "dropped", dropped, "retry", retry.String())
 		}
