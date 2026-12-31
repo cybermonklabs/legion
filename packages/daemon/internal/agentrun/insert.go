@@ -27,6 +27,10 @@ import (
 // also when the conversation shows it in another way. Where only the program has the result (Job.Untold),
 // the item then stays until the model has that too, but starts no other turn.
 //
+// A program can write an item that a turn takes at the very end of it, and ask the model nothing more. So such
+// an item stays until a request to the model came after it. When no other turn brings one, the item starts a
+// turn that points to it.
+//
 // A program that dies takes with it the jobs that ran and the results that only it had, and a launcher that
 // dies also the results that it held. One item then names all these jobs. Those that a person's stop ended
 // keep their own.
@@ -69,7 +73,7 @@ func (r *runner) heldItems() []*item {
 			lost = append(lost, job)
 		}
 	}
-	return append(items, lostItem(lost)...)
+	return append(items, lostItem(lost, r.hasTask())...)
 }
 
 // cutOff keeps these jobs, which ran when the program died, until the agent knows of it.
@@ -83,8 +87,8 @@ func (r *runner) cutOff(jobs ...journal.Held) []journal.Held {
 }
 
 // lostItem gives one item for all these jobs, whose results are gone. A command can outlive the program that
-// started it.
-func lostItem(jobs []journal.Held) []*item {
+// started it. An agent whose launcher started again has no launch until it asks for its task again.
+func lostItem(jobs []journal.Held, taskAgain bool) []*item {
 	if len(jobs) == 0 {
 		return nil
 	}
@@ -104,6 +108,9 @@ func lostItem(jobs []journal.Held) []*item {
 		text += "\n\nThese background jobs of yours had ended before, and their results may not have reached you:\n" + ended
 	}
 	text += "\n\nLook at what each job did before you start it again."
+	if taskAgain {
+		text += goOn(true)
+	}
 	return []*item{{id: jobs[len(jobs)-1].ID + ":lost", jobs: jobs, blocks: []acp.ContentBlock{acp.TextBlock(text)}}}
 }
 
@@ -154,7 +161,11 @@ func (r *runner) runsOn() {
 
 func running(jobs []Job) (held []journal.Held) {
 	for _, job := range jobs {
-		held = append(held, journal.Held{ID: job.ID, Name: job.Name, State: journal.HeldRuns})
+		state := journal.HeldRuns
+		if job.Blocks != nil {
+			state = journal.HeldEnded
+		}
+		held = append(held, journal.Held{ID: job.ID, Name: job.Name, State: state})
 	}
 	return held
 }
@@ -176,7 +187,7 @@ func (r *runner) lose(items []*item) {
 		lost = append(lost, it.jobs...)
 		r.forget(it)
 	}
-	r.items = append(r.items, lostItem(lost)...)
+	r.items = append(r.items, lostItem(lost, false)...)
 }
 
 // personStopped says whether a person stopped the turn that runs, or else the last one.
@@ -308,7 +319,7 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 	case err != nil && inside:
 		r.log.Warn("the program did not say whether it took the end of a job", "job", it.id, "error", err)
 	}
-	r.given(it, t, Sought{Blocks: it.blocks, Since: since}, inside)
+	r.given(it, t, Sought{Blocks: it.blocks, Seen: inside, Since: since}, inside)
 }
 
 // given tells the clients of an item that the program got in this turn, and looks for it. When it went
@@ -317,19 +328,48 @@ func (r *runner) given(it *item, t *turn, sought Sought, inside bool) {
 	r.hub.Message(acphub.Message{ID: it.id, Actor: legionacp.ActorLegion, Blocks: it.blocks})
 	r.seek(it, func() bool {
 		over := !t.runs()
-		shown, read := r.shows(t.conversation, sought)
+		r.mu.Lock()
+		past := r.past
+		r.mu.Unlock()
+		shown, read := r.find(&sent{id: it.id, conversation: t.conversation, went: sought.Since.Add(time.Millisecond), note: it.quiet, sought: []Sought{sought}})
 		if shown || over && it.quiet && t.answered() {
 			r.mu.Lock()
 			r.went(it)
-			r.hub.MessageState(it.id, legionacp.MessageSaved)
-			r.mu.Unlock()
-			if shown {
-				r.keepWriter(written{Conversation: t.conversation, Delivery: it.id, Actor: legionacp.ActorLegion, At: sought.Since.Add(time.Millisecond)}, sought)
+			if !shown {
+				r.hub.MessageState(it.id, legionacp.MessageSaved)
 			}
+			r.mu.Unlock()
 			return true
 		}
-		return over && read && inside
+		if !over || !read || !inside {
+			return false
+		}
+		unread := &sent{id: it.id, conversation: t.conversation, sought: []Sought{sought}}
+		unread.sought[0].Seen = false
+		return r.locate(unread) && (len(unread.places) == 0 || r.pointTo(it, past))
 	})
+}
+
+// pointTo starts a turn that points to an item, because the conversation shows it and the model did not see it.
+// While another turn runs or is due, it says no: the first request of that turn has the item too. So it does when
+// more turns are past than before the look at the conversation.
+func (r *runner) pointTo(it *item, past int) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if !r.starts() || r.past != past {
+		return false
+	}
+	blocks := unreadPrompt()
+	if err := r.begin(journal.KindWork, it.id, blocks); err != nil {
+		r.log.Error("the turn for the end of a job did not start", "job", it.id, "error", err)
+		return false
+	}
+	it.blocks = blocks
+	return true
+}
+
+func unreadPrompt() []acp.ContentBlock {
+	return []acp.ContentBlock{acp.TextBlock("What came in before this message, at the very end of your turn, you have not read yet. Read it now, and go on.")}
 }
 
 // answered says whether the model answered the prompt of this turn, which is over. The model had the
@@ -343,7 +383,7 @@ func (r *runner) settled(it *item) bool {
 	if message.State == journal.MessageStarted {
 		return true
 	}
-	if !r.absent(launcherwire.TurnRequest{Message: it.id, Blocks: it.blocks}, message, legionacp.ActorLegion) {
+	if !r.absent(launcherwire.TurnRequest{Message: it.id, Blocks: it.blocks}, message) {
 		return false
 	}
 	r.mu.Lock()

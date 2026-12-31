@@ -215,17 +215,18 @@ const (
 	shownSteered = `{"timestamp":"2026-12-30T05:37:05.811Z","ordinal":39,"type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"item_3","client_id":"7a123c87","content":[{"type":"text","text":"Say also the word STEER.","text_elements":[]}]}}}`
 	noted        = `{"timestamp":"2026-12-30T05:37:06.810Z","ordinal":39,"type":"response_item","payload":{"type":"message","id":"msg_4","role":"user","content":[{"type":"input_text","text":"The stop ended your background subagent 01a2c651-0368-7912-9598-5511a953b97f, so it does not run any more and gives no result."},{"type":"input_text","text":"Does it run?"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["user.text","user.text"]}}}`
 	compacted    = `{"timestamp":"2026-12-30T05:38:45.708Z","ordinal":21,"type":"compacted","payload":{"message":"Another language model started to solve this problem"}}`
+	requested    = `{"timestamp":"2026-12-30T05:37:06.410Z","ordinal":38,"type":"token_usage_record","payload":{"thread_id":"` + conversation + `","usage":{}}}`
 )
 
 func TestConversationShowsAMessage(t *testing.T) {
 	t.Parallel()
 	program, settings := prepare(t)
 	text := func(text string) []acp.ContentBlock { return []acp.ContentBlock{acp.TextBlock(text)} }
-	if found, err := program.Shows(conversation, agentrun.Sought{Blocks: text("What is the role word?")}); found || err != nil {
-		t.Fatalf("a conversation without a file: %t, %v", found, err)
+	if places, err := program.Shows(conversation, agentrun.Sought{Blocks: text("What is the role word?")}); len(places) > 0 || err != nil {
+		t.Fatalf("a conversation without a file: %+v, %v", places, err)
 	}
 	keep(t, settings, first, surroundings, question, everything, compacted)
-	keep(t, settings, second, steered, shownSteered, noted)
+	keep(t, settings, second, steered, shownSteered, requested, noted)
 	all := []acp.ContentBlock{
 		acp.TextBlock("Say PICTURE only."), acp.ImageBlock("iVBORw0K", "image/png"), acp.ResourceLinkBlock("plan.md", "file:///work/plan.md"),
 		acp.ResourceBlock(acp.EmbeddedResourceResource{TextResourceContents: &acp.TextResourceContents{Uri: "file:///work/note.md", Text: "The note."}}),
@@ -233,31 +234,53 @@ func TestConversationShowsAMessage(t *testing.T) {
 	}
 	at := time.Date(2026, 12, 30, 5, 36, 54, 204_000_000, time.UTC)
 	none, last := agentrun.Place{}, agentrun.Place{Row: "msg_3", Later: 1, Message: "item_3"}
+	waits := agentrun.Place{Row: "msg_4", Block: 1, Blocks: 1}
 	for name, tc := range map[string]struct {
 		sought agentrun.Sought
 		want   bool
 		place  agentrun.Place
 	}{
-		"a message of the older file":            {agentrun.Sought{Blocks: text("What is the role word?")}, true, none},
-		"the same one, after a limit":            {agentrun.Sought{Blocks: text("What is the role word?"), Since: at}, false, none},
-		"each kind of block":                     {agentrun.Sought{Blocks: all}, true, none},
-		"the first block and any others":         {agentrun.Sought{Blocks: all[:1], More: true}, true, none},
-		"the first block alone":                  {agentrun.Sought{Blocks: all[:1]}, false, none},
-		"another picture":                        {agentrun.Sought{Blocks: []acp.ContentBlock{all[0], acp.ImageBlock("AAAA", "image/png")}, More: true}, false, none},
-		"what Codex itself wrote for the model":  {agentrun.Sought{Blocks: text("<environment_context>\n  <cwd>/work</cwd>\n</environment_context>")}, false, none},
-		"a message during a turn, in a new file": {agentrun.Sought{Blocks: text("Say also the word STEER.")}, true, last},
-		"the ID of its row":                      {agentrun.Sought{ID: "msg_3"}, true, last},
-		"a message after the launcher's note":    {agentrun.Sought{Blocks: text("Does it run?")}, true, agentrun.Place{Row: "msg_4", Block: 1, Blocks: 1}},
+		"a message of the older file":               {agentrun.Sought{Blocks: text("What is the role word?")}, true, none},
+		"the same one, after a limit":               {agentrun.Sought{Blocks: text("What is the role word?"), Since: at}, false, none},
+		"each kind of block":                        {agentrun.Sought{Blocks: all}, true, none},
+		"the first block and any others":            {agentrun.Sought{Blocks: all[:1], More: true}, true, none},
+		"the first block alone":                     {agentrun.Sought{Blocks: all[:1]}, false, none},
+		"another picture":                           {agentrun.Sought{Blocks: []acp.ContentBlock{all[0], acp.ImageBlock("AAAA", "image/png")}, More: true}, false, none},
+		"what Codex itself wrote for the model":     {agentrun.Sought{Blocks: text("<environment_context>\n  <cwd>/work</cwd>\n</environment_context>")}, false, none},
+		"a message during a turn, in a new file":    {agentrun.Sought{Blocks: text("Say also the word STEER.")}, true, last},
+		"the ID of its row":                         {agentrun.Sought{ID: "msg_3"}, true, last},
+		"one with a request of the model after it":  {agentrun.Sought{Blocks: text("Say also the word STEER."), Seen: true}, true, last},
+		"one with no request of the model after it": {agentrun.Sought{Blocks: text("Does it run?"), Seen: true}, false, waits},
+		"a message after the launcher's note":       {agentrun.Sought{Blocks: text("Does it run?")}, true, waits},
 		"the launcher's note itself": {agentrun.Sought{Blocks: text("The stop ended your background subagent 01a2c651-0368-7912-9598-5511a953b97f, so it does not run any more and gives no result."),
 			More: true}, true, agentrun.Place{Row: "msg_4", Blocks: 1}},
 		"nothing to look for": {agentrun.Sought{}, false, none},
 	} {
-		if found, err := program.Shows(conversation, tc.sought); found != tc.want || err != nil {
-			t.Errorf("%s: shown %t (%v), want %t", name, found, err, tc.want)
+		places, err := program.Shows(conversation, tc.sought)
+		if len(places) > 0 != tc.want || err != nil {
+			t.Errorf("%s: shown at %+v (%v), want %t", name, places, err, tc.want)
+		}
+		if want := tc.place; len(places) == 1 && want != none {
+			if want.Later = 0; places[0] != want {
+				t.Errorf("%s: shown at %+v, want %+v", name, places[0], want)
+			}
 		}
 		if place, err := program.Place(conversation, tc.sought); place != tc.place || err != nil {
 			t.Errorf("%s: the place %+v (%v), want %+v", name, place, err, tc.place)
 		}
+	}
+}
+
+func TestEachPlaceOfAMessage(t *testing.T) {
+	t.Parallel()
+	program, settings := prepare(t)
+	again := strings.NewReplacer("msg_3", "msg_5", "item_3", "item_5", "05:37:05", "05:37:07").Replace
+	keep(t, settings, first, question, shown, steered)
+	keep(t, settings, second, again(steered), again(shownSteered))
+	want := []agentrun.Place{{Row: "msg_3"}, {Row: "msg_5", Message: "item_5"}}
+	places, err := program.Shows(conversation, agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("Say also the word STEER.")}})
+	if !slices.Equal(places, want) || err != nil {
+		t.Fatalf("the message is at %+v (%v), want %+v", places, err, want)
 	}
 }
 
