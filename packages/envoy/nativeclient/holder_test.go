@@ -434,7 +434,7 @@ func TestANewConnectionPublishedBeforeTheWaitKeepsTheRolesShare(t *testing.T) {
 		s.ending, s.rolesUntil, s.endsBy = true, time.Now().Add(2*time.Second), time.Now().Add(4*time.Second)
 		s.link = &link{s: s}
 		begun := time.Now()
-		s.waitForAConnection(t.Context())
+		s.waitForTheRoles(t.Context())
 		if got := time.Since(begun); got != 2*time.Second {
 			t.Errorf("the published connection leaves the roles %s, want two seconds before the goodbye", got)
 		}

@@ -465,7 +465,8 @@ func (s *Session) roleEnded(h *holder) {
 //
 // It ends by the deadline of ctx, or within Times.End and Times.Farewell together where ctx has none. The goodbye
 // keeps a share of that time, since without it the agent's next session waits until this one no longer counts as
-// live. If the connection comes back only in that share, the receipts and the releases get half of it.
+// live. Each time the connection comes back only in that share, the receipts and the releases get half of what is
+// left of it.
 // It ends in Close, so no method of the host may call it, and one that does not return holds it up beyond every
 // bound.
 //
@@ -512,28 +513,23 @@ func (s *Session) End(ctx context.Context) {
 		return
 	}
 	if !none {
-		s.within(ctx, &s.rolesUntil, s.allDone)
-		s.waitForAConnection(ctx)
+		s.waitForTheRoles(ctx)
 	}
 	s.farewell(ctx, farewell)
 }
 
-func (s *Session) waitForAConnection(ctx context.Context) {
-	s.mu.Lock()
-	down := s.link == nil
-	s.mu.Unlock()
-	select {
-	case <-s.allDone:
-		return
-	default:
+func (s *Session) waitForTheRoles(ctx context.Context) {
+	for s.within(ctx, &s.rolesUntil, s.allDone) {
+		s.mu.Lock()
+		isRenewed, isUp := s.clock.Now().Before(s.rolesUntil), s.link != nil
+		s.mu.Unlock()
+		if !isRenewed && (isUp || s.within(ctx, &s.endsBy, s.back)) {
+			return
+		}
 	}
-	if down {
-		s.within(ctx, &s.endsBy, s.back)
-	}
-	s.within(ctx, &s.rolesUntil, s.allDone)
 }
 
-func (s *Session) within(ctx context.Context, bound *time.Time, done <-chan struct{}) {
+func (s *Session) within(ctx context.Context, bound *time.Time, done <-chan struct{}) (isOver bool) {
 	for {
 		s.mu.Lock()
 		timer := s.clock.NewTimerAt(*bound)
@@ -544,11 +540,18 @@ func (s *Session) within(ctx context.Context, bound *time.Time, done <-chan stru
 			continue
 		case <-done:
 		case <-timer.C():
+			select {
+			case <-done:
+			case <-ctx.Done():
+			case <-s.ctx.Done():
+			default:
+				isOver = true
+			}
 		case <-ctx.Done():
 		case <-s.ctx.Done():
 		}
 		timer.Stop()
-		return
+		return isOver
 	}
 }
 

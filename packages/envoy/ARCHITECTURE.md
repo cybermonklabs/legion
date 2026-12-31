@@ -773,6 +773,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A new epoch belongs to one of the claims that were out when the look went, so it settles the last of them only once the others have had their answers, and not because the others have grown old.
   From the moment at which the host ends the session no claim goes out, also none that was only waiting for its turn.
   The bound of that end is the host's, also where it is longer than the library's own, and a second end can only bring it forward: the goodbye keeps its share, or the session would count as live for minutes after its program is gone.
+  While there is no connection the goodbye could not go either, so an end whose roles are not done waits for each new connection, up to that bound.
   A wish of the host ends with a definite answer to its own claim, or to the look before a claim by force, and never with the word `lost` alone.
   A refusal ends no wish where a soft claim can still win the role from the holder that it names: one that is not live, one that has handed the role back, or the program's last session (`mayWinFrom`).
   Each wish that is answered with a hold brings its own `held`, also where the session held the role all the time, so a host tells a new hold by `HeldSince` and not by the word.

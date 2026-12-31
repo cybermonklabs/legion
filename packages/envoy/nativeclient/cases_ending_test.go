@@ -3792,3 +3792,78 @@ func endingAsksUntil(t *testing.T, r *rig, begun, until time.Time, pause time.Du
 	}
 	pushWithin(t, "the last look goes before the roles' share is over", until.Sub(last), 0, pause+4*lag)
 }
+
+func TestCase_E5_TheConnectionBreaksAgainInTheShareOfTheEnd(t *testing.T) {
+	t.Parallel()
+	const receipt = native.RoleCallVerbReceipt
+	lost := treatment{loseRequest: true}
+	for _, run := range []struct {
+		name                  string
+		bound, farewell       time.Duration
+		returns, breaks, last time.Duration
+		first                 treatment
+		isEarly               bool
+		releases              []bool
+	}{
+		{name: "it is back within the roles' new time", bound: 20 * time.Second, farewell: 5 * time.Second,
+			returns: 15500 * time.Millisecond, breaks: 15700 * time.Millisecond, last: 16500 * time.Millisecond, first: lost, releases: []bool{false, true}},
+		{name: "it is back after that time", bound: 20 * time.Second, farewell: 5 * time.Second,
+			returns: 15500 * time.Millisecond, breaks: 15700 * time.Millisecond, last: 18730 * time.Millisecond, first: lost, releases: []bool{false, true}},
+		{name: "the receipt still has to wait then", bound: 150 * time.Second, farewell: 50 * time.Second,
+			returns: 100500 * time.Millisecond, breaks: 121 * time.Second, last: 126 * time.Second,
+			first: treatment{delay: 20 * time.Second, answer: unavailable(receipt, 8*time.Second)}, releases: []bool{false}},
+		{name: "the receipt has to wait longer than the end", bound: 150 * time.Second, farewell: 50 * time.Second,
+			returns: 100500 * time.Millisecond, breaks: 100700 * time.Millisecond, last: 126 * time.Second,
+			first: treatment{answer: unavailable(receipt, 10*time.Minute)}, isEarly: true, releases: []bool{true}},
+	} {
+		for _, releases := range run.releases {
+			t.Run(fmt.Sprintf("%s, released %t", run.name, releases), func(t *testing.T) {
+				t.Parallel()
+				synctest.Test(t, func(t *testing.T) {
+					r := newRig(t, reviewer)
+					r.config.Times.Redial, r.config.Times.HeartbeatMost = 10*time.Millisecond, 10*time.Millisecond
+					r.config.Times.Repeat, r.config.Times.RepeatMost, r.config.Times.Farewell = time.Minute, time.Minute, run.farewell
+					r.host.answers = func(*given) *nativeclient.Answer { return nil }
+					r.svc.store(reviewer, "one")
+					r.svc.treat = func(q request, n int) *treatment {
+						if q.Verb == receipt && n == 1 {
+							return &run.first
+						}
+						return nil
+					}
+					r.start(t)
+					after(20 * time.Second)
+					handled := func() { r.host.answer(r.host.open(reviewer)[0], nativeclient.Handled) }
+					if run.isEarly {
+						handled()
+						after(time.Second)
+					}
+					r.svc.lose(errors.New("nobody answers"))
+					if !run.isEarly {
+						handled()
+					}
+					if releases {
+						r.Release(reviewer)
+					}
+					after(time.Second)
+					comesBack := func() { r.svc.with(func() { r.svc.refuse = nil }) }
+					time.AfterFunc(run.returns, comesBack)
+					time.AfterFunc(run.breaks, func() { r.svc.lose(errors.New("it breaks again")) })
+					time.AfterFunc(run.last, comesBack)
+					ctx, cancel := context.WithTimeout(t.Context(), run.bound)
+					defer cancel()
+					begun := time.Now()
+					r.End(ctx)
+					pushWithin(t, "the end takes", time.Since(begun), run.last, run.bound)
+					goodbyeGoesLast(t, r, begun, run.bound)
+					if n := r.svc.unread(reviewer); n != 0 && !run.isEarly {
+						t.Errorf("the next holder gets %d messages that the host has handled", n)
+					}
+					if l := r.svc.leaseOf(reviewer); l.free != releases {
+						t.Errorf("the lease is %+v, want it free %t", l, releases)
+					}
+				})
+			})
+		}
+	}
+}
