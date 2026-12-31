@@ -160,7 +160,7 @@ func (r *sizeRig) sent(t *testing.T, settings Settings, subject answerSubject) i
 	req.UserNkey, req.ServerID, req.ClientName = r.userKey, r.server, r.clientName
 	decision, err := Decide(t.Context(), r.deps, settings.Services, req)
 	require.NoError(t, err, "%+v", subject)
-	user, refused := admit(settings.Account, settings.Protected, r.level, req, decision, nil, r.deps.now())
+	user, refused := admit(settings.Account, settings.Protected, r.level, req, decision, nil, r.deps.now(), r.deps.LoginDraw)
 	require.Nil(t, refused, "%+v", subject)
 	encoded, err := sign(r.issuer, req, user, nil)
 	require.NoError(t, err, "%+v", subject)
@@ -238,6 +238,12 @@ func TestLoginSizeOfEachAnswerIsWhatTheServiceSends(t *testing.T) {
 		sent[subject] = r.sent(t, settings, subject)
 	}
 	measured := r.measured(t, settings)
+	r.deps.LoginDraw = func() float64 { panic("the size guard must not draw a login's length") }
+	require.Equal(t, measured, r.measured(t, settings))
+	r.deps.LoginDraw = func() float64 { return 0 }
+	for _, subject := range sizedSubjects(t) {
+		require.Equal(t, sent[subject], r.sent(t, settings, subject), "%s with the shortest login", subject)
+	}
 	for subject, bytes := range measured {
 		require.Equal(t, sent[subject], bytes, "%s", subject)
 	}

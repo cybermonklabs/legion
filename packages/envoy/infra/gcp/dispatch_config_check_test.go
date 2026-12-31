@@ -58,7 +58,6 @@ func TestEnvoyDispatchConfigCheckKnowsEveryDispatchVariableThePodRenders(t *test
 				a.ProjectOwnerFallback = "owner@example.com"
 				a.RepositorySettings = dispatchRepositorySettings
 				a.PprofPort = pulumi.IntRef(6060)
-				a.ApiV1End = dispatchAPIV1End
 				a.MergeWindowImage = dispatchMergeWindowImage
 				setMergeGroupCancel(a)
 				a.SignInWorkspaceDomains = dispatchWorkspaceDomains

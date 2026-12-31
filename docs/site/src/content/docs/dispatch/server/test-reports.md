@@ -32,27 +32,45 @@ The setting is a JSON object keyed by the repository's `owner/name`:
 ```
 
 - `id` is the repository's GitHub ID.
+
 - `publisher` is the reusable workflow whose job sends the report.
-- `producers` are the workflows that call the publisher. Only a producer with `merge_group: true` reports a merge group run.
-- A producer's `timeout` is how long one run attempt of it may take before its missing report is owed, as a duration such as `3h`. Dispatch checks that it is a positive duration. It does not yet act on a missing report, and it does not yet read `suite_jobs`.
+
+- `producers` are the workflows that call the publisher.
+  Only a producer with `merge_group: true` reports a merge group run.
+
+- A producer's `timeout` is how long one run attempt of it may take before its missing report is owed, as a duration such as `3h`.
+  Dispatch checks that it is a positive duration.
+  It does not yet act on a missing report, and it does not yet read `suite_jobs`.
 
 A pull request cannot change these settings: they are part of Dispatch's deployment.
 
 ## Submit a report
 
 The publisher job sends `POST /api/v2/projects/{key}/test-reports` with its results token, one report for each run attempt.
-Dispatch reads who sent the report from the token's GitHub claims and its own records only. It does not ask GitHub.
+Dispatch reads who sent the report from the token's GitHub claims and its own records only.
+It does not ask GitHub.
 Dispatch takes the report only when all of these are true:
 
 - The token is a results token (else `403 RESULTS_SCOPE_REQUIRED`).
+
 - The token's repository is the project's default repository (else `403 REPOSITORY_NOT_THE_PROJECTS`).
+
 - The settings name the repository, and the token's `repository_id` claim is the settings' `id`.
+
 - The token's job runs the publisher at the default branch, and the calling workflow is a producer.
-- The run is one of these. Any other run gets `403 REPORT_SOURCE_REFUSED`.
+
+- The run is one of these.
+  Any other run gets `403 REPORT_SOURCE_REFUSED`.
+
   - A `pull_request` run on the pull request's merge ref (`run_kind` `pull_request`).
+
   - A `push` to the default branch (`run_kind` `main`).
+
   - A `push` to a merge bot staging branch, at the staging commit that the merge bot recorded for that push (`run_kind` `group`).
-  - A `merge_group` run, at a merge group commit that Dispatch recorded from GitHub's `merge_group` event for the run's ref (`run_kind` `group`). Until Dispatch records that event, the answer is `503 REPORT_NOT_BOUND`. A merge group that only the merge queue's own read recorded does not count.
+
+  - A `merge_group` run, at a merge group commit that Dispatch recorded from GitHub's `merge_group` event for the run's ref (`run_kind` `group`).
+    Until Dispatch records that event, the answer is `503 REPORT_NOT_BOUND`.
+    A merge group that only the merge queue's own read recorded does not count.
 
 The report names `repository`, `commit`, `parents`, `run_id`, `run_attempt`, `run_kind`, `event`, `inventory` and `outcomes`.
 Its `repository`, `run_id`, `run_attempt`, `event` and `run_kind` must match the token's run (else `403 REPORT_NOT_THE_RUNS`).
@@ -62,28 +80,38 @@ Dispatch refuses a member it does not know, at any depth, with `400 RESULT_INPUT
 A pull request's run tests GitHub's merge commit M.
 Its report names M's two parents in `parents`: the base commit, then the pull request's head H.
 Dispatch binds the report to H only when it recorded the token's check run on H (else `403 CHECK_RUN_NOT_THE_RUNS`, or `503 CHECK_RUN_UNREADABLE` while the check run is not recorded) and recorded H as a head of the pull request (else `503 REPORT_NOT_BOUND`).
-Dispatch stores the pull request's number, read from the merge ref, with the report. No other kind of report has one.
+Dispatch stores the pull request's number, read from the merge ref, with the report.
+No other kind of report has one.
 
 ## The declaration list
 
 The `inventory` holds every declaration in the tested tree, including targets the run did not run:
 
 - `tree` is the tested Git tree.
-- `files` lists each file that holds a declaration, with its Git blob, and `file_count` counts them.
-- `declarations` lists each test with its `test_id`, its `file` and the `checks` it proves. Each check names its `issue`, `block` and `revision`. `declaration_count` counts the checks of all declarations together.
 
-`outcomes` gives the outcome (`pass`, `fail` or `not_run`) of declared tests. A declared test without an outcome did not run.
+- `files` lists each file that holds a declaration, with its Git blob, and `file_count` counts them.
+
+- `declarations` lists each test with its `test_id`, its `file` and the `checks` it proves.
+  Each check names its `issue`, `block` and `revision`.
+  `declaration_count` counts the checks of all declarations together.
+
+`outcomes` gives the outcome (`pass`, `fail` or `not_run`) of declared tests.
+A declared test without an outcome did not run.
 Send empty lists when there are no declarations.
 A body whose JSON does not fit the schema's types, such as a `files` value that is not a list of objects, is `400 INVALID_JSON`.
-A missing list, a count that does not match its list, an outcome of an undeclared test, or a `test_id`, `issue` or `block` longer than 1,024 bytes is `400 REPORT_DECLARATIONS_INCOMPLETE`: an unreadable list is not an empty one. The answer does not repeat a name that is too long.
+A missing list, a count that does not match its list, an outcome of an undeclared test, or a `test_id`, `issue` or `block` longer than 1,024 bytes is `400 REPORT_DECLARATIONS_INCOMPLETE`: an unreadable list is not an empty one.
+The answer does not repeat a name that is too long.
 
 ## The receipt
 
 The answer is `201` with the report's `report_id`.
 Dispatch keeps a valid binding even if it refuses another binding in the same report.
-The `refused` list names each declaration Dispatch did not bind. It does not say why: the check is missing, outside the repository's scope, proved by a named CI job, or in another project, or the declaration names a revision above the check's, which no text of the check has had.
-A report binds only checks of the project in its path, which is the project of its results token. A check of another project is refused even if that project is not private.
-The `stale` list names each declaration whose revision is older than the check's current one. Dispatch keeps it as a declaration.
+The `refused` list names each declaration Dispatch did not bind.
+It does not say why: the check is missing, outside the repository's scope, proved by a named CI job, or in another project, or the declaration names a revision above the check's, which no text of the check has had.
+A report binds only checks of the project in its path, which is the project of its results token.
+A check of another project is refused even if that project is not private.
+The `stale` list names each declaration whose revision is older than the check's current one.
+Dispatch keeps it as a declaration.
 An identical retransmission returns the original receipt and stores nothing more, even after Dispatch has pruned the pull request head that the report was bound to.
 If two reports of the same attempt differ, Dispatch keeps both.
 Dispatch stores nothing for a refused report.

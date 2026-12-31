@@ -17,7 +17,8 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/going"
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -189,17 +190,17 @@ func TestAReaderThatConnectsBeforeTheFirstPieceGetsTheTreeOfTheWholeAnswer(t *te
 		handler.ServeHTTP(sink, request)
 	}()
 	for _, frame := range []going.Event{going.Text("Three "), going.Text("open "), going.Text("children")} {
-		polls.AwaitArmedAt(t, "the stream's wait after a poll that read nothing new", polls.Now().Add(api.GoingStreamPollForTest))
-		if _, err := api.AppendGoingEventForTest(context.Background(), database.Pool, id, frame); err != nil {
+		polls.AwaitArmedAt(t, "the stream's wait after a poll that read nothing new", polls.Now().Add(apiMoveGoing.GoingStreamPollForTest))
+		if _, err := apiMoveGoing.AppendGoingEventForTest(context.Background(), database.Pool, id, frame); err != nil {
 			t.Fatal(err)
 		}
-		polls.Advance(api.GoingStreamPollForTest)
+		polls.Advance(apiMoveGoing.GoingStreamPollForTest)
 	}
-	polls.AwaitArmedAt(t, "the stream's wait after the last piece", polls.Now().Add(api.GoingStreamPollForTest))
-	if _, err := api.EndGoingRunForTest(context.Background(), database.Pool, id, going.End(3, 0)); err != nil {
+	polls.AwaitArmedAt(t, "the stream's wait after the last piece", polls.Now().Add(apiMoveGoing.GoingStreamPollForTest))
+	if _, err := apiMoveGoing.EndGoingRunForTest(context.Background(), database.Pool, id, going.End(3, 0)); err != nil {
 		t.Fatal(err)
 	}
-	polls.Advance(api.GoingStreamPollForTest)
+	polls.Advance(apiMoveGoing.GoingStreamPollForTest)
 	testwait.Receive(t, "the stream's end after the answer's ending", served)
 
 	frames := apitest.StreamedFrames(t, sink.Text())
