@@ -255,7 +255,18 @@ func shutdown(progress *stopProgress, server *http.Server, documentService *docs
 		progress.wait(step.name, step.wait)
 	}
 	progress.beginNamed(func() string { return stillOpen(drained, pool) })
-	if waitUntilIdle(drained, pool, probes) {
+	idle := make(chan bool, 1)
+	go func() { idle <- waitUntilIdle(drained, pool, probes) }()
+	byExit, stopWaiting := c.WithDeadline(context.Background(), exitDeadline)
+	defer stopWaiting()
+	gaveUp := false
+	select {
+	case ok := <-idle:
+		gaveUp = !ok
+	case <-byExit.Done():
+		gaveUp = true
+	}
+	if !gaveUp {
 		progress.begin("events outbox")
 		waitForOutbox(c, outboxStopped, exitDeadline)
 		progress.wait("registry entry", deregister)
