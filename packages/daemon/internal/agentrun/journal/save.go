@@ -52,6 +52,7 @@ type entry struct {
 	Since     time.Time          `json:"since,omitzero"`
 	Went      time.Time          `json:"went,omitzero"`
 	Window    Window             `json:"window,omitzero"`
+	TakenBack bool               `json:"taken_back,omitempty"`
 	At        time.Time          `json:"at"`
 }
 

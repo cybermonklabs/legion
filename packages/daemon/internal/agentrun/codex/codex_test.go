@@ -336,3 +336,58 @@ func TestBlocksThatCodexGivesToTheModel(t *testing.T) {
 		}
 	}
 }
+
+func TestACopyOnlyReadsBeforeItGetsItsFirstPrompt(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		mode string
+		want bool
+	}{
+		"the program takes the mode":     {want: true},
+		"the program keeps its own mode": {mode: "agent-full-access"},
+		"the answer does not say a mode": {mode: "none"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			program, settings := prepare(t)
+			agent := &agentruntest.Agent{
+				ConfigDir: t.TempDir(),
+				Settings:  map[string]string{"mode": "agent-full-access"},
+				Copies: func(copied *agentruntest.Copy) {
+					if tc.mode == "none" {
+						copied.Settings = nil
+					} else if tc.mode != "" {
+						copied.Settings["mode"] = tc.mode
+					}
+				},
+			}
+			session, err := program.Open(t.Context(), agentruntest.Connect(t, agent), "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			copied, _, err := program.Fork(t.Context(), session)
+			var methods []string
+			for _, request := range agent.Requests()[2:] {
+				methods = append(methods, request.Method)
+			}
+			if !tc.want {
+				if err == nil || copied != nil || !slices.Equal(methods, []string{acp.AgentMethodSessionFork, acp.AgentMethodSessionDelete}) {
+					t.Fatalf("got the copy %v (%v) after %q, want none, and that the program deletes it", copied, err, methods)
+				}
+				return
+			}
+			if err != nil || copied.ID() == session.ID() || !slices.Equal(methods, []string{acp.AgentMethodSessionFork}) {
+				t.Fatalf("got the copy %v (%v) after %q", copied, err, methods)
+			}
+			var asked any
+			if err := json.Unmarshal(agent.Requests()[2].Params, &asked); err != nil {
+				t.Fatal(err)
+			}
+			want := fmt.Sprintf(`{"configOptions":[{"configId":"mode","value":"read-only"}],"cwd":%q,"sessionId":%q,`+
+				`"systemPrompt":{"content":[{"text":"You are the implementer.","type":"text"}],"mode":"append"}}`, settings.Directory, session.ID())
+			if got := asJSON(t, asked); got != want {
+				t.Fatalf("the program got\n%s\nwant\n%s", got, want)
+			}
+		})
+	}
+}

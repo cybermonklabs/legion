@@ -3,6 +3,7 @@ package claudecode_test
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -551,5 +552,40 @@ func TestTheUpdatesOfASubagentAreNested(t *testing.T) {
 				t.Errorf("the turn has the model %q, want the agent's own", model)
 			}
 		})
+	}
+}
+
+func TestACopyHasNoToolAndRunsNoHook(t *testing.T) {
+	t.Parallel()
+	claude, settings := prepare(t)
+	agent := &agentruntest.Agent{
+		ConfigDir: settings.ConfigDir,
+		Settings:  map[string]string{"mode": "default", "model": settings.Model},
+		Copies:    func(*agentruntest.Copy) {},
+	}
+	session, err := claude.Open(t.Context(), agentruntest.Connect(t, agent), "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var changed acp.SessionNotification
+	if err := json.Unmarshal([]byte(`{"sessionId":"`+string(session.ID())+`","update":{"sessionUpdate":"config_option_update","configOptions":[
+		{"id":"model","name":"Model","type":"select","currentValue":"haiku","options":[]}]}}`), &changed); err != nil {
+		t.Fatal(err)
+	}
+	claude.Update(acpclient.Update{SessionID: session.ID(), Kind: "config_option_update", Typed: &changed})
+	copied, _, err := claude.Fork(t.Context(), session)
+	if err != nil || copied.ID() == session.ID() {
+		t.Fatalf("got the copy %v (%v)", copied, err)
+	}
+	requests := agent.Requests()
+	asked := requests[len(requests)-1]
+	const want = `{"_meta":{"claudeCode":{"options":{"model":"haiku","permissionPrompts":"none","settings":{"disableAllHooks":true},"strictMcpConfig":true,"tools":[]}},` +
+		`"systemPrompt":{"append":"You are the implementer."}},"cwd":"%s","sessionId":"%s"}`
+	var got any
+	if err := json.Unmarshal(asked.Params, &got); err != nil {
+		t.Fatal(err)
+	}
+	if want := fmt.Sprintf(want, settings.Directory, session.ID()); asked.Method != acp.AgentMethodSessionFork || asJSON(t, got) != want {
+		t.Fatalf("the program got %s\n%s\nwant\n%s", asked.Method, asJSON(t, got), want)
 	}
 }

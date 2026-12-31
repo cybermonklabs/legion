@@ -71,7 +71,7 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A client that asks for older ones gets an error with the first line that is still there, and a client that is so slow that its next line is gone loses its connection.
   A join says what still holds of the earlier lines, for the agent's own conversation and not for those of its subagents, and an update that changes nothing of it, such as the settings again, gets no line.
   A compaction whose end the program did not send before it ended gets a line that says it failed.
-  The hub knows the newest 1,000 messages of the run, so each new try of one of them adds no line, and an older one that goes to the program again has its line again.
+  Each message of the run has its lines once, also when it goes to the program again for a new try.
   The numbering begins again with each start of the program, because `session/load` then sends the conversation again: a client sees a new name of the log and starts over.
   The program's own connection stays with the runner: clients never speak to the program, and only the runner knows which turn runs, so a stop goes through it and names the turn.
   The hub believes a connection that says that it may write.
@@ -99,6 +99,22 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   A command that would put the agent into a mode of its own, such as Codex's `/plan`, is refused and is not among the commands that clients see.
   The writer of each message is in a file beside the journal, under the ID that the program gives the message, because `session/load` sends the conversation again without the writer.
   Where that file does not tell, the clients see no writer, and never a guessed one.
+
+- A client that may write can also change the agent itself through that socket, and the runner does each of these four things for every program.
+  A `!` command (`shell.go`) runs beside the program, with its directory, its environment and its namespaces, also during a turn, one at a time and for at most 120 seconds.
+  Its ID is on the disk before it starts, in `shell.jsonl` beside the journal, so it never runs twice, and one whose end a restart hid says so.
+  The next prompt ends with what ran and what came out, and the clients do not see that as words of the person.
+  A setting (`settings.go`) goes to the program, and all clients get what then holds, also where the program tells only the one who asked.
+  Plan mode is refused, because an agent of Legion has no tool to leave it.
+  A side question (`copies.go`) goes to a copy of the conversation that can only read: Codex runs it in its read-only sandbox, and Claude Code gives it no tool, no tool server and no hook.
+  What the copy says reaches only the client that asked, and the program deletes the copy when that client leaves.
+  A message can be taken back (`rewind.go`) when the program sent a cursor for the place before it, which it does not for the first message of a conversation or for one that went into a turn that ran.
+  When somebody else wrote since the last line that the client had, the answer says so and nothing stops.
+  Otherwise the runner holds every new turn back, stops the turn that runs, and lets the program take the message and all after it out of the conversation.
+  The journal keeps the ID of each message that went, so none of them goes in again, and the launcher owes nothing more for their turns.
+  When the stop came before the program wrote the message down, the program refuses the cursor.
+  Claude Code can still write it about a second later, so the runner asks again for five seconds; a message that is not written by then counts as taken back too.
+  The agent reads again of a `!` command that only a taken-back prompt told it of.
 
 - The session of an agent of the new way is the ID of its ACP conversation and nothing else, so the launcher takes `ENVOY_SESSION_ID` out of the program's environment: Claude Code's plugin reads that variable before the ID of the conversation, and a program that carried one would register under one name and report its turns under another.
   The state directory, and Claude Code's directory in it, is one path for the launcher and for the role, because the issue's volume is mounted at the same place in both; only the private directory of a generation has two views, and a path outside the role's own directory is refused by name.
@@ -490,7 +506,11 @@ Where the disk lacks entries of that list and the transcript there holds no word
   A reviewer posts its own GitHub review; the daemon posts none.
 
 - The issue's working copy and every task's working copy share one clone of the repository; a task's working copy is a jj workspace of that clone.
-  The task brief names the working copy and the exact checkout it should use.
+  Dispatch confirms the placement of a task before its worker starts.
+  On tmux a separate placement opens the task's working copy at the confirmed revision on its first launch.
+  Later launches in that copy preserve its revision, files and unpushed work.
+  The worker starts in the selected copy and `LEGION_WORKSPACE` continues to name the issue's working copy for commands that act on it.
+  If tmux cannot open the selected copy it returns the checkout mismatch to Dispatch without starting a pane.
   In a virtual pod, secondary tasks' working copies live on the issue volume and the issue's working copy uses the virtual path.
   The daemon's delivery of a task changes no working copy.
   Before delivery, a launch can provision the issue's working copy: on tmux the daemon does (`provisionIn` in `internal/daemon/outbox.go`), and under Kubernetes the pod's `workspace-init` does.
@@ -523,6 +543,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   After a shorter rewrite of the file that takes one empty line for each byte that is missing, about 60,000 after a rewrite that cut out 60 kB: fewer and longer lines would do only if every reader of the row, Claude Code's own included, skipped them too.
   A launcher of a release without this ownership that starts late, and reads the rows only after a later opening took them, can still save over them.
   A same-length rewrite by an old unfenced launcher is not detected by the length-only ownership record.
+  A launcher whose plugin keeps no host records leaves no `keepsRecords` in that record, and the next opening reports it as an unfenced write of no bytes, which leaves the source list complete: the plugin then takes the session's follows from the listener again.
   In the same transaction the opening reconciles source evidence against the original saved transcript and list before adding whole local transcript lines.
   Missing, shortened or divergent source evidence beside retained unsaved transcript bytes becomes durably incomplete before those bytes enter the table.
   An unreadable local transcript, unlike an absent one, makes the source list durably incomplete before restore; so does an unreadable local list whose row holds entries.
@@ -534,7 +555,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Where a transcript and its row really differ, each with a line that the other lacks in that place, the one whose file was written later is taken: after a rewrite, the disk of a lost node can come back as it was before it.
   The launcher logs both lengths, both times and which one it took; the local file stays where the times are equal or the row has none.
   At a start the time of a row never goes back: a row that takes lines from a file, or takes the place of one that is only its beginning or is cut inside a line, gets that file's time where that is later.
-  Where a file holds exactly the bytes of its row, empty lines included, the row keeps its time: a start that put the file back and then failed does not make the conversation look newer than its workspace.
+  Where a file begins with exactly the bytes of its row, empty lines included, and holds no further line that the table can take, the row keeps its time: a start that put the file back and then failed does not make the conversation look newer than its workspace.
   The keeper maps the byte offsets of a file to those of its row, which the empty lines shift.
   A bound file's name is part of ownership and cannot change; an older three-file opening can add the source-list path without weakening the other bindings.
 
@@ -578,6 +599,7 @@ Where the disk lacks entries of that list and the transcript there holds no word
   It still counts the message as with Claude Code: a later copy waits for what Claude Code says of it, and a Stop that caught the line says that the outcome is not known.
   An input whose step ended with none of these stays open.
   Its answer can come at any later time or never, so it gives its place at its connection back; a connection has 64 places, and reads no further line while messages that wait hold all of them.
+  A connection whose client is gone keeps its socket and two goroutines while such an input of its own is open: until the input is answered, a later copy of the message takes its place, or Claude Code ends.
   Claude Code's later word that it dropped such an input makes the message not taken, and a Stop answers outcome-not-known.
   A Stop withdraws a message only where Claude Code never got a copy of it or confirmed that it dropped each one, and its answer names the first input of each withdrawn message (`withdrawnInputs`).
   A later copy of a message that a Stop answered gets the Stop's answer, `withdrawn` or `not_known`, and does not run; once Claude Code says that it dropped each input of the message, `not_known` becomes `withdrawn`.
