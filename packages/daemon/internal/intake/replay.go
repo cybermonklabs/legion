@@ -176,7 +176,7 @@ func (g *GiveUps) replayLog(given record.IntakeFailure) messageLog {
 
 func (g *GiveUps) replayIssue(ctx context.Context, replayed ReplayedGiveUp, given record.IntakeFailure, hint IssueHint, caller string) ReplayedGiveUp {
 	check := func() error {
-		if g.held != nil && g.held(hint.Issue) {
+		if g.held != nil && g.held("") {
 			return &ReplayHeldError{Issue: hint.Issue}
 		}
 		return nil
