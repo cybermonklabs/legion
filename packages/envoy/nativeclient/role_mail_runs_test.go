@@ -21,21 +21,28 @@ import (
 type runsClient struct {
 	out     *rolemailruns.Outside
 	session *nativeclient.Session
+	rights  map[string]nativeclient.Rights
 
 	mu     sync.Mutex
 	down   bool
 	events *nativeclient.Events
 }
 
-func startRunsClient(out *rolemailruns.Outside, env rolemailruns.Env) rolemailruns.Client {
-	l := &runsClient{out: out}
+func startRunsClient(t testing.TB) rolemailruns.Start {
+	return func(out *rolemailruns.Outside, env rolemailruns.Env) rolemailruns.Client {
+		return newRunsClient(t, out, env)
+	}
+}
+
+func newRunsClient(t testing.TB, out *rolemailruns.Outside, env rolemailruns.Env) *runsClient {
+	l := &runsClient{out: out, rights: runsRights(env.Session)}
 	roles := make([]nativeclient.Role, len(env.Roles))
 	for i, r := range env.Roles {
 		roles[i] = nativeclient.Role(r)
 	}
-	session, err := nativeclient.Start(nativeclient.Config{
+	session, err := nativeclient.StartWatched(t, nativeclient.Config{
 		Session: env.Session, ClientInstanceID: env.Process, PreviousSession: env.Previous,
-		Roles: roles, Host: l, Rights: runsRights(env.Rights), Dial: l.dial,
+		Roles: roles, Host: l, Rights: l.rights[env.Rights], Dial: l.dial,
 		Presence: func() native.Presence {
 			return native.Presence{Plugin: "runs", PluginVersion: "1", MachineID: "runs", Host: "runs", Dir: "/runs", Title: "runs"}
 		},
@@ -48,12 +55,30 @@ func startRunsClient(out *rolemailruns.Outside, env rolemailruns.Env) rolemailru
 	return l
 }
 
-func runsRights(name string) nativeclient.Rights {
-	return nativeclient.Rights{Context: runsContexts[name], Authority: name}
+func runsRights(session string) map[string]nativeclient.Rights {
+	all := map[string]nativeclient.Rights{}
+	for name, scope := range map[string]native.TokenAnswer{
+		"full":   {Projects: []string{"ACME", "OPS", "SECRET"}},
+		"other":  {Projects: []string{"ACME", "OPS", "SECRET"}, BindingGeneration: 1},
+		"narrow": {Projects: []string{"ACME"}},
+	} {
+		scope.Scope, scope.OnBehalfOf = native.RoleScopeNamed, "service:runs"
+		rights, err := nativeclient.NewRights(session, scope)
+		if err != nil {
+			panic(err)
+		}
+		all[name] = rights
+	}
+	return all
 }
 
-var runsContexts = map[string]string{
-	"full": strings.Repeat("a", 64), "other": strings.Repeat("b", 64), "narrow": strings.Repeat("c", 64),
+func (l *runsClient) nameOf(context, authority string) string {
+	for name, r := range l.rights {
+		if r.Context == context && r.Authority == authority {
+			return name
+		}
+	}
+	return "a header that does not match its subject"
 }
 
 type runsConnection struct {
@@ -104,11 +129,7 @@ func (c *runsConnection) Send(subject string, header nats.Header, body []byte, _
 	parts := strings.Split(subject, ".")
 	verb := parts[3]
 	if verb != native.HeartbeatVerb {
-		name := header.Get(native.RoleAuthorityHeader)
-		if parts[len(parts)-1] != runsContexts[name] {
-			name = "a header that does not match its subject"
-		}
-		c.l.out.Call(verb, name, body, answer)
+		c.l.out.Call(verb, c.l.nameOf(parts[len(parts)-1], header.Get(native.RoleAuthorityHeader)), body, answer)
 		return p, nil
 	}
 	request, err := native.DecodeHeartbeatRequest(body, parts[5])
@@ -193,7 +214,7 @@ func (l *runsClient) Rights(name string) {
 	l.mu.Lock()
 	l.down = false
 	l.mu.Unlock()
-	l.session.SetRights(runsRights(name))
+	l.session.SetRights(l.rights[name])
 }
 
 func (l *runsClient) Down() {
@@ -262,7 +283,7 @@ func playEverySecondScript(t *testing.T, first int) {
 		mine[runs.Scripts[i].Name] = true
 	}
 	base := func(s rolemailruns.Script) rolemailruns.Outcome {
-		return rolemailruns.Play(t, runs, rolemailruns.Run{Script: s}, 10*time.Second, startRunsClient)
+		return rolemailruns.Play(t, runs, rolemailruns.Run{Script: s}, 10*time.Second, startRunsClient(t))
 	}
 	single, calls := runs.Single, "the calls that the file names"
 	if *everyCall {
@@ -279,10 +300,10 @@ func playEverySecondScript(t *testing.T, first int) {
 				}
 				t.Run(run.String(), func(t *testing.T) {
 					t.Parallel()
-					ends := search.Part()
-					out := rolemailruns.Play(t, runs, run, 10*time.Second, startRunsClient)
+					ends, start := search.Part(), startRunsClient(search.Listens(t, run.String()))
+					out := rolemailruns.Play(t, runs, run, 10*time.Second, start)
 					for tries := 1; *everyCall && out.Missed && tries < 20; tries++ {
-						out = rolemailruns.Play(t, runs, run, 10*time.Second, startRunsClient)
+						out = rolemailruns.Play(t, runs, run, 10*time.Second, start)
 					}
 					if *everyCall && out.Missed && len(out.Broken) == 1 {
 						ends()

@@ -94,6 +94,72 @@ func TestMailCore_EN4_WithoutASignInNoPageIsWaitedFor(t *testing.T) {
 	}
 }
 
+func TestMailCore_EN4_WithoutASignInNoFurtherPageIsWaitedFor(t *testing.T) {
+	t.Parallel()
+	w := signedCore(t)
+	w.hears(2)
+	w.page(pageOf(2, 1, 2))
+	w.handles(nameOf(1))
+	at := slices.IndexFunc(w.given, func(i boxItem) bool { return i.key == nameOf(2) })
+	w.c.said(nameOf(2), w.given[at].given, boxNever, native.SessionRefuseReason{DeadLetterReason: native.DeadLetterReason{Kind: native.RefuseKindHostRefused}}, w.now)
+	w.reconnects("ours")
+	p := pageOf(1, 1)
+	p.More = true
+	w.page(p)
+	w.confirmReceipt()
+	w.c.ends(w.now.Add(20*time.Second), endPauseMost)
+	w.pump()
+	if !w.c.isBusy() {
+		t.Fatal("the end does not wait for the page with the refused message")
+	}
+	w.mailSaysNoList()
+	if w.c.isBusy() {
+		t.Fatal("the end waits for a page that cannot come: no sign-in follows")
+	}
+}
+
+func TestMailCore_FO5_AGapThatAStopLeavesInTheRowHoldsTheMark(t *testing.T) {
+	t.Parallel()
+	for _, breaks := range []bool{false, true} {
+		t.Run(fmt.Sprintf("the connection breaks %t", breaks), func(t *testing.T) {
+			w := newCoreCase(t, coreSaved(90))
+			w.recovers()
+			w.answer(coreList(native.SessionListStatusStored, 100))
+			w.persist()
+			one, two := caseGap(1), caseGap(2)
+			p := pageOf(0)
+			p.Gaps = []native.SessionMailPageGap{one, two}
+			number := w.read.number
+			w.read = nil
+			if err := w.c.paged(number, &native.SessionCallAnswer[native.SessionMailPage]{RequestID: callID(number), Result: &p}, w.now); err != nil {
+				t.Fatal(err)
+			}
+			first := w.c.next(w.now).box.gives
+			w.c.stops()
+			if len(first) != 1 || first[0].key != gapKey(one.GapID) {
+				t.Fatalf("the host is given %+v, want the first gap", first)
+			}
+			w.c.box.gave(first[0].key, first[0].given, false, w.now)
+			w.c.said(first[0].key, first[0].given, boxHandled, native.SessionRefuseReason{}, w.now)
+			w.pump()
+			if breaks {
+				w.reconnects("ours")
+				if w.read != nil {
+					p.Gaps = []native.SessionMailPageGap{two}
+					w.page(p)
+				}
+			}
+			w.passes(time.Second)
+			if len(w.given) != 0 {
+				t.Fatalf("after the stop the host is given %+v, want nothing", w.given)
+			}
+			if w.save != nil && w.save.listAskIsOver {
+				t.Fatal("the recovery is saved as over, and the host has not been given the second gap")
+			}
+		})
+	}
+}
+
 func TestMailCore_EN4_AfterNoListTheEndWaitsForNoReceipt(t *testing.T) {
 	t.Parallel()
 	w := signedCore(t)
