@@ -807,6 +807,8 @@ test("safe delete: flush: two tabs of one document that load together with kept 
       }
     );
     const second = await alice.newPage();
+    const readSockets = [await recordDocumentSockets(going), await recordDocumentSockets(second)];
+    const socketPath = `/ws/doc/${document.id}`;
     const holdMs = 45_000;
     await holdPersistence(document.id, holdMs);
     const heldAt = Date.now();
@@ -825,6 +827,20 @@ test("safe delete: flush: two tabs of one document that load together with kept 
           { message: "the kept input left localStorage", timeout: 30_000 }
         )
         .toBe(0);
+      await expect
+        .poll(
+          async () =>
+            await Promise.all(
+              readSockets.map(async (read) =>
+                (await read()).some(({ url }) => new URL(url, baseUrl).pathname === socketPath)
+              )
+            ),
+          {
+            message: "both tabs reach the document socket while Dispatch holds the store",
+            timeout: 30_000,
+          }
+        )
+        .toEqual([true, true]);
       const rows = await storedRows(going, document.id);
       expect(
         Date.now() - heldAt,
