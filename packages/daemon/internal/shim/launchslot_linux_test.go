@@ -409,9 +409,14 @@ func (r *slotRig) expectTrusted(t *testing.T, rec slotRecord, pid int) {
 			t.Fatalf("the target's startup environment has %s=%q, want %q; env %q", name, got, value, rec.Env)
 		}
 	}
-	allowed := append(slices.Clone(shimwire.LaunchStartupNames), "PATH", slotViaVariable,
+	for _, name := range shimwire.LaunchWrapperNames {
+		if got, ok := rec.env(name); !ok || got != wrapperInput(name) {
+			t.Fatalf("the outer wrapper's startup environment has %s=%q (%t), want the caller's %q; env %q", name, got, ok, wrapperInput(name), rec.Env)
+		}
+	}
+	allowed := slices.Concat(shimwire.LaunchStartupNames, shimwire.LaunchWrapperNames, []string{"PATH", slotViaVariable,
 		shimwire.LaunchReportVariable, shimwire.LaunchDataVariable, shimwire.LaunchHelperVariable, shimwire.LaunchGenerationVariable,
-		"PWD", "SHLVL", "_", "OLDPWD")
+		"PWD", "SHLVL", "_", "OLDPWD"})
 	for _, entry := range rec.Env {
 		if name, _, _ := strings.Cut(entry, "="); !slices.Contains(allowed, name) {
 			t.Fatalf("the startup environment of a holder of the report endpoint carries %q", entry)
@@ -457,8 +462,12 @@ func cmdline(pid int) string {
 	return strings.ReplaceAll(string(body), "\x00", " ")
 }
 
-// callerEnvironment puts reserved names, loader hooks and an ordinary canary into the caller
-// environment that the parser reads. The test is not parallel, so nothing else runs meanwhile.
+// wrapperInput is the caller's value of one of the names that the installed outer wrapper reads.
+func wrapperInput(name string) string { return "caller-" + strings.ToLower(name) }
+
+// callerEnvironment puts reserved names, loader hooks, an ordinary canary and the names the outer
+// wrapper reads into the caller environment that the parser reads. The test is not parallel, so
+// nothing else runs meanwhile.
 func callerEnvironment(t *testing.T) {
 	t.Setenv(shimwire.LaunchReportVariable, "3")
 	t.Setenv(shimwire.LaunchHelperVariable, "/caller/helper")
@@ -467,6 +476,9 @@ func callerEnvironment(t *testing.T) {
 	t.Setenv("BASH_ENV", "/caller/hook.sh")
 	t.Setenv("NODE_OPTIONS", "--require=/caller/hook.js")
 	t.Setenv(slotCanary, "ordinary")
+	for _, name := range shimwire.LaunchWrapperNames {
+		t.Setenv(name, wrapperInput(name))
+	}
 }
 
 func TestShimWiresTheSlotAndNamesIt(t *testing.T) {

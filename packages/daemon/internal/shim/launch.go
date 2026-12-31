@@ -205,11 +205,12 @@ func (l *Launch) ordinaryEnv(env []string) []string {
 	return env
 }
 
-// startupEnv is the environment of a holder of the report endpoint: the LaunchStartupNames entries of
-// the ordinary environment, the image-owned PATH and the launch variables, and nothing else.
+// startupEnv is the environment of a holder of the report endpoint: the LaunchStartupNames and
+// LaunchWrapperNames entries of the ordinary environment, the image-owned PATH and the launch
+// variables, and nothing else.
 func (l *Launch) startupEnv(ordinary []string) []string {
 	env := []string{}
-	for _, name := range shimwire.LaunchStartupNames {
+	for _, name := range slices.Concat(shimwire.LaunchStartupNames, shimwire.LaunchWrapperNames) {
 		if value, ok := lookupEnv(ordinary, name); ok {
 			env = append(env, name+"="+value)
 		}
@@ -230,11 +231,12 @@ func (l *Launch) startupEnv(ordinary []string) []string {
 	return env
 }
 
-// startupNames are the names a holder of the report endpoint keeps from its own environment.
+// startupNames are the names a holder of the report endpoint keeps from its own environment: those
+// startupEnv sets.
 func startupNames() []string {
-	return append(slices.Clone(shimwire.LaunchStartupNames), "PATH",
+	return slices.Concat(shimwire.LaunchStartupNames, shimwire.LaunchWrapperNames, []string{"PATH",
 		shimwire.LaunchReportVariable, shimwire.LaunchDataVariable, shimwire.LaunchHelperVariable,
-		shimwire.LaunchGenerationVariable, shimwire.LaunchSelectorVariable, shimwire.LaunchSessionVariable)
+		shimwire.LaunchGenerationVariable, shimwire.LaunchSelectorVariable, shimwire.LaunchSessionVariable})
 }
 
 func lookupEnv(env []string, name string) (string, bool) {
