@@ -879,7 +879,9 @@ before its post, as [a merge found done](#a-merge-found-done) requires; any othe
 none of the bot's, and its row records the refusal and the failure, never a confirmation.
 
 Right before a stack's `merge-async` call, the bot marks the unit's row as a stack call
-(`stack_call`), and it clears the mark when it records the call's end. A process can stop after
+(`stack_call`), and it clears the mark when it records the call's end. A process that lost the
+merge window's lease during the call records the call's end and keeps the mark, so the lease's
+holder reads what GitHub did with the call. A process can stop after
 GitHub accepted the call and before the row recorded the call's request or its end, or the bot can
 fail to record a request GitHub accepted. A marked row with no request and a layer that did not
 merge is then in doubt: GitHub may still run that merge, and the bot has no request to read. A
