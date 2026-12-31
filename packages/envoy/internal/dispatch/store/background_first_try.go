@@ -133,7 +133,7 @@ func (s *Store) meaningVectorFirstTries(ctx context.Context, record bool) error 
 	for _, key := range keys {
 		err := s.recordMeaningVectorFirstTry(ctx, key)
 		if errors.Is(err, errMeaningVectorPartitionsBusy) {
-			slog.Info("dispatch: the first try of a meaning vector index is not recorded yet; the next pass records it", "project", key, "error", err)
+			slog.Info("dispatch: the first try of a meaning vector index is not recorded yet; the next pass records it and builds the index", "project", key, "error", err)
 			continue
 		}
 		if err != nil {
@@ -151,7 +151,13 @@ func (s *Store) recordMeaningVectorFirstTry(ctx context.Context, key string) err
 }
 
 func recordMeaningVectorFirstTryStep(ctx context.Context, tx pgx.Tx, key string) error {
-	part, err := lockMeaningVectorPartition(ctx, tx, key, ProjectOwner(key))
+	if _, err := tx.Exec(ctx, meaningVectorLockWait); err != nil {
+		return err
+	}
+	if err := LockOwner(ctx, tx, ProjectOwner(key)); err != nil {
+		return err
+	}
+	part, err := readMeaningVectorPartition(ctx, tx, key)
 	if err != nil || part.hidden || !part.attached {
 		return err
 	}

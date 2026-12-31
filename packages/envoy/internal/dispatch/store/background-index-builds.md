@@ -93,6 +93,7 @@ A test that applies the set's files without their baselines runs them all, and t
 
 **Search and meaning-vector builds record their first try.**
 Before reading a key or another build, a pass records each missing index it would build, with version zero and `owed_since` at that first try.
+A meaning-vector pass leaves a graph whose first try it could not record to the next pass, so no graph is built without its row.
 A later pass leaves that time unchanged, including one held back by another build or migration.
 A search index whose definition changes is recorded under the name its replacement is built by, `<name>_next`, and the swap of the names deletes that row in its own transaction.
 The task and each process's overdue check delete the row once the catalog reads its index valid; a try after a later drop starts its own time.

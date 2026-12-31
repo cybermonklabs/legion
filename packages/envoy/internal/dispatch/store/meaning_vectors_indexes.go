@@ -157,10 +157,12 @@ type meaningVectorIndexResult struct {
 func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Conn, locking pgmigrate.Locking, part, name string) (meaningVectorIndexResult, error) {
 	conn := pooled.Conn()
 	table := pgx.Identifier{"public", part}.Sanitize()
-	var done, paused, takesGraph bool
+	var done, paused, takesGraph, recorded bool
 	if err := conn.QueryRow(ctx, `select f.done, f.paused, exists (select from public.projects p
-			where public.meaning_vectors_partition_name(p.key) = $1 and `+meaningVectorProjectHasPartition+` and not `+HiddenProjectSQL+`)
-		from public.meaning_vectors_fill f where f.singleton`, part).Scan(&done, &paused, &takesGraph); err != nil {
+			where public.meaning_vectors_partition_name(p.key) = $1 and `+meaningVectorProjectHasPartition+` and not `+HiddenProjectSQL+`),
+			exists (select from public.index_build_declarations d
+				where d.version = 0 and d.schema = 'public' and d.index_name = $2)
+		from public.meaning_vectors_fill f where f.singleton`, part, name).Scan(&done, &paused, &takesGraph, &recorded); err != nil {
 		return meaningVectorIndexResult{}, fmt.Errorf("read meaning vector fill: %w", err)
 	}
 	if !done || paused {
@@ -172,6 +174,10 @@ func (s *Store) createMeaningVectorIndex(ctx context.Context, pooled *pgxpool.Co
 	state, err := searchIndexStateOn(ctx, conn, table, name)
 	if err != nil || state == searchIndexValid {
 		return meaningVectorIndexResult{}, err
+	}
+	if !recorded {
+		slog.Info("dispatch: a meaning vector index waits for its first try to be recorded; the next pass builds it", "index", name)
+		return meaningVectorIndexResult{}, nil
 	}
 	if err := deferToIndexBuildKeys(ctx, conn, owedIndexBuildKey, searchIndexBuildKey); err != nil {
 		return meaningVectorIndexResult{}, err

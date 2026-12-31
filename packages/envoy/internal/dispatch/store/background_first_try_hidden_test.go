@@ -5,6 +5,7 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -125,7 +126,7 @@ func TestAFirstTryAsksWhetherItsProjectIsHiddenUnderTheOwnerLock(t *testing.T) {
 		}
 		requireNoFirstTry(t, p.db, p.partition+"_hnsw")
 	})
-	t.Run("another step on the partitions leaves the row to a later pass", func(t *testing.T) {
+	t.Run("a step on another project's partition does not delay the row", func(t *testing.T) {
 		t.Parallel()
 		p, free := partitionAwaitingItsGraph(t)
 		defer free()
@@ -134,15 +135,80 @@ func TestAFirstTryAsksWhetherItsProjectIsHiddenUnderTheOwnerLock(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
-		if _, err := lockMeaningVectorPartition(t.Context(), tx, p.key); err != nil {
-			t.Fatal(err)
-		}
-		p.heldPass(t)
-		requireNoFirstTry(t, p.db, p.partition+"_hnsw")
-		if err := tx.Rollback(t.Context()); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
+		if _, err := lockMeaningVectorPartition(t.Context(), tx, "OTHER", ProjectOwner("OTHER")); err != nil {
 			t.Fatal(err)
 		}
 		p.heldPass(t)
 		firstTryRow(t, p.db, p.partition+"_hnsw")
 	})
+}
+
+func TestAFirstTryBesideAnOpenDetachGoesWithTheNextPass(t *testing.T) {
+	t.Parallel()
+	p, free := partitionAwaitingItsGraph(t)
+	defer free()
+	graph := p.partition + "_hnsw"
+	p.record(t, "private", 1, "preparing")
+	detach, err := p.db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = detach.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := dropMeaningVectorPartitionStep(t.Context(), detach, p.key, 500, &meaningVectorWalk{}); err != nil {
+		t.Fatal(err)
+	}
+	p.record(t, "public", 2, "cancelled")
+	if err := p.db.recordMeaningVectorFirstTry(t.Context(), p.key); err != nil {
+		t.Fatal(err)
+	}
+	firstTryRow(t, p.db, graph)
+	if err := detach.Commit(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p.heldPass(t)
+	requireNoFirstTry(t, p.db, graph)
+	if err := p.db.recordMeaningVectorFirstTry(t.Context(), p.key); err != nil {
+		t.Fatal(err)
+	}
+	requireNoFirstTry(t, p.db, graph)
+	p.record(t, "private", 3, "preparing")
+	if err := p.db.EnsureMeaningVectorPartitions(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	p.holdsKey(t, "after the drop", false)
+}
+
+func TestAGraphIsNotBuiltBeforeItsFirstTryIsRecorded(t *testing.T) {
+	t.Parallel()
+	p, free := partitionAwaitingItsGraph(t)
+	free()
+	graph := p.partition + "_hnsw"
+	tx, err := p.db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	if err := LockOwner(t.Context(), tx, ProjectOwner(p.key)); err != nil {
+		t.Fatal(err)
+	}
+	endStatementSnapshot(t, tx)
+	built, err := p.db.BuildMeaningVectorIndexes(t.Context())
+	if want := []string{"meaning_vectors_p_labl_hnsw"}; err != nil || !slices.Equal(built, want) {
+		t.Fatalf("a pass beside a write of %s built %q, %v; want %q, and %s left to the next pass", p.key, built, err, want, graph)
+	}
+	requireNoFirstTry(t, p.db, graph)
+	if err := tx.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	built, err = p.db.BuildMeaningVectorIndexes(t.Context())
+	if want := []string{graph}; err != nil || !slices.Equal(built, want) {
+		t.Fatalf("the pass after the write built %q, %v; want %q", built, err, want)
+	}
+}
+
+func endStatementSnapshot(t *testing.T, tx pgx.Tx) {
+	t.Helper()
+	if _, err := tx.Exec(t.Context(), "select 1", pgx.QueryExecModeSimpleProtocol); err != nil {
+		t.Fatal(err)
+	}
 }
