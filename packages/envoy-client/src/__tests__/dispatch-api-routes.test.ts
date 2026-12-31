@@ -81,6 +81,24 @@ test("the shared conversation write route offers both authoring commands", () =>
   ]);
 });
 
+test("the write that settles a node and the one that moves its state share a route", () => {
+  expect(writeRoute("PUT", "/api/v2/issues/CORE-1/nodes/lens%2F1/state")?.commands).toEqual([
+    "state",
+    "settle",
+  ]);
+});
+
+test.each([
+  ["constraints", "constraint"],
+  ["risks", "risk"],
+  ["nodes/lens%2F1/findings", "finding"],
+  ["nodes/lens%2F1/pointers", "pointer"],
+  ["nodes/lens%2F1/state", "state"],
+  ["nodes/lens%2F1/settle", "settle"],
+])("POST /api/v1/issues/CORE-1/%s names the command that makes the write", (path, command) => {
+  expect(writeRoute("POST", `/api/v1/issues/CORE-1/${path}`)?.commands).toEqual([command]);
+});
+
 test("settings write routes name dispatch config", () => {
   expect(writeRoute("PUT", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");
   expect(writeRoute("DELETE", "/api/v2/projects/CORE/legion/daemon")?.commands).toContain("config");

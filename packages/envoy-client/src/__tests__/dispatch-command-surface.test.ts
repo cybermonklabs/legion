@@ -39,7 +39,7 @@ import {
   premortemReportBody,
   prioritiesBody,
   projectBody,
-  proposedBody,
+  proposedNodeBody,
   reviewBody,
   riskBody,
   SESSION,
@@ -304,18 +304,20 @@ function answerFor(
     if (rest === "lenses" && method === "POST") return response(lensBody(), 201);
     if (rest === "risks" && method === "POST") return response(riskBody(), 201);
     if (rest === "constraints" && method === "POST") return response(constraintBody(), 201);
-    if (rest === "constraints") return response({ issue: ISSUE, constraints: [constraintBody()] });
+    if (rest === "constraints") {
+      return response({ items: [constraintBody()], total: 1, limit: 200, offset: 0 });
+    }
     if (segments[4] === "nodes" && segments[6] === "findings") {
       return response(findingBody("The cache doubles the write path's cost."), 201);
     }
     if (segments[4] === "nodes" && segments[6] === "pointers") return response(pointerBody());
-    if (segments[4] === "nodes" && segments[6] === "state") {
-      return response(nodeStateBody("live", "proposed"));
+    if (segments[4] === "nodes" && segments[6] === "state" && method === "PUT") {
+      const sent = JSON.parse(String(body)) as { state: string };
+      return response(nodeStateBody(sent.state === "settled" ? "proposed" : "live", sent.state));
     }
-    if (segments[4] === "nodes" && segments[6] === "settle") {
-      return response(nodeStateBody("proposed", "settled"));
+    if (rest === "nodes" && query.get("state") === "proposed") {
+      return response({ items: [proposedNodeBody()], total: 1, limit: 200, offset: 0 });
     }
-    if (rest === "proposed") return response(proposedBody());
     if (segments[4] === "artifacts" && segments[6] === "premortem-convert") {
       return response(premortemReportBody());
     }
