@@ -18,7 +18,8 @@ const keptItem = "00000000-0000-4000-8000-0000000000a1"
 
 type keptPoint interface {
 	core.MessageRecovery | core.CommentRecoveryForTest | core.BroadcastRecovery | core.UploadRecoveryForTest | core.DefinitionRecovery |
-		core.StatusChangeRecovery | core.IssueStateRecovery | core.IssueAdmissionRecovery | core.OutageRecovery | core.RunReportRecovery
+		core.StatusChangeRecovery | core.IssueStateRecovery | core.IssueAdmissionRecovery | core.OutageRecovery | core.RunReportRecovery |
+		core.NodeOperationsRecovery
 }
 
 func requireListedPoint[T keptPoint]() {}
@@ -83,6 +84,9 @@ func TestARequestKeyTakesTheProjectsOfTheRowsItsAnswerNames(t *testing.T) {
 		{"an admission", bindPoint(core.IssueAdmissionRecovery{Reply: "{}", Issue: "ALPHA-1", Project: "ALPHA"}), nil},
 		{"an outage", bindPoint(core.OutageRecovery{Answer: core.LegionOutageRecord{Project: "ALPHA", Item: 1, Issue: "ALPHA-1"}}), nil},
 		{"a report of a run", bindPoint(core.RunReportRecovery{Receipt: keptItem}), nil},
+		{"a write of an issue's nodes", bindPoint(core.NodeOperationsRecovery{Issue: core.PointIssue{Key: "ALPHA-1"}, Answer: core.NodeOperationsWritten{
+			Nodes: []core.NodeOperationWritten{{Address: "dispatch://requirement/" + keptItem, State: "settled", Revision: "1"}},
+		}}), nil},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			tx, err := database.Pool.Begin(ctx)

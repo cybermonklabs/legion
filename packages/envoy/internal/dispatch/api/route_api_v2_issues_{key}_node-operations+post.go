@@ -76,13 +76,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "node-operations", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: nodeOperationsInput{}},
 		Shape: core.RouteShape{
-			Status: http.StatusOK, Response: nodeOperationsWritten{},
+			Status: http.StatusOK, Response: core.NodeOperationsWritten{},
 			Refusals: []core.RouteAnswer{
 				{Status: http.StatusConflict, Body: core.NodeChangedBody{}},
 				{Status: http.StatusConflict, Body: core.RequirementHasChecksBody{}},
 			},
 		},
 		Scope: core.ScopeProjectForAPI, ProjectOf: core.ProjectPathIssueForAPI,
+		Replay: core.ReplayKeptOrRecovered(s, (&server{Server: s}).replayNodeOperations),
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal, core.IssueMissingRefusal, core.IssueClosedRefusal,
 			{Condition: apicode.NodeOperationInvalid, Code: apicode.NodeOperationInput},
@@ -113,16 +114,6 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 type nodeOperationsInput struct {
 	Actor *model.Actor                      `json:"actor"`
 	Ops   []conversationnodes.NodeOperation `json:"ops" required:"true"`
-}
-
-type nodeOperationWritten struct {
-	Address  string `json:"address"`
-	State    string `json:"state" enum:"proposed,settled,gone,live"`
-	Revision string `json:"revision"`
-}
-
-type nodeOperationsWritten struct {
-	Nodes []nodeOperationWritten `json:"nodes" nullable:"false"`
 }
 
 func (s *server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
@@ -157,14 +148,24 @@ func (s *server) writeNodeOperations(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	answer := core.NodeOperationsWritten{Nodes: make([]core.NodeOperationWritten, len(written))}
+	for index, node := range written {
+		answer.Nodes[index] = core.NodeOperationWritten{Address: node.Address(), State: node.State, Revision: node.Revision}
+	}
+	if err := core.BindRequestKeyRecovery(ctx, tx, core.NodeOperationsRecovery{Issue: core.PointIssue{Key: key}, Answer: answer}); err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
 	if err := tx.Commit(ctx); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	s.Publish(ctx, changed...)
-	answer := nodeOperationsWritten{Nodes: make([]nodeOperationWritten, len(written))}
-	for index, node := range written {
-		answer.Nodes[index] = nodeOperationWritten{Address: node.Address(), State: node.State, Revision: node.Revision}
-	}
 	core.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (s *server) replayNodeOperations(w http.ResponseWriter, r *http.Request, point core.NodeOperationsRecovery, _ []byte) {
+	if s.RequireIssueV2(w, r, r.PathValue("key")) {
+		core.WriteJSON(w, http.StatusOK, point.Answer)
+	}
 }
