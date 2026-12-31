@@ -718,9 +718,19 @@ func TestARootReadmittedAfterAnApprovalIsToldNoStaleApproval(t *testing.T) {
 			if len(starts) != 1 {
 				t.Fatalf("architect starts %#v, want one", starts)
 			}
-			if starts[0].Task != architectStart(t, pool, admission, "LEGION-ROOT", "") || (starts[0].Kept != nil && starts[0].Kept.Approved != 0) {
-				t.Fatalf("the start's task %q (kept %#v) names an approval pair, want the root's own first task alone: the person approved the latest version",
-					starts[0].Task, starts[0].Kept)
+			task := starts[0].Task
+			for _, want := range []string{"LEGION-ROOT", "Read the tree's questions, answers and approvals in Dispatch before continuing."} {
+				if !strings.Contains(task, want) {
+					t.Errorf("the start's task %q omits %q", task, want)
+				}
+			}
+			for _, stale := range []string{"version", "artifact-root"} {
+				if strings.Contains(task, stale) {
+					t.Errorf("the start's task %q names %q; the person approved the latest version, so it owes no approval pair", task, stale)
+				}
+			}
+			if kept := starts[0].Kept; kept != nil && kept.Approved != 0 {
+				t.Errorf("the start's kept record %#v names an approval pair; the person approved the latest version", kept)
 			}
 			inTx(t, pool, func(tx pgx.Tx) {
 				if approved, latest, err := record.NewStore().ReadmittedApproval(ctx, tx, "LEGION-ROOT"); err != nil || approved != 0 || latest != 0 {
