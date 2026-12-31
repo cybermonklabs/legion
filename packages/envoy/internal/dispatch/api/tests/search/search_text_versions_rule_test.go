@@ -394,7 +394,7 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	t.Parallel()
 	began := time.Now()
 	ctx := t.Context()
-	stripped, storedRank := os.Getenv(r3StrippedSwitch) == "1", os.Getenv(r3StoredRankSwitch) == "1"
+	stripped, storedRank := os.Getenv(r3StrippedSwitch) == "1", true
 	w := newR3World(t)
 	clients := storetest.RequireClients(t, w.database)
 
