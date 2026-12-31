@@ -660,11 +660,6 @@ func TestAStopProvesNoEndWhileACommandIsStillToStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = syscall.Kill(a.launcher, syscall.SIGCONT) })
-	for _, tid := range threads {
-		if err := unix.Tgkill(a.launcher, tid, unix.SIGSTOP); err != nil && !errors.Is(err, syscall.ESRCH) {
-			t.Fatalf("stop launcher thread %d: %v", tid, err)
-		}
-	}
 	if !testwait.Holds(writersStopWithin, testwait.Poll, func() bool {
 		return slices.ContainsFunc(threads, func(tid int) bool {
 			state, _, _, ok := statStateParentAndGroup(tasks, tid)
