@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"sort"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -195,7 +196,6 @@ func TestAnEditOfAnOpenDocumentReadsBackTheBlocksItChanges(t *testing.T) {
 	service, artifactID, peer := openDocument(t, "First.\n\n"+numberedLines(60)+"Middle.\n\n"+numberedLines(60)+"Last.\n")
 	var read []int
 	testcleanup.Add(t, pmdoc.CountReadBacksForTest(func(bytes int) { read = append(read, bytes) }))
-	whole := func() int { return len(roomMarkdown(t, service, artifactID)) }
 	for _, step := range []struct {
 		name    string
 		browser bool
@@ -220,15 +220,12 @@ func TestAnEditOfAnOpenDocumentReadsBackTheBlocksItChanges(t *testing.T) {
 		if outcome, err := joinedApplyOps(service, artifactID, []model.EditOp{step.op}, editingSession, nil); err != nil || !outcome.Changed {
 			t.Fatalf("%s: the edit answered %+v, %v", step.name, outcome, err)
 		}
-		longest := 0
-		for _, bytes := range read {
-			longest = max(longest, bytes)
+		var want []int
+		if step.whole {
+			want = []int{len(roomMarkdown(t, service, artifactID))}
 		}
-		if step.whole && !slices.Equal(read, []int{whole()}) {
-			t.Errorf("%s: the edit read %v bytes back, want the document's %d once", step.name, read, whole())
-		}
-		if !step.whole && (len(read) == 0 || longest > whole()/10) {
-			t.Errorf("%s: the edit read %v bytes back, want a few blocks of the document's %d", step.name, read, whole())
+		if !slices.Equal(read, want) {
+			t.Errorf("%s: the edit read whole texts of %v bytes back, want %v", step.name, read, want)
 		}
 		text, err := documentMarkdown(persistedProofTree(t, service.store, artifactID))
 		if err != nil {
@@ -243,8 +240,7 @@ func TestAnEditOfAnOpenDocumentReadsBackTheBlocksItChanges(t *testing.T) {
 func TestAnEditOfAnOpenDocumentWeighsTheWholeOfIt(t *testing.T) {
 	t.Parallel()
 	const units = 32_000
-	heavy := strings.Repeat(")_", units)
-	service, artifactID, _ := openDocument(t, heavy+"\n\n"+numberedLines(10)+"Middle.\n\n"+numberedLines(10))
+	service, artifactID, _ := openDocument(t, strings.Repeat(")_", units)+"\n\n"+numberedLines(10)+"Middle.\n\n"+numberedLines(10))
 	replace := func(find, with string) error {
 		_, err := joinedApplyOps(service, artifactID, []model.EditOp{{Op: "replace", Find: find, With: with}}, editingSession, nil)
 		return err
@@ -252,18 +248,17 @@ func TestAnEditOfAnOpenDocumentWeighsTheWholeOfIt(t *testing.T) {
 	if err := replace("Middle.", "Middle, changed."); err != nil {
 		t.Fatal(err)
 	}
-	before := pmdoc.MeasureDocument(roomMarkdown(t, service, artifactID))
-	room := (pmdoc.MaxDocumentElements - before.Elements) / 2
-	if room < 100 || room > units {
-		t.Fatalf("the document makes %d elements, want it a little below the %d one may hold", before.Elements, pmdoc.MaxDocumentElements)
+	before := roomMarkdown(t, service, artifactID)
+	with := func(units int) pmdoc.DocumentSize {
+		return pmdoc.MeasureDocument(strings.Replace(before, "Middle, changed.", strings.Repeat(")_", units), 1))
 	}
-	past := strings.Replace(roomMarkdown(t, service, artifactID), "Middle, changed.", strings.Repeat(")_", room+50), 1)
-	want := fmt.Sprintf("make %d elements, past the %d one document may hold (it made %d)", pmdoc.MeasureDocument(past).Elements, pmdoc.MaxDocumentElements, before.Elements)
+	past := sort.Search(units, func(units int) bool { return with(units).TooHeavy() })
+	want := fmt.Sprintf("make %d elements, past the %d one document may hold (it made %d)", with(past).Elements, pmdoc.MaxDocumentElements, pmdoc.MeasureDocument(before).Elements)
 
-	if err := replace("Middle, changed.", strings.Repeat(")_", room+50)); !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), want) {
+	if err := replace("Middle, changed.", strings.Repeat(")_", past)); !errors.Is(err, ErrDocumentTooLarge) || !strings.Contains(err.Error(), want) {
 		t.Errorf("an edit past the limit = %v, want it refused: %s", err, want)
 	}
-	if err := replace("Middle, changed.", strings.Repeat(")_", room-50)); err != nil {
+	if err := replace("Middle, changed.", strings.Repeat(")_", past-1)); err != nil {
 		t.Errorf("an edit up to the limit = %v, want it taken", err)
 	}
 }

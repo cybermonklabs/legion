@@ -12,7 +12,8 @@ import (
 // that the next edit reads only the blocks it changes.
 type TextReading struct {
 	schema Schema
-	counts *textCounts
+	counts textCounts
+	known  bool
 }
 
 type textCounts struct {
@@ -20,7 +21,7 @@ type textCounts struct {
 }
 
 // Known reports whether r says anything.
-func (r TextReading) Known() bool { return r.counts != nil }
+func (r TextReading) Known() bool { return r.known }
 
 // Size is what MeasureDocument answers for markdown, the text that r is of.
 func (r TextReading) Size(markdown string) DocumentSize {
@@ -33,16 +34,15 @@ func countingBudget() *WriteBudget {
 	return budget
 }
 
-func countsOf(markdown string, budget *WriteBudget) *textCounts {
-	counts := textCounts{elements: budget.elements.made, nodes: budget.elements.nodes, cells: budget.cells}
-	if !counts.asMeasured() || strings.ContainsAny(markdown, "\x00\r") {
-		return nil
-	}
-	return &counts
+func countsOf(budget *WriteBudget) textCounts {
+	return textCounts{elements: budget.elements.made, nodes: budget.elements.nodes, cells: budget.cells}
 }
 
-func (c textCounts) asMeasured() bool {
-	return c.nodes <= nodeGuard*MaxDocumentElements && c.cells <= maxTablePaddingCells
+func readingOf(schema Schema, markdown string, counts textCounts) TextReading {
+	if counts.nodes > nodeGuard*MaxDocumentElements || counts.cells > maxTablePaddingCells || strings.ContainsAny(markdown, "\x00\r") {
+		return TextReading{}
+	}
+	return TextReading{schema: schema, counts: counts, known: true}
 }
 
 func (c textCounts) replace(before, after textCounts) textCounts {
@@ -56,8 +56,8 @@ func (c textCounts) replace(before, after textCounts) textCounts {
 // MeasureRendering is MeasureDocument for markdown, the rendering of doc. It reads the text into
 // kept, so that RefuseMisreadStored of the same text reads nothing more.
 func MeasureRendering(doc *Node, markdown string, kept *WrittenReadBack) DocumentSize {
-	if read, err := readKept(doc, markdown, kept); err == nil && read.counts != nil {
-		return TextReading{schema: read.schema, counts: read.counts}.Size(markdown)
+	if read, err := readKept(doc, markdown, kept); err == nil && read.reading.Known() {
+		return read.reading.Size(markdown)
 	}
 	return MeasureDocument(markdown)
 }
@@ -89,7 +89,7 @@ func (d *RenderedDocument) ReadChanges(after *Node, markdown string, layout *Lay
 	if !ok {
 		return TextReading{}
 	}
-	counts := *d.Layout.reading.counts
+	counts := d.Layout.reading.counts
 	for _, window := range windows {
 		_, before, err := from.read(window.old)
 		if err != nil {
@@ -101,10 +101,7 @@ func (d *RenderedDocument) ReadChanges(after *Node, markdown string, layout *Lay
 		}
 		counts = counts.replace(before, after)
 	}
-	if !counts.asMeasured() || strings.ContainsAny(markdown, "\x00\r") {
-		return TextReading{}
-	}
-	return TextReading{schema: d.Layout.reading.schema, counts: &counts}
+	return readingOf(d.Layout.reading.schema, markdown, counts)
 }
 
 type laidOut struct {
@@ -152,7 +149,7 @@ func (d laidOut) read(blocks blockSpan) (*Node, textCounts, error) {
 		return nil, textCounts{}, err
 	}
 	ensureBlockIDs(back, MintBlockID)
-	return back, textCounts{elements: budget.elements.made, nodes: budget.elements.nodes, cells: budget.cells}, nil
+	return back, countsOf(budget), nil
 }
 
 type changedWindow struct{ old, next blockSpan }

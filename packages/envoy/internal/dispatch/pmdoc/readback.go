@@ -26,7 +26,7 @@ type WrittenReadBack struct {
 	Markdown string
 	Tree     *Node
 	schema   Schema
-	counts   *textCounts
+	reading  TextReading
 
 	DroppedImageLinks int
 }
@@ -105,7 +105,7 @@ func readKept(doc *Node, markdown string, kept *WrittenReadBack) (WrittenReadBac
 	countReadBack(len(markdown))
 	budget := countingBudget()
 	back, err := parseStampedAt(markdown, fromStart, dropLeadingMark, budget, MintBlockID)
-	read := WrittenReadBack{Markdown: markdown, Tree: back, schema: schema, counts: countsOf(markdown, budget)}
+	read := WrittenReadBack{Markdown: markdown, Tree: back, schema: schema, reading: readingOf(schema, markdown, countsOf(budget))}
 	if err = renderedNesting(doc, err); err == nil && kept != nil {
 		*kept = read
 	}
