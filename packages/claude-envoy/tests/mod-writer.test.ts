@@ -159,12 +159,13 @@ function rig(claudeVersion: string, attribute?: MessageWriterOptions["attribute"
         ...(attribute === undefined ? {} : { attributionToken: token }),
         message: { kind: "person", messageId, text },
       }),
-    recordedCard: (eventId: string, text: string) =>
+    recordedCard: (eventId: string, text: string, sessionId?: string) =>
       writer.writeOnce(engine, eventId, {
         content: [{ type: "text", text }],
         eventId,
         message: { kind: "card", text },
         recordName: `mark-of-${eventId}`,
+        ...(sessionId === undefined ? {} : { sessionId }),
       }),
     recordedLine: (mark: string, text: string) =>
       writer.writeOnce(engine, mark, {
@@ -179,8 +180,12 @@ function rig(claudeVersion: string, attribute?: MessageWriterOptions["attribute"
         eventId,
         message: { kind: "person", messageId, text },
       }),
-    takeBackCard: (eventId: string) =>
-      writer.takeBack({ eventId, recordName: `mark-of-${eventId}` }),
+    takeBackCard: (eventId: string, sessionId?: string) =>
+      writer.takeBack({
+        eventId,
+        recordName: `mark-of-${eventId}`,
+        ...(sessionId === undefined ? {} : { sessionId }),
+      }),
     older: (on: boolean) => {
       isOlder = on
     },
@@ -2248,6 +2253,17 @@ test("a held card that is taken back never reaches a request, and its next copy 
   writer.stepRequested()
   await settled()
   expect(appends).toEqual(["kept", "its next copy"])
+})
+
+test("a held card for an earlier session is taken back by that session's name, and by no other", async () => {
+  const { appends, recordedCard, stop, takeBackCard, writer } = rig(MOD_TURN_PROMPT_CLAUDE_VERSION)
+  stop()
+  await recordedCard("evt-1", "for the earlier session", "earlier")
+
+  expect(takeBackCard("evt-1")).toBe("not-known")
+  expect(takeBackCard("evt-1", "earlier")).toBe("withdrawn")
+  await writer.promptEnters()
+  expect(appends).toEqual([])
 })
 
 test("a card that is taken back in the poll that brought it is not written", async () => {

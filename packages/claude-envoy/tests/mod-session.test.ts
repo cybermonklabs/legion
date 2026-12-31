@@ -167,44 +167,57 @@ test("the rows the mod stamped are claimed by their uuids", () => {
   expect(mod.session.runsUnreadPrompt("row-card")).toBe(false)
 })
 
-test.each([
-  ["while its line waits for a request", false, false],
-  ["before that mod has answered", true, false],
-  ["after its terminal has left the session in which its line waits", false, true],
-] as const)(
-  "a card is not shown where the mod that took it is given up %s, and the next mod's card waits on",
-  async (_, isUnanswered, isLeft) => {
-    const seat = createModSeat(() => session.modGivenUp())
-    let asked = 0
-    const session: ModSession = modSession({
-      link: {
-        connected: () => true,
-        async request(_call, _args, options) {
-          asked += 1
-          options?.taken?.(0)
-          options?.takenBy?.(seat.holder)
-          if (isUnanswered && asked === 1) seat.givesUp()
-          return { as: "row", uuid: `row-${asked}`, waits: true } as never
-        },
-      },
-      warn: () => undefined,
-    })
-    const ends: unknown[] = []
-    const shows = async (eventId: string): Promise<void> => {
-      const { end } = await session.show({ content: BLOCKS, eventId, text: CARD })
-      end?.then(
-        (taken) => ends.push(taken),
-        (error: unknown) => ends.push(error),
-      )
-    }
-    await shows(EVENT)
-    if (isLeft) session.observe({ kind: "session-end", reason: "clear" })
-    if (!isUnanswered) seat.givesUp()
-    await shows("evt-43")
-    await settled()
-    expect(ends).toEqual([expect.any(ModRequestGoneError)])
+const GIVEN_UP = [
+  { when: "while its line waits for a request", isUnanswered: false, isLeft: false },
+  { when: "before that mod has answered", isUnanswered: true, isLeft: false },
+  {
+    when: "after its terminal has left the session in which its line waits",
+    isUnanswered: false,
+    isLeft: true,
   },
-)
+] as const
+
+test.each([
+  ...GIVEN_UP.map((at) => ({ ...at, what: "card" })),
+  ...GIVEN_UP.map((at) => ({ ...at, what: "status line" })),
+])("a $what is not shown where the mod that took it is given up $when, and the next mod's $what waits on", async ({
+  what,
+  isUnanswered,
+  isLeft,
+}) => {
+  const seat = createModSeat(() => session.modGivenUp())
+  let asked = 0
+  const session: ModSession = modSession({
+    link: {
+      connected: () => true,
+      async request(_call, _args, options) {
+        asked += 1
+        options?.taken?.(0)
+        options?.takenBy?.(seat.holder)
+        if (isUnanswered && asked === 1) seat.givesUp()
+        return { as: "row", uuid: `row-${asked}`, waits: true } as never
+      },
+    },
+    warn: () => undefined,
+  })
+  const ends: unknown[] = []
+  const shows = async (eventId: string): Promise<void> => {
+    const { end } =
+      what === "card"
+        ? await session.show({ content: BLOCKS, eventId, text: CARD })
+        : await session.showLine(eventId)
+    end?.then(
+      (taken) => ends.push(taken),
+      (error: unknown) => ends.push(error),
+    )
+  }
+  await shows(EVENT)
+  if (isLeft) session.observe({ kind: "session-end", reason: "clear" })
+  if (!isUnanswered) seat.givesUp()
+  await shows("evt-43")
+  await settled()
+  expect(ends).toEqual([expect.any(ModRequestGoneError)])
+})
 
 test("a person's message answers with the row an append wrote, and with none for a prompt", async () => {
   const stored = driven(() => ({ as: "row", uuid: "row-person" }))
@@ -563,8 +576,14 @@ test("a card ends as withdrawn once the mod says that it took the card back, and
   expect(await session.takeBack({ eventId: EVENT, text: CARD })).toBe("seen")
   await settled()
   expect(end).toBeUndefined()
-  expect(await session.takeBack({ eventId: EVENT, text: CARD })).toBe("withdrawn")
+  expect(await session.takeBack({ eventId: EVENT, sessionId: "earlier", text: CARD })).toBe(
+    "withdrawn",
+  )
   await settled()
   expect(end).toBe("withdrawn")
-  expect(asked).toEqual([{ eventId: EVENT }, { eventId: EVENT }, { eventId: EVENT }])
+  expect(asked).toEqual([
+    { eventId: EVENT },
+    { eventId: EVENT },
+    { eventId: EVENT, sessionId: "earlier" },
+  ])
 })
