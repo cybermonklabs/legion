@@ -30,13 +30,14 @@ claude-envoy is the same design for Claude Code.
   A subscribe tool owns its visit's topics and registration answer; only state-only callers can move to another visit.
   A tool follows its new topics at the call, tagged with its visit until a registration of that visit carrying them is accepted; the session-id change undoes every tagged topic in the same synchronous step, before the next visit's first registration reads the followed set.
   The session file's record of followed topics leaves out a tagged topic until its tag ends, so returning to a session cannot restore one.
-  A change of the followed topics counts in the session and at the listener without its save: the wait for the save ends at `FOLLOW_SAVE_WAIT_MS` or at a Stop (`src/follow-saves.ts`), the save goes on in the order of the changes, and the tool's answer says that a restart can undo what is not saved.
+  A change that the agent makes to its followed topics counts in the session and at the listener without its save: the wait for the save ends at `FOLLOW_SAVE_WAIT_MS` or at a Stop (`src/follow-saves.ts`), the save goes on in the order of the changes, and the tool's answer says that a restart can undo what is not saved.
   Where the records of the session never opened, nothing is saved, and the answer says the same.
+  A person's unsubscribe counts only once it is saved.
   A change of a topic first waits for the change of it that is ahead in the same queue, so its answer can take longer than that limit.
+  A Stop ends this wait too: the tool then answers that it changed nothing.
   The session's follows have one queue; its unfollows, a person's unsubscribe and each change of a task subagent share the other.
   A person's unsubscribe and the registrations wait for each other at the listener, since a registration that was sent first can still name the topic.
   A task subagent whose follow it ends gets a notice in its own conversation, since only the process knows that follow.
-  A Stop ends this wait too: the tool then answers that it changed nothing.
   A task subagent's topics and private address and the topics that a resume or Dispatch takes away wait under the same limit, since each wait keeps the next change of its topic waiting.
   What a tool takes back after a failed registration has only what is left of that tool's limit.
   A session this process left keeps its role topics at the listener, where the posts stored for it wait until it runs again and learns who holds the role, and the session the process moved to is owed none of them.

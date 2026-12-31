@@ -2823,9 +2823,11 @@ function installChannelSetup<Host extends object, Mod>(
           `envoy-channel: ${message}${error === undefined ? "" : ` — ${messageFor(error)}`}\n`,
         )
       },
-      write: async (change) => {
-        await Promise.race([vars.stateWriter?.ledger(change.snapshot()), vars.sessionLeft.promise])
-      },
+      write: async (change) =>
+        await Promise.race([
+          vars.stateWriter?.ledger(change.snapshot()),
+          vars.sessionLeft.promise.then(() => undefined),
+        ]),
     },
   })
   const refusalOf = (save: Promise<void>): Promise<string | undefined> =>
@@ -3512,13 +3514,13 @@ function installRelay(
     },
     drop(topics) {
       for (const topic of topics) userTopics.delete(topic)
-      dropFromTopics(topics)
+      dropFromTopics(topics, "exact")
     },
   }
 
-  function dropFromTopics(topics: readonly string[]): void {
+  function dropFromTopics(topics: readonly string[], named: "widened" | "exact" = "widened"): void {
     if (topics.length === 0) return
-    followedTopics.unfollow(topics)
+    followedTopics.unfollow(topics, named)
     if (vars.relay?.sessionID !== identity.id) return
     setRelayFollowed(
       vars.relay.delivery,

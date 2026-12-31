@@ -4,7 +4,6 @@ import {
   type KeyedGapNotice,
 } from "@legion/envoy-client/consumer-delivery";
 import type { DispatchDelivery } from "@legion/envoy-client/delivery";
-import type { LedgerState } from "@legion/envoy-client/delivery-ledger";
 import { messageFor } from "@legion/envoy-client/errors";
 import { deliveryTarget } from "@legion/envoy-client/host/frame-identity";
 import { digestOfWords, type HandledIdentity } from "@legion/envoy-client/host/identity";
@@ -28,13 +27,12 @@ import type {
 } from "@legion/envoy-client/host/records";
 import { hostRecord } from "@legion/envoy-client/host/records";
 import type { RecordsOutage } from "@legion/envoy-client/host/records-outage";
-import { type Removal, removalClaim } from "@legion/envoy-client/host/removals";
 import {
-  followChange,
-  followsAfter,
-  relayPosition,
-  savedFollows,
-} from "@legion/envoy-client/host/saved-follows";
+  createFollowWriter,
+  type FollowWriter,
+  type Removal,
+} from "@legion/envoy-client/host/removals";
+import { relayPosition, savedFollows } from "@legion/envoy-client/host/saved-follows";
 import { LOCAL_ENVOY_NOTICE } from "@legion/pi-shared/interface";
 import type { SessionContext } from "@legion/pi-shared/pi-types";
 import { createEntryRecords, type HandledOutcome, type RecordHost } from "./host-records";
@@ -105,8 +103,8 @@ export interface RecordRuntime {
     notice: KeyedGapNotice,
     show: (identity: HandledIdentity, content: string) => Promise<HandledOutcome>
   ): Promise<void>;
-  saveFollows(state: LedgerState): Promise<void>;
-  claimRemoval(removal: Removal): Promise<RecordView | undefined>;
+  readonly saveFollows: FollowWriter["save"];
+  readonly claimRemoval: FollowWriter["claim"];
   saveRemoval(removal: Removal): Promise<void>;
   savePosition(position: ConsumerDeliverySnapshot): void;
   confirmLateRows(): Promise<void>;
@@ -255,7 +253,19 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
   };
   let position: ConsumerDeliverySnapshot | undefined;
   let savedTimes = "";
-  let follows: LedgerState | undefined;
+  const follows = createFollowWriter({
+    binding,
+    now: Date.now,
+    inOrder,
+    saved: async () => savedFollows(await view()).state,
+    append: (change) => save("follow-change", change),
+    async appendIf(batch, may) {
+      const { kind } = await settled<{ readonly kind: string }>(() =>
+        store.appendIf(binding, batch, may)
+      );
+      return kind === "refused" ? await view() : undefined;
+    },
+  });
 
   return {
     binding,
@@ -335,22 +345,8 @@ export function createRecordRuntime(options: RecordRuntimeOptions): RecordRuntim
       }
       await save("gap", { gapId, effect: outcome.effect, detail: notice.message });
     },
-    saveFollows: (state) =>
-      inOrder(async () => {
-        const change = followChange(follows ?? savedFollows(await view()).state, state);
-        if (change !== undefined) await save("follow-change", change);
-        follows = state;
-      }),
-    claimRemoval: (removal) =>
-      inOrder(async () => {
-        const claim = removalClaim(binding, removal, Date.now());
-        const { kind } = await settled<{ readonly kind: string }>(() =>
-          store.appendIf(binding, claim.records, claim.may)
-        );
-        if (kind === "refused") return await view();
-        follows &&= followsAfter(follows, claim.change);
-        return undefined;
-      }),
+    saveFollows: follows.save,
+    claimRemoval: follows.claim,
     saveRemoval: (removal) => inOrder(() => save("removal", removal)),
     savePosition(next) {
       position = next;

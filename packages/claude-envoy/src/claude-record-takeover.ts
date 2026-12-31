@@ -22,10 +22,8 @@ import {
   type RowReference,
   type TakeoverCheckpoint,
 } from "@legion/envoy-client/host/records"
-import { type Removal, removalClaim } from "@legion/envoy-client/host/removals"
+import { createFollowWriter, type FollowWriter } from "@legion/envoy-client/host/removals"
 import {
-  followChange,
-  followsAfter,
   relayPosition,
   savedFollows,
   withoutEmptyTopics,
@@ -475,14 +473,13 @@ export function claudeRecordReplay(view: RecordView): ReplayStateFile {
 }
 
 export interface RecordStateWriter extends ReplayStateWriter {
-  claimRemoval(removal: Removal): Promise<RecordView | undefined>
+  readonly claimRemoval: FollowWriter["claim"]
 }
 
 export function claudeRecordStateWriter(
   runtime: ClaudeRecordRuntime,
   restored: ReplayStateFile,
 ): RecordStateWriter {
-  let follows = restored.state
   let newest = restored.consumer
   let saved = JSON.stringify(newest)
   let writing: Promise<void> = Promise.resolve()
@@ -494,21 +491,18 @@ export function claudeRecordStateWriter(
     )
     return run
   }
+  const follows = createFollowWriter({
+    binding: runtime.binding,
+    now: runtime.now,
+    inOrder: write,
+    saved: async () => restored.state,
+    append: (change) => runtime.append([runtime.record("follow-change", change)]),
+    appendIf: async (batch, may) =>
+      (await runtime.appendIf(batch, may)) ? undefined : await runtime.read(),
+  })
   return {
-    ledger: ({ state }) =>
-      write(async () => {
-        const next = { ...state, topics: rememberedTopics(state?.topics) }
-        const change = followChange(follows, next)
-        if (change !== undefined) await runtime.append([runtime.record("follow-change", change)])
-        follows = next
-      }),
-    claimRemoval: (removal) =>
-      write(async () => {
-        const claim = removalClaim(runtime.binding, removal, runtime.now())
-        if (!(await runtime.appendIf(claim.records, claim.may))) return await runtime.read()
-        follows = followsAfter(follows, claim.change)
-        return undefined
-      }),
+    ledger: ({ state }) => follows.save({ ...state, topics: rememberedTopics(state?.topics) }),
+    claimRemoval: follows.claim,
     consumer(snapshot) {
       newest = snapshot
       return write(async () => {

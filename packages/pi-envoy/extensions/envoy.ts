@@ -5400,10 +5400,10 @@ function installDelivery(
                 error === undefined ? undefined : { error: messageFor(error) }
               ),
             write: async (change) => {
-              if (change.state === undefined) return;
+              if (change.state === undefined) return undefined;
               const records = recordsFor({ vars, session: vars.sessionID });
               if (records === undefined) throw new Error("this session's records are not open");
-              await records.saveFollows(change.state);
+              return await records.saveFollows(change.state);
             },
           },
         });

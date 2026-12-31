@@ -122,6 +122,42 @@ async function killed(host: Host): Promise<ConfirmedJournal> {
   return kept;
 }
 
+async function listMadeBeforeTheClaim(label: string) {
+  const { dispatch } = requestingDispatch();
+  let refusals = 0;
+  const host = await following(label, {
+    dispatch,
+    meets: (path) => {
+      if (path !== RELEASE) return undefined;
+      refusals += 1;
+      return Promise.resolve(new Response("{}", { status: 500 }));
+    },
+  });
+  const journal = host.journal();
+  const held = (what: string, isIt: (row: JournalRow) => boolean) =>
+    until(
+      what,
+      rowProbe(() => journal.waiting().find(isIt))
+    );
+  const isClaim = (row: JournalRow) => removalsIn([row]).length > 0;
+  journal.hold((row) => followChangesIn([row]).length > 0);
+  host.relay(1, NOTICE);
+  const claim = await held("the save of the claim", isClaim);
+  const other = host.follow(TEAM);
+  await until(
+    "a registration with the other topic",
+    rowProbe(() => topicsOf(host).includes(TEAM))
+  );
+  await settle();
+  journal.release(claim);
+  const list = await held("the save of the list", (row) => !isClaim(row));
+  await until(
+    "the unsubscribe at the listener",
+    rowProbe(() => refusals > 0)
+  );
+  return { dispatch, host, journal, list, other };
+}
+
 async function whileTheStartReads(label: string) {
   const requesting = requestingDispatch();
   const reading = gate();
@@ -267,6 +303,53 @@ describe("a person's unsubscribe", () => {
       expect(next.releases).toEqual([]);
       expect(topicsOf(next)).toContain(TOPIC);
       expect(FORMS.map(next.listed)).toEqual([true, true]);
+    })
+  );
+
+  test(
+    "is not undone by a list of follows that waited behind its save, also after a kill",
+    inRow(async () => {
+      const { dispatch, host, journal, list, other } = await listMadeBeforeTheClaim("waiting-list");
+      journal.release(list);
+      await until(
+        "the list to be saved",
+        rowProbe(() => followsIn(journal.reopened().rows)?.topics.includes(TEAM))
+      );
+      await other;
+      const kept = await killed(host);
+      expect(followsIn(kept.rows)?.topics).toEqual([RECORDED_AGENT, TEAM]);
+
+      const next = await bootRecordedHost("waiting-list-next", kept, {
+        dispatch,
+        followedAtListener: [RECORDED_AGENT, ...FORMS, TEAM],
+      });
+      expect(topicsOf(next)).toContain(TEAM);
+      expect(next.registrations.flatMap(({ topics }) => topics)).not.toContain(TOPIC);
+    })
+  );
+
+  test(
+    "leaves a follow made again while such a list is in its save, also after a kill",
+    inRow(async () => {
+      const { dispatch, host, journal, other } = await listMadeBeforeTheClaim("followed-again");
+      const before = host.registrations.length;
+      const again = host.follow(TOPIC);
+      await until(
+        "the registration of the follow",
+        rowProbe(() => host.registrations.length > before)
+      );
+      await settle();
+      journal.release();
+      await Promise.all([other, again]);
+      await settle();
+      const kept = await killed(host);
+      expect(followsIn(kept.rows)?.topics).toEqual(expect.arrayContaining([TEAM, ...FORMS]));
+
+      const next = await bootRecordedHost("followed-again-next", kept, {
+        dispatch,
+        followedAtListener: [RECORDED_AGENT, ...FORMS, TEAM],
+      });
+      expect(topicsOf(next)).toEqual(expect.arrayContaining([TEAM, ...FORMS]));
     })
   );
 
