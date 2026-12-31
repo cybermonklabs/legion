@@ -52,18 +52,16 @@ const documentShutdownTimeout = docs.ShutdownDrainBudget + documentShutdownReser
 
 const documentShutdownReserve = 5 * time.Second
 
-const httpDrainBeforeDocuments = stopGrace - shutdownExitReserve - documentShutdownTimeout
+const shutdownAfterDrain = documentShutdownTimeout + shutdownExitReserve
 
-// shutdownGrace is the stop grace a process's shutdown fits in: a deployment's stopGrace, or the
-// shorter DISPATCH_TEST_STOP_GRACE of a test process.
+const httpDrainBeforeDocuments = stopGrace - shutdownAfterDrain
+
 func shutdownGrace(boot bootConfig) time.Duration {
 	return cmp.Or(boot.StopGrace, stopGrace)
 }
 
-// httpDrainWithin is what grace leaves the HTTP drain after the document service's budget and the
-// exit reserve; httpDrainBeforeDocuments is a deployment's.
 func httpDrainWithin(grace time.Duration) time.Duration {
-	return grace - shutdownExitReserve - documentShutdownTimeout
+	return grace - shutdownAfterDrain
 }
 
 const silentProbes = 3
@@ -208,19 +206,8 @@ func startServing(ctx context.Context, cancel context.CancelFunc, server *http.S
 	return serveErr
 }
 
-// serveWithin is serveUntilStopped within boot's stop grace (shutdownGrace): it begins the stop
-// with the exit deadline at that grace less shutdownExitReserve, and drains HTTP for what the grace
-// leaves (httpDrainWithin) unless DISPATCH_TEST_HTTP_DRAIN sets the drain.
-func serveWithin(ctx context.Context, cancel context.CancelFunc, boot bootConfig, server *http.Server, serveErr <-chan error,
+func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, c clock.Clock, boot bootConfig, server *http.Server, serveErr <-chan error,
 	documentService *docs.Service, pool *store.Pool, beginStop func(exitDeadline time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{},
-	lines *accesslog.Lines) (time.Time, error) {
-	grace := shutdownGrace(boot)
-	return serveUntilStopped(ctx, cancel, server, serveErr, documentService, pool, beginStop, waitBackground, waitIntakes, deregister, lost, outboxStopped,
-		cmp.Or(boot.HTTPDrain, httpDrainWithin(grace)), grace, shutdownProbes(boot.ShutdownProbe), lines)
-}
-
-func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *http.Server, serveErr <-chan error,
-	documentService *docs.Service, pool *store.Pool, beginStop func(exitDeadline time.Time), waitBackground, waitIntakes, deregister func(), lost <-chan error, outboxStopped <-chan struct{}, httpDrain, grace time.Duration, probes silenceBounds,
 	lines *accesslog.Lines) (time.Time, error) {
 	var refused error
 	select {
@@ -229,12 +216,13 @@ func serveUntilStopped(ctx context.Context, cancel context.CancelFunc, server *h
 		slog.Error("dispatch: this server process no longer shares its signing keys with a live server process", "error", refused)
 		cancel()
 	}
-	exitDeadline := time.Now().Add(grace - shutdownExitReserve)
+	grace := shutdownGrace(boot)
+	exitDeadline := c.Now().Add(grace - shutdownExitReserve)
 	beginStop(exitDeadline)
 	pool.ArmLeaseExit(exitDeadline)
 	slog.Info("dispatch: shutting down")
-	shutdown(clock.Real(), server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, httpDrain, exitDeadline, probes)
-	closeAccessLines(lines, max(0, min(accessDrainBound, time.Until(exitDeadline))))
+	shutdown(c, server, documentService, pool, waitBackground, waitIntakes, deregister, outboxStopped, cmp.Or(boot.HTTPDrain, httpDrainWithin(grace)), exitDeadline, shutdownProbes(boot.ShutdownProbe))
+	closeAccessLines(lines, max(0, min(accessDrainBound, exitDeadline.Sub(c.Now()))))
 	select {
 	case err := <-serveErr:
 		return exitDeadline, err

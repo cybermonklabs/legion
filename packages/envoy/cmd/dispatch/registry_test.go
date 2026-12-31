@@ -31,13 +31,9 @@ var registryRefusalLine = logLineStarting("dispatch: a live server process refus
 
 var registrationRetryLine = logLine("dispatch: database connection failed during registration; retrying")
 
-// heldBootProbe bounds the boot probe of a test whose first probe Postgres never answers, in place
-// of a deployment's bootProbeTimeout, which the test would otherwise wait out.
 const heldBootProbe = 2 * time.Second
 
-// heldBootProbeLimit tells a boot probe that ended at heldBootProbe from one that waited a
-// deployment's bootProbeTimeout out: halfway between the two.
-const heldBootProbeLimit = (heldBootProbe + bootProbeTimeout) / 2
+const heldBootProbeLimit = heldBootProbe + 2*time.Second
 
 func TestTheBootProbeOutlastsTheWarmProbesBoundAndLeavesTheFirstHealthzWarm(t *testing.T) {
 	t.Parallel()
@@ -158,9 +154,6 @@ func TestAStepOnProcessWhoseBootProbeTimesOutRegistersOnceTheDatabaseAnswers(t *
 	}
 }
 
-// holdPostgresHealthStartups relays Postgres through a proxy that holds every dispatch-health
-// startup until resume, so no probe of the health pool answers before the test releases them. The
-// channel receives the time the first startup was held.
 func holdPostgresHealthStartups(t *testing.T, upstream string) (string, <-chan time.Time, func()) {
 	t.Helper()
 	holding, release := make(chan time.Time, 1), make(chan struct{})

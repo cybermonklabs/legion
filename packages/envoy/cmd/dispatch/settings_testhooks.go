@@ -376,14 +376,11 @@ func collectBootTestSettings(env settingValues, boot bootConfig, problems *setti
 			boot.RetiredIndexes = entries
 		}
 	}
-	grace := stopGrace
-	if requested := boot.StopGrace; requested != 0 {
-		if requested > stopGrace || httpDrainWithin(requested) <= 0 {
-			problems.invalid("DISPATCH_TEST_STOP_GRACE", fmt.Errorf("DISPATCH_TEST_STOP_GRACE=%q (expected more than %s, the document service's %s budget and the %s exit reserve, and at most %s, a deployment's stop grace)",
-				strings.TrimSpace(env.get("DISPATCH_TEST_STOP_GRACE")), documentShutdownTimeout+shutdownExitReserve, documentShutdownTimeout, shutdownExitReserve, stopGrace))
-		} else {
-			grace = requested
-		}
+	grace := shutdownGrace(boot)
+	if grace > stopGrace || grace <= shutdownAfterDrain {
+		problems.invalid("DISPATCH_TEST_STOP_GRACE", fmt.Errorf("DISPATCH_TEST_STOP_GRACE=%q (expected more than %s, the document service's %s budget and the %s exit reserve, and at most %s, a deployment's stop grace)",
+			strings.TrimSpace(env.get("DISPATCH_TEST_STOP_GRACE")), shutdownAfterDrain, documentShutdownTimeout, shutdownExitReserve, stopGrace))
+		grace = stopGrace
 	}
 	if drain := httpDrainWithin(grace); boot.HTTPDrain > drain {
 		problems.invalid("DISPATCH_TEST_HTTP_DRAIN", fmt.Errorf("DISPATCH_TEST_HTTP_DRAIN=%q (expected at most %s, the drain: what the %s stop grace leaves after the document service's %s budget and a 5s reserve)",

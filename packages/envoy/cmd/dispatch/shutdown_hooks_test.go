@@ -4,9 +4,7 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"slices"
@@ -124,37 +122,22 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 		Env: map[string]string{"DISPATCH_TEST_STOP_GRACE": grace.String()},
 	})
 	process.waitHealthy(t)
-	key, artifactID := process.createIssue(t)
-	waitForSettlementOwed(t, database, artifactID, false)
-
-	holder := lockIssue(t, database, key)
-	type answer struct {
-		status int
-		err    error
-	}
-	answered := make(chan answer, 1)
-	go func() {
-		status, err := process.renameIssue(key, "Committed after the lock")
-		answered <- answer{status, err}
-	}()
 	t.Cleanup(func() {
 		if t.Failed() {
 			t.Logf("Dispatch's output:\n%s", process.Output.String())
 		}
 	})
-	waitForRenameBehind(t, database, holder)
+	key, answered, release := holdRename(t, process, database)
 
 	signalled := process.Terminate(t)
 	process.awaitLoggedLine(t, logLine("dispatch: settle documents with requests still in flight"))
-	if drained, limit := time.Since(signalled), (httpDrainWithin(grace)+httpDrainBeforeDocuments)/2; drained >= limit {
+	if drained, limit := time.Since(signalled), httpDrainWithin(grace)+2*time.Second; drained >= limit {
 		t.Fatalf("the HTTP drain gave up on the held write %s after SIGTERM, want under %s: DISPATCH_TEST_STOP_GRACE=%s "+
 			"drains for %s, a deployment's grace for %s", drained.Round(time.Millisecond), limit, grace, httpDrainWithin(grace), httpDrainBeforeDocuments)
 	}
 	testwait.Quiet(t, "Dispatch's exit", process.Exited, time.Until(signalled.Add(lockHeldAfterSIGTERM)),
 		"no state shows whether a shutdown bound gives up on the held write. Releasing the lock, the only later action, ends that write")
-	if err := holder.Rollback(context.Background()); err != nil {
-		t.Fatalf("release the issue lock: %v", err)
-	}
+	release()
 	process.WaitExit(t, "SIGTERM")
 	exited := process.ExitedAt().Sub(signalled)
 	t.Logf("exited %v after SIGTERM", exited)
@@ -179,34 +162,30 @@ func TestSIGTERMWhileAWriteWaitsOnALockCommitsItAndAnswersBeforeExit(t *testing.
 	if err := database.Pool.QueryRow(context.Background(), `select title from issues where key = $1`, key).Scan(&title); err != nil {
 		t.Fatalf("read the issue's title: %v", err)
 	}
-	if title != "Committed after the lock" {
-		t.Errorf("the issue's title is %q, want the write that waited on the lock, %q", title, "Committed after the lock")
+	if title != renamedWhileTheStopWaits {
+		t.Errorf("the issue's title is %q, want the write that waited on the lock, %q", title, renamedWhileTheStopWaits)
 	}
 	if code := process.Cmd.ProcessState.ExitCode(); code != 0 {
 		t.Errorf("Dispatch exited %d after SIGTERM, want 0", code)
 	}
 }
 
-// heldUntil is where this package's SIGTERM case held its write before DISPATCH_TEST_STOP_GRACE:
-// 27 s into a deployment's 30 s grace, past the exit deadline (25 s).
 const heldUntil = stopGrace - 3*time.Second
 
-// answerHeld is how long the held write's answer waits at its first byte for the shutdown to
-// return first, which it does where it stops waiting for the request once its write commits.
 const answerHeld = time.Second
 
 // A write that waits on a lock through a deployment's stop grace, released heldUntil (27 s) in,
 // after the exit deadline, where this package's SIGTERM case held it before
 // DISPATCH_TEST_STOP_GRACE, commits and answers 200 before the shutdown returns.
 //
-// The write is a title change through the server's router, served by newHTTPServer, and it waits
-// on the issue's owner lock that another transaction holds, as in the SIGTERM case (lockIssue).
-// The shutdown's own bounds run on a fake clock: the HTTP drain (11 s), the document service's
-// budget, which ends at the exit deadline (25 s), and its wait for an outbox still stopping, also
-// at the exit deadline. The fake starts heldUntil before the real clock, so the exit deadline has
-// passed on the real clock too, where the test arms it as serveUntilStopped does: the NATS exit
-// (the router's ArmExit) and the lease exit (Pool.ArmLeaseExit). The test waits out none of the
-// 30 s.
+// The write is a title change through the server's router, on the server a process serves
+// (processServer), and it waits on the issue's owner lock that another transaction holds, as in
+// the SIGTERM case (lockIssue). The shutdown is serveUntilStopped with a deployment's boot
+// configuration on a fake clock: the HTTP drain (11 s), the document service's budget, which ends
+// at the exit deadline (25 s), and its wait for an outbox still stopping, also at the exit
+// deadline. The fake starts heldUntil before the real clock, so the exit deadline that
+// serveUntilStopped arms for the NATS exit (the router's ArmExit) and the lease exit
+// (Pool.ArmLeaseExit) has passed on the real clock too. The test waits out none of the 30 s.
 //
 // A bound on the real clock ends a wait on a deployment where the fake clock does not reach it:
 // heldWriteBounds reads, where the write's lock statement starts, the statement_timeout,
@@ -240,16 +219,13 @@ func TestShutdownAtADeploymentsGraceWaitsForAWriteReleasedAfterTheExitDeadline(t
 	router, background := routes.New(appCtx, app.MountAPI, roles.All)
 	var order, returnedAt atomic.Int64
 	front := &heldAnswer{order: &order, answering: make(chan struct{}), release: make(chan struct{})}
-	// clock.Deadline{} as serve passes it (startup_http.go), so the server is production's.
-	server := newHTTPServer(front.wrap(dispatchHandler(router, metrics.New(), served, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)), time.Now, nil)
+	server := processServer(front.wrap(dispatchHandler(router, metrics.New(), served, nil, clock.Deadline{}, natsHealth{}, nil, nil, "", nil, nil, issuers{}, nil)), nil)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		sigterm()
 		t.Fatal(err)
 	}
-	startServing(t.Context(), sigterm, server, listener)
-	// Cleanups run last first: the answer's release, the lock's (lockIssue), the shutdown's return,
-	// then the server and the router's background work, so no failure leaves one waiting on another.
+	serveErr := startServing(t.Context(), sigterm, server, listener)
 	t.Cleanup(func() {
 		sigterm()
 		_ = server.Close()
@@ -263,64 +239,34 @@ func TestShutdownAtADeploymentsGraceWaitsForAWriteReleasedAfterTheExitDeadline(t
 		}
 	})
 
-	base := "http://" + listener.Addr().String()
-	call := func(method, path, body string) (int, []byte, error) {
-		request, err := http.NewRequestWithContext(context.Background(), method, base+path, strings.NewReader(body))
-		if err != nil {
-			return 0, nil, err
-		}
-		request.Header = asUser(dispatchTestLogin)
-		request.Header.Set("Content-Type", "application/json")
-		response, err := http.DefaultClient.Do(request)
-		if err != nil {
-			return 0, nil, err
-		}
-		defer response.Body.Close()
-		answer, err := io.ReadAll(response.Body)
-		return response.StatusCode, answer, err
-	}
-	if status, answer, err := call(http.MethodPost, "/api/v1/projects", `{"key":"HELD","name":"Held at shutdown"}`); err != nil || status != http.StatusCreated {
-		t.Fatalf("create the project: %d %s (%v), want 201", status, answer, err)
-	}
-	status, answer, err := call(http.MethodPost, "/api/v1/issues", `{"project":"HELD","title":"Before the lock"}`)
-	var created struct {
-		Key string `json:"key"`
-	}
-	if err != nil || status != http.StatusCreated || json.Unmarshal(answer, &created) != nil || created.Key == "" {
-		t.Fatalf("create the issue: %d %s (%v), want 201 with its key", status, answer, err)
-	}
-	key := created.Key
+	client := &dispatchProcess{port: listener.Addr().(*net.TCPAddr).Port}
+	key, _ := client.createIssue(t)
 	front.path.Store(new("/api/v1/issues/" + key))
 
 	holder := lockIssue(t, database, key)
 	t.Cleanup(front.releaseAnswer)
-	type reply struct {
-		status int
-		err    error
-	}
-	answered := make(chan reply, 1)
+	answered := make(chan renameAnswer, 1)
 	go func() {
-		status, _, err := call(http.MethodPatch, "/api/v1/issues/"+key, `{"title":"`+renamed+`"}`)
-		answered <- reply{status, err}
+		status, err := client.renameIssue(key, renamed)
+		answered <- renameAnswer{status, err}
 	}()
 	waitForRenameBehind(t, database, holder)
 
 	sigterm()
 	began := time.Now().Add(-heldUntil)
 	fake := clocktest.New(began)
-	exitDeadline := began.Add(stopGrace - shutdownExitReserve)
-	background.ArmExit(exitDeadline)
-	served.Pool.ArmLeaseExit(exitDeadline)
 	outboxStopping := make(chan struct{})
+	t.Cleanup(func() { close(outboxStopping) })
 	shutdownStarted.Store(true)
 	go func() {
 		defer close(shutdownReturned)
-		shutdown(fake, server, documentService, served.Pool, background.Wait, func() {}, func() {}, outboxStopping, httpDrainBeforeDocuments, exitDeadline, shutdownProbes(0))
+		_, _ = serveUntilStopped(lifetime, sigterm, fake, bootConfig{}, server, serveErr, documentService, served.Pool, background.ArmExit, background.Wait,
+			func() {}, func() {}, nil, outboxStopping, nil)
 		returnedAt.Store(order.Add(1))
 	}()
 	fake.AwaitArmedAt(t, "the HTTP drain's bound", began.Add(httpDrainBeforeDocuments))
 	fake.Set(began.Add(httpDrainBeforeDocuments))
-	fake.AwaitArmedAt(t, "the document service's budget, which ends at the exit deadline", exitDeadline)
+	fake.AwaitArmedAt(t, "the document service's budget, which ends at the exit deadline", began.Add(stopGrace-shutdownExitReserve))
 	fake.Set(began.Add(heldUntil))
 	testwait.Quiet(t, "the shutdown's return", shutdownReturned, time.Second,
 		"no state shows whether a bound of a deployment's grace gives up on the write that waits on the lock. Releasing the lock, the only later action, ends that write")
@@ -356,9 +302,6 @@ func TestShutdownAtADeploymentsGraceWaitsForAWriteReleasedAfterTheExitDeadline(t
 	bounds.requireOutlast(t, heldUntil)
 }
 
-// heldAnswer stands in front of the server's handler for the held write, the request to path: it
-// marks that request's context for heldWriteBounds, holds its answer at the first byte until
-// releaseAnswer, and takes a number from order once the handler has returned.
 type heldAnswer struct {
 	path      atomic.Pointer[string]
 	order     *atomic.Int64
@@ -408,9 +351,6 @@ func (w *heldAnswerWriter) Unwrap() http.ResponseWriter { return w.ResponseWrite
 
 type heldWriteKey struct{}
 
-// heldWriteBounds reads, where a lock statement of the held write (the request heldAnswer marks)
-// starts, each bound that ends its wait on the real clock: the statement_timeout, lock_timeout and
-// transaction_timeout in force, and its context's deadline.
 type heldWriteBounds struct {
 	mu       sync.Mutex
 	read     []heldWriteBound
@@ -454,9 +394,6 @@ func (*heldWriteBounds) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBat
 
 func (*heldWriteBounds) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
-// readAt reads the bounds the lock statement starts under. Where its batch sends statements before
-// it (store.QueueLockWait's save and lift of the statement_timeout), it runs them again in a
-// savepoint, reads, and rolls the savepoint back, so the transaction goes on as it would have.
 func (b *heldWriteBounds) readAt(ctx context.Context, conn *pgx.Conn, before []*pgx.QueuedQuery) {
 	read := heldWriteBound{}
 	if deadline, ok := ctx.Deadline(); ok {
@@ -486,7 +423,7 @@ func readHeldWriteSettings(ctx context.Context, conn *pgx.Conn, before []*pgx.Qu
 			}
 		}()
 		for _, queued := range before {
-			if !strings.HasPrefix(queued.SQL, "select pg_catalog.set_config(") && !strings.HasPrefix(queued.SQL, "select set_config(") {
+			if queued.SQL != store.SaveStatementTimeout && queued.SQL != store.LiftDefaultStatementTimeout {
 				return fmt.Errorf("the lock statement's batch sends %q before it, which this reading does not run again", queued.SQL)
 			}
 			if _, err := conn.Exec(ctx, queued.SQL, queued.Arguments...); err != nil {
@@ -502,8 +439,6 @@ func readHeldWriteSettings(ctx context.Context, conn *pgx.Conn, before []*pgx.Qu
 	return nil
 }
 
-// requireOutlast fails unless a lock statement of the held write was read and each bound read
-// there is absent (zero, or no deadline) or outlasts outlast.
 func (b *heldWriteBounds) requireOutlast(t *testing.T, outlast time.Duration) {
 	t.Helper()
 	b.mu.Lock()

@@ -109,20 +109,16 @@ func TestDispatchArmsNATSExitBeforeClosingHTTPListener(t *testing.T) {
 		}
 	}
 	service := docs.New(docs.Deps{Store: database, Events: events.NewBroker()})
-	// The grace comes through the configuration path a process reads, DISPATCH_TEST_STOP_GRACE, and
-	// through serveWithin, the shutdown serve calls with that configuration; the deadline it arms is
-	// read against the configured value, not against anything the shutdown computed.
 	const grace = 20 * time.Second
-	boot := resolveWith(t, map[string]string{"DISPATCH_TEST_STOP_GRACE": grace.String()})
 	began := time.Now()
-	deadline, err := serveWithin(ctx, stop, boot, server, startServing(t.Context(), stop, server, listener), service, database.Pool,
+	deadline, err := serveUntilStopped(ctx, stop, clock.Real(), bootConfig{StopGrace: grace}, server, startServing(t.Context(), stop, server, listener), service, database.Pool,
 		arm, func() {}, func() {}, func() {}, nil, nil, nil)
 	ended := time.Now()
 	if err != nil || armed.IsZero() || !armed.Equal(deadline) {
 		t.Fatalf("shutdown returned deadline %v and error %v, arm received %v", deadline, err, armed)
 	}
 	if earliest, latest := began.Add(grace-shutdownExitReserve), ended.Add(grace-shutdownExitReserve); armed.Before(earliest) || armed.After(latest) {
-		t.Fatalf("the NATS exit deadline was armed %s after shutdown began, want DISPATCH_TEST_STOP_GRACE=%s less the exit reserve %s (between %v and %v)",
+		t.Fatalf("the NATS exit deadline was armed %s after shutdown began, want the boot configuration's stop grace %s less the exit reserve %s (between %v and %v)",
 			armed.Sub(began), grace, shutdownExitReserve, earliest, latest)
 	}
 }
@@ -735,8 +731,8 @@ func TestShutdownWaitsForAnIntakeHandlerBeforeClosingThePool(t *testing.T) {
 	served := make(chan error, 1)
 	go func() {
 		server := &http.Server{Handler: http.NotFoundHandler()}
-		_, err := serveUntilStopped(ctx, cancel, server, startServing(t.Context(), cancel, server, listener), documentService,
-			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, httpDrainBeforeDocuments, stopGrace, shutdownProbes(0), nil)
+		_, err := serveUntilStopped(ctx, cancel, clock.Real(), bootConfig{}, server, startServing(t.Context(), cancel, server, listener), documentService,
+			database.Pool, func(time.Time) {}, func() {}, stopIntakes, func() {}, nil, nil, nil)
 		served <- err
 	}()
 	cancel()
