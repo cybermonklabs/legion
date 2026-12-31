@@ -5,8 +5,9 @@ import path from "node:path";
 import type { Comment, IssueCoverage, MessageRead, StepRecord } from "@legion/contracts";
 import type { PageOfStepTask, StepTask } from "@legion/contracts/dispatch-api-v2";
 import { COMMIT_ID_PATTERN } from "@legion/contracts/dispatch-tools-constants";
+import { everyRow } from "@legion/contracts/whole-list";
 import { bearerCredential } from "@legion/envoy-client/bearer";
-import { everyRow } from "@legion/envoy-client/dispatch-http";
+import { listMoved } from "@legion/envoy-client/dispatch-http";
 import {
   mapLimit,
   ProductionDispatch,
@@ -1465,10 +1466,10 @@ export function buildReturnLine(
 function issueStepTasks(dispatch: DispatchReader, issue: string): Promise<StepTask[]> {
   const route = ["api", "v2", "issues", issue, "step-tasks"];
   return everyRow<StepTask>(
-    route,
-    ({ task }) => task,
     ({ limit, offset }) =>
-      dispatch.get<PageOfStepTask>(`/${route.join("/")}?limit=${limit}&offset=${offset}`)
+      dispatch.get<PageOfStepTask>(`/${route.join("/")}?limit=${limit}&offset=${offset}`),
+    ({ task }) => task,
+    listMoved(route)
   );
 }
 

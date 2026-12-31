@@ -610,56 +610,11 @@ const LIST_PAGE = 200;
 
 const LIST_READINGS = 3;
 
-function listMoved(path: readonly string[]): Error {
-  return new Error(
+export function listMoved(path: readonly string[]): string {
+  return (
     `The list /${path.join("/")} changed during each of ${LIST_READINGS} readings, ` +
-      "so this command did not read all of it. Run the command again."
+    "so this command did not read all of it. Run the command again."
   );
-}
-
-interface ListPage<T> {
-  readonly items: readonly T[] | null;
-  readonly total: number;
-}
-
-type ReadListPage<T> = (page: {
-  readonly limit: number;
-  readonly offset: number;
-}) => Promise<ListPage<T>>;
-
-export async function everyRow<T>(
-  path: readonly string[],
-  keyOf: (row: T) => string,
-  readPage: ReadListPage<T>
-): Promise<T[]> {
-  for (let reading = 1; reading <= LIST_READINGS; reading++) {
-    const rows = await readRows(keyOf, readPage);
-    if (rows !== undefined) return rows;
-  }
-  throw listMoved(path);
-}
-
-async function readRows<T>(
-  keyOf: (row: T) => string,
-  readPage: ReadListPage<T>
-): Promise<T[] | undefined> {
-  const rows: T[] = [];
-  let listed: number | undefined;
-  for (;;) {
-    const last = rows.at(-1);
-    const offset = last === undefined ? 0 : rows.length - 1;
-    const { items, total } = await readPage({ limit: LIST_PAGE, offset });
-    listed ??= total;
-    if (total !== listed) return undefined;
-    const page = items ?? [];
-    if (last !== undefined && (page[0] === undefined || keyOf(page[0]) !== keyOf(last))) {
-      return undefined;
-    }
-    rows.push(...(last === undefined ? page : page.slice(1)));
-    if (page.length < LIST_PAGE) {
-      return rows.length === total && new Set(rows.map(keyOf)).size === total ? rows : undefined;
-    }
-  }
 }
 
 const PROJECT_DOCUMENT_PAGE = 200;
@@ -3570,7 +3525,7 @@ export class DispatchClient {
     keyOf: (row: T) => string,
     query: Readonly<Record<string, string>> = {}
   ): Promise<T[]> {
-    return everyRow(path, keyOf, ({ offset }) => this.#listPage<T>(path, query, offset));
+    return everyRow(({ offset }) => this.#listPage<T>(path, query, offset), keyOf, listMoved(path));
   }
 
   async #everySubscriber(path: readonly string[]): Promise<Subscriber[]> {
@@ -3590,7 +3545,7 @@ export class DispatchClient {
         }
       }
     }
-    throw listMoved(path);
+    throw new Error(listMoved(path));
   }
 
   #listPage<T>(path: readonly string[], query: Readonly<Record<string, string>>, offset: number) {
