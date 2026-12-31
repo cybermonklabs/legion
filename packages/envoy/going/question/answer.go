@@ -107,6 +107,7 @@ type projectRead struct {
 	Key        string  `json:"key"`
 	Name       string  `json:"name"`
 	Repository *string `json:"default_repository"`
+	OpenAsks   int     `json:"open_asks"`
 }
 
 type hit struct {
@@ -299,8 +300,26 @@ func (a *answer) gather(ctx context.Context) error {
 	if err := a.readCatalogue(ctx); err != nil {
 		return err
 	}
+	if err := a.readScopeAsks(ctx); err != nil {
+		return err
+	}
 	a.citeSessions()
 	return a.readOutside(ctx)
+}
+
+func (a *answer) readScopeAsks(ctx context.Context) error {
+	scope := a.scope()
+	at := slices.IndexFunc(a.projects, func(p projectRead) bool { return p.Key == scope })
+	if scope == "" || at < 0 || a.projects[at].OpenAsks == 0 {
+		return nil
+	}
+	asks, err := a.listAll(ctx, openAsks, scope)
+	if err != nil || len(asks.steps) == 0 {
+		return err
+	}
+	a.sayPart(asks)
+	a.citeRows(asks.rows, true)
+	return nil
 }
 
 // readFirst reads what every question about Dispatch needs first: the issue of the page it was
