@@ -1,15 +1,6 @@
 package store
 
-import (
-	"fmt"
-
-	"github.com/jackc/pgx/v5"
-)
-
-// PullRequestHeadLockKeyOf is the deployed link-read key of the raw repository spelling, in lower case.
-func PullRequestHeadLockKeyOf(repo string) string {
-	return `hashtextextended('pull-request-link-read:' || lower(` + repo + `) || '#' || number::text, 0)`
-}
+import "fmt"
 
 func newItemLockKeysSQL(items, given string) string {
 	return fmt.Sprintf(`with items as materialized (%s), given as materialized (%s), vias as materialized (
@@ -81,11 +72,11 @@ var settledItemLocks = NewItemLocksSQL(`select $1::text as repo, $2::integer as 
 
 // QueueItemSettlement queues the settlement of the marks of pull request number of repo, a name in lower case. The
 // settlement stores the item and its commits one by one, so the locks on all of them come ahead.
-func QueueItemSettlement(batch *pgx.Batch, repo string, number int) {
+func QueueItemSettlement(batch *LockBatch, repo string, number int) {
 	QueueLockWait(batch, "lock the head of the pull request", `select pg_advisory_xact_lock(`+PullRequestHeadLockKeyOf("$1")+`) from (values ($2::bigint)) pr(number)`, repo, number)
 	QueueLockWait(batch, "lock the stored heads of the pull request", `select 1 from public.pull_request_heads h
 		where regexp_replace(lower(h.repo), '\.git$', '') = $1 and h.number = $2 order by h.repo for no key update`, repo, number)
-	QueueExec(batch, "lock the number and the commits of the pull request", settledItemLocks, repo, number)
+	batch.QueueExec("lock the number and the commits of the pull request", settledItemLocks, repo, number)
 	batch.Queue(EndNewItemLocksBound)
 	QueueLockWait(batch, "settle the marks", `select public.settle_pull_request_item_claim_marks($1, $2)`, repo, number)
 }

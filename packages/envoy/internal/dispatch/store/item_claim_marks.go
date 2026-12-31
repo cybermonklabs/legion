@@ -90,9 +90,9 @@ func (s *Store) settleItemClaim(ctx context.Context, item markedPullRequest) err
 		return err
 	}
 	defer rollbackBounded(ctx, tx)
-	batch := &pgx.Batch{}
+	batch := &LockBatch{}
 	QueueItemSettlement(batch, item.repo, item.number)
-	if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+	if err := SendBatch(ctx, tx, batch); err != nil {
 		return fmt.Errorf("settle pull request item %s#%d: %w", item.repo, item.number, err)
 	}
 	return tx.Commit(ctx)

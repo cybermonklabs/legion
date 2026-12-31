@@ -6,10 +6,11 @@ import (
 )
 
 type repositoryLink struct {
-	rows       string
-	project    string
-	repository string
-	held       string
+	rows             string
+	project          string
+	repository       string
+	held             string
+	index, migration string
 }
 
 func (l repositoryLink) tableIndex() tableIndex {
@@ -46,21 +47,22 @@ var (
 		{rows: "public.spec_sources naming_spec", project: "naming_spec.project_key", repository: "lower(naming_spec.repo)"},
 		{
 			rows: "public.issues naming_issue", project: "naming_issue.project_key", repository: "lower(naming_issue.repo)",
-			held: "naming_issue.repo is not null",
+			held: "naming_issue.repo is not null", index: "issues_repo_project", migration: "20261227134623",
 		},
 	}
 	repositoryNamings = append(slices.Clone(repositoryOpenings),
 		repositoryLink{
 			rows: "public.pull_request_heads naming_head", project: issueProject("naming_head.issue_key"), repository: "lower(naming_head.repo)",
-			held: "naming_head.issue_key is not null",
+			held: "naming_head.issue_key is not null", index: "pull_request_heads_repo_project", migration: "20261227134619",
 		},
 		repositoryLink{
 			rows: "public.pull_request_heads naming_head", project: issueProject("naming_head.issue_key"), repository: "lower(naming_head.read_via)",
-			held: "naming_head.issue_key is not null and naming_head.read_via is not null",
+			held:  "naming_head.issue_key is not null and naming_head.read_via is not null",
+			index: "pull_request_heads_read_via_project", migration: "20261227134620",
 		},
 		repositoryLink{
 			rows: "public.delivery_pull_requests naming_delivery", project: issueProject("naming_delivery.issue_key"), repository: "lower(naming_delivery.repo)",
-			held: "naming_delivery.issue_key is not null",
+			held: "naming_delivery.issue_key is not null", index: "delivery_pull_requests_repo_project",
 		},
 		repositoryLink{
 			rows: "public.pull_request_closes naming_close", project: issueProject("naming_close.issue_key"), repository: "lower(naming_close.repo)",
@@ -70,7 +72,7 @@ var (
 		},
 		repositoryLink{
 			rows: "public.check_results naming_result", project: issueProject("naming_result.check_issue_key"), repository: "lower(naming_result.commit_repo)",
-			held: "naming_result.commit_repo is not null",
+			held: "naming_result.commit_repo is not null", index: "check_results_commit_repo_project", migration: "20261227134622",
 		},
 		repositoryLink{
 			rows: `public.merge_window_stack_lending naming_stack
@@ -125,6 +127,13 @@ func (l repositoryLink) pairs(repositories string) string {
 		where = l.where()
 	}
 	return "\n\t\tselect " + l.project + ", " + l.repository + " from " + l.rows + "\n\t\t" + where
+}
+
+// RepositoryOpeningSQL returns the CTE opening (project, repository): each project beside a repository that it holds as
+// its default repository, a source or an issue's repository. It reads repositories as RepositoryNamingSQL does.
+func RepositoryOpeningSQL(repositories string) string {
+	return "opening (project, repository) as (" +
+		armsOf(repositoryOpenings, func(l repositoryLink) string { return l.pairs(repositories) }) + "\n\t)"
 }
 
 // RepositoryNamingSQL returns the CTE naming (project, repository): each project beside a repository that it names by
