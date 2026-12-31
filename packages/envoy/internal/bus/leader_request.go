@@ -60,7 +60,7 @@ func saidByAnother(family string, answer []byte) error {
 	}
 	switch {
 	case said.Error == nil && family == streamInfoFamily:
-		return AnsweredByLeader(said.Cluster, said.Config.Replicas)
+		return answeredByLeader(said.Cluster, said.Config.Replicas)
 	case said.Error == nil || !notTheLeaders(said.Error):
 		return nil
 	case BucketMissing(said.Error):

@@ -308,7 +308,7 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 		return subjectsPage{}, err
 	}
 	return askLeader(ctx, kv.owner, func(page subjectsPage, err error) bool {
-		return err == nil && AnsweredByLeader(page.Cluster, page.Config.Replicas) == nil || err != nil && !notTheLeaders(err)
+		return err == nil && answeredByLeader(page.Cluster, page.Config.Replicas) == nil || err != nil && !notTheLeaders(err)
 	}, func(ctx context.Context) (subjectsPage, error) {
 		return AskTwice(func() (subjectsPage, error) {
 			answer, err := kv.requestStream(ctx, subject, request)
@@ -317,7 +317,7 @@ func (kv KeyValue) subjectsPageAt(ctx context.Context, keys string, offset int) 
 			}
 			page, err := decodeSubjectsPage(answer.Data)
 			eventline.APIError("KeyValue.subjectsPageAt", "STREAM.INFO", err)
-			if err != nil || AnsweredByLeader(page.Cluster, page.Config.Replicas) != nil {
+			if err != nil || answeredByLeader(page.Cluster, page.Config.Replicas) != nil {
 				return page, err
 			}
 			return page, page.refuseCrossed("KV_"+kv.Bucket(), subjectsPrefix(kv.Bucket())+keys)
@@ -397,7 +397,7 @@ func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPa
 }
 
 func current(page subjectsPage, through uint64) error {
-	if err := AnsweredByLeader(page.Cluster, page.Config.Replicas); err != nil {
+	if err := answeredByLeader(page.Cluster, page.Config.Replicas); err != nil {
 		return fmt.Errorf("%w: %w", ErrKeyListBehind, err)
 	}
 	if page.State.LastSeq < through {

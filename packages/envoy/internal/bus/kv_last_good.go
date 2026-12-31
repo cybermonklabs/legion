@@ -72,7 +72,7 @@ func (kv KeyValue) valuesListed(ctx context.Context, key string) (listed, most i
 	defer cancel()
 	page, err := kv.subjectsPageAt(ctx, key, 0)
 	if err == nil {
-		err = AnsweredByLeader(page.Cluster, page.Config.Replicas)
+		err = answeredByLeader(page.Cluster, page.Config.Replicas)
 	}
 	if err != nil {
 		return 0, 0, fmt.Errorf("list the values of key %s of KV bucket %s: %w", key, kv.Bucket(), err)

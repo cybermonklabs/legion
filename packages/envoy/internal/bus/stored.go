@@ -374,7 +374,7 @@ func (c *Client) leaderStreamInfo(ctx context.Context, what string, request any)
 	if err := RefuseCrossed(Stream, info.Config.Name); err != nil {
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
 	}
-	if err := AnsweredByLeader(info.Cluster, info.Config.Replicas); err != nil {
+	if err := answeredByLeader(info.Cluster, info.Config.Replicas); err != nil {
 		return leaderStreamInfo{}, fmt.Errorf("bus: read %s of %s: %w", what, Stream, err)
 	}
 	if info.State == nil {

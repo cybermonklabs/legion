@@ -242,7 +242,7 @@ func leaderInfo(ctx context.Context, api JetStreamAPI, stream, filter string, of
 	if err != nil {
 		return leaderAnswer{}, err
 	}
-	if AnsweredByLeader(page.Cluster, page.Config.Replicas) != nil {
+	if answeredByLeader(page.Cluster, page.Config.Replicas) != nil {
 		return leaderAnswer{}, errNotLeader
 	}
 	if err := page.refuseCrossed(stream, filter); err != nil {

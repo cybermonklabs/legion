@@ -1410,7 +1410,7 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 		LastTime:   info.State.LastTime,
 		Created:    info.Created,
 		MaxAge:     info.Config.MaxAge,
-		FromLeader: AnsweredByLeader(info.Cluster, info.Config.Replicas) == nil,
+		FromLeader: answeredByLeader(info.Cluster, info.Config.Replicas) == nil,
 		OneMessagePerKey: info.State.Msgs == info.State.NumSubjects && info.Config.MaxMsgsPerSubject == 1 &&
 			len(info.Config.Subjects) == 1 && info.Config.Subjects[0] == subjectsPrefix(kv.Bucket())+">" &&
 			info.Config.Mirror == nil && len(info.Config.Sources) == 0 && info.Config.SubjectTransform == nil,
@@ -1422,9 +1422,7 @@ func (kv KeyValue) ReadStreamState(ctx context.Context) (StreamState, error) {
 // copies that names itself and has no term as their leader yet.
 var ErrNotFromLeader = errors.New("the copy that answered is not the stream's leader")
 
-// AnsweredByLeader is the check of who answered a question about a stream: cluster and copies, the number of
-// the stream's copies, are the answer's own. The error wraps ErrNotFromLeader.
-func AnsweredByLeader(cluster *jetstream.ClusterInfo, copies int) error {
+func answeredByLeader(cluster *jetstream.ClusterInfo, copies int) error {
 	if cluster == nil || cluster.Leader == "" {
 		return fmt.Errorf("%w: it names no leader", ErrNotFromLeader)
 	}
