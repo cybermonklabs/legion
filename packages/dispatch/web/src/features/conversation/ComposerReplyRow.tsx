@@ -6,25 +6,25 @@ import type { MentionFieldHandle } from "./MentionField";
 
 export function ComposerReplyRow({
   cancelReply,
+  children,
   field,
-  replyQuote,
   sending,
   standing,
 }: {
   readonly cancelReply: () => void;
+  readonly children: ReactElement | false;
   readonly field: RefObject<MentionFieldHandle | null>;
-  readonly replyQuote: ReactElement | false;
   readonly sending: boolean;
   readonly standing: boolean;
 }): ReactElement | null {
   const cancelled = useRef(false);
   const cancelLeft = useFocusHandOff(() => field.current?.textarea(), cancelled);
-  if (replyQuote === false) return null;
+  if (children === false) return null;
   return (
     <div
       className={`flex items-center gap-1 ${standing ? "" : "any-pointer-coarse:min-h-11 xl:any-pointer-coarse:gap-3"}`}
     >
-      {replyQuote}
+      {children}
       {}
       {standing ? null : (
         <IconButton
