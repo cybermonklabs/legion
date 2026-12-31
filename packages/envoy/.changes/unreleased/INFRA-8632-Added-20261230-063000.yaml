@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `listenerwire/native` reads and writes one more member of a session's rights, `member`
+  (`TokenAnswer.Member`): `full` for a person who sees every public project, `limited` for one who sees
+  only the projects that name them. `packages/contracts` has the twin in `src/envoy-native-token.ts`,
+  and both run the same vectors. The context id covers the word where the rights have it, and every
+  other id stays as it is. `NewContextAuthority` takes the word as its last argument. The authority of a
+  listener with the word is refused, in its ceiling and in the caller that it delegates.
+time: 2026-12-30T06:30:00Z
+custom:
+  Issue: INFRA-8632
