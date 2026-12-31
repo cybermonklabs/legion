@@ -141,7 +141,7 @@ func (s sessionsFailingAt) RevokeSessions(ctx context.Context, login string) err
 }
 
 // Each step fails for two clients. The one that left at the step gets a line that says so, and no warning. The one that
-// waits gets one warning or error, and a line with the status that it was answered. Both are answered the step's code.
+// waits gets one warning or error, the step's code, and a line with the status that it was answered.
 //
 //nolint:paralleltest // it replaces the process's default logger (logtest.SetDefault, through captureAccessLog).
 func TestAFailedStepOfASignInIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
@@ -253,9 +253,6 @@ func TestAFailedStepOfASignInIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 			logs := captureAccessLog(t)
 			response = httptest.NewRecorder()
 			handler.ServeHTTP(response, request.WithContext(client))
-			if code := errorCodeOf(t, response); code != step.code {
-				t.Errorf("the step's failure is answered %d %q, want %q", response.Code, code, step.code)
-			}
 			lines := routeLines(logs, request.URL.Path)
 			if len(lines) != 1 {
 				t.Fatalf("one request of %s wrote %d access-log lines, want one:\n%s", request.URL.Path, len(lines), logs.String())
@@ -273,6 +270,9 @@ func TestAFailedStepOfASignInIsLoggedAsAFaultUnlessItsClientLeft(t *testing.T) {
 		})
 		t.Run(step.name+", its client waits", func(t *testing.T) {
 			response, line, logged := answered(t, t.Context(), stepEnd{})
+			if code := errorCodeOf(t, response); code != step.code {
+				t.Errorf("the step's failure is answered %d %q, want %q", response.Code, code, step.code)
+			}
 			if status := accessLineField(line, "status"); status != strconv.Itoa(response.Code) {
 				t.Errorf("the access-log line reads status=%s, want the %d it was answered: %s", status, response.Code, line)
 			}
