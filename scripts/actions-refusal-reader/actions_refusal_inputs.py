@@ -66,7 +66,11 @@ def read_actions_events(end):
     start_time, end_time, high_water_end = map(iso, (end - HOUR, end, end + HOUR))
     in_hour = (f"completed_at >= parseDateTimeBestEffort('{start_time}') "
                f"AND completed_at < parseDateTimeBestEffort('{end_time}')")
-    # Include receipts after the hour to tell a lagging projection from a quiet hour.
+    after_hour = (f"received_at >= parseDateTimeBestEffort('{end_time}') "
+                  f"AND received_at < parseDateTimeBestEffort('{high_water_end}')")
+    # Include receipts after the hour to tell a lagging projection from a quiet hour. receipt_after_hour_end is the
+    # latest receipt in the hour after the hour end, of any job, and null where that hour holds none: a late receipt of
+    # a job of the hour can pass that hour, so latest_receipt alone does not show the projection reached it.
     sql = f"""
         SELECT repository, uniqExactIf(job_id, {in_hour}) AS settled,
                arraySort(groupUniqArrayIf(tuple(run_id, job_id),
@@ -74,11 +78,12 @@ def read_actions_events(end):
                groupArrayIf(tuple(job_id, toUnixTimestamp64Milli(assumeNotNull(completed_at))),
                             ({in_hour}) AND conclusion = 'failure') AS failure_times,
                formatDateTime(max(received_at), '%Y-%m-%dT%H:%i:%SZ', 'UTC') AS latest_receipt,
+               if(countIf({after_hour}) > 0,
+                  formatDateTime(maxIf(received_at, {after_hour}), '%Y-%m-%dT%H:%i:%SZ', 'UTC'),
+                  NULL) AS receipt_after_hour_end,
                argMax(dateDiff('second', received_at, written_at), received_at) AS projection_lag_seconds
         FROM events.ci_jobs_public
-        WHERE action = 'completed' AND status = 'completed' AND (({in_hour}) OR
-              (received_at >= parseDateTimeBestEffort('{end_time}') AND
-               received_at < parseDateTimeBestEffort('{high_water_end}')))
+        WHERE action = 'completed' AND status = 'completed' AND (({in_hour}) OR ({after_hour}))
         GROUP BY repository
         ORDER BY repository
     """
@@ -91,6 +96,9 @@ def read_actions_events(end):
                        for pair in row['failed_jobs'])):
             raise ValueError('invalid workflow-job event identity or count')
         dt.datetime.fromisoformat(row['latest_receipt'])
+        after = row['receipt_after_hour_end']
+        if after is not None and not end <= dt.datetime.fromisoformat(after) < end + HOUR:
+            raise ValueError('workflow-job receipt after the hour end is outside the hour after it')
     return rows
 
 

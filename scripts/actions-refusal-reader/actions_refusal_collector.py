@@ -32,6 +32,10 @@ HOURLY_REQUEST_CAP = None
 ROLLOVER_HOLD = 'GitHub log request deferred at the UTC hour boundary'
 HOURLY_CAP_HOLD = None
 PROJECTION_ALLOWANCE = dt.timedelta(minutes=45)
+# A workflow-job projection with no receipt in the hour after the hour end can lack the hour's last jobs. In watch mode
+# the final pass is read again until the projection passes the hour end, for at most six hours after the hour.
+PROJECTION_RECHECK = dt.timedelta(minutes=10)
+PROJECTION_WAIT = dt.timedelta(hours=6)
 SIGNED_DOWNLOADS = 4
 APP_NAMES = {15368: 'GitHub Actions'}
 HEADERS = {'resource': 'x-ratelimit-resource', 'used': 'x-ratelimit-used', 'limit': 'x-ratelimit-limit',
@@ -90,6 +94,10 @@ def initialize():
         if 'capture_id' not in {field[1] for field in db.execute('PRAGMA table_info(deferred_reports)')}:
             db.execute('ALTER TABLE deferred_reports ADD COLUMN capture_id TEXT')
         db.execute('CREATE INDEX IF NOT EXISTS report_jobs_identity ON report_jobs (job_id, report_hour)')
+        # Each repository a pass saw in the event projections, also one with no failed job, so a later pass that
+        # cannot read them still takes a line that names it for a refusal.
+        db.execute('CREATE TABLE IF NOT EXISTS observed_repositories (report_hour TEXT NOT NULL, '
+                   'repository TEXT NOT NULL, PRIMARY KEY (report_hour, repository))')
 
 
 def event_inputs(end):
@@ -115,6 +123,12 @@ def candidates(end, result, rows, errors, failed_at=None):
         return read
 
     pending = base.prepare_actions_jobs(end, result, {name: observed(name) for name in base.ACTIONS_SOURCES})
+    # The wait for the workflow-job projection ends on a receipt in the hour after the hour end, not on latest_receipt.
+    workflow = result['sources'].get('workflow_job_completions')
+    if workflow is not None:
+        receipts = [row['receipt_after_hour_end'] for row in rows.get('workflow_job_completions', [])
+                    if row.get('receipt_after_hour_end')]
+        workflow['receipt_after_hour_end_utc'] = max(receipts, key=dt.datetime.fromisoformat, default=None)
     # Prefer GitHub's completion time. For a PR-only job, use its first settlement in the hour.
     timestamps = {}
     out_of_scope = defaultdict(set)
@@ -366,7 +380,7 @@ def names_test_installation(text):
 
 def known_repositories(db, observed):
     stored = db.execute('SELECT repository FROM report_jobs UNION SELECT repository FROM collector_requests '
-                        'UNION SELECT repository FROM requests')
+                        'UNION SELECT repository FROM requests UNION SELECT repository FROM observed_repositories')
     return {repo.casefold() for repo in observed} | {repo.casefold() for (repo,) in stored}
 
 
@@ -701,6 +715,11 @@ def track_report(db, hour, capture_id):
                'ON CONFLICT(report_hour) DO UPDATE SET capture_id=excluded.capture_id', (hour, capture_id))
 
 
+def queued_in_earlier_report(db, job, repository, hour):
+    return db.execute('SELECT 1 FROM report_jobs JOIN deferred_reports USING (report_hour) '
+                      'WHERE job_id=? AND repository=? AND report_hour<? LIMIT 1', (job, repository, hour)).fetchone()
+
+
 def collect_logs(db, end, jobs, result, repositories, carried_unknown=None):
     credentials, unavailable = {}, {}
     inflight = deque()
@@ -770,6 +789,18 @@ def collect_logs(db, end, jobs, result, repositories, carried_unknown=None):
                 reason = carried_unknown.get(job_url(repo, run, job), 'job log was unread in the final report')
                 record(repo, run, job, dict(reason=reason))
                 continue
+            if owner == PACED_OWNER and owner not in credentials and owner not in unavailable:
+                # The paced owner's credential must name the paced installation, so its hourly cap is known before the
+                # broker is asked. While the cap is full, the job waits for the reason the reservation would give, and
+                # the broker mints no token for it.
+                now = clock_utc()
+                if target_hourly_requests(db, now) >= HOURLY_REQUEST_CAP:
+                    defer_job()
+                    reason = ('job log is queued in an earlier Actions report'
+                              if queued_in_earlier_report(db, job, repo, hour)
+                              else ROLLOVER_HOLD if near_rollover(now) else HOURLY_CAP_HOLD)
+                    record(repo, run, job, dict(reason=reason))
+                    continue
             if owner not in credentials and owner not in unavailable:
                 try:
                     installation, token = actions_credential(owner)
@@ -785,9 +816,7 @@ def collect_logs(db, end, jobs, result, repositories, carried_unknown=None):
                 record(repo, run, job, dict(reason=unavailable[owner]))
                 continue
             installation, token = credentials[owner]
-            if installation == PACED_INSTALLATION and db.execute(
-                    'SELECT 1 FROM report_jobs JOIN deferred_reports USING (report_hour) '
-                    'WHERE job_id=? AND repository=? AND report_hour<? LIMIT 1', (job, repo, hour)).fetchone():
+            if installation == PACED_INSTALLATION and queued_in_earlier_report(db, job, repo, hour):
                 defer_job()
                 record(repo, run, job, dict(reason='job log is queued in an earlier Actions report'))
                 continue
@@ -923,7 +952,7 @@ def capture(end, stored=None):
         rows, errors, private_count = event_inputs(end)
         result['private_project_repositories']['repository_count'] = private_count
         pending = candidates(end, result, rows, errors, failed_at)
-        observed_repositories = (row['repository'] for source in rows.values() for row in source)
+        observed_repositories = [row['repository'] for source in rows.values() for row in source]
     else:
         result = stored
         observed_repositories = result['repositories']
@@ -937,6 +966,11 @@ def capture(end, stored=None):
                                    paced_installation=PACED_INSTALLATION, max_requests_per_utc_hour=HOURLY_REQUEST_CAP)
     with closing(ledger()) as db:
         pending = remember_jobs(db, end, pending, failed_at, result)
+        # A later pass of the hour can fail to read the projections; the repositories this pass saw stay known.
+        seen = sorted({repo.casefold() for repo in observed_repositories})
+        with db:
+            db.executemany('INSERT OR IGNORE INTO observed_repositories (report_hour, repository) VALUES (?, ?)',
+                           [(base.iso(end), repo) for repo in seen])
         repositories = known_repositories(db, observed_repositories)
         result['deferred_job_logs'] = collect_logs(db, end, pending, result, repositories, carried_unknown)
         counts = db.execute('SELECT installation, count(*) FROM ('
@@ -959,7 +993,21 @@ def capture(end, stored=None):
     result['identifiable_job_log_coverage_percent'] = (
         round(100 * result['logs_read'] / result['jobs_with_log'], 2) if result['jobs_with_log'] else 'UNKNOWN')
     summarize_refusals(result)
+    # A pass that read the projections and found the workflow-job projection behind carries the wait's end; the watch
+    # reads it again. A replay of a stored pass reads no projection and keeps the stored pass's end.
+    if stored is None and workflow_projection_behind(result, end):
+        result['projection_wait_until_utc'] = base.iso(end + PROJECTION_WAIT)
+    elif stored is None:
+        result.pop('projection_wait_until_utc', None)
     return result
+
+
+def workflow_projection_behind(result, end):
+    """The workflow-job projection has no receipt in the hour after the hour end: it was unread, holds no event of that
+    hour, or lags. A receipt in that hour of any job shows the projection passed the hour end; a later receipt of a job
+    of the hour does not."""
+    receipt = result['sources'].get('workflow_job_completions', {}).get('receipt_after_hour_end_utc')
+    return receipt is None or not end <= dt.datetime.fromisoformat(receipt) < end + base.HOUR
 
 
 def low_coverage(result):
@@ -1098,6 +1146,16 @@ def finish_slot(slot, recipient, prefix):
     return True
 
 
+def deliver_waiting(slot, recipient, prefix):
+    """Deliver a pass the wait reads again, and say whether it went out. A failure leaves the pass as written, and the
+    wait tries its delivery again before the next read."""
+    try:
+        return finish_slot(slot, recipient, prefix)
+    except base.READ_ERRORS + (sqlite3.Error,) as exc:
+        print(f'{slot.name} Actions report delivery pending ({type(exc).__name__}): {exc}', flush=True)
+        return False
+
+
 def resume_deferred(before, recipient, prefix):
     with closing(ledger()) as db:
         hours = db.execute('SELECT report_hour, capture_id FROM deferred_reports WHERE report_hour<? ORDER BY report_hour',
@@ -1108,7 +1166,8 @@ def resume_deferred(before, recipient, prefix):
         path = slot / 'actions-report.json'
         report = json.loads(path.read_text()) if path.exists() else None
         if report is None or report['phase'] != 'final':
-            finish_slot(run_hour(end), recipient, prefix)
+            slot = run_hour(end, on_wait=lambda waiting: deliver_waiting(waiting, recipient, prefix))
+            finish_slot(slot, recipient, prefix)
             continue
         finish_slot(slot, recipient, prefix)
         stored = report['actions_job_tokens']
@@ -1126,7 +1185,17 @@ def resume_deferred(before, recipient, prefix):
         finish_slot(slot, recipient, prefix)
 
 
-def run_hour(end, refresh=False):
+def next_reread(result):
+    """When the wait reads the hour again: ten minutes after the pass, or None when that is after the wait ends."""
+    until = result.get('projection_wait_until_utc')
+    if not until:
+        return None
+    read_at = result.get('read_at_utc')
+    at = dt.datetime.fromisoformat(read_at) + PROJECTION_RECHECK if read_at else clock_utc()
+    return at if at <= dt.datetime.fromisoformat(until) else None
+
+
+def run_hour(end, refresh=False, on_wait=None):
     slot = ROOT / 'hourly' / end.strftime('%Y%m%dT%H%MZ')
     path = slot / 'actions-report.json'
     previous = json.loads(path.read_text()) if path.exists() else None
@@ -1134,15 +1203,37 @@ def run_hour(end, refresh=False):
     projection_read_started = (previous or {}).get('actions_job_tokens', {}).get('projection_read_started_at_utc')
     if (previous and previous['phase'] == 'final' and not refresh and projection_read_started
             and dt.datetime.fromisoformat(projection_read_started) >= due):
-        return slot
-    if clock_utc() < due and (previous is None or refresh):
-        slot, result = store_hour(end, 'initial')
+        # A restart resumes the hour's wait from its saved final pass, with the same delivery, due time and end.
+        result = previous['actions_job_tokens']
+    else:
+        if clock_utc() < due and (previous is None or refresh):
+            slot, result = store_hour(end, 'initial')
+            print_result(end, result)
+        print(f'Actions collector will re-read the event projections after {base.iso(due)} for {base.iso(end)}',
+              flush=True)
+        time.sleep(max(0, (due - clock_utc()).total_seconds()))
+        slot, result = store_hour(end, 'final')
         print_result(end, result)
-    print(f'Actions collector will re-read the event projections after {base.iso(due)} for {base.iso(end)}',
-          flush=True)
-    time.sleep(max(0, (due - clock_utc()).total_seconds()))
-    slot, result = store_hour(end, 'final')
-    print_result(end, result)
+    while not refresh and (at := next_reread(result)) is not None:
+        until = dt.datetime.fromisoformat(result['projection_wait_until_utc'])
+        # The pass's report and notice go out before the next read; the stamp lets a later pass notify only when a
+        # count rises. While the delivery is pending (no Dispatch report yet, or a failed upload or send), the pass
+        # stays as written and its delivery is tried again at each recheck: no read replaces it, and none starts
+        # after the wait ends.
+        while on_wait is not None and not on_wait(slot):
+            retry = clock_utc() + PROJECTION_RECHECK
+            if retry > until:
+                return slot
+            print(f'{base.iso(end)} Actions report delivery pending; trying it again at {base.iso(retry)}', flush=True)
+            time.sleep(max(0, (retry - clock_utc()).total_seconds()))
+        print(f'{base.iso(end)} workflow-job projection is behind the hour end; reading again at {base.iso(at)}',
+              flush=True)
+        time.sleep(max(0, (at - clock_utc()).total_seconds()))
+        # A slow delivery, or a restart, can pass the wait's end, after which the wait reads nothing.
+        if clock_utc() > until:
+            break
+        slot, result = store_hour(end, 'final')
+        print_result(end, result)
     return slot
 
 
@@ -1227,7 +1318,8 @@ def main():
                     print(f'Deferred Actions reads pending ({type(exc).__name__}): {exc}', flush=True)
             slot = ROOT / 'hourly' / end.strftime('%Y%m%dT%H%MZ')
             try:
-                slot = run_hour(end, refresh=args.command == 'once')
+                slot = run_hour(end, refresh=args.command == 'once', on_wait=lambda slot: deliver_waiting(
+                    slot, args.recipient, args.evidence_prefix))
                 merged = finish_slot(slot, args.recipient, args.evidence_prefix)
                 if args.command == 'once' and not merged:
                     return 1
