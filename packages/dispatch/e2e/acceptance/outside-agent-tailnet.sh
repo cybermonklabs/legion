@@ -788,11 +788,11 @@ approved=''
 if [ -z "$control_helper_problem" ]; then
   say "the full member's helper: the browser mints an agent token and approves a machine login"
   printf '{"name":"outside-e2e-control-%s"}\n' "$nonce" >"$work/mint-body.json"
-  minted=$(browser POST /api/v1/me/agent-tokens "$work/mint.json" "$work/mint-body.json")
+  minted=$(browser POST /api/v2/me/agent-tokens "$work/mint.json" "$work/mint-body.json")
   token_id=$(json_field id "$(tr -d ' \n' <"$work/mint.json" 2>/dev/null)")
   rm -f "$work/mint.json"
   dropped=none
-  [ -z "$token_id" ] || dropped=$(browser DELETE "/api/v1/me/agent-tokens/$token_id" "$work/mint-revoke.json")
+  [ -z "$token_id" ] || dropped=$(browser DELETE "/api/v2/me/agent-tokens/$token_id" "$work/mint-revoke.json")
   control="$work/control"
   helper_env "$control" "$full_login"
   control_env=("${helper_vars[@]}")

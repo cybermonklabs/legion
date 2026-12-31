@@ -4,12 +4,14 @@ import type {
   AgentStreamFrame,
   AgentStreamSettings,
   AgentStreamSettingsReported,
+  AgentStreamSubagentState,
   AgentStreamTurnFrame,
 } from "@legion/contracts";
 import {
   AGENT_STREAM_LIMITS,
   AGENT_STREAM_TRUNCATION_SUFFIX,
 } from "@legion/contracts/agent-stream";
+import { AGENT_STREAM_TOOL_LIMITS } from "@legion/contracts/agent-stream-tools";
 import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools-constants";
 
 import stop from "../../../../../contracts/fixtures/agent-stream-stop.json";
@@ -27,6 +29,7 @@ import {
   matchTurnBody,
   mergeHistory,
   mergeReplay,
+  resetStreamedTurns,
   sessionCommands,
   sessionSettingsView,
   type ToolThreadPart,
@@ -1557,6 +1560,480 @@ describe("the session's to-do list and subagents", () => {
     expect(state.subagents?.subagents).toEqual([
       { id: "Tests", state: "running", title: "Write the tests" },
       { id: "Scout", state: "completed", title: "Read the code" },
+    ]);
+  });
+});
+
+describe("the subagents a call's line remembers from the session's list", () => {
+  type Row = readonly [id: string, state: string];
+  const call: AgentStreamFrame = {
+    kind: "message",
+    message: {
+      at: 50,
+      id: "a50",
+      parts: [
+        { argsText: "{}", kind: "subagent", toolCallId: "c1", toolName: "task", type: "tool-call" },
+      ],
+      role: "assistant",
+      streaming: false,
+    },
+    seq: 1,
+    v: 1,
+  };
+  const result = (seq: number, rows: readonly Row[], isError = false) => ({
+    kind: "tool-result",
+    result: {
+      at: 60,
+      isError,
+      output: "",
+      toolCallId: "c1",
+      toolName: "task",
+      view: {
+        children: rows.map(([id, state]) => ({ id, seq, state, title: id })),
+        kind: "subagent",
+      },
+    },
+    seq,
+    v: 1,
+  });
+  const listed = (seq: number, rows: readonly Row[], toolCount = 0) => ({
+    kind: "subagents",
+    seq,
+    subagents: rows.map(([id, state]) => ({ id, state, title: id, toolCallId: "c1", toolCount })),
+    v: 1,
+  });
+  const subagentsOf = (state: AgentConversation, toolCallId = "c1") =>
+    Array.from(
+      state.rememberedSubagents?.get(toolCallId)?.children.values() ?? [],
+      ({ subagent }) => subagent
+    );
+  const shown = (state: AgentConversation) => subagentsOf(state).map((child) => child.state);
+
+  test("a call keeps a child known only from the list, with its end, however many children of other calls come after", () => {
+    const others = Array.from({ length: 40 }, (_, batch) => ({
+      ...listed(4 + batch, []),
+      subagents: Array.from({ length: 64 }, (_, index) => ({
+        id: `other-${batch * 64 + index}`,
+        state: "completed",
+        title: "Other work",
+        toolCallId: `c-${batch * 64 + index}`,
+      })),
+    }));
+    const named = result(2, [["Scout", "running"]]);
+    const view = { ...named.result.view, omitted: 1 };
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      { ...named, result: { ...named.result, view } },
+      listed(3, [
+        ["Scout", "completed"],
+        ["Writer", "failed"],
+      ]),
+      ...others,
+      listed(50, []),
+    ]);
+    const calls = [...(state.rememberedSubagents?.keys() ?? [])];
+    expect([calls.length, calls[0], calls.at(-1)]).toEqual([257, "c1", "c-2559"]);
+    expect(shown(state)).toEqual(["completed", "failed"]);
+  });
+
+  test("a child that left the list before its call was loaded shows its end, also where the call's result has no room to name it", () => {
+    const left = applyFrames(EMPTY_CONVERSATION, [
+      listed(3, [["Scout", "completed"]]),
+      listed(4, []),
+    ]);
+    const full = result(
+      2,
+      Array.from({ length: 64 }, (_, index): Row => [`Other ${index}`, "completed"])
+    );
+    const omitting = {
+      ...full,
+      result: { ...full.result, view: { ...full.result.view, omitted: 1 } },
+    };
+    for (const take of [mergeHistory, mergeReplay]) {
+      const older = take(left, [call, result(2, [["Scout", "running"]])]);
+      expect(shown(applyFrames(older, [listed(5, [])]))).toEqual(["completed"]);
+      const loaded = take(left, [call, omitting]);
+      expect(loaded.rememberedSubagents?.get("c1")).toMatchObject({ named: 65 });
+      expect(subagentsOf(loaded)).toHaveLength(65);
+      expect(subagentsOf(loaded).find(({ id }) => id === "Scout")?.state).toBe("completed");
+    }
+  });
+
+  test("a call that leaves the list last is kept, however long it stood there and however many others left before", () => {
+    const scout = (seq: number, state: string, others: readonly number[]) => {
+      const { subagents, ...list } = listed(seq, [["Scout", state]]);
+      const more = others.map((id) => ({
+        id: `other-${id}`,
+        state: "completed",
+        title: "Other",
+        toolCallId: `c-${id}`,
+      }));
+      return { ...list, subagents: [...subagents, ...more] };
+    };
+    const calls = (from: number, count: number) =>
+      Array.from({ length: count }, (_, index) => from + index);
+    const standing = [
+      scout(3, "completed", []),
+      ...calls(0, 256).map((id) => scout(4 + id, "completed", [id])),
+      scout(260, "completed", []),
+    ];
+    const ending = [
+      scout(3, "running", calls(0, 60)),
+      scout(4, "running", calls(0, 60)),
+      scout(5, "completed", []),
+      ...[60, 110, 160, 210].map((from) => {
+        const { subagents, ...list } = scout(from, "completed", calls(from, 50));
+        return { ...list, subagents: subagents.slice(1) };
+      }),
+    ];
+    for (const lists of [standing, ending]) {
+      expect(shown(applyFrames(EMPTY_CONVERSATION, [...lists, listed(300, [])]))).toEqual([
+        "completed",
+      ]);
+    }
+  });
+
+  test("the page forgets a call it has not loaded once 256 newer ones left the list", () => {
+    const after = (count: number) =>
+      applyFrames(EMPTY_CONVERSATION, [
+        listed(3, [["Scout", "completed"]]),
+        ...Array.from({ length: count }, (_, index) => ({
+          ...listed(4 + index, []),
+          subagents: [
+            { id: `other-${index}`, state: "completed", title: "Other", toolCallId: `c-${index}` },
+          ],
+        })),
+        listed(4 + count, []),
+      ]);
+    expect(shown(after(255))).toEqual(["completed"]);
+    expect(shown(after(256))).toEqual([]);
+  });
+
+  test("a result sent again for its subagents alone leaves the call's turn the same object, and one with new words does not", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [call, result(2, [["Scout", "running"]])]);
+    const [turn] = toThreadMessages(state);
+    const again = applyFrames(state, [result(3, [["Scout", "completed"]])]);
+    expect(shown(again)).toEqual(["completed"]);
+    expect(toThreadMessages(again)[0]).toBe(turn);
+    const said = result(4, [["Scout", "completed"]]);
+    const words = { ...said, result: { ...said.result, output: "Started." } };
+    expect(toThreadMessages(applyFrames(again, [words]))[0]).not.toBe(turn);
+  });
+
+  test("the list's newer state of a child stands against an older result that comes late, though the list did not change", () => {
+    const running = result(5, [["Scout", "running"]]);
+    const listedEnd = [listed(3, [["Scout", "completed"]]), listed(6, [["Scout", "completed"]])];
+    const first = applyFrames(EMPTY_CONVERSATION, [call, running, ...listedEnd]);
+    expect(shown(first)).toEqual(["completed"]);
+    const late = applyFrames(EMPTY_CONVERSATION, [call, ...listedEnd]);
+    for (const take of [applyFrames, mergeReplay, mergeHistory]) {
+      expect(shown(take(late, [running]))).toEqual(["completed"]);
+      expect(shown(take(late, [result(7, [["Scout", "running"]])]))).toEqual(["running"]);
+    }
+  });
+
+  test("a list redraws only the lines of the calls it says something new of", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      result(2, [["Scout", "running"]]),
+      listed(3, [["Scout", "running"]]),
+    ]);
+    const other = { id: "Other", state: "running", title: "Other", toolCallId: "c9" };
+    const [turn] = toThreadMessages(state);
+    const more = listed(4, [["Scout", "running"]], 7);
+    const next = applyFrames(state, [{ ...more, subagents: [...more.subagents, other] }]);
+    expect(next.rememberedSubagents).not.toBe(state.rememberedSubagents);
+    expect(next.rememberedSubagents?.get("c1")).toBe(state.rememberedSubagents?.get("c1"));
+    const ended = applyFrames(next, [
+      { ...more, seq: 5, subagents: [{ ...other, state: "completed" }, ...more.subagents] },
+      { ...listed(6, [["Scout", "completed"]]) },
+    ]);
+    expect(shown(ended)).toEqual(["completed"]);
+    expect(toThreadMessages(ended)[0]).toBe(turn);
+  });
+
+  test("stays the same while only a child's live figures change", () => {
+    const before = applyFrames(EMPTY_CONVERSATION, [listed(3, [["Scout", "running"]])]);
+    const after = applyFrames(before, [listed(4, [["Scout", "running"]], 3)]);
+    expect(before.rememberedSubagents?.get("c1")?.children.size).toBe(1);
+    expect(after.subagents).not.toBe(before.subagents);
+    expect(after.rememberedSubagents).toBe(before.rememberedSubagents);
+  });
+
+  test("a line drawn before its child ended says the end, and the other rows stay the same objects", () => {
+    const other = {
+      kind: "message",
+      message: {
+        at: 40,
+        id: "a40",
+        parts: [{ argsText: "{}", toolCallId: "c0", toolName: "read", type: "tool-call" }],
+        role: "assistant",
+        streaming: false,
+      },
+      seq: 1,
+      v: 1,
+    };
+    const running = applyFrames(EMPTY_CONVERSATION, [
+      other,
+      call,
+      result(2, [["Scout", "running"]]),
+      listed(3, [["Scout", "running"]]),
+    ]);
+    const drawn = toThreadMessages(running);
+    const counted = applyFrames(running, [listed(4, [["Scout", "running"]], 3)]);
+    expect(toThreadMessages(counted)[1]).toBe(drawn[1]);
+    const ended = applyFrames(counted, [listed(5, [["Scout", "completed"]]), listed(6, [])]);
+    expect(shown(ended)).toEqual(["completed"]);
+    expect(toThreadMessages(ended)[0]).toBe(drawn[0]);
+  });
+
+  test("forgets what the list said before a replaced or cleared conversation", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      result(2, [["Scout", "running"]]),
+      listed(3, [["Scout", "completed"]]),
+      listed(5, [["Tests", "failed"]]),
+    ]);
+    expect(state.rememberedSubagents?.get("c1")?.children.size).toBe(2);
+    expect(resetStreamedTurns(state, 4).rememberedSubagents?.get("c1")?.children.size).toBe(1);
+    expect(resetStreamedTurns(state, 5).rememberedSubagents).toBeUndefined();
+    const cleared = applyFrames(state, [{ kind: "conversation-cleared", seq: 6, v: 1 }]);
+    expect(cleared.rememberedSubagents).toBeUndefined();
+  });
+
+  test("an end the list shows again after a newer result counts as seen when its child leaves", () => {
+    const before = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      result(2, [["Scout", "running"]]),
+      listed(3, [["Scout", "completed"]]),
+      listed(4, []),
+    ]);
+    const reconnected = mergeReplay(before, [result(5, [["Scout", "running"]])]);
+    expect(shown(reconnected)).toEqual(["running"]);
+    const state = applyFrames(reconnected, [listed(6, [["Scout", "completed"]]), listed(7, [])]);
+    expect(shown(state)).toEqual(["completed"]);
+  });
+
+  test("a replaced conversation keeps an end its current list still shows", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      { ...call, seq: 6 },
+      result(7, [["Scout", "running"]]),
+      listed(3, [["Scout", "completed"]]),
+      listed(8, [["Scout", "completed"]]),
+    ]);
+    const reset = applyFrames(resetStreamedTurns(state, 5), [listed(9, [])]);
+    expect(shown(reset)).toEqual(["completed"]);
+  });
+
+  test("an earlier page's newer child states take the place of a loaded result's, and older ones do not", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [call, result(5, [["Scout", "running"]])]);
+    const held = state.results.c1;
+    const newer = mergeHistory(state, [result(7, [["Scout", "completed"]])]);
+    expect(shown(newer)).toEqual(["completed"]);
+    expect(newer.results.c1).toEqual({ ...held, view: newer.results.c1?.view });
+    expect(mergeHistory(state, [result(4, [["Scout", "completed"]])])).toBe(state);
+  });
+
+  test("each child of a call reads its own newest state, whichever frame brings it", () => {
+    const states = (
+      outer: number,
+      rows: readonly (readonly [id: string, seq: number, state: string])[],
+      isError = false
+    ) => {
+      const frame = result(outer, [], isError);
+      const children = rows.map(([id, seq, state]) => ({ id, seq, state, title: id }));
+      return { ...frame, result: { ...frame.result, view: { children, kind: "subagent" } } };
+    };
+    const held = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      states(9, [
+        ["Scout", 20, "completed"],
+        ["Writer", 11, "running"],
+      ]),
+    ]);
+    const other = [
+      ["Scout", 12, "running"],
+      ["Writer", 18, "completed"],
+    ] as const;
+    const newest: AgentStreamSubagentState[] = ["completed", "completed"];
+    for (const take of [applyFrames, mergeReplay]) {
+      expect(shown(take(held, [states(9, other)]))).toEqual(newest);
+      expect(shown(take(held, [states(10, other)]))).toEqual(newest);
+    }
+    expect(shown(mergeHistory(held, [states(1, other)]))).toEqual(newest);
+    expect(shown(mergeHistory(held, [states(1, other, true)]))).toEqual(newest);
+    const later = [
+      ["Scout", 12, "running"],
+      ["Writer", 21, "completed"],
+    ] as const;
+    expect(shown(applyFrames(held, [states(9, later)]))).toEqual(newest);
+    expect(shown(mergeReplay(held, [states(9, later)]))).toEqual(newest);
+    expect(shown(mergeHistory(held, [states(1, later)]))).toEqual(newest);
+    const older = [
+      ["Scout", 12, "running"],
+      ["Writer", 10, "failed"],
+    ] as const;
+    expect(applyFrames(held, [states(9, older)])).toBe(held);
+    expect(mergeReplay(held, [states(9, older)])).toBe(held);
+    expect(mergeHistory(held, [states(1, older)])).toBe(held);
+  });
+
+  test.each([
+    ["live result", applyFrames],
+    ["replay", mergeReplay],
+  ] as const)(
+    "a %s that arrives after an earlier page brings its own words and keeps the page's newer child state",
+    (_name, take) => {
+      const live = applyFrames(EMPTY_CONVERSATION, [call, result(5, [["Scout", "running"]])]);
+      const paged = mergeHistory(live, [result(20, [["Scout", "completed"]])]);
+      const late = result(14, [["Scout", "running"]]);
+      const state = take(paged, [{ ...late, result: { ...late.result, output: "Started." } }]);
+      expect(shown(state)).toEqual(["completed"]);
+      expect(state.results.c1?.output).toBe("Started.");
+      expect(shown(take(state, [result(21, [["Scout", "running"]])]))).toEqual(["running"]);
+    }
+  );
+
+  const drawn = (state: AgentConversation) => {
+    const rows = subagentsOf(state).map(({ id, state }) => `${id} ${state}`);
+    const named = state.rememberedSubagents?.get("c1")?.named ?? 0;
+    return { omitted: Math.max(0, named - rows.length), rows };
+  };
+  const naming = (seq: number, children: readonly object[], omitted?: number) => {
+    const frame = result(seq, []);
+    const view = { children, kind: "subagent", ...(omitted !== undefined && { omitted }) };
+    return { ...frame, result: { ...frame.result, view } };
+  };
+
+  test.each([
+    ["later live result", applyFrames, 9],
+    ["later replay", mergeReplay, 9],
+    ["replay of the same result", mergeReplay, 5],
+    ["earlier page", mergeHistory, 1],
+  ] as const)(
+    "a %s that names some of a call's children leaves the others where they stand",
+    (_name, take, seq) => {
+      const child = (id: string, at: number, state: string) => ({ id, seq: at, state, title: id });
+      const scout = child("Scout", 4, "completed");
+      const held = applyFrames(EMPTY_CONVERSATION, [
+        call,
+        naming(5, [scout, child("Writer", 5, "completed")]),
+      ]);
+      const some = [child("Writer", 7, "running")];
+      const expected = { omitted: 0, rows: ["Scout completed", "Writer running"] };
+      expect(drawn(take(held, [naming(seq, some)]))).toEqual(expected);
+      expect(drawn(take(held, [naming(seq, some, 1)]))).toEqual(expected);
+      expect(drawn(take(held, [naming(seq, some, 2)]))).toEqual({ ...expected, omitted: 1 });
+    }
+  );
+
+  test("a call keeps every shown child where its results together name more than one result can hold", () => {
+    for (const [count, title] of [
+      [AGENT_STREAM_TOOL_LIMITS.tasks, "Find the bug"],
+      [30, "x".repeat(900)],
+    ] as const) {
+      const children = (from: number) =>
+        Array.from({ length: count }, (_, n) => ({
+          id: `child-${from + n}`,
+          seq: 5,
+          state: "completed",
+          title,
+        }));
+      const held = applyFrames(EMPTY_CONVERSATION, [call, naming(5, children(0))]);
+      const state = applyFrames(held, [naming(9, children(count), 1)]);
+      const rows = [...children(0), ...children(count)].map(({ id }) => `${id} completed`);
+      expect(drawn(state)).toEqual({ omitted: 0, rows });
+      expect(shown(state)).toHaveLength(2 * count);
+      expect(shown(mergeReplay(state, [naming(10, children(0))]))).toHaveLength(2 * count);
+      expect(shown(mergeHistory(state, [naming(1, children(0), 1)]))).toHaveLength(2 * count);
+    }
+  });
+
+  test("a child known only from the list keeps its line and its end after it leaves the list", () => {
+    const running = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      listed(2, [
+        ["Scout", "running"],
+        ["Writer", "running"],
+      ]),
+      listed(3, [
+        ["Scout", "completed"],
+        ["Writer", "running"],
+      ]),
+      listed(4, [["Writer", "running"]]),
+    ]);
+    expect(drawn(running)).toEqual({ omitted: 0, rows: ["Scout completed", "Writer running"] });
+    const named = naming(5, [{ id: "Writer", seq: 5, state: "completed", title: "Writer" }], 2);
+    expect(drawn(applyFrames(running, [named, listed(6, [])]))).toEqual({
+      omitted: 1,
+      rows: ["Scout completed", "Writer completed"],
+    });
+  });
+
+  test("in any order of lists, results, replays and earlier pages, every named child stays, in the state it had when last named", () => {
+    let random = 7;
+    const below = (limit: number) => {
+      random = (random * 1_103_515_245 + 12_345) % 2_147_483_648;
+      return Math.floor((random / 2_147_483_648) * limit);
+    };
+    const states = ["running", "completed", "failed"] as const;
+    for (let run = 0; run < 400; run += 1) {
+      let clock = 10;
+      const children = Array.from({ length: 1 + below(5) }, (_, n) => ({
+        id: `child-${n}`,
+        seq: ++clock,
+        state: "running" as (typeof states)[number],
+        title: `Child ${n}`,
+      }));
+      const named = new Map<string, (typeof states)[number]>();
+      let state = applyFrames(EMPTY_CONVERSATION, [call]);
+      for (let step = 0; step < 12; step += 1) {
+        const at = below(children.length);
+        const child = children[at];
+        if (child !== undefined && below(2) === 0) {
+          children[at] = { ...child, seq: ++clock, state: states[below(3)] ?? "running" };
+        }
+        const some = children.filter(() => below(3) !== 0);
+        const way = below(4);
+        if (way === 0) {
+          const rows = some.map(({ id, state }) => [id, state] as const);
+          state = applyFrames(state, [listed(++clock, rows)]);
+        } else {
+          const take = [applyFrames, mergeReplay, mergeHistory][way - 1] ?? applyFrames;
+          state = take(state, [naming(take === mergeHistory ? 1 : ++clock, some)]);
+        }
+        for (const { id, state } of some) named.set(id, state);
+        const rows = subagentsOf(state);
+        const seen = Object.fromEntries(rows.map(({ id, state }) => [id, state]));
+        expect([run, step, seen]).toEqual([run, step, Object.fromEntries(named)]);
+      }
+    }
+  });
+
+  test("a live result gives a call the children that a full replay left out of the same result", () => {
+    const full = result(5, [
+      ["Scout", "completed"],
+      ["Writer", "running"],
+    ]);
+    const { view: _view, ...plain } = full.result;
+    const replayed = mergeReplay(EMPTY_CONVERSATION, [call, { ...full, result: plain }]);
+    expect(shown(replayed)).toEqual([]);
+    expect(shown(applyFrames(replayed, [full]))).toEqual(["completed", "running"]);
+  });
+
+  test("a failed result an earlier page puts in place of a live one says its children as the newest of page and list", () => {
+    const state = applyFrames(EMPTY_CONVERSATION, [
+      call,
+      result(2, [["Scout", "running"]]),
+      listed(3, [["Scout", "completed"]]),
+      listed(4, []),
+    ]);
+    expect(shown(state)).toEqual(["completed"]);
+    expect(shown(mergeHistory(state, [result(6, [["Scout", "failed"]], true)]))).toEqual([
+      "failed",
+    ]);
+    expect(shown(mergeHistory(state, [result(1, [["Scout", "running"]], true)]))).toEqual([
+      "completed",
     ]);
   });
 });
