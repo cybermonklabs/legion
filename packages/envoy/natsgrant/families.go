@@ -68,7 +68,7 @@ func protectedFamilies() []protectedFamily {
 		return sessionListenerWritten(pattern, slices.Concat(others, []string{"Dispatch", "static:dispatch", "static:dispatch-stg"})...)
 	}
 	edge := []string{"Edge", "static:edge-a", "static:edge-b"}
-	list := captured(envoyLane+"list.*", envoyLane+"list.>", writerCatchupStore)
+	list := family(native.SessionListPrefix+">", writerCatchupStore)
 	list.unheard = true
 	refused := sessionListenerWritten(bus.RefusedMessageEndSubjectPrefix+">", edge...)
 	refused.Capture = bus.RefusedMessageEndSubjectPrefix + "*"

@@ -26,7 +26,7 @@ func earlyFamilySubjects() map[string][]string {
 		"notifications.envoy.agentinput.cut":                   {"notifications.envoy.agentinput.cut"},
 		"notifications.envoy.context.>":                        {"notifications.envoy.context.r.k", "notifications.envoy.context.sync"},
 		"notifications.envoy.retire.>":                         {"notifications.envoy.retire.s", "notifications.envoy.retire.a.b"},
-		"notifications.envoy.list.>":                           {"notifications.envoy.list.s", "notifications.envoy.list.a.b"},
+		"notifications.envoy.list.>":                           {"notifications.envoy.list.ses_a", "notifications.envoy.list.a.b"},
 		"notifications.envoy.fanout.>":                         {"notifications.envoy.fanout.owner.0", "notifications.envoy.fanout.x"},
 		"notifications.envoy.authority.>":                      {"notifications.envoy.authority.pass", "notifications.envoy.authority.repository.a.b"},
 		"notifications.envoy.deadletter.*.*":                   {"notifications.envoy.deadletter.s.c"},
@@ -323,6 +323,9 @@ func TestEarlyFamilyServer(t *testing.T) {
 			publish(conn, errs, "exported "+name, candidates[index])
 			published[name+" "+candidates[index]] = true
 		}
+	}
+	for _, subject := range []string{"notifications.envoy.deadletter.s.c", "notifications.envoy.list.ses_a", notice} {
+		require.True(t, published["kind:"+natsgrant.KindCatchupStore+" "+subject], "kind:%s published no %s", natsgrant.KindCatchupStore, subject)
 	}
 	for _, name := range six[:5] {
 		for _, subject := range []string{notice, fence, "notifications.legion.INFRA.wake", "notifications.legion.wake",
