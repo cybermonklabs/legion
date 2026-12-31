@@ -653,22 +653,29 @@ func (s *Service) joinRead(ctx context.Context, artifactID string) (*crdt.Doc, e
 }
 
 func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, error) {
+	tree, _, err := s.docTreeAndRoom(ctx, artifactID)
+	return tree, err
+}
+
+func (s *Service) docTreeAndRoom(ctx context.Context, artifactID string) (*pmdoc.Node, *roomCursor, error) {
 	fork, err := s.joinRead(ctx, artifactID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if fork != nil {
-		if rendering, reused := s.reuseRendering(joinedLiveWrite(ctx, artifactID), fork, "docTree"); reused {
-			return rendering.tree, nil
+		write := joinedLiveWrite(ctx, artifactID)
+		if rendering, reused := s.reuseRendering(write, fork, "docTree"); reused {
+			return rendering.tree, write.point.cursor, nil
 		}
 		valid, err := s.readForkTree(fork)
-		return valid.Node(), err
+		return valid.Node(), write.point.cursor, err
 	}
 	stored, deletes, err := s.readStoredHeadAndDeletes(ctx, artifactID)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var tree *pmdoc.Node
+	var room *roomCursor
 	var treeErr error
 	var behind *crdt.Doc
 	stale := false
@@ -682,22 +689,25 @@ func (s *Service) docTree(ctx context.Context, artifactID string) (*pmdoc.Node, 
 				behind = doc
 				return
 			}
+			room = s.cursorOf(doc)
 			tree, treeErr = s.liveTree(doc)
 		})
 	})
 	if treeErr != nil {
-		return nil, treeErr
+		return nil, nil, treeErr
 	}
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
-		return nil, err
+		return nil, nil, err
 	}
 	if stale {
-		return s.storedTree(ctx, artifactID)
+		tree, err = s.storedTree(ctx, artifactID)
+		return tree, nil, err
 	}
 	if behind != nil {
-		return s.treeBehindHead(ctx, artifactID, behind)
+		tree, err = s.treeBehindHead(ctx, artifactID, behind)
+		return tree, s.cursorOf(behind), err
 	}
-	return tree, nil
+	return tree, room, nil
 }
 
 func (s *Service) readForkTree(fork *crdt.Doc) (pmdoc.ValidDocument, error) {
