@@ -81,6 +81,10 @@ func Fixture(conn *natsgo.Conn) *natsgo.Conn {
 	return bustest.Fixture(conn)
 }
 
+func Provision(conn *natsgo.Conn, replicas int) error {
+	return bustest.Provision(conn, replicas)
+}
+
 func ProvisionURL(t testing.TB, uri string, replicas int, options ...ConnectOption) {
 	t.Helper()
 	bustest.ProvisionURL(t, uri, replicas, options...)

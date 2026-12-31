@@ -21,7 +21,7 @@ import (
 )
 
 // A told catch-up of the same root keeps its row, so no later one takes what it claims: the told case
-// with a start seeds the start's hold, and shows the handlers alone. The test below moves the issue.
+// with a start seeds the start's hold, and shows the handlers alone.
 func TestAnUnreadCatchUpLeavesWhatAnotherRowOrAStartHolds(t *testing.T) {
 	t.Parallel()
 	later := func(c *publishedCatchUp) (int64, record.DeliveryHold) { return c.next().row.ID, record.DeliveryHold{} }
@@ -230,6 +230,10 @@ func TestACatchUpThatAnOlderDaemonSettledGivesBackAllItNamed(t *testing.T) {
 				c.sends(notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonRecipientRefused})
 				return listenerwire.ReasonRecipientRefused
 			},
+			"the answer to its next send that the message is kept": func(c *publishedCatchUp) string {
+				c.sends(notify.Published{Kept: true}, nil)
+				return listenerwire.ReasonRecipientRefused
+			},
 			"the stored notice while its next send is on its way, and the answer to that send": func(c *publishedCatchUp) string {
 				c.sends(notify.Published{}, &notify.EndedError{Reason: listenerwire.ReasonExpired}, func() { c.ends(listenerwire.ReasonExpired) })
 				return listenerwire.ReasonExpired
@@ -247,6 +251,24 @@ func TestACatchUpThatAnOlderDaemonSettledGivesBackAllItNamed(t *testing.T) {
 				c.owesNothing()
 			})
 		}
+	}
+	for name, later := range map[string]bool{"in the same run of its root": false, "in a later run of its root": true} {
+		t.Run("an older daemon told it, and it ends "+name+", which has no gate", func(t *testing.T) {
+			t.Parallel()
+			c := newPublishedCatchUp(t)
+			c.isToldByAnOlderDaemon()
+			c.settlesAsAnOlderDaemon()
+			c.finished()
+			c.losesItsGates()
+			approval := c.approval
+			if later {
+				c.readmit()
+				approval = record.KeptApproval{}
+			}
+			c.ends(listenerwire.ReasonRecipientRefused)
+			c.owes(listenerwire.ReasonRecipientRefused, approval, c.answer, c.review)
+			c.warnedOnceThatNothingWasRecorded()
+		})
 	}
 	t.Run("an older daemon told it with the approval withheld", func(t *testing.T) {
 		t.Parallel()
