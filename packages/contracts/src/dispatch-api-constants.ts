@@ -898,7 +898,7 @@ export const SEARCH_MEMBERS_EVERY_BUILD_READS = [
  *  goes to `GET /api/v1/search/results`. A Dispatch released before that route answers the
  *  new path `404 no route`, which is a refusal, where it answers `GET /api/v1/search` `200` with
  *  the member dropped, which is unnarrowed rows under the filters a person chose. A key whose
- *  value is `undefined` is not carried, which is how both clients build a request out of
+ *  value is `undefined` is not carried, which is how a client builds a request out of
  *  optional filters, and the keys are read from the request itself, so a member added later
  *  routes itself. */
 export function everyBuildReadsSearch(request: object): boolean {

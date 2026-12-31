@@ -10,7 +10,8 @@ import { forgetEmbedCalls, queryEmbeddings, setEmbedMarkers } from "./fake-embed
 import { holdRequests, untilRoutesSeeRequests } from "./held-press";
 import { modKey } from "./keyboard-palette";
 import { pauseClock } from "./page-clock";
-import { searchable, searchPath } from "./search";
+import { isMeaning } from "./ref-picker";
+import { searchable } from "./search";
 import { expect, type Locator, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -97,14 +98,7 @@ test("keystrokes embed nothing, and a pause embeds once and lists the hit words 
       page,
       "GET",
       /\/api\/v2\/search-results(?:\?|$)/,
-      (request) => {
-        const asked = new URL(request.url());
-        return (
-          searchPath(asked) &&
-          asked.searchParams.get("q") === query &&
-          asked.searchParams.get("keywords_only") !== "true"
-        );
-      }
+      (request) => isMeaning(request.url(), query)
     );
     let highlighted: string | null;
     try {
@@ -162,14 +156,7 @@ test("a query typed faster than the pause embeds once however many letters it ha
       page,
       "GET",
       /\/api\/v2\/search-results(?:\?|$)/,
-      (request) => {
-        const asked = new URL(request.url());
-        return (
-          searchPath(asked) &&
-          asked.searchParams.get("q") === typed &&
-          asked.searchParams.get("keywords_only") !== "true"
-        );
-      }
+      (request) => isMeaning(request.url(), typed)
     );
     try {
       await typeOnHeldClock(page, box, typed, meaning.count);

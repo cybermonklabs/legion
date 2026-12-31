@@ -1,4 +1,5 @@
 import { displayTree, snippetTree } from "../../__tests__/display-trees";
+import { searchResponse } from "../../__tests__/search-fixture";
 import type { SearchResult, SearchResultsV2 } from "../../api/types";
 
 export function searchAnswer(hits: SearchResult[]): SearchResultsV2 {
@@ -16,14 +17,5 @@ export function searchAnswer(hits: SearchResult[]): SearchResultsV2 {
       : {}),
     snippet_tree: hit.snippet_tree ?? snippetTree(hit.snippet),
   }));
-  return {
-    filters: { project: [] },
-    items: read,
-    limit: 20,
-    offset: 0,
-    query: { broadened: false, operators: [] },
-    reachable: hits.length,
-    took_ms: 1,
-    total: hits.length,
-  };
+  return searchResponse(read);
 }

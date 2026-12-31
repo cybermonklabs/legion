@@ -2,9 +2,17 @@ import type {
   Agent,
   ArchitectureTree,
   IssueCollaborators,
+  SearchOwner,
   SearchResult,
   SearchResultsV2,
 } from "../api/types";
+
+export const RELAY_OWNER: SearchOwner = {
+  key: "CORE-2",
+  kind: "issue",
+  status: "todo",
+  title: "Relay drops a reply",
+};
 
 export function searchResponse(
   hits: readonly SearchResult[],

@@ -7,7 +7,7 @@ import { MemoryRouter } from "react-router-dom";
 
 import { displayTree } from "../../__tests__/display-trees";
 import { graphNode } from "../../__tests__/graph-fixture";
-import { plannerAgent, searchResponse } from "../../__tests__/search-fixture";
+import { plannerAgent, RELAY_OWNER, searchResponse } from "../../__tests__/search-fixture";
 import { userOnFakeClock } from "../../__tests__/user";
 import { AGENT_LIST_REFILLING, ApiError, api } from "../../api/client";
 import type {
@@ -125,7 +125,7 @@ const hitRows: SearchResult[] = [
     href: "/issues/CORE-2",
     id: "CORE-2",
     kind: "issue",
-    owner: { key: "CORE-2", kind: "issue", status: "todo", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.1,
     snippet: "The relay drops a reply",
   },
@@ -133,7 +133,7 @@ const hitRows: SearchResult[] = [
     href: "/issues/CORE-2/comments/comment-1",
     id: "comment-1",
     kind: "comment",
-    owner: { key: "CORE-2", kind: "issue", status: "todo", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.09,
     snippet: "I saw the <mark>relay</mark> drop one",
   },
@@ -435,7 +435,7 @@ const notesDocumentHit: SearchResult = {
   href: "/issues/CORE-2/artifacts/notes-md?q=notes",
   id: "document-1",
   kind: "document",
-  owner: { key: "CORE-2", kind: "issue", status: "todo", title: "Relay drops a reply" },
+  owner: RELAY_OWNER,
   rank: 0.08,
   snippet: "The <mark>notes</mark> say warm the cache",
 };
@@ -527,7 +527,7 @@ test("the matched part of a document-backed ask links to the part, not the docum
     href: "/issues/CORE-2/artifacts/notes-md#b-question",
     id: "ask-1",
     kind: "ask",
-    owner: { key: "CORE-2", kind: "issue", status: "todo", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 1,
     snippet: "Retry after the relay returns",
   };
@@ -600,7 +600,7 @@ const everyKindHits: SearchResult[] = [
     href: "/issues/CORE-2/artifacts/notes-md",
     id: "document-1",
     kind: "document",
-    owner: { key: "CORE-2", kind: "issue", status: "todo", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.08,
     snippet: "Notes on the <mark>relay</mark>",
   },
@@ -608,7 +608,7 @@ const everyKindHits: SearchResult[] = [
     href: "/issues/CORE-2/asks/ask-1",
     id: "ask-1",
     kind: "ask",
-    owner: { key: "CORE-2", kind: "issue", status: "todo", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.07,
     snippet: "Should the <mark>relay</mark> retry?",
   },
@@ -616,7 +616,7 @@ const everyKindHits: SearchResult[] = [
     href: "/issues/CORE-2/messages/message-1",
     id: "message-1",
     kind: "message",
-    owner: { key: "CORE-2", kind: "issue", status: "todo", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.06,
     snippet: "The <mark>relay</mark> is back",
   },
@@ -1396,7 +1396,7 @@ function commentHit(index: number, snippet: string, snippetTree?: DisplayTree): 
     href: `/issues/CORE-2/comments/comment-${index}`,
     id: `comment-${index}`,
     kind: "comment",
-    owner: { key: "CORE-2", kind: "issue", status: "todo", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.1 - index / 100,
     snippet,
     ...(snippetTree === undefined ? {} : { snippet_tree: snippetTree }),
@@ -1513,7 +1513,7 @@ test("a comment or message hit's label drops Legion's footer, and a document hit
     href: "/issues/CORE-2/artifacts/notes-md",
     id: "document-1",
     kind: "document",
-    owner: { key: "CORE-2", kind: "issue", status: "todo", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.08,
     ...fixtureHit("a-document-with-a-footer", "snippet"),
   };
@@ -1521,7 +1521,7 @@ test("a comment or message hit's label drops Legion's footer, and a document hit
     href: "/issues/CORE-2/messages/message-1",
     id: "message-1",
     kind: "message",
-    owner: { key: "CORE-2", kind: "issue", status: "todo", title: "Relay drops a reply" },
+    owner: RELAY_OWNER,
     rank: 0.07,
     ...fixtureHit("body-a-message-with-a-footer", "body_snippet"),
   };
@@ -1688,7 +1688,7 @@ test("an ask hit's row reads as nothing only the comments the server names as th
       href: `/issues/CORE-2/asks/ask-${index + 1}`,
       id: `ask-${index + 1}`,
       kind: "ask",
-      owner: { key: "CORE-2", kind: "issue", status: "todo", title: "Relay drops a reply" },
+      owner: RELAY_OWNER,
       rank: 0.1 - index / 100,
       snippet: "- [x] <!-- -->\n  # Heading CHARLIE relay",
     })

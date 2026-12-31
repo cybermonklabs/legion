@@ -275,7 +275,6 @@ export type {
   ReplyBlockWithTrees,
   RequirementCoverage,
   ResultCommitStands,
-  SearchArtifactRef,
   SearchOperator,
   SearchResultKind,
   SessionAskCount,

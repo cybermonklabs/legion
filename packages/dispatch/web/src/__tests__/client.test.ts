@@ -1400,16 +1400,6 @@ test("API client encodes list filters and artifact version query parameters", as
     "/api/v1/issues/CORE-1/comments?artifact=spec",
   ]);
 });
-test("API client searches with the documented query parameters", async () => {
-  const stub = stubFetch(() => Response.json({ items: [], took_ms: 1 }));
-  const api = createApiClient(stub.fetch);
-
-  await api.search("astrolabe", { project: ["LEGION"], limit: 5 });
-
-  expect(stub.requests.map(({ path }) => path)).toEqual([
-    "/api/v2/search-results?q=astrolabe&project=LEGION&limit=5",
-  ]);
-});
 
 test("every search goes to /api/v2/search-results, whatever narrows it", async () => {
   const stub = stubFetch(() => Response.json({ items: [], took_ms: 1 }));

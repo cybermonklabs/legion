@@ -1,5 +1,4 @@
-import type { SearchResultKind } from "../../api/types";
-
+import type { Query } from "../../api/paths";
 import { statusText } from "../project/board-model";
 
 export interface SearchBarFilters {
@@ -16,16 +15,7 @@ export interface SearchFilterChip {
   readonly label: string;
 }
 
-export interface SearchRequest {
-  readonly project?: string[];
-  readonly number_project?: string;
-  readonly status?: string;
-  readonly author?: string;
-  readonly from?: string;
-  readonly keywords_only?: boolean;
-  readonly kind?: SearchResultKind[];
-  readonly limit?: number;
-}
+export type SearchRequest = Omit<Query<"/api/v2/search-results", "get">, "q">;
 
 function pickedDay(day: string): Date | undefined {
   const [year, month, date] = day.split("-").map(Number);
