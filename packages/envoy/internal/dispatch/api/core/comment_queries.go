@@ -56,8 +56,7 @@ func (s *Server) AnswerCommentList(w http.ResponseWriter, r *http.Request, who m
 	case answer.notModified:
 		w.WriteHeader(http.StatusNotModified)
 	case answer.cached != nil:
-		s.ListAnswers.writes.Add(1)
-		writeListAnswerBytes(w, answer.key.gzip, answer.cached)
+		s.ListAnswers.writeKept(w, answer.key.gzip, answer.cached)
 	case answer.rows != nil:
 		s.writeCommentListAnswer(w, answer.key, answer.rows, answer.keep)
 	case answer.atCut:

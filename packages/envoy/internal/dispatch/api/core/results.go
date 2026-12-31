@@ -266,7 +266,7 @@ func (s *Server) prepareIssueChecks(
 	}
 	if narrowed {
 		if err := loadObserved(ctx, s.Deps.Store.Pool, checks); err != nil {
-			return IssueCheckResults{}, reader, err
+			return preparedIssueChecks{}, err
 		}
 	}
 	for index := range checks {

@@ -71,8 +71,7 @@ func (s *Server) WritePreparedListAnswer(w http.ResponseWriter, answer PreparedL
 	case answer.NotModified:
 		w.WriteHeader(http.StatusNotModified)
 	case answer.cached:
-		s.ListAnswers.writes.Add(1)
-		writeListAnswerBytes(w, answer.key.gzip, answer.Body)
+		s.ListAnswers.writeKept(w, answer.key.gzip, answer.Body)
 	default:
 		s.writeListAnswer(w, answer.key, answer.Body, answer.Keep)
 	}
@@ -84,17 +83,9 @@ type ListAnswerCache struct {
 	listAnswersTestHooks
 }
 
-func (c *ListAnswerCache) answer(w http.ResponseWriter, key ListAnswerKey) bool {
-	if c == nil {
-		return false
-	}
-	kept, held := c.Get(key)
-	if !held {
-		return false
-	}
-	writeListAnswerBytes(w, key.gzip, kept)
+func (c *ListAnswerCache) writeKept(w http.ResponseWriter, gzipped bool, kept ListAnswerBytes) {
+	writeListAnswerBytes(w, gzipped, kept)
 	c.afterKeptAnswer()
-	return true
 }
 
 func (c *ListAnswerCache) keep(key ListAnswerKey, body ListAnswerBytes) {
