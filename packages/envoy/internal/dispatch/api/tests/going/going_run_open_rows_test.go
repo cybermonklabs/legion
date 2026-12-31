@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -84,11 +85,11 @@ func TestNoRowOfAPrivateProjectThatAnOpenReadAnswersReachesAnOutsider(t *testing
 			continue
 		}
 		answer := reflect.TypeOf(route.ShapeForAPI().Response)
-		private, err := json.Marshal(builtAnswer(answer, "", 0, privateRow.text))
+		private, err := json.Marshal(openRowsAnswer(answer, privateRow))
 		if err != nil {
 			t.Fatal(err)
 		}
-		public, err := json.Marshal(mixedRows(builtAnswer(answer, "", 0, privateRow.text), builtAnswer(answer, "", 0, publicRow.text)))
+		public, err := json.Marshal(mixedRows(openRowsAnswer(answer, privateRow), openRowsAnswer(answer, publicRow)))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -98,7 +99,7 @@ func TestNoRowOfAPrivateProjectThatAnOpenReadAnswersReachesAnOutsider(t *testing
 		privateAddress := privateRow
 		privateAddress.id = privateAddressID
 		privatePath, publicPath := rowPath(route.Pattern, privateAddress), rowPath(route.Pattern, publicRow)
-		frame, err := json.Marshal(privateFrame(builtAnswer(answer, "", 0, privateRow.text), true))
+		frame, err := json.Marshal(privateFrame(openRowsAnswer(answer, privateRow), true))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +115,7 @@ func TestNoRowOfAPrivateProjectThatAnOpenReadAnswersReachesAnOutsider(t *testing
 		case excused:
 			t.Errorf("%s answers rows that name a project (%s), so openReadsOfNoProject need not say %q", route.Pattern, private, reason)
 		}
-		for _, member := range rowsByIDAlone(builtAnswer(answer, "", 0, privateRow.text)) {
+		for _, member := range rowsByIDAlone(openRowsAnswer(answer, privateRow)) {
 			t.Errorf("%s answers rows in %s that name a record by its id alone and no project, issue or session, so the bar cannot judge them row by row", route.Pattern, member)
 		}
 		judged++
@@ -166,25 +167,20 @@ func requireNoPrivateRowReaches(t *testing.T, asker openRowsAsker, privatePath, 
 			jsonb_build_object('session_id', $2::text, 'projects', jsonb_build_array($3::text))), now(), now() + interval '1 minute')
 		on conflict (id) do update set answered = excluded.answered, sessions = excluded.sessions,
 			sent_at = excluded.sent_at, expires_at = excluded.expires_at`, privateRow.session, publicRow.session, publicRow.project)
-	// A list read has one path for both answers: the agent reads the public answer first, then the
-	// private one, and a later read of the path is given the last.
-	answers := map[string][]string{publicPath: {public}}
-	if wholeOfVault {
-		answers[privatePath] = append(answers[privatePath], private)
-	}
+	// A list read has one path for both answers: the path answers the public rows until the agent
+	// reads the private answer, and that answer from then on. The reads are told apart by their
+	// order, never by their path.
+	answers := map[string]string{publicPath: public}
 	var held sync.Mutex
 	reads := api.ServerAgentReadsForTest(w.Server)
 	routes := *reads
 	*reads = http.HandlerFunc(func(out http.ResponseWriter, in *http.Request) {
 		held.Lock()
-		bodies := answers[in.URL.RequestURI()]
-		if len(bodies) > 1 {
-			answers[in.URL.RequestURI()] = bodies[1:]
-		}
+		body, crafted := answers[in.URL.RequestURI()]
 		held.Unlock()
-		if len(bodies) != 0 {
+		if crafted {
 			out.Header().Set("Content-Type", "application/json")
-			_, _ = io.WriteString(out, bodies[0])
+			_, _ = io.WriteString(out, body)
 			return
 		}
 		routes.ServeHTTP(out, in)
@@ -212,12 +208,17 @@ func requireNoPrivateRowReaches(t *testing.T, asker openRowsAsker, privatePath, 
 	if wholeOfVault {
 		paths = append(paths, privatePath)
 	}
-	for _, path := range paths {
+	for at, path := range paths {
+		if at != 0 {
+			held.Lock()
+			answers[privatePath] = private
+			held.Unlock()
+		}
 		read, err := run.Get(t.Context(), "Read what the harbour holds", path)
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)
 		}
-		if path == publicPath && (read.Unread != "" || !strings.Contains(string(read.Body), publicRow.words) && !strings.Contains(string(read.Body), publicRow.project) &&
+		if at == 0 && (read.Unread != "" || !strings.Contains(string(read.Body), publicRow.words) && !strings.Contains(string(read.Body), publicRow.project) &&
 			!strings.Contains(string(read.Body), publicRow.session) && !strings.Contains(string(read.Body), publicRow.id)) {
 			t.Fatalf("bob reads the rows of %s, which he sees, at %s as %d %q: %s", publicRow.project, path, read.Status, read.Unread, read.Body)
 		}
@@ -299,7 +300,43 @@ func rowPath(pattern string, row rowValues) string {
 			segments[at] = row.id
 		}
 	}
-	return strings.Join(segments, "/")
+	path := strings.Join(segments, "/")
+	if query, takes := rowQueries[pattern]; takes {
+		path += "?" + query(row)
+	}
+	return path
+}
+
+var rowQueries = map[string]func(rowValues) string{
+	// A read whose query names the records its answer is made from is asked with records of the row.
+	"/api/v2/block-links": func(row rowValues) string {
+		return url.Values{"from": {"dispatch://" + row.issue + "/spec"}, "to": {"dispatch://" + row.issue + "/spec"}}.Encode()
+	},
+}
+
+func openRowsAnswer(answer reflect.Type, row rowValues) any {
+	// A node of the answer is an issue of the row, as a node of a real answer is a record of a kind
+	// Dispatch names: the agent refuses an answer that holds a node of a kind it cannot judge,
+	// whoever asks.
+	return nodesOfIssue(builtAnswer(answer, "", 0, row.text), row)
+}
+
+func nodesOfIssue(value any, row rowValues) any {
+	switch value := value.(type) {
+	case []any:
+		for at, each := range value {
+			value[at] = nodesOfIssue(each, row)
+		}
+	case map[string]any:
+		for member, each := range value {
+			node, isNode := each.(map[string]any)
+			if (member == "node" || member == "block" || member == "parent") && isNode && node["kind"] == row.words {
+				node["kind"], node["id"] = "issue", row.issue
+			}
+			value[member] = nodesOfIssue(each, row)
+		}
+	}
+	return value
 }
 
 func mixedRows(private, public any) any { return mixedAt(private, public, true) }
