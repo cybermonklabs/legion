@@ -166,6 +166,11 @@ _PARTS = {
         ],
         tags = ["resources:memory:5500"],
     ),
+    "board_visibility_test": _part(
+        ["board_visibility"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "capability_checks_test": _part(
         ["capability_checks"],
         check = _SKIPS_CHECK,
@@ -198,6 +203,14 @@ _PARTS = {
         ["cut_bounds"],
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
+    ),
+    "dependency_kinds_test": _part(
+        ["dependency_kinds"],
+        check = _SKIPS_CHECK,
+    ),
+    "dependency_tree_limit_test": _part(
+        ["dependency_tree_limit"],
+        check = _SKIPS_CHECK,
     ),
     "dispatch_cli_test": _part(
         ["dispatch_cli"],
@@ -243,6 +256,10 @@ _PARTS = {
         ["reads_rest_on"],
         check = _SKIPS_CHECK,
     ),
+    "reference_guards_test": _part(
+        ["reference_guards"],
+        check = _SKIPS_CHECK,
+    ),
     "references_access_test": _part(
         ["references_access"],
         check = _SKIPS_CHECK,
@@ -276,9 +293,8 @@ _PARTS = {
         ["round_trips_threads"],
         check = _SKIPS_CHECK,
     ),
-    # Package routes' route tour, its other route inventory tests and its read routes' caller tests:
-    # about a third of the package's test time, which its go_test's two shards cannot also run inside
-    # their deadline. The tests need the go_test's tools and memory.
+    # Package routes' route tour, its other route inventory tests and its read routes' caller tests run
+    # in a part of their own, beside the go_test's shards. The tests need the go_test's tools and memory.
     "route_tour_test": _part(
         ["route_tour"],
         check = _SKIPS_CHECK,
@@ -436,6 +452,7 @@ _PARTS = {
             "DISPATCH_READS_QUERY_SALT",
             "DISPATCH_RECORD_BASE",
             "DISPATCH_RECORD_GOLDENS",
+            "DISPATCH_SEARCH_BACKLOG_MEASURE",
             "DISPATCH_SEARCH_WORKERS_MEASURE",
             "V1_ANSWERS_CHANGE_REPLY",
             "V1_ANSWERS_DATABASE_URL",

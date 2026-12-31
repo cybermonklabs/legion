@@ -1,5 +1,8 @@
 {
   "properties": {
+    "after": {
+      "type": "string"
+    },
     "fields": {
       "additionalProperties": false,
       "properties": {
@@ -57,6 +60,12 @@
       },
       "type": "object"
     },
+    "informed_by": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
     "kind": {
       "enum": [
         "requirement",
@@ -84,6 +93,7 @@
       "type": "string"
     },
     "serves": {
+      "description": "In a create, op:N names the requirement that op N of the same write made, N counting from 1.",
       "items": {
         "type": "string"
       },
@@ -93,6 +103,7 @@
       "type": "string"
     },
     "under": {
+      "description": "In a create, op:N names the node that op N of the same write made, N counting from 1.",
       "type": "string"
     }
   },

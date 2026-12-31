@@ -30,7 +30,7 @@ func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
 		if v.Kind != mergewindow.NotJudged || len(v.Unread) != 1 || v.Unread[0] != "the checks of #2 at h2" {
 			t.Fatalf("#1 = kind %v on %q, want Not judged on the checks of #2 at h2", v.Kind, v.Unread)
 		}
-		if want := "Not judged: whether #2 holds it; the checks of #2 at h2"; h.Title != want {
+		if want := "Not judged: #1 waits for whether #2 holds it; the checks of #2 at h2"; h.Title != want {
 			t.Fatalf("#1's head title = %q, want %q", h.Title, want)
 		}
 		if !strings.Contains(v.Line, asked) {
@@ -47,7 +47,7 @@ func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
 		if v.Kind != mergewindow.NotJudged || len(v.Unread) != 1 || v.Unread[0] != "the stack of #1" {
 			t.Fatalf("#1 = kind %v on %q, want Not judged on its own stack alone", v.Kind, v.Unread)
 		}
-		if h.Title != "Not judged: the stack of #1" || strings.Contains(v.Line, "cannot tell whether") {
+		if h.Title != "Not judged: #1 waits for its stack" || strings.Contains(v.Line, "cannot tell whether") {
 			t.Fatalf("#1's title = %q and line = %q, want neither to name another pull request", h.Title, v.Line)
 		}
 	})
@@ -61,7 +61,7 @@ func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
 		if v.Kind != mergewindow.NotJudged {
 			t.Fatalf("#2 = kind %v on %q, want Not judged on the code owners of #1", v.Kind, v.Unread)
 		}
-		if h.Title != "Not judged: the code owners of #1" || strings.Contains(v.Line, "cannot tell whether") {
+		if h.Title != "Not judged: #2 waits for changed files or CODEOWNERS data for #1" || strings.Contains(v.Line, "cannot tell whether") {
 			t.Fatalf("#2's title = %q and line = %q, want neither to say #1 may hold it: with two places #2 is free", h.Title, v.Line)
 		}
 	})
@@ -75,7 +75,7 @@ func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
 		if v.Kind != mergewindow.NotJudged || !strings.Contains(h.Title, "the Dispatch issue of #2") {
 			t.Fatalf("#1 = kind %v, title %q; want Not judged on the Dispatch issue of #2", v.Kind, h.Title)
 		}
-		if want := "Not judged: whether #2 holds it; the Dispatch issue of #2"; h.Title != want {
+		if want := "Not judged: #1 waits for whether #2 holds it; the Dispatch issue of #2"; h.Title != want {
 			t.Fatalf("#1's title = %q, want %q: an unread rank decides whether #2 outranks #1 and holds it", h.Title, want)
 		}
 	})
@@ -93,7 +93,7 @@ func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
 			if v.Kind != mergewindow.NotJudged {
 				t.Fatalf("#%d = kind %v on %q, want Not judged on the checks of #3", n, v.Kind, v.Unread)
 			}
-			if want := "Not judged: whether #3 holds it; the checks of #3 at h3"; h.Title != want {
+			if want := "Not judged: #1 waits for whether #3 holds it; the checks of #3 at h3"; h.Title != want {
 				t.Fatalf("the title of the head #%d shares = %q, want %q", n, h.Title, want)
 			}
 			if strings.Contains(v.Line, "cannot tell whether #3 holds it") {
@@ -120,7 +120,7 @@ func TestANotJudgedCheckSaysWhyItNamesAnotherPullRequest(t *testing.T) {
 		if v.Kind != mergewindow.NotJudged || len(v.Unread) != 1 || v.Unread[0] != "the owners of src/#9.txt in #2" {
 			t.Fatalf("#1 = kind %v on %q, want Not judged on the owners of src/#9.txt in #2", v.Kind, v.Unread)
 		}
-		if want := "Not judged: whether #2 holds it; the owners of src/#9.txt in #2"; h.Title != want {
+		if want := `Not judged: #1 waits for whether #2 holds it; the owners of "src/#9.txt" in #2`; h.Title != want {
 			t.Fatalf("#1's title = %q, want %q: #9 is a file name here, and #9 itself holds nothing", h.Title, want)
 		}
 	})

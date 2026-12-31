@@ -117,3 +117,42 @@ func TestACheckoutOnAVirtualCloneLeftShallowMakesItWhole(t *testing.T) {
 		})
 	}
 }
+
+func TestAVirtualCloneLeftShallowCompletesItsHistoryAfterGitHubDeletesAKeptBranchItHolds(t *testing.T) {
+	t.Parallel()
+	const kept = "legion/WIDGETS-42-kept-20261229"
+	r := newVirtualRig(t)
+	r.history.git("--git-dir="+r.run.remote, "config", "uploadpack.allowFilter", "true")
+	base := r.history.git("rev-parse", "HEAD")
+	r.history.write(map[string]*string{"moved.txt": new("main moved on\n")}, "main moved on")
+	r.history.push("main")
+	if _, err := r.tryWith(failUnshallow{r.run}); err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatalf("the first provision = %v, want the commit-history failure", err)
+	}
+	checkout, err := Location(r.request.StateDir, r.request.Repo, r.request.Issue)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.history.on(kept, base)
+	tip := r.history.write(map[string]*string{"kept.txt": new("kept\n")}, "kept commit")
+	r.history.push(kept)
+	runSetup(t, checkout.Clone, "git", "fetch", "--quiet", "file://"+r.run.remote, "+refs/heads/"+kept+":refs/remotes/origin/"+kept)
+	r.history.git("push", "--quiet", "origin", ":"+kept)
+	r.history.git("--git-dir="+r.run.remote, "gc", "--quiet", "--prune=now")
+	if holdsCommit(r.run.remote, tip) {
+		t.Fatalf("control: GitHub's stand-in still holds %s, the tip of the kept branch it deleted", tip)
+	}
+	if _, err := os.Lstat(filepath.Join(checkout.Clone, ".git", "shallow")); err != nil {
+		t.Fatalf("control: the first provision left no shallow clone on the volume: %v", err)
+	}
+
+	if _, err := r.try(); err != nil {
+		t.Fatalf("the provision of the shallow clone that holds %s, which GitHub deleted: %v", kept, err)
+	}
+	if _, err := os.Lstat(filepath.Join(checkout.Clone, ".git", "shallow")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the virtual clone still has a .git/shallow (%v), want its history whole", err)
+	}
+	if listed := strings.TrimSpace(runSetup(t, checkout.Clone, "git", "for-each-ref", "refs/remotes/origin/"+kept)); listed != "" {
+		t.Errorf("the virtual clone still holds %q, the kept branch GitHub deleted", listed)
+	}
+}
