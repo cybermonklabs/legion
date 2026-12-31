@@ -62,7 +62,7 @@ const mainEdgesInDocument = `select kind, other_kind, other_id, created_at, sour
 
 // mainEdgesInWholeDocument is readEdgeRows' in read of a document by its ref_key as
 // refs.ReferencedBy sends it, Query{Direction: "in", Kind: "artifact", WholeDocuments: true,
-// Kinds: ["mentions"]}, for GET /api/v1/artifacts/{id}/references. It binds $1 the kind
+// Kinds: ["mentions"]}, for GET /api/v2/artifacts/{id}/references. It binds $1 the kind
 // "artifact", $2 the document's ref_key and $3 the kinds.
 const mainEdgesInWholeDocument = `select kind, other_kind, other_id, created_at, source_seq, at_block from (select g.kind, g.from_kind, g.from_id, g.created_at, g.source_seq, null::text
 			from graph_edges g where g.to_kind = $1 and g.to_id = $2 and g.from_kind not in ('block', 'comment_block', 'message_block', 'ask_block')

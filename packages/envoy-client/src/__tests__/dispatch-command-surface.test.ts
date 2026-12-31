@@ -36,7 +36,6 @@ import {
   OTHER_UUID,
   planReviewBody,
   pointerBody,
-  premortemReportBody,
   prioritiesBody,
   projectBody,
   proposedBody,
@@ -320,9 +319,6 @@ function answerFor(
       return response(nodeStateBody("proposed", "settled"));
     }
     if (rest === "proposed") return response(proposedBody());
-    if (segments[4] === "artifacts" && segments[6] === "premortem-convert") {
-      return response(premortemReportBody());
-    }
     if (rest === "steps") return response(stepsBody());
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
@@ -590,7 +586,6 @@ const writeCommands = [
   "dispatch_pointer",
   "dispatch_state",
   "dispatch_settle",
-  "dispatch_premortem_convert",
   "dispatch_api",
 ] as const;
 

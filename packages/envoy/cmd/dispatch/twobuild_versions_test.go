@@ -585,7 +585,6 @@ func (w *previousWorld) reads(t *testing.T) []versionRead {
 	add("the issue's checks", "GET /api/v2/issues/{key}/checks", "/api/v2/issues/"+w.issue+"/checks", false)
 	add("the issue's references", "GET /api/v1/issues/{key}/references", issue+"/references", false)
 	add("the issue's references", "GET /api/v2/issues/{key}/references", "/api/v2/issues/"+w.issue+"/references", false)
-	add("the spec's references", "GET /api/v1/artifacts/{id}/references", "/api/v1/artifacts/"+w.spec.id+"/references", false)
 	add("the spec's references", "GET /api/v2/artifacts/{id}/references", "/api/v2/artifacts/"+w.spec.id+"/references?direction=out", false)
 	pinned := "the chain's opening paragraph pinned to version " + strconv.Itoa(readBackChainAtTheCut)
 	add(pinned, "GET /api/v1/references", "/api/v1/references?"+url.Values{"to": {w.blockRef}}.Encode(), true)

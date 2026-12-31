@@ -1579,7 +1579,6 @@ func (s *Server) NameVersion(w http.ResponseWriter, r *http.Request, input Creat
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	SuccessorValue(r, "id", artifact.ID)
 	eventOwner := OwnerForArtifact(artifact)
 	tx, err := s.BeginInTurn(r.Context(), func(ctx context.Context, tx pgx.Tx) error {
 		if err := s.RequireOpenOwner(ctx, tx, eventOwner); err != nil {
@@ -1757,7 +1756,6 @@ func (s *Server) ApplyEdits(w http.ResponseWriter, r *http.Request, input EditAr
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	SuccessorValue(r, "id", artifact.ID)
 	if err := editedDocumentRefusal(r.Context(), s.Deps.Store.Pool, artifact); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -2725,8 +2723,7 @@ func artifactKind(mediaType, declared string, content []byte) (kind, storedType 
 	if mediaType == "text/markdown" {
 		return "doc", declared
 	}
-	switch sniffed := http.DetectContentType(content); sniffed {
-	case "image/png", "image/jpeg", "image/gif", "image/webp":
+	if sniffed := http.DetectContentType(content); slices.Contains(model.PictureMediaTypes, sniffed) {
 		return "image", sniffed
 	}
 	return "file", declared
