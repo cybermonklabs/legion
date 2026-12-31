@@ -84,6 +84,10 @@ type liveDispatch struct {
 	refusesWorkflow   map[string]bool
 	storedPlansOnly   bool
 	selectedPlans     map[string]dispatch.WorkflowPlan
+	taskWork          map[string]*liveTaskWork
+	// publish sends an event the board stored to the broker, as Dispatch's outbox does (publishLocked). It is nil for
+	// a board that no daemon hears.
+	publish func(subject, eventID, dedupeKey, payload string) error
 }
 
 func (b *liveDispatch) refuseNextStatusWrite(key string) {
@@ -517,6 +521,9 @@ func (b *liveDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 	path := req.URL.Path
 	key := issueOfDispatchPath(path)
 	if key != "" && b.serveRunReport(key, w, req) {
+		return
+	}
+	if key != "" && b.serveTaskWork(key, w, req) {
 		return
 	}
 	switch {
@@ -2214,7 +2221,7 @@ func (b *liveDispatch) workflowLocked(key string) (map[string]any, bool) {
 	} else if answered := b.workflowPlanLocked(key, issue); answered != nil {
 		plan = answered
 	}
-	return map[string]any{
+	snapshot := map[string]any{
 		"issue": key, "project": b.project, "revision": revision, "repository": liveRepo, "open": open,
 		"status": issue.status, "labeled": issue.handed, "parent": b.boundParentLocked(key, issue), "children": b.boundChildrenLocked(key),
 		"admission": map[string]any{"eligible": eligible, "rank": rank, "blocked_by": blockedBy},
@@ -2230,5 +2237,7 @@ func (b *liveDispatch) workflowLocked(key string) (map[string]any, bool) {
 			"approvals": []any{}, "asks": []any{}, "waits": []any{}, "notices": []any{},
 		},
 		"asks": []any{}, "opening_pull_request": nil,
-	}, true
+	}
+	b.taskSnapshotLocked(key, snapshot)
+	return snapshot, true
 }
