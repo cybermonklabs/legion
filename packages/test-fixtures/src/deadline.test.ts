@@ -1,12 +1,12 @@
 import { beforeEach, expect, spyOn, test } from "bun:test";
-import { markRow, realTimeDeadline, useRowGuard } from "./deadline";
+import { declareGuard, markRow, realTimeDeadline, useRowGuard } from "./deadline";
 import { restoreEnvironment } from "./environment";
 
 restoreEnvironment(["LEGION_DEADLINE_END"]);
 beforeEach(() => {
   delete process.env["LEGION_DEADLINE_END"];
+  declareGuard(10_000);
   markRow();
-  useRowGuard(10_000);
 });
 
 test("an expired held wait keeps its first reason when the guard changes", async () => {
@@ -31,6 +31,10 @@ test("an expired held wait keeps its first reason when the guard changes", async
   const next = realTimeDeadline("the wait under the new guard");
   expect(next.source).toContain("guard of 12000 ms");
   expect(next.passed()).toBe(false);
+
+  useRowGuard(1_000);
+  expect(next.passed()).toBe(true);
+  await next.reached;
 });
 
 test("a live held wait follows the latest guard to its end", async () => {
