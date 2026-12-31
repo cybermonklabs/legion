@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
@@ -688,7 +689,7 @@ func isCommitQuery(body []byte) bool {
 	return bytes.EqualFold(bytes.TrimSpace(bytes.TrimRight(body, "\x00")), []byte("commit"))
 }
 
-// A failure is answered 503 only where the request's own transaction bound (boundedTransaction)
+// A failure is answered 503 only where the request's own transaction bound (BoundedTransaction)
 // ended it. TRANSACTION_TIMEOUT is a statement the bound stopped before its COMMIT: by the
 // context's deadline, by Postgres's own limits the bound set (query_canceled for statement_timeout,
 // read before the bound's deadline or after it, lock_not_available for lock_timeout, and
@@ -711,7 +712,7 @@ func TestOnlyTheBoundOfABoundedTransactionAnswersTransactionTimeout(t *testing.T
 	other, endOther := context.WithDeadline(context.Background(), past)
 	defer endOther()
 	commit := func(ctx context.Context, err error) error {
-		return api.CommitUnderBoundForTest(ctx, committerFunc(func(context.Context) error { return err }))
+		return documents.CommitUnderBoundForTest(ctx, committerFunc(func(context.Context) error { return err }))
 	}
 	for _, row := range []struct {
 		name   string
@@ -807,7 +808,7 @@ func TestAClientEndedBeforeCommitLeavesNoUnknownOutcome(t *testing.T) {
 }
 
 // A context that keeps the bound's mark and has lost its deadline, as context.WithoutCancel of a
-// boundedTransaction context has, sets no limits: there is no bound left to set, and the time left
+// BoundedTransaction context has, sets no limits: there is no bound left to set, and the time left
 // until no deadline would give every statement a limit of 1 ms. It returns before it sends a
 // statement, so the transaction is never read.
 func TestABoundsMarkWithNoDeadlineSetsNoLimits(t *testing.T) {

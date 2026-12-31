@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  `dispatch requirement` and `dispatch check` write the nodes of an issue's conversation tree
+  through `POST /api/v2/issues/{key}/node-operations`. Each creates a node under the answer,
+  comment or message it comes from, or changes or deletes one by `--node` and `--revision`, and
+  prints the node's address, state and revision. A proposal waits for a person to accept it in the
+  issue's Conversation tab. `--revision` is needed to change words or a field a person wrote. A refusal
+  such as NODE_NEEDS_SOURCE, NEGATIVE_CONTROL_REQUIRED, NODE_CHANGED or REQUIREMENT_HAS_CHECKS prints
+  the next step on its line; NODE_CHANGED names the conversation read that gives the revision. A
+  server without the route answers both commands with 404.
+time: 2026-12-28T21:01:22Z
+custom:
+  Issue: INFRA-1253

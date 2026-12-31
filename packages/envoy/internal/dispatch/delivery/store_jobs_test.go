@@ -16,6 +16,8 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func ListedWhileRunning() JobsListing { return JobsListing{} }
+
 func TestJobsReadBeforeARunEndsLeaveItForTheBackfill(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

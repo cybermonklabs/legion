@@ -15,6 +15,9 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	apiMoveDocuments "github.com/sjawhar/envoy/internal/dispatch/api/documents"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -39,11 +42,20 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		t.Fatalf("create the ungated project: status=%d body=%s", created.Code, created.Body.String())
 	}
 
-	if answer := apitest.PublishGatedSteps(t, handler, "GATED", []string{"criteria", "spec"}); answer.Project != "GATED" ||
+	publish := func(project string, steps []string) access.ProjectGatedStepsForTest {
+		t.Helper()
+		response := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/"+project+"/gated-steps",
+			map[string]any{"steps": steps, "actor": apitest.SessionActor()}, "agent-token")
+		if response.Code != http.StatusOK {
+			t.Fatalf("publish %v on %s: status=%d body=%s", steps, project, response.Code, response.Body.String())
+		}
+		return apitest.DecodeBody[access.ProjectGatedStepsForTest](t, response)
+	}
+	if answer := publish("GATED", []string{"criteria", "spec"}); answer.Project != "GATED" ||
 		!slices.Equal(answer.Steps, []string{"criteria", "spec"}) {
 		t.Fatalf("publish answered %#v, want GATED gating criteria then spec", answer)
 	}
-	apitest.PublishGatedSteps(t, handler, "UNGATED", []string{})
+	publish("UNGATED", []string{})
 	if listed := apitest.ListedGatedSteps(t, handler, "GATED"); !slices.Equal(listed, []string{"criteria", "spec"}) {
 		t.Fatalf("GATED gates %v, want criteria then spec", listed)
 	}
@@ -60,8 +72,8 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		{why: "a list naming the spec twice", body: map[string]any{"steps": []string{"spec", "criteria", "spec"}, "actor": apitest.SessionActor()}},
 	} {
 		response := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/projects/GATED/gated-steps", refused.body, "agent-token")
-		code, _ := testserver.RefusalOf(t, response)
-		if response.Code != http.StatusBadRequest || code != "INVALID_PROJECT" {
+		refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
+		if response.Code != http.StatusBadRequest || refusal.Code != "INVALID_PROJECT" {
 			t.Fatalf("%s: status=%d body=%s, want 400 INVALID_PROJECT", refused.why, response.Code, response.Body.String())
 		}
 	}
@@ -73,12 +85,12 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	if published != 1 {
 		t.Fatalf("the first publish appended %d project events, want one", published)
 	}
-	apitest.PublishGatedSteps(t, handler, "GATED", []string{"criteria", "spec"})
+	publish("GATED", []string{"criteria", "spec"})
 	if again := apitest.ProjectUpdates(t, database, "GATED"); again != published {
 		t.Fatalf("republishing the same list appended %d project events, want the %d already there", again, published)
 	}
 	gated := []string{"spec", "criteria"}
-	apitest.PublishGatedSteps(t, handler, "GATED", gated)
+	publish("GATED", gated)
 	if changed := apitest.ProjectUpdates(t, database, "GATED"); changed != published+1 {
 		t.Fatalf("a changed list appended %d project events, want %d", changed, published+1)
 	}
@@ -110,12 +122,11 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	if approved.Code != http.StatusCreated {
 		t.Fatalf("request approval of the spec: status=%d body=%s", approved.Code, approved.Body.String())
 	}
-	askID := apitest.DecodeBody[struct {
-		Ask struct {
-			ID string `json:"id"`
-		} `json:"ask"`
-	}](t, approved).Ask.ID
-	if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+askID+"/answer",
+	approvalAsk := apitest.DecodeBody[apiMoveDocuments.ApprovalRequestResponseForTest](t, approved).Ask
+	if approvalAsk == nil {
+		t.Fatalf("the approval request of the spec answered no ask: %s", approved.Body.String())
+	}
+	if answered := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+approvalAsk.ID+"/answer",
 		map[string]any{"selected": []string{"Approve"}}, "alice"); answered.Code != http.StatusOK {
 		t.Fatalf("approve the spec: status=%d body=%s", answered.Code, answered.Body.String())
 	}
@@ -132,10 +143,8 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the issue: status=%d body=%s", read.Code, read.Body.String())
 	}
-	documents := apitest.DecodeBody[struct {
-		Artifacts []model.Artifact `json:"artifacts"`
-	}](t, read).Artifacts
-	stepDocument := func(step string) (model.Artifact, bool) {
+	documents := apitest.DecodeBody[core.IssueDetailForTest](t, read).Artifacts
+	stepDocument := func(step string) (core.ArtifactReadForTest, bool) {
 		for _, document := range documents {
 			switch step {
 			case model.GatedStepSpec:
@@ -148,7 +157,7 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 				}
 			}
 		}
-		return model.Artifact{}, false
+		return core.ArtifactReadForTest{}, false
 	}
 	state := map[string]string{}
 	for _, step := range apitest.ListedGatedSteps(t, handler, "GATED") {
@@ -156,11 +165,15 @@ func TestGatedStepsOnTheProjectRow(t *testing.T) {
 		if !found {
 			t.Fatalf("the %s step names no document of %s: %#v", step, issue.Key, documents)
 		}
-		approval := apitest.ReadApproval(t, handler, document.ID)
-		if approval.Approval == nil {
+		answered := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+document.ID, nil, "alice")
+		if answered.Code != http.StatusOK {
+			t.Fatalf("read the %s step's document %s: status=%d body=%s", step, document.Name, answered.Code, answered.Body.String())
+		}
+		approval := apitest.DecodeBody[core.ArtifactReadForTest](t, answered).Approval
+		if approval == nil {
 			t.Fatalf("the %s step's document %s carries no approval", step, document.Name)
 		}
-		state[step] = approval.Approval.State
+		state[step] = approval.State
 	}
 	if state[model.GatedStepSpec] != "approved" || state[model.GatedStepCriteria] != "changes_requested" {
 		t.Fatalf("the steps stand at %#v, want spec approved and criteria changes_requested", state)

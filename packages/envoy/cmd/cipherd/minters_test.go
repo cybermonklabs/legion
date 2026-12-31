@@ -60,6 +60,14 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]string{"accessToken": iamMinted})
 	}))
 	defer iam.Close()
+	tailscale := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"access_token": "tailscale-access-token", "expires_in": 3600})
+	}))
+	defer tailscale.Close()
+	projected := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(projected, []byte(secretstest.UnsignedJWT([]byte(`{}`))), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	minters := typeMinters(
 		secrets.GitHubApp{Base: github.URL, HTTP: github.Client()},
 		secrets.GoogleLogin{TokenURL: google.URL, HTTP: google.Client()},
@@ -70,6 +78,10 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 			Accounts: map[string]string{"DEV_PERSON": "dev-aditya@example-identities.iam.gserviceaccount.com"},
 		},
 		&secrets.AnthropicFederation{},
+		secrets.TailscaleFederation{
+			Binding:   secrets.TailscaleBinding{Secret: "TAILNET_READ_TOKEN", ClientID: "exampleCNTRL-exampleCNTRL"},
+			TokenFile: projected, TokenURL: tailscale.URL,
+		},
 		&secrets.SlackLogin{},
 		&secrets.UserData{
 			IAMBaseURL: iam.URL, STSURL: google.URL, HTTP: iam.Client(),
@@ -100,6 +112,10 @@ func TestEachTypeReachesItsOwnMinter(t *testing.T) {
 	minted, err = minters[policy.TypeUserData].Mint(context.Background(), secrets.MintRequest{Name: "USER_DATA", Source: "USER_DATA", Value: userData, Person: "ada@example.com"})
 	if err != nil || minted.Value != "google-access-token" {
 		t.Fatalf("userdata minter = %q, %v; want the exchange's downscoped token", minted.Value, err)
+	}
+	minted, err = minters[policy.TypeTailscaleFederation].Mint(context.Background(), secrets.MintRequest{Name: "TAILNET_READ_TOKEN", Source: "TAILNET_READ_TOKEN", Value: `{"client_id":"exampleCNTRL-exampleCNTRL"}`})
+	if err != nil || minted.Value != "tailscale-access-token" {
+		t.Fatalf("tailscale-federation minter = %q, %v; want the exchange's access token", minted.Value, err)
 	}
 }
 

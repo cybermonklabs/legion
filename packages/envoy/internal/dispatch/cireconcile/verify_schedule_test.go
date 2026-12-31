@@ -666,7 +666,7 @@ func (s *verifySim) openWriter(readWatchOpens time.Duration) func() (Writer, err
 	h.t.Cleanup(func() { requests.End(h.natsGiveUp) })
 	writerClock := clocktest.TimeoutsAtGiveUp(h.t, clocktest.WithNow(clock.Real(), s.clock.Now))
 	options := []cirecord.WriterOption{cirecord.WithWriterClock(simWriterClock{Clock: writerClock, sim: s.clock})}
-	options = append(options, cirecord.WithWriterBucketWrap(func(kv envoybustest.KeyValue) envoybustest.KeyValue {
+	options = append(options, bucketWrappedBy(h.t, func(kv envoybustest.KeyValue) envoybustest.KeyValue {
 		if s.storage != nil {
 			legacy := simStorageLegacy{KeyValue: kv.Legacy(), kv: kv, storage: s.storage}
 			watch := simStorageWatch{KeyValue: kv.WatchHandle(), storage: s.storage}
@@ -764,7 +764,8 @@ func newVerifySimWhereAReadWatchOpensIn(t *testing.T, processes int, readWatchOp
 		r.GitHub = h.github.clientAt(server.URL, nil, githubapp.WithHTTPClient(&http.Client{Transport: s.sends}))
 		r.VerifyLeases, r.Limits = leases, nil
 		r.passClock, r.now, r.VerifyPace = sim, sim.Now, VerifyRequestPace
-		r.hooks = &passHooks{answersWait: sim.answersWait, takenUp: sim.takenUp}
+		setBeforeAnswerWait(t, r, sim.answersWait)
+		setAfterTakenUp(t, r, sim.takenUp)
 		s.processes = append(s.processes, r)
 	}
 	return s

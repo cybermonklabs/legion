@@ -696,8 +696,7 @@ def main():
             plan.action, plan.detail = "refused", refusal
         elif category.kinds and plan.kind not in category.kinds:
             plan.action, plan.detail = "refused", "%s is not a kind of this category (%s)" % (plan.kind, ", ".join(category.kinds))
-        elif plan.kind in ("step_test", "job_steps_test") or (
-                plan.kind in ("harness_test", "bun_test", "bun_script_test") and call["checkout"] == "True"):
+        elif plan.kind in ("harness_test", "bun_test", "bun_script_test") and call["checkout"] == "True":
             plan.action = "refused"
             plan.detail = ("it runs from the checkout, outside the sandbox: its macro fails without no-sandbox "
                            "(bazel/sh/defs.bzl, bazel/bun/defs.bzl)")

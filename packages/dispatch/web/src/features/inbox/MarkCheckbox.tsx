@@ -22,6 +22,7 @@ export function MarkCheckbox({
   const box = (
     <Checkbox
       checked={marked}
+      data-inbox-mark=""
       id={inputId}
       label={`Select ${name}`}
       labelHidden
@@ -34,7 +35,7 @@ export function MarkCheckbox({
   if (!pressSquare) return box;
   return (
     <label
-      className="relative -my-3.5 -mr-2 -ml-5 flex shrink-0 py-3.5 pr-2 pl-5"
+      className="relative -mt-3 -mr-3 -mb-4 -ml-4 flex shrink-0 pt-3 pr-3 pb-4 pl-4"
       htmlFor={inputId}
     >
       {box}

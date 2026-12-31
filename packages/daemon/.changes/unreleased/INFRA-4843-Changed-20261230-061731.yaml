@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  The role prompts say who decides each applicable `before_merge` check that an agent runs by hand
+  after a merge of the base into a pull request. The merger decides if it made the merge; otherwise
+  the tester decides, the reviewer when the issue has no tester, or the architect when the plan
+  names neither. That role runs the check again or records why the earlier pass still holds with
+  `dispatch result --carried-from <earlier head> --reason "<one line>"`; it runs the check when the
+  newest pass that still stands at the earlier head is the implementer's, since a carry copies that
+  pass. An implementer records no such result for a base merge. The rule stands in the pod part
+  (`roles/pod.md`), so a repository role file in `mode: replace` keeps it, and the tester's and
+  reviewer's parts no longer say that a forward merge of `main` keeps a check's pass. A parent's
+  tester names the base commit in a carried pass's `--reason`, since `--carried-from` refuses
+  `--observed`.
+time: 2026-12-30T06:17:31Z
+custom:
+    Issue: INFRA-4843

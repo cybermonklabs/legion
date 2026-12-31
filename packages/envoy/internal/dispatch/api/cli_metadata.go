@@ -152,10 +152,8 @@ func (inputs cliOperationInputs) declares(input core.CLIInput, body reflect.Type
 		if input == inputs.discriminator {
 			return true
 		}
-		if inputs.bodyKind == core.BodyUploadForAPI {
-			if _, declared := MultipartSchema(false)["properties"].(map[string]any)[input.Name]; declared {
-				return true
-			}
+		if inputs.bodyKind == core.BodyUploadForAPI && multipartFieldDeclared(input.Name) {
+			return true
 		}
 		if body != nil {
 			_, declared := core.MembersDeclaredBy(body)[input.Name]

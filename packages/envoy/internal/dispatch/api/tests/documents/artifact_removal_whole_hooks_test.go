@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -42,20 +43,23 @@ func settleDocumentVersion(database *store.Store, documents docs.API, artifactID
 	return version, ledger.Commit(ctx)
 }
 
-func assertRemovalRefused(t *testing.T, handler http.Handler, database *store.Store, what string, document model.Artifact, status int, code, sentence string) {
+func assertRemovalRefused(t *testing.T, handler http.Handler, contract *testserver.TourContract, removeV2 core.ApiRouteForTest, database *store.Store, what string, document model.Artifact, status int, code, sentence string) {
 	t.Helper()
-	before, err := json.Marshal(apitest.ReadDocument(t, handler, document.ID))
+	before, err := json.Marshal(readArtifact(t, handler, document.ID))
 	if err != nil {
 		t.Fatalf("encode %s before its refusal: %v", what, err)
 	}
 	for _, version := range []string{"v1", "v2"} {
 		response := removalAt(t, handler, version, document.ID)
-		gotCode, gotText := testserver.RefusalOf(t, response)
-		if response.Code != status || gotCode != code || gotText != sentence {
+		refusal := apitest.DecodeBody[core.ErrorBody](t, response)
+		if response.Code != status || refusal.Code != code || refusal.Error != sentence {
 			t.Fatalf("remove %s at /api/%s: status=%d body=%s, want %d %s %q", what, version, response.Code, response.Body.String(), status, code, sentence)
 		}
+		if version == "v2" {
+			contract.Hold(t, removeV2, response)
+		}
 	}
-	after, err := json.Marshal(apitest.ReadDocument(t, handler, document.ID))
+	after, err := json.Marshal(readArtifact(t, handler, document.ID))
 	if err != nil {
 		t.Fatalf("encode %s after its refusal: %v", what, err)
 	}
@@ -91,6 +95,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
 	spec := apitest.CreateInteractionIssue(t, handler, "TEST", "A spec of its own", "# Spec\n\nA passage.\n")
 	ctx := context.Background()
+	contract, removeV2 := testserver.NewTourContract(t), testserver.TableRoute(t, "DELETE /api/v2/artifacts/{id}")
 
 	for _, version := range []string{"v1", "v2"} {
 		t.Run("the document goes whole at /api/"+version+" and the issue keeps its record of it", func(t *testing.T) {
@@ -99,9 +104,13 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			document := apitest.EmptyDocument(t, handler, issue.Key, "Lauch notes")
 			reference := "dispatch://" + issue.Key + "/artifact/" + document.Slug
 
-			if response := removalAt(t, handler, version, document.ID); response.Code != http.StatusNoContent || response.Body.Len() != 0 {
+			removed := removalAt(t, handler, version, document.ID)
+			if removed.Code != http.StatusNoContent || removed.Body.Len() != 0 {
 				t.Fatalf("remove the untouched document at /api/%s: status=%d body=%s, want 204 and no body",
-					version, response.Code, response.Body.String())
+					version, removed.Code, removed.Body.String())
+			}
+			if version == "v2" {
+				contract.Hold(t, removeV2, removed)
 			}
 
 			for _, path := range []string{owner + "/artifacts", owner + "/artifacts?include_deleted=true"} {
@@ -109,7 +118,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 				if list.Code != http.StatusOK {
 					t.Fatalf("list the issue's documents (%s): status=%d body=%s", path, list.Code, list.Body.String())
 				}
-				for _, listed := range apitest.DecodeBody[[]model.Artifact](t, list) {
+				for _, listed := range apitest.DecodeBody[[]core.ArtifactRead](t, list) {
 					if listed.ID == document.ID {
 						t.Fatalf("%s still holds %s: %s", path, document.ID, list.Body.String())
 					}
@@ -120,7 +129,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 				{what: "the read by slug", path: owner + "/artifacts/" + document.Slug},
 			} {
 				response := apitest.DispatchRequest(t, handler, http.MethodGet, gone.path, nil, "alice")
-				if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusNotFound || code != "ARTIFACT_NOT_FOUND" {
+				if refusal := apitest.DecodeBody[core.ErrorBody](t, response); response.Code != http.StatusNotFound || refusal.Code != "ARTIFACT_NOT_FOUND" {
 					t.Fatalf("%s of the removed document: status=%d body=%s, want 404 ARTIFACT_NOT_FOUND",
 						gone.what, response.Code, response.Body.String())
 				}
@@ -129,18 +138,13 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 				t.Fatalf("%s still answers a node: %s", reference, node.Body.String())
 			}
 
-			var removals []removedEvent
+			var removals []model.ArtifactRemovalEventPayload
 			types := map[string]int{}
-			for _, event := range apitest.IssueEvents(t, handler, issue.Key) {
+			for _, event := range readIssueEvents(t, handler, issue.Key) {
 				types[event.Type]++
-				if event.Type != "artifact.removed" {
-					continue
+				if event.Type == "artifact.removed" {
+					removals = append(removals, servedPayload[model.ArtifactRemovalEventPayload](t, event))
 				}
-				var payload removedEvent
-				if err := json.Unmarshal(event.Payload, &payload); err != nil {
-					t.Fatalf("decode the artifact.removed payload %s: %v", event.Payload, err)
-				}
-				removals = append(removals, payload)
 			}
 			if len(removals) != 1 || removals[0].Artifact.Name != "Lauch notes" || removals[0].Artifact.Slug != document.Slug ||
 				removals[0].Artifact.ID != document.ID {
@@ -148,6 +152,21 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			}
 			if types["artifact.created"] == 0 || types["artifact.restored"] != 0 {
 				t.Fatalf("the issue's log holds the event types %v, want artifact.created and no artifact.restored", types)
+			}
+			bare := document
+			bare.Versions, bare.Approval = nil, nil
+			want, err := json.Marshal(map[string]any{"artifact": bare})
+			if err != nil {
+				t.Fatalf("encode the removed document: %v", err)
+			}
+			var stored []byte
+			if err := database.Pool.QueryRow(ctx, `
+				select payload from events where issue_key = $1 and type = 'artifact.removed'
+			`, issue.Key).Scan(&stored); err != nil {
+				t.Fatalf("read the stored artifact.removed payload: %v", err)
+			}
+			if !apitest.SameJSON(t, stored, want) {
+				t.Fatalf("the stored artifact.removed payload = %s, want %s", stored, want)
 			}
 			var ownRows int
 			if err := database.Pool.QueryRow(ctx, `
@@ -270,12 +289,12 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			{what: "a document that plays a role", document: plan, reason: "it plays the " + model.ArtifactRolePlan + " role"},
 			{what: "a picture", document: picture, reason: "it is a " + picture.Kind + " and not a document"},
 		} {
-			assertRemovalRefused(t, handler, database, refused.what, refused.document, http.StatusConflict, "ARTIFACT_NOT_UNTOUCHED",
+			assertRemovalRefused(t, handler, contract, removeV2, database, refused.what, refused.document, http.StatusConflict, "ARTIFACT_NOT_UNTOUCHED",
 				notUntouchedSentence(refused.document, refused.reason))
 		}
 
 		specDocument := apitest.ReadDocument(t, handler, spec.PrimaryArtifactID)
-		assertRemovalRefused(t, handler, database, "the issue's spec", specDocument,
+		assertRemovalRefused(t, handler, contract, removeV2, database, "the issue's spec", specDocument,
 			http.StatusConflict, "ARTIFACT_NOT_UNTOUCHED", notUntouchedSentence(specDocument, "it is the issue's spec"))
 	})
 
@@ -317,13 +336,13 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			t.Fatalf("commit the append in flight: %v", err)
 		}
 		response := apitest.AwaitResponse(t, removals)
-		code, text := testserver.RefusalOf(t, response)
+		refusal := apitest.DecodeBody[core.ErrorBody](t, response)
 		sentence := notUntouchedSentence(document, "an edit of it has not settled")
-		if response.Code != http.StatusConflict || code != "ARTIFACT_NOT_UNTOUCHED" || text != sentence {
+		if response.Code != http.StatusConflict || refusal.Code != "ARTIFACT_NOT_UNTOUCHED" || refusal.Error != sentence {
 			t.Fatalf("the removal after the append committed: status=%d body=%s, want 409 ARTIFACT_NOT_UNTOUCHED %q",
 				response.Code, response.Body.String(), sentence)
 		}
-		if held := apitest.ReadDocument(t, handler, document.ID); held.ID != document.ID {
+		if held := readArtifact(t, handler, document.ID); held.ID != document.ID {
 			t.Fatalf("the document after the refused removal = %#v, want %s", held, document.ID)
 		}
 		requireNoDeletionRow(t, database, document.ID)
@@ -331,7 +350,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 
 	t.Run("a project's document is not removed", func(t *testing.T) {
 		document := testserver.CreateProjectDocument(t, handler, "TEST", "A project runbook", "# Runbook\n")
-		assertRemovalRefused(t, handler, database, "a project's document", document, http.StatusBadRequest, "ARTIFACT_PROJECT_DOCUMENT",
+		assertRemovalRefused(t, handler, contract, removeV2, database, "a project's document", document, http.StatusBadRequest, "ARTIFACT_PROJECT_DOCUMENT",
 			fmt.Sprintf("artifact %s (%s) belongs to project %s; a project's document is not removed",
 				document.Slug, document.Name, document.Project))
 	})
@@ -349,20 +368,30 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 			}
 			for _, id := range []string{scoped.ID, "00000000-0000-4000-8000-000000000000"} {
 				shared := apitest.SessionRequest(t, handler, http.MethodDelete, "/api/"+version+"/artifacts/"+id, nil)
-				if code, _ := testserver.RefusalOf(t, shared); shared.Code != http.StatusForbidden || code != want {
+				if version == "v2" {
+					contract.HoldStatusOrDefault(t, removeV2, shared)
+				}
+				if refusal := apitest.DecodeBody[core.ErrorBody](t, shared); shared.Code != http.StatusForbidden || refusal.Code != want {
 					t.Fatalf("a shared token's removal of %s at /api/%s: status=%d body=%s, want 403 %s", id, version, shared.Code, shared.Body.String(), want)
 				}
 			}
 		}
-		if held := apitest.ReadDocument(t, handler, scoped.ID); held.ID != scoped.ID {
+		if held := readArtifact(t, handler, scoped.ID); held.ID != scoped.ID {
 			t.Fatalf("the document after the refused removal = %#v, want %s", held, scoped.ID)
 		}
 		requireNoDeletionRow(t, database, scoped.ID)
 
 		apitest.CloseIssue(t, handler, issue.Key)
-		apitest.AssertRefusedOnClosedIssue(t, "a removal", apitest.RemoveDocument(t, handler, closed.ID))
-		apitest.AssertRefusedOnClosedIssue(t, "a removal at /api/v2", removalAt(t, handler, "v2", closed.ID))
-		if held := apitest.ReadDocument(t, handler, closed.ID); held.ID != closed.ID {
+		for _, version := range []string{"v1", "v2"} {
+			response := removalAt(t, handler, version, closed.ID)
+			if refusal := apitest.DecodeBody[core.ErrorBody](t, response); response.Code != http.StatusConflict || refusal.Code != "ISSUE_CLOSED" {
+				t.Fatalf("a removal at /api/%s on a closed issue: status=%d body=%s, want 409 ISSUE_CLOSED", version, response.Code, response.Body.String())
+			}
+			if version == "v2" {
+				contract.Hold(t, removeV2, response)
+			}
+		}
+		if held := readArtifact(t, handler, closed.ID); held.ID != closed.ID {
 			t.Fatalf("the closed issue's document after the refusal = %#v, want %s", held, closed.ID)
 		}
 		requireNoDeletionRow(t, database, closed.ID)
