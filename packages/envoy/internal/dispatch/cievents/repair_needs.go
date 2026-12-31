@@ -40,6 +40,8 @@ type owed struct {
 	requests   int
 	readStatus int
 	whole      *silentRow
+
+	leftToThePass bool
 }
 
 func (n owed) key() lanerepair.Object {

@@ -156,6 +156,12 @@ func (r *RequestReader) Requests(ctx context.Context) ([]contracts.CIReadRequest
 	return r.watch.list(ctx, reader.bucket)
 }
 
+// Wake is signalled for each request that the watch brings, so not before the first listing. It has a buffer
+// of one, and one reader.
+func (r *RequestReader) Wake() <-chan struct{} {
+	return r.watch.wake
+}
+
 // End ends the watch within ctx; later listings report its end.
 func (r *RequestReader) End(ctx context.Context) {
 	r.watch.End(ctx)

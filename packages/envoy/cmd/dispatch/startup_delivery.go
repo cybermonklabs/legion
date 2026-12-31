@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"log/slog"
+	"sync"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/githubrate"
@@ -11,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -63,7 +65,7 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 			slog.Error("dispatch: open the CI repair step", "error", err)
 			state.exitBoot()
 		}
-		endRequests := func() {}
+		endRequests, runHeld := func() {}, func() {}
 		if repair != nil {
 			requests := cistore.NewRequestReader(state.natsClient, logging.NewWithWriter("ci-repair", state.log))
 			repair.ListenerRequests = requests.Requests
@@ -73,10 +75,16 @@ func (state *startupState) startDelivery() (waitIntakes func()) {
 				requests.End(end)
 			}
 			reconcile.WithCIRepair(repair)
+			runHeld = func() {
+				repair.RunHeld(ctx, leases.jobs[jobDeliveryReconcile], duty.MergeWakes(ctx, requests.Wake(), wakes.heldReadsServing))
+			}
 		}
 		reconcile.RetireJobConsumer(state.natsClient)
 		runner.startJob(jobDeliveryReconcile, func() {
 			defer endRequests()
+			var held sync.WaitGroup
+			defer held.Wait()
+			held.Go(runHeld)
 			reconcile.Run(ctx, leases.jobs[jobDeliveryReconcile])
 		})
 	}

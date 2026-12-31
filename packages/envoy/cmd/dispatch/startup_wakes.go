@@ -110,6 +110,7 @@ func (state *startupState) configureWakes() {
 	upkeepWake := wakeFor(jobSearchUpkeep, upkeep.Channel)
 	state.wakes = startupWakes{
 		ciServing:              wakeFor(jobCIReconcile, cievents.ServingChannel),
+		heldReadsServing:       wakeFor(jobDeliveryReconcile, cievents.ServingChannel),
 		embeddings:             embeddingsWake,
 		settings:               settingsWake,
 		legionSettings:         legionSettingsWake,

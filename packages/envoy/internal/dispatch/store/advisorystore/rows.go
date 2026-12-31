@@ -305,6 +305,7 @@ const (
 	ciLaneControlsSQL             = `select pg_advisory_xact_lock(hashtext('ci_lane_controls'))`
 	ciLaneControlsTry             = `select pg_try_advisory_xact_lock(hashtext('ci_lane_controls'))`
 	ciLossSQL                     = `select pg_advisory_xact_lock(hashtextextended('ci-loss:' || $1, 0))`
+	ciRepairPassesSQL             = `select pg_advisory_xact_lock(hashtextextended('ci_repair_passes', 0))`
 	mergeWindowBaseSQL            = `select pg_advisory_xact_lock(hashtextextended('merge_window_base:' || $1, 0))`
 	readinessPolicyExclusive      = `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-policy:' || $1, 0))`
 	readinessPolicyShared         = `select pg_advisory_xact_lock_shared(hashtextextended('merge-window-readiness-policy:' || $1, 0))`
@@ -796,6 +797,13 @@ var (
 		KeyCapturedAt: "27881922",
 		Statements:    []Statement{{Exclusive, Transaction, ciLossSQL}, {Exclusive, Transaction, ciLossesSQL}, {Tried, Transaction, ciLossesTry}},
 	}
+	CIRepairPasses = Row{
+		Name: "ci-repair-passes", Key: single(extendedHashName("ci_repair_passes")), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,
+		Guards:        "The count of the CI repair's requests: a pass, or a round of the loop for re-runs, deletes the expired rows of ci_repair_passes, counts the others and inserts its own row before its first request.",
+		Why:           "One bound covers what the passes and the loop of every process send together, so two that counted at once would each find the same room and together send more than the bound.",
+		KeyCapturedAt: "d4feba47f3",
+		Statements:    []Statement{{Exclusive, Transaction, ciRepairPassesSQL}},
+	}
 	MergeWindowBase = Row{
 		Name: "merge-window-base", Key: single(extendedHash("merge_window_base:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "One repository's merge-window base: a push's mark of a base branch move, the repair's mark of a base move it found lost and the replacement of a pull request's aged file list, each with the repository's base it reads.",
@@ -864,7 +872,7 @@ var Rows = []*Row{
 	&WorkflowTaskAttemptKeysFill,
 	&LegionObservations, &SearchItems, &SearchIndexBuild, &RepositoryDefaultBranch, &PullRequestLinkRead, &MergeWindowPostBudget, &PriorityMembers,
 	&MeaningVectorIndexBuild, &MeaningVectorPartition, &TextTreePartition, &MeaningVectorsOwner, &GitHubSnippetCache, &MergeBotStagingStart,
-	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
+	&CIMergedHead, &SessionMoves, &CILaneControls, &CILoss, &CIRepairPasses, &MergeWindowBase, &MergeWindowReadinessPolicy, &MergeWindowReadinessCheck, &PushWaits, &HNSWFreezeWork, &ClickHouseMigration, &IndexRetirement, &BacklinkCountsExpansion, &BacklinkCountsAsk,
 	&GitHubGraphQLSlot, &DeferredIndexBuild, &GoingAgent, &GoingRuns, &GoingPlanWrites, &ExternalLink, &ProvenSessions, &EventIDsRaise,
 }
 

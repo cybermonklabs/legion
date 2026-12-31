@@ -136,6 +136,9 @@ func (s *RepairStep) readNeed(r *installationReads, n owed) error {
 	}
 	if listing {
 		fields.ListingResult = listingResult(read.Answers, held)
+		if n.leftToThePass && fields.ListingResult == contracts.ListingFailed {
+			return errListLeftToThePass
+		}
 	}
 	acks, err := s.Publisher.PublishRead(ctx, read, fields)
 	r.counts.needBytes.Add(bytesOf(acks))

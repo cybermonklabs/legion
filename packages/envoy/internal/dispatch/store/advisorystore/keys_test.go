@@ -321,6 +321,8 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 			return TryCILosses([]string{in["receipt"]})
 		}
 		return LockCILoss(in["receipt"])
+	case &CIRepairPasses:
+		return LockCIRepairPasses()
 	case &MergeWindowBase:
 		return LockMergeWindowBase(in["repo"])
 	case &MergeWindowReadinessPolicy:

@@ -122,11 +122,8 @@ func (s *RepairStep) beginPass(p *repairPass, r *installationReads) bool {
 
 func (s *RepairStep) recordPass(ctx context.Context) (begun int, at time.Time, err error) {
 	err = duty.WriteFenced(ctx, s.Pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `delete from ci_repair_passes
-			where started_at <= clock_timestamp() - $1::bigint * interval '1 microsecond'`, CIRepairPassWindow.Microseconds()); err != nil {
-			return err
-		}
-		if err := tx.QueryRow(ctx, `select count(*) from ci_repair_passes`).Scan(&begun); err != nil || passRoom(0, begun) == 0 {
+		counted, err := countBegun(ctx, tx)
+		if begun = counted.asPasses(); err != nil || passRoom(0, begun) == 0 {
 			return err
 		}
 		return tx.QueryRow(ctx, `insert into ci_repair_passes (started_at) values (clock_timestamp()) returning started_at`).Scan(&at)

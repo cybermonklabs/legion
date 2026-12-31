@@ -566,6 +566,12 @@ func TryCILosses(receipts []string) Take {
 	return answeringGrants(&CILoss, CILoss.Statements[2], receipts)
 }
 
+// LockCIRepairPasses takes the lock of the count of the CI repair's requests, as a pass and the loop
+// for re-runs do before they count, in the transaction that records them.
+func LockCIRepairPasses() Take {
+	return take(&CIRepairPasses, Exclusive, Transaction, "")
+}
+
 // LockMergeWindowBase takes the lock of repo's merge-window base.
 func LockMergeWindowBase(repo string) Take {
 	return take(&MergeWindowBase, Exclusive, Transaction, repo, repo)

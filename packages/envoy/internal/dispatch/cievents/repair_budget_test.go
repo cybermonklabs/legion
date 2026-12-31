@@ -184,6 +184,7 @@ type budgetGitHub struct {
 	deleted        map[string]bool
 	beforeLookup   func(repo string)
 	uncovered      func(repo string) bool
+	renamed        map[string]int64
 	appLists       int
 	failAppLists   bool
 }
@@ -200,7 +201,25 @@ func (g *budgetGitHub) coveredRepositories(w http.ResponseWriter, r *http.Reques
 	}
 	g.counts[a.name].lists++
 	a.used++
-	fmt.Fprintf(w, `{"total_count":1,"repositories":[{"full_name":"%s/App"}]}`, a.name)
+	listed := fmt.Sprintf(`{"full_name":"%s/App"}`, a.name)
+	for _, id := range g.renamed {
+		listed += fmt.Sprintf(`,{"id":%d,"full_name":"%s/renamed-%d"}`, id, a.name, id)
+	}
+	fmt.Fprintf(w, `{"total_count":%d,"repositories":[%s]}`, 1+len(g.renamed), listed)
+}
+
+func (g *budgetGitHub) redirectRenamed(w http.ResponseWriter, r *http.Request, parts []string) bool {
+	if r.Method != http.MethodGet || len(parts) < 4 || parts[0] != "repos" {
+		return false
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	id, ok := g.renamed[parts[1]+"/"+parts[2]]
+	if ok {
+		g.counts[parts[1]].redirects++
+		http.Redirect(w, r, githubtest.URL(r, fmt.Sprintf("/repositories/%d/%s", id, strings.Join(parts[3:], "/"))), http.StatusMovedPermanently)
+	}
+	return ok
 }
 
 func (g *budgetGitHub) installations(w http.ResponseWriter) {
@@ -220,7 +239,15 @@ func (g *budgetGitHub) installations(w http.ResponseWriter) {
 
 func (g *budgetGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	parts := strings.Split(strings.Trim(r.URL.Path, "/"), "/")
+	if g.redirectRenamed(w, r, parts) {
+		return
+	}
 	switch {
+	case r.Method == http.MethodGet && len(parts) == 3 && parts[0] == "repositories" && parts[2] == "installation":
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.counts[movedAccount].lookups++
+		fmt.Fprintf(w, `{"id":%d,"app_slug":"cievents","permissions":{"checks":"read","metadata":"read"}}`, g.accounts[movedAccount].id)
 	case r.Method == http.MethodGet && len(parts) == 4 && parts[0] == "repos" && parts[3] == "installation":
 		g.mu.Lock()
 		a, ok := g.accounts[strings.ToLower(parts[1])]

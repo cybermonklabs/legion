@@ -1,0 +1,16 @@
+kind: Changed
+body: |-
+  A commit of which only the failed jobs ran again gets its `checks` event within a minute of its last
+  message, without the polling. GitHub gives the jobs that it keeps new ids and sends no message for
+  them, so such a commit waited for the CI repair's next pass that began 2 minutes after the re-run
+  ended. A loop in the `worker` role now lists the runs of such a suite 10 seconds after the commit's
+  last message, while the CI lane serves. It sends GitHub at most 40 requests in any 5 minutes and 300
+  in any 65, for all App installations together, writes them to `ci_repair_passes` before it sends them,
+  and stops at 55% of a limit as a pass does. The passes count them, so the repair still sends at most
+  1,700 requests an hour for one installation. What finds no room, or fails, waits for the next pass.
+  The loop holds the lease `ci-held-reads` on one Postgres connection more. If you set
+  `connectionBudget`, raise the entry that runs `worker` by one for each of its processes before you
+  deploy this release.
+time: 2026-12-31T08:00:00Z
+custom:
+  Issue: INFRA-7179

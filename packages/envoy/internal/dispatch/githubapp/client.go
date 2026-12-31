@@ -563,7 +563,7 @@ type Client struct {
 	repositories      *ttlCache[string, int64]
 	installations     *ttlCache[string, []Installation]
 	grants            *ttlCache[int64, map[string]string]
-	installationRepos *ttlCache[int64, []string]
+	installationRepos *ttlCache[int64, []InstallationRepository]
 }
 
 func (c *Client) callTimeout() time.Duration {
@@ -631,7 +631,7 @@ func New(app *auth.AppConfig, base string, options ...Option) (*Client, error) {
 	c.repositories = newTTLCache[string, int64](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	c.installations = newTTLCache[string, []Installation](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	c.grants = newTTLCache[int64, map[string]string](installationsCacheTTL, nowFunc, c.sharedFetchContext)
-	c.installationRepos = newTTLCache[int64, []string](installationsCacheTTL, nowFunc, c.sharedFetchContext)
+	c.installationRepos = newTTLCache[int64, []InstallationRepository](installationsCacheTTL, nowFunc, c.sharedFetchContext)
 	return c, nil
 }
 
@@ -1086,12 +1086,34 @@ const installationRepositoriesPerPage = 100
 // ListInstallationRepositoriesByID lists the repositories of one installation. It uses the
 // installation ID to mint a token without a repository name and caches the list per installation.
 func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installationID int64) ([]string, error) {
+	return repositoryNames(c.InstallationRepositories(ctx, installationID))
+}
+
+// InstallationRepository is one repository of an installation. GitHub keeps ID when the repository is renamed.
+type InstallationRepository struct {
+	ID       int64  `json:"id"`
+	FullName string `json:"full_name"`
+}
+
+// InstallationRepositories is ListInstallationRepositoriesByID with each repository's id, from the same cache.
+func (c *Client) InstallationRepositories(ctx context.Context, installationID int64) ([]InstallationRepository, error) {
 	if c == nil || c.key == nil {
 		return nil, ErrNoAppKey
 	}
-	return c.installationRepos.get(ctx, installationID, installationRepositoriesCalls, func(ctx context.Context) ([]string, error) {
-		return c.ReadInstallationRepositoriesByID(ctx, installationID)
+	return c.installationRepos.get(ctx, installationID, installationRepositoriesCalls, func(ctx context.Context) ([]InstallationRepository, error) {
+		return c.readInstallationRepositories(ctx, installationID)
 	})
+}
+
+func repositoryNames(repositories []InstallationRepository, err error) ([]string, error) {
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, repository := range repositories {
+		names = append(names, repository.FullName)
+	}
+	return names, nil
 }
 
 // ReadInstallationRepositoriesByID is ListInstallationRepositoriesByID as GitHub answers it now,
@@ -1099,6 +1121,10 @@ func (c *Client) ListInstallationRepositoriesByID(ctx context.Context, installat
 // a topic's lossy repository spelling from this list once for each trigger it owes, so a cached
 // list taken before a repository was installed or renamed would resolve that trigger without it.
 func (c *Client) ReadInstallationRepositoriesByID(ctx context.Context, installationID int64) ([]string, error) {
+	return repositoryNames(c.readInstallationRepositories(ctx, installationID))
+}
+
+func (c *Client) readInstallationRepositories(ctx context.Context, installationID int64) ([]InstallationRepository, error) {
 	if c == nil {
 		return nil, ErrNoAppKey
 	}
@@ -1109,8 +1135,8 @@ func (c *Client) ReadInstallationRepositoriesByID(ctx context.Context, installat
 	return listInstallationRepositories(ctx, c, token)
 }
 
-func listInstallationRepositories(ctx context.Context, c *Client, token string) ([]string, error) {
-	var names []string
+func listInstallationRepositories(ctx context.Context, c *Client, token string) ([]InstallationRepository, error) {
+	var repositories []InstallationRepository
 	walk := pageWalk{perPage: installationRepositoriesPerPage, maxPages: installationListingPages, capped: errInstallationRepositoryPages}
 	err := c.walkPages("/installation/repositories", walk, func(target string, page int) (*github.Response, bool, error) {
 		body, status, _, response, err := c.readListPage(ctx, token, target, restOptions{scope: c.TokenScope(token)}, nil)
@@ -1121,25 +1147,21 @@ func listInstallationRepositories(ctx context.Context, c *Client, token string) 
 			return nil, false, fmt.Errorf("list installation repositories (page %d): %w", page, err)
 		}
 		var payload struct {
-			Repositories []struct {
-				FullName string `json:"full_name"`
-			} `json:"repositories"`
+			Repositories []InstallationRepository `json:"repositories"`
 		}
 		if err := json.Unmarshal(body, &payload); err != nil {
 			return nil, false, fmt.Errorf("decode installation repositories (page %d): %w", page, ShownErr(err))
 		}
-		if len(payload.Repositories) > maxInstallationEntries-len(names) {
+		if len(payload.Repositories) > maxInstallationEntries-len(repositories) {
 			return nil, false, fmt.Errorf("%w: installation covers more than %d repositories", ErrInstallationListingTooLarge, maxInstallationEntries)
 		}
-		for _, repository := range payload.Repositories {
-			names = append(names, repository.FullName)
-		}
+		repositories = append(repositories, payload.Repositories...)
 		return response, len(payload.Repositories) == 0, nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	return names, nil
+	return repositories, nil
 }
 
 // Read performs GET path (an API path with its query, under the API origin) with an

@@ -229,7 +229,7 @@ func TestTheReaderOfTheReadRequestsNeedsNoWriteToTheirBucket(t *testing.T) {
 	for method := range reflect.TypeFor[*RequestReader]().Methods() {
 		methods = append(methods, method.Name)
 	}
-	if want := []string{"End", "Requests"}; !slices.Equal(methods, want) {
+	if want := []string{"End", "Requests", "Wake"}; !slices.Equal(methods, want) {
 		t.Fatalf("the reader has the methods %v, want %v: none that writes", methods, want)
 	}
 
@@ -266,17 +266,33 @@ func TestTheReaderOfTheReadRequestsNeedsNoWriteToTheirBucket(t *testing.T) {
 		}
 		return requests
 	}
+	wantWake := func(what string, want bool) {
+		t.Helper()
+		woken := false
+		select {
+		case <-reader.Wake():
+			woken = true
+		default:
+		}
+		if woken != want {
+			t.Errorf("%s: a wake waits: %t, want %t", what, woken, want)
+		}
+	}
+	wantWake("before the first listing", false)
 	if got := list("with one request"); !sameReads(got, []contracts.CIReadRequest{asked}) {
 		t.Fatalf("the reader lists %+v, want %+v", got, asked)
 	}
+	wantWake("with one request", true)
 	again := askRead(t, s, h)
 	if got := list("with the request written again"); again.Revision <= asked.Revision || !sameReads(got, []contracts.CIReadRequest{again}) {
 		t.Fatalf("the reader lists %+v, want the request at its new revision: %+v", got, again)
 	}
+	wantWake("with the request written again", true)
 	s.dropReadRequest(t.Context(), h.key(), again.Revision)
 	if got := list("with the request gone"); len(got) != 0 {
 		t.Fatalf("the reader lists %+v, want nothing", got)
 	}
+	wantWake("with the request gone", false)
 	if _, err := client.Connection().Request("$KV."+bus.CIStateBucket+"."+readKey(h.owner, h.repo, h.number, h.sha), nil, time.Second); err == nil {
 		t.Fatal("the reader's connection wrote to the bucket: this test then proves nothing")
 	}
