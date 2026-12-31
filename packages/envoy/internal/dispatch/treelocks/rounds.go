@@ -162,7 +162,7 @@ func changedMode(ctx context.Context, issue string) advisorystore.Mode {
 // The count of a round can mix two states of the graph, so a round over the limit reads all again
 // without the locks of trees. The same trees are a TooManyError, and other trees are a miss.
 func Lock(ctx context.Context, tx pgx.Tx, write Write) (*Trees, error) {
-	if !write.TreesAlone {
+	if !write.TreesAlone && RoundLimit == 0 {
 		if _, err := advisorystore.LockDeploymentIssueDependencies(deploymentMode).Exec(ctx, tx); err != nil {
 			return nil, err
 		}
@@ -293,7 +293,9 @@ func lockRound(ctx context.Context, tx pgx.Tx, wanted needs) (*Trees, error) {
 	var takes advisorystore.Batch
 	batch := &pgx.Batch{}
 	for _, id := range slices.Sorted(maps.Keys(locks)) {
-		takes.Queue(batch, advisorystore.LockDependencyTree(locks[id].root, locks[id].mode))
+		if RoundLimit == 0 {
+			takes.Queue(batch, advisorystore.LockDependencyTree(locks[id].root, locks[id].mode))
+		}
 		trees.held[id] = locks[id].mode
 	}
 	if batch.Len() == 0 {
