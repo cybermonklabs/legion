@@ -2181,7 +2181,9 @@ autoscaler whose target is at zero.
 Once a new version has migrated, an image rollback runs against the migrated database: go back only
 to a version that [Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)
 allows, and otherwise fix the new version forward. Do not roll Dispatch back past
-`legion-envoy-v56.2.3` (`d9a8040c67e0`), the rollback floor: a build without #14683 takes the owner
+`legion-envoy-v67.4.1` (`6e18e86b53a6`), the rollback floor and the oldest release that this version is
+tested beside: a release before `legion-envoy-v64.12.0` writes `graph_tuples` by the rule of two
+indexes that this version drops, a build without #14683 takes the owner
 lock of an issue that a write names before it looks for that issue
 ([Two builds at once](/legion/dispatch/server/processes/#two-builds-at-once)), and a release before
 `legion-envoy-v51.5.9` reads tables that this version drops, so it does not start or never becomes ready.

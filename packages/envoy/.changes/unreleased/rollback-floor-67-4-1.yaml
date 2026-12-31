@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Dispatch's rollback floor rises to legion-envoy-v67.4.1 (6e18e86b53a6). A release before legion-envoy-v64.12.0 writes `graph_tuples` by the rule of two indexes that this release drops, and its writes then fail with SQLSTATE 42P10. The pages that say how far back Dispatch may be rolled name the new floor, and the two-build tests run beside it.
+time: 2026-12-31T09:00:00Z
+custom:
+  Issue: INFRA-7288
