@@ -498,7 +498,7 @@ func TestARefusedRenewOfAnOldEnrollmentLeavesTheReclaimedOneAlone(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !sess.rename(testSessionID, SessionRuntimeID(testSessionID), reclaimedKey, "enr-kept", "named") {
+	if _, ok := sess.rename(testSessionID, "named", reclaimed{RuntimeID: SessionRuntimeID(testSessionID), Key: reclaimedKey, EnrollmentID: "enr-kept"}); !ok {
 		t.Fatal("rename")
 	}
 	if got := sess.identity().EnrollmentID; got != "enr-kept" {
@@ -637,7 +637,7 @@ func TestAWakeRaisedBeforeThisEnrollmentDoesNotEnrollAgain(t *testing.T) {
 	default:
 	}
 
-	if !sess.rename(testSessionID, SessionRuntimeID(testSessionID), nil, "", "named") {
+	if _, ok := sess.rename(testSessionID, "named", reclaimed{RuntimeID: SessionRuntimeID(testSessionID)}); !ok {
 		t.Fatal("rename")
 	}
 	sess.wakeEnroll()
@@ -697,10 +697,10 @@ func TestAStaleEnrollArrivingAfterARenameIsNotKeptOverTheBlocker(t *testing.T) {
 		defer r.fake.mu.Unlock()
 		return r.fake.enrollArrivals >= 1
 	})
-	if !sess.rename(testSessionID, SessionRuntimeID(testSessionID), key, "", "named while enrolling") {
+	if _, ok := sess.rename(testSessionID, "named while enrolling",
+		reclaimed{RuntimeID: SessionRuntimeID(testSessionID), Key: key, Revoke: []string{"enr-blocking"}, Blocking: true}); !ok {
 		t.Fatal("rename")
 	}
-	takeLapsed(sess, []string{"enr-blocking"}, true)
 	release()
 
 	waitFor(t, func() bool { return sess.snapshot().State == "enrolled" })
@@ -750,10 +750,10 @@ func TestARenameDuringTheOldRevokeRevokesTheNewBlockerFirst(t *testing.T) {
 		defer r.fake.mu.Unlock()
 		return r.fake.revokeAttempts >= 1
 	})
-	if !sess.rename(testSessionID, SessionRuntimeID(testSessionID), key, "", "named while revoking") {
+	if _, ok := sess.rename(testSessionID, "named while revoking",
+		reclaimed{RuntimeID: SessionRuntimeID(testSessionID), Key: key, Revoke: []string{"enr-blocking"}, Blocking: true}); !ok {
 		t.Fatal("rename")
 	}
-	takeLapsed(sess, []string{"enr-blocking"}, true)
 	open()
 
 	waitFor(t, func() bool { return sess.snapshot().State == "enrolled" })

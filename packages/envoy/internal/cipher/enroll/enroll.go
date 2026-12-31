@@ -648,7 +648,9 @@ type NameRow struct {
 // pod under a person's pod login (podperson.LoginService) whose session is not the broker's name
 // for the pod (exchange.PersonPodNamed). Otherwise it is the person's for an enrollment under a
 // person's login (exchange.PersonPrincipal of the canonical login), and the machine's for a
-// machine's own session. It is "" for any other enrollment, and where subjects is nil.
+// machine's own session. It is "" for any other enrollment. Only the pod's account's and the
+// machine's principal are read from subjects: where subjects is nil, those answers are "", and an
+// enrollment whose name is the person's still answers the person.
 //
 // Create binds an enrollment's name to it (namePrincipal), and package requests reads with it
 // whether another principal holds the name an ended request named, so the two read one rule.
