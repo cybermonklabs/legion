@@ -243,11 +243,14 @@ func TestTheAskRewriteSideQuestionIsADirectPostAndItsAnswerIsRead(t *testing.T) 
 	}
 	requireDirectPostFrame(t, "the side question", question, apitest.AskWriter, false, 1, frame)
 	rig.AnswerSideQuestion(question, apitest.AgentAnswer)
-	apitest.PollUntil(t, 20*time.Second, "the refine's ask.edited", func() bool { return len(rig.Edits(id)) == 2 })
+	edits := testwait.Until(t, "the refine's ask.edited", func() ([]model.AskEditEventPayload, bool) {
+		edits := rig.Edits(id)
+		return edits, len(edits) == 2
+	})
 	if requests := rig.RewriteRequests(); len(requests) != 2 || !strings.Contains(requests[1].Text, "<writer_answer>\n"+apitest.AgentAnswer) {
 		t.Errorf("the stand-in got %d rewrite requests, want a second that read the writer's answer", len(requests))
 	}
-	if refined := rig.Edits(id)[1]; refined.Rewrite == nil || !refined.Rewrite.AgentAnswer || refined.Rewrite.QuestionMessage != question {
+	if refined := edits[1]; refined.Rewrite == nil || !refined.Rewrite.AgentAnswer || refined.Rewrite.QuestionMessage != question {
 		t.Errorf("the refine's record is %+v, want one that read the answer to %s", refined.Rewrite, question)
 	}
 }
@@ -268,17 +271,15 @@ func TestTheDefineSideQuestionLeavesNoRowAndNoEventAndKeepsItsAnswer(t *testing.
 		t.Run(route, func(t *testing.T) {
 			eventsBefore := apitest.CountRows(t, rig.Database, `select coalesce(max(id), 0) from events`)
 			defined := rig.Define("alice", map[string]any{"ask_id": askID, "words": []string{"store"}})
-			var raw string
-			apitest.PollUntil(t, 20*time.Second, "the side question of definition "+defined.ID, func() bool {
+			raw := testwait.Until(t, "the side question of definition "+defined.ID, func() (string, bool) {
 				rig.Listener.Mu.Lock()
 				defer rig.Listener.Mu.Unlock()
 				for _, send := range rig.Listener.Sends {
 					if payload, _ := send["payload"].(string); strings.Contains(payload, defined.ID) {
-						raw = payload
-						return true
+						return payload, true
 					}
 				}
-				return false
+				return "", false
 			})
 			frame := apitest.DecodeFramedPost(t, []byte(raw))
 			requireDirectPostFrame(t, "the side question", defined.ID, apitest.AskWriter, false, 0, frame)
