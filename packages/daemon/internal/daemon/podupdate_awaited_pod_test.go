@@ -778,3 +778,28 @@ func TestPodUpdateNamesNoClaimRefusedForThePodWithNoSessionWhenThePodDies(t *tes
 	}
 	rig.wantRoundGone(podWentOverLine, podUpdateRound, podUpdatePod, claim.RoleTester)
 }
+
+func TestPodUpdateJoinsAClaimThatBeganToWaitOnItsPodWhileATurnHoldsTheRound(t *testing.T) {
+	t.Parallel()
+	const held = "supervise: every worker of this update round has answered; the replacement waits for the turns still running"
+	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), podUpdateRole{role: claim.RoleTester, state: supervise.StateQueued})
+	rig.drifts(podUpdateDrift)
+	rig.tick()
+	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
+	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.envoyTurn(claim.RoleImplementer)
+	rig.settleAll()
+	refusals := rig.refuseLaunches()
+	refusals.refuse(claim.RoleTester, podUpdatePod)
+	rig.refusedFirstLaunch(claim.RoleTester)
+	if c := rig.claimOf(claim.RoleTester); c.UpdateRound != "" || podOf(c.AwaitsPod) != podUpdatePod {
+		t.Fatalf("premise: the tester is in round %q waiting on %+v before a sweep read its wait, want in no round and waiting on pod %s",
+			c.UpdateRound, c.AwaitsPod, podUpdatePod)
+	}
+	rig.tick()
+	rig.settleAll()
+	if lines := loggedLines(t, rig.logs.String(), held); len(lines) == 0 {
+		t.Fatalf("premise: no sweep held round %s for the implementer's turn", podUpdateRound)
+	}
+	rig.awaitRound(claim.RoleTester, podUpdateRound)
+}
