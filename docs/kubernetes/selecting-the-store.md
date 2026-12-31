@@ -423,7 +423,7 @@ If a write fails, the shim reports an evidence failure and stops the opted-in la
 It cancels pending evidence writes at the existing stdout drain deadline instead of extending the worker stop budget.
 A launch into a kept pod without an exchange identity waits, with no launch failure charged, until an update round or an operator replaces or releases the pod.
 Enabling evidence is no difference of a pod, so it opens no round by itself.
-A launch that it makes wait can open one, and a round over a difference that breaks the pod replaces the pod even where its workspace holds unpushed work ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
+A launch that it makes wait can open one, and a round over a difference that breaks the pod replaces the pod, with its disk and any work on it that no role pushed ([The disk dies with its pod](the-disk-dies-with-its-pod.md#the-disk-dies-with-its-pod)).
 The setting does not grant additional database access or modify the native session tables.
 Workers that hold the shared PostgreSQL login can read or change these records.
 The session ID identifies a managed launch; it does not authenticate the records or restrict access to them.

@@ -4,6 +4,7 @@ body: |
   A root architect's Bash call that stays open past its native timeout and grace period sends an alert to the configured operator route.
   A check that fails after a verified root close leaves the issue closed and puts a repair question in the Inbox of the issue assignee or project default.
   When a verified issue reopens with incomplete merge details, Legion keeps the new request and sends the saved evidence to the issue's architect. If the architect is absent, Legion opens one question for the issue assignee or project default.
+  `legion project release` and its dry run read no sandbox and ask no role to confirm. The release waits for each pod's turns and background work until its bound, stops the pod's claims and deletes its Sandbox, and work that no role pushed goes with the pod's disk. Each Sandbox line reads `waiting`, `deleted` or `left`, and a stored `deleted_clean`, `deleted_unread`, `deleted_lost` or `deleted_read_refused` result reads as `deleted`.
 time: 2026-12-29T07:35:34Z
 custom:
   Issue: INFRA-9487
