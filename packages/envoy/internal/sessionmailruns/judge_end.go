@@ -9,7 +9,9 @@ import (
 )
 
 type endKnown struct {
-	endWithin   time.Duration
+	endWithin time.Duration
+	// ownBound says that the host has named no bound: then the library's own counts, which is at most endWithin.
+	ownBound    bool
 	endAt       time.Time
 	endSent     bool
 	endAnswered bool
@@ -23,7 +25,11 @@ type endKnown struct {
 	beatWasOpen bool
 	// beatsOut are the heartbeats without an answer that can be read: one of them can still be written after the end.
 	beatsOut map[string]bool
-	endsNone bool
+	// lateBeat says that a heartbeat from before the end had its answer after the end went out: it can have been written after it. beatAnswered
+	// is when the last one had its answer: in the moment of the end, no library can tell which of the two came first.
+	lateBeat     bool
+	beatAnswered time.Time
+	endsNone     bool
 	// hurried says that the last receipt before the end has gone out in its pause.
 	hurried bool
 }
@@ -38,6 +44,8 @@ const (
 	endAgainLeast = 250 * time.Millisecond
 	endAgainShort = time.Second / 3
 	endAgainMost  = time.Second
+	// ownShare is how long a library goes on with its ends at the least where the host has named no bound.
+	ownShare = 5 * time.Second
 )
 
 // goes notes a try. The time between two of them counts on one connection alone (rule 14).
@@ -64,7 +72,7 @@ func (e *endTries) again(key, statement, text string, up, over time.Time) []debt
 }
 
 func (w *world) judgeStops(within time.Duration) {
-	if within == 0 {
+	if w.ownBound = within == 0; w.ownBound {
 		within = w.bound
 	}
 	w.endWithin, w.endAt = within, time.Now()
@@ -77,6 +85,9 @@ func (w *world) startHeard(c call, a answer) {
 		w.gone = true
 	}
 	if !a.unreadable() {
+		if w.lateBeat = w.lateBeat || w.goodbye && w.beatsOut[c.requestID]; w.beatsOut[c.requestID] {
+			w.beatAnswered = time.Now()
+		}
 		delete(w.beatsOut, c.requestID)
 	}
 	if c.list == nil {
@@ -108,6 +119,15 @@ func (w *world) startIsOut() bool {
 
 func (w *world) boundLeft() time.Duration { return time.Until(w.endAt.Add(w.endWithin)) }
 
+// triesUntil is until when an end without an answer has to go again.
+func (w *world) triesUntil(e endTries) time.Time {
+	over := w.endAt.Add(w.endWithin)
+	if own := e.first.Add(ownShare); w.ownBound && own.Before(over) {
+		return own
+	}
+	return over
+}
+
 func (w *world) judgeListEnd(c call) {
 	tooSoon := w.listEnd.goes(w.boundLeft(), c.conn)
 	switch {
@@ -117,6 +137,8 @@ func (w *world) judgeListEnd(c call) {
 		w.fail("end for good", "%s names a list, and no answer of this program has named one", c)
 	case c.list.End != w.listID:
 		w.fail("end for good", "%s names another list than %s", c, w.listID)
+	case w.endAnswered:
+		w.fail("end for good", "%s goes out again, and the service has answered it", c)
 	case w.startIsOut() && w.boundLeft() > givenUpAfter:
 		w.fail("end for good", "%s goes out while the sign-in has no answer", c)
 	case !w.endSent && w.boundLeft() > givenUpAfter && w.holdsTheEnd() != "":
@@ -135,12 +157,14 @@ func (w *world) judgeGoodbye() {
 	}
 	if first {
 		w.beatWasOpen, w.endsNone = w.paceOf(callHeartbeat).open != nil, w.listID == ""
+		w.lateBeat = time.Since(w.beatAnswered) <= clockGrain
 	}
-	if w.gone && !w.beatWasOpen && len(w.beatsOut) == 0 {
-		w.fail("stop", "the presence ends again, and the service has answered that it ended")
+	if w.gone && !w.beatWasOpen && len(w.beatsOut) == 0 && !w.lateBeat {
+		w.fail("stop", "the presence ends again, and the service has answered its end")
 	}
 	if w.gone {
 		clear(w.beatsOut)
+		w.lateBeat = false
 	}
 	switch waits := w.waitsAtStop(); {
 	case !w.stopping && !w.ending:
@@ -160,7 +184,7 @@ func (w *world) waitsAtStop() string {
 			return "the host still has " + x.name
 		}
 	}
-	if w.paceOf(native.SessionCallVerbReceipt).unfit || w.receiptComesTooLate() || w.otherHolds(native.SessionCallVerbReceipt) {
+	if w.pageComesTooLate() || w.paceOf(native.SessionCallVerbReceipt).unfit || w.receiptComesTooLate() || w.otherHolds(native.SessionCallVerbReceipt) {
 		return ""
 	}
 	if w.newestOwed() {
@@ -185,15 +209,21 @@ func (w *world) holdsTheEnd() string {
 			return "the host still has " + x.name
 		}
 	}
-	if !w.firstPage && len(w.starts) == 0 && (w.noList || w.mailNoList || w.owesStart || w.owesRights || w.otherLogSure) {
+	if w.pageComesTooLate() || !w.firstPage && len(w.starts) == 0 && (w.noList || w.mailNoList || w.owesStart || w.owesRights || w.otherLogSure) {
 		return ""
 	}
 	for _, r := range inOrder(w.refusals) {
-		if p := w.paceOf(r.key()); !r.over && r.seq > 0 && !w.lostItsNumber(r, r.seq) && !w.otherHolds(native.SessionCallVerbRefuse) && !(p.unfit && w.regular.After(w.endAt.Add(w.endWithin))) {
+		if !r.over && r.seq > 0 && !w.lostItsNumber(r, r.seq) && !w.otherHolds(native.SessionCallVerbRefuse) && !w.comesTooLate(r) {
 			return "the refusal of " + r.message.name + " has no answer"
 		}
 	}
 	return w.waitsAtStop()
+}
+
+// comesTooLate says that a refusal has to wait until the bound of the end is over, so no end need wait for it.
+func (w *world) comesTooLate(r *refusalOwed) bool {
+	p, over := w.paceOf(r.key()), w.endAt.Add(w.endWithin)
+	return p.named && p.until.After(over) || p.unfit && w.regular.After(over)
 }
 
 // hurriesAtTheEnd lets one receipt go in its own pause while the session ends and no more than 5 seconds are left.
@@ -217,24 +247,24 @@ func (w *world) owesEnd() []debt {
 	if !w.goodbye {
 		out = append(out, debt{key: "goodbye", statement: "stop", text: "the presence does not end within the bound", from: w.endAt.Add(w.endWithin - w.data.World.AnswerAfter.d()), within: time.Millisecond})
 		if w.stopping && quiet && !w.mayHoldTheEnd() && !w.paceOf(native.SessionCallVerbReceipt).unfit {
-			out = append(out, debt{key: "goodbye now", statement: "stop", text: "the presence does not end, and nothing is left to wait for", within: atOnce})
+			out = append(out, debt{key: "goodbye now", statement: "stop", text: "the presence does not end, and nothing is left to wait for", from: w.pageForAReceipt(), within: atOnce})
 		}
 	}
 	switch {
 	case !w.ending || w.listID == "" || w.endAnswered || w.endsNone:
 	case !w.endSent && len(w.starts) == 0 && w.holdsTheEnd() == "" && !w.mayHoldTheEnd():
-		out = append(out, debt{key: "end", statement: "end for good", text: "the end of the list does not go out", within: atOnce})
+		out = append(out, debt{key: "end", statement: "end for good", text: "the end of the list does not go out", from: w.pageForAReceipt(), within: atOnce})
 	case !w.endSent:
 		out = append(out, debt{key: "end at last", statement: "end for good", text: "the end of the list does not go out within the bound", from: w.endAt.Add(w.endWithin), within: time.Millisecond})
-	case !w.paceOf(native.SessionCallVerbList).unfit:
-		out = append(out, w.listEnd.again("end again", "end for good", "the end of the list has no answer, and does not go out again", w.upAt, w.endAt.Add(w.endWithin))...)
+	default:
+		out = append(out, w.listEnd.again("end again", "end for good", "the end of the list has no answer, and does not go out again", w.upAt, w.triesUntil(w.listEnd))...)
 	}
 	switch {
-	case !w.ending || w.gone || w.paceOf(callHeartbeat).unfit:
+	case !w.ending || w.gone:
 	case w.goodbye:
-		out = append(out, w.presenceEnd.again("goodbye again", "end for good", "the end of the presence has no answer, and does not go out again", w.upAt, w.endAt.Add(w.endWithin))...)
+		out = append(out, w.presenceEnd.again("goodbye again", "end for good", "the end of the presence has no answer, and does not go out again", w.upAt, w.triesUntil(w.presenceEnd))...)
 	case w.endSent || w.listID == "" && len(w.starts) == 0 && w.holdsTheEnd() == "" && !w.mayHoldTheEnd():
-		out = append(out, debt{key: "goodbye beside", statement: "end for good", text: "the presence does not end, and nothing holds it any more", within: atOnce})
+		out = append(out, debt{key: "goodbye beside", statement: "end for good", text: "the presence does not end, and nothing holds it any more", from: w.pageForAReceipt(), within: atOnce})
 	}
 	return out
 }
@@ -309,14 +339,35 @@ func (w *world) receiptComesTooLate() bool {
 	return p.open == nil && (p.tries > 0 || p.named) && p.until.After(w.endAt.Add(w.endWithin-time.Second))
 }
 
-// mayHoldTheEnd says that a receipt has no answer yet, or that the first place of this program still has no answer. The end may wait for it, and
-// need not.
+// pageComesTooLate says that the service has named a wait for the first read of this connection that is over only after the bound: no
+// receipt and no refusal can go, so an end need not wait for one.
+func (w *world) pageComesTooLate() bool {
+	p := w.paceOf(native.SessionCallVerbMail)
+	return !w.firstPage && p.open == nil && p.named && p.from.After(w.endAt.Add(w.endWithin))
+}
+
+// pageForAReceipt is until when an end may wait for the first page of this connection because a receipt needs that page: until its read is
+// given up, or has to go. The zero time says that none does, or that no page can come (rule 14).
+func (w *world) pageForAReceipt() time.Time {
+	place, known := w.place()
+	if w.firstPage || !known || !w.knowsPlace || place.Seq <= w.confirmed || w.noList || w.owesStart || w.owesRights || w.otherLogSure {
+		return time.Time{}
+	}
+	p := w.paceOf(native.SessionCallVerbMail)
+	if p.open != nil {
+		return p.open.at.Add(givenUpAfter)
+	}
+	return w.firstReadBy(p.mayWaitUntil())
+}
+
+// mayHoldTheEnd says that a receipt has no answer yet, that the first place of this program still has none, or that a refusal waits which need not
+// be waited for. The end may wait for it, and need not.
 func (w *world) mayHoldTheEnd() bool {
-	if w.receiptComesTooLate() || w.paceOf(native.SessionCallVerbReceipt).waits() || w.mailNoList && !w.noList && !w.firstPage || w.otherHolds(native.SessionCallVerbReceipt) || w.otherHolds(native.SessionCallVerbRefuse) || w.paceOf(native.SessionCallVerbReceipt).unfit {
+	if w.pageComesTooLate() || w.receiptComesTooLate() || w.paceOf(native.SessionCallVerbReceipt).waits() || w.mailNoList && !w.noList && !w.firstPage || w.otherHolds(native.SessionCallVerbReceipt) || w.otherHolds(native.SessionCallVerbRefuse) || w.paceOf(native.SessionCallVerbReceipt).unfit {
 		return true
 	}
 	for _, r := range w.refusals {
-		if !r.over && w.paceOf(r.key()).unfit {
+		if !r.over && (w.stopping || w.paceOf(r.key()).unfit || w.comesTooLate(r)) {
 			return true
 		}
 	}

@@ -99,7 +99,13 @@ type stores struct {
 	laterWait    time.Duration
 	unnoticed    bool
 	saysMore     time.Time
+	knownAgain   time.Time
+	looksAt      int
 	namesNone    time.Time
+	// pageWaits is the wait that the next page names, whatever it has.
+	pageWaits time.Duration
+	// pageStays is how long a page that answers a read after a number names that number again.
+	pageStays time.Time
 	// differ is until when a second server stays with boxBefore, the mailbox before the present one.
 	differ    time.Time
 	boxBefore string
@@ -285,7 +291,7 @@ func (s *stores) restore(store, moment string, fresh, unnoticed bool) {
 			then.log.id = s.newID("l")
 		}
 		s.log = then.log
-		if s.list != nil && fresh {
+		if s.list != nil && s.list.LogID != s.log.id {
 			l := *s.list
 			l.LogID, l.ListSeq = s.log.id, s.next()
 			s.list = &l
@@ -297,8 +303,9 @@ func (s *stores) restore(store, moment string, fresh, unnoticed bool) {
 		s.noteGap(time.Now().Add(-keptFor), 0, true)
 	case "lists":
 		s.unnoticed = unnoticed
-		s.list, s.ownEnd, s.lacked = then.list, then.ownEnd, map[string]uint64{}
+		s.list, s.ownEnd, s.lacked, s.deferred = then.list, then.ownEnd, map[string]uint64{}, map[string]time.Time{}
 		maps.Copy(s.lacked, then.lacked)
+		maps.Copy(s.deferred, then.deferred)
 		if s.list != nil && s.list.LogID != s.log.id {
 			l := *s.list
 			l.LogID, l.ListSeq = s.log.id, s.next()
