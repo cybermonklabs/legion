@@ -23,9 +23,6 @@ type takenWaits interface {
 	KeepTakenWait(ctx context.Context, id string, ownJob bool) error
 }
 
-// savedWaits declares the waits that agents saved in Dispatch, which takes a wait for a task's launch
-// only from the daemon. So declare takes only the wait of a launch that the daemon recorded for the role
-// that asks.
 type savedWaits struct {
 	launches attemptLaunches
 	dispatch dispatch.TaskWaitClient
@@ -82,6 +79,7 @@ type waitPoint struct {
 	generation  uint64
 	turn, ended string
 	launches    int
+	news        int
 }
 
 type waitLook struct {
@@ -90,16 +88,12 @@ type waitLook struct {
 	done bool
 }
 
-// lookAtWaits looks once at the waits that an agent declared, after each change between a turn and rest.
-// It ends the waits that are over, and it puts on the claim whether the resting agent waits for a job of
-// its own. seen is a time before the agent's state was read, so the claim says nothing of a turn that
-// began after it.
 func (n *taskwayNotices) lookAtWaits(ctx context.Context, token claim.Token, open []store.SavedTaskLaunch, rest agentRest, seen time.Time) error {
 	if !rest.known {
 		return nil
 	}
-	at := waitPoint{generation: rest.state.Generation, turn: rest.state.Turn, ended: rest.end.Turn, launches: len(open)}
 	n.mu.Lock()
+	at := waitPoint{generation: rest.state.Generation, turn: rest.state.Turn, ended: rest.end.Turn, launches: len(open), news: n.news[token]}
 	look := n.waits[token]
 	if look.at != at {
 		look = waitLook{at: at, next: seen.Add(taskNoticePace)}
