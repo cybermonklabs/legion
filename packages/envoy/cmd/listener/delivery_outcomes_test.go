@@ -765,9 +765,9 @@ func answerDropped(t *testing.T, admin *natsgo.Conn, dropped droppedRequest, ans
 	if err != nil {
 		t.Fatal(err)
 	}
-	testwait.Until(t, "the server to have a listener for the answer to that read", func() (int, bool) {
+	testwait.Until(t, "the server to have a listener for the answer to the withheld request", func() (int, bool) {
 		if err := errors.Join(admin.PublishRequest(dropped.reply, unheard.Subject, answer), admin.FlushWithContext(testwait.Context(t))); err != nil {
-			t.Fatalf("answer the stream read after the create: %v", err)
+			t.Fatalf("answer the withheld request: %v", err)
 		}
 		refused, _, err := unheard.Pending()
 		if err != nil {
