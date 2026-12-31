@@ -44,8 +44,8 @@ func (m *projectMove) awaitHeldTaskWork(t *testing.T, rd *moveRelease) {
 func (m *projectMove) publishTaskChange(issue idleRigIssue) uint64 {
 	r := m.rig
 	r.t.Helper()
-	stored, eventID := r.board.storeNextOf(issue.key, func(seq int64) map[string]any {
-		return idleRigTaskChanged(r.cfg.Project, issue.key, issue.role, seq)
+	_, stored, eventID := r.board.storeNextOf(issue.key, func(seq int64) map[string]any {
+		return idleRigTaskChanged(r.cfg.Project, issue.key, seq, string(issue.role))
 	})
 	return r.publish("notifications.dispatch.issue."+issue.key+"."+report.TaskChangedEvent, "dispatch", eventID, string(stored))
 }

@@ -632,3 +632,67 @@ func TestTheIdleRigsDispatchFakeNumbersEachFilledEventOnceAndAnswersItByItsID(t 
 		}
 	}
 }
+
+func TestTheIdleRigsDispatchFakeServesAWritesOwnEventAtTheSequenceItTook(t *testing.T) {
+	t.Parallel()
+	board := newLiveDispatch(t, "T")
+	w := &idleRigTaskWork{rig: &idleWakeRig{t: t, board: board}, t: t, fail: t.Errorf, held: map[string][]idleRigTaskGiven{},
+		runs: map[string]string{}, folds: map[string]int{}, launches: map[string][]dispatch.WorkflowLaunch{}, attempts: map[string]string{},
+		slots: map[string]idleRigTaskSlot{}, takes: map[string]idleRigTaskTake{}}
+	type event struct {
+		ID      int64          `json:"id"`
+		Seq     int64          `json:"seq"`
+		Type    string         `json:"type"`
+		Payload map[string]any `json:"payload"`
+	}
+	page := func(issue string) []event {
+		t.Helper()
+		answered := httptest.NewRecorder()
+		w.serve(answered, httptest.NewRequest(http.MethodGet, "/api/v1/issues/"+issue+"/events?after=0", nil))
+		var events []event
+		if answered.Code != http.StatusOK || json.Unmarshal(answered.Body.Bytes(), &events) != nil {
+			t.Fatalf("a page of %s answered %d %s, want 200 and a list of events", issue, answered.Code, answered.Body.String())
+		}
+		return events
+	}
+	for _, tc := range []struct {
+		issue string
+		kept  bool
+	}{
+		{issue: "T-1", kept: true},
+		{issue: "T-2", kept: false},
+	} {
+		board.show(tc.issue, "in_progress")
+		board.sequence(tc.issue, "a", 2)
+		w.held[tc.issue] = []idleRigTaskGiven{{key: "implementer", attempt: "a-1", team: "team-1", revision: 2}}
+		if tc.kept {
+			board.keepLogOf(tc.issue)
+		}
+		if before := page(tc.issue); len(before) != 2 {
+			t.Fatalf("the page of %s before the write holds %+v, want its 2 filled events", tc.issue, before)
+		}
+		wrote := httptest.NewRecorder()
+		w.serve(wrote, httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+tc.issue+"/comments", strings.NewReader(`{"body":"a note"}`)))
+		if wrote.Code != http.StatusOK {
+			t.Fatalf("the comment on %s answered %d %s, want 200", tc.issue, wrote.Code, wrote.Body.String())
+		}
+		if !tc.kept {
+			board.mu.Lock()
+			write, took := board.unlogged[tc.issue][3]
+			stored := len(board.events[tc.issue])
+			board.mu.Unlock()
+			if !took || stored != 0 {
+				t.Errorf("control: the comment on %s, whose log the rig does not keep, left %d stored events and the unlogged write %q at 3, want no event and the comment's write held as unlogged so a page that fills 3 fails",
+					tc.issue, stored, write)
+			}
+			continue
+		}
+		after := page(tc.issue)
+		if len(after) != 3 || after[2].Seq != 3 || after[2].Type != "comment.created" {
+			t.Fatalf("the page of %s after the comment holds %+v, want a third event at 3 of type comment.created", tc.issue, after)
+		}
+		if after[2].Payload["body"] != "a note" {
+			t.Errorf("the event of the comment on %s holds %+v, want the comment it wrote", tc.issue, after[2].Payload)
+		}
+	}
+}
