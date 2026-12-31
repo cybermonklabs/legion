@@ -826,6 +826,16 @@ func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
 	place := func(rows []row, kept func(row) bool) []row {
 		return slices.DeleteFunc(slices.Clone(rows), func(event row) bool { return !kept(event) })
 	}
+	atACut := func(rows []row) []row {
+		rows = slices.Clone(rows)
+		for index, event := range rows {
+			rows[index].Payload = maps.Clone(event.Payload)
+			for _, absent := range []string{"referenced_by_count", "revision"} {
+				delete(rows[index].Payload, absent)
+			}
+		}
+		return rows
+	}
 	same := func(path string, reader eventReader, got, want []row) {
 		t.Helper()
 		if !reflect.DeepEqual(got, want) {
@@ -842,7 +852,7 @@ func TestAHiddenChildLeavesItsPlaceInItsParentsList(t *testing.T) {
 			path, first := base+"/issues/"+parent+"/events", answer.member[0].ID
 			same(path, reader, read(path, reader), rows)
 			if at := testserver.WithAsOf(t, path, past); base == "/api/v2" {
-				same(at, reader, read(at, reader), rows)
+				same(at, reader, read(at, reader), atACut(rows))
 			}
 			ids := fmt.Sprintf("?ids=%d,%d", answer.hidden, first)
 			same(path+ids, reader, read(path+ids, reader), place(rows, func(event row) bool { return event.ID == answer.hidden || event.ID == first }))
