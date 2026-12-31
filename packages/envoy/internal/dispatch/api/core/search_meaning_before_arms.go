@@ -313,7 +313,7 @@ func searchAsOfWindows(kind, cut, item string, scope meaningProjectScope, window
           select e.id as window_id, e.covers, ` + item + ` as item, e.distance,
                  case when ` + visible + ` then (select ` + kept + check + `
                    limit 1) end as kept
-            from public.search_texts_nearest('` + kind + `', $11, ` + cut + `, ` + project + `, $9::vector) e` + filter + `
+            from public.search_texts_nearest(case when (select count(*) from public.embeddings planted where vector_dims(planted.embedding) > 0) >= 0 then '` + kind + `' end, $11, ` + cut + `, ` + project + `, $9::vector) e` + filter + `
           offset 0
         ) tested
        where tested.kept is not null
