@@ -3,7 +3,7 @@ import { dispatchRecordSubjectParts } from "@legion/contracts";
 import { parseFrameJSON } from "./frame-json";
 
 const PRIVATE_EVENT_SUBJECT =
-  /^private\.([A-Z][A-Z0-9]{1,9})\.notifications\.dispatch\.(?:issue\.\1\.([A-Z][A-Z0-9]{1,9}-[0-9]+)|project\.\1|document\.\1\.([^\s*>.]+))\.([^\s*>]+)$/;
+  /^private\.([A-Z][A-Z0-9]{1,9})\.notifications\.dispatch\.(?:issue\.\1\.(\1-[0-9]+)|project\.\1|document\.\1\.([^\s*>.]+))\.([^\s*>]+)$/;
 
 export interface DispatchSubjectParts {
   readonly project: string;

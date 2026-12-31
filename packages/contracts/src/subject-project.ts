@@ -214,7 +214,6 @@ export function dispatchRecordSubjectParts(subject: string):
     }
   | undefined {
   const wrapped = splitPrivate(subject);
-  if (subject.startsWith(PRIVATE_PREFIX) && wrapped === undefined) return undefined;
   const canonical = wrapped?.subject ?? subject;
   if (!canonical.startsWith(DISPATCH_RECORD_TOPIC_PREFIX)) return undefined;
   const [project = "", issueKey = "", kind, verb, ...extra] = canonical

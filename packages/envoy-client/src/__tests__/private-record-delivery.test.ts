@@ -113,7 +113,7 @@ test("a canonical stored record interest accepts its private physical relay exac
   receive(2, TOPIC, JSON.stringify(record()));
   expect(handed.map((frame) => frame.subject)).toEqual([TOPIC]);
   expect(replies.filter((reply) => reply === "done")).toHaveLength(2);
-  receive(3, TOPIC, tooLargeNotice("full"));
+  receive(3, TOPIC, tooLargeNotice("private full"));
   expect(handed.map((frame) => frame.subject)).toEqual([TOPIC, TOPIC]);
   receive(4, TOPIC, JSON.stringify({ ...record(TOPIC, "OTHER"), event_id: "record-2" }));
   expect(handed).toHaveLength(2);
@@ -270,7 +270,7 @@ test("a stored project need not equal the issue key's prefix", () => {
 
 test("the listener's notice of a private record too large to relay follows the record's interest", () => {
   const canonical = "notifications.dispatch.record.PRIV.PRIV-1.plan.recorded";
-  for (const name of ["full", "bare"]) {
+  for (const name of ["private full", "private bare"]) {
     for (const topic of [TOPIC, canonical]) {
       const raw = tooLargeNotice(name, topic);
       expect(inboundInterestSubject(raw, TOPIC), `${name} on ${topic}`).toBe(canonical);
@@ -282,7 +282,7 @@ test("the listener's notice of a private record too large to relay follows the r
 });
 
 test("no other envoy payload gains a private record's interest", () => {
-  const notice = JSON.parse(tooLargeNotice("full"));
+  const notice = JSON.parse(tooLargeNotice("private full"));
   const payload = JSON.parse(notice.payload);
   const other = "private.PRIV.notifications.dispatch.record.PRIV.PRIV-2.plan.recorded";
   for (const [what, envelope] of Object.entries({
@@ -307,6 +307,7 @@ test("a notice of a private issue's event has the issue's interest, and one unde
     ["OTHER", undefined],
   ] as const) {
     const topic = `private.${wrapper}.${canonical}`;
-    expect(inboundInterestSubject(tooLargeNotice("full", topic), topic), wrapper).toBe(interest);
+    const raw = tooLargeNotice("private full", topic);
+    expect(inboundInterestSubject(raw, topic), wrapper).toBe(interest);
   }
 });

@@ -346,7 +346,10 @@ The hand-over follows the epoch of the lease: a new one means that the mailbox i
 
 - A canonical interest in Dispatch's events or Legion's records remains stored in its public spelling when its project becomes private.
   The consumer validates the private wrapper and the carried project, issue and type before matching that spelling.
-  The one other frame it matches there is the listener's notice that this message was too large to relay, which it knows by its key, its reason and the subject it names.
+  An issue event's key must begin with the wrapper's project, as `issueEventKey` asks of a public one; a record's key need not.
+  The one other frame it matches there is the listener's notice that this message was too large to relay.
+  It takes the notice by the facts in it: its reason, its own id, the subject and the event that it stands for, and what it says was cut.
+  It does not compare the wording of the summary line, and a field that it does not know is no reason to refuse the notice, so a session still sees the notice of a later listener.
   The shared renderer keeps quiet records out of ordinary conversations, while a controller's `skipNothing` option shows their payload through that same renderer.
 
 - NATS connections use nats.js v3: `@nats-io/transport-node` and `@nats-io/nats-core`.
