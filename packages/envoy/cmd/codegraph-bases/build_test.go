@@ -157,12 +157,13 @@ func TestRenderFetchProbePinsWorkerWithNativeSpotPlacement(t *testing.T) {
 		"buckets":{"west":"west-test","central":"central-test"},
 		"testBuckets":{"west":"west-test","central":"central-test"},
 		"productionBuckets":{"west":"west-prod","central":"central-prod"}}`
+	const spotClass = "fixture-spot-class"
 	for _, workerFlag := range []string{"--worker", "--worker-cluster"} {
 		t.Run(workerFlag, func(t *testing.T) {
 			args := []string{
 				"render", "--kind", "fetch-probe", "--request", request, "--job-name", "example-probe",
 				"--namespace", "builds", "--image", "example.test/builder@sha256:" + strings.Repeat("0", 64),
-				"--disk-profile", writeDiskProfile(t, "fetch-probe", "build-nosandbox-spot"),
+				"--disk-profile", writeDiskProfile(t, "fetch-probe", spotClass), "--spot-class", spotClass,
 				"--service-account", "example-builder", "--chain", "fixture", workerFlag, "central-worker",
 			}
 			var manifest, stderr bytes.Buffer
@@ -185,7 +186,7 @@ func TestRenderFetchProbePinsWorkerWithNativeSpotPlacement(t *testing.T) {
 			}
 			pod := job.Spec.Template
 			if pod.Metadata.Annotations["theorem.dev/cluster"] != "central-worker" ||
-				pod.Spec.NodeSelector["cloud.google.com/compute-class"] != "build-nosandbox-spot" ||
+				pod.Spec.NodeSelector["cloud.google.com/compute-class"] != spotClass ||
 				pod.Spec.RuntimeClassName != nil {
 				t.Fatalf("wrong placement for %s: %#v", workerFlag, pod)
 			}
