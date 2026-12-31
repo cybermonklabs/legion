@@ -28,6 +28,9 @@ import { AssigneeControl } from "../issue/AssigneeControl";
 import { gatedStepEntries } from "../issue/gated-steps";
 import { UnreachableRouteMarker } from "../issue/RouteReach";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
+import { useMediaQuery } from "../shell/useDialog";
+import { DetailsControl } from "./DetailsControl";
+import { HEADER_SCROLLS_QUERY } from "./identity-block";
 import { PAGE_WORDS } from "./NoTooltips";
 import { PullRequestLink } from "./PullRequestLink";
 import { authorText, pageChrome } from "./page-structure";
@@ -51,6 +54,7 @@ export function IssuePropertiesRow({
   priorityWrite: IssuePriorityWrite;
   writes: IssueHeaderWrites;
 }): ReactNode {
+  const phone = useMediaQuery(HEADER_SCROLLS_QUERY);
   const status = writes.pendingStatus ?? issue.status;
   const openAsks = (issue.open_asks ?? []).filter((ask) => ask.state === "open");
   const waiting = useWaitingItems(issue.key, { trees: true }).items;
@@ -67,7 +71,7 @@ export function IssuePropertiesRow({
 
   return (
     <div
-      className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b px-3.5 pt-1 pb-2.5 text-sm leading-5 min-[761px]:gap-x-3 min-[761px]:px-7 min-[761px]:pt-0.5 min-[761px]:pb-[7px] ${pageLineBorder} ${pageMutedText}`}
+      className={`flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5 border-b px-3.5 pt-1 pb-1 text-sm leading-5 min-[761px]:gap-x-3 min-[761px]:px-7 min-[761px]:pt-0.5 min-[761px]:pb-[7px] ${pageLineBorder} ${pageMutedText}`}
       data-testid="issue-state-actions"
     >
       {}
@@ -92,6 +96,11 @@ export function IssuePropertiesRow({
         issueKey={issue.key}
         variant="header"
       />
+      {phone ? (
+        <span className="ml-auto inline-flex">
+          <DetailsControl />
+        </span>
+      ) : null}
       <PullRequestLink pullRequest={issue.pull_request} />
       <ChildrenProgress childIssues={issue.children ?? []} />
       {waiting.length > 0 ? (

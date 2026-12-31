@@ -203,7 +203,10 @@ export function NodeRow({
       {...{ [DIALOG_RETURN_ATTRIBUTE]: "" }}
     >
       {rowDepthGuides(depth)}
-      <div className={`${NODE_ROW_LAYOUT.box} ${focused ? pageFocusedRow : ""}`} data-node-card="">
+      <div
+        className={`${NODE_ROW_LAYOUT.box} ${foldable && expanded !== undefined ? NODE_ROW_LAYOUT.foldRoom : ""} ${focused ? pageFocusedRow : ""}`}
+        data-node-card=""
+      >
         <Bullet
           collapsed={collapsed}
           current={current}
@@ -339,8 +342,9 @@ const BULLET_BOX =
 
 export const NODE_ROW_LAYOUT = {
   bullet: `${BULLET_BOX} h-(--leading-prose)`,
-  foldControl: `${BULLET_BOX} -mt-px h-6 cursor-pointer max-[761px]:-mx-1`,
-  box: "relative grid min-w-0 grid-cols-[20px_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-1 pr-1 max-[761px]:grid-cols-[16px_minmax(0,1fr)] max-[761px]:gap-x-1",
+  foldControl: `${BULLET_BOX} -mt-px h-6 cursor-pointer max-[761px]:-mx-1 any-pointer-coarse:relative any-pointer-coarse:mx-0 any-pointer-coarse:mt-0 any-pointer-coarse:before:absolute any-pointer-coarse:before:-inset-x-1 any-pointer-coarse:before:-top-1 any-pointer-coarse:before:h-[min(44px,2.75rem)]`,
+  foldRoom: "any-pointer-coarse:min-h-[min(44px,2.75rem)]",
+  box: "relative grid min-w-0 grid-cols-[var(--row-bullet,20px)_minmax(0,1fr)_fit-content(40%)] gap-x-2 rounded-md py-1 pr-1 max-[761px]:grid-cols-[var(--row-bullet,16px)_minmax(0,1fr)] max-[761px]:gap-x-1",
   content: "col-start-2 row-start-1 min-w-0",
   margin:
     "col-start-3 row-start-1 min-w-0 self-start text-right text-xs max-[761px]:col-start-2 max-[761px]:row-start-2 max-[761px]:text-left",

@@ -479,7 +479,7 @@ test("an entry that cites a labelled statement is cut before the name goes in, n
   ]);
   for (const [width, drawn] of [
     [600, "Should R1. Every node is whole stay as it is?"],
-    [260, "Should R1. Every node is…"],
+    [258, "Should R1. Every node is…"],
   ] as const) {
     const view = drawList(opened, width, lineNames);
     try {

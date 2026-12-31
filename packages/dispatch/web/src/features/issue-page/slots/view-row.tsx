@@ -81,7 +81,8 @@ function ViewRowControls({
   const outlined = !contentsPaned && active === "conversation";
   return (
     <div
-      className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-(--layer-page-bar)`}
+      // biome-ignore lint/plugin/literal-style: the row lies over the message box, which has the layer of the page's bars, so the menu that opens from the row covers the box
+      className={`border-b ${PAGE_INSET} ${pageLineBorder} ${pagePaperBg} max-[761px]:sticky max-[761px]:top-0 max-[761px]:z-[19]`}
       ref={row}
     >
       <IssuePresets
