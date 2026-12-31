@@ -72,6 +72,8 @@ var UnreadableCount = unreadableCount
 
 const UnreadableSubjectLine = unreadableSubjectLine
 
+const ListedDeletedMax = listedDeletedMax
+
 func BeforeReportEndsLife(conn *nats.Conn, before func()) {
 	lifeOf(conn).reportTaken.Store(&before)
 }
@@ -91,5 +93,6 @@ func SealRoomForTest(rooms *Rooms, subject string, data []byte) []byte {
 }
 
 func OpenRoomForTest(rooms *Rooms, subject string, data []byte) ([]byte, bool) {
-	return rooms.seal.open(subject, data, time.Now())
+	opened, _, ok := rooms.seal.open(subject, data, time.Now())
+	return opened, ok
 }
