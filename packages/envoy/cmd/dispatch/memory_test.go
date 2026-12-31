@@ -605,14 +605,23 @@ func requireWriteLimits(t *testing.T) {
 		}
 		t.Run(shape.name, func(t *testing.T) {
 			t.Parallel()
+			started := time.Now()
+			phase := func(name string) {
+				t.Logf("headings phase %s elapsed=%.6fs", name, time.Since(started).Seconds())
+			}
+			phase("start")
 			memory := newMemoryHarness(t)
+			phase("fixture_ready")
 			insert := map[string]any{"op": "insert", "after": shape.after, "markdown": shape.chunk}
 			server := memory.startIndexWokenWriter(t)
+			phase("writer_ready")
 			issue := server.createIssue(t, "Growth by "+shape.name, shape.spec)
 			before := server.text(t, issue.PrimaryArtifactID)
+			phase("initial_issue_and_text_ready")
 			refused, taken := false, 0
 			var refusal []byte
 			server.unindexed(t, func() {
+				phase("woken_lease_observed")
 				for index := range shape.inserts {
 					answer := server.edit(t, issue.PrimaryArtifactID, insert)
 					t.Logf("insert %d: %d: %.200s", index+1, answer.status, answer.body)
@@ -639,7 +648,9 @@ func requireWriteLimits(t *testing.T) {
 						t.Errorf("insert %d answered %d %.300s, want 200 until one is refused with 413 CAP_EXCEEDED saying to shorten the change, and 413 after it", index+1, answer.status, answer.body)
 					}
 				}
+				phase("headings_edits_returned")
 			})
+			phase("woken_lease_released")
 			if !refused {
 				t.Errorf("all %d inserts were taken, want the document's growth refused", shape.inserts)
 			}
@@ -647,7 +658,9 @@ func requireWriteLimits(t *testing.T) {
 				t.Errorf("no insert of %d bytes grew the document before the first refusal (%s), want the growth to reach the cap: a refusal of the first insert proves no growth", len(shape.chunk), refusal)
 			}
 			server.get(t, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/blocks")
+			phase("warm_blocks_read")
 			text := server.text(t, issue.PrimaryArtifactID)
+			phase("warm_text_read")
 			if taken > 0 && len(text) <= len(before) {
 				t.Errorf("after %d inserts reported a change, the stored document has %d bytes, want more than the original %d", taken, len(text), len(before))
 			}
@@ -661,6 +674,7 @@ func requireWriteLimits(t *testing.T) {
 				text = server.text(t, issue.PrimaryArtifactID)
 			}
 			server.stop(t)
+			phase("writer_stopped")
 			writes := []struct {
 				name string
 				op   map[string]any
@@ -676,10 +690,13 @@ func requireWriteLimits(t *testing.T) {
 				} else {
 					cold = memory.start(t)
 				}
+				phase(fmt.Sprintf("cold_%d_ready", index+1))
 				var answer response
 				peak := cold.peakAboveIdle(t, func() { answer = cold.edit(t, issue.PrimaryArtifactID, write.op) })
+				phase(fmt.Sprintf("cold_%d_edit_measured", index+1))
 				if index < len(writes)-1 {
 					cold.stop(t)
+					phase("cold_1_stopped")
 				}
 				t.Logf("%s: %s of the %d-byte document answered %d, %d MiB above idle: %.200s", shape.name, write.name, len(text), answer.status, peak>>20, answer.body)
 				if !write.want(answer) {
@@ -693,7 +710,9 @@ func requireWriteLimits(t *testing.T) {
 			// window has ended. A fresh reader would first index the text that the edit left owed, and no
 			// reading here measures that.
 			text = cold.text(t, issue.PrimaryArtifactID)
+			phase("final_text_read")
 			upload, err := cold.tryUploadNamed("multipart", issue.Key, "spec.md", text)
+			phase("final_upload_returned")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -702,7 +721,9 @@ func requireWriteLimits(t *testing.T) {
 				t.Errorf("an upload of the document's own %d-byte text answered %d %.300s, want 201", len(text), upload.status, upload.body)
 			}
 			memory.waitForSettlement(t, upload)
+			phase("final_upload_settled")
 			cold.kill(t)
+			phase("cold_server_killed")
 		})
 	}
 }

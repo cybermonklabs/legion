@@ -138,19 +138,29 @@ func (h *memoryHarness) start(t *testing.T) *memoryServer {
 
 func (h *memoryHarness) startWithBlockIndexLease(t *testing.T) *memoryServer {
 	t.Helper()
+	started := time.Now()
 	release, err := tryHoldBlockIndexLease(testwait.Context(t), t.Name(), h.database.Pool, func() string { return "" })
 	if err != nil {
 		t.Fatal(err)
 	}
+	acquired := time.Now()
+	var ready, observed time.Time
 	defer func() {
+		releasing := time.Now()
 		if err := release(); err != nil {
 			t.Error(err)
 		}
+		if !observed.IsZero() {
+			t.Logf("headings lease phases acquire=%.6fs boot=%.6fs observe=%.6fs release=%.6fs",
+				acquired.Sub(started).Seconds(), ready.Sub(acquired).Seconds(), observed.Sub(ready).Seconds(), time.Since(releasing).Seconds())
+		}
 	}()
 	server := h.start(t)
+	ready = time.Now()
 	if err := server.waitForBlockedIndexAttempt(0, time.Time{}); err != nil {
 		t.Fatalf("the periodic block-index worker's first attempt: %v", err)
 	}
+	observed = time.Now()
 	return server
 }
 
