@@ -996,9 +996,20 @@ func (r *keptRun) trackedIssues() []string {
 }
 
 func (r *keptRun) noteBefore() {
-	r.treeBefore = r.treesOfTrackedIssues()
-	r.owedBefore = r.owedRefs()
-	r.rowsBefore = r.issuedRows()
+	const before = `select
+		(select coalesce(jsonb_object_agg(key, tree), '{}') from issues where key = any($1)),
+		array(` + keptOwedRefsSQL + `),
+		coalesce(pg_sequence_last_value('outbox_id_seq'), 0)`
+	var trees map[string]string
+	var refs []string
+	if err := r.pool.QueryRow(r.ctx, before, r.trackedIssues()).Scan(&trees, &refs, &r.rowsBefore); err != nil {
+		r.fatalf("read the trees, owed decisions and issued rows before the step: %v", err)
+	}
+	r.treeBefore = trees
+	r.owedBefore = make(map[string]bool, len(refs))
+	for _, ref := range refs {
+		r.owedBefore[ref] = true
+	}
 }
 
 func (r *keptRun) noteMoves() {
@@ -1041,12 +1052,14 @@ func (r *keptRun) treesOfTrackedIssues() map[string]string {
 	return trees
 }
 
+const keptOwedRefsSQL = `select ref from parked_decisions
+	union
+	select named.ref from pending_task_deliveries pending,
+		lateral jsonb_to_recordset(coalesce(pending.kept_decisions->'decisions', '[]'::jsonb)) as named(ref text)
+	where pending.confirmed_at is null`
+
 func (r *keptRun) owedRefs() map[string]bool {
-	rows, err := r.pool.Query(r.ctx, `select ref from parked_decisions
-		union
-		select named.ref from pending_task_deliveries pending,
-			lateral jsonb_to_recordset(coalesce(pending.kept_decisions->'decisions', '[]'::jsonb)) as named(ref text)
-		where pending.confirmed_at is null`)
+	rows, err := r.pool.Query(r.ctx, keptOwedRefsSQL)
 	if err != nil {
 		r.fatalf("read the decisions still owed: %v", err)
 	}
@@ -3183,14 +3196,6 @@ func (r *keptRun) enqueue(issue string, payload record.OutboxPayload) {
 	}
 }
 
-func (r *keptRun) issuedRows() int64 {
-	var id int64
-	if err := r.pool.QueryRow(r.ctx, "select coalesce(pg_sequence_last_value('outbox_id_seq'), 0)").Scan(&id); err != nil {
-		r.fatalf("read the newest outbox row the run has issued: %v", err)
-	}
-	return id
-}
-
 func (r *keptRun) lastRow() int64 {
 	var id int64
 	if err := r.pool.QueryRow(r.ctx, "select coalesce(max(id), 0) from outbox where "+notStateRows).Scan(&id); err != nil {
@@ -3222,13 +3227,13 @@ func (r *keptRun) rootGeneration(topic string) (uint64, bool, error) {
 func (r *keptRun) waitsForSlot() bool { return r.waitsForItsSlot(r.root) }
 
 func (r *keptRun) waitsForItsSlot(tree *keptTree) bool {
-	stored := r.issueRecord(tree.key)
-	if stored == nil {
-		return false
-	}
 	var waits bool
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
+		stored, err := r.records.Issue(r.ctx, tx, tree.key)
+		if err != nil || stored == nil {
+			waits = false
+			return err
+		}
 		waits, err = record.WaitsForSlot(r.ctx, tx, r.records, *stored, nil)
 		return err
 	}); err != nil {
