@@ -1523,7 +1523,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestAStateSeqOfZeroIsServedAtItsContract"]	300	["//packages/daemon/internal/api:api_test_shard_7","go",["TestAStateSeqOfZeroIsServedAtItsContract"]]
 //packages/daemon/internal/api:api_test	go	["TestAStepRowOfAnotherProjectsIssueNamesThisDaemonsOwnClaim"]	300	["//packages/daemon/internal/api:api_test_shard_4","go",["TestAStepRowOfAnotherProjectsIssueNamesThisDaemonsOwnClaim"]]
 //packages/daemon/internal/api:api_test	go	["TestAStepThatWaitsIsNoRunningStepOfItsAgentsCalls"]	300	["//packages/daemon/internal/api:api_test_shard_9","go",["TestAStepThatWaitsIsNoRunningStepOfItsAgentsCalls"]]
-//packages/daemon/internal/api:api_test	go	["TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused"]	300	["//packages/daemon/internal/api:api_test_shard_2","go",["TestAStopOfATaskWhoseRootWaitsOnAPersonIsRefused"]]
 //packages/daemon/internal/api:api_test	go	["TestAStoredStepHoldsReplacementCharacterForNULInItsToolAndCallID"]	300	["//packages/daemon/internal/api:api_test_shard_7","go",["TestAStoredStepHoldsReplacementCharacterForNULInItsToolAndCallID"]]
 //packages/daemon/internal/api:api_test	go	["TestASupersededControllerLaunchNeverRegistersAfterARestart"]	300	["//packages/daemon/internal/api:api_test_shard_5","go",["TestASupersededControllerLaunchNeverRegistersAfterARestart"]]
 //packages/daemon/internal/api:api_test	go	["TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestATestingVerdictAfterTheMergedCloseIsNoReportOnTheProductionCheck"]]
@@ -1811,7 +1810,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/api:api_test	go	["TestStateSeparatesSelectedOwnerPlanFromDefaultDraw"]	300	["//packages/daemon/internal/api:api_test_shard_9","go",["TestStateSeparatesSelectedOwnerPlanFromDefaultDraw"]]
 //packages/daemon/internal/api:api_test	go	["TestStepRunWaitAnswerGoldens"]	300	["//packages/daemon/internal/api:api_test_shard_5","go",["TestStepRunWaitAnswerGoldens"]]
 //packages/daemon/internal/api:api_test	go	["TestStopNamingAPlanTaskSelectsItsClaimAmongSameRole"]	300	["//packages/daemon/internal/api:api_test_shard_8","go",["TestStopNamingAPlanTaskSelectsItsClaimAmongSameRole"]]
-//packages/daemon/internal/api:api_test	go	["TestStopTaskRecordsTheOwnersStop"]	300	-
 //packages/daemon/internal/api:api_test	go	["TestTask310RouteGoldens"]	300	["//packages/daemon/internal/api:api_test_shard_11","go",["TestTask310RouteGoldens"]]
 //packages/daemon/internal/api:api_test	go	["TestTheArchitectsBackwardMoveNamesItsIssue"]	300	["//packages/daemon/internal/api:api_test_shard_2","go",["TestTheArchitectsBackwardMoveNamesItsIssue"]]
 //packages/daemon/internal/api:api_test	go	["TestTheBodyDecoderRefusesAStringHoldingANul"]	300	["//packages/daemon/internal/api:api_test_shard_3","go",["TestTheBodyDecoderRefusesAStringHoldingANul"]]
@@ -9731,6 +9729,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestTwoUploadsAtOnceStayWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_merge_bot_runtime_test	go	["TestMergeBotResultsReadsRuntime"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_merge_bot_runtime_test	go	["TestMergeBotStagingRuntime"]	120	-
+//packages/envoy/cmd/dispatch:dispatch_migrate_bounds_test	go	["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]]
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestABrowserEditIsAnsweredOnlyOnceItIsStored"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestACalloutInsideAnAskAppliesOnBothProcesses"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestADeliveryAKilledProcessLeftPendingIsSentByTheOther"]	300	-
@@ -9861,7 +9860,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAServerListensBeforeItsRecountEnds"]	120	["//packages/envoy/cmd/dispatch:dispatch_test","go",["TestTheServerFillsTheCoverageCountsAfterItListens"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_12","go",["TestAServerWhoseBusAnswersLateWithoutTheStreamReportsIt"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAServerWhoseBusDoesNotAnswerServes"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_10","go",["TestAServerWhoseBusDoesNotAnswerServes"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_11","go",["TestAServerWhoseBusHandshakeHangsServesAfterTheBound"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestAServerWhoseBusHoldsNoStreamExitsNamingIt"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_9","go",["TestAServerWhoseBusHoldsNoStreamExitsNamingIt"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_20","go",["TestASideQuestionAKilledProcessLeftUnsentIsSentOnceByItsSuccessor"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestASignInIssuerOutageAnswersThePageAndTheAPI503AndKeepsTheCookie"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_10","go",["TestASignInIssuerOutageAnswersThePageAndTheAPI503AndKeepsTheCookie"]]
@@ -21222,29 +21220,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test	go	["TestWindowRanksIssuesOfAnyProjectsInOneOrder"]	300	["//packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_3","go",["TestWindowRanksIssuesOfAnyProjectsInOneOrder"]]
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test	go	["TestWorkerDeadlineStillPostsNotJudged"]	300	["//packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_3","go",["TestWorkerDeadlineStillPostsNotJudged"]]
 //packages/envoy/internal/dispatch/mergewindow:mergewindow_test	go	["TestWorkerRepliesSurviveUnrelatedWakes"]	300	["//packages/envoy/internal/dispatch/mergewindow:mergewindow_test_shard_2","go",["TestWorkerRepliesSurviveUnrelatedWakes"]]
-//packages/envoy/internal/dispatch/model:model_check_states_test	go	["TestCheckStateChangedEventPayloadGolden"]	300	-
-//packages/envoy/internal/dispatch/model:model_check_states_test	go	["TestCheckStateChangedEventPayloadWritesEachListAsAList"]	300	-
-//packages/envoy/internal/dispatch/model:model_check_states_test	go	["TestTheCICaseTagIsContractsList"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestAnActorsProvenMarkRoundTripsAndIsWrittenOnlyWhenTrue"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestAnAnswerReadsAsOneLineByTheSharedCases"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestAnchorEncodesArtifactIDAsAString"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestApprovalWireProjections"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestAskCarriesTheBacklinkCountKey"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestCanonicalLoginLowersASCIILettersAlone"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestDecodeAnchorReadsOnlyAStringArtifactID"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestDecodeAnchorStillFailsOnAnotherMalformedField"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestEventBodyCarriesABodyAtTheBoundWhole"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestEventBodyCountsTheUTF16Cases"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestEventBodyCutsAtALineBreakThenAtACharacter"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestEventBodyCutsAtTheLastBlankLineInsideTheBound"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestEventBodyFixtureIsWhatEventBodyAnswers"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestEventBodyNeverCutsInsideASurrogatePair"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestEventBodyNeverCutsToNothing"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestEveryCutBodyIsWithinTheBound"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestIsCommandLineUsesOnlyTheFirstCharacter"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestIsPersonIsThePersonsOwnCredentialAlone"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestIssueDependencyCopiesFollowStoredBlockedBy"]	300	-
-//packages/envoy/internal/dispatch/model:model_test	go	["TestIssueEventsKeepEqualDependencySpellings"]	300	-
 //packages/envoy/internal/dispatch/modelpace:modelpace_test	go	["TestACallHeldByItsCeilingKeepsNoPlaceInItsDeploymentsLine"]	300	-
 //packages/envoy/internal/dispatch/modelpace:modelpace_test	go	["TestACallerWithALimiterOfItsOwnBreaksTheDeploymentsQuota"]	300	-
 //packages/envoy/internal/dispatch/modelpace:modelpace_test	go	["TestACallersTokensAMinuteAreTheSmallerOfItsDeploymentsAndItsCeiling"]	300	-
@@ -26652,7 +26627,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools-daemon-restart.test.ts","handoff_complete retries a connection the daemon closed before answering, and passes on the repeat's refusal marked as possibly following an applied attempt"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools-daemon-restart.test.ts","handoff_complete waits out a daemon that refuses connections while it restarts, and tells the agent once"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools-daemon-restart.test.ts","register_gate waits out a restarting daemon"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools-daemon-restart.test.ts","register_plan and stop_task wait out a restarting daemon"]	300	-
+//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools-daemon-restart.test.ts","register_plan waits out a restarting daemon"]	300	["//packages/pi-legion:bun_test_plugin","bun",["packages/pi-legion/src/tools-daemon-restart.test.ts","register_plan and stop_task wait out a restarting daemon"]]
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools-daemon-restart.test.ts","sign_off waits out a restarting daemon with a fresh grant on each attempt, and a 409 is not retried"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools-daemon-restart.test.ts","the daemon's own 502 or 503, which carries its code, is its answer and is not retried"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools.test.ts","a completion once the issue moved on posts the report it gives of the phase it left, and @- where that phase writes none"]	300	-
@@ -26710,7 +26685,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools.test.ts","resume_agent resumes an agent, resume names no issue, and a paused project's refusal names resume"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools.test.ts","retry_or_escalate takes a reason"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools.test.ts","sign_off, retry_or_escalate and request_backward_move send the task they name"]	300	-
-//packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools.test.ts","stop_task stops the task its block names, and is the architect's alone"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools.test.ts","the controller asks for the replacement of an issue's pod with its own grant"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools.test.ts","the controller can stop the claim named in read_state"]	300	-
 //packages/pi-legion:bun_test_plugin	bun	["packages/pi-legion/src/tools.test.ts","the controller pauses the project with its reason and resumes it, and each answer is the daemon's golden"]	300	-

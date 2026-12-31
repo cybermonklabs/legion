@@ -18,6 +18,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -125,6 +127,10 @@ func (rig *originRig) write(t *testing.T) {
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		select 'comment', id::text, 'part_of', 'issue', issue_key, statement_timestamp(), author, 0, true from comments where issue_key = $1 and ask_id is null
 	`, rig.issue)
+	apitest.SeedExec(t, rig.Database, "each agent's approval of the document", `
+		insert into artifact_reviews (artifact_id, version, state, actor)
+		select $1::uuid, 1, 'approved', author from comments where id::text = any($2::text[])
+	`, rig.document, slices.Collect(maps.Values(rig.comments)))
 	resolved := testserver.CreatedID(t, rig.as(t, agentNamingPrivate, http.MethodPost, comments, map[string]any{"body": "The gate is shut."}))
 	apitest.RequireTaken(t, "resolve a comment", rig.as(t, agentNamingPrivate, http.MethodPost, "/api/v1/comments/"+resolved+"/resolve", map[string]any{}), http.StatusOK)
 	deleted := testserver.CreatedID(t, rig.as(t, agentNamingPrivate, http.MethodPost, comments, map[string]any{"body": "The gate is open."}))
@@ -133,6 +139,16 @@ func (rig *originRig) write(t *testing.T) {
 	apitest.RequireTaken(t, "claim the issue", rig.as(t, agentNamingPrivate, http.MethodPost, "/api/v1/issues/"+rig.issue+"/claim", map[string]any{}), http.StatusOK)
 	apitest.CreatedIssue(t, "file an issue", rig.as(t, agentNamingPrivate, http.MethodPost, "/api/v1/issues",
 		map[string]any{"project": apitest.BrokerTestProject, "title": "Paint the gate", "force": true}))
+	apitest.AccessWrite(t, rig.Database, "name a spec source by each agent", func(tx pgx.Tx) error {
+		for _, session := range slices.Sorted(maps.Keys(originTitles)) {
+			by := model.Actor{Kind: "session", ID: session, Origin: &model.ActorOrigin{SessionTitle: originTitles[session]}}
+			if _, err := rig.Deps.Events.Append(t.Context(), tx, model.SpecSourceUpdated.New(model.Event{ProjectKey: new(apitest.BrokerTestProject)}, by,
+				model.SpecSourceEventPayload{Source: model.SpecSource{Project: apitest.BrokerTestProject, Repo: "acme/" + placeOf(session), Branch: "main", CreatedBy: by}})); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from events`).Scan(&rig.events); err != nil {
 		t.Fatalf("count the events: %v", err)
 	}
@@ -193,6 +209,7 @@ func (rig *originRig) reads() []originRead {
 			originRead{path: version + "/issues/" + rig.issue + "/asks", names: everyone},
 			originRead{path: version + "/issues/" + rig.issue + "/events", names: everyone, events: true},
 			originRead{path: version + "/artifacts/" + rig.document + "/events", names: everyone, events: true},
+			originRead{path: version + "/artifacts/" + rig.document + "/reviews", names: everyone},
 			originRead{path: version + "/issues/" + rig.issue + "/collaborators", names: everyone},
 			originRead{path: version + "/reference-targets?" + targets.Encode(), names: everyone},
 			originRead{path: version + "/references?" + url.Values{"to": {berthsAddress}}.Encode(), names: everyone},
@@ -251,19 +268,19 @@ func requireOrigins(t *testing.T, what string, response *httptest.ResponseRecord
 	}
 }
 
-func commentEvents(value any) []map[string]any {
+func eventsByAgents(value any) []map[string]any {
 	var found []map[string]any
 	switch value := value.(type) {
 	case []any:
 		for _, each := range value {
-			found = append(found, commentEvents(each)...)
+			found = append(found, eventsByAgents(each)...)
 		}
 	case map[string]any:
-		if value["type"] == "comment.created" {
+		if value["type"] == "comment.created" || value["type"] == model.SpecSourceUpdated.Type() {
 			return []map[string]any{value}
 		}
 		for _, each := range value {
-			found = append(found, commentEvents(each)...)
+			found = append(found, eventsByAgents(each)...)
 		}
 	}
 	return found
@@ -272,10 +289,13 @@ func commentEvents(value any) []map[string]any {
 func requireEventOrigins(t *testing.T, what string, answer any, names, hidden []string) {
 	t.Helper()
 	written := map[string]int{}
-	for _, event := range commentEvents(answer) {
+	for _, event := range eventsByAgents(answer) {
 		places := map[string]any{"actor": event["actor"]}
 		if payload, held := event["payload"].(map[string]any); held {
 			places["payload.author"] = payload["author"]
+			if source, held := payload["source"].(map[string]any); held {
+				places["payload.source.created_by"] = source["created_by"]
+			}
 		}
 		for place, named := range places {
 			actor, _ := named.(map[string]any)
@@ -525,5 +545,30 @@ func TestARefusalAndAWritesAnswerNameAHiddenAgentWithoutItsOrigin(t *testing.T) 
 		require("a person's "+state.write+" of a comment "+state.name, apitest.DispatchRequest(t, rig.Handler, http.MethodPost,
 			"/api/v1/comments/"+rig.comments[agentOfBoth]+"/"+state.write, map[string]any{}, apitest.UnlistedPerson),
 			http.StatusOK, "", "author", agentOfBoth, state.hidden)
+	}
+	for _, caller := range []struct {
+		name, token string
+		hidden      bool
+	}{
+		{"by an outsider's agent", rig.NamingTokenOf(apitest.UnlistedPerson), true},
+		{"by a member's agent", rig.NamingTokenOf(apitest.ListedPerson), false},
+	} {
+		issue, comment := "/api/v1/issues/"+rig.issue, "/api/v1/comments/"+rig.comments[agentOfBoth]
+		for _, request := range []struct {
+			name, method, path      string
+			body                    map[string]any
+			status                  int
+			holder, member, session string
+		}{
+			{"a read of the comment", http.MethodGet, comment, nil, http.StatusOK, "comment", "author", agentOfBoth},
+			{"a resolve of the comment", http.MethodPost, comment + "/resolve", map[string]any{}, http.StatusOK, "", "author", agentOfBoth},
+			{"a reopen of the comment", http.MethodPost, comment + "/reopen", map[string]any{}, http.StatusOK, "", "author", agentOfBoth},
+			{"a refused claim", http.MethodPost, issue + "/claim", map[string]any{}, http.StatusConflict, "claim", "actor", agentNamingPrivate},
+			{"a read of the issue", http.MethodGet, issue, nil, http.StatusOK, "claim", "actor", agentNamingPrivate},
+			{"a new title", http.MethodPatch, issue, map[string]any{"title": "Rebuild the quay " + caller.name}, http.StatusOK, "claim", "actor", agentNamingPrivate},
+		} {
+			require(request.name+" "+caller.name, rig.Send(t, caller.token, request.method, request.path, request.body),
+				request.status, request.holder, request.member, request.session, caller.hidden)
+		}
 	}
 }
