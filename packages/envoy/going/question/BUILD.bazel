@@ -23,6 +23,7 @@ go_library(
         "//packages/envoy/going",
         "//packages/envoy/going/agentwire",
         "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/goingapi",
         "//packages/envoy/internal/dispatch/pmdoc",
         "//packages/envoy/internal/dispatch/text",

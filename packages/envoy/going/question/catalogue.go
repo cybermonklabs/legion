@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -209,7 +210,7 @@ func (r *catalogueReader) get(ctx context.Context, label, target string, operati
 	r.used++
 	read, err := r.a.run.Get(ctx, label, target)
 	var failed *agentwire.Error
-	if errors.As(err, &failed) && failed.Code == agentwire.CodeCallFailed {
+	if errors.As(err, &failed) && failed.Code == apicode.AgentCallFailed.FrameName() {
 		r.a.unread(label, "Dispatch could not answer it now")
 		return nil, 0, nil
 	}
