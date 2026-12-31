@@ -7849,7 +7849,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/daemon/internal/supervise:supervise_test	go	["TestARetryWhoseTakeBackWriteFailedKeepsItsID"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestAReviewTaskLeavesTheWorkingCopyUnchanged"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARevivalDuringAReservedCleanupLaunchesNothingAndChargesNoBudget"]	300	-
-//packages/daemon/internal/supervise:supervise_test	go	["TestARevivedClaimBindsTheTreesOpenEpochBeforeItLaunches"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARevocationTheBrokerRefusesIsNotRetried"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARoleStoppedWhileItsWriteIsInFlightIsCountedCancelled"]	300	-
 //packages/daemon/internal/supervise:supervise_test	go	["TestARoleStoppedWhileItsWriteIsQueuedIsCountedCancelled"]	300	-
