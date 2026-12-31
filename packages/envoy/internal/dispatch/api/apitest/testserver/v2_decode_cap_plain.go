@@ -53,7 +53,7 @@ func (tour *RouteTour) HoldRoomOpen(t *testing.T, artifactID string) {
 	documents := RoutedDocuments(t, tour.Served)
 	sockets := &apitest.ServedSockets{Finished: make(map[string]chan struct{})}
 	server := httptest.NewServer(sockets.Serve(func(w http.ResponseWriter, r *http.Request) {
-		documents.ServeHTTP(w, r.WithContext(docs.WithSocketCaller(r.Context(), docs.PersonCaller("alice"))))
+		documents.ServeHTTP(w, r.WithContext(docs.WithDecidedSocketCaller(r.Context(), docs.PersonCaller("alice"), nil)))
 	}))
 	testcleanup.Add(t, server.Close)
 	url := "ws" + strings.TrimPrefix(server.URL, "http") + "/ws/doc/" + artifactID + "?schema_version=" + strconv.Itoa(pmdoc.SchemaVersion())
