@@ -56,10 +56,10 @@ import {
   type ModRowAttribution,
   type ModRowAttributionAnswer,
   type ModSessionEndReason,
-  modSocketPath,
   type ModStepPart,
   type ModStopReason,
   type ModTurnReason,
+  modSocketPath,
   modVersionAtLeast,
   RECOVERY_MARKER_PREFIX,
 } from "./mod-protocol"
