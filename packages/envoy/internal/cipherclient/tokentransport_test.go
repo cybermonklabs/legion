@@ -467,6 +467,55 @@ func TestATokenTransportWithNoBaseSendsOnTheDefaultTransport(t *testing.T) {
 	}
 }
 
+// Not parallel: the session credential uses the shared HTTP client transport.
+func TestBothTransportsAgreeWhetherATokenIsNotActive(t *testing.T) {
+	const notActive = `{"code":"BROKER_TOKEN_NOT_ACTIVE","error":"the secrets broker does not hold this access token as live"}`
+	const target = "https://example.test"
+	for _, row := range []struct {
+		name, mediaType string
+		status          int
+		dropped         bool
+	}{
+		{"401 JSON", "application/json; charset=utf-8", http.StatusUnauthorized, true},
+		{"401 problem JSON", "application/problem+json", http.StatusUnauthorized, true},
+		{"401 text with the same words", "text/plain; charset=utf-8", http.StatusUnauthorized, false},
+		{"403 JSON", "application/json", http.StatusForbidden, false},
+		{"200 JSON", "application/json", http.StatusOK, false},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			answers := func() http.RoundTripper {
+				sent := 0
+				return roundTripFunc(func(*http.Request) (*http.Response, error) {
+					if sent++; sent > 1 {
+						return &http.Response{StatusCode: http.StatusOK, Body: http.NoBody}, nil
+					}
+					return &http.Response{StatusCode: row.status, Header: http.Header{"Content-Type": {row.mediaType}}, Body: io.NopCloser(strings.NewReader(notActive))}, nil
+				})
+			}
+			tokenBroker := newStubBroker(t, credentialAnswer)
+			client, err := New(Config{BrokerURL: tokenBroker.Address(), Key: testKey(t), Subject: projectedStub(), HTTP: &http.Client{Transport: ownTransport(t)}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			brokerTransport := NewTokenTransport(client, answers())
+			for range 2 {
+				if _, err := credentialCall(t.Context(), brokerTransport, target+"/service"); err != nil {
+					t.Fatal("broker token transport request failed")
+				}
+			}
+			sessionBroker := newStubBroker(t, credentialAnswer)
+			session := credentialFixture(t, SessionCredentialConfig{Origin: target, Getenv: getenvOf(map[string]string{"AGENT_SECRETS_URL": sessionBroker.URL()})})
+			if _, err := credentialCall(t.Context(), session.Transport(answers()), target+"/service"); err != nil {
+				t.Fatal("session credential request failed")
+			}
+			brokerDropped, sessionDropped := len(tokenBroker.Requests()) == 2, len(sessionBroker.Requests()) == 2
+			if brokerDropped != row.dropped || sessionDropped != row.dropped {
+				t.Errorf("the broker token transport dropped the token %t and the session credential dropped it %t, want both %t", brokerDropped, sessionDropped, row.dropped)
+			}
+		})
+	}
+}
+
 func presentTo(t *testing.T, caller *http.Client, target string) (int, string) {
 	t.Helper()
 	response, err := caller.Get(target)
