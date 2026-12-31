@@ -1426,7 +1426,7 @@ func TestMergeBotLandsDirectNothingOutsideLandMode(t *testing.T) {
 }
 
 func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *testing.T) {
-	for _, kind := range []string{"moved", "closed", "merged", "private-names"} {
+	for _, kind := range []string{"moved", "closed", "merged", "missing required check"} {
 		t.Run(kind, func(t *testing.T) {
 			r, g := newLandingRig(t)
 			switch kind {
@@ -1437,10 +1437,10 @@ func TestMergeBotLandsDirectRejectingChangedOrUnreadyMembersBeforeAnyMerge(t *te
 			case "merged":
 				g.pulls[1].merged, g.pulls[1].closed, g.pulls[1].mergeCommit = true, true, "someone-elses-merge"
 				g.commits["someone-elses-merge"] = mergebot.Commit{Tree: "someone-elses-tree", Parents: []string{"another-parent"}}
-			case "private-names":
+			case "missing required check":
 				o := r.readiness.Snapshot.PullRequests[0].GitHubReadiness
-				o.Rules.Required = append(o.Rules.Required, "private-names")
-				o.HeadChecks.Contexts = slices.DeleteFunc(o.HeadChecks.Contexts, func(c mergewindow.GitHubCheckEvidence) bool { return c.Name == "private-names" })
+				o.Rules.Required = append(o.Rules.Required, "check-metadata")
+				o.HeadChecks.Contexts = slices.DeleteFunc(o.HeadChecks.Contexts, func(c mergewindow.GitHubCheckEvidence) bool { return c.Name == "check-metadata" })
 			}
 			r.step(t)
 			if len(g.merges()) != 0 || g.check("head-1") == "success" || r.first(t).Verdict != mergebot.StagingNotReady {

@@ -41,7 +41,7 @@ func TestTheBootsEvaluatorHandsEachJudgedEvaluationToTheMergeBot(t *testing.T) {
 	head := strings.Repeat("1", 40)
 	base := strings.Repeat("b", 40)
 	pr := mergewindow.PullRequest{Number: 7, Head: head, FactsHead: head, ChecksHead: head, HeadRef: "b7", BaseRef: "main",
-		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title", "private-names"}, Rank: mergewindow.DeliveryRank{Known: true}}
+		SuccessfulChecks: []string{mergebot.CIOKCheck, "pr-title"}, Rank: mergewindow.DeliveryRank{Known: true}}
 	mergewindowtest.SetGitHubInputs(&pr, base)
 	var passAt time.Time
 	if err := database.Pool.QueryRow(t.Context(), `select clock_timestamp()`).Scan(&passAt); err != nil {

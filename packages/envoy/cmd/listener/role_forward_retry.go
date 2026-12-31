@@ -26,7 +26,7 @@ func (s *roleSend) answeredLateForward(ctx context.Context, resolvedAt time.Time
 	}
 	seq := ack.Sequence
 	readCtx, cancelRead := clock.WithShownTimeout(s.d.delivery.clk(), context.WithoutCancel(ctx), roleForwardTimeout)
-	frame, stored, err := readStoredFrame(readCtx, s.d.client, s.d.delivery.takeoverFaults, contracts.LegacyAgentSubject(s.holder), forwarded, seq)
+	frame, stored, err := readStoredFrame(readCtx, s.d.client, *s.d.delivery, contracts.LegacyAgentSubject(s.holder), forwarded, seq)
 	cancelRead()
 	if err != nil {
 		s.maybeStored(s.shownForwardError("edge listener could not read back a role forward acknowledged past its fence; its answer names no holder",
@@ -92,6 +92,23 @@ func keepPastWithdrawn(cfg listenerDeliveryHandlerConfig, path string, sent bus.
 	return keep
 }
 
+type pastPlanted struct{ sentAs, msgID string }
+
+func (p pastPlanted) from(sentAs string) string {
+	if p.sentAs != sentAs {
+		return sentAs
+	}
+	return p.msgID
+}
+
+func (s *roleSend) planted(ctx context.Context, seq uint64) bool {
+	if !s.d.client.SourceCheckEnabled() {
+		return false
+	}
+	_, _, err := readStoredFrame(ctx, s.d.client, *s.d.delivery, contracts.LegacyAgentSubject(s.holder), s.forwardedTo(s.holder), seq)
+	return errors.Is(err, errStoredCopyRefused)
+}
+
 func (s *roleSend) standing(ctx context.Context, seq uint64) (held contracts.Envelope, stored bus.StoredMessage, withdrawn, answered bool) {
 	held, stored, read := s.heldCopy(ctx, s.holder, seq)
 	if !read {
@@ -141,12 +158,22 @@ func frameStoredLate(frame contracts.Envelope, stored bus.StoredMessage) bool {
 	return stored.Time.Sub(sentAt) >= lateFrameAge-streamClockAllowance
 }
 
-func readStoredFrame(ctx context.Context, reader copyReader, hooks *takeoverFaultHooks, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
+func underAnothersKey(cfg listenerDeliveryHandlerConfig, held, item contracts.Envelope) bool {
+	return cfg.client.SourceCheckEnabled() && bus.MsgIDKey(held) != bus.MsgIDKey(item)
+}
+
+func readStoredFrame(ctx context.Context, reader copyReader, cfg listenerDeliveryHandlerConfig, subject string, item contracts.Envelope, seq uint64) (contracts.Envelope, bus.StoredMessage, error) {
 	frame, stored, err := storedCopy(ctx, reader, subject, item, seq)
 	if err != nil {
 		return frame, stored, err
 	}
-	stored.Time = hooks.frameStoredAt(subject, seq, stored.Time)
+	stored.Time = cfg.takeoverFaults.frameStoredAt(subject, seq, stored.Time)
+	if err := refuseForgedCopy(cfg, stored); err != nil {
+		return frame, stored, err
+	}
+	if underAnothersKey(cfg, frame, item) {
+		return frame, stored, fmt.Errorf("%w: sequence %d of %s is not its own: its key makes another message id", errStoredCopyRefused, seq, subject)
+	}
 	return frame, stored, nil
 }
 

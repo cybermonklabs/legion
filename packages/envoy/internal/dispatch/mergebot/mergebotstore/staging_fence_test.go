@@ -35,7 +35,7 @@ func stagingStepRows(t *testing.T, p *store.Pool) string {
 		'pushes',(select jsonb_agg(to_jsonb(x) order by x.staging,x.n) from merge_bot_staging_pushes x),
 		'journal',(select jsonb_agg(to_jsonb(j) order by j.id) from merge_bot_build_journal j),
 		'causes',(select jsonb_agg(to_jsonb(c) order by c.run,c.attempt) from merge_bot_run_causes c),
-		'claims',(select jsonb_agg(to_jsonb(c) order by c.repo) from merge_bot_staging_claims c))::text`).Scan(&rows); err != nil {
+		'marks',(select jsonb_agg(to_jsonb(m) order by m.repo,m.kind) from merge_bot_marks m))::text`).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
 	return rows
@@ -60,8 +60,8 @@ func holdStagingLease(t *testing.T, p *store.Pool) {
 
 func stagingClaimAt(t *testing.T, p *store.Pool, at string) {
 	t.Helper()
-	if _, err := p.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,$2::timestamptz)
-		on conflict(repo) do update set claimed_at=excluded.claimed_at`, fencedRepo, at); err != nil {
+	if _, err := p.Exec(t.Context(), `insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging',$2::timestamptz)
+		on conflict(repo,kind) do update set claimed_at=excluded.claimed_at`, fencedRepo, at); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -168,7 +168,7 @@ func TestAStagingStepWriteOfAFormerLeaseHolderIsRefused(t *testing.T) {
 		{write: "KeepStagingClaim", fixture: func(t *testing.T) (*mergebotstore.Store, *store.Pool, mergebot.Staging) {
 			s, p := openStore(t)
 			holdStagingLease(t, p)
-			if _, err := p.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-interval '1 hour')`, fencedRepo); err != nil {
+			if _, err := p.Exec(t.Context(), `insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging',now()-interval '1 hour')`, fencedRepo); err != nil {
 				t.Fatal(err)
 			}
 			return s, p, mergebot.Staging{Repo: fencedRepo}

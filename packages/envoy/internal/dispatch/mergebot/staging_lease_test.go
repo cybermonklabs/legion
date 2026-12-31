@@ -152,7 +152,7 @@ func (p stagingProcess) awaitEntered(t *testing.T, steps *stagingSteps, done <-c
 func stagingClaimAt(t *testing.T, r *stagingRig) time.Time {
 	t.Helper()
 	var at time.Time
-	if err := r.p.QueryRow(t.Context(), `select claimed_at from merge_bot_staging_claims where repo=$1`, stagingRepo).Scan(&at); err != nil {
+	if err := r.p.QueryRow(t.Context(), `select claimed_at from merge_bot_marks where repo=$1 and kind='staging'`, stagingRepo).Scan(&at); err != nil {
 		t.Fatal(err)
 	}
 	return at
@@ -162,7 +162,7 @@ func stagingClaimDue(t *testing.T, r *stagingRig, claim time.Duration) func() bo
 	return func() bool {
 		var due bool
 		if err := r.p.QueryRow(t.Context(), `select claimed_at <= now() - $2::bigint * interval '1 microsecond'
-			from merge_bot_staging_claims where repo = $1`, stagingRepo, claim.Microseconds()).Scan(&due); err != nil {
+			from merge_bot_marks where repo = $1 and kind = 'staging'`, stagingRepo, claim.Microseconds()).Scan(&due); err != nil {
 			t.Fatal(err)
 		}
 		return due
@@ -171,8 +171,8 @@ func stagingClaimDue(t *testing.T, r *stagingRig, claim time.Duration) func() bo
 
 func makeStagingClaimDue(t *testing.T, r *stagingRig) {
 	t.Helper()
-	if _, err := r.p.Exec(t.Context(), `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()-interval '2 hours')
-		on conflict(repo) do update set claimed_at=excluded.claimed_at`, stagingRepo); err != nil {
+	if _, err := r.p.Exec(t.Context(), `insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging',now()-interval '2 hours')
+		on conflict(repo,kind) do update set claimed_at=excluded.claimed_at`, stagingRepo); err != nil {
 		t.Fatal(err)
 	}
 }

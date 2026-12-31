@@ -42,10 +42,6 @@ Before enabling a repository in `DISPATCH_MERGE_WINDOW_REPOS`:
 Before a ruleset requires `merge-window`, read what a complete read costs in a `dispatch: merge window reconcile pass` line with `complete_reads` above 0 and `failed` 0.
 Its queries, points and time are totals over every repository of the pass; the `dispatch: merge window repository read` line gives the `wall` time of that repository's read.
 A `merge window: answered conflict questions` line of the conflict worker belongs to the `dispatch: merge window pass` line whose `ask_by` equals its `deadline`.
-GitHub leaves a small share of new connections without an answer, and git waits for such a connection for up to 300 seconds.
-So the conflict worker's git reaches an `https` origin through a relay in the worker's own process, which sends the first message again on a new connection where the origin answers nothing for 5 seconds, on three connections at most.
-Each one it gives up logs `merge window: the origin left a new connection without an answer`.
-A request that names a proxy of its own, as the merge bot's do, goes through that proxy and has no such bound.
 In the pass line's `requests` field, an empty `installation` means that the client did not know it, and `answer` 0 that no HTTP response came.
 Each decision pass reads the default branch's rules from GitHub once (`GET /repos/{owner}/{repo}/rules/branches/{branch}`) and decides under that read.
 The reconcile pass reads them through the same reader, but only to time the first read of each head's required checks (`required_check_started_at`); it records no rules on the repository, and a failed read fails the repository's read.
@@ -81,10 +77,25 @@ The delete takes every row of the repository, not only a wake's, since that rele
 If you did not run it before the roll back, and that release logs `a pull request's facts are left unread` with `effective branch rules do not show the delivered policy of ruleset <id>`, run it for the repository in the log line.
 Run it once only: if the error comes back after the delete, do not delete again, and roll forward to a build that has the fix.
 
+GitHub leaves a small share of new connections without an answer, and git waits for such a connection for up to 300 seconds.
+So the conflict worker's git reaches an `https` origin through a relay in the worker's own process.
+The relay gives a connection up where the name lookup and the connection take more than 5 seconds, or where the origin sends no byte within 5 seconds of the client's first message, and sends that message again on a new connection, on three connections at most.
+For one connection of git, the relay's three connections of 10 seconds at most make git wait at most 30 seconds for an answer or an error, well within the 5 minutes that the window gives each of its requests to the worker.
+A request whose joint fetch fails fetches for each of its questions alone, so one request can still wait on several such connections of git.
+Each connection that the relay gives up logs one line, by what happened to it: `merge window: the relay could not open a connection to the origin` where the name lookup failed or took more than its 5 seconds, or the origin refused the connection, `merge window: the origin left a new connection without an answer` where the origin did not answer the connection within its 5 seconds, or sent nothing within 5 seconds of the client's first message, and `merge window: the origin closed a new connection without an answer` where the origin closed it first.
+A count of the second line is the count of connections that GitHub left without an answer, whether it took the connection or not.
+The worker stops with an error when its relay stops, as it does when its own server stops.
+A request that names a proxy of its own, as the merge bot's do, goes through that proxy and has no such bound.
+
 A read that finds the default branch at a tip whose push event Dispatch has not applied asks GitHub whether that tip contains the stored one, since a merge a few seconds old looks the same there as a force push whose event was lost.
 Where GitHub cannot say, as for a new tip its comparison does not know yet, the read fails and keeps the stored tip, so the next pass asks again.
 The window reads no changed-file list and no CODEOWNERS file.
 It still records each invalidation of a base branch in `merge_window_base_force_pushes`: a repair whose read came before that invalidation stays owed, and an earlier release that reads file lists heeds the record after a roll back.
+A force push whose event Dispatch received but could not record within its delivery bound is kept as owed until a reconcile pass, repair pass or refresh records it.
+Each pass and each refresh tries that when it starts, for every repository of the window that owes one, before it reads GitHub, so a failed read, or a pass whose time ends before a repository's turn, does not keep it owed.
+A pass tries again at each repository's turn, before the queue read and, where the queue read and comparison succeed, after them.
+A try records each owed branch on its own, so a branch whose record fails stays owed and keeps no other branch owed.
+A try waits at most two seconds for the repository's base lock, so a lock that another session holds keeps no other repository from its reads.
 A push whose body was too large for one message arrives as a marker.
 Where the envelope's own fields, which the listener writes from that same body, name the same repository, branch, and old and new tips, the window takes their `forced` flag, their push time and a deleted branch's zero tip of the old tip's width, so the marker moves the branch as the whole push would: an ordinary push records no invalidation.
 Where its fields name no `forced` flag, or another push, a new tip that differs from the marker's old tip, or is missing, is a move the window cannot judge if the marker names that old tip, and the window records it as an uncertain invalidation.
@@ -220,7 +231,7 @@ It stands in the repository's pass row (`merge_window_passes.missing_facts`), be
 Times whose last judgement is more than 30 minutes old are dropped, as after a time with the window off.
 A pass that cannot read those times counts each fact from then, a pass that cannot write them counts each new fact from then, and both have the repository judged again within a minute.
 A hold is posted at once, also while another fact of the verdict is missing, where Dispatch can tell that no missing fact of the pull request, its stack or its head would lift it.
-That is so where the hold is the same for each value that the missing facts could have, which a pass tries for up to four facts, or where the pull request is alone at its head and every fact of it, of its lower layers and of the layers above it is read.
+That is so where the hold is the same for each value that the missing facts could have, which a pass tries for up to four facts and up to 16 readings of them, or where the pull request is alone at its head and every fact of it, of its lower layers and of the layers above it is read.
 A missing fact of the holder can still end such a hold, as it can end one whose verdict names no missing fact.
 Any other hold waits with the missing facts.
 A posted nonpassing result stays in that time too, with its old title, so it can name a fact that was read since or a holder that merged.
@@ -287,7 +298,6 @@ A change of the title or summary alone makes no new run where the posted run is 
 The line of a pull request that waits for a lower layer names no queue length or count, so while it waits for the same layer, a change of the queue's length patches nothing of it.
 While GitHub is unread, a pull request that comes, goes or changes can rewrite the give-way summary at each such head, so such a change alone causes no patch at a head with no queue stay where every pull request gives way.
 
-A pass can outlast a repository's check token, so it renews a token that is in its last minute before each run that it creates or updates.
 A verdict that revokes a recorded pass is ordered before its repository's first success, so GitHub does not show two conflicting pull requests as passing.
 A refused write can leave the old success visible until a later pass.
 Among one installation's successes, merge-group acknowledgements post before ordinary pull-request heads: their entries are already in the queue, their check holds the queue, and it has no delivery rank.
@@ -297,6 +307,10 @@ While the hour's attempts are spent, a red check that a pull request no longer e
 Such a success still posts after the installation's merge-group acknowledgements and after the clearing successes ranked above it, and so after the failures that revoke a recorded pass in the repositories of those writes, since each such failure posts just before its repository's first success.
 Whether a success replaces one of them is read from the run recorded at the head, not from GitHub, so a head whose recorded run lags GitHub, or whose record was pruned, is ordered as its record says.
 When the installation's limit refuses the reservation of a create, the pass also ends its writes in every other repository of that installation that still has writes to send, so a write ordered after the refused one cannot take an attempt that the limit frees a moment later; a repository with nothing left to send completes its pass as usual.
+A pass can outlast a repository's check token, so it renews a token that has ended or is in its last minute where it groups the repositories by installation, before it reads back the writes at each head that got no clear answer, and before each run that it creates or updates.
+Where GitHub gives no new token, that repository's checks wait for a later pass at the retry time of the mint.
+Where a token has ended by the time the pass groups the repositories and a stored mint retry time has not passed, the pass holds that repository until that time, as at its start, and sends none of its checks, but the one mint at the give-way bound below goes out all the same.
+The named check publisher renews its token before it reads back a write and before each run that it creates or updates too, and answers a refused mint with its error and retry time at once.
 The mint at the give-way bound is recorded before it is tried, so a refused mint counts as that gap's one try outside the stored retry time.
 A replica also remembers a failed check-token mint, so a pass that cannot write the stored retry time rarely asks GitHub sooner.
 

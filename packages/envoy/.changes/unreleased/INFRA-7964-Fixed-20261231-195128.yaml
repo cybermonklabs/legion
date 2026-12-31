@@ -15,9 +15,9 @@ body: |-
   first result. A process of an earlier release can still write a second result; this release acts
   on the first.
   The lease takes one more connection of the lease pool: `store.LeasePoolSize` is 51, a process with
-  `worker` and without `api` opens up to 142 connections at the default pool sizes, one with both
-  opens up to 143 (`store.ConnectionsPerProcess`), and `gcp:Dispatch`'s `dispatchConnectionsPerPod`
-  is 143.
+  `worker` and without `api` opens up to 141 connections at the default pool sizes, one with both
+  opens up to 142 (`store.ConnectionsPerProcess`), and `gcp:Dispatch`'s `dispatchConnectionsPerPod`
+  is 142.
 time: 2026-12-31T19:51:28Z
 custom:
   Issue: INFRA-7964

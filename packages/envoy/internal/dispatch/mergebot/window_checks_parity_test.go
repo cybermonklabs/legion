@@ -11,22 +11,22 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
-func TestWindowAndBotExcludeFailedPrivateNamesBeforeHoldingOthers(t *testing.T) {
+func TestWindowAndBotExcludeAFailedRulesetCheckBeforeHoldingOthers(t *testing.T) {
 	t.Parallel()
 	high, low := readyPull(1, 1), readyPull(2, 2)
-	setRequiredGitHubCheck(&high, "private-names", "FAILURE")
-	setRequiredGitHubCheck(&low, "private-names", "SUCCESS")
+	setRequiredGitHubCheck(&high, "check-metadata", "FAILURE")
+	setRequiredGitHubCheck(&low, "check-metadata", "SUCCESS")
 	in := botInput([]mergewindow.PullRequest{high, low}, 4)
 	requireLowerFree(t, in.Snapshot)
 	bot := mergebot.Build(in)
-	if len(bot.LeftOut) != 1 || bot.LeftOut[0].Number != 1 || bot.LeftOut[0].Check != "private-names" {
+	if len(bot.LeftOut) != 1 || bot.LeftOut[0].Number != 1 || bot.LeftOut[0].Check != "check-metadata" {
 		t.Fatalf("bot group = %+v", bot)
 	}
 }
 
 func TestWindowAndBotShareObservedCheckPolicyAcrossModes(t *testing.T) {
 	t.Parallel()
-	for _, check := range []string{"private-names", "ci-ok"} {
+	for _, check := range []string{"check-metadata", "ci-ok"} {
 		for _, mode := range []string{mergebot.ModeOff, mergebot.ModePrint, mergebot.ModeStage, mergebot.ModeLand} {
 			t.Run(check+"/"+mode, func(t *testing.T) {
 				high, low := readyPull(1, 1), readyPull(2, 2)

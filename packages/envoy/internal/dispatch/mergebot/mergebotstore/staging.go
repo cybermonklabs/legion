@@ -163,7 +163,7 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 		err = tx.QueryRow(ctx, `select d.judgement > 0 and d.judgement = j.judgement and j.judgement = $2
 			and coalesce(nullif(p.pending,''),p.completed) = d.input
 			from merge_window_decision_inputs d join merge_window_passes p on p.repo=d.repo
-			join merge_bot_judgements j on j.repo=d.repo
+			join merge_bot_marks j on j.repo=d.repo and j.kind='judgement'
 			where d.repo=$1 for share of d,p,j`, staging.Repo, staging.HeldJudgement).Scan(&current)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return false, nil
@@ -459,7 +459,7 @@ func (s *Store) RecordStagingRefsDeleted(ctx context.Context, repo string, id uu
 // and answers when it took it. The claim paces the staging steps of every process.
 func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time.Duration) (time.Time, bool, error) {
 	var claimedAt time.Time
-	err := s.pool.QueryRow(ctx, `insert into merge_bot_staging_claims(repo,claimed_at) values($1,now()) on conflict(repo) do update set claimed_at=excluded.claimed_at where merge_bot_staging_claims.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond' returning claimed_at`, repo, interval.Microseconds()).Scan(&claimedAt)
+	err := s.pool.QueryRow(ctx, `insert into merge_bot_marks(repo,kind,claimed_at) values($1,'staging',now()) on conflict(repo,kind) do update set claimed_at=excluded.claimed_at where merge_bot_marks.claimed_at <= excluded.claimed_at-$2::bigint*interval '1 microsecond' returning claimed_at`, repo, interval.Microseconds()).Scan(&claimedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return time.Time{}, false, nil
 	}
@@ -472,9 +472,9 @@ func (s *Store) ClaimStagingStep(ctx context.Context, repo string, interval time
 // where no session holds the lease. Under the lease it writes only while the lease's generation
 // stands (duty.CollectFenced).
 func (s *Store) KeepStagingClaim(ctx context.Context, repo string, interval, margin time.Duration) (time.Time, bool, error) {
-	kept, err := duty.CollectFenced(ctx, s.pool, pgx.RowTo[time.Time], `update merge_bot_staging_claims
+	kept, err := duty.CollectFenced(ctx, s.pool, pgx.RowTo[time.Time], `update merge_bot_marks
 		set claimed_at=greatest(claimed_at, now()-$3::bigint*interval '1 microsecond')
-		where repo=$1 and exists (select from pg_locks l where `+duty.LeaseHeldCondition("l", "$2")+`)
+		where repo=$1 and kind='staging' and exists (select from pg_locks l where `+duty.LeaseHeldCondition("l", "$2")+`)
 		returning claimed_at`, repo, mergebot.StagingLeasePrefix+repo, (interval - margin).Microseconds())
 	if err != nil || len(kept) == 0 {
 		return time.Time{}, false, err
@@ -487,6 +487,6 @@ func (s *Store) KeepStagingClaim(ctx context.Context, repo string, interval, mar
 // interval after the step began, as it would have without being kept. Under a staging step's
 // lease it writes only while that lease's generation stands (duty.ExecFenced).
 func (s *Store) ReturnStagingClaim(ctx context.Context, repo string, claimedAt, kept time.Time) error {
-	_, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_staging_claims set claimed_at=$2 where repo=$1 and claimed_at=$3`, repo, claimedAt, kept)
+	_, err := duty.ExecFenced(ctx, s.pool, `update merge_bot_marks set claimed_at=$2 where repo=$1 and kind='staging' and claimed_at=$3`, repo, claimedAt, kept)
 	return err
 }
