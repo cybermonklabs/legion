@@ -15,10 +15,10 @@ from unittest.mock import patch
 
 from dispatch_read import SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
 from measure_test import FakeClock
-from quality_run import read_saved_run, run_set
+from quality_run import RunRefused, read_saved_run, run_set
 from quality_score import score_runs
 from quality_set import Query, QuerySet
-from stand_in_dispatch import refusal
+from stand_in_dispatch import problem, refusal
 
 DOC = "00000000-0000-0000-0000-000000000001"
 
@@ -35,6 +35,8 @@ class SearchHandler(BaseHTTPRequestHandler):
         self.server.requests.append((time.monotonic(), url.path, parse_qs(url.query),
                                      self.headers.get("User-Agent"), self.headers.get("Authorization")))
         status, body = refusal(self.path) or self.server.answers.pop(0)
+        if status == 200 and isinstance(body, dict) and isinstance(body.get("items"), list):
+            body = {"total": len(body["items"])} | body
         self.send_response(status)
         if status == 302:
             self.send_header("Location", "/unexpected")
@@ -188,6 +190,21 @@ class RunnerTest(unittest.TestCase):
         run = run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
         self.assertEqual([route for _, route, *_ in self.server.requests], ["/api/v2/search-results"] * 2)
         self.assertEqual([row["status"] for row in run.lines[0]["requests"]], [302, 200])
+
+    def test_a_search_that_says_the_program_is_wrong_ends_the_run_at_its_first_answer(self):
+        write_rows(self.set_path, self.meta, self.a)
+        malformed = "without a list of items and their total"
+        for status, body, named in ((404, problem(404, "NO_ROUTE"), "NO_ROUTE"),
+                                    (400, problem(400, "QUERY_KEY_UNKNOWN"), "QUERY_KEY_UNKNOWN"),
+                                    (200, {"items": None, "total": 0}, malformed),
+                                    (200, {"items": [], "total": None}, malformed), (200, [], malformed)):
+            with self.subTest(status=status, body=body):
+                self.server.requests.clear()
+                self.server.answers = [(status, body)]
+                with self.assertRaisesRegex(RunRefused, named):
+                    run_set(self.set_path, self.url, self.bearer, "full", 0, "trial", self.out, retry_wait_s=0)
+                self.assertEqual(len(self.server.requests), 1)
+                self.assertFalse(self.out.exists())
 
     def test_a_blank_project_filter_is_left_out_of_the_search(self):
         blanks = ("", "  ", None)

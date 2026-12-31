@@ -117,7 +117,7 @@ class ReadOnlyDispatchTest(unittest.TestCase):
                     ReadOnlyDispatch().get(ISSUE_PATH)
                 self.assertNotIn(code, refusal.exception.body)
                 self.assertEqual((refusal.exception.code, program_wrong(refusal.exception)), (code, wrong))
-        for body in (b"", b"<html>404</html>", b"[404]", b'{"code": 404}'):
+        for body in (b"", b"<html>404</html>", b"[404]", b'{"code": 404}', b"[" * 100_000):
             with self.subTest(body=body):
                 self.proxy.answers = [(404, body)]
                 with self.environment(), self.assertRaises(DispatchRefused) as refusal:

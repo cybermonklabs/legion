@@ -17,7 +17,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from dispatch_read import NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT
+from dispatch_read import (AnswerMalformed, NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT,
+                           page_of, program_wrong, refusal_of)
 from quality_output import OutputRefused, PublicOutput, choice, commit as checked_commit, fields, message, token as public_token
 from quality_set import (HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, diagnostic_id, jsonl_object_lines, read_set,
                          select_half, with_diagnostics, worker_query_marker)
@@ -343,31 +344,32 @@ class _SearchDispatch(ReadOnlyDispatch):
         self.opener = urllib.request.build_opener(NoRedirect())
 
     def search(self, parameters, *, result_hook=None):
-        path = "/api/v2/search-results?" + urllib.parse.urlencode(parameters)
-        request = urllib.request.Request(self.base + path, method="GET", headers={
+        route = "/api/v2/search-results"
+        query = "?" + urllib.parse.urlencode(parameters)
+        request = urllib.request.Request(self.base + route + query, method="GET", headers={
             "Authorization": "Bearer " + self.token, "User-Agent": self.user_agent,
         })
         at, started = _now(), time.monotonic()
-        status, error_name, body = None, None, None
+        status, error_name, body, results = None, None, {}, []
         try:
             with self.opener.open(request, timeout=self.timeout) as answer:
                 status = answer.status
                 if status == 200:
                     body = json.load(answer)
+                    results, _ = page_of(body, route)
+        except AnswerMalformed as error:
+            raise RunRefused(str(error)) from None
         except urllib.error.HTTPError as error:
             status, error_name = error.code, f"{type(error).__name__} {error.code}"
-            error.close()
+            with error:
+                refusal = refusal_of(error)
+            if program_wrong(refusal):
+                raise RunRefused(f"GET {route} answered {refusal.code}") from None
         except (OSError, http.client.HTTPException) as error:
             status, error_name = None, type(error).__name__
         except (ValueError, RecursionError):
             raise RunRefused("search answered 200 with invalid JSON") from None
         wall_ms = (time.monotonic() - started) * 1000
-        if status == 200 and not isinstance(body, dict):
-            raise RunRefused("search answered 200 without an object")
-        if status == 200 and not isinstance(body.get("items"), list):
-            raise RunRefused("search answered 200 without a list of items")
-        body = body or {}
-        results = body.get("items", [])
         candidate_receipt = None
         if status == 200 and result_hook is not None and not parameters.get("keywords_only") and results:
             results, candidate_receipt = result_hook(parameters["q"], parameters.get("project"), results)
