@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/copywrite/copywrite.go
++++ b/packages/envoy/internal/fanout/copywrite/copywrite.go
+@@ -332,7 +332,7 @@
+ 				return r, pos
+ 			}
+ 		}
+-		if req.copy.Kind == native.SessionMailCopyKindProjectRemoved && pos.unread != 0 {
++		if req.copy.Kind == native.SessionMailCopyKindProjectRemoved && false {
+ 			read, err := answered(w, &wait, req.copy.Session, func() (entries, error) { return w.standing(req, pos.unread) })
+ 			if err != nil {
+ 				r.Err = err

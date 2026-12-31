@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/measure.go b/packages/envoy/internal/fanout/fanouttest/measure.go
 --- a/packages/envoy/internal/fanout/fanouttest/measure.go
 +++ b/packages/envoy/internal/fanout/fanouttest/measure.go
-@@ -870,7 +870,7 @@
+@@ -885,7 +885,7 @@
  	reads, copies := o.Reads.Messages, by.judged
  	lateReads, lateCopies := o.Reads.Late, o.Judged.Late+o.Waiting
  	switch {

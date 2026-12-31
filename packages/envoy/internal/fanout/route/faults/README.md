@@ -46,6 +46,15 @@ Each row with such a hash fails, `a gap` among them, since its id is not 64 lowe
 `github-body-kept.patch` keeps `github_body` in the copy and in its size.
 `TestGitHubsBodyDoesNotCountInTheSize` must fail: a pull-request event whose `github_body` alone passes 1,000,000 bytes becomes a too_large word.
 
+`github-body-by-its-plain-name.patch` looks for `github_body` by its name as text alone.
+`TestTheCopyBodyLeavesGitHubsBodyOut` must fail: a message that writes the name with an escape keeps the field in its copy.
+
+`mention-keys-of-the-uncut-text.patch` and `word-of-the-uncut-text.patch` take the mention keys and the `too_large` word from the message before its reader's cut.
+`TestACopyHoldsNothingThatItsReadersCutTookOut` must fail for each: the copy names another session.
+
+`daemon-called-forged.patch` judges the daemon's agent input by the table of sources, which has no row for it.
+`TestForgedMessagesGetNoCopy` must fail: the daemon's own message gets no copy.
+
 `dispatch-lane-not-copied.patch` drops Dispatch's direct recipient, while `dispatch-lane-by-interest.patch` routes that lane by interest.
 `TestDispatchLaneNamesOnlyItsDirectRecipient` must fail for each, including when another session follows `notifications.dispatch.>`.
 

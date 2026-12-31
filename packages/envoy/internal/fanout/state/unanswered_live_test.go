@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -53,7 +54,7 @@ func TestARequestWithoutAnAnswerEndsAtTheClientsLimit(t *testing.T) {
 		{"a place's read", get, func(ctx context.Context, s *State) error { _, _, err := s.ReadPlace(ctx, 0); return err }},
 		{"an owner's read", get, func(ctx context.Context, s *State) error { _, err := s.ReadOwner(ctx, 0); return err }},
 		{"the read that settles a write", get, func(ctx context.Context, s *State) error {
-			s.pending["newest.0.session"] = pending{}
+			s.pending["newest.0.session"] = true
 			_, err := s.WriteRow(ctx, 0, "session", copyRow(), 0)
 			return err
 		}},
@@ -157,6 +158,55 @@ func TestAStoredWriteWhoseAnswerIsLostIsSettledByItsNextTry(t *testing.T) {
 			}
 			if answer, err := c.next(ctx, s, owner, stored); err != nil || answer.Outcome != Stored || answer.Seq != stored+1 {
 				t.Fatalf("another write of the key after it: %+v, %v; want number %d", answer, err, stored+1)
+			}
+		})
+	}
+}
+
+type heldWrite struct {
+	jetstream.JetStream
+	held *nats.Msg
+}
+
+func (j *heldWrite) PublishMsg(_ context.Context, m *nats.Msg, _ ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	j.held = &nats.Msg{Subject: m.Subject, Header: m.Header, Data: m.Data}
+	return nil, nats.ErrTimeout
+}
+
+func TestAnOwnersRewriteIsMadeAfterOneWhoseAnswerWasLost(t *testing.T) {
+	for name, lost := range map[string]bool{"its answer came": false, "its answer was lost": true} {
+		t.Run(name, func(t *testing.T) {
+			s, _, _ := clusterState(t)
+			ctx := t.Context()
+			direct := s.js
+			first, taken, err := s.TakeOwner(ctx, 3, "own", 0)
+			if err != nil || taken.Outcome != Stored {
+				t.Fatalf("take the slice: %+v, %v", taken, err)
+			}
+			s.js = &lostAnswer{JetStream: direct, lost: !lost}
+			if _, answer, err := s.TakeOwner(ctx, 3, "own", first.Revision); lost != (err != nil) {
+				t.Fatalf("the first rewrite: %+v, %v", answer, err)
+			}
+			owner, err := s.ReadOwner(ctx, 3)
+			if err != nil {
+				t.Fatal(err)
+			}
+			late := &heldWrite{JetStream: direct}
+			s.js = late
+			mark := native.FanoutBehind{
+				LogID: "log", LogSeq: 7, List: []byte(`{"session":"held"}`), ListLogSeq: 2, ListLogID: "log",
+				ListWriteID: strings.Repeat("0a", 16), ListCountFrom: 2, Change: 1, Reason: native.FanoutBehindCopiesInLine,
+			}
+			if answer, err := s.WriteBehind(ctx, 3, "held", mark, owner); answer.Outcome != Unknown {
+				t.Fatalf("a mark that is still on its way: %+v, %v", answer, err)
+			}
+			s.js = direct
+			again, answer, err := s.TakeOwner(ctx, 3, "own", owner.Revision)
+			if err != nil || answer.Outcome != Stored || again.Revision <= owner.Revision {
+				t.Fatalf("the second rewrite: %+v at %d after %d, %v; want a new number", answer, again.Revision, owner.Revision, err)
+			}
+			if _, err := direct.PublishMsg(ctx, late.held, jetstream.WithRetryAttempts(0)); err == nil {
+				t.Fatal("the late mark landed after the second rewrite")
 			}
 		})
 	}
