@@ -91,7 +91,9 @@ _FANOUT_VISIBILITY = [
 # keep
 _KEPT_COPY_CHAINS = [
     "TestAMessageNearTheSizeLimitArrivesPastOtherCopies",
-    "TestEachMessageUnderOneKeyArrivesOnceWhateverStandsAtItsIDs",
+    "TestEachMessageUnderAMintedKeyArrivesOnceWhateverStandsAtItsIDs",
+    "TestEachMessageUnderAnOrdinaryKeyArrivesOnceWhateverStandsAtItsIDs",
+    "TestEachNoticeOfADaemonUnderOneKeyArrivesOnceWhateverStandsAtItsIDs",
     "TestTheLastOfManyMessagesUnderOneKeyArrivesInOneDrain",
 ]
 
@@ -2103,19 +2105,34 @@ go_test_part(
     shared = True,
 )
 
+_KEPT_COPY_CHAINS_PARTS = [
+    "listener_kept_copy_chains_test_part_1",
+    "listener_kept_copy_chains_test_part_2",
+    "listener_kept_copy_chains_test_part_3",
+]
+
 # keep
-go_test_part(
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "listener_test",
+        args = [
+            "-test.run",
+            anchored(_KEPT_COPY_CHAINS[index::len(_KEPT_COPY_CHAINS_PARTS)]),
+        ],
+        deadline = 60,
+        services = [],
+        shared = True,
+        tags = ["cpu:4"],
+    )
+    for index, name in enumerate(_KEPT_COPY_CHAINS_PARTS)
+]
+
+test_suite(
     name = "listener_kept_copy_chains_test",
-    size = "small",
-    timeout = "short",
-    of = "listener_test",
-    args = [
-        "-test.run",
-        anchored(_KEPT_COPY_CHAINS),
-    ],
-    deadline = 60,
-    services = [],
-    shared = True,
+    tests = [":" + name for name in _KEPT_COPY_CHAINS_PARTS],
 )
 
 # keep
