@@ -63,6 +63,7 @@ type Records struct {
 	complete        time.Time
 	noBucket        bool
 	silent          bool
+	wentBack        time.Time
 	awaited         *Look
 	awaits          chan struct{}
 }
@@ -97,7 +98,8 @@ func New(o Options) *Records {
 // each would hold its turn for the whole wait.
 func (r *Records) Ask(ctx context.Context, sessionID string, told *Told) Answer {
 	if _, err := native.TransferKey(sessionID); err != nil {
-		return Answer{Side: Decide(Read{Found: NoRecord}, told, Seen{})}
+		side, lack := Decide(Read{Found: NoRecord}, told, Seen{})
+		return Answer{Side: side, Lack: lack}
 	}
 	r.mu.Lock()
 	learned, pass, limit := r.learned, r.pass, askLimit
@@ -144,7 +146,7 @@ func (r *Records) answer(sessionID string, told *Told, read Read) Answer {
 		held = &known{}
 	}
 	seen := Seen{Last: held.last, Elsewhere: held.elsewhere, Record: held.record, Whole: r.whole, Answered: r.answered}
-	side := Decide(read, told, seen)
+	side, lack := Decide(read, told, seen)
 	read = read.after(seen)
 	if side != NotKnown {
 		held.last = side
@@ -158,16 +160,13 @@ func (r *Records) answer(sessionID string, told *Told, read Read) Answer {
 	} else {
 		delete(r.sessions, sessionID)
 	}
-	answer := Answer{
+	return Answer{
 		Side:    side,
+		Lack:    lack,
 		Unread:  side == Old && read.Found != NoRecord && read.Found != Recorded,
 		NoPlace: side == Old && read.Found == Recorded && !read.Kept,
 		Delete:  read.Delete,
 	}
-	if side == NotKnown {
-		answer.Lack = lack(read, told, seen)
-	}
-	return answer
 }
 
 func (r *Records) take(sessionID string, got found) {
@@ -181,13 +180,16 @@ func (r *Records) take(sessionID string, got found) {
 	}
 	got.record = true
 	r.learned++
+	if got.wentBack.After(r.wentBack) {
+		r.wentBack = got.wentBack
+	}
 	changed := !held.record || held.seq != got.seq || held.read != got.read
 	held.found, held.in, held.learned = got, r.pass, r.learned
 	if !changed {
 		return
 	}
 	held.elsewhere = false
-	if side := Decide(got.read, nil, Seen{Answered: true, Record: true}); side != NotKnown {
+	if side, _ := Decide(got.read, nil, Seen{Answered: true, Record: true}); side != NotKnown {
 		held.last = side
 	}
 	if state, unsettled := got.unsettled(); unsettled {

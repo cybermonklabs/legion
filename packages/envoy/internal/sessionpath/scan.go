@@ -187,6 +187,7 @@ func (r *Records) readListed(ctx context.Context, gap bool, changed func(string)
 			unread = append(unread, sessionID)
 		}
 	}
+	r.noteListed(unread)
 	if err := r.readAlone(ctx, unread, changed); err != nil || !r.scan.fromTheStart {
 		return err
 	}
@@ -194,6 +195,19 @@ func (r *Records) readListed(ctx context.Context, gap bool, changed func(string)
 		changed(sessionID)
 	}
 	return nil
+}
+
+func (r *Records) noteListed(sessionIDs []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, sessionID := range sessionIDs {
+		held := r.sessions[sessionID]
+		if held == nil {
+			held = &known{}
+			r.sessions[sessionID] = held
+		}
+		held.record = true
+	}
 }
 
 func (r *Records) readAlone(ctx context.Context, sessionIDs []string, changed func(string)) error {
@@ -301,8 +315,9 @@ func (r *Records) logScan(complete bool, err error) {
 
 // Measurements are what the alarms about moves go by. Oldest is since when the oldest record that is open,
 // says unknown or does not decode has been so, and zero where none is. WentBack is the time of the newest
-// change to the old side. Complete is the time of the last complete look, and zero without one. NoBucket
-// says that the last look heard that the hub has no bucket for the records.
+// change to the old side that this process has read, also after a later move of that session. Complete is
+// the time of the last complete look, and zero without one. NoBucket says that the last look heard that the
+// hub has no bucket for the records.
 type Measurements struct {
 	Started, Complete, Oldest, WentBack time.Time
 	NoBucket                            bool
@@ -312,13 +327,10 @@ type Measurements struct {
 func (r *Records) Measure() Measurements {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	m := Measurements{Started: r.started, Complete: r.complete, NoBucket: r.noBucket}
+	m := Measurements{Started: r.started, Complete: r.complete, WentBack: r.wentBack, NoBucket: r.noBucket}
 	for _, held := range r.sessions {
 		if !held.since.IsZero() && (m.Oldest.IsZero() || held.since.Before(m.Oldest)) {
 			m.Oldest = held.since
-		}
-		if held.wentBack.After(m.WentBack) {
-			m.WentBack = held.wentBack
 		}
 	}
 	return m

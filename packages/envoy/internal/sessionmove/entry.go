@@ -21,7 +21,7 @@ type Entry struct {
 var (
 	versionField = regexp.MustCompile(`(?i)"v"\s*:\s*"?(\d+)`)
 	changeField  = regexp.MustCompile(`(?i)"change"\s*:`)
-	stateField   = regexp.MustCompile(`(?i)"state"\s*:\s*"([^"]*)"`)
+	stateField   = regexp.MustCompile(`(?i)"state"\s*:\s*("[^"]*"?|[^\s,}]*)`)
 )
 
 var errOtherSession = errors.New("the record names another session")
@@ -42,8 +42,8 @@ func ReadEntry(sessionID string, raw []byte, revision uint64) Entry {
 	})
 	e.namesChange = changeField.Match(raw)
 	e.noSide = slices.ContainsFunc(stateField.FindAllSubmatch(raw, -1), func(found [][]byte) bool {
-		state := native.TransferState(found[1])
-		return state != native.TransferOpen && state != native.TransferClosed
+		state := string(found[1])
+		return state != strconv.Quote(string(native.TransferOpen)) && state != strconv.Quote(string(native.TransferClosed))
 	})
 	return e
 }
