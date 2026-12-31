@@ -73,7 +73,7 @@ type walkedLines struct{ text.Reader }
 
 func (r *walkedLines) PeekLine() ([]byte, text.Segment) {
 	line, segment := r.Reader.PeekLine()
-	parseWork.Add(uint64(len(line)))
+	countParseWork(len(line))
 	return line, segment
 }
 

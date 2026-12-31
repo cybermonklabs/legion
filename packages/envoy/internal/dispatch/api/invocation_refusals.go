@@ -34,7 +34,7 @@ func (s *server) addInvocationStepsToRefusals(route core.ApiRoute, handler http.
 			if scope.Passed {
 				refusedStep = invocationStepKey(r)
 			}
-			if body, added := s.withInvocationRefusalSteps(r, invocationStepsMember(answer.Header()), answer.body, refusedStep); added {
+			if body, added := s.withInvocationRefusalSteps(r, answer.member, answer.body, refusedStep); added {
 				answer.body = body
 				answer.Header().Set("Content-Length", strconv.Itoa(len(body)))
 			}
@@ -53,6 +53,7 @@ type invocationRefusalWriter struct {
 	http.ResponseWriter
 	status  int
 	body    []byte
+	member  string
 	holding bool
 }
 
@@ -65,7 +66,9 @@ func (w *invocationRefusalWriter) WriteHeader(status int) {
 		return
 	}
 	w.status = status
-	w.holding = status >= http.StatusBadRequest && status < 600 && invocationRefusalJSON(w.Header())
+	if status >= http.StatusBadRequest && status < 600 {
+		w.member, w.holding = invocationStepsMember(w.Header())
+	}
 	if !w.holding {
 		w.ResponseWriter.WriteHeader(status)
 	}
@@ -120,10 +123,11 @@ func (s *server) invocationRefusal(r *http.Request, answer *core.KeyedAnswer) ([
 }
 
 func (s *server) withOtherInvocationSteps(r *http.Request, header http.Header, body []byte) ([]byte, bool) {
-	if !invocationRefusalJSON(header) {
+	member, holds := invocationStepsMember(header)
+	if !holds {
 		return nil, false
 	}
-	return s.withInvocationRefusalSteps(r, invocationStepsMember(header), body, invocationStepKey(r))
+	return s.withInvocationRefusalSteps(r, member, body, invocationStepKey(r))
 }
 
 func invocationStepKey(r *http.Request) string {
@@ -134,19 +138,18 @@ func invocationStepKey(r *http.Request) string {
 	return key.Logical
 }
 
-func invocationRefusalJSON(header http.Header) bool {
+func invocationStepsMember(header http.Header) (member string, holds bool) {
 	if header.Get("Content-Encoding") != "" {
-		return false
+		return "", false
+	}
+	if apirefusal.IsProblem(header) {
+		return apirefusal.InvocationStepsMember(apirefusal.V2Problem), true
 	}
 	mediaType, _, err := mime.ParseMediaType(header.Get("Content-Type"))
-	return err == nil && (mediaType == "application/json" || strings.HasSuffix(mediaType, "+json"))
-}
-
-func invocationStepsMember(header http.Header) string {
-	if apirefusal.IsProblem(header) {
-		return apirefusal.InvocationStepsMember(apirefusal.V2Problem)
+	if err == nil && (mediaType == "application/json" || strings.HasSuffix(mediaType, "+json")) {
+		return apirefusal.InvocationStepsMember(apirefusal.V2), true
 	}
-	return apirefusal.InvocationStepsMember(apirefusal.V2)
+	return "", false
 }
 
 func (s *server) withInvocationRefusalSteps(r *http.Request, member string, body []byte, excludeKey string) ([]byte, bool) {
@@ -172,7 +175,7 @@ func (s *server) withInvocationRefusalSteps(r *http.Request, member string, body
 	defer cancel()
 	steps, err := s.durableInvocationSteps(ctx, core.RequestKeyLogin(noted.Caller.Actor, noted.Caller.Human), input, noted.Generation)
 	if err != nil {
-		slog.ErrorContext(ctx, "dispatch: read durable invocation steps for a refusal", "error", err)
+		slog.ErrorContext(ctx, "dispatch: read durable invocation steps for a refusal", apirefusal.LogFields(err)...)
 		return nil, false
 	}
 	if excludeKey != "" {

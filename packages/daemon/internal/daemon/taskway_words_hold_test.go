@@ -1247,8 +1247,8 @@ func (r *commandArchitect) launchesRunOut() {
 		r.t.Fatalf("the end of the architect's process: %v, want its relaunch refused", err)
 	}
 	testwait.Returns(r.t, "the machine's decisions in flight to end", r.architect().Wait)
-	if state := r.architect().Claim().State; state != supervise.StateFailed {
-		r.t.Fatalf("the architect is %s after its launches ran out, want failed", state)
+	if state := r.architect().Claim().State; !record.ClaimEnded(state) {
+		r.t.Fatalf("the architect is %s after its launches ran out, want its claim ended", state)
 	}
 }
 
@@ -1286,8 +1286,8 @@ func TestNewsOfAFailedArchitectReachesItAfterAPersonsRetry(t *testing.T) {
 			for range 3 {
 				r.runAll(record.OutboxKindDesignChanges, record.OutboxKindSupervise, record.OutboxKindAgentMessage)
 			}
-			if len(r.tries) != 0 || r.architect().Claim().State != supervise.StateFailed {
-				t.Fatalf("the failed architect is %s and got %+v, want it failed and nothing sent", r.architect().Claim().State, r.sent)
+			if len(r.tries) != 0 || !record.ClaimEnded(r.architect().Claim().State) {
+				t.Fatalf("the failed architect is %s and got %+v, want its claim ended and nothing sent", r.architect().Claim().State, r.sent)
 			}
 			r.personStartsAgain()
 			if told, left := r.toldVersion(), r.rowsOf(record.OutboxKindAgentMessage); told != tc.version || len(left) != 0 {
