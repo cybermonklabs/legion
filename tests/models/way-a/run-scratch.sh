@@ -170,8 +170,9 @@ LATE=rsLateBeforeLossSignedOrder,rsLateNextOwnerSignedOrder
 # A gap for an absent copy, late in the same two ways, and one above the place at a takeover. Then a late gap that names
 # a number of an earlier log, or one that has ended by its age: no sign.
 GAPS=rsLateGapBeforeLossSignedOrder,rsLateGapNextOwnerSignedOrder,rsGapAbovePlaceSignedOrder,rsLateOldLogGapNoStopOrder,rsLateAgedGapNoStopOrder
-# The same for a late copy, for copies on both sides of a recovery's limit, and for the message at the limit itself.
-HARMLESS=rsLateOldLogCopyNoStopOrder,rsLateAgedCopyNoStopOrder,rsLimitNoLossNoStopOrder,rsLimitAgedNoStopOrder
+# The same for a late copy, for copies on both sides of a recovery's limit, for the message at the limit itself, and for
+# two losses above the limit before the first place.
+HARMLESS=rsLateOldLogCopyNoStopOrder,rsLateAgedCopyNoStopOrder,rsLimitNoLossNoStopOrder,rsLimitAgedNoStopOrder,rsLimitLedTwiceNoStopOrder
 # After a recovery the log loses a restored message. Only the comparison at the limit shows it.
 RECOVERED=rsLimitOldCopySignedOrder,rsLimitNextOwnerSignedOrder,rsLimitRunningSignedOrder,rsLimitAfterPlaceSignedOrder,rsLimitFromPlaceSignedOrder,rsLimitBelowPlaceSignedOrder,rsLimitStartLostSignedOrder,rsLimitLedRunningSignedOrder,rsLimitLedNewOwnerSignedOrder
 # The slice's place is lost too: each mailbox's newest entry is compared, and an older copy is a limit.

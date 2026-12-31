@@ -488,6 +488,13 @@ module wayALossNearOrders {
   run rsLimitLedNewOwnerUnseenOrder = rsLimitLedNewOwner.then(wk("r2")).expect(rsFirstPlaceUnseen)
 
 
+  run rsLimitLedTwiceNoStopOrder =
+    rsListsPassed("restoredCases").then(publish("B")).then(rsComesBack(3)).then(publish("B")).then(r1Again)
+      .then(rsLookAgain("r1")).then(logCut(3)).then(rewrite("s2")).expect(not(rsMayPlace(nodes.get("r1"))))
+      .then(rsLookAgain("r1")).then(logCut(3)).then(rewrite("s2")).expect(not(rsMayPlace(nodes.get("r1"))))
+      .then(wk("r1")).expect(rsNoStop and rsNoGaps and log.lead.id == 4 and bkt.plog == 2 and bkt.pseq == 2)
+
+
 
   action rsGoesOnAfterLoss: bool = r1Again.then(wk("r1")).then(rsPassesListAs("r1"))
   action rsLimitAfterPlace: bool =

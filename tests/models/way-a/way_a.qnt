@@ -266,13 +266,16 @@ module wayA {
 
 
 
+
+
   type Rep = {
     role: str, paused: bool, conn: int, end: int, late: int, up: bool, idRead: bool, rev: int, knownLog: int,
     knownMbox: int, lk: bool, lpriv: bool, lat: int,
     sc: str -> int, lst: str -> Entry, key: str -> Key, krev: str -> int, pend: str -> Pend, dirty: Set[str], mseen: int,
     fpos: int, funtil: int, rowNum: str -> int, gto: str -> int,
     mine: str -> Row, mineKey: str -> Key, refusedRows: Set[str], placed: int, read: int -> int, looked: bool,
-    goodLead: int, goodNum: int, kept: Set[(int, int, int)], tailFrom: int, namedLead: int, placeless: bool,
+    goodLead: int, lookLead: int, goodNum: int, kept: Set[(int, int, int)], tailFrom: int, namedLead: int,
+    placeless: bool,
     cmp: Set[str], owe: Set[str], readE: str -> int, readPlace: int, readBegan: (int, int),
   }
 
@@ -937,7 +940,7 @@ module wayA {
       pend: SESSIONS.mapBy(s => IDLE), dirty: Set(), mseen: 0, fpos: 0, funtil: -1, rowNum: SESSIONS.mapBy(s => 0),
       gto: SESSIONS.mapBy(s => 0), mine: SESSIONS.mapBy(s => NOROW),
       mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(), placed: 0, read: Map(), looked: false,
-      goodLead: 0, goodNum: 0, kept: Set(), tailFrom: 0, namedLead: 0, placeless: false,
+      goodLead: 0, lookLead: 0, goodNum: 0, kept: Set(), tailFrom: 0, namedLead: 0, placeless: false,
       cmp: Set(), owe: Set(), readE: SESSIONS.mapBy(s => 0), readPlace: 0, readBegan: (0, 0),
     }
     all {
@@ -1016,7 +1019,8 @@ module wayA {
       rowNum: SESSIONS.mapBy(s => if (s == "s1") n else 0), gto: SESSIONS.mapBy(s => 0), cmp: Set(), owe: Set(),
       readE: SESSIONS.mapBy(s => 0), readPlace: 0, readBegan: (0, 0),
       mine: SESSIONS.mapBy(s => NOROW), mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(), placed: n + 1,
-      read: Map(), looked: false, goodLead: 0, goodNum: 0, kept: Set(), tailFrom: 0, namedLead: 0, placeless: false,
+      read: Map(), looked: false, goodLead: 0, lookLead: 0, goodNum: 0, kept: Set(), tailFrom: 0, namedLead: 0,
+      placeless: false,
     }
     val r1 = if (pub) {
       ...rep, role: "owner", sc: SESSIONS.mapBy(s => 5), key: SESSIONS.mapBy(s => if (s == "s1") k3 else ZERO),
@@ -1111,7 +1115,8 @@ module wayA {
       readE: SESSIONS.mapBy(s => 0), readPlace: 0, readBegan: (0, 0),
       mine: SESSIONS.mapBy(s => NOROW), mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(),
       placed: if (began) 4 else if (empty) 0 else 3,
-      read: Map(), looked: false, goodLead: 0, goodNum: 0, kept: Set(), tailFrom: 0, namedLead: 0, placeless: false,
+      read: Map(), looked: false, goodLead: 0, lookLead: 0, goodNum: 0, kept: Set(), tailFrom: 0, namedLead: 0,
+      placeless: false,
     }
     val r1 = if (began) {
       ...rep, role: "owner", sc: SESSIONS.mapBy(s => 5), lst: SESSIONS.mapBy(s => if (s == "s1") ents.get(4) else NOLIST),
@@ -1921,7 +1926,8 @@ module wayA {
       rowNum: SESSIONS.mapBy(s => bkt.keys.get(s).num), mine: SESSIONS.mapBy(s => NOROW),
       mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(), placed: start, read: rsReadAtStart(start), looked: false,
 
-      goodLead: 0, goodNum: start, tailFrom: if (bkt.plog == 0) mbox.last else bkt.m, placeless: bkt.plog == 0,
+      goodLead: 0, lookLead: 0, goodNum: start, tailFrom: if (bkt.plog == 0) mbox.last else bkt.m,
+      placeless: bkt.plog == 0,
       namedLead: if (rsLooks and LEAD_LOOK == "gap-copy") log.lead.id else 0,
       kept: rsKept(if (bkt.hi.seq > 0) Set((bkt.hi.logId, bkt.hi.seq, bkt.hi.t)) else Set(),
         if (FAULT == "no-tail-read") Set() else mbox.copies.filter(c => c.at > bkt.m and not(hidden(c)))),
@@ -1964,7 +1970,7 @@ module wayA {
         lst: SESSIONS.mapBy(s => again.get(s)._1), gto: SESSIONS.mapBy(s => again.get(s)._2),
         key: SESSIONS.mapBy(s => rsUnderLog(me.key.get(s), again.get(s)._1)),
         mine: SESSIONS.mapBy(s => NOROW), mineKey: SESSIONS.mapBy(s => ZERO), refusedRows: Set(),
-        read: rsReadTo(place), looked: false, goodLead: 0, goodNum: min2(me.goodNum, place),
+        read: rsReadTo(place), looked: false, goodLead: 0, lookLead: 0, goodNum: min2(me.goodNum, place),
 
         namedLead: if (me.namedLead == 0) 0 else log.lead.id,
       }
@@ -2100,7 +2106,7 @@ module wayA {
 
 
   def rsFirstPlaceCompared(me: Rep): bool = not(rsLooks) or LEAD_LOOK != "gap-copy" or bkt.plog == log.id
-    or me.goodLead == log.lead.id or FAULT == "first-place-keeps-comparison"
+    or me.lookLead == log.lead.id or FAULT == "first-place-keeps-comparison"
 
 
   def rsLostToAll(x: (int, int, int)): bool = x._1 == log.id and ghost.cut.contains(x._3)
@@ -2571,7 +2577,8 @@ module wayA {
       ghost' = if (found) { ...ghost, signLog: log.id, signPlace: bkt.pseq } else ghost,
       nodes' = nodes.set(r, if (found) me else {
         ...right, looked: true, goodLead: if (OLD_LEAD_FORMS.contains(LEAD_LOOK) and rsYoungLead) 0 else log.lead.id,
-        goodNum: maxOf(right.read.keys()), namedLead: if (me.namedLead == 0) 0 else log.lead.id,
+        lookLead: log.lead.id, goodNum: maxOf(right.read.keys()),
+        namedLead: if (me.namedLead == 0) 0 else log.lead.id,
       }),
       env' = env, log' = log, mbox' = mbox, wire' = wire, keepRest,
     }
