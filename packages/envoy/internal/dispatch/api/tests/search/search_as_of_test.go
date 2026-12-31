@@ -819,7 +819,7 @@ func TestASeededCrossProjectAskAtACutIsFoundBySearchesOfEveryProjectAlone(t *tes
 	}
 	parameters := core.SearchParameters{Text: searchAtCutQuery, Project: other, Limit: core.SearchDefaultLimit,
 		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer}
-	mainSQL, err := asof.Bind(cutMainMeaningQuery(store.TextVersions{Cut: cut.Time()}, true, core.MeaningOneProjectForTest), cut)
+	mainSQL, err := asof.Bind(cutMainMeaningQuery(t, store.TextVersions{Cut: cut.Time()}, true, core.MeaningOneProjectForTest), cut)
 	if err != nil {
 		t.Fatalf("bind main's statement of one project to the cut: %v", err)
 	}

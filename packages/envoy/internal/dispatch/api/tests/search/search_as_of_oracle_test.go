@@ -1,7 +1,9 @@
 //go:build testhooks
 
 // search_as_of_oracle_test.go holds a search at a past time to main's, the frozen oracle
-// (cutMainMeaningQuery), on newCutReadsCorpus's fixture, whose tied, positive vectors give real
+// (cutMainMeaningQuery: its arms are written below, and its ranking of the words is main's text at
+// 3925a28f, testdata/words-main-3925a28f-*.sql, which holds {cut} where the time stands), on
+// newCutReadsCorpus's fixture, whose tied, positive vectors give real
 // responses: the TestASearchAtACutKeepsMainsWindowsAndAnswers cases hold each meaning arm's walk, every
 // stage after it, every routed page and each arm's reads to main's by the rules of the walk's
 // acceptance (search_as_of_walk_rules_test.go), and
@@ -21,6 +23,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"reflect"
 	"slices"
 	"strconv"
@@ -51,12 +54,26 @@ import (
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-func cutMainMeaningQuery(versions store.TextVersions, ranksFirst bool, scope core.MeaningProjectScopeForTest) string {
-	return core.SearchQOpenerForTest(12, false) + core.SearchAsOfVersionsForTest(versions, ranksFirst, core.SearchMeaningSeenParamForTest, 0) +
-		cutMainMeaningBody(core.SearchAsOfLiteralForTest(versions), ranksFirst, scope, "", core.SearchMeaningSeenParamForTest, 0)
+func cutMainMeaningQuery(t testing.TB, versions store.TextVersions, ranksFirst bool, scope core.MeaningProjectScopeForTest) string {
+	t.Helper()
+	cut, words := core.SearchAsOfLiteralForTest(versions), "read-whole"
+	if ranksFirst {
+		words = "ranks-first"
+	}
+	return core.SearchQOpenerForTest(12, false) + cutMainWords(t, words, cut) +
+		cutMainMeaningBody(cut, cutMainWords(t, words+"-lists", cut), scope, core.SearchMeaningSeenParamForTest)
 }
 
-func cutMainMeaningBody(cut string, ranksFirst bool, scope core.MeaningProjectScopeForTest, exclude string, seen int, kinds core.SearchKindsForTest) string {
+func cutMainWords(t testing.TB, name, cut string) string {
+	t.Helper()
+	text, err := os.ReadFile("testdata/words-main-3925a28f-" + name + ".sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.ReplaceAll(string(text), "{cut}", cut)
+}
+
+func cutMainMeaningBody(cut, wordsLists string, scope core.MeaningProjectScopeForTest, seen int) string {
 	project := core.MeaningProjectScopeCandidateProjectFuncForTest(core.MeaningOneProjectJoinedForTest)
 	issueThen := func(optional bool) string {
 		return cutMainRowThen(optional, "issues", "present_issue", "i", "key", asof.IssueUnchangedAfter("present_issue", cut),
@@ -116,10 +133,10 @@ func cutMainMeaningBody(cut string, ranksFirst bool, scope core.MeaningProjectSc
 			project("i.project_key")+core.SearchRowFiltersForTest("i.status", "m.author", "coalesce(m.edited_at, m.created_at)", core.SearchSinceForTest), *core.SearchWindowLimitForTest()) + `
 ),
 ` + core.SearchMeaningMessageProjectionForTest
-	arms := kinds | core.SearchMeaningUnindexedKindsForTest
+	arms := core.SearchMeaningUnindexedKindsForTest
 	return "meaning_projects as materialized (select p.key from projects p),\n" +
 		core.JoinMeaningSearchArmsForTest(arms, [...]string{issue, "", "", ask, message}) +
-		core.SearchMeaningRankedPageForTest(core.SearchAsOfKeywordLegsForTest(cut, ranksFirst, kinds), core.SearchFusedSQLForTest, exclude, core.SearchAsOfTextsForTest, core.SearchAsOfShownForTest, seen, arms)
+		core.SearchMeaningRankedPageForTest(wordsLists, core.SearchFusedSQLForTest, "", core.SearchAsOfTextsForTest, core.SearchAsOfShownForTest, seen, arms)
 }
 
 func cutMainWindows(kind, cut, item string, scope core.MeaningProjectScopeForTest, kept, check, limit string) string {
@@ -210,7 +227,7 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mainSQL, err := asof.Bind(cutMainMeaningQuery(store.TextVersions{Cut: cut.Time()}, true, core.MeaningOneProjectForTest), cut)
+	mainSQL, err := asof.Bind(cutMainMeaningQuery(t, store.TextVersions{Cut: cut.Time()}, true, core.MeaningOneProjectForTest), cut)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -718,7 +735,7 @@ func cutSearchAt(t *testing.T, database *store.Store, cut asof.Cut, identity, na
 	if err != nil {
 		t.Fatalf("bind the head's statement of %s to the cut: %v", query.Encode(), err)
 	}
-	main, err := asof.Bind(cutMainMeaningQuery(versions, core.SearchParametersRanksFirstAtACutForTest(parameters), scope), cut)
+	main, err := asof.Bind(cutMainMeaningQuery(t, versions, core.SearchParametersRanksFirstAtACutForTest(parameters), scope), cut)
 	if err != nil {
 		t.Fatalf("bind main's statement of %s to the cut: %v", query.Encode(), err)
 	}
