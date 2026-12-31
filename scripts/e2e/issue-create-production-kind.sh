@@ -85,13 +85,16 @@ else
   mkdir "$work/control"
   (set -o pipefail; git -C "$root" archive "$control_commit" | tar -x -C "$work/control") ||
     fail "cannot archive the control's commit $control_commit"
+  control_patch="$root/scripts/e2e/controls/issue-create/pre-scope-issue-list-continuation.patch"
+  patch --batch --forward --fuzz=0 -p1 -d "$work/control" <"$control_patch" ||
+    fail "the control's patch $control_patch did not apply to $control_commit"
   CGO_ENABLED=0 go -C "$work/control/packages/envoy" build -buildvcs=false -tags testhooks -o "$work/bin/dispatch-control" ./cmd/dispatch ||
     fail "the control's Dispatch did not build"
   ! grep -rq DISPATCH_ISSUE_CREATE_SCOPE "$work/control/packages/envoy/cmd/dispatch" "$work/control/packages/envoy/internal/dispatch" ||
     fail "the control's tree at $control_commit already reads DISPATCH_ISSUE_CREATE_SCOPE"
   grep -q DISPATCH_ISSUE_CREATE_SCOPE "$root/packages/envoy/cmd/dispatch/boot_config_issues.go" ||
     fail "this checkout's Dispatch reads no DISPATCH_ISSUE_CREATE_SCOPE"
-  note "built the broker and Dispatch from this checkout, and the control's Dispatch from $control_commit, which reads no DISPATCH_ISSUE_CREATE_SCOPE"
+  note "built the broker and Dispatch from this checkout, and the control's Dispatch from $control_commit with $control_patch, which reads no DISPATCH_ISSUE_CREATE_SCOPE"
 fi
 
 kind_sandbox_install_kind "$work"
