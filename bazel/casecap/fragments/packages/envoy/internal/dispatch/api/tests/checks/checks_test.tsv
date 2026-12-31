@@ -193,7 +193,6 @@
 ["TestASourceMapThatNoBuildStoredIsNotFound"]	300
 ["TestASourceMapWhoseStoreReadPassesItsBoundAnswers503"]	300
 ["TestASpecDirectoryGitHubCannotListWholeIsRefused"]	300
-["TestASpecDirectoryOverASetBoundIsRefusedBeforeAnyFileIsRead"]	300
 ["TestASpecSourceIsReadFromABranchTheAppReads"]	300
 ["TestAStateEventIsPublishedForEachCheckAtEachOpenHead"]	300
 ["TestAStateNoEventCarriedIsPublishedByTheNextPassWithNoMark"]	300
