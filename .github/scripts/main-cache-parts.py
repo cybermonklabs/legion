@@ -6,8 +6,8 @@ Usage: main-cache-parts.py divide|build-parts SELECTION DIRECTORY
 SELECTION holds one target label a line, or the one line //... for every target. The script writes
 DIRECTORY/<part>.txt for each part that has a target and prints those parts as a JSON list, which
 is the workflow's matrix. A target belongs to the part that names the deepest directory above its
-package. The Dispatch layout suite and its shards run together outside the other web tests.
-Expand the browser suite e2e_all before dividing targets: it includes those same layout shards.
+package. Dispatch layout tests run on layout and multiprocess targets on events, apart from web.
+Expand the browser suite e2e_all first so web does not repeat tests assigned to other parts.
 The agent-session tests share a job with their control inventory.
 The listener's controls run apart from its other targets, since each compiles and links its own copy
 of a large test binary. A selection gives labels and no rule class, so the name tells a control.
@@ -51,7 +51,9 @@ PARTS = {
     'dispatch': ('packages/envoy/internal/dispatch',),
     # A runner's Build and test step has 3,590 s. Together, the commands took 3,016 s to build and
     # left 70 tests without a verdict (main 52712848618), and the server and its telemetry tests
-    # left 4 (52703791904). So the listener, the Lean event jobs and telemetry each get a runner.
+    # left 4 (52703791904). Keep the listener, event jobs and telemetry apart from the server.
+    # Main run 52899878578 left 16 tests on clients and 18 on web without a verdict. Telemetry
+    # now takes claude-envoy from clients, and events takes the multiprocess suites from web.
     'programs': ('packages/envoy/cmd',),
     'listener': ('packages/envoy/cmd/listener',),
     'events': ('packages/envoy/cmd/event-jobs',),
