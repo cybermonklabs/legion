@@ -3852,7 +3852,7 @@ describe("renderInbound non-dispatch envelopes", () => {
     );
   });
 
-  test.each(["dispatch-repair", "legion-daemon"] as const)(
+  test.each(["dispatch-repair", "legion-daemon", "program"] as const)(
     "renders the supported %s source without an unrecognised-source warning",
     (source) => {
       const rendered = renderInbound(JSON.stringify(envelope({ source })), reader);
