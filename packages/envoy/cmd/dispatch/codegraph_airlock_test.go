@@ -618,6 +618,35 @@ func TestCodegraphSchedulerMakesNoGitHubCallWhenTheGrantIsRefused(t *testing.T) 
 	}
 }
 
+func TestCodegraphSchedulerMakesNoGitHubCallWithAnEmptyPlaceholder(t *testing.T) {
+	t.Parallel()
+	rig := newAirlockRig(t)
+	rig.mu.Lock()
+	rig.placeholder = ""
+	rig.mu.Unlock()
+	backend := rig.backend(t, rig.settings(t))
+	source := airlockSource(airlockTestListed, airlockTestRepoID)
+	if head, err := backend.Head(t.Context(), source); err == nil || head != "" {
+		t.Fatalf("Head with an empty placeholder = %q, %v; want an error", head, err)
+	}
+	if _, err := backend.readLag(t.Context(), source, rig.parent, airlockLagAt); err == nil {
+		t.Fatal("readLag with an empty placeholder succeeded")
+	}
+	request := codegraphsched.JobRequest{
+		Kind: codegraphsched.KindFull, Name: "cgb-full-sandbox", RunID: bundleFixtureRun, ChainID: "sandbox-chain", Attempt: 1,
+		Source: source, Target: rig.pinned, Engine: codegraphsched.Engine{Hash: strings.Repeat("1", 64)},
+	}
+	request.Bundle = &codegraphsched.SourceBundle{Bucket: backend.config.sourceBundleBucket, Object: codegraphsched.SourceBundleObjectName(request)}
+	if stage, err := backend.PrepareBundle(t.Context(), request); err == nil || stage != nil {
+		t.Fatalf("PrepareBundle with an empty placeholder: %v; want an error and nothing to stage", err)
+	}
+	connects, carried, refusals, gitHub, _, profiles, _ := rig.snapshot()
+	if len(profiles) == 0 || len(connects) != 0 || len(carried) != 0 || len(refusals) != 0 || len(gitHub) != 0 {
+		t.Fatalf("after grants with an empty placeholder: broker requests %q, tunnels %q, carried %q, refused %q, GitHub calls %q; want the requests and no call past the broker",
+			profiles, connects, carried, refusals, gitHub)
+	}
+}
+
 // TestCodegraphSchedulerReadsEachOwnerThroughItsOwnProfile reads a repository of the owner that
 // profile B covers, as the scheduler reads Legion: its repository and branch reads, its branch lag
 // and its source bundle all go through the airlock under profile B, and GitHub sees only profile
@@ -809,6 +838,76 @@ func TestCodegraphSchedulerStagesNoBundleWithoutAnInstallation(t *testing.T) {
 				t.Fatalf("PrepareBundle opened tunnels %q, read GitHub %q and asked the broker for %q; want none", connects, gitHub, profiles)
 			}
 		})
+	}
+}
+
+func TestCodegraphSchedulerReadsNoRepositoryWithAnEmptyInstallationToken(t *testing.T) {
+	t.Parallel()
+	_, pem := githubtest.Key(t)
+	rig := newAirlockRig(t)
+	var mu sync.Mutex
+	var asked, unsigned []string
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r.Method+" "+r.URL.Path)
+		if bearer, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer "); !ok || strings.TrimSpace(bearer) == "" {
+			unsigned = append(unsigned, r.Method+" "+r.URL.Path)
+		}
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		rest, _ := strings.CutPrefix(r.URL.Path, "/repos/example/sandbox")
+		switch {
+		case r.URL.Path == "/repos/example/sandbox/installation":
+			_, _ = io.WriteString(w, `{"id":7,"permissions":{"contents":"read","metadata":"read"}}`)
+		case r.URL.Path == "/app/installations/7":
+			_, _ = io.WriteString(w, `{"id":7,"permissions":{"contents":"read","metadata":"read"}}`)
+		case r.URL.Path == "/app/installations/7/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			fmt.Fprintf(w, `{"token":"","expires_at":%q,"permissions":{"contents":"read","metadata":"read"}}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		case rest == "":
+			fmt.Fprintf(w, `{"id":%d,"full_name":"example/sandbox","private":true,"default_branch":"main"}`, airlockTestRepoID)
+		case rest == "/git/ref/heads/main":
+			fmt.Fprintf(w, `{"ref":"refs/heads/main","object":{"sha":%q,"type":"commit"}}`, rig.pinned)
+		case rest == "/activity":
+			_ = json.NewEncoder(w).Encode([]map[string]any{{
+				"ref": "refs/heads/main", "activity_type": "push", "before": rig.parent, "after": rig.pinned, "timestamp": airlockLagAt.Add(-15 * time.Minute),
+			}})
+		default:
+			_, _ = io.WriteString(w, `{"status":"behind"}`)
+		}
+	}))
+	t.Cleanup(api.Close)
+	settings := rig.settings(t)
+	for _, name := range []string{"GITHUB_READ_BROKER_PROFILES", "GITHUB_READ_BROKER_SERVICE"} {
+		delete(settings, codegraphSetting+name)
+	}
+	settings["DISPATCH_GITHUB_API_BASE"] = api.URL
+	boot := resolveWith(t, settings)
+	reads, err := newCodegraphGitHub(boot, &auth.AppConfig{ClientID: "Iv1.example", PEM: pem})
+	if err != nil {
+		t.Fatal(err)
+	}
+	backend := &codegraphBackend{config: boot.Codegraph, github: reads.app, githubURL: boot.GitHubAPIBase}
+	source := airlockSource(airlockTestListed, airlockTestRepoID)
+	if head, err := backend.Head(t.Context(), source); !errors.Is(err, codegraphsched.ErrSourceUnreadable) || head != "" {
+		t.Fatalf("Head with an empty installation token = %q, %v; want source-unreadable", head, err)
+	}
+	if _, err := backend.readLag(t.Context(), source, rig.parent, airlockLagAt); !errors.Is(err, codegraphsched.ErrSourceUnreadable) {
+		t.Fatalf("readLag with an empty installation token: %v; want source-unreadable", err)
+	}
+	request := codegraphsched.JobRequest{
+		Kind: codegraphsched.KindFull, Name: "cgb-full-sandbox", RunID: bundleFixtureRun, ChainID: "sandbox-chain", Attempt: 1,
+		Source: source, Target: rig.pinned, Engine: codegraphsched.Engine{Hash: strings.Repeat("1", 64)},
+	}
+	request.Bundle = &codegraphsched.SourceBundle{Bucket: backend.config.sourceBundleBucket, Object: codegraphsched.SourceBundleObjectName(request)}
+	if stage, err := backend.PrepareBundle(t.Context(), request); !errors.Is(err, codegraphsched.ErrSourceUnreadable) || stage != nil {
+		t.Fatalf("PrepareBundle with an empty installation token: %v; want source-unreadable and nothing to stage", err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	app := []string{"GET /repos/example/sandbox/installation", "GET /app/installations/7", "POST /app/installations/7/access_tokens"}
+	if len(asked) == 0 || len(unsigned) != 0 || slices.ContainsFunc(asked, func(call string) bool { return !slices.Contains(app, call) }) {
+		t.Fatalf("GitHub saw %q, %q of them with no credential; want the App's installation and mint calls alone", asked, unsigned)
 	}
 }
 

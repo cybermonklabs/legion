@@ -174,15 +174,11 @@ func (s *server) addCodegraphSource(w http.ResponseWriter, r *http.Request) {
 
 func (s *server) codegraphRepositoryMetadata(ctx context.Context, owner, repo string) (githubapp.RepositoryAnswer, error) {
 	app := s.Deps.GitHub
-	metadata, err := app.Repository(ctx, "", owner, repo)
-	if errors.Is(err, githubapp.ErrRepositoryUnreadable) {
-		token, tokenErr := app.RepositoryToken(ctx, owner, repo)
-		if tokenErr != nil {
-			return githubapp.RepositoryAnswer{}, tokenErr
-		}
-		metadata, err = app.Repository(ctx, token, owner, repo)
+	token, err := app.RepositoryToken(ctx, owner, repo)
+	if err != nil {
+		return githubapp.RepositoryAnswer{}, err
 	}
-	return metadata, err
+	return app.Repository(ctx, token, owner, repo)
 }
 
 func (s *server) removeCodegraphSource(w http.ResponseWriter, r *http.Request) {

@@ -77,6 +77,7 @@ var (
 	// CommitOnBranch, Repository and delivery's own pull-request reads all classify their
 	// answers by).
 	ErrRepositoryUnreadable = errors.New("the GitHub App cannot read the repository")
+	ErrNoLiveToken          = errors.New("no live installation token")
 )
 
 const (
@@ -1009,7 +1010,7 @@ func (c *Client) RepositoryToken(ctx context.Context, owner, repo string) (strin
 			return "", err
 		}
 		if token == "" || installation <= 0 || !expiry.After(c.now()) {
-			return "", errors.New("the repository token source returned no live installation token")
+			return "", fmt.Errorf("%w from the repository token source", ErrNoLiveToken)
 		}
 		c.mu.Lock()
 		if previous, ok := c.installationOf[token]; !ok || previous.installation != installation || !previous.expires.Equal(expiry) {
@@ -1485,6 +1486,9 @@ func (c *Client) token(ctx context.Context, installationID int64) (cachedToken, 
 	if payload == nil {
 		return cachedToken{}, errors.New("decode installation token: empty answer")
 	}
+	if payload.Token == "" {
+		return cachedToken{}, fmt.Errorf("POST %s: %w", ShownBody(target), ErrNoLiveToken)
+	}
 	var granted map[string]string
 	var permissions auth.AppPerms
 	if len(payload.Permissions) > 0 {
@@ -1708,9 +1712,7 @@ func (c *Client) send(ctx context.Context, scope, target, token string, body []b
 	if err != nil {
 		return nil, 0, nil, fmt.Errorf("build %s %s: %w", method, ShownBody(target), ShownErr(err))
 	}
-	if token != "" {
-		request.Header.Set("Authorization", "Bearer "+token)
-	}
+	request.Header.Set("Authorization", "Bearer "+token)
 	request.Header.Set("Accept", mediaTypeJSON)
 	request.Header.Set("Content-Type", "application/json")
 	if err := bounded.Err(); err != nil {

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/codegraphbases"
 	"github.com/sjawhar/envoy/internal/codegraphbases/builder"
@@ -32,13 +33,29 @@ const (
 	codegraphAdminFixtureID      int64 = 471001
 	codegraphOperatorFixtureRepo       = "github.com/example/private-fixture"
 	codegraphOperatorFixtureID   int64 = 471002
+	codegraphFixtureToken              = "ghs_codegraph_fixture_installation"
 )
 
 func codegraphIdentityGitHub(t *testing.T, handle http.HandlerFunc) apitest.GithubTestOptions {
 	t.Helper()
 	return apitest.GithubTestOptions{
-		App:           &auth.AppConfig{ClientID: "Iv1.test", PEM: apitest.FixtureAppPEM(t)},
-		GithubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: handle}),
+		App: &auth.AppConfig{ClientID: "Iv1.test", PEM: apitest.FixtureAppPEM(t)},
+		GithubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/repos/") && strings.HasSuffix(r.URL.Path, "/installation"):
+				fmt.Fprint(w, `{"id":7,"permissions":{"contents":"read","metadata":"read"}}`)
+			case r.Method == http.MethodGet && r.URL.Path == "/app/installations/7":
+				fmt.Fprint(w, `{"id":7,"permissions":{"contents":"read","metadata":"read"}}`)
+			case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7/access_tokens":
+				w.WriteHeader(http.StatusCreated)
+				fmt.Fprintf(w, `{"token":%q,"expires_at":%q,"permissions":{"contents":"read","metadata":"read"}}`, codegraphFixtureToken, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+			case r.Header.Get("Authorization") != "Bearer "+codegraphFixtureToken:
+				t.Errorf("GitHub saw %s %s without the installation token", r.Method, r.URL.Path)
+				http.NotFound(w, r)
+			default:
+				handle(w, r)
+			}
+		}}),
 	}
 }
 
@@ -643,6 +660,31 @@ func TestCodegraphSourceEnrollmentRequiresLiveGitHubIdentityEvenWithBranch(t *te
 		Repo: "github.com/example/verified", RepositoryID: 471003, DefaultBranch: "github-default",
 	}) {
 		t.Fatalf("GitHub-verified source list = %+v", list)
+	}
+}
+
+func TestCodegraphSourceEnrollmentReadsNoRepositoryWithoutAnInstallation(t *testing.T) {
+	t.Parallel()
+	var reads atomic.Int32
+	upstream := apitest.GithubTestOptions{
+		App: &auth.AppConfig{ClientID: "Iv1.test", PEM: apitest.FixtureAppPEM(t)},
+		GithubAPIBase: githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+			if r.Method == http.MethodGet && r.URL.Path == "/repos/example/uninstalled" {
+				reads.Add(1)
+				fmt.Fprint(w, `{"id":471007,"full_name":"example/uninstalled","default_branch":"main"}`)
+				return
+			}
+			http.NotFound(w, r)
+		}}),
+	}
+	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{
+		Admins: []string{"alice"}, CodegraphOwnerProject: "CGB", GithubTestOptions: upstream,
+	})
+	apitest.CreateTestProject(t, handler, "CGB")
+	response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/codegraph-sources", map[string]any{"repo": "github.com/example/uninstalled"}, "alice")
+	assertCodegraphStatus(t, response, http.StatusConflict)
+	if !strings.Contains(response.Body.String(), "SOURCE_ACCESS") || reads.Load() != 0 {
+		t.Fatalf("enrollment with no installation answered %s after %d repository reads; want SOURCE_ACCESS and no read", response.Body, reads.Load())
 	}
 }
 

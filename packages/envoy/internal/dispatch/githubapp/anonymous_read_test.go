@@ -2,12 +2,16 @@ package githubapp
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -21,6 +25,10 @@ func anonymousReader(t *testing.T) (*Client, func() [][]string) {
 		mu.Lock()
 		seen = append(seen, slices.Clone(r.Header.Values("Authorization")))
 		mu.Unlock()
+		if values := r.Header.Values("Authorization"); len(values) != 0 && strings.TrimSpace(strings.TrimPrefix(values[0], "Bearer")) == "" {
+			http.Error(w, `{"message":"Bad credentials"}`, http.StatusUnauthorized)
+			return
+		}
 		if r.URL.Path == "/graphql" {
 			_, _ = w.Write([]byte(`{"data":{"viewer":null}}`))
 			return
@@ -40,22 +48,18 @@ func anonymousReader(t *testing.T) (*Client, func() [][]string) {
 	}
 }
 
-func TestAReadWithNoTokenSendsNoAuthorization(t *testing.T) {
+func TestAReadWithNoTokenIsNotAnonymous(t *testing.T) {
 	t.Parallel()
 	client, seen := anonymousReader(t)
-	if _, err := client.Repository(t.Context(), "", "example", "public"); err != nil {
-		t.Fatalf("anonymous REST read: %v", err)
+	if _, err := client.Repository(t.Context(), "", "example", "public"); err == nil {
+		t.Fatal("a REST read with no token succeeded as an anonymous read")
 	}
-	if _, _, _, err := client.GraphQL(t.Context(), "", "query { viewer { login } }", nil); err != nil {
-		t.Fatalf("anonymous GraphQL read: %v", err)
+	if _, status, _, err := client.GraphQL(t.Context(), "", "query { viewer { login } }", nil); err == nil && status == http.StatusOK {
+		t.Fatal("a GraphQL read with no token succeeded as an anonymous read")
 	}
-	got := seen()
-	if len(got) != 2 {
-		t.Fatalf("GitHub saw %d requests, want the REST and the GraphQL read", len(got))
-	}
-	for i, values := range got {
-		if len(values) != 0 {
-			t.Fatalf("request %d carried %d Authorization headers, want none for a read with no token", i, len(values))
+	for i, values := range seen() {
+		if len(values) == 0 {
+			t.Fatalf("request %d carried no Authorization: an anonymous read", i)
 		}
 	}
 }
@@ -74,5 +78,56 @@ func TestAReadWithATokenStillSendsItsBearer(t *testing.T) {
 		if !slices.Equal(values, []string{"Bearer " + token}) {
 			t.Fatalf("request %d carried %q, want the one bearer of the token it was given", i, values)
 		}
+	}
+}
+
+func TestAMintThatAnswersNoTokenGivesNoToken(t *testing.T) {
+	t.Parallel()
+	_, pem := githubtest.Key(t)
+	var mu sync.Mutex
+	var reads []string
+	base := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "GET /repos/example/private/installation":
+			_, _ = w.Write([]byte(`{"id":7,"permissions":{"contents":"read","metadata":"read"}}`))
+		case "GET /app/installations/7":
+			_, _ = w.Write([]byte(`{"id":7,"permissions":{"contents":"read","metadata":"read"}}`))
+		case "POST /app/installations/7/access_tokens":
+			w.WriteHeader(http.StatusCreated)
+			_, _ = fmt.Fprintf(w, `{"token":"","expires_at":%q,"permissions":{"contents":"read","metadata":"read"}}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
+		default:
+			mu.Lock()
+			reads = append(reads, r.Method+" "+r.URL.Path)
+			mu.Unlock()
+			_, _ = w.Write([]byte(`{"id":8,"full_name":"example/private","private":true,"default_branch":"main"}`))
+		}
+	}})
+	client, err := New(&auth.AppConfig{ClientID: "Iv1.example", PEM: pem}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token, err := client.RepositoryToken(t.Context(), "example", "private"); token != "" || !errors.Is(err, ErrNoLiveToken) {
+		t.Fatalf("RepositoryToken after an empty mint = %q, %v; want no token and ErrNoLiveToken", token, err)
+	}
+	if token, _, err := client.RepositoryContentsAccess(t.Context(), "example", "private"); token != "" || !errors.Is(err, ErrNoLiveToken) {
+		t.Fatalf("RepositoryContentsAccess after an empty mint = %q, %v; want no token and ErrNoLiveToken", token, err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(reads) != 0 {
+		t.Fatalf("GitHub saw %q with no installation token, want no repository read", reads)
+	}
+}
+
+func TestARepositoryTokenSourceThatAnswersNoTokenGivesNoToken(t *testing.T) {
+	t.Parallel()
+	client, err := NewRepositoryReader("https://api.github.com", func(context.Context, string, string) (string, int64, time.Time, error) {
+		return "", 7, time.Now().Add(time.Hour), nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if token, err := client.RepositoryToken(t.Context(), "example", "private"); token != "" || !errors.Is(err, ErrNoLiveToken) {
+		t.Fatalf("RepositoryToken from a source that answered no token = %q, %v; want no token and ErrNoLiveToken", token, err)
 	}
 }

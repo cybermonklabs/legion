@@ -88,7 +88,7 @@ func (b *codegraphBackend) repositoryToken(ctx context.Context, owner, name stri
 		return "", fmt.Errorf("%w: the scheduler holds no GitHub credential for %s/%s", codegraphsched.ErrSourceUnreadable, owner, name)
 	}
 	token, err := b.github.RepositoryToken(ctx, owner, name)
-	if errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrInstallationSuspended) {
+	if errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrInstallationSuspended) || errors.Is(err, githubapp.ErrNoLiveToken) {
 		return "", fmt.Errorf("%w: %s/%s: %w", codegraphsched.ErrSourceUnreadable, owner, name, err)
 	}
 	return token, err

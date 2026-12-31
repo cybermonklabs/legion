@@ -8,9 +8,11 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -88,6 +90,8 @@ func (g *TourGitHub) Serve(w http.ResponseWriter, r *http.Request) {
 
 const CodegraphTourProject = "CGTOUR"
 
+const codegraphTourInstallation = 78
+
 func CodegraphTourRepositoryID(fullName string) int64 {
 	raw, ok := strings.CutPrefix(fullName, "example/codegraph-")
 	if !ok {
@@ -101,12 +105,30 @@ func CodegraphTourRepositoryID(fullName string) int64 {
 }
 
 func RespondCodegraphTourRepository(w http.ResponseWriter, r *http.Request) bool {
+	installationPath := "/app/installations/" + strconv.Itoa(codegraphTourInstallation)
+	grant := map[string]string{"contents": "read", "metadata": "read"}
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == installationPath:
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": codegraphTourInstallation, "permissions": grant})
+		return true
+	case r.Method == http.MethodPost && r.URL.Path == installationPath+"/access_tokens":
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusCreated)
+		_ = json.NewEncoder(w).Encode(map[string]any{"token": "ghs_codegraph_tour", "expires_at": time.Now().Add(time.Hour).UTC(), "permissions": grant})
+		return true
+	}
 	fullName, repoPath := strings.CutPrefix(r.URL.Path, "/repos/")
+	fullName, installation := strings.CutSuffix(fullName, "/installation")
 	id := CodegraphTourRepositoryID(fullName)
 	if !repoPath || r.Method != http.MethodGet || id == 0 {
 		return false
 	}
 	w.Header().Set("Content-Type", "application/json")
+	if installation {
+		_ = json.NewEncoder(w).Encode(map[string]any{"id": codegraphTourInstallation, "permissions": grant})
+		return true
+	}
 	_ = json.NewEncoder(w).Encode(map[string]any{"id": id, "full_name": fullName, "default_branch": "main"})
 	return true
 }

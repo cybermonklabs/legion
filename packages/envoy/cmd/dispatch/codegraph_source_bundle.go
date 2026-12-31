@@ -140,7 +140,7 @@ func (b *codegraphBackend) PrepareBundle(ctx context.Context, request codegraphs
 		if mint.Err() != nil {
 			return nil, mint.Err()
 		}
-		if errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrInstallationSuspended) {
+		if errors.Is(err, githubapp.ErrNoInstallation) || errors.Is(err, githubapp.ErrInstallationSuspended) || errors.Is(err, githubapp.ErrNoLiveToken) {
 			return nil, fmt.Errorf("%w: %s: %w", codegraphsched.ErrSourceUnreadable, request.Source.Repo, err)
 		}
 		if err != nil {
