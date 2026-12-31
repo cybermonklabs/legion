@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveGoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -393,6 +394,8 @@ type deltaRead struct {
 	want    int
 }
 
+const deltaListText = "/artifacts?include=text"
+
 func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	t.Helper()
 	var present []deltaRead
@@ -428,8 +431,11 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add("the agent session's files", "/api/v1/agents/"+w.session+"/artifacts", false, "")
 	add("the agent session's files", "/api/v2/agents/"+w.session+"/artifacts", false, "")
 	add("the issue", "/api/v2/issues/"+w.issue, false, "")
-	add("the issue's documents with their text", "/api/v2/issues/"+w.issue+"/artifacts?include=text", false, "")
-	add("the project's documents with their text", "/api/v2/projects/"+deltaProject+"/artifacts?include=text", false, "")
+	add("the issue's documents with their text", "/api/v2/issues/"+w.issue+deltaListText, false, "")
+	add("the project's documents with their text", "/api/v2/projects/"+deltaProject+deltaListText, false, "")
+	add("the issue's documents with their blocks", "/api/v2/issues/"+w.issue+"/artifacts?include=blocks", false, "")
+	add("the project's documents with their blocks", "/api/v2/projects/"+deltaProject+"/artifacts?include=blocks", false, "")
+	add(chain.row, "/api/v2/artifacts/"+chain.id+"?include=text,blocks", false, "")
 	add(chain.row, "/api/v1/artifacts/"+chain.id+"/text", false, "")
 	add(chain.row, "/api/v1/artifacts/"+chain.id+"/text?blocks=true", false, "")
 	add(chain.row, issue+"/artifacts/"+chain.slug+"/text", false, "")
@@ -491,8 +497,11 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 		case answers[route].AsOf == core.AsOfAnswersForTest:
 			atCut := read
 			atCut.atCut = true
-			if later[read.version] {
+			switch {
+			case later[read.version]:
 				atCut.want = http.StatusNotFound
+			case strings.HasSuffix(read.target, deltaListText):
+				atCut.want = http.StatusBadRequest
 			}
 			reads = append(reads, atCut)
 		case !refused[route]:
@@ -704,7 +713,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 			goingHits = append(goingHits, going.Hit{Kind: "document", ID: artifact.id, Block: goingBlocks[artifact.id]})
 		}
 	}
-	goingWhole, _, goingWholeErr := api.GoingItemTextForTest(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
+	goingWhole, _, goingWholeErr := apiMoveGoing.GoingItemTextForTest(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
 
 	for _, artifact := range world.artifacts {
 		if len(artifact.deltas) > 0 {
@@ -901,7 +910,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 		if _, held := goingWhole[going.Hit{Kind: "issue", ID: world.issue}.Key()]; !held {
 			t.Errorf("the going items' text holds no text of the issue %s while every row was whole: %v", world.issue, goingWhole)
 		}
-		after, _, err := api.GoingItemTextForTest(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
+		after, _, err := apiMoveGoing.GoingItemTextForTest(t.Context(), rig.database.Pool, *model.ServerViewer, goingHits, contracts.GoingHitRuneMax)
 		if err != nil {
 			t.Fatalf("goingItemText after the change: %v", err)
 		}

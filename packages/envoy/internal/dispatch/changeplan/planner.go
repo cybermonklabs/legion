@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
+	"github.com/sjawhar/envoy/internal/dispatch/goingtools"
 )
 
 const (
@@ -270,15 +271,21 @@ func (p *planner) load(key string) (bool, error) {
 	return true, p.source.Note(p.ctx, "Read "+key)
 }
 
-func (p *planner) decide(state map[string]any, questions map[string]agentloop.Question) (answers, error) {
-	state["request"] = p.request.Words
-	if len(p.done) != 0 {
-		state["already_done"] = p.done
-	}
-	if page := p.issues[p.request.Issue]; page != nil {
-		state["this_issue"] = page
-	} else if p.request.Project != "" {
-		state["this_project"] = p.request.Project
+type decisionInput struct {
+	AlreadyDone []string          `json:"already_done,omitempty"`
+	IssueTexts  map[string]string `json:"issue_texts,omitempty"`
+	Issues      map[string]*Issue `json:"issues,omitzero"`
+	NamedIssues map[string]*Issue `json:"named_issues,omitzero"`
+	NewIssues   map[string]string `json:"new_issues,omitempty"`
+	Request     string            `json:"request"`
+	ThisIssue   *Issue            `json:"this_issue,omitempty"`
+	ThisProject string            `json:"this_project,omitempty"`
+}
+
+func (p *planner) decide(state decisionInput, questions map[string]agentloop.Question) (answers, error) {
+	state.Request, state.AlreadyDone = p.request.Words, p.done
+	if state.ThisIssue = p.issues[p.request.Issue]; state.ThisIssue == nil {
+		state.ThisProject = p.request.Project
 	}
 	raw, err := json.Marshal(state)
 	if err != nil {
@@ -319,7 +326,7 @@ func misanswered(questions map[string]agentloop.Question, found answers) string 
 	return ""
 }
 
-func (p *planner) change(tool string, arguments map[string]any, needs ...int) error {
+func (p *planner) change(tool string, arguments goingtools.Arguments, needs ...int) error {
 	raw, err := json.Marshal(arguments)
 	if err != nil {
 		return err

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -467,9 +468,9 @@ func TestAKeyedHandoffWritePastAMegabyteSpillsAndReplays(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if int64(len(wire)) <= api.KeyedBodyInMemoryForTest || int64(len(wire)) > api.HandoffRequestLimitForTest {
+	if int64(len(wire)) <= api.KeyedBodyInMemoryForTest || int64(len(wire)) > issues.HandoffRequestLimitForTest {
 		t.Fatalf("the write is %d bytes on the wire, want one past the %d the keyed layer holds in memory and inside the handoff write's %d",
-			len(wire), api.KeyedBodyInMemoryForTest, api.HandoffRequestLimitForTest)
+			len(wire), api.KeyedBodyInMemoryForTest, issues.HandoffRequestLimitForTest)
 	}
 	write := func() *httptest.ResponseRecorder {
 		t.Helper()
@@ -503,11 +504,11 @@ func TestAnEarlyHandoffAnswerDrainsUpToTheHandoffWritesLimit(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Drained handoff write", "spec")
 	target := "/api/v1/issues/" + issue.Key + "/handoffs/implement"
-	repeated := httptest.NewRequest(http.MethodPost, target, apitest.EndlessBody(api.HandoffRequestLimitForTest-1))
+	repeated := httptest.NewRequest(http.MethodPost, target, apitest.EndlessBody(issues.HandoffRequestLimitForTest-1))
 	repeated.Header.Set("Content-Type", "application/json")
 	repeated.SetPathValue("key", issue.Key)
 	repeated.SetPathValue("phase", "implement")
-	apitest.HoldKeyInFlight(t, database, api.RequestKeyAgentTokenForTest, "held", target, testserver.RequestDigestOf(t, repeated, "/api/v1/issues/{key}/handoffs/{phase}"))
+	apitest.HoldKeyInFlight(t, database, core.RequestKeyAgentTokenForTest, "held", target, testserver.RequestDigestOf(t, repeated, "/api/v1/issues/{key}/handoffs/{phase}"))
 
 	for _, early := range []struct {
 		name     string
@@ -519,13 +520,13 @@ func TestAnEarlyHandoffAnswerDrainsUpToTheHandoffWritesLimit(t *testing.T) {
 	}{
 		{
 			name: "a write refused for its key, past the handoff write's limit", key: "not a key",
-			size: api.HandoffRequestLimitForTest + 1<<20, status: http.StatusRequestEntityTooLarge, code: "CAP_EXCEEDED",
-			wantRead: api.HandoffRequestLimitForTest + 1,
+			size: issues.HandoffRequestLimitForTest + 1<<20, status: http.StatusRequestEntityTooLarge, code: "CAP_EXCEEDED",
+			wantRead: issues.HandoffRequestLimitForTest + 1,
 		},
 		{
 			name: "a repeat while its first write runs, past a megabyte and inside the limit", key: "held",
-			size: api.HandoffRequestLimitForTest - 1, status: http.StatusConflict, code: contracts.IdempotencyKeyInFlight,
-			wantRead: api.HandoffRequestLimitForTest - 1,
+			size: issues.HandoffRequestLimitForTest - 1, status: http.StatusConflict, code: contracts.IdempotencyKeyInFlight,
+			wantRead: issues.HandoffRequestLimitForTest - 1,
 		},
 	} {
 		t.Run(early.name, func(t *testing.T) {
