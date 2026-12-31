@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -117,18 +116,17 @@ func (r *outbox) taskWaitDue(ctx context.Context, row record.OutboxRow, due reco
 	}
 	for _, taskWait := range snapshot.TaskWaits() {
 		if taskWait.ID == due.ID {
-			return true, r.deliverTaskWait(ctx, row, taskWait, client)
+			return true, r.deliverTaskWait(ctx, row, snapshot, taskWait, client)
 		}
 	}
 	return true, nil
 }
 
-func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, taskWait report.TaskWait, client dispatch.TaskWaitClient) error {
+func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait,
+	client dispatch.TaskWaitClient,
+) error {
 	if !taskWait.Current {
-		if taskWait.EndedAt != nil {
-			return nil
-		}
-		return r.forgetTaskWaitDeadline(ctx, row.Issue, taskWait.ID)
+		return taskWaitNotCurrent(snapshot, taskWait)
 	}
 	if taskWait.WakeAt.After(r.now()) {
 		return wait.Until(taskWait.WakeAt, "the task wait deadline has not arrived")
@@ -150,10 +148,10 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, task
 		return fmt.Errorf("cannot read task authority for wait %s", taskWait.ID)
 	}
 	eligible, err := work.TaskLaunchEligible(ctx, launch.TaskLaunch, taskWait.Session, launch.TaskLaunchProof)
-	if taskCustodyRefusal(err) {
-		return nil
+	if taskCustodyRefusal(err) || err == nil && !eligible {
+		return r.refusedTaskWait(ctx, row.Issue, taskWait.ID, client)
 	}
-	if err != nil || !eligible {
+	if err != nil {
 		return err
 	}
 	paused, err := store.ReadOnly(ctx, r.pool, "read the task wait's project pause", func(ctx context.Context, tx pgx.Tx) (bool, error) {
@@ -180,30 +178,35 @@ func (r *outbox) deliverTaskWait(ctx context.Context, row record.OutboxRow, task
 	return err
 }
 
-func (r *outbox) forgetTaskWaitDeadline(ctx context.Context, issue, id string) error {
-	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `delete from processed_events where source = 'task-wait-deadline' and event_id = $1`, id)
-		return err
-	}); err != nil {
-		return err
-	}
-	if r.readAffectedIssue == nil {
+func taskWaitNotCurrent(snapshot dispatch.WorkflowSnapshot, taskWait report.TaskWait) error {
+	attempt, found := taskAttemptOf(snapshot, taskWait.Attempt)
+	if taskWait.EndedAt != nil || !found || attempt.Report != nil || attempt.TaskKey != taskWait.Task || len(attempt.Launches) == 0 {
 		return nil
 	}
-	read := r.readAffectedIssue(ctx, issue)
-	if read == nil {
+	launch := attempt.Launches[len(attempt.Launches)-1]
+	if launch.Retired || launch.Number != taskWait.Launch || launch.Session != taskWait.Session {
 		return nil
 	}
-	var restored bool
-	if err := store.Transact(context.WithoutCancel(ctx), r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		restored, err = r.records.MarkProcessed(ctx, tx, "task-wait-deadline", id)
+	return wait.Routine(wait.Errorf("task wait %s is not current while its launch %d stands; its deadline waits for it to be current again",
+		taskWait.ID, taskWait.Launch))
+}
+
+func (r *outbox) refusedTaskWait(ctx context.Context, issue, id string, client dispatch.TaskWaitClient) error {
+	snapshot, err := client.WorkflowSnapshot(ctx, issue)
+	if dispatch.Missing(err) {
+		return nil
+	}
+	if err != nil {
 		return err
-	}); err != nil {
-		return errors.Join(read, err)
 	}
-	if !restored {
-		return nil
+	for _, taskWait := range snapshot.TaskWaits() {
+		if taskWait.ID != id {
+			continue
+		}
+		if taskWait.Current {
+			return wait.Errorf("Dispatch refused the launch of task wait %s, which is current again; its deadline runs again", id)
+		}
+		return taskWaitNotCurrent(snapshot, taskWait)
 	}
-	return read
+	return nil
 }
