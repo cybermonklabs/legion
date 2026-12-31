@@ -59,7 +59,7 @@ func (m *sessionRelays) oweExpiryMessage(ctx context.Context, c *expiryCycle) (b
 	if c.spent(m) {
 		return false, nil
 	}
-	if m.expirySkips(c.next, c.stream.MaxAge) {
+	if m.expirySkips(c.next, c.stream.MaxAge) || c.next.Sequence != 0 {
 		return true, nil
 	}
 	recipients, err := m.expiryRecipients(c.walk.StreamID, c.next)
