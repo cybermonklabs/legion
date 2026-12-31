@@ -116,16 +116,59 @@ var stepsStillTaken = []string{
 	"PUT /api/v2/projects/{key}/access/persons/{email}",
 }
 
-func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
+const repeatLanes = 4
+
+var patternsARepeatRefuses = []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites"}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden1(t *testing.T) {
 	t.Parallel()
+	repeatAnswersAsAFreshWriteOnceHidden(t, 1)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden2(t *testing.T) {
+	t.Parallel()
+	repeatAnswersAsAFreshWriteOnceHidden(t, 2)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden3(t *testing.T) {
+	t.Parallel()
+	repeatAnswersAsAFreshWriteOnceHidden(t, 3)
+}
+
+func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden4(t *testing.T) {
+	t.Parallel()
+	repeatAnswersAsAFreshWriteOnceHidden(t, 4)
+}
+
+func repeatAnswersAsAFreshWriteOnceHidden(t *testing.T, lane int) {
 	tour := witnessedTour(t)
-	refused := map[string]int{}
-	var sentByAToken, stillTaken []string
+	var keyed []testserver.TourStep
+	keyedNames, keyedPatterns := map[string]bool{}, map[string]bool{}
 	for _, step := range testserver.TourSteps() {
-		route := tour.StepRoute(t, step)
-		if !core.KeyedMethodForTest(route) {
-			continue
+		if route := tour.StepRoute(t, step); core.KeyedMethodForTest(route) {
+			keyed = append(keyed, step)
+			keyedNames[step.NameMethod()] = true
+			keyedPatterns[route.Pattern] = true
 		}
+	}
+	for _, name := range slices.Concat(stepsSentByAToken, stepsStillTaken) {
+		if !keyedNames[name] {
+			t.Errorf("the tour holds no keyed step %q", name)
+		}
+	}
+	for _, pattern := range patternsARepeatRefuses {
+		if !keyedPatterns[pattern] {
+			t.Errorf("no repeat of %s was refused: the tour doesn't hold it", pattern)
+		}
+	}
+	refused := map[string]int{}
+	heldNames, heldPatterns := map[string]bool{}, map[string]bool{}
+	var sentByAToken, stillTaken []string
+	for at := lane - 1; at < len(keyed); at += repeatLanes {
+		step := keyed[at]
+		route := tour.StepRoute(t, step)
+		heldNames[step.NameMethod()] = true
+		heldPatterns[route.Pattern] = true
 		t.Run(step.NameMethod(), func(t *testing.T) {
 			tour, request := step.SetupMethod(t, tour)
 			if request.As.Login == "" {
@@ -197,17 +240,20 @@ func TestARepeatAnswersAsAFreshWriteOnceItsProjectIsHidden(t *testing.T) {
 			}
 		})
 	}
+	inLane := func(names []string) []string {
+		return slices.DeleteFunc(slices.Clone(names), func(name string) bool { return !heldNames[name] })
+	}
 	slices.Sort(sentByAToken)
 	slices.Sort(stillTaken)
-	if !slices.Equal(sentByAToken, stepsSentByAToken) {
-		t.Errorf("a token sends the steps %q, which this test leaves out, want %q", sentByAToken, stepsSentByAToken)
+	if want := inLane(stepsSentByAToken); !slices.Equal(sentByAToken, want) {
+		t.Errorf("a token sends the steps %q, which this test leaves out, want %q", sentByAToken, want)
 	}
-	if !slices.Equal(stillTaken, stepsStillTaken) {
-		t.Errorf("a fresh write of the steps %q is still taken, so that their repeats aren't compared, want %q", stillTaken, stepsStillTaken)
+	if want := inLane(stepsStillTaken); !slices.Equal(stillTaken, want) {
+		t.Errorf("a fresh write of the steps %q is still taken, so that their repeats aren't compared, want %q", stillTaken, want)
 	}
-	for _, pattern := range []string{"/api/v2/issues", "/api/v2/projects", "/api/v2/issues/{key}/comments", "/api/v2/asks/{id}/rewrites"} {
-		if refused[pattern] == 0 {
-			t.Errorf("no repeat of %s was refused: the tour doesn't hold it", pattern)
+	for _, pattern := range patternsARepeatRefuses {
+		if heldPatterns[pattern] && refused[pattern] == 0 {
+			t.Errorf("lane %d of %d holds a step of %s, and no repeat of it was refused", lane, repeatLanes, pattern)
 		}
 	}
 }
