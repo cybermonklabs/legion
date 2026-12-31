@@ -332,9 +332,12 @@ export function WorkCards({
                   className="overview-section-note overview-muted"
                   data-unknown-states={counts.unknown}
                 >
-                  State unknown for {formatCount(counts.unknown)}{" "}
-                  {counts.unknown === 1 ? "issue" : "issues"}. The list leaves out those with no
-                  Dispatch record by <Timestamp at={work.asOf} />.
+                  <span data-count-claim={claims.counts.state}>
+                    State unknown for {formatCount(counts.unknown)}
+                    {recorded(claims.counts) && " recorded"}{" "}
+                    {counts.unknown === 1 ? "issue" : "issues"}.
+                  </span>{" "}
+                  The list leaves out those with no Dispatch record by <Timestamp at={work.asOf} />.
                 </p>
               )}
             </>
@@ -356,7 +359,7 @@ export function WorkCards({
             more={
               work.issues.total === null
                 ? "Show all"
-                : `Show all ${formatCount(work.issues.total - leading)}`
+                : `Show all ${formatCount(work.issues.total - leading)}${recorded(claims.counts) ? " recorded" : ""}`
             }
             folded={({ group }) => group === "rest"}
             all
@@ -468,11 +471,22 @@ export function WorkCards({
   );
 }
 
-/** One point as a reader says it: a count no receipt proves reads as unknown, never 0. */
-function pointText({ done, total }: CompletionPoint) {
+/**
+ * One point as a reader says it: a count no receipt proves reads as unknown, never 0. A point of a
+ * partial series is a lower bound, so its counts read "recorded".
+ */
+function pointText({ done, total }: CompletionPoint, lowerBound = false) {
   const doneText = done === null ? "done count unknown" : `${formatCount(done)} done`;
-  return `${doneText} of ${total === null ? "an unknown number" : formatCount(total)}`;
+  const totalText = total === null ? "an unknown number" : formatCount(total);
+  const counted = lowerBound && (done !== null || total !== null);
+  return `${doneText} of ${totalText}${counted ? " recorded" : ""}`;
 }
+
+/** The issues of a point whose state is not known, "recorded" when the series is partial. */
+const unknownText = (unknown: number, lowerBound: boolean) =>
+  lowerBound
+    ? `state unknown for ${formatCount(unknown)} recorded ${unknown === 1 ? "issue" : "issues"}`
+    : `${formatCount(unknown)} unknown`;
 
 function CompletionsChart({
   points,
@@ -491,7 +505,13 @@ function CompletionsChart({
     <>
       <p className="overview-section-note overview-muted">
         {pointText(latest)} in scope{lowerBound && " recorded"} at <Timestamp at={latest.at} />.
-        {latest.unknown > 0 && ` State unknown for ${formatCount(latest.unknown)}.`}
+        {latest.unknown > 0 && " "}
+        {latest.unknown > 0 && (
+          <span data-count-claim={lowerBound ? "partial" : "complete"}>
+            {`State unknown for ${formatCount(latest.unknown)}`}
+            {lowerBound && ` recorded ${latest.unknown === 1 ? "issue" : "issues"}`}.
+          </span>
+        )}
       </p>
       <Suspense fallback={<div className="overview-chart" aria-hidden="true" />}>
         <CompletionsPlot
@@ -512,8 +532,11 @@ function CompletionsChart({
         <ul data-chart-values>
           {points.map((point) => (
             <li key={point.at} data-unproved={point.done === null || undefined}>
-              <Timestamp at={point.at} />: {pointText(point)}
-              {point.unknown > 0 && ` · ${point.unknown} unknown`}
+              <Timestamp at={point.at} />:{" "}
+              <span data-count-claim={lowerBound ? "partial" : "complete"}>
+                {pointText(point, lowerBound)}
+                {point.unknown > 0 && ` · ${unknownText(point.unknown, lowerBound)}`}
+              </span>
             </li>
           ))}
         </ul>

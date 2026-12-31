@@ -13,7 +13,7 @@ import { firstDataSetRetrySeconds, firstDataSetWords } from "./first-generation"
 import { ageLimitSeconds } from "./freshness";
 import { HttpError } from "./http";
 import { type ReadModel, type SurfacePreparation, stageMarksMissingStart } from "./model";
-import { issueTreeGap, issueTreeSource } from "./model/issue-tree";
+import { issueTreeGap, issueTreeSource, noWalkDetail } from "./model/issue-tree";
 import { belongingPeriods, StaleSessionSpansError, sessionSpans } from "./model/session-spans";
 import { workDayMs } from "./model/work-comparison";
 import { currentWorkHistory, readWork, remeasurementOverlaps, workHourMs } from "./model/work-sums";
@@ -558,7 +558,8 @@ export type SelectionRead = {
   bindings: Bindings;
   /**
    * Why the walk over the parents places some issues under no top-level issue (the `issue tree`
-   * receipt's detail), for a project or all projects. Their receipt leaves it out because they
+   * receipt's detail), or that the read model holds no such receipt yet (`noWalkDetail`), for a
+   * project or all projects. Their receipt leaves it out because they
    * pick their issues by project, but a figure that reads an issue's descendants, such as the
    * agent hours of an issue's tree, still depends on the walk. An issue-tree selection states it
    * in its `issue snapshots` receipt instead, and an experiment selection reads no issues.
@@ -641,12 +642,17 @@ function resolveSelection(
   // ancestor links to agree with the parents, which this read checks. A project or all projects
   // picks its issues by project, so its counts depend on neither, but the agent hours of each
   // issue's tree read the walk's ancestor links, so the read keeps the walk's reason for them.
-  // An experiment selection reads no `issue tree` row.
+  // An experiment selection reads no `issue tree` row. An issue tree checks the links against the
+  // parents itself (`issueTreeGap`), but a project or all projects without the row (a read model
+  // no refresh has written since the walk's receipt came in) cannot say whether the walk placed
+  // every issue, so its tree hours take that reason.
   const walk = rows.find((row) => row.source === issueTreeSource && row.host === null);
-  const walkGap = (walk?.state === "complete" ? null : walk?.detail) || undefined;
+  const walkDetail = (walk?.state === "complete" ? null : walk?.detail) || undefined;
+  const walkGap =
+    scope.kind === "experiments" ? undefined : walk === undefined ? noWalkDetail : walkDetail;
   const treeGap =
     scope.kind === "roots"
-      ? [walkGap, issueTreeGap(model.db, scope.roots)].filter(Boolean).join(" ") || undefined
+      ? [walkDetail, issueTreeGap(model.db, scope.roots)].filter(Boolean).join(" ") || undefined
       : undefined;
   const kept = rows.filter((row) => row.source !== issueTreeSource);
   const coverage = stageMarksNotesIn(model.db, scope, kept).map((row) => {

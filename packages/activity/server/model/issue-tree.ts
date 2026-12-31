@@ -18,6 +18,8 @@ const walkable = `SELECT n.issue_key, n.parent FROM stage_issue_tree_nodes n
  * ends goes round a loop of parents: an issue that names itself as its parent, or names one of
  * its own descendants, as when one move of an issue is not yet read. No record places the issues
  * in that loop, or the issues below it, under a top-level issue, so the count is of those issues.
+ * Going round the loop names ancestors that a parent not yet read may no longer have, so those
+ * issues keep no ancestor links: a tree that holds one of them counts only what it surely holds.
  */
 export function stageIssueTree(db: Database): number {
   db.run(`WITH RECURSIVE
@@ -34,15 +36,21 @@ export function stageIssueTree(db: Database): number {
     )
     INSERT OR IGNORE INTO stage_issue_ancestors (ancestor, issue_key)
     SELECT ancestor, issue_key FROM lineage WHERE ancestor <> issue_key`);
-  // A walk that ends names the issue it ends at, which is not walkable, among the ancestors.
-  return (
-    db
-      .query<{ n: number }, []>(`WITH walkable(issue_key, parent) AS (${walkable})
-        SELECT count(*) AS n FROM walkable WHERE issue_key NOT IN (
-          SELECT issue_key FROM stage_issue_ancestors
-          WHERE ancestor NOT IN (SELECT issue_key FROM walkable))`)
-      .get()?.n ?? 0
-  );
+  // A walk that ends names the issue it ends at, which is not walkable, among the ancestors. The
+  // walkable issues with no such ancestor are the ones whose walk never ends.
+  const unplaced = db
+    .query<{ issue_key: string }, []>(`WITH walkable(issue_key, parent) AS (${walkable})
+      SELECT issue_key FROM walkable WHERE issue_key NOT IN (
+        SELECT issue_key FROM stage_issue_ancestors
+        WHERE ancestor NOT IN (SELECT issue_key FROM walkable))`)
+    .all()
+    .map(({ issue_key }) => issue_key);
+  if (unplaced.length > 0)
+    db.run(
+      "DELETE FROM stage_issue_ancestors WHERE issue_key IN (SELECT value FROM json_each(?))",
+      [JSON.stringify(unplaced)]
+    );
+  return unplaced.length;
 }
 
 const plural = (count: number, one: string, many: string) => `${count} ${count === 1 ? one : many}`;
@@ -63,6 +71,10 @@ export function unplacedIssuesDetail(unplaced: number): string {
     ? "1 issue in the read model has parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Its ancestors are unknown."
     : `${unplaced} issues in the read model have parents that never reach a top-level issue, because an issue among them names itself or its own descendant as its parent. Their ancestors are unknown.`;
 }
+
+/** Why the walk's ancestor links are unproved when the read model holds no `issue tree` receipt. */
+export const noWalkDetail =
+  "The read model has no record of whether each issue's parents reach a top-level issue, which the next refresh writes. The ancestors of each issue are unknown.";
 
 /**
  * Why the read model's `issue_ancestors` may not hold the issues of an issue-tree selection, or

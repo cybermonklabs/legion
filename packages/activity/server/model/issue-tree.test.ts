@@ -308,6 +308,9 @@ test("a loop that one unread move makes on incremental refresh is partial until 
     await model.refresh(input, second, signal());
     expect(input.cuts.map(({ previous }) => previous)).toEqual([null, first.observedAt]);
     expect(tree(model).receipt).toEqual(looped(loopOf(3)));
+    // Going round the loop would name each of the three as an ancestor of the others, which the
+    // unread move may have undone, so none of them keeps an ancestor link.
+    expect(tree(model).ancestors).toEqual([]);
     // With TREE-4's move read, the loop is gone and the receipt proves the tree again.
     step = 2;
     await model.refresh(input, { from: 40, to: 140, observedAt: 400 }, signal());

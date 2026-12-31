@@ -500,9 +500,11 @@ export function ProductionFigure({
       value={
         checkin ? (
           <Claimed figure="production" claim={checkin.claims.production} value={checkin.production}>
-            {({ inProduction, partly, waiting }) =>
-              `${formatCount(inProduction)} ${inProduction === 1 ? "merge" : "merges"}${recorded(checkin.claims.production) ? " recorded as" : ""} live, ${formatCount(partly)} partly, ${formatCount(waiting)} waiting for a deploy`
-            }
+            {({ inProduction, partly, waiting }) => {
+              // Each count is a lower bound under a partial claim, so each reads "recorded".
+              const as = recorded(checkin.claims.production) ? " recorded as" : "";
+              return `${formatCount(inProduction)} ${inProduction === 1 ? "merge" : "merges"}${as} live, ${formatCount(partly)}${as} partly${as ? " live" : ""}, ${formatCount(waiting)}${as} waiting for a deploy`;
+            }}
           </Claimed>
         ) : pending ? (
           "Loading…"
@@ -722,9 +724,14 @@ export function IssueRows({
   since,
   observedAt,
   reload,
-}: Omit<ColumnProps, "selection" | "error" | "apply">) {
+  said,
+}: Omit<ColumnProps, "selection" | "error" | "apply"> & {
+  /** The gap sentences the page's line of gaps already states. */
+  said: readonly string[];
+}) {
   if (!checkin || receipt.scope.kind === "experiments") return null;
   const { claims } = checkin;
+  const hoursGap = unsaidGaps(claims.agentHours, said);
   const { rows } = listReader(receipt, since, observedAt, reload);
   return (
     <Card id="issue-rows" title="What the agents worked on since the checkpoint">
@@ -733,6 +740,11 @@ export function IssueRows({
           {(at) => (
             <>
               Agent hours of each tree, <Period from={at} to={checkin.asOf} />.
+              {hoursGap.length > 0 && (
+                <span className="overview-gap" data-hours-gap>
+                  {hoursGap.join(" ")}
+                </span>
+              )}
             </>
           )}
         </Claimed>
@@ -748,7 +760,7 @@ export function IssueRows({
           <PagedRows
             {...rows("doneByIssue", { rows: done.rows, next: done.next }, claims.doneThrough)}
             empty="No merge or issue done recorded after this checkpoint"
-            more={`Show all ${formatCount(done.total)} ${done.total === 1 ? "issue" : "issues"}`}
+            more={`Show all ${formatCount(done.total)}${recorded(claims.doneThrough) ? " recorded" : ""} ${done.total === 1 ? "issue" : "issues"}`}
             render={(issue) => <DoneIssueRow key={issue.key} issue={issue} claims={claims} />}
           />
         )}

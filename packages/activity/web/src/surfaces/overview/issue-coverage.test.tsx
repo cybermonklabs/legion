@@ -431,14 +431,17 @@ for (const [count, words] of [
     expect(line).toStartWith(`${words}, 0 partly, 1 waiting for a deploy`);
   });
 
-for (const [total, words] of [
-  [1, "Show all 1 issue"],
-  [2, "Show all 2 issues"],
+for (const [total, state, words] of [
+  [1, "complete", "Show all 1 issue"],
+  [2, "complete", "Show all 2 issues"],
+  [1, "partial", "Show all 1 recorded issue"],
+  [2, "partial", "Show all 2 recorded issues"],
 ] as const)
-  test(`the issue rows' button uses the plural for ${total} issues`, () => {
-    const done = (pages.populated.checkin ?? expect.unreachable()).doneByIssue;
+  test(`the issue rows' button uses the plural for ${total} issues, recorded under a ${state} claim`, () => {
+    const checkin = pages.populated.checkin ?? expect.unreachable();
     const page = withCheckin({
-      doneByIssue: { ...(done ?? expect.unreachable()), next: "next-page", total },
+      claims: { ...checkin.claims, doneThrough: { ...checkin.claims.doneThrough, state } },
+      doneByIssue: { ...(checkin.doneByIssue ?? expect.unreachable()), next: "next-page", total },
     });
     const rows = card(show(page), "What the agents worked on since the checkpoint");
     expect(within(rows).getByRole("button", { name: /^Show all/ }).textContent).toBe(words);
@@ -592,6 +595,140 @@ test("each positive figure of a partial claim is marked recorded, a lower bound"
   for (const reason of provedRows.reasons) expect(reason).toMatch(/ \d+$/);
 });
 
+test("each row and reason figure reads recorded by its own claim alone", () => {
+  const claims = (pages.populated.checkin ?? expect.unreachable()).claims;
+  const partialClaim = { ...complete, state: "partial" as const, detail: partialReason };
+  const read = (partialOne: "merged" | "agentHours" | "openPulls" | null) => {
+    const rows = rowFigures(
+      withCheckin({
+        claims: {
+          ...claims,
+          merged: complete,
+          agentHours: complete,
+          openPulls: complete,
+          ...(partialOne ? { [partialOne]: partialClaim } : {}),
+        },
+      })
+    );
+    return {
+      merges: rows.row.includes("recorded as merged"),
+      hours: rows.row.endsWith("agent hours recorded"),
+      open: rows.open.endsWith(" recorded"),
+      reasons:
+        rows.reasons.length > 0 && rows.reasons.every((reason) => reason.endsWith(" recorded")),
+    };
+  };
+  const none = { merges: false, hours: false, open: false, reasons: false };
+  expect(read(null)).toEqual(none);
+  expect(read("merged")).toEqual({ ...none, merges: true });
+  expect(read("agentHours")).toEqual({ ...none, hours: true });
+  // The open counts of a row and the Not merged reasons both count the open pull requests.
+  expect(read("openPulls")).toEqual({ ...none, open: true, reasons: true });
+});
+
+test("the unknown states, the Show all buttons and the unknown pull requests read recorded under a partial claim", () => {
+  const { overview } = pages.populated;
+  const checkin = pages.populated.checkin ?? expect.unreachable();
+  const partialClaim = { ...complete, state: "partial" as const, detail: partialReason };
+  const page = (claim: Coverage): Page => ({
+    ...pages.populated,
+    overview: {
+      ...overview,
+      work: {
+        ...overview.work,
+        counts: { ...(overview.work.counts ?? expect.unreachable()), unknown: 2 },
+        issues: {
+          ...overview.work.issues,
+          total: overview.work.issues.rows.length + 3,
+          next: "next",
+        },
+        claims: { ...overview.work.claims, counts: claim },
+      },
+    },
+    checkin: {
+      ...checkin,
+      claims: { ...checkin.claims, openPulls: claim },
+      pullCounts: { ...(checkin.pullCounts ?? expect.unreachable()), unknown: 2 },
+    },
+  });
+  const read = (claim: Coverage) => {
+    const container = show(page(claim));
+    const openWork = card(container, "Open work");
+    return {
+      unknown: text(openWork.querySelector("[data-unknown-states] [data-count-claim]")),
+      more: text(within(openWork).getByRole("button", { name: /^Show all/ })),
+      pulls: [...container.querySelectorAll(".coverage-notices li")]
+        .map(text)
+        .find((notice) => notice.startsWith("The state of")),
+    };
+  };
+  const partial = read(partialClaim);
+  expect(partial.unknown).toBe("State unknown for 2 recorded issues.");
+  expect(partial.more).toMatch(/^Show all \d+ recorded$/);
+  expect(partial.pulls).toStartWith(
+    "The state of 2 more recorded pull requests linked to these issues"
+  );
+  const proved = read(complete);
+  expect(proved.unknown).toBe("State unknown for 2 issues.");
+  expect(proved.more).toMatch(/^Show all \d+$/);
+  expect(proved.pulls).toStartWith("The state of 2 more pull requests linked to these issues");
+});
+
+test("each chart value and the completion line read recorded under a partial series claim", () => {
+  const { overview } = pages.populated;
+  const history = overview.work.history ?? expect.unreachable();
+  const point = history.points.at(-1) ?? expect.unreachable();
+  const page = (series: Coverage): Page => ({
+    ...pages.populated,
+    overview: {
+      ...overview,
+      work: {
+        ...overview.work,
+        history: {
+          ...history,
+          points: [
+            { ...point, at: "2026-12-23T09:00:00.000Z", done: null, total: 4, unknown: 0 },
+            { ...point, done: 1, total: 4, unknown: 1 },
+          ],
+        },
+        claims: { ...overview.work.claims, series },
+      },
+    },
+  });
+  const read = (series: Coverage) => {
+    const container = show(page(series));
+    return {
+      values: [...container.querySelectorAll("[data-chart-values] [data-count-claim]")].map(text),
+      unknown: text(card(container, "Scope and completions").querySelector("p [data-count-claim]")),
+    };
+  };
+  const partial = read({ ...complete, state: "partial", detail: partialReason });
+  expect(partial.values).toEqual([
+    "done count unknown of 4 recorded",
+    "1 done of 4 recorded · state unknown for 1 recorded issue",
+  ]);
+  const proved = read(complete);
+  expect(proved.values).toEqual(["done count unknown of 4", "1 done of 4 · 1 unknown"]);
+  expect(partial.unknown).toBe("State unknown for 1 recorded issue.");
+  expect(proved.unknown).toBe("State unknown for 1.");
+});
+
+test("the tree hours' own gap stands above the issue rows, not in the line under the state cards", () => {
+  const checkin = pages.populated.checkin ?? expect.unreachable();
+  const loop = "2 issues in the read model have parents that never reach a top-level issue.";
+  const container = show(
+    withCheckin({
+      claims: { ...checkin.claims, agentHours: { ...complete, state: "partial", detail: loop } },
+    })
+  );
+  expect(text(container.querySelector("[data-gaps]"))).not.toContain(loop);
+  const rows = card(container, "What the agents worked on since the checkpoint");
+  expect(text(rows.querySelector("[data-hours-gap]"))).toBe(loop);
+  // Beside that, only a row whose tree has no agent records says why its hours are missing.
+  const none = container.querySelectorAll('[data-row-hours="none"]').length;
+  expect(text(container).split(loop).length - 1).toBe(1 + none);
+});
+
 test("the Should move figure of a partial claim reads recorded where it is a positive count", () => {
   // The cycle (DEMO-2 and DEMO-3) leaves DEMO-6 under DEMO-1; DEMO-6 is the root of the
   // partial-receipt page. A complete receipt gives the same figure with no mark.
@@ -640,16 +777,16 @@ test("the Should move card under a partial claim says that nothing is recorded a
 
 test("the production line and its merges not known read recorded under a partial claim", () => {
   const populated = pages.populated.checkin ?? expect.unreachable();
-  const shown = (production: Coverage) => {
+  const shown = (production: Coverage, notKnown = 1) => {
     const container = show(
       withCheckin({
         claims: { ...populated.claims, production },
         production: {
           inProduction: 1,
-          partly: 0,
+          partly: 2,
           waiting: 1,
-          notKnown: 1,
-          reasons: [{ reason: "its repository has no deploy record", merges: 1 }],
+          notKnown,
+          reasons: [{ reason: "its repository has no deploy record", merges: notKnown }],
           repositories: [],
           newestDeployAt: null,
         },
@@ -660,13 +797,20 @@ test("the production line and its merges not known read recorded under a partial
       notKnown: text(container.querySelector("[data-production-not-known]")),
     };
   };
-  const partial = shown({ ...complete, state: "partial", detail: partialReason });
-  expect(partial.line).toStartWith("1 merge recorded as live, 0 partly, 1 waiting for a deploy");
+  const partialClaim = { ...complete, state: "partial" as const, detail: partialReason };
+  const partial = shown(partialClaim);
+  // Each of the three counts is a lower bound, so each reads "recorded".
+  expect(partial.line).toStartWith(
+    "1 merge recorded as live, 2 recorded as partly live, 1 recorded as waiting for a deploy"
+  );
   expect(partial.notKnown).toBe(
     "Not known for 1 recorded merge: its repository has no deploy record (1)."
   );
+  expect(shown(partialClaim, 2).notKnown).toBe(
+    "Not known for 2 recorded merges: its repository has no deploy record (2)."
+  );
   const proved = shown(complete);
-  expect(proved.line).toStartWith("1 merge live, 0 partly, 1 waiting for a deploy");
+  expect(proved.line).toStartWith("1 merge live, 2 partly, 1 waiting for a deploy");
   expect(proved.notKnown).toBe("Not known for 1: its repository has no deploy record (1).");
 });
 

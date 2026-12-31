@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Coverage } from "../../../shared/contract";
 import { unverifiedIssueSnapshotsReason } from "../../../shared/issue-coverage";
+import { noWalkDetail } from "../../model/issue-tree";
 import { checkinSchema } from "./checkin/contract";
 import {
   type OverviewFixture as Fixture,
@@ -546,5 +547,33 @@ test("a completion point before any issue of the selection is unknown under the 
   } finally {
     late.close();
     looped.close();
+  }
+});
+
+test("a project or all projects whose read model holds no walk receipt reads its tree hours as partial with that reason", async () => {
+  const fixture = await overviewFixture(":memory:", { urgent });
+  const scopes = [{ project: "DEMO" }, { scope: "all" }] as const;
+  try {
+    for (const scope of scopes)
+      expect([scope, (await figures(fixture, scope)).agentHours.state]).toEqual([
+        scope,
+        "complete",
+      ]);
+    // A read model from before the walk had its own receipt holds none until the next refresh.
+    fixture.db.run("DELETE FROM coverage WHERE source = 'issue tree'");
+    for (const scope of scopes) {
+      const read = await figures(fixture, scope);
+      expect([scope, read.agentHours]).toEqual([
+        scope,
+        expect.objectContaining({ state: "partial", detail: noWalkDetail }),
+      ]);
+      expect([scope, read.receipt]).toEqual([scope, [{ state: "complete", detail: null }]]);
+    }
+    // An issue tree checks its ancestor links against the parents itself.
+    expect((await figures(fixture, "DEMO-1")).receipt).toEqual([
+      { state: "complete", detail: null },
+    ]);
+  } finally {
+    fixture.close();
   }
 });
