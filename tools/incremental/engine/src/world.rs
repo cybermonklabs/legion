@@ -1375,7 +1375,7 @@ impl World {
 
     /// The time, and a later one each time that somebody asks: which of a look and a read came first is told by it. A clock that was
     /// put back by less than [`TICK`] counts as right ([`Moment::is_lost`]), so this goes on from the last time then.
-    fn now(&self) -> SystemTime {
+    pub(crate) fn now(&self) -> SystemTime {
         let (now, last) = (SystemTime::now(), self.last_time.get());
         let is_behind = last.duration_since(now).is_ok_and(|by| by <= TICK);
         let now = if is_behind { last + Duration::from_nanos(1) } else { now };
