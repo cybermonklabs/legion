@@ -46,7 +46,7 @@ func run(in, out string) error {
 	for index, document := range documents {
 		doc, err := pmdoc.FromJSON(document)
 		if err == nil {
-			rendered[index].Markdown, err = pmdoc.Render(doc)
+			_, err = pmdoc.Render(doc)
 		}
 		if err != nil {
 			rendered[index].Error = err.Error()
