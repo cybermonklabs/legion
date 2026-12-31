@@ -93,8 +93,6 @@ const (
 	ReviewOnGitHubComment = "comment"
 )
 
-const reviewCommentWaits = "the reviewer cannot yet send its verdict at its completion (INFRA-4192, task t-w-verdict), and at comment no review of the review App decides a round, so every round would stay undecided; write approve or remove the key"
-
 type GitHubApp struct {
 	AppID                  string
 	PrivateKey             string
@@ -230,7 +228,7 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 		switch {
 		case word == ReviewOnGitHubApprove:
 		case word == ReviewOnGitHubComment:
-			return Project{}, nil, fmt.Errorf("%s.review_on_github: comment is refused by this release: %s", key, reviewCommentWaits)
+			project.CommentReviews = true
 		case !keyShape(word):
 			return Project{}, nil, shapelessWord(lineOf(key+".review_on_github", review), ReviewOnGitHubApprove+" or "+ReviewOnGitHubComment)
 		default:
@@ -468,7 +466,7 @@ func readGitHubApp(value *yaml.Node, key string) (GitHubApp, error) {
 		if err := refuseNonASCIIHost(urlKey+" host", u); err != nil {
 			return GitHubApp{}, err
 		}
-		if u.Scheme != "https" && !(u.Scheme == "http" && IsLoopbackHost(u.Hostname())) {
+		if u.Scheme != "https" && (u.Scheme != "http" || !ProxylessLoopback(u.Hostname())) {
 			return GitHubApp{}, fmt.Errorf("%s must use https unless the host is a loopback address", urlKey)
 		}
 		app.AppOperationsURL = strings.TrimSuffix(base, "/")
@@ -854,17 +852,11 @@ func resolveStage3(file fileConfig, configDir string, cfg *Config) error {
 	if file.PodUpdateGrace != nil {
 		cfg.PodUpdateGrace = *file.PodUpdateGrace
 	}
-	if file.StalledTreeNotice != nil {
-		cfg.StalledTreeNotice = *file.StalledTreeNotice
-	}
 	if file.GoalCheckInterval != nil {
 		cfg.GoalCheckInterval = *file.GoalCheckInterval
 	}
-	if file.WorkerSilence != nil {
-		cfg.WorkerSilence = *file.WorkerSilence
-	}
-	if file.WorkerBackground != nil {
-		cfg.WorkerBackground = *file.WorkerBackground
+	if file.StalledTreeNotice != nil {
+		cfg.StalledTreeNotice = *file.StalledTreeNotice
 	}
 	if file.PodUpdateMaxOpenRounds != nil {
 		cfg.PodUpdateMaxOpenRounds = file.PodUpdateMaxOpenRounds

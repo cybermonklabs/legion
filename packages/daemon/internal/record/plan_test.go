@@ -121,9 +121,9 @@ func TestAPlanStepOfTheArchitectIsRefusedBeforeAnythingIsWritten(t *testing.T) {
 			t.Fatalf("the plan of %s after the refusal = %#v, want none", planIssue, got)
 		}
 		var rows int
-		must(t, tx.QueryRow(ctx, `select count(*) from plan_steps where issue = $1 and generation = 3`, planIssue).Scan(&rows))
+		must(t, tx.QueryRow(ctx, `select count(*) from retained_roles where issue = $1 and generation = 3`, planIssue).Scan(&rows))
 		if rows != 0 {
-			t.Fatalf("plan_steps holds %d rows of %s at generation 3 after the refusal, want none", rows, planIssue)
+			t.Fatalf("retained_roles holds %d rows of %s at generation 3 after the refusal, want none", rows, planIssue)
 		}
 	})
 }
@@ -389,7 +389,7 @@ func TestDeletePlanRemovesEachOfItsTables(t *testing.T) {
 		must(t, NewStore().DeletePlan(ctx, tx, planIssue, 0))
 	})
 	inTx(t, st, func(tx pgx.Tx) {
-		for _, table := range []string{"issue_plans", "plan_tasks", "plan_steps", "plan_roles"} {
+		for _, table := range []string{"issue_plans", "plan_tasks", "retained_task_roles", "plan_roles"} {
 			var left int
 			must(t, tx.QueryRow(ctx, "select count(*) from "+table+" where issue = $1 and generation = 0", planIssue).Scan(&left))
 			if left != 0 {
@@ -1026,4 +1026,45 @@ func TestAHoldKeepsEachNewReason(t *testing.T) {
 	if HoldTaskStopped != "task-stopped" || HoldForChildren != "children" {
 		t.Fatalf("the reasons are %q and %q, want task-stopped and children, the values the state serves", HoldTaskStopped, HoldForChildren)
 	}
+}
+
+func TestTheLegacyJoinRecoveryLeavesAnIssueTheNativeImportOwns(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	records := NewStore()
+	const staged = "LEGION-209"
+	keys := []string{planIssue, staged}
+	waiting := func(tx pgx.Tx) []string {
+		t.Helper()
+		got, err := records.IssuesWithJoinWaiters(ctx, tx, keys)
+		must(t, err)
+		return got
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		for _, key := range keys {
+			issue := issueFixture(key)
+			must(t, recordtest.WriteIssue(ctx, tx, records, issue))
+			v, tasks, steps := ownersPlan(key, issue.Generation, 1, planOwner, planGivenAt)
+			putPlan(t, tx, v, tasks, steps)
+			must(t, records.MoveTask(ctx, tx, taskOf(t, tx, key, issue.Generation, "a").ID, TaskPlace{Kind: PlaceStep, Position: 1}, TaskRunning))
+			_, err := recordtest.SeedLegacyJoinWait(ctx, tx, key, issue.Generation, "a", planGivenAt)
+			must(t, err)
+		}
+		if got := waiting(tx); !reflect.DeepEqual(got, keys) {
+			t.Fatalf("the issues with a legacy join wait and no import = %v, want %v", got, keys)
+		}
+		_, err := tx.Exec(ctx, `insert into task_workflow_imports (issue, project, import_id, generation, tasks, legacy)
+			values ($1, 'LEGION', '3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab', $2, '[]', '{}')`, staged, int64(issueFixture(staged).Generation))
+		must(t, err)
+		if got, want := waiting(tx), []string{planIssue}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the issues with a legacy join wait after %s was staged for the native import = %v, want %v", staged, got, want)
+		}
+		_, err = tx.Exec(ctx, `update task_workflow_imports set payload = '{}', imported_at = now(),
+			receipt = jsonb_build_object('import_id', import_id) where issue = $1`, staged)
+		must(t, err)
+		if got, want := waiting(tx), []string{planIssue}; !reflect.DeepEqual(got, want) {
+			t.Fatalf("the issues with a legacy join wait after %s was imported = %v, want %v: the import row stays and keeps the issue", staged, got, want)
+		}
+	})
 }

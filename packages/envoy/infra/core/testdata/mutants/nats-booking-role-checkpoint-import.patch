@@ -6,11 +6,11 @@
 # must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -341,6 +341,7 @@
- 	// stored-message delete.
- 	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
- 	b.service(holder(fanoutStream), RoleAccount, readiness, singleResponse)
+@@ -419,6 +419,7 @@
+ 		b.service(holder(bus.Stream), RoleAccount, subject, Response{})
+ 	}
+ 	b.stream(holder(kvStream+bus.RoleLeasesBucket), RoleAccount, natsgrant.RoleStorageInbox+".>")
 +	b.service(holder(fanoutStream), RoleAccount, jsAPI+"DIRECT.GET."+fanoutStream+"."+kvKeys+native.FanoutBucket+"."+bus.FanoutCheckpointKeyPrefix+">", singleResponse)
  
- 	// CATCHUP_STORE: each of catch-up's storage calls, same-name from the account that holds the
- 	// store it targets, a durable's stream for a durable.
+ 	targets := catchupTargets()
+ 	for _, c := range in.CatchupStorageCalls {

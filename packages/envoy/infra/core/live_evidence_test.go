@@ -4,14 +4,19 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
+	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	natsserver "github.com/nats-io/nats-server/v2/server"
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -67,16 +72,10 @@ func jsRequest(t *testing.T, conn *natsgo.Conn, subject string, body []byte) (*n
 
 func jsExchange(t *testing.T, conn *natsgo.Conn, subject string, body []byte) (*natsgo.Msg, error) {
 	t.Helper()
-	inbox := conn.NewInbox()
-	sub, err := conn.SubscribeSync(inbox)
-	require.NoError(t, err)
+	sub, err := jsSend(t, conn, subject, body)
 	defer func() { _ = sub.Unsubscribe() }()
-	before := conn.LastError()
-	require.NoError(t, conn.PublishRequest(subject, inbox, body))
-	require.NoError(t, conn.Flush())
-	after := conn.LastError()
-	if v, ok := violationOf(after); ok && after != before && v == (violation{operation: "Publish", subject: subject}) {
-		return nil, after
+	if err != nil {
+		return nil, err
 	}
 	msg, err := sub.NextMsgWithContext(testwait.Context(t))
 	if errors.Is(err, natsgo.ErrNoResponders) {
@@ -87,6 +86,46 @@ func jsExchange(t *testing.T, conn *natsgo.Conn, subject string, body []byte) (*
 		return msg, apiErr
 	}
 	return msg, nil
+}
+
+func jsSend(t *testing.T, conn *natsgo.Conn, subject string, body []byte) (*natsgo.Subscription, error) {
+	t.Helper()
+	inbox := conn.NewInbox()
+	sub, err := conn.SubscribeSync(inbox)
+	require.NoError(t, err)
+	before := conn.LastError()
+	require.NoError(t, conn.PublishRequest(subject, inbox, body))
+	require.NoError(t, conn.Flush())
+	after := conn.LastError()
+	if v, ok := violationOf(after); ok && after != before && v == (violation{operation: "Publish", subject: subject}) {
+		return sub, after
+	}
+	return sub, nil
+}
+
+func requireWholeBatch(t *testing.T, conn *natsgo.Conn, subject string, keys []string) []*natsgo.Msg {
+	t.Helper()
+	body, err := json.Marshal(map[string][]string{"multi_last": keys})
+	require.NoError(t, err)
+	sub, err := jsSend(t, conn, subject, body)
+	defer func() { _ = sub.Unsubscribe() }()
+	require.NoError(t, err, "%s was refused", subject)
+	ctx := testwait.Context(t)
+	var messages []*natsgo.Msg
+	var subjects []string
+	for range keys {
+		msg, err := sub.NextMsgWithContext(ctx)
+		require.NoError(t, err, "a message of %s's batch was lost", subject)
+		messages = append(messages, msg)
+		subjects = append(subjects, msg.Header.Get("Nats-Subject"))
+	}
+	require.ElementsMatch(t, keys, subjects, "the messages of %s's batch", subject)
+	end, err := sub.NextMsgWithContext(ctx)
+	require.NoError(t, err, "the end of %s's batch was lost", subject)
+	require.Empty(t, end.Data)
+	require.Equal(t, "204", end.Header.Get("Status"), "the end of %s's batch", subject)
+	require.Equal(t, "0", end.Header.Get("Nats-Num-Pending"), "the messages that %s's batch left out", subject)
+	return messages
 }
 
 func apiErrorOf(msg *natsgo.Msg) *jetstream.APIError {
@@ -131,8 +170,28 @@ func requireAPIAnswer(t *testing.T, conn *natsgo.Conn, subject string, body []by
 	return msg
 }
 
+func requireDeletesOne(t *testing.T, conn *natsgo.Conn, request string, side *natsgo.Conn, s jetstream.Stream, subject string) {
+	t.Helper()
+	stored := storeOn(t, side, subject, "deleted")
+	answer := requireAPIAnswer(t, conn, request, fmt.Appendf(nil, `{"seq":%d}`, stored))
+	require.True(t, succeeded(t, answer), "%s: %s", request, answer.Data)
+	_, err := s.GetMsg(rigContext(t), stored)
+	require.ErrorIs(t, err, jetstream.ErrMsgNotFound, "%s left the message", request)
+}
+
+func pullUntilDelivered(t *testing.T) []byte {
+	t.Helper()
+	return fmt.Appendf(nil, `{"batch":1,"expires":%d}`, testwait.UntilGiveUp(t)-time.Second)
+}
+
+func requireDeliveredBy(t *testing.T, stream, consumer string, msg *natsgo.Msg) {
+	t.Helper()
+	require.True(t, strings.HasPrefix(msg.Reply, "$JS.ACK."+stream+"."+consumer+"."), "%s's pull delivered %s (reply %s, status %s %s)", consumer, msg.Subject, msg.Reply, msg.Header.Get("Status"), msg.Header.Get("Description"))
+}
+
 type pubAck struct {
 	Stream string `json:"stream"`
+	Seq    uint64 `json:"seq"`
 }
 
 func requireStored(t *testing.T, conn *natsgo.Conn, s jetstream.Stream, subject string) {
@@ -143,6 +202,10 @@ func requireStored(t *testing.T, conn *natsgo.Conn, s jetstream.Stream, subject 
 	require.NoError(t, json.Unmarshal(msg.Data, &ack), "%s's answer %q is no PubAck", subject, msg.Data)
 	require.Equal(t, s.CachedInfo().Config.Name, ack.Stream, "%s's PubAck", subject)
 	require.Equal(t, before+1, streamMsgs(t, s), "%s's PubAck left %s's message count", subject, ack.Stream)
+	stored, err := s.GetMsg(rigContext(t), ack.Seq)
+	require.NoError(t, err, "read %s's message %d", ack.Stream, ack.Seq)
+	require.Equal(t, subject, stored.Subject, "the subject of %s's message %d", ack.Stream, ack.Seq)
+	require.Equal(t, "stored", string(stored.Data), "%s's message %d", ack.Stream, ack.Seq)
 }
 
 func requireNotStored(t *testing.T, conn *natsgo.Conn, s jetstream.Stream, subject string) {
@@ -152,26 +215,33 @@ func requireNotStored(t *testing.T, conn *natsgo.Conn, s jetstream.Stream, subje
 	require.Equal(t, before, streamMsgs(t, s), "a refused publish of %s changed %s", subject, s.CachedInfo().Config.Name)
 }
 
+func consumerNames(ctx context.Context, s jetstream.Stream) ([]string, error) {
+	lister := s.ConsumerNames(ctx)
+	var names []string
+	for name := range lister.Name() {
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return names, lister.Err()
+}
+
 func consumerExists(t *testing.T, s jetstream.Stream, name string) bool {
 	t.Helper()
-	lister := s.ConsumerNames(rigContext(t))
-	var found bool
-	for consumer := range lister.Name() {
-		found = found || consumer == name
-	}
-	require.NoError(t, lister.Err())
-	return found
+	names, err := consumerNames(rigContext(t), s)
+	require.NoError(t, err)
+	return slices.Contains(names, name)
 }
 
 func requireStreamGone(t *testing.T, s jetstream.Stream) {
 	t.Helper()
-	ctx := rigContext(t)
-	testwait.Until(t, "the deleted stream "+s.CachedInfo().Config.Name+" answered as not found", func() (error, bool) {
+	name, ctx := s.CachedInfo().Config.Name, rigContext(t)
+	err := testnats.AwaitReply(t, "the info of the deleted stream "+name, func(time.Duration) error {
 		send, cancel := context.WithTimeout(ctx, noAnswer)
 		defer cancel()
 		_, err := s.Info(send)
-		return err, errors.Is(err, jetstream.ErrStreamNotFound)
+		return err
 	})
+	require.ErrorIs(t, err, jetstream.ErrStreamNotFound, "the store side's delete left %s", name)
 }
 
 func streamNames(t *testing.T, conn *natsgo.Conn) []string {

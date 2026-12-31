@@ -10,18 +10,23 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames/subjectnamestest"
+	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/roleresolution/roleresolutiontest"
+	"github.com/sjawhar/envoy/sessiontiming"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
 	feedRole   = "legion-tt-controller"
-	feedTopic  = "notifications.role.legion-tt-controller"
 	feedHolder = "ses_feed_controller"
 	feedText   = "Created TT-1: Test issue\nTT-1 now serves board"
 )
+
+var feedTopic = subjectnamestest.RoleTopic(feedRole)
 
 func appendFeedCopy(t *testing.T, rig *roleRig, actor model.Actor) model.Event {
 	t.Helper()
@@ -66,7 +71,7 @@ func TestAFeedSummaryNormalizesAndBoundsTheFirstLineWithoutChangingThePayload(t 
 
 func requireFeedRecipient(t *testing.T, rig *roleRig, event model.Event, state, holder string) {
 	t.Helper()
-	answer, err := SelectWriteDestinations(t.Context(), rig.deps(), []int64{event.ID})
+	answer, err := SelectWriteDestinations(t.Context(), t.Context, rig.deps(), []int64{event.ID})
 	if err != nil {
 		t.Fatalf("select the feed's write recipients: %v", err)
 	}
@@ -149,9 +154,9 @@ func TestAFeedCopyIsForwardedToTheControllerRoleHolder(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(t.Context(), `insert into projects (key, name, default_assignee) values ('OTHER', 'Other', 'alice')`); err != nil {
 		t.Fatalf("create the other project: %v", err)
 	}
-	rig.claim(t, feedRole, feedHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
 	const otherRole, otherHolder = "legion-other-controller", "ses_other_controller"
-	rig.claim(t, otherRole, otherHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
+	rig.claim(t, otherRole, otherHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
 	other := rig.receiver(t, otherHolder)
 	rig.silent(t, feedTopic)
 	recv := rig.receiver(t, feedHolder)
@@ -178,7 +183,7 @@ func TestAFeedCopyWaitsInDispatchWhileNoSessionHoldsTheRole(t *testing.T) {
 	rig := newRoleRig(t)
 	seedProject(t, rig.database)
 	const previous = "ses_previous_feed_controller"
-	if err := rig.sessions.Put(previous, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+	if err := rig.sessions.Put(previous, roleresolution.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
 		t.Fatalf("register the former controller: %v", err)
 	}
 	if _, err := rig.database.Pool.Exec(t.Context(), `
@@ -198,7 +203,7 @@ func TestAFeedCopyWaitsInDispatchWhileNoSessionHoldsTheRole(t *testing.T) {
 	if publishedAt(t, rig.database, event.ID) != nil || len(keptCopies(t, rig.client, feedRole)) != 0 {
 		t.Fatal("the vacant role's feed should remain unpublished in Dispatch, not in the kept lane")
 	}
-	rig.claim(t, feedRole, feedHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
 	dueNow(t, rig.database, event.ID)
 	outbox.scan(t.Context(), unfenced{})
 	item := requireOneFeedForward(t, rig, recv, event)
@@ -213,7 +218,7 @@ func TestAFeedWaitsInDispatchWhenTheRecordedHolderIsGone(t *testing.T) {
 	rig := newRoleRig(t)
 	seedProject(t, rig.database)
 	const previous = "ses_feed_controller_now_gone"
-	rig.claimRegisteredAt(t, feedRole, previous, session.GoneHorizon+time.Minute)
+	rig.claimRegisteredAt(t, feedRole, previous, roleresolution.GoneHorizon+time.Minute)
 	rig.silent(t, contracts.LegacyAgentSubject(previous))
 	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
 	outbox := holding(t, rig.deps())
@@ -222,7 +227,7 @@ func TestAFeedWaitsInDispatchWhenTheRecordedHolderIsGone(t *testing.T) {
 		t.Fatal("a gone holder's feed should remain unpublished in Dispatch, not in the kept lane")
 	}
 	recv := rig.receiver(t, feedHolder)
-	rig.claim(t, feedRole, feedHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
 	dueNow(t, rig.database, event.ID)
 	outbox.scan(t.Context(), unfenced{})
 	requireFeedFrame(t, requireOneFeedForward(t, rig, recv, event), event,
@@ -233,7 +238,7 @@ func TestAFeedCopyWaitsForAnUnresponsiveHolder(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
 	seedProject(t, rig.database)
-	rig.claimRegisteredAt(t, feedRole, feedHolder, session.LiveWindow+time.Minute)
+	rig.claimRegisteredAt(t, feedRole, feedHolder, sessiontiming.LiveWindow+time.Minute)
 	claim := rig.roleClaim(t, feedRole)
 	recv := rig.receiver(t, feedHolder)
 	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
@@ -252,7 +257,7 @@ func TestAFeedCopyWaitsForAnUnresponsiveHolder(t *testing.T) {
 	if got := rig.roleClaim(t, feedRole); got.HolderSessionID != claim.HolderSessionID || got.ClaimedAt != claim.ClaimedAt {
 		t.Fatalf("claim after the attempt = %+v, want the existing claim %+v", got, claim)
 	}
-	if err := rig.sessions.Put(feedHolder, session.SessionEntry{MachineID: "test-machine", Delivery: session.DeliveryConsumer}); err != nil {
+	if err := rig.sessions.Put(feedHolder, roleresolution.SessionEntry{MachineID: "test-machine", Delivery: roleresolutiontest.DeliveryConsumer}); err != nil {
 		t.Fatalf("refresh the existing holder: %v", err)
 	}
 	dueNow(t, rig.database, event.ID)
@@ -274,7 +279,7 @@ func TestAFeedCopyReachesNoOwnerTopicRouteOrFollower(t *testing.T) {
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	askID := seedAsk(t, rig.database, "TT-1", actor, "Which issue is first?")
 	seedFollower(t, rig.database, askID, follower)
-	rig.claim(t, feedRole, feedHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
 	recv := rig.receiver(t, feedHolder)
 	control := appendEvent(t, rig.database, rig.broker, model.Event{
 		IssueKey: new("TT-1"), Type: "ask.answered", Actor: actor,
@@ -294,7 +299,7 @@ func TestAFeedCopyReachesNoOwnerTopicRouteOrFollower(t *testing.T) {
 		contracts.LegacyAgentSubject(follower),
 	}
 	for _, subject := range subjects {
-		if want := bus.ForwardMsgID(controlKey, subject); !slices.Equal(storedMsgIDs(t, rig.conn, subject), []string{want}) {
+		if want := envoybustest.ForwardMsgID(controlKey, subject); !slices.Equal(storedMsgIDs(t, rig.conn, subject), []string{want}) {
 			t.Fatalf("ordinary-route control on %s did not store exactly the answer %s", subject, controlKey)
 		}
 	}
@@ -307,7 +312,7 @@ func TestAFeedCopyReachesNoOwnerTopicRouteOrFollower(t *testing.T) {
 
 	requireOneFeedForward(t, rig, recv, event)
 	for _, subject := range subjects[2:] {
-		if want := bus.ForwardMsgID(controlKey, subject); !slices.Equal(storedMsgIDs(t, rig.conn, subject), []string{want}) {
+		if want := envoybustest.ForwardMsgID(controlKey, subject); !slices.Equal(storedMsgIDs(t, rig.conn, subject), []string{want}) {
 			t.Errorf("%s did not store only the ordinary answer %s", subject, controlKey)
 		}
 	}
@@ -320,7 +325,7 @@ func TestAFeedCopyCausedByTheControllerReachesIt(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
 	seedProject(t, rig.database)
-	rig.claim(t, feedRole, feedHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
 	recv := rig.receiver(t, feedHolder)
 	actor := model.Actor{Kind: "session", ID: feedHolder}
 	event := appendFeedCopy(t, rig, actor)
@@ -332,7 +337,7 @@ func TestAFeedCopyCausedByTheControllerReachesIt(t *testing.T) {
 	if !payload.Write.Actor.SameAs(actor) {
 		t.Fatalf("recorded write actor = %+v, want the controller %+v", payload.Write.Actor, actor)
 	}
-	if got, want := storedMsgIDs(t, rig.conn, recv.subject), bus.ForwardMsgID(item.DedupeKey, recv.subject); !slices.Equal(got, []string{want}) {
+	if got, want := storedMsgIDs(t, rig.conn, recv.subject), envoybustest.ForwardMsgID(item.DedupeKey, recv.subject); !slices.Equal(got, []string{want}) {
 		t.Fatalf("forward message IDs = %v, want only %s", got, want)
 	}
 }
@@ -366,7 +371,7 @@ func TestAFeedCopyReachesAControllerAfterFourHoursOfVacancy(t *testing.T) {
 		t.Errorf("four hours without a holder: destinations %v; want an unpublished feed", destinations)
 	}
 
-	rig.claim(t, feedRole, feedHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
 	dueNow(t, rig.database, event.ID)
 	outbox.scan(ctx, unfenced{})
 	outbox.scan(ctx, unfenced{})
@@ -380,11 +385,11 @@ func TestAnUnreadControllerTakeoverCopyReachesALaterHolder(t *testing.T) {
 	rig := newRoleRig(t)
 	seedProject(t, rig.database)
 	const previous = "ses_controller_before_takeover"
-	rig.claim(t, feedRole, previous, session.SessionEntry{Delivery: session.DeliveryConsumer})
+	rig.claim(t, feedRole, previous, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
 	first := rig.receiver(t, previous)
 	actor := model.Actor{Kind: "user", ID: "alice"}
 	event := appendFeedCopy(t, rig, actor)
-	outbox := holding(t, rig.deps())
+	outbox := holding(t, rig.withIssueMessages(t, rig.deps()))
 	outbox.scan(ctx, unfenced{})
 	taken := requireOneFeedForward(t, rig, first, event)
 
@@ -393,13 +398,13 @@ func TestAnUnreadControllerTakeoverCopyReachesALaterHolder(t *testing.T) {
 	if publishedAt(t, rig.database, ordinary.ID) == nil {
 		t.Fatal("control feed was not sent to the previous holder")
 	}
-	rig.claimRegisteredAt(t, feedRole, previous, session.GoneHorizon+time.Minute)
+	rig.claimRegisteredAt(t, feedRole, previous, roleresolution.GoneHorizon+time.Minute)
 	taken.DedupeKey = "agent.takeover.0123456789abcdef0123456789abcdef"
-	if err := rig.client.PublishStoredAs(ctx, bus.KeptRoleSubject(feedRole), taken, "feed-takeover-copy"); err != nil {
+	if err := rig.client.PublishStoredAs(ctx, envoybustest.KeptRoleSubject(feedRole), taken, "feed-takeover-copy"); err != nil {
 		t.Fatalf("store the listener's unread takeover copy: %v", err)
 	}
 	now := event.CreatedAt
-	var unreadExpiry bus.KeptCopyExpiry
+	var unreadExpiry envoybustest.KeptCopyExpiry
 	for hour := 1; hour <= 4; hour++ {
 		now = now.Add(time.Hour)
 		if lane := keptLane(t, rig.client, feedRole); len(lane) == hour {
@@ -416,25 +421,25 @@ func TestAnUnreadControllerTakeoverCopyReachesALaterHolder(t *testing.T) {
 		outbox.passKeptExpiries(ctx, unfenced{})
 	}
 	if n := undeliveredCount(t, rig.database, event.ID); n != 0 {
-		t.Errorf("the unread takeover copy ended with %d terminal receipts while the role was vacant", n)
+		t.Errorf("the unread takeover copy ended with %d undelivered comments while the role was vacant", n)
 	}
 	data, err := json.Marshal(unreadExpiry)
 	if err != nil {
 		t.Fatalf("encode the repeated expiry notice: %v", err)
 	}
-	if _, err := rig.client.JS().Publish(bus.KeptExpiredSubject(feedRole), data, natsgo.MsgId("another-listener-reports-the-same-feed-expiry")); err != nil {
+	if _, err := rig.client.JS().Publish(envoybustest.KeptExpiredSubject(feedRole), data, natsgo.MsgId("another-listener-reports-the-same-feed-expiry")); err != nil {
 		t.Fatalf("publish the same notice under a distinct message identity: %v", err)
 	}
 	outbox.passKeptExpiries(ctx, unfenced{})
 	if rows := expiryRows(t, rig.database, event.ID, feedRole); len(rows) != 1 || rows[0].settled {
 		t.Fatalf("the same unread copy produced expiry debt %+v, want one pending row", rows)
 	}
-	if err := rig.client.JS().DeleteMsg(bus.Stream, unreadExpiry.Sequence); err != nil {
+	if err := rig.client.JS().DeleteMsg(testnatsstream.NotificationsStream, unreadExpiry.Sequence); err != nil {
 		t.Fatalf("let the stream lose the verified takeover frame: %v", err)
 	}
 
 	recv := rig.receiver(t, feedHolder)
-	rig.claim(t, feedRole, feedHolder, session.SessionEntry{Delivery: session.DeliveryConsumer})
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
 	if _, err := rig.database.Pool.Exec(ctx, `update outbox_role_copy_expiries
 		set next_attempt_at = now() where event_id = $1 and settled_at is null`, event.ID); err != nil {
 		t.Fatalf("make the previously recorded takeover expiry due after the claim: %v", err)
@@ -477,7 +482,7 @@ func TestAVacantControllerFeedBacklogDoesNotBlockItsProjectEvents(t *testing.T) 
 		t.Fatalf("hold back the first window of controller feeds: %v", err)
 	}
 	writes = append(writes, model.Event{
-		ProjectKey: new("TT"), Type: "project.updated", Actor: actor, Payload: map[string]any{"name": "Renamed"},
+		ProjectKey: new("TT"), Type: "project.updated", Actor: actor, Payload: model.ProjectUpdatedEventPayload{Project: model.Project{Name: "Renamed"}},
 	})
 	appended := appendEvents(t, rig.database, rig.broker, writes...)
 	control := appended[len(appended)-1]
@@ -487,7 +492,7 @@ func TestAVacantControllerFeedBacklogDoesNotBlockItsProjectEvents(t *testing.T) 
 	}
 	const subject = "notifications.dispatch.project.TT.project.updated"
 	key := fmt.Sprintf("dispatch-%d", control.ID)
-	if got := storedMsgIDs(t, rig.conn, subject); !slices.Equal(got, []string{bus.ForwardMsgID(key, subject)}) {
+	if got := storedMsgIDs(t, rig.conn, subject); !slices.Equal(got, []string{envoybustest.ForwardMsgID(key, subject)}) {
 		t.Fatalf("ordinary project event %s stored %v on %s; want exactly its ordinary copy", key, got, subject)
 	}
 }

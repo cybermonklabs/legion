@@ -2,9 +2,13 @@ package main
 
 import (
 	"cmp"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +26,7 @@ const (
 	enrollmentErrorFile  = "enrollment.error"
 	machineSessionMarker = "machine-session"
 	pendingMarker        = "enrollment.pending"
+	lostKeyMarker        = "enrollment.wait"
 	pendingMarkerLife    = 160 * time.Second
 	defaultEnrollWait    = 20 * time.Second
 	enrollPollInterval   = 100 * time.Millisecond
@@ -52,7 +57,7 @@ func keyDirName() string {
 func keyDirFile(name string) string { return name + " in " + keyDirName() }
 
 func brokerBaseURL() cipheraddr.Address {
-	return cipheraddr.New(cipherclient.WithoutTrailingSlashes(clientGetenv(brokerURLVar)))
+	return cipheraddr.New(cipherclient.WithoutTrailingSlashes(strings.TrimSpace(clientGetenv(brokerURLVar))))
 }
 
 func helperSocket() (sock string, named bool) {
@@ -147,18 +152,43 @@ func helperInstalled() bool {
 	return exists(helper.UnitPath(homeGetenv))
 }
 
+type identityBindingReport struct {
+	Broker   string                      `json:"broker"`
+	Source   string                      `json:"source"`
+	Revision string                      `json:"revision,omitempty"`
+	SignIn   *cipherclient.SignInBinding `json:"sign_in,omitempty"`
+}
+
+func identityDigest(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:])
+}
+
+func brokerBinding(base cipheraddr.Address) (string, error) {
+	parsed, err := url.Parse(base.Raw())
+	if err != nil || parsed.Hostname() == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return "", errors.New("the secrets broker address must be a valid HTTP or HTTPS address")
+	}
+	return identityDigest(base.Raw()), nil
+}
+
 func cmdIdentity(clk clock.Clock, args []string, stdout, stderr io.Writer) int {
 	flagArgs, positional := splitArgs(args, nil)
 	flags := newFlagSet("identity", stderr)
 	source := flags.Bool("source", false, "print the source of this process's broker identity a use command would take, asking the broker and the metadata server where it must")
+	binding := flags.Bool("binding", false, "with --source, print broker and signer fingerprints as JSON")
 	if err := flags.Parse(flagArgs); err != nil {
 		return exitUsage(err)
 	}
 	if len(positional) > 0 {
 		return refuseUnexpectedArgument(stderr, "identity")
 	}
+	if *binding && !*source {
+		fmt.Fprintln(stderr, "agent-secrets identity: --binding requires --source")
+		return exitUsageError
+	}
 	if *source {
-		return identitySource(clk, stdout, stderr)
+		return identitySource(clk, stdout, stderr, *binding)
 	}
 	if launcherKeyDir(clk, keyDir()) {
 		return 0
@@ -188,7 +218,17 @@ func cmdIdentity(clk clock.Clock, args []string, stdout, stderr io.Writer) int {
 	}
 }
 
-func identitySource(clk clock.Clock, stdout, stderr io.Writer) int {
+func identitySource(clk clock.Clock, stdout, stderr io.Writer, binding bool) int {
+	base := brokerBaseURL()
+	var broker string
+	if binding {
+		var err error
+		broker, err = brokerBinding(base)
+		if err != nil {
+			fmt.Fprintf(stderr, "agent-secrets identity: %v\n", err)
+			return exitUsageError
+		}
+	}
 	wait, err := enrollWait()
 	if err != nil {
 		fmt.Fprintf(stderr, "agent-secrets identity: %v\n", err)
@@ -196,15 +236,34 @@ func identitySource(clk clock.Clock, stdout, stderr io.Writer) int {
 	}
 	dir := keyDir()
 	awaitEnrollment(stderr, dir, wait)
-	name, detail, err := describeSource(dir, stderr)
+	name, detail, err := describeSource(base, dir, stderr)
 	if err != nil {
 		reportError(stderr, "agent-secrets identity", err)
 		return 1
 	}
+	if binding {
+		if detail.signIn == nil && detail.revision == "" {
+			switch name {
+			case "helper":
+				fmt.Fprintln(stderr, "agent-secrets identity: the helper did not identify its signer, wait for session registration or restart an older helper on this release")
+			case "machine":
+				fmt.Fprintln(stderr, "agent-secrets identity: there is no machine enrollment to bind, run `agent-secrets self` or sign in")
+			default:
+				fmt.Fprintln(stderr, "agent-secrets identity: the selected source did not identify its signer")
+			}
+			return 1
+		}
+		if err := json.NewEncoder(stdout).Encode(identityBindingReport{
+			Broker: broker, Source: name, Revision: detail.revision, SignIn: detail.signIn,
+		}); err != nil {
+			return 1
+		}
+		return 0
+	}
 	if name == "helper" {
-		fmt.Fprintf(stdout, "helper: %s%s\n", detail, helperVersionSuffix(clk, detail))
+		fmt.Fprintf(stdout, "helper: %s%s\n", detail.detail, helperVersionSuffix(clk, detail.detail))
 	} else {
-		fmt.Fprintf(stdout, "%s: %s\n", name, detail)
+		fmt.Fprintf(stdout, "%s: %s\n", name, detail.detail)
 		if answer := probeHelper(clk); answer.answered() {
 			fmt.Fprintf(stdout, "helper: %s%s\n", answer.sock, helperVersionSuffix(clk, answer.sock))
 		}

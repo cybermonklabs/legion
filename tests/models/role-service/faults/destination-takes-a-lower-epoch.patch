@@ -1,0 +1,12 @@
+diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
+--- a/tests/models/role-service/role_service.qnt
++++ b/tests/models/role-service/role_service.qnt
+@@ -142,7 +142,7 @@
+     else "refused"
+ 
+   /// Whether the destination takes an effect once it has seen an epoch.
+-  pure def takes(seen: int, epoch: int): bool = epoch >= seen
++  pure def takes(seen: int, epoch: int): bool = true
+ 
+   /// Whether the lease of a session that is suspended still needs its key.
+   def keyIsMissing(s: str): bool = now.lease.holder == s and

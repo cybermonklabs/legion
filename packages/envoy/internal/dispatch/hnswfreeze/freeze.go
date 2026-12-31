@@ -18,13 +18,14 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
 const (
 	Interval                = time.Hour
 	Margin            int64 = 50_000_000
 	Lease                   = "hnsw-freeze"
-	WorkNamespace     int32 = 0x46525A45
 	ApplicationName         = "dispatch-hnsw-freeze"
 	connectionTimeout       = 5 * time.Second
 )
@@ -76,8 +77,8 @@ const catalog = `select c.oid, n.nspname, c.relname,
 func (w *Worker) Pass(ctx context.Context) {
 	var report string
 	var target string
-	config := w.Pool.Config().ConnConfig
-	config.RuntimeParams["application_name"] = ApplicationName
+	config := w.Pool.ConfigNamed("HNSW freeze").ConnConfig
+	config.RuntimeParams["application_name"] = w.Pool.SessionName(ApplicationName)
 	config.OnNotice = func(_ *pgconn.PgConn, notice *pgconn.Notice) {
 		if target != "" && strings.HasPrefix(notice.Message, "finished vacuuming \""+target+"\": index scans: ") {
 			report = notice.Message
@@ -91,12 +92,12 @@ func (w *Worker) Pass(ctx context.Context) {
 		return
 	}
 	ordinary := false
+	work := advisorystore.LockHNSWFreezeWork(advisorystore.Tried)
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.Background(), connectionTimeout)
 		defer cancel()
 		if ordinary && ctx.Err() == nil {
-			var unlocked bool
-			if err := conn.QueryRow(cleanup, `select pg_advisory_unlock($1, 0)`, WorkNamespace).Scan(&unlocked); err != nil {
+			if unlocked, err := work.Unlock().Try(cleanup, conn); err != nil {
 				w.log().Error("dispatch: HNSW freeze work unlock", "error", err)
 			} else if !unlocked {
 				w.log().Error("dispatch: HNSW freeze work unlock", "error", errors.New("the unlock reports this session did not hold the work lock"))
@@ -105,9 +106,10 @@ func (w *Worker) Pass(ctx context.Context) {
 		if err := conn.Close(cleanup); err != nil {
 			w.log().Error("dispatch: HNSW freeze connection close", "error", err)
 		}
+		advisorystore.ReportClosed(conn)
 	}()
-	var held bool
-	if err := conn.QueryRow(ctx, `select pg_try_advisory_lock($1, 0)`, WorkNamespace).Scan(&held); err != nil {
+	held, err := work.Try(ctx, conn)
+	if err != nil {
 		w.log().Error("dispatch: HNSW freeze pass", "error", err)
 		return
 	}
@@ -202,9 +204,7 @@ func vacuum(ctx context.Context, conn *pgx.Conn, t table) (result frozen, err er
 		current_setting('transaction_timeout', true)`).Scan(&lock, &statement, &transaction); err != nil {
 		return
 	}
-	if _, err = conn.Exec(ctx, `select set_config('lock_timeout', '30s', false), set_config('statement_timeout', '0', false),
-		case when current_setting('transaction_timeout', true) is null then null
-		     else set_config('transaction_timeout', '0', false) end`); err != nil {
+	if _, err = conn.Exec(ctx, "select set_config('lock_timeout', '30s', false), "+pgmigrate.ClearTimeoutsSQL); err != nil {
 		return
 	}
 	_, err = conn.Exec(ctx, `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE) `+pgx.Identifier{t.Schema, t.Name}.Sanitize())

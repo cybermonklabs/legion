@@ -61,11 +61,7 @@ test.skipIf(skip)(
     expect(
       pane.requests
         .map((request) => request.path)
-        .filter(
-          (path) =>
-            path.startsWith("/api/v1/issues/STALL-2/handoffs") ||
-            path.startsWith("/api/v1/handoffs/")
-        )
+        .filter((path) => /^\/api\/v[12]\/(issues\/STALL-2\/handoffs|handoffs\/)/.test(path))
     ).toEqual([]);
     expect(pane.completions()).toEqual([
       {
@@ -109,6 +105,7 @@ test.skipIf(skip)(
       ],
       {
         env: { LEGION_STALL_REMINDER_MS: "500", LEGION_STALL_ARCHITECT_AFTER: "2" },
+        repliesAfterNotice: [2],
         settledWhen: {
           what: "the completion and the reply to its tool result, the fifth turn",
           done: (progress) => calls(progress, COMPLETE_ROUTE) >= 1 && progress.turns().length >= 5,
@@ -154,6 +151,7 @@ test.skipIf(skip)(
       ],
       {
         env: { LEGION_STALL_REMINDER_MS: String(reminderMs), LEGION_STALL_ARCHITECT_AFTER: "2" },
+        repliesAfterNotice: [2, 3],
         settledWhen: {
           what: "the notice the listener took, the completion, the reply to its tool result, and the report that the reminder its settle armed was cleared",
           done: (progress) =>

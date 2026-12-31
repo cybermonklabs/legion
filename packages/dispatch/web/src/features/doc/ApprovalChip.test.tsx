@@ -8,6 +8,8 @@ import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { keyedAttempt } from "../../__tests__/keyed-attempt";
+import { pauseRead, resumeReads } from "../../__tests__/paused-read";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import {
   keptBeforeReload,
   keptWriteOf,
@@ -25,6 +27,7 @@ import {
   NetworkError,
   REQUEST_DEADLINE_MS,
 } from "../../api/client";
+import { DispatchQueryClient } from "../../api/query-client";
 import type { Artifact, ArtifactApproval, ArtifactReview } from "../../api/types";
 import { ArtifactHeader } from "../artifacts/ArtifactHeader";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
@@ -44,6 +47,8 @@ import {
   takeFormRefusalFocus,
   useRefusalSurface,
 } from "./form-refusals";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -1257,6 +1262,118 @@ async function reviewLandingLate(action: "Approve" | "Request changes") {
 test("Approve that lands past the write deadline hands the focus on once its write lands", () =>
   reviewLandingLate("Approve"));
 
+test("a late read after Approve leaves the Request changes that the reader has opened since, and its words", async () => {
+  jest.useFakeTimers();
+  const client = new DispatchQueryClient({
+    defaultOptions: { queries: { retry: false, staleTime: Number.POSITIVE_INFINITY } },
+  });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const awaiting = artifact({ latest_version: 3, state: "awaiting" });
+  const key = ["artifact", awaiting.id];
+  client.setQueryData(key, awaiting);
+  const read = spyOn(api, "getArtifact").mockRejectedValue(new ApiError(503, { error: "down" }));
+  const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
+  function HeaderChip(): ReactNode {
+    const { data } = useQuery({ queryFn: () => api.getArtifact(awaiting.id), queryKey: key });
+    return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
+  }
+  const user = userOnFakeClock();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <NoTooltips>
+        <HeaderChip />
+      </NoTooltips>
+    </QueryClientProvider>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: "Approve" }));
+    await tick(1_000, 100);
+    expect(review).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "Request changes" }));
+    const words = within(screen.getByRole("dialog")).getByRole("textbox");
+    await user.type(words, "One more point");
+
+    read.mockResolvedValue(awaiting);
+    await act(() => client.invalidateQueries({ queryKey: key }));
+    await tick(1_000, 100);
+    expect(words).toBeInTheDocument();
+    expect(words).toHaveValue("One more point");
+  } finally {
+    view.unmount();
+    client.clear();
+    review.mockRestore();
+    read.mockRestore();
+    realClock();
+  }
+});
+
+test.each([
+  ["on an issue page", "an earlier read of the document was paused at its landing"],
+  ["off an issue page", "an earlier read of the document was paused at its landing"],
+  ["on an issue page", "its own read of the document got no answer"],
+  ["off an issue page", "its own read of the document got no answer"],
+] as const)("Approve %s hands the focus on when %s", async (where, reads) => {
+  const onPage = where === "on an issue page";
+  const next = onPage ? "Approved v3" : "Request changes";
+  const paused = reads.startsWith("an earlier");
+  const user = userEvent.setup();
+  const awaiting = artifact({ latest_version: 3, state: "awaiting" });
+  const approved = artifact({ latest_version: 3, state: "approved", version: 3 });
+  const read = spyOn(api, "getArtifact").mockResolvedValue(awaiting);
+  const review = answerArtifactReviews().mockResolvedValue({} as ArtifactReview);
+  const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  const key = ["artifact", awaiting.id];
+  function HeaderChip(): ReactNode {
+    const { data } = useQuery({ queryFn: () => api.getArtifact(awaiting.id), queryKey: key });
+    return data === undefined ? null : <ApprovalChip artifact={data} variant="header" />;
+  }
+  const stopFixup = emulateChromiumFocusFixup();
+  const view = render(
+    <QueryClientProvider client={client}>
+      <main>
+        {onPage ? (
+          <NoTooltips>
+            <HeaderChip />
+          </NoTooltips>
+        ) : (
+          <HeaderChip />
+        )}
+      </main>
+    </QueryClientProvider>
+  );
+  try {
+    const button = await screen.findByRole("button", { name: "Approve" });
+    act(() => button.focus());
+    if (paused) {
+      read.mockResolvedValue(approved);
+      await pauseRead(client, key);
+    } else read.mockRejectedValue(new ApiError(503, { error: "down" }));
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(review).toHaveBeenCalledTimes(1));
+    await afterFrameAndTasks();
+    await afterFrameAndTasks();
+    expect(button).toHaveFocus();
+
+    expect(button).not.toHaveAttribute("aria-disabled");
+
+    if (paused) resumeReads();
+    else {
+      read.mockResolvedValue(approved);
+      await act(async () => client.invalidateQueries({ queryKey: key }));
+    }
+    await waitFor(() => expect(button).not.toBeInTheDocument());
+    await afterFrameAndTasks();
+    expect(document.activeElement).toBe(screen.queryByRole("button", { name: next }));
+  } finally {
+    resumeReads();
+    view.unmount();
+    client.clear();
+    stopFixup();
+    review.mockRestore();
+    read.mockRestore();
+  }
+});
+
 test("guard: Request changes that lands past the write deadline hands the focus on once its write lands", () =>
   reviewLandingLate("Request changes"));
 
@@ -2285,7 +2402,7 @@ for (const moved of [false, true]) {
     const doc = artifact({ latest_version: 3, state: "awaiting" });
     const { key, kept } = await keptBeforeReload({
       label: "Approval on Design notes",
-      request: createArtifactReviewRequest(doc.id, { state: "approved" }),
+      request: createArtifactReviewRequest(doc.id, { state: "approved", version: 3 }),
       subject: `review:${doc.id}`,
     });
     const retried = Promise.withResolvers<ArtifactReview>();
@@ -2376,6 +2493,64 @@ for (const state of ["live", "moved", "superseded", "uncaptured", "sibling"] as 
       if (state === "sibling") original.unmount();
       replacement.unmount();
       view.unmount();
+    }
+  });
+}
+
+for (const moved of [false, true]) {
+  const outcome = moved
+    ? "no form after the reader moved outside it"
+    : "the form that held it, and not to the form beside it";
+  test(`a refused press whose surface has gone gives the focus to ${outcome}`, async () => {
+    const key = "ask:ask-1";
+    const user = userEvent.setup();
+    const draw = (approve: boolean) => (
+      <>
+        <form aria-label="Holder">
+          {approve ? <button type="button">Approve</button> : null}
+          {approve ? null : <button type="submit">Send</button>}
+        </form>
+        <form aria-label="Beside">
+          <button type="submit">Answer</button>
+        </form>
+        <button type="button">Elsewhere</button>
+      </>
+    );
+    const holder = renderHook(useRefusalSurface);
+    const beside = renderHook(useRefusalSurface);
+    const pressed = renderHook(useRefusalSurface);
+    const view = render(draw(true));
+    const forms = {
+      beside: view.getByRole("form", { name: "Beside" }),
+      holder: view.getByRole("form", { name: "Holder" }),
+    };
+    const takes = (surface: number, root: Element) =>
+      takeFormRefusalFocus(key, surface, root, { kind: "answerForm", restoreDisabled: false });
+    try {
+      const approve = view.getByRole("button", { name: "Approve" });
+      await user.click(approve);
+      const press = pressOn(
+        pressed.result.current,
+        undefined,
+        (node) => approve.contains(node),
+        undefined,
+        forms.holder
+      );
+      if (moved) await user.click(view.getByRole("button", { name: "Elsewhere" }));
+      setFormRefusal(key, { error: specFormRefusal(), press });
+      expect(takes(holder.result.current, forms.holder)).toBe(false);
+
+      pressed.unmount();
+      view.rerender(draw(false));
+      if (!moved) expect(document.activeElement).toBe(document.body);
+      expect(takes(beside.result.current, forms.beside)).toBe(false);
+      expect(takes(holder.result.current, forms.holder)).toBe(!moved);
+      expect(takes(holder.result.current, forms.holder)).toBe(false);
+    } finally {
+      pressed.unmount();
+      view.unmount();
+      beside.unmount();
+      holder.unmount();
     }
   });
 }

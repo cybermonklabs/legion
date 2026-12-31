@@ -1,6 +1,6 @@
 # Containers a test starts
 
-Every container a test or a proof script starts carries a CPU limit and a memory limit sized to its work, and is removed when the test stops, except kind's node containers (`scripts/e2e/docs/overview.md` says why) and the Pulumi containers of `packages/envoy/infra/host/live_test.go`, whose released `Listener` component has no CPU or memory inputs.
+Every container a test or a proof script starts carries a CPU limit and a memory limit sized to its work, and is removed when the test stops, except kind's node containers (`scripts/e2e/docs/overview.md` says why).
 Tests and the live proofs run on shared dev boxes as well as on CI runners, and an unlimited server can take every core and all the memory of a host that other work shares.
 
 - In Go, set `Resources.NanoCPUs` and `Resources.Memory` in the container's host configuration: through `testcontainers.WithHostConfigModifier` for a `Run` (`packages/envoy/internal/smoke/listener_test.go` is one), or as the request's `HostConfigModifier` for a `GenericContainer`.
@@ -18,13 +18,15 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   a test of a published release itself runs that release's nats-server as a process of one helper per test binary, `packages/envoy/internal/testnats/cmd/natsimage`, which starts no container and refuses, by name, a release whose `TESTNATS_SERVER_<release>` names no binary ([A Go test that opens a NATS client](a-go-test-that-opens-a-nats-client.md)).
   The event-store Bazel targets start ClickHouse, JetStream and PostgreSQL where needed from declared binaries in the test's sandbox.
   The test starts Redpanda Connect from a declared binary after migrating the store.
-  Dispatch's `event_store_containers_test` suite runs boot and the two repository checks with separate services.
-  The boot starts from an older ClickHouse state built by Bazel and applies the pending migrations; the repository checks start from the current state.
+  Dispatch's `event_store_containers_test` suite runs the boot, the delivery and the two repository checks with separate services.
+  Each starts from the current ClickHouse state built by Bazel, and the boot test first removes the newest migration's record, so that the boot applies that migration again.
   Two-replica tests give the reader both IPv4 loopback endpoints.
   Two-replica tests use the service controller to stop or kill either ClickHouse process and start it again on the same data.
+  On `clickhouse_replicas_first_migrated` a test can stop or kill only the second one: `telemetrytest` knows the first by its name in `clickhouse_replicas`.
   ClickHouse Keeper stays up during those faults.
-  Only the first test of a target gets the store that Bazel prepared; each later one drops it and runs every migration again, unless it sets `KeepStore`, which keeps the schema and empties the typed tables and `events.bus`.
+  Only the first test of a target gets the store that Bazel prepared; each later one drops it and runs every migration again, unless it sets `KeepSchema`, which keeps the schema and empties every table that holds rows.
   The one-record cases run in two targets, because together they take most of one target's limit on a slow machine: `TestOneRecord` alone in `telemetry_containers_one_record_test`, and `TestOneRecordPart2` to `TestOneRecordPart4` in `telemetry_containers_github_rate_contract_test`.
+  `TestOneRecord` may take 300 seconds and each of the other three tests 60, the default for one test, so do not join those three.
   They are in that target for its limit, not its subject: its own two tests need about 10 of the 300 seconds, and a new target may have only 60 for the store's start and its tests together.
   The standalone rig (`packages/envoy/scripts/telemetry-rig.sh`) runs both, and the other targets that take recorded events.
 
@@ -36,7 +38,7 @@ Tests and the live proofs run on shared dev boxes as well as on CI runners, and 
   Use `--shm-size 1g` with `docker run`, `hostConfig.ShmSize = 1 << 30` in Go, `shm_size: 1g` in Compose, or a memory-backed `emptyDir` with `sizeLimit: 1Gi` mounted at `/dev/shm` in Kubernetes.
   Docker's 64 MiB default can fill during a test run, failing a statement with “could not resize shared memory segment … No space left on device” and sometimes forcing the server to restart.
   Docker sets this size at container creation, so a script that reuses the container must refuse one with less.
-  Servers using `dynamic_shared_memory_type=mmap`, such as `legion-testpg`, `//bazel/postgres:server` and `corpus-copy.sh`, use files in their data directory instead of POSIX shared memory.
+  Servers using `dynamic_shared_memory_type=mmap`, such as `legion-testpg` and `//bazel/postgres:server`, use files in their data directory instead of POSIX shared memory.
 
 - Remove a container with its anonymous volumes: `docker rm -f -v`, since the Postgres images
   declare a `VOLUME` that a plain `docker rm -f` leaves on the host.

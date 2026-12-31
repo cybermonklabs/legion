@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package access
 
 import (
@@ -130,11 +132,23 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			return err
 		}},
 		{"ReadGroup", func(tx pgx.Tx) error { _, err := ReadGroup(ctx, tx, "crew"); return err }},
-		{"ListGroups", func(tx pgx.Tx) error { _, err := ListGroups(ctx, tx, "", model.MaxGroupsPerOwner); return err }},
 		{"LockForAccessWrite", func(tx pgx.Tx) error { _, err := LockForAccessWrite(ctx, tx, "PRIV", "crew", ""); return err }},
 		{"SetOwner", func(tx pgx.Tx) error { _, _, err := SetOwner(ctx, tx, broker, "PRIV", hiddenEmail, by); return err }},
 		{"SetVisibility", func(tx pgx.Tx) error {
 			_, _, err := SetVisibility(ctx, tx, broker, "PRIV", model.ProjectPublic, by)
+			return err
+		}},
+		{"ReadPrivacy", func(tx pgx.Tx) error { _, err := ReadPrivacy(ctx, tx, map[string]int64{"PRIV": 1}); return err }},
+		{"RestorePrivate of a project", func(tx pgx.Tx) error {
+			_, err := RestorePrivate(ctx, tx, broker, LostPrivacy{Project: "PRIV", Revision: 1, State: "committed"}, nil)
+			return err
+		}},
+		{"RestorePrivate of a project the database does not have", func(tx pgx.Tx) error {
+			_, err := RestorePrivate(ctx, tx, broker, LostPrivacy{Project: "LOST", Revision: 1, State: "committed"}, []string{hiddenEmail})
+			return err
+		}},
+		{"CreateProject", func(tx pgx.Tx) error {
+			_, _, err := CreateProject(ctx, tx, broker, NewProject{Key: "FRESH", Name: "Fresh", DefaultAssignee: hiddenEmail}, by)
 			return err
 		}},
 		{"SetSlackChannels", func(tx pgx.Tx) error {
@@ -154,7 +168,6 @@ func TestNoAccessErrorNamesAPerson(t *testing.T) {
 			_, _, err := SharedSlackChannel(ctx, tx, "PRIV", []string{"C0SHARED001"})
 			return err
 		}},
-		{"PrivateProjects", func(tx pgx.Tx) error { _, err := PrivateProjects(ctx, tx); return err }},
 		{"AddPrincipal of the person", func(tx pgx.Tx) error {
 			_, _, err := AddPrincipal(ctx, tx, broker, "PRIV", PrincipalPerson, hiddenEmail, by)
 			return err

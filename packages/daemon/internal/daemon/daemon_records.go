@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log/slog"
 	goruntime "runtime"
+	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -16,6 +17,7 @@ import (
 type projectRecords struct {
 	record.Store
 	project      string
+	starts       *sync.Map
 	wake         func(issue string, kind record.OutboxKind)
 	live         func()
 	overMoved    func(issue string, left bool)
@@ -27,6 +29,22 @@ type projectRecords struct {
 
 func ProjectRecords(project string) record.Store {
 	return projectRecords{Store: record.NewStore(), project: project}
+}
+
+func (s projectRecords) MarkStopped(ctx context.Context, tx pgx.Tx, keys []string, by string) ([]string, error) {
+	return s.MarkStoppedBy(ctx, tx, keys, by, record.StopActorUnnamed)
+}
+
+func (s projectRecords) MarkStoppedBy(ctx context.Context, tx pgx.Tx, keys []string, by, actor string) ([]string, error) {
+	changed, err := s.Store.MarkStoppedBy(ctx, tx, keys, by, actor)
+	if err == nil && s.starts != nil {
+		for _, key := range changed {
+			if start, active := s.starts.Load(key); active {
+				return nil, start.(*architectStart)
+			}
+		}
+	}
+	return changed, err
 }
 
 func (s projectRecords) PutStanding(ctx context.Context, tx pgx.Tx, issue record.Issue, stands record.PhaseCopy) error {
@@ -204,7 +222,9 @@ func (s projectRecords) Enqueue(ctx context.Context, tx pgx.Tx, row record.Outbo
 func (s projectRecords) GiveUpGoneKeptReview(ctx context.Context, tx pgx.Tx, id int64, lastError string, now time.Time) (record.IntakeFailure, bool, error) {
 	given, ok, err := s.Store.GiveUpGoneKeptReview(ctx, tx, id, lastError, now)
 	if err == nil && ok && given.NoticeID != 0 {
-		s.wakeOnCommit(ctx, record.OutboxRow{Kind: record.OutboxKindControllerNotice, Issue: s.project})
+		if issue, owned := record.GiveUpIssue(s.project, given.Subject); owned {
+			s.wakeOnCommit(ctx, record.OutboxRow{Kind: record.OutboxKindNotice, Issue: issue})
+		}
 	}
 	return given, ok, err
 }
@@ -244,6 +264,20 @@ func (s projectRecords) EnqueueID(ctx context.Context, tx pgx.Tx, row record.Out
 	}
 	s.wakeOnCommit(ctx, row)
 	return id, nil
+}
+
+func (s projectRecords) EnqueueUnder(ctx context.Context, tx pgx.Tx, id int64, row record.OutboxRow) (bool, error) {
+	if !s.ownsKey(row.Kind, row.Issue) {
+		return false, nil
+	}
+	queued, err := s.Store.EnqueueUnder(ctx, tx, id, row)
+	if err != nil {
+		return false, err
+	}
+	if queued {
+		s.wakeOnCommit(ctx, row)
+	}
+	return queued, nil
 }
 
 func (s projectRecords) ExpediteOutbox(ctx context.Context, tx pgx.Tx, row record.OutboxRow, now time.Time) (bool, error) {
@@ -328,11 +362,18 @@ func (s projectRecords) DropStatusWrites(ctx context.Context, tx pgx.Tx, issue s
 	return s.Store.DropStatusWrites(ctx, tx, issue)
 }
 
-func (s projectRecords) DropSetBacksOver(ctx context.Context, tx pgx.Tx, issue, status string) error {
+func (s projectRecords) DropStatusWritesBesideClose(ctx context.Context, tx pgx.Tx, issue string) error {
 	if !s.ownsKey(record.OutboxKindDispatchStatus, issue) {
 		return nil
 	}
-	return s.Store.DropSetBacksOver(ctx, tx, issue, status)
+	return s.Store.DropStatusWritesBesideClose(ctx, tx, issue)
+}
+
+func (s projectRecords) DropStatusWritesOfKinds(ctx context.Context, tx pgx.Tx, issue string, kinds ...record.StatusRowKind) error {
+	if !s.ownsKey(record.OutboxKindDispatchStatus, issue) {
+		return nil
+	}
+	return s.Store.DropStatusWritesOfKinds(ctx, tx, issue, kinds...)
 }
 
 func (s projectRecords) ClearGeneration(ctx context.Context, tx pgx.Tx, issue record.Issue, forget record.KeptForget) ([]string, error) {

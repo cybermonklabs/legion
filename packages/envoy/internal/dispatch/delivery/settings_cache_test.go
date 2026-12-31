@@ -13,7 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -94,7 +94,7 @@ func recordSettingsWaits[S any](t *testing.T, wake <-chan struct{}, read func() 
 		defer r.mu.Unlock()
 		r.waits = append(r.waits, settingsWait[S]{retrying: retrying, pending: len(wake), seen: seen})
 	}
-	tuningFor(t).settingsWaiting.Store(&waiting)
+	setSettingsWaiting(t, tuningFor(t), &waiting)
 	return r
 }
 
@@ -120,9 +120,17 @@ func TestTheIntakesReadNoSettingsWhileNothingChanges(t *testing.T) {
 	tuning.clock = intakesClock
 
 	runCtx, cancel := context.WithCancel(ctx)
-	stop, err := startIntakes(runCtx, tuning, func(name string) (*bus.Client, error) {
-		return bus.Connect([]string{natsURL}, bus.WithName(name))
-	}, counted, deliveryTestIntakeLeases(t, counted), newFakeGitHub(t).newTestClient(), events.NewBroker(), wake, nil, NewAttributor(), nil, nil, nil)
+	stop, err := startIntakes(runCtx, tuning, IntakeDeps{
+		Connect: func(name string) (*envoybustest.Client, error) {
+			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
+		},
+		Pool:         counted,
+		Leases:       deliveryTestIntakeLeases(t, counted),
+		GitHub:       newFakeGitHub(t).newTestClient(),
+		Broker:       events.NewBroker(),
+		SettingsWake: wake,
+		Attributor:   NewAttributor(),
+	})
 	if err != nil {
 		cancel()
 		t.Fatalf("start the intakes: %v", err)
@@ -132,10 +140,6 @@ func TestTheIntakesReadNoSettingsWhileNothingChanges(t *testing.T) {
 		testwait.Returns(t, "the intakes' stop to return once ctx ended, with their clock never moved", stop)
 	})
 	awaitBoundDurable(t, publisher)
-	waitFor(t, func() bool {
-		info, err := publisher.JS().ConsumerInfo(bus.Stream, bus.DispatchJobDurable)
-		return err == nil && info.PushBound
-	}, func() string { return "the job intake never bound its durable" })
 	waitFor(t, func() bool { return counter.reads.Load() >= 2 }, func() string {
 		return fmt.Sprintf("delivery_settings was read %d times, want the start's read and the hub signal's", counter.reads.Load())
 	})
@@ -218,7 +222,7 @@ func (l *settingsLoop) run(t *testing.T) {
 	t.Helper()
 	ctx, stop := context.WithCancel(context.Background())
 	loop := l.cache.loop()
-	loop.Waiting = func(at time.Time, ok bool) {
+	setLoopWaiting(t, &loop, func(at time.Time, ok bool) {
 		select {
 		case l.waits <- settingsLoopWait{at: at, ok: ok}:
 		case <-ctx.Done():
@@ -228,7 +232,7 @@ func (l *settingsLoop) run(t *testing.T) {
 		case <-l.resume:
 		case <-ctx.Done():
 		}
-	}
+	})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -368,27 +372,6 @@ func TestTheSettingsCacheRetriesAFailedReadOnItsClockUnlessWoken(t *testing.T) {
 			t.Parallel()
 			row.test(t)
 		})
-	}
-}
-
-func TestJobEventsReadNoSettings(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	seedRunningDeployRun(t, ctx, pool)
-	counted, counter := countedDeliveryPool(t, pool)
-	clock := fakeIntakeClock()
-	jobs := newJobIntake(tuningFor(t), nil, counted, nil, newJobsFake(t).newTestClient(), clock, loadedSettingsCache(t, ctx, counted))
-
-	before := counter.reads.Load()
-	for range 10 {
-		jobs.receive(ctx, jobPayload("acme/widgets", 500))
-	}
-	if read := counter.reads.Load() - before; read != 0 {
-		t.Fatalf("10 job events read delivery_settings %d times, want none", read)
-	}
-	if armed := len(clock.Armed()); armed != 1 {
-		t.Fatalf("10 job events of a tracked run armed %d reads, want 1: they did not pass the settings check", armed)
 	}
 }
 

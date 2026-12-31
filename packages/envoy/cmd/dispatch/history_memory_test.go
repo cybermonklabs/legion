@@ -1,4 +1,4 @@
-//go:build memory
+//go:build memory && testhooks
 
 package main
 
@@ -238,9 +238,11 @@ func (h *memoryHarness) appendReplies(t *testing.T, issue createdIssue, first, e
 	})
 }
 
+const historyVersionPrefix = "Before sentinel.\n\n"
+
 func historyVersion(index int) string {
 	longWordCheapToIndex := fmt.Sprintf("v%03d", index) + strings.Repeat("a", 35) + " "
-	return ("Before sentinel.\n\n" + strings.Repeat(longWordCheapToIndex, 1_000_000/len(longWordCheapToIndex)))[:1_000_000]
+	return (historyVersionPrefix + strings.Repeat(longWordCheapToIndex, 1_000_000/len(longWordCheapToIndex)))[:1_000_000]
 }
 
 func (p *memoryServer) uploadHistoryVersion(t *testing.T, issue createdIssue, index int) {
@@ -256,15 +258,27 @@ func (p *memoryServer) uploadHistoryVersion(t *testing.T, issue createdIssue, in
 
 func (h *memoryHarness) appendHistoryVersions(t *testing.T, artifactID string, first, end int) {
 	t.Helper()
+	firstMarkdown := historyVersion(first)
+	tree, err := pmdoc.Parse(firstMarkdown)
+	if err != nil {
+		t.Fatalf("parse the first synthetic history version: %v", err)
+	}
+	if len(tree.Children) != 2 || tree.Children[1].Type != "paragraph" ||
+		len(tree.Children[1].Children) != 1 || tree.Children[1].Children[0].Type != "text" {
+		t.Fatal("the synthetic history version must end with one plain text paragraph")
+	}
+	body := tree.Children[1].Children[0]
+	rendered, err := pmdoc.Render(tree)
+	if err != nil {
+		t.Fatalf("render the first synthetic history version: %v", err)
+	}
+	if rendered != strings.TrimRight(firstMarkdown, " ")+"\n" || rendered != historyVersionPrefix+body.Text+"\n" {
+		t.Fatal("the synthetic history version does not render as two plain paragraphs")
+	}
 	h.appendUpdates(t, artifactID, end-first, func(document *crdt.Doc, index int) error {
-		tree, err := pmdoc.Parse(historyVersion(first + index))
-		if err != nil {
-			return err
-		}
-		markdown, err := pmdoc.Render(tree)
-		if err != nil {
-			return err
-		}
+		source := strings.TrimRight(historyVersion(first+index), " ")
+		body.Text = source[len(historyVersionPrefix):]
+		markdown := source + "\n"
 		fragment := document.GetXmlFragment("prosemirror")
 		if err := document.TransactE(func(txn *crdt.Transaction) error { return pmdoc.Update(txn, fragment, tree) }); err != nil {
 			return err

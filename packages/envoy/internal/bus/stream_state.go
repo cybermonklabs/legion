@@ -8,6 +8,7 @@ import (
 
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/eventline"
 )
 
 type sessionStreamState struct {
@@ -110,7 +111,12 @@ func (c *Client) readStreamState(ctx context.Context) (sessionStreamState, error
 	if err != nil {
 		return sessionStreamState{}, err
 	}
-	return decodeStreamState(reply.Data)
+	state, err := decodeStreamState(reply.Data)
+	eventline.APIError("Client.readStreamState", "STREAM.INFO", err)
+	if err == nil && state.id != "" {
+		c.lastStreamID.Store(&state.id)
+	}
+	return state, err
 }
 
 func decodeStreamState(data []byte) (sessionStreamState, error) {
@@ -151,6 +157,14 @@ func (c *Client) StreamIDAndLastSequence(ctx context.Context) (string, uint64, e
 	}
 	id, err := state.streamID()
 	return id, state.lastSeq, err
+}
+
+// LastReadStreamID returns the stream's id as this client last read it, and reads the stream only where it never has.
+func (c *Client) LastReadStreamID(ctx context.Context) (string, error) {
+	if id := c.lastStreamID.Load(); id != nil {
+		return *id, nil
+	}
+	return c.StreamID(ctx)
 }
 
 func (c *Client) FirstStoredSequence(ctx context.Context) (uint64, error) {

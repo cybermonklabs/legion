@@ -8,6 +8,7 @@ import {
   type Transaction,
 } from "@milkdown/kit/prose/state";
 import { maxBlockNesting } from "./block-nesting";
+import { withKeptIds } from "./editor/schema/block-ids";
 
 export interface OutlineNode {
   node: Node;
@@ -18,10 +19,15 @@ export interface OutlineMove {
   from: number;
   to: number;
   step: number;
+  at: number;
   emptiedList?: Node;
 }
 
 export const outlineMoveKey = new PluginKey<readonly OutlineMove[]>("outline-move");
+
+export function stepAfterOutlineMove(move: OutlineMove): number {
+  return move.step + 2;
+}
 
 function isList(node: Node): boolean {
   return node.type.name === "bullet_list" || node.type.name === "ordered_list";
@@ -163,7 +169,7 @@ export function moveOutlineRange(
       return false;
     }
   }
-  const content = tr.doc.slice(from, to).content;
+  const content = withKeptIds(tr.doc.slice(from, to).content, () => true);
   const wrapper = options?.wrapper;
   const inserted = wrapper ? Fragment.from(wrapper.copy(content)) : content;
   if (!$dest.parent.canReplace($dest.index(), $dest.index(), inserted)) return false;
@@ -185,7 +191,7 @@ export function moveOutlineRange(
   const at = insertion + (wrapper ? 1 : 0);
   tr.setMeta(outlineMoveKey, [
     ...(tr.getMeta(outlineMoveKey) ?? []),
-    { from, to, step: firstStep, emptiedList: removeList ? $from.parent : undefined },
+    { from, to, step: firstStep, at, emptiedList: removeList ? $from.parent : undefined },
   ]);
   const relocate = (pos: number) =>
     pos >= from && pos <= to ? at + pos - from : tr.mapping.slice(firstStep).map(pos);

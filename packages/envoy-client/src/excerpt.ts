@@ -82,10 +82,13 @@ export function redirectOrigin(
   return shown === "" ? undefined : shown;
 }
 
-const SENT_TOKENS_KEPT = 4;
-
 export class SentTokens {
   readonly #tokens: string[] = [];
+  readonly #limit: number | undefined;
+
+  constructor(limit?: number) {
+    this.#limit = limit;
+  }
 
   note(presented: Readonly<Record<string, string>> | undefined): void {
     if (presented === undefined) return;
@@ -101,7 +104,9 @@ export class SentTokens {
     const known = this.#tokens.indexOf(token);
     if (known !== -1) this.#tokens.splice(known, 1);
     this.#tokens.unshift(token);
-    this.#tokens.length = Math.min(this.#tokens.length, SENT_TOKENS_KEPT);
+    if (this.#limit !== undefined && this.#tokens.length > this.#limit) {
+      this.#tokens.length = this.#limit;
+    }
   }
 
   with(current: string): readonly string[] {

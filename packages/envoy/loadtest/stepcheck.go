@@ -242,7 +242,7 @@ func (sc *stepCheck) rateClauses() []stepClause {
 	for _, p := range s.Populations {
 		out = append(out,
 			rateClause("R5 writes offered ("+p.Name+")", "/s", p.EventsPerS*mean, p.Events.OfferedPerS, ""),
-			rateClause("R5 reads sent ("+p.Name+")", "/s", p.RequestsPerS*mean, p.Requests.SentPerS, ""))
+			rateClause("R5 reads sent ("+p.Name+")", "/s", p.Requests.TargetPerS, p.Requests.SentPerS, ""))
 	}
 	return append(out, sc.unitStartClause(), sc.concurrentClause())
 }
@@ -887,16 +887,10 @@ func printStepCheck(w io.Writer, sc *stepCheck, clauses []stepClause) int {
 }
 
 func runStepCheck(args []string) error {
-	fs := flag.NewFlagSet("step-check", flag.ExitOnError)
-	fs.Usage = func() {
-		fmt.Fprintln(fs.Output(), "usage: loadgen step-check <step dir>")
-		fmt.Fprintln(fs.Output(), "  One step directory judged against acceptance A3 of dispatch://INFRA-988: every offered")
-		fmt.Fprintln(fs.Output(), "  rate of R5, the unit starts and the unit sessions at once within 5% of the step's own")
-		fmt.Fprintln(fs.Output(), "  targets, no proposal past 30 unit sessions, every measurement of R6 present, and a pass")
-		fmt.Fprintln(fs.Output(), "  or a fail for each criterion of R8.")
-		fs.PrintDefaults()
+	fs := newCommandFlagSet("step-check", flag.ExitOnError)
+	if err := parseCommandFlags(fs, args); err != nil {
+		return err
 	}
-	_ = fs.Parse(args)
 	if fs.NArg() != 1 {
 		fs.Usage()
 		return fmt.Errorf("name one step directory")

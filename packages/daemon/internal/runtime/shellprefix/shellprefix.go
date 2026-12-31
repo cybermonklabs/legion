@@ -22,6 +22,8 @@ func For(dirs ...string) string {
 	return "set +e +u +o pipefail; " + strings.Join(steps, " && ") + " &&"
 }
 
+const LegionProgram = `"$(which legion)"`
+
 func Literal(value string) string { return "'" + strings.ReplaceAll(value, "'", `'\''`) + "'" }
 
 var shellUnsafe = regexp.MustCompile(`[^A-Za-z0-9_./:-]`)

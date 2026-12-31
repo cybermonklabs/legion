@@ -24,10 +24,9 @@ STAGED_DOWNLOADER_CONFIG = TOOLS / ".github/actions/setup-bazel/downloader.cfg"
 ZIG_LINK_CACHE = ["--repo_env=HERMETIC_CC_TOOLCHAIN_CACHE_PREFIX=.zig-cache",
                   "--strategy=GoLink=processwrapper-sandbox"]
 
-CHANGE_BASES = {"DISPATCH_MIGRATION_BASE_STATE": "dispatch_migrations_base",
-                "DAEMON_MIGRATION_BASE_STATE": "daemon_migrations_base"}
+CHANGE_BASES = {"DAEMON_MIGRATION_BASE_STATE": "daemon_migrations_base"}
 RELATIVE = {"LEGION_TEST_POSTGRES16", "LEGION_TEST_POSTGRES18", "LEGION_TEST_PGBOUNCER"} | set(CHANGE_BASES)
-NON_EXECUTABLE = {"LEGION_TEST_DISPATCH_JS"} | set(CHANGE_BASES)
+NON_EXECUTABLE = set(CHANGE_BASES)
 STANDALONE_NAMES = {"GH_PILOT_TEST_RUNFILES": "GH_PILOT_TEST_BIN", "QUALITY_TEST_BINARY_RUNFILE": "QUALITY_TEST_BINARY"}
 EXECUTABLE = {"LEGION_TEST_BUILT_LEGION"} | set(STANDALONE_NAMES)
 RUNFILE = re.compile(r"\$\(rlocationpath\s+([^\s)]+)\)")
@@ -48,30 +47,9 @@ class Notices(list):
 
 
 def step_packages(steps):
-    root = Path.cwd()
-    known = {}
-    groups = []
-    for step in steps:
-        if "script" in step:
-            groups.append({})
-            continue
-        directory = Path(step["dir"])
-        group = {}
-        for package in step["packages"]:
-            key = directory, package
-            if key not in known:
-                if package in (".", "..") or package.startswith(("./", "../")):
-                    path = (directory / package).resolve()
-                else:
-                    output = subprocess.run(["go", "-C", str(directory), "list", "-find", "-f", "{{.Dir}}", package],
-                                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-                                            check=False)
-                    path = Path(output.stdout.strip()).resolve() if output.returncode == 0 and output.stdout.strip() else None
-                relative = path.relative_to(root) if path is not None and path.is_relative_to(root) else None
-                known[key] = ("//" if relative == Path(".") else f"//{relative}") if relative is not None else None
-            group[package] = known[key]
-        groups.append(group)
-    return groups
+    return [{} if "script" in step else
+            {package: f"//{step['package_metadata'][package]['dir']}" for package in step["packages"]}
+            for step in steps]
 
 
 def runfile_label(label, package):
@@ -394,7 +372,7 @@ def stage_change_bases(snapshots, repositories):
 def prepare(directory, config, daemon_helper):
     flags = [*downloader_flags(), *ZIG_LINK_CACHE]
     groups = step_packages(config["steps"])
-    packages = {label for group in groups for label in group.values() if label is not None}
+    packages = {label for group in groups for label in group.values()}
     patterns = [f"{package}:*" for package in sorted(packages)
                 if any((Path(package[2:]) / file).is_file() for file in ("BUILD.bazel", "BUILD"))]
     graph = (RuleGraph.load(pattern="set(" + " ".join(map(json.dumps, patterns)) + ")",
@@ -408,7 +386,7 @@ def prepare(directory, config, daemon_helper):
     for n, group in enumerate(groups, start=1):
         routes = {name: by_package.get(label) for name, label in group.items()}
         (directory / f"{n}.routes").write_text(json.dumps(routes))
-        selected = sorted({label for label in group.values() if label is not None})
+        selected = sorted(set(group.values()))
         bindings.append(step_binding(selected, catalogs, errors_by_package, overrides))
     batches = fixture_batches(bindings)
     paths, root = {}, None
@@ -434,7 +412,7 @@ def prepare(directory, config, daemon_helper):
     for n, binding in enumerate(bindings, start=1):
         errors = binding.errors + list(dict.fromkeys(failed[label] for label in binding.targets if label in failed))
         if not errors:
-            helper = daemon_helper if config["steps"][n - 1].get("dir") == "packages/daemon" else ""
+            helper = daemon_helper if config["steps"][n - 1].get("product") == "daemon" else ""
             try:
                 env = step_env(binding, paths, root, errors, helper)
                 if not errors:

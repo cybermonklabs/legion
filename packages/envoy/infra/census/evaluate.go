@@ -10,10 +10,7 @@ import (
 	"github.com/sjawhar/envoy/natsversion"
 )
 
-func evaluate(reading Reading, dropKinds, dropUsers []string, rule natsversion.HubRule) *Reason {
-	return evaluateServers(reading, dropKinds, dropUsers, rule, false)
-}
-func evaluateServers(reading Reading, dropKinds, dropUsers []string, rule natsversion.HubRule, allowEmpty bool) *Reason {
+func evaluate(reading Reading, dropKinds, dropUsers []string, holdListing *natsversion.HubRule) *Reason {
 	refuse := func(code ReasonCode, message string) *Reason { return &Reason{Code: code, Message: message} }
 	started, err := utc(reading.StartedAt)
 	if err != nil {
@@ -27,7 +24,7 @@ func evaluateServers(reading Reading, dropKinds, dropUsers []string, rule natsve
 	if !ok {
 		return refuse(ReasonCensusOutput, "census guardLookbackNanos is missing or outside the fifteen-minute bound")
 	}
-	if reading.Servers == nil || len(reading.Servers) == 0 && !allowEmpty {
+	if len(reading.Servers) == 0 {
 		return refuse(ReasonServerMissing, "census has no declared server observations")
 	}
 	names, ids := map[string]bool{}, map[string]bool{}
@@ -76,8 +73,8 @@ func evaluateServers(reading Reading, dropKinds, dropUsers []string, rule natsve
 		if before.ConfigDigest == "" || after.ConfigDigest == "" {
 			return refuse(ReasonCensusOutput, fmt.Sprintf("server %s has no configuration digest", server.Name))
 		}
-		if !rule.Carries(natsversion.HubBuild{Version: after.Version, GitCommit: after.GitCommit}, "fix-closed-client-teardown") {
-			return refuse(ReasonServerBuild, fmt.Sprintf("server %s build %s at commit %s does not carry fix-closed-client-teardown", server.Name, after.Version, after.GitCommit))
+		if holdListing != nil && !holdListing.Carries(natsversion.HubBuild{Version: after.Version, GitCommit: after.GitCommit}, teardownFix) {
+			return refuse(ReasonServerBuild, fmt.Sprintf("server %s build %s at commit %s does not carry %s", server.Name, after.Version, after.GitCommit, teardownFix))
 		}
 		since, err := utc(server.ClosedWindow.Since)
 		if err != nil {
@@ -123,6 +120,20 @@ func evaluateServers(reading Reading, dropKinds, dropUsers []string, rule natsve
 			if matched && (connection.State == "open" || !stop.Before(cutoff)) {
 				return refuse(ReasonClosedRecent, fmt.Sprintf("server %s connection %s authorized as %s (kind=%s user=%s) is %s inside the guarded interval", server.Name, connection.CID, connection.AuthorizedUser, connection.Kind, connection.User, connection.State))
 			}
+		}
+	}
+	return nil
+}
+func endedClientsLost(reading Reading, rule natsversion.HubRule) *Reason {
+	for _, server := range reading.Servers {
+		if server.ClosedWindow.Complete {
+			continue
+		}
+		now, _ := utc(server.VarzAfter.Now)
+		since, _ := utc(server.ClosedWindow.Since)
+		lookback := EndedClientLookback(rule, natsversion.HubBuild{Version: server.VarzAfter.Version, GitCommit: server.VarzAfter.GitCommit})
+		if !since.Before(now.Add(-lookback)) {
+			return &Reason{Code: ReasonClosedWindow, Message: fmt.Sprintf("server %s lists ended connections only since %s, and on its build a client can still publish for %s after its end", server.Name, server.ClosedWindow.Since, lookback)}
 		}
 	}
 	return nil

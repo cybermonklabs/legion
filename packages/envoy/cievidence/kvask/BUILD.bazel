@@ -14,11 +14,15 @@ go_library(
 go_test(
     name = "kvask_test",
     size = "small",
-    srcs = ["kvask_test.go"],
+    srcs = [
+        "kvask_test.go",
+        "wrong_last_sequence_zero_test.go",
+    ],
     deps = [
         ":kvask",
         "//packages/envoy/cievidence",
         "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//jetstream",
     ],
 )

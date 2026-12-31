@@ -34,6 +34,24 @@ func CheckText(t testing.TB, path string, text []byte, update bool, rewrite stri
 	}
 }
 
+func Capture(t testing.TB, name string, data []byte) {
+	t.Helper()
+	dir := os.Getenv("LEGION_GO_JOB_ARTIFACTS")
+	if dir == "" {
+		return
+	}
+	if !filepath.IsLocal(name) {
+		t.Fatalf("capture fixture %q: name must be relative to the artifact directory", name)
+	}
+	path := filepath.Join(dir, name)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatalf("create fixture artifact directory: %v", err)
+	}
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatalf("capture fixture %s: %v", name, err)
+	}
+}
+
 func Encode(t testing.TB, name string, value any) []byte {
 	t.Helper()
 	encoded, err := json.MarshalIndent(value, "", "  ")

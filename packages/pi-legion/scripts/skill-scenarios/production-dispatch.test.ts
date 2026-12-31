@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { bearerCredential } from "@legion/envoy-client/bearer";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
@@ -118,12 +118,23 @@ test.each([408])("a read answered %i is read again", async (status) => {
 test("a path below a git or jj checkout names the checkout; a path outside names none", () => {
   const git = dir("git-checkout");
   mkdirSync(path.join(git, ".git"));
+  writeFileSync(path.join(git, ".git", "HEAD"), "ref: refs/heads/main\n");
   const jj = dir("jj-checkout");
-  mkdirSync(path.join(jj, ".jj"));
+  mkdirSync(path.join(jj, ".jj", "repo"), { recursive: true });
   const worktree = dir("git-worktree");
   writeFileSync(path.join(worktree, ".git"), "gitdir: /elsewhere\n");
   expect(checkoutAbove(path.join(git, "a", "b"))).toBe(git);
   expect(checkoutAbove(jj)).toBe(jj);
   expect(checkoutAbove(path.join(worktree, "out"))).toBe(worktree);
   expect(checkoutAbove(path.join(dir("plain"), "out"))).toBeUndefined();
+  const empty = dir("empty-markers");
+  mkdirSync(path.join(empty, ".git"));
+  mkdirSync(path.join(empty, ".jj"));
+  expect(checkoutAbove(path.join(empty, "out"))).toBeUndefined();
+  const inner = path.join(git, "inner");
+  mkdirSync(path.join(inner, ".git"), { recursive: true });
+  expect(checkoutAbove(path.join(inner, "out"))).toBe(git);
+  const linked = dir("linked-marker");
+  symlinkSync(dir("empty-target"), path.join(linked, ".git"));
+  expect(checkoutAbove(path.join(linked, "out"))).toBe(linked);
 });

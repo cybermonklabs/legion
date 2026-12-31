@@ -133,11 +133,7 @@ func (r *recordReader) recordSeq(key string) uint64 {
 }
 
 func (r *recordReader) word(key string, words []string) string {
-	var value string
-	if r.decode(key, &value, "a string") && !slices.Contains(words, value) {
-		r.fail("%s %q is none of %v", key, value, words)
-	}
-	return value
+	return oneOf(r, key, words)
 }
 
 type ContextWatermark struct {
@@ -695,6 +691,9 @@ func scanJSONValue(raw []byte, i int) (end int, repeated string, found bool) {
 type jsonMember struct {
 	name  string
 	value []byte
+	// repeated names a member that value holds twice, where repeats is true.
+	repeated string
+	repeats  bool
 }
 
 func jsonMembers(raw []byte) []jsonMember {
@@ -707,22 +706,13 @@ func jsonMembers(raw []byte) []jsonMember {
 		nameEnd := jsonStringEnd(raw, i)
 		name := jsonName(raw[i:nameEnd])
 		start := skipJSONSpace(raw, skipJSONSpace(raw, nameEnd)+1)
-		end, _, _ := scanJSONValue(raw, start)
-		members = append(members, jsonMember{name: name, value: raw[start:end]})
+		end, repeated, repeats := scanJSONValue(raw, start)
+		members = append(members, jsonMember{name: name, value: raw[start:end], repeated: repeated, repeats: repeats})
 		i = skipJSONSpace(raw, end)
 		if raw[i] == '}' {
 			return members
 		}
 		i = skipJSONSpace(raw, i+1)
-	}
-}
-
-func (r *recordReader) refuseRepeatedMember(raw []byte) {
-	if r.failed() != nil {
-		return
-	}
-	if _, name, found := scanJSONValue(raw, skipJSONSpace(raw, 0)); found {
-		r.fail("repeated member %s", name)
 	}
 }
 

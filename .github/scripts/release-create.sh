@@ -27,7 +27,7 @@ sha=${GITHUB_SHA:?source commit}
   refuse 'The release tag or the source commit is malformed.'
 number='(0|[1-9][0-9]*)'
 semver="$number\\.$number\\.$number"
-automatic_tag="^(legion|legion-envoy|pi-envoy|pi-legion|claude-envoy|envoy-infra)-v$semver$"
+automatic_tag="^(legion|legion-envoy|pi-envoy|pi-legion|pi-dispatch|claude-envoy|envoy-infra)-v$semver$"
 provider_tag="^envoy-infra-aws-v$semver-infra8591\\.[1-9][0-9]*$"
 provider=false
 if [[ $tag =~ $provider_tag ]]; then
@@ -96,7 +96,7 @@ if $reserve; then
       [ "$source_tree" != "$main_tree" ] ||
         refuse "GitHub refused tag $tag, and .github/workflows is the same at $sha and at main $main."
       if $provider; then
-        refuse "GitHub refused tag $tag because workflow files on main changed after $sha. Nothing was reserved. To release this provider version, push a change to main under packages/envoy/infra/aws-provider/, .github/envoy-infra-targets.json or .github/workflows/aws-provider.yaml."
+        refuse "GitHub refused tag $tag because workflow files on main changed after $sha. Nothing was reserved. Check the AWS provider workflow for the push that changed those files. That push can retry the reservation from its own commit."
       fi
       printf 'Deferred tag %s: .github/workflows differs between %s and main %s.\n' "$tag" "$sha" "$main" >&2
       echo state=deferred

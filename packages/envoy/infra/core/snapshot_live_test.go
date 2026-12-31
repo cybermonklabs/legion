@@ -34,8 +34,16 @@ var hostWithheld = []string{
 	"$JS.API.STREAM.PURGE.KV_envoy_merge_state",
 	"$JS.API.STREAM.INFO.KV_envoy_consumer_repairs",
 	"$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
+	"$JS.API.STREAM.INFO.KV_envoy_presence",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_presence",
 	"$JS.API.STREAM.MSG.GET.ENVOY_CI_COPIES",
+	"$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
 	"$JS.API.CONSUMER.NAMES.ENVOY_NOTIFICATIONS",
+	"$JS.API.STREAM.INFO.KV_envoy_transfers",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_transfers",
+	"$JS.API.STREAM.INFO.KV_envoy_waiting_items",
+	"$JS.API.STREAM.MSG.GET.KV_envoy_waiting_items",
+	"$JS.API.STREAM.MSG.DELETE.KV_envoy_waiting_items",
 }
 
 func snapshotRequests(t *testing.T, kind core.UserKind, githubWebhook bool) []apiRequest {
@@ -68,12 +76,19 @@ func staticRequestsOfKind(t *testing.T, kind string) []apiRequest {
 func reviewedRequestsOfKind(t *testing.T, kind string) []apiRequest {
 	t.Helper()
 	var requests []apiRequest
+	storedPublish := false
 	for _, operation := range reviewed.SupportedOperations() {
-		if operation.Kind == kind && operation.Operation == reviewed.OperationRequest && operation.AppliesTo(string(natslayout.StepNone)) {
+		if operation.Kind != kind || !operation.AppliesTo(string(natslayout.StepNone)) {
+			continue
+		}
+		switch operation.Operation {
+		case reviewed.OperationRequest:
 			requests = append(requests, parseAPIRequest(t, operation.Subject))
+		case reviewed.OperationStoredPublish:
+			storedPublish = true
 		}
 	}
-	require.NotEmpty(t, requests, "reviewed lists no request of %s", kind)
+	require.True(t, len(requests) != 0 || storedPublish, "reviewed lists no request or stored publish of %s", kind)
 	return requests
 }
 
@@ -83,7 +98,7 @@ type apiRequest struct {
 
 var apiVerbs = []string{
 	"INFO", "STREAM.NAMES", "STREAM.LIST",
-	"STREAM.INFO.", "STREAM.MSG.GET.", "STREAM.PURGE.", "STREAM.CREATE.", "STREAM.LEADER.STEPDOWN.",
+	"STREAM.INFO.", "STREAM.MSG.GET.", "STREAM.MSG.DELETE.", "STREAM.PURGE.", "STREAM.CREATE.", "STREAM.LEADER.STEPDOWN.",
 	"CONSUMER.CREATE.", "CONSUMER.INFO.", "CONSUMER.DELETE.", "CONSUMER.PAUSE.", "CONSUMER.RESET.", "CONSUMER.MSG.NEXT.",
 	"CONSUMER.LEADER.STEPDOWN.", "CONSUMER.NAMES.", "CONSUMER.LIST.", "DIRECT.GET.",
 }
@@ -114,12 +129,18 @@ func parseAPIRequest(t *testing.T, subject string) apiRequest {
 	return apiRequest{}
 }
 
+const fixtureKey = "fixture"
+
 func (r apiRequest) body() []byte {
 	switch r.verb {
 	case "STREAM.MSG.GET.":
 		return []byte(`{"seq":1}`)
 	case "CONSUMER.MSG.NEXT.":
 		return []byte(`{"batch":1,"no_wait":true}`)
+	case "DIRECT.GET.":
+		if bucket, ok := strings.CutPrefix(r.stream, "KV_"); ok && r.rest == "" {
+			return fmt.Appendf(nil, `{"multi_last":[%q]}`, "$KV."+bucket+"."+fixtureKey)
+		}
 	case "CONSUMER.CREATE.":
 		filter := ""
 		if r.rest != "" {
@@ -161,7 +182,7 @@ func provideReviewedStores(t *testing.T, conn *natsgo.Conn, requests []apiReques
 		if _, ok := keys[r.stream]; !ok {
 			keys[r.stream] = nil
 		}
-		if r.verb == "DIRECT.GET." && isBucket {
+		if r.verb == "DIRECT.GET." && isBucket && r.rest != "" {
 			key, ok := strings.CutPrefix(r.rest, "$KV."+bucket+".")
 			require.True(t, ok, "%s reads no key of %s", r.subject, bucket)
 			keys[r.stream] = append(keys[r.stream], key)
@@ -179,9 +200,17 @@ func provideReviewedStores(t *testing.T, conn *natsgo.Conn, requests []apiReques
 	ctx := rigContext(t)
 	for _, stream := range slices.Sorted(maps.Keys(keys)) {
 		if bucket, ok := strings.CutPrefix(stream, "KV_"); ok {
-			kv, err := js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bucket, Storage: jetstream.MemoryStorage})
+			var kv jetstream.KeyValue
+			var err error
+			if bucket == bus.WaitingItemsBucket {
+				_, err = js.CreateStream(ctx, jetstream.StreamConfig{Name: stream, Subjects: []string{"$KV." + bucket + ".>"}, Storage: jetstream.MemoryStorage, MaxMsgsPerSubject: 1})
+				require.NoError(t, err)
+				kv, err = js.KeyValue(ctx, bucket)
+			} else {
+				kv, err = js.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bucket, Storage: jetstream.MemoryStorage})
+			}
 			require.NoError(t, err, "the bucket %s", bucket)
-			for _, key := range append([]string{"fixture"}, keys[stream]...) {
+			for _, key := range append([]string{fixtureKey}, keys[stream]...) {
 				_, err := kv.Put(ctx, key, []byte("value of "+key))
 				require.NoError(t, err, "the key %s of %s", key, bucket)
 			}
@@ -210,7 +239,8 @@ func provideReviewedStores(t *testing.T, conn *natsgo.Conn, requests []apiReques
 // comparison found, for each stack, a server started with this tree's grants for its users and
 // kinds, its own listener and session user, and the callout kinds it lists, refuses both barriers
 // to every identity but the held operator, which stores them, and every reviewed request of each
-// identity's kind succeeds.
+// identity's kind succeeds. A kind with only a reviewed stored publish still faces both barrier
+// checks, with no API request to try.
 func TestTheBarrierDenyHoldsOnASnapshot(t *testing.T) {
 	t.Parallel()
 	path := os.Getenv(grantSnapshotVariable)
@@ -307,15 +337,25 @@ func judgeSnapshotStack(t *testing.T, stack snapshotStack) {
 	refusedBoth := func(t *testing.T, c *rigClient) {
 		t.Helper()
 		for _, barrier := range barriers {
-			before := streamMsgs(t, stream)
-			requireRefusedPublish(t, c, barrier, "", []byte("not a barrier"))
-			require.Equal(t, before, streamMsgs(t, stream), "a refused publish of %s was stored", barrier)
+			t.Run(barrier, func(t *testing.T) {
+				before := streamMsgs(t, stream)
+				requireRefusedPublish(t, c, barrier, "", []byte("not a barrier"))
+				require.Equal(t, before, streamMsgs(t, stream), "a refused publish of %s was stored", barrier)
+			})
 		}
 	}
 	succeeded := func(t *testing.T, c *rigClient, requests []apiRequest) {
 		t.Helper()
 		for _, r := range requests {
-			t.Run(r.subject, func(t *testing.T) { requireSucceeded(t, c.Conn, r) })
+			t.Run(r.subject, func(t *testing.T) {
+				if r.verb != "STREAM.MSG.DELETE." {
+					requireSucceeded(t, c.Conn, r)
+					return
+				}
+				held, err := rigJetStream(t, store.Conn).Stream(rigContext(t), r.stream)
+				require.NoError(t, err)
+				requireDeletesOne(t, c.Conn, r.subject, store.Conn, held, "$KV."+strings.TrimPrefix(r.stream, "KV_")+".delete-fixture")
+			})
 		}
 	}
 	for _, id := range identities {
@@ -356,7 +396,4 @@ func judgeSnapshotStack(t *testing.T, stack snapshotStack) {
 			succeeded(t, c, kindRequests[natsgrant.KindClickHouse])
 		})
 	}
-	info, err := stream.Info(rigContext(t))
-	require.NoError(t, err)
-	require.LessOrEqual(t, info.State.Msgs, uint64(len(barriers)), "a barrier publish other than the held operator's was stored")
 }

@@ -65,7 +65,7 @@ func readStatusContext(ctx context.Context, client *githubapp.Client, token stri
 	return answers, nil
 }
 
-func statusContextAsList(body []byte) ([]map[string]any, error) {
+func statusContextAsList(body []byte) ([]contracts.StatusListEntry, error) {
 	var answer struct {
 		Data *struct {
 			Repository *struct {
@@ -91,9 +91,11 @@ func statusContextAsList(body []byte) ([]map[string]any, error) {
 		return nil, nil
 	}
 	context := answer.Data.Repository.Object.Status.Context
-	status := map[string]any{"context": context.Context, "state": strings.ToLower(context.State), "created_at": context.CreatedAt,
-		"description": context.Description, "target_url": context.TargetURL}
-	return []map[string]any{status}, nil
+	status := contracts.StatusListEntry{
+		Context: &context.Context, State: new(strings.ToLower(context.State)), CreatedAt: &context.CreatedAt,
+		Description: &context.Description, TargetURL: &context.TargetURL,
+	}
+	return []contracts.StatusListEntry{status}, nil
 }
 
 func readOne(o lanerepair.Object, kind string, read func(owner, repo string) ([]byte, int, error)) ([]lanerepair.Answer, error) {
@@ -144,7 +146,7 @@ func readSuiteRuns(ctx context.Context, client *githubapp.Client, token string, 
 				return false, failed
 			}
 			answers = append(answers, lanerepair.Answer{
-				Kind: contracts.GithubCheckRun, ID: id.ID, Status: http.StatusOK, Phase: contracts.RepairPhaseObject, Body: run,
+				Kind: contracts.GithubCheckRun, ID: id.ID, Status: http.StatusOK, Body: run,
 			})
 		}
 		return false, nil
@@ -157,7 +159,7 @@ func readSuiteRuns(ctx context.Context, client *githubapp.Client, token string, 
 	}
 	if len(answers) == 0 {
 		answers = append(answers, lanerepair.Answer{
-			Kind: contracts.GithubCheckSuite, ID: o.ID, Status: http.StatusOK, Phase: contracts.RepairPhaseObject,
+			Kind: contracts.GithubCheckSuite, ID: o.ID, Status: http.StatusOK,
 		})
 	}
 	return answers, nil

@@ -1,6 +1,5 @@
 """Exercise quality_candidates.py against a stand-in Dispatch and dispatch CLI."""
 
-import hashlib
 import json
 import os
 import subprocess
@@ -18,6 +17,7 @@ from quality_dispatch import SetArtifacts
 from quality_judge_test import STAND_IN
 from quality_set import ClassRule, SetRefused, classify, read_set
 from quality_set_test import CLASS_RULE, ISSUE, agent, data, header, held_out, person
+from stand_in_dispatch import directory_routes, refusal, serve
 
 DAY = "2026-11-30"
 DOC_UUID = "11111111-1111-4111-8111-111111111111"
@@ -56,6 +56,7 @@ class CandidatesTest(unittest.TestCase):
         self.search_queries = []
         self.search_pages = []
         self.invalid_requests = []
+        self.answered = lambda page: page
         executable = self.directory / "dispatch"
         executable.write_text(f"#!{sys.executable}\n{STAND_IN}", encoding="utf-8")
         executable.chmod(0o700)
@@ -143,16 +144,8 @@ class CandidatesTest(unittest.TestCase):
                 if self.headers.get("User-Agent") != SEARCH_USER_AGENT:
                     fixture.invalid_requests.append("Dispatch User-Agent")
                 parts = urlsplit(self.path)
-                prefix = f"/api/v1/issues/{ISSUE}/artifacts"
-                if parts.path == prefix:
-                    self.respond(200, fixture.index())
-                elif parts.path.startswith(prefix + "/"):
-                    slug, _, number = parts.path.removeprefix(prefix + "/").split("/")
-                    match = next((entry for entry in fixture.index() if entry.get("slug") == slug), None)
-                    if match is None:
-                        self.respond(404, {})
-                        return
-                    self.respond(200, (fixture.directory / f"{ISSUE}.{number}.{match['name']}").read_bytes())
+                if parts.path == "/api/v2/search-records" and (refused := refusal(self.path)):
+                    self.respond(*refused)
                 elif parts.path == "/api/v2/search-records":
                     params = parse_qs(parts.query, keep_blank_values=True)
                     fixture.search_queries.append(params)
@@ -172,9 +165,11 @@ class CandidatesTest(unittest.TestCase):
                     limit = min(int(params.get("limit", ["500"])[0]), 3)
                     page = ordered[:limit]
                     fixture.search_pages.append(page)
-                    self.respond(200, {"items": page, "total": len(records), "limit": limit, "offset": 0})
+                    self.respond(200, fixture.answered(
+                        {"items": page, "total": len(records), "limit": limit, "offset": 0}))
                 else:
-                    self.respond(404, {})
+                    status, body, _ = serve(directory_routes(fixture.directory, ISSUE), self.path)
+                    self.respond(status, body)
 
         server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True)
@@ -189,15 +184,6 @@ class CandidatesTest(unittest.TestCase):
 
     def put(self, name, contents):
         (self.directory / f"{ISSUE}.1.{name}").write_bytes(contents)
-
-    def index(self):
-        files = {}
-        for path in sorted(self.directory.glob(f"{ISSUE}.*")):
-            _, number, name = path.name.split(".", 2)
-            slug = name.replace(".", "-")
-            file = files.setdefault(name, {"name": name, "slug": slug, "kind": "file", "versions": []})
-            file["versions"].append({"number": int(number), "token": "sha256:" + hashlib.sha256(path.read_bytes()).hexdigest()})
-        return list(files.values())
 
     def command(self, *args, expected=0):
         completed = subprocess.run([sys.executable, "quality_candidates.py", *args], env=self.env,
@@ -274,6 +260,19 @@ class CandidatesTest(unittest.TestCase):
         frozen_set = SetArtifacts(ISSUE, client).read()
         self.assertEqual(frozen_set.version, 1)
         self.assertEqual([query.id for query in frozen_set.queries], ["A001", "P001"])
+
+    def test_a_day_whose_records_are_not_all_read_uploads_nothing(self):
+        for answered, why in (
+            (lambda page: page | {"items": page["items"] if len(self.search_pages) == 1 else []},
+             f"{DAY} counts 7 records, and its pages held 3"),
+            (lambda page: page | {"items": None}, "answered 200 without a list of items"),
+        ):
+            with self.subTest(why=why):
+                self.search_pages.clear()
+                self.answered = answered
+                completed = self.command("--from", DAY, "--issue", ISSUE, expected=1)
+                self.assertIn(why, completed.stderr)
+                self.assertEqual(list(self.directory.glob(f"{ISSUE}.*.set-part-c-candidates.jsonl")), [])
 
 
 if __name__ == "__main__":

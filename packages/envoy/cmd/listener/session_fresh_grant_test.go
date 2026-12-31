@@ -33,12 +33,12 @@ func TestAFreshRegistrationRefusedTheSelectionReadAnswersNoGrant(t *testing.T) {
 			t.Fatalf("connect the listener's client: %v", err)
 		}
 		t.Cleanup(client.Close)
-		delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), heldClient(t)...)
+		delivery, err := connectSessionDelivery([]string{uri}, bus.SessionConsumerInactiveThreshold, client, logging.NewWithWriter("test", io.Discard), heldClient(t, bus.WithConsumerNames(consumernames.ModeFresh))...)
 		if err != nil {
 			t.Fatalf("open the session-consumer connection: %v", err)
 		}
 		t.Cleanup(delivery.close)
-		delivery.registrationCallBudget = testwait.Remaining(t, budgetsUntilTheDeadlineMargin)
+		delivery.registrationCallBudget = testwait.Remaining(t, testwait.Margin())
 		if !delivery.consumers.Fresh() {
 			t.Fatal("the session-consumer connection did not take the listener client's fresh mode")
 		}

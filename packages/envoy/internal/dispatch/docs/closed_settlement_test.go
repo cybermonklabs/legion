@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -89,6 +91,7 @@ func newClosedSettlementFixtureTo(t *testing.T, logger *slog.Logger) closedSettl
 		Logger:      logger,
 	})
 	testcleanup.Add(t, func() {
+		drainToGiveUp(t, service)
 		if err := service.Shutdown(context.Background()); err != nil {
 			t.Errorf("shutdown document service: %v", err)
 		}
@@ -129,7 +132,7 @@ func (f closedSettlementFixture) settlementState() string {
 		if state.failed != nil {
 			failure = state.failed.Error()
 		}
-		record = fmt.Sprintf("settle timer armed %t, settlements running %d, generation %d, reloading %t, settle warming %t, settle deferred %t, reads its issue closed %t, failed %s, settlements failed %d",
+		record = fmt.Sprintf("settle timer armed %t, settlements running %d, generation %d, reloading %t, settle warming %d, settle deferred %t, reads its issue closed %t, failed %s, settlements failed %d",
 			f.service.isSettleTimerArmed(state.settle), state.settling, state.roomGeneration, state.reloading,
 			state.settleWarming, state.settleDeferred, state.closed, failure, state.settleFailures)
 		f.service.unlockState(f.artifactID, state)
@@ -203,8 +206,8 @@ func (f closedSettlementFixture) storedText() string {
 
 func (f closedSettlementFixture) waitFor(t *testing.T, description string, condition func() bool) {
 	t.Helper()
-	if !testwait.Holds(roomWait(t), 5*time.Millisecond, condition) {
-		t.Fatalf("timed out waiting for %s\n%s", description, f.settlementState())
+	if err := testwait.InHelper(t.Name(), description, condition); err != nil {
+		t.Fatalf("%v\n%s", err, f.settlementState())
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/legionclaim"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/store"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -53,17 +54,18 @@ func newTranscriptDurable(t *testing.T, answering bool) transcriptDurable {
 	}
 	acks := watchAcks(t, rig.url)
 	inbox := natsgo.NewInbox()
-	subscription, err := harness.client.Conn.Subscribe(inbox, jetStreamDeliveryHandler(cfg))
+	subscription, err := harness.client.Conn.Subscribe(inbox, uncancelled(jetStreamDeliveryHandler(cfg)))
 	if err != nil {
 		t.Fatalf("subscribe the durable path's handler: %v", err)
 	}
 	t.Cleanup(func() { _ = subscription.Unsubscribe() })
-	if err := harness.client.Conn.FlushWithContext(ctx); err != nil {
+	if err := harness.client.Conn.FlushWithContext(testnats.Context(t)); err != nil {
 		t.Fatalf("flush the durable path's subscription: %v", err)
 	}
 	const consumer = "listener-corpus-durable"
 	config := natsgo.ConsumerConfig{Durable: consumer, DeliverSubject: inbox}
-	applyListenerConsumerPolicy(&config, []string{contracts.LegacyAgentSubject(transcriptStopped), contracts.AgentTopicPrefix + "*." + transcriptStopped})
+	applyListenerConsumerPolicy(&config)
+	config.FilterSubject, config.FilterSubjects = "", []string{contracts.LegacyAgentSubject(transcriptStopped), contracts.AgentTopicPrefix + "*." + transcriptStopped}
 	config.AckWait = time.Hour
 	if _, err := harness.client.JS().AddConsumer(bus.Stream, &config); err != nil {
 		t.Fatalf("create the durable %s: %v", consumer, err)

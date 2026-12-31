@@ -19,7 +19,7 @@ func init() {
 }
 
 func startStatesLand(r *statesProof) {
-	broker := ciphertest.NewMergeBotAccountSessionRig(r.t)
+	broker := ciphertest.NewProcessAccountSessionRig(r.t, ciphertest.AccountSessionWriterAccount)
 	broker.Upstream(strings.TrimPrefix(r.github.url, "http://"), http.HandlerFunc(r.github.serve))
 	r.land = newStatesLandGitHub(r, broker)
 	r.github.land = r.land
@@ -40,6 +40,7 @@ func (r *statesProof) appStartLand() time.Time {
 		"DISPATCH_BROKER_URL="+broker.BrokerURL,
 		"DISPATCH_BROKER_PROXY_URL="+broker.ProxyURL,
 		"DISPATCH_BROKER_CA_FILE="+broker.CAFile,
+		"DISPATCH_BROKER_SERVICE_ACCOUNT="+broker.Account,
 		"DISPATCH_TEST_BROKER_IAM_URL="+broker.IAMURL,
 		"GCE_METADATA_HOST="+broker.MetadataHost,
 	)

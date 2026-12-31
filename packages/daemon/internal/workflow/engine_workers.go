@@ -8,17 +8,35 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 func (e *Engine) everyClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, op record.SuperviseOp, cutsTurn bool, reason string, except ...claim.Token) error {
+	return e.superviseIssueClaims(ctx, tx, issue, record.SuperviseRequest{Op: op, Reason: reason, CutsTurn: cutsTurn}, false, except...)
+}
+
+func (e *Engine) superviseIssueClaims(ctx context.Context, tx pgx.Tx, issue record.Issue, request record.SuperviseRequest, fenceStarts bool, except ...claim.Token) error {
 	targets, err := e.claimTargets(ctx, tx, issue, except...)
 	if err != nil {
 		return err
 	}
+	request.Tree, request.Generation = issue.Tree, issue.Generation
 	for _, target := range targets {
-		if err := e.enqueue(ctx, tx, issue.Key, record.SuperviseRequest{Op: op, Tree: issue.Tree, Role: target.role, Claim: target.token,
-			Generation: issue.Generation, Reason: reason, CutsTurn: cutsTurn}); err != nil {
+		request.Role, request.Claim = target.role, target.token
+		if !fenceStarts || target.stored == "" {
+			if err := e.enqueue(ctx, tx, issue.Key, request); err != nil {
+				return err
+			}
+			continue
+		}
+		row, err := record.NewOutboxRow(issue.Key, request, e.now())
+		if err != nil {
+			return err
+		}
+		if err := store.QueueClaimStop(ctx, tx, target.stored, func() (int64, error) {
+			return e.store.EnqueueID(ctx, tx, row)
+		}); err != nil {
 			return err
 		}
 	}
@@ -89,8 +107,9 @@ type OpenStepWorker struct {
 }
 
 type claimTarget struct {
-	role  claim.Role
-	token claim.Token
+	role   claim.Role
+	token  claim.Token
+	stored claim.Token
 }
 
 func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue, except ...claim.Token) ([]claimTarget, error) {
@@ -123,7 +142,7 @@ func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue
 		if err != nil {
 			return nil, fmt.Errorf("the claim %s of %s: %w", c.Token, issue.Key, err)
 		}
-		targets = append(targets, claimTarget{role: c.Role, token: token})
+		targets = append(targets, claimTarget{role: c.Role, token: token, stored: c.Token})
 		named[c.Token] = true
 	}
 	if !recordsSteps(issue) {
@@ -317,6 +336,9 @@ func entryWorker(s TaskScope, role claim.Role, entry record.Run) (claim.Token, e
 	project, err := claim.ProjectToken(s.issue.Project)
 	if err != nil {
 		return "", err
+	}
+	if entry.Role != role {
+		entry = record.Run{}
 	}
 	if place, ok := s.walk.runPlace(role); ok && place.Kind == record.PlaceRetro && ownersRetro(s.walk) {
 		if entry.Ref.Generation() == s.issue.Generation {

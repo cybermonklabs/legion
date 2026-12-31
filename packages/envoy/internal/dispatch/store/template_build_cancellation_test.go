@@ -282,7 +282,7 @@ func callerCancellationBody(t, parent *testing.T, spec callerControlSpec) {
 	})
 	if spec.head {
 		ladder.migrations = migratedTemplates.migrations
-		ladder.migrateHead = migratedTemplates.migrateHead
+		ladder.migrateHead = migrateHeadOn
 	}
 	ladder.useBaseline = spec.useBaseline
 
