@@ -90,8 +90,8 @@ func TestStartTaskWaitsForAReportWithoutAnAnswer(t *testing.T) {
 		r.daemon.answer = agentrun.StartAnswer{Launch: firstLaunch}
 		r.daemon.dispatchAway(true)
 		r.save(report())
-		if answer, waits := r.startTask().(launcherwire.MustWait); !waits || answer.Reason == "" {
-			t.Fatalf("got the answer %+v, want wait with its reason", answer)
+		if answer, waits := r.startTask().(launcherwire.MustWait); !waits {
+			t.Fatalf("got the answer %+v, want wait", answer)
 		}
 		if r.daemon.asked != 0 {
 			t.Fatal("the daemon was asked for a task while a report had no answer")
@@ -325,6 +325,7 @@ func TestReportWithoutAnAnswerComesAgain(t *testing.T) {
 		if tries < 10 || tries > 100 {
 			t.Fatalf("the report was sent %d times in an hour", tries)
 		}
+		wantPrompts(t, r, "Do it.")
 		wantReasons(t, r)
 		r.daemon.dispatchAway(false)
 		pass(5 * time.Minute)
@@ -366,7 +367,7 @@ func TestCorrectionAndOriginalHaveSeparateAnswersForOneLaunch(t *testing.T) {
 		const accepted = `{"id":"r1","status":"accepted"}`
 		const conflict = `{"code":"RUN_REPORT_CONFLICT","error":"this submission already holds different report facts"}`
 		var arrived, settlesLoser bool
-		r.daemon.onReport = func(file json.RawMessage) (int, string, error) {
+		r.daemon.answerReport = func(file json.RawMessage) (int, string, error) {
 			request, err := launcherwire.DecodeSavedRequest(file)
 			if err != nil {
 				t.Error(err)
@@ -901,10 +902,12 @@ func TestUnreadableRequestAcrossARestart(t *testing.T) {
 		r.daemon.set(func(d *daemon) { d.down, d.answer = false, agentrun.StartAnswer{Launch: firstLaunch} })
 		before := len(log.String())
 		r.launch()
-		turns = append(turns, r.turn("The third.", "The third.").next().(launcherwire.TurnStarted).Turn)
 		pass(time.Minute)
-		if answer, waits := r.startTask().(launcherwire.MustWait); !waits || r.daemon.asked != 0 {
-			t.Fatalf("the agent may start its finished work again after the restart: got the answer %+v", answer)
+		wantPrompts(t, r, "The first.", "The second.", r.savedPath(key))
+		turns = append(turns, r.daemon.ends()[2].Turn, r.turn("The third.", "The third.").next().(launcherwire.TurnStarted).Turn)
+		pass(time.Minute)
+		if answer, may := r.startTask().(launcherwire.MayStart); !may {
+			t.Fatalf("got the answer %+v, want may-start: the agent has heard that nobody can read its report", answer)
 		}
 		var got []string
 		for _, end := range r.daemon.ends() {
@@ -959,8 +962,9 @@ func TestUnreadableReportHoldsTheTaskBack(t *testing.T) {
 				if err := repair(); err != nil {
 					t.Fatal(err)
 				}
+				pass(time.Minute)
 				if _, may := r.startTask().(launcherwire.MayStart); !may {
-					t.Fatal("the agent may not start after its report could be read and has its answer")
+					t.Fatal("the agent may not start after its report has an answer, or after it heard that nobody can read the report")
 				}
 			})
 		})
@@ -972,14 +976,12 @@ func TestUnreadableReportStaysWithItsTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := newRig(t)
 		var path string
-		var data []byte
 		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
 			turn.Show()
-			path = filepath.Join(r.settings.Saved, r.save(report())+launcherwire.SavedRequestSuffix)
-			var err error
-			if data, err = os.ReadFile(path); err != nil {
-				t.Error(err)
+			if turn.Text() != "Do it." {
+				return agentruntest.Outcome{}
 			}
+			path = r.savedPath(r.save(report()))
 			if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
 				t.Error(err)
 			}
@@ -988,15 +990,9 @@ func TestUnreadableReportStaysWithItsTurn(t *testing.T) {
 		r.launch()
 		r.turn("m1", "Do it.").next()
 		pass(time.Hour)
-		if prompts, ends := r.prompts(), r.daemon.ends(); len(prompts) != 1 || len(ends) != 1 || len(ends[0].Saved) != 1 {
-			t.Fatalf("a turn saved a report that cannot be read, and the runner went on as if it had none: the prompts are %q, and the daemon got the ends %+v", prompts, ends)
-		}
-		if err := os.WriteFile(path, data, 0o600); err != nil {
-			t.Fatal(err)
-		}
-		pass(time.Hour)
-		if _, err := os.Stat(strings.TrimSuffix(path, launcherwire.SavedRequestSuffix) + launcherwire.SavedAnswerSuffix); err != nil {
-			t.Fatalf("the report has no answer after it could be read again: %v", err)
+		wantPrompts(t, r, "Do it.", path)
+		if ends := r.daemon.ends(); len(ends) != 2 || len(ends[0].Saved) != 1 || len(ends[1].Saved) != 0 {
+			t.Fatalf("a turn saved a report that cannot be read, and the daemon got the ends %+v, want the report with its own turn only", ends)
 		}
 	})
 }

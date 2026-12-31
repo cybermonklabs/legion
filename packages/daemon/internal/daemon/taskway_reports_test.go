@@ -70,6 +70,7 @@ type savedReportRig struct {
 	role   claim.Token
 	taker  *reportTaker
 	record *recordedLaunches
+	told   []string
 	logged *bytes.Buffer
 }
 
@@ -91,6 +92,10 @@ func newSavedReportRig(t *testing.T) *savedReportRig {
 	}}, logged: &bytes.Buffer{}}
 	rig.savedReports = savedReports{
 		launches: rig.record, dispatch: rig.taker, log: slog.New(slog.NewJSONHandler(rig.logged, nil)),
+		tellArchitect: func(_ context.Context, _, _, reason string) error {
+			rig.told = append(rig.told, reason)
+			return nil
+		},
 		now: time.Now, keepNotice: func(context.Context, string, string, string, time.Time) error { return nil },
 		noticeProcessed: func(context.Context, string) (bool, error) { return false, nil },
 	}
@@ -561,7 +566,7 @@ func TestSavedReportPullWaitReadsWorkflowOnce(t *testing.T) {
 	send := func(runs *taskwayRuns) {
 		t.Helper()
 		status, body, err := runs.SendReport(t.Context(), launch.Claim, file)
-		if status != 0 || body != "" || err == nil || err.Error() != "no final answer of Dispatch: 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE" {
+		if status != 0 || body != "" || err == nil || err.Error() != "no final answer of Dispatch: 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE Waiting for the pull identity" {
 			t.Fatalf("got status=%d body=%q err=%v, want the pending report answer", status, body, err)
 		}
 	}
@@ -601,7 +606,7 @@ func TestSavedReportWithInvalidKeyDoesNotQueueWaitNotice(t *testing.T) {
 		saved.Key, saved.Launch, saved.SavedAt = "not-a-uuid", launch.Launch, savedAt
 	})
 	status, body, err := runs.SendReport(t.Context(), launch.Claim, file)
-	if status != 0 || body != "" || err == nil || err.Error() != "no final answer of Dispatch: 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE" {
+	if status != 0 || body != "" || err == nil || err.Error() != "no final answer of Dispatch: 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE Waiting for the pull identity" {
 		t.Fatalf("got status=%d body=%q err=%v, want the pending report answer", status, body, err)
 	}
 	if len(target.sent) != 1 {
@@ -630,7 +635,7 @@ func TestSavedReportRefusalNotice(t *testing.T) {
 			answer: dispatch.ReportAnswer{Status: http.StatusConflict, Echoed: true,
 				Body: []byte(`{"code":"RUN_REPORT_CONFLICT","error":"a correction must identify the latest returned receipt for this launch"}`)},
 			wantCode: "RUN_REPORT_CONFLICT", wantHTTP: http.StatusConflict,
-			wantWords: "Dispatch says a correction must identify the latest returned receipt for this launch",
+			wantWords: "a correction must identify the latest returned receipt for this launch",
 		},
 		{
 			name: "losing correction",
@@ -642,12 +647,13 @@ func TestSavedReportRefusalNotice(t *testing.T) {
 			name:     "unreadable body of a recorded launch",
 			change:   func(saved *launcherwire.SavedReport) { saved.Body = "[]" },
 			wantCode: "SAVED_REPORT_NOT_READABLE", wantHTTP: http.StatusBadRequest,
-			wantWords: "The daemon refused the saved report",
+			wantWords: "SAVED_REPORT_NOT_READABLE",
 		},
 		{
 			name:     "untrusted issue",
 			change:   func(saved *launcherwire.SavedReport) { saved.Issue = "LEGION-210" },
 			wantCode: "SAVED_REPORT_NOT_THIS_ROLE", wantHTTP: http.StatusForbidden,
+			wantWords: "SAVED_REPORT_NOT_THIS_ROLE",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -749,7 +755,7 @@ func TestSavedReportPullWaitNoticeChecksLaunchInDispatch(t *testing.T) {
 				}
 			})
 			status, body, err := runs.SendReport(t.Context(), launch.Claim, file)
-			if status != 0 || body != "" || err == nil || err.Error() != "no final answer of Dispatch: 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE" {
+			if status != 0 || body != "" || err == nil || err.Error() != "no final answer of Dispatch: 503 RUN_REPORT_PULL_IDENTITY_UNAVAILABLE Waiting for the pull identity" {
 				t.Fatalf("got status=%d body=%q err=%v, want the original pending report answer", status, body, err)
 			}
 			if notices := savedReportNotices(t, st); len(notices) != tc.wantCount {
