@@ -517,12 +517,13 @@ func otherProcess(t *testing.T, second *store.Store, with docs.Deps) (http.Handl
 	documentService := docs.New(with)
 	testcleanup.Add(t, func() { _ = docstest.Shutdown(t, context.Background(), documentService) })
 	deps, err := api.NewDeps(api.DepsInput{
-		Store:       second,
-		Identity:    apitest.HeaderIdentity(second),
-		AgentTokens: apitest.SharedAgentTokens(t, "agent-token"),
-		ServerURL:   "https://dispatch.example",
-		Docs:        documentService,
-		Events:      broker,
+		Store:           second,
+		Identity:        apitest.HeaderIdentity(second),
+		AgentTokens:     apitest.SharedAgentTokens(t, "agent-token"),
+		ServerURL:       "https://dispatch.example",
+		Docs:            documentService,
+		Events:          broker,
+		CredentialCheck: time.Hour,
 	})
 	if err != nil {
 		t.Fatalf("new API dependencies for the other process: %v", err)

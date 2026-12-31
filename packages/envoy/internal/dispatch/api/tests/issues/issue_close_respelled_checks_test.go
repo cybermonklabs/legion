@@ -108,6 +108,17 @@ func (rig *closeWordsRig) upload(t *testing.T, issue, markdown string) int {
 	return apitest.UploadDocument(t, rig.Handler, "/api/v1/issues/"+issue, "verification.md", markdown).Version.Number
 }
 
+func (rig *closeWordsRig) uploadRespelled(t *testing.T, issue, document, markdown string) {
+	t.Helper()
+	apitest.RespellText(t, rig.Database, document, rig.upload(t, issue, markdown), "each call.", closeWordsAnotherSpelling)
+}
+
+func (rig *closeWordsRig) uploadBackRespelled(t *testing.T, issue, document string) {
+	t.Helper()
+	rig.upload(t, issue, closeWordsVerification(apitest.CiCheckOrdinary, closeWordsReworded))
+	rig.uploadRespelled(t, issue, document, closeWordsVerification(apitest.CiCheckOrdinary, closeWordsSentence))
+}
+
 func (rig *closeWordsRig) evict(t *testing.T, document string) {
 	t.Helper()
 	if err := rig.documents.Evict(t.Context(), document); err != nil {
@@ -121,10 +132,12 @@ type closeWordsRoute struct {
 	body         func(t *testing.T, database *store.Store, issue string) map[string]any
 }
 
+var closeWordsPut = closeWordsRoute{"PUT state", http.MethodPut, apitest.IssueStatePath, func(*testing.T, *store.Store, string) map[string]any {
+	return map[string]any{"state": "done"}
+}}
+
 var closeWordsRoutes = []closeWordsRoute{
-	{"PUT state", http.MethodPut, apitest.IssueStatePath, func(*testing.T, *store.Store, string) map[string]any {
-		return map[string]any{"state": "done"}
-	}},
+	closeWordsPut,
 	{"PUT state, a dry run", http.MethodPut, apitest.IssueStatePath, func(*testing.T, *store.Store, string) map[string]any {
 		return map[string]any{"state": "done", "dry_run": true}
 	}},
@@ -212,15 +225,7 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 	recorded := closeWordsVerification(apitest.CiCheckOrdinary, closeWordsSentence)
 	reworded := closeWordsVerification(apitest.CiCheckOrdinary, closeWordsReworded)
 	branched := closeWordsVerification(apitest.CiCheckOrdinary+` branches="legion/work"`, closeWordsSentence)
-	respelledUpload := func(markdown string) func(*testing.T, string, string) {
-		return func(t *testing.T, issue, document string) {
-			apitest.RespellText(t, rig.Database, document, rig.upload(t, issue, markdown), "each call.", spelling)
-		}
-	}
-	uploadedBack := func(t *testing.T, issue, document string) {
-		rig.upload(t, issue, reworded)
-		respelledUpload(recorded)(t, issue, document)
-	}
+	otherBranches := func(t *testing.T, issue, document string) { rig.uploadRespelled(t, issue, document, branched) }
 	number := 30
 	for _, test := range []struct {
 		name, verification string
@@ -246,15 +251,15 @@ func TestACloseCountsAPassOnlyForTheWordsOfItsCheck(t *testing.T) {
 		{name: "another reading, a later version of another block, an open room", verification: recorded, written: "__init__", respelled: reading,
 			later: []string{strings.Replace(recorded, closeWordsNote, "What the checks now need.", 1)}, open: true},
 		{name: "another spelling, other branches since the pass, an open room", verification: recorded, written: "each call.", respelled: spelling,
-			change: respelledUpload(branched), open: true},
+			change: otherBranches, open: true},
 		{name: "other words since the pass, typed back", verification: recorded,
 			change: func(t *testing.T, issue, _ string) { rig.upload(t, issue, reworded) }, open: true, edits: closeWordsTypedBack, refuses: closeWordsReadsAsIs},
 		{name: "other words since the pass, uploaded back in another spelling, an edit of another block", verification: recorded,
-			change: uploadedBack, open: true, edits: closeWordsAnotherBlock, refuses: closeWordsReadsAsIs},
+			change: rig.uploadBackRespelled, open: true, edits: closeWordsAnotherBlock, refuses: closeWordsReadsAsIs},
 		{name: "other words since the pass, uploaded back in another spelling, an open room", verification: recorded,
-			change: uploadedBack, open: true, refuses: closeWordsAllButPut},
+			change: rig.uploadBackRespelled, open: true, refuses: closeWordsAllButPut},
 		{name: "other branches since the pass, in another spelling, an edit of another block", verification: recorded,
-			change: respelledUpload(branched), open: true, edits: closeWordsAnotherBlock, refuses: closeWordsAllButPut},
+			change: otherBranches, open: true, edits: closeWordsAnotherBlock, refuses: closeWordsAllButPut},
 	} {
 		for _, route := range closeWordsRoutes {
 			number++
@@ -306,9 +311,6 @@ func TestAPutComparesTheWordsOfASettledOpenDocumentThroughTheIndex(t *testing.T)
 	t.Parallel()
 	rig := newCloseWordsRig(t)
 	recorded := closeWordsVerification(apitest.CiCheckOrdinary, closeWordsSentence)
-	respelled := func(t *testing.T, issue, document, markdown string) {
-		apitest.RespellText(t, rig.Database, document, rig.upload(t, issue, markdown), "each call.", closeWordsAnotherSpelling)
-	}
 	uploadedBackUnindexed := func(between string) func(t *testing.T, issue, document string) {
 		return func(t *testing.T, issue, document string) {
 			rig.upload(t, issue, between)
@@ -337,12 +339,9 @@ func TestAPutComparesTheWordsOfASettledOpenDocumentThroughTheIndex(t *testing.T)
 			uploadedBackUnindexed(closeWordsVerification(apitest.CiCheckOrdinary, closeWordsReworded)), indexed},
 		{"a check removed since the pass, uploaded back and not indexed yet",
 			uploadedBackUnindexed(closeWordsNote + "\n\n" + apitest.CiCheckBlock("k2", apitest.CiCheckOrdinary)), indexed},
-		{"other words since the pass, uploaded back in another spelling", func(t *testing.T, issue, document string) {
-			rig.upload(t, issue, closeWordsVerification(apitest.CiCheckOrdinary, closeWordsReworded))
-			respelled(t, issue, document, recorded)
-		}, recordedAgain},
+		{"other words since the pass, uploaded back in another spelling", rig.uploadBackRespelled, recordedAgain},
 		{"other branches since the pass, in another spelling", func(t *testing.T, issue, document string) {
-			respelled(t, issue, document, closeWordsVerification(apitest.CiCheckOrdinary+` branches="legion/work"`, closeWordsSentence))
+			rig.uploadRespelled(t, issue, document, closeWordsVerification(apitest.CiCheckOrdinary+` branches="legion/work"`, closeWordsSentence))
 		}, recordedAgain},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -351,10 +350,9 @@ func TestAPutComparesTheWordsOfASettledOpenDocumentThroughTheIndex(t *testing.T)
 			peer := apitest.ConnectBrowserPeer(t, rig.documents, document)
 			defer peer.CloseAndWait(t)
 			apitest.SettleIssue(t, rig.documents, issue)
-			put := closeWordsRoutes[0]
-			rig.requireClose(t, put, issue, false)
+			rig.requireClose(t, closeWordsPut, issue, false)
 			test.wayOut(t, issue, document)
-			rig.requireClose(t, put, issue, true)
+			rig.requireClose(t, closeWordsPut, issue, true)
 		})
 	}
 }
@@ -594,9 +592,8 @@ func TestACloseTakesACheckFromTheIndexOrCountsNoResultForIt(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				put := closeWordsRoutes[0]
-				if response := rig.close(t, put, issue); response.Code != http.StatusOK {
-					requireCloseWaitsForK1(t, put.name, response)
+				if response := rig.close(t, closeWordsPut, issue); response.Code != http.StatusOK {
+					requireCloseWaitsForK1(t, closeWordsPut.name, response)
 					apitest.SettleIssue(t, rig.documents, issue)
 				}
 				if versions := apitest.DocumentVersions(t, rig.Handler, document); len(versions) != version {

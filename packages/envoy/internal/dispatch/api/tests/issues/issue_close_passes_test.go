@@ -247,7 +247,7 @@ func (r *closeRig) prepare(t *testing.T, route closeRoute) {
 	}
 	storeCopy := func() {
 		r.typed(t, copyAfterFirstPass, main)
-		if blocks := r.count(t, `select count(*) from document_blocks where artifact_id = $1 and block_id = '`+mainQuestion+`'`, r.cases[copyAfterFirstPass]); blocks != 0 {
+		if blocks := apitest.CountRows(t, r.database, `select count(*) from document_blocks where artifact_id = $1 and block_id = '`+mainQuestion+`'`, r.cases[copyAfterFirstPass]); blocks != 0 {
 			t.Errorf("%s: the index holds the copy that a page wrote, %d rows, before the document settled", copyAfterFirstPass, blocks)
 		}
 	}
@@ -281,20 +281,6 @@ func (r *closeRig) holdNewQuestion(t *testing.T) {
 	if now := apitest.StoredUpdateCount(t, r.database, document); now != stored {
 		t.Fatalf("%s: the store holds %d updates before the close, want the %d from before the page's edit", newQuestionHeld, now, stored)
 	}
-}
-
-func (r *closeRig) count(t *testing.T, query string, args ...any) int {
-	t.Helper()
-	var count int
-	if err := r.database.Pool.QueryRow(context.Background(), query, args...).Scan(&count); err != nil {
-		t.Fatalf("%s: %v", query, err)
-	}
-	return count
-}
-
-func (r *closeRig) lastEvent(t *testing.T) int {
-	t.Helper()
-	return r.count(t, `select max(seq) from events where issue_key = $1`, r.issue)
 }
 
 func (r *closeRig) eventsAfter(t *testing.T, seq int) []string {
@@ -458,7 +444,7 @@ func (r *closeRig) requireEventsOfClose(t *testing.T, route closeRoute, cases []
 
 func (r *closeRig) close(t *testing.T, route closeRoute, cases []string) {
 	t.Helper()
-	before := r.lastEvent(t)
+	before := apitest.LatestIssueSeq(t, r.database, r.issue)
 	r.holdNewQuestion(t)
 	apitest.RequireTaken(t, "close the issue", route.send(t, r.handler, r.issue, "done"), http.StatusOK)
 	for name, opened := range map[string]bool{
@@ -472,7 +458,7 @@ func (r *closeRig) close(t *testing.T, route closeRoute, cases []string) {
 			t.Errorf("%s: the store shows %q right after the close, and the document owes no settlement", name, state)
 		}
 	}
-	if owes := r.count(t, `select count(*) from doc_settlements_pending where artifact_id = $1`, r.cases[retiredOwed]) != 0; owes != (route == stateRoute) {
+	if owes := apitest.DocumentOwesSettlement(t, r.database, r.cases[retiredOwed]); owes != (route == stateRoute) {
 		t.Errorf("%s: the document owes its settlement right after the close: %t, want %t", retiredOwed, owes, route == stateRoute)
 	}
 	r.requireEventsOfClose(t, route, cases, before)
@@ -575,10 +561,10 @@ func closeWithADocumentThatFailsToOpen(t *testing.T, route closeRoute) {
 		rig.write(t, question(mainQuestion, "Ship it?"), questionBlock)
 		apitest.SettleIssue(t, rig.second, rig.issue)
 		rig.failToOpen(t, questionBlock)
-		before, stored := rig.lastEvent(t), rig.updates(t)
+		before, stored := apitest.LatestIssueSeq(t, rig.database, rig.issue), rig.updates(t)
 		apitest.RequireTaken(t, "a close whose question stands in a document that fails to open",
 			route.send(t, rig.handler, rig.issue, "done"), http.StatusServiceUnavailable)
-		if open := rig.count(t, `select count(*) from issues where key = $1 and status <> 'done' and closed_at is null`, rig.issue); open != 1 {
+		if open := apitest.CountRows(t, rig.database, `select count(*) from issues where key = $1 and status <> 'done' and closed_at is null`, rig.issue); open != 1 {
 			t.Error("the refused close closed the issue")
 		}
 		if appended := rig.eventsAfter(t, before); len(appended) != 0 {
@@ -666,6 +652,13 @@ func closeStatements(t *testing.T, route closeRoute) {
 		return documents
 	})
 	apitest.RunDocumentRoomSync(t, database, documents)
+	settle := func(issue string) {
+		t.Helper()
+		testwait.Until(t, "the documents of "+issue+" to settle", func() (string, bool) {
+			err := documents.SettleIssueDocuments(context.Background(), issue)
+			return fmt.Sprint(err), err == nil
+		})
+	}
 	statements := map[string]map[int]int64{}
 	for _, name := range []string{noQuestion, noBlock, blockAndCopy, copies} {
 		statements["the close with "+name] = map[int]int64{}
@@ -696,7 +689,7 @@ func closeStatements(t *testing.T, route closeRoute) {
 		for index := range size {
 			apitest.UploadImage(t, handler, issue.Key, fmt.Sprintf("image-%d.png", index), fmt.Sprintf("pixels-%d", index))
 		}
-		apitest.SettleIssue(t, documents, issue.Key)
+		settle(issue.Key)
 		for _, stage := range []struct {
 			name string
 			ask  func()
@@ -706,14 +699,14 @@ func closeStatements(t *testing.T, route closeRoute) {
 			{blockAndCopy, func() {
 				for _, document := range []string{issue.PrimaryArtifactID, copied} {
 					apitest.RequireTaken(t, "ask in the document", insertAtTheEnd(t, handler, document, question(mainQuestion, "Ship it?")), http.StatusOK)
-					apitest.SettleIssue(t, documents, issue.Key)
+					settle(issue.Key)
 				}
 			}},
 			{copies, func() {
 				for _, document := range others {
 					apitest.RequireTaken(t, "copy the question into "+document, insertAtTheEnd(t, handler, document, question(mainQuestion, "Ship it?")), http.StatusOK)
 				}
-				apitest.SettleIssue(t, documents, issue.Key)
+				settle(issue.Key)
 			}},
 		} {
 			stage.ask()
@@ -726,7 +719,7 @@ func closeStatements(t *testing.T, route closeRoute) {
 						counted[size] = sent
 					}
 				})
-				apitest.SettleIssue(t, documents, issue.Key)
+				settle(issue.Key)
 			}
 		}
 	}

@@ -273,7 +273,7 @@ func closeWithAnInstallAt(t *testing.T, route closeRoute, at int) (left overtake
 	apitest.SettleIssue(t, documents, rig.issue)
 	rig.typed(t, copyOwed, question(mainQuestion, "Ship it?"))
 	rig.typed(t, newQuestionElsewhere, question(elsewhereQuestion, "Asked elsewhere?"))
-	before := rig.lastEvent(t)
+	before := apitest.LatestIssueSeq(t, database, rig.issue)
 
 	tightened, commits := pmdoctest.CalloutContentSchema(t, pmdoc.BlockContentParagraphs), 0
 	docs.OnTransactionSchemaCheckForTest(func() {
@@ -300,8 +300,8 @@ func closeWithAnInstallAt(t *testing.T, route closeRoute, at int) (left overtake
 	mu.Lock()
 	clear(settlements)
 	mu.Unlock()
-	apitest.AwaitSettledOn(t, "no document of the closed issue to owe a settlement", func() (int, bool) {
-		owing := rig.count(t, `select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])`, rig.documents)
+	apitest.AwaitSettledOn(t, "no document of the closed issue to owe a settlement", func() (int64, bool) {
+		owing := apitest.CountRows(t, database, `select count(*) from doc_settlements_pending where artifact_id = any($1::uuid[])`, rig.documents)
 		return owing, owing == 0
 	}, settles)
 	left.Events, left.Updates = slices.Sorted(slices.Values(rig.eventsAfter(t, before))), rig.updates(t)
