@@ -1021,6 +1021,12 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 		return wait.Routine(fmt.Errorf("%w: %w", ErrRetryOwedRelaunch, errSpawnAdmissionWaiting))
 	}
 	if spawn, ok := ev.(RequestSpawn); ok && spawn.ReleaseStart != nil && !spawn.ReleaseStart.Holds(m.claim) {
+		if m.claim.State == StateLaunching && m.spawnWaitsForAdmission() {
+			return wait.Routine(errSpawnAdmissionWaiting)
+		}
+		m.log.Info(releaseStartDroppedLine, "row", spawn.ReleaseStart.Row, "state", m.claim.State, "generation", m.claim.Generation,
+			"release_generation", spawn.ReleaseStart.Generation, "last_start_row", m.claim.LastStartRow,
+			"stopped_start_row", m.claim.StoppedStartRow)
 		return nil
 	}
 	if end, ok := ev.(StreamTurnEnd); ok && end.Number != 0 {
