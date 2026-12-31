@@ -1149,6 +1149,10 @@ func (a *Admission) applySummary(ctx context.Context, tx pgx.Tx, summary intake.
 	if err != nil {
 		return summaryApplied, fmt.Errorf("read reconciled issue %s: %w", summary.Key, err)
 	}
+	if stored != nil && summary.Status == "todo" && summary.HandedOver && stored.Readmittable() {
+		return summaryApplied, a.readmit(ctx, tx, *stored, observed{Title: summary.Title, Parent: summary.Parent, Rank: summary.Rank,
+			Status: "todo", Shown: summary.Status, HandedOver: true, Seq: max(stored.LastDispatchSeq, summary.Seq)}, false)
+	}
 	if stored != nil && (a.engine.TaskRootStatusWaitsForHistory(*stored, summary) ||
 		a.engine.NeedsTaskRootReopen(*stored) && summary.Status != record.DoneStatus) {
 		return summaryAwaitingReopen, nil
