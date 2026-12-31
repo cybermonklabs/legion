@@ -168,6 +168,16 @@ func (s *speaker) say(what any) error {
 	return s.to.Flush()
 }
 
+// pass writes a whole line that somebody else made.
+func (s *speaker) pass(line []byte) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.to.Write(line); err != nil {
+		return err
+	}
+	return s.to.Flush()
+}
+
 func (s *speaker) tell(kind string, what any) error { return s.say(map[string]any{kind: what}) }
 
 // requests calls each for every line of from, until there is none.

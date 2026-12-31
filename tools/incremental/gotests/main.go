@@ -43,9 +43,12 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -68,7 +71,9 @@ type plugin struct {
 	say      *speaker
 	facts    facts
 	proofs   proofs
-	imports  importedDirs
+	// begin starts each process of tests.
+	begin   begin
+	imports importedDirs
 	// ready is the binary that somebody else built, or nil.
 	ready *prepared
 
@@ -145,14 +150,39 @@ func main() {
 		}
 		return
 	}
-	if err := run(); err != nil {
+	outside := ""
+	if len(os.Args) > 3 && os.Args[1] == "head" {
+		// The engine gives the program outside no mark. What this program does where it is recorded, it does here as well.
+		outside = os.Args[2]
+		if err := os.Setenv(markVariable, os.Args[3]); err != nil {
+			fmt.Fprintln(os.Stderr, "gotests:", err)
+			os.Exit(1)
+		}
+		os.Args = append(os.Args[:1], os.Args[4:]...)
+	}
+	if err := run(outside); err != nil {
 		fmt.Fprintln(os.Stderr, "gotests:", err)
 		os.Exit(1)
 	}
 }
 
-func run() error {
-	p := &plugin{last: map[string]*analysed{}, looking: map[string]*sync.Mutex{}, say: &speaker{to: bufio.NewWriter(os.Stdout)}, facts: facts{at: map[fact]int{}}}
+// run is the plug-in. Where outside names a directory, it is only the head of one, whose hands are there (hands.go).
+func run(outside string) error {
+	p := &plugin{last: map[string]*analysed{}, looking: map[string]*sync.Mutex{}, say: &speaker{to: bufio.NewWriter(os.Stdout)}, facts: facts{at: map[fact]int{}}, begin: here}
+	engine := io.Reader(os.Stdin)
+	if outside != "" {
+		at, err := meet(outside)
+		if err != nil {
+			return err
+		}
+		// Before anything else, since the hands wait for it.
+		lines, err := at.call()
+		if err != nil {
+			return err
+		}
+		defer lines.Close()
+		p.say.to, p.begin, engine = bufio.NewWriter(lines), at.there, lines
+	}
 	flag.StringVar(&p.rewriter, "rewrite", "", "the program of tools/incremental/gotests/reusego/rewrite")
 	flag.StringVar(&p.flags.tags, "tags", "", "comma-separated build tags")
 	flag.BoolVar(&p.flags.race, "race", false, "build with the race detector")
@@ -191,8 +221,10 @@ func run() error {
 		p.ready.analysed.dir = within(p.root, p.ready.dir)
 	}
 	// It is there before the engine asks about anything in it.
-	if err := clearLeft(); err != nil {
-		return err
+	if outside == "" {
+		if err := clearLeft(); err != nil {
+			return err
+		}
 	}
 	// Where the input ends, the engine is gone, and the next one works in the same tree.
 	ctx, stop := context.WithCancel(context.Background())
@@ -202,7 +234,8 @@ func run() error {
 		return set, errors.Join(err, givesToTests(set["GOFLAGS"]))
 	})
 	takes := p.packages
-	if _, recorded := os.LookupEnv(markVariable); !recorded && p.ready == nil {
+	marks, recorded := os.LookupEnv(markVariable)
+	if !recorded && p.ready == nil {
 		p.plains = newPlains(ctx, p.root, p.flags, p.packages, cap(p.building))
 		p.places = make(chan struct{}, p.packages)
 		defer p.plains.close()
@@ -211,14 +244,16 @@ func run() error {
 	}
 	// Each test gets PWD with its directory in it, and knowsPlace says which one read it.
 	about := map[string]any{"speaks": 3, "name": "gotests", "version": made, "takes": takes, "taken": true, "hears": []string{"PWD"}}
-	if err := p.say.tell("plugin", about); err != nil {
-		return err
+	if outside == "" {
+		if engine, err = p.begins(ctx, about, marks, recorded, engine); err != nil || engine == nil {
+			return err
+		}
 	}
 	var running sync.WaitGroup
 	defer p.leaveBuilt()
 	defer running.Wait()
 	defer stop() // first of these, so that what still runs ends
-	return requests(os.Stdin, func(r request) error {
+	return requests(engine, func(r request) error {
 		switch {
 		case r.Answer != nil:
 			if err := p.answer(ctx, r.Answer.Questions, r.Answer.Asker, r.Answer.Values); err != nil {
@@ -245,6 +280,59 @@ func run() error {
 		}
 		return nil
 	})
+}
+
+// begins says the first line of the plug-in. Where the run is recorded, it names a head outside, and where the engine has started that,
+// this process is only the hands: once the run is over, it gives no engine. Else it gives what the engine says from then on.
+func (p *plugin) begins(ctx context.Context, about map[string]any, marks string, recorded bool, engine io.Reader) (io.Reader, error) {
+	// A prepared binary has its analysis with it, so there is nothing to do outside.
+	if !recorded || p.ready != nil {
+		return engine, p.say.tell("plugin", about)
+	}
+	self, err := os.Executable()
+	if err != nil {
+		return nil, err
+	}
+	at, leave, err := claim([]string{"outside", p.root})
+	if err != nil {
+		return nil, err
+	}
+	defer leave()
+	if err := os.Mkdir(string(at), 0o700); err != nil {
+		return nil, err
+	}
+	where, err := meet(string(at))
+	if err != nil {
+		return nil, err
+	}
+	defer where.dir.Close()
+	listener, err := net.ListenUnix("unix", where.at)
+	if err != nil {
+		return nil, err
+	}
+	defer listener.Close()
+	about["outside"] = append([]string{self, "head", string(at), marks}, os.Args[1:]...)
+	if err := p.say.tell("plugin", about); err != nil {
+		return nil, err
+	}
+	first := json.NewDecoder(engine)
+	var said struct {
+		Outside *bool `json:"outside"`
+	}
+	if err := first.Decode(&said); err != nil {
+		if errors.Is(err, io.EOF) {
+			err = nil
+		}
+		return nil, err
+	}
+	if said.Outside == nil {
+		return nil, errors.New("the engine did not say whether the program outside is there")
+	}
+	rest := io.MultiReader(first.Buffered(), engine)
+	if !*said.Outside {
+		return rest, nil
+	}
+	return nil, p.hands(ctx, listener, rest)
 }
 
 // open takes the packages, or the prepared binary, and gives the version of the plug-in for them.
@@ -629,7 +717,7 @@ func (p *plugin) each(ctx context.Context, b *analysed, binary string, made os.F
 	if err != nil {
 		return err
 	}
-	r := &runner{binary: binary, made: stampOf(made), dir: dir, named: b.dir, programs: b.programs(), limits: p.limits, holdsC: holdsC(b.Binary, p.flags.race), to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }}
+	r := &runner{binary: binary, made: stampOf(made), dir: dir, named: b.dir, programs: b.programs(), limits: p.limits, holdsC: holdsC(b.Binary, p.flags.race), to: os.Stderr, unitOf: func(test string) string { return unitName(b.Name, test) }, begin: p.begin}
 	_, recorded := os.LookupEnv(markVariable)
 	return r.inTurn(ctx, stagesOf(b.Binary, names, p.together || !recorded), p.turnOf(b.Name), func(i int, one process) error {
 		one.root, one.blind, one.foreign = root, cmp.Or(one.blind, blind), early != ""
