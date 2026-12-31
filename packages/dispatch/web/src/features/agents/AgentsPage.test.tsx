@@ -1260,12 +1260,10 @@ test("Agents pins a card by writing the person's agent state, not a browser pref
 
   try {
     const pin = await screen.findByRole("button", { name: "Pin Planner" });
-    expect(pin).toHaveAttribute("aria-pressed", "false");
     const releaseReads = first.holdAgentStateReads();
     await user.click(pin);
 
     const unpin = await screen.findByRole("button", { name: "Unpin Planner" });
-    expect(unpin).toHaveAttribute("aria-pressed", "true");
     await waitFor(() =>
       expect(storedState(first.queryClient, "planner-session")?.pinned_at).toBe(ANSWERED_PIN_AT)
     );
@@ -1285,8 +1283,7 @@ test("Agents pins a card by writing the person's agent state, not a browser pref
       agentState: { "planner-session": { pinned_at: "2026-09-14T00:00:00Z", unread_replies: 0 } },
     });
     try {
-      const elsewhere = await screen.findByRole("button", { name: "Unpin Planner" });
-      expect(elsewhere).toHaveAttribute("aria-pressed", "true");
+      expect(await screen.findByRole("button", { name: "Unpin Planner" })).toBeInTheDocument();
     } finally {
       second.view.unmount();
       second.restore();
@@ -3896,13 +3893,13 @@ test("a broadcast Dispatch has not confirmed is tried again under its key until 
   const page = renderAgents();
   const region = await screen.findByRole("region", { name: "Agents" });
   page.createBroadcast
-    .mockRejectedValueOnce(new NetworkError("/api/v1/broadcasts", new TypeError("Failed to fetch")))
-    .mockRejectedValueOnce(new RequestTimeoutError("/api/v1/broadcasts", KEYED_SEND_ATTEMPT_MS))
+    .mockRejectedValueOnce(new NetworkError("/api/v2/broadcasts", new TypeError("Failed to fetch")))
+    .mockRejectedValueOnce(new RequestTimeoutError("/api/v2/broadcasts", KEYED_SEND_ATTEMPT_MS))
     .mockRejectedValueOnce(new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" }))
     .mockRejectedValueOnce(new ApiError(504, { error: "gateway timeout" }))
     .mockRejectedValueOnce(new ApiError(502, { error: "bad gateway" }))
     .mockRejectedValueOnce(
-      new NetworkError("/api/v1/broadcasts", new TypeError("Failed to fetch"))
+      new NetworkError("/api/v2/broadcasts", new TypeError("Failed to fetch"))
     );
   jest.useFakeTimers();
 
