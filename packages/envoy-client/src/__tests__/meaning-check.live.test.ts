@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import type { Suggestions, WriteSuggestion } from "@legion/contracts";
-import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { dispatchCliLive, useDispatchCliDirectories } from "../../test/dispatch-cli-live";
 import {
@@ -12,7 +11,6 @@ import {
 const PERSON = "alice";
 const SESSION = "session-meaning-check-live";
 const PROJECTS = ["ISSUES", "ASKS", "DOCS"] as const;
-const ROW_GUARD_MS = 60_000;
 
 const EARLIER = "Customers receive duplicate invoices";
 const SAME_IN_OTHER_WORDS = "Billing charges twice for one purchase";
@@ -118,7 +116,6 @@ describe.skipIf(!dispatchStackEnabled)(
     }
 
     beforeAll(async () => {
-      useRowGuard(600_000);
       model = new HeldModel();
       model.answerAtOnce();
       stack = await startDispatchStack({
@@ -136,89 +133,74 @@ describe.skipIf(!dispatchStackEnabled)(
         await createIssue(key, EARLIER);
       }
       await untilEarlierIssuesAreEmbedded();
-    }, 600_000);
+    });
     afterAll(async () => {
       await stack?.stop();
       await model?.stop();
-    }, 60_000);
+    });
 
-    test(
-      "a new issue lists the earlier issue that says the same in other words",
-      async () => {
-        useRowGuard(ROW_GUARD_MS);
-        const lines = await whileTheModelIsSlow("issue", [
-          "--project",
-          "ISSUES",
-          "--title",
-          SAME_IN_OTHER_WORDS,
-        ]);
+    test("a new issue lists the earlier issue that says the same in other words", async () => {
+      const lines = await whileTheModelIsSlow("issue", [
+        "--project",
+        "ISSUES",
+        "--title",
+        SAME_IN_OTHER_WORDS,
+      ]);
 
-        const created = /^Created (ISSUES-\d+): /.exec(lines[0] ?? "")?.[1];
-        expect(created, lines.join("\n")).toBeDefined();
-        expect(lines[1]).toBe(MEANING_HEADER);
-        expect(lines[2]).toStartWith(`- ISSUES-1 [in_progress] ${EARLIER} → `);
-        expect(lines.slice(1).join("\n")).not.toContain(`${created} [`);
-      },
-      ROW_GUARD_MS
-    );
+      const created = /^Created (ISSUES-\d+): /.exec(lines[0] ?? "")?.[1];
+      expect(created, lines.join("\n")).toBeDefined();
+      expect(lines[1]).toBe(MEANING_HEADER);
+      expect(lines[2]).toStartWith(`- ISSUES-1 [in_progress] ${EARLIER} → `);
+      expect(lines.slice(1).join("\n")).not.toContain(`${created} [`);
+    });
 
-    test(
-      "a new question on an issue lists the earlier issue, and not the issue it is on",
-      async () => {
-        useRowGuard(ROW_GUARD_MS);
-        model.answerAtOnce();
-        const { key } = await createIssue("ASKS", "Billing retries a card");
-        await untilTheQuestionFinds("ASKS", (owner) => owner.key === key);
+    test("a new question on an issue lists the earlier issue, and not the issue it is on", async () => {
+      model.answerAtOnce();
+      const { key } = await createIssue("ASKS", "Billing retries a card");
+      await untilTheQuestionFinds("ASKS", (owner) => owner.key === key);
 
-        const lines = await whileTheModelIsSlow("ask", [
-          "--issue",
-          key,
-          "--question",
-          SAME_AS_A_QUESTION,
-        ]);
+      const lines = await whileTheModelIsSlow("ask", [
+        "--issue",
+        key,
+        "--question",
+        SAME_AS_A_QUESTION,
+      ]);
 
-        expect(lines[0]).toEndWith(`: ${SAME_AS_A_QUESTION}`);
-        expect(lines[1]).toBe(MEANING_HEADER);
-        expect(lines.join("\n")).toContain(`- ASKS-1 [in_progress] ${EARLIER} → `);
-        expect(lines.join("\n")).not.toContain(`- ${key} [`);
-      },
-      ROW_GUARD_MS
-    );
+      expect(lines[0]).toEndWith(`: ${SAME_AS_A_QUESTION}`);
+      expect(lines[1]).toBe(MEANING_HEADER);
+      expect(lines.join("\n")).toContain(`- ASKS-1 [in_progress] ${EARLIER} → `);
+      expect(lines.join("\n")).not.toContain(`- ${key} [`);
+    });
 
-    test(
-      "a new question in a project document lists the earlier issue, and not the document it is in",
-      async () => {
-        useRowGuard(ROW_GUARD_MS);
-        model.answerAtOnce();
-        const { artifact } = await asPerson<{ artifact: { id: string; slug: string } }>(
-          "POST",
-          "/api/v1/projects/DOCS/artifacts",
-          { name: "billing.md", content: "# Billing\n\nHow billing asks a bank again.\n" }
-        );
-        await untilTheQuestionFinds("DOCS", (owner) => owner.artifact_id === artifact.id);
+    test("a new question in a project document lists the earlier issue, and not the document it is in", async () => {
+      model.answerAtOnce();
+      const { artifact } = await asPerson<{ artifact: { id: string; slug: string } }>(
+        "POST",
+        "/api/v1/projects/DOCS/artifacts",
+        { name: "billing.md", content: "# Billing\n\nHow billing asks a bank again.\n" }
+      );
+      await untilTheQuestionFinds("DOCS", (owner) => owner.artifact_id === artifact.id);
 
-        const lines = await whileTheModelIsSlow("doc-edit", [
-          "--project",
-          "DOCS",
-          "--artifact",
-          artifact.slug,
-          "--ops-json",
-          JSON.stringify([
-            {
-              op: "insert",
-              after: "end",
-              markdown: `:::ask{urgency="med"}\n${SAME_AS_A_QUESTION}\n:::\n`,
-            },
-          ]),
-        ]);
+      const lines = await whileTheModelIsSlow("doc-edit", [
+        "--project",
+        "DOCS",
+        "--artifact",
+        artifact.slug,
+        "--ops-json",
+        JSON.stringify([
+          {
+            op: "insert",
+            after: "end",
+            markdown: `:::ask{urgency="med"}\n${SAME_AS_A_QUESTION}\n:::\n`,
+          },
+        ]),
+      ]);
 
-        expect(lines[0]).toStartWith("Applied 1 ops");
-        expect(lines[1]).toStartWith("Ask block ");
-        expect(lines[2]).toBe(MEANING_HEADER);
-        expect(lines.join("\n")).toContain(`- DOCS-1 [in_progress] ${EARLIER} → `);
-        expect(lines.join("\n")).not.toContain("- billing.md (");
-      },
-      ROW_GUARD_MS
-    );
+      expect(lines[0]).toStartWith("Applied 1 ops");
+      expect(lines[1]).toStartWith("Ask block ");
+      expect(lines[2]).toBe(MEANING_HEADER);
+      expect(lines.join("\n")).toContain(`- DOCS-1 [in_progress] ${EARLIER} → `);
+      expect(lines.join("\n")).not.toContain("- billing.md (");
+    });
   }
 );
