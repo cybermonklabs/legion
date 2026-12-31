@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  The daemon's outbox now reads due rows by the daemon's own clock, the clock that stamps each
+  row's due time. Before, it read them by wall time, so with a clock set ahead (for example a test
+  clock moved a day forward) rows such as an architect's start or a status write waited a day
+  before they ran.
+time: 2026-12-31T12:09:17Z
+custom:
+    Issue: outbox-daemon-clock
