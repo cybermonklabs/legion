@@ -176,6 +176,7 @@ func TestTheProjectReferenceFilterMatchesTheUnlinkedList(t *testing.T) {
 		{slug: "archive.bin"},
 		{slug: "diagram.png"},
 		{slug: "retired-md", want: []string{projectReferenceID(4)}},
+		{slug: "retired.md"},
 		{slug: projectReferenceID(1), want: []string{projectReferenceID(6)}},
 		{slug: "shared-name", want: []string{projectReferenceID(7), projectReferenceID(8)}},
 	} {
