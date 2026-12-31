@@ -1,7 +1,6 @@
 /** @stack real restores the migrated PostgreSQL schema and checks the server's answers. */
 import {
   baseUrl,
-  changeIssueStatus,
   createComment,
   createIssue,
   createProject,
@@ -73,7 +72,7 @@ function stateSeed(at: number): BlockSeed<{
         { login: "alice" }
       );
       withOpenedAsk(await requestApproval(issue.primary_artifact_id, {}, session));
-      const status = await changeIssueStatus(
+      const status = await patchIssue(
         other.key,
         { status: "in_progress" },
         { idempotencyKey: STATUS_KEY }
@@ -189,11 +188,7 @@ test("the first row seeds the block, and the kept tables' classes are the catalo
   await markThreadRead(ask, new Date().toISOString(), { login: "bob" });
   expect(await bobReplies(), "bob's read changed nothing his replies show").not.toBe(first.replies);
 
-  await changeIssueStatus(
-    other,
-    { status: "backlog" },
-    { idempotencyKey: "block-state-first-row" }
-  );
+  await patchIssue(other, { status: "backlog" }, { idempotencyKey: "block-state-first-row" });
 
   expect(
     await sql(
@@ -235,7 +230,7 @@ test("the next row reads the seed as the snapshot holds it, with the server's ke
 
   expect(
     JSON.stringify(
-      await changeIssueStatus(other, { status: "in_progress" }, { idempotencyKey: STATUS_KEY })
+      await patchIssue(other, { status: "in_progress" }, { idempotencyKey: STATUS_KEY })
     )
   ).toBe(status);
 });

@@ -1201,7 +1201,7 @@ test("API client sends the documented method and JSON body for mutations", async
   ]);
   expect(
     stub.requests.map(({ init }) => new Headers(init?.headers).get("Idempotency-Key"))
-  ).toEqual(["write-1", "write-2", "write-4", null, "write-3"]);
+  ).toEqual(["write-1", "write-2", "write-4", "write-5", "write-3"]);
   expect(JSON.parse(stub.requests[0]?.body as string)).toEqual({
     actor: { id: "session-1", kind: "session" },
     key: "CORE",
@@ -1630,6 +1630,15 @@ test("the steps read holds every task past the route's largest page, in the serv
     tasks,
   });
   expect(requests.map(({ path }) => path)).toEqual(STEP_TASK_PAGES);
+});
+
+test("the steps read holds the tasks of a server that names no conversations", async () => {
+  const tasks = stoodTasks(null).slice(0, 2);
+  const { fetch } = stubFetch(() =>
+    Response.json({ items: tasks, limit: 200, offset: 0, total: 2 })
+  );
+
+  expect(await createApiClient(fetch).listSteps("CORE-1")).toEqual({ tasks });
 });
 
 test.each([

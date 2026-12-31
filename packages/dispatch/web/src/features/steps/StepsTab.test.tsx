@@ -178,6 +178,28 @@ test("Steps draws a run whose conversation the reader cannot open as text, and s
   }
 });
 
+test("Steps draws the runs as text, and no error, when the server names no conversations", async () => {
+  const tab = renderTab(async () => ({
+    issue: "CORE-1",
+    tasks: [
+      {
+        document: null,
+        needs: null,
+        steps: [record({ id: "readable", agent: "parser-worker", session: "omp:readable-run" })],
+        task: "default",
+      },
+    ],
+  }));
+  try {
+    const table = await screen.findByRole("table", { name: "Steps of task default" });
+    expect(within(table).getByText("parser-worker")).toHaveAttribute("title", "omp:readable-run");
+    expect(within(table).queryByRole("link")).not.toBeInTheDocument();
+    expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  } finally {
+    tab.restore();
+  }
+});
+
 test.each([".", ".."])(
   "Steps leaves a run whose recorded session is %s as plain text, as no agent page has that path",
   async (session) => {
