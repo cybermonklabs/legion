@@ -28,6 +28,7 @@ type listedTodoRig struct {
 	w     *workflowRuntime
 	queue *taskIssueQueue
 	todo  dispatch.WorkflowSnapshot
+	seq   int64
 }
 
 func newListedTodoRig(t *testing.T, mover dispatch.Actor, fields map[string]any) listedTodoRig {
@@ -58,7 +59,7 @@ func newListedTodoRig(t *testing.T, mover dispatch.Actor, fields map[string]any)
 	t.Cleanup(cancel)
 	queue.life, queue.ready, queue.lifecycleHandlers = life, make(chan struct{}), admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
 	w.taskIssues, w.life = queue, life
-	return listedTodoRig{t: t, w: w, queue: queue, todo: snapshot}
+	return listedTodoRig{t: t, w: w, queue: queue, todo: snapshot, seq: 2}
 }
 
 // listed is the native listing (reconcileIssues, reconcileTaskAdmission) of the child at the todo's
@@ -67,9 +68,9 @@ func (r listedTodoRig) listed() {
 	r.t.Helper()
 	under := writeRoot
 	summary := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: "todo", Rank: "B",
-		Parent: &under, LastSeq: 2}
+		Parent: &under, LastSeq: r.seq}
 	if err := r.w.reconcileTaskAdmission(r.t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
-		r.t.Fatalf("the listing of %s at sequence 2: %v", writeChild, err)
+		r.t.Fatalf("the listing of %s at sequence %d: %v", writeChild, r.seq, err)
 	}
 	if _, err := r.w.applyOwedAdmissionPass(r.t.Context(), "listed-todo-"+time.Now().Format(time.RFC3339Nano), intake.OwedPass{Since: time.Now()}); err != nil {
 		r.t.Fatalf("the admission pass after the listing of %s: %v", writeChild, err)
@@ -79,8 +80,78 @@ func (r listedTodoRig) listed() {
 // todoEvent is the person's todo of the child, delivered to the issue worker as its own event.
 func (r listedTodoRig) todoEvent() {
 	r.t.Helper()
-	if _, err := r.queue.applyLifecycle(r.t.Context(), r.todo, nativeLifecycleHint(writeChild, 2), r.queue.work.dispatch.IssueEvent); err != nil {
+	if _, err := r.queue.applyLifecycle(r.t.Context(), r.todo, nativeLifecycleHint(writeChild, r.seq), r.queue.work.dispatch.IssueEvent); err != nil {
 		r.t.Fatalf("the person's todo of %s: %v", writeChild, err)
+	}
+}
+
+func newRunningChildTodoRig(t *testing.T, mover dispatch.Actor, statusRole string) listedTodoRig {
+	t.Helper()
+	under := map[string]any{"parent": writeRoot, "rank": "B", "labels": []string{}}
+	moved := map[string]any{"parent": writeRoot, "rank": "B", "labels": []string{}}
+	if statusRole != "" {
+		moved["status_role"] = statusRole
+	}
+	log := []json.RawMessage{
+		nativeStatusMove(writeChild, 4, dispatch.Actor{Kind: "session", ID: dispatch.DaemonSession(writeChild)}, "in_progress", under),
+		nativeStatusMove(writeChild, 5, mover, "todo", moved),
+	}
+	w, _, _ := writeBoard(t, "todo", 5, log, nil)
+	parent := writeRoot
+	putOutboxIssue(t, w.pool, w.records, record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild,
+		Parent: &parent, Phase: phase.Admitted, Generation: 1, Status: "in_progress", DispatchStatus: "todo", Rank: "B",
+		LastDispatchSeq: 3, TodoMoveSeq: 2, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+	snapshot := dispatch.WorkflowSnapshot{Issue: writeChild, Project: "CAPTURE", Open: true, Status: "todo", Revision: 5,
+		Parent: &dispatch.WorkflowTaskReference{Issue: writeRoot, TaskKey: "default/child"}}
+	queue, err := newTaskIssueQueue(w, missedCancellationSnapshots{snapshot: snapshot},
+		func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	life, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	queue.life, queue.ready, queue.lifecycleHandlers = life, make(chan struct{}), admit.Handlers(w.records, "CAPTURE", w.engine, w.admission)
+	w.taskIssues, w.life = queue, life
+	return listedTodoRig{t: t, w: w, queue: queue, todo: snapshot, seq: 5}
+}
+
+func TestARunningChildsListedTodoDecidesAsItsOwnEventDoes(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name       string
+		mover      dispatch.Actor
+		statusRole string
+		reenters   bool
+	}{
+		{name: "a person's todo", mover: dispatch.Actor{Kind: "user", ID: "a-person"}, reenters: true},
+		{name: "a controller's todo", mover: dispatch.Actor{Kind: "session", ID: "ses-controller"}, statusRole: string(claim.RoleController)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			outcome := func(listingFirst bool) *record.Issue {
+				t.Helper()
+				r := newRunningChildTodoRig(t, tc.mover, tc.statusRole)
+				if listingFirst {
+					r.listed()
+					r.todoEvent()
+				} else {
+					r.todoEvent()
+					r.listed()
+				}
+				return readIssue(t, r.w.pool, writeChild)
+			}
+			byEvent, byListing := outcome(false), outcome(true)
+			if tc.reenters && (byEvent.Generation != 2 || byEvent.ReadmittedSeq != 5) {
+				t.Fatalf("control: %s after its own todo event at sequence 5 stands at generation %d, re-admitted at %d; want generation 2 on sequence 5",
+					writeChild, byEvent.Generation, byEvent.ReadmittedSeq)
+			}
+			if byListing.Generation != byEvent.Generation || byListing.ReadmittedSeq != byEvent.ReadmittedSeq || byListing.LastDispatchSeq != byEvent.LastDispatchSeq {
+				t.Fatalf("%s listed at its todo before the event stands at generation %d, re-admitted at %d, sequence %d, status %s (Dispatch status %s); "+
+					"its own event first gives generation %d, re-admitted at %d, sequence %d: the listing must decide the todo as the event does",
+					writeChild, byListing.Generation, byListing.ReadmittedSeq, byListing.LastDispatchSeq, byListing.Status, byListing.DispatchStatus,
+					byEvent.Generation, byEvent.ReadmittedSeq, byEvent.LastDispatchSeq)
+			}
+		})
 	}
 }
 
