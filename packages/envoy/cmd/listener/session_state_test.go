@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -348,5 +350,152 @@ func TestHealthzReportsTheSessionMaxAgeInUseAndFollowsAChangeWithinOnePass(t *te
 	d.sessions.ReapSessions(testwait.Context(t), session.SessionReaper{})
 	if got, want := maxAge(), (90 * time.Minute).String(); got != want {
 		t.Fatalf("session_max_age after one pass = %s, want the %s another process set", got, want)
+	}
+}
+
+func TestRound3LegacySessionResponseBytes(t *testing.T) {
+	t.Parallel()
+	d, now := stalledSessionsRig(t)
+	now.mu.Lock()
+	now.at = time.Unix(1700000000, 0)
+	now.mu.Unlock()
+	register(t, d, "ses_b", session.SessionEntry{MachineID: "machine", Host: "host", Title: "review", Dir: "/tree/b", SelfSubscribed: true})
+	now.advance(90 * time.Second)
+	register(t, d, "ses_a", session.SessionEntry{MachineID: "machine", Title: "build", Dir: "/tree/a", Capabilities: []string{"probe"}})
+	server := httptest.NewServer(v1Routes(t, d))
+	defer server.Close()
+	for _, tc := range []struct {
+		name, query string
+		ids         []string
+	}{
+		{"default", "", []string{"ses_a"}},
+		{"include", "?include=unresponsive", []string{"ses_a", "ses_b"}},
+		{"legacy_selectors", "?ids=ses_b,ses_a,ses_a&title=rev&dir=%2Ftree&include=unresponsive", []string{"ses_b"}},
+		{"empty_ids", "?ids=", []string{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response, err := server.Client().Get(server.URL + "/v1/sessions" + tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if response.StatusCode != 200 || response.Header.Values("Envoy-Total") != nil || response.Header.Values("Link") != nil {
+				t.Fatalf("status %d, headers %v, body %s", response.StatusCode, response.Header, body)
+			}
+			var rows []struct {
+				ID string `json:"session_id"`
+			}
+			if err := json.Unmarshal(body, &rows); err != nil || rows == nil {
+				t.Fatalf("expected JSON array, received %s (%v)", body, err)
+			}
+			var got []string
+			for _, row := range rows {
+				got = append(got, row.ID)
+			}
+			if !slices.Equal(got, tc.ids) {
+				t.Fatalf("got sessions %v, want %v", got, tc.ids)
+			}
+			t.Logf("legacy-body %s %q", tc.name, body)
+		})
+	}
+}
+
+func TestRound3SessionListAboveBoundAndIgnoredTokens(t *testing.T) {
+	t.Parallel()
+	d, _ := stalledSessionsRig(t)
+	for i := 1001; i > 0; i-- {
+		register(t, d, fmt.Sprintf("ses_%04d", i), session.SessionEntry{MachineID: "box"})
+	}
+	server := httptest.NewServer(v1Routes(t, d))
+	defer server.Close()
+	for _, tc := range []struct {
+		name, query string
+		count       int
+		total       string
+	}{
+		{"unlimited", "?page_token=%ZZ&page_token=something&unknown=%ZZ", 1001, ""},
+		{"limit_1000", "?limit=1000&page_token=%ZZ&page_token=something", 1000, "1001"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			response, err := server.Client().Get(server.URL + "/v1/sessions" + tc.query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			var rows []struct {
+				ID string `json:"session_id"`
+			}
+			if response.StatusCode != 200 {
+				body, _ := io.ReadAll(response.Body)
+				t.Fatalf("GET %s returned %d: %s", tc.query, response.StatusCode, body)
+			}
+			if err := json.NewDecoder(response.Body).Decode(&rows); err != nil {
+				t.Fatal(err)
+			}
+			wantTotals := []string{tc.total}
+			if tc.total == "" {
+				wantTotals = nil
+			}
+			if len(rows) != tc.count || !slices.Equal(response.Header.Values("Envoy-Total"), wantTotals) || response.Header.Values("Link") != nil {
+				t.Fatalf("rows=%d, Envoy-Total=%q, Link=%q; want %d rows, totals %q and no Link",
+					len(rows), response.Header.Values("Envoy-Total"), response.Header.Values("Link"), tc.count, wantTotals)
+			}
+			for i, row := range rows {
+				if want := fmt.Sprintf("ses_%04d", i+1); row.ID != want {
+					t.Fatalf("row %d = %q, want %q", i, row.ID, want)
+				}
+			}
+			t.Logf("rows=%d, Envoy-Total=%q, no Link", len(rows), response.Header.Values("Envoy-Total"))
+		})
+	}
+}
+
+func TestRound3UnknownPrivateProjectsWithPrivateTopicOnVisibleRow(t *testing.T) {
+	t.Parallel()
+	now := &stateClock{}
+	rig := newPrivateRigWith(t, privateRigOptions{now: now.Now})
+	rig.makePrivate(t, "PRIV")
+	for i, id := range []string{"ses_a", "ses_b"} {
+		register(t, rig.deps, id, session.SessionEntry{MachineID: fmt.Sprintf("box-%d", i+1), Projects: []string{"INFRA"}})
+	}
+	if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: "ses_b", MachineID: "box-2"}, []string{privTopic}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the session with the private topic to appear in the interest copy", func() bool {
+		interest, found := rig.deps.registry.Cached("ses_b")
+		return found && slices.Contains(interest.Topics, privTopic)
+	})
+	allowed := rig.personToken("ses_priv_reader", "INFRA", "PRIV")
+	control := rig.call(t, http.MethodGet, allowed, "/v1/sessions?ids=ses_a,ses_b", "")
+	if rows := listed(t, control); len(rows) != 2 || !slices.Contains(rows["ses_b"].Topics, privTopic) {
+		t.Fatalf("control must see both sessions and ses_b's private topic: %s", control.Body.String())
+	}
+	reader := rig.personToken("ses_reader", "INFRA")
+	control = rig.call(t, http.MethodGet, reader, "/v1/sessions?ids=ses_a,ses_b", "")
+	if rows := listed(t, control); len(rows) != 2 || slices.Contains(rows["ses_b"].Topics, privTopic) {
+		t.Fatalf("reader should see both sessions and have ses_b's private topic withheld: %s", control.Body.String())
+	}
+	now.advance(time.Hour)
+	if _, readable := rig.private.current(); readable {
+		t.Fatal("control failed to expire the private-project list")
+	}
+	for _, query := range []string{"", "?limit=1", "?limit=2", "?machine=box-1", "?exclude_ids=ses_b", "?ids=ses_a"} {
+		response := rig.call(t, http.MethodGet, reader, "/v1/sessions"+query, "")
+		var problem struct {
+			Reason string `json:"reason"`
+		}
+		_ = json.Unmarshal(response.Body.Bytes(), &problem)
+		t.Logf("query %q returned %d, total=%q, reason=%q", query, response.Code, response.Header().Get("Envoy-Total"), problem.Reason)
+		if query == "?ids=ses_a" {
+			if rows := listed(t, response); len(rows) != 1 || rows["ses_a"].SessionID != "ses_a" {
+				t.Errorf("legacy selector control should show the safe row: %s", response.Body.String())
+			}
+		} else if response.Code != 503 || problem.Reason != "private_projects_unknown" {
+			t.Errorf("GET /v1/sessions%s = %d %s, want 503 private_projects_unknown", query, response.Code, response.Body.String())
+		}
 	}
 }
