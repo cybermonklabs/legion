@@ -51,7 +51,24 @@ type AccountEntry struct {
 // Config is the oidc provider's configuration: the issuers, the accounts, and the wait arm and
 // clock its verifiers read keys and times with.
 type Config struct {
-	Issuers  []Issuer
+	// BROKER_OIDC_ISSUERS: the OIDC issuers whose workload tokens the broker takes, at the token
+	// exchange and at POST /v1/oauth/exchange/pod-sessions, whitespace-separated
+	// <name>=<issuer URL>=<audience>=<account claim>=<instance claim> entries, such as
+	// actors=https://actors.example=https://broker.example=/actor.example/space=/actor.example/uid.
+	// The name is a DNS label, and an account of the issuer is written
+	// oidc:<name>:<account claim value>. The issuer URL is an https origin,
+	// https://<host>[:<port>] with no path, which a token's iss equals exactly. The audience is
+	// an https origin with no path, query or fragment, which a token of the issuer carries in aud.
+	// The two claims are RFC 6901 JSON Pointers into the token's verified claims, and they differ:
+	// each points at a string of 1 to 256 printable bytes with no white space, and the instance
+	// tells apart the workloads of one account. A name or an issuer URL two entries give is
+	// refused. Unset, the broker takes no OIDC issuer's token.
+	Issuers []Issuer
+	// BROKER_OIDC_ACCOUNTS: the accounts of those issuers whose workloads exchange their tokens,
+	// whitespace-separated <oidc account>=<project>=<person>[=<session>] entries, such as
+	// oidc:actors:team-a=EXAMPLE=ada@example.com, read as a Kubernetes account's
+	// BROKER_EXCHANGE_ACCOUNTS entry is, with no issuer field, since the account names its issuer.
+	// Needs BROKER_OIDC_ISSUERS to name that issuer.
 	Accounts []AccountEntry
 	WaitArm  oidc.WaitArm
 	Clock    clock.Clock
