@@ -34,7 +34,6 @@ internal/dispatch/api/delivery.(*GateReader).recordLandedTaskCarry
 internal/dispatch/api/delivery.(*GateReader).recordTaskCarry
 internal/dispatch/api/delivery.(*GateReader).returnTaskHead
 internal/dispatch/api/delivery.(*GateReader).settleMergedJoinedInputs
-internal/dispatch/api/delivery.(*MergeBotTeller).tellUnderSchema
 internal/dispatch/api/delivery.(*checkStatesSettler).publish
 internal/dispatch/api/documents.(*Server).convertPremortemRoute
 internal/dispatch/api/going.(*Server).keepUnchangedGoingUndo
@@ -70,7 +69,6 @@ internal/dispatch/api/legion.(*Server).writeWorkflowWait
 internal/dispatch/api/search.runMeaningVectorIndexPass
 internal/dispatch/architecture.(*Importer).project
 internal/dispatch/architecture.(*Importer).recordFailure
-internal/dispatch/delivery.(*Attributor).AttributePullRequests
 internal/dispatch/delivery.(*Attributor).loadWindowSnapshot
 internal/dispatch/delivery.(*Reconcile).moveParentRow
 internal/dispatch/delivery.(*WindowReconcile).finishWindowEvents
@@ -79,11 +77,8 @@ internal/dispatch/delivery.(*WindowReconcile).writeMergeableTarget
 internal/dispatch/delivery.RecordDeploy
 internal/dispatch/delivery.RecordProductionDeploys
 internal/dispatch/delivery.applyWindowSourceTx
-internal/dispatch/delivery.fanOutBatch
 internal/dispatch/delivery.inRepositoryBranchWrite
-internal/dispatch/delivery.recordDeployedEvent
 internal/dispatch/delivery.recordWindowObservation
-internal/dispatch/delivery.upsertPullRequestHead
 internal/dispatch/delivery.writeWindowFacts
 internal/dispatch/docs.(*DecisionStep).catchUpAsk
 internal/dispatch/docs.(*DecisionStep).restoreIssueAttempt
@@ -112,8 +107,6 @@ internal/dispatch/mergebot/mergebotstore.(*Store).RecordGroup
 internal/dispatch/mergebot/mergebotstore.(*Store).transition
 internal/dispatch/mergewindow.publicationJournal.reserveCheckWrite
 internal/dispatch/mergewindow.storeStackLending
-internal/dispatch/outbox.inHolderTransactionUnderSchema
-internal/dispatch/prclose.(*Closer).recordClose
 internal/dispatch/privateprojects.(*Writer).repairOne
 internal/dispatch/refs.IndexOwedItemBlocks
 internal/dispatch/refs.ReindexOwed

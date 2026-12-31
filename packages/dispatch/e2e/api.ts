@@ -529,34 +529,34 @@ export async function listIssues(project: string, options: ApiOptions = {}) {
   return answered;
 }
 
-export function listPriorities(
-  query: Query<"/api/v1/priorities", "get"> = {},
-  options: ApiOptions = {}
-) {
-  return get("/api/v1/priorities", { query }, options);
+const EVERY_ROW = { limit: 200 } as const;
+
+export async function listPriorities(options: ApiOptions = {}) {
+  return (await get("/api/v2/priorities", { query: EVERY_ROW }, options)).items ?? [];
 }
 
 export function createPriority(
-  input: Body<"/api/v1/priorities", "post">,
+  input: Body<"/api/v2/priorities", "post">,
   options: ApiOptions = {}
 ) {
-  return post("/api/v1/priorities", { body: input }, options);
+  return post("/api/v2/priorities", { body: input }, options);
 }
 
 export function patchPriority(
   id: string,
-  input: Body<"/api/v1/priorities/{id}", "patch">,
+  input: Body<"/api/v2/priorities/{id}", "patch">,
   options: ApiOptions = {}
 ) {
-  return patch("/api/v1/priorities/{id}", { body: input, params: { id } }, options);
+  return patch("/api/v2/priorities/{id}", { body: input, params: { id } }, options);
 }
 
 export function endPriority(id: string, options: ApiOptions = {}) {
-  return del("/api/v1/priorities/{id}", { body: {}, params: { id } }, options);
+  return del("/api/v2/priorities/{id}", { body: {}, params: { id } }, options);
 }
 
-export function getPriorityHistory(id: string, options: ApiOptions = {}) {
-  return get("/api/v1/priorities/{id}/history", { params: { id } }, options);
+export async function listPriorityActs(id: string, options: ApiOptions = {}) {
+  const route = "/api/v2/priorities/{id}/acts";
+  return (await get(route, { params: { id }, query: EVERY_ROW }, options)).items ?? [];
 }
 
 export function getInbox(options: ApiOptions = {}) {

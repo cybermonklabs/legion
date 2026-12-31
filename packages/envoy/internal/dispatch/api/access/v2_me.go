@@ -5,10 +5,12 @@ import (
 
 	"github.com/sjawhar/envoy/ciphertoken"
 
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var (
@@ -115,13 +117,62 @@ func (s *Server) revokeAgentTokenV2(w http.ResponseWriter, r *http.Request) {
 	if !held {
 		return
 	}
-	revoked, err := s.revokeAgentTokenOf(r.Context(), r.PathValue("id"), actor.ID, reach)
+	revoked, err := s.revokeAgentTokenOf(r.Context(), store.OwnerManagesPersonalTokens, r.PathValue("id"), actor.ID, reach)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
 	if !revoked {
 		s.WriteHandlerError(w, r, missingAgentTokenV2(r.PathValue("id")))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func noRevocableAgentTokenV2(id string) error {
+	return core.Errorf(apicode.AgentTokenNotFound, "you can revoke no agent token %s here", id)
+}
+
+func (s *Server) authorizeAgentTokenRevokeKey(w http.ResponseWriter, r *http.Request) bool {
+	_, ok := s.agentTokenRevokerV2(w, r)
+	return ok
+}
+
+func (s *Server) agentTokenRevokerV2(w http.ResponseWriter, r *http.Request) (model.Actor, bool) {
+	actor, ok := s.ActingPerson(w, r)
+	if !ok {
+		return model.Actor{}, false
+	}
+	viewer, err := s.CallerViewer(r)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return model.Actor{}, false
+	}
+	if credentialListsProjects(r) || !core.Administers(viewer, s.Deps.Admins) {
+		s.WriteHandlerError(w, r, noRevocableAgentTokenV2(r.PathValue("id")))
+		return model.Actor{}, false
+	}
+	return actor, true
+}
+
+func (s *Server) revokeAnyAgentTokenV2(w http.ResponseWriter, r *http.Request) {
+	actor, ok := s.agentTokenRevokerV2(w, r)
+	if !ok {
+		return
+	}
+	missing := noRevocableAgentTokenV2(r.PathValue("id"))
+	id, named := access.CanonicalID(r.PathValue("id"))
+	if !named {
+		s.WriteHandlerError(w, r, missing)
+		return
+	}
+	revoked, err := s.revokeAgentTokenOf(r.Context(), store.OwnerRevokesAnyPersonalToken, id, actor.ID, agentTokenReach{every: true})
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
+		return
+	}
+	if !revoked {
+		s.WriteHandlerError(w, r, missing)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
