@@ -61,6 +61,8 @@ type RelayedAwarenessChanges struct {
 }
 
 type testHooks struct {
+	roomLimitHeld int64
+
 	mu               sync.Mutex
 	counters         map[string]*RoomCounters
 	listenStands     int64
@@ -172,6 +174,23 @@ func (s *Service) ResidentRooms() []string {
 	rooms := s.srv.Rooms()
 	slices.Sort(rooms)
 	return rooms
+}
+
+// HoldRoomLimit takes the whole limit on this process's open documents while full is set, as
+// documents in use would, and gives it back when it is not.
+func (s *Service) HoldRoomLimit(full bool) error {
+	if s.hooks == nil {
+		return ErrTestHooksOff
+	}
+	s.roomSlots.mu.Lock()
+	defer s.roomSlots.mu.Unlock()
+	var held int64
+	if full {
+		held = s.roomSlots.limit
+	}
+	s.roomSlots.chargeLocked(&s.hooks.roomLimitHeld, held)
+	s.closeOverLimitLocked()
+	return nil
 }
 
 func (s *Service) ConnectedActors(artifactID string) []model.Actor {
