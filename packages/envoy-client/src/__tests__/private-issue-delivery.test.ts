@@ -333,6 +333,11 @@ test.each([
 const publicIssueTopic = issueTopic.slice("private.BB.".length);
 const otherForms: [string, object, object][] = [
   ["no id of its event", {}, { event_id: undefined }],
+  [
+    "its own id as its source and no word that the event's id was cut",
+    { source_event_id: "670403851897b35ab10cd46ca9457196" },
+    { event_id: undefined },
+  ],
   ["no source of its event", {}, { source: undefined }],
   ["a source that is not Dispatch", {}, { source: "github" }],
   ["no summary of its event", {}, { payload_summary: undefined }],

@@ -83,6 +83,9 @@ func TestPrivateIssueEventsReachOnlyTheirAuthorizedReaderAfterPublishDenial(t *t
 	if sourceEventID(t, item) != hidden.ID || item.Topic != want || !strings.Contains(item.Payload, "private BB issue body") {
 		t.Fatalf("the private issue event lost its identity, topic or payload: %+v", item)
 	}
+	if item.TraceID != item.EventID {
+		t.Fatalf("the private issue event carries trace id %q, want its event id %q: the listener and the client refuse any other", item.TraceID, item.EventID)
+	}
 	if row := readEventRow(t, database, hidden.ID); row.publishedAt == nil || !slices.Equal(row.destinations, []string{want}) {
 		t.Fatalf("the private event is recorded as %+v, want it published on %s alone", row, want)
 	}

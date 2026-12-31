@@ -220,6 +220,9 @@ func TestPrivateRecordSubjectsRespectProjectGrants(t *testing.T) {
 			if id, wanted := want[message.Subject]; !wanted || sourceEventID(t, item) != id || item.Topic != message.Subject {
 				t.Fatalf("the reader of %s received event %s on %s, topic %s; still wanted %v", reader.project, item.SourceEventID, message.Subject, item.Topic, want)
 			}
+			if item.TraceID != item.EventID {
+				t.Fatalf("the event on %s carries trace id %q, want its event id %q", message.Subject, item.TraceID, item.EventID)
+			}
 			delete(want, message.Subject)
 			if reader.project == "AA" && strings.Contains(string(message.Data), "BB") {
 				t.Fatalf("the reader of public subjects received the private project's name on %s: %s", message.Subject, message.Data)
