@@ -1,14 +1,7 @@
 kind: Changed
 body: |-
-    `legion gh`'s direct relay writes `github_quota_non_rate_refusal` with its `kind`
-    (`unauthorized`, `permission`, `saml_enforcement`, `ip_allow_list` or `suspended_installation`)
-    for an answer the shared refusal rule reads as a refusal of no rate: a 401, or a 403 of one of
-    GitHub's non-rate messages. Before, it wrote no record of it. An answer with budget headers
-    keeps its `legion_gh_quota_response` receipt beside it.
-    Before the relay retries a keyed workflow dispatch without its key, it now reads GitHub's
-    refused 422 to its end, up to the rule's 64 KiB limit, and closes it, so the 422's receipt comes
-    before the retry's. gh gets the same bytes. A larger body, or one whose read fails, passes on as
-    it came.
+    `legion gh`'s direct relay writes `github_quota_non_rate_refusal` with its `kind` for a 401, or a
+    403 of one of GitHub's non-rate messages, beside any `legion_gh_quota_response` receipt.
 time: 2026-12-29T00:39:12Z
 custom:
     Issue: INFRA-3663

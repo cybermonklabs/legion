@@ -1,29 +1,14 @@
 kind: Added
 body: |-
-  GitHub's rate-limit refusals are counted and logged by one rule in Dispatch, the broker, the
-  airlock and the old Legion daemon's `legion gh` relay. GitHub's non-rate messages come first:
-  a 403 whose top-level message is one of them ("Resource not accessible by integration" or "by
-  personal access token", "Must have admin rights", "Resource protected by organization SAML
-  enforcement", an IP allow list's "Although you appear to have the correct authorization
-  credentials", "This installation has been suspended") is no rate refusal, whatever its headers
-  name, unless its body carries rate evidence (a documented rate message, the top-level one or in
-  its errors, or an error typed `RATE_LIMITED`), which wins. A non-rate message in an errors entry
-  alone changes nothing. Else a 429 and a 403 are refusals. A 422 is one only on rate evidence,
-  whatever its message: `X-RateLimit-Remaining: 0`, a `Retry-After`, or a documented rate message
-  in its body; a 422 with none, such as a validation failure, is no refusal and writes no line.
-  A GraphQL 200 is one when its errors name a rate limit, whatever other error is beside it. The
-  class is `primary` for
+  GitHub's rate-limit refusals are counted and logged by one rule in Dispatch, the broker and the
+  airlock. A 429 is a refusal. A 403 is one unless its body is a documented non-rate message
+  ("Resource not accessible by integration", "Must have admin rights"), whatever its headers say.
+  A GraphQL 200 is one when its errors name a rate limit. The class is `primary` for
   `X-RateLimit-Remaining: 0`, else `secondary` for any `Retry-After`, else the limit the body's
   documented message names ("API rate limit exceeded" or "API rate limit already exceeded" is
-  primary; "secondary rate limit" or "abuse detection mechanism" is secondary, and so is, on a 422
-  alone, a message that ends "was submitted too quickly", GitHub's limit on content creation), else
-  `unclassified`.
-  A body that is cut off, passes the 64 KiB inspection limit, has an encoding the reader does not
-  read, or is not GitHub's envelope decoded whole (an empty body, no JSON, a 403's, 422's or 429's
-  JSON with neither a message that is not empty nor errors that each name a type or a message, a
-  GraphQL 200 with neither an object `data` nor errors, or one with an error that names neither its
-  type nor its message, such as `{"errors":[{}]}`) is classed by its headers alone and written as
-  an inspection gap; a 422 whose headers name no limit is a gap of no class.
+  primary; "secondary rate limit" or "abuse detection mechanism" is secondary), else `unclassified`.
+  A body that is cut off, passes the 64 KiB inspection limit or has an encoding the reader does not
+  read is classed by its headers alone and written as an inspection gap.
   `github_api_rate_limit_refusals_total` counts each refusal by installation, App (`app`), resource
   and class from the process's start, served at 0 for every class from a source's first observed
   answer, beside `github_api_rate_limit_last_refusal_timestamp_seconds` and
@@ -32,74 +17,20 @@ body: |-
   `github_quota_refusal` lines. A call signed with a GitHub App's JSON Web Token is counted under
   `installation="app-<id>"`, and a credential the process cannot name under
   `installation="unknown"`; the window gauges keep installations alone. Each source's first answer
-  in each clock hour writes `github_quota_seen`, and no later answer of that hour writes a second
-  whatever order the answers arrive in, so a reader can tell an hour with no refusal from an
+  in each clock hour writes `github_quota_seen`, so a reader can tell an hour with no refusal from an
   hour the process never saw the credential. The broker writes `github_quota_refusal` and
-  `github_quota_inspection_gap` for each 403, 422 or 429 the rule reads as a rate refusal or a
-  gap, of a call of its own to GitHub and of each App operation it relays, at the moment GitHub's
-  headers arrived, from the status and headers when the body was cut off or passed the relay
-  limit, and names the App of a metadata read's listing and of
-  a scope token's check. A refusal of no rate, a 401 or a 403 of one of the non-rate messages,
-  writes `github_quota_non_rate_refusal` instead, with its `kind` (`unauthorized`, `permission`,
-  `saml_enforcement`, `ip_allow_list` or `suspended_installation`), status, credential, App,
-  request id and arrival moment, in Dispatch and the broker alike, a scope token's check's 401,
-  the App relay's 401 of a token it signs again and a 401 to Dispatch's uncharged read of
-  `/rate_limit` among them; it is never `github_quota_refusal`, so
-  no count of rate refusals counts it. `broker_mint_attempts_total` names the App (`app`) of a
-  GitHub App mint, serves that App's `rate_limited` attempts at 0 from its first mint, and counts
-  an attempt GitHub answers 401, 403, 422 or 429 by the same rule: a refusal of no rate is
-  `refused`, never `rate_limited`, and is not retried, whatever its `X-RateLimit-Remaining` or
-  `Retry-After` say, and so is a 422 with no rate evidence, and a 403 or a 422 whose only rate
-  evidence is GitHub's abuse wording or its hyphenated "secondary rate-limit", with no rate header,
-  though its line names the secondary limit: the mint fails it as a refusal (403), as before, not
-  upstream (503, may retry). The rate counter that Dispatch's and
-  the daemon's rate readings use holds an installation by the same rule's reading of each 4xx, with
-  no classifier of its own: until the latest of its `Retry-After` and, with no request remaining,
-  its reset (any 4xx but a 401, a permission's refusal among them); the wait of a secondary limit,
-  of a 429 the rule cannot classify and of a primary limit with no reset; the wait of a 403 or 422
-  whose body mentions "rate limit", "secondary rate-limit" or "abuse detection mechanism"
-  anywhere; and a minute for a 403, 422 or 429 with no request remaining and no readable reset, or
-  with a `Retry-After` that is neither seconds nor a date. The last two hold whatever class the
-  rule gives the answer, a permission's refusal among them, so no answer holds for less than
-  before. A hold that ends at a reset is published with cause `primary_limit` and holds no rate
-  reading; any other is `secondary_limit` and holds the readings too. Dispatch's GitHub client
-  writes its persisted holds (`github_rate_limits`) by the same reading of every 4xx answer, REST
-  and GraphQL, with no classifier and no list of statuses of its own: a 404 or a 422 with a
-  `Retry-After`, or with no request remaining and a reset, now holds, and so does a 422 whose body
-  mentions a rate limit. A REST answer with no request remaining, a reset and GitHub's secondary
-  or abuse wording now holds the installation's REST calls alone (a primary limit) for the same
-  wait, where it held every transport; one with no request remaining and no reset now holds every
-  transport (a secondary limit), where it held REST calls alone. A REST call is refused with its
-  hold (a `RateLimitError`) only where the rule reads the answer as a refusal for a rate: a 404, or
-  a 403 of one of GitHub's non-rate messages whose body carries no rate evidence, reaches its
-  caller as GitHub's status whatever its `Retry-After`, its `X-RateLimit` headers or its other
-  wording say, where a 403 with any of them
-  was a rate limit, and its hold stops the next calls of its scope; the GitHub proxy passes such an
-  answer on as GitHub gave it, and a read inside its hold is a 503 `GITHUB_RATE_LIMITED`. A 422
-  with rate evidence is now refused as a rate limit, where only a 403 or a 429 was. A GraphQL
-  query's answer holds by
-  the rule's hold of a query, with no reading of the client's own: the 4xx hold above, the rule's
-  reading of a 200 whose errors name a limit, and, held as before, an envelope naming a limit at
-  any status and a 200 with no request remaining or a Retry-After. A 200 whose error of no type
-  carries GitHub's primary message ("API rate limit exceeded") now holds the installation's
-  queries; no other answer holds for less, or in a narrower scope, than before. The airlock's call line
+  `github_quota_inspection_gap` for each 403 or 429 of a call of its own to GitHub and of each App
+  operation it relays, from the status and headers when the body was cut off or passed the relay
+  limit. `broker_mint_attempts_total` names the App (`app`) of a GitHub App mint, and serves that
+  App's `rate_limited` attempts at 0 from its first mint. The airlock's call line
   `airlock proxy: a call to a bound host` names `class` by the same rule for a call to GitHub's
-  API, to `uploads.github.com` and to `github.com`, and `inspection_gap` where the body was not
-  read whole; a 403's or a 429's body of git's smart HTTP on github.com is read as text, each line
-  a top-level message, where a line that starts with a documented message names its limit or makes
-  the 403 non-rate unless another line names a limit, and text that names none is a gap but for a
-  403 whose `X-RateLimit-Remaining: 0` or `Retry-After` names its class, which needs nothing of the
-  text; a call
-  its grant cuts after GitHub answered names GitHub's status, class and gap
-  on its one refusal line; every body reaches the command unchanged. A call GitHub refuses for no
-  rate names `non_rate_refusal` with its kind, as `github_quota_non_rate_refusal` does, and no
-  class or gap. An owner lookup's line (`owner_lookup`) names the same `class`, `inspection_gap`
-  or `non_rate_refusal`, and the moment GitHub's answer to it arrived
-  (`observed_timestamp_seconds`), as a carried call's line does. The airlock starts its check of a
-  scope's token, a call to GitHub, when the rule reads a 401 as unauthorized, so a 401 from a bound
-  host whose answers the rule does not read starts none. The `legion gh` relay writes its
-  `github_quota_refusal` and `legion_gh_quota_gap` receipts by the rule too, and for a refusal of
-  no rate it writes `github_quota_non_rate_refusal` with its `kind`.
+  API, `inspection_gap` where the body was not read whole, and `class="git_transport"` for a 429
+  github.com gives git's own transport; every body reaches the command unchanged.
+  A 401, and a 403 whose top-level message is a permission's, SAML enforcement's or a suspended
+  installation's with no rate evidence in its body, is a refusal of no rate: it writes
+  `github_quota_non_rate_refusal` with its `kind` (`unauthorized`, `permission`, `saml_enforcement`
+  or `suspended_installation`), and the airlock's call line names it as `non_rate_refusal`.
+  `github_quota_refusal` names `status`, the HTTP status GitHub answered with (`200` for GraphQL).
 time: 2026-12-24T22:48:02Z
 custom:
   Issue: INFRA-3663
