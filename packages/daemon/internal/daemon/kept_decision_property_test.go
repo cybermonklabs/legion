@@ -752,6 +752,7 @@ func (keptObservationTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ p
 type keptObserverMeasurements struct {
 	mu                         sync.Mutex
 	reads                      map[string]keptObservation
+	phases                     map[string][]keptActionSpan
 	start, cloned, seedStarted time.Time
 	seeded, started            time.Time
 	action                     time.Duration
@@ -768,6 +769,43 @@ func (m *keptObserverMeasurements) report(t *testing.T) {
 		t.Logf("kept read spans: scenario=%q site=%s calls=%d acquires=%d begins=%d statements=%d commits=%d total=%s acquire=%s begin=%s query-and-decode=%s commit=%s",
 			t.Name(), key, s.calls, s.acquires, s.begins, s.statements, s.commits, s.total, s.acquire, s.begin, s.statement, s.commit)
 	}
+	for _, phase := range []string{"before", "selection", "callback", "after", "quiesce", "fact", "rank", "execute", "lease-claim", "lease-finish", "lease-retry", "expedite", "machine-join", "outbox-join"} {
+		reportKeptActionSpans(t, phase, m.phases[phase])
+	}
+	product := slices.Concat(m.phases["fact"], m.phases["rank"], m.phases["execute"])
+	reportKeptActionSpans(t, "product", product)
+}
+
+type keptActionSpan struct {
+	start, end time.Time
+}
+
+func (m *keptObserverMeasurements) timeAction(phase string) func() {
+	start := time.Now()
+	return func() {
+		end := time.Now()
+		m.mu.Lock()
+		m.phases[phase] = append(m.phases[phase], keptActionSpan{start, end})
+		m.mu.Unlock()
+	}
+}
+
+func reportKeptActionSpans(t *testing.T, phase string, spans []keptActionSpan) {
+	slices.SortFunc(spans, func(a, b keptActionSpan) int { return a.start.Compare(b.start) })
+	var total, covered time.Duration
+	var end time.Time
+	for _, span := range spans {
+		total += span.end.Sub(span.start)
+		if span.end.After(end) {
+			start := span.start
+			if end.After(start) {
+				start = end
+			}
+			covered += span.end.Sub(start)
+			end = span.end
+		}
+	}
+	t.Logf("kept action spans: scenario=%q phase=%s calls=%d total=%s covered=%s", t.Name(), phase, len(spans), total, covered)
 }
 
 func readKeptObserved[T any](r *keptRun, site, what string, read func(context.Context, pgx.Tx) (T, error)) (T, error) {
@@ -817,7 +855,9 @@ func observedKeptPool(t *testing.T) *store.Pool {
 func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	t.Helper()
 	ctx := context.Background()
-	observer := &keptObserverMeasurements{start: time.Now(), reads: make(map[string]keptObservation)}
+	observer := &keptObserverMeasurements{
+		start: time.Now(), reads: make(map[string]keptObservation), phases: make(map[string][]keptActionSpan),
+	}
 	t.Cleanup(func() { observer.report(t) })
 	pool := observedKeptPool(t)
 	observer.cloned = time.Now()
@@ -979,21 +1019,29 @@ func (r *keptRun) storedClaims() []supervise.Claim {
 func (r *keptRun) drive() {
 	for r.step++; r.step <= r.steps; r.step++ {
 		r.takeStep(func() {
+			selected := r.observer.timeAction("selection")
 			r.seekPlan = r.faultSeekPlan()
 			enabled := r.enabled()
-			enabled[r.rng.IntN(len(enabled))]()
+			action := enabled[r.rng.IntN(len(enabled))]
+			selected()
+			action()
 			r.seekPlan = keptSeekPlan{}
 		})
 	}
 }
 
 func (r *keptRun) takeStep(op func()) {
+	prepared := r.observer.timeAction("before")
 	r.lapseCrashes(false)
 	r.snapshotRows()
 	r.noteBefore()
+	prepared()
+	called := r.observer.timeAction("callback")
 	began := time.Now()
 	op()
 	r.observer.action += time.Since(began)
+	called()
+	defer r.observer.timeAction("after")()
 	r.noteMoves()
 	r.observe()
 	r.deliverRowsTheRunDoesNotDrive()
@@ -1498,7 +1546,7 @@ func (r *keptRun) applyHandOverEvent(member *keptTree, parent string) {
 func (r *keptRun) applyHandOverEventErr(member *keptTree, parent string) error {
 	seq := member.issue.LastDispatchSeq + 1
 	blocked := r.mirroredBlockers(member.key)
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("hand-over:%s:%d", member.key, seq),
+	if _, err := r.applyFact("dispatch", fmt.Sprintf("hand-over:%s:%d", member.key, seq),
 		intake.DispatchIssue{Key: member.key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo", StatusChanged: true,
 			Title: member.issue.Title, Parent: parent, Rank: member.issue.Rank, Blockers: blocked, HandedOver: true,
 			DaemonActor: true},
@@ -1555,7 +1603,7 @@ func (r *keptRun) orphanChildErr() error {
 		return fmt.Errorf("record the parked child %s: %w", keptChild, err)
 	}
 	seq := r.child.issue.LastDispatchSeq + 1
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("orphan:%s:%d", keptChild, seq),
+	if _, err := r.applyFact("dispatch", fmt.Sprintf("orphan:%s:%d", keptChild, seq),
 		intake.DispatchIssue{Key: keptChild, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo", StatusChanged: true,
 			Title: r.child.issue.Title, Parent: keptRoot, Rank: r.child.issue.Rank, HandedOver: true},
 		r.engine, r.admission); err != nil {
@@ -1604,7 +1652,7 @@ func (r *keptRun) adoptQueued() {
 		r.fatalf("no live tree for %s to join", keptQueued)
 	}
 	seq := r.queued.issue.LastDispatchSeq + 1
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("adopt:%s:%d", keptQueued, seq),
+	if _, err := r.applyFact("dispatch", fmt.Sprintf("adopt:%s:%d", keptQueued, seq),
 		intake.DispatchIssue{Key: keptQueued, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo",
 			Title: r.queued.issue.Title, Parent: target.key, Rank: r.queued.issue.Rank, Blockers: []string{keptBlocker},
 			HandedOver: true},
@@ -1652,7 +1700,7 @@ func (r *keptRun) closeTheTree(first *keptTree) error {
 	r.closed[generation] = true
 	owed := r.owedOfTheClosingTree()
 	mark := r.closeLog.mark()
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "linger", fmt.Sprintf("linger-close:%s:%d", keptRoot, generation),
+	if _, err := r.applyFact("linger", fmt.Sprintf("linger-close:%s:%d", keptRoot, generation),
 		intake.LingerExpired{Issue: keptRoot, Generation: generation}, r.engine, r.admission); err != nil {
 		return fmt.Errorf("expire the linger of %s at generation %d: %w", keptRoot, generation, err)
 	}
@@ -1793,10 +1841,12 @@ func (r *keptRun) runTogether() {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			errs[i] = r.runner.execute(r.worker(), rows[i])
+			errs[i] = r.executeRow(r.worker(), rows[i])
 		}(i)
 	}
+	joined := r.observer.timeAction("outbox-join")
 	testwait.Returns(r.t, fmt.Sprintf("the %d rows run together to end, at seed %d, step %d", len(rows), r.seed, r.step), wg.Wait)
+	joined()
 	r.waitMachines()
 	what := make([]string, 0, len(rows)+len(refused))
 	note := func(row record.OutboxRow, outcome string) {
@@ -1979,7 +2029,7 @@ func (r *keptRun) prepareRace(op keptRaceOp) *keptRace {
 			break
 		}
 		race.run = func() error {
-			runErr := r.runner.execute(r.ctx, row)
+			runErr := r.executeRow(r.ctx, row)
 			if runErr == nil {
 				if err := r.finishRow(row); err != nil {
 					return err
@@ -2013,7 +2063,7 @@ func (r *keptRun) runOne(site string, row *record.OutboxRow, payload record.Outb
 	if !r.claimRow(site, row) {
 		return false, nil
 	}
-	runErr := r.runner.execute(r.ctx, *row)
+	runErr := r.executeRow(r.ctx, *row)
 	r.waitMachines()
 	if runErr != nil {
 		if err := r.retryRow(*row, runErr); err != nil {
@@ -2024,7 +2074,18 @@ func (r *keptRun) runOne(site string, row *record.OutboxRow, payload record.Outb
 	return true, runErr
 }
 
+func (r *keptRun) executeRow(ctx context.Context, row record.OutboxRow) error {
+	defer r.observer.timeAction("execute")()
+	return r.runner.execute(ctx, row)
+}
+
+func (r *keptRun) applyFact(source, id string, fact intake.Fact, handlers ...intake.Handler) (intake.Result, error) {
+	defer r.observer.timeAction("fact")()
+	return intake.ApplyFact(r.ctx, r.pool, source, id, fact, handlers...)
+}
+
 func (r *keptRun) claimRow(site string, row *record.OutboxRow) bool {
+	defer r.observer.timeAction("lease-claim")()
 	r.audit.before(site, *row)
 	var leased record.OutboxRow
 	var claimed bool
@@ -2044,12 +2105,14 @@ func (r *keptRun) claimRow(site string, row *record.OutboxRow) bool {
 }
 
 func (r *keptRun) finishRow(row record.OutboxRow) error {
+	defer r.observer.timeAction("lease-finish")()
 	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.FinishOutbox(r.ctx, tx, row.ID, row.LeaseToken)
 	})
 }
 
 func (r *keptRun) retryRow(row record.OutboxRow, runErr error) error {
+	defer r.observer.timeAction("lease-retry")()
 	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.RetryOutbox(r.ctx, tx, row.ID, row.LeaseToken, time.Now().UTC(), runErr.Error(), nil)
 	})
@@ -2235,7 +2298,7 @@ func (r *keptRun) claimFailed(tree *keptTree) {
 		r.fatalf("the architect claim of %s is gone", tree.key)
 	}
 	held := machine.Claim()
-	if _, err := intake.ApplyFact(r.ctx, r.pool, terminalSource, terminalEventID(held, supervise.StateFailed),
+	if _, err := r.applyFact(terminalSource, terminalEventID(held, supervise.StateFailed),
 		intake.ClaimFailed{Issue: tree.key, Role: claim.RoleArchitect, Reason: held.Failure,
 			Cause: held.FailureCause, Budgets: held.Budgets, Limits: r.sup.deps.Limits}, r.engine); err != nil {
 		r.fatalf("apply the failure of %s's architect at launch %d: %v", tree.key, held.Generation, err)
@@ -2329,7 +2392,7 @@ func (r *keptRun) readyFact(tree *keptTree) {
 }
 
 func (r *keptRun) applyReadyFact(tree *keptTree, key string, launch uint64) error {
-	if _, err := intake.ApplyFact(r.ctx, r.pool, terminalSource, key,
+	if _, err := r.applyFact(terminalSource, key,
 		intake.ClaimReady{Issue: tree.key, Role: claim.RoleArchitect, Launch: launch}, r.engine); err != nil {
 		return err
 	}
@@ -2724,6 +2787,7 @@ func (r *keptRun) restartDaemon() {
 }
 
 func (r *keptRun) quiesce() {
+	defer r.observer.timeAction("quiesce")()
 	r.records.fails.Store(false)
 	r.rt.setRefuses(false)
 	r.publisher.setMode(keptDelivers)
@@ -2778,7 +2842,7 @@ func (r *keptRun) passHeldHours() bool {
 
 func (r *keptRun) unblockAndPromote() {
 	r.mirror(keptBlocker, "done", 2)
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("quiesce-tick:%s", keptRoot),
+	if _, err := r.applyFact("dispatch", fmt.Sprintf("quiesce-tick:%s", keptRoot),
 		intake.ControllerTick{}, r.engine, r.admission); err != nil {
 		r.fatalf("promote the roots the line held out: %v", err)
 	}
@@ -2794,6 +2858,7 @@ func (r *keptRun) unblockAndPromote() {
 }
 
 func (r *keptRun) readRank() error {
+	defer r.observer.timeAction("rank")()
 	if err := payOwedPasses(r.ctx, r.pool, r.engine, r.admission); err != nil {
 		return err
 	}
@@ -2870,6 +2935,7 @@ func (r *keptRun) runLeftoverRow(left []record.OutboxRow) {
 }
 
 func (r *keptRun) expedite(id int64) {
+	defer r.observer.timeAction("expedite")()
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := r.records.ExpediteOutbox(r.ctx, tx, record.OutboxRow{ID: id}, time.Now().UTC())
 		return err
@@ -3369,6 +3435,7 @@ func (r *keptRun) waitsForItsSlot(tree *keptTree) bool {
 }
 
 func (r *keptRun) waitMachines() {
+	defer r.observer.timeAction("machine-join")()
 	for _, tree := range r.roots {
 		if machine, found := r.sup.Machine(tree.token); found {
 			testwait.Returns(r.t, fmt.Sprintf("%s's architect's machine's decisions in flight to end, at seed %d, step %d", tree.key, r.seed, r.step), machine.Wait)
