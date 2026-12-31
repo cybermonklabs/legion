@@ -430,7 +430,6 @@
 ["TestListUsersAnswersAnEmptyListWhenNobodyHasSignedIn"]	300
 ["TestListUsersAnswersEveryCredential"]	300
 ["TestMissingIssueReadKeepsTheConnectionsPreparedStatements"]	300
-["TestNeedsAddsOfOneIssueAtOnceCountTheLinksReadUnderTheDependencyLock"]	300
 ["TestNeedsChangesOfOneIssueAtOnceEachKeepTheirChange"]	300
 ["TestNewChildPlaceSkipsDoneIssues"]	300
 ["TestNewChildRanksBelowItsParent"]	300

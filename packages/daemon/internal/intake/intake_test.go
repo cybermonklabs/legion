@@ -613,6 +613,7 @@ func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	recordCaptureIssue(t, pool, "CAPTURE-208")
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
@@ -833,7 +834,7 @@ func TestAnInvalidDispatchIssueNotificationRequestsRecoveryBeforeCallingAck(t *t
 	delivery := newDelivery(t, dispatchConsumerName(spec.Project), replayIssueSubject("CAPTURE-3"), []byte(`{`), 1, spec.Clock.Now())
 	watched := &ackWatch{fakeDelivery: delivery, onAck: func() { calls = append(calls, "ack") }}
 
-	if !consumers.handoffIssue(t.Context(), watched, &delivery.metadata, consumerRun{spec: spec, remade: &remadeFailures{}}, &consumerProgress{}) {
+	if !consumers.handoffIssue(t.Context(), watched, &delivery.metadata, consumerRun{spec: spec, remade: &remadeFailures{}}) {
 		t.Fatal("the native receiver did not take the invalid owned notification")
 	}
 	if want := []string{"recover", "ack"}; !slices.Equal(calls, want) {

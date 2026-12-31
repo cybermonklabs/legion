@@ -759,8 +759,8 @@ func TestPauseKeepsThePods(t *testing.T) {
 				return fmt.Sprintf("%s's worker is in round %q told at %v while the project is paused, want the round open and its bound not reached",
 					issue, c.UpdateRound, c.UpdateToldAt)
 			}
-			if told := r.count(`select count(*) from outbox where kind = 'controller_notice' and payload->>'kind' = 'update-stalled'
-				and issue = $1`, issue); told != 0 {
+			if told := r.count(`select count(*) from outbox where issue = $1 and (kind = 'controller_notice' and payload->>'kind' = 'update-stalled'
+				or kind = 'notice' and payload->>'kind' = 'message-refused' and payload->>'reason' like 'The update round %')`, issue); told != 0 {
 				return fmt.Sprintf("%s's round was told past its bound %d times while the project is paused, want never", issue, told)
 			}
 		}

@@ -389,7 +389,7 @@ func TestAPageOfRecordedPlansFiltersTheirReferencesWithOneRead(t *testing.T) {
 		}
 	}
 
-	request := testserver.WithAdmittedCaller(t, rig.Served, rig.Caller.Presenting(t, http.MethodGet, "/api/v1/events/log", apitest.ScopedToken, nil))
+	request := testserver.WithAdmittedCaller(t, rig.Served, rig.Caller.Presenting(t, http.MethodGet, "/api/v2/events", apitest.ScopedToken, nil))
 	who := api.ServerRequestReaderForTest(rig.Served, request)
 	ctx := core.WithRequestViewerForTest(context.WithValue(request.Context(), apitest.CountedRead{}, true), who)
 	viewer, err := api.ServerRequestViewerForTest(rig.Served, ctx)

@@ -11,12 +11,12 @@ import (
 
 func (s *server) servedDeclarations() []core.RegisteredDecl {
 	return slices.DeleteFunc(s.Registries().SortedDeclarations(), func(declaration core.RegisteredDecl) bool {
-		return declaration.Decl.TestHook && !s.Deps.TestHooks.Enabled
+		return declaration.Decl.TestHook.Marked() && !s.Deps.TestHooks.Enabled
 	})
 }
 
 func testHookRoutes(s *server, hook core.RouteDecl) []core.ApiRoute {
-	atV1 := v1Route(s, hook)
+	atV1 := core.V1Route(s.Server, hook)
 	atV1.TestHook = true
 	atV2 := atV1
 	atV2.Pattern = core.TestHookV2Pattern(hook.Pattern)

@@ -122,12 +122,12 @@ func TestDecisionBlockChecksPastFiveAreNotMade(t *testing.T) {
 	}
 }
 
-func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
+func TestDecisionBlockCheckHoldsUpNoOtherEdit(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: clocktest.Held(), Settle: apitest.PastTheRun})
-	apitest.CreateSuggestionProject(t, handler, "GATE")
+	apitest.CreateSuggestionProject(t, handler, "DBCK")
 	spec := "# Spec\n\nPlanning notes.\n"
-	issue := testserver.CreateAdviceIssue(t, handler, "GATE", "Gated edits", &spec)
+	issue := testserver.CreateAdviceIssue(t, handler, "DBCK", "Edited twice", &spec)
 	apitest.DrainSearchItems(t, context.Background(), database)
 
 	lockTx, err := database.Pool.Begin(context.Background())
@@ -159,7 +159,7 @@ func TestDecisionBlockCheckDoesNotHoldTheConditionalEditGate(t *testing.T) {
 		apitest.StartJSONRequest(t, ctx, handler, http.MethodPost, target, second))
 	select {
 	case response := <-firstDone:
-		t.Fatalf("the first edit answered (status %d) before the second, which waited on its gate", response.Code)
+		t.Fatalf("the first edit answered (status %d) before the second, which waited for it", response.Code)
 	default:
 	}
 	if secondResponse.Code != http.StatusOK {

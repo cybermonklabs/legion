@@ -1,0 +1,11 @@
+# nats-mailrules-noted-write-gap-exposes-page: an unfinished write-back exposes a gaps-alone page after its owed gap was already noted.
+# package: ./internal/catchup/mailrules/
+# must fail: TestAFullRecordLetsMailMakeRoomBeforeItsListCanStand
+--- a/packages/envoy/internal/catchup/mailrules/page.go
++++ b/packages/envoy/internal/catchup/mailrules/page.go
+@@ -54,4 +54,4 @@
+ 	}
+-	if (!f.WritingList || !f.WriteGapNoted) && len(f.RecordedGaps) == openGapsMax && (f.NoList || f.SignInFirst || f.GapNoRoom) {
++	if len(f.RecordedGaps) == openGapsMax && (f.NoList || f.SignInFirst || f.GapNoRoom) {
+ 		if f.RetryAfterMS <= 0 {
+ 			return PageDecision{}, errors.New("mailrules: full-gap page has no retry time")

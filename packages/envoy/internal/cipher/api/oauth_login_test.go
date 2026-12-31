@@ -377,6 +377,9 @@ func TestReusingARotatedRefreshTokenRevokesTheMachine(t *testing.T) {
 	if _, err := m.refresh(tok); err != nil {
 		t.Fatalf("refresh: %v", err)
 	}
+	if left := storetest.EndedRights(t, rig.Store.Pool); len(left) != 0 {
+		t.Errorf("a renewal leaves the ended rights %q, want none: the login goes on", left)
+	}
 	ctx := context.Background()
 	if _, err := rig.Store.Pool.Exec(ctx, `update oauth_refresh_tokens set grace_until = now() - interval '1 second' where grace_until is not null`); err != nil {
 		t.Fatal(err)
@@ -384,6 +387,13 @@ func TestReusingARotatedRefreshTokenRevokesTheMachine(t *testing.T) {
 	_, err := m.refresh(tok)
 	if code, _ := oauthErrorCode(t, err); code != "invalid_grant" {
 		t.Fatalf("replaying the rotated token = %s, want invalid_grant", code)
+	}
+	var request string
+	if err := rig.Store.Pool.QueryRow(ctx, `select distinct request_id from oauth_refresh_tokens where credential_id = $1`, credentialID).Scan(&request); err != nil {
+		t.Fatal(err)
+	}
+	if left, want := storetest.EndedRights(t, rig.Store.Pool), []string{"credential " + credentialID + " credential_revoked", "token " + request + " token_revoked"}; !slices.Equal(left, want) {
+		t.Errorf("the reuse leaves the ended rights %q, want %q", left, want)
 	}
 	if status, body := enrollSession(t, rig, m.key, credentialID); status != http.StatusUnauthorized || decode[wireError](t, body).Code != "LAUNCHER_INVALID" {
 		t.Fatalf("enroll after the reuse = %d %s, want 401 LAUNCHER_INVALID", status, body)

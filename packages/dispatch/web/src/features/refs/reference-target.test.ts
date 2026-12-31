@@ -27,6 +27,7 @@ import type {
   DispatchEvent,
   DocumentReferenceSummary,
   GraphReferences,
+  IssueDetails,
   IssueReferenceSummary,
   MessageRead,
 } from "../../api/types";
@@ -447,6 +448,34 @@ test("hovering an issue warms the full issue and its spec text, which the hover 
     ["artifact", "spec-1", "text"],
   ]);
   expect(reads.getIssueSummary).not.toHaveBeenCalled();
+});
+
+test("hovering an issue a page holds whole warms its spec from that read and refreshes that shape", async () => {
+  const reads = spyReads();
+  const refreshed = Promise.withResolvers<IssueDetails>();
+  reads.getIssue.mockReturnValue(refreshed.promise as never);
+  const queryClient = new QueryClient();
+  const held = {
+    artifacts: [{ id: "spec-1", kind: "doc" }],
+    key: "CORE-1",
+    primary_artifact_id: "spec-1",
+  };
+  const whole = ["issue", "CORE-1", "full"];
+  queryClient.setQueryData(whole, held);
+  prefetchReference(queryClient, { key: "CORE-1", kind: "issue" });
+  await waitFor(() =>
+    expect(reads.getArtifactText, "the warm waited for the refresh").toHaveBeenCalledWith("spec-1")
+  );
+  expect(reads.getIssue).toHaveBeenCalledTimes(1);
+  expect(queryClient.getQueryState(whole)?.fetchStatus).toBe("fetching");
+  refreshed.resolve({ ...held, title: "Revised issue" } as never);
+  await waitFor(() =>
+    expect(queryClient.getQueryData(whole)).toMatchObject({ title: "Revised issue" })
+  );
+  await expectKeys(queryClient, [
+    ["issue", "CORE-1", "full"],
+    ["artifact", "spec-1", "text"],
+  ]);
 });
 
 // If this test fails because it is brittle, delete it.
@@ -1367,4 +1396,20 @@ test("a session the registry lists reads as its title trimmed, one it lists unti
     title: undefined,
   });
   expect(listAgentStates).not.toHaveBeenCalled();
+});
+
+test("hovering an issue whose held answer is old still reads it in the hover's delay", async () => {
+  const reads = spyReads();
+  const queryClient = new QueryClient();
+  queryClient.setQueryData(
+    ["issue", "CORE-1"],
+    { artifacts: [{ id: "spec-1", kind: "doc" }], key: "CORE-1", primary_artifact_id: "spec-1" },
+    { updatedAt: Date.now() - 600_000 }
+  );
+  prefetchReference(queryClient, { key: "CORE-1", kind: "issue" });
+  await expectKeys(queryClient, [
+    ["issue", "CORE-1"],
+    ["artifact", "spec-1", "text"],
+  ]);
+  expect(reads.getIssue, "the hover left its held answer unrefreshed").toHaveBeenCalledTimes(1);
 });

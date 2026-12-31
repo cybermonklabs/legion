@@ -407,7 +407,7 @@ standin_put_access_private >"$WORK_DIR/calls/priv-private.out" 2>&1 ||
 read_back="$(priv_row)"
 [ "$read_back" = "private|$PRIV_OWNER|$BOB" ] ||
   setup_fail "$PRIV_PROJECT reads back as '$read_back', not private with owner $PRIV_OWNER and $BOB listed"
-note "made $PRIV_PROJECT private with owner $PRIV_OWNER and $BOB listed by writing its rows: the stand-in for PUT /api/v1/projects/$PRIV_PROJECT/access {\"visibility\":\"private\"}, which this release refuses, and PUT /api/v1/projects/$PRIV_PROJECT/access/persons/$BOB"
+note "made $PRIV_PROJECT private with owner $PRIV_OWNER and $BOB listed by writing its rows: the stand-in for PUT /api/v1/projects/$PRIV_PROJECT/access {\"visibility\":\"private\"}, which this Dispatch refuses, and PUT /api/v1/projects/$PRIV_PROJECT/access/persons/$BOB"
 
 METADATA_PORT_FILE="$WORK_DIR/metadata-port"
 PYTHON3_BIN="$(host_tool python3)" || exit 1

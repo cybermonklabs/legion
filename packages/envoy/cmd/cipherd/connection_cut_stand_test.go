@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/relaywire"
 	"github.com/sjawhar/envoy/testpool"
@@ -311,7 +312,7 @@ func frozenBuild() cmdtest.Command {
 
 func newCutStand(t *testing.T, machines ...string) *cutStand {
 	t.Helper()
-	return newCutStandOn(t, nativeBuild(""), machines...)
+	return newCutStandOn(t, deployedTimesBuild(), machines...)
 }
 
 func newCutStandOn(t *testing.T, build cmdtest.Command, machines ...string) *cutStand {
@@ -398,12 +399,29 @@ func (s *cutStand) serverWithoutSignIns(t *testing.T) (alone, beside *testnats.H
 
 type nativeMail struct{ to, from *mail }
 
+func (p pathSession) nativeSubjects(t *testing.T, conn *nats.Conn) (to, from string) {
+	t.Helper()
+	contextID, err := p.contextAt(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heartbeat, err := native.SessionServiceSubject(native.HeartbeatVerb, p.name, contextID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers, err := native.SessionServiceReplyPrefix(p.name, contextID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return answers + ".mail", heartbeat
+}
+
 func (s *cutStand) nativeMail(t *testing.T, p pathSession, conn *nats.Conn) nativeMail {
 	t.Helper()
-	subject := "test.native." + p.name
+	to, from := p.nativeSubjects(t, conn)
 	return nativeMail{
-		to:   startMail(t, "the first mail to "+p.name+" on its native path", subject+".to", s.outsider, conn),
-		from: startMail(t, "the first mail from "+p.name+" on its native path", subject+".from", conn, s.outsider),
+		to:   startMail(t, "the first mail to "+p.name+" on its native path", to, s.outsider, conn),
+		from: startMail(t, "the first mail from "+p.name+" on its native path", from, conn, s.outsider),
 	}
 }
 
@@ -483,7 +501,7 @@ func (s *cutStand) changePath(t *testing.T, session string, asked pathAsked) int
 	if status != http.StatusOK || answer["from_path_ended"] != false {
 		t.Fatalf("the change of %s = %d %v, want 200 with the old path not ended yet", session, status, answer)
 	}
-	return valueOf[int64](t, s, `select coalesce(cut_number, 0) from session_path_changes where session = $1`, session)
+	return valueOf[int64](t, s, `select coalesce(cut_number, 0) from session_path_changes where session = $1 order by place desc limit 1`, session)
 }
 
 // Sent counts also the messages that the sender had no connection for any more.
@@ -544,14 +562,15 @@ func requireCutInTime(t *testing.T, conn *nats.Conn, since time.Time, whose stri
 	t.Logf("the connection of %s was cut %s after its right ended", whose, time.Since(since).Round(time.Millisecond))
 }
 
-func (s *cutStand) requireLogged(t *testing.T, user, cause, server string) {
+func (s *cutStand) requireLogged(t *testing.T, user, cause, server string, ends ...int64) {
 	t.Helper()
 	testwait.WithinPolling(t, soon, 50*time.Millisecond, fmt.Sprintf("an auth process to log that it cut %s at %s for %s", user, server, cause), func() bool {
 		return slices.ContainsFunc(s.brokers, func(broker *brokerProcess) bool {
 			return slices.ContainsFunc(recordsWith(broker.Log(), cutOfOne, map[string]any{"user": user, "cause": cause, "server": server, "outcome": "cut"}), func(line map[string]any) bool {
 				_, numbered := line["connection"].(float64)
 				_, sized := line["pending_bytes"].(float64)
-				return numbered && sized
+				of, _ := line["ends"].([]any)
+				return numbered && sized && !slices.ContainsFunc(ends, func(end int64) bool { return !slices.Contains(of, any(float64(end))) })
 			})
 		})
 	})
@@ -636,19 +655,37 @@ func (s *cutStand) requireServiceOut(t *testing.T, token, whose string) {
 	t.Helper()
 	for _, hub := range s.hubs {
 		for _, url := range []string{hub.URL(), hub.WebSocketURL()} {
-			testwait.WithinPolling(t, soon, pathAskEvery, fmt.Sprintf("the refusal of %s at %s", whose, hub.Name()), func() bool {
-				conn, err := serviceAt(url, token)
-				closedBeforeTheClientRead := errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE)
-				if err == nil {
-					conn.Close()
-					t.Errorf("the hub's server %s let %s in", hub.Name(), whose)
-				} else if !closedBeforeTheClientRead && !errors.Is(err, nats.ErrAuthorization) {
-					t.Errorf("the sign-in of %s at %s ended with %v, want the hub's refusal", whose, hub.Name(), err)
-				}
-				return !closedBeforeTheClientRead
-			})
+			if conn, err := serviceAt(url, token); err == nil {
+				conn.Close()
+				t.Errorf("the hub's server %s let %s in", hub.Name(), whose)
+			} else if !s.wasRefused(err) {
+				t.Errorf("the sign-in of %s at %s ended with %v, want the hub's refusal", whose, hub.Name(), err)
+			}
 		}
 	}
+}
+
+// wasRefused reports whether a sign-in at one of the hub's servers ended with err because that server refused
+// it. The server closes the connection right after its refusal. A WebSocket client that is still writing its
+// sign-in then ends with the failed write and never reads the refusal. It ends the same way when the server
+// closes for another reason, so the server's log decides.
+func (s *cutStand) wasRefused(err error) bool {
+	if errors.Is(err, nats.ErrAuthorization) {
+		return true
+	}
+	var closed *net.OpError
+	brokenOff := errors.Is(err, syscall.EPIPE) || errors.Is(err, syscall.ECONNRESET)
+	if !brokenOff || !errors.As(err, &closed) {
+		return false
+	}
+	client := fmt.Sprintf(" %v - wid:", closed.Source)
+	return slices.ContainsFunc(s.hubs, func(hub *testnats.HubProcess) bool {
+		return hub.WebSocketURL() == "ws://"+closed.Addr.String() && testwait.Holds(5*time.Second, 10*time.Millisecond, func() bool {
+			return slices.ContainsFunc(strings.Split(hub.Log(), "\n"), func(line string) bool {
+				return strings.Contains(line, client) && strings.Contains(line, " - authentication error")
+			})
+		})
+	})
 }
 
 func (s *cutStand) overdue(t *testing.T) []map[string]float64 {

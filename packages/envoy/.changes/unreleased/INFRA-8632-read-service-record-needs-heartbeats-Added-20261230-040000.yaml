@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  The read service gets a fourth setting, `ENVOY_CATCHUP_RECORD_NEEDS_HEARTBEATS`, `on` or `off`, and
+  `off` by default. With `on`, a replica that has stored no session's presence in the last 55 seconds
+  does not write the service's own record. So where no heartbeat reaches the service, for example after
+  a wrong right on the hub, the record grows old and an absence is unknown. With `off`, sessions at work
+  then look gone after 300 seconds, as before. The setting may be `on` only where `envoy-probe` runs and
+  at least one agent does.
+time: 2026-12-30T04:00:00Z
+custom:
+  Issue: INFRA-8632

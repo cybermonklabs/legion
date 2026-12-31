@@ -37,10 +37,10 @@ func (r *outbox) settleStoredNotice(ctx context.Context, stored intake.KeptNotic
 		r.log.Warn("outbox notice ended undelivered: Envoy reported it "+exception.Reason, "issue", reported.issue, "kind", reported.notice.Kind,
 			"topic", exception.OriginalTopic, "key", exception.DedupeKey, "reason", exception.Reason, "resends", reported.notice.Resends, "notice", stored.ID)
 	})
-	if catchUp := reported.notice.CatchUp; catchUp != nil && catchUp.Kept != nil {
+	if reported.notice.NamesKept() {
 		return r.unreadKept(ctx, reported, exception.Reason)
 	}
-	return r.endNotice(ctx, reported, fmt.Sprintf("not delivered: its stored notice ended it (%s)", exception.Reason))
+	return nil
 }
 
 func (r *outbox) unsettledOwnSend(ctx context.Context, stored intake.KeptNotice) {

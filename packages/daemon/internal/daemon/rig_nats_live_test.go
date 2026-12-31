@@ -171,7 +171,7 @@ func (n *rigNATS) configuration() string {
 	b.WriteString(user("Dispatch's user: core.DispatchPermissions("+n.grants.Machine+") at "+n.grants.Revision,
 		map[string]any{"user": "dispatch", "password": n.dispatchPassword, "permissions": n.grants.Dispatch}))
 	b.WriteString(user("the rig's own reads, which no process under test is handed", nkey(n.adminPublic, everything)))
-	b.WriteString(user("the provisioning of the buckets a listener copies (provisionCopiedBuckets) and of ClickHouse's durable, which no process under test is handed",
+	b.WriteString(user("the fixture login provisions the operator-managed buckets (provisionCopiedBuckets) and ClickHouse's durable. No process under test receives it",
 		map[string]any{"user": "fixture", "password": n.fixturePassword, "permissions": everything}))
 	b.WriteString(user("members: core.SessionPermissions at "+n.grants.Revision+", the no_auth_user every session that presents no credential is", nkey(n.sessionPublic, n.grants.Sessions)))
 	b.WriteString("  ]\n}\n")
@@ -276,7 +276,7 @@ func (n *rigNATS) provisionCopiedBuckets() {
 	cmd := exec.Command(testbuild.EnvoyBinary(t, "./internal/testnats/cmd/fixturebuckets"))
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "FIXTUREBUCKETS_URL=" + n.fixtureURL}
 	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("fixturebuckets could not provision the rig's nats-server with the buckets a listener copies: %v\n%s", err, output)
+		t.Fatalf("fixturebuckets could not provision the rig's nats-server with the operator-managed buckets: %v\n%s", err, output)
 	}
 }
 

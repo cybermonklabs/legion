@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -106,7 +107,7 @@ func requireChildStatusUnchanged(t *testing.T, rig *testserver.LegionStatusRig, 
 
 func requireChildStatusRefusal(t *testing.T, response *httptest.ResponseRecorder, code, reason string) {
 	t.Helper()
-	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
+	refusal := apitest.DecodeBody[core.ErrorBodyForTest](t, response)
 	if response.Code != http.StatusForbidden || refusal.Code != code || !strings.Contains(strings.ToLower(refusal.Error), reason) {
 		t.Errorf("status=%d body=%s; want 403 %s naming %q", response.Code, response.Body.String(), code, reason)
 	}
@@ -137,7 +138,7 @@ func TestTurningOnProvenSessionsRequiresDaemonPublishedArchitectsForChildTodo(t 
 	child := rig.Issue(t, nil, legacyRoot, "triage")
 	apitest.RequireTaken(t, "shared-token row still qualifies while proven sessions are off",
 		patch.Write(t, rig, architect, child, "todo", false), http.StatusOK)
-	switchResponse := rig.AsPerson(t, http.MethodPut, "/api/v1/projects/"+apitest.BrokerTestProject+"/proven-sessions", map[string]any{})
+	switchResponse := rig.AsPerson(t, http.MethodPatch, "/api/v2/projects/"+apitest.BrokerTestProject, map[string]any{"proven_sessions": true})
 	if !apitest.AnsweredProvenSessions(t, "turn proven sessions on", http.StatusOK, switchResponse) {
 		t.Fatal("proven sessions stayed off")
 	}
@@ -169,7 +170,7 @@ func TestTheLegacyRoleHolderMirrorDoesNotProveAChangedRole(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
 	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
-	rig.PublishRoles(t, root, api.IssueRoleHolderForTest{Role: "reviewer", Session: apitest.ChildStatusArchitect})
+	rig.PublishRoles(t, root, issues.IssueRoleHolderForTest{Role: "reviewer", Session: apitest.ChildStatusArchitect})
 	tag, err := rig.Database.Pool.Exec(t.Context(), `update issue_role_holders set role = 'architect', daemon_proven = true
 		where issue_key = $1 and session = $2 and role = 'reviewer'`, root, apitest.ChildStatusArchitect)
 	if err != nil || tag.RowsAffected() != 1 {
@@ -769,7 +770,7 @@ func TestAMovedControllerBindingRefusesOnlyTheMovesItGranted(t *testing.T) {
 func TestAChildsStatusAuthorityLocksNoAncestorOfAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
-	if created := rig.AsPerson(t, http.MethodPost, "/api/v1/projects", map[string]any{"key": apitest.LegionOtherProject, "name": "Other"}); created.Code != http.StatusCreated {
+	if created := rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": apitest.LegionOtherProject, "name": "Other"}); created.Code != http.StatusCreated {
 		t.Fatalf("create project %s: status=%d body=%s", apitest.LegionOtherProject, created.Code, created.Body.String())
 	}
 	made := rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{"project": apitest.LegionOtherProject, "title": rig.Title(), "force": true})
@@ -931,7 +932,7 @@ func TestStatusChangeRecordsTheCredentialProvenSession(t *testing.T) {
 func TestStatusChangeRefusesAControllerCredentialFromAnotherProject(t *testing.T) {
 	t.Parallel()
 	rig := childStatusRig(t)
-	apitest.RequireTaken(t, "create the other project", rig.AsPerson(t, http.MethodPost, "/api/v1/projects",
+	apitest.RequireTaken(t, "create the other project", rig.AsPerson(t, http.MethodPost, "/api/v2/projects",
 		map[string]any{"key": apitest.LegionOtherProject, "name": "Other"}), http.StatusCreated)
 	root := rig.Issue(t, []string{"legion"}, "", "in_progress")
 	child := rig.Issue(t, nil, root, "in_progress")

@@ -5,9 +5,11 @@ package store
 import (
 	"context"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
-const withoutOwableIndexes = false
+var withoutOwableIndexes = testdb.RefuseHookSetting("DISPATCH_TEST_WITHOUT_OWABLE_INDEXES")
 
 func dropOwableIndexesOfTemplate(*testing.T, *Store) {}
 

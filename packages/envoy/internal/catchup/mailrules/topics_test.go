@@ -1,0 +1,125 @@
+package mailrules
+
+import (
+	"reflect"
+	"testing"
+)
+
+func TestRefusedTopics(t *testing.T) {
+	for _, tc := range []struct {
+		name, topic     string
+		change          func(*TopicFacts)
+		reason, instead string
+		later           bool
+		leaves          []string
+	}{
+		{"invalid", "notifications..x", nil, "not_a_topic", "", false, nil},
+		{"not notifications", "somewhere.>", nil, "not_a_topic", "", false, nil},
+		{"bad wildcard", "notifications.foo>x", nil, "not_a_topic", "", false, nil},
+		{"other direct", "notifications.agent.other", nil, "name_of_another_session", "", false, nil},
+		{"own direct", "notifications.agent.self", nil, "", "", false, nil},
+		{"role", "notifications.role.ACME.worker", nil, "private_lane", "", false, nil},
+		{"envoy", "notifications.envoy.list.self", nil, "private_lane", "", false, nil},
+		{"other notice", "notifications.envoy.notice.ACME.other", nil, "private_lane", "", false, nil},
+		{"own notice", "notifications.envoy.notice.ACME.self", nil, "", "", false, nil},
+		{"dispatch form", "notifications.dispatch.agent.ACME.other", nil, "private_lane", "", false, nil},
+		{"private project", "notifications.dispatch.project.ACME.>", func(f *TopicFacts) { f.ProjectAccess = "closed" }, "private_project", "", false, nil},
+		{"unknown project", "notifications.dispatch.project.ACME.>", func(f *TopicFacts) { f.ProjectAccess = "unread" }, "", "", true, nil},
+		{"missing project access", "notifications.dispatch.project.ACME.>", func(f *TopicFacts) { f.ProjectAccess = "" }, "", "", true, nil},
+		{"unknown project access", "notifications.dispatch.project.ACME.>", func(f *TopicFacts) { f.ProjectAccess = "unknown" }, "", "", true, nil},
+		{"limited github", "notifications.github.owner.repo.>", func(f *TopicFacts) { f.Member = "limited" }, "limited_member", "", false, nil},
+		{"raw ci", "notifications.ci.>", nil, "raw_ci", "notifications.github.<owner>.<repo>.ci.>", false, nil},
+		{"ci", "notifications.github.owner.repo.ci.>", nil, "ci_not_yet", "", false, nil},
+		{"no right", "notifications.dispatch.>", func(f *TopicFacts) { f.Allowed = []string{"notifications.github.>"} }, "no_right", "", false, nil},
+		{"whole repository", "notifications.github.owner.repo.>", nil, "", "", false, []string{"ci_events"}},
+		{"all", "notifications.>", func(f *TopicFacts) { f.ReachesPrivateProjects = true }, "", "", false, []string{"private_projects", "ci_events", "direct_mail"}},
+		{"limited all", "notifications.>", func(f *TopicFacts) { f.Member = "limited"; f.ReachesPrivateProjects = true; f.ReachesNoProject = true }, "", "", false, []string{"private_projects", "github_events", "no_project", "ci_events", "direct_mail"}},
+		{"limited team", "notifications.team.a.>", func(f *TopicFacts) { f.Member = "limited"; f.NoProjectTopic = true }, "limited_member", "", false, nil},
+		{"limited slack", "notifications.slack.a.>", func(f *TopicFacts) { f.Member = "limited"; f.NoProjectTopic = true }, "limited_member", "", false, nil},
+		{"limited meeting", "notifications.meeting.a.>", func(f *TopicFacts) { f.Member = "limited"; f.NoProjectTopic = true }, "limited_member", "", false, nil},
+		{"merge state", "notifications.github._._.merge_state.other.owner.repo.1", func(f *TopicFacts) { f.Member = "limited" }, "limited_member", "", false, nil},
+		{"other subagent", "notifications.agent.subagent~b3RoZXI~child", nil, "name_of_another_session", "", false, nil},
+		{"plain id in a subagent's name", "notifications.agent.subagent~self~child", nil, "name_of_another_session", "", false, nil},
+		{"own subagent that the caller did not read", "notifications.agent.subagent~c2VsZg~child", nil, "name_of_another_session", "", false, nil},
+		{"wildcard beside the own subagent", "notifications.agent.*", func(f *TopicFacts) { f.OwnSubagent = true }, "name_of_another_session", "", false, nil},
+		{"longer name than the own subagent", "notifications.agent.subagent~c2VsZg~child.more", func(f *TopicFacts) { f.OwnSubagent = true }, "name_of_another_session", "", false, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := TopicFacts{Session: "self", Allowed: []string{">"}, Member: "full", ProjectAccess: "open"}
+			if tc.change != nil {
+				tc.change(&f)
+			}
+			got := JudgeTopic(tc.topic, f)
+			if got.Reason != tc.reason || got.Instead != tc.instead || got.Later != tc.later || !reflect.DeepEqual(got.LeavesOut, tc.leaves) {
+				t.Fatalf("got %+v", got)
+			}
+		})
+	}
+	if got := JudgeTopic("notifications.github.owner.*.>", TopicFacts{Allowed: []string{"notifications.github.owner.repo.>"}, Member: "full"}); got.Reason != "no_right" {
+		t.Fatalf("wildcard widened a grant: %+v", got)
+	}
+	for topic, subagent := range map[string]bool{"notifications.agent.self": false, "notifications.agent.subagent~c2VsZg~child": true} {
+		verdict := JudgeTopic(topic, TopicFacts{Session: "self", OwnSubagent: subagent})
+		got := ChangeList(ListFacts{LogID: "l", AllSlicesPlaced: true}, ListChange{Start: true, Whole: true, Add: []string{topic}}, []TopicVerdict{verdict})
+		if !verdict.Omit || len(got.Refused) != 0 || got.List == nil || len(got.List.Topics) != 0 {
+			t.Fatalf("own name was followed or refused: %+v", got)
+		}
+	}
+}
+
+func TestAClosedTopicStaysOffUntilANewAdd(t *testing.T) {
+	standing := TopicList{Topics: []string{"a", "b"}, TakenOff: []TopicRefusal{{Topic: "old", Reason: "no_right"}}}
+	got := TakeOff(standing, []TopicVerdict{{Topic: "a", Reason: "private_project"}, {Topic: "b", Later: true}})
+	if !reflect.DeepEqual(got.Topics, []string{"b"}) || len(got.TakenOff) != 2 {
+		t.Fatalf("got %+v", got)
+	}
+	again := TakeOff(got, []TopicVerdict{{Topic: "a"}, {Topic: "b"}})
+	if !reflect.DeepEqual(again, got) {
+		t.Fatalf("reopened topic came back: %+v", again)
+	}
+}
+
+func TestMissingMemberCountsAsLimitedForTopics(t *testing.T) {
+	for _, topic := range []string{"notifications.github.owner.repo.>", "notifications.team.a.>", "notifications.slack.a.>", "notifications.meeting.a.>"} {
+		for _, member := range []string{"", "limited", "full"} {
+			got := JudgeTopic(topic, TopicFacts{Member: member, Allowed: []string{">"}, ProjectAccess: "open", NoProjectTopic: topic != "notifications.github.owner.repo.>"})
+			if member != "full" && got.Reason != "limited_member" {
+				t.Fatalf("%q on %s: %+v", member, topic, got)
+			}
+			if member == "full" && got.Reason != "" {
+				t.Fatalf("full on %s: %+v", topic, got)
+			}
+		}
+	}
+}
+
+func TestLimitedMemberCanFollowSlackOfAnOwnProject(t *testing.T) {
+	for _, member := range []string{"", "limited"} {
+		for _, tc := range []struct {
+			name, topic, access   string
+			ownChannel, noProject bool
+			reason                string
+			later                 bool
+		}{
+			{"own Slack", "notifications.slack.channel.>", "open", true, true, "", false},
+			{"Slack of no own project", "notifications.slack.channel.>", "open", false, false, "limited_member", false},
+			{"private Slack stays closed", "notifications.slack.channel.>", "closed", true, true, "private_project", false},
+			{"unread private Slack waits", "notifications.slack.channel.>", "unread", true, true, "", true},
+			{"own project team", "notifications.team.a.>", "open", false, false, "", false},
+			{"own project meeting", "notifications.meeting.a.>", "open", false, false, "", false},
+			{"GitHub never opens", "notifications.github.owner.repo.>", "open", true, false, "limited_member", false},
+			{"merge state never opens", "notifications.github._._.merge_state.other.owner.repo.1", "open", true, false, "limited_member", false},
+		} {
+			t.Run(member+"/"+tc.name, func(t *testing.T) {
+				got := JudgeTopic(tc.topic, TopicFacts{Member: member, Allowed: []string{">"}, ProjectAccess: tc.access, NoProjectTopic: tc.noProject, SlackInSessionProject: tc.ownChannel})
+				if got.Reason != tc.reason || got.Later != tc.later {
+					t.Fatalf("got %+v", got)
+				}
+				list := ChangeList(ListFacts{LogID: "l", AllSlicesPlaced: true}, ListChange{Start: true, Whole: true, Add: []string{tc.topic}}, []TopicVerdict{got})
+				if list.Status != "stored" || (len(list.List.Topics) == 1) != (tc.reason == "" && !tc.later) {
+					t.Fatalf("topic judgement was not applied to the list: %+v", list)
+				}
+			})
+		}
+	}
+}

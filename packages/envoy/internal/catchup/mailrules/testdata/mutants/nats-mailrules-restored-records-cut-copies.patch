@@ -1,0 +1,15 @@
+# nats-mailrules-restored-records-cut-copies: restored records lose every number of a copy although the mailbox is whole.
+# package: ./internal/catchup/mailrules/
+# must fail: TestRestoredRecordsNoteTheCopiesThatOthersMayHaveHandled
+--- a/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
++++ b/packages/envoy/internal/catchup/mailrules/mailbox_recovery.go
+@@ -74,9 +74,6 @@
+ 	out := record
+ 	out.MaybeUpTo = MailboxSeq{MailboxID: f.MailboxID, Seq: f.Newest}
+ 	out.Gaps = gap.Gaps
+-	if record.MailboxID == f.MailboxID {
+-		return MailboxRecoveryDecision{Record: out, Write: true}
+-	}
+ 	through := mailboxRecoveryThrough(f.Parts)
+ 	out.MailboxID = f.MailboxID
+ 	out.Place = clipMailboxPlace(record.Place, through)

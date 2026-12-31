@@ -2,312 +2,174 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { utf8Bytes } from "./dispatch-text-rules";
-import { envoyTopicDigest } from "./envoy-native-context-records";
-import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import {
   decodeEnvoyTransfer,
-  decodeEnvoyTransferTopic,
-  ENVOY_TRANSFER_ACTIVATED_MAX_BYTES,
-  ENVOY_TRANSFER_COMMITTED_MAX_BYTES,
+  ENVOY_LISTED_TOPICS_MAX_BYTES,
   ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS,
   ENVOY_TRANSFER_MAX_BYTES,
-  ENVOY_TRANSFER_MAX_TOPICS,
-  ENVOY_TRANSFER_OPEN_MAX_BYTES,
-  ENVOY_TRANSFER_PROFILES,
-  ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES,
+  ENVOY_TRANSFER_SIDES,
+  ENVOY_TRANSFER_START_SOURCES,
   ENVOY_TRANSFER_STATES,
-  type EnvoyTransferCommitted,
+  ENVOY_TRANSFER_STEPS,
+  type EnvoyTransfer,
   encodeEnvoyTransfer,
-  envoyTransferDigest,
+  envoyListedTopicsSize,
   envoyTransferKey,
-  envoyTransferTkey,
-  envoyTransferTopicKey,
-  envoyTransitionReason,
-  parseEnvoyTransitionReason,
-  transferTopicKeySubject,
 } from "./envoy-native-records";
-import {
-  ENVOY_NATIVE_SESSION_ID_MAX_BYTES,
-  ENVOY_SESSION_ID_MAX_BYTES,
-  transferKeySubject,
-} from "./envoy-native-subjects";
+import { ENVOY_NATIVE_SESSION_ID_MAX_BYTES, transferKeySubject } from "./envoy-native-subjects";
 import { textBytes } from "./envoy-native-text";
 import { refusalOf, type VectorSplice, vectorBody } from "./envoy-native-vectors.test-support";
 import { NO_PROJECT, SUBJECT_MAX_BYTES } from "./subject";
 import { subjectProject } from "./subject-project";
 
-interface State {
+interface Valid {
   name: string;
   sid: string;
   key: string;
-  source_stream_id: string;
-  profile_version: string;
   value: string;
-  record: Record<string, unknown>;
-  followed?: { subject: string; key: string }[];
-}
-
-interface TopicKey {
-  name: string;
-  sid: string;
-  transfer: string;
-  subject: string;
-  topic: string;
-  tkey: string;
-  key: string;
-  key_subject: string;
+  record: EnvoyTransfer;
+  reads_as_unknown?: true;
 }
 
 const transfer = JSON.parse(
   readFileSync(path.join(import.meta.dir, "../fixtures/envoy-native/transfer.json"), "utf8")
 ) as {
-  valid: State[];
+  valid: Valid[];
   refused: { name: string; value: string; splice?: VectorSplice; reason?: string }[];
-  reasons: { reason: string; transfer_id: string | null }[];
-  topic_keys: TopicKey[];
-  topic_key_refused: { name: string; sid: string; transfer: string; topic: string }[];
-  topic_value_refused: { name: string; topic: string; value: string; splice?: VectorSplice }[];
+  listed_topics: { name: string; topics: string[]; bytes: number }[];
   transfer_keys: { name: string; sid: string; key: string; subject: string }[];
   transfer_key_refused: { name: string; sid: string }[];
 };
 
-const FIELD_ORDER = [
-  "v",
-  "state",
-  "transfer",
-  "session",
-  "source_stream",
-  "profile",
-  "start",
-  "floor_unknown",
-  "reason",
-  "topics",
-  "transition",
-  "role_cut",
-];
-
-test("the shared transfer vectors hold every section", () => {
-  expect(transfer.valid.length).toBeGreaterThanOrEqual(10);
-  expect(transfer.refused.length).toBeGreaterThanOrEqual(49);
-  expect(transfer.reasons.length).toBeGreaterThanOrEqual(7);
-  expect(transfer.topic_keys.length).toBeGreaterThanOrEqual(6);
-  expect(transfer.topic_key_refused.length).toBeGreaterThanOrEqual(7);
-  expect(transfer.topic_value_refused.length).toBeGreaterThanOrEqual(5);
-  expect(transfer.transfer_keys.length).toBeGreaterThanOrEqual(3);
-  expect(transfer.transfer_key_refused.length).toBeGreaterThanOrEqual(2);
-});
-
-test("each transfer state decodes to its record and encodes to its committed bytes, in the stated field order and by its digests", () => {
-  const states = new Set<string>();
-  const reasons = new Set<string>();
-  for (const row of transfer.valid) {
-    const decoded = decodeEnvoyTransfer(row.value);
-    expect<unknown>({ name: row.name, decoded }).toEqual({ name: row.name, decoded: row.record });
-    expect<unknown>({ name: row.name, decoded: decodeEnvoyTransfer(textBytes(row.value)) }).toEqual(
-      {
-        name: row.name,
-        decoded: row.record,
-      }
-    );
-    expect({ name: row.name, encoded: encodeEnvoyTransfer(decoded) }).toEqual({
-      name: row.name,
-      encoded: row.value,
+test("each record decodes from its text and its bytes, and encodes to them in the same field order", () => {
+  const seen = {
+    states: new Set<string>(),
+    steps: new Set<string>(),
+    sides: new Set<string>(),
+    sources: new Set<string>(),
+    reasons: new Set<string>(),
+  };
+  for (const { name, sid, key, value, record, reads_as_unknown } of transfer.valid) {
+    const decoded = decodeEnvoyTransfer(value);
+    expect({ name, decoded }).toEqual({ name, decoded: record });
+    expect({ name, decoded: decodeEnvoyTransfer(textBytes(value)) }).toEqual({
+      name,
+      decoded: record,
     });
-    const fields = Object.keys(JSON.parse(row.value));
-    expect({ name: row.name, fields }).toEqual({
-      name: row.name,
-      fields: FIELD_ORDER.filter((field) => fields.includes(field)),
+    const encoded = encodeEnvoyTransfer(decoded);
+    expect({ name, encoded }).toEqual({
+      name,
+      encoded: reads_as_unknown ? JSON.stringify(record) : value,
     });
-    expect(Object.keys(decoded.profile)).toEqual(["name", "version"]);
-    expect({ name: row.name, source_stream: decoded.source_stream }).toEqual({
-      name: row.name,
-      source_stream: envoyTransferDigest(row.source_stream_id),
-    });
-    expect({ name: row.name, version: decoded.profile.version }).toEqual({
-      name: row.name,
-      version: envoyTransferDigest(row.profile_version),
-    });
-    expect(ENVOY_TRANSFER_PROFILES).toContain(decoded.profile.name);
-    if ("transition" in decoded) {
-      expect(Object.keys(JSON.parse(row.value).transition)).toEqual(["place", "link", "at"]);
-      if (decoded.reason !== undefined) reasons.add(decoded.reason);
-    }
-    expect(envoyTransferKey(row.sid)).toBe(row.key);
-    expect(row.key).toBe(row.sid);
-    const subject = transferKeySubject(row.sid);
-    expect(subject).toBe(`$KV.envoy_transfers.${row.key}`);
-    expect(subjectProject(subject)).toEqual({ project: NO_PROJECT, repo: "", ok: true });
-    states.add(decoded.state);
+    expect({ key: envoyTransferKey(sid), sid: decoded.session }).toEqual({ key, sid });
+    seen.states.add(decoded.state);
+    if (decoded.state === "unknown") continue;
+    if (decoded.state === "open") seen.steps.add(decoded.step);
+    const change = decoded.change;
+    if (change === undefined) continue;
+    seen.sides.add(change.side);
+    if (change.start === undefined) continue;
+    seen.sources.add(change.source);
+    if (change.reason !== undefined) seen.reasons.add(change.reason);
   }
-  expect([...states].sort()).toEqual([...ENVOY_TRANSFER_STATES].sort());
-  expect([...reasons].sort()).toEqual([...ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS].sort());
+  const all = (words: readonly string[]) => new Set(words);
+  expect(seen).toEqual({
+    states: all(ENVOY_TRANSFER_STATES),
+    steps: all(ENVOY_TRANSFER_STEPS),
+    sides: all(ENVOY_TRANSFER_SIDES),
+    sources: all(ENVOY_TRANSFER_START_SOURCES),
+    reasons: all(ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS),
+  });
 });
 
-test("each refused transfer state is refused, for its reason where it names one", () => {
+test("each refused record is refused, for its reason where it names one", () => {
   for (const row of transfer.refused) {
-    const body = vectorBody(row.value, row.splice);
-    expect(
-      refusalOf(() => decodeEnvoyTransfer(body)),
-      row.name
-    ).toEndWith(row.reason ?? "");
+    const refusal = refusalOf(() => decodeEnvoyTransfer(vectorBody(row.value, row.splice)));
+    expect(refusal, row.name).toStartWith("transfer");
+    expect(refusal, row.name).toEndWith(row.reason ?? "");
   }
 });
 
-test("a transition reason names its transfer, and any other form names none", () => {
-  for (const row of transfer.reasons) {
-    expect({ reason: row.reason, id: parseEnvoyTransitionReason(row.reason) ?? null }).toEqual({
-      reason: row.reason,
-      id: row.transfer_id,
-    });
-    if (row.transfer_id !== null) expect(envoyTransitionReason(row.transfer_id)).toBe(row.reason);
-  }
+test("a record of a state outside the three does not encode", () => {
+  const unknown = { v: 2, state: "paused", session: "ses_a" } as unknown as EnvoyTransfer;
+  expect(() => encodeEnvoyTransfer(unknown)).toThrow("is no transfer state");
 });
 
-test("each transfer topic key is t.<tkey>.<topic> of its subject, 151 bytes as a subject, its value the subject", () => {
-  const sessionBytes = new Set<number>();
-  for (const row of transfer.topic_keys) {
-    expect({
-      name: row.name,
-      topic: envoyTopicDigest(row.subject),
-      tkey: envoyTransferTkey(row.sid, row.transfer),
-      key: envoyTransferTopicKey(row.sid, row.transfer, row.topic),
-      key_subject: transferTopicKeySubject(row.sid, row.transfer, row.topic),
-    }).toEqual({
-      name: row.name,
-      topic: row.topic,
-      tkey: row.tkey,
-      key: row.key,
-      key_subject: row.key_subject,
-    });
-    expect(row.key).toBe(`t.${row.tkey}.${row.topic}`);
-    expect(utf8Bytes(row.key_subject)).toBe(151);
-    expect(subjectProject(row.key_subject)).toEqual({ project: NO_PROJECT, repo: "", ok: true });
-    expect(utf8Bytes(row.subject)).toBeLessThanOrEqual(SUBJECT_MAX_BYTES);
-    expect(decodeEnvoyTransferTopic(row.subject, row.topic)).toBe(row.subject);
-    expect(decodeEnvoyTransferTopic(textBytes(row.subject), row.topic)).toBe(row.subject);
-    sessionBytes.add(utf8Bytes(row.sid));
+function topicsOf(bytes: number): string[] {
+  const topics: string[] = [];
+  let left = bytes;
+  for (let i = 0; left > 0; i++) {
+    const size = left >= 2 * 258 ? 258 : left > 258 ? left - 129 : left;
+    const head = `notifications.t${i}.`;
+    topics.push(head + "x".repeat(size - 3 - head.length));
+    left -= size;
   }
-  for (const bytes of [1, ENVOY_SESSION_ID_MAX_BYTES + 1, ENVOY_NATIVE_SESSION_ID_MAX_BYTES]) {
-    expect(sessionBytes).toContain(bytes);
-  }
-  const tkeys = new Map<string, Set<string>>();
-  for (const row of transfer.topic_keys) {
-    tkeys.set(
-      `${row.sid}.${row.transfer}`,
-      (tkeys.get(`${row.sid}.${row.transfer}`) ?? new Set()).add(row.tkey)
-    );
-  }
-  for (const keys of tkeys.values()) expect(keys.size).toBe(1);
-  const all = transfer.topic_keys.map((row) => row.tkey);
-  expect(new Set(all).size).toBe(tkeys.size);
-  expect(new Set(transfer.topic_keys.map((row) => row.key)).size).toBe(transfer.topic_keys.length);
-  for (const row of transfer.topic_key_refused) {
-    expect(() => envoyTransferTopicKey(row.sid, row.transfer, row.topic), row.name).toThrow();
-    expect(() => transferTopicKeySubject(row.sid, row.transfer, row.topic), row.name).toThrow();
-  }
-  for (const row of transfer.topic_value_refused) {
-    const body = vectorBody(row.value, row.splice);
-    expect(() => decodeEnvoyTransferTopic(body, row.topic), row.name).toThrow();
-  }
-  for (const row of transfer.transfer_keys) {
-    expect({ key: envoyTransferKey(row.sid), subject: transferKeySubject(row.sid) }).toEqual({
-      key: row.key,
-      subject: row.subject,
-    });
-    expect(row.key).toBe(row.sid);
-    expect(utf8Bytes(row.subject)).toBeLessThanOrEqual(SUBJECT_MAX_BYTES);
-  }
-  for (const row of transfer.transfer_key_refused) {
-    expect(() => envoyTransferKey(row.sid), row.name).toThrow();
-    expect(() => transferKeySubject(row.sid), row.name).toThrow();
-  }
-});
+  return topics;
+}
 
-test("a committed, open or activated state's topics are the digests of its followed subjects, each under its topic key", () => {
-  let longest = 0;
-  for (const row of transfer.valid) {
-    if (row.followed === undefined) continue;
-    const decoded = decodeEnvoyTransfer(row.value) as EnvoyTransferCommitted;
-    expect({ name: row.name, topics: decoded.topics }).toEqual({
-      name: row.name,
-      topics: row.followed.map(({ subject }) => envoyTopicDigest(subject)),
-    });
-    if (row.followed.length > 0) {
-      const named = { ...row.record, topics: row.followed.map(({ subject }) => subject) };
-      expect(() => decodeEnvoyTransfer(JSON.stringify(named)), row.name).toThrow();
-    }
-    for (const [i, { subject, key }] of row.followed.entries()) {
-      const topic = decoded.topics[i] as string;
-      expect(key).toBe(envoyTransferTopicKey(decoded.session, decoded.transfer, topic));
-      expect(utf8Bytes(transferTopicKeySubject(decoded.session, decoded.transfer, topic))).toBe(
-        151
-      );
-      expect(decodeEnvoyTransferTopic(subject, topic)).toBe(subject);
-      expect(row.value).not.toContain(subject);
-      longest = Math.max(longest, utf8Bytes(subject));
-    }
-  }
-  expect(longest).toBe(SUBJECT_MAX_BYTES);
-});
-
-test("the largest legal committed, open and activated states fit their exported maxima", () => {
-  expect(ENVOY_TRANSFER_COMMITTED_MAX_BYTES).toBe(41_880);
-  expect(ENVOY_TRANSFER_ACTIVATED_MAX_BYTES).toBe(
-    ENVOY_TRANSFER_COMMITTED_MAX_BYTES + 14 + 2 * ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES
-  );
-  expect(ENVOY_TRANSFER_OPEN_MAX_BYTES).toBe(ENVOY_TRANSFER_ACTIVATED_MAX_BYTES - 5);
-  expect(ENVOY_TRANSFER_MAX_BYTES).toBe(ENVOY_TRANSFER_ACTIVATED_MAX_BYTES);
-  const longestReason = [...ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS].sort(
-    (a, b) => b.length - a.length
-  )[0] as (typeof ENVOY_TRANSFER_FLOOR_UNKNOWN_REASONS)[number];
-  const committed: EnvoyTransferCommitted = {
-    v: 1,
-    state: "committed",
-    transfer: "f".repeat(32),
+function withTopics(topics: readonly string[]): EnvoyTransfer {
+  return {
+    v: 2,
+    state: "closed",
     session: "s".repeat(ENVOY_NATIVE_SESSION_ID_MAX_BYTES),
-    source_stream: "f".repeat(64),
-    profile: { name: "native", version: "f".repeat(64) },
-    start: JSON_SEQUENCE_MAX,
-    floor_unknown: true,
-    reason: longestReason,
-    topics: Array.from({ length: ENVOY_TRANSFER_MAX_TOPICS }, (_, i) =>
-      envoyTopicDigest(`notifications.t${i}`)
-    ),
-    transition: {
-      place: JSON_SEQUENCE_MAX,
+    transfer: "f".repeat(32),
+    to: "native",
+    opened_at: "2999-12-31T23:59:59.123456789Z",
+    run: "f".repeat(32),
+    log: "n7Kd2pQwZr9xLmTa",
+    change: {
+      transfer: "f".repeat(32),
+      place: 1,
       link: "f".repeat(64),
       at: "2999-12-31T23:59:59.123456789Z",
+      side: "native",
+      start: 1,
+      source: "none",
+      log: "n7Kd2pQwZr9xLmTa",
+      floor_unknown: true,
+      reason: "consumer_missing",
+      topics,
     },
   };
-  const cut = '"'.repeat(ENVOY_TRANSFER_ROLE_CUT_MAX_BYTES);
-  const sizes = {
-    committed: utf8Bytes(encodeEnvoyTransfer(committed)),
-    open: utf8Bytes(encodeEnvoyTransfer({ ...committed, state: "open", role_cut: cut })),
-    activated: utf8Bytes(encodeEnvoyTransfer({ ...committed, state: "activated", role_cut: cut })),
-  };
-  expect(sizes.committed).toBeLessThanOrEqual(ENVOY_TRANSFER_COMMITTED_MAX_BYTES);
-  expect(sizes.open).toBeLessThanOrEqual(ENVOY_TRANSFER_OPEN_MAX_BYTES);
-  expect(sizes.activated).toBeLessThanOrEqual(ENVOY_TRANSFER_ACTIVATED_MAX_BYTES);
-  expect(sizes.activated - sizes.committed).toBe(
-    ENVOY_TRANSFER_ACTIVATED_MAX_BYTES - ENVOY_TRANSFER_COMMITTED_MAX_BYTES
-  );
-  expect(sizes.activated - sizes.open).toBe(
-    ENVOY_TRANSFER_ACTIVATED_MAX_BYTES - ENVOY_TRANSFER_OPEN_MAX_BYTES
-  );
-  for (const [name, over] of [
-    [
-      "one topic past the limit",
-      { ...committed, topics: [...committed.topics, envoyTopicDigest("notifications.past")] },
-    ],
-    ["a session id a byte past the bound", { ...committed, session: `${committed.session}s` }],
-    ["a start past 2^53 - 1", { ...committed, start: JSON_SEQUENCE_MAX + 1 }],
-    ["a role-side cut a byte past its bound", { ...committed, state: "open", role_cut: `${cut}x` }],
-  ] as const) {
-    expect(() => encodeEnvoyTransfer(over as EnvoyTransferCommitted), name).toThrow(/^transfer/);
+}
+
+test("the size of listed topics is their JSON text's, and a record takes exactly the most", () => {
+  for (const { name, topics, bytes } of transfer.listed_topics) {
+    expect({ name, bytes: envoyListedTopicsSize(topics) }).toEqual({ name, bytes });
   }
-  const activated = encodeEnvoyTransfer({ ...committed, state: "activated", role_cut: cut });
-  const padded = activated + " ".repeat(ENVOY_TRANSFER_MAX_BYTES - utf8Bytes(activated));
-  expect(utf8Bytes(padded)).toBe(ENVOY_TRANSFER_MAX_BYTES);
-  expect(decodeEnvoyTransfer(padded)).toEqual(decodeEnvoyTransfer(activated));
+  const most = topicsOf(ENVOY_LISTED_TOPICS_MAX_BYTES);
+  expect(envoyListedTopicsSize(most)).toBe(ENVOY_LISTED_TOPICS_MAX_BYTES);
+  const encoded = encodeEnvoyTransfer(withTopics(most));
+  expect(decodeEnvoyTransfer(encoded)).toEqual(withTopics(most));
+  const over = topicsOf(ENVOY_LISTED_TOPICS_MAX_BYTES + 1);
+  expect(envoyListedTopicsSize(over)).toBe(ENVOY_LISTED_TOPICS_MAX_BYTES + 1);
+  expect(() => encodeEnvoyTransfer(withTopics(over))).toThrow("topics of more than 64000 bytes");
+});
+
+test("a list is bounded by its bytes and not by its topics", () => {
+  const topics = Array.from({ length: 257 }, (_, i) => `notifications.t${i}`);
+  expect(decodeEnvoyTransfer(encodeEnvoyTransfer(withTopics(topics)))).toEqual(withTopics(topics));
+});
+
+test("a record of the most bytes decodes, and one byte more is refused", () => {
+  const text = encodeEnvoyTransfer(withTopics([]));
+  const padded = text + " ".repeat(ENVOY_TRANSFER_MAX_BYTES - utf8Bytes(text));
+  expect(decodeEnvoyTransfer(padded)).toEqual(withTopics([]));
   expect(() => decodeEnvoyTransfer(`${padded} `)).toThrow(/^transfer/);
+});
+
+test("a session's record has its id as its key, under the bucket of no project", () => {
+  for (const { sid, key, subject } of transfer.transfer_keys) {
+    expect({ key: envoyTransferKey(sid), subject: transferKeySubject(sid) }).toEqual({
+      key,
+      subject,
+    });
+    expect(key).toBe(sid);
+    expect(utf8Bytes(subject)).toBeLessThanOrEqual(SUBJECT_MAX_BYTES);
+    expect(subjectProject(subject)).toEqual({ project: NO_PROJECT, repo: "", ok: true });
+  }
+  for (const { name, sid } of transfer.transfer_key_refused) {
+    expect(() => envoyTransferKey(sid), name).toThrow();
+    expect(() => transferKeySubject(sid), name).toThrow();
+  }
 });

@@ -1,5 +1,5 @@
 {
-  "description": "Context ids (contextId in src/envoy-native-context.ts, native.ContextID in packages/envoy/listenerwire/native): lowercase hexadecimal SHA-256 of the UTF-8 text JSON.stringify writes for [\"envoy-context-v1\", sid, scope, read_only, projects, owner, binding_generation, on_behalf_of], with projects each once and in UTF-8 byte order, owner \"\" where the session has none and binding_generation 0 where it has no binding. json is that text. A project list in another order or with a duplicate gives the same id; read_only, the session, the owner, the generation and on_behalf_of each change it; the mixed-case list sorts bytewise, never by locale (alpha, Alpha, beta, Beta would hash to bc5e5635bed1d440119704db03ed938a5032b260ad5b8bc86dda27eef505b032); the code-point list sorts by UTF-8 bytes, not UTF-16 units; the escaped scope is written as JSON.stringify writes it, with <, >, &, U+2028, DEL and / unescaped; two projects past 1024 characters that end in different Latin-1 characters sort and hash by their UTF-8 bytes, which Bun 1.3's TextEncoder writes as one byte for such a character; and the owner of 64 bytes and the generation 2^53 \u2212 1 are the largest each takes. refused lists inputs both languages refuse: an owner that is neither empty nor 1 to 64 bytes of [a-z0-9-], and a generation outside 0 to 2^53 \u2212 1.",
+  "description": "Context ids (contextId in src/envoy-native-context.ts, native.ContextID in packages/envoy/listenerwire/native): lowercase hexadecimal SHA-256 of the UTF-8 text JSON.stringify writes for [\"envoy-context-v1\", sid, scope, read_only, projects, owner, binding_generation, on_behalf_of], and member as one more element where the authority has it, with projects each once and in UTF-8 byte order, owner \"\" where the session has none and binding_generation 0 where it has no binding. json is that text. A project list in another order or with a duplicate gives the same id; read_only, the session, the owner, the generation, on_behalf_of and member each change it; the mixed-case list sorts bytewise, never by locale (alpha, Alpha, beta, Beta would hash to bc5e5635bed1d440119704db03ed938a5032b260ad5b8bc86dda27eef505b032); the code-point list sorts by UTF-8 bytes, not UTF-16 units; the escaped scope is written as JSON.stringify writes it, with <, >, &, U+2028, DEL and / unescaped; two projects past 1024 characters that end in different Latin-1 characters sort and hash by their UTF-8 bytes, which Bun 1.3's TextEncoder writes as one byte for such a character; and the owner of 64 bytes and the generation 2^53 \u2212 1 are the largest each takes. refused lists inputs both languages refuse: an owner that is neither empty nor 1 to 64 bytes of [a-z0-9-], and a generation outside 0 to 2^53 \u2212 1.",
   "vectors": [
     {
       "name": "two projects in byte order",
@@ -231,6 +231,45 @@
       "on_behalf_of": "person:a&b@example.com",
       "json": "[\"envoy-context-v1\",\"ses_a\",\"person\",false,[],\"\",0,\"person:a&b@example.com\"]",
       "ctx": "a13eb4d7a251a5912c0014de7bc94334addec7b2b2294c5079768f8ec9540646"
+    },
+    {
+      "name": "the first vector's authority with the member full",
+      "sid": "ses_a",
+      "scope": "projects",
+      "read_only": false,
+      "projects": ["INFRA", "LEGION"],
+      "owner": "",
+      "binding_generation": 0,
+      "on_behalf_of": "person:alex@example.com",
+      "member": "full",
+      "json": "[\"envoy-context-v1\",\"ses_a\",\"projects\",false,[\"INFRA\",\"LEGION\"],\"\",0,\"person:alex@example.com\",\"full\"]",
+      "ctx": "a4ddc8af9b8a34f1fa002f5872c5800f359465ea5d02410a14c9f450b0c38c07"
+    },
+    {
+      "name": "the first vector's authority with the member limited",
+      "sid": "ses_a",
+      "scope": "projects",
+      "read_only": false,
+      "projects": ["INFRA", "LEGION"],
+      "owner": "",
+      "binding_generation": 0,
+      "on_behalf_of": "person:alex@example.com",
+      "member": "limited",
+      "json": "[\"envoy-context-v1\",\"ses_a\",\"projects\",false,[\"INFRA\",\"LEGION\"],\"\",0,\"person:alex@example.com\",\"limited\"]",
+      "ctx": "3e4db25bdce8c6d66f4a611b55460a52929c24f9041b756045ef3d3428de62bc"
+    },
+    {
+      "name": "on behalf of a service, with the member full",
+      "sid": "ses_a",
+      "scope": "projects",
+      "read_only": false,
+      "projects": ["INFRA", "LEGION"],
+      "owner": "",
+      "binding_generation": 0,
+      "on_behalf_of": "service:system:serviceaccount:example-ns:example-job",
+      "member": "full",
+      "json": "[\"envoy-context-v1\",\"ses_a\",\"projects\",false,[\"INFRA\",\"LEGION\"],\"\",0,\"service:system:serviceaccount:example-ns:example-job\",\"full\"]",
+      "ctx": "54e20f77adc9babb299ca2f065c976268099490f42eedcc909a07fbb13cdd8c7"
     }
   ],
   "refused": [
@@ -343,6 +382,28 @@
       "owner": "",
       "binding_generation": 0,
       "on_behalf_of": "person:al\u00e9x@example.com"
+    },
+    {
+      "name": "the member Full with an upper-case letter",
+      "sid": "ses_a",
+      "scope": "projects",
+      "read_only": false,
+      "projects": ["INFRA", "LEGION"],
+      "owner": "",
+      "binding_generation": 0,
+      "on_behalf_of": "person:alex@example.com",
+      "member": "Full"
+    },
+    {
+      "name": "a person's kind at Dispatch as the member",
+      "sid": "ses_a",
+      "scope": "projects",
+      "read_only": false,
+      "projects": ["INFRA", "LEGION"],
+      "owner": "",
+      "binding_generation": 0,
+      "on_behalf_of": "person:alex@example.com",
+      "member": "restricted"
     }
   ]
 }
