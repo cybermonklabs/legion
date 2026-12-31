@@ -181,9 +181,16 @@ export function holdsNoWords(line: Line): boolean {
   return line.kind !== "check" || (line.negative ?? "").trim() === "";
 }
 
-export function rowHolds(row: TreeRow, words: LineWords): boolean {
-  const negative = row.node.attributes.negative_control ?? "";
-  return row.text === words.text.trim() && negative.trim() === (words.negative ?? "").trim();
+export function rowHolds(
+  row: TreeRow,
+  words: LineWords,
+  withheld: Partial<LineWords> = {}
+): boolean {
+  const holdsText = withheld.text !== undefined || row.text === words.text.trim();
+  const holdsNegative =
+    withheld.negative !== undefined ||
+    asSent(row.node.attributes.negative_control) === asSent(words.negative);
+  return holdsText && holdsNegative;
 }
 
 export function unsaved(line: Line): boolean {
