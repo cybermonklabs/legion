@@ -342,7 +342,7 @@ function createLink(): SessionLink {
       left -= passed
       at = now
       if (left <= 0) return true
-      if (passed === 0 && !(await probe())) return false
+      if ((process.env["LEGION_CONTROL"] === "broken-wait" || passed === 0) && !(await probe())) return false
     }
     return false
   }
@@ -594,7 +594,7 @@ function createLink(): SessionLink {
   const passTyped: SessionLink["composerPrompt"] = async (input, next) => {
     if (input.command !== undefined) return await next(input)
     const prompt: TypedPrompt = { text: input.text.trim() }
-    typed.add(prompt)
+    if (!(process.env["LEGION_CONTROL"] === "typed-lines")) typed.add(prompt)
     const result = await next(input)
     if (result.drop === undefined) prompt.text = result.text.trim()
     else typed.delete(prompt)
@@ -867,7 +867,7 @@ function createLink(): SessionLink {
       .sort((one, other) => other.text.length - one.text.length)[0]
 
   const leaveUnknown = (armed: ArmedComposer): void => {
-    if (armed.isRefused === true) return
+    if (process.env["LEGION_CONTROL"] === "typed-unsure" || armed.isRefused === true) return
     armed.result.resolve({ kind: "not-known" })
     sending = undefined
   }

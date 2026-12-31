@@ -931,3 +931,55 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_typed_lines",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'keeps the words of its line'"],
+    env = {"LEGION_CONTROL": "typed-lines", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_typed_unsure",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'keeps the words of its line'"],
+    env = {"LEGION_CONTROL": "typed-unsure", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_broken_wait",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'breaks the wait for it'"],
+    env = {"LEGION_CONTROL": "broken-wait", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)
+
+bun_test(
+    name = "control_aborted_quote",
+    size = "small",
+    srcs = ["tests/mod-writer.test.ts"],
+    data = _TEST_DATA,
+    bun_args = ["-t", "'the turn of a prompt for an ended session is quoted'"],
+    env = {"LEGION_CONTROL": "aborted-quote", "LEGION_E2E": "1"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+    tools = ["nats_servers", "tmux", "zsh"],
+)

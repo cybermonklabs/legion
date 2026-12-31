@@ -1217,7 +1217,7 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
           row.isLeft = true
         } else hold(row)
       }
-      if (!mayWake) delete row.turnId
+      if (process.env["LEGION_CONTROL"] === "aborted-quote" || !mayWake) delete row.turnId
     }
   }
 
