@@ -383,8 +383,17 @@ func TestAKeptProblemShowsItsStepsAndNoIssueThatItsCallerMayNotSee(t *testing.T)
 		model.Viewer{Sees: []string{apitest.BrokerTestProject}, Open: true, AnyPrivate: true})
 	const noReason = `{"code":"STATUS_WRITE_NOT_PERMITTED","error":"` + core.KeptRefusalTextForTest + `","invocation_steps":[{"key":"note"}]}`
 	const wrote = `{"code":"STATUS_WRITE_NOT_PERMITTED","error":"It stays todo.","invocation_steps":[{"key":"%s"}]}`
+	whole := func(refusal string) string {
+		problem, err := apirefusal.ProblemOf("STATUS_WRITE_NOT_PERMITTED", "Not permitted", http.StatusConflict, []byte(refusal))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(problem)
+	}
+	const named = `{"code":"STATUS_WRITE_NOT_PERMITTED","error":"%s stays todo.","invocation_steps":[{"key":"note"}]}`
 	for _, row := range []struct{ name, kept, want string }{
-		{"its text names a hidden issue", `{"code":"STATUS_WRITE_NOT_PERMITTED","error":"` + hidden + ` stays todo.","invocation_steps":[{"key":"note"}]}`, noReason},
+		{"its text names a hidden issue", fmt.Sprintf(named, hidden), noReason},
+		{"its text names a hidden issue, stored as a whole problem", whole(fmt.Sprintf(named, hidden)), whole(noReason)},
 		{"the steps of the refused write name a hidden issue", `{"code":"STATUS_WRITE_NOT_PERMITTED","error":"It stays todo.","steps":[{"detail":"` + hidden + ` stays todo."}],"invocation_steps":[{"key":"note"}]}`, noReason},
 		{"the key of a step of its invocation names a hidden issue", fmt.Sprintf(wrote, hidden), fmt.Sprintf(wrote, hidden)},
 	} {
