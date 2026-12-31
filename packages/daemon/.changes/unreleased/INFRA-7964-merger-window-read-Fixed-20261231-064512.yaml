@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The merger reads the merge window's check as `Legion merge order`, and reads `merge-window` only where the head has no `Legion merge order` run. A head with no run of either name waits where the base requires the window's check. Where the base requires `merge-bot` beside the window's check, a hold of the window's check keeps the merger's wait on the merge bot and returns no work.
+time: 2026-12-31T06:45:12Z
+custom:
+  Issue: INFRA-7964

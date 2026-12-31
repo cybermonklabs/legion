@@ -41,7 +41,7 @@
 
 - **Targeted runs.** Take turns with subagents on targeted checks. Use separate test databases and ports. Keep tests and migrations off the database named by `OMP_SESSION_SQL_DSN_FILE`.
 - **CI.** Run only needed CI jobs by hand. Speed up slow checks without dropping them or moving them. Do not repeat passed runs on unchanged inputs. Rerun a failure the code did not cause (a lost runner, a full runner disk, a network or GitHub API error) once, with `gh run rerun <run-id> --failed`, or without `--failed` where the repository's guide says to rerun all jobs; restart any other red run only as **Restarting CI** says. A merge queue runs only the slow suites its own selection chooses, not every suite the pull request omitted.
-- **Merge checks.** `merge-window` (Legion merge order), `merge-bot` and `Dispatch verification` (Legion verification) report merge state.
+- **Merge checks.** `Legion merge order` (`merge-window` before its rename), `merge-bot` and `Dispatch verification` (Legion verification) report merge state.
   Only the role that merges or enqueues waits on a required merge check.
   A required `merge-bot` check passes just before the merge. No run or a failed run of `merge-bot` is not a failed CI job. Dispatch posts no `merge-bot` check if the trunk does not require it.
   Continue testing and review without waiting on those checks.

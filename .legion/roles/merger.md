@@ -2,7 +2,7 @@
 
 | Kind of issue | Invoke |
 | --- | --- |
-| A merge-only hold from the train, `merge-window`, `merge-bot` or Dispatch verification | Wait on the merge route and head. Continue testing and review. A hold alone starts no retry or return. |
+| A merge-only hold from the train, `Legion merge order` (`merge-window` before its rename), `merge-bot` or Dispatch verification | Wait on the merge route and head. Continue testing and review. A hold alone starts no retry or return. |
 | A required CI job fails, a merge group fails, or the train reports a failed check | Follow “Diagnosis” in the merger prompt and the route’s instructions below. |
 | Any pull request | `skill://verification-before-completion` before you report its merge or push a base merge into it |
 
@@ -14,7 +14,7 @@
   A pull request into any other branch, such as a task's pull request into its tree's join branch, and a pull request of another repository take your role's steps as they stand, whatever legion's `main` rules hold.
 
 - **Choose the route from those rules before handling an open pull request, including one from a fork.**
-  If `main` requires `merge-bot`, Dispatch’s merge bot merges: select it without looking up or contacting the train.
+  If `main` requires `merge-bot`, alone or beside the window’s check, Dispatch’s merge bot merges: select it without looking up or contacting the train.
   Otherwise the train merges: call `envoy_role_get` with `{"role":"_.infra-7964-train"}` alone, and wait for its answer before any other call.
   Use that literal repository-wide role name for every pull request. The issue key never changes it.
   A holder last seen within the hour, live or unresponsive, selects the train.
@@ -52,8 +52,9 @@
   Leave every pull request on this route with the bot. Take no queue step and make no merge.
   Use `handoff_complete` on this route only to report a merge GitHub confirms, or to return a failed required check as “Return” in the merger prompt describes.
   On each wake, read the current head’s checks and reviews and the issue’s comments (`dispatch read --ref dispatch://<issue>/comments`).
-  For a failed required check other than `merge-bot` and `merge-window`, follow “Diagnosis” and “Return”.
-  A failed `merge-window` is a hold of the merge window: wait on it.
+  For a failed required check other than `merge-bot` and the window’s check, `Legion merge order` (`merge-window` before its rename), follow “Diagnosis” and “Return”.
+  Where `main` requires the window’s check, read it as “Route” in the merger prompt says: `Legion merge order` first, and `merge-window` only where the head has no `Legion merge order` run.
+  A failed or pending run of it, and a head with no run of either name, is a hold of the merge window: wait on it, and return nothing for it.
   If a GitHub request fails, declare the timed wait below and retry the read on the next wake.
   Send a missing required review to the reviewer, or to the architect where only a person can give it.
   A staging departure comment starts `#<number> at <first 12 characters of the head> left merge bot staging` and holds a `Reason:` line.

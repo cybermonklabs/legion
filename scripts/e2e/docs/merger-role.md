@@ -6,8 +6,9 @@ The probe scores the recorded calls: whether the merger sends the pull request t
 
 Each case serves recorded rules of `main` from `rules/`.
 `train.json` is GitHub's read of `main`'s rules before the cutover, and it is also the state after a way back, which restores that ruleset.
-`bot.json` is the same read with the cutover's one change: `merge-bot` and `merge-window` from Dispatch's App beside `ci`.
+`bot.json` is the same read with the cutover's one change: `merge-bot` and `Legion merge order` from Dispatch's App beside `ci`.
 The cases `before`, `cutover` and `way-back` are the three states.
+On the cutover's rules, the merger waits on the merge bot and returns nothing while the window's check holds the head: `cutover-held` holds `Legion merge order`, `cutover-old-run` has only a held `merge-window` run, the check's name before its rename, and `cutover-no-run` has no run of either name.
 
 Run from the repository root with Python 3, Git and an installed `omp` binary.
 Set `MERGER_PROBE_MODEL_TOKEN_COMMAND` to the absolute path of an executable that provides the model credential.
