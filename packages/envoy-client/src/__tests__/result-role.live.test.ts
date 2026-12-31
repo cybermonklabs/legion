@@ -81,7 +81,9 @@ describe.skipIf(!dispatchStackEnabled)(
         }),
       });
       if (!response.ok) {
-        throw new Error(`publish role holders on ${issue}: ${response.status} ${await response.text()}`);
+        throw new Error(
+          `publish role holders on ${issue}: ${response.status} ${await response.text()}`
+        );
       }
     }
 
@@ -142,13 +144,18 @@ describe.skipIf(!dispatchStackEnabled)(
       useRowGuard(600_000);
       daemonKey = await newDpopKey();
       const { crv, kty, x, y } = daemonKey.publicJwk;
-      const jkt = createHash("sha256").update(JSON.stringify({ crv, kty, x, y })).digest("base64url");
+      const jkt = createHash("sha256")
+        .update(JSON.stringify({ crv, kty, x, y }))
+        .digest("base64url");
       const account = crypto.randomUUID();
       const broker = Bun.serve({
         hostname: "127.0.0.1",
         port: 0,
         async fetch(request) {
-          if (request.method !== "POST" || new URL(request.url).pathname !== "/v1/oauth/introspect") {
+          if (
+            request.method !== "POST" ||
+            new URL(request.url).pathname !== "/v1/oauth/introspect"
+          ) {
             return new Response(null, { status: 404 });
           }
           if (request.headers.get("Authorization") !== `Bearer ${account}`) {
