@@ -983,7 +983,7 @@ var RowSecurityClasses = RowSecurityList{
 	"backlink_count_epochs":                {Class: RowSecurityServer, Holds: "the epoch that a change to an ask's counts of any project advances", Requests: true},
 	"backlink_counts":                      {Class: RowSecurityServer, Holds: "the counts of references to an ask, and the projects and authors of what refers to it", Requests: true, ClosedLater: "a question's page and the lists of questions read their counts of references there"},
 	"backlink_marks":                       {Class: RowSecurityServer, Holds: "an ask whose counts changed", Requests: true},
-	"backlink_pending":                     {Class: RowSecurityServer, Holds: "an item or a document whose references a count still owes", Requests: true},
+	"backlink_pending":                     {Class: RowSecurityServer, Holds: "an item or a document whose references a count still owes, with the name in a document's address", Requests: true, ClosedLater: "a write of an item leaves a change for the counts of references there, and a read of those counts takes it"},
 	"block_grammar_owed":                   {Class: RowSecurityServer, Holds: "an item whose blocks a worker owes a read", Requests: true},
 	"check_run_post_attempts":              {Class: RowSecurityServer, Holds: "a repository, a commit and a check"},
 	"check_run_verdicts":                   {Class: RowSecurityServer, Holds: "a repository, a commit and a check's title"},
