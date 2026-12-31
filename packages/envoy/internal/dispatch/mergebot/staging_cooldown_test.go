@@ -223,6 +223,64 @@ func TestStagingMembersThatWaitTakeNoPlaceInTheGroupUntilTheWaitEnds(t *testing.
 	}
 }
 
+// Rules 1 and 3, case 2 of the review of d132bf00: as in the case above, #1 and #2 end after three
+// cancels under size 2, and the group is #3, #4. Then #2 gets a new head. A wait belongs to a pull
+// request at one head, so #2 no longer waits, and the group is #2, #3 while #1 still waits.
+func TestStagingANewHeadEndsTheWaitOfItsPullRequest(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.b.GroupSizes = mergebot.GroupSizes{stagingRepo: 2}
+	r.b.Intervals.Staging = time.Microsecond
+	for _, run := range []int64{100, 200, 300} {
+		r.g.jobs[run] = []mergebot.RunJob{{Name: "shard", Status: "completed", Conclusion: "cancelled"}}
+	}
+	deliverStagingPass(t, r)
+	for range 6 {
+		if all := r.all(t); len(all) == 1 && !all[0].EndedAt.IsZero() {
+			break
+		}
+		r.b.Step(t.Context())
+	}
+	if all := r.all(t); len(all) != 1 || !slices.Equal(stagedNumbers(all[0]), []int{1, 2}) || all[0].Verdict != mergebot.StagingCancelledThrice {
+		t.Fatalf("control: the stagings = %+v; want one of #1 and #2 under size 2, ended after three cancels; logs=%s", all, r.logs.String())
+	}
+	for range 3 {
+		r.b.Step(t.Context())
+	}
+	g, _, err := r.s.LastGroup(t.Context(), stagingRepo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(botMembers(g), []int{3, 4}) {
+		t.Fatalf("control: while #1 and #2 wait the group holds %v and leaves out\n%s\nwant #3 and #4", botMembers(g), leftOutText(g.LeftOut))
+	}
+	const head = "head-2-new"
+	for i, pr := range r.readiness.Snapshot.PullRequests {
+		if pr.Number == 2 {
+			pr.Head, pr.FactsHead, pr.ChecksHead = head, head, head
+			pr.Approvals[0].Commit = head
+			r.readiness.Snapshot.PullRequests[i] = pr
+		}
+	}
+	for i, a := range r.readiness.Evaluation.Admissions {
+		if a.Number == 2 {
+			a.Head = head
+			r.readiness.Evaluation.Admissions[i] = a
+		}
+	}
+	r.g.pull[2] = mergebot.PullRequestState{Head: head, Base: botBranch}
+	deliverStagingPass(t, r)
+	for range 3 {
+		r.b.Step(t.Context())
+	}
+	if g, _, err = r.s.LastGroup(t.Context(), stagingRepo); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(botMembers(g), []int{2, 3}) || g.Members[0].Head != head {
+		t.Errorf("after #2's new head the group holds %v (heads %+v) and leaves out\n%s\nwant #2 at %s and #3, with #1 still cooling_down", botMembers(g), g.Members, leftOutText(g.LeftOut), head)
+	}
+}
+
 // A group of four splits, and both halves end after three cancels. Once their wait ends the bot
 // stages the four again at the split's base: a split is no result for its members once a later
 // staging of them ended without one, so it does not hold them for ever.
@@ -442,15 +500,26 @@ func TestStagingGroupsStopGrowingWhenEveryPullRequestWaits(t *testing.T) {
 	}
 }
 
-// Rules 6 and 7, case 8 of the review of d132bf00: every run of #1 to #4 fails with no failed-test
-// file, so the group splits until each half of one pull request ends unknown. Such halves make the
-// split no result for their members, which may stage the group again at its base, but the units
-// that ended unknown are held at that base, so the stagings stop growing, with the whole group
-// staged at most twice there. The control moves the base, and the group is staged there.
+// Rules 6 and 7, case 8 of the review of d132bf00: #1 to #4 split into #1, #2 and #3, #4, and both
+// halves end unknown. The split is then no result for its members, so the group is staged again at
+// its base, and every run fails with no failed-test file, so it splits again. Each half of that
+// split is held at the base, so the second split is the latest result and the group is refused:
+// it is staged two times and then no more. The control moves the base, and the group is staged
+// there.
 func TestStagingHalvesThatEndUnknownDoNotStageTheGroupForEver(t *testing.T) {
 	t.Parallel()
 	r := newStagingRig(t)
 	r.g.everyRun(redStagingJobs())
+	split := endedStaging(t, r, r.group, mergebot.StagingSplits, [][]int{{1, 2}, {3, 4}}, uuid.Nil, 1, 2, 3, 4)
+	for _, half := range [][]mergebot.Member{r.group.Members[:2], r.group.Members[2:]} {
+		s := mergebot.Staging{Repo: stagingRepo, ID: uuid.Must(uuid.NewV7()), Group: r.group.ID, BaseSHA: r.group.BaseSHA, StartedMode: mergebot.ModeStage, HalfOf: split.ID, Members: half}
+		if ok, err := r.s.StartStaging(t.Context(), s, nil); err != nil || !ok {
+			t.Fatalf("control: the half %v did not start: %t %v", stagedNumbers(s), ok, err)
+		}
+		if ok, err := r.s.EndUnknownStaging(t.Context(), stagingRepo, s.ID, 0, 0, "fixture: unknown cause", true, mergebot.ModeStage); err != nil || !ok {
+			t.Fatalf("control: the half %v did not end unknown: %t %v", stagedNumbers(s), ok, err)
+		}
+	}
 	whole := func(base string) int {
 		var n int
 		for _, s := range r.all(t) {
@@ -461,21 +530,14 @@ func TestStagingHalvesThatEndUnknownDoNotStageTheGroupForEver(t *testing.T) {
 		return n
 	}
 	settled := 0
-	for step := 1; step <= 40; step++ {
+	for step := 1; step <= 20; step++ {
 		r.step(t)
-		if step == 30 {
+		if step == 10 {
 			settled = stagingCount(t, r)
 		}
 	}
-	var unknownHalves int
-	if err := r.p.QueryRow(t.Context(), `select count(*) from merge_bot_stagings where half_of is not null and verdict='unknown'`).Scan(&unknownHalves); err != nil {
-		t.Fatal(err)
-	}
-	if unknownHalves == 0 {
-		t.Fatalf("control: no half ended unknown; the stagings are %v", stagedSets(t, r))
-	}
-	if got, n := stagingCount(t, r), whole("base"); got != settled || n == 0 || n > 2 {
-		t.Fatalf("after 40 steps %d stagings, %d after 30, and the whole group is staged %d times at its base; want the count to stop growing with the group staged once or twice; the stagings are %v", got, settled, n, stagedSets(t, r))
+	if got, n := stagingCount(t, r), whole("base"); got != settled || n != 2 {
+		t.Fatalf("after 20 steps %d stagings, %d after 10, and the whole group is staged %d times at its base; want the count to stop growing with the group staged two times; the stagings are %v", got, settled, n, stagedSets(t, r))
 	}
 	r.group.BaseSHA = "moved"
 	r.recordGroup(t)

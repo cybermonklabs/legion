@@ -17,5 +17,9 @@
 -- It is built `concurrently`, outside the runner's transaction, because every staging the bot
 -- starts or ends writes merge_bot_stagings: a concurrent build takes SHARE UPDATE EXCLUSIVE, which
 -- no ordinary read or write waits on.
+--
+-- fastupdate is off, so each write puts its entries in the index at once. With it on, rows written
+-- since the last vacuum wait in the index's pending list, which every read scans in full, and the
+-- planner then reads the whole table instead of the index, as it did for 20,000 such rows.
 create index concurrently if not exists merge_bot_stagings_members
-    on merge_bot_stagings using gin (members jsonb_path_ops);
+    on merge_bot_stagings using gin (members jsonb_path_ops) with (fastupdate = off);
