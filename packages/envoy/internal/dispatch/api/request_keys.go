@@ -72,6 +72,39 @@ func dropKeyedAnswer(ctx context.Context) {
 	}
 }
 
+type outsideWriteMayStandKey struct{}
+
+func outsideWriteMayStand(ctx context.Context) {
+	if stands, ok := ctx.Value(outsideWriteMayStandKey{}).(*atomic.Bool); ok {
+		stands.Store(true)
+	}
+}
+
+const pointOutside = "outside"
+
+func (s *server) beforeOutsideWrite(ctx context.Context) error {
+	claim, keyed := ctx.Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim)
+	if !keyed || claim.Generation == "" {
+		return nil
+	}
+	tx, err := s.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	tag, err := tx.Exec(ctx, `
+		update request_keys set recovery = coalesce(recovery, jsonb_build_object('`+pointOutside+`', attempt))
+		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4 and status is null
+	`, claim.Login, claim.Key, claim.Attempt, claim.CreatedAt)
+	if err != nil {
+		return fmt.Errorf("store the recovery point of a write outside the database: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return core.ErrRequestKeyTakenOver
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) http.HandlerFunc {
 	method, pattern := mounted.Method, mounted.Pattern
 	wildcards := core.PatternWildcards(pattern)
@@ -202,17 +235,18 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 				s.releaseRequestKey(detached, claim)
 			}
 		}()
-		var dropsAnswer, readChecked atomic.Bool
-
+		var dropsAnswer, readChecked, outsideMayStand atomic.Bool
 		runs := context.WithValue(detached, core.RequestKeyClaimKey{}, claim)
 		runs = context.WithValue(runs, dropKeyedAnswerKey{}, &dropsAnswer)
 		runs = context.WithValue(runs, core.ReadCheckPassedKey{}, &readChecked)
 		runs = context.WithValue(runs, requestClientKey{}, r.Context())
+		runs = context.WithValue(runs, outsideWriteMayStandKey{}, &outsideMayStand)
 		runs = store.WithBeforeCommit(runs, markRequestKeyCommitted(claim, &running, func() string { return accesslog.ActingSession(r.Context()) }))
 		prepared.attempts = &keyedAttempts{
 			begin: func() {
 				dropsAnswer.Store(false)
 				readChecked.Store(false)
+				outsideMayStand.Store(false)
 			},
 			refuse: func(w http.ResponseWriter, r *http.Request, err error) {
 				recovery, readErr := s.claimRecovery(r.Context(), route, claim)
@@ -229,8 +263,16 @@ func (s *server) keyedWrites(mounted core.ApiRoute, handler http.HandlerFunc) ht
 		}
 		stopRenewing()
 		running.Store(false)
-		s.enrichInvocationRefusal(r, answer, claim.Generation)
-		s.settleRequestKey(detached, r, claim, answer, keepsAnswer && !dropsAnswer.Load(), route.ReadsRow != nil && !readChecked.Load())
+		refusal, named := s.invocationRefusal(r, answer)
+		keepsSteps := len(refusal) <= core.KeyedAnswerKept
+		if named && keepsSteps {
+			answer.ReplaceBody(refusal)
+		}
+		s.settleRequestKey(detached, r, claim, answer, keepsAnswer && !dropsAnswer.Load(),
+			route.ReadsRow != nil && !readChecked.Load(), outsideMayStand.Load())
+		if named && !keepsSteps {
+			answer.ReplaceBody(refusal)
+		}
 		if dropsAnswer.Load() {
 			w.Header().Del(contracts.IdempotencyKeyHeader)
 			answer.Header().Del(contracts.IdempotencyKeyHeader)
@@ -795,7 +837,7 @@ func (s *server) claimRequestKey(
 			tag, err = pool.Exec(ctx, `
 				update request_keys set attempt = attempt + 1, leased_at = now()
 				where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $4
-				  and status is null and `+recoveryPointAbsent+` and committed_at is null
+				  and status is null and (`+recoveryPointAbsent+` or recovery ? '`+pointOutside+`') and committed_at is null
 			`, login, claim.Key, held.Attempt, held.CreatedAt)
 		}
 		if err != nil {
@@ -818,13 +860,13 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	err = s.Deps.Store.Pool.QueryRow(ctx, `
 		select request_digest, method, path, attempt, created_at, status, headers, response,
 		       response is not null, `+core.RecoveryPointRead+`, `+recoveryPointFinished+`,
-		       committed_at is not null,
+		       coalesce(recovery ? '`+pointOutside+`', false), committed_at is not null,
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
 		       `+requestKeyExpired("$4")+`, coalesce(charged_session, ''), answered_before_read_check
 		from request_keys where login = $1 and idempotency_key = $2
 	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
 		&held.Digest, &held.Method, &held.Path, &held.Attempt, &held.CreatedAt, &held.Status, &held.Headers,
-		&held.Response, &held.Kept, &held.Recovery, &held.Finished, &held.Committed, &held.Lapsed, &held.Expired,
+		&held.Response, &held.Kept, &held.Recovery, &held.Finished, &held.Outside, &held.Committed, &held.Lapsed, &held.Expired,
 		&held.ChargedSession, &held.AnsweredBeforeReadCheck,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -832,6 +874,9 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	}
 	if err != nil {
 		return held, false, fmt.Errorf("read an idempotency key: %w", err)
+	}
+	if held.Outside {
+		held.Recovery = nil
 	}
 	held.Problem, err = takeProblemRepresentation(held.Headers)
 	if err != nil {
@@ -1043,6 +1088,7 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route core
 		s.RefuseKeyed(w, r, route, err, nil)
 		return
 	}
+	held.NameSteps = s.withOtherInvocationSteps
 	if route.Replay != nil && held.Recovery == nil && held.Kept && !held.Succeeded() && !ended {
 		route.Replay(w, r, held, nil)
 		return
@@ -1242,7 +1288,8 @@ func storedAnswer(answer *core.KeyedAnswer) bool {
 }
 
 func (s *server) settleRequestKey(
-	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer, keepsAnswer, answeredBeforeReadCheck bool,
+	ctx context.Context, r *http.Request, claim core.RequestKeyClaim, answer *core.KeyedAnswer,
+	keepsAnswer, answeredBeforeReadCheck, outsideMayStand bool,
 ) {
 	if !storedAnswer(answer) || !keepsAnswer {
 		s.releaseRequestKey(ctx, claim)
@@ -1287,9 +1334,11 @@ func (s *server) settleRequestKey(
 	}
 	if _, err := s.Deps.Store.Pool.Exec(bookkeeping, `
 		update request_keys set status = $4, headers = $5, response = $6, leased_at = null,
-		       charged_session = nullif($7, ''), answered_before_read_check = $8
+		       charged_session = nullif($7, ''), answered_before_read_check = $8,
+		       recovery = case when recovery ? '`+pointOutside+`' and ($4 between 200 and 299
+		           or not $10 and recovery->'`+pointOutside+`' = to_jsonb(attempt)) then null else recovery end
 		where login = $1 and idempotency_key = $2 and attempt = $3 and created_at = $9 and status is null
-	`, claim.Login, claim.Key, claim.Attempt, status, headers, response, accesslog.ActingSession(r.Context()), answeredBeforeReadCheck, claim.CreatedAt); err != nil {
+	`, claim.Login, claim.Key, claim.Attempt, status, headers, response, accesslog.ActingSession(r.Context()), answeredBeforeReadCheck, claim.CreatedAt, outsideMayStand); err != nil {
 		slog.Error("dispatch: store a keyed request's answer", "status", status, "error", err)
 	}
 }

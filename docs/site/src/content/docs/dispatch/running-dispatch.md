@@ -747,9 +747,11 @@ on a private network.
 
 A failed write of the record logs at ERROR and leaves the preceding attempt in `github`.
 
-The delivery intakes also read GitHub, for each webhook event, and have no entry of their own: look
-at `delivery_reconcile`, which checks the same App's access and replays the merges, reopens and
-deploy runs that the intake saved for it.
+The delivery intake also reads GitHub, for each webhook event, and has no entry of its own: look
+at `delivery_reconcile`, which checks the same App's access and does the work of the events that
+[the intake kept for it](/legion/dispatch/server/background-loops/#the-github-intake).
+A server without an App key does that work too, but its `delivery_reconcile` stays `off`: there, a
+failed read is only in the ERROR line `dispatch delivery: replay owed deliveries`.
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
@@ -1059,7 +1061,7 @@ its first reading, and after GitHub no longer has the repository it read before.
   merge window's reconcile and its evaluator, including the reads that confirm the conflict
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's reads, and in the metrics its writes too), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and
   for a topic record its reads of an installation's repositories), `webhook_intake` (the delivery
-  intakes), `results` (results reads, including check-run listings only in legacy serving),
+  intake), `results` (results reads, including check-run listings only in legacy serving),
   `proxy` (the GitHub proxy), `api` (every other route of the API) and `rate_reading` (the reading itself).
   A call without an explicit caller is grouped under `source:<function>` when Dispatch can identify the initiating function, or `UNKNOWN` otherwise.
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
@@ -1377,7 +1379,7 @@ Leased timer loops, including the [HNSW freeze](#hnsw-heap-freezing), the legacy
 Each loop runs once per period across the servers.
 A server whose roles run the legacy CI loops also reserves the legacy CI verify loop's own lease, even when it is serving the event-fed CI record and runs neither legacy loop.
 Each server reserves a connection by name at boot for each lease caller of its roles, a caller of a loop its configuration leaves idle included, and Dispatch refuses to serve unless the reservations match the callers its roles declare.
-The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three take-over intakes' holds, the six callers of the CI intake's three holds, the two callers of the push sender's hold and the two callers of the keyword fill's hold.
+The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the four callers of the two take-over intakes' holds, the six callers of the CI intake's three holds, the two callers of the push sender's hold and the two callers of the keyword fill's hold.
 
 A second server also costs connections: each server opens its own, under Postgres's one limit.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
@@ -1401,7 +1403,7 @@ out.
 
 A server process that runs `all` at the default pool sizes has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections, its `IndexBuildConnections` connections for the background index builds and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
 The HNSW freeze runs in `worker`, and uses one lease reservation and those direct work connections.
-Those direct connections and the background index builds' pool remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
+Those direct connections and the background index builds' pool remain unscaled even in a budgeted test process, and the lease pool's test minimum is three.
 Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` processes beside them.
 Four kinds of connection are outside `ConnectionsPerProcess` ([Connection budget](/legion/dispatch/server/database-limits/#connection-budget)).
 Two of them can last for minutes or hours, and are four connections at most across the deployment.
@@ -1565,12 +1567,12 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
-| `api` or `api,rooms` | 81 | 3 |
+| `api` or `api,rooms` | 78 | 0 |
 | `rooms` | 70 | 0 |
 | `worker` or `rooms,worker` | 140 | 50 |
-| `api,worker` or `all` | 145 | 53 |
+| `api,worker` or `all` | 142 | 50 |
 
-The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and fifty with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
+A process without `worker` has no lease caller. With `worker` there are fifty, among them two for the keyword fill and its hold's renewal, one for the BM25 counts fill and the search word counts' walk after it, separate callers for the key fill, the anchor-artifact spelling fill, the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
 
 ### Delivery-rank cutover
 

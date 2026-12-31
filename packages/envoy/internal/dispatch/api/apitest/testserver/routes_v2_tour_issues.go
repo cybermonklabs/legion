@@ -131,7 +131,7 @@ func issuesTourSteps() []TourStep {
 		{
 			Method: http.MethodPost, Pattern: "/issues", Name: "an import of a reference already imported", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
-				project, repo := tour.repository(t)
+				project, repo := tour.Repository(t)
 				body := map[string]any{"project": project, "external": repo + "#7", "title": "An issue the tour imports"}
 				imported := apitest.DispatchRequest(t, tour.Handler, http.MethodPost, "/api/v1/issues", body, "alice")
 				if imported.Code != http.StatusCreated {

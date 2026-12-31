@@ -16,6 +16,8 @@ import (
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
+var AcceptedVersionNameForTest = acceptedVersionName
+
 var ApplyRefusalFormsForTest = applyRefusalForms
 
 var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
@@ -36,6 +38,8 @@ type BoundaryMaskFieldsForTest struct {
 }
 
 var BoundaryMaskFlushForTest = (*boundaryMask).flush
+
+type BroadcastCreatedForTest = broadcastCreated
 
 var BuildGoingCatalogueWithForTest = buildGoingCatalogueWith
 
@@ -70,6 +74,8 @@ const KeyedLeaseRenewalForTest = keyedLeaseRenewal
 type LayerJudgeForTest = layerJudge
 
 var LegionPublisherRefusalForForTest = legionPublisherRefusalFor
+
+type LensInvocationInputForTest = lensInvocationInput
 
 var LinkSuccessorForTest = linkSuccessor
 
@@ -208,6 +214,8 @@ var ServerReadV2BodyForTest = (*server).readV2Body
 var ServerReadV2QueryForTest = (*server).readV2Query
 
 var ServerRenewRequestKeyForTest = (*server).renewRequestKey
+
+var ServerResolveCheckForTest = (*server).resolveCheck
 
 func ServerRouteStatusBeforeSummariesForTest(v *server) *func() { return &v.RouteStatusBeforeSummaries }
 

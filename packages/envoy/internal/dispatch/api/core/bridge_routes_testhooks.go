@@ -158,6 +158,8 @@ const KindLogForTest = KindLogForAPI
 
 var LegionManagedStatusSQLForTest = LegionManagedStatusSQL
 
+type LegionOutageInputForTest = LegionOutageInput
+
 var MarkCISupersessionForTest = markCISupersession
 
 const MaxEventIDsForTest = MaxEventIDs

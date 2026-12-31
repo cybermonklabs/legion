@@ -49,19 +49,7 @@ func TestCommittedEventCountsMatchTheEventsTable(t *testing.T) {
 		t.Fatalf("subscribe to the second server's relay: %v", err)
 	}
 	defer subscription.Cancel()
-	if _, err := database.Pool.Exec(ctx, `
-		create function refuse_marked_comment() returns trigger language plpgsql as $$
-		begin
-			if new.payload::text ilike '%refused at its commit%' then
-				raise exception 'the test refuses this event at its commit';
-			end if;
-			return new;
-		end $$;
-		create constraint trigger refuse_marked_comment after insert on events
-			deferrable initially deferred for each row execute function refuse_marked_comment();
-	`); err != nil {
-		t.Fatalf("install the commit's refusal: %v", err)
-	}
+	apitest.RefuseEventsAtCommit(t, database, "refused at its commit")
 	before := apitest.EventTypeRows(t, database)
 
 	key := testserver.CreatePlainIssue(t, handler, "COUNT")

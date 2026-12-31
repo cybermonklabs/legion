@@ -53,6 +53,8 @@ var AppendGoingEventForTest = appendGoingEvent
 
 var AppendTaskNoticeMessagesForTest = appendTaskNoticeMessages
 
+type ApprovalRequestResponseForTest = approvalRequestResponse
+
 type AskRewriteRunForTest = askRewriteRun
 
 type AttemptClaimFieldsForTest struct {
@@ -584,6 +586,8 @@ type PostHistoryReadForTest = postHistoryRead
 
 type PreparedPullForTest = preparedPull
 
+var PriorityIDFromTitleForTest = priorityIDFromTitle
+
 type PriorityReadAnswerForTest = priorityReadAnswer
 
 var PriorityReadBatchForTest = priorityReadBatch
@@ -981,7 +985,9 @@ func ServerSocketAccessForTest(v *server) *store.AccessChanges { return &v.Socke
 
 func ServerSocketCheckBoundForTest(v *server) *time.Duration { return &v.SocketCheckBound }
 
-var ServerStartEventsSubscriptionForTest = (*server).startEventsSubscription
+func ServerStartEventsSubscriptionForTest(v *server, ctx context.Context, stream core.LiveStreamer, sub string, since *int64) core.LiveSubscription {
+	return v.startEventsSubscription(model.WithSocketReader(ctx, model.ServerReader), stream, sub, since)
+}
 
 func ServerStatusChangeAfterStepForTest(v *server) *func(ctx context.Context, step int) {
 	return &v.StatusChangeAfterStep

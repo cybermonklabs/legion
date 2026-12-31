@@ -283,6 +283,10 @@ func (s *server) mutateTeamTask(w http.ResponseWriter, r *http.Request, team *ta
 		return
 	}
 	var appending []model.Event
+	if imported, ok := answer.(taskImportWithWait); ok {
+		appending = append(appending, imported.declared)
+		answer = imported.TaskWorkflowImportReceipt
+	}
 	if changed {
 		changedTask := taskKey
 		if slot, _ := workflow.MatchTask(taskKey); slot != nil {

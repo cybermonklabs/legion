@@ -284,8 +284,12 @@ func TestABatchWhoseSendFailedGivesNoRows(t *testing.T) {
 	t.Parallel()
 	refused := errors.New("the send failed")
 	results := store.FailedTxResultsForTest(refused)
-	if rows, err := results.Query(); rows != nil || err != refused {
-		t.Errorf("Query = %T, %v; want no rows and the send's error", rows, err)
+	rows, err := results.Query()
+	if err != refused {
+		t.Errorf("Query = %v, want the send's error", err)
+	}
+	if rows.Next() || rows.Err() != refused {
+		t.Errorf("the rows end with %v, want no row and the send's error", rows.Err())
 	}
 	if err := results.QueryRow().Scan(new(int)); err != refused {
 		t.Errorf("the row's Scan = %v, want the send's error", err)
@@ -347,8 +351,9 @@ func TestABatchThatBeginsATransactionIsRefused(t *testing.T) {
 				t.Errorf("the batch answered %v, want a *store.RefusedMethodError", err)
 			}
 			if began != nil {
-				t.Errorf("the batch gave the transaction that it began, a %T", began)
-				_ = began.Rollback(ctx)
+				if err := began.Rollback(ctx); !errors.Is(err, pgx.ErrTxClosed) {
+					t.Errorf("the rollback of the batch's transaction answered %v, want ErrTxClosed: the batch gave an open transaction", err)
+				}
 			}
 			if slices.ContainsFunc(sent.Statements(), func(statement storetest.SentStatement) bool { return statement.SQL == beside }) {
 				t.Error("the refused batch was sent")

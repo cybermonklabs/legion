@@ -356,7 +356,7 @@ func (tour *RouteTour) NearCopyCheck(t *testing.T) (project, id string) {
 	return project, id
 }
 
-func (tour *RouteTour) repository(t *testing.T) (project, repo string) {
+func (tour *RouteTour) Repository(t *testing.T) (project, repo string) {
 	t.Helper()
 	project, repo = tour.Project(t), "tour/mapped-"+uuid.NewString()[:8]
 	if _, err := tour.Database.Pool.Exec(t.Context(), `
