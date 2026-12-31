@@ -1,6 +1,6 @@
 import { afterEach, beforeAll, expect, test } from "bun:test";
 import { act, waitFor } from "@testing-library/react";
-import { ApiError } from "../../api/client";
+import { ApiError, type WriteRequest } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
 import "../writes/kinds";
@@ -396,9 +396,11 @@ const EARLIER_KEY = "0b5a8c1e-6f2d-4a37-9c84-1d7e3f5b2a60";
 function keptByAnEarlierPage(server: Server, row: string, text: string): void {
   const [kind = "", id = ""] = row.split("/");
   const revision = server.nodes.find((node) => rowOf(node) === row)?.revision ?? "";
-  const request =
-    editRequest({ id, kind: kind as StoredNode["kind"] }, text) ??
-    nodeOperationsRequest(KEY, [{ node: `dispatch://${row}`, op: "text", revision, text }]);
+  const request: WriteRequest =
+    kind === "comment"
+      ? { body: { body: text.trim() }, method: "PATCH", path: `/api/v1/comments/${id}` }
+      : (editRequest({ id, kind: kind as StoredNode["kind"] }, text) ??
+        nodeOperationsRequest(KEY, [{ node: `dispatch://${row}`, op: "text", revision, text }]));
   window.sessionStorage.setItem(
     `dispatch.write:${EARLIER_KEY}`,
     JSON.stringify({

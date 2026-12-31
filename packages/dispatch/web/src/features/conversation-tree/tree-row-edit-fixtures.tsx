@@ -108,7 +108,7 @@ export async function stores(server: Server, request: WriteRequest): Promise<unk
     readonly question?: string;
     readonly ops?: readonly Op[];
   };
-  const route = /^\/api\/(?:v1\/comments|v2\/asks)\/([^/]+)$/u.exec(request.path);
+  const route = /^\/api\/v2\/(?:comments|asks)\/([^/]+)$/u.exec(request.path);
   if (request.method === "PATCH" && route !== null) {
     const id = decodeURIComponent(route[1] ?? "");
     const text = body.body ?? body.question ?? "";
