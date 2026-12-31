@@ -88,13 +88,15 @@ const (
 	podEnded    = "ended"
 )
 
-// podEvent is one change of a server's state, one JSON line of the events file.
+// podEvent is one change of a server's state, one JSON line of the events file. Since is when the
+// first of the probes that took the server out of the address was sent.
 type podEvent struct {
 	At    time.Time `json:"at"`
 	Pod   string    `json:"pod"`
 	Event string    `json:"event"`
 	PID   int       `json:"pid,omitempty"`
 	Cause string    `json:"cause,omitempty"`
+	Since time.Time `json:"since,omitzero"`
 }
 
 type podState struct {
@@ -189,11 +191,11 @@ func (k *podKeeper) run(ctx context.Context) error {
 	return nil
 }
 
-func (k *podKeeper) note(i int, event, cause string, change func(*podState)) {
+func (k *podKeeper) note(i int, event, cause string, since time.Time, change func(*podState)) {
 	k.mu.Lock()
 	defer k.mu.Unlock()
 	s := &k.states[i]
-	line, err := json.Marshal(podEvent{At: time.Now().UTC(), Pod: s.Name, Event: event, PID: s.PID, Cause: cause})
+	line, err := json.Marshal(podEvent{At: time.Now().UTC(), Pod: s.Name, Event: event, PID: s.PID, Cause: cause, Since: since})
 	if err == nil {
 		_, err = k.events.Write(append(line, '\n'))
 	}
@@ -243,7 +245,7 @@ func (k *podKeeper) keep(ctx context.Context, i int) {
 	for ctx.Err() == nil {
 		began := time.Now()
 		cause := k.once(ctx, i)
-		k.note(i, podEnded, cause, func(s *podState) { s.PID, s.Ready = 0, false; s.Restarts++ })
+		k.note(i, podEnded, cause, time.Time{}, func(s *podState) { s.PID, s.Ready = 0, false; s.Restarts++ })
 		if ctx.Err() != nil {
 			return
 		}
@@ -276,7 +278,7 @@ func (k *podKeeper) once(ctx context.Context, i int) string {
 	if err := cmd.Start(); err != nil {
 		return "it did not start: " + err.Error()
 	}
-	k.note(i, podStarted, "", func(s *podState) { s.PID = cmd.Process.Pid })
+	k.note(i, podStarted, "", time.Time{}, func(s *podState) { s.PID = cmd.Process.Pid })
 	exited := make(chan string, 1)
 	go func() {
 		err := cmd.Wait()
@@ -291,7 +293,7 @@ func (k *podKeeper) once(ctx context.Context, i int) string {
 	unfit := make(chan string, 3)
 	go k.watch(life, i, p, cmd.Process.Pid, unfit)
 	stop := func(signal syscall.Signal, cause string) string {
-		k.note(i, podKilled, cause, func(s *podState) { s.Ready = false })
+		k.note(i, podKilled, cause, time.Time{}, func(s *podState) { s.Ready = false })
 		_ = cmd.Process.Signal(signal)
 		select {
 		case <-exited:
@@ -339,12 +341,12 @@ func (k *podKeeper) watch(ctx context.Context, i int, p podSpec, pid int, unfit 
 			unfit <- "its liveness probe failed"
 		}
 	}()
-	ready := func(on bool, why string) {
+	ready := func(on bool, why string, since time.Time) {
 		event := podReady
 		if !on {
 			event = podNotReady
 		}
-		k.note(i, event, why, func(s *podState) { s.Ready = on })
+		k.note(i, event, why, since, func(s *podState) { s.Ready = on })
 	}
 	k.failsUntil(ctx, p, k.readiness, ready)
 }
@@ -363,21 +365,26 @@ func (k *podKeeper) passes(ctx context.Context, p podSpec, probe podProbe) bool 
 
 // failsUntil asks probe again and again. With told, it reports each change and goes on; without, it
 // ends with true once the probe has failed as often in a row as Kubernetes allows.
-func (k *podKeeper) failsUntil(ctx context.Context, p podSpec, probe podProbe, told func(on bool, why string)) bool {
+func (k *podKeeper) failsUntil(ctx context.Context, p podSpec, probe podProbe, told func(on bool, why string, since time.Time)) bool {
 	failed, on := 0, false
+	var since time.Time
 	next := time.Now().Add(probe.delay)
 	for sleepUntil(ctx, next) {
-		next = time.Now().Add(probe.period)
+		asked := time.Now()
+		next = asked.Add(probe.period)
 		err := k.ask(ctx, p, probe)
 		if ctx.Err() != nil {
 			return false
 		}
 		if err == nil {
 			if failed = 0; !on && told != nil {
-				told(true, "")
+				told(true, "", time.Time{})
 			}
 			on = true
 			continue
+		}
+		if failed == 0 {
+			since = asked.UTC()
 		}
 		if failed++; failed < probe.failures {
 			continue
@@ -386,7 +393,7 @@ func (k *podKeeper) failsUntil(ctx context.Context, p podSpec, probe podProbe, t
 			return true
 		}
 		if on {
-			told(false, err.Error())
+			told(false, err.Error(), since)
 		}
 		on = false
 	}

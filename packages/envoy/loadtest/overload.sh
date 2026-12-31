@@ -30,7 +30,9 @@
 #   OVERLOAD_DELIVERIES    GitHub's deliveries a second in the listener part (default 117: a tenth of
 #                          the 4.2 million an hour of the test at ten times)
 #   OVERLOAD_LISTENER_GONE seconds between the listener's end and its next start (default 0)
-#   OVERLOAD_LEFT_OUT      entries of the mix named before the first run, as judge -left-out takes them
+#   OVERLOAD_LEFT_OUT      entries of the mix that the rig cannot send, separated by commas, beside those
+#                          that prepare finds and names in left-out.txt
+#   OVERLOAD_MOST_FACTOR   the highest overload, as a factor of the reference load (default 5)
 set -euo pipefail
 
 here=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
@@ -209,6 +211,12 @@ EOF
   pg dispatch -c 'vacuum analyze'
   pg postgres -c 'alter database dispatch rename to dispatch_seed'
   count_rows
+  "$LOADGEN" replay-plan -source mix -mix "$MIX" -copy "$OV/copy.json" -mix-hour "$MIX_HOUR" -rate-multiple 1 -session-multiple 1 -duration 1m >"$OV/plan.json"
+  {
+    jq -r '.left_out[]?.name' "$OV/plan.json"
+    tr ',' '\n' <<<"${OVERLOAD_LEFT_OUT:-}"
+  } | awk 'NF' | sort -u >"$OV/left-out.txt"
+  note "named before the first run as entries that the rig cannot send: $(wc -l <"$OV/left-out.txt")"
   state_set --argjson s "$((SECONDS - started))" --arg m "${OVERLOAD_MULTIPLE:-14}" --arg mix "$(sha256_of "$MIX")" '.prepared = {seconds: $s, multiple: $m, mix_sha256: $mix}'
   note "prepared in $((SECONDS - started)) s"
 }
@@ -293,6 +301,33 @@ cmd_install() {
   wait_quiet "$build after the reset"
 }
 
+read_metrics() {
+  local i
+  for i in 0 1; do
+    curl -fsS --max-time 10 "http://127.0.0.1:$(server_port "$i")/metrics" >"$1/metrics-$i-$2.txt" || note "server $i gave no metrics $2 the run"
+  done
+}
+
+# pool_waits: for each pool of the two servers, how often a caller took a connection from the warm-up
+# on, and the bound of the histogram's bucket that holds the longest wait.
+pool_waits() {
+  awk '/^envoy_dispatch_db_pool_acquire_seconds_bucket/ {
+      match($0, /pool="[^"]*"/); pool = substr($0, RSTART + 6, RLENGTH - 7)
+      match($0, /le="[^"]*"/); le = substr($0, RSTART + 4, RLENGTH - 5)
+      if (!(le in seen)) { seen[le] = 1; bounds[++n] = le }
+      pools[pool] = 1
+      count[pool, le] += (FILENAME ~ /-after/ ? 1 : -1) * $NF
+    }
+    END {
+      for (pool in pools) {
+        all = count[pool, "+Inf"]
+        if (all <= 0) continue
+        for (i = 1; i <= n; i++) if (count[pool, bounds[i]] >= all) break
+        printf "%s: %d acquires, the longest wait %s\n", pool, all, bounds[i] == "+Inf" ? "above " bounds[i - 1] " s" : "at most " bounds[i] " s"
+      }
+    }' "$1"/metrics-?-before.txt "$1"/metrics-?-after.txt | sort
+}
+
 cmd_run() {
   local name=$1 rate=$2 steps=$3 dir build rc=0 warmup=${RUN_WARMUP:-$WARMUP}
   shift 3
@@ -301,6 +336,7 @@ cmd_run() {
   rm -rf "$dir"
   mkdir -p "$dir"
   sampling
+  read_metrics "$dir" before
   note "$name: $build at rate $rate, steps $steps ${*}"
   env -u LOADTEST_SERVER_CPUS taskset -c "${CPU_LIST[generator]}" "$LOADGEN" run -source mix -name "$name" -out "$dir" -events 0 -requests 0 -allow-foreign \
     -url "http://127.0.0.1:$(port dispatch)" -listener "http://127.0.0.1:$(port listener)" -nats "nats://127.0.0.1:$(port nats)" -nats-mon "http://127.0.0.1:$(port nats_monitor)" \
@@ -313,8 +349,10 @@ cmd_run() {
     tail -n 15 "$dir/loadgen.log" >&2
     die "$name: loadgen run ended with exit $rc; log $dir/loadgen.log"
   fi
+  read_metrics "$dir" after
+  pool_waits "$dir" >"$dir/pool-waits.txt"
   taskset -c "${CPU_LIST[generator]}" "$LOADGEN" overload-judge -run "$dir" -pods-events "$OV/pods-events.jsonl" -samples "$OV/samples.jsonl" \
-    -logs "$OV/servers-$build/server-0.log,$OV/servers-$build/server-1.log" -left-out "${OVERLOAD_LEFT_OUT:-}" -failures-alone "$(state '.failures_alone // ""' || true)" \
+    -logs "$OV/servers-$build/server-0.log,$OV/servers-$build/server-1.log" -left-out "@$OV/left-out.txt" -failures-alone "$(state '.failures_alone // ""' || true)" \
     -cpus "server=$((2 * CPU_COUNT[server])),postgres=${CPU_COUNT[postgres]},generator=${CPU_COUNT[generator]},address=${CPU_COUNT[address]},proxy=${CPU_COUNT[proxy]},rest=${CPU_COUNT[rest]}" \
     >"$dir/judge.log" 2>&1 || rc=$?
   case $rc in
@@ -325,12 +363,14 @@ cmd_run() {
   note "$name: $(jq -r 'if (.void | length) > 0 then "void: " + .void[0] elif .pass then "holds" else "fails: " + ([.lines[] | select(.pass | not) | "(\(.line)) \(.step)"] | join(", ")) end' "$dir/verdict.json")"
 }
 
-# held NAME: whether a run holds, with a second try of a void one.
+# held NAME: whether a run holds, with a second try of a void one. Outside the search, which sets
+# nothing back between its steps, the second try starts from the same rows as the first.
 held() {
   local name=$1
   cmd_run "$@"
   if jq -e '.void | length > 0' "$RUNS/$name/verdict.json" >/dev/null; then
     mv "$RUNS/$name" "$RUNS/$name-void-$(date +%s)"
+    [[ $name == search-* ]] || cmd_install "$(state .installed)"
     cmd_run "$@"
     jq -e '.void | length == 0' "$RUNS/$name/verdict.json" >/dev/null || die "$name was void twice"
   fi
@@ -397,17 +437,33 @@ cmd_burst() {
 }
 
 # cmd_overload: twice the highest load, raised until 5 % of the answers are refusals.
+# The overload is twice the highest load and grows until refusals are 5 % of the answers. The base then
+# runs the schedule that the head needed, which is the check's control.
 cmd_overload() {
-  local build=$1 factor=2.2223 share
+  local build=$1 factor share reached=true
+  factor=$(awk -v h="$(state .highest)" -v r="$(state .reference)" 'BEGIN { printf "%.4g\n", 2 * h / r }')
+  [ "$build" != base ] || factor=$(state .overload.factor || echo "$factor")
   while :; do
     cmd_install "$build"
     held "overload-$build" "$(state .reference)" "reference=$(minutes 5)@1,overload=$(minutes 3)@$factor,after=$(minutes 5)@1" || true
     share=$(jq '[.minutes[] | select(.step == "overload")] | ([.[] | .refused_at_start + .refused_after_start] | add) / ([.[] | .ok + .failed] | add)' "$RUNS/overload-$build/verdict.json")
     note "overload of $build at factor $factor: refusals are $share of the answers"
-    if [ "$build" = base ] || awk -v s="$share" 'BEGIN { exit !(s >= 0.05) }' || awk -v f="$factor" 'BEGIN { exit !(f > 5) }'; then break; fi
+    if [ "$build" = base ] || awk -v s="$share" 'BEGIN { exit !(s >= 0.05) }'; then break; fi
+    if awk -v f="$factor" -v m="${OVERLOAD_MOST_FACTOR:-5}" 'BEGIN { exit !(f * 1.25 > m) }'; then
+      reached=false
+      note "the overload of $build stays below 5 % refusals up to a factor of $factor"
+      break
+    fi
     mv "$RUNS/overload-$build" "$RUNS/overload-$build-at-$factor"
     factor=$(times "$factor" 1.25)
   done
+  if [ "$build" = head ]; then
+    state_set --arg f "$factor" --argjson s "$share" --argjson reached "$reached" '.overload = {factor: ($f | tonumber), refusal_share: $s, reached: $reached}'
+    return
+  fi
+  state_set --argjson v "$(jq '{fails_e: any(.lines[]; .line == "e" and (.pass | not)), fails_c: any(.lines[]; .line == "c" and (.step | endswith("90 % of the answers")) and (.pass | not))}' "$RUNS/overload-base/verdict.json")" \
+    --arg f "$factor" '.control = $v + {factor: ($f | tonumber), works: ($v.fails_e or $v.fails_c)}'
+  note "the control: $(jq -c .control "$STATE")"
 }
 
 cmd_stalls() {
@@ -476,7 +532,9 @@ cmd_report() {
   local f
   {
     printf '# The overload check\n\n'
-    jq -r '"- Base: \(.builds.base.commit)\n- Head: \(.builds.head.commit)\n- Rows: \(.rows.issues) issues, \(.rows.documents_without_editor_state) documents without editor state\n- Highest load that holds on the base: \(.highest) times the mix\u0027s hour\n- Reference load: \(.reference)\n- The four runs: the head held in \(.four.head_held) of 2"' "$STATE"
+    jq -r '"- Base: \(.builds.base.commit)\n- Head: \(.builds.head.commit)\n- Rows: \(.rows.issues) issues, \(.rows.documents_without_editor_state) documents without editor state\n- Highest load that holds on the base: \(.highest) times the mix\u0027s hour\n- Reference load: \(.reference)\n- The four runs: the head held in \(.four.head_held) of 2\n- The overload of the head: \(.overload.factor) times the reference load, refusals \(.overload.refusal_share) of the answers, 5 % reached: \(.overload.reached)\n- The control, the same schedule on the base: \(if .control == null then "not run" elif .control.works then "fails as it must" else "DOES NOT FAIL" end) \(.control // "")"' "$STATE"
+    printf '\nNamed before the first run as entries that the rig cannot send:\n\n'
+    sed 's/.*/- `&`/' "$OV/left-out.txt" 2>/dev/null || true
     printf '\n| Run | Build | Rate | Verdict | Lines that fail |\n| --- | --- | --- | --- | --- |\n'
     for f in $(ls -tr "$RUNS"/*/verdict.json); do
       jq -r '"| \(.run) | \(.build) | \(.rate) | \(if (.void | length) > 0 then "void: " + .void[0] elif .pass then "holds" else "fails" end) | \([.lines[] | select(.pass | not) | "(\(.line)) \(.step)"] | join(", ")) |"' "$f"
@@ -485,6 +543,8 @@ cmd_report() {
     for f in $(ls -tr "$RUNS"/*/overload-judge.md); do
       printf '\n'
       sed 's/^#/##/' "$f"
+      printf '\nWaits for a connection by pool, from the warm-up on:\n\n'
+      sed 's/^/- /' "$(dirname "$f")/pool-waits.txt" 2>/dev/null || true
     done
   } >"$OV/report.md"
   note "report: $OV/report.md"

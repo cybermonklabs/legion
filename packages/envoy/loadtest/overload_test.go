@@ -352,6 +352,11 @@ func TestThePodsServeAndStartAgainAsKubernetesDoes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, e := range events {
+		if e.Event == podNotReady && (e.Since.IsZero() || !e.Since.Before(e.At)) {
+			t.Errorf("%s left the address at %s and first failed its probe at %s, want an earlier moment", e.Pod, e.At, e.Since)
+		}
+	}
 	if !slices.ContainsFunc(events, func(e podEvent) bool {
 		return e.Pod == "dispatch-0" && e.Event == podKilled && e.Cause == "its liveness probe failed"
 	}) {
@@ -435,7 +440,7 @@ func overloadRunOf(t *testing.T, traffic func(second int, step string) overloadT
 		at := start.Add(time.Duration(second) * time.Second)
 		add := func(n int, change func(*overloadTry)) {
 			for i := range n {
-				try := overloadTry{entry: read, sent: at.Add(time.Duration(i) * time.Second / time.Duration(n)).UnixNano(), status: http.StatusOK, line: http.StatusOK, server: int8(i % 2)}
+				try := overloadTry{entry: read, sent: at.Add(time.Duration(i) * time.Second / time.Duration(n)).UnixNano(), status: http.StatusOK, line: http.StatusOK, server: int8(i % 2), first: true}
 				change(&try)
 				d.tries = append(d.tries, try)
 			}
@@ -470,6 +475,26 @@ func TestTheJudgePassesARightServerAndFailsEachFault(t *testing.T) {
 			return w
 		}
 	}
+	each := func(nth int, step string, change func(*overloadTry)) func(*overloadData) {
+		return func(d *overloadData) {
+			for i := range d.tries {
+				if t := &d.tries[i]; i%nth == 0 && (step == "" || d.stepAt(time.Unix(0, t.sent)) == step) {
+					change(t)
+				}
+			}
+		}
+	}
+	cut := func(t *overloadTry) {
+		if t.status == http.StatusOK {
+			t.failure = connReset
+		}
+	}
+	reconnect := func(sockets int, change func(*overloadData)) func(*overloadData) {
+		return func(d *overloadData) {
+			d.closed = &overloadReconnect{At: d.steps[0].From, Sockets: sockets, Wanted: 150}
+			change(d)
+		}
+	}
 	for _, row := range []struct {
 		name    string
 		traffic func(int, string) overloadTraffic
@@ -500,20 +525,47 @@ func TestTheJudgePassesARightServerAndFailsEachFault(t *testing.T) {
 		{"a server leaves the address after it", right, func(d *overloadData) {
 			d.events = append(d.events, podEvent{At: d.steps[2].From.Add(time.Second), Pod: "dispatch-1", Event: podNotReady})
 		}, nil},
-		{"answers whose request line is lost", right, func(d *overloadData) {
-			for i := range d.tries {
-				if i%50 == 0 && d.tries[i].sent < d.steps[0].To.UnixNano() {
-					d.tries[i].serverMs = -1
-				}
-			}
-		}, []string{"a"}},
-		{"the ask that another one overtook", right, func(d *overloadData) {
-			for i := range d.tries {
-				if i%50 == 0 {
-					d.tries[i].status, d.tries[i].failure, d.tries[i].serverMs = 0, superseded, -1
-				}
-			}
+		{"a server stops answering as the overload ends", right, func(d *overloadData) {
+			d.events = append(d.events, podEvent{At: d.steps[2].From.Add(6 * time.Second), Since: d.steps[2].From.Add(-5 * time.Second), Pod: "dispatch-1", Event: podNotReady})
+		}, []string{"f"}},
+		{"a server stands outside the address as the overload begins", right, func(d *overloadData) {
+			d.events = append(d.events, podEvent{At: d.steps[0].From.Add(time.Second), Pod: "dispatch-1", Event: podNotReady})
+		}, []string{"f"}},
+		{"a server came back before the overload", right, func(d *overloadData) {
+			d.events = append(d.events, podEvent{At: d.steps[0].From.Add(time.Second), Pod: "dispatch-1", Event: podNotReady}, podEvent{At: d.steps[0].From.Add(9 * time.Second), Pod: "dispatch-1", Event: podReady})
 		}, nil},
+		{"answers whose request line is lost", right, each(50, stepReference, func(t *overloadTry) { t.serverMs = -1 }), []string{"a"}},
+		{"reads that hang until a second ask answers", right, each(50, "", func(t *overloadTry) {
+			t.status, t.failure, t.serverMs = 0, superseded, 10000
+		}), []string{"a", "e"}},
+		{"a few reads that a second ask overtook", right, each(500, "", func(t *overloadTry) {
+			t.status, t.failure, t.serverMs = 0, superseded, 10000
+		}), nil},
+		{"slow after the overload, with fewer requests in the judged minutes than in the step", in("after", func(w *overloadTraffic) { w.perSecond, w.ms = 70, 1500 }), nil, []string{"e"}},
+		{"slow after the overload, with too few requests in the step", in("after", func(w *overloadTraffic) { w.perSecond, w.ms = 50, 1500 }), nil, nil},
+		{"answers cut in the middle", right, each(50, stepReference, cut), []string{"a"}},
+		{"answers that the server aborted", right, each(50, stepReference, func(t *overloadTry) { t.aborted = true }), []string{"a"}},
+		{"answers cut in the overload are no successes", right, each(4, stepOverload, cut), []string{"c"}},
+		{"refusals that leave after their client", right, each(30, stepOverload, func(t *overloadTry) {
+			if t.code == codeOverloaded {
+				t.status, t.code, t.failure, t.lineCode, t.ms, t.serverMs = 0, "", responseTimeout, codeOverloaded, 15000, 16000
+			}
+		}), []string{"d"}},
+		{"another 503 is no refusal", right, each(1, stepOverload, func(t *overloadTry) {
+			if t.code == codeOverloaded {
+				t.status, t.code = http.StatusServiceUnavailable, codeRequestTimeout
+			}
+		}), []string{"c", "d"}},
+		{"no request after the overload", in("after", func(w *overloadTraffic) { w.perSecond = 0 }), nil, []string{"e"}},
+		{"every live page reconnects", right, reconnect(150, func(*overloadData) {}), nil},
+		{"fewer live pages than asked for", right, reconnect(10, func(*overloadData) {}), []string{"live"}},
+		{"slow in the minute in which the pages reconnect", right, reconnect(150, func(d *overloadData) {
+			each(66, "", func(t *overloadTry) {
+				if t.sent < d.closed.At.Add(time.Minute).UnixNano() {
+					t.serverMs = 1500
+				}
+			})(d)
+		}), []string{"live"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -553,7 +605,16 @@ func TestARunIsVoidForWhatTheCheckNames(t *testing.T) {
 		{"no readings", func(*overloadData) {}, false, "no reading of the machine"},
 		{"requests dropped at the cap", func(d *overloadData) { quiet(d); d.dropped = 1 }, false, "at its cap"},
 		{"requests dropped at the cap of a run that fails", func(d *overloadData) { quiet(d); d.dropped = 1 }, true, ""},
-		{"requests left out", func(d *overloadData) { quiet(d); d.offered, d.unsent = 10000, 2 }, false, "left out 2"},
+		{"requests left out", func(d *overloadData) { quiet(d); d.unsent = map[string]int64{"GET /x": 2} }, false, "left out 2"},
+		{"an entry that nobody named", func(d *overloadData) {
+			quiet(d)
+			d.perDay, d.unnamed = 1e6, []mixLeftOut{{Name: "GET /y", RequestsPerDay: 1000}}
+		}, false, "1 in 1000 of its requests: GET /y"},
+		{"a rare entry that nobody named", func(d *overloadData) {
+			quiet(d)
+			d.perDay, d.unnamed = 1e6, []mixLeftOut{{Name: "GET /y", RequestsPerDay: 90}}
+		}, false, ""},
+		{"a reading that failed", func(d *overloadData) { quiet(d); d.samples[3].Error = "no cpu line" }, false, "no cpu line"},
 		{"a full address", func(d *overloadData) {
 			quiet(d)
 			for i := range d.samples {
@@ -582,5 +643,56 @@ func TestARunIsVoidForWhatTheCheckNames(t *testing.T) {
 				t.Errorf("void for %q, want %q", why, row.why)
 			}
 		})
+	}
+}
+
+func TestTheJudgeJoinsEachTryWithItsLine(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	put := func(name, text string) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	put("summary.json", `{"requests": {"dropped_inflight_cap": 3}, "mix": {
+		"entries": [{"name": "GET /a", "method": "GET", "route": "/a", "requests_per_day": 600, "unsent": 4}, {"name": "PUT /b", "method": "PUT", "route": "/b", "requests_per_day": 300, "unsent": 9}],
+		"left_out": [{"name": "GET /named", "requests_per_day": 60}, {"name": "GET /new", "requests_per_day": 40}]}}`)
+	put(overloadStepsFile, `[{"name": "reference", "minutes": 1, "factor": 1, "from": "2026-12-31T12:00:00Z", "to": "2026-12-31T12:01:00Z"}]`)
+	l, err := newAttemptLog(dir, "loadgen/n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.write(1, 1, repeatClient{}, http.MethodGet, "/a", callResult{status: http.StatusOK}, false)
+	l.write(2, 1, repeatClient{page: true, write: true, keyed: true}, http.MethodPut, "/b", callResult{err: context.DeadlineExceeded, connFailure: responseTimeout}, true)
+	l.write(2, 2, repeatClient{page: true, write: true, keyed: true}, http.MethodPut, "/b", callResult{status: http.StatusOK}, false)
+	if err := l.close(); err != nil {
+		t.Fatal(err)
+	}
+	line := func(method, agent, more string) string {
+		return `{"time": "2026-12-31T12:00:01Z", "severity": "INFO", "message": "dispatch: request", "method": "` + method + `", "route": "/a", "path": "/a", "caller_kind": "session", "caller": "s", "user_agent": "` + agent + `", "db_calls": 1, "db_ms": 5` + more + "}\n"
+	}
+	first := put("server-0.log", line("GET", "loadgen/n/1.1", `, "status": 200, "elapsed_ms": 70, "db_wait_ms": 6, "aborted": true`)+line("GET", "another/1.1", `, "status": 500, "elapsed_ms": 9`))
+	second := put("server-1.log", line("PUT", "loadgen/n/2.1", `, "status": 503, "elapsed_ms": 16000, "db_wait_ms": 0, "code": "OVERLOADED"`))
+	d, err := readOverloadData(overloadPaths{run: dir, events: put("events", ""), samples: put("samples", ""), logs: []string{first, second}, leftOut: []string{"GET /named", "PUT /b"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(d.tries) != 3 {
+		t.Fatalf("read %d tries, want 3", len(d.tries))
+	}
+	if got := d.tries[0]; got.serverMs != 70 || got.server != 0 || got.waitMs != 6 || !got.aborted || !got.first {
+		t.Errorf("the first try reads %+v", got)
+	}
+	if got := d.tries[1]; got.serverMs != 16000 || got.server != 1 || got.lineCode != codeOverloaded || got.failure != responseTimeout {
+		t.Errorf("the write that its page gave up reads %+v", got)
+	}
+	if got := d.tries[2]; got.serverMs != -1 || got.first {
+		t.Errorf("the repeat without a line reads %+v", got)
+	}
+	if d.dropped != 3 || len(d.unsent) != 1 || d.unsent["GET /a"] != 4 || len(d.unnamed) != 1 || d.unnamed[0].Name != "GET /new" || d.perDay != 1000 {
+		t.Errorf("left out: %d dropped, unsent %v, unnamed %v of %v a day", d.dropped, d.unsent, d.unnamed, d.perDay)
 	}
 }

@@ -38,6 +38,7 @@ type overloadSample struct {
 	InUse        map[string]int     `json:"sessions_in_use"`
 	Sessions     map[string]int     `json:"sessions"`
 	Error        string             `json:"error,omitempty"`
+	NoSessions   string             `json:"sessions_error,omitempty"`
 }
 
 func runOverloadSample(args []string) error {
@@ -148,7 +149,9 @@ func (s *overloadSampler) read(ctx context.Context) overloadSample {
 	failed = errors.Join(failed, err)
 	out.MachineWrite = written
 	if s.pg != "" {
-		failed = errors.Join(failed, s.readSessions(ctx, &out))
+		if err := s.readSessions(ctx, &out); err != nil {
+			out.NoSessions = err.Error()
+		}
 	}
 	if failed != nil {
 		out.Error = failed.Error()

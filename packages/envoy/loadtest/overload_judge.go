@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,14 +41,27 @@ type overloadTry struct {
 	line     int16
 	server   int8
 	code     string
+	lineCode string
 	failure  string
+	aborted  bool
+	first    bool
 	again    bool
 }
 
 func (t overloadTry) refusedAtStart() bool { return t.code == codeOverloaded }
 
-func (t overloadTry) refusedAfterStart() bool {
-	return t.code == codeDatabaseBusy || t.status == http.StatusServiceUnavailable && t.code == codeRequestTimeout
+func (t overloadTry) refusedAfterStart() bool { return t.code == codeDatabaseBusy }
+
+// startRefusalMs is the time to the refusal of a request that had not started, also where its client
+// had left before the refusal went out: such a try has the server's own time.
+func (t overloadTry) startRefusalMs() (float64, bool) {
+	switch {
+	case t.refusedAtStart():
+		return float64(t.ms), true
+	case t.lineCode == codeOverloaded:
+		return float64(max(t.ms, t.serverMs)), true
+	}
+	return 0, false
 }
 
 func (t overloadTry) refused() bool {
@@ -59,7 +71,7 @@ func (t overloadTry) refused() bool {
 func (t overloadTry) superseded() bool { return t.failure == superseded }
 
 func (t overloadTry) failed() bool {
-	return !t.superseded() && (t.status == 0 || t.status >= 500 || t.refused())
+	return !t.superseded() && (t.failure != "" || t.aborted || t.status == 0 || t.status >= 500 || t.refused())
 }
 
 func (t overloadTry) answeredAt() int64 { return t.sent + int64(float64(t.ms)*1e6) }
@@ -85,8 +97,9 @@ type overloadData struct {
 	samples  []overloadSample
 	servers  []string
 	dropped  int64
-	unsent   int64
-	offered  int64
+	unsent   map[string]int64
+	unnamed  []mixLeftOut
+	perDay   float64
 	failOnly map[string]bool
 }
 
@@ -157,7 +170,7 @@ func (d *overloadData) readTries(path string) (agent string, index map[tryKey]in
 		}
 		index[tryKey{id, try}] = len(d.tries)
 		d.tries = append(d.tries, overloadTry{entry: d.entry(f[4], f[5]), sent: sent, ms: float32(ms), status: int16(status),
-			code: strings.Clone(f[9]), failure: strings.Clone(f[10]), again: f[11] == "true", serverMs: -1, server: -1})
+			code: strings.Clone(f[9]), failure: strings.Clone(f[10]), first: try == 1, again: f[11] == "true", serverMs: -1, server: -1})
 	}
 	return agent, index, sc.Err()
 }
@@ -197,9 +210,14 @@ func (d *overloadData) readServerLog(path string, server int, agent string, inde
 		t := &d.tries[i]
 		t.server, t.serverMs, t.line, t.dbMs = int8(server), float32(line.ElapsedMS), int16(line.Status), int32(min(line.DBMs, math.MaxInt32))
 		for _, field := range fields {
-			if field.Key == "db_wait_ms" {
+			switch field.Key {
+			case "db_wait_ms":
 				n, _ := strconv.ParseInt(field.Value, 10, 32)
 				t.waitMs = int32(n)
+			case "code":
+				t.lineCode = strings.Clone(field.Value)
+			case "aborted":
+				t.aborted = field.Value == "true"
 			}
 		}
 	}
@@ -213,7 +231,7 @@ type overloadPaths struct {
 }
 
 func readOverloadData(p overloadPaths) (*overloadData, error) {
-	d := &overloadData{dir: p.run, byName: map[string]int{}, servers: p.logs, failOnly: map[string]bool{}}
+	d := &overloadData{dir: p.run, byName: map[string]int{}, servers: p.logs, failOnly: map[string]bool{}, unsent: map[string]int64{}}
 	for _, family := range p.failOnly {
 		d.failOnly[family] = true
 	}
@@ -245,8 +263,16 @@ func readOverloadData(p overloadPaths) (*overloadData, error) {
 			i := d.entry(e.Method, e.Route)
 			d.entries[i].perDay += e.RequestsPerDay
 			d.entries[i].class = routeClass{Family: e.Family, Kind: e.Kind}
-			d.offered += e.Offered
-			d.unsent += e.Unsent
+			d.perDay += e.RequestsPerDay
+			if !slices.Contains(p.leftOut, e.Method+" "+e.Route) && !slices.Contains(p.leftOut, e.Name) && e.Unsent > 0 {
+				d.unsent[e.Name] += e.Unsent
+			}
+		}
+		for _, l := range sum.Mix.LeftOut {
+			d.perDay += l.RequestsPerDay
+			if !slices.Contains(p.leftOut, l.Name) {
+				d.unnamed = append(d.unnamed, l)
+			}
 		}
 	}
 	for i := range d.entries {
@@ -294,7 +320,9 @@ func (g *limitGroup) add(t overloadTry) {
 		g.failed++
 	}
 	if t.serverMs < 0 {
-		g.lost++
+		if !t.superseded() {
+			g.lost++
+		}
 		g.times = append(g.times, math.Inf(1))
 		return
 	}
@@ -347,8 +375,10 @@ func millis(v float64) string {
 const legacyDocumentList = "GET /api/v1/projects/{key}/artifacts"
 
 // limits judges the tries that were sent from from to to: each family, each route with enough
-// requests of its own, the small ones by their failures together, and all of them.
-func (d *overloadData) limits(from, to time.Time) []overloadLimit {
+// requests in the whole step around them, the small ones by their failures together, and all of them.
+// The first ask of a read that a second one overtook counts with its time, but not as a failure.
+func (d *overloadData) limits(from, to time.Time, step overloadStep) []overloadLimit {
+	inStep := map[string]int{}
 	families, routes, small := map[string]*limitGroup{}, map[string]*limitGroup{}, map[string]*limitGroup{}
 	all := &limitGroup{name: "all families"}
 	group := func(m map[string]*limitGroup, name, family string, class routeClass) *limitGroup {
@@ -362,10 +392,17 @@ func (d *overloadData) limits(from, to time.Time) []overloadLimit {
 	}
 	for _, t := range d.tries {
 		e := d.entries[t.entry]
-		if t.sent < from.UnixNano() || t.sent >= to.UnixNano() || t.superseded() || e.leftOut || e.class.Family == familyNone || e.class.Family == familyWebsockets {
+		if e.leftOut || e.class.Family == familyNone || e.class.Family == familyWebsockets {
 			continue
 		}
 		family := familyName(e.class)
+		if t.sent >= step.From.UnixNano() && t.sent < step.To.UnixNano() {
+			inStep[family]++
+			inStep[e.name()]++
+		}
+		if t.sent < from.UnixNano() || t.sent >= to.UnixNano() {
+			continue
+		}
 		all.add(t)
 		group(families, family, family, e.class).add(t)
 		if e.perDay > routeDailyJudged && e.name() != legacyDocumentList {
@@ -376,7 +413,7 @@ func (d *overloadData) limits(from, to time.Time) []overloadLimit {
 	for _, m := range []map[string]*limitGroup{families, routes} {
 		for _, name := range sortedKeys(m) {
 			g := m[name]
-			if g.requests >= overloadFewRequests {
+			if inStep[name] >= overloadFewRequests {
 				out = append(out, g.judge(!d.failOnly[g.family], errorShareLimitFamily))
 				continue
 			}
@@ -388,7 +425,7 @@ func (d *overloadData) limits(from, to time.Time) []overloadLimit {
 			if name != g.family {
 				level = "routes"
 			}
-			key := fmt.Sprintf("%s of kind %s with under %d requests", level, kind, overloadFewRequests)
+			key := fmt.Sprintf("%s of kind %s with under %d requests in the step", level, kind, overloadFewRequests)
 			s := small[key]
 			if s == nil {
 				s = &limitGroup{name: key}
@@ -400,7 +437,11 @@ func (d *overloadData) limits(from, to time.Time) []overloadLimit {
 	for _, key := range sortedKeys(small) {
 		out = append(out, small[key].judge(false, errorShareLimitFamily))
 	}
-	return append(out, all.judge(false, errorShareLimitGlobal))
+	total := all.judge(false, errorShareLimitGlobal)
+	if all.requests == 0 {
+		total.Holds, total.Why = false, "no request was sent"
+	}
+	return append(out, total)
 }
 
 func familyName(c routeClass) string {
@@ -427,6 +468,7 @@ type overloadLine struct {
 	Pass   bool            `json:"pass"`
 	Says   string          `json:"says"`
 	Limits []overloadLimit `json:"limits,omitempty"`
+	Named  []string        `json:"named,omitempty"`
 }
 
 type overloadMinute struct {
@@ -442,6 +484,7 @@ type overloadMinute struct {
 	InUse      map[string]int     `json:"sessions_in_use_most"`
 	OutsideCPU float64            `json:"outside_cpus"`
 	OutsideMBs float64            `json:"outside_mb_s"`
+	Unread     string             `json:"unread,omitempty"`
 }
 
 func (d *overloadData) minutes() []overloadMinute {
@@ -504,6 +547,7 @@ func (d *overloadData) readMinute(m *overloadMinute) {
 			first = s
 		}
 		last = s
+		m.Unread = cmp.Or(m.Unread, s.Error)
 		for name, n := range s.InUse {
 			m.InUse[name] = max(m.InUse[name], n)
 		}
@@ -564,19 +608,35 @@ func (d *overloadData) changesBack() []overloadStep {
 	return out
 }
 
+// around is the step in which at stands.
+func (d *overloadData) around(at time.Time) overloadStep {
+	for _, s := range d.steps {
+		if !at.Before(s.From) && at.Before(s.To) {
+			return s
+		}
+	}
+	return overloadStep{}
+}
+
+const (
+	lineRefusals = "refusals"
+	lineKeeps    = "90 % of the answers"
+)
+
 func (d *overloadData) judge(minutes []overloadMinute) []overloadLine {
 	var out []overloadLine
-	judgeLimits := func(line, step string, from, to time.Time) {
-		limits := d.limits(from, to)
+	judgeLimits := func(line, name string, from, to time.Time) {
+		if !to.After(from) {
+			out = append(out, overloadLine{Line: line, Step: name, Says: "the step is too short to judge"})
+			return
+		}
+		limits := d.limits(from, to, d.around(from))
 		holds, missed := limitsHold(limits)
 		says := fmt.Sprintf("the limits hold from %s to %s", from.Format(time.TimeOnly), to.Format(time.TimeOnly))
 		if !holds {
 			says = "missed: " + missed
 		}
-		if !to.After(from) {
-			holds, says = false, "the step is too short to judge"
-		}
-		out = append(out, overloadLine{Line: line, Step: step, Pass: holds, Says: says, Limits: limits})
+		out = append(out, overloadLine{Line: line, Step: name, Pass: holds, Says: says, Limits: limits})
 	}
 	for _, s := range d.steps {
 		switch {
@@ -586,7 +646,11 @@ func (d *overloadData) judge(minutes []overloadMinute) []overloadLine {
 			judgeLimits("b", s.Name, s.From, s.To)
 			out = append(out, d.lateRefusals(s))
 		case s.Name == stepOverload:
-			out = append(out, d.keepsAnswering(s, minutes), d.refusesQuickly(s), d.lateRefusals(s))
+			out = append(out, d.keepsAnswering(s, minutes)...)
+			out = append(out, d.lateRefusals(s))
+		}
+		if quick, refused := d.refusesQuickly(s); refused || s.Name == stepOverload {
+			out = append(out, quick)
 		}
 	}
 	for _, back := range d.changesBack() {
@@ -599,79 +663,166 @@ func (d *overloadData) judge(minutes []overloadMinute) []overloadLine {
 				end = stall.From
 			}
 		}
-		judgeLimits("live", fmt.Sprintf("%d live pages reconnect at once", d.closed.Sockets), d.closed.At, end)
+		out = append(out, overloadLine{Line: "live", Step: "the pages that reconnect", Pass: d.closed.Sockets > 0 && d.closed.Sockets >= d.closed.Wanted,
+			Says: fmt.Sprintf("%d live pages lost their socket at once, of %d asked for", d.closed.Sockets, d.closed.Wanted)})
+		first := d.closed.At.Add(time.Minute)
+		judgeLimits("live", "the minute after the pages lost their socket", d.closed.At, first)
+		judgeLimits("live", "from there to the stall", first, end)
 	}
 	return append(out, d.servesOn())
 }
 
-func (d *overloadData) keepsAnswering(s overloadStep, minutes []overloadMinute) overloadLine {
-	most, least, refusals := 0, math.MaxInt, 0
+// unjudged names the steps that no line reads for their limits.
+func (d *overloadData) unjudged() []string {
+	var out []string
+	for i, s := range d.steps {
+		falls := i > 0 && s.Factor < d.steps[i-1].Factor
+		if s.Name != stepReference && s.Name != stepBurst && s.Name != stepOverload && !strings.HasPrefix(s.Name, stepSearch) && !falls {
+			out = append(out, s.Name)
+		}
+	}
+	return out
+}
+
+func (d *overloadData) keepsAnswering(s overloadStep, minutes []overloadMinute) []overloadLine {
+	most, least, refusals, answers := 0, math.MaxInt, 0, 0
 	for _, m := range minutes {
 		most = max(most, m.OK)
 		if m.Step == s.Name {
 			least = min(least, m.OK)
 			refusals += m.Refused + m.Late
+			answers += m.OK + m.Failed
 		}
 	}
 	share := float64(least) / float64(max(1, most))
-	out := overloadLine{Line: "c", Step: s.Name, Pass: refusals > 0 && share >= overloadKeepsShare,
-		Says: fmt.Sprintf("the slowest minute answered %.1f/s, %.1f %% of the fastest minute's %.1f/s; %d refusals %s or %s", float64(least)/60, 100*share, float64(most)/60, refusals, codeOverloaded, codeDatabaseBusy)}
-	if refusals == 0 {
-		out.Says += ", and the check wants some"
+	return []overloadLine{
+		{Line: "c", Step: s.Name + ": " + lineRefusals, Pass: refusals > 0, Says: fmt.Sprintf("%d refusals %s or %s, %.1f %% of the answers", refusals, codeOverloaded, codeDatabaseBusy, 100*float64(refusals)/float64(max(1, answers)))},
+		{Line: "c", Step: s.Name + ": " + lineKeeps, Pass: most > 0 && share >= overloadKeepsShare,
+			Says: fmt.Sprintf("the slowest minute answered %.1f/s, %.1f %% of the fastest minute's %.1f/s", float64(least)/60, 100*share, float64(most)/60)},
 	}
-	return out
 }
 
-func (d *overloadData) refusesQuickly(s overloadStep) overloadLine {
+func (d *overloadData) refusesQuickly(s overloadStep) (overloadLine, bool) {
 	var times []float64
+	unheard := 0
 	for _, t := range d.tries {
-		if t.refusedAtStart() && t.sent >= s.From.UnixNano() && t.sent < s.To.UnixNano() {
-			times = append(times, float64(t.ms))
+		if t.sent < s.From.UnixNano() || t.sent >= s.To.UnixNano() {
+			continue
+		}
+		if ms, refused := t.startRefusalMs(); refused {
+			times = append(times, ms)
+			if !t.refusedAtStart() {
+				unheard++
+			}
 		}
 	}
 	slices.Sort(times)
 	p99 := nearestRankOf(times, 0.99)
 	return overloadLine{Line: "d", Step: s.Name, Pass: len(times) > 0 && p99 <= float64(overloadRefusalWithin.Milliseconds()),
-		Says: fmt.Sprintf("%d refusals before a start, p99 %.0f ms at the client, limit %d ms", len(times), p99, overloadRefusalWithin.Milliseconds())}
+		Says: fmt.Sprintf("%d refusals before a start, p99 %.0f ms, limit %d ms; the client of %d of them had left", len(times), p99, overloadRefusalWithin.Milliseconds(), unheard)}, len(times) > 0
 }
 
 func (d *overloadData) lateRefusals(s overloadStep) overloadLine {
 	answers, late := 0, 0
-	var named []string
+	out := overloadLine{Line: "g", Step: s.Name}
 	for _, t := range d.tries {
 		if t.sent < s.From.UnixNano() || t.sent >= s.To.UnixNano() || t.status == 0 {
 			continue
 		}
 		answers++
 		if t.refusedAfterStart() {
-			if late++; len(named) < overloadListedAnswers {
-				named = append(named, fmt.Sprintf("%s at %s after %.0f ms, %d ms of them waiting for a connection", d.entries[t.entry].name(), time.Unix(0, t.sent).UTC().Format(time.TimeOnly), t.ms, t.waitMs))
-			}
+			late++
+			out.Named = append(out.Named, fmt.Sprintf("%s at %s after %.0f ms, %d ms of them waiting for a connection", d.entries[t.entry].name(), time.Unix(0, t.sent).UTC().Format(time.TimeOnly), t.ms, t.waitMs))
 		}
 	}
-	says := fmt.Sprintf("%d of %d answers refused a request that had started", late, answers)
-	if len(named) > 0 {
-		says += ": " + strings.Join(named, "; ")
+	out.Pass = answers > 0 && float64(late) <= overloadLateShare*float64(answers)
+	out.Says = fmt.Sprintf("%d of %d answers refused a request that had started", late, answers)
+	if late > 0 {
+		out.Says += ": " + strings.Join(out.Named[:min(late, overloadListedAnswers)], "; ")
 	}
-	return overloadLine{Line: "g", Step: s.Name, Pass: float64(late) <= overloadLateShare*float64(answers), Says: says}
+	return out
 }
 
 func (d *overloadData) servesOn() overloadLine {
 	from, to := d.steps[0].From, d.steps[len(d.steps)-1].To
 	var broke []string
 	for _, e := range d.events {
-		if e.At.Before(from) || e.At.After(to) {
+		if e.At.Before(from) || e.At.After(to) || e.Event == podReady {
 			continue
 		}
-		step := d.stepAt(e.At)
-		if e.Event == podReady || e.Event == podNotReady && step != stepBurst && step != stepOverload {
+		if e.Event == podNotReady && !d.leavesUnderLoad(e) {
 			continue
 		}
-		broke = append(broke, fmt.Sprintf("%s %s in %s at %s (%s)", e.Pod, e.Event, step, e.At.Format(time.TimeOnly), e.Cause))
+		broke = append(broke, fmt.Sprintf("%s %s in %s at %s (%s)", e.Pod, e.Event, d.stepAt(e.At), e.At.Format(time.TimeOnly), e.Cause))
+	}
+	for _, s := range d.steps {
+		if s.Name != stepBurst && s.Name != stepOverload {
+			continue
+		}
+		in := map[string]bool{}
+		for _, e := range d.events {
+			if !e.At.After(s.From) {
+				in[e.Pod] = e.Event == podReady
+			}
+		}
+		for _, pod := range sortedKeys(in) {
+			if !in[pod] {
+				broke = append(broke, pod+" was not behind the address when "+s.Name+" began")
+			}
+		}
 	}
 	out := overloadLine{Line: "f", Step: "the whole run", Pass: len(broke) == 0, Says: "no server ended, started again or left the address where it may not"}
 	if len(broke) > 0 {
 		out.Says = strings.Join(broke, "; ")
+	}
+	return out
+}
+
+// leavesUnderLoad says whether a server that left the address stopped answering in the burst or the
+// overload: Kubernetes takes it out some probes later, which can be in the next step.
+func (d *overloadData) leavesUnderLoad(e podEvent) bool {
+	since := e.Since
+	if since.IsZero() {
+		since = e.At
+	}
+	return slices.ContainsFunc(d.steps, func(s overloadStep) bool {
+		return (s.Name == stepBurst || s.Name == stepOverload) && since.Before(s.To) && !e.At.Before(s.From)
+	})
+}
+
+// leftOut names what the generator did not send. The record holds no time of a request that it could
+// not make, so all of them may stand in the smallest step.
+func (d *overloadData) leftOut() []string {
+	var out []string
+	smallest, name := math.MaxInt, ""
+	for _, s := range d.steps {
+		n := 0
+		for _, t := range d.tries {
+			if t.first && t.sent >= s.From.UnixNano() && t.sent < s.To.UnixNano() {
+				n++
+			}
+		}
+		if n < smallest {
+			smallest, name = n, s.Name
+		}
+	}
+	var unsent int64
+	var named []string
+	for _, entry := range sortedKeys(d.unsent) {
+		unsent += d.unsent[entry]
+		named = append(named, fmt.Sprintf("%s %d", entry, d.unsent[entry]))
+	}
+	if float64(unsent) > overloadLeftOutShare*float64(smallest) {
+		out = append(out, fmt.Sprintf("the generator left out %d requests for another reason than its cap, more than 1 in 10,000 of the %d of step %s, in which all of them may stand: %s", unsent, smallest, name, strings.Join(named, ", ")))
+	}
+	var perDay float64
+	named = nil
+	for _, l := range d.unnamed {
+		perDay += l.RequestsPerDay
+		named = append(named, l.Name)
+	}
+	if perDay > overloadLeftOutShare*d.perDay {
+		out = append(out, fmt.Sprintf("the mix holds entries that the rig cannot send and that nobody named before the first run, 1 in %.0f of its requests: %s", d.perDay/perDay, strings.Join(named, ", ")))
 	}
 	return out
 }
@@ -683,9 +834,7 @@ func (d *overloadData) void(minutes []overloadMinute, cpus map[string]float64, f
 	if d.dropped > 0 && !failed {
 		out = append(out, fmt.Sprintf("the generator dropped %d requests at its cap", d.dropped))
 	}
-	if float64(d.unsent) > overloadLeftOutShare*float64(d.offered) {
-		out = append(out, fmt.Sprintf("the generator left out %d of %d requests for another reason than its cap", d.unsent, d.offered))
-	}
+	out = append(out, d.leftOut()...)
 	var own float64
 	for _, n := range cpus {
 		own += n
@@ -695,6 +844,9 @@ func (d *overloadData) void(minutes []overloadMinute, cpus map[string]float64, f
 		if len(m.CPUs) == 0 {
 			out = append(out, at+": no reading of the machine")
 			continue
+		}
+		if m.Unread != "" {
+			out = append(out, at+": a reading of the machine failed: "+m.Unread)
 		}
 		for _, part := range []string{partGenerator, partAddress, partProxy} {
 			if given := cpus[part]; given > 0 && m.CPUs[part] > overloadPartBusy*given {
@@ -717,6 +869,7 @@ type overloadFacts struct {
 	DatabaseTime  []string `json:"database_time_by_route"`
 	LongestWait   string   `json:"longest_wait_for_a_connection"`
 	Codes         []string `json:"failures_by_code"`
+	InUse         []string `json:"connection_time_by_application"`
 	WithoutALine  int      `json:"answers_without_a_line"`
 }
 
@@ -727,7 +880,11 @@ func (d *overloadData) facts() overloadFacts {
 	database := map[string]float64{}
 	var total float64
 	waited := -1
+	from, to := d.steps[0].From, d.steps[len(d.steps)-1].To
 	for i, t := range d.tries {
+		if t.sent < from.UnixNano() || t.sent >= to.UnixNano() {
+			continue
+		}
 		name := d.entries[t.entry].name()
 		if t.serverMs >= 0 {
 			order = append(order, i)
@@ -739,8 +896,8 @@ func (d *overloadData) facts() overloadFacts {
 		} else if t.status != 0 {
 			out.WithoutALine++
 		}
-		if t.failure == responseTimeout && t.line/100 == 2 {
-			late[name]++
+		if t.failure == responseTimeout && t.line != 0 {
+			late[fmt.Sprintf("%s: HTTP %d", name, t.line)]++
 		}
 		if t.failed() {
 			codes[fmt.Sprintf("%s: %s", name, cmp.Or(t.code, t.failure, strconv.Itoa(int(t.status))))]++
@@ -756,6 +913,19 @@ func (d *overloadData) facts() overloadFacts {
 		out.LongestWait = fmt.Sprintf("%d ms, %s", t.waitMs, d.entries[t.entry].name())
 	}
 	out.AfterGivingUp, out.Codes = topCounts(late), topCounts(codes)
+	inUse, held := map[string]float64{}, 0.0
+	for _, s := range d.samples {
+		if s.At.Before(from) || s.At.After(to) {
+			continue
+		}
+		for name, n := range s.InUse {
+			inUse[cmp.Or(name, "(no name)")] += float64(n)
+			held += float64(n)
+		}
+	}
+	for _, name := range topKeys(inUse) {
+		out.InUse = append(out.InUse, fmt.Sprintf("%s: %.1f %%", name, 100*inUse[name]/max(held, 1)))
+	}
 	for _, name := range topKeys(database) {
 		out.DatabaseTime = append(out.DatabaseTime, fmt.Sprintf("%s: %.1f %%", name, 100*database[name]/max(total, 1)))
 	}
@@ -785,12 +955,28 @@ type overloadVerdict struct {
 	Lines   []overloadLine   `json:"lines"`
 	Minutes []overloadMinute `json:"minutes"`
 	Facts   overloadFacts    `json:"facts"`
+	NotRead []string         `json:"not_read,omitempty"`
 }
 
 func (d *overloadData) verdict(cpus map[string]float64) overloadVerdict {
 	minutes := d.minutes()
 	out := overloadVerdict{Run: filepath.Base(filepath.Clean(d.dir)), Pass: true, Steps: d.steps, Stalls: d.stalls, Minutes: minutes, Facts: d.facts()}
 	out.Lines = d.judge(minutes)
+	for _, name := range d.unjudged() {
+		out.NotRead = append(out.NotRead, "no line judges the limits of step "+name)
+	}
+	unread := 0
+	for _, s := range d.samples {
+		if s.NoSessions != "" && !s.At.Before(d.steps[0].From) && s.At.Before(d.steps[len(d.steps)-1].To) {
+			unread++
+		}
+	}
+	if unread > 0 {
+		out.NotRead = append(out.NotRead, fmt.Sprintf("%d readings of Postgres's sessions failed, so the sessions in use are those of the others", unread))
+	}
+	if len(cpus) == 0 {
+		out.NotRead = append(out.NotRead, "without -cpus nothing says whether the generator, the address, the proxy or work outside the run was too busy")
+	}
 	for _, l := range out.Lines {
 		out.Pass = out.Pass && l.Pass
 	}
@@ -822,6 +1008,9 @@ func (v overloadVerdict) markdown() string {
 	}
 	for _, why := range v.Void {
 		fmt.Fprintf(&b, "\nVoid: %s.\n", why)
+	}
+	for _, what := range v.NotRead {
+		fmt.Fprintf(&b, "\nNot read: %s.\n", what)
 	}
 	fmt.Fprint(&b, "\n## Each minute\n\n| From | Step | Sent/s | Successful/s | Refused at the start/s | Refused later/s | Failed/s | Requests/s by server | CPUs of the servers | Postgres | Generator | Address | Proxy | Sessions in use at most |\n| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |\n")
 	for _, m := range v.Minutes {
@@ -855,6 +1044,7 @@ func (v overloadVerdict) markdown() string {
 	list("Failures", v.Facts.Codes)
 	list("Answers that came after their client had given up", v.Facts.AfterGivingUp)
 	list("Database time by route", v.Facts.DatabaseTime)
+	list("Connection time by application name, from the sessions in use", v.Facts.InUse)
 	fmt.Fprintf(&b, "\nThe longest wait for a connection: %s. Answers without a request line: %d.\n", v.Facts.LongestWait, v.Facts.WithoutALine)
 	return b.String()
 }
@@ -884,13 +1074,20 @@ func runOverloadJudge(args []string) error {
 	fs.StringVar(&p.events, "pods-events", "", "the events file of loadgen pods (required)")
 	fs.StringVar(&p.samples, "samples", "", "the readings of loadgen overload-sample (required)")
 	logs := fs.String("logs", "", "the servers' logs, comma-separated, in the order of the pods (required)")
-	leftOut := fs.String("left-out", "", "entries of the mix named before the first run, as <METHOD> <route>, separated by commas: no line counts them")
+	leftOut := fs.String("left-out", "", "entries of the mix named before the first run, as <METHOD> <route>, separated by commas, or @<file> with one on each line: no line counts them")
 	failOnly := fs.String("failures-alone", "", "families that the base misses at the lowest step, as <family> <read|write> or search, separated by commas: judged on failures alone")
 	cpuText := fs.String("cpus", "", "the CPUs given to each part, generator=16,address=4,proxy=4,...: above 80 % of them in a minute the run is void")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
 	}
 	p.logs, p.leftOut, p.failOnly = splitList(*logs), splitList(*leftOut), splitList(*failOnly)
+	if path, isFile := strings.CutPrefix(*leftOut, "@"); isFile {
+		raw, err := os.ReadFile(path)
+		if err != nil {
+			return fmt.Errorf("-left-out: %w", err)
+		}
+		p.leftOut = splitList(strings.ReplaceAll(strings.TrimSpace(string(raw)), "\n", ","))
+	}
 	if p.run == "" || p.events == "" || p.samples == "" || len(p.logs) == 0 || fs.NArg() > 0 {
 		return errors.New("-run, -pods-events, -samples and -logs are required")
 	}

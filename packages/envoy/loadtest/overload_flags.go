@@ -15,6 +15,7 @@ const overloadReconnectFile = "overload-reconnect.json"
 type overloadReconnect struct {
 	At      time.Time `json:"at"`
 	Sockets int       `json:"sockets"`
+	Wanted  int       `json:"wanted"`
 }
 
 const (
@@ -112,7 +113,7 @@ func (st *step) closeLivePages(ctx context.Context, d *dashboard) {
 	if o == nil || o.closeLiveAt == 0 || !sleepUntil(ctx, st.winStart.Add(o.closeLiveAt)) {
 		return
 	}
-	closed := overloadReconnect{At: time.Now().UTC(), Sockets: d.sockets.closeAll()}
+	closed := overloadReconnect{At: time.Now().UTC(), Sockets: d.sockets.closeAll(), Wanted: max(0, o.livePages)}
 	st.lg.Printf("live: closed %d sockets at once", closed.Sockets)
 	writeJSONFile(filepath.Join(st.cfg.out, overloadReconnectFile), closed, 0o644, st.lg)
 }
