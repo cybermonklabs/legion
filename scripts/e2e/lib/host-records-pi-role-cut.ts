@@ -58,7 +58,7 @@ class RoleSession {
     });
   }
   private calls(): number {
-    return this.scenarios.door.calls.filter(({ input }) => String(input).includes(this.role)).length;
+    return this.scenarios.door.calls.filter(({ words }) => String(words).includes(this.asks)).length;
   }
   claims(): Json[] {
     return this.gate.calls.filter(({ path, role }) => path === CLAIM && role === this.role);
@@ -181,7 +181,8 @@ async function killedAtTheCut(session: RoleSession, cut: AnsweredCut, line: Line
     return (await session.events()).slice(saves).some(({ operation }) => operation === cut);
   }, CLAIMED_MS);
   const isHolder = await soon(() => session.isHolder(), ROUTED_MS);
-  const hasTopic = await soon(() => session.hasTopic(), ROUTED_MS);
+  // The session gives up a request that has no answer after 5 seconds, and the topic comes only after the answer.
+  const hasTopic = await soon(() => session.hasTopic(), cut === "the-answer" ? 0 : ROUTED_MS);
   const posts: { to: "role" | "topic"; words: string; isOnItsWay: boolean }[] = [];
   for (const to of ["role", "topic"] as const) {
     if (!(to === "role" ? isHolder : hasTopic)) continue;

@@ -3062,6 +3062,8 @@ async function requestFails(
   }
 }
 
+const IN_THE_STOP_MS = 1_000;
+
 /** The build's own word on what a held host does next, and what it did since `start`. */
 function heldBuild(host: Host, start: number) {
   const control = join(host.root, "proof", "control.json");
@@ -3087,7 +3089,11 @@ const linesOf = ({ model }: Scenarios, words: string, since: number): Json[] =>
  * The agent reads the message once. If a Stop ends the turn while its next request is open, the person hears that the message did
  * not run only where no request had it.
  */
-async function unsavedOnItsLine(scenarios: Scenarios, dir: string, then: "goes-on" | "a-stop"): Promise<void> {
+async function unsavedOnItsLine(
+  scenarios: Scenarios,
+  dir: string,
+  then: "goes-on" | "a-stop" | "a-stop-at-once"
+): Promise<void> {
   const { model, relay } = scenarios;
   const host = scenarios.host(join(dir, `a-new-server-${then}`), true);
   addSecondPlugin(host, model.url, "first");
@@ -3113,26 +3119,35 @@ async function unsavedOnItsLine(scenarios: Scenarios, dir: string, then: "goes-o
     if (old.length === 0) throw new Refusal("The session has no server to kill");
     for (const pid of old) signal(pid, "SIGKILL");
     await orRefuse("The killed server stays", () => !serversOf(host).some(({ pid }) => old.includes(pid)));
-    await host.prompt("/mcp reconnect all");
+    const running = then === "goes-on" ? undefined : await relay.heldTurn(host).catch((error: unknown) => {
+      throw new Refusal(`No turn that Dispatch can stop before the server came back: ${error}`);
+    });
+    await host.press("-l", "/mcp reconnect all");
+    await Bun.sleep(1_000);
+    await host.press("Enter");
     await orRefuse("Claude Code started no new server during the call", () => serversOf(host).length > 0);
     await Bun.sleep(QUIET_MS);
     await host.capture("the-server-is-back");
     const copies = relay.deliveries.filter(({ data }) => data.includes(words)).length;
-    if (then === "a-stop") for (const each of [typed, words]) model.hold(each);
+    if (running !== undefined) for (const each of [typed, words]) model.hold(each);
     const letGoAt = Date.now();
     model.release(call);
-    await orRefuse("The turn asked the model nothing after its call", () =>
-      model.requests.slice(asked).some((each) => reads(each, typed))
-    );
-    await Bun.sleep(SETTLE_MS);
+    if (then === "a-stop-at-once")
+      await orRefuse("The plugin refused no line of the message", () =>
+        linesOf(scenarios, words, letGoAt).some(({ kind }) => kind === "denied-line")
+      );
+    else {
+      await orRefuse("The turn asked the model nothing after its call", () =>
+        model.requests.slice(asked).some((each) => reads(each, typed))
+      );
+      await Bun.sleep(SETTLE_MS);
+    }
     const wasReadBeforeTheStop = isRead();
+    const stoppedAfterMs = Date.now() - letGoAt;
     let stopped: Json | undefined;
     let end: { isTakenBack: boolean; isNotKnown: boolean } | undefined;
-    if (then === "a-stop") {
-      const turn = await relay.heldTurn(host).catch((error: unknown) => {
-        throw new Refusal(`No turn that Dispatch can stop after the refused line: ${error}`);
-      });
-      stopped = await relay.interrupt(host.id, turn.frame.turnId);
+    if (running !== undefined) {
+      stopped = await relay.interrupt(host.id, running.frame.turnId);
       for (const each of [typed, words]) model.release(each);
       end = await endOf(scenarios, sent, stopped);
     } else await soon(isRead, COMES_AGAIN_MS);
@@ -3146,6 +3161,7 @@ async function unsavedOnItsLine(scenarios: Scenarios, dir: string, then: "goes-o
       copies,
       lines: linesOf(scenarios, words, letGoAt),
       wasReadBeforeTheStop,
+      stoppedAfterMs: running === undefined ? null : stoppedAfterMs,
       isReadByItself,
       isRead: isRead(),
       requests: model.requests.slice(asked).filter((each) => holds(each, words)).map(({ at }) => at - letGoAt),
@@ -3216,12 +3232,16 @@ async function stoppedOnTheWayIn(scenarios: Scenarios, dir: string): Promise<voi
       throw new Refusal(`No turn that Dispatch can stop while the line is on its way: ${error}`);
     });
     const stoppedAt = Date.now();
-    const stopped = await relay.interrupt(host.id, turn.frame.turnId);
+    const stopping = relay.interrupt(host.id, turn.frame.turnId);
+    stopping.catch(() => undefined);
+    // Claude Code ends no turn while a hook of the plugin still works, and the Stop's answer says so after 3 seconds.
+    await Bun.sleep(IN_THE_STOP_MS);
+    const letGoAt = Date.now();
+    letGo();
+    const stopped = await stopping;
     const stopAnsweredAfterMs = Date.now() - stoppedAt;
     const end = await endOf(scenarios, sent, stopped);
     await host.capture("after-the-stop");
-    const letGoAt = Date.now();
-    letGo();
     await Bun.sleep(QUIET_MS);
     await host.capture("the-line-has-its-answer");
     if (wasReadBefore) throw new Refusal("The agent had the message before the Stop");
@@ -3497,6 +3517,7 @@ export async function claudeUnsavedLine(
     [
       () => unsavedOnItsLine(scenarios, dir, "goes-on"),
       () => unsavedOnItsLine(scenarios, dir, "a-stop"),
+      () => unsavedOnItsLine(scenarios, dir, "a-stop-at-once"),
       () => stoppedOnTheWayIn(scenarios, dir),
     ],
     1
