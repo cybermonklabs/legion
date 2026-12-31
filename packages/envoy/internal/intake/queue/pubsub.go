@@ -30,6 +30,7 @@ type pubSubQueue struct {
 	sub        string
 	publisher  *pubsub.TopicAdminClient
 	subscriber *pubsub.SubscriptionAdminClient
+	puller     *pubsub.SubscriptionAdminClient
 }
 
 // OpenPubSub opens a Pub/Sub resource using the provided client options.
@@ -42,16 +43,21 @@ func OpenPubSub(ctx context.Context, project, resource string, opts ...option.Cl
 	if err != nil {
 		return nil, errors.Join(fmt.Errorf("open Pub/Sub subscriber: %w", err), publisher.Close())
 	}
+	puller, err := pubsub.NewSubscriptionAdminClient(ctx, opts...)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("open Pub/Sub pull client: %w", err), subscriber.Close(), publisher.Close())
+	}
 	return &pubSubQueue{
 		topic:      "projects/" + project + "/topics/" + resource,
 		sub:        "projects/" + project + "/subscriptions/" + resource,
 		publisher:  publisher,
 		subscriber: subscriber,
+		puller:     puller,
 	}, nil
 }
 
 func (q *pubSubQueue) Close() error {
-	return errors.Join(q.publisher.Close(), q.subscriber.Close())
+	return errors.Join(q.publisher.Close(), q.subscriber.Close(), q.puller.Close())
 }
 
 // PutWork publishes a work delivery and counts the attempt when it uses Pub/Sub.
@@ -128,7 +134,7 @@ func (q *pubSubQueue) Take(ctx context.Context, most int) ([]Taken, error) {
 	poll, cancel := context.WithTimeout(ctx, maxTakeWait)
 	defer cancel()
 	count := int32(min(most, maxTake))
-	resp, err := q.subscriber.Pull(poll, &pubsubpb.PullRequest{
+	resp, err := q.puller.Pull(poll, &pubsubpb.PullRequest{
 		Subscription: q.sub,
 		MaxMessages:  count,
 	}, gax.WithRetry(nil), gax.WithGRPCOptions(grpc.MaxCallRecvMsgSize(maxTake*maxPubSubRequest)))

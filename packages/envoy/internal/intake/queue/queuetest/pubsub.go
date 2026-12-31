@@ -23,14 +23,14 @@ const pubsubEmulatorHost = "PUBSUB_EMULATOR_HOST="
 // NewPubSub serves Google's in-process test backend on a larger gRPC listener.
 func NewPubSub(t testing.TB, hook Hook) *Fixture {
 	t.Helper()
-	return newPubSub(t, hook)
+	return newPubSub(t, hook, 0)
 }
 
 // NewPubSubLosingFirstPublishReply stores the first publish and returns a lost-reply error.
 func NewPubSubLosingFirstPublishReply(t testing.TB, hook Hook) *Fixture {
 	t.Helper()
 	var lost atomic.Bool
-	return newPubSub(t, hook, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
+	return newPubSub(t, hook, 0, func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, handle grpc.UnaryHandler) (any, error) {
 		reply, err := handle(ctx, req)
 		if _, publishing := req.(*pubsubpb.PublishRequest); publishing && err == nil && lost.CompareAndSwap(false, true) {
 			return nil, status.Error(codes.Unavailable, "publish stored but reply lost")
@@ -39,7 +39,7 @@ func NewPubSubLosingFirstPublishReply(t testing.TB, hook Hook) *Fixture {
 	})
 }
 
-func newPubSub(t testing.TB, hook Hook, interceptors ...grpc.UnaryServerInterceptor) *Fixture {
+func newPubSub(t testing.TB, hook Hook, maxStreams uint32, interceptors ...grpc.UnaryServerInterceptor) *Fixture {
 	t.Helper()
 	listener, err := (&net.ListenConfig{}).Listen(context.Background(), "tcp", "127.0.0.1:0")
 	if err != nil {
@@ -52,7 +52,8 @@ func newPubSub(t testing.TB, hook Hook, interceptors ...grpc.UnaryServerIntercep
 		hook:   hook,
 		pubsub: fake,
 	}
-	server := grpc.NewServer(grpc.MaxRecvMsgSize(10<<20), grpc.ChainUnaryInterceptor(append([]grpc.UnaryServerInterceptor{f.pubsubRequest}, interceptors...)...))
+	server := grpc.NewServer(grpc.MaxRecvMsgSize(10<<20), grpc.MaxConcurrentStreams(maxStreams),
+		grpc.ChainUnaryInterceptor(append([]grpc.UnaryServerInterceptor{f.pubsubRequest}, interceptors...)...))
 	pubsubpb.RegisterPublisherServer(server, &fake.GServer)
 	pubsubpb.RegisterSubscriberServer(server, &fake.GServer)
 	t.Cleanup(func() {

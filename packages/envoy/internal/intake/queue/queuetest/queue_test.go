@@ -307,6 +307,47 @@ func TestQueueConfirmAndImmediateGiveBack(t *testing.T) {
 	}
 }
 
+func TestPubSubConfirmationCanPassAHeldPull(t *testing.T) {
+	var hold atomic.Bool
+	pulling := make(chan struct{})
+	fixture := newPubSub(t, func(ctx context.Context, operation, _ string) error {
+		if operation == "Pull" && hold.CompareAndSwap(true, false) {
+			close(pulling)
+			<-ctx.Done()
+			return ctx.Err()
+		}
+		return nil
+	}, 1)
+	writer, reader := fixture.Queue(t, "work")
+	if err := writer.Put(t.Context(), delivery.Message{Data: []byte("confirm me")}); err != nil {
+		t.Fatal(err)
+	}
+	item := takeOne(t, reader)
+	hold.Store(true)
+	poll, stopPoll := context.WithCancel(t.Context())
+	pollDone := make(chan struct{})
+	go func() {
+		defer close(pollDone)
+		_, _ = reader.Take(poll, 1)
+	}()
+	defer func() {
+		stopPoll()
+		<-pollDone
+	}()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	select {
+	case <-pulling:
+	case <-ctx.Done():
+		t.Fatal("the blocking Pull did not start")
+	}
+	confirm, stopConfirm := context.WithTimeout(t.Context(), 2*time.Second)
+	defer stopConfirm()
+	if err := item.Confirm(confirm); err != nil {
+		t.Fatalf("confirmation could not reach the provider while another Pull was held: %v", err)
+	}
+}
+
 func TestQueueTakeBoundsFirstWaitAndRequestCount(t *testing.T) {
 	for _, c := range transports {
 		t.Run(c.name, func(t *testing.T) {
