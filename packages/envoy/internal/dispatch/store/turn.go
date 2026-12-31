@@ -193,8 +193,8 @@ func (p *Pool) TurnLimits() TurnLimits {
 //
 // opening is what the write does up to its last owner's lock. It reads what tells the owner, and
 // takes locks through this package's functions (LockOwner, LockOwners, LockOwnerAndRead,
-// LockOwnersAndRead, LockOwnersShared, LockAdvisory, LockAdvisoryShared). On the transaction it
-// gets, each of these tries and never waits. When a lock is busy, BeginInTurn rolls the transaction
+// LockOwnersAndRead, LockOwnersShared, LockAdvisory). On the transaction it gets, each of these
+// tries and never waits. When a lock is busy, BeginInTurn rolls the transaction
 // back, waits with no connection, and runs opening again in a new one. So opening does nothing
 // outside its transaction, and returns the error of a lock as it got it, wrapped or not.
 //
@@ -503,20 +503,11 @@ func advisoryFunction(mode turnMode) string {
 // LockAdvisory takes lock for tx's transaction. It waits as ExecLockWait does, and only tries while
 // BeginInTurn opens the transaction.
 func LockAdvisory(ctx context.Context, tx pgx.Tx, lock AdvisoryLock) error {
-	return lockAdvisory(ctx, tx, lock, turnExclusive)
-}
-
-// LockAdvisoryShared takes lock as LockAdvisory does, and stands beside each other write that shares it.
-func LockAdvisoryShared(ctx context.Context, tx pgx.Tx, lock AdvisoryLock) error {
-	return lockAdvisory(ctx, tx, lock, turnShared)
-}
-
-func lockAdvisory(ctx context.Context, tx pgx.Tx, lock AdvisoryLock, mode turnMode) error {
 	locks := []turnLock{{advisory: lock}}
 	if turn := openingTurn(tx); turn != nil {
-		return turn.take(ctx, tx, locks, mode, nil)
+		return turn.take(ctx, tx, locks, turnExclusive, nil)
 	}
-	statement, args := turnStatement(locks, mode)
+	statement, args := turnStatement(locks, turnExclusive)
 	return ExecLockWait(ctx, tx, statement, args...)
 }
 
