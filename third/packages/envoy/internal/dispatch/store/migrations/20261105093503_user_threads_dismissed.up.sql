@@ -1,0 +1,5 @@
+-- replaces: 20261105093503_user_threads_dismissed.up.sql sha256:93256a0f9d46dde2547ec6da667b6f3b2d039381a29e60363dcdd53d20c232b2
+-- replaces: 20261105093503_user_threads_dismissed.up.sql sha256:0b4c9545470fa2fc1972bf3697e60c1f551845617d60b796f7d72bcf52882933
+-- replaces: 20261105093503_user_threads_dismissed.up.sql sha256:972719c9d9272c7a2107774bc3f97490d6c9c9f6c294b8b8972d7e29471df376
+create index user_threads_dismissed on user_threads (login, dismissed_at desc, thread_id desc)
+  where dismissed_at is not null;

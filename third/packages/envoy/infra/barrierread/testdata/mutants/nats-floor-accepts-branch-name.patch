@@ -1,0 +1,15 @@
+# nats-floor-accepts-branch-name: the render floor accepts a branch or short commit.
+# package: ./infra/barrierread/
+# must fail: TestTheRenderFloorRule/main-as-floor
+# must fail: TestTheRenderFloorRule/short-floor
+--- a/packages/envoy/infra/barrierread/floor.go
++++ b/packages/envoy/infra/barrierread/floor.go
+@@ -13,7 +13,7 @@
+ 		return &Refusal{Rule: RuleNoRenderFloor,
+ 			message: "no render floor: --render-floor names the full commit of main that the render release must be at, or after"}
+ 	}
+-	if !fullCommit.MatchString(floor) {
++	if false && !fullCommit.MatchString(floor) {
+ 		return &Refusal{Rule: RuleFloorNotFullCommit, Commits: []string{floor},
+ 			message: fmt.Sprintf("the render floor %q is no full commit: it names 40 lower-case hex digits, never a branch or a tag", floor)}
+ 	}

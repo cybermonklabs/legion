@@ -1,0 +1,450 @@
+package core
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
+
+	"github.com/sjawhar/envoy/internal/dispatch/identity"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+)
+
+type SightClass int
+
+const (
+	SightUnset SightClass = iota
+	SightPath
+	SightFiltered
+	SightUntilPrivate
+	SightOpenOnly
+	SightOwn
+	SightDeployment
+	SightProjectSettings
+)
+
+// String is the class as a route's declaration names it, for a refusal of the table and a test's
+// message.
+func (class SightClass) String() string {
+	switch class {
+	case SightPath:
+		return "sightPath"
+	case SightFiltered:
+		return "sightFiltered"
+	case SightUntilPrivate:
+		return "sightUntilPrivate"
+	case SightOpenOnly:
+		return "sightOpenOnly"
+	case SightOwn:
+		return "sightOwn"
+	case SightDeployment:
+		return "sightDeployment"
+	case SightProjectSettings:
+		return "sightProjectSettings"
+	}
+	return "sightUnset"
+}
+
+func ViewerFrom(ctx context.Context) (model.Viewer, bool) {
+	return cachedViewerFrom(ctx, true)
+}
+
+func cachedViewerFrom(ctx context.Context, includeWriteScope bool) (model.Viewer, bool) {
+	lazy, carried := ctx.Value(RequestViewerKey{}).(*LazyViewer)
+	if !carried || !lazy.Read.Load() {
+		return model.Viewer{}, false
+	}
+	if lazy.Err != nil {
+		return model.Viewer{}, true
+	}
+	if includeWriteScope {
+		if hold := lazy.hold.Load(); hold != nil {
+			return *hold, true
+		}
+	}
+	return lazy.Viewer, true
+}
+
+func HoldListed(lazy *LazyViewer, viewer model.Viewer, listed string) {
+	lazy.listed.Store(&listed)
+	if access.SeesEveryRow(viewer) {
+		return
+	}
+	at, seen := slices.BinarySearch(viewer.Sees, listed)
+	if seen {
+		return
+	}
+	viewer.Sees = slices.Insert(slices.Clone(viewer.Sees), at, listed)
+	lazy.hold.Store(&viewer)
+}
+
+func ListedCredential(ctx context.Context, caller string) access.Credential {
+	viewer, _ := ViewerFrom(ctx)
+	return access.Credential{Listed: []string{caller}, Restricted: viewer.Restricted}
+}
+
+func ViewerHidesRows(ctx context.Context) bool {
+	viewer, held := ViewerFrom(ctx)
+	return held && !access.SeesEveryRow(viewer)
+}
+
+func ProjectSeen(ctx context.Context) func(project string) bool {
+	viewer, held := ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
+		return func(string) bool { return true }
+	}
+	return func(project string) bool { return project == "" || slices.Contains(viewer.Sees, project) }
+}
+
+func SeenIssueKeys(ctx context.Context, q store.Queryer, keys []string) ([]string, error) {
+	viewer, held := ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) || len(keys) == 0 {
+		return keys, nil
+	}
+	defer AuthTimeOf(ctx).Span()()
+	rows, err := q.Query(ctx, `select k.key from unnest($1::text[]) with ordinality k(key, ordinality)
+		where not `+access.IssueKeyHiddenClause("k.key", "$2")+`
+		order by k.ordinality`, keys, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
+	}
+	seen, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which issues the caller sees: %w", err)
+	}
+	return seen, nil
+}
+
+func askSeen(ctx context.Context, q store.Queryer, id string) (bool, error) {
+	viewer, held := ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
+		return true, nil
+	}
+	defer AuthTimeOf(ctx).Span()()
+	var sees bool
+	err := q.QueryRow(ctx, `select a.sees from `+askrows.Sight("$2")+` a where a.id::text = $1`,
+		id, access.VisibilityArgument(viewer)).Scan(&sees)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read whether the caller sees the ask %s: %w", id, err)
+	}
+	return sees, nil
+}
+
+func AsksSeen(ctx context.Context, q store.Queryer, reader model.Viewer, ids []string) (map[string]bool, error) {
+	seen := make(map[string]bool, len(ids))
+	if len(ids) == 0 {
+		return seen, nil
+	}
+	defer AuthTimeOf(ctx).Span()()
+	rows, err := q.Query(ctx, `select named.id from unnest($1::text[]) named(id) join `+askrows.Sight("$2")+` a on a.id = `+store.CastableUUID("named.id")+`
+		where a.sees`, ids, access.VisibilityArgument(reader))
+	if err != nil {
+		return nil, fmt.Errorf("read which asks the caller sees: %w", err)
+	}
+	found, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which asks the caller sees: %w", err)
+	}
+	for _, id := range found {
+		seen[id] = true
+	}
+	return seen, nil
+}
+
+func SeenIssues(ctx context.Context, q store.Queryer, keys []string) (map[string]bool, error) {
+	keys, err := SeenIssueKeys(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	seen := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		seen[key] = true
+	}
+	return seen, nil
+}
+
+func MissesProject(ctx context.Context, q store.Queryer, reader model.Viewer) (bool, error) {
+	if access.SeesEveryRow(reader) {
+		return false, nil
+	}
+	defer AuthTimeOf(ctx).Span()()
+	var every bool
+	if err := q.QueryRow(ctx, `select `+access.EveryProjectClause("$1"), access.VisibilityArgument(reader)).Scan(&every); err != nil {
+		return false, fmt.Errorf("read whether the caller sees every project: %w", err)
+	}
+	return !every, nil
+}
+
+func SpecFormAnswerFor(ctx context.Context, q store.Queryer, read string, root *string, findings []SpecFormFinding, list SpecFormList) (*string, []SpecFormFinding, SpecFormList, error) {
+	return specFormHeldFrom(ctx, q, read, root, findings, list, "you")
+}
+
+func specFormHeldFrom(ctx context.Context, q store.Queryer, read string, root *string, findings []SpecFormFinding, list SpecFormList, reader string) (*string, []SpecFormFinding, SpecFormList, error) {
+	if !ViewerHidesRows(ctx) {
+		return root, findings, list, nil
+	}
+	var named []string
+	if root != nil && *root != "" {
+		named = append(named, *root)
+	}
+	for _, term := range list.Terms {
+		named = append(named, term.Issue)
+	}
+	for _, unread := range list.Unread {
+		named = append(named, unread.Issue)
+	}
+	for _, finding := range findings {
+		if finding.Issue != "" {
+			named = append(named, finding.Issue)
+		}
+	}
+	hidden, err := HiddenIssueKeys(ctx, q, named)
+	if err != nil {
+		return nil, nil, SpecFormList{}, err
+	}
+	if root != nil && hidden[*root] {
+		root = nil
+	}
+	list.Terms = slices.DeleteFunc(slices.Clone(list.Terms), func(term specFormTerm) bool { return hidden[term.Issue] })
+	list.Unread = slices.DeleteFunc(slices.Clone(list.Unread), func(unread specFormUnread) bool { return hidden[unread.Issue] })
+	findings = slices.Clone(findings)
+	for index, finding := range findings {
+		if hidden[finding.Issue] {
+			findings[index].Finding = finding.WithheldFrom(reader)
+		}
+	}
+	var ids []string
+	for _, finding := range findings {
+		if finding.ArtifactID != read && !slices.Contains(ids, finding.ArtifactID) {
+			ids = append(ids, finding.ArtifactID)
+		}
+	}
+	if len(ids) == 0 {
+		return root, findings, list, nil
+	}
+	defer AuthTimeOf(ctx).Span()()
+	viewer, _ := ViewerFrom(ctx)
+	rows, err := q.Query(ctx, `select a.id::text from artifacts a where a.id::text = any($1) and `+access.DocumentClause("a", "$2"),
+		ids, access.VisibilityArgument(viewer))
+	if err != nil {
+		return nil, nil, SpecFormList{}, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
+	}
+	visible, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, nil, SpecFormList{}, fmt.Errorf("read which documents of the spec form's findings the caller sees: %w", err)
+	}
+	return root, slices.DeleteFunc(findings, func(finding SpecFormFinding) bool {
+		return finding.ArtifactID != read && !slices.Contains(visible, finding.ArtifactID)
+	}), list, nil
+}
+
+func HiddenIssueKeys(ctx context.Context, q store.Queryer, keys []string) (map[string]bool, error) {
+	slices.Sort(keys)
+	keys = slices.Compact(keys)
+	seen, err := SeenIssueKeys(ctx, q, keys)
+	if err != nil {
+		return nil, err
+	}
+	hidden := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		hidden[key] = true
+	}
+	for _, key := range seen {
+		delete(hidden, key)
+	}
+	return hidden, nil
+}
+
+func seenDescendants(ctx context.Context, q store.Queryer, root string, descendants []string) ([]string, error) {
+	viewer, held := ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) || len(descendants) == 0 {
+		return descendants, nil
+	}
+	defer AuthTimeOf(ctx).Span()()
+	rows, err := q.Query(ctx, `
+		with recursive seen as (
+			select c.key, 1 as depth from issues c where c.parent_key = $1 and `+access.IssueProjectClause("c.key", "$3")+`
+			union
+			select c.key, s.depth + 1 from issues c join seen s on c.parent_key = s.key
+			where s.depth < $4 and `+access.IssueProjectClause("c.key", "$3")+`
+		)
+		select key from seen where key = any($2)`, root, descendants, access.VisibilityArgument(viewer), refs.IssueDepthCap)
+	if err != nil {
+		return nil, fmt.Errorf("read which issues below %s the caller sees: %w", root, err)
+	}
+	reached, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("read which issues below %s the caller sees: %w", root, err)
+	}
+	seen := make(map[string]bool, len(reached))
+	for _, key := range reached {
+		seen[key] = true
+	}
+	return slices.DeleteFunc(slices.Clone(descendants), func(key string) bool { return !seen[key] }), nil
+}
+
+func ReferenceSeen(ctx context.Context) func(project string) bool {
+	viewer, held := ViewerFrom(ctx)
+	if !held || access.SeesEveryRow(viewer) {
+		return func(string) bool { return true }
+	}
+	return func(project string) bool { return project != "" && slices.Contains(viewer.Sees, project) }
+}
+
+func (s *Server) RequestViewerOf(r *http.Request) (*http.Request, model.Viewer, bool, error) {
+	if lazy, carried := r.Context().Value(RequestViewerKey{}).(*LazyViewer); carried && lazy.Read.Load() {
+		if lazy.Err != nil {
+			return r, model.Viewer{}, false, ViewerReadRefusal(lazy.Err)
+		}
+		return r, lazy.Viewer, true, nil
+	}
+	if s.Deps.Store == nil || s.Deps.Store.Pool == nil {
+		return r, model.Viewer{}, false, nil
+	}
+	actor, _, ok := AdmittedCallerOf(r)
+	if !ok {
+		return r, model.Viewer{}, false, ErrNoAdmittedCaller
+	}
+	r = RequestWithViewer(r, actor)
+	viewer, err := s.RequestViewer(r.Context())
+	if err != nil {
+		return r, model.Viewer{}, false, ViewerReadRefusal(err)
+	}
+	return r, viewer, true, nil
+}
+
+func ViewerReadRefusal(err error) error {
+	if errors.Is(err, access.ErrUnresolvedActor) {
+		return fmt.Errorf("%w: %w", identity.ErrNoIdentity, err)
+	}
+	return err
+}
+
+func (s *Server) HoldOpenViewer(message string, next http.HandlerFunc) http.HandlerFunc {
+	return s.HoldForFullMembers(message, s.RequestViewerOf, s.WriteAuthenticationError, next)
+}
+
+func (s *Server) HoldForFullMembers(message string, viewerOf func(*http.Request) (*http.Request, model.Viewer, bool, error),
+	refuse func(http.ResponseWriter, *http.Request, error), next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		r, viewer, resolved, err := viewerOf(r)
+		if err != nil {
+			refuse(w, r, err)
+			return
+		}
+		if err := FullMemberRefusal(message, viewer); resolved && err != nil {
+			s.WriteHandlerError(w, r, err)
+			return
+		}
+		next(w, r)
+	}
+}
+
+func FullMemberRefusal(message string, viewer model.Viewer) error {
+	if viewer.Restricted {
+		return Errorf(apicode.RestrictedMember, "%s", message)
+	}
+	return nil
+}
+
+func AdminReachesCaller(viewer model.Viewer, caller model.Actor, ownSignIn bool, key string, admins []string) bool {
+	if viewer.Restricted || viewer.Person == "" || !slices.Contains(admins, viewer.Person) {
+		return false
+	}
+	return ownSignIn || key != "" && caller.Credential != nil && slices.Contains(caller.Credential.Projects, key)
+}
+
+var SightRows = map[ProjectPathForAPI]sightRow{
+	ProjectPathIssueForAPI:    {value: "key", code: apicode.IssueNotFound, noun: "issue"},
+	ProjectPathProjectForAPI:  {value: "key", code: apicode.ProjectNotFound, noun: "project"},
+	ProjectPathArtifactForAPI: {value: "id", kind: "artifact", code: apicode.ArtifactNotFound, noun: "document"},
+	ProjectPathAskForAPI:      {value: "id", kind: "ask", code: apicode.NotFound, noun: "ask"},
+	ProjectPathCommentForAPI:  {value: "id", kind: "comment", code: apicode.CommentNotFound, noun: "comment"},
+	ProjectPathMessageForAPI:  {value: "id", kind: "message", code: apicode.MessageNotFound, noun: "message"},
+	ProjectPathSessionForAPI:  {value: "session_id", code: apicode.NotFound, noun: "session"},
+	ProjectPathResultForAPI:   {value: "id", code: apicode.ResultNotFound, noun: "result"},
+}
+
+var (
+	sightIssueStatement    = `select ` + access.IssueProjectClause("i.key", "$2") + ` from issues i where i.key = $1`
+	sightProjectStatement  = `select ` + access.ProjectClause("p.key", "$2") + ` from projects p where p.key = btrim($1, E' \t\n\r\f\v')`
+	sightArtifactStatement = `select ` + access.DocumentClause("a", "$2") + ` from artifacts a where a.id = $1`
+	sightCommentStatement  = `select ` + access.ItemOwnerClause("c.issue_key", "c.artifact_id", "$2") + ` from comments c where c.id = $1`
+	sightMessageStatement  = `select ` + access.MessageClause("m", "$2") + ` from messages m where m.id = $1`
+	sightSessionStatement  = `select ` + access.PartyClause(`array['session:' || $1::text]`, "$2")
+	sightResultStatement   = `select ` + access.ResultClause("c", "$2") + ` from check_results c where c.id = $1`
+)
+
+type sightRow struct {
+	value, kind string
+	code        apicode.Code
+	noun        string
+}
+
+func SightNotFound(of ProjectPath, ids *IDRoute) (apicode.Code, string) {
+	row, held := SightRows[of]
+	if !held {
+		return apicode.NotFound, "row not found"
+	}
+	code, message := row.code, row.noun+" not found"
+	if ids != nil && row.kind != "" && ids.Kind == row.kind && !ids.NotFound.IsZero() {
+		code = ids.NotFound
+		if ids.NotFoundMessage != "" {
+			message = ids.NotFoundMessage
+		}
+	}
+	return code, message
+}
+
+func ReadSightRow(ctx context.Context, q Queryer, of ProjectPathForAPI, path PathValues, viewer model.Viewer) (found, sees bool, err error) {
+	defer AuthTimeOf(ctx).Span()()
+	read, held := SightRows[of]
+	if !held {
+		return false, false, fmt.Errorf("api: no sight rule for row kind %d", of)
+	}
+	value := path.PathValue(read.value)
+	if read.value == "id" {
+		var valid bool
+		value, valid = access.CanonicalID(value)
+		if !valid || access.HidesID(ctx, value) {
+			return false, false, nil
+		}
+	} else if of == ProjectPathIssueForAPI && access.HidesIssue(ctx, value) {
+		return false, false, nil
+	}
+	var row pgx.Row
+	visibility := access.VisibilityArgument(viewer)
+	switch of {
+	case ProjectPathIssueForAPI:
+		row = q.QueryRow(ctx, sightIssueStatement, value, visibility)
+	case ProjectPathProjectForAPI:
+		row = q.QueryRow(ctx, sightProjectStatement, value, visibility)
+	case ProjectPathArtifactForAPI:
+		row = q.QueryRow(ctx, sightArtifactStatement, value, visibility)
+	case ProjectPathAskForAPI:
+		row = q.QueryRow(ctx, seenAskStatement, value, visibility)
+	case ProjectPathCommentForAPI:
+		row = q.QueryRow(ctx, sightCommentStatement, value, visibility)
+	case ProjectPathMessageForAPI:
+		row = q.QueryRow(ctx, sightMessageStatement, value, visibility)
+	case ProjectPathSessionForAPI:
+		row = q.QueryRow(ctx, sightSessionStatement, value, visibility)
+	case ProjectPathResultForAPI:
+		row = q.QueryRow(ctx, sightResultStatement, value, visibility)
+	default:
+		return false, false, fmt.Errorf("api: no sight statement for row kind %d", of)
+	}
+	return ScanSeen(row, "the "+read.noun+" "+value)
+}

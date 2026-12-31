@@ -1,0 +1,3 @@
+-- replaces: 20261114020013_design_gates_holds.up.sql sha256:f38ddc5a06f1fa9a9863e7f6d86308e2646c42c961ce290c45e810d70167f089
+-- replaces: 20261114020013_design_gates_holds.up.sql sha256:22db91e6266a6b6d9c3cdebf08a3d68784fb9293ab2d37478b5fc9e784821c9f
+alter table design_gates add column holds boolean;

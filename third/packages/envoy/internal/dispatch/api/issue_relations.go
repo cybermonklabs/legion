@@ -1,0 +1,30 @@
+package api
+
+import (
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+)
+
+var (
+	_ routing.JSONBodyValidator = (*core.CreateIssueInput)(nil)
+	_ routing.JSONBodyValidator = (*core.UpdateIssueInput)(nil)
+	_ routing.JSONBodyValidator = (*patchIssueV2Input)(nil)
+
+	_ routing.JSONFaultNamer = (*core.CreateIssueInput)(nil)
+	_ routing.JSONFaultNamer = (*core.UpdateIssueInput)(nil)
+	_ routing.JSONFaultNamer = (*patchIssueV2Input)(nil)
+)
+
+func (input *patchIssueV2Input) dependencyMembers() core.IssueDependencyMembers {
+	return core.IssueDependencyMembers{Needs: input.Needs, BlockedBy: input.BlockedBy}
+}
+
+func (input *patchIssueV2Input) ValidateJSONBody(body []byte) error {
+	var err error
+	input.Waits, err = core.DecodeIssueWaits(input.dependencyMembers(), body)
+	return err
+}
+
+func (input *patchIssueV2Input) FirstJSONFault(body []byte, decodeErr error) error {
+	return core.FirstDependencyFault(input.dependencyMembers(), body, decodeErr)
+}

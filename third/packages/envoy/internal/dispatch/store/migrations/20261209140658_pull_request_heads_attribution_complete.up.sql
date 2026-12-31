@@ -1,0 +1,3 @@
+-- replaces: 20261209140658_pull_request_heads_attribution_complete.up.sql sha256:61de87e4bfddea675ea044835e7aeb49aaf53e4771f716b5446b068fdc722240
+-- replaces: 20261209140658_pull_request_heads_attribution_complete.up.sql sha256:603e663656e260574fd7b8d4d0c6115d2421c92e9ccd0f9c35b4b91a2846526e
+alter table pull_request_heads add column attribution_complete boolean not null default true;

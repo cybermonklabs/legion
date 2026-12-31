@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'A program that reads Dispatch''s migration set no longer splits each file into tokens to look for a misplaced marker: it does so only for a file that holds a marker outside a baseline''s header. A server and a test program start faster, and a further baseline adds little to each start.'
+time: 2026-12-27T21:40:00Z
+custom:
+    Issue: INFRA-9109

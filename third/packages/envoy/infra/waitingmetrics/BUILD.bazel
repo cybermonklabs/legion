@@ -1,0 +1,37 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+exports_files(
+    ["testdata/served-series.txt"],
+    visibility = ["//packages/envoy/alerts:__pkg__"],
+)
+
+go_library(
+    name = "waitingmetrics",
+    srcs = [
+        "command.go",
+        "metrics.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/infra/waitingmetrics",
+    visibility = ["//visibility:public"],
+    deps = [
+        "//packages/envoy/internal/metrics",
+        "//packages/envoy/topology",
+    ],
+)
+
+go_test(
+    name = "waitingmetrics_test",
+    size = "small",  # keep
+    srcs = ["metrics_test.go"],
+    data = glob(["testdata/**"]) + [
+        "//packages/envoy/alerts:waiting-items-collector.test.yaml",  # keep
+    ],
+    deadline = 60,  # keep
+    deps = [
+        ":waitingmetrics",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/topology",
+        "@com_github_nats_io_nats_go//:nats_go",
+        "@com_github_stretchr_testify//require",
+    ],
+)

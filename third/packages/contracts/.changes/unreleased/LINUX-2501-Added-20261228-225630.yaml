@@ -1,0 +1,11 @@
+kind: Added
+body: |-
+  `DELIVERY_ACCEPT_WINDOW_MS` in `@legion/contracts/dispatch-api-constants` is how long after a
+  delivery attempt opens Dispatch takes a session's accept of it as fresh, 60 s. A later accept
+  can still succeed when the session proves it was handed the message within the last minute.
+  `scripts/gen-go.ts` emits it as `contracts.DeliveryAcceptWindowInterval`, which Dispatch's
+  accept reads, and the agent live view reads it to decide how long, in the page that sent it, a
+  person's Send that no row carries waits below the session's streamed rows.
+time: 2026-12-28T22:56:30Z
+custom:
+  Issue: LINUX-2501

@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Document edits stream live-state tokens and quote matching without building a second tree of
+  untouched marked text. Tokens retain their existing SHA-256 encoding, and whole-tree and streamed
+  quote searches share range, markup and trailing-whitespace rules.
+time: 2026-12-29T12:00:00Z
+custom:
+  Issue: INFRA-7430

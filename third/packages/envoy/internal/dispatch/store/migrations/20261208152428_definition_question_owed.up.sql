@@ -1,0 +1,4 @@
+-- replaces: 20261208152428_definition_question_owed.up.sql sha256:a394408923ef482de34851ae4c3cbf193f7de40581718107da69ea9d25801449
+-- replaces: 20261208152428_definition_question_owed.up.sql sha256:5e88db24396608536d32dd10dd1be34c107f882e2f814009b3de031c35fdfc1c
+alter table definitions add column question_owed boolean not null default false;
+create index definitions_question_owed on definitions (created_at) where question_owed;

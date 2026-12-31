@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+    Dispatch now parks a merge-window event it cannot apply only once the rest of that delivery has its last answer. Before, the event was parked first, so a delivery that was handed back for another try left a parked event behind and could park it again.
+    An envelope or payload that does not decode now ends as `give_up` in the `envoy.durable_ack` line, not as `ack`. A malformed GitHub body does so only for a repository of the merge window. Delivery event freshness moves only after any required park succeeds.
+    If a park is stored and its answer is lost, a later delivery can end as `ack` while the repair it owes stays recorded.
+time: 2026-12-29T20:27:00Z
+custom:
+    Issue: INFRA-7369

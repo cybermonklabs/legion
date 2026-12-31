@@ -1,0 +1,840 @@
+{
+  "ask reply": {
+    "answer": {
+      "advice": {
+        "issue_status": "triage",
+        "session_writes_since_human": 0,
+        "your_open_asks": []
+      },
+      "anchor": null,
+      "answers": null,
+      "artifact_id": null,
+      "ask_id": "\u003cuuid\u003e",
+      "ask_waiting_on": "agent",
+      "author": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "body": "An answer in words.",
+      "created_at": "\u003ctime\u003e",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "edited_at": null,
+      "id": "\u003cuuid\u003e",
+      "issue_key": "CORE-1",
+      "mentions": [],
+      "reply_block": null,
+      "reply_to": null,
+      "resolved": false,
+      "resolved_at": null,
+      "resolved_by": null,
+      "suggestion": null,
+      "turn": "agent",
+      "write_recipients": {
+        "event_ids": [
+          21
+        ],
+        "items": [],
+        "known": false
+      }
+    },
+    "event": {
+      "anchor": null,
+      "answers": null,
+      "artifact_id": null,
+      "artifact_name": "",
+      "ask_id": "\u003cuuid\u003e",
+      "ask_question": "First question?",
+      "ask_sessions": [
+        "session-0123456789abcdef"
+      ],
+      "ask_state": "open",
+      "ask_waiting_on": "agent",
+      "author": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "body": "An answer in words.",
+      "created_at": "\u003ctime\u003e",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "edited_at": null,
+      "id": "\u003cuuid\u003e",
+      "issue_key": "CORE-1",
+      "mentions": [],
+      "reply_block": null,
+      "reply_to": null,
+      "resolved": false,
+      "resolved_at": null,
+      "resolved_by": null,
+      "suggestion": null,
+      "suppress_route": false,
+      "thread_logins": [
+        "alice"
+      ],
+      "turn": "agent"
+    },
+    "node": {
+      "attributes": {},
+      "kind": "comment",
+      "parties": null,
+      "project": "CORE",
+      "state": "live",
+      "supertag": "comment",
+      "visibility": "project"
+    },
+    "row": {
+      "anchor": null,
+      "answers": null,
+      "artifact_id": null,
+      "ask_id": "\u003cuuid\u003e",
+      "author": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "body": "An answer in words.",
+      "created_at": "\u003ctime\u003e",
+      "id": "\u003cuuid\u003e",
+      "issue_key": "CORE-1",
+      "node_address": "\u003cuuid\u003e",
+      "node_kind": "comment",
+      "replies_to_block": null,
+      "replies_to_occurrence": null,
+      "replies_to_quote": null,
+      "reply_to": null,
+      "suggestion": null,
+      "turn": "agent"
+    },
+    "tuples": [
+      [
+        "authored_by",
+        "person",
+        "alice",
+        true
+      ],
+      [
+        "project",
+        "value",
+        "CORE",
+        true
+      ],
+      [
+        "state",
+        "value",
+        "live",
+        true
+      ],
+      [
+        "visibility",
+        "value",
+        "project",
+        true
+      ]
+    ]
+  },
+  "ask v1": {
+    "answer": {
+      "advice": {
+        "issue_status": "triage",
+        "legion_managed_status": false,
+        "session_writes_since_human": 2,
+        "suggestions": {
+          "outcome": "none",
+          "related": [],
+          "search": "keywords_only",
+          "search_note": "meaning search is off on this server"
+        },
+        "your_open_asks": [
+          {
+            "id": "\u003cuuid\u003e",
+            "question": "First question?"
+          }
+        ]
+      },
+      "anchor": null,
+      "answer": null,
+      "artifact_id": null,
+      "asked_of": null,
+      "asked_of_at": null,
+      "asked_of_by": null,
+      "author": {
+        "id": "session-0123456789abcdef",
+        "kind": "session"
+      },
+      "block_id": null,
+      "created_at": "\u003ctime\u003e",
+      "edited_at": null,
+      "id": "\u003cuuid\u003e",
+      "issue_key": "CORE-1",
+      "kind": "question",
+      "multiple": false,
+      "opened_event_id": "\u003cn\u003e",
+      "options": [
+        {
+          "label": "Left"
+        }
+      ],
+      "question": "Which way?",
+      "state": "open",
+      "urgency": "med",
+      "waiting_on_person": "alice",
+      "write_recipients": {
+        "event_ids": [
+          16
+        ],
+        "items": [],
+        "known": false
+      }
+    },
+    "event": {
+      "anchor": null,
+      "answer": null,
+      "artifact_id": null,
+      "asked_of": null,
+      "asked_of_at": null,
+      "asked_of_by": null,
+      "author": {
+        "id": "session-0123456789abcdef",
+        "kind": "session"
+      },
+      "block_id": null,
+      "created_at": "\u003ctime\u003e",
+      "edited_at": null,
+      "id": "\u003cuuid\u003e",
+      "issue_key": "CORE-1",
+      "kind": "question",
+      "multiple": false,
+      "opened_event_id": "\u003cn\u003e",
+      "options": [
+        {
+          "label": "Left"
+        }
+      ],
+      "question": "Which way?",
+      "scope_artifact_id": "\u003cuuid\u003e",
+      "state": "open",
+      "thread_logins": [],
+      "urgency": "med"
+    },
+    "node": {
+      "attributes": {},
+      "kind": "ask",
+      "parties": null,
+      "project": "CORE",
+      "state": "live",
+      "supertag": "ask",
+      "visibility": "project"
+    },
+    "row": {
+      "anchor": null,
+      "artifact_id": null,
+      "asked_of": null,
+      "author": {
+        "id": "session-0123456789abcdef",
+        "kind": "session"
+      },
+      "created_at": "\u003ctime\u003e",
+      "id": "\u003cuuid\u003e",
+      "issue_key": "CORE-1",
+      "kind": "question",
+      "multiple": false,
+      "node_address": "\u003cuuid\u003e",
+      "node_kind": "ask",
+      "options": [
+        {
+          "label": "Left"
+        }
+      ],
+      "question": "Which way?",
+      "state": "open",
+      "urgency": "med"
+    },
+    "tuples": [
+      [
+        "authored_by",
+        "session",
+        "session-0123456789abcdef",
+        true
+      ],
+      [
+        "followed_by",
+        "session",
+        "session-0123456789abcdef",
+        true
+      ],
+      [
+        "project",
+        "value",
+        "CORE",
+        true
+      ],
+      [
+        "state",
+        "value",
+        "live",
+        true
+      ],
+      [
+        "visibility",
+        "value",
+        "project",
+        true
+      ]
+    ]
+  },
+  "ask v2": {
+    "answer": {
+      "advice": {
+        "issue_status": "triage",
+        "legion_managed_status": false,
+        "session_writes_since_human": 3,
+        "suggestions": {
+          "outcome": "none",
+          "related": [],
+          "search": "keywords_only",
+          "search_note": "meaning search is off on this server"
+        },
+        "your_open_asks": [
+          {
+            "id": "\u003cuuid\u003e",
+            "question": "First question?"
+          },
+          {
+            "id": "\u003cuuid\u003e",
+            "question": "Which way?"
+          }
+        ]
+      },
+      "anchor": null,
+      "answer": null,
+      "artifact_id": null,
+      "asked_of": null,
+      "asked_of_at": null,
+      "asked_of_by": null,
+      "author": {
+        "id": "session-0123456789abcdef",
+        "kind": "session"
+      },
+      "block_id": null,
+      "created_at": "\u003ctime\u003e",
+      "document": null,
+      "edited_at": null,
+      "id": "\u003cuuid\u003e",
+      "issue": {
+        "assignee": "alice",
+        "key": "CORE-1",
+        "status": "triage",
+        "title": "A tree"
+      },
+      "issue_key": "CORE-1",
+      "kind": "question",
+      "last_reply": null,
+      "multiple": false,
+      "opened_event_id": "\u003cn\u003e",
+      "options": [],
+      "priority": null,
+      "question": "Which way now?",
+      "ref": "dispatch://CORE-1/ask/\u003cuuid\u003e",
+      "referenced_by_count": 0,
+      "revision": 1,
+      "scope_artifact_id": "\u003cuuid\u003e",
+      "state": "open",
+      "urgency": "med",
+      "waiting_on": "human",
+      "waiting_on_person": "alice",
+      "write_recipients": {
+        "event_ids": [
+          17
+        ],
+        "items": [],
+        "known": false
+      }
+    },
+    "event": {
+      "anchor": null,
+      "answer": null,
+      "artifact_id": null,
+      "asked_of": null,
+      "asked_of_at": null,
+      "asked_of_by": null,
+      "author": {
+        "id": "session-0123456789abcdef",
+        "kind": "session"
+      },
+      "block_id": null,
+      "created_at": "\u003ctime\u003e",
+      "edited_at": null,
+      "id": "\u003cuuid\u003e",
+      "issue_key": "CORE-1",
+      "kind": "question",
+      "multiple": false,
+      "opened_event_id": "\u003cn\u003e",
+      "options": [],
+      "question": "Which way now?",
+      "scope_artifact_id": "\u003cuuid\u003e",
+      "state": "open",
+      "thread_logins": [],
+      "urgency": "med"
+    },
+    "node": {
+      "attributes": {},
+      "kind": "ask",
+      "parties": null,
+      "project": "CORE",
+      "state": "live",
+      "supertag": "ask",
+      "visibility": "project"
+    },
+    "row": {
+      "anchor": null,
+      "artifact_id": null,
+      "asked_of": null,
+      "author": {
+        "id": "session-0123456789abcdef",
+        "kind": "session"
+      },
+      "created_at": "\u003ctime\u003e",
+      "id": "\u003cuuid\u003e",
+      "issue_key": "CORE-1",
+      "kind": "question",
+      "multiple": false,
+      "node_address": "\u003cuuid\u003e",
+      "node_kind": "ask",
+      "options": [],
+      "question": "Which way now?",
+      "state": "open",
+      "urgency": "med"
+    },
+    "tuples": [
+      [
+        "authored_by",
+        "session",
+        "session-0123456789abcdef",
+        true
+      ],
+      [
+        "followed_by",
+        "session",
+        "session-0123456789abcdef",
+        true
+      ],
+      [
+        "project",
+        "value",
+        "CORE",
+        true
+      ],
+      [
+        "state",
+        "value",
+        "live",
+        true
+      ],
+      [
+        "visibility",
+        "value",
+        "project",
+        true
+      ]
+    ]
+  },
+  "comment v1": {
+    "answer": {
+      "advice": {
+        "issue_status": "triage",
+        "session_writes_since_human": 0,
+        "your_open_asks": []
+      },
+      "anchor": null,
+      "answers": null,
+      "artifact_id": null,
+      "ask_id": null,
+      "author": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "body": "A root.",
+      "created_at": "\u003ctime\u003e",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "edited_at": null,
+      "id": "\u003cuuid\u003e",
+      "issue_key": "CORE-1",
+      "mentions": [],
+      "reply_block": null,
+      "reply_to": null,
+      "resolved": false,
+      "resolved_at": null,
+      "resolved_by": null,
+      "suggestion": null,
+      "turn": null,
+      "write_recipients": {
+        "event_ids": [
+          18
+        ],
+        "items": [],
+        "known": false
+      }
+    },
+    "event": {
+      "anchor": null,
+      "answers": null,
+      "artifact_id": null,
+      "artifact_name": "",
+      "ask_id": null,
+      "author": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "body": "A root.",
+      "created_at": "\u003ctime\u003e",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "edited_at": null,
+      "id": "\u003cuuid\u003e",
+      "issue_key": "CORE-1",
+      "mentions": [],
+      "reply_block": null,
+      "reply_to": null,
+      "resolved": false,
+      "resolved_at": null,
+      "resolved_by": null,
+      "suggestion": null,
+      "suppress_route": false,
+      "thread_logins": [
+        "alice"
+      ],
+      "turn": null
+    },
+    "node": {
+      "attributes": {},
+      "kind": "comment",
+      "parties": null,
+      "project": "CORE",
+      "state": "live",
+      "supertag": "comment",
+      "visibility": "project"
+    },
+    "row": {
+      "anchor": null,
+      "answers": null,
+      "artifact_id": null,
+      "ask_id": null,
+      "author": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "body": "A root.",
+      "created_at": "\u003ctime\u003e",
+      "id": "\u003cuuid\u003e",
+      "issue_key": "CORE-1",
+      "node_address": "\u003cuuid\u003e",
+      "node_kind": "comment",
+      "replies_to_block": null,
+      "replies_to_occurrence": null,
+      "replies_to_quote": null,
+      "reply_to": null,
+      "suggestion": null,
+      "turn": null
+    },
+    "tuples": [
+      [
+        "authored_by",
+        "person",
+        "alice",
+        true
+      ],
+      [
+        "project",
+        "value",
+        "CORE",
+        true
+      ],
+      [
+        "state",
+        "value",
+        "live",
+        true
+      ],
+      [
+        "visibility",
+        "value",
+        "project",
+        true
+      ]
+    ]
+  },
+  "comment v2": {
+    "answer": {
+      "advice": {
+        "issue_status": "triage",
+        "session_writes_since_human": 0,
+        "your_open_asks": []
+      },
+      "anchor": null,
+      "answers": null,
+      "artifact_id": null,
+      "ask_id": null,
+      "author": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "body": "A root again.",
+      "created_at": "\u003ctime\u003e",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "edited_at": null,
+      "id": "\u003cuuid\u003e",
+      "issue_key": "CORE-1",
+      "mentions": [],
+      "reply_block": null,
+      "reply_to": null,
+      "resolved": false,
+      "resolved_at": null,
+      "resolved_by": null,
+      "suggestion": null,
+      "turn": null,
+      "write_recipients": {
+        "event_ids": [
+          19
+        ],
+        "items": [],
+        "known": false
+      }
+    },
+    "event": {
+      "anchor": null,
+      "answers": null,
+      "artifact_id": null,
+      "artifact_name": "",
+      "ask_id": null,
+      "author": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "body": "A root again.",
+      "created_at": "\u003ctime\u003e",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "edited_at": null,
+      "id": "\u003cuuid\u003e",
+      "issue_key": "CORE-1",
+      "mentions": [],
+      "reply_block": null,
+      "reply_to": null,
+      "resolved": false,
+      "resolved_at": null,
+      "resolved_by": null,
+      "suggestion": null,
+      "suppress_route": false,
+      "thread_logins": [
+        "alice"
+      ],
+      "turn": null
+    },
+    "node": {
+      "attributes": {},
+      "kind": "comment",
+      "parties": null,
+      "project": "CORE",
+      "state": "live",
+      "supertag": "comment",
+      "visibility": "project"
+    },
+    "row": {
+      "anchor": null,
+      "answers": null,
+      "artifact_id": null,
+      "ask_id": null,
+      "author": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "body": "A root again.",
+      "created_at": "\u003ctime\u003e",
+      "id": "\u003cuuid\u003e",
+      "issue_key": "CORE-1",
+      "node_address": "\u003cuuid\u003e",
+      "node_kind": "comment",
+      "replies_to_block": null,
+      "replies_to_occurrence": null,
+      "replies_to_quote": null,
+      "reply_to": null,
+      "suggestion": null,
+      "turn": null
+    },
+    "tuples": [
+      [
+        "authored_by",
+        "person",
+        "alice",
+        true
+      ],
+      [
+        "project",
+        "value",
+        "CORE",
+        true
+      ],
+      [
+        "state",
+        "value",
+        "live",
+        true
+      ],
+      [
+        "visibility",
+        "value",
+        "project",
+        true
+      ]
+    ]
+  },
+  "reply": {
+    "answer": {
+      "advice": {
+        "issue_status": "triage",
+        "session_writes_since_human": 0,
+        "your_open_asks": []
+      },
+      "anchor": null,
+      "answers": "\u003cuuid\u003e",
+      "artifact_id": null,
+      "ask_id": null,
+      "author": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "body": "A reply.",
+      "created_at": "\u003ctime\u003e",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "edited_at": null,
+      "id": "\u003cuuid\u003e",
+      "issue_key": "CORE-1",
+      "mentions": [],
+      "reply_block": null,
+      "reply_to": "\u003cuuid\u003e",
+      "resolved": false,
+      "resolved_at": null,
+      "resolved_by": null,
+      "suggestion": null,
+      "turn": null,
+      "write_recipients": {
+        "event_ids": [
+          20
+        ],
+        "items": [],
+        "known": false
+      }
+    },
+    "event": {
+      "anchor": null,
+      "answers": "\u003cuuid\u003e",
+      "artifact_id": null,
+      "artifact_name": "",
+      "ask_id": null,
+      "author": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "body": "A reply.",
+      "created_at": "\u003ctime\u003e",
+      "deleted_at": null,
+      "deleted_by": null,
+      "deliveries": [],
+      "edited_at": null,
+      "id": "\u003cuuid\u003e",
+      "issue_key": "CORE-1",
+      "mentions": [],
+      "reply_block": null,
+      "reply_to": "\u003cuuid\u003e",
+      "resolved": false,
+      "resolved_at": null,
+      "resolved_by": null,
+      "suggestion": null,
+      "suppress_route": false,
+      "thread_logins": [
+        "alice"
+      ],
+      "thread_root_id": "\u003cuuid\u003e",
+      "turn": null
+    },
+    "node": {
+      "attributes": {},
+      "kind": "comment",
+      "parties": null,
+      "project": "CORE",
+      "state": "live",
+      "supertag": "comment",
+      "visibility": "project"
+    },
+    "row": {
+      "anchor": null,
+      "answers": "\u003cuuid\u003e",
+      "artifact_id": null,
+      "ask_id": null,
+      "author": {
+        "id": "alice",
+        "kind": "user",
+        "proven": true
+      },
+      "body": "A reply.",
+      "created_at": "\u003ctime\u003e",
+      "id": "\u003cuuid\u003e",
+      "issue_key": "CORE-1",
+      "node_address": "\u003cuuid\u003e",
+      "node_kind": "comment",
+      "replies_to_block": null,
+      "replies_to_occurrence": null,
+      "replies_to_quote": null,
+      "reply_to": "\u003cuuid\u003e",
+      "suggestion": null,
+      "turn": null
+    },
+    "tuples": [
+      [
+        "authored_by",
+        "person",
+        "alice",
+        true
+      ],
+      [
+        "project",
+        "value",
+        "CORE",
+        true
+      ],
+      [
+        "state",
+        "value",
+        "live",
+        true
+      ],
+      [
+        "visibility",
+        "value",
+        "project",
+        true
+      ]
+    ]
+  }
+}
