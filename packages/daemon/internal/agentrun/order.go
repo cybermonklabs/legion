@@ -73,9 +73,6 @@ func (r *runner) enter() {
 	// saveStart counts each turn of the program's own as input when the journal has its start. A turn that the
 	// program begins behind one of its own, whose end the journal does not have yet, counts now: its start waits
 	// for that end.
-	if t := r.turn; t != nil && t.kind == journal.KindProgram {
-		r.came()
-	}
 	r.work = &turn{kind: journal.KindProgram, done: make(chan struct{})}
 	r.queue = append(r.queue, r.work)
 	if len(r.queue) > unsavedTurns {
