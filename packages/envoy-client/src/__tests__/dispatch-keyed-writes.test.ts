@@ -1218,7 +1218,7 @@ describe("DispatchClient's writes", () => {
   test("an unkeyed write that fails in transport, at its deadline or with Dispatch's 5xx is unsettled", async () => {
     const follow = (fetchImpl: typeof fetch, signal?: AbortSignal) =>
       failure(client(fetchImpl, pacing().retry, signal).followAsk("ask-1", "session-1", actor));
-    const put = "PUT http://dispatch.test/api/v1/asks/ask-1/followers/session-1";
+    const put = "PUT http://dispatch.test/api/v2/asks/ask-1/followers/session-1";
 
     const dropped = scripted([new TypeError("fetch failed")]);
     const transport = await follow(dropped.fetchImpl);
