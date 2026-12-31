@@ -521,9 +521,17 @@ func (s *Server) CreateCommentFor(w http.ResponseWriter, r *http.Request, owner 
 }
 
 func (s *Server) ValidateAndWriteComment(w http.ResponseWriter, r *http.Request, owner Owner, input CommentInput) {
+	if !DecodedWriteSchema(r) {
+		s.UnderDecodedWriteSchema(w, r, func(w http.ResponseWriter, r *http.Request) {
+			s.ValidateAndWriteComment(w, r, owner, input)
+		})
+		return
+	}
 	input.Body = pmdoc.LineFeeds(input.Body)
 	if input.Suggestion != nil {
-		input.Suggestion.ReplaceWith = lineending.ToLF(input.Suggestion.ReplaceWith)
+		suggestion := *input.Suggestion
+		suggestion.ReplaceWith = lineending.ToLF(suggestion.ReplaceWith)
+		input.Suggestion = &suggestion
 	}
 	actor, ok := s.RequireActor(w, r, input.Actor)
 	if !ok {
