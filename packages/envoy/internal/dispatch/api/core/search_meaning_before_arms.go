@@ -242,7 +242,15 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 }
 
 func searchAsOfMeaningPage(cut string, ranksFirst bool, exclude string, seen int, kinds SearchKinds) string {
-	return searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, kinds|searchMeaningUnindexedKinds)
+	counted := "kinds"
+	if ranksFirst {
+		counted = "(select kind, id from kinds union all select kind, id from text_others"
+		if exclude != "" {
+			counted += " where not (" + exclude + ")"
+		}
+		counted += ") counted"
+	}
+	return searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, kinds|searchMeaningUnindexedKinds, searchRankedLegs, counted)
 }
 
 func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kinds SearchKinds) string {

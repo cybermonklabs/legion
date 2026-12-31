@@ -202,8 +202,6 @@ var SearchAsOfIssueStatusOfForTest = searchAsOfIssueStatusOf
 
 var SearchAsOfIssueOfForTest = searchAsOfIssueOf
 
-var SearchAsOfKeywordLegsForTest = searchAsOfKeywordLegs
-
 var SearchAsOfKeywordQueryForTest = searchAsOfKeywordQuery
 
 var SearchAsOfLiteralForTest = searchAsOfLiteral
@@ -223,8 +221,6 @@ const SearchAsOfTextsOfProjectForTest = searchAsOfTextsOfProject
 var SearchAsOfVersionAtForTest = searchAsOfVersionAt
 
 var SearchAsOfVersionThenForTest = searchAsOfVersionThen
-
-var SearchAsOfVersionsForTest = searchAsOfVersions
 
 var SearchAsOfVisibleItemForTest = searchAsOfVisibleItem
 
@@ -650,7 +646,7 @@ var SearchTraceStartStatementForTest = (*SearchTrace).startStatement
 // SearchAsOfWordsQueryForTest's text.
 func SearchAsOfHeldWordsForTest(ctx context.Context, q store.Queryer, sql string, parameters SearchParameters) (json.RawMessage, error) {
 	var words rankedWords
-	err := q.QueryRow(ctx, sql, searchAsOfWordsArguments(parameters)...).Scan(&words.standing, &words.bounds, &words.documents)
+	err := q.QueryRow(ctx, sql, searchAsOfWordsArguments(parameters)...).Scan(&words.standing, &words.bounds, &words.documents, &words.others)
 	return words.encoded(), err
 }
 

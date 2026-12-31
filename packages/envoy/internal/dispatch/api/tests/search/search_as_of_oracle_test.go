@@ -247,6 +247,65 @@ func TestASearchAtACutReadsNoMoreThanMainWhenNearestItemsFail(t *testing.T) {
 	})
 }
 
+// Each text that holds neither word has one rank, so the last change of its issue decides whether it
+// is among the hundred of its kind that a page can show. The rest reach the page as a number.
+func TestASearchAtACutOfManyTextsOfOneRankAnswersAsMainDoes(t *testing.T) {
+	t.Parallel()
+	built := newCutReadsCorpus(t, cutReadsCounts, cutReadsCorpusOptions{})
+	ctx, database := t.Context(), built.database
+	var at time.Time
+	if err := database.Pool.QueryRow(ctx, `select percentile_disc(0.85) within group (order by created_at) from corpus.events`).Scan(&at); err != nil {
+		t.Fatal(err)
+	}
+	cut := asof.CutAt(at)
+	var changed, replaced int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from public.issues where created_at <= $1 and updated_at > $1),
+		       (select count(*) from public.search_text_versions v where v.started_at > $1 and exists (
+		          select from public.search_text_versions o where o.kind = v.kind and o.id = v.id and o.started_at <= $1))`, cut.Time()).Scan(&changed, &replaced); err != nil {
+		t.Fatal(err)
+	}
+	if changed == 0 || replaced == 0 {
+		t.Fatalf("after the time asked for %d issues change and %d texts get a newer version, want some of both", changed, replaced)
+	}
+	alice := model.BrowserActor("alice")
+	viewer, err := access.Resolve(ctx, database.Pool, alice)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, few := range []bool{false, true} {
+		if few {
+			cutReadsFewItems(t, database, true)
+		}
+		raw := map[string]map[string]map[string]int{}
+		for _, project := range []string{"", built.project} {
+			label := fmt.Sprintf("a search of project %q by a reader who may see few items %t:", project, few)
+			search := cutSearchAt(t, database, cut, (&apitest.FakeEmbedder{}).Identity(), "", raw,
+				*core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "absentword OR -otherabsentword", Project: project,
+					Limit: apiMoveSearch.SearchMaxLimitForTest, Who: alice, Viewer: viewer}))
+			var words struct{ Others []json.RawMessage }
+			if err := json.Unmarshal(search.live.Args[core.SearchWordsParamForTest-1].(json.RawMessage), &words); err != nil {
+				t.Fatal(err)
+			}
+			beyond := map[string]int{}
+			for _, group := range words.Others {
+				others := cutOthersRead(t, group)
+				beyond[others.kind] += len(others.ids)
+			}
+			for _, kind := range core.SearchIndexedKindsForTest {
+				if want := !few || kind == "comment"; want && beyond[kind] == 0 {
+					t.Errorf("%s every text of kind %s can reach the page, want more of one rank than it takes: %v", label, kind, beyond)
+				}
+			}
+			head, main := cutSideReadOf(t, database, cutUnpaged(t, search.live)), cutSideReadOf(t, database, cutEveryRow(search.main))
+			for at, stage := range cutStageReads {
+				cutStageHolds(t, label+" "+stage.name, head.stages[at], main.stages[at])
+			}
+			cutStageHolds(t, label+" full reachable sequence", cutResponseRows(t, head.rows), cutResponseRows(t, main.rows))
+		}
+	}
+}
+
 // The TestASearchAtACutKeepsMainsWindowsAndAnswers cases hold a search at a past time to main's, the frozen
 // oracle (cutMainMeaningQuery), on the same database by the six rules of the walk's acceptance:
 // rules 1 to 4 for each meaning arm's walk (cutWalkRules), rule 5 for every stage after it
@@ -778,7 +837,6 @@ func cutSearchHolds(t *testing.T, database *store.Store, cut asof.Cut, search cu
 type cutStageRead struct{ name, relation, order string }
 
 var cutStageReads = []cutStageRead{
-	{"ranked", "(select kind, list, id, r, pos, window_id, covers, own, updated_at from ranked)", "kind, list, pos, id"},
 	{"legs", "(select kind, list, id, r, pos, window_id, covers, own, updated_at from legs)", "kind, list, pos, id"},
 	{"legs_unique", "(select kind, id, covers, updated_at from legs_unique)", "kind, id"},
 	{"fused", "(select kind, id, score, own_lead from fused)", "kind, id"},
@@ -1380,11 +1438,31 @@ func cutWordsRead(t *testing.T, words any) []string {
 	var rows []string
 	for name, group := range held {
 		for _, row := range group {
-			rows = append(rows, name+" "+string(row))
+			if name != "others" {
+				rows = append(rows, name+" "+string(row))
+				continue
+			}
+			for _, id := range cutOthersRead(t, row).ids {
+				rows = append(rows, name+" "+id)
+			}
 		}
 	}
 	slices.Sort(rows)
 	return rows
+}
+
+type cutOthers struct {
+	kind string
+	ids  []string
+}
+
+func cutOthersRead(t *testing.T, group json.RawMessage) cutOthers {
+	t.Helper()
+	var held struct{ Kind, IDs string }
+	if err := json.Unmarshal(group, &held); err != nil {
+		t.Fatalf("decode the texts that stay out of the page: %v", err)
+	}
+	return cutOthers{kind: held.Kind, ids: strings.Fields(held.IDs)}
 }
 
 func cutExpectedAbsent(t *testing.T, served *api.ServerForTest, cut asof.Cut, page displaymodel.SearchResponse) string {

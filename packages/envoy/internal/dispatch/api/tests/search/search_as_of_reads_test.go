@@ -389,7 +389,7 @@ func TestASearchAtACutWalksNoVectorIndex(t *testing.T) {
 	}
 }
 
-const wordsStatement = "from text_standing w),"
+const wordsStatement = "from text_kept w),"
 
 type wordsAhead struct {
 	*apitest.StatementCounter
