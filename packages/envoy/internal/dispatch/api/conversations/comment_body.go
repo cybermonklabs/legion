@@ -130,7 +130,7 @@ func (s *Server) getCommentBodyV2(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	trees := texttrees.Wanted(r)
-	if !trees && core.AnswerNotModified(w, r, answer.etag()) {
+	if !trees && core.AnswerTagNotModified(w, r, answer.etag()) {
 		return
 	}
 	reader := s.ReadDisplayTrees(r.Context(), trees)
