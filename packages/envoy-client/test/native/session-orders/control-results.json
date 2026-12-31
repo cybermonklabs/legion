@@ -2066,6 +2066,14 @@
       "status": "found",
       "statement": "silence: the host hears that its receipts stand still, and none has for two minutes",
       "order": "another program ends a topic → a message gets a second number → receipt is answered with a lower place → the rights shrink → time passes"
+    },
+    {
+      "id": "273",
+      "depth": 4,
+      "start": "idle",
+      "status": "found",
+      "statement": "calls: a list that only calls removals saved goes again before its pause",
+      "order": "the service takes a topic off → heartbeat is answered → list is stored behind a removal → list is stored behind a removal"
     }
   ]
 }

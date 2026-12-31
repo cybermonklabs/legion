@@ -26,8 +26,8 @@ export function saveNews(state: Follows, id: number): Follows {
     ...rest,
     changes,
     split: state.split
-      .map((ids) => ids.filter((word) => waiting.has(word)))
-      .filter(({ length }) => length > 0),
+      .map((part) => ({ ...part, ids: part.ids.filter((word) => waiting.has(word)) }))
+      .filter(({ ids }) => ids.length > 0),
     saved,
     ...(savedList === undefined ? {} : { savedList }),
     ...(entry.news.pathChangeSaved === undefined
