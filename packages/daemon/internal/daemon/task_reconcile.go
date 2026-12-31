@@ -1522,9 +1522,6 @@ func (q *taskIssueQueue) parentParkOfRead(ctx context.Context, snapshot dispatch
 	}
 	actor := ""
 	for i, event := range later {
-		if event.RepeatedPark {
-			continue
-		}
 		park, actor = nil, ""
 		if provenParentPark(event, snapshot.Status) {
 			park = &later[i]
