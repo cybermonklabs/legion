@@ -1,7 +1,8 @@
 kind: Fixed
 body: |-
   Where the plugin needs 10 seconds or more to save that it hands a message to Codex, and Codex then
-  refuses the message, the plugin gives it to Codex again at once. Before, it could wait for 30 seconds.
+  refuses the message, the plugin gives it to Codex again as soon as Envoy sends it again. Before, it
+  could then wait for up to 30 seconds more.
 time: 2026-12-31T10:50:00Z
 custom:
   Issue: INFRA-8612
