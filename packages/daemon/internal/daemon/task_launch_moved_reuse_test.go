@@ -2,9 +2,11 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -18,6 +20,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
+	"github.com/sjawhar/legion/daemon/internal/wait"
 )
 
 // A child's task worker comes back in the tree the child moves to while the task launches. The worker may
@@ -27,19 +30,23 @@ import (
 // Dispatch confirms the launch, the launch starts nothing and gives the kept worker nothing in the tree the
 // child left, and it charges no failed launch. The move ends a worker still there (outbox.stopElsewhere), and
 // the next passes start the task in the child's tree: for the kept worker, after Dispatch retired its launch.
-// A move's end that comes while Dispatch confirms the kept worker's session waits for the launch to record the
-// session and its process (settleBeforeMove), so it stops nothing until the launch is settled. Another end that
-// comes then, which waits for nothing, leaves the launch the process it saw before the confirmation, so the
-// next passes end that launch and start the next one in the child's tree.
+// An end that comes while Dispatch confirms the kept worker's session, the move's own or another, stops the
+// worker at once and leaves the launch the process it saw before the confirmation, so the next passes end that
+// launch and start the next one in the child's tree. That is the tree the child left where the child is back in
+// it before the move's end has stopped the worker: a stop that waited would find the child at home and stop
+// nothing. Where the task needs another model, Dispatch confirms the launch without the kept session, so the
+// launch that finds its worker ended stays the task's first and starts at a later pass.
 func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 	t.Parallel()
-	const model, repo, agent, task, moved = "test-provider/model", "acme/widgets", "same-worker", "next", "LEGION-210"
+	const model, otherModel, repo, agent, task, moved = "test-provider/model", "test-provider/other", "acme/widgets", "same-worker", "next", "LEGION-210"
 	for _, row := range []struct {
 		name       string
 		kept       bool
+		replaced   bool
 		before     bool
 		moveAt     int
 		stopWithin bool
+		back       bool
 		endWithin  bool
 		launch     uint64
 	}{
@@ -47,6 +54,8 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 		{name: "a kept worker, the child moved before the launch", kept: true, before: true, launch: 1},
 		{name: "a kept worker, the child moved during the confirmation", kept: true, moveAt: 1, launch: 2},
 		{name: "a kept worker, the move's end tried before the confirmation returns", kept: true, moveAt: 1, stopWithin: true, launch: 2},
+		{name: "a kept worker, the child back before the move's end has stopped it", kept: true, moveAt: 1, stopWithin: true, back: true, launch: 2},
+		{name: "a kept worker the launch replaces, the move's end before the launch has stopped it", kept: true, replaced: true, moveAt: 1, stopWithin: true, launch: 1},
 		{name: "a kept worker, another end before the confirmation returns", kept: true, moveAt: 1, endWithin: true, launch: 2},
 		{name: "a new worker, the child moved at the last confirmation", moveAt: 2, launch: 1},
 	} {
@@ -57,7 +66,13 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			r := newIssueRig(t)
 			r.sup.store, r.sup.deps.Store = st, st
 			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
-			r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{model}}}
+			r.sup.deps.Specs = reuseModelSpecs{specs{models: []string{model, otherModel}}}
+			var beforeEnd atomic.Pointer[func()]
+			r.sup.deps.BeforeStartCut = func(context.Context, supervise.RequestEnd) {
+				if act := beforeEnd.Load(); act != nil {
+					(*act)()
+				}
+			}
 			life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
 			if err != nil {
 				t.Fatal(err)
@@ -76,6 +91,9 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			place := report.Placement{Workspace: "issue", PlaceKey: custodyTestIssue, Repository: repo}
 			next := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, Current: true,
 				Definition: dispatch.WorkflowTask{ID: task, Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}}
+			if row.replaced {
+				next.Definition.Model = otherModel
+			}
 			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true}
 			if row.kept {
 				prior := dispatch.WorkflowTask{ID: "previous", Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}
@@ -111,8 +129,12 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 				client.moveAt, client.moveTo = row.moveAt, moved
 			}
 			slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
-			ob := &outbox{supervisor: r.sup, pool: st.Pool(), records: record.NewStore(), log: quietLogger(), now: time.Now}
+			ob := &outbox{supervisor: r.sup, pool: st.Pool(), records: record.NewStore(), trees: st, project: r.project, log: quietLogger(), now: time.Now}
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: ob}
+			home := moved
+			if row.back {
+				home = custodyTestIssue
+			}
 			var within struct {
 				err   error
 				stops int
@@ -121,7 +143,23 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 			if row.stopWithin {
 				client.during = func(ctx context.Context) {
 					stops := len(r.rt.CallsOf("Stop"))
-					within.err = ob.stopElsewhere(ctx, record.Issue{Key: custodyTestIssue, Tree: moved})
+					if row.back {
+						comeBack := sync.OnceFunc(func() {
+							if _, err := st.Pool().Exec(ctx, `update issues set tree = key, parent = null, generation = generation + 2 where key = $1`, custodyTestIssue); err != nil {
+								t.Error(err)
+							}
+						})
+						beforeEnd.Store(&comeBack)
+						stop := mustOutboxRow(t, custodyTestIssue, record.SuperviseRequest{Op: "end_session", Tree: custodyTestIssue,
+							Role: claim.RoleImplementer, Claim: worker, Generation: 1, Reason: "the child moved"}, time.Now())
+						within.err = ob.execute(ctx, stop)
+						comeBack()
+						if errors.Is(within.err, wait.ErrWaiting) {
+							within.err = ob.execute(ctx, stop)
+						}
+					} else {
+						within.err = ob.stopElsewhere(ctx, record.Issue{Key: custodyTestIssue, Tree: moved})
+					}
 					within.stops, within.state = len(r.rt.CallsOf("Stop"))-stops, m.Claim().State
 				}
 			}
@@ -158,14 +196,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 				t.Errorf("with the child moved at the last confirmation the first launch started workers in trees %v and charged %d launch failures, want no start and no charge",
 					movedTaskTrees(first), m.Claim().Budgets.LaunchFailures)
 			}
-			if row.stopWithin {
-				t.Logf("the move's end tried during the confirmation answered %v, stopped %d processes and left the worker %s", within.err, within.stops, within.state)
-				if within.stops != 0 || supervise.RunsNothingState(within.state) {
-					t.Errorf("the move's end tried while Dispatch confirmed the kept worker's session stopped %d processes and left the worker %s, want no stop and the worker running until its launch records the session",
-						within.stops, within.state)
-				}
-			}
-			if row.endWithin {
+			if row.stopWithin || row.endWithin {
 				if within.err != nil || within.stops != 1 || !supervise.RunsNothingState(within.state) {
 					t.Errorf("the end that came while Dispatch confirmed the kept worker's session answered %v, stopped %d processes and left the worker %s, want <nil>, one stop and a worker that runs nothing",
 						within.err, within.stops, within.state)
@@ -175,7 +206,7 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 				r.sayReady(worker, m)
 			}
 			r.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-			if err := ob.stopElsewhere(ctx, record.Issue{Key: custodyTestIssue, Tree: moved}); err != nil {
+			if err := ob.stopElsewhere(ctx, record.Issue{Key: custodyTestIssue, Tree: home}); err != nil {
 				t.Logf("the move's stop in the tree the child left: %v", err)
 			}
 			testwait.Returns(t, "the worker in the tree the child left to end", m.Wait)
@@ -196,10 +227,10 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 				if err := st.Pool().QueryRow(ctx, `select tree from claims where token = $1`, worker).Scan(&stored); err != nil {
 					t.Fatal(err)
 				}
-				if trees := movedTaskTrees(starts); slices.ContainsFunc(trees, func(tree string) bool { return tree != moved }) ||
-					m.Claim().Tree != moved || stored != moved {
-					t.Errorf("after the move workers started in trees %v and the claim is in tree %s, stored in tree %s, want each in the tree %s that the child moved to",
-						trees, m.Claim().Tree, stored, moved)
+				if trees := movedTaskTrees(starts); slices.ContainsFunc(trees, func(tree string) bool { return tree != home }) ||
+					m.Claim().Tree != home || stored != home {
+					t.Errorf("after the move workers started in trees %v and the claim is in tree %s, stored in tree %s, want each in the tree %s that the child is in",
+						trees, m.Claim().Tree, stored, home)
 				}
 				if launches := client.launches(agent, nil); readErr != nil || saved.Launch != row.launch || uint64(len(launches)) != row.launch ||
 					launches[0].Retired != (row.launch == 2) || launches[len(launches)-1].Retired {
@@ -219,16 +250,19 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 // recorded and its launch bound to that generation, and a launcher away at the restart leaves it so. When the
 // child moves, after the restart or before it, the next launch pass ends the worker in the tree the child left.
 // The end must find the process first (settleBeforeMove): it adopts the process it finds, binds the launch to it
-// and stops it, so the launch is not left bound to a process that no claim holds.
+// and stops it, so the launch is not left bound to a process that no claim holds. While another launch pass has
+// the worker, an end that knows no process of it waits and searches for none.
 func TestAMoveDuringAnUnfinishedLaunchFindsItsProcessBeforeItEndsTheWorker(t *testing.T) {
 	t.Parallel()
 	const model, repo, agent, task, moved = "test-provider/model", "acme/widgets", "same-worker", "next", "LEGION-210"
 	for _, row := range []struct {
 		name      string
 		moveFirst bool
+		passHolds bool
 	}{
 		{name: "the daemon restarts, then the child moves"},
 		{name: "the child moves, then the daemon restarts", moveFirst: true},
+		{name: "a launch pass has the worker as the move's end comes", passHolds: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -301,6 +335,15 @@ func TestAMoveDuringAnUnfinishedLaunchFindsItsProcessBeforeItEndsTheWorker(t *te
 			ob := &outbox{supervisor: r.sup, pool: st.Pool(), records: record.NewStore(), log: quietLogger(), now: time.Now}
 			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: ob}
 
+			if row.passHolds {
+				settled, _ := ob.launchSettle.confirm(worker)
+				err := ob.stopElsewhere(ctx, record.Issue{Key: custodyTestIssue, Tree: moved})
+				if !errors.Is(err, wait.ErrWaiting) || !m.View().Claim.UnfinishedLaunch() || len(r.rt.CallsOf("Stop")) != 0 {
+					t.Errorf("the move's end beside a launch pass answered %v, left the worker %s and stopped %d processes, want it waiting, the launch unfinished and none stopped",
+						err, m.View().Claim.State, len(r.rt.CallsOf("Stop")))
+				}
+				settled()
+			}
 			err = w.launchSelectedTask(ctx, snapshot, slot)
 			testwait.Returns(t, "the move's end of the worker to settle", m.Wait)
 			saved, readErr := st.ReadTaskLaunch(ctx, launch.TaskLaunch, take.TeamRun)
