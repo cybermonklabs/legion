@@ -42,8 +42,8 @@ func TestARestartPublishesTheGateOfADraftOpen(t *testing.T) {
 				return err
 			}
 			for _, gate := range []record.DesignGate{
-				{Issue: seed.key, Step: criteria.Step, ArtifactID: criteria.ArtifactID, LatestVersion: seed.criteriaAt, ApprovedVersion: seed.criteriaOK},
-				{Issue: seed.key, Step: spec.Step, ArtifactID: spec.ArtifactID, LatestVersion: seed.specAt, ApprovedVersion: seed.specOK},
+				{Issue: seed.key, Step: criteria.Step, ArtifactID: criteria.ArtifactID, LatestVersion: seed.criteriaAt, ApprovedVersion: seed.criteriaOK, EverOpened: true},
+				{Issue: seed.key, Step: spec.Step, ArtifactID: spec.ArtifactID, LatestVersion: seed.specAt, ApprovedVersion: seed.specOK, EverOpened: true},
 			} {
 				if err := records.PutGate(ctx, tx, gate); err != nil {
 					return err

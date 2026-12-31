@@ -15,7 +15,15 @@ func TestADraftOrAnUnrelatedApprovalChangeLeavesThePublishedGateOpen(t *testing.
 	steps := []DesignStep{DesignStepCriteria, DesignStepSpec}
 	version := func(v int) *int { return &v }
 	approvedAt := func(step DesignStep, latest int, approved *int) DesignGate {
-		return DesignGate{Step: step, ArtifactID: "artifact-" + string(step), LatestVersion: latest, ApprovedVersion: approved}
+		return DesignGate{Step: step, ArtifactID: "artifact-" + string(step), LatestVersion: latest, ApprovedVersion: approved, EverOpened: true}
+	}
+	judged := func(gate DesignGate, current bool) DesignGate {
+		gate.Verdict = &GateVerdict{Version: gate.LatestVersion, Current: current}
+		return gate
+	}
+	carried := func(gate DesignGate) DesignGate {
+		gate.Carried = true
+		return gate
 	}
 	for i, tc := range []struct {
 		name     string
@@ -31,6 +39,12 @@ func TestADraftOrAnUnrelatedApprovalChangeLeavesThePublishedGateOpen(t *testing.
 		{name: "the spec's approval withdrawn", criteria: approvedAt(DesignStepCriteria, 1, version(1)), spec: approvedAt(DesignStepSpec, 1, nil)},
 		{name: "a draft of the spec after its approval was withdrawn",
 			criteria: approvedAt(DesignStepCriteria, 1, version(1)), spec: approvedAt(DesignStepSpec, 2, nil)},
+		{name: "a draft of the spec whose verdict says the approval no longer stands",
+			criteria: approvedAt(DesignStepCriteria, 1, version(1)), spec: judged(approvedAt(DesignStepSpec, 2, version(1)), false)},
+		{name: "a draft of the spec whose verdict says the approval stands",
+			criteria: approvedAt(DesignStepCriteria, 1, version(1)), spec: judged(approvedAt(DesignStepSpec, 2, version(1)), true), want: true},
+		{name: "a carried copy of a drafted spec",
+			criteria: approvedAt(DesignStepCriteria, 1, version(1)), spec: carried(approvedAt(DesignStepSpec, 2, version(1)))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

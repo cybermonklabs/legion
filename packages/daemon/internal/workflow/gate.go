@@ -639,11 +639,17 @@ func (e *Engine) recordHandover(ctx context.Context, tx pgx.Tx, gate record.Desi
 func (e *Engine) artifactIgnored(gate record.DesignGate, fact intake.DispatchArtifact) (ungated, stale bool) {
 	ungated = !e.gatesStep(gate.Step)
 	review := fact.Kind == intake.DispatchArtifactApproved || fact.Kind == intake.DispatchArtifactChangesRequested
-	withdrawn := fact.Kind == intake.DispatchArtifactChangesRequested && gate.Verdict == nil &&
-		gate.ApprovedVersion != nil && *gate.ApprovedVersion == fact.Version
 	stale = review && !(fact.Kind == intake.DispatchArtifactApproved && readsVerdict(fact)) &&
-		(fact.Version < gate.LatestVersion && !withdrawn || classify.StaleReview(gate, fact.Version, fact.Mark))
+		(fact.Version < gate.LatestVersion || classify.StaleReview(gate, fact.Version, fact.Mark))
 	return ungated, stale
+}
+
+// withdrawsUnderDraft is a changes request on the version a gate holds approved, given after a later
+// version: it withdraws the approval that keeps the published gate open under that draft.
+func withdrawsUnderDraft(gate record.DesignGate, fact intake.DispatchArtifact) bool {
+	return fact.Kind == intake.DispatchArtifactChangesRequested && gate.Verdict == nil && gate.Basis == nil && !gate.Carried &&
+		gate.ApprovedVersion != nil && *gate.ApprovedVersion == fact.Version && fact.Version < gate.LatestVersion &&
+		!classify.StaleReview(gate, fact.Version, fact.Mark) && !gate.ApprovedMark.After(fact.Mark)
 }
 
 func readsVerdict(fact intake.DispatchArtifact) bool {
@@ -718,6 +724,13 @@ func (e *Engine) applyArtifact(ctx context.Context, tx pgx.Tx, gate record.Desig
 			"gate_version", gate.LatestVersion, "review_seq", fact.Mark.Seq)
 		if fact.Kind == intake.DispatchArtifactVersion || fact.Kind == intake.DispatchArtifactDigest || carried {
 			return nil
+		}
+		if !ungated && withdrawsUnderDraft(gate, fact) {
+			withdrawn := gate
+			withdrawn.ApprovedVersion, withdrawn.ApprovedMark = nil, record.EventMark{}
+			if err := e.putGatePublished(ctx, tx, key, withdrawn, withdrawn.LatestVersion); err != nil {
+				return err
+			}
 		}
 		if stale && classify.SeedWanted(gate, gateFactOf(fact)) {
 			if err := e.seedOlderReview(ctx, tx, gate, fact); err != nil {
