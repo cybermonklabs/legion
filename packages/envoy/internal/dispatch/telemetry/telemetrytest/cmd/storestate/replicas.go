@@ -249,6 +249,12 @@ func buildReplicas(kind string, files replicaFiles, migrations []string, out str
 			return err
 		}
 	}
+	if kind == replicasState {
+		// plant column-altered: the state alone, not the live digest, runs this statement.
+		if err := telemetry.NewClient(servers[0].URL, telemetrytest.Admin).Exec(ctx, `ALTER TABLE events.code_repositories COMMENT COLUMN former_names 'plant: column altered'`); err != nil {
+			return fmt.Errorf("plant column-altered: %w", err)
+		}
+	}
 	keep, err := quiesceReplicas(ctx, servers)
 	if err != nil {
 		return err
