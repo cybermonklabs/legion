@@ -15,11 +15,7 @@ func PublishDesignGatesResponse(t *testing.T, handler http.Handler, issueKey str
 
 func SetIssueStatus(t *testing.T, handler http.Handler, issueKey, status string) {
 	t.Helper()
-	response := DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issueKey,
-		map[string]string{"status": status}, "alice")
-	if response.Code != http.StatusOK {
-		t.Fatalf("move %s to %s: status=%d body=%s", issueKey, status, response.Code, response.Body.String())
-	}
+	ChangeIssue(t, handler, issueKey, map[string]string{"status": status}, "alice")
 }
 
 func IssueEventTypes(t *testing.T, handler http.Handler, issueKey string) []string {

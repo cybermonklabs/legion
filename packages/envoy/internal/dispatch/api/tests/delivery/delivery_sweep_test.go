@@ -594,10 +594,7 @@ func TestTheDeliverySweepSettlesWhatItCannotSend(t *testing.T) {
 		where message_id = $1
 	`, closedMessage)
 	apitest.StrandIntentsOf(t, database, closedMention, closedMessage)
-	if closing := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+closed,
-		map[string]string{"status": "done"}, "alice"); closing.Code != http.StatusOK {
-		t.Fatalf("close the issue: status=%d body=%s", closing.Code, closing.Body.String())
-	}
+	apitest.ChangeIssue(t, handler, closed, map[string]string{"status": "done"}, "alice")
 	if len(goneMentions) != unsendable || len(documentMentions) != unsendable {
 		t.Fatalf("seeded %d mention-gone and %d document-gone attempts, want %d of each",
 			len(goneMentions), len(documentMentions), unsendable)
