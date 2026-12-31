@@ -274,3 +274,31 @@ begin
   return null;
 end;
 $$;
+
+drop trigger events_controller_feed on public.events;
+
+create constraint trigger events_controller_feed
+  after insert on public.events
+  deferrable initially deferred
+  for each row
+  when (new.type <> 'controller.feed')
+  execute function public.events_controller_feed();
+
+create or replace function public.events_controller_feed() returns trigger
+  language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
+declare
+  target record;
+begin
+  for target in
+    select p.key from public.projects p
+    where p.key = coalesce(new.project_key, new.payload->>'project', (select i.project_key from public.issues i where i.key = new.issue_key))
+      or (new.project_key is null and new.issue_key is null and new.payload->>'project' is null)
+    order by p.key
+  loop
+    perform public.append_controller_feed(target.key, new.id, new.type, new.actor,
+      jsonb_build_array(jsonb_build_object('kind', 'control', 'issue', coalesce(new.issue_key, ''))),
+      'Control copy of ' || new.type);
+  end loop;
+  return null;
+end;
+$$;
