@@ -294,7 +294,6 @@ type HeldRequestKey struct {
 	Kept             bool                              `json:"-" dispatch:"private"`
 	Recovery         json.RawMessage                   `json:"-" dispatch:"private"`
 	Finished         bool                              `json:"-" dispatch:"private"`
-	Outside          bool                              `json:"-" dispatch:"private"`
 	NameSteps        NameSteps                         `json:"-" dispatch:"private"`
 	Committed        bool                              `json:"-" dispatch:"private"`
 	Lapsed           bool                              `json:"-" dispatch:"private"`
@@ -326,8 +325,6 @@ func (held HeldRequestKey) State(digest string, route KeyedRoute) KeyState {
 		return KeyAnswered
 	case route.Resumes:
 		return held.resumedState()
-	case held.Outside && held.Status == nil && held.Lapsed && !held.Committed:
-		return KeyAbandoned
 	case held.Recovery != nil && route.Replay != nil && (held.Status != nil || held.Lapsed):
 		return KeyRecovered
 	case held.Status != nil:

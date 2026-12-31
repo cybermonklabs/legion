@@ -865,13 +865,13 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	err = s.Deps.Store.Pool.QueryRow(ctx, `
 		select request_digest, method, path, attempt, created_at, status, headers, response,
 		       response is not null, `+recoveryPointRead+`, coalesce((recovery->>'`+pointFinished+`')::boolean, false),
-		       coalesce(recovery ? '`+pointOutside+`', false), committed_at is not null,
+		       committed_at is not null,
 		       leased_at is null or leased_at < now() - make_interval(secs => $3),
 		       `+requestKeyExpired("$4")+`, coalesce(charged_session, ''), answered_before_read_check
 		from request_keys where login = $1 and idempotency_key = $2
 	`, login, key, s.keyLease().Seconds(), contracts.IdempotencyKeyTTL.Seconds()).Scan(
 		&held.Digest, &held.Method, &held.Path, &held.Attempt, &held.CreatedAt, &held.Status, &held.Headers,
-		&held.Response, &held.Kept, &held.Recovery, &held.Finished, &held.Outside, &held.Committed, &held.Lapsed, &held.Expired,
+		&held.Response, &held.Kept, &held.Recovery, &held.Finished, &held.Committed, &held.Lapsed, &held.Expired,
 		&held.ChargedSession, &held.AnsweredBeforeReadCheck,
 	)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -879,9 +879,6 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 	}
 	if err != nil {
 		return held, false, fmt.Errorf("read an idempotency key: %w", err)
-	}
-	if held.Outside {
-		held.Recovery = nil
 	}
 	held.Problem, err = takeProblemRepresentation(held.Headers)
 	if err != nil {
@@ -1403,13 +1400,13 @@ func markRequestKeyCommitted(claim core.RequestKeyClaim, running *atomic.Bool, c
 	}
 }
 
-const recoveryPointRead = `recovery || coalesce((
+const recoveryPointRead = `case when recovery ? '` + pointOutside + `' then null else recovery || coalesce((
 		select jsonb_build_object(
 			'` + pointChanged + `', jsonb_agg(s.entry order by s.id),
 			'` + pointMoved + `', coalesce(jsonb_agg(s.moved order by s.id) filter (where s.moved is not null), '[]'))
 		from request_key_steps s
 		where s.login = request_keys.login and s.idempotency_key = request_keys.idempotency_key
-		having count(*) > 0), '{}')`
+		having count(*) > 0), '{}') end`
 
 // requestKeyExpired is the SQL test that a key is past its lifetime and no longer kept. A checked
 // admission receipt outlives the lifetime while the issue it admitted stays open and in progress,
