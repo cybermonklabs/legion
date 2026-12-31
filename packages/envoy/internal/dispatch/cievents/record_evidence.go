@@ -30,7 +30,7 @@ const evidenceRows = `with ` + askedRepositories + `
 			select 1 from ci_check_suites suite where lower(suite.repo) = lower(asked.repo) and suite.head_sha = asked.sha
 				and (not suite.stub or exists (
 					select 1 from ci_workflow_runs attempt where attempt.check_suite_id = suite.check_suite_id and not attempt.stub))),
-		coalesce(status.context, '') <> '' and exists (select 1 from ` + uncoveredReceipts + ` and context = status.context),
+		coalesce(status.context, '') <> '' and exists (select 1 from ` + uncoveredReceipts + ` and lower(context) = lower(status.context)),
 		run.*, status.*
 	from asked join named on named.repo = asked.repo
 	cross join unnest(array['` + evidenceOfHead + `', '` + evidenceOfRuns + `', '` + evidenceOfStatuses + `']) part(name)

@@ -358,7 +358,7 @@ func TestReadInEpochRefusesAnotherEpochBeforeItsClaimAndItsRead(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			claims := 0
-			_, sent, err := rig.publisher.ReadInEpoch(testwait.Context(t), object, "ci_repair", row.epoch, func(uint64) (bool, error) {
+			_, sent, err := rig.publisher.ReadInEpoch(testwait.Context(t), object, "ci_repair", row.epoch, func(uint64, time.Time) (bool, error) {
 				claims++
 				return true, nil
 			})

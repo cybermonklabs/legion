@@ -1,7 +1,13 @@
-load("//bazel/go:defs.bzl", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # gazelle:build_tags memory,testhooks
 # gazelle:exclude heap_bound_test.go
+
+ORDER_WALKS = {
+    "cistore_rename_orders_test": "TestNoOrderOfARenameHidesAFailure",
+    "cistore_step_orders_actions_test": "TestEveryOrderOfStepsReportsEachStoredRunAndSettles",
+    "cistore_step_orders_other_apps_test": "TestEveryOrderOfStepsReportsEachStoredRunOfAnotherAppAndSettles",
+}
 
 go_library(
     name = "cistore",
@@ -9,6 +15,7 @@ go_library(
         "cached.go",
         "cistore.go",
         "combine.go",
+        "current_runs.go",
         "direct_reads.go",
         "head_evidence.go",
         "held_notes.go",
@@ -16,15 +23,16 @@ go_library(
         "loop.go",
         "marks.go",
         "nohooks.go",
+        "packed_runs.go",
         "pending_jobs.go",
         "read_requests.go",
         "read_watch.go",
         "reader.go",
         "render.go",
         "revisions.go",
+        "run_details.go",
         "suites_whole.go",
         "testhooks.go",
-        "trim.go",
         "verify.go",
         "verify_held.go",
         "verify_watch.go",
@@ -53,6 +61,7 @@ go_test(
     name = "cistore_test",
     size = "small",
     srcs = [
+        "attempt_end_test.go",
         "burst_helpers_test.go",
         "burst_test.go",
         "callers_loss_recovery_test.go",
@@ -83,7 +92,9 @@ go_test(
         "merge_window_test.go",
         "missed_delivery_test.go",
         "open_listener_test.go",
+        "packed_runs_test.go",
         "pending_jobs_test.go",
+        "prepared_event_test.go",
         "read_requests_test.go",
         "read_watch_test.go",
         "reader_request_bound_test.go",
@@ -92,9 +103,10 @@ go_test(
         "record_bound_test.go",
         "record_fields_test.go",
         "record_runs_test.go",
-        "record_trim_test.go",
         "record_wait_bound_test.go",
         "render_test.go",
+        "report_orders_test.go",
+        "reporting_test.go",
         "reread_test.go",
         "retained_status_record_test.go",
         "revisions_resume_test.go",
@@ -138,8 +150,13 @@ go_test(
         "writer_test.go",
         "wrong_last_sequence_zero_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(ORDER_WALKS.values()),
+    ],  # keep
     data = [
         "//packages/contracts:files_fixtures_checks_settlement_any",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_recorded_any",  # keep
     ],
     embed = [":cistore"],
     shards = 4,  # keep
@@ -169,6 +186,22 @@ go_test(
         "@com_github_nats_io_nats_go//jetstream",
     ],
 )
+
+[
+    go_test_part(
+        name = name,
+        size = "small",
+        timeout = "short",
+        of = "cistore_test",
+        args = [
+            "-test.run",
+            anchored([walk]),
+        ],
+        deadline = 60,
+        shared = True,
+    )
+    for name, walk in ORDER_WALKS.items()
+]
 
 # keep
 go_test(

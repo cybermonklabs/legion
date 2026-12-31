@@ -37,7 +37,7 @@ go_test(
         "checks_read_answers_test.go",
         "ci_bridge_assigned_attester_test.go",
         "ci_check_test.go",
-        "ci_record_trimmed_test.go",
+        "ci_record_packed_test.go",
         "ci_verification_route_test.go",
         "ci_verification_test.go",
         "direct_schema_decisions_results_test.go",

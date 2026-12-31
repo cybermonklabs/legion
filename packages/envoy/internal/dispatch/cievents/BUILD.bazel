@@ -63,6 +63,7 @@ go_library(
         "@com_github_jackc_pgerrcode//:pgerrcode",
         "@com_github_jackc_pgx_v5//:pgx",
         "@com_github_jackc_pgx_v5//pgconn",
+        "@com_github_nats_io_nats_go//:nats_go",
     ],
 )
 
@@ -95,6 +96,7 @@ go_test(
         "repair_histories_test.go",
         "repair_lease_test.go",
         "repair_lists_test.go",
+        "repair_loss_contiguous_test.go",
         "repair_loss_test.go",
         "repair_model_test.go",
         "repair_needs_budget_test.go",
@@ -105,6 +107,8 @@ go_test(
         "repair_plan_test.go",
         "repair_quota_test.go",
         "repair_readers_test.go",
+        "repair_receipt_rules_test.go",
+        "repair_receipts_version_test.go",
         "repair_rules_test.go",
         "repair_seed_test.go",
         "repair_short_answer_test.go",
@@ -115,6 +119,7 @@ go_test(
         "runs_test.go",
         "selection_test.go",
         "settled_receipts_test.go",
+        "status_gap_rules_test.go",
         "status_wire_pins_test.go",
         "statuses_test.go",
         "stubs_test.go",

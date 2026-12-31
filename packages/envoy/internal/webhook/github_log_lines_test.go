@@ -425,8 +425,8 @@ func TestGitHubCheckRunLineKeepsRecordObservationSeparateFromPublicationsAndErro
 		for _, item := range publisher.published {
 			topics = append(topics, item.Topic)
 		}
-		if want := []string{"envoy.ci.copies.example-org.example-repo.check_run.completed", "envoy.ci.receipts.example-org.example-repo.check_run.completed"}; !slices.Equal(topics, want) {
-			t.Fatalf("published on %q, want the delivery's copy and receipt alone, %q", topics, want)
+		if want := []string{"envoy.ci.receipts.example-org.example-repo.check_run.completed", "envoy.ci.copies.example-org.example-repo.check_run.completed"}; !slices.Equal(topics, want) {
+			t.Fatalf("published on %q, want the delivery's receipt and copy alone, %q", topics, want)
 		}
 		var got []map[string]any
 		for _, entry := range lines.Entries(t) {

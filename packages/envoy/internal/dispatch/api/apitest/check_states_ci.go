@@ -235,10 +235,10 @@ func (r *ListenerCIRig) Unmarked(owner, repo string, number int, sha, name strin
 	head := contracts.CIHead{Owner: owner, Repo: repo, Number: strconv.Itoa(number), SHA: sha}
 	suite := strconv.FormatUint(id, 10)
 	writer := r.Writer()
-	if _, err := writer.RecordHeadRuns(testnats.Context(r.T), head, []contracts.CIObservation{{Owner: owner, Repo: repo,
+	if _, err := writer.RecordHeadRuns(testnats.Context(r.T), head, cirecord.HeadListing{Runs: []contracts.CIObservation{{Owner: owner, Repo: repo,
 		Number: head.Number, SHA: sha, CheckName: contracts.CheckNameKey(name), CheckRunID: id,
 		Status: status, Conclusion: conclusion, ObservedAt: observed, CompletedAt: observed,
-		AppID: contracts.GithubActionsAppID, SuiteID: suite}}); err != nil {
+		AppID: contracts.GithubActionsAppID, SuiteID: suite}}}); err != nil {
 		r.T.Fatalf("write the unmarked record of %s/%s#%d: %v", owner, repo, number, err)
 	}
 	if _, err := writer.RecordWorkflowRuns(testnats.Context(r.T), head, []contracts.SuiteEventObservation{{Owner: owner, Repo: repo,

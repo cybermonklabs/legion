@@ -9,6 +9,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -57,6 +58,7 @@ type ciGap struct {
 	count             uint64
 	from, to          time.Time
 	reason            string
+	unappliedFrom     uint64
 }
 
 type ciGapFinding struct {
@@ -99,7 +101,8 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 	}
 	createdChanged := stored.consumerCreated != 0 && stored.consumerCreated != reading.consumerCreated
 	tooOld := reading.maxAge > 0 && !stored.behindSince.IsZero() && ruleNow.Sub(stored.behindSince) >= reading.maxAge
-	if reading.metadataOnly && reading.lastSeq <= stored.lastAppliedSeq {
+	acknowledgedSince := reading.metadataOnly && reading.ackFloor > stored.lastAppliedSeq
+	if reading.metadataOnly && (reading.lastSeq <= stored.lastAppliedSeq || acknowledgedSince) {
 		tooOld = false
 	}
 	if !createdChanged && reading.metadataOnly && reading.firstSeq > stored.lastAppliedSeq+1 {
@@ -111,21 +114,26 @@ func findCIGaps(stored ciPosition, reading ciStreamReading, now time.Time) ciGap
 		seq := stored.fetchedSeq + 1
 		from, to := stored.behindSince, ruleNow.Add(-reading.maxAge)
 		reason := ciGapOldestUncommitted
+		var unappliedFrom uint64
 		if createdChanged {
 			reason = ciGapConsumerRecreated
 			from, to = stored.lastAppliedPublishedAt, now
 			if !stored.behindSince.IsZero() && stored.behindSince.Before(from) {
 				from = stored.behindSince
 			}
+		} else if reading.metadataOnly {
+			unappliedFrom = reading.ackFloor + 1
 		}
 		finding.gaps = append(finding.gaps, ciGap{epoch: stored.epoch, firstSeq: seq, lastSeq: seq,
-			count: 1, from: from, to: to, reason: reason})
+			count: 1, from: from, to: to, reason: reason, unappliedFrom: unappliedFrom})
 	}
 	finding.position.consumerCreated = reading.consumerCreated
 	if reading.quiet {
 		finding.position.behindSince = now
 	} else if reading.oldestFound {
 		finding.position.behindSince = reading.oldest
+	} else if acknowledgedSince {
+		finding.position.behindSince = now
 	}
 	return finding
 }
@@ -167,8 +175,34 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 	if !watchLoss {
 		finding.gaps = nil
 	}
-	ackAdvance := !watchLoss && reading.ackFloor > finding.position.lastAppliedSeq
-	if ackAdvance {
+	receiptFloor := positionKey == cievidence.ReceiptsDurable
+	restart := false
+	if receiptFloor {
+		replaced := stored.stored && stored.consumerCreated != reading.consumerCreated
+		restart = finding.first || finding.recreated || replaced || reading.ackFloor < stored.lastAppliedSeq
+		if !restart {
+			if err := tx.QueryRow(ctx, `select ledger_from is null or
+				(ledger_checked_epoch, ledger_checked_consumer_created, ledger_checked_seq)
+					is distinct from (stream_epoch, consumer_created, last_applied_seq)
+				from ci_event_positions where durable = $1 and worker = 0`, positionKey).Scan(&restart); err != nil {
+				return ciGapFinding{}, nil, err
+			}
+		}
+		if replaced {
+			finding.position.fetchedSeq = reading.ackFloor
+		}
+	}
+	ackChanged := !watchLoss && (reading.ackFloor > finding.position.lastAppliedSeq ||
+		receiptFloor && restart && reading.ackFloor < finding.position.lastAppliedSeq)
+	floorUnproved := false
+	if ackChanged && receiptFloor && !restart {
+		if err := tx.QueryRow(ctx, `select count(*) <> $3::bigint - $2::bigint + 1
+			from ci_receipt_commits where stream_epoch = $1 and seq between $2 and $3 and verified`,
+			reading.epoch, int64(stored.lastAppliedSeq+1), int64(reading.ackFloor)).Scan(&floorUnproved); err != nil {
+			return ciGapFinding{}, nil, err
+		}
+	}
+	if ackChanged {
 		finding.position.lastAppliedSeq = reading.ackFloor
 		finding.position.fetchedSeq = max(finding.position.fetchedSeq, reading.ackFloor)
 		finding.position.lastAppliedPublishedAt = reading.now
@@ -238,10 +272,24 @@ func watchCIPosition(ctx context.Context, pool *store.Pool, positionKey string, 
 			where durable = $1 and worker = 0`,
 			positionKey, finding.position.epoch, int64(finding.position.fetchedSeq), int64(finding.position.lastAppliedSeq),
 			finding.position.consumerCreated, finding.position.behindSince, finding.position.lastAppliedPublishedAt, finding.recreated,
-			ackAdvance)
+			ackChanged)
 	}
 	if err != nil {
 		return ciGapFinding{}, nil, err
+	}
+	if receiptFloor {
+		if _, err := tx.Exec(ctx, `update ci_event_positions set
+				ledger_from = case when $2 then $4 else ledger_from end,
+				ack_unproved_at = case when $2 then null when $3 then coalesce(ack_unproved_at, clock_timestamp()) else ack_unproved_at end,
+				ledger_checked_epoch = $5, ledger_checked_consumer_created = $6, ledger_checked_seq = $4
+			where durable = $1 and worker = 0`, positionKey, restart, floorUnproved, int64(reading.ackFloor),
+			reading.epoch, reading.consumerCreated); err != nil {
+			return ciGapFinding{}, nil, err
+		}
+		if _, err := tx.Exec(ctx, `delete from ci_receipt_commits where stream_epoch <> $1 or seq <= $2`,
+			finding.position.epoch, int64(finding.position.lastAppliedSeq)); err != nil {
+			return ciGapFinding{}, nil, err
+		}
 	}
 	return finding, counted, tx.Commit(ctx)
 }
@@ -268,10 +316,19 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 		}
 		var id int64
 		var updated bool
+		// Only a retention prefix names the lost sequences; the age alarm's fetched_seq+1 is a guess.
+		unmeasured := gap.reason != ciGapRetentionPrefix
+		var unappliedFrom *int64
+		if gap.unappliedFrom != 0 {
+			from := int64(gap.unappliedFrom)
+			unappliedFrom = &from
+		}
 		// Once a lost prefix is recorded, observing the same range again does not
 		// change its time or invalidate status reads made after it.
 		err := tx.QueryRow(ctx, `with prior as materialized (
-			select id from ci_event_gaps where stream_epoch = $1 and closed_at is null
+			select id from ci_event_gaps where stream_epoch = $1 and closed_at is null and unmeasured = $7
+				and ($7 or (first_seq <= $3::bigint + 1 and last_seq + 1 >= $2::bigint))
+				and (not $7 or unapplied_from is not distinct from $8::bigint)
 			order by id desc limit 1 for update
 		), extended as (
 			update ci_event_gaps set
@@ -281,12 +338,13 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 			returning id
 		)
 		select id, exists (select 1 from extended) from prior`,
-			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason == ciGapRetentionPrefix).Scan(&id, &updated)
+			gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, gap.reason == ciGapRetentionPrefix, unmeasured,
+			unappliedFrom).Scan(&id, &updated)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
-			err = tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to)
-				values ($1, $2, $3, $4, $5) returning id`,
-				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to).Scan(&id)
+			err = tx.QueryRow(ctx, `insert into ci_event_gaps (stream_epoch, first_seq, last_seq, gap_from, gap_to, unmeasured, unapplied_from)
+				values ($1, $2, $3, $4, $5, $6, $7) returning id`,
+				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq), gap.from, gap.to, unmeasured, unappliedFrom).Scan(&id)
 			if err == nil {
 				inserted[id] = gap.reason
 				updated = true
@@ -296,6 +354,17 @@ func storeCIGaps(ctx context.Context, tx pgx.Tx, finding ciGapFinding) (map[int6
 		}
 		if err != nil {
 			return nil, nil, false, err
+		}
+		if gap.reason == ciGapRetentionPrefix {
+			// A lost prefix that holds the copy an age alarm saw wait past the age limit proves that
+			// copy lost, so the alarm's row takes that copy as its extent.
+			tag, err := tx.Exec(ctx, `update ci_event_gaps set unmeasured = false, first_seq = unapplied_from, last_seq = unapplied_from
+				where stream_epoch = $1 and unmeasured and unapplied_from between $2 and $3`,
+				gap.epoch, int64(gap.firstSeq), int64(gap.lastSeq))
+			if err != nil {
+				return nil, nil, false, err
+			}
+			updated = updated || tag.RowsAffected() > 0
 		}
 		changed = changed || updated
 	}

@@ -51,6 +51,7 @@ func TestAClaimFromBeforeTheClaimLeaseIsReadOnceMore(t *testing.T) {
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate through the claim lease: %v", err)
 	}
+	rig.proveReceiptLedger()
 	rig.wantOneMoreRead()
 }
 
@@ -159,7 +160,7 @@ func (rig *budgetRig) readAsThePreviousRelease() {
 		Scan(&o.Repo, &o.HeadSHA, &o.Kind, &o.ID, &o.Name, &o.Attempt); err != nil {
 		t.Fatalf("find a receipt that the previous release reads: %v", err)
 	}
-	read, sent, err := rig.step.Publisher.ReadInEpoch(ctx, o, RepairCaller, rig.epoch, func(boundary uint64) (bool, error) {
+	read, sent, err := rig.step.Publisher.ReadInEpoch(ctx, o, RepairCaller, rig.epoch, func(boundary uint64, readAt time.Time) (bool, error) {
 		tag, err := rig.pool.Exec(ctx, `update ci_receipt_debts set claimed_through = $1
 			where object_id = $2 and claimed_through < raw_seq and raw_seq <= $1`, int64(boundary), o.ID)
 		return err == nil && tag.RowsAffected() > 0, err
@@ -305,7 +306,7 @@ func TestAnotherKindsAnswerDoesNotKeepALapsedClaim(t *testing.T) {
 	rig.receive(contracts.GithubCheckSuite, "lease-suite", 1)
 	suite := receiptDebt{object: lanerepair.Object{Kind: contracts.GithubCheckSuite, Repo: acme.name + "/app", HeadSHA: headSHA(70000),
 		ID: 70000}, epoch: rig.epoch, rawSeq: 1, receiptSeq: 1001, delivery: "lease-suite"}
-	if claimed, err := rig.step.claimExpiredReceipt(ctx, suite, through, false); err != nil || !claimed {
+	if claimed, err := rig.step.claimExpiredReceipt(ctx, suite, through, time.Now(), false); err != nil || !claimed {
 		t.Fatalf("claim the check suite through %d: %t, %v; want the claim", through, claimed, err)
 	}
 	rig.ageClaims(CIRepairClaimLease + time.Minute)
@@ -630,6 +631,7 @@ func (rig *budgetRig) loseCopies(n int) (first, last int64) {
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("record the lost range %d to %d: %v", first, last, err)
 	}
+	applyCopies(t, rig.step.Publisher.Bus, rig.pool)
 	return first, last
 }
 

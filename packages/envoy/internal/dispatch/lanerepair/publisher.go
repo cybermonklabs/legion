@@ -123,7 +123,7 @@ func (p *Publisher) Read(ctx context.Context, o Object, callerKind string) (Read
 // went out (githubreads.Attempt.LastRefused), as a redirect's follow-up it refused, since GitHub then
 // answered only a redirect.
 func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string, epoch int64,
-	claim func(uint64) (bool, error)) (Read, bool, error) {
+	claim func(boundary uint64, readAt time.Time) (bool, error)) (Read, bool, error) {
 	reader, err := p.reader(o.Kind)
 	if err != nil {
 		return Read{}, false, err
@@ -133,7 +133,7 @@ func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string
 	if err != nil {
 		return Read{}, false, err
 	}
-	claimed, err := claim(r.Boundary)
+	claimed, err := claim(r.Boundary, r.ReadAt)
 	if err != nil || !claimed {
 		return Read{}, false, err
 	}
@@ -148,8 +148,8 @@ func (p *Publisher) ReadInEpoch(ctx context.Context, o Object, callerKind string
 }
 
 func (p *Publisher) reader(kind string) (Reader, error) {
-	reader, ok := p.Readers[kind]
-	if !ok {
+	reader := p.Readers[kind]
+	if reader == nil {
 		return nil, fmt.Errorf("lanerepair: no reader of %s", kind)
 	}
 	return reader, nil
@@ -190,13 +190,13 @@ func reachedGitHub(attempt *githubreads.Attempt) bool {
 // a Read of its own, in claim's order, with no Answers where GitHub's answer holds nothing of it. An
 // error is a request that answered none of them.
 func (p *Publisher) ReadGroupInEpoch(ctx context.Context, objects []Object, read GroupReader, callerKind string, epoch int64,
-	claim func(uint64) ([]Object, error)) ([]Read, bool, error) {
+	claim func(boundary uint64, readAt time.Time) ([]Object, error)) ([]Read, bool, error) {
 	ctx = githubrate.WithCaller(ctx, callerKind)
 	r, token, err := p.beginReadInEpoch(ctx, objects[0], epoch)
 	if err != nil {
 		return nil, false, err
 	}
-	claimed, err := claim(r.Boundary)
+	claimed, err := claim(r.Boundary, r.ReadAt)
 	if err != nil || len(claimed) == 0 {
 		return nil, false, err
 	}

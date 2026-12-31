@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bodybudget"
@@ -55,24 +54,18 @@ func TestADeliveryWhoseRecordWasRefusedOnceIsStoredOnceAcrossItsRedelivery(t *te
 			post := func() *httptest.ResponseRecorder {
 				return serveSigned(handler, row.event, delivery, body, "integration", ciCopyStatusApp)
 			}
-			held := func(stream string, want int, when string) []string {
+			held := func(stream string, want int, when string) {
 				t.Helper()
-				messages := rig.streamMessages(t, stream)
-				if len(messages) != want {
+				if messages := rig.streamMessages(t, stream); len(messages) != want {
 					t.Errorf("%s, %s holds %d messages, want %d", when, stream, len(messages), want)
 				}
-				var ids []string
-				for _, message := range messages {
-					ids = append(ids, message.Header.Get(nats.MsgIdHdr))
-				}
-				return ids
 			}
 
 			if answer := post(); answer.Code != http.StatusServiceUnavailable {
 				t.Fatalf("the delivery whose record was refused: status %d %q, want 503", answer.Code, answer.Body.String())
 			}
 			held(cievidence.CopiesStream, 1, "after the refusal")
-			receipts := held(cievidence.ReceiptsStream, 1, "after the refusal")
+			held(cievidence.ReceiptsStream, 1, "after the refusal")
 			held(topology.CIEventsStream, row.lane, "after the refusal")
 			if told := rig.notificationSubjects(t); len(told) != 0 {
 				t.Errorf("agents were told of %q before the record held the delivery, want nothing", told)
@@ -89,14 +82,12 @@ func TestADeliveryWhoseRecordWasRefusedOnceIsStoredOnceAcrossItsRedelivery(t *te
 			}
 			*recorder = mockRecorder{}
 			var told []string
-			for _, when := range []string{"after the redelivery", "after one more redelivery"} {
+			for i, when := range []string{"after the redelivery", "after one more redelivery"} {
 				if answer := post(); answer.Code != http.StatusOK {
 					t.Fatalf("%s: status %d %q, want 200", when, answer.Code, answer.Body.String())
 				}
 				held(cievidence.CopiesStream, 1, when)
-				if again := held(cievidence.ReceiptsStream, 1, when); !slices.Equal(again, receipts) {
-					t.Errorf("%s the receipts are %q, want the one of the refused attempt, %q", when, again, receipts)
-				}
+				held(cievidence.ReceiptsStream, i+2, when)
 				held(topology.CIEventsStream, row.lane, when)
 				now := rig.notificationSubjects(t)
 				if len(now) == 0 || told != nil && !slices.Equal(now, told) {

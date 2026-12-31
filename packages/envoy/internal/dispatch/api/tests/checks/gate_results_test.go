@@ -1285,7 +1285,7 @@ func testGateServingSwitch(t *testing.T) {
 	cieventstest.ServeForTest(t, pool)
 	require("after reactivation, an older activation's stored pass", false, "k1")
 
-	if err := cievents.SetServing(ctx, pool, 3, false); err != nil {
+	if err := cievents.SetServing(ctx, pool, nil, 3, false); err != nil {
 		t.Fatal(err)
 	}
 	requireWrongMode("after rollback, a head the window read in event mode")

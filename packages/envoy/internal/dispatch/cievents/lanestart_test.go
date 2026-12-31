@@ -1,12 +1,18 @@
 package cievents
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
+	natsgo "github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/cievidence"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -80,11 +86,166 @@ func controlRows(t *testing.T, pool *store.Pool) []controlRow {
 	return out
 }
 
+type servingLockProbe struct {
+	ledgerStreams
+	pool       *store.Pool
+	duringRead func()
+}
+
+func (p *servingLockProbe) CIStreamInfo(ctx context.Context, stream string) (envoybustest.NotificationStreamState, error) {
+	var obtained bool
+	err := p.pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext('ci_lane_controls'))`).Scan(&obtained)
+	if err != nil {
+		return envoybustest.NotificationStreamState{}, err
+	}
+	if obtained {
+		return envoybustest.NotificationStreamState{}, errors.New("serve read receipt coverage before taking the lane lock")
+	}
+	if p.reads == 0 && p.duringRead != nil {
+		p.duringRead()
+	}
+	return p.ledgerStreams.CIStreamInfo(ctx, stream)
+}
+
+func TestServeRefusesALockedLaneAndReadsCoverageUnderItsOwnLock(t *testing.T) {
+	t.Parallel()
+	pool, ctx := bareTestPool(t)
+	if err := control(t, pool, contracts.LaneActivate, 1, "serve", 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update ci_lane_receipt_first set generation = 0,
+		migrated_at = (select published_at - interval '1 hour' from ci_lane_controls where generation = 1)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into ci_event_positions
+		(durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at)
+		values ($1, 0, $2, 10, now(), now())`, cievidence.NotificationsDurable, testEpoch); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordFullBackfill(ctx, pool, 1, cievidence.NotificationsDurable); err != nil {
+		t.Fatal(err)
+	}
+
+	probe := &servingLockProbe{pool: pool, ledgerStreams: ledgerStreams{
+		stream: envoybustest.NotificationStreamState{Epoch: testEpoch},
+	}}
+	if err := SetServing(ctx, pool, probe, 1, true); !errors.Is(err, ErrServingRefused) || !strings.Contains(err.Error(), "UNKNOWN:") {
+		t.Errorf("serve with an empty receipt stream returned %v, want a coverage refusal that reports UNKNOWN", err)
+	}
+	probe.reads = 0
+
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if err := lockLaneControls(ctx, holder); err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if err := SetServing(bounded, pool, probe, 1, true); !errors.Is(err, ErrServingRefused) || !strings.Contains(err.Error(), "lane control is busy") {
+		t.Errorf("serve against the held lane lock returned %v, want a busy refusal before the deadline", err)
+	}
+	if probe.reads != 0 {
+		t.Errorf("serve read the receipt stream %d times before taking the lane lock", probe.reads)
+	}
+	if err := holder.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if serving, err := Serving(ctx, pool); err != nil || serving {
+		t.Errorf("serve refusal left serving=%t, err=%v, want legacy mode", serving, err)
+	}
+}
+
+func TestServeRefusesACopyFirstReceiptDuringCoverage(t *testing.T) {
+	t.Parallel()
+	pool, ctx := bareTestPool(t)
+	if err := control(t, pool, contracts.LaneActivate, 1, "copy-first-race", 10); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update ci_lane_receipt_first set generation = 0,
+		migrated_at = (select published_at - interval '1 hour' from ci_lane_controls where generation = 1)`); err != nil {
+		t.Fatal(err)
+	}
+	const receiptEpoch, created = int64(700), int64(900)
+	if _, err := pool.Exec(ctx, `insert into ci_event_positions
+		(durable, worker, stream_epoch, last_applied_seq, last_applied_published_at, last_commit_at, consumer_created,
+			ledger_from, ledger_checked_epoch, ledger_checked_consumer_created, ledger_checked_seq)
+		values ($1, 0, $2, 10, now(), now(), 0, null, null, null, null),
+			($3, 0, $4, 1, now(), now(), $5, 0, $4, $5, 1)`,
+		cievidence.NotificationsDurable, testEpoch, cievidence.ReceiptsDurable, receiptEpoch, created); err != nil {
+		t.Fatal(err)
+	}
+	if err := RecordFullBackfill(ctx, pool, 1, cievidence.NotificationsDurable); err != nil {
+		t.Fatal(err)
+	}
+	var activatedAt time.Time
+	if err := pool.QueryRow(ctx, `select recorded_at from ci_lane_controls where generation = 1`).Scan(&activatedAt); err != nil {
+		t.Fatal(err)
+	}
+	probe := &servingLockProbe{pool: pool, ledgerStreams: ledgerStreams{
+		stream: envoybustest.NotificationStreamState{Epoch: receiptEpoch, FirstSeq: 1, LastSeq: 1},
+		consumer: envoybustest.CIConsumerState{Exists: true, Created: created, AckFloorStreamSeq: 1, Config: natsgo.ConsumerConfig{
+			FilterSubject: cievidence.ReceiptsSubjects, DeliverPolicy: natsgo.DeliverAllPolicy, AckPolicy: natsgo.AckExplicitPolicy,
+		}},
+	}}
+	legacy := func() {
+		t.Helper()
+		if err := SetServing(ctx, pool, nil, 1, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := SetServing(ctx, pool, probe, 1, true); err != nil {
+		t.Fatalf("serve with a clean receipt ledger: %v", err)
+	}
+	legacy()
+
+	holder, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = holder.Rollback(ctx) }()
+	if err := recordCopyFirstReceipt(ctx, holder, activatedAt); err != nil {
+		t.Fatal(err)
+	}
+	bounded, cancel := context.WithTimeout(ctx, time.Second)
+	if err := SetServing(bounded, pool, probe, 1, true); !errors.Is(err, ErrServingRefused) {
+		t.Errorf("serve with a copy-first marker write in progress returned %v, want a refusal before the deadline", err)
+	}
+	cancel()
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	legacy()
+
+	probe.reads = 0
+	probe.duringRead = func() {
+		raw := splitReceipt(t, 91, "copy-first-during-serve", 701, 2, 2, receiptEpoch)
+		raw.PublishedAt = activatedAt
+		if result := applyCommitted(t, pool, NewRegistry(), raw)[0]; result.Err != nil || len(result.Applied) != 1 {
+			t.Fatalf("apply the copy-first receipt during the coverage read: %+v", result)
+		}
+		if _, err := pool.Exec(ctx, `update ci_event_positions set last_applied_seq = 2, ledger_checked_seq = 2
+			where durable = $1 and worker = 0`, cievidence.ReceiptsDurable); err != nil {
+			t.Fatal(err)
+		}
+		probe.stream.LastSeq, probe.consumer.AckFloorStreamSeq = 2, 2
+	}
+	if err := SetServing(ctx, pool, probe, 1, true); !errors.Is(err, ErrServingRefused) || !strings.Contains(err.Error(), "stores copies before their receipts") {
+		t.Errorf("serve with a copy-first receipt applied during the coverage read returned %v, want a copy-first refusal", err)
+	}
+	if serving, err := Serving(ctx, pool); err != nil || serving {
+		t.Errorf("the copy-first receipt left serving=%t, err=%v, want legacy mode", serving, err)
+	}
+}
+
 // A control applies only as the lane's next generation, in the order activate, suspend, activate;
 // a repeat of the same request leaves its row and time as they are; anything else is poison and
-// writes nothing. An activation's time is the database's clock at its write.
+// writes nothing. An activation's time is the database's clock at its write, and it records the
+// message's publish time beside it.
 // Mutants: a repeat with another request accepted; an activation while active accepted; a
-// suspension while suspended accepted; the time taken from the message.
+// suspension while suspended accepted; the time taken from the message; no publish time recorded.
 func TestALaneControlAppliesOnlyAsTheNextGeneration(t *testing.T) {
 	pool, _ := bareTestPool(t)
 	before := time.Now()
@@ -94,6 +255,13 @@ func TestALaneControlAppliesOnlyAsTheNextGeneration(t *testing.T) {
 	first := controlRows(t, pool)
 	if len(first) != 1 || first[0].recorded.Before(before.Add(-time.Second)) || first[0].recorded.Equal(at(10)) {
 		t.Fatalf("after the first activation the rows are %+v, want one at the database's clock (not the publish time %s)", first, at(10))
+	}
+	var published *time.Time
+	if err := pool.QueryRow(t.Context(), `select published_at from ci_lane_controls where generation = 1`).Scan(&published); err != nil {
+		t.Fatal(err)
+	}
+	if published == nil || !published.Equal(at(10)) {
+		t.Errorf("the first activation records the publish time %v, want the message's %s", published, at(10))
 	}
 	if err := control(t, pool, contracts.LaneActivate, 1, "first", 11); err != nil {
 		t.Errorf("a repeat of the same request: %v, want it accepted", err)

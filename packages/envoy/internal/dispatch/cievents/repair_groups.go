@@ -7,6 +7,7 @@ import (
 	"maps"
 	"math"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
@@ -119,21 +120,35 @@ func (s *RepairStep) readTogether(ctx context.Context, sc *accountScan, jobs []*
 		objects[i], debts[i] = j.debt.object, j.debt
 	}
 	var claimed []*readJob
-	reads, sent, err := s.Publisher.ReadGroupInEpoch(ctx, objects, read, RepairCaller, epoch, func(boundary uint64) ([]lanerepair.Object, error) {
+	reads, sent, err := s.Publisher.ReadGroupInEpoch(ctx, objects, read, RepairCaller, epoch, func(boundary uint64, readAt time.Time) ([]lanerepair.Object, error) {
 		if boundary > math.MaxInt64 {
 			return nil, fmt.Errorf("CI receipt repair cannot prove the read's boundary")
 		}
 		through = int64(boundary)
-		taken, busy, err := s.claimPage(ctx, debts, through, interior)
+		retained, err := s.copiesRetained(ctx, debts, boundary)
+		if err != nil {
+			return nil, err
+		}
+		var gone []receiptDebt
+		var places []int
+		for i, d := range debts {
+			if !retained[i] {
+				gone, places = append(gone, d), append(places, i)
+			}
+		}
+		if len(gone) == 0 {
+			return nil, nil
+		}
+		taken, busy, err := s.claimPage(ctx, gone, through, readAt, interior)
 		if err != nil {
 			return nil, err
 		}
 		for _, i := range busy {
-			jobs[i].retry = true
-			sc.reads.busy[receiptObjectKey(debts[i].object)] = true
+			jobs[places[i]].retry = true
+			sc.reads.busy[receiptObjectKey(gone[i].object)] = true
 		}
 		for _, i := range taken {
-			claimed = append(claimed, jobs[i])
+			claimed = append(claimed, jobs[places[i]])
 		}
 		return objectsOf(claimed), nil
 	})
@@ -175,7 +190,7 @@ func (s *RepairStep) answerTogether(ctx context.Context, sc *accountScan, claime
 	for i, answer := range reads {
 		o := answer.Object
 		ready, err := []storedAnswer(nil), errNotInTheAnswer
-		if len(answer.Answers) == 1 && receiptAnswerMatches(o.Kind, o.ID, o.Attempt, o.Name, o.HeadSHA, answer.Answers[0].Body) {
+		if len(answer.Answers) == 1 && answersReceipt(o, answer.Answers[0].Body) {
 			ready, err = s.prepared(answer, lanerepair.Fields{Reason: contracts.RepairOverdue, Need: receiptNeed})
 		} else if leftOutGoesAlone {
 			alone = append(alone, claimed[i])

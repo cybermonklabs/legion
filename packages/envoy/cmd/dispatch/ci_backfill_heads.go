@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -79,6 +80,10 @@ func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, statuse
 	return !head.Known || !head.Whole(), nil
 }
 
+func heldBehindAnyReceipt(gap cievents.Gap) bool {
+	return gap.Reason == cievents.GapCICopyNotApplied
+}
+
 func heldContexts(ctx context.Context, pool *store.Pool, h backfillHead) (map[string]bool, error) {
 	head, err := cievents.Read(ctx, pool, h.repo, h.sha)
 	if err != nil {
@@ -87,6 +92,11 @@ func heldContexts(ctx context.Context, pool *store.Pool, h backfillHead) (map[st
 	want := make(map[string]bool, len(head.Statuses))
 	for _, held := range head.Statuses {
 		want[held.Context] = true
+	}
+	for _, gap := range head.Missing {
+		if gap.Reason == cievents.GapCICopyNotApplied && gap.FromStatus && gap.Name != "" {
+			want[gap.Name] = true
+		}
 	}
 	return want, nil
 }
@@ -106,7 +116,7 @@ func judgeBackfilled(ctx context.Context, pool *store.Pool, h backfillHead, answ
 		return 0, err
 	}
 	switch {
-	case !head.Known && answered == 0 && !failed:
+	case !head.Known && answered == 0 && !failed && !slices.ContainsFunc(head.Missing, heldBehindAnyReceipt):
 		return backfillNoCI, nil
 	case !head.Known:
 		return backfillNotWhole, nil

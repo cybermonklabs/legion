@@ -311,7 +311,7 @@ func TestAHeldCIWriteFollowsTheCopyWhateverEitherAnswers(t *testing.T) {
 				t.Fatalf("status = %d, held calls = %d; want %d and one held call", response.Code, len(recorder.heldCalls), row.wantCode)
 			}
 			outcomes := linesStarting(lines, "github delivery outcome ")
-			wantTopics := []string{topic, receiptTopic}
+			wantTopics := []string{receiptTopic, topic}
 			if row.copyErr != nil {
 				wantTopics = wantTopics[:1]
 			}
@@ -320,7 +320,7 @@ func TestAHeldCIWriteFollowsTheCopyWhateverEitherAnswers(t *testing.T) {
 				topics = append(topics, item.Topic)
 			}
 			if !slices.Equal(topics, wantTopics) {
-				t.Fatalf("published on %q, want %q", topics, wantTopics)
+				t.Fatalf("published on %q, want %q: the receipt before the copy", topics, wantTopics)
 			}
 			copyLine := "github published "
 			if row.copyErr != nil {
@@ -332,7 +332,7 @@ func TestAHeldCIWriteFollowsTheCopyWhateverEitherAnswers(t *testing.T) {
 			}
 			switch {
 			case row.copyErr != nil:
-				if len(outcomes) != 0 || !strings.Contains(lines, `delivery="d-held" event="check_run" topic=`+topic) {
+				if len(outcomes) != 0 || !strings.Contains(lines, `delivery="d-held" event="check_run" topic=`+receiptTopic) {
 					t.Fatalf("copy failure must name its delivery and topic without an outcome: %s", lines)
 				}
 			case row.wantCode != http.StatusOK:
@@ -352,9 +352,9 @@ func requireStoredAndTold(t *testing.T, publisher *mockPublisher, told bool) {
 	for _, item := range publisher.published {
 		topics = append(topics, item.Topic)
 	}
-	stored := len(topics) >= 2 && strings.HasPrefix(topics[0], "envoy.ci.copies.") && strings.HasPrefix(topics[1], "envoy.ci.receipts.")
+	stored := len(topics) >= 2 && strings.HasPrefix(topics[0], "envoy.ci.receipts.") && strings.HasPrefix(topics[1], "envoy.ci.copies.")
 	if !stored || told != (len(topics) > 2) {
-		t.Errorf("the delivery published on %q, want its CI copy and receipt first, and agents told %t", topics, told)
+		t.Errorf("the delivery published on %q, want its CI receipt and copy first, and agents told %t", topics, told)
 	}
 }
 

@@ -1099,21 +1099,21 @@ type owedReport struct {
 	until    time.Time
 }
 
-const unclaimedReceipt = `u.raw_seq > u.claimed_through and not u.recovery_checked
+var unclaimedReceipt = `u.raw_seq > u.claimed_through and not u.recovery_checked
 	and not exists (select 1 from ci_event_parked x where x.delivery = u.delivery_guid and x.kind = u.kind and x.reason in ('no_handler', 'lock_conflict'))
 	and not exists (select 1 from ci_receipt_debts prior
 		where prior.stream_epoch = u.stream_epoch and prior.raw_stream = u.raw_stream and prior.repo = u.repo and prior.kind = u.kind
 			and (u.kind <> 'status' or prior.head_sha = u.head_sha) and prior.object_id = u.object_id
-			and prior.context = u.context and prior.attempt = u.attempt
+			and prior.context = u.context and prior.attempt = u.attempt and ` + claimCovers("prior", "u") + `
 			and prior.claimed_through > 0 and prior.claimed_through >= u.raw_seq)`
 
-const owedObjects = `select o.account, min(o.repo), count(*) from (
+var owedObjects = `select o.account, min(o.repo), count(*) from (
 		select distinct split_part(u.repo, '/', 1) as account, u.repo, u.kind, u.object_id, u.context, u.attempt,
 			case when u.kind = 'status' then u.head_sha else '' end as head
-		from ci_loss_recovery l join ci_receipt_uncovered u
-			on u.stream_epoch = l.stream_epoch and u.raw_seq between l.first_seq and l.last_seq
+		from ci_loss_recovery l join ci_receipt_debts u
+			on u.stream_epoch = l.stream_epoch and ` + inLossRange("u", "l") + `
 		where l.phase in ('waiting', 'ready') and u.raw_stream = $1
-			and ` + unclaimedReceipt + `
+			and ` + unclaimedReceipt + ` and ` + uncoveredReceipt + `
 	) o group by o.account order by o.account`
 
 func (s *RepairStep) reportOwed(stop context.Context, p *repairPass) {
