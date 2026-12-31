@@ -26,12 +26,12 @@ func TestTaskPlanRequiresAJoinedRevisionForSameRepositoryAttestations(t *testing
 	testserver.SetDefaultRepository(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), repo)
 	testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
 	for i, tc := range []struct {
-		name, role, inputRepo string
-		join, namedPull       bool
-		needJoin              bool
-		falseJoin             string
-		replay, delegated     bool
-		want                  int
+		name, role, inputRepo          string
+		join, namedPull                bool
+		needJoin                       bool
+		falseJoin                      string
+		replay, delegated, childBridge bool
+		want                           int
 	}{
 		{name: "independent tester inputs", role: "tester", inputRepo: "ACME/Widgets", want: http.StatusBadRequest},
 		{name: "independent reviewer inputs", role: "reviewer", want: http.StatusBadRequest},
@@ -39,6 +39,7 @@ func TestTaskPlanRequiresAJoinedRevisionForSameRepositoryAttestations(t *testing
 		{name: "review cannot join work", role: "reviewer", falseJoin: "reviewer", want: http.StatusBadRequest},
 		{name: "transitive join", role: "tester", join: true, want: http.StatusOK},
 		{name: "join is a normal dependency", role: "tester", join: true, needJoin: true, want: http.StatusOK},
+		{name: "child readiness cannot prove joined work", role: "tester", childBridge: true, want: http.StatusBadRequest},
 		{name: "independent repositories", role: "reviewer", inputRepo: "acme/other", replay: true, want: http.StatusOK},
 		{name: "assigned pull request", role: "tester", namedPull: true, want: http.StatusOK},
 		{name: "delegated input evidence", role: "reviewer", delegated: true, want: http.StatusOK},
@@ -65,6 +66,15 @@ func TestTaskPlanRequiresAJoinedRevisionForSameRepositoryAttestations(t *testing
 			}
 			check := map[string]any{"id": "check", "role": tc.role, "attests": attests}
 			if tc.needJoin {
+				check["needs"] = []string{"join"}
+			}
+			if tc.childBridge {
+				child := apitest.CreateAtCutIssue(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key),
+					"Wait for both inputs in a delegated child", map[string]any{"parent": rig.Issue.Key})
+				tasks = append(tasks,
+					map[string]any{"id": "bridge", "role": "implementer", "child_issue": child, "needs": attests, "merges": false},
+					map[string]any{"id": "join", "role": "joiner", "needs": []string{"bridge"}},
+				)
 				check["needs"] = []string{"join"}
 			}
 			if tc.falseJoin != "" {
