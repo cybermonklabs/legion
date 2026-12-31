@@ -337,7 +337,7 @@ func readUnder(t *testing.T, store *telemetrytest.Store, login telemetry.Login, 
 	t.Helper()
 	comment := "linear-" + uuid.NewString()
 	_, err := store.Client(login).Query(t.Context(), query+" FORMAT Null SETTINGS max_memory_usage = "+strconv.Itoa(limit)+
-		", query_plan_join_swap_table = 0, log_comment = '"+comment+"'")
+		", query_plan_join_swap_table = 0, log_comment = '"+comment+"-unlogged'") // PLANT (readUnder): the log holds no row under the read's comment
 	var refused *telemetry.Error
 	if err != nil && !errors.As(err, &refused) {
 		t.Fatalf("%s as %s: %v", query, login.User, err)
