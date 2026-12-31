@@ -326,11 +326,12 @@ func (l *ownerStepsClientLive) cancelledChecks(cancelled string) {
 		l.note("planRegister of version 2 with cancellations [{t}] with the architect's grant: %s; Dispatch holds t cancelled for %q", cancellation, *slot.CancelReason)
 	})
 	// Dispatch keeps a cancelled task's late report as authored evidence (historicalTaskReport in
-	// packages/envoy/internal/dispatch/api/workflow_tasks.go): the receipt says historical, the task
-	// snapshot reads only accepted and applied reports, and the plan, the cancelled slot and a's
-	// standing result do not change.
+	// packages/envoy/internal/dispatch/api/issues/workflow_tasks.go): the receipt says historical,
+	// Dispatch holds the report as it was sent, the task snapshot reads only accepted and applied
+	// reports, and the plan, the cancelled slot and a's standing result do not change.
 	l.check("client-cancelled-report-historical", func() {
-		outcome := l.client(cancelledTester.worker, "handoff_complete", l.completion(cancelledTester, "every criterion holds", "pass", l.reportOf(cancelled, "test")), clientCall{})
+		body := l.reportOf(cancelled, "test")
+		outcome := l.client(cancelledTester.worker, "handoff_complete", l.completion(cancelledTester, "every criterion holds", "pass", body), clientCall{})
 		if !outcome.OK {
 			t.Fatalf("the cancelled task's report through the current client %s, want Dispatch's historical receipt", outcome)
 		}
@@ -342,6 +343,28 @@ func (l *ownerStepsClientLive) cancelledChecks(cancelled string) {
 			kept.Commit != done.Commit || kept.Status != report.Historical {
 			t.Fatalf("Dispatch answered the cancelled task's report with %+v, want it kept as %s for %s's launch %d at %s",
 				kept, report.Historical, cancelledTester.start.Run, cancelledTester.start.Launch, done.Commit)
+		}
+		// The answer alone does not show what Dispatch kept: read the receipt back by its ID.
+		readBack := func(run, id string) report.Receipt {
+			t.Helper()
+			stored, err := l.reads.RunReportReceipt(t.Context(), cancelled, run, id)
+			if err != nil || stored.ID != id {
+				t.Fatalf("read receipt %s of %s run %s back from Dispatch: %+v, %v", id, cancelled, run, stored, err)
+			}
+			return stored
+		}
+		asSent := func(stored report.Receipt) error {
+			if stored.Status != report.Historical || stored.Body != body || !stored.Facts.SameAs(kept.Facts) {
+				return fmt.Errorf("Dispatch holds receipt %s as %+v, want it %s with the report it was sent byte for byte, %q, and the facts it answered, %+v",
+					stored.ID, stored, report.Historical, body, kept.Facts)
+			}
+			return nil
+		}
+		if err := asSent(readBack(cancelledTester.start.Run, kept.ID)); err != nil {
+			t.Fatal(err)
+		}
+		if asSent(readBack(done.Run, done.ID)) == nil {
+			t.Fatalf("control: the read-back check passed on a's receipt %s, which is another report", done.ID)
 		}
 		view := readTypedPlan(t, l.reads, cancelled)
 		slot := typedPlanSlot(t, view, "t")
@@ -355,7 +378,7 @@ func (l *ownerStepsClientLive) cancelledChecks(cancelled string) {
 		if done.Status == report.Historical {
 			t.Fatalf("control: the check of the status passed on a's report %+v, whose task was not cancelled", done)
 		}
-		l.note("the cancelled tester's handoff_complete through the current client: Dispatch receipt %s, status %s; %s keeps version 2 with t cancelled and a's result %s; control: a's report %s, whose task was not cancelled, has status %s",
+		l.note("the cancelled tester's handoff_complete through the current client: Dispatch receipt %s, status %s, read back by its ID with the report byte for byte; %s keeps version 2 with t cancelled and a's result %s; control: a's report %s, whose task was not cancelled, has status %s and fails the read-back check",
 			kept.ID, kept.Status, cancelled, done.ID, done.ID, done.Status)
 	})
 	l.check("control-client-stale-plan-read", func() {
@@ -592,7 +615,7 @@ func (l *ownerStepsClientLive) hostChecks(host, issue string) {
 		}
 		// Those two retries are answered from the plugin's own report store. From an empty store the
 		// changed report reaches Dispatch, which holds the first report for this launch's submission
-		// and refuses different facts for it (packages/envoy/internal/dispatch/api/workflow_reports.go).
+		// and refuses different facts for it (packages/envoy/internal/dispatch/api/issues/workflow_reports.go).
 		input := l.completion(worker, "implemented", "", changed)
 		input["op"] = "handoff_complete"
 		fresh := l.client(worker.worker, "tool", map[string]any{"host": host, "input": input},
