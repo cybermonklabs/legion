@@ -61,8 +61,7 @@
 -- together, on the way up and on the way back, since these tables hold every project's rows.
 -- internal/store's TestTheWayBackOfTheReleaseThatKeepsNoSavedWorkspace runs these.
 --
--- A rollback to the release before takes the steps below, each in its window of the runbook
--- docs/kubernetes/the-ways-back-a-rollback-runs.md.
+-- A rollback to the release before takes the steps below, each in its window of the runbook.
 --
 -- Before the runbook's step 2 stops the daemons, with this release still running, let the outbox
 -- run dry of the rows the release before cannot read, and list the kept pods. A workspace check
@@ -111,8 +110,8 @@
 -- 2. 20261125023100_pod_replacements.up.sql
 -- 3. 20261125023041_idle_release_declines_told_pod.up.sql
 -- 4. 20261123050533_idle_release_keeps_no_workspace.up.sql
--- Use only recorded migrations absent from the target release, as
--- docs/kubernetes/the-ways-back-a-rollback-runs.md selects them. Apply each block's inner condition
+-- Use only recorded migrations absent from the target release.
+-- Apply each block's inner condition
 -- before including it. Complete any prerequisite ways back before this group, as their headers
 -- require. Keep every daemon of the database stopped, before the earlier image is pinned. Put the
 -- selected blocks in a temporary SQL file, <group.sql>. Put BEGIN; before the first selected block.
@@ -144,8 +143,8 @@
 --
 -- A rollback past 20261207034849_workspace_no_reader first takes the audit-table export steps in
 -- the header of 20261207034849_workspace_no_reader.up.sql. Its way back is in the last paragraph of
--- its migration's header and runs in the printed order
--- (docs/kubernetes/the-ways-back-a-rollback-runs.md), before the grouped transaction above drops
+-- its migration's header and runs in the printed order,
+-- before the grouped transaction above drops
 -- idle_release_declines.
 --
 -- These migrations ask for nothing in the runbook's step 6, and nothing after its step 7 has
