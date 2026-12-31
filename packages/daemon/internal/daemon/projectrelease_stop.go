@@ -137,7 +137,7 @@ func (w *workflowRuntime) recoverProjectTaskLocator(ctx context.Context, launch 
 		return fmt.Errorf("claim %s has no exact process evidence for launch %d", launch.Claim, launch.Launch)
 	}
 	s := supervision{supervisor: sup, runtime: sup.deps.Runtime}
-	exact, err := s.recoverUnfinishedTaskProcess(ctx, machine)
+	exact, err := s.recoverUnfinishedTaskProcess(ctx, machine, true)
 	if err != nil {
 		return err
 	}

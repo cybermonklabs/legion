@@ -24,6 +24,7 @@
 //packages/dispatch:e2e_full	ask-card-define-ends.e2e.ts > [chromium] Define ends (h): a second press after 35 seconds joins the held Define	300	never timed before #15149; cut at cause (plan line 90)
 //packages/dispatch:e2e_full	inbox-dismissed-scale.e2e.ts > [chromium] the Dismissed view draws a window of its rows over thousands dismissed	300	never timed before #15149; cut at cause (plan line 90)
 //packages/envoy/cmd/dispatch:dispatch_full_margin_memory_test	TestTheHeaviestDocumentsWithAFullMarginStayWithinTheMemoryBound	120	no repair named yet
+//packages/envoy/cmd/dispatch:dispatch_issue_list_test	-	-	moved from //packages/envoy/cmd/dispatch:dispatch_memory_decode_cap_test
 //packages/envoy/cmd/dispatch:dispatch_memory_test	TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound	300	no repair named yet
 //packages/envoy/cmd/listener:listener_expiry_runs_test	-	-	moved from //packages/envoy/cmd/listener:listener_test_shard_22
 //packages/envoy/cmd/listener:listener_serverchange_test	TestServerChange	150	no repair named yet
@@ -76,7 +77,6 @@
 //packages/envoy/internal/dispatch/api/tests/roundtrips:round_trips_threads_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_45
 //packages/envoy/internal/dispatch/api/tests/roundtrips:roundtrips_test	-	-	moved from //packages/envoy/internal/dispatch/api:api_test_shard_26
 //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	-	-	moved from //packages/envoy/internal/dispatch/api/tests/routes:no_database_test
-//packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends
 //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen
 //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestV2RouteTour	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestV2RouteTour
 //packages/envoy/internal/dispatch/api/tests/routes:route_tour_test	TestV2RouteTourRefusalsAreListedOnTheirOperations	300	moved from //packages/envoy/internal/dispatch/api/tests/routes:routes_test TestV2RouteTourRefusalsAreListedOnTheirOperations
