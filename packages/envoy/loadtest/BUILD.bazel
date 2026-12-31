@@ -3934,6 +3934,7 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "shape-swap-index",
     "shape-three-restarts",
     "tenfold-github-fake",
+    "tenfold-seed-stops",
     "units",
     "waits",
 ]
