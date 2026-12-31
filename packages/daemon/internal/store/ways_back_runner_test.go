@@ -167,6 +167,63 @@ func TestTheRunnerTakesAStoreBackToTheTargetsMigrations(t *testing.T) {
 	}
 }
 
+// claimsBootRelaunchOwedVersion is the migration whose header says to run its way back before an
+// older daemon starts. Its way back is a comment block inside its up file, not a file of its own.
+const claimsBootRelaunchOwedVersion = 20261230195906
+
+func TestTheRunnerRunsTheWayBackInTheHeaderOfClaimsBootRelaunchOwed(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	all, err := migrations.All()
+	if err != nil {
+		t.Fatal(err)
+	}
+	i := slices.IndexFunc(all, func(m migrations.Migration) bool { return m.Version == claimsBootRelaunchOwedVersion })
+	if i < 0 {
+		t.Fatalf("UNKNOWN: this release holds no migration %d", claimsBootRelaunchOwedVersion)
+	}
+	block, err := migrations.WayBackOf(all[i])
+	if want := "begin;\nalter table claims drop column boot_relaunch_owed;\ndelete from schema_version where version = 20261230195906;\ncommit;"; err != nil || block != want {
+		t.Fatalf("the way back read from the header of %s is %q (%v), want %q", all[i].Name, block, err, want)
+	}
+
+	st := migratedStore(t)
+	hasColumn := func() bool {
+		t.Helper()
+		var has bool
+		if err := st.Pool().QueryRow(ctx, `select exists (select 1 from pg_attribute where attrelid = 'claims'::regclass
+			and attname = 'boot_relaunch_owed' and not attisdropped)`).Scan(&has); err != nil {
+			t.Fatal(err)
+		}
+		return has
+	}
+	if !hasColumn() {
+		t.Fatal("UNKNOWN: the migrated store has no claims.boot_relaunch_owed, so the test cannot see the way back run")
+	}
+	head := databaseState(t, st)
+
+	// The target holds every migration but this one, so the runner selects it alone.
+	result, out := runTheRunner(t, st, waysback.Options{Manifest: runnerManifest(runnerVersions(t, func(v int) bool { return v != claimsBootRelaunchOwedVersion }))})
+	if result.Code != waysback.ExitDone {
+		t.Fatalf("the runner exited %d, want 0:\n%s", result.Code, out)
+	}
+	if got, want := result.Selected, []waysback.Selected{{Version: claimsBootRelaunchOwedVersion, Name: all[i].Name, WayBack: true}}; !slices.Equal(got, want) {
+		t.Fatalf("the runner selected %+v, want %+v: the migration with the way back in its header", got, want)
+	}
+	if hasColumn() {
+		t.Errorf("claims.boot_relaunch_owed is still there after the run: the runner did not run the way back in the header of %s", all[i].Name)
+	}
+	if got := rowsAsText(t, st, `select version::text from schema_version where version = $1`, claimsBootRelaunchOwedVersion); len(got) != 0 {
+		t.Errorf("schema_version still records %d after the run", claimsBootRelaunchOwedVersion)
+	}
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("roll forward: %v", err)
+	}
+	if extra, missing := shapeDiff(databaseState(t, st), head); len(extra)+len(missing) > 0 {
+		t.Fatalf("the roll forward does not bring the store back to head: extra %q; missing %q", extra, missing)
+	}
+}
+
 func TestTheRunnerRefusesTheWaysBackToLegionV30470AndChangesNothing(t *testing.T) {
 	t.Parallel()
 	text, err := os.ReadFile("testdata/ways-back/legion-v30.47.0.json")
