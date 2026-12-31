@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -624,12 +625,12 @@ func TestConversationPagesReadEveryNodeOnceWhilePostsArrive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var stale api.TreeCursorForTest
+	var stale issues.TreeCursorForTest
 	if err := json.Unmarshal(raw, &stale); err != nil || stale.Node == nil {
 		t.Fatalf("decode the first page's cursor %s: %v", raw, err)
 	}
 	stale.Node.ID = uuid.NewString()
-	refused := c.request(*api.TreeCursorEncodeForTest(stale, nil), asReader("alice", false))
+	refused := c.request(*issues.TreeCursorEncodeForTest(stale, nil), asReader("alice", false))
 	if refused.Code != http.StatusBadRequest || !strings.Contains(refused.Body.String(), "read the first page again") {
 		t.Fatalf("a cursor after a node the issue does not hold: status=%d body=%s, want 400", refused.Code, refused.Body.String())
 	}
@@ -1092,14 +1093,14 @@ func TestConversationRefusesACursorOnAPostTheReaderMayNotSeeAsOnOneThatIsNot(t *
 		if err != nil {
 			t.Fatal(err)
 		}
-		var cursor api.TreeCursorForTest
+		var cursor issues.TreeCursorForTest
 		if err := json.Unmarshal(raw, &cursor); err != nil || cursor.Node == nil {
 			t.Fatalf("decode %s's cursor %s: %v", login, raw, err)
 		}
 		node := *cursor.Node
 		node.Kind, node.ID = graphstore.KindComment, id
 		cursor.Node = &node
-		return c.request(*api.TreeCursorEncodeForTest(cursor, nil), asReader(login, false))
+		return c.request(*issues.TreeCursorEncodeForTest(cursor, nil), asReader(login, false))
 	}
 	if own := after("alice", private, true); own.Code != http.StatusOK {
 		t.Fatalf("alice, who wrote the note, pages on after it: status=%d body=%s, want 200", own.Code, own.Body.String())

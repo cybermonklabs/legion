@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -126,7 +127,7 @@ func TestStoredStatusChangeCommentsConcealPrivateChildDetails(t *testing.T) {
 	bodyPath := "/api/v2/comments/" + id + "/body"
 	blockResponse := rig.AsPerson(t, http.MethodGet, bodyPath, nil)
 	apitest.RequireTaken(t, "read the indexed comment", blockResponse, http.StatusOK)
-	indexed := apitest.DecodeBody[api.CommentBodyV2ForTest](t, blockResponse)
+	indexed := apitest.DecodeBody[conversations.CommentBodyV2ForTest](t, blockResponse)
 	if len(indexed.Blocks) != 2 {
 		t.Fatalf("expected the summary and its list as separate blocks: %s", blockResponse.Body)
 	}
@@ -324,7 +325,7 @@ func TestCommentEventsProjectTheGeneratedSourceNotTheEventActor(t *testing.T) {
 	rig.MakePrivate(t)
 	bodyResponse := rig.AsPerson(t, http.MethodGet, "/api/v2/comments/"+comment+"/body", nil)
 	apitest.RequireTaken(t, "read the generated comment's blocks", bodyResponse, http.StatusOK)
-	blocks := apitest.DecodeBody[api.CommentBodyV2ForTest](t, bodyResponse).Blocks
+	blocks := apitest.DecodeBody[conversations.CommentBodyV2ForTest](t, bodyResponse).Blocks
 	if len(blocks) != 2 {
 		t.Fatalf("want the generated move in its own block: %s", bodyResponse.Body)
 	}
@@ -454,7 +455,7 @@ func TestAReferenceToAStatusCommentConcealsAPrivateIssue(t *testing.T) {
 	rig.MakePrivate(t)
 	bodyResponse := rig.AsPerson(t, http.MethodGet, "/api/v2/comments/"+comment+"/body", nil)
 	apitest.RequireTaken(t, "read the comment's blocks", bodyResponse, http.StatusOK)
-	blocks := apitest.DecodeBody[api.CommentBodyV2ForTest](t, bodyResponse).Blocks
+	blocks := apitest.DecodeBody[conversations.CommentBodyV2ForTest](t, bodyResponse).Blocks
 	if len(blocks) != 2 {
 		t.Fatalf("want the moves in a block of their own: %s", bodyResponse.Body)
 	}
