@@ -348,6 +348,7 @@ var lockingSQLFunctions = map[string]struct{}{
 	"graph_tuples_interaction_guard":                {},
 	"handoffs_row_security_stamp":                   {},
 	"interaction_guard":                             {},
+	"interaction_lock":                              {},
 	"issue_facts_row_security_stamp":                {},
 	"issue_filings_row_security_stamp":              {},
 	"issue_sessions_row_security_stamp":             {},
