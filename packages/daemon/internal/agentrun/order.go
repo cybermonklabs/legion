@@ -311,7 +311,7 @@ func (r *runner) saveEnd(t *turn) error {
 	}
 	ending := *t.ending
 	if ending.Reason == launcherwire.EndReasonFailed && t.kind != journal.KindCompact {
-		ending.NextTry = r.nextTry(ending.Error)
+		ending.NextTry, ending.LastTry = r.nextTry(ending.Error)
 	}
 	r.saveRunning()
 	owed := t.message != "" && r.journal.Message(t.message).State != journal.MessageStarted

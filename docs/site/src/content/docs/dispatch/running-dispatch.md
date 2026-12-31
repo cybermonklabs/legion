@@ -69,7 +69,9 @@ Set `DISPATCH_NATS_DISABLED=1` only where one Dispatch process uses the database
 
 Dispatch never creates or changes `ENVOY_NOTIFICATIONS` and runs no stream keeper.
 Before starting Dispatch on a new bus, start a [shared Envoy listener](/legion/dispatch/envoy/#running-the-listener) and wait for it to provision the stream.
-Dispatch waits up to five seconds in all for the connection and a read of the stream.
+Dispatch first tries each server of its NATS address list for up to five seconds, and begins no new try once 12 seconds have passed.
+With `NATS_SERVICE_GOOGLE_AUDIENCE`, reading the Google credential can add up to ten seconds to a try.
+It then waits up to five more seconds for the connection and a read of the stream together.
 If the stream exists, Dispatch starts.
 If NATS confirms it is missing, Dispatch exits with an error before binding a port, naming a restart of the hub's session listener (`envoy-nats-listener`), whose start makes the stream.
 If Dispatch cannot connect or cannot read the stream, it logs the problem and starts serving.
@@ -1581,9 +1583,29 @@ A process whose roles leave out `worker`, such as `envoy-dispatch migrate` run w
 | Event relay listener | `api` | 1 | — | — | `dispatch-event-relay` |
 | Outbox listener | `worker` | 1 | — | — | `dispatch-outbox-listen` |
 
-The shared pool keeps the `application_name` that `DATABASE_URL` gives.
+The shared pool starts with the `application_name` that `DATABASE_URL` gives.
 Each other pool, and the event relay, outbox and test hooks listeners, put that name, if any, before their own, joined by `/`: `application_name=X` gives `X/dispatch-rooms`, and no name gives `dispatch-rooms`.
 The room-sync listener and sender always use `dispatch-listener <process id>` and `dispatch-sender <process id>`, and the HNSW freeze `dispatch-hnsw-freeze`, with no prefix.
+
+Each of these names then ends with a space and the `process` ID that `dispatch: roles` logs, so `right(application_name, 36)` in `pg_stat_activity` names the process of a session.
+A shared pool with no configured name shows the ID alone.
+PostgreSQL keeps 63 bytes of a name, so only the last 26 bytes before the space remain: `X/dispatch-github-graphql-targeted` shows as `ch-github-graphql-targeted <process id>`.
+Three kinds of maintenance work show a name of their own without the ID while they run, because other processes compare it:
+
+- a step of the search index compaction: `dispatch-search-index-compaction`
+
+- a session that builds indexes: `dispatch-maintenance:index-build`, or `dispatch-index-build` for the owed index build
+
+- a reading transaction of the meaning vector prewarm pass: `dispatch-maintenance:meaning-vector-pass`
+
+When a `worker` process takes the events outbox from a process whose hold lapsed, because that process froze, died or could not renew it, it first finds that process's sessions in its own database and under its own login.
+It ends only the sessions that wait for their client inside a transaction begun before the lapse.
+Work in progress, such as an index build or a VACUUM, goes on.
+Because a freed lock can pass to another transaction of the replaced process, the new publisher looks again while one of them is still at work, until about half a second brings no further ending, and for at most 2 seconds in all.
+A process that lost its hold without freezing can lose such a transaction too, and that operation fails.
+The new publisher logs `dispatch outbox: ended the replaced holder's database sessions` with the number that it ended (`sessions`) and the number of that process's transactions still at work (`at_work`).
+When it could not finish within 2 seconds, it logs a warning instead, and publishes all the same.
+A statement still at work at the last look can keep its locks until it ends, and [the idle limits](/legion/dispatch/server/idle-transactions/) then apply to its transaction.
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
@@ -1654,7 +1676,7 @@ It freezes only heaps with a transaction-ID age strictly greater than `autovacuu
 It runs `VACUUM (FREEZE, INDEX_CLEANUP OFF, VERBOSE)` outside an explicit transaction.
 The login must own the table or have `MAINTAIN` on it.
 
-The direct per-pass connection comes from a copy of the store's connection configuration, names itself `dispatch-hnsw-freeze` and holds no shared request connection.
+The direct per-pass connection comes from a copy of the store's connection configuration, names itself `dispatch-hnsw-freeze <process id>` and holds no shared request connection.
 Only the VACUUM has `lock_timeout=30s`, `statement_timeout=0` and `transaction_timeout=0`, so a role or database default cannot end a long freeze.
 Following catalog reads use the connection's original settings.
 An ordinary autovacuum yields when PostgreSQL cancels it for the lock request.
@@ -1743,14 +1765,23 @@ files and configuration that its servers will use:
 
 1. Run `envoy-dispatch config check` to check the configuration without contacting the database
    or other services. It names each unknown or removed `DISPATCH_` setting, an unknown `_FILE`
-   form among them, and the configuration errors it can find, by the setting's name and never its value. It passes a retired setting, which the server's start warns of, and a merge bot in stage, land or drain mode that has no broker settings, with which the server exits at its start. As
-   the server does at startup, it reads a removed setting set to an empty value as unset.
+   form among them, and the configuration errors it can find, by the setting's name and never its value.
+   For a merge bot in stage, land or drain mode it names the GitHub App settings and the broker settings that are missing.
+   For `DISPATCH_MERGE_WINDOW_CI_GATE` beside a GitHub App key it names the missing broker settings.
+   It names the broker settings whatever `DISPATCH_ROLES` says, although a server whose roles leave out `worker` starts without them.
+   It passes a missing `DISPATCH_BROKER_SERVICE_ACCOUNT`, which `gcp:Dispatch` sets on the serving pods and not on the migrate Job.
+   A server that runs the merge window with the GitHub App key and a broker does not start without it.
+   It passes a retired setting, which the server's start warns of.
+   As the server does at startup, it reads a removed setting set to an empty value as unset.
 2. Run `envoy-dispatch migrate` before rolling out the new servers. It checks the configuration
    again, as `config check` does, with one difference: it names each `DISPATCH_` setting it does
    not know in a `WARNING` line, by its name alone, and goes on, so a deployment can set a name before
    the release that reads it. Every other problem, a removed or invalid setting among them, still
    stops it before it opens the database, and `config check` still exits nonzero on an unknown
-   setting. Then it applies pending migrations. It refuses a `text_trees` that a rollback left a plain
+   setting.
+   So with no broker settings, a merge bot in stage, land or drain mode, or a CI gate beside the GitHub App key, also stops the migrate Job of a split deployment (`roles` on `envoy-infra`'s `gcp:Dispatch`), which runs with the settings of the entry that has `api`.
+   Then it applies pending migrations.
+   It refuses a `text_trees` that a rollback left a plain
    table under its recorded partitioning migrations, printing the recovery, and makes this build's
    display-tree partition of `text_trees`, logging a failure without failing. It then runs the
    release passes in this order: the `issue_last_event` fill, the `artifact_version_counts` fill,
@@ -2494,7 +2525,7 @@ declare is refused `400 QUERY_KEY_UNKNOWN`, and its `POST`, `PATCH`, `PUT` and `
 `DELETE /api/v2/projects/{key}/legion/daemon` keep their `/api/v1` shape, so the OpenAPI document
 lists no refusal codes for them, a query key they do not declare is not refused, and their `PUT`
 and `DELETE` take no `Idempotency-Key`.
-The observation-history route validates its own windows and paging at both versions.
+The observation-history route validates its own windows and paging.
 Invalid windows or repeated window/filter keys return `400 INVALID_QUERY`; invalid or repeated paging values return `400 INVALID_LIMIT` or `400 INVALID_OFFSET`.
 The test hooks under `/api/v2/_test/`, which only `dispatchd-test`, the server built
 with the Go tag `testhooks`, serves, keep their `/api/v1` rules the same way.
