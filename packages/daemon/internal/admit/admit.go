@@ -2431,6 +2431,20 @@ func (a *operation) keepVisibleBlockers(ctx context.Context, tx pgx.Tx) error {
 	if maps.EqualFunc(shown, kept, same) {
 		return nil
 	}
+	for key, shownBlockers := range shown {
+		if len(shownBlockers.Keys) == 0 {
+			continue
+		}
+		var slotted bool
+		if err := tx.QueryRow(ctx, `select exists (select 1 from slots where issue = $1)`, key).Scan(&slotted); err != nil {
+			return err
+		}
+		if slotted {
+			if err := a.store.ReleaseSlotForWait(ctx, tx, key, a.now()); err != nil {
+				return err
+			}
+		}
+	}
 	return a.store.PutVisibleBlockers(ctx, tx, a.project, shown)
 }
 
