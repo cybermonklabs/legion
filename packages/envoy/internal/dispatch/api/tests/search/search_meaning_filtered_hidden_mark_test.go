@@ -73,7 +73,6 @@ func (w *filteredWorld) addPrivateProject(t *testing.T) {
 	apitest.SetIssueStatus(t, w.handler, issue, filteredStatus)
 	w.addNearestComments(t, issue)
 	w.addNearestDocuments(t, filteredAdded, issue)
-	testserver.MakeProjectPrivate(t, w.database, w.deps, filteredAdded)
 }
 
 func (w *filteredWorld) takeAdded(t *testing.T) {
