@@ -2212,6 +2212,10 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The outbox's read of its events says whether any project is private, and while none is, it asks nothing.
   The relay cuts a mention, a direct message and each copy of a broadcast by the same rule (`agentFrame`, `internal/dispatch/api/conversations/session_audience_frame.go`): it asks before each send, after the claim of the attempt is committed, and the read of the attempt says whether any project is private.
 
+- While a project is private, Rewrite and Define give their model no word that the reader asked about in it, unless the text is of that project itself, because other people read what Rewrite writes, and Define builds the same record (`store.ReaderWords`).
+  A word whose project is not known stays out while any project is private.
+  A person's own list, `GET /api/v2/words`, has another rule: it shows each word whose definition the caller may see.
+
 - A session's copy of an event, as a follower, an asker, an author, a claimant or a session's route, leaves the outbox only while the session's person may see the event's project (`access.CopiesOutOfSight`), because the listener starts a stopped session for each copy and knows only the projects that the session had last.
   Dispatch asks at each try to send, so a copy stored before the person lost the project does not go out, and a person who is let in again gets the next one.
   Where several people were tied to the session at one time, each of them has to see the project.
