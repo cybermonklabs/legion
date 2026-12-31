@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	natsserver "github.com/nats-io/nats-server/v2/server"
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
 
@@ -123,7 +124,7 @@ func (h privateProjectsHub) writerAt(t *testing.T, name, url string) *envoybus.P
 func (h privateProjectsHub) writerOn(t *testing.T, name, url string, timers clock.Clock, options ...bus.ConnectOption) *envoybus.PrivateProjects {
 	t.Helper()
 	writer, err := envoybus.ConnectPrivateProjects(name, []string{url}, func(string) (string, bool) { return "", false },
-		natscred.Credential{Seed: h.seed, SeedVariable: natscred.NkeySeedEnvVar, SeedSet: true}, append(options, bus.WithClock(timers))...)
+		natscred.Credential{Seed: h.seed, SeedVariable: natscred.NkeySeedEnvVar}, append(options, bus.WithClock(timers))...)
 	require.NoError(t, err)
 	t.Cleanup(writer.Close)
 	testwait.Eventually(t, "the "+name+" writer's connection", writer.Connected)
@@ -452,8 +453,13 @@ func TestASyncListsAgainWhereNATSLostWhatItRead(t *testing.T) {
 			_, _, _ = syncReading(t, writer, func(n int) (database, error) {
 				if n == 1 {
 					hub.server.CutStream(t, stream, func(int64) int64 { return int64(before.State.Bytes) })
-					testwait.Eventually(t, "the writer to lose its connection", func() bool { return !writer.Connected() })
-					testwait.Eventually(t, "the writer to connect again", writer.Connected)
+					// The server that CutStream started again lists only its own connections. The
+					// writer's state alone shows its loss for as short as one dial, which a poll can miss.
+					testwait.Eventually(t, "the writer to connect to the server that started again", func() bool {
+						return slices.ContainsFunc(hub.server.Connections(t), func(connection *natsserver.ConnInfo) bool {
+							return connection.Name == "writer"
+						}) && writer.Connected()
+					})
 				}
 				return row.stands, nil
 			})

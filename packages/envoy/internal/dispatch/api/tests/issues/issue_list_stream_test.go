@@ -33,6 +33,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog/accesslogtest"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -961,11 +962,13 @@ func (w liveHeapAtWrites) Unwrap() http.ResponseWriter { return w.ResponseWriter
 // DISPATCH_ISSUE_LIST_SCALE_TESTS=1 set (requireIssueListScaleTests). Where
 // DISPATCH_ISSUE_STREAM_TEST_BLOCK is set, its streams fetch that many rows at a time
 // (setIssueStreamTestBlock), as the Job's measurement of the block reads it: loadtest/job/issue-list-run.sh
-// takes its two heaps from the line "streamed heap delta: Scale(7558)=".
+// takes its two heaps from the line "streamed heap delta: Scale(7558)=", and the listings' times and
+// bytes from their request lines, so the test writes those to stderr, where runTests discards them.
 //
 //nolint:paralleltest // it measures the process's live heap (runtime.GC, metrics.Read of /gc/heap/live:bytes).
 func TestTheUnpagedListingsHeapDoesNotGrowWithTheProject(t *testing.T) {
 	scales := requireIssueListScales(t)
+	testcleanup.Add(t, accesslog.SetOutput(os.Stderr))
 	var peak, allocated, largestStep atomic.Uint64
 	read := func() { peak.Store(max(peak.Load(), liveHeap())) }
 	step := func() {

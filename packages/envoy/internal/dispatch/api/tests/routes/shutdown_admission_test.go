@@ -5,6 +5,7 @@ package routes_test
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"runtime"
@@ -42,6 +43,20 @@ func requireShuttingDown(t *testing.T, what string, response *httptest.ResponseR
 func joinParkedOn(t *testing.T, served *api.ServerForTest, still string) <-chan struct{} {
 	t.Helper()
 	return apitest.WaitParkedIn(t, "shutdown's join", api.ServerWaitBackgroundFuncForTest(served), "api.(*server).waitBackground", still)
+}
+
+func TestShutdownsJoinWaitsForTheRelaysOwnGoroutines(t *testing.T) {
+	t.Parallel()
+	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	_, leave, _ := testserver.SubscribeRelay(t, *api.ServerEventRelayForTest(served))
+	api.ServerBackgroundForTest(served).Stop()
+	testwait.Until(t, "the server to count its wait for the relay alone", func() (map[string]int, bool) {
+		running := api.ServerBackgroundForTest(served).Running()
+		return running, maps.Equal(running, map[string]int{"relay": 1})
+	})
+	joined := joinParkedOn(t, served, "the relay still ran for its subscriber")
+	leave()
+	testwait.Receive(t, "shutdown's join once the relay's last subscriber left", joined)
 }
 
 type heldWrite struct {

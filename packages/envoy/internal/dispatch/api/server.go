@@ -461,7 +461,7 @@ type Background struct {
 	// presents, which must act for a person. signIn says the credential is the browser's sign-in.
 	// A refusal is written, and ok is false. Only a missing sign-in can include formerHostOrigins.
 	PageLogin func(w http.ResponseWriter, r *http.Request, formerHostOrigins []string) (login string, signIn, ok bool)
-	// EventHorizon answers the server's one events.Horizon (horizon(), event_stream_relay.go),
+	// EventHorizon answers the server's one events.Horizon (core.Server.Horizon),
 	// built on the first call: the safe horizon every reader that pages the event log by a global
 	// id cursor reads up to. The suggestion outcome sweep takes it (RunSuggestionOutcomeSweep) so
 	// it trails that horizon as the live event feed does, rather than observing on a Horizon of
@@ -533,12 +533,16 @@ type Background struct {
 }
 
 func (s *server) stopAdmission() {
+	s.joinRelay()
 	for _, counted := range s.backgroundKinds() {
 		counted.work.Stop()
 	}
 }
 
+func (s *server) joinRelay() { s.RelayJoin.Go(s.EventRelay.Wait) }
+
 func (s *server) waitBackground() {
+	s.joinRelay()
 	kinds := s.backgroundKinds()
 	var passed []any
 	for _, counted := range kinds {
@@ -577,7 +581,7 @@ func (s *server) backgroundKinds() []countedWork {
 		{kind: "agent_subscriptions", work: &s.AgentSubscriptions, passable: true},
 		{kind: "interrupts", work: &s.AgentInterrupts, passable: true},
 		{kind: "hub", work: &s.DeliveryHub.Running},
-		{kind: "relay", work: &s.EventRelay.Running},
+		{kind: "relay", work: &s.RelayJoin},
 		{kind: "fetches", work: &s.GithubSnippets.Running},
 		{kind: "workers", work: &s.ReadWork},
 		{kind: "horizon", work: &s.HorizonObserver},
@@ -642,11 +646,11 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		liveEventsView: {Resumes: true, Start: s.startEventsView},
 		liveAgentView:  {Start: s.startAgentView},
 	}
-	s.EventRelay = newEventStreamRelay(s, lifetime)
 	s.EscapeNoticeParties = text.EscapeNoticeParties
 	if set.Has(roles.API) {
 		s.takeBootMark()
 	}
+	s.EventRelay = newEventStreamRelay(s, lifetime)
 	// The relay's settle notices the waiting requests of this process read (R5,
 	// delivery_intent_wait.go): one handler for the channel the relay's settle notifies and one
 	// callback for each new connection of the hub, registered here, before cmd/dispatch runs the
@@ -672,6 +676,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.wireDeliveryCommitHook()
 	registerDocumentsState(s, deps)
 	registerResultsMetrics(s, deps)
+	s.TreeLocks = registerTreeLockSeries(deps.Metrics)
 	s.AuthSeconds = registerAuthSeconds(deps.Metrics)
 	registerSearchMetrics(s, deps)
 	registerDeliveryAcceptState(s, deps)

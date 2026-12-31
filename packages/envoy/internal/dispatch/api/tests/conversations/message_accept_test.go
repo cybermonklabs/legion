@@ -461,6 +461,9 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 				t.Fatalf("begin holder: %v", err)
 			}
 			defer holder.Rollback(ctx)
+			if err := storetest.LetSitIdle(ctx, holder); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := holder.Exec(ctx, `
 				select 1 from message_deliveries where message_id = $1 and attempt = 1 for update
 			`, root.ID); err != nil {

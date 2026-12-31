@@ -96,7 +96,7 @@ func joinEveryKind(t testing.TB, outlivesExit bool, last string) {
 		{"detached", api.ServerDetachedForTest(served)},
 		{"interrupts", &served.AgentInterrupts},
 		{"hub", &served.DeliveryHub.Running},
-		{"relay", &served.EventRelay.Running},
+		{"relay", &served.RelayJoin},
 		{"horizon", &served.HorizonObserver},
 		{"socket_access", &served.SocketAccessRefresh},
 		{"test_hooks", &served.Hooks.Fanout.Running},
