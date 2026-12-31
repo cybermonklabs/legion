@@ -10,6 +10,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 type DismissedScaleSent struct {
@@ -123,7 +125,7 @@ func DismissedScaleLiterals(t *testing.T, connection *pgx.Conn, name string, oid
 			literals = append(literals, "null::"+typeName)
 			continue
 		}
-		literals = append(literals, "'"+strings.ReplaceAll(string(encoded), "'", "''")+"'::"+typeName)
+		literals = append(literals, store.QuoteLiteral(string(encoded))+"::"+typeName)
 	}
 	return "(" + strings.Join(literals, ", ") + ")"
 }

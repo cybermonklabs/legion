@@ -118,6 +118,8 @@ func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement str
 	if len(description.ParamOIDs) != len(args) {
 		return nil, fmt.Errorf("the statement takes %d parameters and was given %d arguments", len(description.ParamOIDs), len(args))
 	}
+	// EXECUTE takes its arguments as expressions in its own text, not as parameters of the
+	// protocol, so each argument is written as a literal (quoteLiteral).
 	literals := make([]string, len(args))
 	for index, argument := range args {
 		text, err := conn.TypeMap().Encode(description.ParamOIDs[index], pgtype.TextFormatCode, argument, []byte{})
@@ -128,7 +130,7 @@ func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement str
 			literals[index] = "null"
 			continue
 		}
-		literals[index] = "'" + strings.ReplaceAll(string(text), "'", "''") + "'"
+		literals[index] = quoteLiteral(string(text))
 	}
 	execute := "execute " + name
 	if len(literals) > 0 {
@@ -147,6 +149,19 @@ func explainExecuted(t testing.TB, ctx context.Context, tx pgx.Tx, statement str
 		return OnePlan(t, answer), nil
 	}
 	return answer, nil
+}
+
+// quoteLiteral writes s as a string literal that reads as s whatever the connection's
+// standard_conforming_strings, by the rule of store.QuoteLiteral, which this package cannot import:
+// the store's own tests import this package. A value with a backslash becomes an escape string,
+// E'…', with each backslash and each quote doubled and a space before the E; any other value
+// stays a plain '…' literal with its quotes doubled.
+func quoteLiteral(s string) string {
+	quoted := strings.ReplaceAll(s, `'`, `''`)
+	if !strings.Contains(s, `\`) {
+		return `'` + quoted + `'`
+	}
+	return ` E'` + strings.ReplaceAll(quoted, `\`, `\\`) + `'`
 }
 
 func ExplainAfter(t testing.TB, ctx context.Context, db Beginner, before []Statement, statement Statement, mode, format string) []byte {
