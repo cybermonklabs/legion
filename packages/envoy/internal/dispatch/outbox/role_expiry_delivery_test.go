@@ -76,11 +76,13 @@ func TestAKeptDeliverysExpirySettlesEveryAttemptItsCopyCarried(t *testing.T) {
 			keptFor  string
 			recorded string
 		}{
-			{"one attempt", 1, 0, "", "one hour", "1h0m0s"},
+			{"one attempt whose notice names no keep time", 1, 0, "", "one hour", "1h0m0s"},
 			{"a second attempt that repeated the key and rode the same copy", 2, 0, "", "one hour", "1h0m0s"},
 			{"one attempt kept for the hour its notice names", 1, time.Hour, "", "one hour", "1h0m0s"},
 			{"one attempt kept for a time of its own", 1, 2 * time.Hour, "", "two hours", "2h0m0s"},
 			{"one attempt kept for the longest time a copy is kept", 1, 3 * time.Hour, "", "three hours", "3h0m0s"},
+			{"one attempt kept for one minute", 1, time.Minute, "", "one minute", "1m0s"},
+			{"one attempt kept for thirteen minutes", 1, 13 * time.Minute, "", "thirteen minutes", "13m0s"},
 			{"one attempt kept for a time that is no whole number of hours", 1, 90 * time.Minute, "", "90 minutes", "1h30m0s"},
 			{"one attempt whose notice names a keep time no read takes", 1, 2 * time.Hour, "4h0m0s", "", "4h0m0s"},
 		} {
