@@ -42,7 +42,10 @@ export async function uploadKindOf(
   return sniffPictureType(await head(path)) === undefined ? "file" : "image";
 }
 
-const ISSUE_ROLE_DOCUMENT_SLUGS: ReadonlySet<string> = new Set(["plan-md", "verification-md"]);
+export const ISSUE_ROLE_DOCUMENT_SLUGS: ReadonlySet<string> = new Set([
+  "plan-md",
+  "verification-md",
+]);
 
 function convertsRoleArtifactToDocument(held: Artifact, upload: Artifact["kind"]): boolean {
   return (

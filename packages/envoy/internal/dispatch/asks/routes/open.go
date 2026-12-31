@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -18,7 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/usecases/asking"
 )
 
-const MaxOptions = 8
+const MaxOptions = contracts.DispatchAskOptionsMax
 
 // Owner is the issue or the document that a route opens an ask on, or lists the asks of.
 type Owner struct {

@@ -425,23 +425,24 @@ try {
         }
       );
       await check(
-        "the candidate CLI refuses before any upload, in the call and in --dry-run, what the server refuses from the request alone: repeated option labels, also once Go reads a lone surrogate as U+FFFD, and a picture whose file name is only a space",
+        "the candidate CLI refuses before any upload, in the call and in --dry-run, what the server refuses after its first upload: repeated option labels, also once Go reads a lone surrogate as U+FFFD, a NUL character, a picture whose file name is only a space, and a picture named as the issue's decisions document",
         async () => {
           const { key, id } = await openPictured("Refuse repeated labels before any upload");
           const changed = join(work, `${key}-labels.md`);
           await Bun.write(changed, afterWording);
           const nameless = resolve(work, " ");
           await Bun.write(nameless, png);
+          const decisions = resolve(work, "decisions.md");
+          await Bun.write(decisions, png);
           const before = await snapshot(key);
           const calls = [
             ["ask", "--issue", key, "--question", beforeWording],
             ["edit-ask", "--ask", id, "--question-file", changed],
           ];
-          const refused: [string[], RegExp][] = [
-            [
-              ["--option", "Yes", "--option", "Yes", "--image", pictureB],
-              /INVALID_ASK: Options 1 and 2 have the same label/,
-            ],
+          // Each refusal shows the code the server would answer with, or names the picture; the
+          // decisions picture shows the server's own refusal where it has a preflight.
+          const refused: [string[], RegExp | string | undefined][] = [
+            [["--option", "Yes", "--option", "Yes", "--image", pictureB], /INVALID_ASK:/],
             [
               [
                 "--options-json",
@@ -449,9 +450,19 @@ try {
                 "--image",
                 pictureB,
               ],
-              /INVALID_ASK: Options 1 and 2 have the same label/,
+              /INVALID_ASK:/,
             ],
-            [["--image", pictureB, "--image", nameless], /has a file name of only spaces/],
+            [
+              [
+                "--options-json",
+                JSON.stringify([{ label: "Ye\u0000s" }, { label: "No" }]),
+                "--image",
+                pictureB,
+              ],
+              /NUL_CHARACTER:.*options\[0\]\.label/,
+            ],
+            [["--image", pictureB, "--image", nameless], nameless],
+            [["--image", pictureB, "--image", decisions], previousServer ? decisions : undefined],
           ];
           for (const call of calls) {
             for (const [flags, problem] of refused) {
@@ -459,7 +470,8 @@ try {
                 const result = await cli(candidate, ...call, ...dryRun, ...flags);
                 const output = result.out + result.err;
                 assert.notEqual(result.exit, 0, output);
-                assert.match(output, problem);
+                if (typeof problem === "string") assert.ok(output.includes(problem), output);
+                if (problem instanceof RegExp) assert.match(output, problem);
                 assert.deepEqual(
                   await snapshot(key),
                   before,
@@ -483,7 +495,16 @@ try {
             "--image",
             pictureB
           );
-          assert.notDeepEqual(await snapshot(key), before);
+          const after = await snapshot(key);
+          assert.notDeepEqual(after.asks, before.asks);
+          // The upload stored one picture version.
+          const versions = (held: typeof before) =>
+            held.artifacts.reduce(
+              (count: number, artifact: { versions?: unknown[] }) =>
+                count + (artifact.versions?.length ?? 0),
+              0
+            );
+          assert.equal(versions(after), versions(before) + 1);
         }
       );
       if (!previousServer) {

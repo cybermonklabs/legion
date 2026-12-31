@@ -178,6 +178,7 @@ import {
   COMMIT_ID_RULE_WORDS,
   COMMIT_ID_SHA1,
   COMMIT_ID_SHA256,
+  DISPATCH_ASK_OPTIONS_MAX,
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
   DISPATCH_HANDOFF_BODY_MAX,
@@ -895,6 +896,11 @@ const ResultCarryReasonMax = ${RESULT_CARRY_REASON_MAX}
 // Generated from PRIORITY_ID_MAX in packages/contracts so the server's refusal and the server's
 // cut cannot drift apart.
 const PriorityIDMax = ${PRIORITY_ID_MAX}
+
+// DispatchAskOptionsMax is the most options one ask may offer. Generated from
+// DISPATCH_ASK_OPTIONS_MAX in packages/contracts; the server enforces it, names it in its refusal,
+// and publishes it through GET /api/v1/limits, and the CLI checks it before it uploads pictures.
+const DispatchAskOptionsMax = ${DISPATCH_ASK_OPTIONS_MAX}
 
 // DispatchBlockUnits is the longest one block of a comment, comment edit, message, broadcast or
 // ask part may be, in UTF-16 units. Generated from DISPATCH_BLOCK_UNITS in packages/contracts;

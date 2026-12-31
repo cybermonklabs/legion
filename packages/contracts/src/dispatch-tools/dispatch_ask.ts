@@ -1,4 +1,4 @@
-import { ASK_URGENCIES } from "../dispatch-tools-constants";
+import { ASK_URGENCIES, DISPATCH_ASK_OPTIONS_MAX } from "../dispatch-tools-constants";
 import {
   ASK_BLOCK_FORM,
   ASK_BOUND_RULE,
@@ -89,7 +89,7 @@ export function dispatch_ask() {
         )
         .optional()
         .describe(
-          `Give at most 8 options. ${ASK_OPTIONS_CONTRACT} Keep only options that address most of the measured cases. ` +
+          `Give at most ${DISPATCH_ASK_OPTIONS_MAX} options. ${ASK_OPTIONS_CONTRACT} Keep only options that address most of the measured cases. ` +
             "Offer Hold only if not acting is a real choice. Say what not acting costs."
         ),
       multiple: z.boolean().describe("Whether multiple choices may be selected.").optional(),

@@ -1,4 +1,4 @@
-import { ASK_URGENCIES } from "../dispatch-tools-constants";
+import { ASK_URGENCIES, DISPATCH_ASK_OPTIONS_MAX } from "../dispatch-tools-constants";
 import {
   ASK_BOUND_RULE,
   ASK_OPTIONS_CONTRACT,
@@ -65,7 +65,7 @@ export function dispatch_edit_ask() {
         )
         .optional()
         .describe(
-          `Replace the options with up to 8 options. ${ASK_OPTIONS_CONTRACT} For a document's ask block, use labels without ": ", even in JSON.`
+          `Replace the options with up to ${DISPATCH_ASK_OPTIONS_MAX} options. ${ASK_OPTIONS_CONTRACT} For a document's ask block, use labels without ": ", even in JSON.`
         ),
       multiple: z.boolean().describe("Whether multiple choices may be selected.").optional(),
       urgency: z.enum(ASK_URGENCIES).describe("Replacement decision urgency.").optional(),

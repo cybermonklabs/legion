@@ -404,9 +404,11 @@ async function preflight(client: DispatchClient, path: string, body: object): Pr
 // no question limit there. Before any upload, the question it would store is judged with projected
 // picture addresses; the upload answers, not the projection, give the addresses that are sent.
 // What else such a server refuses in a write with pictures, the CLI refuses before any upload too:
-// the call's own check judges the options (askOptionsProblem) and each picture's size and type
-// (localPictures), and an edit refuses every picture change of an ask held in a document's block,
-// the only ask whose labels such a server holds to its ": " rule (ASK_BLOCK_TEXT).
+// the call's own check judges the options (askOptionsProblem), a NUL character in any text
+// (askUnstorableProblem) and each picture's size, type and file name (localPictures); this gate
+// judges where each upload would land (projectPictureAddresses); and an edit refuses every
+// picture change of an ask held in a document's block, the only ask whose labels such a server
+// holds to its ": " rule (ASK_BLOCK_TEXT).
 async function olderServerGate(
   tool: string,
   client: DispatchClient,
@@ -416,11 +418,11 @@ async function olderServerGate(
   options: unknown,
   write: "create" | "edit"
 ): Promise<void> {
-  const projected = render(
-    (await projectPictureAddresses(client, owner, photos)).map(({ name, ref }) =>
-      pictureLine(name, ref)
-    )
-  );
+  const { pictures, problems } = await projectPictureAddresses(client, owner, photos);
+  if (problems.length > 0) {
+    throw new ToolInputError(tool, problems, { aboutAFlag: false });
+  }
+  const projected = render(pictures.map(({ name, ref }) => pictureLine(name, ref)));
   const wordingProblem = askWordingProblem(projected, options);
   if (wordingProblem !== undefined) {
     throw new ToolInputError(tool, [wordingProblem], { aboutAFlag: false });

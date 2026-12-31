@@ -13,6 +13,7 @@ import { goTrimSpace } from "@legion/contracts/go-blank";
 import { mayHaveReachedServer } from "@legion/contracts/http-status";
 import { bodyWasCut, carriedItem, type WholeBody, wholeCarriedBody } from "./delivery";
 import { leftOutWords } from "./dispatch-commands/as-of";
+import { ISSUE_ROLE_DOCUMENT_SLUGS } from "./dispatch-commands/upload-checks";
 import {
   type AsOfRead,
   type DispatchClient,
@@ -93,18 +94,32 @@ async function localPicture(
 
 export type UploadedPicture = NonNullable<CreateAskInput["pictures"]>[number];
 
+// The slug that Dispatch's decisions document had, which an issue's uploads may no longer take
+// (refs.RetiredDecisionsSlug, core.DecisionsAreNodes).
+const RETIRED_DECISIONS_SLUG = "decisions-md";
+
+export interface ProjectedPictures {
+  readonly pictures: UploadedPicture[];
+  // Why the server would refuse an upload, each after it had stored the uploads before it.
+  readonly problems: string[];
+}
+
 // An older Dispatch server, one that lists no ask preflight, stores an ask's question as the CLI
 // writes it and counts all of it toward its question limit, so the CLI must judge the question's
 // picture lines before it uploads anything. This projects the address each upload would get from
 // the owner's artifact list. It is only that gate: the list can omit artifacts whose slugs the
 // server still holds, such as retired ones, and the server assigns the real address. The CLI
 // writes the address each upload answer names, never this projection.
+// From the same list it finds the uploads that such a server refuses where it places them
+// (core/artifacts.go uploadDestinationOf): on an issue, a new name whose slug is the retired
+// decisions document's or one of the issue's role documents', and under an existing name, a
+// deleted artifact, a role document, or an artifact of another kind than a picture.
 export async function projectPictureAddresses(
   client: DispatchClient,
   owner: Owner,
-  pictures: readonly Pick<LocalPicture, "name">[]
-): Promise<UploadedPicture[]> {
-  if (pictures.length === 0) return [];
+  pictures: readonly Pick<LocalPicture, "name" | "path">[]
+): Promise<ProjectedPictures> {
+  if (pictures.length === 0) return { pictures: [], problems: [] };
   const scope = owner.kind === "issue" ? owner.issue : owner.project;
   const includeDeleted = { includeDeleted: true };
   const artifacts =
@@ -112,12 +127,20 @@ export async function projectPictureAddresses(
       ? await client.listIssueArtifacts(scope, {}, includeDeleted)
       : await client.listProjectArtifacts(scope, true, {}, includeDeleted);
   const slots = new Map(
-    artifacts.map(({ name, slug, versions }) => [
+    artifacts.map(({ name, slug, kind, role, deleted_at, deleted_by, versions }) => [
       slug,
-      { name, slug, version: versions?.at(-1)?.number ?? 0 },
+      {
+        name,
+        slug,
+        kind,
+        role: role ?? "",
+        deleted: deleted_at != null && deleted_by != null,
+        version: versions?.at(-1)?.number ?? 0,
+      },
     ])
   );
-  return pictures.map(({ name }) => {
+  const problems: string[] = [];
+  const projected = pictures.map(({ name, path }) => {
     const uploadName = goTrimSpace(name);
     let slot =
       slots.get(uploadName) ?? [...slots.values()].find((item) => item.name === uploadName);
@@ -129,12 +152,37 @@ export async function projectPictureAddresses(
       const base = slugPart.replace(/^-|-$/g, "") || "artifact";
       let slug = base;
       for (let suffix = 2; slots.has(slug); suffix++) slug = `${base}-${suffix}`;
-      slot = { name: uploadName, slug, version: 0 };
+      if (owner.kind === "issue" && base === RETIRED_DECISIONS_SLUG) {
+        problems.push(
+          `images: ${path} would be named ${uploadName}, whose slug is ${base}, a decisions document's, and Dispatch refuses that name on an issue: rename the file`
+        );
+      } else if (owner.kind === "issue" && ISSUE_ROLE_DOCUMENT_SLUGS.has(slug)) {
+        problems.push(
+          `images: ${path} would be named ${uploadName}, whose slug ${slug} is that of a document the issue holds beside its spec, and Dispatch refuses a picture under it: rename the file`
+        );
+      }
+      slot = { name: uploadName, slug, kind: "image", role: "", deleted: false, version: 0 };
       slots.set(slug, slot);
+    } else if (slot.deleted) {
+      problems.push(
+        `images: ${path} would be named ${uploadName}, which names the deleted artifact ${slot.slug} of ${scope}, and Dispatch refuses an upload over it: rename the file`
+      );
+    } else if (
+      owner.kind === "issue" &&
+      (slot.role !== "" || ISSUE_ROLE_DOCUMENT_SLUGS.has(slot.slug))
+    ) {
+      problems.push(
+        `images: ${path} would be named ${uploadName}, which names ${slot.slug}, a document the issue holds beside its spec, and Dispatch refuses a picture under it: rename the file`
+      );
+    } else if (slot.kind !== "image") {
+      problems.push(
+        `images: ${path} would be named ${uploadName}, which names ${slot.slug}, an artifact of kind ${slot.kind}, and Dispatch refuses a picture as its next version: rename the file`
+      );
     }
     slot.version++;
     return { name, ref: `dispatch://${scope}/artifact/${slot.slug}@v${slot.version}` };
   });
+  return { pictures: projected, problems };
 }
 
 export function withUploadedPictures(text: string, pictures: readonly UploadedPicture[]): string {
