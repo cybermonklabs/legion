@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/multitracer"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -35,6 +37,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/stream"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testlog"
+	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/sqlcheck"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testrank"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
@@ -554,6 +559,7 @@ type keptRun struct {
 	sup       *supervisor
 	runner    *outbox
 	stateDir  string
+	observer  *keptObserverMeasurements
 
 	root       *keptTree
 	child      *keptTree
@@ -690,10 +696,131 @@ func keptPropertyEnv(t *testing.T, name string, fallback int) int {
 	return value
 }
 
+type keptObservation struct {
+	calls, acquires, begins, statements, commits int
+	total, acquire, begin, statement, commit     time.Duration
+	acquiring                                    bool
+	acquireStart, queryStart                     time.Time
+	query                                        string
+}
+
+type keptObservationKey struct{}
+
+type keptObservationTracer struct{}
+
+func (keptObservationTracer) TraceAcquireStart(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireStartData) context.Context {
+	if sample, _ := ctx.Value(keptObservationKey{}).(*keptObservation); sample != nil {
+		sample.acquireStart, sample.acquiring = time.Now(), true
+	}
+	return ctx
+}
+
+func (keptObservationTracer) TraceAcquireEnd(ctx context.Context, _ *pgxpool.Pool, _ pgxpool.TraceAcquireEndData) {
+	if sample, _ := ctx.Value(keptObservationKey{}).(*keptObservation); sample != nil {
+		sample.acquires++
+		sample.acquire += time.Since(sample.acquireStart)
+		sample.acquiring = false
+	}
+}
+
+func (keptObservationTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if sample, _ := ctx.Value(keptObservationKey{}).(*keptObservation); sample != nil && !sample.acquiring {
+		sample.queryStart, sample.query = time.Now(), data.SQL
+	}
+	return ctx
+}
+
+func (keptObservationTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
+	sample, _ := ctx.Value(keptObservationKey{}).(*keptObservation)
+	if sample == nil || sample.acquiring {
+		return
+	}
+	elapsed := time.Since(sample.queryStart)
+	switch {
+	case strings.HasPrefix(sample.query, "begin"):
+		sample.begins++
+		sample.begin += elapsed
+	case sample.query == "commit":
+		sample.commits++
+		sample.commit += elapsed
+	default:
+		sample.statements++
+		sample.statement += elapsed
+	}
+}
+
+type keptObserverMeasurements struct {
+	mu                         sync.Mutex
+	reads                      map[string]keptObservation
+	start, cloned, seedStarted time.Time
+	seeded, started            time.Time
+	action                     time.Duration
+}
+
+func (m *keptObserverMeasurements) report(t *testing.T) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t.Logf("kept fixture spans: scenario=%q started=%d cloned=%d seed-start=%d seeded=%d ready=%d finished=%d actions=%s",
+		t.Name(), m.start.UnixNano(), m.cloned.UnixNano(), m.seedStarted.UnixNano(), m.seeded.UnixNano(),
+		m.started.UnixNano(), time.Now().UnixNano(), m.action)
+	for _, key := range []string{"claimable", "issue", "tree"} {
+		s := m.reads[key]
+		t.Logf("kept read spans: scenario=%q site=%s calls=%d acquires=%d begins=%d statements=%d commits=%d total=%s acquire=%s begin=%s query-and-decode=%s commit=%s",
+			t.Name(), key, s.calls, s.acquires, s.begins, s.statements, s.commits, s.total, s.acquire, s.begin, s.statement, s.commit)
+	}
+}
+
+func readKeptObserved[T any](r *keptRun, site, what string, read func(context.Context, pgx.Tx) (T, error)) (T, error) {
+	var sample keptObservation
+	ctx := context.WithValue(r.ctx, keptObservationKey{}, &sample)
+	began := time.Now()
+	value, err := store.ReadOnly(ctx, r.pool, what, func(_ context.Context, tx pgx.Tx) (T, error) {
+		return read(ctx, tx)
+	})
+	sample.total = time.Since(began)
+	m := r.observer
+	m.mu.Lock()
+	prior := m.reads[site]
+	prior.calls++
+	prior.acquires += sample.acquires
+	prior.begins += sample.begins
+	prior.statements += sample.statements
+	prior.commits += sample.commits
+	prior.total += sample.total
+	prior.acquire += sample.acquire
+	prior.begin += sample.begin
+	prior.statement += sample.statement
+	prior.commit += sample.commit
+	m.reads[site] = prior
+	m.mu.Unlock()
+	return value, err
+}
+
+func observedKeptPool(t *testing.T) *store.Pool {
+	t.Helper()
+	testdb.RequireUnderBazel(t)
+	config, err := pg.PoolConfig(testpg.Clone(t, "legion_outbox_test"))
+	if err != nil {
+		t.Fatalf("configure a pool on the cloned database: %v", err)
+	}
+	config.ConnConfig.Tracer = multitracer.New(sqlcheck.Process, keptObservationTracer{})
+	inner, err := pgxpool.NewWithConfig(context.Background(), config)
+	if err != nil {
+		t.Fatalf("open a pool on the cloned database: %v", err)
+	}
+	t.Cleanup(inner.Close)
+	pool := store.NewPool(inner)
+	pool.UseProject(testpg.Project)
+	return pool
+}
+
 func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	t.Helper()
 	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
+	observer := &keptObserverMeasurements{start: time.Now(), reads: make(map[string]keptObservation)}
+	t.Cleanup(func() { observer.report(t) })
+	pool := observedKeptPool(t)
+	observer.cloned = time.Now()
 	base := record.NewStore()
 	records := &keptForgetStore{Store: base}
 	closeLog := &keptLog{}
@@ -703,6 +830,7 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	run := &keptRun{
 		t: t, ctx: pg.Worker(ctx, pg.ClassSupervise), seed: seed, rng: rand.New(rand.NewPCG(uint64(seed), uint64(seed))), steps: steps,
 		pool: pool, records: records,
+		observer:   observer,
 		engine:     engine,
 		admission:  admit.New(records, engine, 5, "LEGION", quietLogger()),
 		trees:      trees,
@@ -757,6 +885,7 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 			Status: "todo", DispatchStatus: "todo", Rank: "D", HandedOver: true, LastDispatchSeq: 1},
 	}
 	run.roots = []*keptTree{run.root, run.queued}
+	observer.seedStarted = time.Now()
 	run.putIssue(run.root.issue)
 	run.putIssue(run.child.issue)
 	run.putIssue(run.grandchild.issue)
@@ -766,8 +895,10 @@ func newKeptRun(t *testing.T, seed int64, steps int) *keptRun {
 	}
 	run.mirror(keptBlocker, "in_progress", 1)
 	run.mirror(keptQueued, "todo", 1, keptBlocker)
+	observer.seeded = time.Now()
 	run.restart()
 	run.enqueueStart()
+	observer.started = time.Now()
 	return run
 }
 
@@ -860,7 +991,9 @@ func (r *keptRun) takeStep(op func()) {
 	r.lapseCrashes(false)
 	r.snapshotRows()
 	r.noteBefore()
+	began := time.Now()
 	op()
+	r.observer.action += time.Since(began)
 	r.noteMoves()
 	r.observe()
 	r.deliverRowsTheRunDoesNotDrive()
@@ -3052,8 +3185,8 @@ func (r *keptRun) listRows(query string, args ...any) []record.OutboxRow {
 
 func (r *keptRun) claimable() []record.OutboxRow {
 	r.t.Helper()
-	due, err := store.ReadOnly(r.ctx, r.pool, "list the rows a lane could claim", func(ctx context.Context, tx pgx.Tx) ([]record.OutboxRow, error) {
-		return r.records.DueRows(r.ctx, tx, "LEGION", "", []record.OutboxKind{record.OutboxKindSupervise, record.OutboxKindNotice},
+	due, err := readKeptObserved(r, "claimable", "list the rows a lane could claim", func(ctx context.Context, tx pgx.Tx) ([]record.OutboxRow, error) {
+		return r.records.DueRows(ctx, tx, "LEGION", "", []record.OutboxKind{record.OutboxKindSupervise, record.OutboxKindNotice},
 			time.Now().UTC())
 	})
 	if err != nil {
@@ -3139,8 +3272,12 @@ func (r *keptRun) putIssueErr(issue record.Issue) error {
 }
 
 func (r *keptRun) issueRecord(key string) *record.Issue {
-	stored, err := store.ReadOnly(r.ctx, r.pool, "read the issue record", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
-		return r.records.Issue(r.ctx, tx, key)
+	return r.readIssueFor("issue", key)
+}
+
+func (r *keptRun) readIssueFor(site, key string) *record.Issue {
+	stored, err := readKeptObserved(r, site, "read the issue record", func(ctx context.Context, tx pgx.Tx) (*record.Issue, error) {
+		return r.records.Issue(ctx, tx, key)
 	})
 	if err != nil {
 		r.fatalf("read the record of %s: %v", key, err)
@@ -3149,7 +3286,7 @@ func (r *keptRun) issueRecord(key string) *record.Issue {
 }
 
 func (r *keptRun) treeOf(key string) string {
-	stored := r.issueRecord(key)
+	stored := r.readIssueFor("tree", key)
 	if stored == nil {
 		r.fatalf("%s has no record", key)
 	}
