@@ -161,6 +161,7 @@ const schedules: readonly Schedule[] = [
   { case: "handled", name: "steps-fail", placement: ["local"] },
   { case: "handled", name: "late-cards", placement: ["local"] },
   { case: "handled", name: "late-quote", placement: ["local"] },
+  { case: "handled", name: "carried-then-compacted", placement: ["local"] },
   { case: "handled", name: "card-before-the-step", placement: ["local"] },
   { case: "handled", name: "quoted-then-compacted", placement: ["local"] },
   { case: "handled", name: "refused-until-the-turn-ends", placement: ["local"] },

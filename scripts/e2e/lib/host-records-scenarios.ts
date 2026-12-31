@@ -93,6 +93,7 @@ import {
   claudeWaitsBehindALine,
 } from "./host-records-claude-early-end";
 import { claudeCardBeforeTheStep } from "./host-records-claude-before-the-step";
+import { claudeCarriedThenCompacted } from "./host-records-claude-carried-compacted";
 import { claudeLateCards } from "./host-records-claude-late-cards";
 import { claudeLateQuote } from "./host-records-claude-late-quote";
 import { claudeRetriedThenStopped, claudeStoppedOnItsLine } from "./host-records-claude-retry-stop";
@@ -1076,6 +1077,7 @@ export class Scenarios {
       "steps-fail": claudeStepsFail,
       "late-cards": claudeLateCards,
       "late-quote": claudeLateQuote,
+      "carried-then-compacted": claudeCarriedThenCompacted,
       "card-before-the-step": claudeCardBeforeTheStep,
       "two-terminals-one-command": claudeTwoTerminals,
       "two-terminals-open": claudeTwoTerminalsOpen,

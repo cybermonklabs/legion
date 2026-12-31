@@ -14,6 +14,10 @@ export class Model {
   namesInItsSummary = false;
   /** A prompt that names one of these is refused as longer than the context window. A compaction of it is not. */
   readonly overflows = new Set<string>();
+  /** A tool result that names one of these makes one request longer than the context window. */
+  readonly overflowsAtResults = new Set<string>();
+  /** A request that names a key gets one more shell call, with this mark, whatever its last message is. */
+  readonly callsAgain = new Map<string, string>();
   /** Whether a request for the summary of a compaction is refused, while every other request is answered. */
   refusesCompactions: boolean | number = false;
   /** The status that each request gets in place of an answer, as from an overloaded provider. */
@@ -114,7 +118,13 @@ export class Model {
             { status: 400 }
           );
         }
-        if (!words.includes(COMPACTING) && [...this.overflows].some((each) => words.includes(each)))
+        const lastRaw = JSON.stringify(last?.content ?? "");
+        const tooLong = [...this.overflowsAtResults].find((each) => lastRaw.includes(each));
+        if (tooLong !== undefined) this.overflowsAtResults.delete(tooLong);
+        if (
+          !words.includes(COMPACTING) &&
+          (tooLong !== undefined || [...this.overflows].some((each) => words.includes(each)))
+        )
           return Response.json(
             {
               type: "error",
@@ -154,9 +164,14 @@ export class Model {
           setup && !result && !topicTool
             ? tools.find((item: Json) => item.name === "ToolSearch")
             : undefined;
-        const shellCall = result
-          ? undefined
-          : /HOST-RECORDS-SHELL:([0-9a-f-]{36})/.exec(asked)?.[1];
+        const [again, markAgain] =
+          [...this.callsAgain].find(
+            ([each]) => (input.tools ?? []).length > 0 && lastRaw.includes(each)
+          ) ?? [];
+        if (again !== undefined) this.callsAgain.delete(again);
+        const shellCall =
+          markAgain ??
+          (result ? undefined : /HOST-RECORDS-SHELL:([0-9a-f-]{36})/.exec(asked)?.[1]);
         const shellTool =
           shellCall === undefined ? undefined : tools.find((item: Json) => item.name === "Bash");
         const tool = shellTool ?? topicTool ?? searchTool;

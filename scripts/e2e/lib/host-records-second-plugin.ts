@@ -72,6 +72,7 @@ export function register(on) {
     return await next(e);
   });
   on("turn.complete", async ($, e, next) => {
+    said.push({ kind: "turn-complete", turnId: e.turnId, reason: e.reason, when: Date.now() });
     if (state.looksAtTurnEnds) {
       const rows = [];
       for (const line of passed.slice(-8)) {
