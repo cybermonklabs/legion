@@ -51,7 +51,7 @@ const (
 	edgeTokenNotAdmitted         = "token_not_admitted"
 	edgeTopicNotInProject        = "topic_not_in_project"
 	edgeRepositoryNotInProject   = "repository_not_in_project"
-	edgeRepositoriesUnknown      = "repositories_unknown"
+	edgeRepositoriesUnknown      = listenerwire.CodeRepositoriesUnknown
 	edgeTopicNotPublished        = "topic_not_published"
 	edgeRoleNotInProject         = "role_not_in_project"
 	edgeSessionNotInProject      = "session_not_in_project"
@@ -65,8 +65,13 @@ type edgeRefusal struct {
 	retryAfter int
 }
 
+// refuseEdge gives a 503 its reason as its code too: a 503's reason is one of listenerwire's codes.
 func refuseEdge(status int, reason, message string, expected ...string) *edgeRefusal {
-	return &edgeRefusal{status: status, body: listenerwire.EdgeRefusal{Error: message, Reason: reason, Expected: expected}}
+	refusal := &edgeRefusal{status: status, body: listenerwire.EdgeRefusal{Error: message, Reason: reason, Expected: expected}}
+	if status == http.StatusServiceUnavailable {
+		refusal.body.Code = reason
+	}
+	return refusal
 }
 
 func (e *edgeRefusal) write(w http.ResponseWriter) {
@@ -366,7 +371,8 @@ func writeEdgeReleaseRefusal(ctx context.Context, w http.ResponseWriter, r *http
 		return
 	}
 	w.Header().Set("Retry-After", "1")
-	refusals.writeError(w, r, refusedEdgeReleaseFailed, http.StatusServiceUnavailable, fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err))
+	refusals.writeJSON(w, r, refusedEdgeReleaseFailed, http.StatusServiceUnavailable,
+		listenerwire.APIError{Code: listenerwire.CodeEdgeReleaseFailed, Error: fmt.Sprintf("%s: %s", edgeReleaseFailedPrefix, err)})
 }
 
 func requestRoleRule(projects []string, edge bool, private *privateHold) store.RoleRule {
