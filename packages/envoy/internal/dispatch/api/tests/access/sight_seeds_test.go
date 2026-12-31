@@ -133,6 +133,7 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 	}
 	for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
 		seedOwnRows(t, f, login)
+		seedOwnReviews(t, f, login)
 	}
 	f.WalkValues["GET /api/v1/asks/open ?"] = "project=" + apitest.SightHidden
 	seedHiddenAttestation(t, tour, f)

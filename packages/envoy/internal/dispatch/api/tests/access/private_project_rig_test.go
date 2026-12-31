@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -72,31 +73,35 @@ func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 					path, conditional.Code, conditional.Header().Get("ETag"))
 			}
 			v2 := strings.HasPrefix(path, "/api/v2/")
-			assertParentOnly := func(response *httptest.ResponseRecorder) {
+			assertParentOnly := func(response *httptest.ResponseRecorder, want ...string) {
 				t.Helper()
 				apitest.RequireTaken(t, "read the parent's visible activity", response, http.StatusOK)
 				var items []model.Event
 				if v2 {
 					page := apitest.DecodeBody[core.PageForTest[model.Event]](t, response)
 					items = page.Items
-					if page.Total != 1 {
-						t.Errorf("parent-only activity total = %d; want 1", page.Total)
+					if page.Total != 4 {
+						t.Errorf("parent-only activity total = %d; want 4, each event of the hidden child among them", page.Total)
 					}
 				} else {
 					items = apitest.DecodeBody[[]model.Event](t, response)
 				}
-				if len(items) != 1 || items[0].Type != "issue.created" ||
-					strings.Contains(response.Body.String(), child) || strings.Contains(response.Body.String(), `"in_progress"`) {
-					t.Errorf("parent-only activity reader got %s; want only the parent's creation", response.Body)
+				var kinds []string
+				for _, item := range items {
+					kinds = append(kinds, item.Type)
+				}
+				if !slices.Equal(kinds, want) || strings.Contains(response.Body.String(), child) || strings.Contains(response.Body.String(), `"in_progress"`) {
+					t.Errorf("parent-only activity reader got %s; want %v and nothing of the child", response.Body, want)
 				}
 			}
-			assertParentOnly(rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil))
-			assertParentOnly(conditional)
+			const withheld = contracts.DispatchWithheldEvent
+			assertParentOnly(rig.Send(t, apitest.ScopedToken, http.MethodGet, path, nil), "issue.created", withheld, withheld, withheld)
+			assertParentOnly(conditional, "issue.created", withheld, withheld, withheld)
 			sort := "?order=desc"
 			if v2 {
 				sort = "?sort=-seq"
 			}
-			assertParentOnly(rig.Send(t, apitest.ScopedToken, http.MethodGet, path+sort+"&limit=1", nil))
+			assertParentOnly(rig.Send(t, apitest.ScopedToken, http.MethodGet, path+sort+"&limit=1", nil), withheld)
 		})
 	}
 	batch := "/api/v2/events/pages?issue=" + parent + "&events_limit=1"
@@ -105,9 +110,8 @@ func TestIssueActivityRespectsTheChildsProject(t *testing.T) {
 		t.Fatalf("latest activity of the parent for the authorized reader: %d %s", inside.Code, inside.Body)
 	}
 	outside := rig.Send(t, apitest.ScopedToken, http.MethodGet, batch, nil)
-	if outside.Code != http.StatusOK || !strings.Contains(outside.Body.String(), `"issue.created"`) {
-		t.Errorf("latest activity in the projected page: got %d %s, want the parent's creation",
-			outside.Code, outside.Body)
+	if outside.Code != http.StatusOK || !strings.Contains(outside.Body.String(), `"`+contracts.DispatchWithheldEvent+`"`) || strings.Contains(outside.Body.String(), "child.") {
+		t.Errorf("latest activity in the projected page: got %d %s, want a row that tells nothing of the child", outside.Code, outside.Body)
 	}
 }
 
@@ -698,6 +702,144 @@ func TestAPersonsOwnAnswersOnV2LeaveOutAPrivateProject(t *testing.T) {
 	}
 }
 
+type ownReviews struct{ issue, seen, byParent, hidden string }
+
+var hiddenArchitect = model.Actor{Kind: "session", ID: "ses-parent-architect", Project: new(apitest.SightHidden)}
+
+func seedOwnReviews(t *testing.T, f *testserver.SightFixture, login string) ownReviews {
+	t.Helper()
+	filed := func(project string) model.Issue {
+		return apitest.CreatedIssue(t, "file an issue of "+project+" under HIDDEN's", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
+			"project": project, "title": "Reviewed by " + login, "spec": "# Reviewed\n", "parent": f.Hidden.Issue, "assignee": login, "force": true,
+		}))
+	}
+	seen, hidden := filed(apitest.SightSeen), filed(apitest.SightHidden)
+	reviews := ownReviews{
+		issue:  seen.Key,
+		seen:   apitest.ReviewDocument(t, f.Rig.Handler, seen.PrimaryArtifactID, login, "approved", "").ID,
+		hidden: apitest.ReviewDocument(t, f.Rig.Handler, hidden.PrimaryArtifactID, login, "approved", "").ID,
+	}
+	apitest.SeedExec(t, f.Rig.Database, "place HIDDEN's architect in HIDDEN", `insert into session_projects (session_id, project_key) values ($1, $2)`,
+		hiddenArchitect.ID, apitest.SightHidden)
+	if err := f.Rig.Database.Pool.QueryRow(t.Context(), `
+		insert into artifact_reviews (artifact_id, version, state, kind, actor, parent_issue_key)
+		values ($1, 1, 'approved', 'parent_owner', $3, $2) returning id::text`,
+		seen.PrimaryArtifactID, f.Seen.Issue, hiddenArchitect).Scan(&reviews.byParent); err != nil {
+		t.Fatalf("store the approval of HIDDEN's architect: %v", err)
+	}
+	f.WalkMarkers = append(f.WalkMarkers, reviews.hidden)
+	return reviews
+}
+
+func TestAPersonsOwnReviewsOnV2LeaveOutAPrivateProject(t *testing.T) {
+	t.Parallel()
+	reviews := map[string]ownReviews{}
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *testserver.SightFixture) {
+		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, login, "full", "")
+			reviews[login] = seedOwnReviews(t, f, login)
+		}
+	})
+	read := func(login, query string) (core.PageForTest[core.MyReviewRead], string) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, "/api/v2/me/reviews"+query, nil, login)
+		apitest.RequireTaken(t, query+" as "+login, response, http.StatusOK)
+		return apitest.DecodeBody[core.PageForTest[core.MyReviewRead]](t, response), response.Body.String()
+	}
+	require := func(login, query string, total int, want ...string) {
+		t.Helper()
+		listed, body := read(login, query)
+		var got []string
+		for _, item := range listed.Items {
+			got = append(got, item.ID)
+		}
+		if !slices.Equal(got, want) || listed.Total != total {
+			t.Errorf("%s as %s: reviews %v of %d, want %v of %d: %s", query, login, got, listed.Total, want, total, body)
+		}
+	}
+	outsider, control := reviews[apitest.SightOutsider], reviews[apitest.SightControl]
+	require(apitest.SightOutsider, "", 2, outsider.byParent, outsider.seen)
+	require(apitest.SightOutsider, "?limit=1&offset=2", 2)
+	require(apitest.SightOutsider, "?project="+apitest.SightHidden, 0)
+	require(apitest.SightOutsider, "?root="+f.Hidden.Issue, 0)
+	require(apitest.SightControl, "", 3, control.byParent, control.hidden, control.seen)
+	require(apitest.SightControl, "?limit=1&offset=3", 3)
+	require(apitest.SightControl, "?root="+f.Hidden.Issue, 3, control.byParent, control.hidden, control.seen)
+
+	_, hidden := read(apitest.SightOutsider, "?root="+f.Hidden.Issue)
+	if _, unknown := read(apitest.SightOutsider, "?root="+apitest.SightHidden+"-1999999999"); hidden != unknown {
+		t.Errorf("root= of HIDDEN's issue as %s: %s, and of one nobody holds: %s", apitest.SightOutsider, hidden, unknown)
+	}
+	for _, want := range []struct {
+		login, root string
+		approver    model.Actor
+	}{
+		{apitest.SightOutsider, outsider.issue, model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}},
+		{apitest.SightControl, f.Hidden.Issue, hiddenArchitect},
+	} {
+		listed, body := read(want.login, "?project="+apitest.SightSeen)
+		if len(listed.Items) != 2 {
+			t.Fatalf("SEEN's reviews as %s: %s, want 2", want.login, body)
+		}
+		if listed.Items[0].Root != want.root || listed.Items[1].Root != want.root {
+			t.Errorf("SEEN's reviews as %s: %s, want the root %q", want.login, body, want.root)
+		}
+		if got := listed.Items[0].Actor; !reflect.DeepEqual(got, want.approver) {
+			t.Errorf("SEEN's approval by HIDDEN's architect names %+v as %s, want %+v: %s", got, want.login, want.approver, body)
+		}
+	}
+}
+
+func TestAPersonsOwnReviewsNameNoParentOrArchitectTheyMayNotRead(t *testing.T) {
+	t.Parallel()
+	reviews := map[string]ownReviews{}
+	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *testserver.SightFixture) {
+		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
+			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, login, "full", "")
+			reviews[login] = seedOwnReviews(t, f, login)
+			apitest.SeedExec(t, f.Rig.Database, "hang the approval of HIDDEN's architect on HIDDEN's issue",
+				`update artifact_reviews set parent_issue_key = $2 where id::text = $1`, reviews[login].byParent, f.Hidden.Issue)
+		}
+	})
+	outsider, control := reviews[apitest.SightOutsider], reviews[apitest.SightControl]
+	for _, path := range []string{"/api/v1/me/reviews", "/api/v2/me/reviews"} {
+		for _, want := range []struct {
+			login, root string
+			ids         []string
+			parent      *string
+			approver    model.Actor
+		}{
+			{apitest.SightOutsider, outsider.issue, []string{outsider.byParent, outsider.seen}, nil,
+				model.Actor{Kind: "system", ID: contracts.DispatchHiddenWorkflowActorID}},
+			{apitest.SightControl, f.Hidden.Issue, []string{control.byParent, control.hidden, control.seen}, &f.Hidden.Issue, hiddenArchitect},
+		} {
+			response := apitest.DispatchRequest(t, f.Rig.Handler, http.MethodGet, path, nil, want.login)
+			apitest.RequireTaken(t, path+" as "+want.login, response, http.StatusOK)
+			listed := apitest.DecodeBody[struct {
+				Rows, Items []core.MyReviewRead
+				Total       int
+			}](t, response)
+			var ids []string
+			rows := append(listed.Rows, listed.Items...)
+			for _, row := range rows {
+				ids = append(ids, row.ID)
+			}
+			if !slices.Equal(ids, want.ids) || listed.Total != len(want.ids) {
+				t.Errorf("%s as %s: reviews %v of %d, want %v", path, want.login, ids, listed.Total, want.ids)
+			}
+			at := slices.Index(ids, want.ids[0])
+			if at < 0 {
+				t.Fatalf("%s as %s leaves out the approval of SEEN's document: %s", path, want.login, response.Body.String())
+			}
+			approval := rows[at]
+			if approval.Root != want.root || !reflect.DeepEqual(approval.ParentIssueKey, want.parent) || !reflect.DeepEqual(approval.Actor, want.approver) {
+				t.Errorf("%s as %s: %s, want the approval of SEEN's document with the root %q, the parent %v and the actor %+v",
+					path, want.login, response.Body.String(), want.root, want.parent, want.approver)
+			}
+		}
+	}
+}
+
 func TestTheRootOfAPersonsOwnAnswersAndReviewsStopsAtAnIssueTheyMayNotRead(t *testing.T) {
 	t.Parallel()
 	const owner, outsider = apitest.BrokerTestPerson, apitest.SightOutsider
@@ -745,7 +887,7 @@ func TestTheRootOfAPersonsOwnAnswersAndReviewsStopsAtAnIssueTheyMayNotRead(t *te
 		{"the owner, under the private top", owner, hiddenTop, map[string]string{second: hiddenTop, third: hiddenTop}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, target := range []string{"/api/v2/me/answers", "/api/v1/me/answers", "/api/v1/me/reviews"} {
+			for _, target := range []string{"/api/v2/me/answers", "/api/v1/me/answers", "/api/v1/me/reviews", "/api/v2/me/reviews"} {
 				if tc.root != "" {
 					target += "?root=" + tc.root
 				}
