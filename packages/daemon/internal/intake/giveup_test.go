@@ -359,14 +359,11 @@ func registerCaptureController(t *testing.T, pool *pgxpool.Pool) {
 	}
 }
 
-// recordCaptureIssue records key as a Legion tree root of CAPTURE. A give-up of the issue's event then
-// keeps its record and is told to its architect; a give-up of an event of an issue no one records
-// keeps no record.
-func recordCaptureIssue(t *testing.T, pool *pgxpool.Pool, key string) {
+func recordIssueForGiveUp(t *testing.T, pool *pgxpool.Pool, key string) {
 	t.Helper()
-	ctx := context.Background()
+	ctx := t.Context()
 	if err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		_, err := recordtest.SeedAt(ctx, tx, record.NewStore(), record.Issue{Key: key, Tree: key, Project: "CAPTURE", Title: "the root",
+		_, err := recordtest.SeedAt(ctx, tx, record.NewStore(), record.Issue{Key: key, Tree: key, Project: claim.ProjectOfKey(key), Title: "the root",
 			Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "M", HandedOver: true,
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}, phase.Implementing)
 		return err
@@ -434,7 +431,7 @@ func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 	consumer := dispatchConsumerName("CAPTURE")
 	captured := capturedIssueUpdatedEnvelope(t)
 	feed := capturedFeed(t)
-	recordCaptureIssue(t, pool, "CAPTURE-3")
+	recordIssueForGiveUp(t, pool, "CAPTURE-3")
 	for i, row := range []struct {
 		name       string
 		data       []byte
@@ -489,7 +486,7 @@ func TestTheTermFollowsTheCommittedRecord(t *testing.T) {
 func TestAMessageWhoseTermFailedComesBackAndIsTerminatedWithNoSecondRecord(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	recordCaptureIssue(t, pool, "CAPTURE-3")
+	recordIssueForGiveUp(t, pool, "CAPTURE-3")
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
@@ -543,7 +540,7 @@ func TestWhileTheRecordCannotBeWrittenTheMessageIsNakedAndRecordedLater(t *testi
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			raw := migratedPool(t)
-			recordCaptureIssue(t, raw, "CAPTURE-3")
+			recordIssueForGiveUp(t, raw, "CAPTURE-3")
 			pool := &failingRecordPool{TxPool: testpg.ForProject(raw)}
 			pool.refuse.Store(true)
 			run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
@@ -582,7 +579,7 @@ func TestAGiveUpWhoseCommitFailsStillRecordsTheDeliverysFailure(t *testing.T) {
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	consumer := dispatchConsumerName("CAPTURE")
 	raw := migratedPool(t)
-	recordCaptureIssue(t, raw, "CAPTURE-3")
+	recordIssueForGiveUp(t, raw, "CAPTURE-3")
 	pool := &failingRecordPool{TxPool: testpg.ForProject(raw)}
 	run := boundRun(t, pool, &lockedBuffer{}, clocktest.New(now))
 	calls := 0
@@ -614,7 +611,7 @@ func TestAGiveUpWhoseCommitFailsStillRecordsTheDeliverysFailure(t *testing.T) {
 func TestAGiveUpIsLoggedOnceAtError(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	recordCaptureIssue(t, pool, "CAPTURE-3")
+	recordIssueForGiveUp(t, pool, "CAPTURE-3")
 	now := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
 	logs := &lockedBuffer{}
 	run := boundRun(t, pool, logs, clocktest.New(now))

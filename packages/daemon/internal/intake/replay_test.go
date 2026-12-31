@@ -67,7 +67,7 @@ func storedGiveUpOf(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessa
 			err = errors.New("it had no open failure to give up")
 		}
 		if err == nil && given.Dropped {
-			given, err = keptByAnEarlierRelease(ctx, tx, message, deliveries, record.GiveUpBound, "the handler failed", replayNow.Add(-time.Minute))
+			given, err = KeepEarlierGiveUpForTest(ctx, tx, message, deliveries, record.GiveUpBound, "the handler failed", replayNow.Add(-time.Minute))
 		}
 		return err
 	}); err != nil {
@@ -76,10 +76,10 @@ func storedGiveUpOf(t *testing.T, pool *pgxpool.Pool, message record.IntakeMessa
 	return given
 }
 
-// keptByAnEarlierRelease writes the given-up record of message that a release before this one kept.
+// KeepEarlierGiveUpForTest writes a give-up record that a release before this one would have kept.
 // Today's give-up of an event of an issue that no Legion tree records keeps no record, but the
 // records an earlier release kept of such events stay, and replay and discard act on them.
-func keptByAnEarlierRelease(ctx context.Context, tx pgx.Tx, message record.IntakeMessage, deliveries int,
+func KeepEarlierGiveUpForTest(ctx context.Context, tx pgx.Tx, message record.IntakeMessage, deliveries int,
 	reason record.IntakeGiveUpReason, lastError string, at time.Time) (record.IntakeFailure, error) {
 	records := record.NewStore()
 	failure, err := records.NoteFailure(ctx, tx, message, deliveries, lastError, at)
@@ -115,7 +115,7 @@ func storedUndecodable(t *testing.T, pool *pgxpool.Pool, consumer, subject strin
 			err = errors.New("it was recorded already")
 		}
 		if err == nil && given.Dropped {
-			given, err = keptByAnEarlierRelease(ctx, tx, message, 1, record.GiveUpUndecodable, decodeError, replayNow.Add(-time.Minute))
+			given, err = KeepEarlierGiveUpForTest(ctx, tx, message, 1, record.GiveUpUndecodable, decodeError, replayNow.Add(-time.Minute))
 		}
 		return err
 	}); err != nil {
@@ -187,7 +187,7 @@ func TestAReplayAppliesTheStoredMessageOnceThroughTheLiveHandling(t *testing.T) 
 	t.Parallel()
 	ctx := context.Background()
 	raw := migratedPool(t)
-	recordCaptureIssue(t, raw, "CAPTURE-3")
+	recordIssueForGiveUp(t, raw, "CAPTURE-3")
 	pool := testpg.ForProject(raw)
 	js, stream := testJetStream(t)
 	spec := boundSpec(&lockedBuffer{}, 1, time.Nanosecond)

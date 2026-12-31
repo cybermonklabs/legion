@@ -613,6 +613,7 @@ func TestABootedDaemonOpensNoDispatchServerDurable(t *testing.T) {
 func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
+	recordIssueForGiveUp(t, pool, "CAPTURE-208")
 	createWrites(t, pool)
 	js, stream := testJetStream(t)
 	logs := &lockedBuffer{}
@@ -622,7 +623,7 @@ func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 	stop := startConsume(t, js, spec, pool, writeHandler("applied", nil))
 	defer stop()
 
-	publish(t, js, "notifications.dispatch.issue.CAPTURE-208.issue.updated", []byte(`{`))
+	unowned := publish(t, js, "notifications.dispatch.issue.CAPTURE-209.issue.updated", []byte(`{`))
 	last := publish(t, js, "notifications.dispatch.issue.CAPTURE-208.issue.updated", envelopeJSON(t, "dispatch-poison", "dispatch", `{"id":1,"issue_key":"CAPTURE-208","seq":1,"notify":true,"type":"issue.updated","payload":{"key":"CAPTURE-999","status":"todo","title":"wrong key"}}`))
 	const giveUp = "intake: a message was given up"
 	testwait.Eventually(t, "two give-up lines", func() bool { return strings.Count(logs.String(), giveUp) == 2 })
@@ -637,10 +638,11 @@ func TestConsumeTermsPoisonMessagesOnce(t *testing.T) {
 		t.Fatalf("%d give-up lines name the reason undecodable, want both:\n%s", got, logs)
 	}
 	records := intakeRecords(t, pool)
-	if len(records) != 2 || !records[0].GivenUp() || !records[1].GivenUp() ||
-		records[0].GiveUpReason != record.GiveUpUndecodable || records[1].GiveUpReason != record.GiveUpUndecodable {
-		t.Fatalf("intake_failures = %+v, want one record of each message given up as undecodable", records)
+	if len(records) != 1 || records[0].StreamSeq != last.Sequence || records[0].GiveUpReason != record.GiveUpUndecodable {
+		t.Errorf("intake_failures = %+v, want only the recorded issue's undecodable message %d", records, last.Sequence)
 	}
+	requireLogLine(t, logs, "level=ERROR", giveUp, fmt.Sprintf("stream_seq=%d ", unowned.Sequence), "record_kept=false")
+	requireLogLine(t, logs, "level=ERROR", giveUp, fmt.Sprintf("stream_seq=%d ", last.Sequence), "record_kept=true")
 }
 
 func TestConsumeAcknowledgesAnotherProjectsDispatchEventWithoutApplyingIt(t *testing.T) {

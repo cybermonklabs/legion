@@ -179,6 +179,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
+		recordIssueForGiveUp(t, r.raw, pair.key)
 		r.run.spec.GiveUpDeliveries, r.run.spec.GiveUpAfter = 2, 0
 		r.feed.fail(errFeedUnanswered)
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
@@ -223,6 +224,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 			t.Parallel()
 			pair := readBackPair(t, "issue-updated")
 			r := newReadBack(t)
+			recordIssueForGiveUp(t, r.raw, pair.key)
 			r.run.spec.GiveUpDeliveries, r.run.spec.GiveUpAfter = 2, 0
 			r.feed.fail(errFeedUnanswered)
 			first := r.deliver(r.message(pair.subject, pair.envelope, 10, readBackStored))
@@ -262,6 +264,7 @@ func TestAFailedReadOfADispatchEventLeavesItToComeAgain(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
+		recordIssueForGiveUp(t, r.raw, pair.key)
 		r.feed.fail(errFeedUnanswered)
 		retained := readBackNow.Add(-(subjectforms.NotificationRetention - 30*time.Second))
 		first := r.deliver(r.message(pair.subject, pair.envelope, 10, retained))
@@ -289,6 +292,7 @@ func TestAReplayedDispatchGiveUpIsReadBack(t *testing.T) {
 		t.Parallel()
 		pair := readBackPair(t, "issue-updated")
 		r := newReadBack(t)
+		recordIssueForGiveUp(t, r.raw, pair.key)
 		given := r.givenUp(pair.subject, pair.envelope, 10)
 		replayed := r.replay(given.ID)
 		r.requireReads(t, pair.asked())
@@ -310,6 +314,7 @@ func TestAReplayedDispatchGiveUpIsReadBack(t *testing.T) {
 		stored := decodedEvent(t, pair.key, storedEvent)
 		r := newReadBack(t)
 		r.feed.store(pair.key, pair.id, storedEvent)
+		recordIssueForGiveUp(t, r.raw, pair.key)
 		given := r.givenUp(pair.subject, pair.envelope, 10)
 		replayed := r.replay(given.ID)
 		r.requireReads(t, pair.asked())
@@ -330,6 +335,7 @@ func TestAReplayedDispatchGiveUpIsReadBack(t *testing.T) {
 		r := newReadBack(t)
 		r.feed.store(pair.key, pair.id, pair.event)
 		r.feed.fail(errFeedUnanswered)
+		recordIssueForGiveUp(t, r.raw, pair.key)
 		given := r.givenUp(pair.subject, pair.envelope, 10)
 		replayed := r.replay(given.ID)
 		r.requireReads(t, pair.asked())
@@ -351,6 +357,7 @@ func TestAReplayedDispatchGiveUpIsReadBack(t *testing.T) {
 		if _, err := ApplyFact(context.Background(), testpg.ForProject(r.raw), "dispatch", pair.eventID(), decodedEnvelope(t, pair.subject, pair.envelope)); err != nil {
 			t.Fatalf("record %s as applied: %v", pair.eventID(), err)
 		}
+		recordIssueForGiveUp(t, r.raw, pair.key)
 		given := r.givenUp(pair.subject, pair.envelope, 10)
 		replayed := r.replay(given.ID)
 		r.requireReads(t)

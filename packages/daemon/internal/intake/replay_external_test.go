@@ -3,6 +3,7 @@ package intake_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"sync/atomic"
@@ -51,7 +52,15 @@ func TestAReplayOfAnUnrecordedChildsOldEventRecordsItAsDispatchShowsItNow(t *tes
 		if err != nil {
 			return err
 		}
-		given, _, err = records.GiveUpIntakeMessage(ctx, tx, project, failure.ID, record.GiveUpBound, "the handler failed", time.Now().Add(-98*time.Hour))
+		at := time.Now().Add(-98 * time.Hour)
+		dropped, gaveUp, err := records.GiveUpIntakeMessage(ctx, tx, project, failure.ID, record.GiveUpBound, "the handler failed", at)
+		if err != nil {
+			return err
+		}
+		if !gaveUp || !dropped.Dropped {
+			return fmt.Errorf("give-up = %+v, want the unrecorded child's give-up dropped", dropped)
+		}
+		given, err = intake.KeepEarlierGiveUpForTest(ctx, tx, message, 21, record.GiveUpBound, "the handler failed", at)
 		return err
 	}); err != nil {
 		t.Fatalf("give up %s's old event: %v", child, err)

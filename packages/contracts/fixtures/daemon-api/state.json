@@ -1779,7 +1779,7 @@
       "dueAt": "2126-09-22T09:18:11Z"
     }
   ],
-  "claimsToRefresh": 6,
+  "claimsToRefresh": 0,
   "controllerLocator": {
     "runtime": "kubernetes",
     "external": true,
@@ -2293,14 +2293,14 @@
       {
         "id": 1,
         "consumer": "legion-go-LEGION-dispatch",
-        "subject": "notifications.dispatch.issue.LEGION-213.issue.updated",
+        "subject": "notifications.dispatch.issue.LEGION-212.issue.updated",
         "streamSeq": 6044801,
         "storedAt": "2126-09-22T06:30:00Z",
         "eventId": "dispatch-6044801",
         "deliveries": 21,
         "gaveUpAt": "2126-09-22T07:31:04Z",
         "reason": "bound",
-        "lastError": "apply the issue event: read LEGION-213 from Dispatch: context deadline exceeded"
+        "lastError": "apply the issue event: read LEGION-212 from Dispatch: context deadline exceeded"
       }
     ]
   }

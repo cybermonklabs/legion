@@ -648,8 +648,8 @@ func populatedPodHolds(s *seeding) {
 func populatedIntake(s *seeding) {
 	publish := func(given record.IntakeFailure, at time.Time) {
 		s.t.Helper()
-		if given.NoticeID == 0 {
-			s.t.Fatalf("seed the give-up of %s's message %d: no notice counted it, though a controller is registered", given.Consumer, given.StreamSeq)
+		if given.Dropped || given.NoticeID == 0 {
+			s.t.Fatalf("seed the give-up of %s's message %d: want a record and a notice to its issue's architect", given.Consumer, given.StreamSeq)
 		}
 		row := s.lease(given.NoticeID, at, time.Minute)
 		s.in("the publish of the intake-gave-up notice", func(ctx context.Context, tx pgx.Tx) error {
@@ -658,22 +658,22 @@ func populatedIntake(s *seeding) {
 	}
 
 	bound := record.IntakeMessage{Project: "LEGION", Consumer: "legion-go-LEGION-dispatch",
-		Subject: "notifications.dispatch.issue.LEGION-213.issue.updated", StreamSeq: 6044801, StoredAt: at(22, 6, 30, 0),
-		Payload: []byte(`{"source":"dispatch","event_id":"dispatch-6044801","key":"LEGION-213"}`), EventSource: "dispatch", EventID: "dispatch-6044801"}
-	const boundError = "apply the issue event: read LEGION-213 from Dispatch: context deadline exceeded"
-	s.in("the first failed delivery of LEGION-213's event", func(ctx context.Context, tx pgx.Tx) error {
+		Subject: "notifications.dispatch.issue.LEGION-212.issue.updated", StreamSeq: 6044801, StoredAt: at(22, 6, 30, 0),
+		Payload: []byte(`{"source":"dispatch","event_id":"dispatch-6044801","key":"LEGION-212"}`), EventSource: "dispatch", EventID: "dispatch-6044801"}
+	const boundError = "apply the issue event: read LEGION-212 from Dispatch: context deadline exceeded"
+	s.in("the first failed delivery of LEGION-212's event", func(ctx context.Context, tx pgx.Tx) error {
 		_, err := s.records.NoteFailure(ctx, tx, bound, 1, boundError, at(22, 6, 30, 4))
 		return err
 	})
 	var boundGiven record.IntakeFailure
-	s.in("the give-up of LEGION-213's event at its bound", func(ctx context.Context, tx pgx.Tx) error {
+	s.in("the give-up of LEGION-212's event at its bound", func(ctx context.Context, tx pgx.Tx) error {
 		failure, err := s.records.NoteFailure(ctx, tx, bound, 21, boundError, at(22, 7, 31, 4))
 		if err != nil {
 			return err
 		}
 		given, gaveUp, err := s.records.GiveUpIntakeMessage(ctx, tx, "LEGION", failure.ID, record.GiveUpBound, boundError, at(22, 7, 31, 4))
 		if err == nil && !gaveUp {
-			s.t.Fatalf("seed the give-up of LEGION-213's event: record %d was no open failure", failure.ID)
+			s.t.Fatalf("seed the give-up of LEGION-212's event: record %d was no open failure", failure.ID)
 		}
 		boundGiven = given
 		return err
@@ -711,7 +711,9 @@ func populatedIntake(s *seeding) {
 	if len(swept) != 1 {
 		s.t.Fatalf("seed the sweep of the GitHub consumer: it gave up %+v, want the one failure it listed", swept)
 	}
-	publish(swept[0], at(22, 7, 56, 1))
+	if swept[0].Dropped || swept[0].NoticeID != 0 {
+		s.t.Fatalf("seed the give-up of the GitHub event: want a record for the operator and no notice, got %+v", swept[0])
+	}
 
 	undecodable := record.IntakeMessage{Project: "LEGION", Consumer: "legion-go-LEGION-dispatch",
 		Subject: "notifications.dispatch.issue.LEGION-214.issue.updated", StreamSeq: 6044896, StoredAt: at(22, 8, 40, 12),

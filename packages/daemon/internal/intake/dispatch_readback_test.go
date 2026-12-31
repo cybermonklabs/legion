@@ -213,6 +213,7 @@ func TestADispatchEventAlreadyAppliedIsNotReadAgain(t *testing.T) {
 		requireAsked(t, first, 1, 0, 0)
 		requireAsked(t, second, 1, 0, 0)
 
+		recordIssueForGiveUp(t, r.raw, pair.key)
 		given := r.givenUp(pair.subject, pair.envelope, 12)
 		if replayed := r.replay(given.ID); replayed.Outcome != ReplayAlreadyApplied {
 			t.Errorf("the replay answered %+v, want already applied", replayed)

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -50,11 +51,22 @@ func intakeRecordOf(t *testing.T, pool *pgxpool.Pool, consumer string, seq uint6
 
 func waitGivenUp(t *testing.T, pool *pgxpool.Pool, consumer string, seq uint64) record.IntakeFailure {
 	t.Helper()
+	bound := testwait.Bounded(t, 10*time.Second, testwait.Margin())
+	ctx, cancel := context.WithTimeout(t.Context(), bound)
+	defer cancel()
 	var given record.IntakeFailure
-	testwait.Eventually(t, fmt.Sprintf("the give-up record of %s's message %d", consumer, seq), func() bool {
-		found, ok := intakeRecordOf(t, pool, consumer, seq)
-		given = found
-		return ok && found.GivenUp()
+	testwait.WithinPolling(t, bound, testwait.Poll, fmt.Sprintf("the give-up record of %s's message %d within %s", consumer, seq, bound), func() bool {
+		records, err := readIntakeRecords(ctx, pool)
+		if err != nil && ctx.Err() == nil {
+			t.Fatalf("read intake_failures: %v", err)
+		}
+		for _, f := range records {
+			if f.Consumer == consumer && f.StreamSeq == seq && f.GivenUp() {
+				given = f
+				return true
+			}
+		}
+		return false
 	})
 	return given
 }
