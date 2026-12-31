@@ -22,9 +22,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net"
-	"os"
 	"path/filepath"
 	"slices"
 	"sync"
@@ -37,6 +37,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/acphub"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/backoff"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 )
 
 const (
@@ -67,16 +68,19 @@ const (
 // message of that prompt is there twice.
 //
 // The agent's socket listens before the program starts, and answers not-open until the conversation is
-// open. The socket of the clients also listens then, and answers when the conversation is open.
+// open. The socket of the clients also listens then, and answers when the conversation is open. Both
+// files stay after Run: the caller removes the agent's with the directory of the start, and the next Run
+// replaces the clients'.
 func Run(ctx context.Context, settings Settings, program Program, host Host, daemon Daemon) error {
 	return run(ctx, settings, program, host, daemon, func(socket string) (net.Listener, error) {
-		if err := os.Remove(socket); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := rolefile.Remove(socket); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return nil, fmt.Errorf("remove the old socket: %w", err)
 		}
 		listener, err := net.Listen("unix", socket)
 		if err != nil {
 			return nil, fmt.Errorf("listen for the agent and its clients: %w", err)
 		}
+		listener.(*net.UnixListener).SetUnlinkOnClose(false)
 		return listener, nil
 	}, time.Now)
 }
@@ -106,11 +110,8 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		}
 	}
 	defer func() { _ = clients.Close() }()
-	if err := os.Mkdir(settings.Saved, 0o700); err != nil && !errors.Is(err, os.ErrExist) {
-		return fmt.Errorf("make the directory of the saved requests: %w", err)
-	}
-	if err := syncDirectory(filepath.Dir(settings.Saved)); err != nil {
-		return fmt.Errorf("sync the directory above the saved requests: %w", err)
+	if err := makeSaved(settings.Saved); err != nil {
+		return err
 	}
 	r := &runner{
 		settings: settings,
@@ -123,6 +124,8 @@ func run(ctx context.Context, settings Settings, program Program, host Host, dae
 		unshown:  make(map[string]*turn),
 		untaken:  make(map[string]bool),
 		inserted: make(map[string]bool),
+		passed:   make(map[string]bool),
+		gotAt:    make(map[string]time.Time),
 		poked:    make(chan struct{}, 1),
 		lost:     make(chan error, 1),
 	}
@@ -175,6 +178,8 @@ type runner struct {
 	running      []journal.Held
 	cut          []journal.Held
 	dead         bool
+	passed       map[string]bool
+	gotAt        map[string]time.Time
 }
 
 func (r *runner) run(ctx context.Context, listener, clients net.Listener) error {
@@ -201,6 +206,7 @@ func (r *runner) run(ctx context.Context, listener, clients net.Listener) error 
 	work.Go(func() { r.serve(life, listener) })
 	work.Go(func() { r.tryAgain(life) })
 	work.Go(func() { r.insert(life) })
+	work.Go(func() { r.tellRefusals(life) })
 	work.Go(func() { r.keep(life) })
 
 	process, conn, exited, err := r.start(ctx)
@@ -259,14 +265,19 @@ func (r *runner) tellReports(ctx context.Context) {
 			return
 		}
 		r.tellOnce(ctx)
+		r.telling.Lock()
+		r.passRefusalsOn(ctx)
+		r.telling.Unlock()
 	}
 }
 
 func (r *runner) owesReport() bool {
+	r.telling.Lock()
+	defer r.telling.Unlock()
 	requests, _ := r.savedRequests()
 	return slices.ContainsFunc(requests, func(saved savedRequest) bool {
-		_, report := saved.request.(launcherwire.SavedReport)
-		return report && !saved.answered
+		_, wait := saved.request.(launcherwire.SavedWait)
+		return !wait && !saved.answered || r.unheard(saved)
 	})
 }
 

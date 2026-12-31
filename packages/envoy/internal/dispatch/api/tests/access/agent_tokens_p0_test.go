@@ -8,7 +8,7 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -21,7 +21,7 @@ func TestSettingsScopeMustBeExplicitAndCannotBeReadOnly(t *testing.T) {
 	browser := model.Actor{}
 	answer := httptest.NewRecorder()
 	explicit := []string{"settings"}
-	if scopes, ok := api.TokenScopesForTest(answer, request, browser, &explicit); !ok || !slices.Equal(scopes, explicit) {
+	if scopes, ok := access.TokenScopesForTest(answer, request, browser, &explicit); !ok || !slices.Equal(scopes, explicit) {
 		t.Fatalf("explicit settings: %q, accepted=%t, response=%s", scopes, ok, answer.Body.String())
 	}
 	for _, actor := range []model.Actor{
@@ -29,14 +29,14 @@ func TestSettingsScopeMustBeExplicitAndCannotBeReadOnly(t *testing.T) {
 		{Act: &model.ActorAct{Scopes: []string{"person", "p0", "settings"}}},
 	} {
 		answer := httptest.NewRecorder()
-		scopes, ok := api.TokenScopesForTest(answer, request, actor, nil)
+		scopes, ok := access.TokenScopesForTest(answer, request, actor, nil)
 		if !ok || slices.Contains(scopes, "settings") || slices.Contains(scopes, "p0") {
 			t.Fatalf("implicit scopes=%q accepted=%t, want neither settings nor p0", scopes, ok)
 		}
 	}
 	readOnly := []string{"read", "settings"}
 	answer = httptest.NewRecorder()
-	if scopes, ok := api.TokenScopesForTest(answer, request, browser, &readOnly); ok || answer.Code != http.StatusBadRequest {
+	if scopes, ok := access.TokenScopesForTest(answer, request, browser, &readOnly); ok || answer.Code != http.StatusBadRequest {
 		t.Fatalf("read with settings: %q accepted=%t status=%d", scopes, ok, answer.Code)
 	}
 }

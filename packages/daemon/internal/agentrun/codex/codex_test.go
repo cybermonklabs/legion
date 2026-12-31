@@ -44,6 +44,19 @@ func prepare(t *testing.T) (*codex.Codex, codex.Settings) {
 	return program, settings
 }
 
+func TestTheTextOfTheRoleIsReadThroughNoSymlink(t *testing.T) {
+	t.Parallel()
+	_, settings := prepare(t)
+	text := settings.RoleText
+	settings.RoleText += ".link"
+	if err := os.Symlink(text, settings.RoleText); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := codex.Prepare(settings); err == nil || !strings.Contains(err.Error(), settings.RoleText+" is a symlink") {
+		t.Errorf("Prepare with a symlink at the text of the role = %v, want a refusal that names it", err)
+	}
+}
+
 func TestCommandHoldsTheRolesSettings(t *testing.T) {
 	t.Parallel()
 	program, settings := prepare(t)
@@ -199,6 +212,32 @@ const (
 	compacted    = `{"timestamp":"2026-12-30T05:38:45.708Z","ordinal":21,"type":"compacted","payload":{"message":"Another language model started to solve this problem"}}`
 	requested    = `{"timestamp":"2026-12-30T05:37:06.410Z","ordinal":38,"type":"token_usage_record","payload":{"thread_id":"` + conversation + `","usage":{}}}`
 )
+
+func TestAConversationIsReadWithoutASymlink(t *testing.T) {
+	t.Parallel()
+	sought := agentrun.Sought{Blocks: []acp.ContentBlock{acp.TextBlock("What is the role word?")}}
+	for at, want := range map[string]string{"nothing": "", "day": "sessions/2026/12/30", "a linked directory": "sessions/2026/12/31", "file": "sessions/2026/12/30/" + first} {
+		t.Run(at, func(t *testing.T) {
+			t.Parallel()
+			program, settings := prepare(t)
+			keep(t, settings, first, question)
+			if err := os.Mkdir(filepath.Join(settings.Home, "sessions/2026/12/31"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if want != "" {
+				path, apart := filepath.Join(settings.Home, want), filepath.Join(t.TempDir(), "apart")
+				if err := errors.Join(os.Rename(path, apart), os.Symlink(apart, path)); err != nil {
+					t.Fatal(err)
+				}
+				want = path + " is a symlink"
+			}
+			found, err := program.Shows(conversation, sought)
+			if want == "" && (!found || err != nil) || want != "" && (found || err == nil || err.Error() != want) {
+				t.Errorf("shown %t (%v), want the error %q", found, err, want)
+			}
+		})
+	}
+}
 
 func TestConversationShowsAMessage(t *testing.T) {
 	t.Parallel()

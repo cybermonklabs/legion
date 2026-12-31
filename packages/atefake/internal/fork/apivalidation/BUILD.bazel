@@ -13,6 +13,7 @@ go_library(
     visibility = ["//packages/atefake:__subpackages__"],
     deps = [
         "//packages/atefake/internal/fork/egresspolicy",
+        "//packages/atefake/internal/fork/preview",
         "//packages/atefake/internal/fork/resources",
         "@com_github_spiffe_go_spiffe_v2//spiffeid",
         "@dev_ate_go_substrate//api/ateapi/v1:ateapi",

@@ -9,7 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"io"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/launcherwire"
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
+	"golang.org/x/sys/unix"
 )
 
 // Settings are what a start of Codex needs. Each path is absolute, as the program sees it.
@@ -53,7 +55,12 @@ type Codex struct {
 
 // Prepare reads the role's text and gives the program for one run.
 func Prepare(settings Settings) (*Codex, error) {
-	text, err := os.ReadFile(settings.RoleText)
+	file, err := rolefile.OpenFile(settings.RoleText, unix.O_RDONLY, 0)
+	if err != nil {
+		return nil, fmt.Errorf("open the text of the role: %w", err)
+	}
+	defer file.Close()
+	text, err := io.ReadAll(file)
 	if err != nil {
 		return nil, fmt.Errorf("read the text of the role: %w", err)
 	}

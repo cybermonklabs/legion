@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
+	"strings"
 	"time"
 
 	acp "github.com/coder/acp-go-sdk"
@@ -69,7 +70,8 @@ func (r *runner) prompt(t *turn) {
 	if t.sent {
 		note = r.before(t)
 		writer := legionacp.ActorLegion
-		if t.message != "" && !slices.ContainsFunc(r.items, func(it *item) bool { return it.id == t.message }) {
+		if t.message != "" && !strings.HasPrefix(t.message, refusalMessage("")) &&
+			!slices.ContainsFunc(r.items, func(it *item) bool { return it.id == t.message }) {
 			writer = ""
 		}
 		r.hub.Message(t.messageID(), writer, t.blocks)

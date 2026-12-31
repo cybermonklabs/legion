@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A daemon that repeats through the role service a message the listener already keeps for the
+  role gets `stored` with that copy's event id, even while nobody holds the role. The copy must
+  have the same key and message and name that daemon or no session. The repeat stores no new
+  copy. If the kept lane cannot be read, the answer is `unavailable`, so the daemon tries again
+  under the same key rather than sending a second message.
+time: 2026-12-29T07:08:00Z
+custom:
+    Issue: INFRA-9913
