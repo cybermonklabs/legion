@@ -214,81 +214,101 @@ func TestAChildsTaskWorkerComesBackInTheTreeItsIssueMovedTo(t *testing.T) {
 
 // A crash between a task worker's start and its stored locator leaves its claim launching with no process
 // recorded and its launch bound to that generation, and a launcher away at the restart leaves it so. When the
-// child moves then, the next launch pass ends the worker in the tree the child left. The end must find the
-// process first (settleBeforeMove): it adopts the process it finds, binds the launch to it and stops it, so the
-// launch is not left bound to a process that no claim holds.
+// child moves, after the restart or before it, the next launch pass ends the worker in the tree the child left.
+// The end must find the process first (settleBeforeMove): it adopts the process it finds, binds the launch to it
+// and stops it, so the launch is not left bound to a process that no claim holds.
 func TestAMoveDuringAnUnfinishedLaunchFindsItsProcessBeforeItEndsTheWorker(t *testing.T) {
 	t.Parallel()
 	const model, repo, agent, task, moved = "test-provider/model", "acme/widgets", "same-worker", "next", "LEGION-210"
-	ctx := t.Context()
-	st := taskCustodyTestStore(t)
-	r := newIssueRig(t)
-	r.sup.store, r.sup.deps.Store = st, st
-	r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
-	life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
-	if err != nil {
-		t.Fatal(err)
-	}
-	worker, err := claim.AgentToken(r.project, custodyTestIssue, agent)
-	if err != nil {
-		t.Fatal(err)
-	}
-	take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
-		t.Fatal(err)
-	}
-	launch, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: task, Attempt: custodyTestAttempt, Launch: 1}, take.TeamRun, worker)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const boot = "unfinished-moved-task-boot"
-	c := supervise.Claim{Token: worker, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch,
-		Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 1, BootTokenHash: supervise.HashBootToken(boot)}
-	if _, err := st.PutClaim(ctx, c); err != nil {
-		t.Fatal(err)
-	}
-	if err := st.BindTaskProcess(ctx, launch, c.Generation); err != nil {
-		t.Fatal(err)
-	}
-	running, err := r.rt.Spawn(ctx, runtime.SpawnSpec{Claim: worker, Project: r.project, Tree: custodyTestIssue, Issue: custodyTestIssue,
-		Role: c.Role, Generation: c.Generation, BootToken: boot})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if unfinished, err := r.sup.restore(ctx, []supervise.Claim{c}); err != nil || len(unfinished) != 1 {
-		t.Fatalf("restore the launch with no recorded process: %v, %v", unfinished, err)
-	}
-	m, found := r.sup.Machine(worker)
-	if !found || !m.View().Claim.UnfinishedLaunch() {
-		t.Fatalf("the restored claim is found %t, want a launch with no recorded process", found)
-	}
-	if _, err := st.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
-		values ($1, 'LEGION', $1, 'Root', 'implementing', 1, 'in_progress', 'AZ', 1)`, moved); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := st.Pool().Exec(ctx, `update issues set tree = $2, parent = $2 where key = $1`, custodyTestIssue, moved); err != nil {
-		t.Fatal(err)
-	}
-	next := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, Current: true, TeamRun: take.TeamRun,
-		Definition: dispatch.WorkflowTask{ID: task, Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}}
-	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{next}}
-	client := &movedTaskClient{st: st, team: take.TeamRun, revision: 6, numbers: []uint64{1}, sessions: map[uint64]string{}, retired: map[uint64]bool{}}
-	slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
-	ob := &outbox{supervisor: r.sup, pool: st.Pool(), records: record.NewStore(), log: quietLogger(), now: time.Now}
-	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: ob}
+	for _, row := range []struct {
+		name      string
+		moveFirst bool
+	}{
+		{name: "the daemon restarts, then the child moves"},
+		{name: "the child moves, then the daemon restarts", moveFirst: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			ctx := t.Context()
+			st := taskCustodyTestStore(t)
+			r := newIssueRig(t)
+			r.sup.store, r.sup.deps.Store = st, st
+			r.sup.deps.TaskClaim, r.sup.deps.TaskProcessHeld = st.HasTaskClaim, st.TaskProcessHeld
+			life, err := st.OpenTreeLifecycle(ctx, r.project, custodyTestIssue, treelifecycle.AuthorityWorkflow)
+			if err != nil {
+				t.Fatal(err)
+			}
+			worker, err := claim.AgentToken(r.project, custodyTestIssue, agent)
+			if err != nil {
+				t.Fatal(err)
+			}
+			take, err := st.ReserveTaskTake(ctx, custodyTestIssue, task, 5)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := st.RecordTaskTake(ctx, take, custodyTestAttempt); err != nil {
+				t.Fatal(err)
+			}
+			launch, err := st.ReserveTaskLaunch(ctx, claim.TaskLaunch{Issue: custodyTestIssue, Task: task, Attempt: custodyTestAttempt, Launch: 1}, take.TeamRun, worker)
+			if err != nil {
+				t.Fatal(err)
+			}
+			const boot = "unfinished-moved-task-boot"
+			c := supervise.Claim{Token: worker, Project: r.project, Issue: custodyTestIssue, Tree: custodyTestIssue, TreeEpoch: life.Epoch,
+				Role: claim.RoleImplementer, State: supervise.StateLaunching, Generation: 1, BootTokenHash: supervise.HashBootToken(boot)}
+			if _, err := st.PutClaim(ctx, c); err != nil {
+				t.Fatal(err)
+			}
+			if err := st.BindTaskProcess(ctx, launch, c.Generation); err != nil {
+				t.Fatal(err)
+			}
+			running, err := r.rt.Spawn(ctx, runtime.SpawnSpec{Claim: worker, Project: r.project, Tree: custodyTestIssue, Issue: custodyTestIssue,
+				Role: c.Role, Generation: c.Generation, BootToken: boot})
+			if err != nil {
+				t.Fatal(err)
+			}
+			move := func() {
+				t.Helper()
+				if _, err := st.Pool().Exec(ctx, `insert into issues (key, project, tree, title, phase, generation, status, rank, last_dispatch_seq)
+					values ($1, 'LEGION', $1, 'Root', 'implementing', 1, 'in_progress', 'AZ', 1)`, moved); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := st.Pool().Exec(ctx, `update issues set tree = $2, parent = $2 where key = $1`, custodyTestIssue, moved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if row.moveFirst {
+				move()
+			}
+			if unfinished, err := r.sup.restore(ctx, []supervise.Claim{c}); err != nil || len(unfinished) != 1 {
+				t.Fatalf("restore the launch with no recorded process: %v, %v", unfinished, err)
+			}
+			m, found := r.sup.Machine(worker)
+			if !found || !m.View().Claim.UnfinishedLaunch() {
+				t.Fatalf("the restored claim is found %t, want a launch with no recorded process", found)
+			}
+			if !row.moveFirst {
+				move()
+			}
+			next := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: task, Current: true, TeamRun: take.TeamRun,
+				Definition: dispatch.WorkflowTask{ID: task, Role: "implementer", Type: "implementation", Agent: agent, Model: model, Repository: repo}}
+			snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{next}}
+			client := &movedTaskClient{st: st, team: take.TeamRun, revision: 6, numbers: []uint64{1}, sessions: map[uint64]string{}, retired: map[uint64]bool{}}
+			slot := dispatch.WorkflowTaskSlot{ID: task, Key: task, TeamRun: take.TeamRun, Attempt: custodyTestAttempt, ReadinessRevision: 6, LaunchReady: true}
+			ob := &outbox{supervisor: r.sup, pool: st.Pool(), records: record.NewStore(), log: quietLogger(), now: time.Now}
+			w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatch: client, dispatchProject: "LEGION", projectID: r.project, outbox: ob}
 
-	err = w.launchSelectedTask(ctx, snapshot, slot)
-	testwait.Returns(t, "the move's end of the worker to settle", m.Wait)
-	saved, readErr := st.ReadTaskLaunch(ctx, launch.TaskLaunch, take.TeamRun)
-	stopped := slices.ContainsFunc(r.rt.CallsOf("Stop"), func(call fake.Call) bool { return call.Locator.Incarnation == running.Incarnation })
-	t.Logf("the launch pass after the move answered %v; the worker is %s in tree %s; launch 1 is at generation %d with locator %+v, ended %t (%v); the process %s stopped %t",
-		err, m.Claim().State, m.Claim().Tree, saved.ProcessGeneration, saved.ProcessLocator, saved.EndedAt != nil, readErr, running.Incarnation, stopped)
-	if readErr != nil || saved.ProcessLocator == nil || saved.ProcessLocator.Incarnation != running.Incarnation || !stopped {
-		t.Errorf("after the move's end the unfinished launch holds locator %+v (%v) and its process %s was stopped %t; want the launch bound to the process the end found, and that process stopped",
-			saved.ProcessLocator, readErr, running.Incarnation, stopped)
+			err = w.launchSelectedTask(ctx, snapshot, slot)
+			testwait.Returns(t, "the move's end of the worker to settle", m.Wait)
+			saved, readErr := st.ReadTaskLaunch(ctx, launch.TaskLaunch, take.TeamRun)
+			stopped := slices.ContainsFunc(r.rt.CallsOf("Stop"), func(call fake.Call) bool { return call.Locator.Incarnation == running.Incarnation })
+			t.Logf("the launch pass after the move answered %v; the worker is %s in tree %s; launch 1 is at generation %d with locator %+v, ended %t (%v); the process %s stopped %t",
+				err, m.Claim().State, m.Claim().Tree, saved.ProcessGeneration, saved.ProcessLocator, saved.EndedAt != nil, readErr, running.Incarnation, stopped)
+			if readErr != nil || saved.ProcessLocator == nil || saved.ProcessLocator.Incarnation != running.Incarnation || !stopped {
+				t.Errorf("after the move's end the unfinished launch holds locator %+v (%v) and its process %s was stopped %t; want the launch bound to the process the end found, and that process stopped",
+					saved.ProcessLocator, readErr, running.Incarnation, stopped)
+			}
+		})
 	}
 }
 
