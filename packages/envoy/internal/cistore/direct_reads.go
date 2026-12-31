@@ -26,36 +26,37 @@ type directRound struct {
 	reads, found, failed int
 }
 
-func (s *Store) headsOfCommit(ctx context.Context, owner, repo, sha string) ([]contracts.CIHead, error) {
+func (s *Store) headsOfCommit(ctx context.Context, owner, repo, sha string) (heads []contracts.CIHead, unread, err error) {
 	if s.watcher.Following() {
-		return s.heldHeads(owner, repo, sha), nil
+		return s.heldHeads(owner, repo, sha), nil, nil
 	}
 	round := s.joinDirectRound()
 	defer round.running.Done()
-	heads, err := s.headsOnLeader(ctx, owner, repo, sha)
+	heads, unread, err = s.headsOnLeader(ctx, owner, repo, sha)
 	s.direct.mu.Lock()
 	round.reads++
-	if err != nil {
-		round.failed++
-	} else if len(heads) > 0 {
+	if len(heads) > 0 {
 		round.found++
 	}
+	if unread != nil || err != nil {
+		round.failed++
+	}
 	s.direct.mu.Unlock()
-	return heads, err
+	return heads, unread, err
 }
 
-func (s *Store) headsOnLeader(ctx context.Context, owner, repo, sha string) ([]contracts.CIHead, error) {
+func (s *Store) headsOnLeader(ctx context.Context, owner, repo, sha string) (heads []contracts.CIHead, unread, err error) {
 	ctx, cancel := s.clock.WithTimeout(ctx, RecordWait)
 	defer cancel()
 	select {
 	case s.direct.slots <- struct{}{}:
 		defer func() { <-s.direct.slots }()
 	case <-ctx.Done():
-		return nil, fmt.Errorf("cistore: %d other events were asking the store for the records of their commits: %w", directReadsAtOnce, ctx.Err())
+		return nil, nil, fmt.Errorf("cistore: %d other events were asking the store for the records of their commits: %w", directReadsAtOnce, ctx.Err())
 	}
-	heads, err := s.recordsOnLeader(ctx, owner, repo, sha)
+	heads, unread, err = s.recordsOnLeader(ctx, s.newBucketReads(), owner, repo, sha)
 	slices.SortFunc(heads, headOrder)
-	return heads, err
+	return heads, unread, err
 }
 
 func (s *Store) joinDirectRound() *directRound {

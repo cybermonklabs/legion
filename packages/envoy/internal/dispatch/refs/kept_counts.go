@@ -133,8 +133,21 @@ func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []strin
 	if err != nil {
 		return "", nil, err
 	}
+	return keptAskCountSQL(live, len(ids) == 1, skip), args, nil
+}
+
+// AskBacklinkCountRead is the statement QueueAskBacklinkCounts sends for two or more asks, with
+// what it binds at $2 and $4: $1 is the asks' ids (text[]) and $3 the acting credential
+// (VisibilityArg). The Inbox's one read (package inbox) splices it in over the asks of its page,
+// which may be one ask or none, so it takes the array form whatever the count.
+func AskBacklinkCountRead() (statement string, kinds, excluded []string) {
+	live, _ := backlinkCountSQL("ask", AskBacklinkExclusions, false)
+	return keptAskCountSQL(live, false, keptChecks{}), nodeKinds, AskBacklinkExclusions
+}
+
+func keptAskCountSQL(live string, one bool, skip keptChecks) string {
 	keyed, missing, gate := `c.target_id = $1`, ``, `not exists (select 1 from stored)`
-	if len(ids) > 1 {
+	if !one {
 		keyed = `c.target_id = any($1)`
 		missing = `, missing as materialized (
 		select coalesce(array_agg(asked.id), '{}') as ids from unnest($1::text[]) asked (id)
@@ -167,7 +180,7 @@ func keptAskCountStatementWith(ctx context.Context, who model.Actor, ids []strin
 	select s.id, s.count::int from stored s where s.count <> 0
 	union all
 	select live.to_id, live.count from (` + live + `) live (to_id, count)
-	where ` + gate, args, nil
+	where ` + gate
 }
 
 func QueueAskBacklinkCounts(ctx context.Context, b *pgx.Batch, who model.Actor, ids []string, counts map[string]int) error {

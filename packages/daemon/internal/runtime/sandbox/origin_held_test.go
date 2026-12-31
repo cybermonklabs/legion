@@ -718,6 +718,8 @@ func TestAnOlderLaunchersSideHeadRefusalIsReadAgainWithEveryHead(t *testing.T) {
 		allRead bool
 	}{
 		{name: "a 64-digit side head", refusal: "jj answered " + strconv.Quote(side) + " for a side head, not a commit id", allRead: true},
+		{name: "the evolution of a 64-digit side head", refusal: "jj answered " + strconv.Quote(side+" "+strings.Repeat("ab", 64)) + " for a side head's evolution, not a commit id and its operation", allRead: true},
+		{name: "control: a side head of no whole width", refusal: "jj answered " + strconv.Quote(side[:50]) + " for a side head, not a commit id"},
 		{name: "control: another refusal", refusal: "jj: the workspace is locked by another operation"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
