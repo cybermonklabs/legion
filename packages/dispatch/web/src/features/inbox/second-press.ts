@@ -18,7 +18,9 @@ interface Run {
 
 interface Presses {
   run?: Run;
-  sent?: { readonly item: string; readonly repeats: boolean; at: number } | undefined;
+  sent?:
+    | { readonly item: string; readonly pressed: number; readonly repeats: boolean; at: number }
+    | undefined;
 }
 
 const pressesOf = new WeakMap<QueryClient, Presses>();
@@ -90,11 +92,19 @@ function useItemPresses(item: string) {
     const start = (repeats: boolean): void => {
       const { run } = presses;
       if (run !== undefined) run.acts = [run.acts[0]];
-      presses.sent = { at: performance.now(), item, repeats };
+      const now = performance.now();
+      presses.sent = { at: now, item, pressed: now, repeats };
     };
     const isSecond = (repeats: boolean): boolean => {
       const { run, sent } = presses;
-      if (repeats && sent?.repeats === true && sent.item === item) return false;
+      if (
+        repeats &&
+        sent?.repeats === true &&
+        sent.item === item &&
+        sent.pressed >= came.current.at
+      ) {
+        return false;
+      }
       const now = performance.now();
       if (run !== undefined && run === came.current.by && now - came.current.at < SECOND_PRESS_MS) {
         return true;

@@ -329,6 +329,43 @@ test("slow clicks while the next question loads do not let one beside the click 
   expect(sent).toEqual(["first"]);
 });
 
+test.each([
+  ["a click beside the one that sent it", [], 310],
+  ["a click after refused ones beside the one that sent it", [320, 277], 340],
+] as const)("%s opens a question again and takes no second press", async (_, before, opening) => {
+  const { sent, show } = onePlace();
+  await press("Answer first");
+  show(undefined);
+  for (const clientX of before) {
+    await tick(1_500);
+    await pressBeside(clientX);
+  }
+  await tick(1_500);
+  await pressBeside(opening);
+  show("first");
+  await tick(200);
+  await press("Answer first", { ...SPOT, clientX: opening });
+  expect(sent).toEqual(["first"]);
+
+  await tick(850);
+  await press("Answer first", { ...SPOT, clientX: opening });
+  expect(sent).toEqual(["first", "first"]);
+});
+
+test("an answer that lands after its question was opened again lets no second press through", async () => {
+  const { landing, sent, show } = onePlace();
+  await press("Answer first");
+  show(undefined);
+  await tick(500);
+  await pressBeside(310);
+  show("first");
+  await tick(100);
+  act(() => landing.get("first")?.());
+  await tick(100);
+  await press("Answer first", { ...SPOT, clientX: 310 });
+  expect(sent).toEqual(["first"]);
+});
+
 test("a second tap is measured from the tap that sent, not from an earlier one near it", async () => {
   const { sent, show } = onePlace();
   await tap("Cancel first");
