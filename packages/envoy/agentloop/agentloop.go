@@ -142,29 +142,27 @@ type Tool struct {
 }
 
 type Request struct {
-	Model            Model
-	System           string
-	History          []Message
-	Input            []Message
-	NoCache          bool
-	CacheSystem      bool
-	Session          string
-	Tools            []Tool
-	Bounds           Bounds
-	StreamLimit      int64
-	ReplyLimit       int
-	FirstToolIndex   int
-	Final            json.RawMessage
-	Check            func(value json.RawMessage) error
-	AskAgain         int
-	LastCall         string
-	CallAgainWhenCut int
-	OnText           func(delta string) error
-	OnPartial        func(call int, snapshot json.RawMessage) error
-	OnStep           func(Step) error
-	OnWait           func(until time.Time)
-	Log              *slog.Logger
-	Clock            Clock
+	Model          Model
+	System         string
+	History        []Message
+	Input          []Message
+	NoCache        bool
+	CacheSystem    bool
+	Session        string
+	Tools          []Tool
+	Bounds         Bounds
+	StreamLimit    int64
+	ReplyLimit     int
+	FirstToolIndex int
+	Final          json.RawMessage
+	Check          func(value json.RawMessage) error
+	AskAgain       int
+	OnText         func(delta string) error
+	OnPartial      func(call int, snapshot json.RawMessage) error
+	OnStep         func(Step) error
+	OnWait         func(until time.Time)
+	Log            *slog.Logger
+	Clock          Clock
 
 	base http.RoundTripper
 }

@@ -44,7 +44,7 @@ function seenOf({ plan, subagents, turn }: AgentConversation): Seen {
 }
 
 function mayStillRun(before: Seen["turn"], now: Seen["turn"]): boolean {
-  return before?.running === true && now?.running === false && !now.stoppable;
+  return before?.running === true && now?.running === false && now.idle !== true && !now.stoppable;
 }
 
 function waitingQuestions({ historyMessages, messages, results }: AgentConversation): string[] {

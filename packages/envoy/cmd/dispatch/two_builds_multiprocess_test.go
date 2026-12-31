@@ -126,14 +126,21 @@ func TestTwoBuildsKeepTheRoomsInStep(t *testing.T) {
 	for side, writer := range []*dispatchProcess{previous, current} {
 		rolledBack := fmt.Sprintf("bridge-rolled-back-%d", side)
 		waitForSettled(t, builds, artifactID)
-		roomProofRefuseCommit(t, builds, writer, "doc_updates", fmt.Sprintf("new.artifact_id = '%s'::uuid", artifactID),
-			http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
-			fmt.Sprintf(`{"ops":[{"op":"insert","after":"end","markdown":%q}]}`, rolledBack+"\n"))
-		testwait.Receive(t, "the browser on the "+builds.buildName(writer)+" to end after that build's edit was refused at its commit", browsers[side].ended)
+		failEdit := func(failure string) {
+			roomProofFailCommit(t, builds, writer, failure, "doc_updates", fmt.Sprintf("new.artifact_id = '%s'::uuid", artifactID),
+				http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits",
+				fmt.Sprintf(`{"ops":[{"op":"insert","after":"end","markdown":%q}]}`, rolledBack+"\n"))
+		}
+		failEdit(roomProofLostCommit)
+		testwait.Receive(t, "the browser on the "+builds.buildName(writer)+" to end after that build's edit lost its connection at its commit", browsers[side].ended)
 		roomProofRequireOpen(t, browsers[1-side])
 		browsers[side] = open(side, artifactID, "read-write")
 		older, newer = browsers[0], browsers[1]
-		roomProofRefuseCommit(t, builds, writer, "issues", fmt.Sprintf("new.key = '%s'", issue),
+		if writer == current {
+			failEdit(roomProofRefusedCommit)
+			roomProofRequireOpen(t, older, newer)
+		}
+		roomProofFailCommit(t, builds, writer, roomProofRefusedCommit, "issues", fmt.Sprintf("new.key = '%s'", issue),
 			http.MethodPatch, "/api/v1/issues/"+issue, `{"status":"done"}`)
 		roomProofRequireOpen(t, older, newer)
 		for index, browser := range browsers {
@@ -344,7 +351,12 @@ Each resident room closes.
 Retire one document with a browser on each build.
 `
 
-func roomProofRefuseCommit(t *testing.T, builds *twoBuilds, writer *dispatchProcess, table, condition, method, path, body string) {
+const (
+	roomProofRefusedCommit = `raise exception 'the proof refuses this commit'`
+	roomProofLostCommit    = `perform pg_terminate_backend(pg_backend_pid()); perform pg_sleep(60)`
+)
+
+func roomProofFailCommit(t *testing.T, builds *twoBuilds, writer *dispatchProcess, failure, table, condition, method, path, body string) {
 	t.Helper()
 	event := "insert"
 	if table == "issues" {
@@ -352,10 +364,10 @@ func roomProofRefuseCommit(t *testing.T, builds *twoBuilds, writer *dispatchProc
 	}
 	if _, err := builds.database.Pool.Exec(testwait.Context(t), fmt.Sprintf(`
 		create function room_proof_refuse_commit() returns trigger language plpgsql as $$
-		begin raise exception 'the proof refuses this commit'; end $$;
+		begin %s; return null; end $$;
 		create constraint trigger room_proof_refuse_commit after %s on %s
 		deferrable initially deferred for each row when (%s)
-		execute function room_proof_refuse_commit()`, event, table, condition)); err != nil {
+		execute function room_proof_refuse_commit()`, failure, event, table, condition)); err != nil {
 		t.Fatalf("arm the commit refusal: %v", err)
 	}
 	defer func() {

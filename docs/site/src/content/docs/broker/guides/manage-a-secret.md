@@ -201,6 +201,10 @@ refuses names the identity it refused ([Which sign-in may do what](#which-sign-i
   the subject `system:serviceaccount:cipher-azure:<NAME>` and `NAME` is lowercase (letters,
   digits, `-` and `.`); the one secret the deployment names in `BROKER_AZURE_LOGIN_SECRET`
   releases the broker's own projected token instead and is `--tier human` alone,
+  `tailscale-federation` for a Tailscale access token the broker gets for its own projected
+  Kubernetes token, whose stored value names the client id of a Tailscale federated identity,
+  `{"client_id": "<client id>"}`, and which mints only once the deployment binds the secret to that
+  client id in `BROKER_TAILSCALE_FEDERATION_SECRET` ([Concepts](/legion/broker/concepts/#requests-and-grants)),
   `google-service-account` for one Google service account the
   broker mints an access token as, whose stored value names that account:
   `{"service_account": "<id>@<project>.iam.gserviceaccount.com"}`, `anthropic-federation` for

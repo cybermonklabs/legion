@@ -17,6 +17,7 @@ import (
 	"testing/iotest"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -402,10 +403,16 @@ func routerGitHubRefusalRows(t *testing.T, rows routerRefusalRows) {
 	if _, err := database.Pool.Exec(t.Context(), `insert into people (email, member_kind) values ('outside@example.com', 'restricted')`); err != nil {
 		t.Fatalf("seed a restricted member: %v", err)
 	}
+	fault := commitfaulttest.New()
 	members, _ := newTestRouterWith(t, func(options *AppContextOptions) {
-		options.Store = database
+		options.Store = storetest.Reopened(t, database, func(config *pgxpool.Config) {
+			faultedDial(fault)(config)
+			config.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeDescribeExec
+		})
 	})
 	rows.record(t, "github-restricted-member", "RESTRICTED_MEMBER", 403, request(members, http.MethodGet, pull, "outside@example.com"))
+	fault.Arm(commitfaulttest.Unsent, "select member_kind from people")
+	rows.record(t, "github-member-kind-unread", "INTERNAL", 500, request(members, http.MethodGet, pull, person))
 
 	github := githubtest.Server(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method + " " + r.URL.Path {
@@ -469,7 +476,7 @@ func routerGitHubLinkRefusalRows(t *testing.T, rows routerRefusalRows) {
 	rows.record(t, "github-link-start-unconfigured", "GITHUB_LINK_UNCONFIGURED", 503, startLink(handler, http.MethodPost, linkOrigin, cookies, nil))
 	rows.record(t, "github-link-complete-unconfigured", "GITHUB_LINK_UNCONFIGURED", 503,
 		linkCompletionRig{handler: handler}.complete(linkOrigin, cookies, "fixed-code", "fixed-state"))
-	rig := newLinkCompletionRig(t, &linkGitHub{})
+	rig := newLinkCompletionRig(t, &linkGitHub{refusal: "fixed GitHub refusal"})
 	rows.record(t, "github-link-start-machine-credential", "BROWSER_SIGN_IN_REQUIRED", 403,
 		startLink(rig.handler, http.MethodPost, linkOrigin, rig.cookies, map[string]string{"Authorization": "Bearer fixed-token"}))
 	flow := rig.startAt(t, linkOrigin, rig.cookies)
@@ -484,6 +491,7 @@ func routerGitHubLinkRefusalRows(t *testing.T, rows routerRefusalRows) {
 	rows.record(t, "github-link-complete-no-code", "GITHUB_LINK_PARAMS_INVALID", 400, rig.complete(linkOrigin, withFlow, "", flow.state))
 	rows.record(t, "github-link-complete-form-too-large", "GITHUB_LINK_PARAMS_INVALID", 400,
 		rig.complete(linkOrigin, withFlow, strings.Repeat("c", githubLinkMaxBody), flow.state))
+	rows.record(t, "github-link-complete-refused", "GITHUB_LINK_REFUSED", 400, rig.complete(linkOrigin, withFlow, "fixed-code", flow.state))
 
 	linked := newLinkCompletionRig(t, &linkGitHub{})
 	flow = linked.startAt(t, linkOrigin, linked.cookies)
@@ -498,6 +506,20 @@ func routerGitHubLinkRefusalRows(t *testing.T, rows routerRefusalRows) {
 	}
 	rows.record(t, "github-link-complete-person-changed", "GITHUB_LINK_PERSON_CHANGED", 403,
 		linked.complete(linkOrigin, append([]*http.Cookie{stale.cookie}, signedInAt(t, linkGeneration+1)...), "fixed-code", stale.state))
+
+	for _, row := range []struct {
+		name, code string
+		status     int
+		answers    map[string]int
+	}{
+		{"github-link-complete-exchange-unanswered", "GITHUB_LINK_FAILED", 502, map[string]int{"/login/oauth/access_token": http.StatusBadGateway}},
+		{"github-link-complete-user-refused", "GITHUB_LINK_REFUSED", 400, map[string]int{"/user": http.StatusUnauthorized}},
+		{"github-link-complete-user-unanswered", "GITHUB_LINK_FAILED", 502, map[string]int{"/user": http.StatusBadGateway}},
+	} {
+		failing := newLinkCompletionRig(t, &linkGitHub{answers: row.answers})
+		flow := failing.startAt(t, linkOrigin, failing.cookies)
+		rows.record(t, row.name, row.code, row.status, failing.complete(linkOrigin, append([]*http.Cookie{flow.cookie}, failing.cookies...), "fixed-code", flow.state))
+	}
 
 	held := &linkGitHub{arrived: make(chan struct{}, 1), release: make(chan struct{})}
 	ending := newLinkCompletionRig(t, held)

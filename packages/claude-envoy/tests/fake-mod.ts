@@ -1,3 +1,4 @@
+import { appendFile } from "node:fs/promises"
 import { until } from "@legion/test-fixtures/wait"
 import {
   MOD_ROUTE_EVENTS,
@@ -57,6 +58,7 @@ export async function startFakeMod(
     readonly exited?: Promise<unknown>
     readonly wrote?: () => string
     readonly signal?: AbortSignal
+    readonly transcript?: string
   },
 ): Promise<FakeMod> {
   const calls: ModCall[] = []
@@ -77,10 +79,18 @@ export async function startFakeMod(
   const answerOf = async (request: ModRequest): Promise<ModResultValue> => {
     const answers = options.answers ?? {}
     switch (request.call) {
+      case "session.recorded":
+        return (await answers["session.recorded"]?.(request.args)) ?? {}
       case "session.message": {
         const own = answers["session.message"]
         if (own !== undefined) return await own(request.args)
-        await send(promptRow(request.args))
+        const row = promptRow(request.args)
+        if (options.transcript !== undefined) {
+          const { message, origin, uuid } = row
+          const line = { type: "user", sessionId: options.sessionId, uuid, origin, message }
+          await appendFile(options.transcript, `${JSON.stringify(line)}\n`)
+        }
+        await send(row)
         return { as: "prompt" }
       }
       case "command.run": {

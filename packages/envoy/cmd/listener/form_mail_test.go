@@ -520,6 +520,8 @@ func TestATakeoverReadsAFormerHoldersMailByFullName(t *testing.T) {
 		subjects []string
 		after    uint64
 		want     []string
+		seqs     []uint64
+		direct   bus.StoredMessage
 	}
 	holders := map[string]*holder{}
 	pass := func(record func(*holder) bus.TakeoverRecord, listed bool) func(*testing.T, *holder) {
@@ -542,6 +544,19 @@ func TestATakeoverReadsAFormerHoldersMailByFullName(t *testing.T) {
 			}
 			if !slices.Equal(kept, h.want) {
 				t.Errorf("the pass kept %q, want each of the former holder's messages once, in the order the stream stored them: %q", kept, h.want)
+			}
+			for i, copied := range storedEnvelopes(t, cfg.client, bus.KeptRoleSubject(h.role)) {
+				raw, err := cfg.client.JS().GetMsg(bus.Stream, copied.seq)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, sequence, ok := takenFrameOf(raw.Header.Get(natsgo.MsgIdHdr), h.role); !ok || sequence != h.seqs[i] {
+					t.Errorf("kept copy %d names original sequence %d, %t; want %d", i, sequence, ok, h.seqs[i])
+				}
+			}
+			direct, err := cfg.client.NextStoredMessage(testwait.Context(t), h.direct.Subject, h.direct.Sequence)
+			if err != nil || direct.Sequence != h.direct.Sequence || string(direct.Data) != string(h.direct.Data) {
+				t.Errorf("the takeover removed the genuine direct frame at %d on %s: %+v, %v", h.direct.Sequence, h.direct.Subject, direct, err)
 			}
 		}
 	}
@@ -571,7 +586,7 @@ func TestATakeoverReadsAFormerHoldersMailByFullName(t *testing.T) {
 			t.Fatal(err)
 		}
 		h.subjects = []string{formSubject(t, "INFRA", h.previous), mergeState,
-			contracts.AgentSubject("INFRA", h.previous), contracts.AgentSubject(contracts.NoProject, h.previous)}
+			formSubject(t, contracts.NoProject, h.previous), h.agent()}
 		for _, subject := range h.subjects {
 			if _, err := js.Publish(subject, marshalListenerEnvelope(t, listenerTestEnvelope(contracts.RoleTopicPrefix+"another-role", "full-name."+id.New()))); err != nil {
 				t.Fatalf("store another role's message on %s: %v", subject, err)
@@ -586,10 +601,19 @@ func TestATakeoverReadsAFormerHoldersMailByFullName(t *testing.T) {
 	for _, row := range rows {
 		h := holders[row.name]
 		h.after = last + 1
-		for i, subject := range []string{h.subjects[0], h.subjects[2], h.agent(), h.subjects[1], h.subjects[3], h.subjects[0], h.subjects[2]} {
+		for i, subject := range []string{h.subjects[0], h.subjects[2], h.agent(), h.subjects[1], h.subjects[2], h.subjects[0], h.subjects[2]} {
 			h.storeRoleMessage(t, subject, fmt.Sprintf("full-name-%d", i))
 			h.want = append(h.want, h.eventID)
+			h.seqs = append(h.seqs, h.first)
 		}
+		subject := contracts.AgentSubject("INFRA", h.previous)
+		item := listenerTestEnvelope(contracts.LegacyAgentSubject(h.previous), "full-name-direct-"+id.New())
+		data := marshalListenerEnvelope(t, item)
+		ack, err := js.Publish(subject, data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.direct = bus.StoredMessage{Subject: subject, Data: data, Sequence: ack.Sequence}
 	}
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {

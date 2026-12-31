@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `dispatch read` of an issue's log names each changed node of a `node.changed`.
+time: 2026-12-29T02:12:47Z
+custom:
+  Issue: pr17187

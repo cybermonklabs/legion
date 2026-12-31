@@ -16,7 +16,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-go build -o "$scratch/natsd" ./internal/testnats/cmd/natsd || exit 1
+go build $(scripts/nats-server-stamp.sh) -o "$scratch/natsd" ./internal/testnats/cmd/natsd || exit 1
 log="$scratch/natsd.log"
 : >"$log" || exit 1
 "$scratch/natsd" -js -p -1 -m -1 -sd "$scratch/store" >"$log" 2>&1 &

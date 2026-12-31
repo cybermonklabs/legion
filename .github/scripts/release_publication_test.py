@@ -587,7 +587,7 @@ class ReleasePublicationWiringTest(unittest.TestCase):
 
     def test_each_applicable_producer_mutation_is_refused(self):
         self.assert_contract_mutations(
-            boundary=False, pair_count=1379,
+            boundary=False, pair_count=1378,
             missing=(f"{LISTENER}:publish_indexes:listener", "leading_nbsp"),
             unexpected=("release.yaml:image_source:source", "uses_ref_changed"),
             default_counts={
@@ -600,7 +600,7 @@ class ReleasePublicationWiringTest(unittest.TestCase):
 
     def test_each_applicable_publication_boundary_mutation_is_refused(self):
         self.assert_contract_mutations(
-            boundary=True, pair_count=1622,
+            boundary=True, pair_count=1623,
             missing=(f"{LISTENER}:publish:listener_release", "shell_bash_c_true"),
             unexpected=(f"{LISTENER}:publish:listener_release", "uses_ref_changed"),
             default_counts={
@@ -1172,6 +1172,7 @@ class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
             ".github/scripts/release-push.sh": plan,
             ".github/scripts/release-registry-image.sh": f"{INFRA}:publish_postgres:postgres",
             ".github/scripts/release-reserve-plan.sh": reserve,
+            ".github/scripts/release-rollback-target.sh": "release.yaml:daemon_rollback:previous",
             ".github/scripts/release-version-args.jq": plan,
             ".github/scripts/release-smoke-envoy-infra.sh": "release.yaml:infra_build:#4",
             ".github/scripts/release-smoke-legion.sh": "release.yaml:legion_build:#4",
@@ -1181,7 +1182,7 @@ class ReleaseReservationWiringTest(ReleaseWorkflowTestCase):
             "scripts/daemon-contract-order.sh": f"{PLANNING}:plan_releases:contract_order",
             "scripts/go-third-party-notices.sh": "release.yaml:infra_build:#3",
         }
-        self.assertEqual(len(helpers), 24)
+        self.assertEqual(len(helpers), 25)
         with patch.object(guard, "run_helpers", side_effect=AssertionError("ran a helper on changed bytes")) as probe:
             for name, binding in helpers.items():
                 with self.subTest(helper=name):

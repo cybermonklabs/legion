@@ -169,7 +169,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 					IssueKey: &key,
 					Type:     "issue.updated",
 					Actor:    alice,
-					Payload:  map[string]any{"title": "Broker append"},
+					Payload:  model.IssueEventPayload{Issue: model.Issue{Title: "Broker append"}},
 				})
 				if err := tx.Commit(ctx); err != nil {
 					t.Fatalf("commit: %v", err)
@@ -305,7 +305,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 						IssueKey: &key,
 						Type:     "issue.updated",
 						Actor:    alice,
-						Payload:  map[string]any{"step": i},
+						Payload:  model.IssueEventPayload{Issue: model.Issue{Number: i}},
 					})
 				}
 				if err := tx.Commit(ctx); err != nil {
@@ -330,7 +330,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 					IssueKey: &key,
 					Type:     "issue.updated",
 					Actor:    alice,
-					Payload:  map[string]any{"rolled_back": true},
+					Payload:  model.IssueEventPayload{Issue: model.Issue{Title: "Rolled back"}},
 				})
 				if err := tx.Rollback(ctx); err != nil {
 					t.Fatalf("rollback: %v", err)
@@ -352,7 +352,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 					IssueKey: &keyA,
 					Type:     "issue.updated",
 					Actor:    alice,
-					Payload:  map[string]any{"owner": "A"},
+					Payload:  model.IssueEventPayload{Issue: model.Issue{Title: "Owner A"}},
 				})
 
 				bDone := make(chan model.Event, 1)
@@ -369,7 +369,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 						IssueKey: &keyB,
 						Type:     "issue.updated",
 						Actor:    alice,
-						Payload:  map[string]any{"owner": "B"},
+						Payload:  model.IssueEventPayload{Issue: model.Issue{Title: "Owner B"}},
 					}
 					if err := deps.Events.LockOwners(ctx, txB, ev); err != nil {
 						bErr <- err
@@ -466,8 +466,10 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 				if created == nil {
 					t.Fatalf("%s has no last event after its creation", issue.Key)
 				}
-				requireIssueStateAnswer(t, apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
-					map[string]any{"state": "done", "reason": "The work is complete."}, "alice"), issue.Key, "done")
+				stated := apitest.DispatchRequest(t, handler, http.MethodPut, apitest.IssueStatePath(issue.Key),
+					map[string]any{"state": "done", "reason": "The work is complete."}, "alice")
+				requireIssueStateAnswer(t, stated, issue.Key, "done")
+				testserver.NewTourContract(t).Hold(t, testserver.TableRoute(t, "PUT /api/v2/issues/{key}/state"), stated)
 				var types []string
 				var newest int64
 				if err := database.Pool.QueryRow(ctx, `

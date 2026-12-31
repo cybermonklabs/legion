@@ -12,7 +12,7 @@ body: |-
   second call to another deployment of the same model and version on the same endpoint with the
   same credential; unset, both calls go to DISPATCH_AZURE_EMBED_DEPLOYMENT. The answer is compared
   as the primary deployment's vectors, and the embedding queue never calls the second deployment. A
-  call to the second deployment that fails is logged at WARN once, and again only after a call to
+  call to the second deployment that fails is logged at WARNING once, and again only after a call to
   it has answered. The `calls` member of the search record's `embed` step lists the requests in
   the order they began. Each entry gives `deployment`, `us`, `outcome` (`ok`, `failed`, `canceled`
   or `timed_out`), `taken` and `idle_us`. The idle time is null until a call to that host has ended.

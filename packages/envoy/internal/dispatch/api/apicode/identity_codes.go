@@ -147,7 +147,7 @@ var (
 	// broker. /api/v2 answers no code its document does not list, so it cannot pass the code on,
 	// nor the status, which a client would read with that status's meaning for an answer Dispatch
 	// did not understand. 502 is what a gateway answers for an upstream answer it cannot vouch for,
-	// which this is, and the message names the broker's status, code and message.
+	// which this is, and the message names the broker's status and code, never its words.
 	AgentSecretsRefusalUndeclared = v2Only("AGENT_SECRETS_REFUSAL_UNDECLARED", http.StatusBadGateway, "The secrets broker refused the call under a code, or at a status, that the call does not declare, such as a code of a newer broker or a gateway's page in front of it; the error names the broker's status and code.")
 
 	ApproverAccountInput     = v2Only("APPROVER_ACCOUNT_INPUT", http.StatusBadRequest, "The secrets broker refused the decision: approver_issuer and approver_subject name one account, so both are given or neither is.")
