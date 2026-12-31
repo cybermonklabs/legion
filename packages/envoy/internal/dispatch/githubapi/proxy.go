@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -202,8 +203,50 @@ func (u *undecodable) Unwrap() error { return u.err }
 // Requests for one path share one read of GitHub, by a flight of its own and not by singleflight: an
 // answer that outdates other paths also marks the reads of them that still run as stale, and
 // singleflight shows neither the keys that run nor a call's state.
-func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts) {
+//
+// Where hides answers true of a pull request, a read of it by its number, as a pull request or as an
+// issue, answers as GitHub answers a number that nothing holds, before GitHub or facts is asked. A
+// nil hides hides none.
+func ProxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, hides Hides) {
+	if hides != nil && answeredHidden(w, r, hides) {
+		return
+	}
 	proxyREST(w, r, client, facts, proxyResponses)
+}
+
+// Hides reports whether the caller of the request whose context it is given may not read the pull
+// request number of repository (owner/name, in any letter case).
+type Hides func(ctx context.Context, repository string, number int) (bool, error)
+
+const gitHubNotFound = `{"message":"Not Found","documentation_url":"https://docs.github.com/rest","status":"404"}`
+
+func answeredHidden(w http.ResponseWriter, r *http.Request, hides Hides) bool {
+	path := strings.TrimPrefix(r.URL.Path, Prefix)
+	match := readable.FindStringSubmatch(path)
+	if match == nil || match[referenceGroup] == "" {
+		return false
+	}
+	number, err := strconv.Atoi(path[strings.LastIndexByte(path, '/')+1:])
+	if err != nil || number > math.MaxInt32 {
+		return false
+	}
+	hidden, err := hides(r.Context(), match[1]+"/"+match[2], number)
+	if err != nil {
+		if !accesslog.ClosedByClient(w, err) {
+			slog.Error("dispatch: the GitHub proxy could not read whether its caller sees a pull request",
+				append([]any{"path", "/" + path}, apirefusal.LogFields(err)...)...)
+		}
+		apirefusal.Write(w, r, apirefusal.V1, apicode.InternalError, "the GitHub proxy could not read whether its caller sees the pull request")
+		return true
+	}
+	if !hidden {
+		return false
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set(SourceHeader, SourceGitHub)
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = w.Write([]byte(gitHubNotFound))
+	return true
 }
 
 func proxyREST(w http.ResponseWriter, r *http.Request, client *githubapp.Client, facts Facts, cache *responseCache) {

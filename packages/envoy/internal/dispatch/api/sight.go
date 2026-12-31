@@ -47,12 +47,37 @@ func seenReferencedBy(ctx context.Context, referencedBy []model.ReferencedBy) []
 	return slices.DeleteFunc(referencedBy, func(edge model.ReferencedBy) bool { return !seen(edge.Project) })
 }
 
-// RestrictedMember reports whether login is a restricted member, for the router's routes beside
-// the table, which resolve no viewer of the table's: the GitHub proxy refuses such a member.
-func RestrictedMember(ctx context.Context, database *store.Store, login string) (bool, error) {
+// GitHubReader is what one signed-in person may read through the GitHub proxy, which the router
+// serves beside the table and so with no viewer of the table's.
+type GitHubReader struct {
+	database *store.Store
+	viewer   model.Viewer
+}
+
+// ReadGitHubReader reads what the person signed in as login may see.
+func ReadGitHubReader(ctx context.Context, database *store.Store, login string) (GitHubReader, error) {
 	defer core.AuthTimeOf(ctx).Span()()
-	kind, err := access.MemberKind(ctx, database.Pool, login)
-	return kind == model.MemberRestricted, err
+	viewer, err := access.Resolve(ctx, database.Pool, model.Actor{Kind: "user", ID: login, Credential: &model.Credential{}})
+	return GitHubReader{database: database, viewer: viewer}, err
+}
+
+// Restricted reports whether the reader is a restricted member, whom the proxy refuses.
+func (g GitHubReader) Restricted() bool { return g.viewer.Restricted }
+
+// HidesPullRequest reports whether the stored pull request number of repository belongs to an issue
+// of a project that the reader does not see. It reads nothing for a reader who sees every project.
+func (g GitHubReader) HidesPullRequest(ctx context.Context, repository string, number int) (bool, error) {
+	if access.SeesEveryRow(g.viewer) {
+		return false, nil
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	var hidden bool
+	if err := g.database.Pool.QueryRow(ctx, `select exists (select 1 from pull_request_heads head
+		where lower(head.repo) = lower($1) and head.number = $2 and `+access.IssueKeyHiddenClause("head.issue_key", "$3")+`)`,
+		repository, number, access.VisibilityArgument(g.viewer)).Scan(&hidden); err != nil {
+		return false, fmt.Errorf("read whether the caller sees the issue of a pull request: %w", err)
+	}
+	return hidden, nil
 }
 
 // check's (withinProjectScope, F0's R-35), and the credential's list decides it, with what its

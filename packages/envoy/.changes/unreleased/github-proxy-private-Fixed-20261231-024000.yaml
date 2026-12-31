@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  While a project is private, the dashboard's GitHub proxy answers a pull request of one of its issues as missing to a person who does not see that project.
+  It answered the pull request's title to every full member.
+time: 2026-12-31T02:40:00Z
+custom:
+  Issue: INFRA-10020
