@@ -105,14 +105,14 @@ func (r *liveRun) diesAlone(t *testing.T) {
 	before, known := len(r.daemon.ends()), len(r.seen.threads())
 	r.liveTurn(t, "Call your tool spawn_agent once, for a new subagent, with a name that no earlier one has, with exactly the message "+
 		"\"Answer with the word READY only.\" Do not wait for it, and never start it again. Then call your tool exec_command with the cmd "+
-		"`sleep 25` and with yield_time_ms 30000.")
-	eventually(t, 2*time.Minute, "the model did not start `sleep 25`, or its subagent did not end before that", func() bool {
-		return r.seen.command("sleep 25") && len(r.seen.threads()) > known && !r.seen.subagent()
+		"`sleep 24` and with yield_time_ms 30000.")
+	eventually(t, 2*time.Minute, "the model did not start `sleep 24`, or its subagent did not end before that", func() bool {
+		return r.seen.command("sleep 24") && len(r.seen.threads()) > known && !r.seen.subagent()
 	})
 	if err := exec.Command("pkill", "-KILL", "-P", strconv.Itoa(r.host.processes[len(r.host.processes)-1].cmd.Process.Pid)).Run(); err != nil {
 		t.Fatalf("kill Codex below its adapter: %v", err)
 	}
-	r.tellsOfTheDeath(t, before+2, "These background jobs of yours had ended before", "subagent ", "command `sleep 25`")
+	r.tellsOfTheDeath(t, before+2, "These background jobs of yours had ended before", "subagent ", "command `sleep 24`")
 }
 
 // tellsOfTheDeath waits for this many ends of turns, and looks for the one message about the death.
