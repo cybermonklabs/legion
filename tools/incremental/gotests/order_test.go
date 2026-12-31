@@ -290,14 +290,15 @@ func takesOver(t *testing.T) {
 `
 
 // A package can change in its TestMain how many of its tests run at once. go test asks for that number after TestMain.
-func TestAsManyTestsOfAPackageRunAtOnceAsWithGoTest(t *testing.T) {
+func asManyTestsOfAPackageRunAtOnceAsWithGoTest(t *testing.T, rows share) {
+	t.Helper()
 	text := counted
 	for _, name := range []string{"A", "B", "C", "D", "E", "F", "G", "H"} {
 		text += "func Test" + name + "(t *testing.T) { t.Parallel(); meets(t) }\n"
 	}
 	h := only(t, map[string]string{"c_test.go": text})
 	args := h.args
-	for _, one := range []struct {
+	for row, one := range []struct {
 		way         string
 		usual, with int
 	}{
@@ -309,6 +310,9 @@ func TestAsManyTestsOfAPackageRunAtOnceAsWithGoTest(t *testing.T) {
 		{"takes its output over", 3, 3},
 		{"starts itself", 3, 3},
 	} {
+		if !rows.has(row) {
+			continue
+		}
 		for _, given := range [][]string{nil, {"-parallel", "5"}} {
 			want := one.usual
 			if given != nil {
@@ -341,6 +345,18 @@ func TestAsManyTestsOfAPackageRunAtOnceAsWithGoTest(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestAsManyTestsOfAPackageRunAtOnceAsWithGoTestFirst(t *testing.T) {
+	asManyTestsOfAPackageRunAtOnceAsWithGoTest(t, share{0, 3})
+}
+
+func TestAsManyTestsOfAPackageRunAtOnceAsWithGoTestSecond(t *testing.T) {
+	asManyTestsOfAPackageRunAtOnceAsWithGoTest(t, share{1, 3})
+}
+
+func TestAsManyTestsOfAPackageRunAtOnceAsWithGoTestThird(t *testing.T) {
+	asManyTestsOfAPackageRunAtOnceAsWithGoTest(t, share{2, 3})
 }
 
 // The plug-in reads the number while the test runs. That is no part of what the test used, so nothing makes it run again.

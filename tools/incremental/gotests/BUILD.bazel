@@ -95,8 +95,12 @@ go_test(
         "GOTESTS_REWRITE": "$(rootpath //tools/incremental/gotests/reusego/rewrite)",
         "INCREMENTAL_ENGINE": "$(rootpath //tools/incremental:engine)",
     },  # keep
-    shards = 24,  # keep
-    tags = ["requires-ptrace"],  # keep
+    shards = 32,  # keep
+    # Each of these tests has the go command compile and link, on several processors at once.
+    tags = [
+        "cpu:3",
+        "requires-ptrace",
+    ],  # keep
     tools = ["go_sdk"],  # keep
     deps = [
         "//packages/envoy/testwait",

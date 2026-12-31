@@ -770,8 +770,9 @@ func TestTheGoCommandIsKnownByWhatItIs(t *testing.T) {
 
 // Where go test takes a result from its cache, the test does not run, and nobody sees what it would use. So nothing of the cache is
 // left out for a test below which any go test was, however that was started and whatever else it was told.
-func TestAResultThatGoTestTakesFromItsCacheCounts(t *testing.T) {
-	cache, own, kept, built := t.TempDir(), t.TempDir(), t.TempDir(), t.TempDir() // The results of the user's own tests stay as they are.
+func aResultThatGoTestTakesFromItsCacheCounts(t *testing.T, rows share) {
+	t.Helper()
+	cache, own, kept, built := ownCache(t), ownCache(t), t.TempDir(), t.TempDir() // The results of the user's own tests stay as they are.
 	program := cacheProgram(t)
 	goroot := madeUpGo(t, func(text []byte) []byte { return text })
 	path := filepath.Dir(goroot)
@@ -780,7 +781,7 @@ func TestAResultThatGoTestTakesFromItsCacheCounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	const script = `exec.Command("/bin/sh", "-c", `
-	for _, way := range []struct {
+	for row, way := range []struct {
 		name string
 		// inner starts the test of in, and the record then names this file, or one below this directory.
 		inner, names string
@@ -798,6 +799,9 @@ func TestAResultThatGoTestTakesFromItsCacheCounts(t *testing.T) {
 		// It links once and leaves the program there. With a new program each time it would run each time.
 		{name: "built first", inner: script + "`go test -c -o '" + built + "/in.test' ./in && cd in && exec '" + built + "/in.test'`)", names: filepath.Join(cache, expiry)},
 	} {
+		if !rows.has(row) {
+			continue
+		}
 		t.Run(way.name, func(t *testing.T) {
 			w := watch(t, map[string]string{
 				"p.go":     "package project\n",
@@ -815,6 +819,14 @@ func TestIn(t *testing.T) {
 		t.Fatal(string(out), err)
 	}
 }
+
+func TestAResultThatGoTestTakesFromItsCacheCountsFirst(t *testing.T) { aResultThatGoTestTakesFromItsCacheCounts(t, share{0, 4}) }
+
+func TestAResultThatGoTestTakesFromItsCacheCountsSecond(t *testing.T) { aResultThatGoTestTakesFromItsCacheCounts(t, share{1, 4}) }
+
+func TestAResultThatGoTestTakesFromItsCacheCountsThird(t *testing.T) { aResultThatGoTestTakesFromItsCacheCounts(t, share{2, 4}) }
+
+func TestAResultThatGoTestTakesFromItsCacheCountsFourth(t *testing.T) { aResultThatGoTestTakesFromItsCacheCounts(t, share{3, 4}) }
 `,
 				"in/said.txt": "good",
 				"p_test.go": `package project

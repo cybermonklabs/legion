@@ -3,9 +3,12 @@
 # go test compiles it, and as the plug-in does on its changed runtime.
 set -euo pipefail
 go=$(readlink -f "$1") gotests=$PWD/$2 rewrite=$PWD/$3 out=$PWD/$4
-work=$(mktemp -d)
-# The plug-in leaves its changed runtime without the right to write.
-trap 'chmod -R u+w "$work" && rm -rf "$work"' EXIT
+# The go command names what it keeps of a package outside its SDK by the directory of that package too. So this is the same directory
+# each time where nobody else has it, as in Bazel's sandbox, whose /tmp is its own: the same input then gives the same names.
+work=/tmp/gotests-build-cache
+mkdir "$work" 2>/dev/null || work=$(mktemp -d)
+# The plug-in leaves its changed runtime without the right to write, and its directory without that to list it.
+trap 'chmod -R u+rwX "$work" && rm -rf "$work"' EXIT
 mkdir "$work/project" "$work/tmp"
 export GOROOT=${go%/bin/go} PATH=${go%/*}:$PATH HOME=$work TMPDIR=$work/tmp XDG_CACHE_HOME=$work/cache
 export GOCACHE=$out GOPATH=$work/path GOENV=off GOFLAGS='' GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local GOWORK=off
