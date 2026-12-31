@@ -108,7 +108,11 @@ func TestOnlyTheServiceGrantsDispatchAndTheListenersThePrivateProjectsBucket(t *
 			string(config.NATSWebhookListener): listenerReads,
 			string(config.NATSMeasure):         everyStreamsInfo,
 			string(config.NATSJSRead):          everyStreamsInfo,
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 			string(config.NATSRoleStorage):     {"$JS.API.STREAM.INFO.KV_envoy_private_projects", "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"},
+=======
+			string(config.NATSFanout):          {"$JS.API.STREAM.INFO.KV_envoy_private_projects", "$JS.API.STREAM.MSG.GET.KV_envoy_private_projects"},
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
 			string(config.NATSOperator) + "(" + string(natsgrant.OperatorPhaseHeld) + ")": {"$JS.API.CONSUMER.DELETE.KV_envoy_private_projects.watch"},
 			string(config.NATSTopology): {
 				"$JS.API.STREAM.INFO.KV_envoy_private_projects",

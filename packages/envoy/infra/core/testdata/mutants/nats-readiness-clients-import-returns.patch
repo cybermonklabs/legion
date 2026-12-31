@@ -1,0 +1,22 @@
+# nats-readiness-clients-import-returns: at the containment cut CLIENTS again imports the readiness get.
+# package: ./infra/core/
+# must fail: TestTheReadinessGetAnswersOnceInClientsAlone/containment/clients
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5:packages/envoy/infra/core/testdata/mutants/nats-readiness-clients-import-dropped.patch
+@@ -273,7 +273,7 @@
+ 				}
+ 			}
+ 		}
+-		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
++		_ = readiness
+=======
+@@ -268,6 +268,7 @@
+ 				}
+ 			}
+ 		}
++		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205:packages/envoy/infra/core/testdata/mutants/nats-readiness-clients-import-returns.patch
+ 		for _, read := range natsgrant.DispatchControlReads() {
+ 			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
+ 		}

@@ -62,6 +62,15 @@ func protectedTestNames() []protectedTestName {
 	for _, project := range []string{"INFRA", "AB2"} {
 		names = append(names, protectedTestName{name: "proof-frontier-dispatch-" + project, family: "proof-frontier", key: project})
 	}
+	for slice := range 8 {
+		names = append(names, protectedTestName{name: fmt.Sprintf("fanout-rows-%d", slice), family: "fanout", stream: "KV_envoy_fanout"})
+	}
+	for slice := range 8 {
+		names = append(names,
+			protectedTestName{name: fmt.Sprintf("fanout-log-%d", slice), family: "fanout"},
+			protectedTestName{name: fmt.Sprintf("fanout-oldlog-%d", slice), family: "fanout"},
+		)
+	}
 	return names
 }
 
@@ -134,7 +143,9 @@ func protectedTestKeeps(owner, key string, name protectedTestName, call string, 
 	case "ossv-find-consumers":
 		return name.family == "ossv-find" && call == "create"
 	case "topology":
-		return name.family == "provisioned" && call == "create"
+		return (name.family == "provisioned" || name.family == "fanout") && call == "create"
+	case "fanout":
+		return name.family == "fanout" && (call == "reset" || call == "pull")
 	}
 	return false
 }
@@ -232,6 +243,8 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 				owner, kind = natsgrant.OSSVFindConsumersOwner(), "ossv-find-consumers"
 			case "Topology()":
 				owner, kind = natsgrant.TopologyOwner(), "topology"
+			case "Fanout()":
+				owner, kind = natsgrant.FanoutOwner(), "fanout"
 			case "ProofFrontier(AB2, INFRA)":
 				owner, kind, key = natsgrant.ProofFrontierOwner([]string{"AB2", "INFRA"}), "proof-frontier", "AB2,INFRA"
 			case "Operator(held)", "OperatorHeldIn(ENVOY_NOTIFICATIONS)":
@@ -323,6 +336,7 @@ func TestProtectedConsumerGrantsDenyEachNameTheOwnerDoesNotOwn(t *testing.T) {
 		{"ossv-find", "", natsgrant.OSSVFindOwner()},
 		{"ossv-find-consumers", "", natsgrant.OSSVFindConsumersOwner()},
 		{"topology", "", natsgrant.TopologyOwner()},
+		{"fanout", "", natsgrant.FanoutOwner()},
 	} {
 		require.Equal(t, protectedTestExpected(all, row.kind, row.key, current), pc.Deny(all, row.owner).PublishDeny, "%s %s", row.kind, row.key)
 	}

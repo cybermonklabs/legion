@@ -89,6 +89,7 @@ var (
 	mailboxTestFamily = "notifications.envoy.mailbox.>"
 )
 
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 // The readiness record of fan-out's state is read with exactly one answer in CLIENTS alone, through
 // the whole JetStream API at the first hold and through the literal import at the containment cut.
 // Under the readiness-probe fixture grant, which allows the whole API and the bucket's keys, the role
@@ -99,6 +100,18 @@ var (
 // the containment cut the server's own parsed export of the readiness subject has the singleton
 // response type.
 func TestTheReadinessGetAnswersOnceInClientsAlone(t *testing.T) {
+=======
+// The readiness record of fan-out's state is read with exactly one answer through the literal
+// import in the role account at both steps, and through the whole JetStream API in CLIENTS at the
+// first hold; CLIENTS at the containment cut imports no readiness get and draws the server's
+// no-responders status on it. Under the readiness-probe fixture grant, which allows the whole API
+// and the bucket's keys, the role account at both steps and CLIENTS at the containment cut draw no
+// responders on another key's get, by subject or by body, on the bucket's stored-message get, and
+// on a put of the readiness key, and the bucket's message count stays; CLICKHOUSE, which takes no
+// import of it, draws no responders on the readiness get; and the server's own parsed export of the
+// readiness subject has the singleton response type.
+func TestTheReadinessGetAnswersOnceInClientsAndRole(t *testing.T) {
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
 	t.Parallel()
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
@@ -122,11 +135,26 @@ func TestTheReadinessGetAnswersOnceInClientsAlone(t *testing.T) {
 			storeOn(t, store.Conn, fanoutKeys+"fixture-other", "other")
 			stored := streamMsgs(t, bucket)
 
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 			t.Run("clients", func(t *testing.T) {
 				got := answered(t, connectStatic(t, s.url, reader).Conn, readinessGet, nil)
 				require.Len(t, got, 1, "the readiness get was not answered exactly once")
 				require.Equal(t, "ready", string(got[0].Data))
 			})
+=======
+			for _, account := range []string{natslayout.ClientsAccount, natslayout.RoleAccount} {
+				t.Run(strings.ToLower(account), func(t *testing.T) {
+					c := connectStatic(t, s.url, readers[account])
+					if account == natslayout.ClientsAccount && step == natslayout.StepContainment {
+						requireNoRespondersTo(t, c.Conn, readinessGet, nil)
+					} else {
+						got := answered(t, c.Conn, readinessGet, nil)
+						require.Len(t, got, 1)
+						require.Equal(t, "ready", string(got[0].Data))
+					}
+				})
+			}
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
 			refusedIn := []string{natslayout.RoleAccount}
 			if step == natslayout.StepContainment {
 				refusedIn = append(refusedIn, natslayout.ClientsAccount)
@@ -200,12 +228,22 @@ func storeSides(t *testing.T, l natslayout.Layout, streams ...string) (map[strin
 	return byStream, added
 }
 
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 // No booking import answers on a real server: at each step, the role account's direct get of a
 // checkpoint key of fan-out's state and its delete of a mailbox message, and the delete of a stored
 // notification from the fan-out or the role account, each draw the server's no-responders status,
 // under the readiness-probe fixture grant that allows the whole API, and the stored messages stay;
 // beside them the store-side connection's own get of the checkpoint reads it, and the fan-out
 // account's delete of a mailbox message succeeds and removes it.
+=======
+// No booking import answers on a real server, and FANOUT deletes no mailbox message: at each step,
+// under the readiness-probe fixture grant that allows the whole API, the role account's direct get
+// of a checkpoint key of fan-out's state, FANOUT's delete of a mailbox message and the delete of a
+// stored notification from the fan-out or the role account each draw the server's no-responders
+// status, and the message and the notification stay; beside them the store-side connection's own
+// get of the checkpoint reads it, and the role account's delete of a mailbox message succeeds and
+// removes it.
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
 func TestTheBookingImportsAreGone(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
@@ -233,12 +271,26 @@ func TestTheBookingImportsAreGone(t *testing.T) {
 				require.Equal(t, "checkpoint", string(requireAPIAnswer(t, fanoutSide.Conn, fanoutStreamGet+"."+checkpointKey, nil).Data))
 			})
 			clients := map[string]*rigClient{"fanout": connectStatic(t, s.url, fanout), "role": connectStatic(t, s.url, role)}
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 			t.Run("fanout/mailboxes-delete", func(t *testing.T) {
 				requireMsgDeleted(t, clients["fanout"].Conn, mailboxes, first)
 			})
 			t.Run("role/mailboxes-delete", func(t *testing.T) {
 				requireMsgKept(t, clients["role"].Conn, mailboxes, second)
 			})
+=======
+			for name, seq := range map[string]uint64{"fanout": first, "role": second} {
+				t.Run(name+"/mailboxes-delete", func(t *testing.T) {
+					if name == "fanout" {
+						requireNoRespondersTo(t, clients[name].Conn, mailboxDelete, []byte(`{"seq":`+strconv.FormatUint(seq, 10)+`}`))
+						_, err := mailboxes.GetMsg(rigContext(t), seq)
+						require.NoError(t, err)
+					} else {
+						requireMsgDeleted(t, clients[name].Conn, mailboxes, seq)
+					}
+				})
+			}
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
 			t.Run("role/checkpoint-get", func(t *testing.T) {
 				requireNoRespondersTo(t, clients["role"].Conn, fanoutStreamGet+"."+checkpointKey, nil)
 			})
@@ -252,87 +304,63 @@ func TestTheBookingImportsAreGone(t *testing.T) {
 	}
 }
 
-// Fan-out's takeover read keeps every reply across the account boundary at each step, with FANOUT
-// JetStream-disabled: the store side stores two state keys and the checkpoint key, and the fan-out
-// fixture connection's one multi_last request on the exact stream-level direct get returns all
-// three, each by its Nats-Subject, then the end-of-batch status 204 with nothing pending.
-func TestTheFanoutTakeoverReadKeepsEveryReply(t *testing.T) {
+// FANOUT gets no key of fan-out's bucket directly at each step: under the readiness-probe fixture
+// grant that allows the whole API, its stream-level direct get of a stored row, by a multi_last body
+// or by the key's subject, draws the server's no-responders status, and the store side's get of the
+// same key reads it.
+func TestFanoutGetsNoKeyOfItsBucketDirectly(t *testing.T) {
 	t.Parallel()
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
 			h := newRigHub(t, step)
 			l := h.layout(t, nil)
-			_, ok := l.Account(natslayout.FanoutAccount)
-			require.True(t, ok)
 			sides, added := storeSides(t, l, fanoutStream)
-			reader := fixture(reviewed.IdentityFanout, natslayout.FanoutAccount)
+			reader := fixture(reviewed.IdentityReadinessProbe, natslayout.FanoutAccount)
 			s := startRigServer(t, "layout-"+string(step), "", withStatic(t, h.text(t, l), append(added, reader)...))
 			h.startCallout(t, []string{s.url}, "")
 			side := static(t, s.url, sides[fanoutStream].name, sides[fanoutStream].seed)
 			createIn(t, side.Conn, fanoutStream, fanoutKeys+">")
-			keys := []string{fanoutKeys + "state.fixture-a", fanoutKeys + "state.fixture-b", checkpointKey}
-			for _, key := range keys {
-				storeOn(t, side.Conn, key, "value of "+key)
-			}
+			key := fanoutKeys + "newest.0.session"
+			storeOn(t, side.Conn, key, "stored")
 			c := connectStatic(t, s.url, reader)
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 			for _, msg := range requireWholeBatch(t, c.Conn, fanoutStreamGet, keys) {
 				require.Equal(t, "value of "+msg.Header.Get("Nats-Subject"), string(msg.Data))
 			}
+=======
+			requireNoRespondersTo(t, c.Conn, fanoutStreamGet, []byte(`{"multi_last":["`+key+`"]}`))
+			requireNoRespondersTo(t, c.Conn, fanoutStreamGet+"."+key, nil)
+			require.Equal(t, "stored", string(requireAPIAnswer(t, side.Conn, fanoutStreamGet+"."+key, nil).Data))
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
 		})
 	}
 }
 
-// A fan-out-account client reads its buckets' stream info: presence's and the positions' are each
-// answered; with the account's $JS.API.INFO import removed from the declaration, the server gives
-// the account its own $JS.API.> import and the request draws the answer 503, err_code 10039.
-func TestAFanoutAccountClientReadsItsBuckets(t *testing.T) {
+// FANOUT reads no info of the presence and position buckets at each step: under the readiness-probe
+// fixture grant that allows the whole API, its STREAM.INFO of each draws the server's no-responders
+// status, and the store side's same request is answered.
+func TestAFanoutAccountClientGetsNoInfoOfPresenceOrPositions(t *testing.T) {
 	t.Parallel()
-	buckets := []string{kvStream(native.PresenceBucket), kvStream(native.PositionsBucket)}
-	run := func(t *testing.T, mutate func(*natslayout.Layout)) *rigClient {
-		t.Helper()
-		h := newRigHub(t, natslayout.StepFirstHold)
-		l := h.layout(t, nil)
-		if mutate != nil {
-			mutate(&l)
-		}
-		sides, added := storeSides(t, l, buckets...)
-		reader := &rigStatic{name: "fixture-fanout-reader", account: natslayout.FanoutAccount, grant: natsgrant.Permissions{Publish: []string{"$JS.API.>"}, Subscribe: []string{"_INBOX.>"}}}
-		s := startRigServer(t, "layout-first-hold", "", withStatic(t, h.text(t, l), append(added, reader)...))
-		h.startCallout(t, []string{s.url}, "")
-		side := static(t, s.url, sides[buckets[0]].name, sides[buckets[0]].seed)
-		for _, b := range buckets {
-			createIn(t, side.Conn, b, "$KV."+strings.TrimPrefix(b, "KV_")+".>")
-		}
-		return static(t, s.url, reader.name, reader.seed)
-	}
-	c := run(t, nil)
-	for _, b := range buckets {
-		got := answered(t, c.Conn, "$JS.API.STREAM.INFO."+b, nil)
-		require.Len(t, got, 1, "%s's info", b)
-		require.NotContains(t, string(got[0].Data), `"error"`, "%s's info", b)
-	}
-	t.Run("without-info", func(t *testing.T) {
-		c := run(t, func(l *natslayout.Layout) {
-			for i := range l.Accounts {
-				if l.Accounts[i].Name == natslayout.FanoutAccount {
-					imports := l.Accounts[i].ServiceImports[:0]
-					for _, imp := range l.Accounts[i].ServiceImports {
-						if imp.Subject != "$JS.API.INFO" {
-							imports = append(imports, imp)
-						}
-					}
-					l.Accounts[i].ServiceImports = imports
-				}
+	for _, step := range layoutSteps {
+		t.Run(string(step), func(t *testing.T) {
+			t.Parallel()
+			h := newRigHub(t, step)
+			l := h.layout(t, nil)
+			buckets := []string{kvStream(native.PresenceBucket), kvStream(native.PositionsBucket)}
+			sides, added := storeSides(t, l, buckets...)
+			reader := fixture(reviewed.IdentityReadinessProbe, natslayout.FanoutAccount)
+			s := startRigServer(t, "layout-"+string(step), "", withStatic(t, h.text(t, l), append(added, reader)...))
+			h.startCallout(t, []string{s.url}, "")
+			for _, bucket := range buckets {
+				side := static(t, s.url, sides[bucket].name, sides[bucket].seed)
+				createIn(t, side.Conn, bucket, "$KV."+strings.TrimPrefix(bucket, "KV_")+".>")
+				subject := "$JS.API.STREAM.INFO." + bucket
+				requireNoRespondersTo(t, connectStatic(t, s.url, reader).Conn, subject, nil)
+				requireAPIAnswer(t, side.Conn, subject, nil)
 			}
 		})
-		got := answered(t, c.Conn, "$JS.API.STREAM.INFO."+buckets[0], nil)
-		var refused bool
-		for _, msg := range got {
-			refused = refused || strings.Contains(string(msg.Data), `"err_code":10039`)
-		}
-		require.True(t, refused, "no 503 10039 among %d answers", len(got))
-	})
+	}
 }
 
 // Fan-out's liveness crossing at the first hold: a fan-out-account identity allowed every
@@ -386,8 +414,8 @@ func TestTheFanoutLivenessGetCrossesAlone(t *testing.T) {
 }
 
 var fixtureReaders = []natslayout.Reader{
-	{Stream: kvStream(native.PresenceBucket), Durable: "fanout-presence-0"},
-	{Stream: kvStream(native.PositionsBucket), Durable: "fanout-positions-0"},
+	{Stream: kvStream(native.FanoutBucket), Durable: "fanout-rows-0"},
+	{Stream: bus.Stream, Durable: "fanout-log-0"},
 }
 
 // Fan-out's readers' resets cross into FANOUT alone: with fixture reader names and two stored
@@ -409,9 +437,9 @@ func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 	clients := &rigStatic{name: "fixture-role-resets", account: natslayout.RoleAccount, grant: any}
 	s := startRigServer(t, "layout-first-hold", "", withStatic(t, h.text(t, l), append(added, fanout, clients)...))
 	h.startCallout(t, []string{s.url}, "")
-	side := static(t, s.url, sides[fixtureReaders[0].Stream].name, sides[fixtureReaders[0].Stream].seed)
 	readers := map[string]jetstream.Consumer{}
 	for _, r := range fixtureReaders {
+		side := static(t, s.url, sides[r.Stream].name, sides[r.Stream].seed)
 		keys := "$KV." + strings.TrimPrefix(r.Stream, "KV_") + "."
 		createIn(t, side.Conn, r.Stream, keys+">")
 		consumer, err := rigJetStream(t, side.Conn).CreateOrUpdateConsumer(rigContext(t), r.Stream, jetstream.ConsumerConfig{Durable: r.Durable, AckPolicy: jetstream.AckExplicitPolicy})
@@ -422,6 +450,7 @@ func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 	}
 	f, c := static(t, s.url, fanout.name, fanout.seed), static(t, s.url, clients.name, clients.seed)
 	for _, r := range fixtureReaders {
+		side := static(t, s.url, sides[r.Stream].name, sides[r.Stream].seed)
 		consumer := r.Stream + "." + r.Durable
 		info := func(t *testing.T) *jetstream.ConsumerInfo {
 			t.Helper()
@@ -462,11 +491,19 @@ func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 }
 
 // At the first hold the deletes and the wakes cross only into their accounts: in the mailbox
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 // stream's account a store-side connection stores three messages, one for each delete; the fan-out
 // account deletes its own, which goes, and a readiness-probe client in the role account and one in
 // SERVING each draw the server's no-responders status on theirs, which stays. The wake crossings
 // store a wake published from CLIENTS, from FANOUT and from the role account, whose storage identity
 // alone of the two also stores the shared wake. Each row stands alone, as the mutant runner runs it.
+=======
+// stream's account a store-side connection stores three messages, one for each delete; the role
+// account deletes its own, which goes, while the fan-out account and a readiness-probe client in
+// SERVING each draw the server's no-responders status on theirs, which stay
+// (serving/mailboxes-delete). The wake crossings store a wake published from CLIENTS and from
+// FANOUT. Each row stands alone, as the mutant runner runs it.
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
 func TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepFirstHold)
@@ -493,7 +530,17 @@ func TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts(t *testing.T) {
 	})
 	for i, account := range []string{natslayout.RoleAccount, natslayout.ServingAccount} {
 		t.Run(strings.ToLower(account)+"/mailboxes-delete", func(t *testing.T) {
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 			requireMsgKept(t, connectStatic(t, s.url, probes[account]).Conn, mailboxes, seqs[i+1])
+=======
+			if account == natslayout.FanoutAccount {
+				requireNoRespondersTo(t, connectStatic(t, s.url, probes[account]).Conn, mailboxDelete, []byte(`{"seq":`+strconv.FormatUint(seqs[i], 10)+`}`))
+				_, err := mailboxes.GetMsg(rigContext(t), seqs[i])
+				require.NoError(t, err)
+			} else {
+				requireMsgDeleted(t, connectStatic(t, s.url, probes[account]).Conn, mailboxes, seqs[i])
+			}
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
 		})
 	}
 	wake := "notifications.legion.p1.wake"

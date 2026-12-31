@@ -1319,7 +1319,7 @@ func startCalloutCluster(t *testing.T, render func(keys testnats.CalloutKeys, st
 	c := &calloutCluster{cluster: startCluster(t, func(string) string { return render(keys, staticKey) }), staticSeed: staticSeed, staticKey: staticKey}
 	dir := t.TempDir()
 	require.NoError(t, keys.WriteSeeds(dir))
-	protected, err := natsgrant.NewProtectedConsumers([]string{"EXAMPLE"}, []string{"example-listener"})
+	protected, err := natsgrant.NewProtectedConsumers([]string{"EXAMPLE"}, []string{"example-listener"}, nil)
 	require.NoError(t, err)
 	service, err := natscallout.StartDeciding(t.Context(), natscallout.Settings{
 		URLs:     []string{c.members[0].url()},

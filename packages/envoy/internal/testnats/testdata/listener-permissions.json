@@ -126,6 +126,7 @@
       "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
       "$JS.API.STREAM.MSG.GET.KV_envoy_consumer_repairs",
       "$KV.envoy_consumer_repairs.>",
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
       "$JS.API.STREAM.INFO.KV_envoy_waiting_items",
       "$JS.API.STREAM.MSG.GET.KV_envoy_waiting_items",
       "$KV.envoy_waiting_items.>",
@@ -137,6 +138,9 @@
       "envoy.private.direct_send.origin.*.*.*",
       "envoy.private.direct_send.handled.*.*.*.*.*.*",
       "envoy.roles.v1.successors.listener.__MACHINE_ID__"
+=======
+      "envoy.fanout.ask"
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
     ],
     "deny": [
       "notifications.dispatch.>",
@@ -151,6 +155,7 @@
       "_INBOX.>",
       "notifications.role.> envoy-listener-__MACHINE_ID__",
       "notifications.role.> envoy-roles",
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
       "_INBOX_envoy._session_access.>",
       "_INBOX_envoy._privacy_answer.>",
       "_INBOX_envoy._waiting_items.>",
@@ -165,6 +170,9 @@
       "_INBOX_envoy.listener.__MACHINE_ID__.store.>",
       "_INBOX_envoy.listener.__MACHINE_ID__.presence.>",
       "_INBOX_envoy.listener.__MACHINE_ID__.redelivery.>"
+=======
+      "_INBOX_envoy._listener.fanout.>"
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
     ],
     "deny": [
       "notifications.ci.>"

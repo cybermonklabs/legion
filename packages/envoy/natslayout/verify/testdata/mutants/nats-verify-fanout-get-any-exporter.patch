@@ -1,8 +1,9 @@
-# nats-verify-fanout-get-any-exporter: fanout-crossing admits the stream-level direct get of KV_envoy_fanout into FANOUT from any exporter, not from the account that holds KV_envoy_fanout alone.
+# nats-verify-fanout-get-any-exporter: fanout-crossing admits a call of fan-out's readers into FANOUT from any exporter, not from the account that holds KV_envoy_fanout alone.
 # package: ./natslayout/verify/
-# must fail: TestTheVerifierRefuses/fanout-get-from-another-exporter
+# must fail: TestTheVerifierRefuses/fanout-reader-from-another-exporter
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 @@ -1169,7 +1169,7 @@
  			}
  			sameName := i.Alias == ""
@@ -10,5 +11,14 @@
 -			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName && i.From == holder:
 +			case a.Name == natslayout.FanoutAccount && i.Subject == streamLevelGet && sameName:
  			case a.Name == natslayout.ClientsAccount && i.Subject == readinessGet && sameName && i.From == holder && j.l.Step == natslayout.StepContainment:
+=======
+@@ -1121,7 +1121,7 @@
+ 			}
+ 			sameName := i.Alias == ""
+ 			switch {
+-			case a.Name == natslayout.FanoutAccount && sameName && i.From == holder && slices.Contains(j.fanoutReaderCalls(), i.Subject):
++			case a.Name == natslayout.FanoutAccount && sameName && slices.Contains(j.fanoutReaderCalls(), i.Subject):
+ 			case i.Subject == readinessGet && sameName && i.From == holder && a.Name == natslayout.RoleAccount:
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
  			case readers[a.Name] == i.From && slices.Contains(reads, i.Subject):
  			case a.Name == notificationsReader && readers[a.Name] == i.From && slices.Contains(stepDowns, i.Subject):

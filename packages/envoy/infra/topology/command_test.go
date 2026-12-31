@@ -81,12 +81,19 @@ func startHub(t *testing.T, binary string, prepare bool, grants string) *command
 	t.Cleanup(conn.Close)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	require.NoError(t, err)
+	_, err = js.AddStream(&nats.StreamConfig{Name: "ENVOY_NOTIFICATIONS", Subjects: []string{"notifications.agent.>"}, Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20})
+	require.NoError(t, err)
+	testnats.AwaitStreamCopies(t, js, "ENVOY_NOTIFICATIONS", 3)
 	h := &commandHub{url: url, adminConn: conn, admin: js, seed: seed,
 		tokenFile:    writeFile(t, tokensDir, listedAccount, listedToken),
 		unlistedFile: writeFile(t, tokensDir, unlistedAccount, unlistedToken),
 		seedFile:     writeFile(t, t.TempDir(), "topology.seed", seed)}
 	if prepare {
 		_, err = reconcile.Apply(testwait.Context(t), conn, topology.Declared())
+		require.NoError(t, err)
+		readers, err := topology.Readers(nil)
+		require.NoError(t, err)
+		_, err = reconcile.ApplyReaders(testwait.Context(t), conn, readers)
 		require.NoError(t, err)
 		h.settle(t)
 	}
@@ -119,7 +126,7 @@ func (h *commandHub) args(word string, extra ...string) []string {
 }
 
 func madeLines() []string {
-	return []string{
+	made := []string{
 		"made stream KV_envoy_listener",
 		"made stream ENVOY_MEASURE",
 		"made stream KV_legion_tasks",
@@ -140,6 +147,16 @@ func madeLines() []string {
 		"made stream ENVOY_CI_RECEIPTS",
 		"made consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS",
 	}
+	made = append(made, "made stream KV_envoy_fanout")
+	for slice := range 8 {
+		made = append(made, fmt.Sprintf("made consumer fanout-rows-%d on stream KV_envoy_fanout", slice))
+	}
+	made = append(made, "made stream KV_envoy_fanout_liveness")
+	for slice := range 8 {
+		made = append(made, fmt.Sprintf("made consumer fanout-log-%d on stream ENVOY_NOTIFICATIONS", slice),
+			fmt.Sprintf("made consumer fanout-oldlog-%d on stream ENVOY_NOTIFICATIONS", slice))
+	}
+	return made
 }
 
 func lines(text string) []string {
@@ -192,6 +209,7 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 	watch := h.watchWrites(t)
 	var stdout, stderr bytes.Buffer
 	require.Equal(t, 1, command.Command(testwait.Context(t), h.args("check"), &stdout, &stderr), stderr.String())
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 	require.Equal(t, []string{
 		"stream KV_envoy_listener is missing",
 		"stream ENVOY_MEASURE is missing",
@@ -213,6 +231,13 @@ func TestTopologyCheckSendsNoWrite(t *testing.T) {
 		"stream ENVOY_CI_RECEIPTS is missing",
 		"consumer dispatch-ci-receipts on stream ENVOY_CI_RECEIPTS is missing",
 	}, lines(stdout.String()))
+=======
+	var missing []string
+	for _, made := range madeLines() {
+		missing = append(missing, strings.TrimPrefix(made, "made ")+" is missing")
+	}
+	require.Equal(t, missing, lines(stdout.String()))
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
 	require.Empty(t, stderr.String())
 	require.Empty(t, watch.take(t), "check must not send a create, update or delete")
 	stdout.Reset()

@@ -32,6 +32,28 @@ var sessionConsumerPublish = []string{
 
 var listenerDeny = []string{"notifications.dispatch.>", "notifications.github.>", "notifications.ci.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}
 
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
+=======
+var listenerSubscribeDeny = []string{"notifications.ci.>"}
+
+// If this test fails because it is brittle, delete it.
+func TestWebhookListenerHostPermissions(t *testing.T) {
+	t.Parallel()
+	require.Equal(t, core.Permissions{
+		Publish: core.Rules{Allow: append(slices.Clone(listenerPublish), "envoy.fanout.ask", "envoy.ci.copies.>", "envoy.ci.receipts.>", "$JS.API.STREAM.INFO.ENVOY_CI_COPIES",
+			"$JS.API.STREAM.INFO.ENVOY_CI_EVENTS", "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
+			"$JS.API.CONSUMER.INFO.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci", "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.>",
+			"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.listener-ci-repairs",
+			"$JS.ACK.ENVOY_NOTIFICATIONS.listener-ci-repairs.>"),
+			Deny: []string{"notifications.dispatch.>", "notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}},
+		Subscribe: core.Rules{Allow: append(append([]string{}, listenerSubscribe...), "_INBOX_envoy._listener.fanout.>", "notifications.>",
+			"$JS.EVENT.ADVISORY.STREAM.CREATED.ENVOY_CI_COPIES", "$JS.EVENT.ADVISORY.STREAM.DELETED.ENVOY_CI_COPIES"), Deny: listenerSubscribeDeny},
+	}, core.WebhookListenerHostPermissions("example-host-a"))
+}
+
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
 func init() { webhookListenerGrant = core.WebhookListenerHostPermissions }
 
 // If this test fails because it is brittle, delete it.

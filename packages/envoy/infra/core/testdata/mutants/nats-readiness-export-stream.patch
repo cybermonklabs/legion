@@ -3,6 +3,7 @@
 # must fail: TestTheReadinessGetAnswersOnceInClientsAlone/containment/parsed-export
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 @@ -273,7 +273,7 @@
  				}
  			}
@@ -12,3 +13,14 @@
  		for _, read := range natsgrant.DispatchControlReads() {
  			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
  		}
+=======
+@@ -374,7 +374,7 @@
+ 	b.service(holder(bus.Stream), FanoutAccount, bus.PrivateLegionWakeSubjects(), Response{})
+ 
+ 	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
+-	b.service(holder(fanoutStream), RoleAccount, readiness, singleResponse)
++	b.service(holder(fanoutStream), RoleAccount, readiness, streamedResponse)
+ 
+ 	targets := catchupTargets()
+ 	for _, c := range in.CatchupStorageCalls {
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205

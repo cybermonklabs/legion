@@ -224,6 +224,7 @@ type Inputs struct {
 	ContextSourceServices []ContextService
 	ContextSourceStreams  []ContextStream
 	FanoutReaders         []Reader
+	OwnerReaders          []Reader
 	CatchupLiveSubjects   []string
 	CatchupStorageCalls   []CatchupStorageCall
 	CatchupStreamSubjects map[string][]string
@@ -243,6 +244,7 @@ type Layout struct {
 	ContextSourceServices []ContextService
 	ContextSourceStreams  []ContextStream
 	FanoutReaders         []Reader
+	OwnerReaders          []Reader
 	CatchupLiveSubjects   []string
 }
 

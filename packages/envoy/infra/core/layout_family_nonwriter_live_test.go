@@ -103,8 +103,13 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 		grant = natsgrant.ConsumerDrill()
 	case natsgrant.KindCaptureRead:
 		grant = natsgrant.CaptureRead()
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 	case natsgrant.KindRoleService:
 		grant = natsgrant.RoleService()
+=======
+	case natsgrant.KindFanoutAnswer:
+		grant = natsgrant.FanoutAnswer()
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
 	default:
 		t.Fatalf("the test builds no grant of the kind %s", kind)
 	}

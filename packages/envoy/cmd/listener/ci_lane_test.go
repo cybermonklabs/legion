@@ -249,7 +249,7 @@ func startCalloutCILaneHub(t *testing.T, machineID string) (*ciLaneHub, []string
 	if err != nil {
 		t.Fatal(err)
 	}
-	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{machineID})
+	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{machineID}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -29,7 +29,7 @@ func declaredStep(t *testing.T, step natslayout.Step, in natslayout.Inputs) nats
 
 func productionInputs(t *testing.T, edgeMachines []string) natslayout.Inputs {
 	t.Helper()
-	in, err := natslayout.TopologyInputs(edgeMachines)
+	in, err := natslayout.TopologyInputs(edgeMachines, nil)
 	require.NoError(t, err)
 	return in
 }

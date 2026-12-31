@@ -15,6 +15,7 @@
     "account": "CATCHUP_STORE"
   },
   { "step": "first-hold", "kind": "catchup-census", "user": "service", "account": "SERVING" },
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
   {
     "step": "first-hold",
     "kind": "catchup-answer",
@@ -22,6 +23,11 @@
     "account": "SERVING"
   },
   { "step": "first-hold", "kind": "fanout", "user": "service", "account": "FANOUT" },
+=======
+  { "step": "first-hold", "kind": "catchup-answer", "user": "service", "account": "SERVING" },
+  { "step": "first-hold", "kind": "fanout", "user": "fanout", "account": "FANOUT" },
+  { "step": "first-hold", "kind": "fanout-answer", "user": "fanout-answer", "account": "CLIENTS" },
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
   { "step": "first-hold", "kind": "dispatch", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "listener", "user": "service", "account": "CLIENTS" },
   { "step": "first-hold", "kind": "webhook-listener", "user": "service", "account": "CLIENTS" },
@@ -103,6 +109,7 @@
     "account": "CATCHUP_STORE"
   },
   { "step": "containment", "kind": "catchup-census", "user": "service", "account": "SERVING" },
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
   {
     "step": "containment",
     "kind": "catchup-answer",
@@ -110,6 +117,11 @@
     "account": "SERVING"
   },
   { "step": "containment", "kind": "fanout", "user": "service", "account": "FANOUT" },
+=======
+  { "step": "containment", "kind": "catchup-answer", "user": "service", "account": "SERVING" },
+  { "step": "containment", "kind": "fanout", "user": "fanout", "account": "FANOUT" },
+  { "step": "containment", "kind": "fanout-answer", "user": "fanout-answer", "account": "CLIENTS" },
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
   { "step": "containment", "kind": "dispatch", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "listener", "user": "service", "account": "CLIENTS" },
   { "step": "containment", "kind": "webhook-listener", "user": "service", "account": "CLIENTS" },

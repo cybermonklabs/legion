@@ -12,6 +12,8 @@
     "daemon": false,
     "dispatch": true,
     "edge-listener": true,
+    "fanout": true,
+    "fanout-answer": false,
     "intake-receiver": false,
     "jsread": false,
     "listener": true,

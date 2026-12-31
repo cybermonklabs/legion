@@ -252,8 +252,13 @@ var rigServices = []rigServiceEntry{
 	{natsgrant.KindCatchupStore, "catchup-store/-/*", natscred.CatchupStoreUser, natsgrant.CatchupStoreInbox},
 	{natsgrant.KindCatchupAnswer, "catchup-answer/-/*", natscred.CatchupAnswerUser, ""},
 	{natsgrant.KindCaptureRead, "capture-read/-/*", natscred.CaptureReadUser, natsgrant.CaptureReadInbox},
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 	{natsgrant.KindRoleService, "role-service/-/*", natscred.RoleServiceUser, natsgrant.RoleServiceInbox},
 	{natsgrant.KindRoleStorage, "role-storage/-/*", natscred.RoleStorageUser, natsgrant.RoleStorageInbox},
+=======
+	{natsgrant.KindFanout, "fanout/-/*", natsgrant.KindFanout, natsgrant.FanoutInbox},
+	{natsgrant.KindFanoutAnswer, "fanout-answer/-/*", natsgrant.KindFanoutAnswer, ""},
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
 }
 
 // Every kind the auth service admits at the hub has an entry in rigServices: each kind config

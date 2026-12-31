@@ -75,7 +75,7 @@ func RoleStorage() Permissions {
 }
 
 func asksAboutItsLogin(p Permissions) bool {
-	return slices.ContainsFunc([]Permissions{RoleStorage(), RoleService()}, func(grant Permissions) bool {
+	return slices.ContainsFunc([]Permissions{RoleStorage(), RoleService(), Fanout()}, func(grant Permissions) bool {
 		return slices.Equal(p.Publish, grant.Publish) && slices.Equal(p.Subscribe, grant.Subscribe) &&
 			slices.Equal(p.PublishDeny, grant.PublishDeny) && slices.Equal(p.SubscribeDeny, grant.SubscribeDeny)
 	})

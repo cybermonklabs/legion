@@ -77,9 +77,11 @@ func hearsAnAuditEvent(t *testing.T, store, reader *natsgo.Conn) {
 // ClickHouse's reader and a session in the account BROKER_NATS_ACCOUNT names, $G here, each
 // completing one operation: its first reviewed request succeeds on the stores it names, which a
 // test-only admin provides; the probe's own subject comes back to it; the audit reader receives the
-// event of a request in that account, and each audit drill's delete is answered; a session receives a
-// delivery. The hold census user is placed in $SYS while the row is held, its CONNZ answered, and
-// refused released, so its grant never sits in the configured account.
+// event of a request in that account, and each audit drill's delete is answered; fan-out's storing
+// login has its question about its login answered, and its answering login hears the question who
+// follows a topic; a session receives a delivery. The hold census user is placed in $SYS while the
+// row is held, its CONNZ answered, and refused released, so its grant never sits in the configured
+// account.
 func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepNone)
@@ -111,12 +113,26 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 				hearsAnAuditEvent(t, store, c.Conn)
 			case natsgrant.KindAuditDrill, natsgrant.KindAuditDrillControl:
 				requireAPIError(t, c.Conn, auditDrillDelete, nil, natsserver.JSStreamNotFoundErr)
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 			case natsgrant.KindRoleService:
 				handsASendToAListener(t, s.url, c)
 			case natsgrant.KindBrokerWake:
 				stream := createIn(t, store, "BROKER_WAKE_FIXTURE", "notifications.envoy.brokerwake.*")
 				requireStored(t, c.Conn, stream, "notifications.envoy.brokerwake.s1")
 				require.NoError(t, rigJetStream(t, store).DeleteStream(rigContext(t), "BROKER_WAKE_FIXTURE"))
+=======
+			case natsgrant.KindFanout:
+				info, err := c.Request(natsgrant.LoginSubject, nil, testwait.UntilGiveUp(t))
+				require.NoError(t, err, "fan-out's question about its login was not answered")
+				require.NotEmpty(t, info.Data)
+			case natsgrant.KindFanoutAnswer:
+				question, err := c.SubscribeSync(natsgrant.FanoutAsk)
+				require.NoError(t, err)
+				require.NoError(t, c.Flush())
+				require.NoError(t, store.Publish(natsgrant.FanoutAsk, []byte("followers")))
+				_, err = question.NextMsg(testwait.UntilGiveUp(t))
+				require.NoError(t, err, "fan-out's answering login did not hear the question")
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
 			default:
 				completesFirstRequest(t, store, c.Conn, entry.kind)
 			}

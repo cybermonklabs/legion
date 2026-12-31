@@ -437,6 +437,31 @@ func TestTheProbeRegistersAndReceivesWithABrokerSessionCredential(t *testing.T) 
 			calloutSessions[answer.Session] = true
 		}
 		return answer, err
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
+=======
+	}
+	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{machine}, nil)
+	if err != nil {
+		t.Fatalf("build the protected-consumer inventory: %v", err)
+	}
+	service, err := natscallout.Start(t.Context(), natscallout.Settings{
+		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),
+		IssuerSeedFile: write("issuer.seed", keys.IssuerSeed), XKeySeedFile: write("xkey.seed", keys.XKeySeed),
+		Protected: protected,
+	}, natscallout.Deps{Introspect: introspect, Log: slog.New(slog.DiscardHandler)})
+	if err != nil {
+		t.Fatalf("start the auth service: %v", err)
+	}
+	t.Cleanup(service.Close)
+	if err := service.Ready(testwait.Context(t)); err != nil {
+		t.Fatalf("the auth service's readiness: %v", err)
+	}
+	token := id.New()
+	listener := listenertest.Start(t, listenertest.Options{NATSURL: url, MachineID: machine, Token: token, PublicURL: true, Unprovisioned: true, Env: []string{
+		bus.NkeySeedEnvVar + "=" + listenerSeed,
+		"ENVOY_AGENT_SECRETS_URL=" + broker.Server.URL,
+		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + write("account-token", "the listener's own account token"),
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
 	}})
 
 	const session, sender = "ses_probe_broker", "ses_probe_broker_sender"

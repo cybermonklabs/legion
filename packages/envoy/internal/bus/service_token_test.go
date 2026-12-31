@@ -56,7 +56,7 @@ func TestAServiceTokenClientReconnectsBeforeItsTokenLapses(t *testing.T) {
 	serviceLog := &logtest.Buffer{}
 	services, err := config.ParseNATSServices("listener/example-hub/*="+serviceTokenAccount, boot.Settings{})
 	require.NoError(t, err)
-	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{"example-hub"})
+	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{"example-hub"}, nil)
 	require.NoError(t, err)
 	service, err := natscallout.Start(t.Context(), natscallout.Settings{
 		URLs: []string{url}, SeedFile: write("service.seed", keys.ServiceSeed),

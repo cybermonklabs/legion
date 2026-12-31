@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -43,7 +44,8 @@ const usageText = `usage: envoy-infra topology apply --servers <urls> (--token-f
   check reads the declared stores and consumers without changing anything and compares every
     key of each configuration; each difference is printed on its own line, named by its JSON
     key.
-  Neither reads, reports or changes a stream the table does not declare.
+  Neither changes a stream's configuration unless the table declares it. Fixed readers on other
+    streams are reconciled by name; ENVOY_MARK_OWNERS adds each owner's mail reader.
   list prints the declared table as one JSON object without connecting: fileStore (the bytes
     each hub member's file store needs: the byte limits of the stores that have one, with a tenth
     more for Raft; an unbounded bucket adds nothing), and each store's name, kind, owner, byte and
@@ -158,6 +160,14 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 			return usage("--placement-wait is a flag of apply alone")
 		}
 	}
+	owners, err := topology.ParseMarkOwners(os.Getenv("ENVOY_MARK_OWNERS"))
+	if err != nil {
+		return usage("ENVOY_MARK_OWNERS: " + err.Error())
+	}
+	readers, err := topology.FixedReaders(owners)
+	if err != nil {
+		return usage(err.Error())
+	}
 
 	readToken := func(ctx context.Context, bounded bool) (string, error) {
 		if googleAudience != "" {
@@ -173,7 +183,7 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 		return admitted(ctx, c, *servers, *seedFile, readToken, *admitWait, end, stderr, bounded)
 	}
 	if word == "apply" {
-		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr}
+		wait := &grantWait{admit: admit, clock: c, bound: *admitWait, end: end, stderr: stderr, readers: readers}
 		defer wait.close()
 		changes, err := applyWhileMomentary(ctx, c, stderr, *placementWait, wait.apply)
 		var printErr error
@@ -196,6 +206,11 @@ func commandWithClock(ctx context.Context, args []string, stdout, stderr io.Writ
 	}
 	defer held.close()
 	differences, err := reconcile.Check(held.work, held, topology.Declared())
+	if err == nil {
+		fixed, checkErr := reconcile.CheckReaders(held.work, held, readers)
+		differences = append(differences, fixed...)
+		err = checkErr
+	}
 	var printErr error
 	for _, difference := range differences {
 		if _, printErr = fmt.Fprintln(stdout, difference.String()); printErr != nil {
@@ -316,6 +331,7 @@ type grantWait struct {
 	end         time.Time
 	stderr      io.Writer
 	held        *attempt
+	readers     []topology.OwnerReader
 	lastSubject string
 	lastRefusal error
 }
@@ -339,6 +355,11 @@ func (g *grantWait) apply(ctx context.Context) ([]reconcile.Change, error) {
 			g.held = held
 		}
 		changes, err := reconcile.Apply(g.held.work, g.held, topology.Declared())
+		if err == nil {
+			fixed, applyErr := reconcile.ApplyReaders(g.held.work, g.held, g.readers)
+			changes = append(changes, fixed...)
+			err = applyErr
+		}
 		made = append(made, changes...)
 		subject, refused := g.held.refused()
 		if err == nil || !refused {

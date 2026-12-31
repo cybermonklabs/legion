@@ -64,7 +64,7 @@ func TestGoogleTopologyApplyAndReceiverOnARealHub(t *testing.T) {
 	tokens := natscallout.PlatformTokens{Verifiers: []platformidentity.CallerVerifier{provider.CallerVerifier([]string{intakeAudience})}}
 	services, err := config.ParseNATSServices("topology/-/*=google:"+googleWriter+" intake-receiver/-/*=google:"+googleReceiver, boot.Settings{})
 	require.NoError(t, err)
-	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{"fixture-listener"})
+	protected, err := natsgrant.NewProtectedConsumers([]string{"FIXTURE"}, []string{"fixture-listener"}, nil)
 	require.NoError(t, err)
 	callout, err := natscallout.Start(t.Context(), natscallout.Settings{
 		URLs: h.urls[:1], SeedFile: filepath.Join(h.keys, "service.seed"),

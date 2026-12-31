@@ -436,7 +436,7 @@ func TestNatsHubDaemonUserGetsDaemonPermissions(t *testing.T) {
 
 	doc, _, err := gcp.CloudConfigOf(args)
 	require.NoError(t, err)
-	pc, err := natsgrant.NewProtectedConsumers(args.ProtectedConsumers.Projects, args.ProtectedConsumers.ListenerMachineIDs)
+	pc, err := natsgrant.NewProtectedConsumers(args.ProtectedConsumers.Projects, args.ProtectedConsumers.ListenerMachineIDs, args.ProtectedConsumers.MarkOwners)
 	require.NoError(t, err)
 	grant := core.WithProtectedConsumerDenies(core.DaemonPermissions(), pc, natsgrant.DaemonOwner())
 	want, err := core.Authorization{Users: []core.User{{

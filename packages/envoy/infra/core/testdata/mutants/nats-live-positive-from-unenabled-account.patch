@@ -3,7 +3,11 @@
 # must fail: TestDispatchReadsTheControlStoreThroughCLIENTS/containment
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 @@ -240,7 +240,7 @@
+=======
+@@ -241,7 +241,7 @@
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
  	}
  
  	info := jsAPI + "INFO"
@@ -12,9 +16,12 @@
  		b.service(JetStreamAccount, account, info, readResponse)
  	}
  
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 @@ -275,7 +275,7 @@
+=======
+@@ -270,6 +270,6 @@
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
  		}
- 		b.service(holder(fanoutStream), ClientsAccount, readiness, singleResponse)
  		for _, read := range natsgrant.DispatchControlReads() {
 -			b.service(holder(topology.ControlStream), ClientsAccount, read, Response{})
 +			b.service(ServingAccount, ClientsAccount, read, Response{})

@@ -188,10 +188,17 @@ func serviceGrant(entry config.NATSService) natsgrant.Permissions {
 		return publishListenerGrant(entry, natsgrant.WebhookListener(entry.MachineID, natslayout.StoreAccountWords()))
 	case config.NATSIntakeReceiver:
 		return natsgrant.IntakeReceiver()
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 	case config.NATSRoleService:
 		return natsgrant.RoleService()
 	case config.NATSBrokerWake:
 		return natsgrant.BrokerWake()
+=======
+	case config.NATSFanout:
+		return natsgrant.Fanout()
+	case config.NATSFanoutAnswer:
+		return natsgrant.FanoutAnswer()
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
 	case config.NATSEdgeListener:
 		grant, _ := natsgrant.Edge(entry.MachineID, entry.Projects)
 		return grant
@@ -285,6 +292,8 @@ func ownerOf(entry config.NATSService) natsgrant.ConsumerOwner {
 		return natsgrant.OSSVFindConsumersOwner()
 	case config.NATSTopology:
 		return natsgrant.TopologyOwner()
+	case config.NATSFanout, config.NATSFanoutAnswer:
+		return natsgrant.FanoutOwner()
 	default:
 		return natsgrant.ConsumerOwner{}
 	}
@@ -659,6 +668,7 @@ func (d answerDeadline) refusal(now time.Time) *Refusal {
 const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
 func decideService(ctx context.Context, deps Deps, services []config.NATSService, req Request, layout natslayout.Layout) (Decision, error) {
+	began := deps.now()
 	caller, err := deps.ServiceToken(ctx, req.Password)
 	if err != nil {
 		if ctx.Err() != nil {
@@ -700,10 +710,19 @@ func decideService(ctx context.Context, deps Deps, services []config.NATSService
 	if err != nil {
 		return Decision{}, err
 	}
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 	if longest := req.Received.Add(longestLogin(entry.Kind)); caller.Expiry.After(longest) {
 		caller.Expiry = longest
 	}
 	grant, err := entryGrant(deps, *entry, caller.Issuer, req.ClientName)
+=======
+	if entry.Kind == config.NATSFanout || entry.Kind == config.NATSFanoutAnswer {
+		if end := began.Add(natsgrant.MailLoginLife); caller.Expiry.After(end) {
+			caller.Expiry = end
+		}
+	}
+	decision, err := decideServiceEntry(ctx, deps, *entry, req, layout, caller)
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
 	if err != nil {
 		return Decision{}, err
 	}

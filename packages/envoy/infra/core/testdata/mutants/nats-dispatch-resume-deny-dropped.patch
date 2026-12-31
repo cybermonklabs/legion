@@ -6,7 +6,14 @@
 # must fail: TestANonWriterInCLIENTSIsRefusedByItsOwnGrant/containment/resume/callout-dispatch
 --- a/packages/envoy/natsgrant/natsgrant.go
 +++ b/packages/envoy/natsgrant/natsgrant.go
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 @@ -703,4 +703,4 @@
+=======
+@@ -633,7 +633,7 @@
+ 		Publish: publish,
+ 		Subscribe: append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", DispatchReplyPrefix(machineID)+".>",
+ 			FanoutDispatchAnswers+".>"),
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
 -		PublishDeny: append(listener.PublishDeny, resumeLane),
 +		PublishDeny: listener.PublishDeny,
  	})

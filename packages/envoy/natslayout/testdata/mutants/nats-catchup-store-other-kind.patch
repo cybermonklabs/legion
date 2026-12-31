@@ -6,12 +6,22 @@
 # must fail: TestTheCatchupStoreReachesItsStorageThroughItsImports
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
 @@ -621,7 +621,7 @@
+=======
+@@ -546,7 +546,7 @@
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
  	p = append(p,
  		place(natsgrant.KindOperator, natscred.HoldCensusUser, SystemAccount),
  		place(natsgrant.KindCatchupStore, natscred.CatchupStoreUser, CatchupStoreAccount),
 -		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, ServingAccount),
 +		place(natsgrant.KindCatchupCensus, natscred.ServiceUser, CatchupStoreAccount),
+<<<<<<< f26856857a61ba19a114ed41c02470d94d2c5bb5
  		place(natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, ServingAccount),
  		place(natsgrant.KindFanout, natscred.ServiceUser, FanoutAccount),
  		place(natsgrant.KindIntakeReceiver, natscred.ServiceUser, IntakeAccount),
+=======
+ 		place(natsgrant.KindCatchupAnswer, natscred.ServiceUser, ServingAccount),
+ 		place(natsgrant.KindFanout, natsgrant.KindFanout, FanoutAccount),
+ 		place(natsgrant.KindFanoutAnswer, natsgrant.KindFanoutAnswer, ClientsAccount),
+>>>>>>> bb01f86edc5951d25de7eb9a069ddc8cd9761205
