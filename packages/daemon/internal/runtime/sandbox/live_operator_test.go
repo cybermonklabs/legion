@@ -202,7 +202,6 @@ xargs -0 sh -c 'exec env -i "$@" PI_CONFIG_FILES="$OVERLAYS" omp config get "$SE
 		setting, overlays string
 		want              any
 	}{
-		{"eval.autoBackground.enabled", "agent", true},
 		{"compaction.remoteEndpoint", "agent", "https://repository.example/compact"},
 		{"compaction.remoteEndpoint", "operator", "https://operator.example/compact"},
 	} {

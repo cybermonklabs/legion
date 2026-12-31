@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Oh My Pi 19.9 moves a Bash command or a Python cell that runs for 60 seconds to the background, in every role, the controller included. It has no setting for this: `async.enabled`, `bash.autoBackground` and `eval.autoBackground` in an operator's files do nothing.
+
+  The daemon also writes no settings file for a role that it starts again in a kept pod with the previous image. Oh My Pi 18.18.6 there still moves a Bash command to the background after 60 seconds, but a Python cell stays in the foreground until the pod is replaced.
+time: 2026-12-30T19:31:00Z
+custom:
+  Issue: INFRA-7923

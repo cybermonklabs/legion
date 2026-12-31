@@ -3,7 +3,14 @@ import { existsSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import type { LegionOwed } from "@legion/contracts/legion-api";
 import { DEFAULT_STALL_LIMITS } from "@legion/pi-shared/stall-limits";
-import { call, pluginCall, type Request } from "@legion/pi-shared/test/omp-harness";
+import {
+  call,
+  isSelfCheck,
+  isSummarization,
+  messageStream,
+  pluginCall,
+  type Request,
+} from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { span } from "@legion/test-fixtures/wait";
@@ -17,6 +24,7 @@ import {
   noWakeAfterNewestTurn,
   OWED_ROUTE,
   PANE_ROW_GUARD_MS,
+  QUICK_LIMITS,
   STALL_WORK,
   stallCounts,
   toolNames,
@@ -185,6 +193,59 @@ test.skipIf(skip)(
     for (const wake of wakes) expect(wake).toBeLessThanOrEqual(DEFAULT_STALL_LIMITS.reminderMs);
   },
   COLD_PANE_GUARD_MS
+);
+
+const FILLED_CONTEXT_TOKENS = 150_000;
+
+test.skipIf(skip)(
+  "a turn that ends on a compaction the provider refuses is reminded in the same run, not by a later timer",
+  async () => {
+    useRowGuard(PANE_ROW_GUARD_MS);
+    const summaries: Request[] = [];
+    let filled = false;
+    const pane = await stallPane(setup(), [[{ type: "text", text: "Understood." }], NEVER], {
+      env: QUICK_LIMITS,
+      config: [
+        "compaction:",
+        "  thresholdTokens: 100000",
+        "  asyncEnabled: false",
+        "  keepRecentTokens: 1",
+        "  methodOrder: [soft]",
+      ],
+      settledWhen: {
+        what: "the reminder's turn, or the activity report of the timer that would send it later",
+        done: (progress) => progress.turns().length >= 2 || wakesAfter(progress, 1).length > 0,
+      },
+      answer: (url, body) => {
+        const request: Request = { path: url.pathname, body };
+        if (url.pathname !== "/anthropic/v1/messages" || isSelfCheck(request)) return undefined;
+        if (isSummarization(request)) {
+          summaries.push(request);
+          return Response.json(
+            { type: "error", error: { type: "invalid_request_error", message: "refused" } },
+            { status: 400 }
+          );
+        }
+        if (filled) return undefined;
+        filled = true;
+        return new Response(
+          messageStream(
+            [{ type: "text", text: "Still on the change." }],
+            "msg_filled",
+            FILLED_CONTEXT_TOKENS
+          ),
+          { headers: { "content-type": "text/event-stream" } }
+        );
+      },
+    });
+
+    expect(summaries.length).toBeGreaterThan(0);
+    const turns = pane.turns().filter((turn) => !isSummarization(turn));
+    expect(
+      turns.map((turn) => userText(turn).includes(`Your turn ended with ${STALL_WORK}`))
+    ).toEqual([false, true]);
+  },
+  60_000
 );
 
 const REPORTED_WAKE_SLACK_MS = 1_000;

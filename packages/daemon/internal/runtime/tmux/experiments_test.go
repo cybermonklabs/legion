@@ -108,7 +108,7 @@ func TestATreeInTwoExperimentsNamesEveryArmInTheFilesOrder(t *testing.T) {
 				spec := drawnIntoBoth(t, f, dir, role, tc.reversed)
 				argv, pairs := newWindow(t, f, spec)
 				launches++
-				checkWorkerPaneOverlays(t, pairs, f.stateDir, slices.Concat([]string{baselineOperatorOverlay}, baselineRoleFiles[role], tc.overlays)...)
+				checkWorkerPaneOverlays(t, pairs, slices.Concat([]string{baselineOperatorOverlay}, baselineRoleFiles[role], tc.overlays)...)
 				prompt := panePrompt(t, role, argv)
 				tail := "Deployment instructions."
 				for _, name := range tc.prompt {
@@ -155,7 +155,7 @@ func TestATreeInAControlVariantLaunchesTheBytesOfATreeInNoExperiment(t *testing.
 		t.Errorf("a control tree's system prompt =\n%s\nwant the one a tree in no experiment gets:\n%s", controlPrompt, nonePrompt)
 	}
 	for _, pairs := range [][]string{controlPairs, nonePairs} {
-		checkWorkerPaneOverlays(t, pairs, stateDir, slices.Concat([]string{baselineOperatorOverlay}, baselineRoleFiles[claim.RoleTester])...)
+		checkWorkerPaneOverlays(t, pairs, slices.Concat([]string{baselineOperatorOverlay}, baselineRoleFiles[claim.RoleTester])...)
 	}
 }
 

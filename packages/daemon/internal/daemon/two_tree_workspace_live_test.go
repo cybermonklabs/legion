@@ -141,7 +141,7 @@ func (r *lateCompletionLive) assertPaneBackend(role claim.Role, token claim.Toke
 				r.t.Fatalf("pane-backend: read the selected daemon's tmux launcher: %v", err)
 			}
 			if want == runtime.BackendOmp && role != claim.RoleController && strings.Contains(string(spawn), "runtime.OMPWorkerSettingsYAML") {
-				file := runtime.SecretFilePath(r.cfg.StateDir, runtime.ClaimFile(token, runtime.OMPWorkerSettingsFile))
+				file := runtime.SecretFilePath(r.cfg.StateDir, runtime.ClaimFile(token, "omp-worker-settings.yml"))
 				overlays = append(overlays, file)
 			}
 		}

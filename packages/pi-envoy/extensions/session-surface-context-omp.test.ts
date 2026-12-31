@@ -51,7 +51,7 @@ test.skipIf(skip)(
     await session.command({ type: "prompt", message: "What is the first case?" });
     const turn = await session.nextTurn("the first model request");
     const words = Array.from({ length: 400 }, (_, index) => (index * 7_919 + 1_000).toString(36));
-    turn.reply([text(words.join(" "))]);
+    turn.reply([text(words.join(" "))], 20_000);
     await session.settled();
     const { reply, after } = await session.until(
       "the frame carrying the reading the reply was owed",
@@ -124,7 +124,7 @@ test.skipIf(skip)(
     });
     await settledReading(session);
     const held = session.frames.length;
-    turn.reply([text("The second case.")]);
+    turn.reply([text("The second case.")], 21_000);
     await session.settled();
 
     const replayed = await session.replay();

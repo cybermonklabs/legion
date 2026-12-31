@@ -60,8 +60,10 @@ func ClaimFile(token claim.Token, name string) string {
 	return string(token) + "-" + name
 }
 
+const retiredWorkerSettingsFile = "omp-worker-settings.yml"
+
 var claimFiles = func() []string {
-	names := []string{SystemPromptFile, SystemPromptFile + SystemPromptArmsSuffix, RolePromptFile, OMPWorkerSettingsFile}
+	names := []string{SystemPromptFile, SystemPromptFile + SystemPromptArmsSuffix, RolePromptFile, retiredWorkerSettingsFile}
 	for _, secret := range LaunchSecrets {
 		names = append(names, strings.ToLower(secret))
 	}
