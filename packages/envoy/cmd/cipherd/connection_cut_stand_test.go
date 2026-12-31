@@ -30,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/relaywire"
 	"github.com/sjawhar/envoy/testpool"
@@ -272,7 +273,7 @@ func frozenBuild() cmdtest.Command {
 
 func newCutStand(t *testing.T, machines ...string) *cutStand {
 	t.Helper()
-	return newCutStandOn(t, nativeBuild(""), machines...)
+	return newCutStandOn(t, deployedTimesBuild(), machines...)
 }
 
 func newCutStandOn(t *testing.T, build cmdtest.Command, machines ...string) *cutStand {
@@ -352,10 +353,21 @@ type nativeMail struct{ to, from *mail }
 
 func (s *cutStand) nativeMail(t *testing.T, p pathSession, conn *nats.Conn) nativeMail {
 	t.Helper()
-	subject := "test.native." + p.name
+	contextID, err := p.contextAt(conn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	heartbeat, err := native.SessionServiceSubject(native.HeartbeatVerb, p.name, contextID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	answers, err := native.SessionServiceReplyPrefix(p.name, contextID)
+	if err != nil {
+		t.Fatal(err)
+	}
 	return nativeMail{
-		to:   startMail(t, "the first mail to "+p.name+" on its native path", subject+".to", s.outsider, conn),
-		from: startMail(t, "the first mail from "+p.name+" on its native path", subject+".from", conn, s.outsider),
+		to:   startMail(t, "the first mail to "+p.name+" on its native path", answers+".mail", s.outsider, conn),
+		from: startMail(t, "the first mail from "+p.name+" on its native path", heartbeat, conn, s.outsider),
 	}
 }
 
@@ -435,7 +447,7 @@ func (s *cutStand) changePath(t *testing.T, session string, asked pathAsked) int
 	if status != http.StatusOK || answer["from_path_ended"] != false {
 		t.Fatalf("the change of %s = %d %v, want 200 with the old path not ended yet", session, status, answer)
 	}
-	return valueOf[int64](t, s, `select coalesce(cut_number, 0) from session_path_changes where session = $1`, session)
+	return valueOf[int64](t, s, `select coalesce(cut_number, 0) from session_path_changes where session = $1 order by place desc limit 1`, session)
 }
 
 // Sent counts also the messages that the sender had no connection for any more.
