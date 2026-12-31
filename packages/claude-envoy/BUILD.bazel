@@ -872,3 +872,18 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+[
+    bun_test(
+        name = "probe_handed_%d" % n,
+        size = "small",
+        srcs = ["tests/mod-switch.test.ts"],
+        data = _TEST_DATA,
+        bun_args = ["-t", "'handed back only while its session'"],
+        script = "test:main",
+        tags = ["cpu:1"],
+        tmpdir_left_empty = True,
+        tools = ["nats_servers", "tmux", "zsh"],
+    )
+    for n in range(40)
+]
