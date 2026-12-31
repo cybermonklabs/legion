@@ -39,10 +39,11 @@ func TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt(t *testing.T) 
 		{name: "a phase worker, whose failure holds nothing", role: claim.RolePlanner, ended: supervise.StateExhausted, want: []toldNotice{
 			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
 		}},
-		// An architect that dies in its turn charges its deaths, not its failed launches, and its exit streak counts
-		// only exits that leave nothing open: the daemon launches it again and tells no one above it. Only its own
-		// next session reads the death, in its catch-up notice.
-		{name: "the tree's own architect, which the daemon keeps launching and tells no one of", role: claim.RoleArchitect, ended: supervise.StateLaunching},
+		// An architect that dies in its turn charges its deaths, not its failed launches, and the daemon launches
+		// it again. Its deaths at the limit queue one notice, which for the tree's own architect stays on its issue.
+		{name: "the tree's own architect, which the daemon keeps launching", role: claim.RoleArchitect, ended: supervise.StateLaunching, want: []toldNotice{
+			{outbox: string(record.OutboxKindNotice), kind: "worker-died"},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
