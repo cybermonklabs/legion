@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 )
 
+const pprofBodyLimit = 1 << 10
+
 func pprofAddress(env settingValues) (string, error) {
 	port, set, err := integerSetting(env, "DISPATCH_PPROF_PORT")
 	if err != nil || !set {

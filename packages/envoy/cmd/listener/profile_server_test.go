@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -152,6 +153,25 @@ func TestTheProfilePortServesHeapAndCPUAndTheAPIPortServesNone(t *testing.T) {
 			t.Errorf("the API port answered %s with %d, want 404: %.200s", path, status, body)
 		}
 	}
+}
+
+// Each handler of net/http/pprof that samples reads the form of its request, and a multipart form
+// stays in memory until the answer ends, an hour later for heap?seconds=3600. So the profile server
+// stops reading a body at its limit, and answers the profile all the same.
+func TestTheProfileServerStopsReadingALargeRequestBody(t *testing.T) {
+	t.Parallel()
+	form := strings.NewReader("--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n" + strings.Repeat("a", 1<<20) + "\r\n--b--\r\n")
+	request := httptest.NewRequest(http.MethodPost, "/debug/pprof/heap", form)
+	request.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	answer := httptest.NewRecorder()
+	profileHandler().ServeHTTP(answer, request)
+	if read := form.Size() - int64(form.Len()); read > profileBodyLimit+1 {
+		t.Errorf("the profile server read %d bytes of a form of %d, want no more than the limit of %d and the byte past it", read, form.Size(), profileBodyLimit)
+	}
+	if answer.Code != http.StatusOK {
+		t.Fatalf("the profile server answered the heap profile with %d, want 200: %.200s", answer.Code, answer.Body)
+	}
+	requireProfile(t, "heap", answer.Body.String(), "inuse_space")
 }
 
 // ENVOY_PROXY_PORT serves the API's mux behind its PROXY header, and so answers 404 to every

@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"syscall"
@@ -100,6 +101,21 @@ func TestPprofServesTheIndexOnLoopbackAndStopsWithTheContext(t *testing.T) {
 		}
 		return err.Error(), errors.Is(err, syscall.ECONNREFUSED)
 	})
+}
+
+func TestPprofStopsReadingALargeRequestBody(t *testing.T) {
+	t.Parallel()
+	form := strings.NewReader("--b\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n" + strings.Repeat("a", 1<<20) + "\r\n--b--\r\n")
+	request := httptest.NewRequest(http.MethodPost, "/debug/pprof/heap", form)
+	request.Header.Set("Content-Type", "multipart/form-data; boundary=b")
+	answer := httptest.NewRecorder()
+	pprofHandler().ServeHTTP(answer, request)
+	if read := form.Size() - int64(form.Len()); read > pprofBodyLimit+1 {
+		t.Errorf("the pprof listener read %d bytes of a form of %d, want no more than the limit of %d and the byte past it", read, form.Size(), pprofBodyLimit)
+	}
+	if answer.Code != http.StatusOK || answer.Body.Len() == 0 {
+		t.Errorf("the pprof listener answered the heap profile with %d and %d bytes, want 200 and a profile", answer.Code, answer.Body.Len())
+	}
 }
 
 func TestPprofPortInUseIsAnError(t *testing.T) {
