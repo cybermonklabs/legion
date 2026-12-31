@@ -1185,10 +1185,12 @@ func requireTheKeywordFallbackRecorded(t *testing.T, hedgeAfter time.Duration) {
 		{Name: core.SearchStepNumnodeForTest, Outcome: core.SearchOutcomeOK},
 		{Name: core.SearchStepEmbedForTest, Outcome: core.SearchOutcomeOK},
 		{Name: "bm25_read", Outcome: core.SearchOutcomeOK},
+		{Name: core.SearchStepCountForTest, Outcome: core.SearchOutcomeOK},
 		{Name: core.SearchStepEmbedWait, Outcome: core.SearchOutcomeOK},
 		{Name: core.SearchStepPageForTest, Outcome: core.SearchOutcomeTimedOut},
 		{Name: core.SearchStepStatementForTest, Outcome: core.SearchOutcomeTimedOut},
 		{Name: core.SearchStepBM25ReadForTest, Outcome: core.SearchOutcomeOK},
+		{Name: core.SearchStepCountForTest, Outcome: core.SearchOutcomeOK},
 		{Name: core.SearchStepPageForTest, Outcome: core.SearchOutcomeOK},
 		{Name: core.SearchStepKeywordFallbackForTest, Outcome: core.SearchOutcomeOK},
 	}
@@ -1379,11 +1381,9 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 		steps       []string
 	}{
 		{"a full search", "dispatch/1.4.0 (steps-full)", url.Values{"q": {"lighthouse"}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepEmbedForTest, "bm25_read", core.SearchStepEmbedWait, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
-		{"a full search of one small project", "dispatch/1.4.0 (steps-full-project)", url.Values{"q": {"lighthouse"}, "project": {"STEPS"}},
 			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepEmbedForTest, "bm25_read", core.SearchStepCountForTest, core.SearchStepEmbedWait, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a keyword-only search", "pi-envoy/1.4.0 (steps-keywords-only)", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}},
-			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, "bm25_read", core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
+			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, "bm25_read", core.SearchStepCountForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepDisplayForTest}},
 		{"a search at a cut", "codex-envoy/1.4.0 (steps-at-a-cut)", url.Values{"q": {"keeper"}, "keywords_only": {"true"}, core.AsOfParameter: {cut.String()}},
 			[]string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest, api.SearchStepAsksAtCutForTest, api.SearchStepDisplayForTest}},
 		{"comments alone at a cut", "dispatch/1.4.0 (steps-comments-at-a-cut)", url.Values{"q": {"keeper"}, "kind": {"comment"}, core.AsOfParameter: {cut.String()}},
@@ -1410,7 +1410,6 @@ func TestASearchRecordListsEachStepThatRan(t *testing.T) {
 				want.Filters.AsOf = cut.Time().UTC().Format(time.RFC3339Nano)
 			}
 			want.Filters.Kinds = row.query["kind"]
-			want.Filters.Projects, want.Filters.ProjectCount = row.query["project"], len(row.query["project"])
 			want.ResultKinds, want.ResultIDs = answeredResults(t, target, response)
 			requireSearchRecordFields(t, row.name, record, want, before, after)
 			if row.query.Has(core.AsOfParameterForTest) && row.query.Has("kind") && record.Shape != core.SearchShapeKeywordForTest {
@@ -1537,13 +1536,25 @@ func (*endsTheConnectionOf) TraceBatchQuery(context.Context, *pgx.Conn, pgx.Trac
 func (*endsTheConnectionOf) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // A search's record names, on its bm25_read step, the path its candidate read took
-// (searchBM25Path): one-wide for a search of every project, one-author for one narrowed by an author,
-// and one-narrow for one narrowed by a query's condition (searchBM25PathFor). No other step names a
-// path. The steps are read as the column stores them, JSON, so a step that names no path is one whose
-// stored object has none.
+// (searchBM25Path): wide for a search of every project, author for one narrowed by an author, and
+// narrow for one narrowed by a query's condition (searchBM25PathFor). No other step names a path. The
+// steps are read as the column stores them, JSON, so a step that names no path is one whose stored
+// object has none.
 func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	aSearchRecordNamesItsCandidateReadsPath(t, kindLists)
+}
+
+// TestASearchRecordNamesItsCandidateReadsPathOnTheOneKeywordList reads one-wide, one-author and
+// one-narrow with DISPATCH_SEARCH_KEYWORD_LIST=one.
+func TestASearchRecordNamesItsCandidateReadsPathOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aSearchRecordNamesItsCandidateReadsPath(t, oneList)
+}
+
+func aSearchRecordNamesItsCandidateReadsPath(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, serverOnLists(lists))
 	apitest.CreateInteractionIssue(t, handler, "PATHS", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	testserver.AwaitBackgroundWrites(t, served)
 	for _, row := range []struct {
@@ -1551,10 +1562,10 @@ func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 		query url.Values
 		want  string
 	}{
-		{"every project", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}, pathOneWide},
-		{"every project, by an author", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "author": {"alice"}}, pathOneAuthor},
-		{"every project, a query with a condition", url.Values{"q": {"lighthouse -ferry"}, "keywords_only": {"true"}}, pathOneNarrow},
-		{"every project, a word that holds a parenthesis", url.Values{"q": {"lighthouse v72(b) f(x)"}, "keywords_only": {"true"}}, pathOneWide},
+		{"every project", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}}, "wide"},
+		{"every project, by an author", url.Values{"q": {"lighthouse"}, "keywords_only": {"true"}, "author": {"alice"}}, "author"},
+		{"every project, a query with a condition", url.Values{"q": {"lighthouse -ferry"}, "keywords_only": {"true"}}, "narrow"},
+		{"every project, a word that holds a parenthesis", url.Values{"q": {"lighthouse v72(b) f(x)"}, "keywords_only": {"true"}}, "wide"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?"+row.query.Encode(), "alice", "dispatch/1.4.0 (read-path)"))
@@ -1576,8 +1587,8 @@ func TestASearchRecordNamesItsCandidateReadsPath(t *testing.T) {
 					t.Errorf("the step %v names the path %v, want only the bm25_read step to name one", step["name"], path)
 				case step["name"] == core.SearchStepBM25ReadForTest:
 					read++
-					if path != row.want {
-						t.Errorf("the bm25_read step is %s, want it to name the path %q", raw, row.want)
+					if want := pathOf(lists, row.want); path != want {
+						t.Errorf("the bm25_read step is %s, want it to name the path %q", raw, want)
 					}
 				}
 			}
@@ -1659,7 +1670,7 @@ func TestARouteSearchRecordsTheHandlersTimeAndStatus(t *testing.T) {
 			t.Fatalf("the search whose ask states failed answered %d %s, want 500", failed.Code, failed.Body.String())
 		}
 		record := requireRecord(t, "keeper", core.SearchOutcomeFailed, http.StatusInternalServerError)
-		want := []string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, "bm25_read", core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest}
+		want := []string{core.SearchStepKeysForTest, core.SearchStepNumnodeForTest, "bm25_read", core.SearchStepCountForTest, core.SearchStepPageForTest, core.SearchStepStatementForTest, core.SearchStepPostMarksForTest}
 		if names := searchStepNames(record.Steps); !slices.Equal(names, want) {
 			t.Fatalf("the steps are %v, want %v", names, want)
 		}

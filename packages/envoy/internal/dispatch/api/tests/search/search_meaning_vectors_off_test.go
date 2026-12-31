@@ -86,7 +86,7 @@ func TestTheArmsSettingOffDarkensTheReadSideAlone(t *testing.T) {
 // Every slice is within its kind's exact-read bound, so no search needs a graph recorded warm.
 func TestTheArmsHeaderTurnsTheVectorArmsOnForItsOwnSearchAlone(t *testing.T) {
 	t.Parallel()
-	w := newHiddenTwinWorld(t, "the setting off", hiddenRowsArmsOff)
+	w := newHiddenTwinWorld(t, "the setting off", hiddenRowsArmsOff, kindLists)
 	apitest.SeedExec(t, w.database, "the meaning vector fill done",
 		`update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`)
 	graphs(t, w.database)

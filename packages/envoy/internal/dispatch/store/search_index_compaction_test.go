@@ -745,6 +745,113 @@ func TestAKeyFillWhoseRowsMoveWritesNoNote(t *testing.T) {
 	}
 }
 
+// TestASaveOfALoginThatOwnsNothingLeavesItsNote runs the migration of the notes beside a login that has its rights on every
+// table from before it and none on the notes, as the login of a server of an earlier release can have. The statements with
+// which the worker of that release and of this one saves and deletes a row go through, and each save leaves its note. A
+// person's move of a message changes the access keys of its row in the same write. The row that finds no room on its page
+// gives each index an entry, and is noted; the one that stays on its page gives none, and is not.
+//
+// Negative control: with the rights of its caller the function ends the worker's save.
+func TestASaveOfALoginThatOwnsNothingLeavesItsNote(t *testing.T) {
+	t.Parallel()
+	const moved, saved = "30000000-0000-4000-8000-000000000001", "30000000-0000-4000-8000-000000000002"
+	ctx := testwait.Context(t)
+	s := openTestStore(t)
+	for _, direction := range []string{"down", "up"} {
+		file, err := migrationFiles.ReadFile("migrations/20261230080000_search_items_unwritten." + direction + ".sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		seedSearchItemsExec(t, s, direction, string(file))
+		seedSearchItemsExec(t, s, "no right on what a later migration makes", `alter default privileges in schema public revoke all on tables from dispatch_app;
+			alter default privileges in schema public revoke all on sequences from dispatch_app`)
+	}
+	beginKeyFills(t, s)
+	seedContentProjects(t, s)
+	contentExec(t, s, `insert into messages (id, issue_key, author, body) select id::uuid, 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Lantern' from unnest($1::text[]) id`, []string{moved, saved})
+	login := func() *pgx.Conn {
+		t.Helper()
+		conn := connectForTest(t, ctx, s)
+		if _, err := conn.Exec(ctx, `set role dispatch_app; set dispatch.viewer_sees = 'SEEDA,SEEDB'; set dispatch.viewer_open = 'true'`); err != nil {
+			t.Fatal(err)
+		}
+		return conn
+	}
+	save := func(conn *pgx.Conn, id, text string) error {
+		one := func(value string) []string { return []string{value} }
+		_, err := conn.Exec(ctx, upsertSearchItemsQuery, one("message"), one(id), one("SEEDA"), one("KEYCASE-1"), one(`{"kind":"user","id":"carol"}`),
+			[]time.Time{time.Unix(0, 0)}, one("message"), one(id), one(""), one(text), one("'"+text+"':1"))
+		return err
+	}
+	requireStep := func(what string, err error, project string, notes ...string) {
+		t.Helper()
+		var keyed string
+		if readErr := s.Pool.QueryRow(ctx, `select coalesce((select subject_project from search_items where id = $1), '')`, moved).Scan(&keyed); err != nil || readErr != nil || keyed != project {
+			t.Errorf("%s ends with %v and leaves the moved message's row in the project %q (%v), want no error and %q", what, err, keyed, readErr, project)
+		}
+		requireNotes(t, s, "after "+what, notes...)
+		seedSearchItemsExec(t, s, "no note", `delete from search_items_unwritten`)
+	}
+	move := func(issue string) error {
+		_, err := login().Exec(ctx, `update messages set issue_key = $2 where id = $1`, moved, issue)
+		return err
+	}
+	worker := login()
+	requireStep("the first save", save(worker, moved, "lantern"), "SEEDA", moved)
+	seedSearchItemsExec(t, s, "as many rows as fill the page", `insert into search_items (kind, id, project_key, issue_key, written_at, node_kind, node_id, text, search)
+		select 'issue', 'KEYCASE-' || n, 'SEEDA', 'KEYCASE-1', now(), 'issue', 'KEYCASE-1', 'filler', '' from generate_series(3, 400) n`)
+	seedSearchItemsExec(t, s, "no note", `delete from search_items_unwritten`)
+	requireStep("the move of a row that finds no room on its page", move("KEYCASE-2"), "SEEDB", moved)
+	requireStep("the move of a row that stays on its page", move("KEYCASE-1"), "SEEDA")
+	requireStep("a save beside it", save(worker, saved, "lantern"), "SEEDA", saved)
+	requireStep("a save of another text", save(worker, saved, "harbour"), "SEEDA", saved)
+	_, err := worker.Exec(ctx, deleteSearchItemsQuery, []string{"message"}, []string{saved})
+	requireStep("the deletion of a row", err, "SEEDA")
+
+	seedSearchItemsExec(t, s, "the rights of its caller", `alter function note_search_items_unwritten() security invoker`)
+	var refused *pgconn.PgError
+	if err := save(worker, saved, "lantern"); !errors.As(err, &refused) || refused.Code != pgerrcode.InsufficientPrivilege {
+		t.Errorf("control: with the rights of its caller the save ends with %v, want SQLSTATE %s", err, pgerrcode.InsufficientPrivilege)
+	}
+}
+
+// The migration of the notes behind an open save of a search row, which may last long: it gives up by
+// a limit of its own, so that a later save waits behind it no longer than that, and applies nothing.
+func TestTheMigrationOfTheNotesGivesUpBehindAnOpenSave(t *testing.T) {
+	t.Parallel()
+	s := openTestStore(t)
+	file := func(direction string) string {
+		t.Helper()
+		text, err := migrationFiles.ReadFile("migrations/20261230080000_search_items_unwritten." + direction + ".sql")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(text)
+	}
+	seedSearchItemsExec(t, s, "down", file("down"))
+	begin := func() pgx.Tx {
+		t.Helper()
+		tx, err := s.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { tx.Rollback(context.Background()) })
+		return tx
+	}
+	saving, migrating := begin(), begin()
+	if _, err := saving.Exec(t.Context(), savedMessage, "open"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := migrating.Exec(t.Context(), "set local lock_timeout = 0; set local statement_timeout = '20s'"); err != nil {
+		t.Fatal(err)
+	}
+	_, err := migrating.Exec(t.Context(), file("up"))
+	var refused *pgconn.PgError
+	if !errors.As(err, &refused) || refused.Code != pgerrcode.LockNotAvailable {
+		t.Errorf("behind an open save the migration ends with %v, want it given up at a limit of its own (%s)", err, pgerrcode.LockNotAvailable)
+	}
+}
+
 // The migration of the notes, on a database whose indexes hold a row in their memory: it writes the
 // indexes out, so the row needs no note, and each later save gets one. Its down file takes the notes
 // away and leaves saves working.

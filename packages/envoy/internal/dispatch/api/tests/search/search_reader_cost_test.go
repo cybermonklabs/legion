@@ -180,16 +180,30 @@ func requireReaderCost(t testing.TB, what string, got, alone readerCost) {
 //
 // auto_explain reports the plans Postgres ran. Each reader's search runs nine times on one
 // connection, whose prepared statements are dropped first, and each run gives the plan of all three
-// statements. The first run also fills the connection's caches and is left out. The page is
-// a prepared statement: Postgres plans it for its values five times, and from the sixth run it may
-// keep a generic plan, so the later runs are judged apart. The candidate read and the count run
-// under plan_cache_mode = force_custom_plan, so Postgres plans them for their values every time. The least of each group counts, since another test's DDL on the
+// statements. The first run also fills the connection's caches and is left out. The count and the
+// page are prepared statements: Postgres plans them for their values five times, and from the sixth
+// run it may keep a generic plan, so the later runs are judged apart. The candidate read goes as the
+// unnamed statement, and its transaction sets plan_cache_mode = force_custom_plan, so Postgres plans
+// it for its values every time. The least of each group counts, since another test's DDL on the
 // server makes a run read more.
 //
 // Negative control: the count of the reader of OPEN alone with VAULT left among the projects he
 // names, which the server takes out, reads VAULT's rows and fails the bound.
 func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T) {
 	t.Parallel()
+	aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t, kindLists)
+}
+
+// TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywordList compares the same
+// buffers with DISPATCH_SEARCH_KEYWORD_LIST=one, whose count runs under plan_cache_mode =
+// force_custom_plan as its candidate read does.
+func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForItOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t, oneList)
+}
+
+func aReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
 	ctx := context.Background()
 	_, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
 	seedReaderCostCorpus(t, database)
@@ -215,6 +229,7 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 	costs := func(t *testing.T, who string, parameters core.SearchParametersForTest) []readerCost {
 		t.Helper()
 		parameters.Text, parameters.Limit, parameters.Who = readerCostWord, core.SearchDefaultLimitForTest, bob
+		*core.SearchParametersListsForTest(&parameters) = lists
 		statements := make([]string, len(stages))
 		for i := range stages {
 			statements[i] = stages[i].of(parameters)
@@ -282,7 +297,7 @@ func TestAReaderOfOneProjectCostsNoMoreThanAReaderOfAllWhoAsksForIt(t *testing.T
 		}
 	}
 
-	left := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: readerCostWord, Projects: both, Limit: core.SearchDefaultLimitForTest, Who: bob, Viewer: everyProject})
+	left := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: readerCostWord, Projects: both, Limit: core.SearchDefaultLimitForTest, Who: bob, Viewer: everyProject, Lists: lists})
 	engine, err := core.ReadSearchEngineForTest(ctx, deps.Store.Pool, left.Text)
 	if err != nil {
 		t.Fatalf("read %q: %v", left.Text, err)

@@ -60,16 +60,28 @@ func seedSextantMessagesBySQL(t *testing.T, database *store.Store, issueKey stri
 // CAPB. A search of every project, and /api/v2's search naming both projects, counts 1,000 with
 // total_capped true; CAPA's 1,000 are the cap and no more, counted 1,000 with total_capped false;
 // CAPB's one is counted as it is. Every hit is a message and the meaning list holds none, since no
-// message has a window, so reachable is the depth of the keyword list wherever more messages match:
-// that of the list over every kind for every project, and of one kind for the two small projects.
+// message has a window, so reachable is the message list's depth wherever more messages match.
 // A count capped at 10,000, or not capped at all, answers 1,001 and total_capped false where 1,001
 // match.
 func TestSearchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T) {
 	t.Parallel()
-	testserver.WithMeaningVectorArms(t, searchCountsItsMatchesUpToAThousandOnBothVersions)
+	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+		searchCountsItsMatchesUpToAThousandOnBothVersions(t, options, contracts.SearchKindDepth)
+	})
 }
 
-func searchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T, options testserver.TestServerOptions) {
+// TestSearchCountsItsMatchesUpToAThousandOnBothVersionsOnTheOneKeywordList counts the same matches with
+// DISPATCH_SEARCH_KEYWORD_LIST=one, where a search of every project reaches the depth of the one list.
+func TestSearchCountsItsMatchesUpToAThousandOnBothVersionsOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	testserver.WithMeaningVectorArms(t, func(t *testing.T, options testserver.TestServerOptions) {
+		options.SearchOneKeywordList = true
+		searchCountsItsMatchesUpToAThousandOnBothVersions(t, options, core.SearchKeywordListRows)
+	})
+}
+
+func searchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T, options testserver.TestServerOptions, wideDepth int) {
+	t.Helper()
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{"sextant": apitest.QueryVector()}}
 	options.Embedder = embedder
 	handler, database, _ := testserver.NewTestServer(t, options)
@@ -79,19 +91,20 @@ func searchCountsItsMatchesUpToAThousandOnBothVersions(t *testing.T, options tes
 	seedSextantMessagesBySQL(t, database, lone.Key, 1)
 	apitest.DrainThenAnalyze(t, context.Background(), database, "analyze search_items")
 
-	capped := searchTotalsReading{total: decidedSearchCountCap, reachable: core.SearchKeywordListRows, capped: true}
+	capped := searchTotalsReading{total: decidedSearchCountCap, reachable: contracts.SearchKindDepth, capped: true}
+	everyProject := capped
+	everyProject.reachable = wideDepth
 	rows := []struct {
 		name   string
 		query  url.Values
 		v2Only bool
 		want   searchTotalsReading
 	}{
-		{"every project, 1,001 matches", url.Values{"q": {"sextant"}}, false, capped},
+		{"every project, 1,001 matches", url.Values{"q": {"sextant"}}, false, everyProject},
 		{"CAPA, 1,000 matches", url.Values{"q": {"sextant"}, "project": {"CAPA"}}, false,
 			searchTotalsReading{total: decidedSearchCountCap, reachable: contracts.SearchKindDepth}},
 		{"CAPB, 1 match", url.Values{"q": {"sextant"}, "project": {"CAPB"}}, false, searchTotalsReading{total: 1, reachable: 1}},
-		{"CAPA and CAPB, 1,001 matches", url.Values{"q": {"sextant"}, "project": {"CAPA", "CAPB"}}, true,
-			searchTotalsReading{total: decidedSearchCountCap, reachable: contracts.SearchKindDepth, capped: true}},
+		{"CAPA and CAPB, 1,001 matches", url.Values{"q": {"sextant"}, "project": {"CAPA", "CAPB"}}, true, capped},
 	}
 	for _, path := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
 		for _, row := range rows {

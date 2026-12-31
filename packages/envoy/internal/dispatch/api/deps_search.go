@@ -16,7 +16,7 @@ func newSearchDeps(input SearchDepsInput) core.SearchDeps {
 		MeaningSlots:          input.MeaningSlots,
 		SearchHedgeAfter:      input.SearchHedgeAfter,
 		SearchAddedIssues:     input.SearchAddedIssues,
-		SearchKindLists:       input.SearchKindLists,
+		SearchOneKeywordList:  input.SearchOneKeywordList,
 		SearchItemsWorkerRuns: input.SearchItemsWorkerRuns,
 	}
 }
@@ -37,7 +37,8 @@ type SearchDepsInput struct {
 	// SearchHedgeAfter is DISPATCH_SEARCH_HEDGE_AFTER. See Deps.SearchHedgeAfter.
 	SearchHedgeAfter  time.Duration
 	SearchAddedIssues bool
-	SearchKindLists   bool
+	// SearchOneKeywordList is DISPATCH_SEARCH_KEYWORD_LIST=one. See Deps.SearchOneKeywordList.
+	SearchOneKeywordList bool
 	// SearchItemsWorkerRuns says a worker process of the same database runs RunSearchItemsWorker. See Deps.SearchItemsWorkerRuns.
 	SearchItemsWorkerRuns bool
 }

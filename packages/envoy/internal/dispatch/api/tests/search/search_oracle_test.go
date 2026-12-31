@@ -1691,6 +1691,18 @@ func readMeaningReferences(t *testing.T, ctx context.Context, database *store.St
 // If this test fails because it is brittle, delete it.
 func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 	t.Parallel()
+	searchAnswersMainsRowsOrderTotalAndReachable(t, kindLists)
+}
+
+// TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordList compares the same answers with
+// DISPATCH_SEARCH_KEYWORD_LIST=one, whose wide read of every kind reaches the rows of the one list.
+func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	searchAnswersMainsRowsOrderTotalAndReachable(t, oneList)
+}
+
+func searchAnswersMainsRowsOrderTotalAndReachable(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
 	ctx := context.Background()
 	for bit, kind := range searchResultsKinds {
 		if kind.kind != mainAt4975KindNames[bit] || kind.kind != core.SearchIndexedKindsForTest[bit] {
@@ -1731,7 +1743,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				{"updated since", func(p *core.SearchParametersForTest) { (*core.SearchParametersSinceForTest(p)) = &fixture.since }, false, totalOpen},
 			}, searchKindFilters(index)...)
 			parametersOf := func(project string, filter int) core.SearchParametersForTest {
-				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: kind.word, Project: project, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+				parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: kind.word, Project: project, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer, Lists: lists})
 				if narrow := filters[filter].narrow; narrow != nil {
 					narrow(&parameters)
 				}
@@ -1839,7 +1851,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 				bind := bindOf(key.statement)
 				filter := filters[key.filter]
 				parameters := parametersOf(key.project, key.filter)
-				live := statement.selectText(core.SearchKindsStatementsForTest((*core.SearchParametersKindsForTest(&parameters))))
+				live := statement.selectText(core.SearchKindsStatementsOfForTest((*core.SearchParametersKindsForTest(&parameters)), lists))
 				var added []string
 				var addedRead bool
 				for _, offset := range offsetsOf(filter) {
@@ -1858,7 +1870,7 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachable(t *testing.T) {
 							addedRead = true
 						}
 						want := original.Page(offset, (*core.SearchParametersLimitForTest(&page)))
-						if testserver.SearchPathOf(t, fixture.database, page) == core.SearchBM25WideForTest && *core.SearchParametersKindsForTest(&page) == 0 && !statement.meaning {
+						if lists == oneList && !statement.meaning && *core.SearchParametersKindsForTest(&page) == 0 && testserver.SearchPathOf(t, fixture.database, page) == core.SearchBM25WideForTest {
 							want.Reachable = min(want.Total, core.SearchKeywordListRows)
 						}
 						got := apitest.ReadStatementAnswer(t, ctx, fixture.database, live, arguments, settings)

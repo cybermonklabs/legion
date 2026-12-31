@@ -31,7 +31,9 @@ type SearchDeps struct {
 	// the bound. A search at a cut keeps its own split whatever it is (searchBoundsAtACut).
 	SearchHedgeAfter  time.Duration
 	SearchAddedIssues bool
-	SearchKindLists   bool
+	// SearchOneKeywordList is DISPATCH_SEARCH_KEYWORD_LIST=one: a search of the present ranks one
+	// keyword list over all kinds. Where it is false, the default, each kind has its own list.
+	SearchOneKeywordList bool
 	// SearchItemsWorkerRuns says a worker process runs the search items worker (cmd/dispatch,
 	// RunSearchItemsWorker, woken by each commit that queued a row), this process or another of
 	// the same database, so a write reaches search_items within about a second of its commit.

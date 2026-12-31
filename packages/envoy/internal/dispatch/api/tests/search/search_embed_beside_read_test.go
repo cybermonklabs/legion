@@ -32,11 +32,9 @@ import (
 
 const bm25ReadSQLStart = "select list, kind, id, written_at"
 
-func isBM25ReadSQL(sql string) bool {
-	return strings.HasSuffix(sql, core.SearchKeywordListReadOrderForTest) || strings.HasSuffix(sql, core.SearchBM25ReadOrderForTest)
-}
+func isBM25ReadSQL(sql string) bool { return strings.HasSuffix(sql, core.SearchBM25ReadOrderForTest) }
 
-// The tests' tracer finds the BM25 read in each form searchKeywordListReadSQL and searchBM25ReadSQL write, on each path: a
+// The tests' tracer finds the BM25 read in each form searchBM25ReadSQL writes, on each path: a
 // word's, which opens with the probe of the stored word counts' statistics (searchBM25Probe), and
 // a phrase's, which also reads its condition's first rows (searchBM25ConditionCandidates); and it
 // takes the capped count after the read (searchBM25CountSQL) for no read.
@@ -48,11 +46,8 @@ func TestTheTracerFindsTheBM25ReadInEachForm(t *testing.T) {
 	for _, text := range []string{"orrery", `"orrery gear"`} {
 		parameters := conditionSearch(text)
 		for path := range core.SearchBM25PathsForTest {
-			for _, kindLists := range []bool{false, true} {
-				*core.SearchParametersKindListsForTest(&parameters) = kindLists
-				if read := testserver.Bm25ReadOn(parameters, path); read != "" {
-					reads = append(reads, read)
-				}
+			if read := testserver.Bm25ReadOn(parameters, path); read != "" {
+				reads = append(reads, read)
 			}
 		}
 	}
@@ -165,7 +160,7 @@ func embedBesideRead(t *testing.T, e *gatedQueryEmbedder, held time.Duration) (*
 	reads.armed.Store(true)
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
-		answered <- apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=sextant&project=BESIDE", "alice", ""))
+		answered <- apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?q=sextant", "alice", ""))
 	}()
 	testwait.Receive(t, "the search's query embedding to start", e.entered)
 	testwait.Receive(t, "the search's BM25 read to answer while its query embedding is held", reads.answered)
@@ -204,9 +199,9 @@ func TestAFullSearchReadsItsKeywordCandidatesWhileItsQueryIsEmbedded(t *testing.
 	if answer.Degraded != "" || len(answer.Results) == 0 {
 		t.Fatalf("the full search answered %d hits degraded %q, want its hits by meaning, unmarked", len(answer.Results), answer.Degraded)
 	}
-	if record.Shape != core.SearchShapeMeaningScopedForTest || record.FallbackReason != nil || record.Embedder == nil {
+	if record.Shape != core.SearchShapeMeaningEveryForTest || record.FallbackReason != nil || record.Embedder == nil {
 		t.Errorf("the record's shape is %q, fallback %v and vector set %v, want %q with no fallback and the embedder's set",
-			record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, core.SearchShapeMeaningScopedForTest)
+			record.Shape, core.DerefForTest(record.FallbackReason), record.Embedder, core.SearchShapeMeaningEveryForTest)
 	}
 	requireEmbeddingBesideRead(t, record, core.SearchOutcomeOKForTest, embeddingHeldPastTheRead)
 }

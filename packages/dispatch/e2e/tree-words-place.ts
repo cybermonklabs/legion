@@ -1,0 +1,49 @@
+import type { Locator } from "./test";
+
+export const FIELD_STATES = [
+  { byline: 28, height: 1300, line: 22, touch: false, width: 1440 },
+  { byline: 28, height: 1300, line: 24, touch: true, width: 1024 },
+  { byline: 0, height: 1300, line: 24, touch: true, width: 390 },
+] as const;
+
+const WORDS =
+  "A store whose readers agree, each reading its own lease, and giving it back when the lease runs out, so that no reader is left holding one, and the next reader finds it free.".split(
+    " "
+  );
+
+export interface WordsPlace {
+  readonly height: number;
+  readonly line: number;
+  readonly top: number;
+}
+
+function tenth(size: number): number {
+  return Math.round(size * 10) / 10;
+}
+
+export async function wordsPlace(words: Locator): Promise<WordsPlace> {
+  const read = await words.evaluate((element) => {
+    const { lineHeight, paddingTop } = getComputedStyle(element);
+    const box = element.getBoundingClientRect();
+    return {
+      height: box.height,
+      line: Number.parseFloat(lineHeight),
+      top: box.top + Number.parseFloat(paddingTop),
+    };
+  });
+  return { height: tenth(read.height), line: tenth(read.line), top: tenth(read.top) };
+}
+
+export async function topOf(row: Locator): Promise<number> {
+  return tenth(await row.evaluate((element) => element.getBoundingClientRect().top));
+}
+
+export async function writeUntilTwoLines(field: Locator): Promise<string> {
+  const one = (await wordsPlace(field)).height;
+  for (let count = 1; count <= WORDS.length; count += 1) {
+    const words = WORDS.slice(0, count).join(" ");
+    await field.fill(words);
+    if ((await wordsPlace(field)).height > one) return words;
+  }
+  throw new Error("the words never filled a second line");
+}

@@ -79,6 +79,25 @@ func documentNameExtension(name string) (stem, extension string) {
 	return name[:dot], strings.ToLower(candidate)
 }
 
+func searchDocumentText(body string) string {
+	return "search_text(a.name) || ' ' || search_text(a.slug) || E'\\n' || " + body
+}
+
+// SearchDocumentHeadIn is the SQL expression that cuts the head, a document's name and slug, out of
+// the text that searchDocumentText wrote. text and nodeID are the expressions of the row's columns.
+// The `search` column holds the words of the body alone, so the words of the head are counted apart.
+// A name can hold line breaks, so the head ends at a line break behind the slug and not at the first
+// one. The answer is null where the text has none or more than one of those, since it then does not
+// tell where the head ends.
+//
+// Without the two `offset 0`, PostgreSQL writes the slug and the parts out at each place that names
+// them, and works them out again there.
+func SearchDocumentHeadIn(text, nodeID string) string {
+	return `(select case when cardinality(cut.parts) = 2 then cut.parts[1] || ' ' || cut.slug end
+	          from (select string_to_array(` + text + `, ' ' || named.slug || E'\n') as parts, named.slug
+	                  from (select search_text(split_part(` + nodeID + `, '/', -1)) as slug offset 0) named offset 0) cut)`
+}
+
 type searchItemSource struct {
 	// selected is the select list and the from clause, with no where.
 	// filter is the predicate every row of the source meets, "" where the joins alone decide.
@@ -115,7 +134,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 			selected: `
 		select a.id::text, a.project_key, a.issue_key, a.created_by::text, d.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
-		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || search_document_text(coalesce(` + form.TextOf("v") + `, '')),
+		       ` + searchDocumentText("search_document_text(coalesce("+form.TextOf("v")+", ''))") + `,
 		       search_vector('', search_document_text(coalesce(` + form.TextOf("v") + `, '')))::text
 		  from artifacts a
 		  join projects p on p.key = a.project_key
@@ -130,7 +149,7 @@ func newSearchItemSources(form versions.Form) []searchItemSource {
 			selected: `
 		select a.id::text, a.project_key, a.issue_key, a.created_by::text, v.created_at, 'artifact', a.ref_key,
 		       a.name, a.slug,
-		       search_text(a.name) || ' ' || search_text(a.slug) || E'\n' || t.text,
+		       ` + searchDocumentText("t.text") + `,
 		       search_vector('', t.text)::text
 		  from artifacts a
 		  join projects p on p.key = a.project_key
@@ -344,7 +363,7 @@ type bm25CountsFillBatchResult struct {
 
 // ErrBM25CountsFillGone is the BM25 counts fill's sentinel: the fill's progress row gone, or a
 // table or function a statement uses missing, on the three statements that pass through
-// progressRowGone, and the fill then stops for good (api's progressRowGone). They are the read of
+// ProgressRowGone, and the fill then stops for good (api's progressRowGone). They are the read of
 // done (BM25CountsFillDone), the reopen (ReopenStaleBM25CountsFill), which calls
 // search_items_bm25_fingerprint and search_items_bm25_config and reads search_items_bm25_terms,
 // and the read of the batch's cursor in search_items_bm25_terms_fill (fillBM25CountsBatch), all from
@@ -367,7 +386,7 @@ const (
 func (s *Store) BM25CountsFillDone(ctx context.Context) (bool, error) {
 	var done bool
 	if err := s.Pool.QueryRow(ctx, `select done from search_items_bm25_terms_fill`).Scan(&done); err != nil {
-		return false, fmt.Errorf("read BM25 count fill progress: %w", progressRowGone(ErrBM25CountsFillGone, err))
+		return false, fmt.Errorf("read BM25 count fill progress: %w", ProgressRowGone(ErrBM25CountsFillGone, err))
 	}
 	return done, nil
 }
@@ -405,7 +424,7 @@ const reopenStaleBM25CountsFillQuery = `
 func (s *Store) ReopenStaleBM25CountsFill(ctx context.Context) (bool, error) {
 	tag, err := s.Pool.Exec(ctx, reopenStaleBM25CountsFillQuery)
 	if err != nil {
-		return false, fmt.Errorf("reopen the BM25 count fill for counts of another fingerprint: %w", progressRowGone(ErrBM25CountsFillGone, err))
+		return false, fmt.Errorf("reopen the BM25 count fill for counts of another fingerprint: %w", ProgressRowGone(ErrBM25CountsFillGone, err))
 	}
 	if tag.RowsAffected() == 0 {
 		return false, nil
@@ -528,7 +547,7 @@ func (s *Store) fillBM25CountsBatch(ctx context.Context, limit int) (bm25CountsF
 	var kind, id string
 	var done, force bool
 	if err := tx.QueryRow(ctx, `select kind, id, done, force from search_items_bm25_terms_fill for update`).Scan(&kind, &id, &done, &force); err != nil {
-		return bm25CountsFillBatchResult{}, fmt.Errorf("read BM25 fill cursor: %w", progressRowGone(ErrBM25CountsFillGone, err))
+		return bm25CountsFillBatchResult{}, fmt.Errorf("read BM25 fill cursor: %w", ProgressRowGone(ErrBM25CountsFillGone, err))
 	}
 	if done {
 		return bm25CountsFillBatchResult{finished: true, held: s.clk().Now().Sub(locked)}, nil

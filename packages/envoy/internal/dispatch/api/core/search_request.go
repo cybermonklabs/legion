@@ -49,8 +49,7 @@ type SearchParameters struct {
 	Versions       *store.TextVersions `json:"-" dispatch:"private"`
 	missingIndexes store.SearchIndexSet
 	builtin        bool
-	kindLists      bool
-	ownRowsWay     bool
+	lists          searchKeywordLists
 	wideRows       int
 	Who            model.Actor  `json:"-" dispatch:"private"`
 	Viewer         model.Viewer `json:"-" dispatch:"private"`

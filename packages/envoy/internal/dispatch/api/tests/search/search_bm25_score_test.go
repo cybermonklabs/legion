@@ -177,7 +177,7 @@ func TestTheWideReadScoresEachKindsFirstCandidatesFromTheirText(t *testing.T) {
 
 	comments, _ := api.ParseSearchKindsForTest([]string{"comment"})
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "lodestar", Kinds: comments, Limit: core.SearchDefaultLimitForTest,
-		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, KindLists: true})
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer})
 	shallow, _ := core.SearchBM25ReadSQLForTest(core.SearchOneProjectForTest, core.SearchSinceForTest, core.SearchKindsCandidateKindsForTest(comments), 0, core.SearchBM25WideForTest, withRescore(core.SearchBM25ProductionDepthsForTest, 2))
 	for _, read := range []struct {
 		name, text string
@@ -343,7 +343,7 @@ func TestBM25WideReadScoresFromTheAllKindsScanWhileGINIndexIsMissing(t *testing.
 		t.Fatal(err)
 	}
 	parameters := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "orrery", Limit: core.SearchDefaultLimitForTest,
-		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing, KindLists: true})
+		Who: model.Actor{Kind: "user", ID: "alice"}, Viewer: apitest.EveryProjectViewer, MissingIndexes: missing})
 	plan := testserver.ExplainBM25Read(t, ctx, w.database, "explain (analyze, format json) ", testserver.Bm25ReadOn(parameters, core.SearchBM25WideForTest), core.SearchBM25WideForTest, parameters)
 	loops := bm25TextReadLoops(t, plan)
 	read := bm25ReadAnswerOf(t, ctx, w.database, testserver.Bm25ReadOn(parameters, core.SearchBM25WideForTest), core.SearchBM25WideForTest, parameters)

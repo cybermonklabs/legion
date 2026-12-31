@@ -34,11 +34,11 @@ type totalSearch struct {
 	meaning bool
 }
 
-func (search totalSearch) answer(t *testing.T, change func(*core.SearchParametersFieldsForTest)) displaymodel.SearchResponse {
+func (search totalSearch) answer(t *testing.T, lists core.SearchKeywordListsForTest, change func(*core.SearchParametersFieldsForTest)) displaymodel.SearchResponse {
 	t.Helper()
 	fields := search.fields
 	change(&fields)
-	parameters := keywordListSearch{name: search.name, fields: fields, kinds: search.kinds}.parameters(t)
+	parameters := keywordListSearch{name: search.name, fields: fields, kinds: search.kinds}.parameters(t, lists)
 	ctx := core.WithHeldViewer(context.Background(), fields.Viewer)
 	var response displaymodel.SearchResponse
 	var err error
@@ -55,8 +55,8 @@ func (search totalSearch) answer(t *testing.T, change func(*core.SearchParameter
 
 func (search totalSearch) requireOldTotal(t *testing.T) displaymodel.SearchResponse {
 	t.Helper()
-	old := search.answer(t, func(f *core.SearchParametersFieldsForTest) { f.KindLists = true })
-	one := search.answer(t, func(*core.SearchParametersFieldsForTest) {})
+	old := search.answer(t, kindLists, func(*core.SearchParametersFieldsForTest) {})
+	one := search.answer(t, oneList, func(*core.SearchParametersFieldsForTest) {})
 	if one.Total != old.Total || one.TotalCapped != old.TotalCapped {
 		t.Errorf("%s: the one list totals %d (capped: %t), a list for each kind %d (capped: %t)", search.name, one.Total, one.TotalCapped, old.Total, old.TotalCapped)
 	}
@@ -88,7 +88,7 @@ var totalWords = []struct {
 func TestTheScansCountIsTheCountOfEveryReadableMatch(t *testing.T) {
 	t.Parallel()
 	const hidden = 1100
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Embedder: &apitest.FakeEmbedder{}})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: &apitest.FakeEmbedder{}, SearchOneKeywordList: true}})
 	for _, project := range []string{"HOME", "PRIV"} {
 		apitest.CreateInteractionIssue(t, handler, project, "Host thread", "")
 	}
@@ -156,7 +156,7 @@ func TestTheScansCountIsTheCountOfEveryReadableMatch(t *testing.T) {
 	inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 		search := keywordListSearch{fields: wide}
 		search.fields.Text = "garnet"
-		parameters := search.parameters(t)
+		parameters := search.parameters(t, oneList)
 		engine, err := core.ReadSearchEngineForTest(ctx, tx, search.fields.Text)
 		if err != nil {
 			t.Fatal(err)
@@ -214,7 +214,7 @@ func seedDocument(t testing.TB, database *store.Store, project, slug, name, mark
 
 func unheldTextWorld(t *testing.T) (*testserver.PrivateProjectRig, model.Viewer) {
 	t.Helper()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Embedder: &nearEmbedder{}})
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: &nearEmbedder{}, SearchOneKeywordList: true}})
 	project := apitest.BrokerTestProject
 	parent := rig.Issue(t, project, "Parent of status changes", nil)
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "Child in another project", nil)
@@ -312,7 +312,7 @@ func TestARowThatTheIndexNamesTwiceStandsAndCountsOnce(t *testing.T) {
 	t.Parallel()
 	draw := rand.New(rand.NewPCG(5, 69))
 	database := newKeywordListWorld(t, randomKeywordRows(draw, map[string]int{"HOME": 8}), "HOME")
-	parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer}}.parameters(t)
+	parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer}}.parameters(t, oneList)
 	depths := core.SearchKeywordListDepthsForTest{Rows: 12, Scan: 1001, KindRows: 12, KindScan: 1001}
 	once, _ := core.SearchKeywordListReadSQLForTest(core.SearchOneProjectForTest, core.SearchSinceForTest, 0, 0, core.SearchBM25WideForTest, depths)
 	const opens, closes = "from (select s.kind, s.id, s.written_at, s.ctid as item, s.name, octet_length", "limit 1001) read)) e\n"
@@ -342,7 +342,7 @@ func TestAKindsScanThatEndsOnDoubledEntriesIsReadAgain(t *testing.T) {
 	database := newKeywordListWorld(t, randomKeywordRows(draw, map[string]int{"HOME": 60}), "HOME")
 	apitest.DrainSearchItems(t, t.Context(), database)
 	spillSearchIndexes(t, database)
-	parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Project: "HOME"}}.parameters(t)
+	parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Project: "HOME"}}.parameters(t, oneList)
 	read := func(entries int, twice bool) (list []string, open bool) {
 		t.Helper()
 		sent, names := core.SearchKeywordListReadSQLForTest(core.SearchOneProjectForTest, core.SearchSinceForTest, 0, 0, core.SearchBM25NarrowForTest,
@@ -392,12 +392,12 @@ func TestAKindsScanThatEndsOnDoubledEntriesIsReadAgain(t *testing.T) {
 // and the word together, so that it does not read the word's rows in every other project.
 func TestTheCountOfASmallProjectReadsTheIndexByItsProject(t *testing.T) {
 	t.Parallel()
-	database := pathFlipWorld(t, testserver.TestServerOptions{})
+	database := pathFlipWorld(t, serverOnLists(oneList))
 	apitest.SeedExec(t, database, "rows of another project that hold the word", `
 		insert into comments (issue_key, author, body)
 		select 'PRIV-1', '{"kind":"user","id":"alice"}', 'Concealed aurora entry ' || n from generate_series(1, 2000) n`)
 	apitest.DrainThenAnalyze(t, t.Context(), database, "vacuum analyze search_items")
-	parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Project: "HOME", Text: "aurora"}}.parameters(t)
+	parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Project: "HOME", Text: "aurora"}}.parameters(t, oneList)
 	inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 		read := readKeywordList(t, ctx, tx, parameters)
 		var raw []byte
@@ -418,10 +418,11 @@ func TestTheCountOfASmallProjectReadsTheIndexByItsProject(t *testing.T) {
 // TestTheScanOfAKeywordIndexScoresNoTextAgain holds each statement of the one keyword list to a plan
 // that takes the score of a scanned row from the index. The planner hook of pg_textsearch 1.5.1 looks
 // for its scans in the main plan alone: a scan in a WITH part, or in a subquery that stands as a value,
-// also scores the whole text of every row that it gives.
+// also scores the whole text of every row that it gives. The words that tell rows of one score apart
+// are counted at one place of the plan, since a second place counts them again for each such row.
 func TestTheScanOfAKeywordIndexScoresNoTextAgain(t *testing.T) {
 	t.Parallel()
-	database := pathFlipWorld(t, testserver.TestServerOptions{})
+	database := pathFlipWorld(t, serverOnLists(oneList))
 	until := time.Now().Add(time.Hour)
 	for _, search := range []keywordListSearch{
 		{name: "every kind"},
@@ -437,12 +438,15 @@ func TestTheScanOfAKeywordIndexScoresNoTextAgain(t *testing.T) {
 			search.fields.Viewer = apitest.EveryProjectViewer
 		}
 		search.fields.Projects = search.projects
-		parameters := search.parameters(t)
+		parameters := onLists(t, database, search.parameters(t, oneList), oneList)
 		for _, path := range []core.SearchBM25PathForTest{core.SearchBM25WideForTest, core.SearchBM25NarrowForTest} {
 			sent, _ := core.SearchParametersBm25ReadForTest(parameters, path)
 			plan := testserver.ExplainBM25ReadOnCurrentItems(t, t.Context(), database, "explain (verbose, format json) ", sent, path, parameters)
-			scans := 0
+			scans, counted := 0, 0
 			for _, node := range explaintest.Nodes(t, plan) {
+				if strings.HasPrefix(node.Alias, "held") && node.Relation == "search_items" {
+					counted++
+				}
 				if strings.Contains(node.OrderBy, "<@>") {
 					scans++
 				}
@@ -452,6 +456,9 @@ func TestTheScanOfAKeywordIndexScoresNoTextAgain(t *testing.T) {
 			}
 			if scans == 0 {
 				t.Errorf("%s, %s: no scan is ordered by a keyword index, so the plan shows nothing:\n%s", search.name, path, explaintest.Outline(t, plan))
+			}
+			if counted != 1 {
+				t.Errorf("%s, %s: the plan counts the words of a row at %d places, want one:\n%s", search.name, path, counted, explaintest.Outline(t, plan))
 			}
 		}
 	}
@@ -464,7 +471,7 @@ func TestTheScanOfAKeywordIndexScoresNoTextAgain(t *testing.T) {
 // total is the one of the read with a list for each kind.
 func TestASearchByAnAuthorListsAndCountsTheirRows(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, serverOnLists(oneList))
 	for _, project := range []string{"HOME", "PRIV"} {
 		apitest.CreateInteractionIssue(t, handler, project, "Host thread", "")
 	}
@@ -497,7 +504,7 @@ func TestASearchByAnAuthorListsAndCountsTheirRows(t *testing.T) {
 					t.Errorf("%s: the total is %d, want %d", name, answer.Total, author.total)
 				}
 				inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-					read := readKeywordList(t, ctx, tx, keywordListSearch{name: name, fields: fields, kinds: kinds}.parameters(t))
+					read := readKeywordList(t, ctx, tx, keywordListSearch{name: name, fields: fields, kinds: kinds}.parameters(t, oneList))
 					want := pathOneAuthor
 					if answer.TotalCapped || len(kinds) == 1 && answer.Total > contracts.SearchKindDepth {
 						want = pathOneNarrow
@@ -527,7 +534,8 @@ func TestASearchByAnAuthorListsAndCountsTheirRows(t *testing.T) {
 	}
 }
 
-// TestAQuotedSearchCountsItsMatchesInItsRead holds that the read of a quoted search tells its total,
+// TestAQuotedSearchCountsItsMatchesInItsRead holds that the read of a quoted search tells a reader of
+// every project its total,
 // also where a kind holds more matches than the read lists without a scan, and up to the cap of a
 // count where the kinds together hold more.
 func TestAQuotedSearchCountsItsMatchesInItsRead(t *testing.T) {
@@ -536,7 +544,7 @@ func TestAQuotedSearchCountsItsMatchesInItsRead(t *testing.T) {
 	for _, group := range []struct {
 		kind, text string
 		rows       int
-	}{{"comment", "aurora sentinel", 40}, {"message", "aurora sentinel", 20}, {"comment", "tidewater sentinel", core.SearchKeywordListMatchesForTest}, {"ask", "tidewater ledger", core.SearchKeywordListMatchesForTest + 1},
+	}{{"comment", "aurora sentinel", 40}, {"message", "aurora sentinel", 20}, {"comment", "tidewater sentinel", core.SearchKeywordListMatches}, {"ask", "tidewater ledger", core.SearchKeywordListMatches + 1},
 		{"comment", "beacon harbour", contracts.SearchTotalCap - 100}, {"message", "beacon harbour", 99}, {"ask", "beacon harbour", 1}, {"comment", "beacon lantern", contracts.SearchTotalCap - 100}, {"message", "beacon lantern", 300}} {
 		for at := range group.rows {
 			rows = append(rows, keywordRow{kind: group.kind, project: "HOME", text: group.text, at: keywordRowsEpoch.Add(time.Duration(at) * time.Hour)})
@@ -549,10 +557,10 @@ func TestAQuotedSearchCountsItsMatchesInItsRead(t *testing.T) {
 		total int64
 	}{
 		{`"aurora sentinel"`, nil, 60}, {`"aurora sentinel"`, []string{"comment"}, 40},
-		{`"tidewater sentinel"`, nil, core.SearchKeywordListMatchesForTest}, {`"tidewater ledger"`, nil, core.SearchKeywordListMatchesForTest + 1},
+		{`"tidewater sentinel"`, nil, core.SearchKeywordListMatches}, {`"tidewater ledger"`, nil, core.SearchKeywordListMatches + 1},
 		{`"beacon harbour"`, nil, contracts.SearchTotalCap}, {`"beacon lantern"`, nil, contracts.SearchTotalCap + 1}, {`"beacon lantern"`, []string{"message"}, 300},
 	} {
-		parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: search.text}, kinds: search.kinds}.parameters(t)
+		parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: apitest.EveryProjectViewer, Project: "HOME", Text: search.text}, kinds: search.kinds}.parameters(t, oneList)
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 			read := readKeywordList(t, ctx, tx, parameters)
 			matched := *core.SearchBM25ReadMatchedForTest(&read)
@@ -564,4 +572,89 @@ func TestAQuotedSearchCountsItsMatchesInItsRead(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAReaderWhoMayNotReadEveryProjectCountsAConditionApart searches for a quote, and for words beside
+// an exclusion, before and after a project is made private. While every reader may read every project,
+// the read of the list counts the matches. From then on the read tells no total and the search sends
+// a count of its own, so that neither its steps nor its time follow the matches of the project that
+// the reader may not read.
+func TestAReaderWhoMayNotReadEveryProjectCountsAConditionApart(t *testing.T) {
+	t.Parallel()
+	handler, database, deps, served := testserver.NewRegisteredTestServer(t, serverOnLists(oneList))
+	for project, comments := range map[string]int{"HOME": 3, "PRIV": 4} {
+		issue := apitest.CreateInteractionIssue(t, handler, project, "Host thread", "").Key
+		for range comments {
+			apitest.SearchComment(t, handler, issue, "alice", "The aurora sentinel stands over the tidewater.")
+		}
+	}
+	testserver.SeedMember(t, database, deps, "bob", "full", "")
+	requireCounts := func(moment string, total int, countedApart bool) {
+		t.Helper()
+		apitest.DrainSearchItems(t, t.Context(), database)
+		for _, text := range []string{`"aurora sentinel"`, "tidewater -ferry"} {
+			query := apitest.Keywords(text)
+			response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?"+query.Encode(), "bob", ""))
+			id := apitest.SearchIDOf(t, text, response)
+			api.ServerDetachedForTest(served).Wait()
+			if answer := apitest.DecodeBody[displaymodel.SearchResponse](t, response); answer.Total != total || len(answer.Results) != total {
+				t.Errorf("%s, %s: the total is %d of %d results, want %d", moment, text, answer.Total, len(answer.Results), total)
+			}
+			record := oneSearchRecord(t, database, "id = $1::uuid", id)
+			if counted := slices.Contains(searchStepNames(record.Steps), core.SearchStepCountForTest); counted != countedApart {
+				t.Errorf("%s, %s: the search took the steps %v, want a count of its own: %t", moment, text, searchStepNames(record.Steps), countedApart)
+			}
+		}
+	}
+	requireCounts("while every project is open", 7, false)
+	testserver.MakeProjectPrivate(t, database, deps, "PRIV")
+	requireCounts("beside a private project", 3, true)
+}
+
+// TestAReadThatTellsNoTotalLooksUpNoMatchPastItsList searches for a quote that 400 comments of HOME
+// hold. The read of a reader of every project looks each of them up, because it tells the total. The
+// read of a reader of HOME alone tells none, so it stops at the first match past those that it lists
+// without a scan. Both lists are the same.
+func TestAReadThatTellsNoTotalLooksUpNoMatchPastItsList(t *testing.T) {
+	t.Parallel()
+	const comments = 400
+	rows := make([]keywordRow, comments)
+	for at := range rows {
+		rows[at] = keywordRow{kind: "comment", project: "HOME", text: "aurora sentinel" + strings.Repeat(" ledger", at%9), at: keywordRowsEpoch.Add(time.Duration(at) * time.Hour)}
+	}
+	database := newKeywordListWorld(t, rows, "HOME")
+	var lists [2][]string
+	for at, reader := range []struct {
+		name   string
+		viewer model.Viewer
+		looked float64
+		total  bool
+	}{
+		{"a reader of every project", apitest.EveryProjectViewer, comments, true},
+		{"a reader of HOME alone", readerOf("HOME"), core.SearchKeywordListMatches + 1, false},
+	} {
+		parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: reader.viewer, Project: "HOME", Text: `"aurora sentinel"`}}.parameters(t, oneList)
+		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
+			read := readKeywordList(t, ctx, tx, parameters)
+			lists[at] = bm25BodyList(read)
+			if matched := *core.SearchBM25ReadMatchedForTest(&read); (matched != nil) != reader.total || matched != nil && *matched != comments {
+				t.Errorf("%s: the read tells the total %v, want one of %d rows: %t", reader.name, matched, comments, reader.total)
+			}
+		})
+		parameters = onLists(t, database, parameters, oneList)
+		sent, _ := core.SearchParametersBm25ReadForTest(parameters, core.SearchBM25NarrowForTest)
+		plan := testserver.ExplainBM25ReadOnCurrentItems(t, t.Context(), database, "explain (analyze, format json) ", sent, core.SearchBM25NarrowForTest, parameters)
+		nodes := explaintest.Nodes(t, plan)
+		at := slices.IndexFunc(nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE condition_comment" })
+		if at < 0 {
+			t.Fatalf("%s: the plan holds no part condition_comment:\n%s", reader.name, explaintest.Outline(t, plan))
+		}
+		if nodes[at].Rows != reader.looked {
+			t.Errorf("%s: the read looked %v matches of the quote up, want %v", reader.name, nodes[at].Rows, reader.looked)
+		}
+	}
+	if len(lists[0]) != contracts.SearchKindDepth {
+		t.Errorf("a reader of every project gets %d comments, want %d", len(lists[0]), contracts.SearchKindDepth)
+	}
+	requireSameList(t, "a reader of HOME alone", lists[1], lists[0])
 }

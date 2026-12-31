@@ -5,6 +5,12 @@
 -- its page and every indexed column as it is puts nothing into an index, and is not noted. A key fill
 -- that moves rows leaves no note and moves a sequence on. The job "search index compaction" writes the
 -- indexes out, at once where the sequence moved, and then clears the notes.
+--
+-- create trigger waits for the open saves of search_items, and each later save waits behind it. A
+-- person's change of the owner or the project of a document, an ask, a comment or a message can save
+-- its search row too. So after half a second this gives up, and the runner tries it again.
+set local lock_timeout = '500ms';
+
 create table public.search_items_unwritten (
   kind text not null,
   id text not null,
@@ -14,8 +20,10 @@ create table public.search_items_unwritten (
 
 create sequence public.search_items_moved;
 
+-- It runs as its owner: a login that may save search_items need hold no right on the notes, as the login
+-- of a server of an earlier release does not, whose saves would otherwise fail from here on.
 create function public.note_search_items_unwritten() returns trigger language plpgsql
-set search_path = pg_catalog, public as $$
+security definer set search_path = pg_catalog, public, pg_temp as $$
 declare
   updated bigint;
 begin
@@ -45,6 +53,7 @@ begin
   return null;
 end
 $$;
+revoke execute on function public.note_search_items_unwritten() from public;
 
 do $$
 begin
@@ -60,7 +69,7 @@ create trigger search_items_unwritten_update after update on public.search_items
   referencing new table as saved for each statement execute function public.note_search_items_unwritten();
 
 -- The triggers hold back every other save until this commits, so no row stays in a memory without a
--- note. Only the search items worker saves here, so no write of a person or an agent waits.
+-- note.
 do $$
 declare
   one record;

@@ -5,7 +5,9 @@ package search_test
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"math/bits"
 	"net/http"
+	"regexp"
 	"slices"
 	"testing"
 
@@ -14,12 +16,13 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList holds every statement of a search
-// with DISPATCH_SEARCH_KEYWORD_LIST=kinds, of every set of kinds and with each index missing, to
-// the hash of its text before the one list came. A change that means to alter one of those texts
-// takes the hash that this test prints.
+// with DISPATCH_SEARCH_KEYWORD_LIST=kinds to the hash of its text before the one list came: of every
+// set of kinds, and with each index missing for every kind alone and for all of them. A change that
+// means to alter one of those texts takes the hash that this test prints.
 func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) {
 	t.Parallel()
 	missing := []store.SearchIndexSet{0}
@@ -27,11 +30,16 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 		missing = append(missing, store.SearchIndexSet(1)<<at)
 	}
 	reads, keywordPages, meaningPages := sha256.New(), sha256.New(), sha256.New()
+	engine := sha256.Sum256([]byte(core.SearchEngineReadingForTest))
 	sent := 0
 	for kinds := core.SearchKinds(0); kinds < core.SearchNoKindForTest; kinds++ {
+		left := len(core.SearchIndexedKinds) - bits.OnesCount64(uint64(kinds))
 		for _, set := range missing {
+			if set != 0 && left != 1 && left != len(core.SearchIndexedKinds) {
+				continue
+			}
 			for _, builtin := range []bool{false, true} {
-				read, keyword, meaning := core.SearchStatementTextsForTest(kinds, set, builtin, true)
+				read, keyword, meaning := core.SearchStatementTextsForTest(kinds, set, builtin, kindLists)
 				for _, text := range read {
 					reads.Write([]byte(text + "\x00"))
 				}
@@ -46,9 +54,10 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 		}
 	}
 	for _, group := range []struct{ name, got, want string }{
-		{"keyword reads and counts", hex.EncodeToString(reads.Sum(nil)), "00bae9b49b92bb31d3c836126982dea1f036c0c4afc1f571bc2a9931e33c1da3"},
-		{"keyword pages", hex.EncodeToString(keywordPages.Sum(nil)), "ac64057f7286ec87d4760942c7347978f1aaffd2858ff75d6ac1c3519cbc4eb4"},
-		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "ec0475c0e7b0e9269f7005ec00c9652cd505b54f026145c2839632b415a9ff10"},
+		{"reading of the search's words", hex.EncodeToString(engine[:]), "62f66402972ea1d70bc61ded485a316036fb3d95f292dc5b4b39b984a73dc096"},
+		{"keyword reads and counts", hex.EncodeToString(reads.Sum(nil)), "ddec036cea74a41e69c447ba721e613be027cc102d976921a7c97b7572137108"},
+		{"keyword pages", hex.EncodeToString(keywordPages.Sum(nil)), "82ebffe58032e81567d76adbd835418418563bec7f10eabf54677b30b91f85fd"},
+		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "c7382a4267b5507c91bdf259c216547ff6da0f2e6c8fb22a1b4f99e3992558c2"},
 	} {
 		if group.got != group.want {
 			t.Errorf("the %s hash to %s, want %s", group.name, group.got, group.want)
@@ -59,6 +68,63 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 	}
 }
 
+var searchRowsRead = regexp.MustCompile(`websearch_to_tsquery|from search_items s\b`)
+
+// TestTheRouteSendsNoStatementOfTheOneListWithAListForEachKind records what the search route sends
+// with DISPATCH_SEARCH_KEYWORD_LIST=kinds. Each statement that reads the search's words or its rows
+// is a text of the lists for each kind, whose hashes the test above holds.
+//
+// Control: with DISPATCH_SEARCH_KEYWORD_LIST=one each of the same searches sends a text that is none of
+// them, but for the page of an issue's key, which is the same with both settings.
+func TestTheRouteSendsNoStatementOfTheOneListWithAListForEachKind(t *testing.T) {
+	t.Parallel()
+	known := map[string]bool{core.SearchEngineReadingForTest: true}
+	for kinds := core.SearchKinds(0); kinds < core.SearchNoKindForTest; kinds++ {
+		read, keyword, meaning := core.SearchStatementTextsForTest(kinds, 0, false, kindLists)
+		for _, text := range slices.Concat(read, keyword, meaning) {
+			known[text] = true
+		}
+		known[core.SearchBM25AuthorCountForTest(core.SearchStatementsBm25CountForTest(core.SearchKindsStatementsForTest(kinds)))] = true
+	}
+	for _, lists := range []core.SearchKeywordListsForTest{kindLists, oneList} {
+		recorder := &storetest.StatementRecorder{}
+		options := serverOnLists(lists)
+		options.Tracer, options.Embedder = recorder, &apitest.FakeEmbedder{}
+		handler, database, _ := testserver.NewTestServer(t, options)
+		issue := apitest.CreateInteractionIssue(t, handler, "ALPHA", "Aurora over the harbour", "")
+		apitest.SearchComment(t, handler, issue.Key, "alice", "The aurora stands over the harbour in run 20260731.")
+		apitest.DrainSearchItems(t, t.Context(), database)
+		for _, query := range []string{
+			"q=" + issue.Key + "&kind=issue", "q=" + issue.Key, "q=aurora", "q=aurora&kind=comment", "q=aurora&project=ALPHA", "q=aurora&project=ALPHA&kind=issue",
+			"q=aurora&author=alice", "q=aurora&author=alice&kind=comment", "q=%22aurora+stands%22", "q=aurora+-ferry", "q=aurora+OR+ferry", "q=20260731", "q=%22aurora+ferry%22",
+		} {
+			for _, meaning := range []string{"", "&keywords_only=true"} {
+				mark := len(recorder.Statements())
+				if response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?"+query+meaning, "alice", "")); response.Code != http.StatusOK {
+					t.Fatalf("%s%s: the search answered %d %s, want 200", query, meaning, response.Code, response.Body)
+				}
+				read, others := 0, []string{}
+				for _, statement := range searchStatementsSince(recorder, mark) {
+					switch {
+					case known[statement]:
+						read++
+					case !searchRowsRead.MatchString(statement):
+					default:
+						others = append(others, statement[:min(len(statement), 300)])
+					}
+				}
+				keyPage := query == "q="+issue.Key+"&kind=issue"
+				switch {
+				case (lists == kindLists || keyPage) && (read == 0 || len(others) > 0):
+					t.Errorf("%s%s: a server with a list for each kind: %t, sent %d known texts and besides %q, want only known texts", query, meaning, lists == kindLists, read, others)
+				case lists == oneList && !keyPage && len(others) == 0:
+					t.Errorf("control: %s%s: a server with the one list sent only texts of the lists for each kind", query, meaning)
+				}
+			}
+		}
+	}
+}
+
 // TestTheOneListWaitsForTheFillOfTheStoredTerms searches a server that is set to the one list while
 // the record of the fill of search_items_bm25_terms is not done, is missing, and is done. Only with a
 // finished fill does the search read the one list, since its score of a long text rests on the stored
@@ -66,7 +132,7 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 // read the record again.
 func TestTheOneListWaitsForTheFillOfTheStoredTerms(t *testing.T) {
 	t.Parallel()
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, serverOnLists(oneList))
 	apitest.CreateInteractionIssue(t, handler, "HOME", "Aurora over the harbour", "")
 	apitest.DrainSearchItems(t, t.Context(), database)
 	for _, state := range []struct{ name, record, project, path string }{
@@ -91,6 +157,27 @@ func TestTheOneListWaitsForTheFillOfTheStoredTerms(t *testing.T) {
 		read := slices.IndexFunc(record.Steps, func(step core.SearchStepForTest) bool { return step.Name == core.SearchStepBM25ReadForTest })
 		if read < 0 || record.Steps[read].Path != state.path {
 			t.Errorf("%s: the record's steps are %+v, want %s on %s", state.name, record.Steps, core.SearchStepBM25ReadForTest, state.path)
+		}
+	}
+}
+
+// TestAServerWithoutTheIndexOverEveryKindReadsAsWithoutTheSetting asks which list a server that is set to
+// the one list ranks. Without pg_textsearch, and while the index over every kind is missing, it is the
+// list for each kind that DISPATCH_SEARCH_KEYWORD_LIST=kinds ranks.
+func TestAServerWithoutTheIndexOverEveryKindReadsAsWithoutTheSetting(t *testing.T) {
+	t.Parallel()
+	_, _, _, served := testserver.NewRegisteredTestServer(t, serverOnLists(oneList))
+	for name, state := range map[string]struct {
+		read store.SearchRead
+		want core.SearchKeywordListsForTest
+	}{
+		"every index":              {store.SearchRead{}, oneList},
+		"no pg_textsearch":         {store.SearchRead{Builtin: true}, kindLists},
+		"no index over every kind": {store.SearchRead{Missing: missingSearchIndex(t, core.SearchBM25IndexForTest)}, kindLists},
+		"no index of the comments": {store.SearchRead{Missing: missingSearchIndex(t, core.SearchBM25KindIndexForTest("comment"))}, oneList},
+	} {
+		if got := core.ServerSearchKeywordListsForTest(served.Server, t.Context(), state.read); got != state.want {
+			t.Errorf("%s: the server ranks by the lists %d, want %d", name, got, state.want)
 		}
 	}
 }

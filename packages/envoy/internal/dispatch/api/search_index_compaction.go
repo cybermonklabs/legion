@@ -80,7 +80,8 @@ type searchIndexCompactor interface {
 // searchIndexWriteOutAfter after this process first saw one. The one keyword list looks each noted
 // row up and scores it itself, so the number of notes bounds that work. Where a key fill moved rows,
 // which it does not note, the next pass writes the indexes out at once, and so does the first pass of
-// a process after any such fill.
+// a process after any such fill. A database without the notes has nothing to write out, and its joins go
+// on.
 func RunSearchIndexCompaction(ctx context.Context, database *store.Store) {
 	ranking, err := database.SearchRanking(ctx, database.Pool)
 	if err != nil {
@@ -156,7 +157,7 @@ func (p *searchIndexCompaction) writeOut(ctx context.Context) (ok bool) {
 	case err == nil:
 		p.unwritten, p.moved = time.Time{}, unwritten.Moved
 		return true
-	case errors.Is(err, store.ErrSearchIndexStepHeld), errors.Is(err, store.ErrSearchIndexStepBusy):
+	case errors.Is(err, store.ErrSearchIndexStepHeld), errors.Is(err, store.ErrSearchIndexStepBusy), errors.Is(err, store.ErrNoSearchItemsUnwritten):
 		return true
 	case ctx.Err() == nil:
 		slog.Error(searchIndexWriteOutFailedLine, "error", err)

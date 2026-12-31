@@ -104,6 +104,33 @@ func TestASearchIndexCompactionPassJoinsUntilNothingIsOwed(t *testing.T) {
 	}
 }
 
+// After the down file of search_items_unwritten a pass has no note to read. It joins as before, ends
+// well, and logs no error.
+//
+// Negative control: a pass that takes the missing table for a failure logs an ERROR line each time.
+//
+//nolint:paralleltest // it swaps the default logger (logtest.SetDefault) to read the lines of the pass.
+func TestAPassJoinsOnADatabaseWithoutTheNotes(t *testing.T) {
+	records := &logtest.Recorder{}
+	logtest.SetDefault(t, records)
+	database := storetest.Open(t)
+	oweJoins(t, database)
+	if _, err := database.Pool.Exec(testwait.Context(t), `alter table search_items_unwritten rename to search_items_unwritten_away`); err != nil {
+		t.Fatal(err)
+	}
+	if !api.SearchIndexCompactionRunForTest(api.NewSearchIndexCompactionForTest(clock.Real(), database), testwait.Context(t)) {
+		t.Error("the pass failed")
+	}
+	if owing := owingSearchIndexes(t, database); len(owing) != 0 {
+		t.Errorf("after the pass %v still owe a join", owing)
+	}
+	for _, record := range records.Records() {
+		if record.Level >= slog.LevelWarn {
+			t.Errorf("the pass logged %s %q, want nothing above INFO", record.Level, record.Message)
+		}
+	}
+}
+
 // A database that ranks without bm25 indexes has none to join, and none of the functions that a
 // pass calls: there the job ends at its start.
 //

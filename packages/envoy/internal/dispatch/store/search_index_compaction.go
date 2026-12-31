@@ -251,9 +251,16 @@ const searchItemsUnwrittenQuery = `
 	       (select case when is_called then last_value else 0 end from search_items_moved)
 	  from (select pg_snapshot_xmin(pg_current_snapshot()) as before offset 0) h`
 
+// ErrNoSearchItemsUnwritten is Store.SearchItemsUnwritten's answer where the table is missing, as its
+// down file leaves it. No boot makes the table again.
+var ErrNoSearchItemsUnwritten = errors.New("the database has no table search_items_unwritten")
+
 // SearchItemsUnwritten reads the notes that WriteOutSearchIndexes can clear now.
 func (s *Store) SearchItemsUnwritten(ctx context.Context) (unwritten SearchItemsUnwritten, err error) {
 	if err := s.Pool.QueryRow(ctx, searchItemsUnwrittenQuery, SearchItemsUnwrittenDue).Scan(&unwritten.before, &unwritten.Rows, &unwritten.Moved); err != nil {
+		if ReadSQLState(err).Is(pgerrcode.UndefinedTable) {
+			return unwritten, ErrNoSearchItemsUnwritten
+		}
 		return unwritten, fmt.Errorf("read the notes of search_items_unwritten: %w", err)
 	}
 	return unwritten, nil

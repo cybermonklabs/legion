@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -20,7 +21,7 @@ const (
 	SearchKeywordListRows     = 300
 	SearchKeywordListWideRows = 100000
 	searchKeywordListScan     = searchTotalCap + 1
-	searchKeywordListMatches  = 120
+	SearchKeywordListMatches  = 120
 	searchKeywordListDeeper   = 4
 )
 
@@ -83,14 +84,14 @@ func searchKeywordListLengthOf(words string) string {
 	return "(" + steps + ")[width_bucket(" + words + ", " + steps + ")]"
 }
 
-func searchKeywordListScoreOf(held, byText string) string {
-	return fmt.Sprintf(`coalesce(case when (select bool_and(probe_known.idf is not null and probe_known.avgdl is not null and probe_known.stamp is not null) from %[1]s probe_known) then
+func searchKeywordListScoreOf(probe, held, byText string) string {
+	return fmt.Sprintf(`coalesce(case when (select bool_and(probe_known.idf is not null and probe_known.avgdl is not null and probe_known.stamp is not null and probe_known.lexeme <> '`+searchBM25ProbePadding+`') from %[1]s probe_known) then
    (select -coalesce(sum(probe_stat.idf * %[2]s * probe_stat.qf), 0)
       from (%[3]s) held
      cross join %[1]s probe_stat
      cross join lateral (select held.counts[array_position(held.lexemes, probe_stat.lexeme)] as n) held_count
      where held_count.n is not null) end, %[4]s)`,
-		searchBM25ProbeName, searchBM25TermWeight("held_count.n", "held.length", "probe_stat.avgdl"), held, byText)
+		probe, searchBM25TermWeight("held_count.n", "held.length", "probe_stat.avgdl"), held, byText)
 }
 
 func searchKeywordListCounted(text string) string {
@@ -107,13 +108,13 @@ func searchKeywordListCounted(text string) string {
 }
 
 func searchKeywordListScore() string {
-	return searchKeywordListScoreBy(searchBM25TextScore(searchBM25Index))
+	return searchKeywordListScoreBy(searchBM25ProbeName, searchBM25TextScore(searchBM25Index))
 }
 
-func searchKeywordListScoreBy(byText string) string {
-	return searchKeywordListScoreOf(`select stored_terms.lexemes, stored_terms.counts, stored_terms.length
+func searchKeywordListScoreBy(probe, byText string) string {
+	return searchKeywordListScoreOf(probe, `select stored_terms.lexemes, stored_terms.counts, stored_terms.length
       from search_items_bm25_terms stored_terms
-     where stored_terms.kind = c.kind and stored_terms.id = c.id and stored_terms.stamp = (select probe_stamp.stamp from `+searchBM25ProbeName+` probe_stamp limit 1)
+     where stored_terms.kind = c.kind and stored_terms.id = c.id and stored_terms.stamp = (select probe_stamp.stamp from `+probe+` probe_stamp limit 1)
     union all
     `+searchKeywordListCounted(searchKeywordListItemText)+`
     limit 1`, byText)
@@ -121,7 +122,6 @@ func searchKeywordListScoreBy(byText string) string {
 
 const (
 	searchKeywordListLongText = 65536
-	searchKeywordListUnseen   = "(select coalesce(0.08 * max(probe_error.avgdl) + 24, 0) / 16777216 from " + searchBM25ProbeName + " probe_error)"
 	searchKeywordListOwnProbe = "own_probes"
 	searchKeywordListNoted    = "exists (select from search_items_unwritten u where u.kind = s.kind and u.id = s.id)"
 )
@@ -134,19 +134,21 @@ func searchKeywordListOwnProbes(kinds []string) string {
 	return searchKeywordListOwnProbe + " as materialized (\n  " + strings.Join(probes, "\n  union all\n  ") + ")"
 }
 
-func searchKeywordListByOwnProbe(expression, kind string) string {
-	return strings.ReplaceAll(expression, searchBM25ProbeName+" probe_", "(select own.* from "+searchKeywordListOwnProbe+" own where own.kind = "+kind+") probe_")
+func searchKeywordListOwnProbeOf(kind string) string {
+	return "(select own.* from " + searchKeywordListOwnProbe + " own where own.kind = " + kind + ")"
+}
+
+func searchKeywordListUnseen(probe string) string {
+	return "(select coalesce(0.08 * max(probe_error.avgdl) + 24, 0) / 16777216 from " + probe + " probe_error)"
 }
 
 func searchKeywordListOwnTextScore() string {
 	return searchBM25TextScoreIn(searchBM25CandidateText, store.QuoteLiteral(searchBM25KindIndex(""))+" || c.kind")
 }
 
-func searchKeywordListMiscounted(row string) string {
-	return strings.ReplaceAll(fmt.Sprintf(`case when octet_length(c.text) >= %[1]d and (select count(*) from %[2]s) = 1
-                             then coalesce((select stored_terms.length from search_items_bm25_terms stored_terms where stored_terms.kind = c.kind and stored_terms.id = c.id), %[1]d) >= search_items_bm25_fieldnorm(%[1]d)
-                             else false end`, searchKeywordListLongText, searchBM25ProbeName), "c.", row+".")
-}
+var searchKeywordListMiscounted = fmt.Sprintf(`case when octet_length(s.text) >= %[1]d and (select count(*) from %[2]s) = 1
+                             then coalesce((select stored_terms.length from search_items_bm25_terms stored_terms where stored_terms.kind = s.kind and stored_terms.id = s.id), %[1]d) >= search_items_bm25_fieldnorm(%[1]d)
+                             else false end`, searchKeywordListLongText, searchBM25ProbeName)
 
 type searchKeywordListIndexScan struct {
 	index, text, tests string
@@ -156,7 +158,7 @@ type searchKeywordListIndexScan struct {
 
 func (s searchKeywordListIndexScan) limited() string {
 	return fmt.Sprintf(`(select read.*, case when count(*) over () = %[4]d then max(read.index_score) over () end as unread
-   from (select s.kind, s.id, s.written_at, s.ctid as item, s.name, octet_length(s.text) as bytes, `+searchKeywordListMiscounted("s")+` as miscounted, `+searchKeywordListNoted+` as noted, bm25_get_current_score() as index_score
+   from (select s.kind, s.id, s.written_at, s.ctid as item, s.name, octet_length(s.text) as bytes, `+searchKeywordListMiscounted+` as miscounted, `+searchKeywordListNoted+` as noted, bm25_get_current_score() as index_score
            from search_items s
           where %[3]s
           order by %[2]s <@> to_bm25query($1, %[1]s)
@@ -169,7 +171,7 @@ func (s searchKeywordListIndexScan) settled() string {
 	return fmt.Sprintf(`(select read.kind, read.id, read.written_at, read.item, read.name, read.bytes, read.miscounted, read.noted, read.index_score,
         nth_value(case when not (read.miscounted or read.noted) then read.index_score end, %[4]d) over (order by read.miscounted or read.noted, read.index_score rows between unbounded preceding and unbounded following) + %[5]s as unread
    from (select ordered.*, count(*) filter (where not (ordered.miscounted or ordered.noted)) over (order by ordered.index_score range between unbounded preceding and %[5]s preceding) as better
-           from (select s.kind, s.id, s.written_at, s.ctid as item, s.name, octet_length(s.text) as bytes, `+searchKeywordListMiscounted("s")+` as miscounted, `+searchKeywordListNoted+` as noted, %[2]s <@> to_bm25query($1, %[1]s) as index_score
+           from (select s.kind, s.id, s.written_at, s.ctid as item, s.name, octet_length(s.text) as bytes, `+searchKeywordListMiscounted+` as miscounted, `+searchKeywordListNoted+` as noted, %[2]s <@> to_bm25query($1, %[1]s) as index_score
                    from search_items s
                   where %[3]s
                   order by %[2]s <@> to_bm25query($1 || '', %[1]s)) ordered) read
@@ -215,7 +217,7 @@ func searchKeywordListCandidates(from searchKeywordListSources) string {
 	if !from.ofKind {
 		uncounted = fmt.Sprintf("w.scanned <= %d or ", searchTotalCap)
 	}
-	candidates := fmt.Sprintf(`select w.*, case when w.known is null and w.alike > 1 then `+searchKeywordListWords("w")+` end as words,
+	candidates := fmt.Sprintf(`select w.*, case when w.known is null and w.alike > 1 then `+searchKeywordListWords()+` end as words,
                 w.unread is not null and (%[8]scoalesce(w.unread * (1 + w.unseen) <= w.cut, true)) as open
            from (select w.*, count(*) over (partition by w.low, w.high) as alike
            from (select c.*, nth_value(c.high, %[4]d) over (%[5]sorder by c.high rows between unbounded preceding and unbounded following) as cut,
@@ -235,7 +237,8 @@ func searchKeywordListCandidates(from searchKeywordListSources) string {
                                                  union all
                                                  select c.kind, c.id, c.written_at, c.item, c.name, null::int, false, null::float8, null::float8, case when c.many then %[3]s else 0 end
                                                    from (%[2]s) c) c) c) c) c) c) w
-          where w.value is not null and (w.cut is null or w.low <= w.cut)) w`,
+          where w.value is not null and (w.cut is null or w.low <= w.cut)) w
+         offset 0`,
 		strings.Join(from.scans, "\nunion all\n"), from.scored, from.exact, from.rows, from.among("c"), from.unseen, searchBM25ProbeName, uncounted)
 	if from.guesses {
 		return `(select c.kind, c.id, c.written_at, c.item, c.name, true as body, c.known, c.low, c.high, c.words, c.open, case when row_number() over (` + from.among("c") + `) = 1 then c.scanned end as matched
@@ -246,14 +249,20 @@ func searchKeywordListCandidates(from searchKeywordListSources) string {
   where best.place <= %d)`, from.among("c"), searchKeywordListSettled(candidates, from.exact, "coalesce(c.high >= c.inside, false) and ", from.ofKind), from.rows)
 }
 
-func searchKeywordListWords(row string) string {
+func searchKeywordListWords() string {
 	const oneWord = "(select count(*) from " + searchBM25ProbeName + ") = 1"
-	return strings.ReplaceAll(`(select case when long.class is not null and `+oneWord+` then array[long.class] else array[long.class] || (
-                                               select array_agg(ts_rank('{1,1,1,0}', held.search, asked.word)) from search_items held
-                                                cross join unnest((select array_agg(array_to_tsvector(array[probe_word.lexeme])::text::tsquery) from `+searchBM25ProbeName+` probe_word)) asked(word)
-                                                where held.ctid = c.item) end
-                                          from (select (select stored_terms.length::float4 from search_items_bm25_terms stored_terms
-                                                         where c.bytes > search_items_bm25_min_bytes() and stored_terms.kind = c.kind and stored_terms.id = c.id) as class) long)`, " c.", " "+row+".")
+	counts := func(vector string) string {
+		return `(select array_agg(ts_rank('{1,1,1,1}', ` + vector + `, asked.word))
+                                                       from unnest((select array_agg(array_to_tsvector(array[probe_word.lexeme])::text::tsquery) from ` + searchBM25ProbeName + ` probe_word)) asked(word))`
+	}
+	return `(case when w.bytes > search_items_bm25_min_bytes()
+                                              then (select array[stored_terms.length::float4] from search_items_bm25_terms stored_terms
+                                                     where ` + oneWord + ` and stored_terms.kind = w.kind and stored_terms.id = w.id)
+                                              else (select case when held.kind <> 'document' then ` + counts("held.search") + `
+                                                                when title.words is not null then ` + counts("held.search") + ` || ` + counts("title.words") + ` end
+                                                      from search_items held
+                                                     cross join lateral (select case when held.kind = 'document' then to_tsvector('english', ` + store.SearchDocumentHeadIn("held.text", "held.node_id") + `) end as words offset 0) title
+                                                     where held.ctid = w.item) end)`
 }
 
 func searchKeywordListSettled(rows, exact, only string, ofKind bool) string {
@@ -284,7 +293,7 @@ func searchKeywordListCounts(kinds SearchKinds, missing store.SearchIndexSet, pa
 	return path == searchBM25Wide && kinds == 0 && !missing.Has(searchBM25CountIndex) && !missing.Has(searchBM25NewestIndex)
 }
 
-func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths searchKeywordListDepths, parts searchQueryParts) (read string, names bool) {
+func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths searchKeywordListDepths, parts searchQueryParts, conditionTotal bool) (read string, names bool) {
 	p := searchBM25ReadParams(window)
 	viewer, must, nameQuery := searchParam(p.viewer), searchParam(p.must), searchBM25NameQuery(p)
 	label := searchBM25Label(projects)
@@ -295,9 +304,13 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 		if missing.Has(searchBM25NewestIndex) {
 			return "", false
 		}
-		return `select list, kind, id, written_at, false as open, null::bigint as matched
+		read = `select list, kind, id, written_at, false as open, null::bigint as matched
   from (` + searchBM25NewestSQL(kinds, label, filters, searchBM25FiltersOn(projects, kinds, p, searchBM25NewestCommentVector(viewer))) + `) lists
- ` + searchKeywordListReadOrder, false
+ ` + searchKeywordListReadOrder
+		if kinds == 0 {
+			read += "\n limit " + strconv.Itoa(depths.rows)
+		}
+		return read, false
 	}
 	everyRow := anyWord + filters + " and not " + searchBM25StatusItem(p)
 	few, ranked := searchBM25TitleTests(nameQuery)
@@ -312,14 +325,14 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 	from := searchKeywordListSources{ofKind: true, rows: depths.kindRows, guesses: path == searchBM25Wide}
 	if from.guesses && kinds == 0 {
 		from.ofKind, from.rows = false, depths.rows
-		scan := searchKeywordListIndexScan{index: searchBM25Index, text: "(s.text || '')", rows: depths.scan, unseen: searchKeywordListUnseen,
+		scan := searchKeywordListIndexScan{index: searchBM25Index, text: "(s.text || '')", rows: depths.scan, unseen: searchKeywordListUnseen(searchBM25ProbeName),
 			tests: asksWords + searchKeywordListHeld(SearchIndexedKinds[:]...) + filters + " and not " + searchBM25StatusItem(p)}
 		from.scans = []string{scan.limited()}
 		if depths.again {
 			from.scans = []string{scan.settled()}
 		}
 	}
-	complete := searchKeywordListComplete{upTo: searchKeywordListMatches}
+	complete := searchKeywordListComplete{upTo: SearchKeywordListMatches, total: conditionTotal}
 	conditions := parts.conditions && path != searchBM25Wide && !missing.Has(searchBM25CountIndex)
 	if conditions {
 		complete.gates = append(complete.gates, searchKeywordListGate{"condition", searchBM25ConditionGate(must, searchBM25ConditionCandidateLimit)})
@@ -340,18 +353,16 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 				kindFilters += " and not " + searchBM25StatusComment(viewer)
 			}
 			index, own := searchKeywordListKindIndex(kind, path, missing)
-			text, kindTest, unseen := "(s.text || '')", "(s.kind = "+store.QuoteLiteral(kind)+") is true", searchKeywordListUnseen
+			text, kindTest, unseen := "(s.text || '')", "(s.kind = "+store.QuoteLiteral(kind)+") is true", searchKeywordListUnseen(searchBM25ProbeName)
 			if own {
-				text, kindTest, unseen = "s.text", "s.kind = "+store.QuoteLiteral(kind), searchKeywordListByOwnProbe(searchKeywordListUnseen, store.QuoteLiteral(kind))
+				text, kindTest, unseen = "s.text", "s.kind = "+store.QuoteLiteral(kind), searchKeywordListUnseen(searchKeywordListOwnProbeOf(store.QuoteLiteral(kind)))
 				ownKinds = append(ownKinds, kind)
 			}
 			if conditions {
-				rows, _ := searchBM25ConditionFirst(kind, anyWord, kindFilters, must, "", searchBM25Depths{cutoff: complete.upTo, candidates: searchBM25ConditionCandidateLimit})
-				ctes = append(ctes, complete.counted(rows, "condition_"+kind))
+				ctes = append(ctes, searchBM25ConditionMatches(kind, anyWord, kindFilters, must, searchBM25ConditionCandidateLimit, complete.countedLimit("condition_"+kind)))
 			}
 			if path == searchBM25Author {
-				rows, _ := searchBM25AuthorFirst(kind, anyWord, kindFilters, author, must, "", complete.upTo)
-				ctes = append(ctes, rows)
+				ctes = append(ctes, searchBM25AuthorMatches(kind, anyWord, kindFilters, author, must, complete.upTo+1))
 			}
 			complete.kinds = append(complete.kinds, kind)
 			scan := searchKeywordListIndexScan{
@@ -390,13 +401,13 @@ func searchKeywordListReadSQL(projects searchProjectScope, window searchWindow, 
 			limit = searchTotalCap + 1
 		}
 		whole, projectedCount = " and "+searchKeywordListHoldsAll(projected, limit-1), " + (select count(*) from "+projected+")"
-		ctes = append(ctes, projected+" as materialized "+searchBM25RankProjectedComments(projects, p, searchKeywordListScoreOf(searchKeywordListCounted("select normalized.text"), searchBM25TextScoreOf("normalized.text", searchBM25Index)), limit, searchBM25FiltersOf(projects, p, "", "comment")))
+		ctes = append(ctes, projected+" as materialized "+searchBM25RankProjectedComments(projects, p, searchKeywordListScoreOf(searchBM25ProbeName, searchKeywordListCounted("select normalized.text"), searchBM25TextScoreOf("normalized.text", searchBM25Index)), limit, searchBM25FiltersOf(projects, p, "", "comment")))
 	}
 	matched := "null::bigint"
 	switch {
 	case counts:
 		matched = fmt.Sprintf("least(coalesce(max(matched) over (), 0)%s, %d)::bigint", projectedCount, searchTotalCap+1)
-	case conditions:
+	case conditions && conditionTotal:
 		matched = fmt.Sprintf("case when %s%s then least(%s%s, %d)::bigint end",
 			searchBM25ConditionGate(must, searchBM25ConditionCandidateLimit), whole, strings.Join(complete.counts, " + "), projectedCount, searchTotalCap+1)
 	}
@@ -412,15 +423,19 @@ type searchKeywordListComplete struct {
 	gates         []searchKeywordListGate
 	kinds, counts []string
 	upTo          int
+	total         bool
 }
 
-func (c *searchKeywordListComplete) counted(matches, name string) string {
+func (c *searchKeywordListComplete) countedLimit(name string) string {
+	if !c.total {
+		return strconv.Itoa(c.upTo + 1)
+	}
 	rest := strconv.Itoa(searchTotalCap + 1)
 	for _, count := range c.counts {
 		rest += " - " + count
 	}
 	c.counts = append(c.counts, "(select count(*) from "+name+")")
-	return strings.TrimSuffix(matches, fmt.Sprintf("limit %d)", c.upTo+1)) + fmt.Sprintf("limit greatest(%d, %s))", c.upTo+1, rest)
+	return fmt.Sprintf("greatest(%d, %s)", c.upTo+1, rest)
 }
 
 func (c searchKeywordListComplete) answered() string {
@@ -464,12 +479,12 @@ select c.*, count(*) over (partition by c.kind) > %d as many from (%s) c`, noted
 }
 
 func searchKeywordListExact(ownKinds []string) (exact, unseen string) {
-	exact, unseen = searchKeywordListScore(), searchKeywordListUnseen
+	exact, unseen = searchKeywordListScore(), searchKeywordListUnseen(searchBM25ProbeName)
 	if len(ownKinds) == 0 {
 		return exact, unseen
 	}
-	own := searchKeywordListByOwnProbe(searchKeywordListScoreBy(searchKeywordListOwnTextScore()), "c.kind")
-	ownUnseen := searchKeywordListByOwnProbe(searchKeywordListUnseen, "c.kind")
+	probe := searchKeywordListOwnProbeOf("c.kind")
+	own, ownUnseen := searchKeywordListScoreBy(probe, searchKeywordListOwnTextScore()), searchKeywordListUnseen(probe)
 	if len(ownKinds) == len(SearchIndexedKinds) {
 		return own, ownUnseen
 	}
@@ -553,8 +568,22 @@ func (p SearchParameters) keywordListPath(ctx context.Context, tx pgx.Tx, projec
 	return searchBM25Narrow, nil
 }
 
-func (p SearchParameters) oneKeywordList() bool {
-	return !p.kindLists && !p.builtin && !p.missingIndexes.Has(searchBM25Index)
+type searchKeywordLists uint8
+
+const (
+	searchKindLists searchKeywordLists = iota
+	searchKindListsByOwnRows
+	searchOneKeywordList
+)
+
+func (s *Server) searchKeywordLists(ctx context.Context, read store.SearchRead) searchKeywordLists {
+	switch {
+	case !s.Deps.SearchOneKeywordList || read.Builtin || read.Missing.Has(searchBM25Index):
+		return searchKindLists
+	case !s.searchKeywordListReady(ctx):
+		return searchKindListsByOwnRows
+	}
+	return searchOneKeywordList
 }
 
 const searchKeywordListReadyFailedLine = "dispatch search: read whether the BM25 count fill is finished and search_items_unwritten exists; until a read answers, a search makes a keyword list for each kind"
@@ -564,32 +593,16 @@ func (s *Server) searchKeywordListReady(ctx context.Context) bool {
 }
 
 func (p SearchParameters) readPathName(path searchBM25Path) string {
-	if p.oneKeywordList() {
+	switch {
+	case p.builtin:
+		return searchBuiltinPath
+	case p.lists == searchOneKeywordList:
 		return searchKeywordListPathPrefix + path.String()
 	}
 	return path.String()
 }
 
-func (pair *searchStatements) buildKeywordListReads(kinds SearchKinds, missing store.SearchIndexSet) {
-	read := func(projects searchProjectScope, window searchWindow, path searchBM25Path) (string, bool) {
-		return searchKeywordListReadSQL(projects, window, kinds, missing, path, searchKeywordListProductionDepths, searchWordsAlone)
-	}
-	for path := range searchBM25Paths {
-		pair.bm25Read[path], pair.bm25ReadNames[path] = read(searchOneProject, searchSince, path)
-		pair.bm25ReadSeveral[path], _ = read(searchSeveralProjects, searchSince, path)
-		pair.bm25ReadUntil[path], _ = read(searchOneProject, searchUntil, path)
-		pair.bm25ReadSeveralUntil[path], _ = read(searchSeveralProjects, searchUntil, path)
-	}
-}
-
-func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, statement string, names bool) (searchBM25Read, error) {
-	path := searchBM25Narrow
-	switch read.path {
-	case parameters.readPathName(searchBM25Wide):
-		path = searchBM25Wide
-	case parameters.readPathName(searchBM25Author):
-		path = searchBM25Author
-	}
+func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters, read searchBM25Read, path searchBM25Path, statement string, names bool, until time.Time) (searchBM25Read, error) {
 	arguments := searchBM25ReadArguments(parameters, read.engine, names)
 	depths := searchKeywordListProductionDepths
 	counts := searchKeywordListCounts(parameters.Kinds.candidateKinds(), parameters.missingIndexes, path)
@@ -611,6 +624,9 @@ func readKeywordList(ctx context.Context, tx pgx.Tx, parameters SearchParameters
 		}
 		if !open {
 			return answered, nil
+		}
+		if err := setSearchRemainingBound(ctx, tx, parameters, until, 0); err != nil {
+			return searchBM25Read{path: read.path}, err
 		}
 		depths = depths.deeper()
 		statement, _ = parameters.keywordListRead(path, depths, read.engine.parts())
@@ -642,11 +658,11 @@ func (p SearchParameters) keywordListRead(path searchBM25Path, depths searchKeyw
 	if p.Until != nil {
 		window = searchUntil
 	}
-	return searchKeywordListReadSQL(p.projectScope(), window, p.Kinds.candidateKinds(), p.missingIndexes, path, depths, parts)
+	return searchKeywordListReadSQL(p.projectScope(), window, p.Kinds.candidateKinds(), p.missingIndexes, path, depths, parts, access.SeesEveryRow(p.Viewer))
 }
 
-func searchPageCut(oneKeywordList bool) string {
-	if oneKeywordList {
+func searchPageCut(lists searchKeywordLists) string {
+	if lists == searchOneKeywordList {
 		return "pos <= $7 or list = " + store.QuoteLiteral(searchListKeyword)
 	}
 	return "pos <= $7"

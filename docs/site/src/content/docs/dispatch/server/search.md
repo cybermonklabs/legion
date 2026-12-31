@@ -49,7 +49,10 @@ A comment or document meaning arm over `embeddings` would have to scan its kind'
 At production scale, a scan of every project's vectors alone exceeds `api.SearchStatementBound`.
 So those two arms read `meaning_vectors` alone, and run only with [`DISPATCH_MEANING_VECTOR_ARMS`](#meaning-search-by-project) on, or for the one search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: on`.
 
-A search of the present finds an uploaded text file of an issue or a project by the words of the first 1 MiB of its latest version, and not by its name.
+A search of the present finds an uploaded text file of an issue or a project by the words of the first 1 MiB of its latest version, and not by its name, where `DISPATCH_FILE_SEARCH` lets the file into the search table.
+At `off`, the default, no file gets a row there; at `uploads` a file gets one when Dispatch next reads its text or the file is renamed or moved; at `all` every text file gets one, the files stored before through the [file text extractor](/legion/dispatch/server/backfills/#backfilling-the-file-text-of-uploaded-files).
+Dispatch reads and stores the text of files at every value, so a later `all` brings in each file that was left out.
+After a change to a lower value the rows already there stay; at `off`, the next change of a file's text or name removes its row.
 No window of a file is embedded, so a search by meaning finds none, and a search at a past time covers no file.
 
 **Rebuilding the search table.**
@@ -92,6 +95,7 @@ Search can omit an item whose row is missing until its batch finishes.
 The new text of an edit can wait behind the rows queued before it.
 Repeat `select count(*) from search_items_queue;` until the queue is empty, then search for the item again.
 For a file, wait until `file_text_search_owed` is empty too, which takes days where thousands of files are stored; the newest file comes first.
+Only `DISPATCH_FILE_SEARCH=all` rebuilds the files: at another value their rows stay in `file_text_search_owed` until a server runs with `all`, so do not wait for that table.
 On a database receiving writes, new queue entries can arrive during that wait.
 The recipe rebuilds `search_items` from its sources; it does not repair a missing `document_search` row or another source projection.
 
@@ -113,8 +117,10 @@ A search reads every segment of a `bm25` index, and `worker` processes join segm
 
 A search of the present ranks a keyword list for each kind: the best 100 of the kind, only the first 20 of them by their exact score.
 `DISPATCH_SEARCH_KEYWORD_LIST=one` makes it rank one list instead, which the next lines describe.
-Until the fill of the stored terms is done (`search_items_bm25_terms_fill`), such a server reads as without the setting, because the score of a long text rests on its stored terms.
+A server that ranks without pg_textsearch, or that has no index over every kind yet, reads as without the setting.
+Until the fill of the stored terms is done (`search_items_bm25_terms_fill`), a server with `one` makes a list for each kind too, because the score of a long text rests on its stored terms.
 It does so too while the table `search_items_unwritten` is missing.
+In these two states it chooses its index by the number of rows in the projects that the reader may read, and not by their share of the table.
 A process that has seen the fill done and the table in place does not look again.
 
 With `one`, a search of the present reads one keyword list: the best 300 rows over every kind (`SearchKeywordListRows`), in the order of the exact scores of their texts.
@@ -123,9 +129,11 @@ Where the reader may read every project, a search of every project reads the lis
 So does a search that names projects which together hold at least `SearchKeywordListWideRows` rows of `search_items`.
 A search of fewer rows, one with a condition, one with a status, author or time filter, and one of every project by a reader who may not read all of them read the own index of each kind instead, take the best 100 of each and keep the best 300 of those.
 A search that names kinds takes the best 100 of each kind, with no cut at 300.
+A search without a word to rank by, such as `-ferry`, takes the newest 100 of each kind in place of the best, and keeps the newest 300 of those where it names no kinds.
+A search that names all five kinds is read as one that names none.
 The number of rows holds only projects that the reader may read, so that rows of other projects do not choose the way of reading.
 It is the sum of `search_word_projects.items` over those projects, which the triggers of `search_items` keep in each write's own transaction.
-While one of the projects waits for a recount (`listed`), the search counts the rows themselves.
+While one of the projects waits for a recount (`listed`), the search counts the rows themselves, those without a word too, so the way can differ from the one after the recount.
 A scan reads more rows than the list keeps, because the index scores a row by rounded numbers.
 Every row whose score lies near the last place is scored exactly before the cut, within a margin that covers how far the index's score may lie from the exact one (`searchKeywordListUnseen`).
 Every exact score comes from one formula over the counts of the words and the class of the length (`searchKeywordListScoreOf`), from the stored counts where a text has them and from the text's own where it has none, so equal texts have equal scores on both sides of the 4,096 bytes from which counts are stored.
@@ -138,27 +146,29 @@ The one is a row that was saved a moment ago, because it is scored on its own an
 The other, in a search for one word, is a text of more than 65,536 words: the index takes it for a shorter one and sets it too high, so its exact score can only move it down.
 No row that is left unread can be better than the index says, so the hundred that count prove the place of the last one.
 So the scan reads the hundred rows, those that score as the last one does, and the rows of those two kinds that stand among them.
-The scan over every kind stops at 1,001 rows instead, because it also counts them.
+The scan over every kind reads on to 1,001 rows instead, or to its end, because it also counts them.
 Where a row that it did not reach could still belong to the list, the search scans once more, and that scan ends by the same rule.
 So a search whose last place falls among many thousands of rows of one score reads all of them.
-The scan over every kind reads on to 1,001 rows, or to its end, and counts them, so such a search sends no count of its own.
+So a search with that scan sends no count of its own.
 Its total holds the rows whose `search` column matches, as a capped count does, and a row that the index names twice counts once.
 The `search` column of a comment, an ask or a message comes from the very text that the index holds, so a scan does not unpack it to test the words again.
 It does where the text has 131,072 bytes or more (`searchKeywordListUncutText`), because PostgreSQL's limit can cut the column of such a text.
 The column of an issue or a document is always tested: a document's text begins with its name, which its column does not hold.
 A search that names kinds, and one without a condition that reads the own index of each kind, sends a capped count of its own.
 A search with a condition first looks its matches up by its words.
-A kind with at most 120 of them (`searchKeywordListMatches`) takes its best 100 from those and is not scanned.
-It goes on through the matches of all kinds until it has 1,001, so the read gives the total too, and the search sends no count.
+A kind with at most 120 of them (`SearchKeywordListMatches`) takes its best 100 from those and is not scanned.
+For a reader of every project it goes on through the matches of all kinds until it has 1,001, so the read gives the total too, and the search sends no count.
 It sends one where more than 100,000 rows hold the words, or where looking them up takes longer than its share of the time, because the read then does not know every match.
+The rows of every project count towards those 100,000, so the search of a reader who may not read every project always sends a count: whether it does must not tell them of other rows.
+Their read gives no total, so it looks up at most 121 matches of a kind.
 A kind with a few more matches than 120 is scanned until 100 rows pass, which can take most of the words' lists in the index.
-A row that was saved a moment ago is noted in the table `search_items_unwritten` until the job `search index compaction` has written the keyword indexes out.
+A row that was saved a moment ago is noted in the table `search_items_unwritten` until the job `search index compaction` has written the keyword indexes out ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 Until then a search looks it up by its key and scores it itself, from its stored words where its text has more than 4,096 bytes, and from its text where it is shorter.
 The place among the hundred best of a kind is that of the kind's own index, so the same formula takes the weights of the words and the mean length from that index there (`searchKeywordListOwnProbes`).
-With a list for each kind, the index is chosen by the share of the rows that the projects hold.
+With `DISPATCH_SEARCH_KEYWORD_LIST=kinds`, the index is chosen by the share of the rows that the projects hold.
 
 pg_textsearch 1.5.1 applies narrowing tests after its ranked scan, so a small project's search can walk postings from other projects before enough rows pass.
-Per-kind indexes avoid walking other kinds' postings; an index over every kind is faster once the searched projects that the caller can read hold enough rows (`SearchKeywordListWideRows`, or with a list for each kind the share `searchBM25WideShare`).
+Per-kind indexes avoid walking other kinds' postings; an index over every kind is faster once the searched projects that the caller can read hold enough rows (`SearchKeywordListWideRows`, or with `kinds` the share `searchBM25WideShare`).
 On production the wide index lost at a share of 4.4% and won at shares of 9.2% to 22.4%.
 A search with a condition took 4.8 s at the median over the wide index there, against 1.9 s over the kinds' own, so the first ranked text read of a search with a condition never takes the wide one.
 Nor does one with a status, author or time filter: those were not measured apart, but hold back rows that the scan hands back.
@@ -169,7 +179,7 @@ That choice is one for the whole search: where an author's search over several k
 The author's rows answer a kind only where they hold at most 100 matches, which the page takes whole: past that, the read has fetched up to 101 of them for nothing and scans the kind, because the scan's own scores choose the 100, and a score from the text differs from them for recently written rows.
 So past 100 matches of a kind a search costs what it did before: on a test database of 1.19 million generated items, an author with 227 items, of whose comments 124 to 177 held a common word, waited 12 to 14 s for a read of every kind, most of it in the scan of the comments.
 On production the reads of 139 such searches over one kind, in eight days of December 2026, took 0.9 s at most.
-With the one keyword list the same rule chooses the read, and the author's rows stand in place of the best 100 of the kind's index.
+With the one keyword list the same rule chooses the read, the author's rows answer a kind where they hold at most 120 matches (`SearchKeywordListMatches`), and they stand in place of the best 100 of the kind's index.
 `search_author_words` compares the author only to choose candidates, and the read's own filters decide each row, so a rule that hides an author belongs in those filters.
 Repeat a partial index's predicate in the scan that names it, even where another test implies it: PostgreSQL chooses a partial index only for a query that states its predicate.
 The capped count beside the one keyword list compares `project_key` with no `is true`, so that it finds a small project's rows in `search_items_search` by the project and the word together.
@@ -456,6 +466,7 @@ On an instance that `gcp:Dispatch` made, that lasts only until the component's n
 
 Use search records for query text and fallback diagnosis because the access log deliberately omits query text.
 Records whose `pipeline_version` differs come from another build, embedder, embedded-text version, second embedding deployment or keep-warm setting.
+Once any project is private, the record of a search that names no project filter is listed only to the one who made it and to whoever sees every project, because the search ran over every project; a search made from the page of a project or an issue names only the project of a number, so the same holds for it.
 An issue-only search of one readable key reads that issue in its `keys` step, so its record has no `statement` step.
 Such a record is listed only to a reader who may see a project that the key can name, and from whom no other such project is hidden.
 `OPEN21` can name `OPEN-21` and `OPEN2-1`, so to a reader who may not see `OPEN2` a total of 1 would tell that a private issue exists.

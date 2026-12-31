@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -90,7 +91,7 @@ func TestARowSavedLastStandsInTheKeywordListBeforeTheIndexIsWrittenOut(t *testin
 						t.Fatal(err)
 					}
 					best := bestItems(scoredItems(t, ctx, tx, engine, []string{"HOME"}), search.kinds, search.path == pathOneNarrow)
-					list := bm25BodyList(readKeywordList(t, ctx, tx, search.parameters(t)))
+					list := bm25BodyList(readKeywordList(t, ctx, tx, search.parameters(t, oneList)))
 					requireSameList(t, search.name+", "+text+", "+state, list, itemNames(best))
 					found[search.name+", "+text] = list
 				})
@@ -117,7 +118,7 @@ func TestARowSavedLastStandsInTheKeywordListBeforeTheIndexIsWrittenOut(t *testin
 func TestARowSavedLastMeetsTheQuoteOfItsSearch(t *testing.T) {
 	t.Parallel()
 	const saved = 3
-	for name, written := range map[string]int{"few matches": 10, "more matches than are listed by themselves": core.SearchKeywordListMatchesForTest + 10} {
+	for name, written := range map[string]int{"few matches": 10, "more matches than are listed by themselves": core.SearchKeywordListMatches + 10} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			draw := rand.New(rand.NewPCG(uint64(written), 3))
@@ -133,7 +134,7 @@ func TestARowSavedLastMeetsTheQuoteOfItsSearch(t *testing.T) {
 			spillSearchIndexes(t, database)
 			saveComments(t, database, slices.Concat(comments(saved, "aurora tidewater", 20), comments(saved, "tidewater aurora", 5)))
 			const quoted = `"aurora tidewater"`
-			parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: quoted}}.parameters(t)
+			parameters := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: quoted}}.parameters(t, oneList)
 			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
 				engine, err := core.ReadSearchEngineForTest(ctx, tx, quoted)
 				if err != nil {
@@ -152,6 +153,49 @@ func TestARowSavedLastMeetsTheQuoteOfItsSearch(t *testing.T) {
 	}
 }
 
+// TestAKindsScanListsNoRowThatMissesTheConditionOfItsSearch writes more comments and documents that
+// meet the condition of a search than are listed by themselves, so a scan of the kind finds them. The
+// rows that hold the words of the search and miss its condition have the better scores, and are more
+// than a kind may list. With the index of the words missing no row is looked up beforehand, and the
+// test of the scan is the only one.
+func TestAKindsScanListsNoRowThatMissesTheConditionOfItsSearch(t *testing.T) {
+	t.Parallel()
+	const meeting, missing = core.SearchKeywordListMatches + 10, contracts.SearchKindDepth + 10
+	kinds, draw := []string{"comment", "document"}, rand.New(rand.NewPCG(130, 110))
+	var rows []keywordRow
+	for _, kind := range kinds {
+		for at := range meeting + missing {
+			text := "aurora tidewater " + keywordFiller(40, draw)
+			if at >= meeting {
+				text = "tidewater aurora ferry " + keywordFiller(5, draw)
+			}
+			rows = append(rows, keywordRow{kind: kind, project: "HOME", text: text, at: keywordRowsEpoch.Add(time.Duration(at) * time.Minute)})
+		}
+	}
+	database := newKeywordListWorld(t, rows, "HOME")
+	best := func(ctx context.Context, tx pgx.Tx, text string) (all, best []string) {
+		engine, err := core.ReadSearchEngineForTest(ctx, tx, text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		items := scoredItems(t, ctx, tx, engine, []string{"HOME"})
+		return itemNames(items), itemNames(bestItems(items, nil, true))
+	}
+	for _, text := range []string{`"aurora tidewater"`, "aurora tidewater -ferry"} {
+		for name, without := range map[string]store.SearchIndexSet{"with every index": 0, "without the index of the words": missingSearchIndex(t, core.SearchBM25CountIndexForTest)} {
+			inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
+				matches, want := best(ctx, tx, text)
+				_, first := best(ctx, tx, keywordListQuery)
+				if len(matches) != len(kinds)*meeting || slices.ContainsFunc(first, func(item string) bool { return slices.Contains(matches, item) }) {
+					t.Fatalf("%d rows meet %s, want %d, and none of them among the best rows for its words alone", len(matches), text, len(kinds)*meeting)
+				}
+				search := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: text, MissingIndexes: without}}
+				requireSameList(t, text+", "+name, bm25BodyList(readKeywordList(t, ctx, tx, search.parameters(t, oneList))), want)
+			})
+		}
+	}
+}
+
 // TestABareRunIDLeadsWithEveryHolderOnTheOneList writes the number into more messages than the one
 // keyword list takes. Each message of the list stands above a row that only its meaning finds, and the
 // total counts the messages past the list too.
@@ -159,7 +203,7 @@ func TestABareRunIDLeadsWithEveryHolderOnTheOneList(t *testing.T) {
 	t.Parallel()
 	const past = 7
 	embedder := &apitest.FakeEmbedder{Vectors: map[string][]float32{searchedRunID: apitest.QueryVector()}}
-	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder, SearchOneKeywordList: true}})
 	host := apitest.CreateInteractionIssue(t, handler, "DEPTH", "Harbour logbook", "Daily entries.").Key
 	holders := seedSearchMessages(t, database, host, core.SearchKeywordListRows+past)
 	apitest.SeedExec(t, database, "the number in every message", `update messages set body = $2 where id::text = any($1::text[])`, holders, "Run "+searchedRunID+" passed.")
@@ -281,7 +325,7 @@ func listBesideTheBest(t *testing.T, database *store.Store, wide int) (list, bes
 		if err != nil {
 			t.Fatal(err)
 		}
-		list = bm25BodyList(readKeywordList(t, ctx, tx, search.parameters(t)))
+		list = bm25BodyList(readKeywordList(t, ctx, tx, search.parameters(t, oneList)))
 		best = itemNames(bestItems(scoredItems(t, ctx, tx, engine, []string{"HOME"}), nil, wide == 0))
 	})
 	return list, best
@@ -446,7 +490,7 @@ func TestAWordOfATitleAloneFindsItBesideTheOneKeywordList(t *testing.T) {
 	} {
 		fields.Text, fields.Viewer = "quillon", readerOf("HOME")
 		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
-			read := readKeywordList(t, ctx, tx, keywordListSearch{fields: fields}.parameters(t))
+			read := readKeywordList(t, ctx, tx, keywordListSearch{fields: fields}.parameters(t, oneList))
 			var titled []string
 			for at, id := range core.SearchBM25ReadIdsForTest(&read) {
 				if core.SearchBM25ReadListsForTest(&read)[at] == core.SearchListTitleForTest {
@@ -458,5 +502,155 @@ func TestAWordOfATitleAloneFindsItBesideTheOneKeywordList(t *testing.T) {
 				t.Errorf("%s: the title list holds %v and the keyword list %v, want %v and no row", name, titled, bm25BodyList(read), want)
 			}
 		})
+	}
+}
+
+func seedTitlePairs(t *testing.T, database *store.Store, project string, day int) {
+	t.Helper()
+	apitest.SeedExec(t, database, "issues that differ in their title", `
+		insert into issues (key, project_key, number, title, created_by, rank, created_at, updated_at)
+		select $1 || '-' || 1000 + n, $1, 1000 + n, 'Lantern ' || word, '{"kind":"user","id":"alice"}', 'L' || n, $2::timestamptz + n * interval '1 day', $2::timestamptz + n * interval '1 day'
+		  from unnest(array['sextant', 'compass']) with ordinality s(word, n)`, project, keywordRowsEpoch.AddDate(0, 0, day))
+	apitest.SeedExec(t, database, "documents that differ in their name", `
+		with made as (
+			insert into artifacts (project_key, issue_key, slug, name, kind, created_by, created_at)
+			select $1, $1 || '-' || 1001 + (n - 1) % 2, slug, 'Lantern' || gap || word, 'doc', '{"kind":"user","id":"alice"}', $2::timestamptz + n * interval '1 day'
+			  from unnest(array['sextant', 'compass', 'sextant', 'compass', 'sextant', 'compass'], array[' ', ' ', E'\n', E'\n', E' guide\n', E' guide\n'],
+			              array['doc-1', 'doc-1', 'doc-2', 'doc-2', 'guide', 'guide']) with ordinality s(word, gap, slug, n)
+			returning id)
+		insert into artifact_versions (artifact_id, number, markdown, authors) select id, 1, 'The lantern stands in the harbour.', '[]' from made`, project, keywordRowsEpoch.AddDate(0, 0, day))
+	apitest.SeedExec(t, database, "comments that hold the common word", `
+		insert into comments (issue_key, author, body, created_at)
+		select $1 || '-1', '{"kind":"user","id":"alice"}', 'A compass beside chart ' || n, $2::timestamptz from generate_series(1, 60) n`, project, keywordRowsEpoch)
+	apitest.DrainSearchItems(t, t.Context(), database)
+	apitest.SeedExec(t, database, "the documents' times", `update search_items s set written_at = a.created_at from artifacts a where s.kind = 'document' and s.id = a.id::text`)
+}
+
+// TestRowsThatDifferInTheirTitleAloneTakeTheirOwnScores writes pairs of one text whose titles differ
+// in one word. Each of the two words stands once in the index of the kind for each pair, so a pair has
+// one score there; over all kinds one of the words is rare and the other stands in many comments, so the
+// pair has two scores in the list. The row with the common word is the newer one: it comes first where
+// the list gives both rows one score. The names of two pairs of documents hold a line break, and in one of
+// them the first line of the name ends in the document's slug, as the whole head of its text does.
+func TestRowsThatDifferInTheirTitleAloneTakeTheirOwnScores(t *testing.T) {
+	t.Parallel()
+	database := newKeywordListWorld(t, nil, "HOME")
+	seedTitlePairs(t, database, "HOME", 0)
+	spillSearchIndexes(t, database)
+	for kind, pairs := range map[string]int{"issue": 1, "document": 3} {
+		search := keywordListSearch{fields: core.SearchParametersFieldsForTest{Viewer: readerOf("HOME"), Project: "HOME", Text: "lantern sextant compass"}, kinds: []string{kind}}
+		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
+			engine, err := core.ReadSearchEngineForTest(ctx, tx, search.fields.Text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			items := scoredItems(t, ctx, tx, engine, []string{"HOME"})
+			best := bestItems(items, search.kinds, true)
+			if len(best) != 2*pairs {
+				t.Fatalf("%d rows of kind %s hold a word of the search, want %d", len(best), kind, 2*pairs)
+			}
+			for at := range pairs {
+				rare, common := best[at], best[pairs+at]
+				if rare.ownExact != common.ownExact || rare.exact >= common.exact || !rare.written.Before(common.written) {
+					t.Fatalf("the rows %+v and %+v of kind %s, want one score in the kind's index, two over all kinds and the lower one on the newer row", rare, common, kind)
+				}
+			}
+			requireSameList(t, kind+"s", bm25BodyList(readKeywordList(t, ctx, tx, search.parameters(t, oneList))), itemNames(best))
+		})
+	}
+}
+
+// TestHiddenDocumentsOfOneScoreChangeNothingWhereEachIsScoredByItself reads the pairs of titles again
+// after another project, which the reader may not read, got the same ones, each newer. Each hidden
+// document has the score of a readable one in the index of the kind. The text of the last pair does
+// not tell where its head ends, so each of those is scored by itself. The order stays the same while
+// the hidden rows are noted and after the write-out. A reader of both projects who searches in the
+// first one gets no other order than before either.
+func TestHiddenDocumentsOfOneScoreChangeNothingWhereEachIsScoredByItself(t *testing.T) {
+	t.Parallel()
+	database := newKeywordListWorld(t, nil, "HOME", "PRIV")
+	seedTitlePairs(t, database, "HOME", 0)
+	spillSearchIndexes(t, database)
+	var searches []keywordListSearch
+	for _, reader := range [][]string{{"HOME"}, {"HOME", "PRIV"}} {
+		for name, wideRows := range map[string]int{"narrow": 0, "wide": 1} {
+			for _, kinds := range [][]string{nil, {"document"}} {
+				searches = append(searches, keywordListSearch{name: fmt.Sprintf("%s, kinds %v, a reader of %v", name, kinds, reader), kinds: kinds,
+					fields: core.SearchParametersFieldsForTest{Viewer: readerOf(reader...), Project: "HOME", Text: "lantern sextant compass", WideRows: wideRows}})
+			}
+		}
+	}
+	documents := func(project string) (rows []scoredItem) {
+		inTransaction(t, database, func(ctx context.Context, tx pgx.Tx) {
+			engine, err := core.ReadSearchEngineForTest(ctx, tx, "lantern sextant compass")
+			if err != nil {
+				t.Fatal(err)
+			}
+			rows = bestItems(scoredItems(t, ctx, tx, engine, []string{project}), []string{"document"}, true)
+		})
+		return rows
+	}
+	first := readLists(t, database, searches, oneList)
+	for at, search := range searches {
+		if search.kinds != nil {
+			requireSameList(t, search.name+", before the hidden rows", first[at], itemNames(documents("HOME")))
+		}
+	}
+	seedTitlePairs(t, database, "PRIV", 10)
+	readable := documents("HOME")
+	for _, hidden := range documents("PRIV") {
+		if !slices.ContainsFunc(readable, func(item scoredItem) bool {
+			return item.ownExact == hidden.ownExact && item.written.Before(hidden.written)
+		}) {
+			t.Errorf("the hidden document %+v has the score of no older readable one, so it stands in no tie", hidden)
+		}
+	}
+	for _, moment := range []string{"while the hidden rows are noted", "after the write-out"} {
+		for at, list := range readLists(t, database, searches, oneList) {
+			requireSameList(t, searches[at].name+", "+moment, list, first[at])
+		}
+		spillSearchIndexes(t, database)
+	}
+}
+
+// TestTheHeadCutOutOfADocumentsTextIsTheOneThatItsWriterPutIn compares what the read takes for the
+// name and slug of a document with those that the worker wrote before its body. It cuts none where
+// more than one line of the text ends in the slug.
+func TestTheHeadCutOutOfADocumentsTextIsTheOneThatItsWriterPutIn(t *testing.T) {
+	t.Parallel()
+	database := newKeywordListWorld(t, nil, "HOME")
+	for _, document := range []struct {
+		what, title, slug, body string
+		cut                     bool
+	}{
+		{"a title of one line", "Lantern", "harbour", "The lantern stands.", true},
+		{"a line break in the title", "Lantern\nsextant", "mizzen", "The lantern stands.", true},
+		{"the slug in the title", "The guide of the lantern", "guide", "The lantern stands.", true},
+		{"the slug at the end of the title", "The lantern handbook", "handbook", "The lantern stands.", true},
+		{"the slug before the line break of the title", "Lantern atlas\nsextant", "atlas", "The lantern stands.", false},
+		{"a body whose first line is the slug", "Lantern", "sextant", "sextant\nThe lantern stands.", true},
+		{"a body whose first line ends in the slug", "Lantern", "compass", "Beside the compass\nThe lantern stands.", false},
+		{"an empty body", "Lantern", "ledger", "", true},
+		{"an empty body and a line break in the title", "Lantern\nsextant", "almanac", "", true},
+	} {
+		apitest.SeedExec(t, database, document.what, `
+			with made as (insert into artifacts (project_key, slug, name, kind, created_by) values ('HOME', $1, $2, 'doc', '{"kind":"user","id":"alice"}') returning id)
+			insert into artifact_versions (artifact_id, number, markdown, authors) select id, 1, $3, '[]' from made`, document.slug, document.title, document.body)
+		apitest.DrainSearchItems(t, t.Context(), database)
+		var text, written string
+		var cut *string
+		if err := database.Pool.QueryRow(t.Context(), `
+			select s.text, search_text(a.name) || ' ' || search_text(a.slug), `+store.SearchDocumentHeadIn("s.text", "s.node_id")+`
+			  from search_items s join artifacts a on a.id::text = s.id where s.kind = 'document' and a.slug = $1`, document.slug).Scan(&text, &written, &cut); err != nil {
+			t.Fatalf("%s: %v", document.what, err)
+		}
+		switch {
+		case !strings.HasPrefix(text, written+"\n"):
+			t.Errorf("%s: the text %q does not begin with the name and slug %q", document.what, text, written)
+		case cut == nil && document.cut:
+			t.Errorf("%s: no head is cut out of %q, want %q", document.what, text, written)
+		case cut != nil && (!document.cut || *cut != written):
+			t.Errorf("%s: the head %q is cut out of %q, want one: %t, and then %q", document.what, *cut, text, document.cut, written)
+		}
 	}
 }

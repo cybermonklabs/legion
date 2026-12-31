@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
@@ -182,33 +181,29 @@ func RelatedStageReasonForTest(v *relatedStage) string { return v.reason }
 
 var RelatedTermsSQLForTest = relatedTermsSQL
 
-func ScanBM25ReadForTest(rows pgx.Rows, engine searchEngine) (searchBM25Read, error) {
-	if len(rows.FieldDescriptions()) == 6 {
-		read, _, err := scanKeywordList(rows, engine)
-		return read, err
-	}
-	return scanBM25Read(rows, engine)
-}
+var ScanBM25ReadForTest = scanBM25Read
 
 var ScanKeywordListForTest = scanKeywordList
+
+const SearchEngineReadingForTest = searchEngineReadingSQL
+
+type SearchKeywordListsForTest = searchKeywordLists
+
+const (
+	SearchKindListsForTest          = searchKindLists
+	SearchKindListsByOwnRowsForTest = searchKindListsByOwnRows
+	SearchOneKeywordListForTest     = searchOneKeywordList
+)
+
+var ServerSearchKeywordListsForTest = (*Server).searchKeywordLists
 
 type SearchKeywordListDepthsForTest struct {
 	Rows, Scan, KindRows, KindScan int
 	Again                          bool
 }
 
-var SearchKeywordListProductionDepthsForTest = SearchKeywordListDepthsForTest{
-	Rows: searchKeywordListProductionDepths.rows, Scan: searchKeywordListProductionDepths.scan,
-	KindRows: searchKeywordListProductionDepths.kindRows, KindScan: searchKeywordListProductionDepths.kindScan,
-}
-
 func SearchKeywordListReadSQLForTest(projects searchProjectScope, window searchWindow, kinds SearchKinds, missing store.SearchIndexSet, path searchBM25Path, depths SearchKeywordListDepthsForTest) (string, bool) {
-	return searchKeywordListReadSQL(projects, window, kinds, missing, path, depths.depths(), searchQueryParts{words: true, conditions: true})
-}
-
-func SearchParametersKeywordListReadForTest(p SearchParameters, path searchBM25Path, depths SearchKeywordListDepthsForTest) string {
-	read, _ := p.keywordListRead(path, depths.depths(), searchQueryParts{words: true, conditions: true})
-	return read
+	return searchKeywordListReadSQL(projects, window, kinds, missing, path, depths.depths(), searchQueryParts{words: true, conditions: true}, true)
 }
 
 func (d SearchKeywordListDepthsForTest) depths() searchKeywordListDepths {
@@ -231,19 +226,18 @@ const SearchKeywordListLengthsForTest = searchKeywordListLengths
 
 var SearchKeywordListLengthOfForTest = searchKeywordListLengthOf
 
-const SearchKeywordListUnseenForTest = searchKeywordListUnseen
+var SearchKeywordListUnseenForTest = searchKeywordListUnseen(searchBM25ProbeName)
 
 const SearchKeywordListRowsReachedForTest = searchKeywordListRowsReached
 
 const SearchKeywordListReadOrderForTest = searchKeywordListReadOrder
 
 const (
-	SearchKeywordListScanForTest    = searchKeywordListScan
-	SearchKeywordListMatchesForTest = searchKeywordListMatches
+	SearchKeywordListScanForTest = searchKeywordListScan
 )
 
-func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet, builtin, kindLists bool) (reads, keywordPages, meaningPages []string) {
-	set := kinds.statementsAround(missing, builtin, !kindLists)
+func SearchStatementTextsForTest(kinds SearchKinds, missing store.SearchIndexSet, builtin bool, lists searchKeywordLists) (reads, keywordPages, meaningPages []string) {
+	set := kinds.statementsAround(missing, builtin, lists)
 	for _, texts := range [][searchBM25Paths]string{set.bm25Read, set.bm25ReadSeveral, set.bm25ReadUntil, set.bm25ReadSeveralUntil} {
 		reads = append(reads, texts[:]...)
 	}
@@ -613,7 +607,7 @@ func SearchStatementsBm25ReadUntilForTest(v *searchStatements) [searchBM25Paths]
 	return v.bm25ReadUntil
 }
 
-var SearchStatementsByKindsForTest = &searchStatementsByKinds
+var SearchStatementsByKindsForTest = &searchStatementsByKinds[searchKindLists]
 
 type SearchStatementsFieldsForTest struct {
 	Keyword       string

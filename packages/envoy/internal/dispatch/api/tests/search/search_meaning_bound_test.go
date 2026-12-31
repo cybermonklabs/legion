@@ -478,7 +478,7 @@ func TestASearchWhoseSmallReadTheServerEndedAnswers503(t *testing.T) {
 		create function ended_words.ts_debug(config regconfig, document text, out alias text, out description text, out token text,
 			out dictionaries regdictionary[], out dictionary regdictionary, out lexemes text[]) returns setof record language plpgsql as $$
 		begin
-			if current_query() like 'select read.*, numnode%from (select case when not q.operators%' then
+			if current_query() like 'select case when not q.operators%' then
 				perform ended_words.end_statement();
 			end if;
 			return query select * from pg_catalog.ts_debug(config, document);
@@ -1022,20 +1022,35 @@ const searchReadName = "the bm25 read"
 
 func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	t.Parallel()
+	everySearchStatementRunsInsideItsBoundedTransaction(t, kindLists)
+}
+
+// TestEverySearchStatementRunsInsideItsBoundedTransactionOnTheOneKeywordList runs the same searches with
+// DISPATCH_SEARCH_KEYWORD_LIST=one, whose wide read of every kind counts its own matches.
+func TestEverySearchStatementRunsInsideItsBoundedTransactionOnTheOneKeywordList(t *testing.T) {
+	t.Parallel()
+	everySearchStatementRunsInsideItsBoundedTransaction(t, oneList)
+}
+
+func everySearchStatementRunsInsideItsBoundedTransaction(t *testing.T, lists core.SearchKeywordListsForTest) {
+	t.Helper()
 	const degradedQuery, anyWordQuery = "lighthouse keeper", "lighthouse zzzabsent"
 	embedder := apitest.RefusingQueryEmbedder{FakeEmbedder: &apitest.FakeEmbedder{Vectors: map[string][]float32{anyWordQuery: apitest.QueryVector()}}, Refused: degradedQuery}
 	statements := &apitest.BackendStatements{}
-	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: statements, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
+	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: statements, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder, SearchOneKeywordList: lists == oneList}})
 	issue := apitest.CreateInteractionIssue(t, handler, "BOUND", "Lighthouse keeper roster", "The keeper logs the tide at dawn.")
 	apitest.SearchComment(t, handler, issue.Key, "alice", "The lighthouse keeper logs the tide at dawn.")
 	apitest.ProcessAllPending(t, database, embedder)
 	api.RefreshEverySearchTermStats(context.Background(), database.Pool)
 
+	statementsOf := func(set core.SearchKindsForTest) *core.SearchStatementsForTest {
+		return core.SearchKindsStatementsOfForTest(set, lists)
+	}
 	sets := len((*core.SearchStatementsByKindsForTest))
 	texts, keywordTexts := map[string]string{}, map[string]bool{}
 	want := 0
 	for set := range core.SearchKindsForTest(sets) {
-		statements := core.SearchKindsStatementsForTest(set)
+		statements := statementsOf(set)
 		keywordTexts[core.SearchStatementsKeywordForTest(statements)] = true
 		fields := fields(statements)
 		want += len(fields)
@@ -1055,7 +1070,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	reads := map[string]string{}
 	for set := range core.SearchKindsForTest(sets) {
 		for path := range core.SearchBM25PathsForTest {
-			if read := core.SearchStatementsBm25ReadForTest(core.SearchKindsStatementsForTest(set))[path]; reads[read] == "" {
+			if read := core.SearchStatementsBm25ReadForTest(statementsOf(set))[path]; reads[read] == "" {
 				reads[read] = searchSetStatementName(set, fmt.Sprintf("bm25Read on path %d", path))
 			}
 		}
@@ -1066,11 +1081,11 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	}
 	counts, countOf, countsFirst := map[string]string{}, map[string]string{}, map[string]bool{}
 	for set := range core.SearchKindsForTest(sets) {
-		own := core.SearchKindsStatementsForTest(set)
+		own := statementsOf(set)
 		count := core.SearchStatementsBm25CountForTest(own)
 		authors := core.SearchBM25AuthorCountForTest(count)
 		for path := range core.SearchBM25PathsForTest {
-			if path == core.SearchBM25WideForTest && core.SearchKindsCandidateKindsForTest(set) == 0 {
+			if lists == oneList && path == core.SearchBM25WideForTest && core.SearchKindsCandidateKindsForTest(set) == 0 {
 				continue
 			}
 			countOf[core.SearchStatementsBm25ReadForTest(own)[path]] = count
@@ -1095,7 +1110,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	servers := []searchServer{{handler, deps, statements}}
 	for len(servers) < min(searchServerLimit, runtime.GOMAXPROCS(0)) {
 		recorded := &apitest.BackendStatements{}
-		handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Tracer: recorded, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder}})
+		handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Tracer: recorded, SearchTestOptions: apitest.SearchTestOptions{Embedder: embedder, SearchOneKeywordList: lists == oneList}})
 		servers = append(servers, searchServer{handler, deps, recorded})
 	}
 
@@ -1124,7 +1139,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 		read      string
 		degraded  bool
 	}
-	every := core.SearchKindsStatementsForTest(core.SearchKindsForTest(0))
+	every := statementsOf(core.SearchKindsForTest(0))
 	wide, narrow, author := core.SearchStatementsBm25ReadForTest(every)[core.SearchBM25WideForTest], core.SearchStatementsBm25ReadForTest(every)[core.SearchBM25NarrowForTest], core.SearchStatementsBm25ReadForTest(every)[core.SearchBM25AuthorForTest]
 	shapes := []searchShape{
 		{"keyword, keywords only", over("/api/v1/search/results",
@@ -1143,7 +1158,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 			url.Values{"q": {anyWordQuery}}), core.SearchStatementsMeaningEveryForTest(every), wide, false},
 	}
 	for set := range core.SearchKindsForTest(sets) {
-		own := core.SearchKindsStatementsForTest(set)
+		own := statementsOf(set)
 		wide, narrow, author := core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25WideForTest], core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25NarrowForTest], core.SearchStatementsBm25ReadForTest(own)[core.SearchBM25AuthorForTest]
 		if set == core.SearchNoKindForTest {
 			every := *core.NewSearchParametersForTest(core.SearchParametersFieldsForTest{Text: "lighthouse", Kinds: set, Limit: core.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
@@ -1257,7 +1272,7 @@ func TestEverySearchStatementRunsInsideItsBoundedTransaction(t *testing.T) {
 	}
 	searching.Wait()
 	for set := range core.SearchKindsForTest(sets) {
-		for _, field := range fields(core.SearchKindsStatementsForTest(set)) {
+		for _, field := range fields(statementsOf(set)) {
 			if name := texts[field.text]; !covered[name] {
 				t.Errorf("%s (%s) ran inside its bounded transaction in none of this test's searches, so nothing here holds it to its bound",
 					searchSetStatementName(set, field.name), name)

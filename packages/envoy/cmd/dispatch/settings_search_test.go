@@ -56,6 +56,16 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 			refusedWith(t, map[string]string{"DISPATCH_MEANING_SLOTS": value}, `DISPATCH_MEANING_SLOTS="`+value+`" (expected a whole number of at least 2`)
 		}
 	},
+	"DISPATCH_FILE_SEARCH": func(t *testing.T) {
+		for value, want := range map[string]store.FileSearch{"": store.FileSearchOff, "off": store.FileSearchOff, "uploads": store.FileSearchUploads, "all": store.FileSearchAll} {
+			if boot := resolveWith(t, map[string]string{"DISPATCH_FILE_SEARCH": value}); boot.FileSearch != want {
+				t.Errorf("DISPATCH_FILE_SEARCH=%q: FileSearch = %d, want %d", value, boot.FileSearch, want)
+			}
+		}
+		for _, value := range []string{"ALL", " all", "on", "1", "files"} {
+			refusedWith(t, map[string]string{"DISPATCH_FILE_SEARCH": value}, `DISPATCH_FILE_SEARCH="`+value+`" (expected off, uploads or all)`)
+		}
+	},
 	"DISPATCH_SEARCH_ADDED_ISSUES": func(t *testing.T) {
 		for value, on := range map[string]bool{"": false, "off": false, "on": true} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_ADDED_ISSUES": value})
@@ -71,13 +81,13 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		}
 	},
 	"DISPATCH_SEARCH_KEYWORD_LIST": func(t *testing.T) {
-		for value, kinds := range map[string]bool{"": true, "one": false, "kinds": true} {
+		for value, one := range map[string]bool{"": false, "one": true, "kinds": false} {
 			boot := resolveWith(t, map[string]string{"DISPATCH_SEARCH_KEYWORD_LIST": value})
-			if boot.SearchKindLists != kinds {
-				t.Errorf("DISPATCH_SEARCH_KEYWORD_LIST=%q: SearchKindLists = %v, want %v", value, boot.SearchKindLists, kinds)
+			if boot.SearchOneKeywordList != one {
+				t.Errorf("DISPATCH_SEARCH_KEYWORD_LIST=%q: SearchOneKeywordList = %v, want %v", value, boot.SearchOneKeywordList, one)
 			}
-			if options := appContextOptions(boot, routes.AppContextOptions{}); options.SearchKindLists != kinds {
-				t.Errorf("DISPATCH_SEARCH_KEYWORD_LIST=%q: the router is handed SearchKindLists = %v, want %v", value, options.SearchKindLists, kinds)
+			if options := appContextOptions(boot, routes.AppContextOptions{}); options.SearchOneKeywordList != one {
+				t.Errorf("DISPATCH_SEARCH_KEYWORD_LIST=%q: the router is handed SearchOneKeywordList = %v, want %v", value, options.SearchOneKeywordList, one)
 			}
 		}
 		for _, value := range []string{"One", "KINDS", " one", "on", "off", "2"} {
