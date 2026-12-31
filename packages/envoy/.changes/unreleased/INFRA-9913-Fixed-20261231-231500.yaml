@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  At the layout step `containment` a listener can read who serves a role. The account `CLIENTS` had no
+  import of those records, so the listener got no answer and told each call for a role to try again.
+  The step now imports every read of the role service's stores that the entry of a `listener`,
+  `webhook-listener`, `edge-listener` or `dispatch-listener` allows. The render of the other steps
+  stays as it was.
+time: 2026-12-31T23:15:00Z
+custom:
+  Issue: INFRA-9913
