@@ -182,7 +182,8 @@ func RecordFields(set []string) []string {
 
 // The two sources of a plan: the owner's document, or the plan the Legion daemon selects itself:
 // the project's default steps or, for an owner-alone issue, its owner's implementer and acceptance
-// tasks.
+// tasks, or, for one opened from a pull request, only its owner's acceptance, which merges that
+// pull request.
 const (
 	PlanSourceDefault = "default"
 	PlanSourceOwner   = "owner"
