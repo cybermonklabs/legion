@@ -163,7 +163,7 @@ func newEventLinesRig(t *testing.T, clickHouse bool) *eventLinesRig {
 	})
 	rig.process.waitHealthy(t)
 	for _, durable := range heldDurables {
-		rig.process.awaitLog(t, `msg="dispatch delivery: NATS consumer bound"`, "name="+durable)
+		rig.process.awaitLoggedLine(t, logLine("dispatch delivery: NATS consumer bound", "name", durable))
 	}
 	firstAnswers := "Dispatch's first read of each CI lane's durable, and of the stream where the server holds none, to be answered"
 	if clickHouse {

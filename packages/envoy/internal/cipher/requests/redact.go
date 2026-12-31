@@ -39,6 +39,8 @@ var credentialTokens = []credentialToken{
 	{`ya29\.`, `[A-Za-z0-9_.\-]`, 1},
 	{`xoxd-`, `[A-Za-z0-9%/+=-]`, 1},
 	{`xox[a-z]-`, `[A-Za-z0-9-]`, 1},
+	{`tskey-`, `[A-Za-z0-9_-]`, 1},
+	{`sk-ant-`, `[A-Za-z0-9_-]`, 1},
 }
 
 // pemPrivateKey matches a PEM private key block to its END line or, where a cut ended the

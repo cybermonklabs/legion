@@ -296,7 +296,7 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 			})); err != nil {
 				t.Fatal(err)
 			}
-			var final delivery.PullRequestFinalizedEventPayload
+			var final model.PullRequestFinalizedEventPayload
 			if err := f.Database.Pool.QueryRow(t.Context(),
 				`select payload from events where issue_key = $1 and type = $2`, f.Issue.Key, delivery.FinalizedEventType).Scan(&final); err != nil {
 				t.Fatalf("read the issue's actual finalization event: %v", err)

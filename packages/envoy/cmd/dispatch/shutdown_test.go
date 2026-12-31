@@ -585,7 +585,7 @@ func TestShutdownWaitsForTheOutboxToReleaseThePublisherHold(t *testing.T) {
 	}
 	if _, err := broker.Append(ctx, tx, model.Event{
 		IssueKey: new("TT-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-		Payload: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("TT-1"), Body: "sent at shutdown"},
+		Payload: model.MessageEventPayload{Message: model.Message{ID: "8f14e45f-ceea-467a-9c1e-000000000001", IssueKey: new("TT-1"), Body: "sent at shutdown"}},
 	}); err != nil {
 		t.Fatalf("append the event: %v", err)
 	}
@@ -1643,17 +1643,138 @@ func startDispatchProcessWith(t *testing.T, databaseURL string, options dispatch
 	if options.OwnProcessGroup {
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	}
-	process := &dispatchProcess{host: environment["DISPATCH_LISTEN_HOST"], port: port, database: config.Database, databaseURL: databaseURL, budget: budget, earlierBuild: options.EarlierBuild}
+	var process *dispatchProcess
 	t.Cleanup(func() {
-		if process.Process != nil {
+		if process != nil {
 			process.requireListedOutsideTurn(t)
 		}
 	})
-	process.Process = cmdtest.StartThen(t, "Dispatch", cmd, func() {
+	process = startJudged(t, cmd, options.EarlierBuild, func() {
 		releaseConnections()
 		releaseSlot()
 	})
+	process.host = environment["DISPATCH_LISTEN_HOST"]
+	process.port, process.database, process.databaseURL, process.budget = port, config.Database, databaseURL, budget
 	return process
+}
+
+func startJudged(t testing.TB, cmd *exec.Cmd, earlierBuild bool, afterExit func()) *dispatchProcess {
+	t.Helper()
+	process := &dispatchProcess{earlierBuild: earlierBuild}
+	t.Cleanup(func() {
+		if process.Process == nil {
+			return
+		}
+		if line, found := unmarkedSlogLine(process.Output.String(), process.earlierBuild); found {
+			t.Errorf("Dispatch wrote a log line in slog's own text or JSON form:\n%s\n"+
+				"Either this start runs an older build and lacks the EarlierBuild mark, or this tree's server has a logger that does not write through logging.NewCloudHandler.", line)
+		}
+	})
+	process.Process = cmdtest.StartThen(t, "Dispatch", cmd, afterExit)
+	return process
+}
+
+func unmarkedSlogLine(output string, earlierBuild bool) (string, bool) {
+	end := strings.LastIndexByte(output, '\n')
+	if earlierBuild || end < 0 {
+		return "", false
+	}
+	for raw := range strings.SplitSeq(output[:end], "\n") {
+		for _, read := range []func(string) (dispatchlog.Line, error){dispatchlog.TextLine, dispatchlog.SlogJSONLine} {
+			if _, err := read(raw); err == nil {
+				return raw, true
+			}
+		}
+	}
+	return "", false
+}
+
+func TestUnmarkedSlogLineFindsTheFirstLineOfSlogsOwnForms(t *testing.T) {
+	t.Parallel()
+	const (
+		textLine  = `time=2026-12-18T17:50:20.860Z level=INFO msg="dispatch: listening" addr=127.0.0.1:17431`
+		slogJSON  = `{"time":"2026-12-18T17:50:21.603Z","level":"INFO","msg":"dispatch: request","method":"GET"}`
+		cloudLine = `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"dispatch: listening","addr":"127.0.0.1:17491"}`
+	)
+	cloudLog := serverLinesFixture(t, "json.stderr")
+	for _, row := range []struct {
+		name, output string
+		earlierBuild bool
+		want         string
+	}{
+		{name: "no output"},
+		{name: "a Cloud log", output: cloudLog},
+		{name: "a Cloud line that quotes a text line", output: `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"dispatch: request","user_agent":` + strconv.Quote(textLine) + "}\n"},
+		{name: "a panic's trace", output: cloudLine + "\npanic: runtime error: index out of range [3] with length 3\n\ngoroutine 1 [running]:\nmain.main()\n\t/src/main.go:12 +0x1d\nexit status 2\n"},
+		{name: "a collection's trace line", output: "gc 52 @0.554s 28%: 0.18+6.1+0.004 ms clock, 0.56+0/9.1/0+0.013 ms cpu, 10->10->9 MB, 10 MB goal, 0 MB stacks, 0 MB globals, 3 P\n"},
+		{name: "eventline's lines", output: `{"time":"2026-12-18T23:34:38.789902917Z","severity":"INFO","message":"envoy.mark","event":"envoy.mark","line":1}` + "\n"},
+		{name: "a text line of an earlier build", output: textLine + "\n", earlierBuild: true},
+		{name: "a slog JSON line of an earlier build", output: slogJSON + "\n", earlierBuild: true},
+		{name: "a text line with no newline", output: textLine},
+		{name: "a slog JSON line with no newline after a Cloud log", output: cloudLog + slogJSON},
+		{name: "a text line", output: textLine + "\n", want: textLine},
+		{name: "a slog JSON line", output: slogJSON + "\n", want: slogJSON},
+		{name: "a text line inside a Cloud log", output: cloudLog + textLine + "\n" + cloudLog, want: textLine},
+		{name: "a slog JSON line before a text line", output: slogJSON + "\n" + textLine + "\n", want: slogJSON},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			if got, found := unmarkedSlogLine(row.output, row.earlierBuild); got != row.want || found != (row.want != "") {
+				t.Errorf("unmarkedSlogLine(%q, %t) = %q, %t; want %q", row.output, row.earlierBuild, got, found, row.want)
+			}
+		})
+	}
+}
+
+type cleanupRecorder struct {
+	testing.TB
+	cleanups []func()
+	failures []string
+	failed   func()
+}
+
+func (r *cleanupRecorder) Cleanup(cleanup func()) { r.cleanups = append(r.cleanups, cleanup) }
+
+func (r *cleanupRecorder) Errorf(format string, args ...any) {
+	r.failures = append(r.failures, fmt.Sprintf(format, args...))
+	r.failed()
+}
+
+func TestAStartFailsOnceWhenItsUnmarkedProcessWroteASlogLine(t *testing.T) {
+	t.Parallel()
+	const line = `time=2026-12-18T17:50:20.860Z level=INFO msg="dispatch: listening" addr=127.0.0.1:17431`
+	for _, row := range []struct {
+		name                            string
+		markedAtStart, markedAfterwards bool
+		want                            int
+	}{
+		{name: "unmarked", want: 1},
+		{name: "marked at the start", markedAtStart: true},
+		{name: "marked after the start", markedAfterwards: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			recorder := &cleanupRecorder{TB: t}
+			process := startJudged(recorder, exec.Command("sh", "-c", `printf '%s\n%s\n' "$0" "$0"; exec sleep 600`, line), row.markedAtStart, nil)
+			recorder.failed = func() {
+				select {
+				case <-process.Exited:
+				default:
+					t.Error("the start was judged while its process still ran")
+				}
+			}
+			testwait.Until(t, "the process to write both lines", func() (*cmdtest.LockedBuffer, bool) {
+				return process.Output, strings.Count(process.Output.String(), "\n") == 2
+			})
+			process.earlierBuild = process.earlierBuild || row.markedAfterwards
+			for _, cleanup := range slices.Backward(recorder.cleanups) {
+				cleanup()
+			}
+			if len(recorder.failures) != row.want || row.want > 0 && !strings.Contains(recorder.failures[0], line) {
+				t.Errorf("the start failed its test with %q, want %d failure(s) naming %q", recorder.failures, row.want, line)
+			}
+		})
+	}
 }
 
 func (p *dispatchProcess) url(path string) string {
@@ -1662,31 +1783,15 @@ func (p *dispatchProcess) url(path string) string {
 
 const listeningMessage = "dispatch: listening"
 
-func listeningAddress(output string) (string, bool) {
-	end := strings.LastIndexByte(output, '\n')
-	if end < 0 {
-		return "", false
-	}
-	for raw := range strings.SplitSeq(output[:end], "\n") {
-		if !strings.Contains(raw, listeningMessage) {
-			continue
-		}
-		for _, read := range []func(string) (dispatchlog.Line, error){dispatchlog.TextLine, dispatchlog.CloudLine} {
-			if line, err := read(raw); err == nil && line.Message == listeningMessage {
-				return line.Field("addr")
-			}
-		}
-	}
-	return "", false
-}
-
 func (p *dispatchProcess) address() string {
 	return net.JoinHostPort(cmp.Or(p.host, "127.0.0.1"), strconv.Itoa(p.port))
 }
 
 func (p *dispatchProcess) listening() bool {
-	address, found := listeningAddress(p.Output.String())
-	return found && address == p.address()
+	return slices.ContainsFunc(p.linesMatching(p.listeningWant()), func(line dispatchlog.Line) bool {
+		_, err := dispatchlog.CloudLine(line.Raw)
+		return err == nil || p.earlierBuild
+	})
 }
 
 func (p *dispatchProcess) listeningWant() lineWant {
