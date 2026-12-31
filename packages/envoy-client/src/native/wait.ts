@@ -20,8 +20,7 @@ export function ask(call: number, now: number, random: () => number, before?: Wa
 }
 
 export function pause(ms: number, now: number, random: () => number, before?: Wait): Wait {
-  const named = Math.min(Math.max(ms, NAMED_MIN_MS), NAMED_MAX_MS);
-  const until = now + longer(named, random);
+  const until = now + Math.min(longer(Math.max(ms, NAMED_MIN_MS), random), NAMED_MAX_MS);
   return { since: before?.since ?? now, missingSince: until, tries: 0, until };
 }
 
@@ -32,6 +31,10 @@ export function recall(wait: Wait, now: number): Wait {
 
 export function hurried(wait: Wait, now: number): Wait {
   return wait.tries > 1 ? recall(wait, now) : wait;
+}
+
+export function saidNothing(wait: Wait, now: number): Wait {
+  return { ...wait, missingSince: now };
 }
 
 export function startAgain(wait: Wait, now: number): Wait {

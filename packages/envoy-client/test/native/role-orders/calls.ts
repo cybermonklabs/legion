@@ -16,10 +16,13 @@ export interface Flight {
   isSettled: boolean;
   isPutOff: boolean;
   served: RoleAnswer | undefined;
+  servedAt?: number;
+  turn?: number;
 }
 
 const HOLDING: readonly Verb[] = ["claim", "read", "release"];
 const OPEN_MS = 5_000;
+const SETTLES_MS = 5_000;
 
 export const asksWho = ({ request }: Flight): boolean => HOLDING.includes(request.verb);
 
@@ -29,6 +32,7 @@ export const epochOf = ({ request }: Flight): bigint | undefined =>
 export class Calls {
   readonly all: Flight[] = [];
   connection = 0;
+  turns = 0;
 
   sent(
     request: RoleRequest,
@@ -63,6 +67,12 @@ export class Calls {
     return this.of(verb).find((flight) => this.isHere(flight) && !flight.isLost);
   }
 
+  newest(verb: Verb): Flight | undefined {
+    return this.of(verb)
+      .filter((flight) => this.isHere(flight) && !flight.isLost)
+      .at(-1);
+  }
+
   isNewest(flight: Flight): boolean {
     return !this.of(flight.request.verb).some(
       ({ id, connection }) => id > flight.id && connection === flight.connection
@@ -75,6 +85,16 @@ export class Calls {
 
   isOnItsWay({ isServed, isSettled }: Flight): boolean {
     return !isServed && !isSettled;
+  }
+
+  areClaimsSettled(): boolean {
+    const answered = this.of("read").filter(({ served, isSettled, isPutOff }) => {
+      return served !== undefined && isSettled && !isPutOff;
+    });
+    return this.of("claim").every(
+      ({ sentAt, isSettled }) =>
+        isSettled || answered.some((read) => read.sentAt - sentAt >= SETTLES_MS)
+    );
   }
 
   oldClaim(): Flight | undefined {
