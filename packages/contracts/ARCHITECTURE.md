@@ -62,6 +62,9 @@ The side that defines a shape holds its source; the other side is generated from
   At sequence zero, the consumption receipt can carry the exact observed wait from the current generation.
   The raw `wait-declaration-sequence` and `observed-wait-7` vectors exercise both the TypeScript writers and the Go reader.
 
+- An issue's statuses and an ask's urgencies are written twice by hand: `ISSUE_STATUSES` and `ASK_URGENCIES` in `src/dispatch-tools-constants.ts`, and `model.IssueStatuses` and `pmdoc.AskUrgencyChoices` in the Dispatch server.
+  `scripts/gen-go-value-lists.ts` names the pairs, so the generated Go tools take Go's list in place of a third copy, and `src/dispatch-tools.test.ts` holds each pair to the same values in the same order.
+
 - The Dispatch server's cut of a long body is written in Go (`model.EventBody`); `dispatchEventBody` in `src/agent-stream.ts` copies it by hand, held to it by the fixture the Go test writes (`fixtures/dispatch-event-body.json`).
 
 - The command with which a Legion pane starts Claude Code is written in Go (`Argv` in `packages/daemon/internal/claudelaunch`).
@@ -109,6 +112,7 @@ The assembled OpenAPI documents and `src/dispatch-api*.generated.ts` are not, so
 
 - `publisherSourceAllowed` and its hand-written Go twin `PublisherSourceAllowed` allow a publisher-only source only on the subject prefixes in that source's row.
   A source with no row is refused, except for `agent` and an absent source, which are sender claims rather than publisher identities.
+  Those two are refused on the topics under `notifications.team.program.`, where the source `program` alone passes.
   No row authorizes the listener's kept lane or delivery-exception lanes.
   Each row added, removed or altered raises `PUBLISHER_SOURCE_TABLE_VERSION` and `PublisherSourceTableVersion` by one; both vector tests require the fixture's `table_version` to match.
 

@@ -1625,7 +1625,7 @@ func (c ReferenceChanges) Truncated() bool {
 }
 
 // ReferencedByCountKey is the wire key carrying how many graph_edges rows point at an ask. Ask
-// struct tag, the issue detail's ask rows and the map-shaped event payloads all spell it here,
+// struct tag, the issue detail's ask rows and the event payloads all spell it here,
 // and model/reference_changes_test.go pins the spelling against the struct.
 const ReferencedByCountKey = "referenced_by_count"
 
