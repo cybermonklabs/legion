@@ -798,6 +798,10 @@ func isRetainedAssetPath(normalized string) bool {
 }
 
 func (r *router) serveRetainedAsset(w http.ResponseWriter, req *http.Request, key string) {
+	if strings.HasSuffix(key, ".js") {
+		apirefusal.Write(w, req, apirefusal.V1, apicode.StaticNotFound, "not found")
+		return
+	}
 	keys := acceptedAssetKeys(key, req.Header.Get("Accept-Encoding"))
 	list := strings.Join(keys, "\x00")
 	if answered, asset, ok := r.assets.lookup(list, keys); ok {
