@@ -14,18 +14,18 @@ import (
 
 // CopyKeys updates the live parent and target keys of rows below one row of parent, and the rows
 // below each row it changes, in q's transaction. RowSecurityClasses defines those relationships.
-// Copied words retain the keys stored with them. row names each identifying column and its value.
+// Copied words retain the keys stored with them. row names each identifying column and its value as text.
 // Where parent holds no such row, as for a repository that no project owns, the rows below take
 // what they hold without it. The caller writes the parent's own key first.
 //
 // A trigger that copies a key at an insert must lock the parent's row for share, so that the insert
 // commits before the parent's key changes, or reads the new key. Stored keys are kept current only
 // for writers at read committed: a writer with a fixed snapshot can keep a key its parent has left.
-func CopyKeys(ctx context.Context, q Queryer, parent string, row map[string]any) error {
+func CopyKeys(ctx context.Context, q Queryer, parent string, row map[string]string) error {
 	return RowSecurityClasses.copyKeys(ctx, q, parent, row)
 }
 
-func (l RowSecurityList) copyKeys(ctx context.Context, q Queryer, parent string, row map[string]any) error {
+func (l RowSecurityList) copyKeys(ctx context.Context, q Queryer, parent string, row map[string]string) error {
 	if err := l.validateCopyKeys(parent, row); err != nil {
 		return err
 	}
@@ -61,7 +61,7 @@ func copyStaleKeys(ctx context.Context, tx pgx.Tx, statement string, identity []
 	}
 }
 
-func (l RowSecurityList) validateCopyKeys(parent string, row map[string]any) error {
+func (l RowSecurityList) validateCopyKeys(parent string, row map[string]string) error {
 	table, found := l[parent]
 	if !found || !table.Keyed() || table.View || table.PartitionOf != "" || len(table.CustomKeyColumns) != 0 || !l.givesKeys(parent) {
 		return fmt.Errorf("copy keys: %q is not a keyed parent table", parent)
@@ -82,7 +82,7 @@ func (l RowSecurityList) givesKeys(parent string) bool {
 	return false
 }
 
-func (l RowSecurityList) copyKeysInTx(ctx context.Context, tx pgx.Tx, parent string, row map[string]any) error {
+func (l RowSecurityList) copyKeysInTx(ctx context.Context, tx pgx.Tx, parent string, row map[string]string) error {
 	identity, err := json.Marshal(row)
 	if err != nil {
 		return fmt.Errorf("name the row of %s whose key moved: %w", parent, err)
