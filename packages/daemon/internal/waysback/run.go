@@ -193,44 +193,47 @@ func (r *runner) notice(n *pgconn.Notice) {
 }
 
 func (r *runner) run(ctx context.Context) int {
-	if r.o.Outcome != "" {
-		if !transactionID.MatchString(r.o.Outcome) {
-			_, _ = fmt.Fprintf(r.out, "error: --outcome %q is no transaction ID: give the number that the run printed\n", r.o.Outcome)
-			return ExitUsage
+	// --outcome reads only whether one transaction committed: it checks no release and no target.
+	outcome := r.o.Outcome != ""
+	if outcome && !transactionID.MatchString(r.o.Outcome) {
+		_, _ = fmt.Fprintf(r.out, "error: --outcome %q is no transaction ID: give the number that the run printed\n", r.o.Outcome)
+		return ExitUsage
+	}
+	if !outcome {
+		r.newer = r.o.Migrations
+		if r.newer == nil {
+			all, err := migrations.All()
+			if err != nil {
+				return r.fail(fmt.Errorf("read this release's migrations: %w", err))
+			}
+			r.newer = all
 		}
-		pool, err := pg.Open(ctx, r.o.DSN)
-		if err != nil {
-			return r.sayOutcome(nil, fmt.Errorf("connect to the database: %w", err))
+		if err := r.o.Manifest.check(); err != nil {
+			return r.fail(fmt.Errorf("the target manifest %w", err))
 		}
-		defer pool.Close()
+		r.checkFiles()
+		for _, project := range r.o.Projects {
+			if !projectKey.MatchString(project) {
+				r.refuse("--project %q is no project key: a key holds letters, digits and underscores alone", project)
+			}
+		}
+	}
+	pool, err := pg.Open(ctx, r.o.DSN, pg.WithNotices(r.notice))
+	if err != nil {
+		err = fmt.Errorf("connect to the database: %w", err)
+		if outcome {
+			return r.sayOutcome(nil, err)
+		}
+		return r.fail(err)
+	}
+	defer pool.Close()
+	if outcome {
 		var status *string
 		err = pool.ReadWaysBack(ctx, func(ctx context.Context, tx *pg.MigrationTx) error {
 			return tx.QueryRow(ctx, `select pg_xact_status($1::xid8)`, r.o.Outcome).Scan(&status)
 		})
 		return r.sayOutcome(status, err)
 	}
-	r.newer = r.o.Migrations
-	if r.newer == nil {
-		all, err := migrations.All()
-		if err != nil {
-			return r.fail(fmt.Errorf("read this release's migrations: %w", err))
-		}
-		r.newer = all
-	}
-	if err := r.o.Manifest.check(); err != nil {
-		return r.fail(fmt.Errorf("the target manifest %w", err))
-	}
-	r.checkFiles()
-	for _, project := range r.o.Projects {
-		if !projectKey.MatchString(project) {
-			r.refuse("--project %q is no project key: a key holds letters, digits and underscores alone", project)
-		}
-	}
-	pool, err := pg.Open(ctx, r.o.DSN, pg.WithNotices(r.notice))
-	if err != nil {
-		return r.fail(fmt.Errorf("connect to the database: %w", err))
-	}
-	defer pool.Close()
 	mode := "run"
 	if r.o.Plan {
 		mode = "plan"
