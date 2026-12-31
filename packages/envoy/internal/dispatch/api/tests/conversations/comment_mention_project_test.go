@@ -20,7 +20,6 @@ import (
 
 type mentionFrame struct {
 	Event struct {
-		ID         int64                     `json:"id"`
 		IssueKey   *string                   `json:"issue_key"`
 		ArtifactID *string                   `json:"artifact_id"`
 		Project    string                    `json:"project"`
