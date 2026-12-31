@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  `listenerwire/native` and `src/envoy-native-session-read.ts` hold the forms of the call `read`, by version 126
+  of the calls: a session asks for stored messages of a topic without a follow, page by page, or for one CI
+  event by its number. A page says with `reached` how far the service has looked, and only one without `more`
+  says that nothing else is there. `unreadable` and `expired` name the numbers whose messages are missing. A
+  message has the fields of a copy without those of a mailbox. No released program sends or reads this call yet.
+time: 2026-12-30T22:45:00Z
+custom:
+  Issue: INFRA-8632

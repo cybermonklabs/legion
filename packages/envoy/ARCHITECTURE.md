@@ -47,6 +47,10 @@ The three share one module, which pins their dependency versions, and one image;
   `internal/catchup/calls` answers what a session asks, and knows no subject, login or metric.
   `internal/catchup` holds those: the logins, the subscriptions, the places and the metrics.
 
+- A page of stored messages is judged message by message, never by the topic that was asked for, so a wildcard brings nothing from the lanes of another session, a role or Envoy.
+  The subject under which the log holds a message is judged first, before its text is read, since texts are the costly part, and then the text, as in a page of mail.
+  A message whose right cannot be read now ends the page before it, and a page that could not move for that is no answer.
+
 - A session's list counts from its place among the messages, so it stands in the log, and `envoy_session_records` holds a copy that every call reads instead.
   A list is written in three steps: into the copy as one that is being written, into the log on the condition of the entry that stands there, and into the copy as the newest.
   Whoever meets an unfinished entry reads the log and goes by the entry's id, since a refused write and one without an answer prove nothing.
@@ -611,6 +615,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   The caller hands in the reader's rights, the copy with its trusted origin, what it knows of the private projects (the whole list, a part of it, or nothing yet), and whether it knows the projects that neither the subjects nor the text show (`Copy.ProjectsKnown`).
   Where something that the caller does not know could change the answer, the answer is `NotNow`, and the caller asks again.
   Of such an answer only the listener shows the text, without the quotes that it cannot judge.
+  A caller that would read a text only to withhold it asks `visible.JudgeSubject` first: what the subject alone withholds stays withheld whatever the text says, and all else the text decides.
   The listener and its expiry record keep no private-project rule of their own: both read a copy's projects and judge them through `internal/visible`.
   An edge socket takes the scope subject only in the one form the relay writes, judges the copy's scope from it with that function, and strips every case of the header before its host.
 
@@ -799,7 +804,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Public packages of aliases and forwarders stand for the listener's and the bus's internal code, so that Dispatch's tests and its load test need not import it, and each definition stays in the one place that describes it.
   The test kits among them are for tests alone: a kit that hands out the bus's raw connection or opens the listener's stores is a `testonly` Bazel library, so no shipped binary links it.
 
-- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the calls of session mail, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
+- `listenerwire/native` holds the wire contracts of native delivery (subjects, the context id, records, digests, frames, the role lease read, the calls of a role holder, the calls of session mail, the read of stored messages, the role service's chain request and answer, and the records of a session's mark) and imports the standard library alone.
   `presence` writes and reads presence records, and `positions` writes session positions, by a publish to the key's subject on a NATS connection and a read of its acknowledgement (`internal/kvpublish`), so a native session's account, which has no JetStream, writes through the same call.
   The listener writes one presence record before it answers a registration it accepts, and deletes a stopped process's; the role service reads them to decide whether a role's holder is alive, so a failed write is logged and counted but refuses no registration (`docs/architecture.md`, "The presence record").
   Dispatch's NATS user may read the records and write none.

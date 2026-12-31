@@ -1,14 +1,17 @@
-import { JSON_SEQUENCE_MAX } from "./envoy-native-frames";
+import { isOriginProject, isOriginSubject, JSON_SEQUENCE_MAX } from "./envoy-native-frames";
 import { oneForm, RecordReader, requestId } from "./envoy-native-record-reader";
 import { isNativeSessionId } from "./envoy-native-subjects";
 import {
   compareBytes,
+  DIGEST_HEX_LENGTH,
+  isDigestHex,
   isRandomId,
   number,
   objectText,
   quoted,
   textBytes,
 } from "./envoy-native-text";
+import { SUBJECT_MAX_BYTES } from "./subject";
 
 export const SESSION_CALL_REFUSALS = [
   "unavailable",
@@ -68,6 +71,27 @@ export interface SessionMailPageGap {
   readonly open_start?: true;
 }
 
+/**
+ * What a message says and who sent it, as a copy and a stored message have it. `body` is the text of its envelope, and
+ * `first_at` is in milliseconds. In place of a text that was too large, `body` is an envelope of `envoy` that says so.
+ */
+export interface SessionMessageContent {
+  readonly first_at: number;
+  readonly publication_digest: string;
+  readonly publisher: string;
+  readonly mention_dedupe_keys: ReadonlyMap<string, string>;
+  readonly origin_subject: string;
+  readonly origin_project: string;
+  readonly body: string;
+}
+
+/** Why a topic is not followed or read, one of `SESSION_TOPIC_REASONS`, and the topic to name in its place, if any. */
+export interface SessionTopicRefusalReason {
+  readonly reason: string;
+  readonly instead?: string;
+}
+
+const DIGEST = `${DIGEST_HEX_LENGTH} lowercase hexadecimal characters`;
 const STORE_ID = `1 to ${SESSION_STORE_ID_MAX_BYTES} letters, digits, dots, hyphens and underscores`;
 const WORD = "one lowercase word of at most 64 bytes";
 
@@ -111,6 +135,47 @@ export function storeId(reader: RecordReader, key: "mailbox_id" | "log_id" | "li
 
 export function hexId(reader: RecordReader, key: string): string {
   return reader.matching(key, isRandomId, "32 lowercase hexadecimal characters");
+}
+
+export function messageId(reader: RecordReader): string {
+  return reader.matching("message_id", isDigestHex, DIGEST);
+}
+
+export function readMessageContent(reader: RecordReader): SessionMessageContent {
+  const first_at = milliseconds(reader, "first_at");
+  const mentions = reader.object("mention_dedupe_keys");
+  return {
+    first_at,
+    publication_digest: reader.matching("publication_digest", isDigestHex, DIGEST),
+    publisher: reader.text("publisher", SUBJECT_MAX_BYTES, true),
+    mention_dedupe_keys: new Map(mentions.names().map((key) => [key, mentions.string(key)])),
+    origin_subject: reader.matching("origin_subject", isOriginSubject, "a subject"),
+    origin_project: reader.matching("origin_project", isOriginProject, "a project key or empty"),
+    body: reader.string("body"),
+  };
+}
+
+export function messageContentText(content: SessionMessageContent): Field[] {
+  return [
+    ["first_at", number(content.first_at)],
+    ["publication_digest", quoted(content.publication_digest)],
+    ["publisher", quoted(content.publisher)],
+    ["mention_dedupe_keys", mapText(content.mention_dedupe_keys, quoted)],
+    ["origin_subject", quoted(content.origin_subject)],
+    ["origin_project", quoted(content.origin_project)],
+    ["body", quoted(content.body)],
+  ];
+}
+
+export function readTopicReason(reader: RecordReader): SessionTopicRefusalReason {
+  const reason = word(reader, "reason");
+  if (!reader.has("instead")) return { reason };
+  const instead = reader.string("instead");
+  return instead === "" ? reader.fail("instead is empty") : { reason, instead };
+}
+
+export function topicReasonText({ reason, instead }: SessionTopicRefusalReason): Field[] {
+  return [["reason", quoted(reason)], ...present("instead", instead, quoted)];
 }
 
 export function gapsFull(reader: RecordReader): { readonly gaps_full?: true } {

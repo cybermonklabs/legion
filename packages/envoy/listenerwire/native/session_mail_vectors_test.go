@@ -65,7 +65,7 @@ func takeFaults(value any) (faults []string) {
 			faults = append(faults, fault)
 			delete(value, "fault")
 		}
-		for _, name := range []string{"result", "given_again", "copies", "copy"} {
+		for _, name := range []string{"result", "given_again", "copies", "copy", "messages", "message"} {
 			faults = append(faults, takeFaults(value[name])...)
 		}
 	}
