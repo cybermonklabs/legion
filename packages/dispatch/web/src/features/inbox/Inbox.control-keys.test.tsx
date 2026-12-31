@@ -87,7 +87,7 @@ test("Shift+F opens the Filter panel from the reading pane, and types an F in th
     expect(box).toHaveValue("F");
     expect(screen.queryByRole("dialog", { name: "Filter" })).toBeNull();
 
-    const inPane = within(pane).getByRole("link", { name: "Open page" });
+    const inPane = within(pane).getByRole("link", { name: "CORE-1 CORE-1 title" });
     act(() => inPane.focus());
     await user.keyboard(FILTER_KEY);
     expect(screen.getByRole("dialog", { name: "Filter" })).toBeInTheDocument();
