@@ -2466,20 +2466,32 @@ test("Cancel of Request changes keeps the error of an Approve that failed before
   }
 });
 
-test("an approved document whose later read fails keeps its approval, with no Approve or Request changes to press", async () => {
+test("a document counts as approved only from a good read: a later read that fails offers Approve and Request changes and keeps the text", async () => {
   await warmMarkdownRenderer();
   const { client, view } = renderPane({
     ask: withSpecGate(approvalAsk(EARLIER_APPROVAL, APPROVAL_OPTIONS)),
     seed: (seeded) => seedPhoneSpec(seeded, "approved"),
   });
+  const refetch = () =>
+    act(() => client.refetchQueries({ exact: true, queryKey: ["artifact", "artifact-1"] }));
+  const decisions = () =>
+    ["Approve", "Request changes"].map(
+      (name) => within(heldFoot()).queryAllByRole("button", { name }).length
+    );
   try {
     await screen.findByLabelText("Document version 4");
+    expect(decisions()).toEqual([0, 0]);
+
     getArtifact.mockRejectedValue(new Error("the document is unread"));
-    await act(() => client.refetchQueries({ exact: true, queryKey: ["artifact", "artifact-1"] }));
+    await refetch();
     expect(client.getQueryState(["artifact", "artifact-1"])?.status).toBe("error");
-    const foot = within(heldFoot());
-    expect(foot.queryByRole("button", { name: "Request changes" })).toBeNull();
-    expect(foot.queryByRole("button", { name: "Approve" })).toBeNull();
+    await waitFor(() => expect(decisions()).toEqual([1, 1]));
+    expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
+
+    getArtifact.mockResolvedValue(phoneSpec("approved"));
+    await refetch();
+    await waitFor(() => expect(decisions()).toEqual([0, 0]));
+    expect(screen.getByLabelText("Document version 4")).toBeInTheDocument();
   } finally {
     view.unmount();
   }
