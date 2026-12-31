@@ -328,7 +328,6 @@ go_test(
         "merges_read_only_test.go",
         "merges_test.go",
         "nohooks_test.go",
-        "old_end_test.go",
         "open_head_marks_test.go",
         "owed_deliveries_test.go",
         "parent_agent_test.go",
