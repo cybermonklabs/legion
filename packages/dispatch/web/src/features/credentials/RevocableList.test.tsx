@@ -568,6 +568,27 @@ for (const section of sections) {
   });
 }
 
+test("Live grants: a list that loaded stays, under its line, when a later answer is broken", async () => {
+  const grants = sections.find(({ heading }) => heading === "Live grants");
+  if (grants === undefined) throw new Error("no section of the live grants");
+  const stubs = grants.stub(async () => undefined);
+  const queryClient = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(<QueryClientProvider client={queryClient}>{grants.section()}</QueryClientProvider>);
+    const revoke = await screen.findByRole("button", { name: "Revoke" });
+
+    stubs.readList(Promise.resolve(null as never));
+    await act(() => queryClient.invalidateQueries());
+    await screen.findByText("Could not refresh the grants. Showing what was last loaded.");
+    expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument();
+    expect(revoke).toBeInTheDocument();
+  } finally {
+    cleanup();
+    queryClient.clear();
+    stubs.restore();
+  }
+});
+
 test("Live grants: a list of grants nobody may revoke leaves the table's box with no tabindex", async () => {
   const list = spyOn(api, "getCredentialGrants").mockResolvedValue({
     grants: [

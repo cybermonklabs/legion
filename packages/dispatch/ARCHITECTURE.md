@@ -208,10 +208,10 @@ Each concern goes through one module (paths under `web/src/`):
   Request changes in the Inbox also waits for the visible text, and sends nothing while a read of any document of its request is old, failed or refused.
   In the card, that holds its first press, Send request for changes in the foot, and the Retry of a request for changes that has stopped; none of the three waits for the first read of another document of the request.
 
-- A kept review keeps its document read, other covered documents and shown text with it, so Retry in the corner notice is held while one of those reads is old or refused, also after the document's controls have gone or the page has loaded again.
+- A kept review keeps its document read, other covered documents and shown text with it, so Retry in the corner notice is held while one of those reads is old, failed or refused, also after the document's controls have gone or the page has loaded again.
   A review beside a title names the version that its reader saw, so Dispatch refuses its Retry once a newer one is saved; the row then offers no Retry and keeps the reason until the next review of that document.
   An answer from the Inbox carries `expected_edited_at`, so Dispatch refuses its Retry with `ASK_EDITED` once a document of the request has a newer version; only a review that an older build kept names no version, and its Retry can go to a newer one.
-  A read that has not loaded, as after a reload, holds neither Retry nor the automatic resend of a recent review; a known stale read or refusal holds both, and Discard stays available.
+  A read that is not started or is still out, as after a reload, holds neither Retry nor the automatic resend of a recent review; one known to be old, failed or refused holds both, and Discard stays available.
   A mounted chip replaces the text version it shows and the current text of a comparison, and the page read unless a chip with the kept one is still mounted; the other covered reads stay.
   An Inbox Approve kept through a reload carries the same reads, and takes a newer version only once the pane has drawn its text.
   Its Retry in the corner notice asks the pane's rule: it sends nothing once Dispatch refuses a document of the request or the text of its newest version, or while the request names a newer version than the pane showed, and it still sends where a document may only be old.
@@ -315,7 +315,7 @@ Each concern goes through one module (paths under `web/src/`):
   So does a Markdown redraw over several tasks (`features/refs/useRenderedMarkdown.tsx`) while it holds the focus of a part of its text, since it gives that focus to the part's new copy.
   In the Inbox only a control that names its landing and a modal dialog that closed hand the focus on, since its panes place the focus of every other press themselves, some once a read has answered; a control there that no pane answers for has to name one.
   After a press with the pointer it passes over a control at which the reader's next key would act at once, such as another Discard, and after a move inside one page it gives the main part the focus instead of a control near the link.
-  The keys of the page act from the main part as from the page body once this hand-on has given it the focus, also when the focus went elsewhere and a part gave it back: a condition on whether a page key may act asks `readsThePage` (`features/shell/roving.ts`), and one on whether the focus was lost asks `focusOnDocument`.
+  The keys of the page act from the main part as from the page body once this hand-on, a dialog that closed or Pending changes has given it the focus, also when the focus went elsewhere and a part gave it back: a condition on whether a page key may act asks `readsThePage` (`features/shell/roving.ts`), and one on whether the focus was lost asks `focusOnDocument`.
   The skip link, a move to another page and a click beside the controls of the main part end that, since the next Tab then goes into the main part.
   A repeated Enter or Space that reaches another element than the one its key went down on is cancelled on the window, before the page's own keys (`components/focus-place.ts`), so a key that the reader still holds acts on nothing that the focus moved to; so is a repeat of a key that the page never saw go down, and a repeat that belongs to an input method passes.
 
