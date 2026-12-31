@@ -249,7 +249,8 @@ func TestTheCountsAreTheListsCounts(t *testing.T) {
 // TestReadAsksOfAnAgentOnce: while a project is private, the Inbox and its counts hold each of the
 // reader's conversations with an agent whose sessions they read and none with one of the private
 // project, and each statement asks the rule once for each agent, however many conversations the
-// reader has with it. While no project is private, no statement asks it.
+// reader has with it. A conversation that the reader has read stays in the Inbox and is not unread.
+// While no project is private, no statement asks it.
 func TestReadAsksOfAnAgentOnce(t *testing.T) {
 	t.Parallel()
 	s := seedInbox(t)
@@ -268,6 +269,17 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 		insert into messages (target, author, body, in_reply_to)
 		select target, jsonb_build_object('kind', 'session', 'id', substr(target, 9)), 'Noted.', id from asked`,
 		map[string]string{"kind": "user", "id": alice}, each)
+	exec(t, s.db, `with asked as (
+			insert into messages (target, author, body)
+			select 'session:' || agent, $1::jsonb, 'Was the deploy fine?' from unnest(array['core', 'secret-1']) agent
+			returning id, target
+		), replied as (
+			insert into messages (target, author, body, in_reply_to)
+			select target, jsonb_build_object('kind', 'session', 'id', substr(target, 9)), 'It was.', id from asked
+			returning id, target
+		)
+		insert into user_agent_reply_read (login, session_id, reply_id) select $2, substr(target, 9), id from replied`,
+		map[string]string{"kind": "user", "id": alice}, alice)
 	exec(t, s.db, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event, parties)
 		select 'message', id::text, 'message', 'project', 'live', created_at, author, 0, array['person:' || $1::text, target]
 		from messages where in_reply_to is null and target like 'session:%'`, alice)
@@ -320,8 +332,16 @@ func TestReadAsksOfAnAgentOnce(t *testing.T) {
 				for _, row := range page.Agents {
 					listed[sessions[row.RootID]]++
 				}
-				if held := listed["core"] + listed["s1"]; !countsOnly && (held != seen || listed["secret-1"]+listed["secret-2"] != conversations-seen) {
-					t.Errorf("SECRET private %t, state %s: the conversations listed are %v, want %d", private, state, listed, conversations)
+				wanted, hidden := seen, conversations-seen
+				if state == inbox.StateInbox {
+					wanted++
+					if !private {
+						hidden++
+					}
+				}
+				if !countsOnly && (listed["core"]+listed["s1"] != wanted || listed["secret-1"]+listed["secret-2"] != hidden) {
+					t.Errorf("SECRET private %t, state %s: the conversations listed are %v, want %d with CORE's agents and %d with SECRET's",
+						private, state, listed, wanted, hidden)
 				}
 				for at, statement := range sent.since(0) {
 					if !strings.Contains(statement, "seen_conversations") {
