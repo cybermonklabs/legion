@@ -194,7 +194,10 @@ func TestTheChargeOfAnOpenDocumentCoversItsHeap(t *testing.T) {
 			chargeCoversHeap(t, service, id, "after an edit", before)
 		})
 	}
+}
 
+//nolint:paralleltest // it reads the heap of the whole process.
+func TestTheChargeOfAFoldedDocumentCoversItsHeap(t *testing.T) {
 	const typed = 6_000
 	const foldFreesNothing = 0
 	for _, written := range []struct {

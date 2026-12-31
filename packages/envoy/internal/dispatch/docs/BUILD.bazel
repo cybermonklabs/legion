@@ -252,6 +252,9 @@ _LIMIT_HEAP = [
 ]
 
 # keep
+_FOLD_HEAP = ["TestTheChargeOfAFoldedDocumentCoversItsHeap"]
+
+# keep
 _EDIT_REBUILD = [
     "TestACatchUpPastTheDecodeCapIsRefusedWithoutChangingHistory",
     "TestAColdEditOfKeystrokeRowsUsesTheFoldedCapDecision",
@@ -1134,6 +1137,21 @@ go_test_part(
     args = [
         "-test.run",
         anchored(_LIMIT_HEAP),
+        "-test.v",
+    ],
+    deadline = 60,
+    shared = True,
+)
+
+# keep
+go_test_part(
+    name = "docs_norace_fold_heap_test",
+    size = "small",
+    timeout = "short",
+    of = "docs_norace_test",
+    args = [
+        "-test.run",
+        anchored(_FOLD_HEAP),
         "-test.v",
     ],
     deadline = 60,
