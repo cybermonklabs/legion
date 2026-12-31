@@ -1,3 +1,15 @@
+"""Join the Go reports of a proof's driver runs into the test's one JUnit report.
+
+  driver-junit.py REPORTS OUTPUT STATUS
+
+A proof that runs its driver more than once gives each run its own XML_OUTPUT_FILE,
+REPORTS/<test>.xml, and writes <test>, the one top-level test the run runs, as a line of
+REPORTS/cases.txt before the run starts. This writes the suites of each listed report, in that
+order, to OUTPUT, and exits STATUS, the status of the runs. Where STATUS is 0 and a listed report
+is missing, does not parse, or holds a case that is not its test or one of its subtests, it exits 1
+and writes no OUTPUT, so a run with no report never reads as a pass.
+"""
+
 import sys
 import tempfile
 from pathlib import Path
@@ -13,7 +25,7 @@ def publish(directory, output, status):
         if not names or len(names) != len(set(names)):
             raise ValueError("expected at least one case and no duplicate case names")
     except (OSError, ValueError) as error:
-        print(f"parent waits report: {error}", file=sys.stderr)
+        print(f"driver report: {error}", file=sys.stderr)
         return status or 1
 
     result = ET.Element("testsuites")
@@ -32,7 +44,7 @@ def publish(directory, output, status):
                 raise ValueError("expected the named case and only its subtests")
             result.extend(suites)
         except (OSError, ValueError, ET.ParseError) as error:
-            print(f"parent waits report for {name}: {error}", file=sys.stderr)
+            print(f"driver report for {name}: {error}", file=sys.stderr)
             incomplete = True
     if incomplete and not status:
         return 1
@@ -43,7 +55,7 @@ def publish(directory, output, status):
                 ET.ElementTree(result).write(temporary, encoding="utf-8", xml_declaration=True)
                 temporary.replace(output)
         except OSError as error:
-            print(f"parent waits report: {error}", file=sys.stderr)
+            print(f"driver report: {error}", file=sys.stderr)
             return status or 1
     return status
 

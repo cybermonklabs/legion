@@ -6,7 +6,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 
-class ParentWaitsReportTest(unittest.TestCase):
+class DriverReportTest(unittest.TestCase):
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
@@ -29,7 +29,7 @@ class ParentWaitsReportTest(unittest.TestCase):
         ET.ElementTree(root).write(self.reports / f"{name}.xml")
 
     def publish(self, status=0):
-        helper = Path(__file__).with_name("parent-waits-junit.py")
+        helper = Path(__file__).with_name("driver-junit.py")
         return subprocess.run(
             [sys.executable, "-B", str(helper), str(self.reports), str(self.output), str(status)],
             capture_output=True,
