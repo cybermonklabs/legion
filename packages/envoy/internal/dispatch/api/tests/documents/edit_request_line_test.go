@@ -80,6 +80,14 @@ func (s statementStart) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data p
 
 func (statementStart) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
+func onceSet(set *atomic.Pointer[func()]) func() {
+	return func() {
+		if then := set.Swap(nil); then != nil {
+			(*then)()
+		}
+	}
+}
+
 func readHistorySizesWithoutHurry(deps core.Deps) {
 	deps.Docs.(*docs.Service).SetHistorySizeLimitForTest(time.Minute)
 }
@@ -283,7 +291,7 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 	)
 	requests := clocktest.New(time.Now())
 	logged, logger := apitest.ServerLog()
-	var duringLoad, atOpenCheck atomic.Pointer[func()]
+	var duringLoad, atOpenCheck, atLoadWait atomic.Pointer[func()]
 	var loadFails atomic.Bool
 	var between atomic.Pointer[func(*docs.LoadedDocument)]
 	handler, database, deps := testserver.NewTestServer(t, testserver.TestServerOptions{
@@ -317,11 +325,8 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 	config := database.Pool.Config()
 	config.ConnConfig.Tracer = multitracer.New(config.ConnConfig.Tracer,
 		statementStart{holds: "left join doc_updates stored", then: func() { requests.Advance(missingRows) }},
-		statementStart{holds: "select coalesce(i.closed_at is null, true)", then: func() {
-			if then := atOpenCheck.Swap(nil); then != nil {
-				(*then)()
-			}
-		}},
+		statementStart{holds: "select coalesce(i.closed_at is null, true)", then: onceSet(&atOpenCheck)},
+		statementStart{holds: "select bound, set_config('idle_in_transaction_session_timeout'", then: onceSet(&atLoadWait)},
 	)
 	_, editHandler, _ := testserver.OneConnectionServerOn(t, deps, config)
 	for _, test := range []struct {
@@ -334,6 +339,7 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 		replaced        bool
 		folds           bool
 		opensDuringLoad bool
+		anotherLoads    bool
 		closesUnloaded  bool
 		clientLeft      bool
 		status          int
@@ -394,6 +400,11 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 			ops:  changeSecond,
 		},
 		{
+			name: "a document that another request is loading, which the edit waits for under its lock", project: "WAITS", anotherLoads: true,
+			want: map[string]string{"edit_lock_held_ms": "200"},
+			ops:  noOperations,
+		},
+		{
 			name: "an open document that closes before it is read, and whose load then fails", project: "CLOSES", open: true, closesUnloaded: true, status: http.StatusServiceUnavailable,
 			want: map[string]string{"edit_lock_held_ms": "200", "edit_load_ms": "200"},
 			ops:  noOperations,
@@ -431,6 +442,25 @@ func TestAnEditsRequestLineCountsEachLoadOfItsDocument(t *testing.T) {
 			}
 			if test.opensDuringLoad && !test.replaced {
 				duringLoad.Store(&open)
+			}
+			if test.anotherLoads {
+				loading, loaded, opened := make(chan struct{}), make(chan struct{}), make(chan struct{})
+				held := func() {
+					close(loading)
+					<-loaded
+				}
+				duringLoad.Store(&held)
+				go func() {
+					defer close(opened)
+					open()
+				}()
+				testwait.Receive(t, "the other request to load the document", loading)
+				finish := func() {
+					requests.Advance(load)
+					close(loaded)
+				}
+				atLoadWait.Store(&finish)
+				defer testwait.Receive(t, "the other request to have the document", opened)
 			}
 			ctx, closeRequest := context.WithCancel(t.Context())
 			defer closeRequest()
