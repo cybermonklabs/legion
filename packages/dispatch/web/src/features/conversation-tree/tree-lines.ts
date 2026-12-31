@@ -471,7 +471,7 @@ export function afterAddress(
     if (above.stored !== undefined) return storedAddress(issueKey, above.stored);
     ({ after, before } = above);
   }
-  if (before !== undefined) return addressAbove(issueKey, before, tree);
+  if (before !== undefined && tree.rows.has(before)) return addressAbove(issueKey, before, tree);
   if (after === null || nodeRowOf(after) !== after) return under;
   return underAddress(issueKey, after, tree);
 }

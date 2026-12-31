@@ -13,7 +13,7 @@ import {
 import { askSignInAgain, readAfresh } from "../../api/query-client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { type AssembledTree, assembleTree, type TreeRow } from "./assemble";
-import { conversationTreeKey, nodeChangedOf } from "./conversation-wire";
+import { conversationTreeKey, isStoredMark, nodeChangedOf } from "./conversation-wire";
 import {
   dropMadeRows,
   keepMadeRow,
@@ -502,16 +502,25 @@ function createStore(login: string, issueKey: string): HeldStore {
   const placeOf = (
     line: Line
   ): { readonly row: string | null; readonly under: string | undefined } | undefined => {
-    if (line.parent === null || !isLineKey(line.parent)) {
-      return { row: line.parent, under: underAddress(issueKey, line.parent, treeOf()) };
+    const head = line.before === undefined ? undefined : treeOf().rows.get(line.before);
+    const parent = head === undefined ? line.parent : head.parent;
+    if (parent === null || !isLineKey(parent)) {
+      return { row: parent, under: underAddress(issueKey, parent, treeOf()) };
     }
-    const parent = lineOf(line.parent);
-    if (parent?.stored === undefined) return undefined;
-    return { row: storedRowId(parent.stored), under: storedAddress(issueKey, parent.stored) };
+    const above = lineOf(parent);
+    if (above?.stored === undefined) return undefined;
+    return { row: storedRowId(above.stored), under: storedAddress(issueKey, above.stored) };
   };
 
   const createOf = (line: Line): FrozenWrite | undefined => {
     if (line.create !== undefined) return line.create;
+    const head = line.before === undefined ? undefined : treeOf().rows.get(line.before);
+    if (head !== undefined && (head.mark === undefined || !isStoredMark(head.mark))) {
+      if (head.mark === undefined && line.failed === undefined) {
+        patch(line.key, { failed: TREE_WORDS.notes.unmarked });
+      }
+      return undefined;
+    }
     const place = placeOf(line);
     if (place === undefined) return undefined;
     const above = line.after !== null && isLineKey(line.after) ? lineOf(line.after) : undefined;
@@ -543,7 +552,8 @@ function createStore(login: string, issueKey: string): HeldStore {
       request: built,
       text: line.text,
     };
-    patch(line.key, { create, refused: undefined });
+    const unmarked = line.failed === TREE_WORDS.notes.unmarked;
+    patch(line.key, { create, refused: undefined, ...(unmarked ? { failed: undefined } : {}) });
     return create;
   };
 
@@ -1141,6 +1151,13 @@ function createStore(login: string, issueKey: string): HeldStore {
       for (const each of below) {
         if (each.stored === undefined && !isLive(each.key)) save(each.key);
       }
+    }
+    for (const line of lines()) {
+      if (line.before === undefined || line.stored !== undefined || line.create !== undefined) {
+        continue;
+      }
+      if (isLive(line.key) || flying.has(line.key) || pauses.has(line.key)) continue;
+      if (!holdsNoWords(line)) save(line.key);
     }
   };
 

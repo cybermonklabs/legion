@@ -1,18 +1,31 @@
 import { afterEach, expect, jest, test } from "bun:test";
 
-import { NEW_POST_PAUSE_MS, resetTreeLineStores } from "./tree-line-store";
+import { tick } from "../../__tests__/fake-clock";
+import { assembleTree } from "./assemble";
+import { KEY, supersessionOf, treeNode } from "./tree-fixtures";
+import {
+  NEW_POST_PAUSE_MS,
+  resetTreeLineStores,
+  WATCHER_MARGIN_MS,
+  WATCHER_SETTLE_MS,
+  WATCHER_SPREAD_MS,
+} from "./tree-line-store";
 import { type Line, type LineKind, unsaved } from "./tree-lines";
 import {
   beginOf,
   issueServer,
   KINDS,
   OLD,
+  onIssue,
   onLaggingStorage,
   openTab,
   saveRow,
   seeStorage,
   timersByTab,
 } from "./tree-tab-fixtures";
+import { TREE_WORDS } from "./tree-words";
+
+const WATCHING_MS = WATCHER_MARGIN_MS + WATCHER_SPREAD_MS + WATCHER_SETTLE_MS;
 
 const IN_A_TAB = [
   "type",
@@ -301,3 +314,95 @@ for (const kind of KINDS) {
     });
   }
 }
+
+test("a row in the place of a head is stored by no tab and after no reload before the head has a stored mark, and once by one tab after the pause of the tab that types in it", () =>
+  onIssue(async (server, open) => {
+    const head = treeNode({ id: "h", kind: "comment", text: "The backup runs every hour." });
+    const mark = supersessionOf({ id: "m1", state: "settled" });
+    const bare = assembleTree([head]);
+    const marked = assembleTree([
+      { ...head, superseded: { by: mark.id, state: mark.state }, supersession: mark },
+    ]);
+    const key = "line:in-place";
+    const first = open();
+    const second = open();
+    first.read(bare);
+    second.read(bare);
+    first.store.open({
+      after: null,
+      before: "comment/h",
+      key,
+      kind: "post",
+      parent: null,
+      text: "",
+    });
+    first.write(key, "The backup runs once a day.");
+    second.hear();
+    first.read(bare);
+    second.read(bare);
+    await tick(WATCHING_MS + 1_000, 1_000);
+    expect(server.sent, "the head has no mark").toEqual([]);
+    expect(second.line(key)?.failed).toBe(TREE_WORDS.notes.unmarked);
+    first.close();
+    second.close();
+    const again = open();
+    again.read(bare);
+    await tick(WATCHING_MS + 1_000, 1_000);
+    expect(server.sent, "after a reload").toEqual([]);
+
+    again.type(key, "The backup runs once a day, at night.");
+    const watching = open();
+    watching.hear();
+    watching.read(marked);
+    again.read(marked);
+    await tick(NEW_POST_PAUSE_MS - 1_000, 10_000);
+    watching.read(marked);
+    expect(server.sent, "the row is still being written").toEqual([]);
+    await tick(1_000 + WATCHING_MS, 1_000);
+    expect(server.sent.map(({ request }) => request.body)).toEqual([
+      {
+        after: `dispatch://${KEY}`,
+        body: "The backup runs once a day, at night.",
+        under: `dispatch://${KEY}`,
+      },
+    ]);
+    again.leave(key);
+    again.read(marked);
+    watching.read(marked);
+    await tick(WATCHING_MS + 1_000, 1_000);
+    expect(server.sent).toHaveLength(1);
+  }));
+
+test("a row in the place of a head that a tab left half typed when it closed is stored by a tab that reads the tree every two seconds", () =>
+  onIssue(async (server, open) => {
+    const head = treeNode({ id: "h", kind: "comment", text: "The backup runs every hour." });
+    const mark = supersessionOf({ id: "m1", state: "settled" });
+    const marked = assembleTree([
+      { ...head, superseded: { by: mark.id, state: mark.state }, supersession: mark },
+    ]);
+    const key = "line:in-place";
+    const writing = open();
+    const watching = open();
+    writing.read(marked);
+    watching.read(marked);
+    writing.store.open({
+      after: null,
+      before: "comment/h",
+      key,
+      kind: "post",
+      parent: null,
+      text: "",
+    });
+    writing.type(key, "Written before the tab closed.");
+    const closing = writing.store;
+    if (!("end" in closing) || typeof closing.end !== "function") {
+      throw new Error("the tab's store cannot end");
+    }
+    closing.end();
+    watching.hear();
+    for (let at = 0; at < NEW_POST_PAUSE_MS + 2 * WATCHING_MS; at += 2_000) {
+      watching.read(marked);
+      await tick(2_000, 2_000);
+    }
+    expect(server.sent.map(({ words }) => words)).toEqual(["Written before the tab closed."]);
+  }));

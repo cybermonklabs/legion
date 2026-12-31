@@ -38,6 +38,7 @@ export const TREE_WORDS = {
     unknown: "Dispatch did not answer; the tree is read again.",
     keptDeleted: "This row cannot be written again as it was, so it stays deleted.",
     unsaved: "Not saved yet; trying again.",
+    unmarked: "Not saved until the row below it is marked as superseded.",
   },
   crumbs: "Where this zoom stands",
   crumbsBetween: (count: number) =>

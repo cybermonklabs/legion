@@ -1,22 +1,34 @@
 import { type InfiniteData, type QueryClient, useQueryClient } from "@tanstack/react-query";
-import { type RefObject, useCallback, useState } from "react";
+import { type RefObject, useCallback, useRef, useState } from "react";
 
 import { ApiError, api, deleteCommentRequest, type WriteRequest } from "../../api/client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { type AssembledTree, checksServingOnly, isRemoved, type TreeRow } from "./assemble";
+import {
+  type AssembledTree,
+  branchHoldsRequirement,
+  checksServingOnly,
+  isRemoved,
+  rowIdOf,
+  rowOfAddress,
+  type TreeRow,
+} from "./assemble";
 import { conversationTreeKey } from "./conversation-tree-key";
 import {
   type ConversationNode,
   type ConversationPage,
+  drawnMarkId,
   hasChecksOf,
+  isStoredMark,
   type NodeOperation,
   type NodeOperationResult,
   type NodeOperationsAnswer,
+  type NodeSuperseded,
   type NodeSupersession,
   nodeAddress,
   nodeChangedOf,
   type StateOperation,
+  type SupersededAnswer,
   type SupersedeOperation,
   sendNodeOperations,
   supersessionAddress,
@@ -64,6 +76,7 @@ export interface UndoStep {
   readonly request?: WriteRequest;
   readonly remakes?: LineKind;
   readonly shown?: readonly (LineWords | undefined)[];
+  readonly drawn?: string;
 }
 
 interface Press {
@@ -74,6 +87,7 @@ interface Press {
   readonly step?: UndoStep;
   readonly undone?: UndoStep;
   readonly landed?: string;
+  readonly drawn?: string;
 }
 
 type PressAnswer = { readonly nodes: NodeOperationsAnswer } | { readonly made: unknown };
@@ -102,30 +116,85 @@ function patchOf(patches: ReadonlyMap<string, NodePatch>): NodePatch {
   return (node) => patches.get(nodeAddress(node))?.(node) ?? node;
 }
 
+type MarkChange = Partial<Pick<NodeSupersession, "id" | "revision" | "state">>;
+
 function withMark(
   node: ConversationNode,
   id: string,
-  change: Pick<NodeSupersession, "revision" | "state"> | undefined
+  change: MarkChange | undefined
 ): ConversationNode {
   const { superseded, superseded_answers: answers, supersession } = node;
   const isAnswers = answers?.some((each) => each.supersession.id === id) === true;
   if (supersession?.id !== id && superseded?.by !== id && !isAnswers) return node;
+  const changed = (mark: NodeSupersession) => change && { ...mark, ...change };
   return {
     ...node,
     superseded:
-      superseded?.by === id ? change && { ...superseded, state: change.state } : superseded,
+      superseded?.by === id
+        ? change && { by: change.id ?? superseded.by, state: change.state ?? superseded.state }
+        : superseded,
     superseded_answers: answers?.flatMap((each) => {
       if (each.supersession.id !== id) return [each];
-      return change === undefined
-        ? []
-        : [{ ...each, supersession: { ...each.supersession, ...change } }];
+      const mark = changed(each.supersession);
+      return mark === undefined ? [] : [{ ...each, supersession: mark }];
     }),
-    supersession: supersession?.id === id ? change && { ...supersession, ...change } : supersession,
+    supersession: supersession?.id === id ? changed(supersession) : supersession,
   };
 }
 
+function drawnOn(row: TreeRow, mark: NodeSupersession): NodePatch {
+  const { answer, id, kind } = row.node;
+  return (node) => {
+    if (node.kind !== kind || node.id !== id) return node;
+    if (row.kind !== "answer" || answer === undefined) {
+      return { ...node, superseded: { by: mark.id, state: mark.state }, supersession: mark };
+    }
+    const at = answer.at ?? mark.at;
+    const drawn: SupersededAnswer = {
+      at,
+      by: answer.by ?? mark.by,
+      first_at: answer.first_at ?? at,
+      selected: [...answer.selected],
+      supersession: mark,
+      text: answer.text ?? null,
+    };
+    return {
+      ...node,
+      superseded_answers: [...(node.superseded_answers ?? []), drawn],
+      supersession: mark,
+    };
+  };
+}
+
+function withoutMark(tree: AssembledTree, gone: string): NodePatch {
+  const markOf = (start: string): NodeSuperseded | undefined => {
+    const marks: NodeSupersession[] = [];
+    const upward = new Set([start]);
+    for (const id of upward) {
+      const row = tree.rows.get(id);
+      if (row === undefined) continue;
+      if (row.mark !== undefined && row.mark.id !== gone) marks.push(row.mark);
+      if (row.parent !== null) upward.add(row.parent);
+      const answers = row.node.responds_to;
+      const to = answers === undefined ? undefined : rowOfAddress(answers);
+      if (to !== undefined) upward.add(to);
+    }
+    const mark = marks.find((each) => each.state === "settled") ?? marks[0];
+    return mark && { by: mark.id, state: mark.state };
+  };
+  return (node) =>
+    withMark(
+      node.superseded?.by === gone
+        ? { ...node, superseded: markOf(rowIdOf(node.kind, node.id)) }
+        : node,
+      gone,
+      undefined
+    );
+}
+
 function actsOn(row: TreeRow): string | undefined {
-  return row.mark === undefined ? row.address : supersessionAddress(row.mark);
+  if (row.mark === undefined) return row.address;
+  return isStoredMark(row.mark) ? supersessionAddress(row.mark) : undefined;
 }
 
 export function patchRead(
@@ -206,12 +275,6 @@ function textsOf(ops: Press["ops"]): ReadonlyMap<string, string> {
   return texts;
 }
 
-function stepOf({ act, step }: Press, answer: PressAnswer | null): UndoStep | undefined {
-  if (act !== "supersede" || step === undefined) return step;
-  if (answer === null || !("nodes" in answer)) return undefined;
-  return { ...step, addresses: answer.nodes.nodes.map((node) => node.address) };
-}
-
 function refusalCode(error: unknown): string | undefined {
   return error instanceof ApiError ? error.code : undefined;
 }
@@ -222,6 +285,7 @@ export function useNodeActs({
   treeNow,
   forget,
   onUndone,
+  onMarkRefused,
   unsavedWords,
   writeBack,
 }: {
@@ -230,6 +294,7 @@ export function useNodeActs({
   readonly treeNow: RefObject<AssembledTree>;
   readonly forget: (line: string) => void;
   readonly onUndone?: (row: string) => void;
+  readonly onMarkRefused?: (row: string) => void;
   readonly unsavedWords?: (row: string) => LineWords | undefined;
   readonly writeBack?: (row: string, text: string) => boolean;
 }): NodeActs {
@@ -237,6 +302,7 @@ export function useNodeActs({
   const [notes, setNotes] = useState<ReadonlyMap<string, string>>(() => new Map());
   const [pending, setPending] = useState<ReadonlySet<string>>(() => new Set());
   const [undoSteps, setUndoSteps] = useState<readonly UndoStep[]>([]);
+  const takenBack = useRef(new Set<string>());
 
   const note = useCallback((rows: readonly string[], words: string | undefined) => {
     setNotes((before) => {
@@ -262,6 +328,9 @@ export function useNodeActs({
     () => client.invalidateQueries({ queryKey: conversationTreeKey(issueKey) }),
     [client, issueKey]
   );
+  const dropStep = useCallback((drawn: string) => {
+    setUndoSteps((before) => before.filter((step) => step.drawn !== drawn));
+  }, []);
 
   const write = useKeyedWrite<PressAnswer, Press>({
     inline: true,
@@ -274,11 +343,13 @@ export function useNodeActs({
         : api.send(press.request, bounds).then((made) => ({ made })),
     onSuccess: (written: PressAnswer | null, press: Press) => {
       hold(press.rows, false);
-      if (written !== null && "nodes" in written) {
-        applyAnswer(client, issueKey, written.nodes.nodes, textsOf(press.ops));
+      const results = written !== null && "nodes" in written ? written.nodes.nodes : undefined;
+      if (press.drawn !== undefined) markStored(press.drawn, results?.[0], press.rows);
+      else if (results !== undefined) {
+        applyAnswer(client, issueKey, results, textsOf(press.ops));
       }
       note(press.rows, press.landed);
-      const step = stepOf(press, written);
+      const { step } = press;
       if (step !== undefined) setUndoSteps((before) => [step, ...before]);
       const undone = press.undone;
       if (undone !== undefined) {
@@ -293,6 +364,17 @@ export function useNodeActs({
     },
     onError: (error, press: Press) => {
       hold(press.rows, false);
+      const { drawn } = press;
+      if (drawn !== undefined) {
+        patchNodes(client, issueKey, (node) => withMark(node, drawn, undefined));
+        dropStep(drawn);
+        if (takenBack.current.delete(drawn)) {
+          void readAgain();
+          return;
+        }
+        const [head] = press.rows;
+        if (head !== undefined) onMarkRefused?.(head);
+      }
       const acted = press.rows.slice(0, 1);
       const code = refusalCode(error);
       if (nodeChangedOf(error) !== undefined) {
@@ -325,6 +407,33 @@ export function useNodeActs({
     },
     [hold, mutate, stamp]
   );
+
+  const markStored = (
+    drawn: string,
+    made: NodeOperationResult | undefined,
+    rows: readonly string[]
+  ): void => {
+    if (takenBack.current.delete(drawn)) {
+      if (made === undefined) return;
+      send({
+        act: "undo",
+        ops: [{ node: made.address, op: "delete", revision: made.revision }],
+        rows,
+      });
+      return;
+    }
+    const id = made === undefined ? undefined : SUPERSESSION_ADDRESS.exec(made.address)?.[1];
+    if (made === undefined || id === undefined) {
+      dropStep(drawn);
+      return;
+    }
+    patchNodes(client, issueKey, (node) => withMark(node, drawn, { id, revision: made.revision }));
+    setUndoSteps((before) =>
+      before.map((step) =>
+        step.drawn === drawn ? { ...step, addresses: [made.address], drawn: undefined } : step
+      )
+    );
+  };
 
   const revisionOf = useCallback(
     (address: string): string | undefined => {
@@ -360,17 +469,29 @@ export function useNodeActs({
 
   const supersede = useCallback(
     (row: TreeRow) => {
-      const under = underAddress(issueKey, row.id, treeNow.current);
-      if (under === undefined) return;
+      const tree = treeNow.current;
+      const under = underAddress(issueKey, row.id, tree);
+      if (under === undefined || login === undefined) return;
       const of = row.kind === "answer" ? { of: "answer" as const } : {};
+      const mark: NodeSupersession = {
+        at: new Date().toISOString(),
+        by: { id: login, kind: "user" },
+        id: drawnMarkId(),
+        revision: "",
+        state: branchHoldsRequirement(tree, row.id) ? "proposed" : "settled",
+        ...of,
+      };
+      patchNodes(client, issueKey, drawnOn(row, mark));
+      const step = { addresses: [], drawn: mark.id, kind: "supersede" as const, rows: [row.id] };
+      setUndoSteps((before) => [stamp(step), ...before]);
       send({
         act: "supersede",
+        drawn: mark.id,
         ops: [{ kind: "supersession", op: "create", under, ...of }],
         rows: [row.id],
-        step: { addresses: [], kind: "supersede", rows: [row.id] },
       });
     },
-    [issueKey, send, treeNow]
+    [client, issueKey, login, send, stamp, treeNow]
   );
 
   const reopen = useCallback(
@@ -464,7 +585,7 @@ export function useNodeActs({
         issueKey,
         mark === undefined
           ? patchOf(new Map(addresses.map((address) => [address, rejected])))
-          : (node) => withMark(node, mark.id, undefined)
+          : withoutMark(current, mark.id)
       );
       send({
         act: "reject",
@@ -550,6 +671,14 @@ export function useNodeActs({
     });
     if (showsOther) return;
     setUndoSteps(rest);
+    const { drawn } = step;
+    if (drawn !== undefined) {
+      takenBack.current.add(drawn);
+      patchNodes(client, issueKey, (node) => withMark(node, drawn, undefined));
+      const [head] = step.rows;
+      if (head !== undefined) onUndone?.(head);
+      return;
+    }
     const created = step.created;
     if (step.kind === "create" && created !== undefined) {
       forget(created.line);
@@ -592,8 +721,11 @@ export function useNodeActs({
     );
     send({ act: "undo", ops, rows: step.rows, undone: step });
   }, [
+    client,
     forget,
+    issueKey,
     note,
+    onUndone,
     placeOps,
     send,
     takeBack,

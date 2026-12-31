@@ -356,6 +356,28 @@ export function nobodySettled(tree: AssembledTree, mark: NodeSupersession): bool
   });
 }
 
+export function branchHoldsRequirement(tree: AssembledTree, head: string): boolean {
+  const responders = new Map<string, string[]>();
+  for (const id of tree.order) {
+    const row = tree.rows.get(id);
+    const to = row === undefined || row.kind === "answer" ? undefined : row.node.responds_to;
+    const target = to === undefined ? undefined : rowOfAddress(to);
+    if (target !== undefined) responders.set(target, [...(responders.get(target) ?? []), id]);
+  }
+  const branch = [head];
+  const seen = new Set(branch);
+  for (const id of branch) {
+    const row = tree.rows.get(id);
+    if (row?.kind === "requirement" && !isRemoved(row.state)) return true;
+    for (const next of [...(row?.children ?? []), ...(responders.get(id) ?? [])]) {
+      if (seen.has(next)) continue;
+      seen.add(next);
+      branch.push(next);
+    }
+  }
+  return false;
+}
+
 export function rowWaits(row: TreeRow, maySettle: boolean): boolean {
   if (!maySettle || isSuperseded(row)) return false;
   return markWaits(row) || (isProposalKind(row.kind) && row.state === "proposed");
