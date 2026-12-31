@@ -412,6 +412,8 @@ var ServerJudgeLimitedTokenForTest = (*server).judgeLimitedToken
 
 var ServerJudgeStepForTest = (*server).judgeStep
 
+func ServerKeptSuccessWithheldForTest(v *server) *func(*http.Request) { return &v.KeptSuccessWithheld }
+
 var ServerKeepGoingReviewForTest = func(apiMoveServer *server, arg0 apiMoveContext.Context, arg1 apiMoveTime.Duration, arg2 string, arg3 apiMoveModel.Actor, arg4 apiMoveCore.GoingGrant, arg5 apigoing.GoingReviewInput) (*goingplan.Plan, error) {
 	return (&apigoing.Server{Server: apiMoveServer.Server}).KeepGoingReview(arg0, arg1, arg2, arg3, arg4, arg5)
 }

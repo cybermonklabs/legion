@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"net/http"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -10,6 +11,7 @@ import (
 type ServerWriteState struct {
 	AfterIssueLoad                                         func(ctx context.Context, key string) `json:"-" dispatch:"private"`
 	AfterControllerAdmitted                                func(ctx context.Context)             `json:"-" dispatch:"private"`
+	KeptSuccessWithheld                                    func(*http.Request)                   `json:"-" dispatch:"private"`
 	InboxStatementBound                                    time.Duration                         `json:"-" dispatch:"private"`
 	ClaimWalkStatement                                     string                                `json:"-" dispatch:"private"`
 	ClaimWalkBound, GoingTurnLimit                         time.Duration                         `json:"-" dispatch:"private"`

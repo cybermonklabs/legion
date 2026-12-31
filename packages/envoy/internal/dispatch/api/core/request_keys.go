@@ -492,8 +492,11 @@ func (s *Server) withheldKeptSuccess(w http.ResponseWriter, r *http.Request, rou
 	case err != nil:
 		s.WriteHandlerError(w, r, err)
 	case withheld:
+		if s.KeptSuccessWithheld != nil {
+			s.KeptSuccessWithheld(r)
+		}
 		s.RefuseAnswerSaying(w, r, route, held, fmt.Sprintf(
-			"Dispatch ran this request and answered %d, but that answer is not replayed, since it names a node of the graph that the caller may not read now", *held.Status))
+			"Dispatch ran this request and answered %d, but that answer is not replayed, since it names a node of the graph that can't be read now", *held.Status))
 	}
 	return err != nil || withheld
 }
