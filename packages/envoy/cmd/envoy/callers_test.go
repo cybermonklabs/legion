@@ -49,6 +49,8 @@ type notCommand struct{ path, text, why string }
 
 var notCommands = []notCommand{
 	{"packages/envoy/internal/bus/role_lane.go", "envoy role lane:", "a log message of the listener's role lane"},
+	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy message ID key`", "the startup log line of each NATS client that reads the message ID key"},
+	{"packages/envoy/cmd/envoy/examples_test.go", "envoy topic follow --no-such-flag notifications.team.example", "a test that holds envoy to refuse an unknown flag"},
 	{"packages/claude-envoy/.changes/unreleased/INFRA-3469-Removed-20261231-025838.yaml", "`bin/envoy-send.ts` is gone", "this change's release note, which says that envoy-send is gone"},
 	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats keeper restored the stream`", "the stream keeper's success log"},
 	{"docs/site/src/content/docs/dispatch/envoy.md", "`envoy nats keeper raised a bucket`", "the stream keeper's bucket replication log"},
