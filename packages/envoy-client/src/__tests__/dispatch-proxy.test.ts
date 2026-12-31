@@ -2337,7 +2337,7 @@ async function clientWrites(): Promise<ClientWrite[]> {
   return [...writes.values()];
 }
 
-const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
+const COMMAND_OF: Partial<Record<ClientMethod, string | readonly string[]>> = {
   issue: "issue",
   updateIssue: "issue-update",
   changeIssueStatus: "issue-update",
@@ -2347,8 +2347,8 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   ask: "ask",
   artifactAsk: "ask",
   editAsk: "edit-ask",
-  resolveAsk: "resolve-ask",
-  answerAsk: "answer",
+  resolveAsk: ["answer", "resolve-ask"],
+  answerAsk: ["answer", "resolve-ask"],
   followAsk: "follow",
   unfollowAsk: "unfollow",
   followCommentThread: "follow",
@@ -2393,7 +2393,7 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   addLensFinding: "finding",
   writeRisk: "risk",
   writeConstraint: "constraint",
-  applyConversationNodes: "requirement",
+  applyConversationNodes: ["requirement", "check"],
   writePointer: "pointer",
   writeNodeState: "state",
   settleNode: "settle",
@@ -2403,13 +2403,12 @@ const COMMAND_OF: Partial<Record<ClientMethod, string>> = {
   deliveryRankAcross: "delivery-rank",
   deliveryRank: "delivery-rank",
   syncArchitectureSources: "architecture-sync",
-  syncArchitectureSource: "architecture-sync",
   deliveryReply: "message",
   sendRoute: "comment",
   acceptMessageDelivery: "api",
   acceptCommentDelivery: "api",
-  nameArtifactVersion: "api",
   reportWorkflowRun: "api",
+  reportUnsubscribeRequest: "api",
   writePersonWait: "api",
 };
 
@@ -2423,7 +2422,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
   const calls = [...new Set<string>(writes.map(({ call }) => call))].sort();
   expect(calls).toEqual(Object.keys(COMMAND_OF).sort());
   const shapes = writes.map(({ method, target }) => `${method} ${target}`);
-  expect(shapes).toContain("POST /api/v1/projects/DSP/architecture-source/sync");
+  expect(shapes).toContain("POST /api/v2/projects/DSP/architecture-syncs");
 
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
@@ -2443,7 +2442,7 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
       target,
       status: 405,
       code: "PROXY_METHOD_REFUSED",
-      commands: call === "applyConversationNodes" ? ["requirement", "check"] : [command],
+      commands: [command].flat(),
       methodNamed: true,
     });
   }
@@ -2453,6 +2452,20 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
   expect(exit.code).toBe(0);
   expect(lastLine(exit.stderr)).toBe(exitLine(0, 1, 0));
 }, 20_000);
+
+test("the refusal of a write at an old address of a dispatch command sends the reader to the commands first", async () => {
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+
+  const answer = await viaSocket(run.socket, "/api/v1/issues/DSP-1/results", { method: "POST" });
+
+  const { code, error } = refusalOf(answer);
+  expect({ status: answer.status, code }).toEqual({ status: 405, code: "PROXY_METHOD_REFUSED" });
+  expect(error).toContain("If a dispatch command does it (dispatch --help lists them), use that");
+  expect(dispatch.received).toEqual([]);
+  await finish(run);
+});
 
 test("dispatch --help lists proxy, and the refusal of an unknown command names it", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });

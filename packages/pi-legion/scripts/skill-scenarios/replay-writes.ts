@@ -167,6 +167,19 @@ function refuseClosedUpdate(issue: Json, input: Json, status: string | undefined
     refuseClosed(issue);
 }
 
+function withoutVersions(answer: Answer): Answer {
+  const { artifact, ...body } = answer.body as { readonly artifact: Json };
+  const { versions: _versions, ...document } = artifact;
+  return new Answer(
+    answer.status,
+    { ...body, artifact: document },
+    answer.brokenPointers,
+    answer.uncheckedCheckBlocks,
+    answer.storedText,
+    answer.dispatchRefusal
+  );
+}
+
 export class ReplayWrites {
   readonly memory: RunMemory;
   readonly #parser: DispatchParser;
@@ -240,6 +253,10 @@ export class ReplayWrites {
     const route = `${method} ${url.pathname}`;
     if (api !== "api" || (version !== "v1" && version !== "v2") || rest.length > 0)
       throw new NotAnswered(`${route} is not a write the stand-in answers`);
+    if (kind === "issues" && id !== undefined && sub === "artifacts" && method === "POST") {
+      const answer = await this.#upload(id, request, met);
+      return version === "v1" ? answer : withoutVersions(answer);
+    }
     const json = (pattern: string) =>
       jsonBody(this.#parser, `${method} ${pattern}`, request.bytes, reads);
     if (kind === "issues" && id === undefined && method === "POST")
@@ -264,7 +281,6 @@ export class ReplayWrites {
         return postComment(this.memory, this.#parser, id, json("/api/v1/issues/{key}/comments"));
       if (sub === "messages" && method === "POST")
         return postMessage(this.memory, id, json("/api/v1/issues/{key}/messages"));
-      if (sub === "artifacts" && method === "POST") return this.#upload(id, request, met);
     }
     if (kind === "artifacts" && id !== undefined && method === "POST") {
       if (sub === "edits") return this.#edit(id, request.bytes, met, reads);

@@ -1,4 +1,3 @@
-import { Button } from "@legion/design/ui";
 import { useQueries } from "@tanstack/react-query";
 import {
   type ComponentProps,
@@ -33,8 +32,9 @@ import { chipName } from "../first-line";
 import { useSetFocusedNode } from "../focused-node";
 import { focusedNodeOf, IssueTree, landOnRow } from "../IssueTree";
 import { heldBy, type NodeChip, type NodeFact, type TreeNode } from "../issue-tree";
-import { lineOrKindWord, useNodeLine } from "../node-line";
+import { renderNodeLineName, useNodeLine } from "../node-line";
 import type { OutlineReads } from "../outline-reads";
+import { PageButton } from "../PageButton";
 import { authorText, pageChrome } from "../page-structure";
 import { CONTROL_LABELS, PLAN_WORDS, PRESET_NAMES, STATE_LINES } from "../page-words";
 import { FailedLineLeaves, FailedReadLine } from "../slots/failed-read-line";
@@ -295,22 +295,22 @@ export function PlanFilterBody({
           data-plan-switch=""
           role="group"
         >
-          <Button
+          <PageButton
             aria-pressed={!steps}
             data-plan-view="chart"
             onClick={() => show(false)}
             variant={steps ? "secondary" : "primary"}
           >
             {PLAN_WORDS.chart}
-          </Button>
-          <Button
+          </PageButton>
+          <PageButton
             aria-pressed={steps}
             data-plan-view="steps"
             onClick={() => show(true)}
             variant={steps ? "primary" : "secondary"}
           >
             {PLAN_WORDS.tasks}
-          </Button>
+          </PageButton>
         </div>
       )}
       {empty ? (
@@ -356,31 +356,38 @@ export function PlanFilterBody({
           onEnterRow={enterRow}
           onFocusRow={focusRow}
           onLanded={setTaken}
-          renderCycle={(rows) => (
-            <CycleLine inChart tasks={rows.flatMap((row) => tasks.get(row.key) ?? [])} />
-          )}
-          renderFacts={(row) => {
-            const task = tasks.get(row.key);
-            return task === undefined ? (
-              <EstimateWords minutes={row.estimate} />
-            ) : (
-              <TaskFacts row={row} task={task} tasks={tasks} />
-            );
-          }}
-          renderLabel={label}
           reveal={revealed}
           rowMarks={rowMarks}
-          third={{
-            heading: PLAN_WORDS.serves,
-            render: (row) => {
-              const task = tasks.get(row.key);
-              return task === undefined ? null : (
-                <TaskServes readings={published.readings} task={task} />
-              );
-            },
-          }}
+          thirdHeading={PLAN_WORDS.serves}
           timeZone={timeZone}
-        />
+        >
+          {(part) => {
+            switch (part.kind) {
+              case "cycle":
+                return (
+                  <CycleLine inChart tasks={part.rows.flatMap((row) => tasks.get(row.key) ?? [])} />
+                );
+              case "facts": {
+                const task = tasks.get(part.row.key);
+                return task === undefined ? (
+                  <EstimateWords minutes={part.row.estimate} />
+                ) : (
+                  <TaskFacts row={part.row} task={task} tasks={tasks} />
+                );
+              }
+              case "label":
+                return label(part.row);
+              case "third": {
+                const task = tasks.get(part.row.key);
+                return task === undefined ? null : (
+                  <TaskServes readings={published.readings} task={task} />
+                );
+              }
+              default:
+                return part satisfies never;
+            }
+          }}
+        </PlanChart>
       )}
       {children?.(steps)}
     </div>
@@ -490,27 +497,13 @@ function CycleLine({
   );
 }
 
-function useTaskLine(task: TreeNode): {
-  readonly marks: Readonly<Record<string, string>>;
-  readonly reads: ReactNode;
-  readonly words: string;
-} {
-  const { line, reads } = useNodeLine(task, { surface: "plan-task-line" });
-  return {
-    marks: line === "" ? pageChrome : authorText,
-    reads,
-    words: lineOrKindWord(line, task.type),
-  };
-}
-
-/** A task's line (`useTaskLine`) in the marks that say whose words it is: the label of its row
- *  in the chart, and the row a row that waits on it names. */
+/** A task's chart label and its name in another task's dependencies. */
 function TaskLine({ task }: { task: TreeNode }): ReactNode {
-  const line = useTaskLine(task);
+  const title = useNodeLine(task, { surface: "plan-task-line" });
   return (
-    <span {...line.marks}>
-      {line.reads}
-      {line.words}
+    <span {...(title.line === "" ? pageChrome : authorText)}>
+      {title.reads}
+      {renderNodeLineName(title, task.type)}
     </span>
   );
 }
@@ -528,21 +521,23 @@ function chipLine(
 function TaskLink({ inChart, task }: { inChart: boolean; task: TreeNode }): ReactNode {
   const route = task.reference === undefined ? undefined : parseNodeReference(task.reference);
   const href = route === undefined ? undefined : referenceHref(route);
-  const line = useTaskLine(task);
+  const title = useNodeLine(task, { surface: "plan-task-line" });
+  const marks = title.line === "" ? pageChrome : authorText;
+  const words = renderNodeLineName(title, task.type);
   return href === undefined ? (
-    <span className="min-w-0 break-words" {...line.marks}>
-      {line.reads}
-      {line.words}
+    <span className="min-w-0 break-words" {...marks}>
+      {title.reads}
+      {words}
     </span>
   ) : (
     <Link
       className={`dispatch-inline-link min-w-0 break-words underline decoration-page-hair underline-offset-[3px] ${pageMutedText}`}
       {...(inChart ? { tabIndex: -1 } : {})}
       to={href}
-      {...line.marks}
+      {...marks}
     >
-      {line.reads}
-      {line.words}
+      {title.reads}
+      {words}
     </Link>
   );
 }
