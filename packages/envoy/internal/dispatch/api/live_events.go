@@ -332,7 +332,7 @@ func seesEvent(caller model.Actor, viewer model.Viewer, event model.Event) event
 		return eventSeen
 	case model.PriorityUpdatedEventType:
 		return seenIf(viewer.Open)
-	case model.RoleUndeliveredEventType:
+	case model.RoleUndeliveredEventType, model.ResultSuperseded.Type():
 		return eventAsked
 	case model.UserAgentStateUpdatedEventType:
 		if caller.Credential.Holds(model.ScopePerson) && markOf(viewer.Person, event) {
