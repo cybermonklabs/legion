@@ -281,19 +281,24 @@ func forgedHandoffs(client *bus.Client, project, roleToken string) func(context.
 // A keyed retry to S after it registered again in INFRA, whose stored hand-off lies on S's hand-off
 // subject of PRIV while its body names a project and a role token of INFRA. Only a hand-off on its own
 // subject, notifications.legion.<project>.agents.<target_session>, is judged by its fields, so a
-// caller of INFRA alone is answered the ordinary stored copy for the live S, and no hand-off.
+// caller of INFRA alone is answered the ordinary stored copy for the live S, and no hand-off. Nor is a
+// hand-off whose role token names another project than its own judged by that role token: stored on
+// S's subject of PRIV with its project PRIV and a role token of INFRA, it names no agent, and the
+// caller of INFRA alone gets the ordinary answer too.
 //
 // Control: S's agent works for INFRA, its hand-off is stored as handed, and the caller is answered it.
 func TestAKeyedRetryTrustsAHandoffsFieldsOnItsOwnSubjectAlone(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name    string
-		project string
-		forged  bool
-		control bool
+		name     string
+		project  string
+		forgedAs string
+		why      string
+		control  bool
 	}{
-		{"an agent of PRIV whose stored hand-off names INFRA", "priv", true, false},
-		{"control: an agent of INFRA whose hand-off is stored as handed", "infra", false, true},
+		{"an agent of PRIV whose stored hand-off names INFRA", "priv", "infra", "the stored hand-off lies on the hand-off subject of PRIV, so its body's INFRA fields count for nothing", false},
+		{"an agent of PRIV whose stored hand-off's role token names INFRA", "priv", "priv", "the stored hand-off's role token names INFRA, not its project PRIV, so it names no agent", false},
+		{"control: an agent of INFRA whose hand-off is stored as handed", "infra", "", "", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -303,8 +308,8 @@ func TestAKeyedRetryTrustsAHandoffsFieldsOnItsOwnSubjectAlone(t *testing.T) {
 			entry := agentEntry(agent, row.project, "61", "implementer")
 			stateAnswering(t, withLegionAgent(t, rig.deps, entry), entry.LegionProject, true)
 			rig.makePrivate(t, "PRIV")
-			if row.forged {
-				rig.deps.handoff.retain = forgedHandoffs(rig.deps.client, "infra", legionclaim.RoleToken("infra", "INFRA-61", "implementer"))
+			if row.forgedAs != "" {
+				rig.deps.handoff.retain = forgedHandoffs(rig.deps.client, row.forgedAs, legionclaim.RoleToken("infra", "INFRA-61", "implementer"))
 			}
 			send := func(token, from string) *httptest.ResponseRecorder {
 				t.Helper()
@@ -325,7 +330,7 @@ func TestAKeyedRetryTrustsAHandoffsFieldsOnItsOwnSubjectAlone(t *testing.T) {
 			if row.control {
 				requireHandoffAnswer(t, what, retry, answer, agent)
 			} else {
-				requireOrdinaryAnswer(t, what, retry, answer, agent, "the stored hand-off lies on the hand-off subject of PRIV, so its body's INFRA fields count for nothing")
+				requireOrdinaryAnswer(t, what, retry, answer, agent, row.why)
 			}
 			requireNothingStoredAgain(t, rig.harness.client, entry.LegionProject, agent, agent)
 		})
@@ -387,5 +392,31 @@ func TestAKeyedPublishThatMeetsAHiddenHandoffOwesNoWake(t *testing.T) {
 			watch.requireNone(t, what)
 			requireNothingStoredAgain(t, rig.harness.client, "infra", agent, agent)
 		})
+	}
+}
+
+// A role-marked send with no idempotency_key, whose role has no live holder, hands the message to B,
+// the role's Legion agent. The hand-off's acknowledgement is lost, its publish is sent again, and the
+// stream answers it as a duplicate of the hand-off it stored (resentHandoffs). The send is answered
+// that stored hand-off: 200, recipient B, recipient_state gone and no state, and no duplicate, since
+// the hand-off is the send's own. It hands nothing off again and stores no copy for the target.
+func TestARoleMarkedSendWhoseHandoffMeetsItsOwnStoredHandoffIsAnsweredIt(t *testing.T) {
+	t.Parallel()
+	const original, actual = "ses_sites_role_send_original", "ses_sites_role_send_actual"
+	rig := newPrivateRig(t)
+	useDispatchPrincipal(rig.deps, rigDispatchPrincipal)
+	entry := agentEntry(actual, "infra", "71", "reviewer")
+	stateAnswering(t, withLegionAgent(t, rig.deps, entry), entry.LegionProject, true)
+	rig.deps.handoff.retain = resentHandoffs(rig.deps.client.PublishRetained)
+	rig.placeElsewhere(t, original, "INFRA")
+
+	send := callerKeyPost(t, rig.deps, "send", map[string]any{
+		"target_session": original, "role": entry.RoleToken, "source": "dispatch", "message": "for the role's recipient",
+	}, callerKeyCredential{principal: rigDispatchPrincipal})
+	answer := decodedSendAnswer(t, send)
+	requireNothingStoredAgain(t, rig.harness.client, entry.LegionProject, actual, original)
+	if send.Code != http.StatusOK || answer.Recipient != actual || answer.RecipientState != session.Gone || answer.State != "" || answer.Duplicate {
+		t.Errorf("the role-marked send to %s whose hand-off met its own stored hand-off answers %d %s; want 200, the stored hand-off to %s, recipient_state gone and no state, as no duplicate",
+			original, send.Code, send.Body.String(), actual)
 	}
 }

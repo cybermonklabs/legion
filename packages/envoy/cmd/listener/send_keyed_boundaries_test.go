@@ -229,7 +229,7 @@ func TestStoredCopyFailuresKeepTheirDiagnosticsServerSide(t *testing.T) {
 					charge.published(ack, nil)
 					handed := &legionHandedOff{LegionHandoff: handoff, subject: subject, ack: ack}
 					handed.Envelope = item
-					_, _, err = answerHandedOff(t.Context(), reader, record, requestSender{}, handed, &item, path == "keyed_handoff")
+					_, err = answerHandedOff(t.Context(), reader, requestSender{}, handed, &item, path == "keyed_handoff")
 				}
 				if !errors.Is(err, errStoredCopyUnread) || reader.reads != 1 {
 					t.Fatalf("stored-copy read = %v, reads %d; want an unreadable copy after one read", err, reader.reads)

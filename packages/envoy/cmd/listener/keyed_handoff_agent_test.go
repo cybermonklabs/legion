@@ -319,16 +319,22 @@ func TestAnEdgeKeyedRetryNamesNoHiddenAgentOfAStoredHandoff(t *testing.T) {
 // to the live S, the stored copy as a duplicate, and the retry publishes no wake. No Dispatch
 // principal is needed.
 //
+// Where S's agent works for PRIV and its hand-off is stored with no project and no role token
+// (bareHandoffs), the edge cannot judge the agent by that hand-off, and the reader gets the
+// ordinary answer too.
+//
 // Control: S's agent works for PRIV, which the edge shows, and the reader is answered the hand-off.
 func TestAnEdgeKeyedRetryToItsTargetTellsNoHiddenHandoff(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name         string
 		agentProject string
+		bare         bool
 		control      bool
 	}{
-		{"an agent of a project the edge does not serve", "infra", false},
-		{"control: an agent of the edge's project", "priv", true},
+		{"an agent of a project the edge does not serve", "infra", false, false},
+		{"an agent of the edge's project whose stored hand-off carries no project or role token", "priv", true, false},
+		{"control: an agent of the edge's project", "priv", false, true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -338,6 +344,9 @@ func TestAnEdgeKeyedRetryToItsTargetTellsNoHiddenHandoff(t *testing.T) {
 			watch := watchEdgeWakes(t, rig)
 			entry := agentEntry(agent, row.agentProject, "31", "implementer")
 			shared := handingOffDeps(t, rig, entry)
+			if row.bare {
+				shared.handoff.retain = bareHandoffs(shared.client)
+			}
 			token := rig.personToken(reader, "PRIV")
 			requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "UNKNOWN: the edge reader's registration")
 
@@ -348,7 +357,7 @@ func TestAnEdgeKeyedRetryToItsTargetTellsNoHiddenHandoff(t *testing.T) {
 			if handed := decodedSendAnswer(t, first); first.Code != http.StatusOK || handed.Recipient != agent || handed.RecipientState != session.Gone || handed.Duplicate {
 				t.Fatalf("UNKNOWN: the first keyed send to the stopped agent %s answers %d %s; want 200, a new hand-off to its daemon", agent, first.Code, first.Body.String())
 			}
-			requireStoredHandoff(t, rig.harness.client, entry.LegionProject, agent, false)
+			requireStoredHandoff(t, rig.harness.client, entry.LegionProject, agent, row.bare)
 			rig.placeElsewhere(t, agent, "PRIV")
 			if _, state := rig.deps.sessions.Lookup(agent); state != session.Live {
 				t.Fatalf("UNKNOWN: %s is %s after it registered again; want live", agent, state)
@@ -623,4 +632,72 @@ func TestAKeyedRetryWhoseAgentJudgmentFailsTellsNoHandoff(t *testing.T) {
 				agentReadAgent, retry.Code, retry.Body.String(), agentReadAgent, sessionStateStopped, session.Gone)
 		}
 	})
+}
+
+func resentHandoffs(retain func(context.Context, string, []byte, string) (bus.StoredAck, error)) func(context.Context, string, []byte, string) (bus.StoredAck, error) {
+	return func(ctx context.Context, subject string, data []byte, msgID string) (bus.StoredAck, error) {
+		if _, err := retain(ctx, subject, data, msgID); err != nil {
+			return bus.StoredAck{}, err
+		}
+		ack, err := retain(ctx, subject, data, msgID)
+		if err == nil && !ack.Duplicate {
+			return bus.StoredAck{}, fmt.Errorf("the hand-off sent again under message id %s was stored again at sequence %d; want the stream's duplicate verdict", msgID, ack.Sequence)
+		}
+		ack.Resent = true
+		return ack, err
+	}
+}
+
+// An unkeyed send whose hand-off meets its own stored hand-off. A send without idempotency_key
+// still hands off under a message id, so a hand-off whose acknowledgement was lost is sent again,
+// and the stream answers it as a duplicate of the hand-off it stored (resentHandoffs). S is a
+// stopped Legion agent of INFRA with no session entry and no record, on a shared listener while
+// PRIV is private, and a caller whose token is a named token of INFRA alone sends to S. Where the
+// stored hand-off carries no project and no role token, as a build stored it before hand-offs
+// carried them (bareHandoffs), the listener cannot judge whether the caller sees S's agent, so the
+// answer is not the hand-off. It is the stored copy's ordinary answer to a session with no entry,
+// as a keyed retry that meets that hand-off gets: 200, recipient S, state stopped and
+// recipient_state gone. The copy is the send's own, so the answer is no duplicate, and the send
+// raises no wake and stores nothing again.
+//
+// Control: the stored hand-off is whole, and the caller is answered that hand-off to S: recipient
+// S, recipient_state gone and no state.
+func TestAnUnkeyedSendThatMeetsItsOwnStoredHandoffTellsNoHiddenHandoff(t *testing.T) {
+	t.Parallel()
+	const agent, caller = "ses_tester_resent_handoff_agent", "ses_tester_resent_handoff_caller"
+	for _, row := range []struct {
+		name  string
+		bare  bool
+		state string
+	}{
+		{"a stored hand-off that carries no project or role token", true, sessionStateStopped},
+		{"control: a whole stored hand-off", false, ""},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newPrivateRig(t)
+			entry := agentEntry(agent, "infra", "52", "implementer")
+			stateAnswering(t, withLegionAgent(t, rig.deps, entry), entry.LegionProject, true)
+			retain := rig.deps.client.PublishRetained
+			if row.bare {
+				retain = bareHandoffs(rig.deps.client)
+			}
+			rig.deps.handoff.retain = resentHandoffs(retain)
+			rig.makePrivate(t, "PRIV")
+			watch := privateWakes(rig)
+			watch.agentWakes(t)
+
+			send := rig.call(t, http.MethodPost, rig.namedToken(caller, "INFRA"), sendRoute,
+				fmt.Sprintf(`{"target_session":%q,"source_session":%q,"message":"for the agent"}`, agent, caller))
+			answer := decodedSendAnswer(t, send)
+			if count := watch.agentWakes(t); count != 0 {
+				t.Errorf("the unkeyed send to %s published %d agent wake reports; want none, since it handed the message off", agent, count)
+			}
+			requireNothingStoredAgain(t, rig.harness.client, entry.LegionProject, agent, agent)
+			if send.Code != http.StatusOK || answer.Duplicate || answer.Recipient != agent || answer.RecipientState != session.Gone || answer.State != row.state {
+				t.Errorf("the unkeyed send to %s whose hand-off met its own stored hand-off answers %d %s; want 200, recipient %s, recipient_state %s and state %q, as no duplicate",
+					agent, send.Code, send.Body.String(), agent, session.Gone, row.state)
+			}
+		})
+	}
 }

@@ -247,10 +247,14 @@ func readKeyedCopy(ctx context.Context, reader storedReader, item contracts.Enve
 		if err != nil {
 			return nil, err
 		}
-		return &keyedRepeat{held: handoff.Envelope, handoff: &legionHandedOff{LegionHandoff: handoff, subject: stored.Subject, ack: bus.StoredAck{Sequence: seq, Duplicate: true}}}, nil
+		return storedHandoffRepeat(handoff, stored.Subject, seq), nil
 	default:
 		return nil, fmt.Errorf("%w: sequence %d holds a message on %s, which is neither a copy for %s nor a hand-off subject", errStoredCopyUnread, seq, stored.Subject, item.Topic)
 	}
+}
+
+func storedHandoffRepeat(handoff listenerwire.LegionHandoff, subject string, seq uint64) *keyedRepeat {
+	return &keyedRepeat{held: handoff.Envelope, handoff: &legionHandedOff{LegionHandoff: handoff, subject: subject, ack: bus.StoredAck{Sequence: seq, Duplicate: true}}}
 }
 
 func readStoredHandoff(stored bus.StoredMessage, seq uint64, dedupeKey string) (listenerwire.LegionHandoff, error) {
@@ -309,13 +313,16 @@ func lookUpKeyedRepeat(ctx context.Context, r *http.Request, w http.ResponseWrit
 	if err != nil {
 		return &keyedRepeat{unread: err}, false
 	}
-	if repeat.handoff == nil || !answerStoredHandoff(ctx, r, w, d, record, item, sender, expectsReply, repeat) {
+	if !answerStoredHandoff(ctx, r, w, d, record, item, sender, expectsReply, repeat) {
 		return repeat, false
 	}
 	return nil, true
 }
 
 func answerStoredHandoff(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, item *contracts.Envelope, sender requestSender, expectsReply json.RawMessage, repeat *keyedRepeat) bool {
+	if repeat == nil || repeat.handoff == nil {
+		return false
+	}
 	recipient, answers := storedHandoffRecipient(ctx, r, d, *item, repeat.handoff)
 	if !answers {
 		return false

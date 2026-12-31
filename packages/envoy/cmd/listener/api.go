@@ -755,7 +755,7 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			readers = contracts.SubjectProjects(contracts.RoleTopicPrefix + item.Role)
 		}
 		if !hasEntry {
-			if _, _, _, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{session: targetSession, optedOut: true, read: &entryRead, hold: hold, unseen: sought.unseen}); answered {
+			if _, _, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{session: targetSession, optedOut: true, read: &entryRead, hold: hold, unseen: sought.unseen}); answered {
 				return
 			}
 			var needsList bool
@@ -778,18 +778,18 @@ func sendHandler(d *listenerDeps, logger *logging.Logger) http.HandlerFunc {
 			}
 			verdict = judgeSession(sessionReading{heard: heard, undeclared: !listenerwire.DeclaresDeliveryMode(sought.known.Capabilities)})
 			if repeat == nil {
-				handed, stored, duplicate, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{
+				handed, stored, answered := d.handoff.handOffSend(ctx, w, logger, record, sender, &item, legionHandoffTarget{
 					session: targetSession, stampSender: true,
 					checkFinishedBody: d.stampedTooLarge,
 					optedOut:          optedOutOfHandoff(body) || request.ConnectedOnly || verdict != sessionStopped, read: &entryRead,
 					hold: hold, msgID: keyed, unseen: sought.unseen,
 				})
 				repeat = stored
-				if answered || repeat != nil && repeat.handoff != nil && answerStoredHandoff(ctx, r, w, d, record, &item, sender, body.ExpectsReply, repeat) {
+				if answered || answerStoredHandoff(ctx, r, w, d, record, &item, sender, body.ExpectsReply, repeat) {
 					return
 				}
 				if handed != nil {
-					record.accept(w, handedOffSendResponse(ctx, r, d, item, body.ExpectsReply, handed, duplicate))
+					record.accept(w, handoffSendResponse(item, body.ExpectsReply, handed.TargetSession, false))
 					return
 				}
 			}
@@ -3737,7 +3737,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		if registered.wroteRow {
 			admission = admission.WroteRow()
 		}
-		admissionAfterRow := leaderHoldsAdmissionWithinBound(r.Context(), d, record.SessionID, admission)
+		admissionCtx, cancelAdmission := boundedUntil(d, r, knownRecordWriteBound(), budgetEnds.Add(knownRecordWriteBound()))
+		admissionAfterRow := d.known.LeaderHoldsAdmission(admissionCtx, record.SessionID, admission)
+		cancelAdmission()
 		record.Expiry = d.consumers.registeredExpiry(body, registered.delivery)
 		stored, landed := answerRegistration(w, r, d, budgetEnds, admission, admissionAfterRow, record, answer, registered.delivery.streamFirst, proof, &body, notice, move, logger)
 		accepted = stored
@@ -3839,7 +3841,11 @@ func knownRecordUnsettled(err error) bool {
 }
 
 func proofMetadataContext(d *listenerDeps, r *http.Request, final time.Time) (context.Context, context.CancelFunc) {
-	ends := d.clk().Now().Add(knownRecordLeaderRead)
+	return boundedUntil(d, r, knownRecordLeaderRead, final)
+}
+
+func boundedUntil(d *listenerDeps, r *http.Request, bound time.Duration, final time.Time) (context.Context, context.CancelFunc) {
+	ends := d.clk().Now().Add(bound)
 	if final.Before(ends) {
 		ends = final
 	}
@@ -3852,13 +3858,13 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	if d.consumers != nil && d.consumers.beforeAnswer != nil {
 		d.consumers.beforeAnswer()
 	}
-	ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), knownRecordWriteBound())
+	final := budgetEnds.Add(knownRecordWriteBound())
+	ctx, cancel := boundedUntil(d, r, knownRecordWriteBound(), final)
 	defer cancel()
 	err := d.known.RecordRegistrationWithin(ctx, admission, record, sentSeries(d.checkCounters.FullRegistrationWrites, "bucket", "known_sessions"))
 	landed = errors.Is(err, session.ErrRecordHoldsProof)
 	answered, cancelRetry := ctx, context.CancelFunc(func() {})
 	defer func() { cancelRetry() }()
-	final := budgetEnds.Add(knownRecordWriteBound())
 	pause := knownRecordRetryFirst
 	for attempt := 2; attempt <= knownRecordAttempts && knownRecordUnsettled(err); attempt++ {
 		if final.Sub(d.clk().Now()) < pause+knownRecordRetryFirst+knownRecordLeaderRead {

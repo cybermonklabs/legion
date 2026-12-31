@@ -242,9 +242,13 @@ func (s *roleSend) noHolder(result roles.Resolution) {
 	if s.handoffAsked != nil {
 		optedOut = !*s.handoffAsked
 	}
-	handed, _, duplicate, err := s.d.handoff.handOffForRequest(s.ctx, legionHandoffTarget{
+	handed, stored, err := s.d.handoff.handOffForRequest(s.ctx, legionHandoffTarget{
 		roleToken: s.role, optedOut: optedOut, confirmMiss: s.missConfirmed,
 	}, s.record, s.sender, &s.item)
+	duplicate := false
+	if stored != nil {
+		handed, duplicate = stored.handoff, s.record.answerStored(&s.item, stored.held, s.sender)
+	}
 	switch {
 	case err != nil:
 		s.refused(s.shownHandoffError(err))

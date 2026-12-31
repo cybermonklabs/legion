@@ -223,9 +223,9 @@ func TestAKeyedRetryWhoseAgentReadMissesTellsNoHiddenHandoff(t *testing.T) {
 // Between that lookup and the hand-off's publish, a role-marked send to T with the same key, under
 // Dispatch's principal with a caller-key source (source agent), is handed to B: the test drives it
 // from the hand-off's publish (legionHandoff.retain), where a concurrent request lands. The retry's
-// publish then meets B's hand-off under the keyed id, handOffForRequest answers that stored hand-off
-// (answerHandedOff), and the send route names its recipient through shownRecipient
-// (handedOffSendResponse). Where B's agent works for PRIV and a direct get of B's entry misses
+// publish then meets B's hand-off under the keyed id, handOffForRequest returns that stored hand-off
+// (answerHandedOff), and the send route names its recipient through shownHandoffRecipient
+// (answerStoredHandoff). Where B's agent works for PRIV and a direct get of B's entry misses
 // (readsMiss), b6ccb6b6 reads the miss as no agent and names B. The answer is 200, the stored
 // hand-off as a duplicate, with recipient "", no wake, no hand-off to T and no session copy.
 //

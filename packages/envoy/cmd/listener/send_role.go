@@ -142,7 +142,7 @@ func parseKeepFor(w http.ResponseWriter, r *http.Request, d *listenerDeps, recor
 
 func handOffOrKeepRoleSend(ctx context.Context, r *http.Request, w http.ResponseWriter, d *listenerDeps, record *requestRecord, charge *senderCharge, item *contracts.Envelope, sender requestSender, request listenerwire.SendRequest, target, keyed string, keep bus.Keep, result roles.Resolution) *keyedRepeat {
 	if result.State != roles.Live {
-		handed, repeat, duplicate, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
+		handed, repeat, err := d.handoff.handOffForRequest(ctx, legionHandoffTarget{
 			roleToken: item.Role, stampSender: true,
 			checkFinishedBody: d.stampedTooLarge,
 			optedOut:          optedOutOfHandoff(request.MessageBody), msgID: keyed,
@@ -151,14 +151,14 @@ func handOffOrKeepRoleSend(ctx context.Context, r *http.Request, w http.Response
 			record.refuseBusUnavailable(w, err)
 			return nil
 		}
-		if repeat != nil && repeat.handoff != nil && answerStoredHandoff(ctx, r, w, d, record, item, sender, request.ExpectsReply, repeat) {
+		if answerStoredHandoff(ctx, r, w, d, record, item, sender, request.ExpectsReply, repeat) {
 			return nil
 		}
 		if repeat != nil {
 			return repeat
 		}
 		if handed != nil {
-			record.accept(w, handedOffSendResponse(ctx, r, d, *item, request.ExpectsReply, handed, duplicate))
+			record.accept(w, handoffSendResponse(*item, request.ExpectsReply, handed.TargetSession, false))
 			return nil
 		}
 		if bus.ClassifyKeptCopyFor(*item, keep.For) == bus.KeptCopyUnanswered {

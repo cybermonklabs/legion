@@ -149,12 +149,38 @@ func losesItsAnswerAndFailsItsLeaderRead(_ *testing.T, r *lostAnswerRig, _ []byt
 	return errNeverReached
 }
 
+func landsAndLosesItsLeaderRead(t *testing.T, r *lostAnswerRig, value []byte) error {
+	r.armLeaderRead(func(ctx context.Context) { r.waitOut(t, ctx) }, nil)
+	return r.land(t, value)
+}
+
+func (r *lostAnswerRig) waitOut(t *testing.T, ctx context.Context) {
+	for ctx.Err() == nil {
+		if _, moved := r.clk.AdvanceWhen(func(_ time.Time, armed []time.Time) (time.Time, bool) {
+			if len(armed) == 0 {
+				return time.Time{}, false
+			}
+			return armed[0], true
+		}); !moved {
+			t.Errorf("the leader read's context is live, and no timer on the fake clock ends it")
+			return
+		}
+	}
+}
+
 func noTimeLeftToRetry(r *lostAnswerRig) {
 	r.deps.consumers.beforeAnswer = func() { r.clk.Set(r.final.Add(-knownRecordRetryFirst - knownRecordLeaderRead)) }
 }
 
 func spendsTheBudget(r *lostAnswerRig) {
 	r.deps.afterRegistrationUnlock = func(string) { r.clk.Set(r.final.Add(-knownRecordWriteBound())) }
+}
+
+func spendsTheBudgetOnASlowAdmissionRead(r *lostAnswerRig) {
+	r.deps.afterRegistrationUnlock = func(string) {
+		r.clk.Set(r.final.Add(-knownRecordWriteBound()))
+		r.armLeaderRead(func(context.Context) { r.clk.Advance(knownRecordWriteBound() / 2) }, nil)
+	}
 }
 
 func TestARekeyWhoseAnswerWasLostStillWritesItsAuditLine(t *testing.T) {
@@ -170,9 +196,11 @@ func TestARekeyWhoseAnswerWasLostStillWritesItsAuditLine(t *testing.T) {
 		writes       func(int32) bool
 		retriedAfter string
 		audits       int
+		byFinal      bool
 	}{
 		{name: "its retry finds its own write standing", first: landsItsOwnWrite, retry: reachesTheServer, status: http.StatusOK, writes: twice, audits: 1},
 		{name: "its retry finds its own write standing after the registration spent its budget", setup: spendsTheBudget, first: landsItsOwnWrite, retry: reachesTheServer, status: http.StatusOK, writes: twice, audits: 1},
+		{name: "its write's answer and its leader read are lost after a slow admission read once the registration spent its budget", setup: spendsTheBudgetOnASlowAdmissionRead, first: landsAndLosesItsLeaderRead, status: http.StatusServiceUnavailable, writes: once, byFinal: true},
 		{name: "every retry's answer is lost too", first: landsItsOwnWrite, retry: neverReachesTheServer, status: http.StatusServiceUnavailable, writes: retried, audits: 1},
 		{name: "a competing write of the same key landed instead", first: landsACompetingWrite, retry: reachesTheServer, status: http.StatusOK, writes: twice},
 		{name: "its retry finds its own write standing and the reconcile runs past final", first: landsItsOwnWrite, retry: stallsTheReconcilePastFinal, status: http.StatusServiceUnavailable, writes: twice, audits: 1},
@@ -210,6 +238,9 @@ func TestARekeyWhoseAnswerWasLostStillWritesItsAuditLine(t *testing.T) {
 			}
 			restore := continuityRegistration{r.handler, restored, "restored-host", boxClaims("ada@example.com", "restored-host", restored), ""}
 			registerForContinuity(t, r.brokerRig, restore, row.status)
+			if now := r.clk.Now(); row.byFinal && now.After(r.final) {
+				t.Fatalf("the registration answered %s past final, the end of its budget and of its record write's own bound", now.Sub(r.final))
+			}
 			r.deps.consumers.beforeAnswer, r.deps.afterRegistrationUnlock = nil, nil
 			if got := attempts.Load(); !row.writes(got) {
 				t.Fatalf("the registration made %d record writes", got)
@@ -236,5 +267,28 @@ func TestARekeyWhoseAnswerWasLostStillWritesItsAuditLine(t *testing.T) {
 			}
 			requireRekeyAudit(t, r.brokerRig, principal, principal, r.caller.JKT(), restored.JKT())
 		})
+	}
+}
+
+// A registration whose store work ran past its budget is still answered by final, budgetEnds +
+// knownRecordWriteBound: the read of the bucket's leader that checks its admission after the row
+// ends at final, however late it starts. Here the work before that read ends half a bound past the
+// budget, and the read gets no answer until its context ends. The registration is refused 503 at
+// final, since no time is left to write its record.
+func TestARegistrationPastItsBudgetEndsItsAdmissionCheckByFinal(t *testing.T) {
+	r := newLostAnswerRig(t)
+	restored := ciphertokentest.NewCaller(t)
+	r.deps.afterRegistrationUnlock = func(string) {
+		r.clk.Set(r.final.Add(-knownRecordWriteBound() / 2))
+		r.armLeaderRead(func(ctx context.Context) { r.waitOut(t, ctx) }, nil)
+	}
+	restore := continuityRegistration{r.handler, restored, "restored-host", boxClaims("ada@example.com", "restored-host", restored), ""}
+	registerForContinuity(t, r.brokerRig, restore, http.StatusServiceUnavailable)
+	r.deps.afterRegistrationUnlock = nil
+	if now := r.clk.Now(); now.After(r.final) {
+		t.Fatalf("the registration answered %s past final, the end of its budget and of its admission check's own bound", now.Sub(r.final))
+	}
+	if ran, armed := r.knownReads.leader.Load(), r.arms.Load(); ran != armed {
+		t.Fatalf("control: %d of the %d leader reads the test armed ran", ran, armed)
 	}
 }
