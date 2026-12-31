@@ -3604,11 +3604,19 @@ function installRelay(
   function dropFromTopics(topics: readonly string[]): void {
     if (topics.length === 0) return
     followedTopics.unfollow(topics)
-    if (vars.relay?.sessionID !== identity.id) return
-    setRelayFollowed(
-      vars.relay.delivery,
-      registrationTopics(vars.directSubject, followedTopics.topics(), heldRoles({ vars })),
+    const { relay, unopened } = vars
+    const left = registrationTopics(
+      vars.directSubject,
+      followedTopics.topics(),
+      heldRoles({ vars }),
     )
+    if (relay?.sessionID === identity.id) setRelayFollowed(relay.delivery, left)
+    else if (unopened?.sessionID === identity.id) {
+      for (const topic of topics) {
+        if (!left.includes(topic)) delete unopened.snapshot.follows[topic]
+      }
+      savePosition(unopened, sessionStderr)
+    }
   }
 
   function dropFromTopicsAndRegistry(
@@ -5336,9 +5344,11 @@ export async function startChannelSession<Host extends object = never, Mod = nev
           for (const topic of fresh) vars.unopened.snapshot.follows[topic] ??= askedAt
           savePosition(vars.unopened, sessionStderr)
         }
+        const asked = topicTurns.wait(fresh, askedAt)
+        asked.end()
         let isSaved = !isChanged || (await ledger.followedChanged())
         if (vars.relay?.sessionID === sessionID) {
-          const kept = fresh.filter((topic) => userTopics.has(topic))
+          const kept = fresh.filter((topic) => userTopics.has(topic) && !asked.isOvertaken(topic))
           vars.relay.delivery.adoptFollows(kept, askedAt)
         }
         const sameSession = (): void => {

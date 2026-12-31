@@ -676,6 +676,94 @@ describe("a follow made while a session is still opening", () => {
       await stopped(scheduler, second, restarted)
     }
   })
+
+  test("it is saved with its own time after an unfollow, so a removal asked before it does not end it after a kill and a restart", async () => {
+    const sessionID = "ses_rows_opening_again"
+    const topic = "notifications.dispatch.issue.INFRA-98"
+    const stateDirectory = scratchState()
+    const listener = createListenerModel()
+    const { scheduler, start, kill, saved } = scheduledClaude(listener, { seed: 95, product })
+    const first = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, first, stateDirectory, sessionID, {
+      handoffPid: first.pid,
+    })
+    const opening = `${sessionID}_next`
+    const reading = listener.holdNext(
+      ({ op, session: named }) => op === "read" && named === opening,
+      "before-apply",
+    )
+    await first.handOff(stateDirectory, opening)
+    await scheduler.advance(250)
+    await takeDueTimers(scheduler, "p1")
+    await reading.reached
+    void act(scheduler, first, "first follow", () => session.follow([topic]))
+    await scheduler.settle()
+    void act(scheduler, first, "unfollow", () => session.unfollow([topic]))
+    await scheduler.settle()
+    await scheduler.advance(20_000)
+    const removalAt = first.process.now()
+    await scheduler.advance(20_000)
+    const askedAt = first.process.now()
+    void act(scheduler, first, "follow", () => session.follow([topic]))
+    await scheduler.settle()
+    reading.release()
+    await scheduler.settle()
+    const { state, position } = saved(opening)
+    kill(first)
+    const second = start("p2", { offset: 1_000 })
+    const restarted = await started(scheduler, second, stateDirectory, opening)
+    try {
+      dispatchRemoval(second, opening, "rows-older-removal", removalAt, [topic], 9)
+      await takeFrame(scheduler, second)
+      await scheduler.settle()
+
+      expect({
+        saved: [state?.topics.includes(topic), position?.follows[topic]],
+        followed: restarted.topics().includes(topic),
+        row: listener.row(opening)?.topics.includes(topic),
+      }).toEqual({ saved: [true, askedAt], followed: true, row: true })
+    } finally {
+      await stopped(scheduler, second, restarted)
+    }
+  })
+})
+
+describe("a topic that is asked for again after a person asked to remove it", () => {
+  test("the removal ends it where it arrives only after a restart, and the agent is shown the removal", async () => {
+    const sessionID = "ses_rows_asked_again"
+    const label = "rows-asked-again-removal"
+    const topic = "notifications.dispatch.issue.INFRA-99"
+    const stateDirectory = scratchState()
+    const listener = createListenerModel()
+    const { scheduler, start, kill } = scheduledClaude(listener, { seed: 96, product })
+    const first = start("p1", { offset: 1_000 })
+    const session = await started(scheduler, first, stateDirectory, sessionID)
+    await acted(scheduler, first, "follow", () => session.follow([topic]))
+    await scheduler.advance(120_000)
+    const removalAt = first.process.now()
+    await scheduler.advance(60_000)
+    await acted(scheduler, first, "follow-again", () => session.follow([topic]))
+    kill(first)
+    const second = start("p2", { offset: 1_000 })
+    const notifier = new FakeNotifier()
+    const restarted = await started(scheduler, second, stateDirectory, sessionID, { notifier })
+    try {
+      const restored = restarted.topics().includes(topic)
+      dispatchRemoval(second, sessionID, label, removalAt, [topic], 9)
+      await takeFrame(scheduler, second)
+      await scheduler.advance(HEARTBEAT_MS)
+      await takeDueTimers(scheduler, "p2")
+
+      expect({
+        restored,
+        followed: restarted.topics().includes(topic),
+        row: listener.row(sessionID)?.topics.includes(topic),
+        shown: notifier.notifications.filter(({ eventId }) => eventId === label).length,
+      }).toEqual({ restored: true, followed: false, row: false, shown: 1 })
+    } finally {
+      await stopped(scheduler, second, restarted)
+    }
+  })
 })
 
 describe("a follow after a move to another session and back", () => {
