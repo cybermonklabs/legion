@@ -8,12 +8,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -746,5 +748,196 @@ func TestPrepareGenerationRejectsPartialCompressorInput(t *testing.T) {
 	if err == nil {
 		_ = prepared.Close()
 		t.Fatal("compressor returned only one byte of the sealed database and preparation succeeded")
+	}
+}
+
+func storeTestSeedReceiptName(generation string) string {
+	return "v1/" + objectTestRepo + "/repositories/123456789/engines/" + objectTestEngineHash + "/seed-receipts/" + generation + ".json"
+}
+
+// InitializeIndex writes an index only where none exists, with a create-only write, and keeps the
+// index of a writer that created one first.
+func TestInitializeIndexCreatesOnlyAnAbsentIndex(t *testing.T) {
+	indexName := objectTestIndexName()
+	engine := objectTestEngine()
+	kept, err := jsonv2.Marshal(Index{Engine: engine, Entries: []Entry{}, Withdrawn: []string{objectTestGeneration}, Retired: []RetiredEntry{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		existing bool
+		winner   bool
+	}{
+		{name: "absent"},
+		{name: "existing", existing: true},
+		{name: "concurrent_creator", winner: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			serveFixtureObjectList(fake)
+			if tc.existing {
+				fake.put(indexName, kept)
+			}
+			if tc.winner {
+				fake.beforeUpload = func(name string) {
+					if name == indexName && fake.live[name] == 0 {
+						fake.putLocked(name, kept)
+					}
+				}
+			}
+			if err := store.InitializeIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine); err != nil {
+				t.Fatalf("InitializeIndex: %v", err)
+			}
+			var uploads []storageTestRequest
+			for _, request := range fake.history() {
+				if request.kind == "upload" {
+					uploads = append(uploads, request)
+				}
+			}
+			fake.mu.Lock()
+			live := fake.objects[indexName][fake.live[indexName]]
+			fake.mu.Unlock()
+			if tc.existing {
+				if len(uploads) != 0 {
+					t.Fatalf("InitializeIndex wrote %v where an index existed", uploads)
+				}
+			} else if !slices.Equal(uploads, []storageTestRequest{{"upload", indexName, "0"}}) {
+				t.Fatalf("InitializeIndex uploads = %v, want one create-only write of %s", uploads, indexName)
+			}
+			if tc.existing || tc.winner {
+				if !bytes.Equal(live, kept) {
+					t.Fatalf("InitializeIndex replaced the index that was there first with %s", live)
+				}
+				return
+			}
+			index, err := store.ReadIndexForEngine(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine)
+			if err != nil || len(index.Entries) != 0 || len(index.Withdrawn) != 0 || len(index.Retired) != 0 {
+				t.Fatalf("created index = %+v, %v, want an empty index of the engine", index, err)
+			}
+		})
+	}
+}
+
+// Ruling 104: an index that is missing after a fixture seeded the chain is lost history, and
+// InitializeIndex must not hide it under a new empty index.
+func TestInitializeIndexRefusesMissingIndexWithSeedReceipt(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	serveFixtureObjectList(fake)
+	engine := objectTestEngine()
+	if err := store.writeSeedReceipt(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine.Hash, objectTestGeneration); err != nil {
+		t.Fatal(err)
+	}
+	start := len(fake.history())
+	err := store.InitializeIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, engine)
+	receipt := "gs://" + objectTestBucket + "/" + storeTestSeedReceiptName(objectTestGeneration)
+	if err == nil || !strings.Contains(err.Error(), "UNKNOWN") || !strings.Contains(err.Error(), receipt) {
+		t.Fatalf("InitializeIndex = %v, want UNKNOWN naming %s", err, receipt)
+	}
+	for _, request := range fake.history()[start:] {
+		if request.kind == "upload" {
+			t.Fatalf("InitializeIndex wrote %s while a seed receipt exists", request.name)
+		}
+	}
+}
+
+// InitializeIndex accepts an existing index only for the registered engine row.
+func TestInitializeIndexRefusesAnotherEngineRow(t *testing.T) {
+	fake, store := newObjectTestStore(t)
+	serveFixtureObjectList(fake)
+	stored := objectTestEngine()
+	stored.Release = "v0.9.0"
+	fake.putJSON(objectTestIndexName(), Index{Engine: stored, Entries: []Entry{}, Withdrawn: []string{}, Retired: []RetiredEntry{}})
+	start := len(fake.history())
+	err := store.InitializeIndex(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, objectTestEngine())
+	if !errors.Is(err, ErrObjectIntegrity) {
+		t.Fatalf("InitializeIndex over an index of release %s = %v, want an integrity error", stored.Release, err)
+	}
+	for _, request := range fake.history()[start:] {
+		if request.kind == "upload" {
+			t.Fatalf("InitializeIndex wrote %s over an index of another engine row", request.name)
+		}
+	}
+}
+
+func TestReadIndexForEngineRequiresTheRegisteredEngineRow(t *testing.T) {
+	stored := Engine{Hash: objectTestEngineHash, Release: "v1.0.0", Settings: map[string]string{ParseTimeoutSetting: "1000"}}
+	for _, tc := range []struct {
+		name       string
+		registered Engine
+		bodyHash   string
+		missing    bool
+	}{
+		{name: "registered", registered: stored},
+		{name: "other_release", registered: Engine{Hash: stored.Hash, Release: "v1.0.1", Settings: map[string]string{ParseTimeoutSetting: "1000"}}},
+		{name: "other_setting_value", registered: Engine{Hash: stored.Hash, Release: stored.Release, Settings: map[string]string{ParseTimeoutSetting: "2000"}}},
+		{name: "extra_setting", registered: Engine{Hash: stored.Hash, Release: stored.Release, Settings: map[string]string{ParseTimeoutSetting: "1000", ValueReferencesSetting: "1"}}},
+		{name: "other_hash_in_body", registered: stored, bodyHash: strings.Repeat("d", 64)},
+		{name: "missing_index", registered: stored, missing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			if !tc.missing {
+				body := stored
+				if tc.bodyHash != "" {
+					body.Hash = tc.bodyHash
+				}
+				fake.putJSON(objectTestIndexName(), Index{Engine: body, Entries: []Entry{}, Withdrawn: []string{}, Retired: []RetiredEntry{}})
+			}
+			index, err := store.ReadIndexForEngine(t.Context(), objectTestBucket, objectTestRepo, objectTestRepositoryID, tc.registered)
+			switch {
+			case tc.missing:
+				if !errors.Is(err, storage.ErrObjectNotExist) {
+					t.Fatalf("ReadIndexForEngine of a missing index = %v, want storage.ErrObjectNotExist", err)
+				}
+			case tc.name == "registered":
+				if err != nil || index.Engine.Release != stored.Release || index.Engine.Settings[ParseTimeoutSetting] != "1000" {
+					t.Fatalf("ReadIndexForEngine = %+v, %v, want the stored engine row", index.Engine, err)
+				}
+			default:
+				if !errors.Is(err, ErrObjectIntegrity) {
+					t.Fatalf("ReadIndexForEngine with registered %+v over stored %+v (hash %q) = %v, want an integrity error",
+						tc.registered, stored, tc.bodyHash, err)
+				}
+			}
+		})
+	}
+}
+
+// ReadSeedReceipts names each receipt that a fixture wrote, and refuses a receipt under the chain's
+// prefix whose body names another chain or generation.
+func TestReadSeedReceiptsChecksEachReceiptIdentity(t *testing.T) {
+	own := seedReceipt{Repo: objectTestRepo, RepositoryID: objectTestRepositoryID, Engine: objectTestEngineHash, Generation: objectTestGeneration}
+	for _, tc := range []struct {
+		name    string
+		receipt seedReceipt
+	}{
+		{name: "written"},
+		{name: "other_engine", receipt: seedReceipt{Repo: own.Repo, RepositoryID: own.RepositoryID, Engine: strings.Repeat("d", 64), Generation: own.Generation}},
+		{name: "other_repository_id", receipt: seedReceipt{Repo: own.Repo, RepositoryID: own.RepositoryID + 1, Engine: own.Engine, Generation: own.Generation}},
+		{name: "other_generation", receipt: seedReceipt{Repo: own.Repo, RepositoryID: own.RepositoryID, Engine: own.Engine, Generation: objectTestOtherGeneration}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake, store := newObjectTestStore(t)
+			serveFixtureObjectList(fake)
+			if tc.name == "written" {
+				if err := store.writeSeedReceipt(t.Context(), objectTestBucket, own.Repo, own.RepositoryID, own.Engine, own.Generation); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				fake.putJSON(storeTestSeedReceiptName(own.Generation), tc.receipt)
+			}
+			receipts, err := store.ReadSeedReceipts(t.Context(), objectTestBucket, own.Repo, own.RepositoryID, own.Engine)
+			if tc.name == "written" {
+				want := map[string]string{"gs://" + objectTestBucket + "/" + storeTestSeedReceiptName(own.Generation): own.Generation}
+				if err != nil || !maps.Equal(receipts, want) {
+					t.Fatalf("ReadSeedReceipts = %v, %v, want %v", receipts, err, want)
+				}
+				return
+			}
+			if !errors.Is(err, ErrObjectIntegrity) {
+				t.Fatalf("ReadSeedReceipts with receipt %+v under generation %s = %v, %v, want an integrity error", tc.receipt, own.Generation, receipts, err)
+			}
+		})
 	}
 }
