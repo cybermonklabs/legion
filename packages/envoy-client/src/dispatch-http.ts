@@ -105,13 +105,11 @@ import type {
   SpecCheckResultInput,
   SpecCheckResults,
   SpecFormRead,
-  SpecSource,
   StatusChangeAnswer,
   StatusChangeInput,
   Subscriber,
   Suggestions,
   UpdateIssueInput,
-  WhoamiResponse,
   WithWriteRecipients,
   WriteValue,
 } from "@legion/contracts";
@@ -166,6 +164,7 @@ import {
   type MeInbox,
   type MergeBotShadowV2,
   type MergeBotStagingsV2,
+  type MeV2,
   type NodeOperationsInput,
   type NodeOperationsWritten,
   type PageOfArchitectureSource,
@@ -175,6 +174,7 @@ import {
   type PageOfHandoffV2,
   type ProjectV2,
   type ResolveAskStateInput,
+  type SpecSource,
   type WorkflowRunReportInput,
   type WorkflowRunReportReceipt,
   WorkflowRunReportReceiptSchema,
@@ -2122,8 +2122,8 @@ export class DispatchClient {
     return this.#json("GET", ["api", "v1", "agents"]);
   }
 
-  async whoami(): Promise<WhoamiResponse> {
-    return this.#json("GET", ["api", "v1", "whoami"]);
+  async whoami(): Promise<MeV2> {
+    return this.#json("GET", ["api", "v2", "me"]);
   }
 
   async limits(): Promise<DispatchLimitSet> {
@@ -2174,7 +2174,7 @@ export class DispatchClient {
   }
 
   async listSpecSources(project: string): Promise<SpecSource[]> {
-    return this.#json("GET", ["api", "v1", "projects", project, "spec-sources"]);
+    return this.#wholeList(["api", "v2", "projects", project, "spec-sources"], (row) => row.repo);
   }
 
   async resolveAsk(id: string, input: ResolveAskStateInput): Promise<AskWriteV2> {

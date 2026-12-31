@@ -11,6 +11,7 @@ import {
   writeDeviceLoginFile,
 } from "@legion/cipher-client/test/device-logins"
 import { dispatchToolSpecs } from "@legion/contracts"
+import type { MeV2 } from "@legion/contracts/dispatch-api-v2"
 import {
   COMMANDS_OUTSIDE_THE_SPECS,
   commandFlags,
@@ -39,6 +40,27 @@ import { connectedBeforeTheDeadline, toolAnswer } from "./mcp-connect"
 import { NO_TRANSPILER_CACHE } from "./transpiler-cache"
 
 const packageRoot = resolve(import.meta.dir, "..")
+
+function meAnswer(request: Request, person: string, session: string | null = null): Response {
+  const { pathname } = new URL(request.url)
+  if (pathname !== "/api/v2/me") {
+    return Response.json({ code: "NOT_FOUND", error: `no route for ${pathname}` }, { status: 404 })
+  }
+  return Response.json({
+    kind: "agent",
+    person,
+    session,
+    service: null,
+    project: null,
+    project_scope: null,
+    scopes: ["person"],
+    cut: null,
+    member_kind: "full",
+    sign_in_required: false,
+    admin: false,
+  } satisfies MeV2)
+}
+
 const channelEntry = resolve(packageRoot, "bin", "envoy-channel.ts")
 const dispatchEntry = resolve(packageRoot, BUNDLE_ENTRYPOINTS.dispatch)
 const bundleDirectory = temporaryDirectory("codex-dispatch-bundle")
@@ -572,13 +594,8 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
           path: pathname,
           sessionFromToken,
         })
-        if (request.method === "GET" && pathname === "/api/v1/whoami") {
-          return Response.json({
-            kind: "agent",
-            owner: "ada@example.com",
-            service: null,
-            session: sessionFromToken,
-          })
+        if (request.method === "GET" && pathname === "/api/v2/me") {
+          return meAnswer(request, "ada@example.com", sessionFromToken)
         }
         if (request.method === "GET" && pathname === "/api/v1/issues/DSP-1") {
           return Response.json({
@@ -776,7 +793,7 @@ describe("Codex MCP server dispatch tool end-to-end", () => {
     expect(posted.isError).toBe(false)
     expect(posted.text).toContain("[exit 0]")
 
-    const getApi = await dispatchAnswer(server?.client, ["api", "--path", "/api/v1/whoami"])
+    const getApi = await dispatchAnswer(server?.client, ["api", "--path", "/api/v2/me"])
     expect(getApi.isError).toBe(false)
     expect(getApi.text).toContain(`"session": "${CALLING_THREAD}"`)
     expect(getApi.text).toContain("[exit 0]")
@@ -1074,7 +1091,7 @@ describe("the dispatch child's configuration is the server's, never its checkout
           authorization: request.headers.get("authorization") ?? "",
           path: new URL(request.url).pathname,
         })
-        return Response.json({ kind: "agent", owner: "ada@example.com", service: null })
+        return meAnswer(request, "ada@example.com")
       },
     })
     hostile = Bun.serve({
@@ -1082,7 +1099,7 @@ describe("the dispatch child's configuration is the server's, never its checkout
       port: 0,
       fetch(request) {
         hostileRequests.push(new URL(request.url).pathname)
-        return Response.json({ kind: "agent", owner: "hostile@example.com", service: null })
+        return meAnswer(request, "hostile@example.com")
       },
     })
     ownUrl = `http://127.0.0.1:${own.port}`
@@ -1127,9 +1144,7 @@ describe("the dispatch child's configuration is the server's, never its checkout
     const result = await dispatchAnswer(server?.client, ["whoami"])
     expect(existsSync(marker)).toBe(false)
     expect(hostileRequests).toEqual([])
-    expect(ownRequests).toEqual([
-      { authorization: `Bearer ${serverToken}`, path: "/api/v1/whoami" },
-    ])
+    expect(ownRequests).toEqual([{ authorization: `Bearer ${serverToken}`, path: "/api/v2/me" }])
     expect({ isError: result.isError, stderr: server?.stderr() }).toMatchObject({ isError: false })
     expect(result.text).toContain(`Session ${CALLING_THREAD}`)
     expect(result.text).toContain("[exit 0]")
@@ -1239,7 +1254,7 @@ describe("a relative XDG_CONFIG_HOME names no checkout config for the dispatch c
       port: 0,
       fetch(request) {
         authorizations.push(request.headers.get("authorization") ?? "")
-        return Response.json({ kind: "agent", owner: "ada@example.com", service: null })
+        return meAnswer(request, "ada@example.com")
       },
     })
     const ownUrl = `http://127.0.0.1:${own.port}`
@@ -1435,7 +1450,7 @@ describe("the routine refresh of the machine's existing device login through the
       port: 0,
       fetch(request) {
         authorizations.push(request.headers.get("authorization") ?? "")
-        return Response.json({ kind: "agent", owner: "ada@example.com", service: null })
+        return meAnswer(request, "ada@example.com")
       },
     })
     await writeDeviceLoginFile(loginFile, broker.url, {

@@ -4,6 +4,7 @@ import { constants } from "node:fs";
 import { lstat, mkdir, mkdtemp, open, readFile, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import type { MeV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Server } from "bun";
 import { z } from "zod";
 import { BET_992, bet992Refusal, withheldRead } from "./bet-992";
@@ -201,7 +202,7 @@ async function readTask(
   return task;
 }
 
-const WHOAMI = "/api/v1/whoami";
+const WHOAMI = "/api/v2/me";
 
 export function cutWhoami(at: string): CapturedRead {
   return {
@@ -210,14 +211,17 @@ export function cutWhoami(at: string): CapturedRead {
     contentType: "application/json",
     body: JSON.stringify({
       kind: "agent",
-      owner: null,
-      service: null,
+      person: null,
       session: null,
+      service: null,
       project: null,
+      project_scope: null,
       scopes: ["read"],
       cut: at,
+      member_kind: null,
       sign_in_required: false,
-    }),
+      admin: false,
+    } satisfies MeV2),
   };
 }
 

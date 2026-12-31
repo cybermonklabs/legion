@@ -164,24 +164,32 @@ describe("run_owner_cases", () => {
   );
 });
 
-describe("a staged case that holds the /api/v1 answer of the plans read", () => {
-  const stored = capturedAnswer("/api/v1/projects/INFRA/plans?planned_or_rated=true&limit=20", {
-    project: "INFRA",
-    issues: [],
-    total: 0,
-    finished_total: 0,
-  });
+describe("a staged case that holds an /api/v1 answer the command no longer asks", () => {
   const current = StagedCase.parse(JSON.parse(bundleOf("c".repeat(40))));
-  const old = {
-    ...current,
-    dispatch: [...current.dispatch.filter((read) => !PLANS_ROUTE.test(read.path)), stored],
-  };
 
-  test("is refused when it is loaded, with the words to stage it again", () => {
-    expect(StagedCase.safeParse(old).error?.issues).toMatchObject([
+  test.each([
+    [
+      "dispatch plans",
+      PLANS_ROUTE,
+      capturedAnswer("/api/v1/projects/INFRA/plans?planned_or_rated=true&limit=20", {
+        project: "INFRA",
+        issues: [],
+        total: 0,
+        finished_total: 0,
+      }),
+    ],
+    [
+      "the dispatch command",
+      /^\/api\/v2\/me$/,
+      capturedAnswer("/api/v1/whoami", { kind: "agent", owner: null, cut: current.at }),
+    ],
+  ])("is refused when it is loaded, with the words to stage it again: %s", (asker, now, stored) => {
+    const dispatch = [...current.dispatch.filter((read) => !now.test(read.path)), stored];
+
+    expect(StagedCase.safeParse({ ...current, dispatch }).error?.issues).toMatchObject([
       {
         path: ["dispatch"],
-        message: `the case holds the answer of GET ${stored.path}, which dispatch plans no longer asks: stage the case again`,
+        message: `the case holds the answer of GET ${stored.path}, which ${asker} no longer asks: stage the case again`,
       },
     ]);
   });
@@ -236,7 +244,7 @@ test(
         uncaptured: reads.filter((each) => !each.captured),
       }).toEqual({ code: 0, stderr: "", uncaptured: [] });
       expect(reads.map(({ path: route }) => route.split("?")[0])).toEqual(
-        expect.arrayContaining(["/api/v1/whoami", `/api/v1/issues/${kase.owner}`])
+        expect.arrayContaining(["/api/v2/me", `/api/v1/issues/${kase.owner}`])
       );
     } finally {
       server.stop(true);

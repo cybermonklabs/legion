@@ -1270,6 +1270,8 @@ describe("each write method", () => {
     ["DELETE", "/api/v1/projects/ACME/proven-sessions"],
     ["PUT", "/api/v1/projects/ACME/spec-sources/acme/repo"],
     ["DELETE", "/api/v1/projects/ACME/spec-sources/acme/repo"],
+    ["PUT", "/api/v2/projects/ACME/spec-sources/acme/repo"],
+    ["DELETE", "/api/v2/projects/ACME/spec-sources/acme/repo"],
     ["PUT", "/api/v1/projects/ACME/architecture-sources/acme/repo"],
     ["DELETE", "/api/v1/projects/ACME/architecture-sources/acme/repo"],
   ])("sends the settings write %s %s as written", async (method, path) => {

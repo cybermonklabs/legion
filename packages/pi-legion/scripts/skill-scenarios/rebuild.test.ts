@@ -12,6 +12,7 @@ import {
   DISPATCH_ASKS_HEADER,
   DISPATCH_INVALID_AS_OF,
 } from "@legion/contracts/dispatch-api-limits";
+import type { MeV2 } from "@legion/contracts/dispatch-api-v2";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { hostGate } from "@legion/test-fixtures/host-gate";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
@@ -425,19 +426,28 @@ test.each([
     (old: string) => ({ world: { ...planningKase.world, dispatch: [{ path: old, body: "{}" }] } }),
   ],
 ])(
-  "a case whose %s names the old address of the plans is refused before it is staged",
+  "a case whose %s names an old address of the plans or of the caller is refused before it is staged",
   (member, change) => {
-    const old = "/api/v1/projects/DEMO/plans?limit=20";
     const problems = (route: string) =>
       RebuildCase.safeParse({ ...planningKase, ...change(route) }).error?.issues;
 
-    expect(problems(old)).toMatchObject([
-      {
-        path: member.split("."),
-        message: `the case names GET ${old}, which dispatch plans no longer asks: change it in the case to the route under /api/v2`,
-      },
-    ]);
-    expect(problems(old.replace("/v1/", "/v2/"))).toBeUndefined();
+    for (const [old, words, now] of [
+      [
+        "/api/v1/projects/DEMO/plans?limit=20",
+        "which dispatch plans no longer asks: change it in the case to the route under /api/v2",
+        "/api/v2/projects/DEMO/plans?limit=20",
+      ],
+      [
+        "/api/v1/whoami",
+        "which the dispatch command no longer asks: change it in the case to GET /api/v2/me",
+        "/api/v2/me",
+      ],
+    ] as const) {
+      expect(problems(old)).toMatchObject([
+        { path: member.split("."), message: `the case names GET ${old}, ${words}` },
+      ]);
+      expect(problems(now)).toBeUndefined();
+    }
   }
 );
 
@@ -3975,18 +3985,26 @@ test("rebuild captures a planning case's fixed reads as of the case's time", asy
   ]);
   expect(staged?.world).toEqual(planningKase.world);
   const answers = new Map(staged?.dispatch.map((read) => [read.path, read]));
-  expect([...answers.keys()]).toEqual([...planningReads, "/api/v1/whoami", BLOCK_SCHEMA_ROUTE]);
+  expect([...answers.keys()]).toEqual([...planningReads, "/api/v2/me", BLOCK_SCHEMA_ROUTE]);
   expect(JSON.parse(textOf(answers.get(plansRoute)) ?? "")).toMatchObject({
     items: [{ issue: "DEMO-5" }],
   });
   expect(JSON.parse(textOf(answers.get("/api/v1/issues/DEMO-21/comments")) ?? "")).toEqual([
     planningComment,
   ]);
-  expect(JSON.parse(textOf(answers.get("/api/v1/whoami")) ?? "")).toMatchObject({
+  expect(JSON.parse(textOf(answers.get("/api/v2/me")) ?? "")).toEqual({
     kind: "agent",
+    person: null,
+    session: null,
+    service: null,
+    project: null,
+    project_scope: null,
     scopes: ["read"],
     cut: planningKase.at,
-  });
+    member_kind: null,
+    sign_in_required: false,
+    admin: false,
+  } satisfies MeV2);
 
   const refused = fixture();
   const ancestor = "/api/v1/issues/DEMO-1";
@@ -4052,7 +4070,7 @@ test.each([
     expect(uploads).toHaveLength(1);
     expect(staged?.dispatch.map((read) => read.path)).toEqual([
       ...planningReads,
-      "/api/v1/whoami",
+      "/api/v2/me",
       BLOCK_SCHEMA_ROUTE,
     ]);
     expect(record).toEqual([
@@ -4094,7 +4112,7 @@ test("rebuild stages a planning case whose search Dispatch answers 503 SEARCH_TI
   expect(timedOut.uploads).toHaveLength(1);
   expect(timedOut.staged?.dispatch.map((read) => read.path)).toEqual([
     ...planningReads,
-    "/api/v1/whoami",
+    "/api/v2/me",
     BLOCK_SCHEMA_ROUTE,
   ]);
   expect(timedOut.record).toEqual([
