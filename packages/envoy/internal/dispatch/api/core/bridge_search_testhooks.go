@@ -267,6 +267,8 @@ var SearchAsOfEntryIssueAtCutForTest = searchAsOfEntryIssueAtCut
 
 var SearchAsOfIssueStatusForTest = searchAsOfIssueStatus
 
+var SearchAsOfIssueOfForTest = searchAsOfIssueOf
+
 var SearchAsOfKeywordLegsForTest = searchAsOfKeywordLegs
 
 var SearchAsOfKeywordQueryForTest = searchAsOfKeywordQuery
@@ -282,6 +284,8 @@ const SearchAsOfRankedPageForTest = searchAsOfRankedPage
 var SearchAsOfShownForTest = searchAsOfShown
 
 var SearchAsOfTextsForTest = searchAsOfTexts
+
+const SearchAsOfTextsOfProjectForTest = searchAsOfTextsOfProject
 
 var SearchAsOfVersionAtForTest = searchAsOfVersionAt
 
@@ -463,7 +467,11 @@ var SearchMeaningMessageProjectionForTest = searchMeaningMessageProjection
 
 const SearchMeaningUnindexedKindsForTest = searchMeaningUnindexedKinds
 
+const SearchMessageKindForTest = searchMessageKind
+
 const SearchIssueKindForTest = searchIssueKind
+
+const SearchAskKindForTest = searchAskKind
 
 const SearchNoKindForTest = SearchNoKind
 
@@ -569,6 +577,8 @@ const SearchShapeMeaningJoinedForTest = searchShapeMeaningJoined
 
 const SearchShapeMeaningScopedForTest = searchShapeMeaningScoped
 
+const SearchShapeNoneForTest = searchShapeNone
+
 func SearchStatementsBm25CountForTest(v *searchStatements) string { return v.bm25Count }
 
 func SearchStatementsBm25ReadForTest(v *searchStatements) [searchBM25Paths]string { return v.bm25Read }
@@ -606,6 +616,8 @@ var SearchStatusCommentVectorSQLForTest = searchStatusCommentVectorSQL
 
 const SearchStepBM25ReadForTest = searchStepBM25Read
 
+const SearchStepWordsReadForTest = searchStepWordsRead
+
 var SearchStepClockEndEmbeddingForTest = searchStepClock.endEmbedding
 
 var SearchStepClockEndForTest = searchStepClock.end
@@ -615,9 +627,7 @@ type SearchStepClockFieldsForTest struct {
 	Started time.Time
 }
 
-func SearchStepClockFinishBM25ForTest(step searchStepClock, ctx context.Context, err error, path string) {
-	step.finishBM25(ctx, err, path)
-}
+var SearchStepClockFinishReadForTest = searchStepClock.finishRead
 
 func SearchStepClockStartedForTest(v *searchStepClock) *time.Time { return &v.started }
 
@@ -669,7 +679,7 @@ var SearchTraceRecordIDForTest = (*SearchTrace).RecordID
 
 var SearchTraceSettleForTest = (*SearchTrace).settle
 
-var SearchTraceStartBM25ForTest = (*SearchTrace).startBM25
+var SearchTraceStartReadForTest = (*SearchTrace).startRead
 
 var SearchTraceStartForTest = (*SearchTrace).start
 
