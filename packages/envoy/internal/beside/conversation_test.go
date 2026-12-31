@@ -456,6 +456,36 @@ func TestARefusedMessageHoldsUpNoOther(t *testing.T) {
 	r.wantNotSettled()
 }
 
+func TestMessagesWaitShortlyWhileAdmissionIsClosed(t *testing.T) {
+	for _, when := range []string{"before the steer", "before the prompt"} {
+		t.Run(when, func(t *testing.T) {
+			h := startHub(t)
+			asks := 3
+			if h.closed = when == "before the steer"; !h.closed {
+				asks++
+				h.idle = func() {
+					h.mu.Lock()
+					defer h.mu.Unlock()
+					h.closed = true
+				}
+			}
+			r := join(t, h)
+			began := time.Now()
+			r.put("m1", "m2", "m3")
+			h.awaitAsked(asks)
+			require.Greater(t, time.Since(began), closedWait, "one message asks for all of them")
+			r.wantNotSettled()
+			h.mu.Lock()
+			h.closed = false
+			h.mu.Unlock()
+			h.waitFor("m1", "m2", "m3")
+			require.Less(t, time.Since(began), longestWait)
+			h.save()
+			r.wantSettled("m1", "m2", "m3")
+		})
+	}
+}
+
 func TestADroppedMessageMissesAShortTurn(t *testing.T) {
 	for _, row := range []struct {
 		name string
