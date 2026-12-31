@@ -261,11 +261,9 @@ const ReasonTargetNotReadableForTest = reasonTargetNotReadable
 
 var ReceiptErrorForTest = receiptError
 
-type RequestPartForTest = requestPart
+type RequestPartForTest = core.RequestPart
 
 type ResolvedCheckForTest = resolvedCheck
-
-var RouteFromPolicyForTest = routeFromPolicy
 
 func RouteLayerJudgeForTest(v *routeLayer) layerJudge { return v.judge }
 

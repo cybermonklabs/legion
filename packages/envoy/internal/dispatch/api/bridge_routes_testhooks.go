@@ -46,7 +46,7 @@ var CallerRuleRefusalsForTest = callerRuleRefusals
 
 var ComposedRoutesForTest = composedRoutes
 
-const DocumentOwnerNoneForTest = documentOwnerNone
+const DocumentOwnerNoneForTest = core.DocumentOwnerNone
 
 type DocumentSocketForTest = documentSocket
 
@@ -60,7 +60,7 @@ const HorizonObserveEveryForTest = horizonObserveEvery
 
 type InboxScopeFiltersForTest = inboxScopeFilters
 
-const IncludedPageMaxForTest = includedPageMax
+const IncludedPageMaxForTest = core.IncludedPageMax
 
 const KeyedLeaseRenewalForTest = keyedLeaseRenewal
 
@@ -120,7 +120,7 @@ type RawFieldKeyOfForTest = rawFieldKeyOf
 
 var RawFieldMatchForTest = rawFieldMatch
 
-type ReadWritesForTest = readWrites
+type ReadWritesForTest = core.ReadWrites
 
 type ReferenceRowV2ForTest = referenceRowV2
 
@@ -138,7 +138,7 @@ var RouteIndexEntriesForTest = routeIndexEntries
 
 type RouteIndexForTest = routeIndex
 
-type RouteIndexPositionForTest = routeIndexPosition
+type RouteIndexPositionForTest = core.RouteIndexPosition
 
 var RouteIndexV2EntriesForTest = routeIndexV2Entries
 

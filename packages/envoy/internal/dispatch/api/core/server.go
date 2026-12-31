@@ -440,14 +440,11 @@ func DetachedFrom(ctx context.Context) context.Context {
 	return store.WithBeforeWrite(WithoutAuthTime(accesslog.Detached(context.WithoutCancel(ctx))), nil)
 }
 
-// goReadWorker counts a read worker for a test that joins it. Production leaves readWorkers nil
-// and starts the same goroutine without a counter.
+// GoReadWorker runs work in a goroutine of its own, which ReadWorkers counts. Only tests wait on
+// that counter: a shutdown does not. Nothing may stop it, since Go drops the work given to a
+// stopped counter.
 func (s *Server) GoReadWorker(work func()) {
-	if workers := s.ReadWorkers; workers != nil {
-		workers.Go(work)
-		return
-	}
-	go work()
+	s.ReadWorkers.Go(work)
 }
 
 const MeaningSearchLimit = 4
