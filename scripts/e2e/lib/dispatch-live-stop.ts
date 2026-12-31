@@ -2607,7 +2607,7 @@ async function claudeDelayed(proof: Proof): Promise<void> {
       let cleaning = false;
       const requests: BrowserRequest[] = [];
       const callbacks: Promise<void>[] = [];
-      const path = `**/api/v2/agents/${host.id}/interrupts`;
+      const path = new RegExp(`/api/v[12]/agents/${host.id}/interrupts$`, "u");
       const refuse = (error: unknown): void => {
         if (cleaning) return;
         failure ??= error instanceof Error ? error : new Error(String(error));

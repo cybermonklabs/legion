@@ -935,6 +935,27 @@ test("AskRecipients says when the subscribers fetch failed and retries it, inste
   }
 });
 
+test("the card's closed Reaches keeps its count when a later read of the subscribers fails", async () => {
+  const page = await renderRecipients({
+    props: { disclosure: true },
+    subscribers: [subscriber("b0b0b0b0b0b0b0b0", "Platform PO")],
+  });
+  try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    const control = within(section).getByRole("button", { expanded: false, name: "Reaches 3" });
+
+    page.getIssueSubscribers.mockRejectedValue(
+      new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "listener unreachable" })
+    );
+    await act(() => page.queryClient.refetchQueries({ queryKey: ["subscribers", "CORE-1"] }));
+    expect(page.getIssueSubscribers).toHaveBeenCalledTimes(2);
+    expect(within(section).getByRole("alert")).toHaveTextContent("Subscribers unavailable");
+    expect(control.textContent).toBe("Reaches 3");
+  } finally {
+    page.unmount();
+  }
+});
+
 test("the card's closed Reaches keeps no count of an earlier read of the subscribers once the next read is refused with a 403, as for a reader who lost access", async () => {
   const page = await renderRecipients({
     props: { disclosure: true },

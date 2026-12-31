@@ -7,6 +7,7 @@ Give each migration's own `.up.sql` a header that describes it, as `0129_documen
 
 Where two open pull requests each add a migration, T1 below T2, and T2 deploys before T1 merges, a deployed database applies T2 then T1, but a fresh database usually applies T1 then T2.
 Do not depend on a migration in a concurrent pull request; write a migration that needs another's effect after that migration merges.
+A file that replaces a function of `onePlanFunctions` names both of its settings in its text (`TestNoLaterFileTakesTheSettingsOfAKeyFunction`), because `create or replace` drops the settings that the text leaves out. A file with a lower number than `20261231060000_one_plan` would drop them in production alone: a fresh database runs `one_plan` after it and has them again.
 Where an open pull request already adds the index that you need, carry its migration file with the same name and the same bytes: whichever merges second then adds nothing, and a copy that gives the index another name would build a second index on the same rows.
 
 Two runs at once on an empty database that each ran `create table if not exists schema_migrations` outside the runner's advisory lock would race on the catalog, and the loser would fail on `pg_type`'s unique index.
@@ -721,6 +722,7 @@ After 30 minutes in which a process has left one index to them, a WARN line `dis
 A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step, and a concurrent index build of any table does too.
 The build of an owed index waits with the longest bound that PostgreSQL takes, almost 25 days ([Background index builds](background-index-builds.md)).
 A small build of a migration run waits no longer than what is left of the run's 30-second budget, and is then recorded as owed.
+A meaning graph build waits up to 24 hours for each lock (`meaningGraphLockTimeout`).
 Every other concurrent build gives up after 5 minutes (`pgmigrate.IndexBuildLockTimeout`), and a step normally ends before that, because its join has at most 4 minutes (`store.SearchIndexStepTimeout`).
 But no limit holds for the whole step: the 4 minutes hold for each of its statements alone, 40 seconds for each wait for a lock, and 15 seconds for each gap between two statements.
 So in a rare case a step lasts longer than 5 minutes, and a build that has that limit and waits for the step gives up.
@@ -738,6 +740,16 @@ A statement that finds no count wrong fetches the count of each word it changes 
 A worker's statement that would take a count below zero lists its project for a recount and does not fail, so that a wrong count never stops the worker.
 The log line `dispatch: no project is on the search word counts' list, so the triggers keep every project's counts` says that every project is filled, and its `relists` how often a statement has listed one again.
 Read the list itself from `search_word_projects`, because a later relist makes the newest such line stale.
+The worker's job walks before it fills the BM25 word counts, and a pass of that fill ends once a look, about one a minute, finds a project on the list, so the walk never waits for the fill.
+While a project is on the list, the near-copy check and the related-item check count the words of a new text in `search_items` itself, each for at most half a second (`relatedCountBound`), so a new issue, which runs both, waits for these counts for a second at most.
+That count reads rows of this project alone, since the planner's statistics of `search_items` cover every project, and with them a row that the reader may not read would change the reader's answer.
+It counts up to 3,001 items for each word, the title's words first and then the longest first, and last the items of the project, up to 30,001 (`relatedItemsCountMax`).
+So a larger project weighs as one of 30,001 items: from there on a word is common once it is in more than 3,000 items, which is also the most that a check matches.
+When that limit ends the count, each word that it reached keeps its count, and the project weighs as one of 30,001 items.
+Such weights are too rough for a refusal, since the words of a template can weigh as much as the name that tells two of its issues apart.
+So the near-copy check then refuses only a copy of an open issue with the same title and text, and it looks for that one first.
+Where there is none, it scores the project's issues for at most half a second (`duplicateCutScoreBound`), with the words that the count did not reach as common ones after the counted ones, and the closest issue is only named.
+The related-item check leaves such words out, and takes three of them where it has no other word.
 A `relists` above 0 says that a statement once found a count below zero, which a write made without the triggers causes; nothing resets it, so only its growth is news.
 `envoy-dispatch recount-search-words <KEY>` lists one project for a recount by hand.
 No line says that a count is too high: before a release that reads the counts for the first time, and after a restore or a repair by hand, run this query, which answers one row for each count that differs from its rows in a project off the list, and recount each project it names:
@@ -846,6 +858,7 @@ These rules hold in the generator (`row_security_*.go`), and a change of it has 
 - While `dispatch.key_fill` is set and `JudgedTriggers` names a trigger of the table, the propagation also counts the rows in which more than the keys changed. It reads each row as it stood before with a query in `returning` (`storedRow`): PostgreSQL 17 has no `old` there.
 - While the key fill works, it locks those rows in a separate statement before comparing them, so a change that another writer commits during the wait is not counted as the fill's own.
 - An update leaves a row that lacks its source rule to the fill, because its item can be in a transaction that is not committed yet (`leftToFill`).
+- A function that gives a row its keys plans each statement once in a connection (`plan_cache_mode = force_generic_plan`) and searches an index where there is one (`enable_seqscan = off`). PL/pgSQL would otherwise plan a statement anew at each of its first five runs, which costs a connection's first saves more than the statements themselves. The one plan is made without the row's values and kept until a table is analyzed. Made on a table of a few rows it would read the whole table, also when the table has grown, which the second setting prevents. A new function names both settings in its own text and joins `onePlanFunctions`, once `TestOnePlanForEveryRowReadsNoMoreThanARowsOwnPart1` or its `Part2` covers it, or it stands with a reason in `withoutOnePlan`. The list of `20261231060000_one_plan` itself (`firstOnePlanFunctions`) stays as it is. It must look no whole key up that another index serves in part (`TestAFunctionWithOnePlanLooksUpNoKeyThatALooserIndexServes`): on a small table both cost the same, and the one plan can take the wrong one. It must write nothing, because the triggers of others would run under its settings, and it must not read a partitioned table, because one plan locks every partition.
 - A table whose trigger needs what a later migration makes gets no trigger before that migration, because the key fill would pass over a row with the keys of an earlier form (`contentStampedLater`).
 - The registry that renders the content stage's files leaves `doc_room_state` and `issue_role_holder_revisions` open, because those files are older than their keys. A later file each has the columns and the trigger, and that of `doc_room_state` passes a document's keys on to it (`contentMigrationRegistry`, `RowSecurityDocumentRoomsSQL`, `RowSecurityRoleHolderRevisionsSQL`).
 - A table that has a column `owner` for something else keeps the owner of a row under another name (`OwnerKey`): `doc_room_state.owner` is the server process that holds the document, and `owner_key` is whose document it is.

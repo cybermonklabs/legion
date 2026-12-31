@@ -194,7 +194,7 @@ export class ConversationPage {
       }
       const url = new URL(response.url());
       const before = url.searchParams.get("before");
-      const session = /^\/api\/v1\/agents\/([^/]+)\/stream\/history$/.exec(url.pathname)?.[1];
+      const session = /^\/api\/v[12]\/agents\/([^/]+)\/stream\/history$/.exec(url.pathname)?.[1];
       if (
         url.origin !== this.url ||
         session === undefined ||

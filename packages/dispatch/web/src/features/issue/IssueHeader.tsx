@@ -8,6 +8,7 @@ import {
   api,
   apiErrorCodeIn,
   apiErrorMessage,
+  isReadRefusal,
   issuePatchRequest,
 } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
@@ -138,8 +139,9 @@ export function IssueHeader({
     queryKey: ["subscribers", issue.key],
     queryFn: () => api.getIssueSubscribers(issue.key),
   });
-  const subscriberList = subscribers.isError ? [] : (subscribers.data ?? []);
-  const subscribersCounted = !subscribers.isError && subscribers.data !== undefined;
+  const readableSubscribers = isReadRefusal(subscribers.error) ? undefined : subscribers.data;
+  const subscriberList = readableSubscribers ?? [];
+  const subscribersCounted = readableSubscribers !== undefined;
   const unsubscribe = useUnsubscribe(subscribedIssue(issue.key), subscriberList);
   const releaseClaim = useKeyedWrite({
     method: "DELETE",

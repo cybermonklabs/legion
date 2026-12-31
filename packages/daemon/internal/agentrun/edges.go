@@ -20,6 +20,8 @@ var (
 	ErrConversationGone = errors.New("the program does not hold the agent's conversation")
 	// ErrProgramEnded says that the program ended without an order.
 	ErrProgramEnded = errors.New("the agent program ended")
+	// ErrNoFurtherTurn says that the program can run no further turn.
+	ErrNoFurtherTurn = errors.New("it can run no further turn")
 	// ErrWaitNotTaken is the error of Daemon.DeclareWait when this daemon takes no waits.
 	ErrWaitNotTaken = errors.New("the daemon takes no waits")
 )
@@ -44,7 +46,10 @@ type Agent struct {
 //
 // NewTries is how many times in a row the runner tries again after a model error.
 //
-// Socket is the path of the agent's socket, of at most 107 bytes, in a directory that exists.
+// Socket is the path of the agent's socket, of at most 107 bytes, in a directory that exists. Clients is
+// that of the socket on which more ACP clients join (package acphub), with the same limits. A process
+// that can open it can act for any person, so the caller puts it where the agent cannot see it. When it is
+// empty, no client can join.
 // Journal is the directory of the agent's journal, and Saved the one of its saved requests. Both
 // live as long as the conversation, and the parent of each exists and can be read.
 type Settings struct {
@@ -57,6 +62,7 @@ type Settings struct {
 	RoleType       string
 	NewTries       int
 	Socket         string
+	Clients        string
 	Journal        string
 	Saved          string
 	Log            *slog.Logger
@@ -158,9 +164,14 @@ type Daemon interface {
 // Skills gives the skill installer's name for the program, and the directory from which the program
 // reads the skills of its role. Command gives the command that starts the program.
 //
-// Open opens this conversation, or a new one when it is empty. With history, the program sends the
-// updates of the conversation again. When the program does not know the conversation, the error is
-// ErrConversationGone.
+// Open opens this conversation, or a new one when it is empty. The program sends the updates of the
+// conversation again, and has sent all of them when Open returns. When the program does not know the
+// conversation, the error is ErrConversationGone.
+//
+// Ask sends a request that changes nothing and that the program itself must answer, also during a turn.
+// An adapter that stands before the program cannot answer it alone, so Ask of a program that hangs does
+// not return. When the adapter answers that the program behind it has ended, Ask returns an
+// ErrNoFurtherTurn, and the runner ends the program.
 //
 // Takes says whether the program gives a block of this kind to the model. The runner puts a text in
 // the place of each other block.
@@ -180,7 +191,8 @@ type Daemon interface {
 type Program interface {
 	Skills() (host, directory string)
 	Command() Command
-	Open(ctx context.Context, conn *acpclient.Conn, conversation string, history bool) (*acpclient.Session, error)
+	Open(ctx context.Context, conn *acpclient.Conn, conversation string) (*acpclient.Session, error)
+	Ask(ctx context.Context, conn *acpclient.Conn, session *acpclient.Session) error
 	Takes(block acp.ContentBlock) bool
 	Update(update acpclient.Update) Signal
 	Nested(update acpclient.Update) bool
@@ -219,6 +231,12 @@ type Sought struct {
 	More   bool
 	Since  time.Time
 	Until  time.Time
+}
+
+// At says whether a message of this time came after Since and before Until.
+func (s Sought) At(message time.Time) bool {
+	at := message.Truncate(time.Millisecond)
+	return at.After(s.Since.Truncate(time.Millisecond)) && (s.Until.IsZero() || at.Before(s.Until.Truncate(time.Millisecond)))
 }
 
 // Place is where a conversation shows a message: the ID of its row, and how many messages came into

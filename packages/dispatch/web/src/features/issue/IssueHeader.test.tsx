@@ -750,6 +750,36 @@ async function openSubscribers(user: UserEvent): Promise<HTMLElement> {
   return screen.getByRole("button", { name: "Unsubscribe" });
 }
 
+test("a later read of the subscribers that fails leaves the list and its number, and a refused one takes both", async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const agents = spyOn(api, "listAgents").mockResolvedValue([]);
+  const view = renderHeader(client, <Header state={unpinnedState} />, [planner]);
+  const readAgain = () =>
+    act(() => client.refetchQueries({ queryKey: ["subscribers", "CORE-1"], exact: true }));
+  try {
+    const unsubscribe = await openSubscribers(view.user);
+    view.subscribers.mockRejectedValue(
+      new ApiError(503, { code: "ENVOY_UNAVAILABLE", error: "listener unreachable" })
+    );
+    await readAgain();
+    expect(view.subscribers).toHaveBeenCalledTimes(2);
+    expect(view.q.getByRole("alert")).toHaveTextContent("Subscribed agents unavailable");
+    expect(view.q.getByRole("button", { name: "Subscribers: 1" })).toBeTruthy();
+    expect(unsubscribe).toBeInTheDocument();
+
+    view.subscribers.mockRejectedValue(
+      new ApiError(403, { code: "FORBIDDEN", error: "You cannot see project CORE." })
+    );
+    await readAgain();
+    expect(view.q.getByRole("button", { name: "Subscribers" })).toBeTruthy();
+    expect(unsubscribe).not.toBeInTheDocument();
+  } finally {
+    view.unmount();
+    client.clear();
+    agents.mockRestore();
+  }
+});
+
 test("Unsubscribe hands the focus on when an earlier read of the subscribers was paused at its landing", async () => {
   const client = new DispatchQueryClient({ defaultOptions: { queries: { retry: false } } });
   const unsubscribe = spyOn(api, "unsubscribeIssueSession").mockResolvedValue(undefined);

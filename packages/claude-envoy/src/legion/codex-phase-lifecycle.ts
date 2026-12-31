@@ -1,4 +1,4 @@
-import { dirname, isAbsolute, join } from "node:path"
+import { dirname, join } from "node:path"
 import { createInterface, type Interface } from "node:readline"
 import { setTimeout as delay } from "node:timers/promises"
 import type { LegionOwed } from "@legion/contracts/legion-api"
@@ -22,14 +22,16 @@ import { stallLimits } from "@legion/pi-shared/stall-limits"
 import { z } from "zod"
 import { configuredValue } from "../claude-session"
 import {
+  addToCodexQueue,
   type CodexRelayDelivery,
   type CodexRelayNewsTarget,
+  childEnv,
   codexRelayDeliveryWasHandled,
   fitArgument,
   isCodexQueueRemote,
-  queueMessage,
   readCodexRelayDelivery,
   readRecoverableCodexRelayDeliveries,
+  runQueue,
 } from "../codex/codex-cli"
 import { hookTakeState, recordCodexTake } from "../codex/codex-inbox"
 import { writeAtomicStateFile } from "../session-state"
@@ -44,6 +46,7 @@ import {
   readCodexWait,
   readCodexWaitBeforeOwed,
   readPriorCodexWait,
+  recordCodexReminder,
   recordManagedCodexNativeTake,
   releaseCodexHookTake,
   retireCodexWait,
@@ -106,6 +109,35 @@ function parseTurnEvent(line: string): z.output<typeof TurnEvent> {
   throw new Error(`the bridge sent an event that this program does not know: ${faults.join("; ")}`)
 }
 
+export const REMIND_COMMAND = "remind"
+
+export async function sendCodexReminder(
+  threadId: string,
+  clientId: string,
+  text: string,
+): Promise<void> {
+  const remote = process.env["LEGION_CODEX_QUEUE_REMOTE"]
+  const home = process.env["CODEX_HOME"]
+  if (!isCodexQueueRemote(remote) || home === undefined) {
+    throw new Error("The Codex reminder sender requires the private queue and CODEX_HOME")
+  }
+  await addToCodexQueue({
+    remote,
+    threadId,
+    text,
+    clientId,
+    beforeAdd() {
+      try {
+        recordCodexReminder(home, threadId, clientId)
+      } catch (error) {
+        process.stderr.write(
+          `legion: a Codex phase reminder is sent with no record: ${messageFor(error)}\n`,
+        )
+      }
+    },
+  })
+}
+
 export async function codexEnvoyPublisher(
   env: NodeJS.ProcessEnv,
   session: () => string,
@@ -134,7 +166,7 @@ export async function codexEnvoyPublisher(
 
 /** Run the phase reminder for root turn events supplied by the native bridge on stdin. */
 export async function runCodexPhaseLifecycle(deps: {
-  readonly executable: string
+  readonly entry: string
   readonly home: string
   readonly stateFile: string
   readonly updateDirectory: string
@@ -142,14 +174,12 @@ export async function runCodexPhaseLifecycle(deps: {
   readonly daemon: LegionDaemonClient
 }): Promise<void> {
   const env = process.env
-  const remote = env["LEGION_CODEX_QUEUE_REMOTE"]
-  if (!isAbsolute(deps.executable) || !isCodexQueueRemote(remote)) {
-    throw new Error("The Codex phase reminder requires the native executable and private queue")
+  if (!isCodexQueueRemote(env["LEGION_CODEX_QUEUE_REMOTE"])) {
+    throw new Error("The Codex phase reminder requires the private queue")
   }
-  const queueEnv = { ...env }
+  const queueEnv = childEnv({ codexHome: deps.home, env })
   delete queueEnv["LEGION_BOOT_TOKEN_FILE"]
   delete queueEnv["LEGION_CODEX_CLAIM_FILE"]
-  const command = { executable: deps.executable, codexHome: deps.home, env: queueEnv }
   const restored = await readPrivateRoleState(deps.stateFile, "Codex phase state").catch(
     (error: unknown) => {
       if (hasErrnoCode(error, "ENOENT")) return undefined
@@ -244,7 +274,21 @@ export async function runCodexPhaseLifecycle(deps: {
       if (stopping.signal.aborted) throw new Error("The native Codex worker is stopping")
       const input = fitArgument(text, join(deps.home, "legion-messages"))
       lastReminder = { input, message: text }
-      await queueMessage(command, claim.sessionID, input)
+      await runQueue(
+        "the Codex reminder sender",
+        process.execPath,
+        [
+          "--no-env-file",
+          "--config=/dev/null",
+          deps.entry,
+          REMIND_COMMAND,
+          claim.sessionID,
+          Bun.randomUUIDv7(),
+          input,
+        ],
+        queueEnv,
+        (said) => process.stderr.write(said),
+      )
     },
     retainsCards: true,
     armTimer(callback, delay) {

@@ -71,7 +71,7 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request: "GET //stub/api/v2/issues/CORE-1/subscribers?limit=200&offset=0",
+    request: "GET //stub/api/v2/issues/CORE-1/subscribers?limit=200&sort=session_id",
     row: "a board card's row runs on the card that opened the palette",
   },
   {
@@ -91,17 +91,6 @@ const abortsUnanswered = knownMisses(
   },
   {
     project: "stub",
-    request:
-      "GET //stub/api/v1/issues/CORE-1?artifacts=documents&referenced_by_count=none&versions=latest",
-    row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v1/me/state",
-    row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
-  },
-  {
-    project: "stub",
     request: "GET //stub/api/v2/search-results?keywords_only=true&q=open+the+row",
     row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
   },
@@ -109,11 +98,6 @@ const abortsUnanswered = knownMisses(
     project: "stub",
     request: "GET //stub/api/v2/search-results?q=open+the+row",
     row: "a focus-dependent row is offered, survives filtering, and runs on the row that opened the palette",
-  },
-  {
-    project: "stub",
-    request: "GET //stub/api/v2/search-results?number_project=CORE&q=astrolabe",
-    row: "a fresh open starts on an empty query, so it lists the new page's actions",
   },
   {
     project: "stub",

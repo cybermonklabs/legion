@@ -2,7 +2,13 @@ import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
 
-import { api, askFollowerRequest, isListenerUnreachable, type WriteBounds } from "../../api/client";
+import {
+  api,
+  askFollowerRequest,
+  isListenerUnreachable,
+  isReadRefusal,
+  type WriteBounds,
+} from "../../api/client";
 import { useReadBound } from "../../api/read-bound";
 import type { Ask, AskFollower, AskRead, IssueDetails, Subscriber } from "../../api/types";
 import { ChevronIcon } from "../../components/DisclosureToggle";
@@ -249,7 +255,8 @@ export function AskRecipients({
   });
   const counted =
     !followersUnread &&
-    (!readsSubscribers || (!subscribersQuery.isPending && !subscribersQuery.isError));
+    (!readsSubscribers ||
+      (subscribersQuery.data !== undefined && !isReadRefusal(subscribersQuery.error)));
   const [confirming, setConfirming] = useState<Confirming | undefined>(undefined);
   const asksAnother =
     confirming !== undefined &&

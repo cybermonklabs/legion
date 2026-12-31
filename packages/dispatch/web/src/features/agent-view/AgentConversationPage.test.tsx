@@ -69,6 +69,7 @@ import {
   installFakeLiveSockets,
 } from "../../__tests__/live-socket-harness";
 import { messageCorrectionFields } from "../../__tests__/message-fixture";
+import { problemAnswer } from "../../__tests__/problem-answer";
 import { answerRegistry } from "../../__tests__/registry-states";
 import { answerAgentMessages, answerAgentStates, answerRoute } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
@@ -469,20 +470,12 @@ function mockInterrupt() {
   return interrupt;
 }
 
-function noAnswerProblem(cause: string | null | undefined): Response {
-  const error = "no answer from session";
-  return Response.json(
-    {
-      type: "https://cybermonklabs.github.io/legion/dispatch/reference/problems/#agent_no_answer",
-      title: "Conflict",
-      status: 409,
-      detail: error,
-      code: "AGENT_NO_ANSWER",
-      error,
-      cause,
-    },
-    { headers: { "Content-Type": "application/problem+json" }, status: 409 }
-  );
+function noAnswerProblem(cause?: string | null): Response {
+  return problemAnswer(409, "Conflict", {
+    code: "AGENT_NO_ANSWER",
+    error: "no answer from session",
+    cause,
+  });
 }
 
 function heldInterrupt() {

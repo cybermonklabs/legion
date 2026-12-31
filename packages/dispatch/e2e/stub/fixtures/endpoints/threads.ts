@@ -290,13 +290,20 @@ const askDetail: Endpoint = {
   path: "/api/v1/asks/{id}",
 };
 
-const issueSubscribers: Endpoint = getEndpoint("/api/v1/issues/{key}/subscribers", (world, ask) => {
-  const { key } = named(issueSubscribers, ask);
-  if (!world.threads.some((thread) => thread.issue.key === key)) {
-    throw new UnmodelledRequest("issue absent from the fixture");
-  }
-  return [];
-});
+const issueSubscribers: Endpoint = getEndpoint(
+  "/api/v2/issues/{key}/subscribers",
+  (world, ask) => {
+    if (singleQuery(ask, "limit") !== "200" || singleQuery(ask, "sort") !== "session_id") {
+      throw new UnmodelledQuery("expected the first page of the issue's subscribers");
+    }
+    const { key } = named(issueSubscribers, ask);
+    if (!world.threads.some((thread) => thread.issue.key === key)) {
+      throw new UnmodelledRequest("issue absent from the fixture");
+    }
+    return { items: [], limit: 200, offset: 0, total: 0 };
+  },
+  ["limit", "sort"]
+);
 
 const issueDetail: Endpoint = getEndpoint(
   "/api/v1/issues/{key}",
