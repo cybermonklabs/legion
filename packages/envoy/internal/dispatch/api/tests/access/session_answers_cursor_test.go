@@ -17,7 +17,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/conversations"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -107,7 +108,7 @@ func TestAReadWithNoAfterAnswersAsBefore(t *testing.T) {
 	f.Comment(t, map[string]any{"body": "And a vacuum."}, "alice")
 	f.PublishOutbox(t)
 
-	since := time.Now().Add(-api.SessionAnswersWindowForTest).UTC().Format(time.RFC3339)
+	since := time.Now().Add(-conversations.SessionAnswersWindowForTest).UTC().Format(time.RFC3339)
 	host := f.AnswersRead(t, apitest.AnswersSession, "?since="+url.QueryEscape(since)+"&max_chars=100000&command_outcomes=true")
 	if host.Code != http.StatusOK {
 		t.Fatalf("a host's read: status=%d body=%s", host.Code, host.Body.String())
@@ -285,12 +286,18 @@ func TestAnAfterReadAnswersItemsWhoseEventsCommitLateOnceInListOrder(t *testing.
 
 func TestAProjectGainedWhileAnAnswersReadWaitsForItsHorizonIsNotMissed(t *testing.T) {
 	t.Parallel()
-	for _, kind := range []string{"full", "after"} {
+	for _, kind := range []string{"full", "after", "full of a hidden session"} {
 		t.Run(kind, func(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(time.Now())
 			f := newAnswersFixtureOn(t, fake)
 			comment := commentOfAPrivateProject(t, f)
+			token := ""
+			if kind == "full of a hidden session" {
+				apitest.SeedExec(t, f.Database, "place the session in ANS",
+					`insert into session_projects (session_id, project_key) values ($1, 'ANS')`, apitest.AnswersSession)
+				token = apitest.MintPersonalToken(t, f.Handler, "bob@example.com", "answers-reader", nil).Token
+			}
 			before := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, answersReadBy(t, f, "bob@example.com", ""))
 			if before.Cursor == "" || before.Total != 0 {
 				t.Fatalf("bob's read before he is named lists %d items with cursor %q, want none and a cursor", before.Total, before.Cursor)
@@ -304,7 +311,11 @@ func TestAProjectGainedWhileAnAnswersReadWaitsForItsHorizonIsNotMissed(t *testin
 			testserver.SeedMember(t, f.Database, f.Deps, "carol@example.com", "full", "ANS")
 			fake.Advance(time.Millisecond)
 			due := fake.Now().Add(core.ReferencesSinceWaitForTest)
-			answered := apitest.StartReadAs(t, f.Handler, target, "bob@example.com")
+			read := apitest.NewDispatchRequest(t, http.MethodGet, target, nil, "bob@example.com")
+			if token != "" {
+				read = apitest.BrokerRequest(t, http.MethodGet, target, nil, "Bearer "+token, "")
+			}
+			answered := apitest.StartResultRequest(f.Handler, read.WithContext(testwait.Context(t)))
 			fake.AwaitArmedAt(t, "bob's read to wait for the event log's horizon", due)
 			testserver.SeedMember(t, f.Database, f.Deps, "bob@example.com", "full", "ANS")
 			release()
@@ -335,6 +346,12 @@ func TestAProjectGainedWhileAnAnswersReadWaitsForItsHorizonIsNotMissed(t *testin
 				t.Fatalf("the full read that bob was named during: status=%d body=%s", response.Code, response.Body.String())
 			}
 			full := apitest.DecodeBody[displaymodel.SessionAnswersResponse](t, response)
+			if token != "" {
+				if full.Cursor != "" || len(full.Items) != 0 {
+					t.Fatalf("the full read of the session that was hidden from bob's token at its admission lists %+v with cursor %q, want no item and no cursor", full.Items, full.Cursor)
+				}
+				return
+			}
 			if full.Cursor == "" || len(full.Items) != 1 || full.Items[0].ID != comment {
 				t.Fatalf("the full read that bob was named during lists %+v with cursor %q, want comment %s and a cursor", full.Items, full.Cursor, comment)
 			}

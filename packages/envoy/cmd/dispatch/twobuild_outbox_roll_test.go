@@ -13,11 +13,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 func commentEvent(t *testing.T, builds *twoBuilds, writer *dispatchProcess, issue, body string) int64 {
@@ -40,13 +41,13 @@ func commentEvent(t *testing.T, builds *twoBuilds, writer *dispatchProcess, issu
 
 func storedTopicSends(t *testing.T, js natsgo.JetStreamContext, event int64) map[string]int {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
 	}
 	stored := map[string]int{}
 	for sequence := info.State.FirstSeq; sequence <= info.State.LastSeq && info.State.Msgs > 0; sequence++ {
-		message, err := js.GetMsg(bus.Stream, sequence)
+		message, err := js.GetMsg(testnatsstream.NotificationsStream, sequence)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			continue
 		}
@@ -54,7 +55,7 @@ func storedTopicSends(t *testing.T, js natsgo.JetStreamContext, event int64) map
 			t.Fatal(err)
 		}
 		var item contracts.Envelope
-		if json.Unmarshal(message.Data, &item) == nil && item.SourceEventID == fmt.Sprint(event) && strings.HasPrefix(message.Subject, bus.DispatchTopicPrefix) {
+		if json.Unmarshal(message.Data, &item) == nil && item.SourceEventID == fmt.Sprint(event) && strings.HasPrefix(message.Subject, envoybustest.DispatchTopicPrefix) {
 			stored[message.Subject]++
 		}
 	}
@@ -137,13 +138,13 @@ func TestAnEventOneBuildSentAndDidNotMarkIsStoredOnceAfterTheOtherTakesTheHold(t
 
 func requireOneStoredWake(t *testing.T, js natsgo.JetStreamContext, subject, waiting string, source int64) {
 	t.Helper()
-	info, err := js.StreamInfo(bus.Stream)
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var stored []string
 	for sequence := info.State.FirstSeq; sequence <= info.State.LastSeq && info.State.Msgs > 0; sequence++ {
-		message, err := js.GetMsg(bus.Stream, sequence)
+		message, err := js.GetMsg(testnatsstream.NotificationsStream, sequence)
 		if errors.Is(err, natsgo.ErrMsgNotFound) {
 			continue
 		}
@@ -159,7 +160,7 @@ func requireOneStoredWake(t *testing.T, js natsgo.JetStreamContext, subject, wai
 		}
 		stored = append(stored, item.SourceEventID+" under "+message.Header.Get(natsgo.MsgIdHdr))
 	}
-	want := fmt.Sprintf("%d under %s", source, bus.ForwardMsgID(events.EnvelopeEventID(source)+":dependency:"+waiting, subject))
+	want := fmt.Sprintf("%d under %s", source, envoybustest.ForwardMsgID(events.EnvelopeEventID(source)+":dependency:"+waiting, subject))
 	if len(stored) != 1 || stored[0] != want {
 		t.Fatalf("the stream holds the wakes %q on %s, want %q alone", stored, subject, want)
 	}

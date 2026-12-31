@@ -55,7 +55,7 @@ func (g *eventsGate) await(t *testing.T, what string, reached func(waiting int) 
 		var waiting int
 		if err := g.database.Pool.QueryRow(t.Context(), `
 			select count(*) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid))
+			where datname = current_database() and `+lockwaittest.WaitingOn("advisory")+` and $1 = any(pg_blocking_pids(pid))
 		`, g.backend).Scan(&waiting); err != nil {
 			t.Fatalf("count what waits at the gate: %v", err)
 		}

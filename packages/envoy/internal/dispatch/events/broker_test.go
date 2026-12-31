@@ -188,7 +188,7 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 			name: "a stored rank order with a member that does not decode",
 			event: model.Event{Type: "project.updated", Actor: person, Payload: model.UndecodedEventPayload(
 				`{"key":7,"changed":["rank_order"],"rank_order":{"revision":17,"keys":["T-2","T-1"]}}`)},
-			quiet: true,
+			quiet: false,
 		},
 		{
 			name:  "a person's write of a project's setting",
@@ -991,11 +991,10 @@ func TestOwnerAppendsPreserveOrderedFailurePrefixes(t *testing.T) {
 	log := &statementLog{}
 	traced := storetest.TracedStore(t, database, log)
 	broker := NewBroker()
-	first, second := issueUpdated("PP-1"), issueUpdated("PP-1")
-	first.Type, first.Payload = "test.first", map[string]any{}
-	second.Type, second.Payload = "test.second", map[string]any{}
-	badJSON := first
-	badJSON.Payload = make(chan int)
+	issue := issueUpdated("PP-1")
+	first := model.PlanRecorded.New(issue, issue.Actor, model.PlanRecordedEventPayload{})
+	second := model.StepRecorded.New(issue, issue.Actor, model.StepRecordedEventPayload{})
+	badJSON := model.IssueDeployed.New(issue, issue.Actor, model.IssueDeployedEventPayload{CompletedAt: time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC)})
 	missingBadJSON := badJSON
 	missingBadJSON.IssueKey = new("PP-404")
 	badOwner := first
@@ -1003,7 +1002,7 @@ func TestOwnerAppendsPreserveOrderedFailurePrefixes(t *testing.T) {
 	missing := first
 	missing.IssueKey = new("PP-404")
 	badRow := first
-	badRow.Payload = map[string]any{"body": "\x00"}
+	badRow.Payload = model.PlanRecordedEventPayload{Changed: []string{"\x00"}}
 	undeclared := first
 	undeclared.Type, undeclared.Payload = "deploy.recorded", map[string]any{"repo": "acme/widgets"}
 	appends := map[string]func(*store.WriteBatch, []model.Event, func(model.Event)) error{
@@ -1041,9 +1040,9 @@ func TestOwnerAppendsPreserveOrderedFailurePrefixes(t *testing.T) {
 		{name: "first encoding error queues no lock", events: []model.Event{badJSON}, wantError: "encode event payload", noLocks: true},
 		{name: "encoding error before missing owner", events: []model.Event{missingBadJSON}, wantError: "encode event payload", noLocks: true},
 		{name: "valid prefix before row database error", events: []model.Event{first, second, badRow}, callbacks: 2, wantError: "unsupported Unicode escape sequence", state: "22P05"},
-		{name: "missing project", events: []model.Event{{ProjectKey: new("MISSING"), Type: "test.project", Payload: map[string]any{}}}, wantError: "lock project for event", noRows: true},
-		{name: "missing artifact", events: []model.Event{{ArtifactID: new("00000000-0000-4000-8000-000000000099"), Type: "test.artifact", Payload: map[string]any{}}}, wantError: "lock unlinked artifact for event", noRows: true},
-		{name: "linked artifact", events: []model.Event{{ArtifactID: new(artifactID), Type: "test.artifact", Payload: map[string]any{}}}, wantError: "lock unlinked artifact for event", noRows: true},
+		{name: "missing project", events: []model.Event{{ProjectKey: new("MISSING"), Type: "settings.spec_source.updated", Payload: model.SpecSourceEventPayload{}}}, wantError: "lock project for event", noRows: true},
+		{name: "missing artifact", events: []model.Event{{ArtifactID: new("00000000-0000-4000-8000-000000000099"), Type: "artifact.renamed", Payload: model.ArtifactRenamedEventPayload{}}}, wantError: "lock unlinked artifact for event", noRows: true},
+		{name: "linked artifact", events: []model.Event{{ArtifactID: new(artifactID), Type: "artifact.renamed", Payload: model.ArtifactRenamedEventPayload{}}}, wantError: "lock unlinked artifact for event", noRows: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			var referenceError string
@@ -1166,7 +1165,7 @@ func TestOwnerAppendsSerializeWithSingleAppendsOnTheirOwner(t *testing.T) {
 	}{
 		{"issue", issueUpdated("PP-1")},
 		{"artifact", model.Event{ArtifactID: new(artifactID), Type: "comment.anchor_refreshed", Payload: model.CommentEventPayload{}}},
-		{"project", model.Event{ProjectKey: new("PP"), Type: "test.project", Payload: map[string]any{}}},
+		{"project", model.Event{ProjectKey: new("PP"), Type: "settings.spec_source.updated", Payload: model.SpecSourceEventPayload{}}},
 	} {
 		t.Run(owner.name, func(t *testing.T) {
 			ctx := testwait.Context(t)
@@ -1312,20 +1311,20 @@ func TestOwnerRunsWriteWhatOneAppendAtATimeWrites(t *testing.T) {
 		ctx := context.Background()
 		database := storetest.Open(t)
 		artifactID := seedEventOwners(t, database)
-		named := func(event model.Event, kind string) model.Event {
-			event.Type, event.Payload = kind, map[string]any{"kind": kind}
-			return event
-		}
 		artifact := model.Event{ArtifactID: new(artifactID), Actor: model.Actor{Kind: "user", ID: "alice"}}
 		project := model.Event{ProjectKey: new("PP"), Actor: model.Actor{Kind: "agent", ID: "bot"}}
 		carrier, withdrawn := issueUpdated("PP-1"), issueUpdated("PP-2")
 		withdrawn = model.MessageWithdrawn.New(withdrawn, withdrawn.Actor, model.MessageWithdrawnEventPayload{})
 		events := []model.Event{
-			named(issueUpdated("PP-1"), "test.first"), named(issueUpdated("PP-1"), "test.second"), named(issueUpdated("PP-1"), "test.third"),
-			named(artifact, "test.fourth"), named(artifact, "test.fifth"),
-			carrier, named(issueUpdated("PP-1"), "test.sixth"),
-			withdrawn, withdrawn,
-			named(project, "test.seventh"), named(project, "test.eighth"),
+			model.PlanRecorded.New(carrier, carrier.Actor, model.PlanRecordedEventPayload{Changed: []string{"first"}}),
+			model.HandoffRecorded.New(carrier, carrier.Actor, model.HandoffRecordedEventPayload{Phase: "second"}),
+			model.StepRecorded.New(carrier, carrier.Actor, model.StepRecordedEventPayload{Changed: []string{"third"}}),
+			model.ArtifactRenamed.New(artifact, artifact.Actor, model.ArtifactRenamedEventPayload{PreviousName: "fourth"}),
+			model.ArtifactRemoved.New(artifact, artifact.Actor, model.ArtifactRemovalEventPayload{Artifact: model.Artifact{Name: "fifth"}}),
+			carrier, model.IssueDeployed.New(carrier, carrier.Actor, model.IssueDeployedEventPayload{Repo: "sixth"}),
+			withdrawn, model.HandoffRecorded.New(withdrawn, withdrawn.Actor, model.HandoffRecordedEventPayload{Phase: "seventh"}), withdrawn,
+			model.SpecSourceUpdated.New(project, project.Actor, model.SpecSourceEventPayload{Deleted: true}),
+			model.ProjectDefaultAssigneeUpdated.New(project, project.Actor, model.ProjectDefaultAssigneeEventPayload{Assignee: "eighth"}),
 		}
 		var before int64
 		if err := database.Pool.QueryRow(ctx, `select coalesce(max(id), 0) from events`).Scan(&before); err != nil {
@@ -1562,14 +1561,17 @@ func TestSubscriptionRemovedReportIsStoredPublishedAndPlainRequestIsNot(t *testi
 			t.Fatalf("non-report subscription.removed event %d has published_at set, want pending for the outbox", id)
 		}
 	}
-	for raw, want := range map[string]bool{
-		`{"session_id":"s1","reported":true}`:  true,
-		`{"session_id":"s1","reported":false}`: false,
-		`{"session_id":"s1"}`:                  false,
-		`{"session_id":7,"reported":true}`:     false,
+	for _, row := range []struct {
+		payload any
+		want    bool
+	}{
+		{scannedPayload(t, "subscription.removed", `{"session_id":"s1","reported":true}`), true},
+		{scannedPayload(t, "subscription.removed", `{"session_id":"s1","reported":false}`), false},
+		{scannedPayload(t, "subscription.removed", `{"session_id":"s1"}`), false},
+		{model.UndecodedEventPayload(`{"session_id":7,"reported":true}`), false},
 	} {
-		if got := ReachesNobody("subscription.removed", []byte(raw)); got != want {
-			t.Errorf("a subscription.removed of %s reaches nobody: %t, want %t", raw, got, want)
+		if got := ReachesNobody(model.Event{Type: "subscription.removed", Payload: row.payload}); got != row.want {
+			t.Errorf("a subscription.removed of %+v reaches nobody: %t, want %t", row.payload, got, row.want)
 		}
 	}
 }

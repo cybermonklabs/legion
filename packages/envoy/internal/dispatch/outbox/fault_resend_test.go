@@ -13,7 +13,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 type storedCopy struct {
@@ -123,7 +124,7 @@ func faultSessionCopies(t *testing.T, stateOnly bool) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				acknowledgements := clocktest.New(time.Now())
-				scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
+				scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
 				rig := newRoleRigOn(t, scene.url, scene.client, scene.conn)
 				rig.claim(t, role, session, roleresolution.SessionEntry{SelfSubscribed: true})
 				roles := rig.deps()
@@ -142,7 +143,7 @@ func faultSessionCopies(t *testing.T, stateOnly bool) {
 				})
 				var answer *testnats.Withheld
 				if stored {
-					answer = scene.proxy.WithholdPublishAck(bus.Stream, uint64(len(laneSubjects())*len(written))+1)
+					answer = scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, uint64(len(laneSubjects())*len(written))+1)
 					defer answer.Drop()
 					copies.Release()
 					testwait.Receive(t, "the first copy stored with its answer withheld", answer.Held())
@@ -242,7 +243,7 @@ func TestAnEventPastTheDeadLetterThresholdIsStillPublished(t *testing.T) {
 func faultPastThreshold(t *testing.T, stateOnly bool) {
 	t.Helper()
 	acknowledgements := clocktest.New(time.Now())
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
+	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
 	written := scene.append(t, 2, 0, 0, 0)
 	if _, err := scene.database.Pool.Exec(t.Context(), `update events set created_at = now() - interval '90 days' where id = $1`, written[0].ID); err != nil {
 		t.Fatalf("age the event before the fault: %v", err)

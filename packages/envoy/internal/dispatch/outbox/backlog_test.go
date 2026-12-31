@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -666,7 +667,7 @@ func TestRoundTripsAreTimedByDestinationKind(t *testing.T) {
 		{Subject: agent},
 		{Subject: laneWakeSubject()},
 		{Subject: agent, Request: true},
-		{Subject: bus.KeptRoleSubject("reviewer")},
+		{Subject: envoybustest.KeptRoleSubject("reviewer")},
 	} {
 		send.RoundTrip = 250 * time.Millisecond
 		trips.Observe(send)

@@ -975,6 +975,9 @@ func spliceInline(block *Node, r Range, blockStart int, replacement []*Node) err
 	return nil
 }
 
+// Clone copies n and all that stands under it, with its marks and block ids.
+func (n *Node) Clone() *Node { return cloneNode(n) }
+
 func cloneNode(node *Node) *Node {
 	if node == nil {
 		return nil

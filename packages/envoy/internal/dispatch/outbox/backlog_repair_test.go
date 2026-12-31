@@ -14,7 +14,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -52,7 +52,7 @@ func TestTheBacklogCountsRoleClaimsTheBusRefuses(t *testing.T) {
 		if index == 0 {
 			first = event
 		}
-		if _, err := buckets.RoleClaim(t.Context(), row.role); !errors.Is(err, bus.ErrRefused) {
+		if _, err := buckets.RoleClaim(t.Context(), row.role); !errors.Is(err, envoybustest.ErrRefused) {
 			t.Fatalf("control: claim %d returned %v, want the real bus refusal", index, err)
 		}
 	}

@@ -366,7 +366,7 @@ func receiptPost(receipt string) string {
 //   - S2 (message_ids' second and third arms): the session's message deliveries the listener
 //     took: targeted messages, direct or on an issue, and broadcast copies. `sent` is one it
 //     handed to the running session, `queued` one it stored for a session that is not running
-//     and hands over when it runs again (api/envoy_resolve.go, deliveryOutcome); both are words a
+//     and hands over when it runs again (api/conversations/envoy_resolve.go, deliveryOutcome); both are words a
 //     person wrote that reach the session, so both are read (model.DeliveryTakenStatesSQL). It is
 //     an index-only scan of message_deliveries_session_taken (20261114081435, which replaced
 //     0147's message_deliveries_session_created), whose predicate holds both states and which
@@ -738,7 +738,7 @@ func issueOwnerJoin(post string, atCut bool) string {
 	return join
 }
 
-func postOwnerJoins(post string, atCut bool) string {
+func postOwnerJoins(post, viewer string, atCut bool) string {
 	id := post + ".artifact_id"
 	join := issueOwnerJoin(post, atCut) + "\n\tleft join artifacts ar on ar.id = " + id
 	if atCut {
@@ -747,19 +747,28 @@ func postOwnerJoins(post string, atCut bool) string {
 		select project_key, session_id from public.artifacts where ar.id is null and id = ` + id + ` offset 0
 	) current_artifact on true`
 	}
-	return join
+	project, session := postOwner(atCut)
+	return join + outOfSightJoin(project, session, viewer)
 }
 
-// readablePost judges an ask by the rule of a comment and not by access.OwnedRowClause: the
-// published text of the route says that the answers on conversation files use no such check.
-func readablePost(viewer string, atCut bool) string {
-	project := "coalesce(i.project_key, ar.project_key)"
-	session := "ar.session_id"
+func outOfSightJoin(project, session, viewer string) string {
+	return `
+	left join lateral (
+		select true where ` + project + ` is null and ` + access.HiddenSessionClause(session, viewer) + ` offset 0
+	) out_of_sight (hides) on true`
+}
+
+func postOwner(atCut bool) (project, session string) {
 	if atCut {
-		project = "coalesce(i.project_key, ar.project_key, current_issue.project_key, current_artifact.project_key)"
-		session = "coalesce(ar.session_id, current_artifact.session_id)"
+		return "coalesce(i.project_key, ar.project_key, current_issue.project_key, current_artifact.project_key)",
+			"coalesce(ar.session_id, current_artifact.session_id)"
 	}
-	return access.ConversationFilePostClause(project, session, viewer)
+	return "coalesce(i.project_key, ar.project_key)", "ar.session_id"
+}
+
+func readablePost(viewer string, atCut bool) string {
+	project, session := postOwner(atCut)
+	return access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null`
 }
 
 func readableMessage(viewer string, atCut bool) string {
@@ -797,7 +806,7 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	       ''::text as command_outcome,
 	       false as targeted
 	from answer_ids x
-	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` + postOwnerJoins("a", atCut) + `
+	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` + postOwnerJoins("a", viewer, atCut) + `
 	where a.answer is not null and (a.answer->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut) + `
 	union all
@@ -813,7 +822,7 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	       false
 	from comment_ids x
 	join comments c on c.id::text = x.id
-	left join ` + askrows.Judged(askrows.ID, askrows.Author, askrows.Question) + ` a on a.id = c.ask_id` + postOwnerJoins("c", atCut) + `
+	left join ` + askrows.Judged(askrows.ID, askrows.Author, askrows.Question) + ` a on a.id = c.ask_id` + postOwnerJoins("c", viewer, atCut) + `
 	where c.author->>'kind' = 'user' and c.created_at >= $2
 	  and ` + readablePost(viewer, atCut) + `
 	union all
@@ -912,7 +921,7 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	       '',
 	       false
 	from decline_ids x
-	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question) + ` a on a.id::text = x.id` + postOwnerJoins("a", atCut) + `
+	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question) + ` a on a.id::text = x.id` + postOwnerJoins("a", viewer, atCut) + `
 	where (x.resolution->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut)
 }
@@ -926,6 +935,23 @@ const itemOrder = ` order by at desc, id desc`
 // holds.
 const Window = 72 * time.Hour
 
+var outOfSightQuery = `select ` + access.HiddenSessionClause("$1::text", "$2")
+
+// OutOfSight reports whether session works in a private project that viewer does not see
+// (access.HiddenSessionClause). Such a session lists nothing to viewer, as one Dispatch holds nothing
+// for.
+func OutOfSight(ctx context.Context, q queryRower, viewer model.Viewer, session string) (bool, error) {
+	if access.SeesEveryRow(viewer) {
+		return false, nil
+	}
+	defer access.Span(ctx)()
+	var hidden bool
+	if err := q.QueryRow(asof.WithoutCut(ctx), outOfSightQuery, session, access.VisibilityArgument(viewer)).Scan(&hidden); err != nil {
+		return false, fmt.Errorf("read whether the session works in a project hidden from the reader: %w", err)
+	}
+	return hidden, nil
+}
+
 // List lists what people wrote that Dispatch addressed to session since since, newest first by
 // time, then by id descending: an ask's current answer, a comment or a message at its current
 // body with the mark of a delete, or a person's decline of an ask, each (kind, id) once (query).
@@ -935,6 +961,12 @@ const Window = 72 * time.Hour
 // A message that has a target, which reaches a session only through a delivery attempt to it, is
 // marked Targeted, whatever its target names and however else it reached the list, at the present
 // and at a cut alike (model.SessionAnswer.Targeted).
+// A session that a session_projects pair, a session_reached_projects pair, a credential it used
+// (agent_sessions) or the listener's stored list places in a private project viewer does not see
+// lists nothing, unless viewer is that session; one that none of them places there keeps its list.
+// A post on a file of such a session's conversation is left out of every other session's list by
+// the same rule. List reads in one repeatable-read snapshot, so the session's place and the items
+// are of the same moment.
 //
 // An item reached several ways carries one relation, the most specific to the session, in this
 // order of precedence. A session owns an ask when it wrote the ask or follows it (ownsAsk), and
@@ -952,7 +984,16 @@ const Window = 72 * time.Hour
 // List reads the list the current state decides (query); a read that hands out a cursor reads it as
 // of its position instead (ListAsOf).
 func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, since time.Time, commandOutcomes bool) ([]model.SessionAnswer, error) {
-	return list(ctx, pool, viewer, session, since, nil, commandOutcomes)
+	var items []model.SessionAnswer
+	err := pgx.BeginTxFunc(ctx, pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(tx pgx.Tx) error {
+		var err error
+		items, err = list(ctx, tx, viewer, session, since, nil, commandOutcomes)
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("read session %q answers: %w", session, err)
+	}
+	return items, nil
 }
 
 // ListAsOf is a full read that hands out a cursor: the position at horizon, an event id at or below
@@ -963,7 +1004,8 @@ func List(ctx context.Context, pool *store.Pool, viewer model.Viewer, session st
 // read names it from its event. floor is the earliest start an after read renders (PositionAt).
 // The position carries no window: the next after read reaches the list as of it whatever since
 // gave this list (Changes). The posts that receipts after the position name (movedAfter) and the
-// list are read in the same snapshot, under their generic plans (listAsOfPlan).
+// list are read in the same snapshot, under their generic plans (listAsOfPlan). A session out of
+// viewer's sight (OutOfSight) lists nothing, and its position is the one any other session gets.
 func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, session string, horizon int64, since, floor time.Time, commandOutcomes bool) (Position, []model.SessionAnswer, error) {
 	var position Position
 	var items []model.SessionAnswer
@@ -973,7 +1015,7 @@ func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, sessio
 			return err
 		}
 		if _, err = tx.Exec(ctx, listAsOfPlan); err != nil {
-			return fmt.Errorf("read session %q answers: %w", session, err)
+			return err
 		}
 		moved, err := movedAfter(ctx, tx, position.ID)
 		if err != nil {
@@ -983,7 +1025,7 @@ func ListAsOf(ctx context.Context, pool *store.Pool, viewer model.Viewer, sessio
 		return err
 	})
 	if err != nil {
-		return Position{}, nil, err
+		return Position{}, nil, fmt.Errorf("read session %q answers: %w", session, err)
 	}
 	return position, items, nil
 }
@@ -1012,14 +1054,17 @@ func movedAfter(ctx context.Context, db queryRower, bound int64) ([]string, erro
 	return moved, nil
 }
 
-// rowsQuerier is what list reads through: a pool, or ListAsOf's transaction.
-type rowsQuerier interface {
-	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
-}
-
 // list reads the list at a cut as of the cut (cutQuery), else as of the position asOf (asOfQuery),
-// or as the current state decides it where asOf is nil (query).
-func list(ctx context.Context, db rowsQuerier, viewer model.Viewer, session string, since time.Time, asOf *asOfPosition, commandOutcomes bool) ([]model.SessionAnswer, error) {
+// or as the current state decides it where asOf is nil (query). A session out of viewer's sight
+// (OutOfSight) lists nothing.
+func list(ctx context.Context, q store.Queryer, viewer model.Viewer, session string, since time.Time, asOf *asOfPosition, commandOutcomes bool) ([]model.SessionAnswer, error) {
+	hidden, err := OutOfSight(ctx, q, viewer, session)
+	if err != nil {
+		return nil, err
+	}
+	if hidden {
+		return []model.SessionAnswer{}, nil
+	}
 	seen := access.VisibilityArgument(viewer)
 	statement, arguments := query, []any{session, since, seen}
 	if commandOutcomes {
@@ -1037,15 +1082,15 @@ func list(ctx context.Context, db rowsQuerier, viewer model.Viewer, session stri
 			statement = commandAsOfQuery
 		}
 	}
-	rows, err := db.Query(ctx, statement, arguments...)
+	rows, err := q.Query(ctx, statement, arguments...)
 	if err != nil {
-		return nil, fmt.Errorf("read session %q answers: %w", session, err)
+		return nil, err
 	}
 	items, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.SessionAnswer, error) {
 		return scan(row, session)
 	})
 	if err != nil {
-		return nil, fmt.Errorf("read session %q answers: %w", session, err)
+		return nil, err
 	}
 	if items == nil {
 		items = []model.SessionAnswer{}

@@ -14,10 +14,13 @@
 // session's event_recipients rows: recordBatch records one for an event with no mark once a copy
 // reached the session, and a broker that records recipients (events.Broker.RecordRecipients) writes
 // them at the commit. The other is the session's mentions and messages: their intents while
-// pending, and their attempts once Envoy took them. The Claude Code plugin shows that list to its
-// agents when a session starts and when a subagent starts, and the Codex plugin, built from the
-// same source, shows it when a session starts. So a change to the routes that reach a session, or
-// to the rows recordBatch writes, changes what those agents are shown.
+// pending, and their attempts once Envoy took them. A reader with commandOutcomes also gets each
+// command that the session accepted and that failed with a recorded outcome or the exact stopped
+// receipt; any other reader gets such a command only where another source lists it. The Claude Code
+// plugin shows that list to its agents when a session starts and when a subagent starts, and the
+// Codex plugin, built from the same source, shows it when a session starts. So a change to the
+// routes that reach a session, or to the rows recordBatch writes, changes what those agents are
+// shown.
 //
 // Where Deps.RoleSender is set, each copy of an event for a role goes through Envoy's role service
 // (roleForward.sendThroughRoleService), and none goes back to the forwards and keeps. Envoy keeps a

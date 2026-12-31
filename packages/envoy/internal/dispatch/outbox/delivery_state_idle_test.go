@@ -56,11 +56,11 @@ func TestStateOnlyTheOutboxDoesNotScanOrWriteDeliveryWhileIdle(t *testing.T) {
 	}
 	var armedMu sync.Mutex
 	var armed []armedWait
-	outbox.afterRetryArmed = func(wait time.Duration) {
+	setAfterRetryArmed(t, outbox, func(wait time.Duration) {
 		armedMu.Lock()
 		defer armedMu.Unlock()
 		armed = append(armed, armedWait{wait: wait, claims: outbox.claims.Load()})
-	}
+	})
 	armedWaits := func() []armedWait {
 		armedMu.Lock()
 		defer armedMu.Unlock()

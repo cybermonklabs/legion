@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,7 +26,7 @@ type stateOnlyLane struct {
 	original map[int64][3]string
 }
 
-func newStateOnlyLane(t *testing.T, options ...bus.ConnectOption) *stateOnlyLane {
+func newStateOnlyLane(t *testing.T, options ...envoybustest.ConnectOption) *stateOnlyLane {
 	t.Helper()
 	scene := newLaneScene(t, options...)
 	activateStateOnly(t, scene.database)
@@ -146,8 +145,8 @@ func TestStateOnlyAnEventWhoseRecordFailedGoesAloneAtTheNextScan(t *testing.T) {
 func TestStateOnlyAnEventWhoseSinglePublishWentUnansweredGoesAlone(t *testing.T) {
 	t.Parallel()
 	acknowledgements := clocktest.New(time.Now())
-	scene := newStateOnlyLane(t, bus.WithPublishAcknowledgementClock(acknowledgements))
-	held := scene.proxy.WithholdPublishAck(bus.Stream, 1)
+	scene := newStateOnlyLane(t, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
+	held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 1)
 	defer held.Drop()
 	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
 		t.Fatalf("the read of the events before the take ended %q", end)
@@ -176,7 +175,7 @@ func TestStateOnlyAnEventWhoseSinglePublishWentUnansweredGoesAlone(t *testing.T)
 
 func TestStateOnlyABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 	t.Parallel()
-	scene := newStateOnlyLane(t, bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newStateOnlyLane(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
 	allow := scene.refuseMarks(t)
 	held := scene.proxy.Withhold(laneSubjects()[1], "lane-event-005-only")
 	defer held.Drop()
@@ -235,7 +234,7 @@ func TestStateOnlyABatchAnsweredAfterATakeOverMarksNothing(t *testing.T) {
 func TestStateOnlyABatchRecordedAfterItsProcessTookTheHoldAgainMarksNothing(t *testing.T) {
 	t.Parallel()
 	scene := newStateOnlyLane(t)
-	held := scene.proxy.WithholdPublishAck(bus.Stream, 40)
+	held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 40)
 	defer held.Drop()
 	first := takeHold(t, scene.outbox)
 	written := scene.append(t, 20, 0, 0, 0)
@@ -440,7 +439,7 @@ func TestStateOnlyAnOutboxThatDiesBetweenAckAndMarkPublishesAgainWithoutDuplicat
 	standbyRegistry, standbyCount := publishedCounter()
 	standby.deps.EventsPublished = standbyCount
 	standby.clock = timers
-	waits := standbyWaits(standby)
+	waits := standbyWaits(t, standby)
 	stop = runOn(t, standby)
 	defer stop()
 	lapseTimer := testwait.Until(t, "the standby's timer for the still-live dead holder", func() (time.Time, bool) {

@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -117,7 +117,7 @@ func TestTheBacklogCountsACopyWaitingOnARefusedRoleMention(t *testing.T) {
 		t.Fatal("control: the notifying comment, session copy or pending unpinned role mention was not stored")
 	}
 	_, buckets := farHolders(t, 0, map[string]string{"reviewer": roleHolder})
-	if _, err := buckets.RoleClaim(t.Context(), role); !errors.Is(err, bus.ErrRefused) {
+	if _, err := buckets.RoleClaim(t.Context(), role); !errors.Is(err, envoybustest.ErrRefused) {
 		t.Fatalf("control: the actual role bucket returned %v, want refusal for the stored role mention", err)
 	}
 	deps := Deps{Store: database, RoleClaims: buckets, Sessions: buckets}

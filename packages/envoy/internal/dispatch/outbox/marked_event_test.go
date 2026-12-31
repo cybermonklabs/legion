@@ -13,7 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -118,6 +118,56 @@ func requireNoRecipientLookup(t *testing.T, mark func(testing.TB, *store.Store, 
 		if !slices.Equal(got, want) {
 			t.Errorf("the answer for marked %s event %d names %v, want its rows, %v", answer.Event.Type, answer.Event.ID, got, want)
 		}
+	}
+}
+
+// A later build can write a payload that this build does not decode, of a type that it does not declare or in another form, and record
+// the event's recipients at the commit. This build sends the event to them, and not to the route that its issue has by now. An event
+// of an undeclared type with no recorded recipients goes to that route.
+func TestAnUndecodedEventReachesItsRecordedRecipients(t *testing.T) {
+	t.Parallel()
+	const recorded, present = "session-recorded", "session-present-route"
+	for name, written := range map[string]struct {
+		kind, payload string
+		marked        bool
+		reached       string
+	}{
+		"an undeclared type with recorded recipients":                            {"future.event", `{"future":"kept"}`, true, recorded},
+		"a declared type in a form it does not decode, with recorded recipients": {"issue.updated", `{"title":7}`, true, recorded},
+		"an undeclared type with none recorded":                                  {"future.event", `{"future":"kept"}`, false, present},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			database := storetest.Open(t)
+			seedIssue(t, database, "T-1", new("session:"+recorded))
+			event := insertUnmarkedEvent(t, database, model.Event{IssueKey: new("T-1"), Type: "comment.edited",
+				Actor: model.Actor{Kind: "user", ID: "alice"}, Payload: map[string]any{"id": uuid.NewString()}}).ID
+			if _, err := database.Pool.Exec(t.Context(), `update events set type = $2, payload = $3::jsonb, notify = true where id = $1`,
+				event, written.kind, written.payload); err != nil {
+				t.Fatalf("make the event a %s of a later build: %v", written.kind, err)
+			}
+			if written.marked {
+				storetest.MarkWithRows(t, database, event, model.PersonWordsEventTypesSQL, []storetest.RecipientRow{
+					{Kind: model.RecipientKindSession, Addressee: recorded, Reason: model.RecipientReasonRoute, Place: 1},
+				})
+			}
+			if _, err := database.Pool.Exec(t.Context(), `update issues set route = $1 where key = 'T-1'`, "session:"+present); err != nil {
+				t.Fatalf("move the route: %v", err)
+			}
+
+			deps := Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker()}
+			if _, err := scanBatch(t.Context(), deps, unfenced{}, holding(t, deps).instance); err != nil {
+				t.Fatalf("scan the batch: %v", err)
+			}
+			want := []string{
+				contracts.LegacyDispatchIssueSubject("T-1", written.kind),
+				contracts.DispatchIssueSubject("TT", "T-1", written.kind),
+				contracts.LegacyAgentSubject(written.reached),
+			}
+			if row := readEventRow(t, database, event); row.publishedAt == nil || !slices.Equal(row.destinations, want) {
+				t.Errorf("the %s has published_at %v and reached %v, want it published to %v", written.kind, row.publishedAt, row.destinations, want)
+			}
+		})
 	}
 }
 
@@ -646,7 +696,7 @@ func TestABatchThatLosesItsTakeRecordsNoNewLegacySessionRecipients(t *testing.T)
 	for _, marked := range []bool{false, true} {
 		t.Run(fmt.Sprintf("marked=%t", marked), func(t *testing.T) {
 			t.Parallel()
-			scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+			scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
 			scene.routeToReader(t)
 			written := make([]model.Event, 5)
 			comments := make([]string, len(written))

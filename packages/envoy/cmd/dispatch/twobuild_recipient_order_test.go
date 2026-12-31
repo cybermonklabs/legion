@@ -21,12 +21,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const recipientOrderPrevious = "aa4eb952116edd592e90481a8c79e8a7d04e64ee"
@@ -339,13 +339,12 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	builds := recipientOrderBuilds(t)
 	run := newRecipientOrderRun(t, builds)
 	dispatchSlots.reserve(t, 2)
-	const application = "recipient-order-first-head"
-	holder := builds.launchCurrent(t, releaseDSN(t, builds.databaseURL(t), "application_name", application), nil)
+	holder := builds.launchCurrent(t, builds.databaseURL(t), nil)
 	waitTwoBuildHealthy(t, holder)
 	run.process("first-head-holder", holder)
 	// The setting decides what a write records. A publisher obeys a mark without it.
 	recipientOrderSetting(t, holder, "")
-	recipientOrderPublisher(t, builds.database, holder)
+	instance := recipientOrderPublisher(t, builds.database, holder)
 	writer := builds.launchCurrent(t, builds.databaseURL(t), map[string]string{
 		"DISPATCH_ROLES": "api", "DISPATCH_RECIPIENTS_AT_COMMIT": "on",
 	})
@@ -406,7 +405,7 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer recipientOrderReleaseGate(t, builds.database, gate, application, &holder)
+	defer recipientOrderReleaseGate(t, builds.database, gate, instance, &holder)
 	var locked []int64
 	if err := gate.QueryRow(run.ctx, `
 		select array_agg(id order by id) from (
@@ -420,15 +419,17 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 		t.Fatalf("schedule: event-row gate has no blocker backend: pid=%d error=%v", blocker, err)
 	}
 	holder.signal(t, syscall.SIGCONT)
-	instance := recipientOrderPublisher(t, builds.database, holder)
+	if resumed := recipientOrderPublisher(t, builds.database, holder); resumed != instance {
+		t.Fatalf("schedule: the resumed publisher holds as %s, want %s, which its database sessions carry", resumed, instance)
+	}
 	var backend int32
 	testwait.Until(t, "schedule: candidate's first record statement to wait on the exact event-row gate backend", func() (string, bool) {
 		var waiting []int32
 		err := builds.database.Pool.QueryRow(run.ctx, `
 			select coalesce(array_agg(pid order by pid), '{}') from pg_stat_activity
-			where datname = current_database() and split_part(application_name, '/', 1) = $1
+			where datname = current_database() and right(application_name, 36) = $1
 			  and query like '%select from events where id = any($1::bigint[]) order by id for no key update%'
-			  and $2 = any(pg_blocking_pids(pid)) and `+lockwaittest.WaitingOn("transactionid"), application, blocker).Scan(&waiting)
+			  and $2 = any(pg_blocking_pids(pid)) and `+lockwaittest.WaitingOn("transactionid"), instance, blocker).Scan(&waiting)
 		if err == nil && len(waiting) == 1 {
 			backend = waiting[0]
 			return fmt.Sprintf("record backend=%d blocker=%d", backend, blocker), true
@@ -442,10 +443,10 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 			select exists (select from duty_holds where name = 'dispatch-outbox'
 				and holder::text = $1 and expires_at > clock_timestamp()),
 			       exists (select from pg_stat_activity where pid = $2 and datname = current_database()
-				and split_part(application_name, '/', 1) = $3
+				and right(application_name, 36) = $1
 				and query like '%select from events where id = any($1::bigint[]) order by id for no key update%'
-				and $4 = any(pg_blocking_pids(pid)) and `+lockwaittest.WaitingOn("transactionid")+`)`,
-			instance, backend, application, blocker).Scan(&valid, &waiting)
+				and $3 = any(pg_blocking_pids(pid)) and `+lockwaittest.WaitingOn("transactionid")+`)`,
+			instance, backend, blocker).Scan(&valid, &waiting)
 		if err != nil || !valid || !waiting {
 			return fmt.Sprintf("holder=%s valid=%t backend=%d waiting=%t blocker=%d error=%v", instance, valid, backend, waiting, blocker, err), false
 		}
@@ -495,7 +496,7 @@ func TestAHeadSuccessorKeepsCommittedRecipientsAfterALostRecord(t *testing.T) {
 	run.requireCommitRecipients(builds.database, earlier)
 	run.requireCommitRecipients(builds.database, later, owed...)
 	holder.kill(t)
-	recipientOrderEndBackends(t, builds.database, application, backend)
+	recipientOrderEndBackends(t, builds.database, instance, backend)
 	recipientOrderRequireUnrecorded(t, builds.database, earlier.ID, later.ID)
 	if err := gate.Rollback(run.ctx); err != nil {
 		t.Fatal(err)
@@ -822,22 +823,22 @@ func (r *recipientOrderRun) requireCommitRecipients(database *store.Store, event
 	}
 }
 
-func recipientOrderEndBackends(t *testing.T, database *store.Store, application string, recorder int32) {
+func recipientOrderEndBackends(t *testing.T, database *store.Store, instance string, recorder int32) {
 	t.Helper()
 	ctx := testwait.ReadingContext(t)
 	if _, err := database.Pool.Exec(testwait.Context(t), `select pg_terminate_backend(pid) from pg_stat_activity
-		where datname = current_database() and (split_part(application_name, '/', 1) = $1 or pid = $2)`, application, recorder); err != nil {
+		where datname = current_database() and (right(application_name, 36) = $1 or pid = $2)`, instance, recorder); err != nil {
 		t.Fatalf("schedule: terminate killed holder's backends before releasing its record gate: %v", err)
 	}
 	testwait.Until(t, "schedule: killed holder's backends to be gone before the record gate is released", func() (string, bool) {
 		var remaining []int32
 		err := database.Pool.QueryRow(ctx, `select coalesce(array_agg(pid), '{}') from pg_stat_activity
-			where datname = current_database() and (split_part(application_name, '/', 1) = $1 or pid = $2)`, application, recorder).Scan(&remaining)
+			where datname = current_database() and (right(application_name, 36) = $1 or pid = $2)`, instance, recorder).Scan(&remaining)
 		return fmt.Sprintf("remaining=%v error=%v", remaining, err), err == nil && len(remaining) == 0
 	})
 }
 
-func recipientOrderReleaseGate(t *testing.T, database *store.Store, gate pgx.Tx, application string, holder **dispatchProcess) {
+func recipientOrderReleaseGate(t *testing.T, database *store.Store, gate pgx.Tx, instance string, holder **dispatchProcess) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -855,7 +856,7 @@ func recipientOrderReleaseGate(t *testing.T, database *store.Store, gate pgx.Tx,
 	}
 	var ended bool
 	if err := database.Pool.QueryRow(ctx, `select coalesce(bool_and(pg_terminate_backend(pid, 1000)), true) from pg_stat_activity
-		where datname = current_database() and split_part(application_name, '/', 1) = $1`, application).Scan(&ended); err != nil || !ended {
+		where datname = current_database() and right(application_name, 36) = $1`, instance).Scan(&ended); err != nil || !ended {
 		t.Errorf("schedule cleanup: terminate holder backends before gate rollback: ended=%t error=%v", ended, err)
 	}
 	if err := gate.Rollback(ctx); err != nil && !errors.Is(err, pgx.ErrTxClosed) {
@@ -864,13 +865,13 @@ func recipientOrderReleaseGate(t *testing.T, database *store.Store, gate pgx.Tx,
 }
 
 func recipientOrderReadStream(ctx context.Context, js natsgo.JetStreamContext) ([]recipientOrderStored, error) {
-	info, err := js.StreamInfo(bus.Stream, natsgo.Context(ctx))
+	info, err := js.StreamInfo(testnatsstream.NotificationsStream, natsgo.Context(ctx))
 	if err != nil {
 		return nil, err
 	}
 	var stored []recipientOrderStored
 	for seq := info.State.FirstSeq; info.State.Msgs > 0 && seq <= info.State.LastSeq; seq++ {
-		message, err := js.GetMsg(bus.Stream, seq, natsgo.Context(ctx))
+		message, err := js.GetMsg(testnatsstream.NotificationsStream, seq, natsgo.Context(ctx))
 		if err != nil {
 			return stored, fmt.Errorf("read stored sequence %d: %w", seq, err)
 		}

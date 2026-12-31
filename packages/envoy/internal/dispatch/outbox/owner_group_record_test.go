@@ -20,7 +20,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -286,8 +285,8 @@ func TestAnOwnerTheBatchsEndDecidesHoldsBackNoOtherOwnerOfItsGroup(t *testing.T)
 		{name: "a send that the stream did not acknowledge", answer: fmt.Errorf("bus: %w", envoybustest.ErrNotAcknowledged), attempts: 1},
 		{name: "a send that lost its connection", answer: fmt.Errorf("bus: %w", envoybustest.ErrUnavailable)},
 		{name: "a send that the hold's deadline refused", answer: fmt.Errorf("bus: %w", envoybustest.ErrWindowDeadline), unrecorded: true},
-		{name: "a send that was never made", answer: fmt.Errorf("%w: %w", bus.ErrUnsent, bus.ErrWindowStopped)},
-		{name: "a send whose answer was lost", answer: bus.ErrWindowStopped},
+		{name: "a send that was never made", answer: fmt.Errorf("%w: %w", envoybustest.ErrUnsent, envoybustest.ErrWindowStopped)},
+		{name: "a send whose answer was lost", answer: envoybustest.ErrWindowStopped},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

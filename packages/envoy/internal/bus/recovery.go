@@ -16,13 +16,17 @@ import (
 )
 
 func (c *Client) callbacks() connectCallbacks {
-	return connectCallbacks{
+	callbacks := connectCallbacks{
 		reconnected:  c.queueReconnect,
 		disconnected: c.onDisconnect,
 		closed:       c.onClosed,
 		asyncErr:     c.onAsyncError,
 		state:        c.noteConnection,
 	}
+	if c.observer != nil {
+		callbacks.tryFailed = c.observer.tryFailed
+	}
+	return callbacks
 }
 
 func (c *Client) queueReconnect(nc *nats.Conn) {
@@ -75,9 +79,7 @@ func (c *Client) workThroughReconnects() {
 }
 
 func (c *Client) onClosed(nc *nats.Conn, written <-chan struct{}) {
-	if c.closedHook != nil {
-		c.closedHook()
-	}
+	c.closedHookForTest()
 	c.connectionChanged()
 	c.runEventWork(c.recover)
 	c.closeHandled(nc, written)

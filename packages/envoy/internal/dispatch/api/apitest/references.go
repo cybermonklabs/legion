@@ -91,12 +91,7 @@ type ReadOfTheTest struct{}
 
 func StartRead(t *testing.T, handler http.Handler, target string) <-chan *httptest.ResponseRecorder {
 	t.Helper()
-	return StartReadAs(t, handler, target, "alice")
-}
-
-func StartReadAs(t *testing.T, handler http.Handler, target, login string) <-chan *httptest.ResponseRecorder {
-	t.Helper()
-	request := NewDispatchRequest(t, http.MethodGet, target, nil, login).WithContext(context.WithValue(testwait.Context(t), ReadOfTheTest{}, true))
+	request := NewDispatchRequest(t, http.MethodGet, target, nil, "alice").WithContext(context.WithValue(testwait.Context(t), ReadOfTheTest{}, true))
 	answered := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		response := httptest.NewRecorder()
@@ -136,14 +131,12 @@ func WholeSinceRead(
 	return answer
 }
 
-func UnderTheSharedWait(t *testing.T, what string, handler http.Handler, kept ...any) http.Handler {
+func UnderTheSharedWait(t *testing.T, what string, handler http.Handler) http.Handler {
 	ctx := testwait.Context(t)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requestContext := ctx
-		for _, key := range kept {
-			if value := r.Context().Value(key); value != nil {
-				requestContext = context.WithValue(requestContext, key, value)
-			}
+		if counted := r.Context().Value(CountedRead{}); counted != nil {
+			requestContext = context.WithValue(requestContext, CountedRead{}, counted)
 		}
 		over := ctx.Err()
 		handler.ServeHTTP(w, r.WithContext(requestContext))

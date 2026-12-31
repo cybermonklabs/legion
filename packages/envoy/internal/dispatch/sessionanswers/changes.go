@@ -126,16 +126,22 @@ var positionQuery = `
 	cross join lateral (
 		select greatest($2::timestamptz, p.created_at - ` + fmt.Sprintf("interval '%d seconds'", int64(Window/time.Second)) + `) as event_from
 	) f
-	cross join lateral (
-		select min(e.created_at) as unpublished
-		from event_delivery_outstanding q
-		cross join lateral (
-			select e.* from event_delivery e where e.id = q.id offset 0
-		) e
-		where q.id <= $1 and e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
-		  and ` + personWords + `
-		  and e.id <= $1 and ` + readableEvent("$3") + `
-	) u
+	left join lateral (
+		with unsent as materialized (
+			select e.created_at, e.issue_key, e.artifact_id, e.project_key
+			from event_delivery_outstanding q
+			cross join lateral (
+				select e.* from event_delivery e where e.id = q.id offset 0
+			) e
+			where q.id <= $1 and e.published_at is null and (e.payload ->> 'pending') is distinct from 'true'
+			  and ` + personWords + `
+			  and e.id <= $1
+		)
+		select e.created_at as unpublished
+		from (select * from unsent order by created_at offset 0) e
+		where ` + readableEvent("$3") + `
+		order by e.created_at limit 1
+	) u on true
 	cross join lateral (
 		select min(e.created_at) as uncaught
 		from (select catch_up.published_at, catch_up.event_id from event_recipients_catch_up catch_up limit 1) k
@@ -164,13 +170,14 @@ var positionQuery = `
 // readableEvent is the SQL predicate, on the event e, that the viewer viewer may read what e
 // carries, as the list reads its posts (readablePost, readableMessage): an event of no owner, as a
 // direct message's is, or one whose owner's project the viewer sees, or a session's file that
-// belongs to no project.
+// belongs to no project, unless that session is out of the viewer's sight (OutOfSight).
 func readableEvent(viewer string) string {
+	project, session := "coalesce(e.project_key, ei.project_key, ea.project_key)", "ea.session_id"
 	return `(e.issue_key is null and e.artifact_id is null and e.project_key is null or exists (
 			select from (select 1) one
 			left join issues ei on ei.key = e.issue_key
-			left join artifacts ea on ea.id = e.artifact_id
-			where ` + access.ConversationFilePostClause("coalesce(e.project_key, ei.project_key, ea.project_key)", "ea.session_id", viewer) + `))`
+			left join artifacts ea on ea.id = e.artifact_id` + outOfSightJoin(project, session, viewer) + `
+			where ` + access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null))`
 }
 
 // PositionAt is the position at horizon, an event id at or below which every event is final (api's
@@ -395,15 +402,15 @@ func renderStatement(commandOutcomes bool) string {
 func reachStatement(commandOutcomes bool) string {
 	return touchedSources(commandOutcomes) + `
 	select 'answer' as kind, x.id
-	from answer_ids x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	from answer_ids x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", "$8", false) + `
 	where x.answer_at::timestamptz >= $2 and ` + readablePost("$8", false) + `
 	union all
 	select 'declined', x.id
-	from decline_ids x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", false) + `
+	from decline_ids x join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID) + ` a on a.id::text = x.id` + postOwnerJoins("a", "$8", false) + `
 	where (x.resolution->>'at')::timestamptz >= $2 and ` + readablePost("$8", false) + `
 	union all
 	select 'comment', x.id
-	from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", false) + `
+	from comment_ids x join comments c on c.id::text = x.id` + postOwnerJoins("c", "$8", false) + `
 	where c.author->>'kind' = 'user' and c.created_at >= $2 and ` + readablePost("$8", false) + `
 	union all
 	select 'message', m.id::text
@@ -469,6 +476,10 @@ func Changes(ctx context.Context, pool *store.Pool, viewer model.Viewer, session
 			return fmt.Errorf("%w: the reader gained a project after event %d", ErrCursorStale, after.ID)
 		}
 		if change.Next, err = PositionAt(ctx, tx, viewer, upTo, floor); err != nil {
+			return err
+		}
+		hidden, err := OutOfSight(ctx, tx, viewer, session)
+		if err != nil || hidden {
 			return err
 		}
 		touched, err := readTouched(ctx, tx, session, after, upTo, floor)

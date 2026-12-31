@@ -1624,9 +1624,9 @@ func TestAnUncursoredPositionSkipsHistoryBeforeTheOldestVisiblePublication(t *te
 func TestAnUnpublishedPositionReadsOnlyItsQueueAsHistoryGrows(t *testing.T) {
 	t.Parallel()
 	const keyed = `from event_delivery_outstanding q
-		cross join lateral (
-			select e.* from event_delivery e where e.id = q.id offset 0
-		) e`
+			cross join lateral (
+				select e.* from event_delivery e where e.id = q.id offset 0
+			) e`
 	const flattened = `from event_delivery_outstanding q join event_delivery e on e.id = q.id`
 	control := strings.Replace(positionQuery, keyed, flattened, 1)
 	if strings.Count(positionQuery, keyed)+strings.Count(positionQuery, flattened) != 1 {

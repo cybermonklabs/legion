@@ -111,14 +111,18 @@ func holdOutboxMarks(t *testing.T, database *store.Store, issue string) (held pg
 	return held, backend
 }
 
+// killBeforeMark kills publisher once its record waits on the held mark, and ends that record's
+// backend, which goes on waiting after its client is gone and would commit the mark once the lock
+// is let go. A meaning graph that a server builds waits for blocker's transaction too, as
+// concurrent index builds wait for every older one, and is no record.
 func killBeforeMark(t *testing.T, database *store.Store, publisher *dispatchProcess, blocker int32) { //nolint:unused,nolintlint // used by the multiprocess and twobuild rows
 	t.Helper()
+	record := lockwaittest.WaitingOn("advisory") + ` and $1 = any(pg_blocking_pids(pid))`
 	waiting := func() int {
 		var count int
 		if err := database.Pool.QueryRow(t.Context(), `
 			select count(*) from pg_stat_activity
-			where datname = current_database() and `+lockwaittest.Waiting+` and $1 = any(pg_blocking_pids(pid))
-		`, blocker).Scan(&count); err != nil {
+			where datname = current_database() and `+record, blocker).Scan(&count); err != nil {
 			t.Fatal(err)
 		}
 		return count
@@ -133,8 +137,7 @@ func killBeforeMark(t *testing.T, database *store.Store, publisher *dispatchProc
 	testwait.Receive(t, "the killed publisher's exit", publisher.Exited)
 	if _, err := database.Pool.Exec(t.Context(), `
 		select pg_terminate_backend(pid, 5000) from pg_stat_activity
-		where datname = current_database() and $1 = any(pg_blocking_pids(pid))
-	`, blocker); err != nil {
+		where datname = current_database() and `+record, blocker); err != nil {
 		t.Fatalf("end the killed publisher's waiting record: %v", err)
 	}
 	testwait.Until(t, "no record left waiting on the held mark", func() (int, bool) {

@@ -152,18 +152,14 @@ func TestARunWritesEachEventsDeliveryStateAndRecipientsAsQueueDoes(t *testing.T)
 				owner.Payload = model.CommentEventPayload{Comment: model.Comment{ID: "00000000-0000-4000-8000-000000007361", Body: "The route reads this."}}
 				return owner
 			}
-			undeclared := func(kind string) model.Event {
-				event := project
-				event.Type, event.Actor, event.Payload = kind, alice, map[string]any{"kind": kind}
-				return event
-			}
 			withdrawn := model.MessageWithdrawn.New(issue, alice, model.MessageWithdrawnEventPayload{})
 			planned := []model.Event{
 				comment(issue, "comment.anchor_refreshed"), withdrawn,
 				comment(issue, "comment.created"), comment(issue, "comment.created"),
 				withdrawn, comment(issue, "comment.anchor_refreshed"),
 				comment(document, "comment.created"), comment(document, "comment.created"),
-				undeclared("test.first"), undeclared("test.second"),
+				model.ProjectUpdated.New(project, alice, model.ProjectUpdatedEventPayload{}),
+				{ProjectKey: new("PP"), Type: "settings.spec_source.updated", Actor: alice, Payload: model.SpecSourceEventPayload{}},
 			}
 
 			log := &statementLog{}
