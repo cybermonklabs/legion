@@ -598,8 +598,6 @@ func TestARoleSetupFailureNamesTheStepThatItsRoleInitReports(t *testing.T) {
 		Name: workerContainer, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}},
 	}}}
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels), podObject(name, recorded, sandboxUID, labels, status)}, withoutController())
-	// A reviewer's role-init that cannot get the recorded review commits exits with the same
-	// setup-failed code as one that cannot set up its namespaces. Only its own last line says which.
 	const cause = "role-init: prepare the recorded review commits: fetch the absent review commits from origin: signal: terminated"
 	g.kube.PrependReactor("get", "pods", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
 		if action.GetSubresource() != "log" {
