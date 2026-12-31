@@ -783,3 +783,63 @@ func TestTheVerificationDecisionCountsAReviewThatAlsoAttestsADelegatedTask(t *te
 		})
 	}
 }
+
+// fixJoinAtTheHead fails the build check at the head, so a CI fix attempt of join opens, reports the
+// fix's pass at the same head, and passes the build check again: the fix becomes the attempt that
+// binds #70, at the head where the earlier join attempt reported.
+func (r taskVerificationRig) fixJoinAtTheHead(t *testing.T) string {
+	t.Helper()
+	r.PublishAt(t, taskVerificationHead, nil, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{
+		Check: "build", State: "no", Reason: "fail", CiCase: "failure", Version: 1}))
+	view := r.Workflow(t)
+	if len(view.CIFailures) != 1 {
+		t.Fatalf("the failed build opened %d fixes; want one: %+v", len(view.CIFailures), view.CIFailures)
+	}
+	fix := view.CIFailures[0].Fix
+	fixer := r.Worker(t, "session-join-fix")
+	r.ReportFor(t, fix, r.ConfirmAt(t, fix, fixer, taskVerificationHead), fixer,
+		report.Facts{Summary: "Fixed the build", Verdict: "pass", Commit: taskVerificationHead})
+	r.PublishAt(t, taskVerificationHead, nil, *api.NewCheckStateAtForTest(api.CheckStateAtFieldsForTest{
+		Check: "build", State: "yes", CiCase: "success", Version: 1}))
+	return fix
+}
+
+// wantAcceptanceAfterAFix decides #70 once join's CI fix attempt fix binds it: the merge gate's
+// producer is the fix, and both the gate and the decision pass, with accept's report counted, as
+// accept took an attempt of join, the task the fix is an attempt of.
+func (r taskVerificationRig) wantAcceptanceAfterAFix(t *testing.T, fix string, accepted report.Receipt) {
+	t.Helper()
+	if evidence := r.evidence(t); evidence.Producer == nil || evidence.Producer.ID != fix {
+		t.Fatalf("the merge gate's producer is %+v; want join's fix attempt %s", evidence.Producer, fix)
+	}
+	gated, decided := r.gated(t), r.decided(t)
+	if accepts := countedKinds(decided, "acceptance"); !gatePasses(gated) || !decided.Pass || len(accepts) != 1 || accepts[0].ID != accepted.ID {
+		t.Fatalf("with join's fix binding #70: the gate answers %+v and the decision %+v; want both passing, with accept's report %s counted",
+			gated, decided, accepted.ID)
+	}
+}
+
+// TestTheVerificationDecisionCountsAnAcceptanceMadeAfterACIFixOfTheWork decides #70 where a CI fix
+// attempt of join reports at the head that the first join attempt reported, before accept is made:
+// accept took review, which took the first join attempt, and the fix now binds #70.
+func TestTheVerificationDecisionCountsAnAcceptanceMadeAfterACIFixOfTheWork(t *testing.T) {
+	t.Parallel()
+	r := newTaskVerificationRig(t, ownerTaskPlan(t, apitest.JoinedTask(), reviewTask("review"), acceptTask()))
+	r.join(t)
+	r.review(t, "review")
+	fix := r.fixJoinAtTheHead(t)
+	_, accepted, _ := r.accept(t)
+	r.wantAcceptanceAfterAFix(t, fix, accepted)
+}
+
+// TestTheVerificationDecisionCountsAnAcceptanceMadeBeforeACIFixOfTheWork is the same with the fix
+// made after accept reports: review and accept still stand, and the fix now binds #70.
+func TestTheVerificationDecisionCountsAnAcceptanceMadeBeforeACIFixOfTheWork(t *testing.T) {
+	t.Parallel()
+	r := newTaskVerificationRig(t, ownerTaskPlan(t, apitest.JoinedTask(), reviewTask("review"), acceptTask()))
+	r.join(t)
+	r.review(t, "review")
+	_, accepted, _ := r.accept(t)
+	fix := r.fixJoinAtTheHead(t)
+	r.wantAcceptanceAfterAFix(t, fix, accepted)
+}
