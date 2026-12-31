@@ -465,43 +465,43 @@ test.each([
     name: "told to wait",
     takenUp: 1,
   },
-])("a broadcast that Dispatch $name in an earlier build is not said to be delivered after the update", async ({
-  answer,
-  takenUp,
-}) => {
-  await onFakeClock(async () => {
-    const tab = keptTab();
-    const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
-      bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
-      return Promise.reject(answer());
+])(
+  "a broadcast that Dispatch $name in an earlier build is not said to be delivered after the update",
+  async ({ answer, takenUp }) => {
+    await onFakeClock(async () => {
+      const tab = keptTab();
+      const createBroadcast = spyOn(api, "createBroadcast").mockImplementation((input, bounds) => {
+        bounds.sent?.({ body: input, method: "POST", path: "/api/v1/broadcasts" });
+        return Promise.reject(answer());
+      });
+      const send = spyOn(api, "send").mockImplementation(() => Promise.reject(nobody()));
+      const client = signedIn();
+      try {
+        const { input, ...pressed } = press("Ship it.", "key-1");
+        enqueueBroadcast(new Writes(client, tab.page(), memoryFiles()), { input, ...pressed });
+        await settle();
+
+        const after = new Writes(client, tab.page(), memoryFiles());
+        after.resume("alice");
+        await settle();
+        expect(send).toHaveBeenCalledTimes(takenUp);
+        expect(shownStatus(client, after)).toBe(
+          "Could not send to 1 agent: the broadcast reaches nobody"
+        );
+
+        after.retry(after.rows()[0]?.id ?? 0);
+        await settle();
+        expect(send.mock.calls.map(([request]) => request.path)).toEqual(
+          Array(takenUp + 1).fill("/api/v2/broadcasts")
+        );
+      } finally {
+        send.mockRestore();
+        createBroadcast.mockRestore();
+        tab.close();
+      }
     });
-    const send = spyOn(api, "send").mockImplementation(() => Promise.reject(nobody()));
-    const client = signedIn();
-    try {
-      const { input, ...pressed } = press("Ship it.", "key-1");
-      enqueueBroadcast(new Writes(client, tab.page(), memoryFiles()), { input, ...pressed });
-      await settle();
-
-      const after = new Writes(client, tab.page(), memoryFiles());
-      after.resume("alice");
-      await settle();
-      expect(send).toHaveBeenCalledTimes(takenUp);
-      expect(shownStatus(client, after)).toBe(
-        "Could not send to 1 agent: the broadcast reaches nobody"
-      );
-
-      after.retry(after.rows()[0]?.id ?? 0);
-      await settle();
-      expect(send.mock.calls.map(([request]) => request.path)).toEqual(
-        Array(takenUp + 1).fill("/api/v2/broadcasts")
-      );
-    } finally {
-      send.mockRestore();
-      createBroadcast.mockRestore();
-      tab.close();
-    }
-  });
-});
+  }
+);
 
 test("a restored draft whose key the address before /api/v2 took says that it may be delivered, also after a reload", async () => {
   await onFakeClock(async () => {

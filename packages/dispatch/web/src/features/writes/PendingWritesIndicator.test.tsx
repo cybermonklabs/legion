@@ -41,7 +41,10 @@ function indicatorWrite(
 }
 
 const refusal = new ApiError(503, { code: "UNAVAILABLE", error: "the server is down" });
-const verdict = new ApiError(409, { code: "STATUS_REFUSED", error: "the status cannot change now" });
+const verdict = new ApiError(409, {
+  code: "STATUS_REFUSED",
+  error: "the status cannot change now",
+});
 
 function mountIndicator(): { client: QueryClient; unmount: () => void } {
   const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } });
