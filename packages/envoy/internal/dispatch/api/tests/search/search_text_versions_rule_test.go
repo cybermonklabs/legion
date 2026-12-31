@@ -15,7 +15,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -185,17 +184,21 @@ func newR3World(t *testing.T) *r3World {
 	t.Helper()
 	database := storetest.Open(t)
 	database.TextVersionsReachMargin = apitest.AsOfReachMargin
-	handler, deps, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database})
-	testcleanup.Add(t, stop)
 	count := len(r3Issues)
-	return &r3World{searchAtCutWorld: searchAtCutWorld{handler: handler, database: database, served: served}, deps: deps, stop: stop,
-		keys: make([]string, count), specs: make([]string, count), firstComments: make([]string, count),
+	w := &r3World{keys: make([]string, count), specs: make([]string, count), firstComments: make([]string, count),
 		messages: make([]string, count), asks: make([]string, count)}
+	w.serve(t, database)
+	return w
 }
 
-// release stops W's server and closes W's pool, and returns W's connection string once Postgres
-// lists no session on W, which Postgres refuses to copy while a session is connected to it
-// (storetest.CopyOf).
+func (w *r3World) serve(t *testing.T, database *store.Store) {
+	t.Helper()
+	handler, deps, served, stop := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{Store: database})
+	testcleanup.Add(t, stop)
+	w.searchAtCutWorld = searchAtCutWorld{handler: handler, database: database, served: served}
+	w.deps, w.stop = deps, stop
+}
+
 func (w *r3World) release(t *testing.T) string {
 	t.Helper()
 	databaseURL := w.database.Pool.Config().ConnString()
@@ -207,18 +210,6 @@ func (w *r3World) release(t *testing.T) string {
 	return databaseURL
 }
 
-// reopen serves W again once release copied it, as C: on a new pool of W's settings
-// (storetest.Reopened) and a new server.
-func (w *r3World) reopen(t *testing.T) {
-	t.Helper()
-	database := storetest.Reopened(t, w.database, func(*pgxpool.Config) {})
-	database.TextVersionsReachMargin = apitest.AsOfReachMargin
-	w.searchAtCutWorld = *r3Served(t, database)
-}
-
-// r3FillFromNoRow empties the keyword table, its cursor and its marks (r3KeywordTables) of the
-// database databaseURL names, fills the table from no row to the cut, and closes its pool again,
-// returning once Postgres lists no session on it, so that it can be copied.
 func r3FillFromNoRow(t *testing.T, databaseURL string, cut asof.Cut) {
 	t.Helper()
 	database := r3Open(t, databaseURL, "A")
@@ -375,8 +366,8 @@ func (a *r3Answer) Read(row pgx.CollectableRow) error {
 //     (r3FillFromNoRow).
 //   - B, a file copy of A made once A is filled, then swept to its end (textversions.SweepToEnd).
 //   - C, W itself: filled and swept after r3Half of its rounds, then filled to its end and swept
-//     again, so a version the second half replaced is narrowed by the second sweep. Once A is
-//     copied, C is served again, on a new pool and a new server.
+//     again, so a version the second half replaced is narrowed by the second sweep. Once W is
+//     copied to make A, C is served again, on a new pool (storetest.SecondProcess) and a new server.
 //   - D, B dumped with pg_dump -Fc and restored with pg_restore into a new database: the whole
 //     database, artifact_versions with it, since a narrowed row gives its whole vector back only
 //     from the artifact_versions.search it names, which a restore must bring with it.
@@ -436,11 +427,13 @@ func TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce(t *testing.T) 
 	}
 
 	wURL := w.release(t)
-	keywordless := storetest.CopyOf(t, wURL)
-	w.reopen(t)
-	r3FillFromNoRow(t, keywordless, last.cut)
-	copied := storetest.CopyOf(t, keywordless)
-	a, b := r3Open(t, keywordless, "A"), r3Open(t, copied, "B")
+	aURL := storetest.CopyOf(t, wURL)
+	c := storetest.SecondProcess(t, w.database)
+	c.TextVersionsReachMargin = apitest.AsOfReachMargin
+	w.serve(t, c)
+	r3FillFromNoRow(t, aURL, last.cut)
+	bURL := storetest.CopyOf(t, aURL)
+	a, b := r3Open(t, aURL, "A"), r3Open(t, bURL, "B")
 	swept, err := textversions.SweepToEnd(ctx, b)
 	if err != nil {
 		t.Fatalf("B's sweep: %v", err)
