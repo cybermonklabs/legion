@@ -3,21 +3,20 @@
 # must fail: TestALookWritesTheRowsOfAnEndedToken
 --- a/packages/envoy/cmd/cipherd/connection_cut.go
 +++ b/packages/envoy/cmd/cipherd/connection_cut.go
-@@ -149,13 +149,12 @@
- 			ended = append(ended, ends.End{Kind: "token", Record: token, Cause: "access_lost"})
- 		}
+@@ -158,13 +158,13 @@
+ 		numbers[i] = right.Number
+ 		ended = append(ended, ends.End{Kind: right.Kind, Record: right.Record, Cause: right.Cause})
  	}
--	err = logindb.InTx(ctx, l.ends.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
-+	if err := l.losses.EndsWritten(ctx, losses); err != nil {
++	if err := l.rights.EndsWritten(ctx, losses); err != nil {
 +		return err
 +	}
-+	return logindb.InTx(ctx, l.ends.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
+ 	err = logindb.InTx(ctx, l.ends.Pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) (bool, error) {
  		return true, l.ends.WriteAll(ctx, tx, ended)
  	})
--	if err != nil {
+ 	if err != nil {
 -		return err
 -	}
--	return l.losses.EndsWritten(ctx, losses)
- }
- 
- func (l *cutLooks) logLost(err error) {
+-	if err := l.rights.EndsWritten(ctx, losses); err != nil {
+ 		return err
+ 	}
+ 	return l.rights.EndedRightsWritten(ctx, numbers)
