@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -1925,7 +1926,7 @@ func (rig repeatRig) keyRow(t *testing.T, key string) statusChangeKeyRow {
 	var row statusChangeKeyRow
 	var recovery []byte
 	if err := rig.Database.Pool.QueryRow(context.Background(), `
-		select attempt, status, leased_at is null, `+api.RecoveryPointReadForTest+` from request_keys where idempotency_key = $1
+		select attempt, status, leased_at is null, `+issues.RecoveryPointReadForTest+` from request_keys where idempotency_key = $1
 	`, key).Scan(&row.attempt, &row.status, &row.released, &recovery); err != nil {
 		t.Fatalf("read the key %s: %v", key, err)
 	}
@@ -1978,9 +1979,9 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 		return append(moves, core.StatusChangeMoveForTest{Key: "ACME-99999", Option: core.OptionUnlinkChildrenForTest})
 	}
 	earlier := moved(2, 3000)[:3000]
-	run := api.NewStatusChangeRunForTest(api.StatusChangeRunFieldsForTest{Key: named, CallerName: "alice", Resumed: &core.StatusChangeRecoveryForTest{Moved: earlier}, Moved: moved(3002, 2000)})
-	all := append(slices.Clone(api.StatusChangeRunResumedForTest(run).Moved), api.StatusChangeRunMovedForTest(run)...)
-	body := api.StatusChangeRunNamedCommentForTest(run)
+	run := issues.NewStatusChangeRunForTest(issues.StatusChangeRunFieldsForTest{Key: named, CallerName: "alice", Resumed: &core.StatusChangeRecoveryForTest{Moved: earlier}, Moved: moved(3002, 2000)})
+	all := append(slices.Clone(issues.StatusChangeRunResumedForTest(run).Moved), issues.StatusChangeRunMovedForTest(run)...)
+	body := issues.StatusChangeRunNamedCommentForTest(run)
 	if err := itemblocks.Check("body", body); err != nil {
 		t.Fatalf("the comment for %d moves is refused: %v", len(all), err)
 	}
@@ -2009,8 +2010,8 @@ func TestTheCommentOnTheNamedIssueListsWhatOneBlockHoldsAndCountsTheRest(t *test
 		t.Errorf("the list is %d units, want it to stop close to the bound of %d", units, contracts.DispatchBlockUnits)
 	}
 
-	few := api.NewStatusChangeRunForTest(api.StatusChangeRunFieldsForTest{Key: named, CallerName: "alice", Moved: moved(2, 2)})
-	got := named + " " + core.ParentStatusRuleActorForTest.Kind + ":" + core.ParentStatusRuleActorForTest.ID + ": " + api.StatusChangeRunNamedCommentForTest(few)
+	few := issues.NewStatusChangeRunForTest(issues.StatusChangeRunFieldsForTest{Key: named, CallerName: "alice", Moved: moved(2, 2)})
+	got := named + " " + core.ParentStatusRuleActorForTest.Kind + ":" + core.ParentStatusRuleActorForTest.ID + ": " + issues.StatusChangeRunNamedCommentForTest(few)
 	if want := namedComment(named, "alice", "`include_children` and `unlink_children`",
 		movedLine("ACME-2", "in_progress", "done", core.OptionIncludeChildrenForTest), movedLine("ACME-3", "in_progress", "done", core.OptionIncludeChildrenForTest),
 		removedLine("ACME-99999", named)); got != want {

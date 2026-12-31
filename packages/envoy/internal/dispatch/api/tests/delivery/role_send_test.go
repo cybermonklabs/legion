@@ -549,7 +549,7 @@ func TestEachTryOfAPostGoesUnderTheKeyOfItsIntent(t *testing.T) {
 					if row.crash {
 						rig.sender.tell(delivered, delivered)
 						ctx, die := context.WithCancel(t.Context())
-						_, err := api.ServerBackgroundForTest(rig.server).RelayIntent(ctx, testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{OnAnswered: die})
+						_, err := api.ServerBackgroundForTest(rig.server).RelayIntent(ctx, testserver.IntentOfPost(t, rig.database, post.ID), nil, model.Fence{FenceHooks: model.FenceHooks{OnAnswered: die}})
 						if err == nil {
 							t.Fatal("the relay recorded an answer after its process was gone")
 						}

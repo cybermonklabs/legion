@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -63,7 +64,7 @@ func TestRetireDocument(t *testing.T) {
 	if err != nil || !held || node.State != graphstore.StateGone {
 		t.Fatalf("the retired document's node is held %t in state %q (%v), want it gone", held, node.State, err)
 	}
-	if state, stated, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindArtifact, verification.RefKey, graphstore.AttributeState); err != nil || !stated || state != graphstore.StateGone {
+	if state, stated, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindArtifact, verification.RefKey, graphstore.AttributeState); err != nil || !stated || state != graphstore.StateGone {
 		t.Fatalf("the retired document's node states %q (%t, %v), want gone", state, stated, err)
 	}
 

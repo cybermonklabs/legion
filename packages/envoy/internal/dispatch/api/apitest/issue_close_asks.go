@@ -174,3 +174,12 @@ func ScanEventActor(t *testing.T, database *store.Store, query string, args ...a
 	}
 	return actor
 }
+
+func ContainsAll(have, want []string) bool {
+	for _, value := range want {
+		if !slices.Contains(have, value) {
+			return false
+		}
+	}
+	return true
+}
