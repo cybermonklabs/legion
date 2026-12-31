@@ -143,6 +143,7 @@ type SessionConsumers struct {
 	pullObserver   PullObserver
 	beforeNextPull func(sessionID string)
 	narrowed       func(sessionID string, dropped []string, confirmed bool)
+	owed           func(ctx context.Context, sessionID, streamID string, from uint64) (uint64, error)
 
 	streamMu      sync.Mutex
 	streamNext    *streamRead
@@ -1376,6 +1377,29 @@ func (s *SessionConsumers) SetNarrowed(narrowed func(sessionID string, dropped [
 	s.narrowed = narrowed
 }
 
+// SetOwed gives a new consumer the oldest message that its session is still owed: owed answers the first one from
+// sequence from on in the stream at streamID, or 0. The consumer starts no later than that message, so what the
+// stream still holds is sent and not told as lost. Only a create with no resume record of the stream asks, since such
+// a record already says what the session has read. No consumer is made where owed fails: one that starts after a
+// message never sends it.
+func (s *SessionConsumers) SetOwed(owed func(ctx context.Context, sessionID, streamID string, from uint64) (uint64, error)) {
+	s.owed = owed
+}
+
+func (s *SessionConsumers) startAtOwed(ctx context.Context, sessionID string, state sessionStreamState, startSeq uint64) (uint64, error) {
+	if s.owed == nil || startSeq <= state.firstStart() {
+		return startSeq, nil
+	}
+	oldest, err := s.owed(ctx, sessionID, state.id, state.firstSeq)
+	if err != nil {
+		return 0, fmt.Errorf("read what session %s is still owed: %w", sessionID, err)
+	}
+	if oldest == 0 {
+		return startSeq, nil
+	}
+	return min(startSeq, oldest), nil
+}
+
 func (s *SessionConsumers) reportNarrowed(sessionID string, dropped []string) {
 	s.reportNarrowedAs(sessionID, dropped, true)
 }
@@ -1510,7 +1534,8 @@ type consumerStart struct {
 // included; the record's floor is where the messages stored while it was away begin. A pending
 // start reads no record: it is the floor of the consumer the restart deleted, which is newer than
 // any record. A read of the record that fails, for a start of 0 or a caller's, fails the create
-// (resumeFloor).
+// (resumeFloor). Where such a start finds no record of this stream and is not clamped, it is
+// lowered to the oldest stored message that the session is still owed (SetOwed).
 //
 // Whatever its source, the start is never past the sequence after the stream's last: a start past
 // the end of the read it was fixed from is held to later reads, made until one catches it up or
@@ -1518,7 +1543,7 @@ type consumerStart struct {
 // (firstStart) only when it is past that read's end too. A restart's start that its keep check
 // already judged that way (start.judged) is set to the first sequence of the read that judged it,
 // with no wait of its own. The read that settled the start is the one the answer's Gap, StreamID
-// and LastSeq come from. A start that is not past the stream's real end is never moved. A clamped
+// and LastSeq come from. A start that is not past the stream's real end is never clamped. A clamped
 // create reports the moved start as StartSeq, the sequence before it as AckFloor, and Clamped
 // true, for which a registration is answered gap: true (cmd/listener consumerFor).
 //
@@ -1588,7 +1613,8 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	var record SessionResumeRecord
 	var recorded bool
 	startSeq := start.seq
-	if startSeq == 0 || start.caller {
+	asks := startSeq == 0 || start.caller
+	if asks {
 		if record, recorded, err = s.resumeRecordBy(ctx, sessionID, state.id, s.client.LastStoredMessage); err != nil {
 			return nil, err
 		}
@@ -1621,6 +1647,10 @@ func (s *SessionConsumers) planCreate(ctx context.Context, sessionID, name strin
 	}
 	if clamped {
 		startSeq = bound.firstStart()
+	} else if asks && !recorded {
+		if startSeq, err = s.startAtOwed(ctx, sessionID, bound, startSeq); err != nil {
+			return nil, err
+		}
 	}
 	config := jetstream.ConsumerConfig{
 		Durable:       name,
