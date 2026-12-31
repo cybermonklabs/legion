@@ -321,8 +321,10 @@ takes any write a listed key signs. So a rotation goes in this order:
    the broker and to every command that verifies the hold's rows.
 2. Sign with the new key alone, and destroy the old private key: the operator's commands hold only
    the newest private key. Then, in a routine rotation, run one hold under the new key, which
-   re-signs the hold row, and within it re-sign each family's cutover row with `PutCutover` at the
-   state it holds, so the first read in step 3 lists neither and step 4 deletes neither.
+   re-signs the hold row, and within it re-sign the cutover row of the family `session` with
+   `PutCutover` at the state it holds, so the first read in step 3 lists neither and step 4 deletes
+   neither. The broker takes no other family, so a cutover row of another one stays signed by the
+   old key: step 3 lists it, and step 4 deletes it.
 3. Read which stored rows the old key signed, by its id (`<old>` below), in the login's database: the
    one that `BROKER_NATS_LOGIN_DATABASE_URL` names, or the broker's own where it is unset. In the
    other one the read lists nothing, or rows that nobody reads any more. A signature written before
@@ -371,8 +373,9 @@ takes any write a listed key signs. So a rotation goes in this order:
    When the read listed the hold row, deleting it leaves the auth service's view unknown, so with
    `BROKER_NATS_HOLD_READ=true` every client but the operator is refused from that delete until the
    restore; the hold step 2 runs under the new key re-signs the row, and then the read lists no
-   hold row to delete. The read lists a cutover row only when step 2's re-signing was skipped, or
-   for a leaked key, whose cutover rows are deleted, not re-signed. A deleted family has no cutover
+   hold row to delete. The read lists the cutover row of `session` only when step 2's re-signing was
+   skipped, or for a leaked key, whose cutover rows are deleted, not re-signed. Nothing writes a
+   deleted row of another family again. Once its row is deleted, `session` has no cutover
    row until a hold's conversion or rollback writes one again (`Cutovers()`, which reads every
    family's row, fails on one left signed by a key no longer listed), and the streams census, which
    runs only once every family it declares has a `done` cutover row (INFRA-4015's plan), exits

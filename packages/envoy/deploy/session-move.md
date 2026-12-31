@@ -10,6 +10,7 @@ The command needs the platform identity token of the tool that moves sessions, w
 The hub gives that login the grant `natsgrant.SessionMove`, and the sign-in service admits it by its `session-move` entry.
 The sign-in service must offer the native path to the session, and the session's program must have said that it can run it.
 The records of moves (`KV_envoy_transfers`) must exist, and the listeners must be able to read them.
+Every running listener of the stack must have the release in which the listener heeds these records: without it nobody deletes the old consumer, and the move goes back or stays open.
 
 First run the command with `--check`.
 It writes nothing, and it prints everything that stands against the move or `could start`.
