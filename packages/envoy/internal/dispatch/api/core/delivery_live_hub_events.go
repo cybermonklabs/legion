@@ -47,7 +47,7 @@ func (h *DeliveryHub) seedEvents(g *hubGeneration) bool {
 func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, map[string]struct{}, error) {
 	pool := h.Server.Deps.Store.Pool
 	var log hubEventLog
-	floor, err := h.Server.liveReadFloor(ctx)
+	floor, err := h.Server.EventMarks.LiveReadFloor(ctx, h.Server.Horizon(), h.Server.BootMark)
 	if err != nil {
 		return log, nil, err
 	}
@@ -61,7 +61,7 @@ func (h *DeliveryHub) eventLogStart(ctx context.Context) (hubEventLog, map[strin
 		return log, nil, fmt.Errorf("read the events above %d: %w", floor, err)
 	}
 	if len(log.taken.IDs()) == 0 {
-		if id, at, err = lastEventThrough(ctx, pool, floor); err != nil {
+		if id, at, err = events.LastEventThrough(ctx, pool, floor); err != nil {
 			return log, nil, fmt.Errorf("read the newest event through %d: %w", floor, err)
 		}
 		log.taken.Reached(id, at)
@@ -116,7 +116,7 @@ func (h *DeliveryHub) takeEvents(g *hubGeneration) error {
 func (h *DeliveryHub) restartEvents(g *hubGeneration) {
 	newest, _ := g.log.taken.Newest()
 	slog.Warn("dispatch: the event log was reset; the delivery live hub forgot its horizon and reads every view again", "newest_taken", newest)
-	h.Server.resetEventHorizon()
+	h.Server.EventMarks.LogWasReset(h.Server.Horizon())
 	if !h.untilRead(g, h.seedEvents) {
 		return
 	}

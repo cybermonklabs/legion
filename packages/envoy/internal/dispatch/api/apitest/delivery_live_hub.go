@@ -7,18 +7,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"reflect"
-	"slices"
 	"strconv"
-	"sync"
 	"testing"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func NotifyChannel(t *testing.T, database *store.Store, channel, payload string) {
@@ -95,63 +90,6 @@ func RequireSameBody(t *testing.T, what string, got, want json.RawMessage) {
 	if g, w := withoutComputedAt(t, got), withoutComputedAt(t, want); !reflect.DeepEqual(g, w) {
 		t.Fatalf("%s: the live body differs from a fresh read's:\nlive:  %s\nfresh: %s", what, got, want)
 	}
-}
-
-type ListenerDials struct {
-	mu       sync.Mutex
-	conns    []*pgx.Conn
-	inFlight int
-}
-
-func (l *ListenerDials) Wrap(dial func(context.Context) (*pgx.Conn, error)) func(context.Context) (*pgx.Conn, error) {
-	return func(ctx context.Context) (*pgx.Conn, error) {
-		l.mu.Lock()
-		l.inFlight++
-		l.mu.Unlock()
-		conn, err := dial(ctx)
-		l.mu.Lock()
-		defer l.mu.Unlock()
-		l.inFlight--
-		if err == nil {
-			l.conns = append(l.conns, conn)
-		}
-		return conn, err
-	}
-}
-
-func (l *ListenerDials) Dialed() []*pgx.Conn {
-	conns, _ := l.settled()
-	return conns
-}
-
-func (l *ListenerDials) settled() ([]*pgx.Conn, bool) {
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return slices.Clone(l.conns), l.inFlight == 0
-}
-
-func (l *ListenerDials) Pids() []int32 { return pidsOf(l.Dialed()) }
-
-func pidsOf(conns []*pgx.Conn) []int32 {
-	pids := make([]int32, 0, len(conns))
-	for _, conn := range conns {
-		pids = append(pids, int32(conn.PgConn().PID()))
-	}
-	return pids
-}
-
-func WaitListening(t *testing.T, database *store.Store, what string, dials *ListenerDials) {
-	t.Helper()
-	testwait.Until(t, what+" (how many of its backends hold one)", func() (int, bool) {
-		pids := dials.Pids()
-		var count int
-		if err := database.Pool.QueryRow(context.Background(),
-			`select count(*) from pg_stat_activity where pid = any($1) and (query like 'listen %' or query = '-- ping')`, pids,
-		).Scan(&count); err != nil {
-			t.Fatalf("count the backends of %s: %v", what, err)
-		}
-		return count, count > 0
-	})
 }
 
 func Acquires(database *store.Store) int64 { return database.Pool.Stat().AcquireCount() }

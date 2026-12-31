@@ -1244,6 +1244,21 @@ test("f steps through a row's chips, links and then the controls no key presses"
     await user.keyboard("{Enter}");
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(reference));
     expect(await stop()).toBe("The spec block");
+
+    const change = [...container.querySelectorAll("button")].find(
+      ({ textContent }) => textContent === CONTROL_LABELS.change_answer
+    );
+    change?.setAttribute("aria-disabled", "true");
+    expect(await stop()).toBe(" CORE-7");
+    expect(await stop(), "f stopped on a refused control").toBe(CONTROL_LABELS.copy_reference);
+    change?.removeAttribute("aria-disabled");
+    expect(await stop()).toBe("The spec block");
+    await stop();
+    expect(await stop()).toBe(CONTROL_LABELS.change_answer);
+    change?.setAttribute("aria-disabled", "true");
+    expect(await stop(), "f lost the place of the control it stood on").toBe(
+      CONTROL_LABELS.copy_reference
+    );
   } finally {
     Object.defineProperty(navigator, "clipboard", { configurable: true, value: original });
     summary.mockRestore();

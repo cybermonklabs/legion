@@ -1029,10 +1029,7 @@ func TestAHubWithNoViewReadsNothingAndAViewStartsNoRelay(t *testing.T) {
 	rig.Hub.Subscribe(first, testserver.SubscribeFrame("t", testserver.PresetView(core.DeliveryLiveTimelineForTest, 7, "")))
 	first.Snapshot(t, "t")
 	rig.SettlePastQuiet(t)
-	core.EventStreamRelayMuForTest(rig.Relay).Lock()
-	relaying := core.EventStreamRelayGenerationForTest(rig.Relay) != nil || core.EventStreamRelayStartingForTest(rig.Relay) != nil
-	core.EventStreamRelayMuForTest(rig.Relay).Unlock()
-	if relaying {
+	if relay := rig.Relay.StateForTest(); relay.Starting || relay.Running {
 		t.Fatal("an open view started the event stream relay, whose LISTEN connection no view needs")
 	}
 	rig.Hub.Close(first)
