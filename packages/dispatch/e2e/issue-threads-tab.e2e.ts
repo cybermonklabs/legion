@@ -1178,6 +1178,60 @@ test("on a phone Back shows the opened row where it stood, though a thread arriv
   }
 });
 
+// SLOW(>=2s): it seeds two threads and opens one by its address twice, once with a reload, and New thread on a phone.
+test("on a phone the back arrow of a thread its address opened, also after a reload, and of New thread, shows the list under the issue's title and the shell's header, as the list's own load does, and the focus it lands moves nothing @phone", async ({
+  browser,
+}) => {
+  await createProject({ key: "CORE", name: "Core" });
+  const issue = await createIssue({ project: "CORE", title: ISSUE_TITLE });
+  const first = await createComment(issue.key, { body: "Mirror 1 caught up after the restart." });
+  await createComment(issue.key, { body: "Mirror 2 caught up after the restart." });
+  const alice = await asUser(browser, "alice");
+  try {
+    const page = await alice.newPage();
+    await page.setViewportSize({ height: 844, width: 390 });
+    const title = page.getByRole("heading", { level: 1, name: ISSUE_TITLE });
+    const home = page.getByRole("link", { exact: true, name: "Dispatch" });
+    const back = page.getByRole("button", { name: "Back to the issue's threads" });
+    const rows = list(page).locator("[data-inbox-row]");
+    const scrollY = () => page.evaluate(() => window.scrollY);
+
+    const shut = async (opened: string) => {
+      await expect(title, `${opened} covers the issue's title`).not.toBeInViewport();
+      await back.click();
+      await expectAt(page, threadsAt(issue.key));
+      await expect(rows).toHaveCount(2);
+      await expect.poll(scrollY, `the page's place after Back from ${opened}`).toBe(0);
+      await expect(title, `the issue's title after Back from ${opened}`).toBeInViewport();
+      await expect(home, `the shell's header after Back from ${opened}`).toBeInViewport();
+    };
+
+    await page.goto(threadsAt(issue.key, first.id));
+    const words = pane(page).getByText("Mirror 1 caught up after the restart.").first();
+    await expect(words).toBeVisible();
+    await expectFillsWindow(page, 390);
+    await shut("the thread its address opened");
+    await expect(row(page, first.id), "the row of the thread takes the focus").toBeFocused();
+    expect(await scrollY(), "the page's place once the row has the focus").toBe(0);
+
+    await page.goto(threadsAt(issue.key, first.id));
+    await expect(words).toBeVisible();
+    await page.reload();
+    await expect(words).toBeVisible();
+    await expectFillsWindow(page, 390);
+    await shut("the thread its address opened after a reload");
+
+    const newThread = page.getByRole("button", { exact: true, name: "New thread" });
+    await newThread.click();
+    await expect(page.getByRole("region", { exact: true, name: "New thread" })).toBeVisible();
+    await shut("New thread");
+    await expect(newThread, "New thread takes the focus back").toBeFocused();
+    expect(await scrollY(), "the page's place once New thread has the focus").toBe(0);
+  } finally {
+    await alice.close();
+  }
+});
+
 // SLOW(>=2s): it seeds three threads and opens them at two widths.
 test("as in the Inbox, at column width Escape from the open thread gives the focus to its row and Back leaves the threads opened beside the list, and below the split width Escape closes the thread onto its row; a caret in a box keeps Escape", async ({
   browser,
