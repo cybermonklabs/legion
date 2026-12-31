@@ -5,7 +5,9 @@ package apitest
 import (
 	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // OnOneConnection is the wait for a second connection of a search at a past time that takes none. A
@@ -13,14 +15,22 @@ import (
 const OnOneConnection = -time.Nanosecond
 
 type SearchTestOptions struct {
-	SearchItemsWorkerRuns bool
-	Embedder              embed.Embedder
-	HedgeEmbedder         embed.Embedder
-	SearchHedgeAfter      time.Duration
-	SearchAddedIssues     bool
-	SlotWait              time.Duration
-	EmbedBudget           time.Duration
-	WriteSearchBudget     time.Duration
-	CutStatementBound     time.Duration
-	RelatedBound          time.Duration
+	SearchItemsWorkerRuns     bool
+	Embedder                  embed.Embedder
+	HedgeEmbedder             embed.Embedder
+	SearchHedgeAfter          time.Duration
+	SearchAddedIssues         bool
+	SlotWait                  time.Duration
+	MeaningSlots              int
+	EmbedBudget               time.Duration
+	WriteSearchBudget         time.Duration
+	CutStatementBound         time.Duration
+	RelatedBound              time.Duration
+	MeaningVectorArms         bool
+	ForceMeaningVectorWalk    bool
+	MeaningVectorExactWindows int64
+	MeaningWalkSettings       []core.MeaningSettingForTest
+	MeaningGraphTuning        func(store.MeaningGraphKind) store.MeaningGraphKind
+	MeaningColdBudget         time.Duration
+	MeaningQueueHelpers       int
 }

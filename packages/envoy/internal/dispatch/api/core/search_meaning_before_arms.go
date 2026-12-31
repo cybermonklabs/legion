@@ -233,19 +233,8 @@ func searchAsOfMeaningScopedQuery(versions store.TextVersions, ranksFirst bool, 
 }
 
 func searchAsOfMeaningQueryWithin(versions store.TextVersions, ranksFirst bool, scope meaningProjectScope, kinds SearchKinds) string {
-	var texts string
-	if !ranksFirst {
-		texts = searchAsOfVersions(versions, false, searchMeaningSeenParam, kinds)
-	} else {
-		texts = searchAsOfTextsOfTheWords(versions, kinds)
-	}
-	return searchQOpener(12, true) + texts +
+	return searchQOpener(12, true) + searchAsOfMeaningTexts(versions, ranksFirst, kinds) +
 		searchAsOfMeaningBody(searchAsOfLiteral(versions), ranksFirst, scope, kinds.exclusion(), searchMeaningSeenParam, kinds.candidateKinds())
-}
-
-func searchAsOfTextsOfTheWords(versions store.TextVersions, kinds SearchKinds) string {
-	return "text_versions as not materialized " + versions.SQL() + ",\n" + searchAsOfWordsHeld + searchAsOfKeptTexts +
-		searchAsOfIssues(searchAsOfLiteral(versions), true, kinds.candidateKinds())
 }
 
 func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScope, exclude string, seen int, kinds SearchKinds) string {
@@ -253,7 +242,15 @@ func searchAsOfMeaningBody(cut string, ranksFirst bool, scope meaningProjectScop
 }
 
 func searchAsOfMeaningPage(cut string, ranksFirst bool, exclude string, seen int, kinds SearchKinds) string {
-	return searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, kinds|searchMeaningUnindexedKinds)
+	counted := "kinds"
+	if ranksFirst {
+		counted = "(select kind, id from kinds union all select kind, id from text_others"
+		if exclude != "" {
+			counted += " where not (" + exclude + ")"
+		}
+		counted += ") counted"
+	}
+	return searchMeaningRankedPage(searchAsOfKeywordLegs(cut, ranksFirst, kinds), searchFusedSQL, exclude, searchAsOfTexts, searchAsOfShown, seen, kinds|searchMeaningUnindexedKinds, searchRankedLegs, counted)
 }
 
 func searchAsOfMeaningArms(cut string, scope meaningProjectScope, seen int, kinds SearchKinds) string {
