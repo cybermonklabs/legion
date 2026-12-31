@@ -234,10 +234,12 @@ var writingSQLFunctions = map[string]struct{}{
 }
 
 var lockingSQLFunctions = map[string]struct{}{
-	"owner_lock":                    {},
-	"owner_lock_fleet":              {},
-	"priority_members_lock":         {},
-	"priority_members_lock_shared":  {},
-	"priority_members_trigger_lock": {},
-	"qualified_need_reader_floor":   {},
+	"owner_lock":                         {},
+	"owner_lock_fleet":                   {},
+	"priority_members_lock":              {},
+	"priority_members_lock_shared":       {},
+	"priority_members_trigger_lock":      {},
+	"qualified_need_reader_floor":        {},
+	"search_intake_fences_older_readers": {},
+	"search_intake_requires_reader":      {},
 }
