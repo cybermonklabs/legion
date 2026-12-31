@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  A converted issue whose review had sent the work back continues at the implementer. Before, the import kept the reviewer's failed decision without opening its failure round, so the implementer's earlier pass still stood and the reviewer became ready again instead of the implementer.
+time: 2026-12-31T06:49:18Z
+custom:
+  Issue: INFRA-3570

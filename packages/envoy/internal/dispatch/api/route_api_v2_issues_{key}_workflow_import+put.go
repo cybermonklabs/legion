@@ -188,10 +188,23 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 			}
 			continue
 		}
-		if attempt == nil || attempt.Report == nil || converted.Decision != "" {
+		if attempt == nil || attempt.Report == nil {
 			continue
 		}
 		receipt := *attempt.Report
+		if converted.Decision != "" {
+			if converted.Decision != string(report.TaskFail) || !attempt.Current || !workflow.Open || receipt.ReturnTo == nil {
+				continue
+			}
+			failed, valid := workflowstore.TaskFailureTargets(workflow, attempt, importedReturnTargets(attempt, converted, imported, receipt.Facts))
+			if !valid {
+				continue
+			}
+			if err := workflow.RecordTaskDecision(ctx, tx, attempt, receipt, report.TaskFail, converted.CheckSerial, failed); err != nil {
+				return err
+			}
+			continue
+		}
 		if !attempt.Current {
 			// R34: the undecided report of a superseded or cancelled attempt is history only, with no
 			// decision and no defect.
@@ -216,13 +229,7 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 		}
 		facts := receipt.Facts
 		if facts.ReturnTo != nil {
-			for _, input := range attempt.Inputs {
-				for _, target := range imported {
-					if input.Attests && input.Attempt == target.ID && target.LegacyTask == converted.LegacyTask && target.LegacyPlace == *facts.ReturnTo {
-						facts.FailedTasks = []string{target.Task}
-					}
-				}
-			}
+			facts.FailedTasks = importedReturnTargets(attempt, converted, imported, facts)
 			facts.ReturnTo = nil
 		}
 		decision, serial, failed, err := taskReportDecision(workflow, attempt, launch.Placement, facts, false, false)
@@ -234,6 +241,18 @@ func settleImportedRunReports(ctx context.Context, tx pgx.Tx, issue string, impo
 		}
 	}
 	return nil
+}
+
+func importedReturnTargets(attempt *workflowstore.TaskAttempt, converted workflowstore.TaskImportAttempt, imported []workflowstore.TaskImportAttempt, facts report.Facts) []string {
+	named := facts.FailedTasks
+	for _, input := range attempt.Inputs {
+		for _, target := range imported {
+			if input.Attests && input.Attempt == target.ID && target.LegacyTask == converted.LegacyTask && target.LegacyPlace == *facts.ReturnTo {
+				named = []string{target.Task}
+			}
+		}
+	}
+	return named
 }
 
 // settleImportedReceipt sets the state of a receipt that the cutover import converted. The import
