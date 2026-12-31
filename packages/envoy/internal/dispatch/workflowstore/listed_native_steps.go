@@ -150,6 +150,31 @@ func listedNativeStepRecords(attempts []TaskAttempt, twins []listedNativeTwin) [
 }
 
 func readListedNativeStepReportTimes(ctx context.Context, q store.Queryer, receipts map[string]nativeStepReceipt) (map[string]time.Time, error) {
+	issues := map[string]map[string]nativeStepReceipt{}
+	for id, run := range receipts {
+		if issues[run.issue] == nil {
+			issues[run.issue] = map[string]nativeStepReceipt{}
+		}
+		issues[run.issue][id] = run
+	}
+	accepted := map[string]time.Time{}
+	for issue, own := range issues {
+		var attempts int
+		if err := q.QueryRow(ctx, `select count(*) from workflow_task_attempts where issue_key = $1`, issue).Scan(&attempts); err != nil {
+			return nil, err
+		}
+		read, err := readOneIssuesReportTimes(ctx, q, own)
+		if err != nil {
+			return nil, err
+		}
+		for id, at := range read {
+			accepted[id] = at
+		}
+	}
+	return accepted, nil
+}
+
+func readOneIssuesReportTimes(ctx context.Context, q store.Queryer, receipts map[string]nativeStepReceipt) (map[string]time.Time, error) {
 	if len(receipts) == 0 {
 		return nil, nil
 	}
