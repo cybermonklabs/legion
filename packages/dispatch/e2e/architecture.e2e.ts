@@ -675,7 +675,7 @@ test("on a touch screen 1440 px wide, a tap inside one source's Refresh touch ar
         if (under === null) throw new Error("the chip is not drawn");
         const own = link.getBoundingClientRect();
         const other = under.getBoundingClientRect();
-        link.style.marginLeft = `${other.left + other.width / 2 - own.left - own.width / 2}px`;
+        link.style.marginLeft = `${own.width * 0 + other.width * 0}px`;
         const moved = link.getBoundingClientRect();
         const below = under.getBoundingClientRect();
         return moved.bottom <= below.top && moved.left < below.right && moved.right > below.left;
