@@ -1,0 +1,250 @@
+import { afterEach, beforeEach, expect, jest, test } from "bun:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, type RenderResult, render, screen } from "@testing-library/react";
+import { type ReactNode, useState } from "react";
+
+import { realClock, tick } from "../../__tests__/fake-clock";
+import { userOnFakeClock } from "../../__tests__/user";
+import { useAskSubmitGuard } from "./second-press";
+
+const SPOT = { clientX: 300, clientY: 200 };
+
+interface Outbox {
+  readonly landing: Map<string, () => void>;
+  readonly sent: string[];
+}
+
+const outbox = (): Outbox => ({ landing: new Map(), sent: [] });
+
+function Card({ askId, landing, sent }: Outbox & { askId: string }): ReactNode {
+  const submitGuard = useAskSubmitGuard(askId);
+  const send = () => {
+    sent.push(askId);
+    landing.set(askId, submitGuard.release);
+  };
+  return (
+    <>
+      <button
+        onClick={() => submitGuard.guard(send)}
+        onKeyDown={({ ctrlKey, key }) => {
+          if (ctrlKey && key === "Enter") submitGuard.guard(send);
+        }}
+        type="button"
+      >
+        Answer {askId}
+      </button>
+      <button
+        onClick={() => submitGuard.retryLast({ retry: send, variables: askId })}
+        type="button"
+      >
+        Retry {askId}
+      </button>
+      <button onClick={() => submitGuard.press(send)} type="button">
+        Retry kept {askId}
+      </button>
+    </>
+  );
+}
+
+function renderIn(children: ReactNode): RenderResult {
+  const queryClient = new QueryClient();
+  return render(children, {
+    wrapper: ({ children: drawn }) => (
+      <QueryClientProvider client={queryClient}>{drawn}</QueryClientProvider>
+    ),
+  });
+}
+
+const pressKeys = (keys: string) => userOnFakeClock().keyboard(keys);
+
+async function press(name: string, coords = SPOT): Promise<void> {
+  const target = screen.getByRole("button", { name });
+  await userOnFakeClock().pointer([{ coords, keys: "[MouseLeft]", target }]);
+}
+
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+
+afterEach(() => {
+  realClock();
+});
+
+function onePlace() {
+  const { landing, sent } = outbox();
+  let show: (askId: string | undefined) => void = () => {};
+  function Place(): ReactNode {
+    const [askId, setAskId] = useState<string | undefined>("first");
+    show = setAskId;
+    return askId === undefined ? null : (
+      <Card askId={askId} key={askId} landing={landing} sent={sent} />
+    );
+  }
+  renderIn(<Place />);
+  return { landing, sent, show: (askId: string | undefined) => act(() => show(askId)) };
+}
+
+test("the second press of a double click never sends the question that took the place of the first", async () => {
+  const { sent, show } = onePlace();
+  await press("Answer first");
+  await tick(3_000);
+  show("second");
+  await tick(300);
+  await press("Answer second");
+  expect(sent).toEqual(["first"]);
+
+  await tick(650);
+  await press("Answer second", { clientX: 303, clientY: 198 });
+  expect(sent).toEqual(["first"]);
+
+  await tick(60);
+  await press("Answer second");
+  expect(sent).toEqual(["first", "second"]);
+});
+
+test("a Retry of the question just sent works at once, and no second press reaches one of the next", async () => {
+  const { landing, sent, show } = onePlace();
+  await press("Answer first");
+  act(() => landing.get("first")?.());
+  await press("Retry first");
+  expect(sent).toEqual(["first", "first"]);
+
+  show("second");
+  await press("Retry second");
+  await press("Retry kept second");
+  expect(sent).toEqual(["first", "first"]);
+});
+
+test("a kept answer sent again by its Retry counts as the first press", async () => {
+  const { sent, show } = onePlace();
+  await press("Retry kept first");
+  show("second");
+  await press("Answer second");
+  expect(sent).toEqual(["first"]);
+});
+
+test("a press aimed at another spot sends the next question at once", async () => {
+  const { sent, show } = onePlace();
+  await press("Answer first");
+  show("second");
+  await press("Answer second", { clientX: 300, clientY: 260 });
+  expect(sent).toEqual(["first", "second"]);
+});
+
+test("a press aimed elsewhere while no question is drawn counts too", async () => {
+  const { sent, show } = onePlace();
+  await press("Answer first");
+  show(undefined);
+  await userOnFakeClock().pointer([
+    { coords: { clientX: 20, clientY: 20 }, keys: "[MouseLeft]", target: document.body },
+  ]);
+  show("second");
+  await press("Answer second");
+  expect(sent).toEqual(["first", "second"]);
+});
+
+test("a question that comes long after the first has left takes no second press either", async () => {
+  const { sent, show } = onePlace();
+  await press("Answer first");
+  show(undefined);
+  await tick(3_000);
+  show("second");
+  await tick(300);
+  await press("Answer second");
+  expect(sent).toEqual(["first"]);
+});
+
+test("a late answer moves the next question up under a card that stays", async () => {
+  const box = outbox();
+  const cards = (askIds: readonly string[]) => (
+    <>
+      {askIds.map((askId) => (
+        <Card askId={askId} key={askId} {...box} />
+      ))}
+    </>
+  );
+  const view = renderIn(cards(["first", "second", "third"]));
+  await tick(5_000);
+  await press("Answer first");
+  await tick(3_000);
+  box.landing.get("first")?.();
+  await tick(300);
+  await press("Answer second");
+  expect(box.sent).toEqual(["first"]);
+
+  await tick(5_000);
+  view.rerender(cards(["second", "third"]));
+  await tick(300);
+  await press("Answer second");
+  expect(box.sent).toEqual(["first"]);
+
+  await press("Answer third", { clientX: 300, clientY: 400 });
+  expect(box.sent).toEqual(["first", "third"]);
+});
+
+test("Enter pressed twice or held never sends the question that took the place of the first", async () => {
+  const { sent, show } = onePlace();
+  screen.getByRole("button", { name: "Answer first" }).focus();
+  await pressKeys("{Enter}");
+  show("second");
+  screen.getByRole("button", { name: "Answer second" }).focus();
+  await pressKeys("{Enter}");
+  expect(sent).toEqual(["first"]);
+
+  await tick(900);
+  await pressKeys("{Enter>3/}");
+  await tick(900);
+  await pressKeys("{Enter}");
+  expect(sent).toEqual(["first"]);
+
+  await tick(200);
+  await pressKeys("{Enter}");
+  expect(sent).toEqual(["first", "second"]);
+});
+
+test("Ctrl let go while Enter is held does not end the hold", async () => {
+  const { sent, show } = onePlace();
+  screen.getByRole("button", { name: "Answer first" }).focus();
+  await pressKeys("{Control>}{Enter}{/Control}");
+  show("second");
+  const next = screen.getByRole("button", { name: "Answer second" });
+  next.focus();
+  await tick(900);
+  next.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter", repeat: true }));
+  await tick(900);
+  await pressKeys("{Control>}{Enter}{/Control}");
+  expect(sent).toEqual(["first"]);
+});
+
+test("Enter between two presses of Ctrl+Enter lets the next question be sent at once", async () => {
+  const { sent, show } = onePlace();
+  screen.getByRole("button", { name: "Answer first" }).focus();
+  await pressKeys("{Control>}{Enter}{/Control}");
+  show("second");
+  await pressKeys("{Enter}");
+  screen.getByRole("button", { name: "Answer second" }).focus();
+  await pressKeys("{Control>}{Enter}{/Control}");
+  expect(sent).toEqual(["first", "second"]);
+});
+
+test("another key held between the two does not prolong the hold", async () => {
+  const { sent, show } = onePlace();
+  await press("Answer first");
+  show("second");
+  await tick(900);
+  window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", repeat: true }));
+  await tick(200);
+  await press("Answer second");
+  expect(sent).toEqual(["first", "second"]);
+});
+
+test("another key between the two lets the next question be sent at once", async () => {
+  const { sent, show } = onePlace();
+  screen.getByRole("button", { name: "Answer first" }).focus();
+  await pressKeys("{Enter}");
+  show("second");
+  await pressKeys("{Tab}");
+  screen.getByRole("button", { name: "Answer second" }).focus();
+  await pressKeys("{Enter}");
+  expect(sent).toEqual(["first", "second"]);
+});

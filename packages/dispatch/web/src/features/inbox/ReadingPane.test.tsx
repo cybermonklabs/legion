@@ -3923,7 +3923,13 @@ test("the next ask's card shows no answer refused on the ask before it, and its 
     const nextCard = screen.getByTestId("ask-ask-y");
     expect(within(nextCard).queryByRole("alert")).toBeNull();
 
-    await user.click(within(nextCard).getByLabelText("Your answer"));
+    await user.pointer([
+      {
+        coords: { clientX: 300, clientY: 200 },
+        keys: "[MouseLeft]",
+        target: within(nextCard).getByLabelText("Your answer"),
+      },
+    ]);
     await user.paste("YAML");
     await user.click(within(nextCard).getByRole("button", { name: "Answer" }));
     await user.click(await within(nextCard).findByRole("button", { name: "Retry" }));
