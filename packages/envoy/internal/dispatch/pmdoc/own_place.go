@@ -86,6 +86,8 @@ func (f *PlaceFinder) MarkedOutside(mark MarkRef, ranges []Range) bool {
 func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.blocksNamed(row.BlockID)) > 1 }
 
 // Find returns the own place of row, which is one of the finder's rows, or false where it has none.
+// The place of a row with no quote and no block, as at a create, is its first marked text, or all of it where it stands in
+// several table cells.
 // All the marked text of the named block, or of the document where no such block stands, is the place where it stands in
 // several table cells and joined it is the quote. Words of one cell are never completed with those of another.
 // Else the place is the first of these: the only place; of several, the one in the named block that contains the quote, where
@@ -144,12 +146,20 @@ func (f *PlaceFinder) find(row PlaceRow) (candidatePlace, bool, error) {
 	if place, whole, err := f.quotedWhole(row, runs, parts); err != nil || whole {
 		return place, whole, err
 	}
+	overCells := f.inSeveralCells(parts)
+	if row.Quote == "" && row.BlockID == "" && !overCells {
+		return candidatePlace{OwnPlace: OwnPlace{Range: runs[0].Range, Quote: lineending.ToLF(runs[0].Quote), Attrs: runs[0].Attrs}}, true, nil
+	}
 	places, err := f.places(row.Quote, runs, parts)
 	if err != nil {
 		return candidatePlace{}, false, err
 	}
 	if len(places) == 1 {
-		return places[0], true, nil
+		if places[0].quoted || !overCells {
+			return places[0], true, nil
+		}
+		place, err := f.together(runs, parts)
+		return candidatePlace{OwnPlace: place}, err == nil, err
 	}
 	blocks := f.blocksNamed(row.BlockID)
 	holding := slices.DeleteFunc(slices.Clone(blocks), func(block BlockSpan) bool {
@@ -196,7 +206,7 @@ func (f *PlaceFinder) quotedWhole(row PlaceRow, runs []MarkFound, parts []marked
 	if len(blocks) == 1 {
 		parts = slices.DeleteFunc(slices.Clone(parts), func(part markedPart) bool { return !overlap(part.Range, blocks[0].Content) })
 	}
-	if len(parts) < 2 || parts[0].run == parts[len(parts)-1].run || joinedText(parts) != row.Quote || !f.inSeveralCells(parts) {
+	if joinedText(parts) != row.Quote || !f.inSeveralCells(parts) {
 		return candidatePlace{}, false, nil
 	}
 	place, err := f.together(runs, parts)
