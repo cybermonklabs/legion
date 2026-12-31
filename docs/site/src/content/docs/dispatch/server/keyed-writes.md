@@ -16,6 +16,17 @@ The same key while the first request still runs answers `409 KEY_IN_FLIGHT` with
 A key belongs to the login that sent it (for a delegated session, a service or a CI job, to that sender), and Dispatch keeps it for 24 hours (`IdempotencyKeyTTL`).
 See the IETF `Idempotency-Key` draft and Google's AIP-155.
 
+While any project is private, a repeat gets the kept answer only if its sender still sees what the answer names.
+A write whose path names an item answers as a new request does for an item that its sender doesn't see.
+A repeat of `POST /issues`, `POST /projects` or `POST /going-requests` answers `404` once its sender no longer sees the issue or the project that the first request made or named.
+An answer that names no project, such as a question asked of every project, a message or one's own marks, goes to the person at their own sign-in, and to an agent or a personal token only if it sent the first request itself.
+The same holds for a stored refusal of a write whose path names no item.
+Any other agent of the person gets the code `ANSWER_NOT_KEPT` with the first answer's status.
+Dispatch knows the first sender by its session or by its personal token.
+The repeat of a stopped command run reads the run anew.
+The kept refusal of a broadcast that reaches nobody names sessions by their titles, so nobody gets it back while any project is private.
+It answers `ANSWER_NOT_KEPT`, and the broadcast can be sent again under a new key.
+
 A 5xx other than `503 CHECK_STATES_UNSETTLED`, a 401, a 408, a 429, a `403 ISSUE_CREATE_SCOPE_REQUIRED`, or a 409 with the code `STALE_EPOCH`, `PARENT_CONTENDED` or `KEY_IN_FLIGHT` is not stored, and nor is the `403 THREAD_FORBIDDEN` described below, so the next attempt runs the request again.
 Where the first attempt's write committed, and Dispatch has neither its answer nor a record to answer from, a repeat answers `409 KEY_COMMITTED` instead: the answer was lost, was one of those not stored, or held a secret, as a new agent token's does.
 A repeat of a failed sync of a project's architecture sources, or of an unfinished undo of a Going run, runs again and never answers `409 KEY_COMMITTED`.
@@ -34,9 +45,11 @@ These routes answer a repeat from the record they made rather than the stored bo
 
 - `POST /api/v1/artifacts/{id}/comments`
 
-They answer `201` with `Idempotency-Replayed` and the resource read afresh in the first answer's shape (a broadcast with the first answer's `excluded`).
+They answer `201` with `Idempotency-Replayed` and the resource read afresh in the first answer's shape (a broadcast with the first answer's `excluded`, less the title and the reason of a session that its sender no longer sees).
 The outbox sends what a recipient is still owed, so a recipient can still read `pending` in that answer.
-A repeat after a lost answer is that replay too, never `409 KEY_COMMITTED`.
+A repeat after a lost answer is that replay too, and not `409 KEY_COMMITTED`.
+There is one exception, for a broadcast or a message to a session while any project is private.
+Dispatch stores who sent the first request only with its answer, so after a lost answer a personal token gets `409 KEY_COMMITTED` for its own broadcast or message, and so does any other agent of the person.
 
 A repeat of a `POST /api/v2/definitions` that stored its definition answers with that definition as it stands now.
 A repeat of an upload answers from what the upload made where the first answer was lost, was over 1 MiB or was ended by a delete.
