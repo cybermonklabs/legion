@@ -472,8 +472,8 @@ func TestCodegraphSchedulerCompleteReadsGiveNoIndexUnreadableReason(t *testing.T
 				return
 			}
 			central := "us-central1: index-unreadable: gs://" + receiptCenter + "/" + rig.indexName
-			if err == nil || !strings.HasPrefix(err.Error(), central) {
-				t.Fatalf("ReadState with Central's index refused = %v, want an error that starts %q", err, central)
+			if err == nil || err.Error() != central {
+				t.Fatalf("ReadState with Central's index refused = %v, want exactly %q", err, central)
 			}
 			if strings.Contains(err.Error(), "us-west1") || strings.Contains(err.Error(), "gs://"+receiptWest+"/") {
 				t.Errorf("ReadState error %q gives a reason for West's complete read", err)
