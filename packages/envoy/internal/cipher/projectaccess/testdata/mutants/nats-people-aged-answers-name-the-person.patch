@@ -1,0 +1,14 @@
+# nats-people-aged-answers-name-the-person: the error of a check whose answers grow too old while they are read names the person.
+# package: ./internal/cipher/enroll/
+# must fail: TestAnEmptyListEnrollsWhenK3IsDownOrUnset/the_answers_grow_too_old_while_they_are_read
+--- a/packages/envoy/internal/cipher/projectaccess/projectaccess.go
++++ b/packages/envoy/internal/cipher/projectaccess/projectaccess.go
+@@ -434,7 +434,7 @@
+ 	pending := projects
+ 	for pass := 0; len(pending) > 0; pass++ {
+ 		if pass == maxRecheckPasses {
+-			return time.Time{}, fmt.Errorf("projectaccess: the answers aged past %s while %d projects were checked", CacheTTL, len(projects))
++			return time.Time{}, fmt.Errorf("projectaccess: the answers for %s aged past %s while %d projects were checked", person, CacheTTL, len(projects))
+ 		}
+ 		for _, project := range pending {
+ 			answer, err := a.Access(ctx, project, person)
