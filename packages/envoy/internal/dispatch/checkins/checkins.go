@@ -128,11 +128,8 @@ func LoadForUpdate(ctx context.Context, tx pgx.Tx, id string) (Row, error) {
 // stays, and it starts the assignment of next, so no reminder before the takeover counts toward a
 // silence. It answers one claim_takeover change where it moved the check-in.
 func Reassign(ctx context.Context, tx pgx.Tx, issueKey, previous, next string, now time.Time) ([]model.CheckInChangedPayload, error) {
-	changes, err := changedRows(ctx, tx, `with moved as (
-			update public.check_ins set session_id = $3, session_since = clock_timestamp(), updated_at = $4
-			where issue_key = $1 and session_id = $2 and state <> 'removed'
-			returning id, thread_id, session_id, state)
-		select id::text, thread_id::text, session_id, state from moved order by id`,
+	changes, err := changedRows(ctx, tx, `update public.check_ins set session_id = $3, session_since = clock_timestamp(), updated_at = $4
+			where issue_key = $1 and session_id = $2 and state <> 'removed'`,
 		model.CheckInChangeClaimTakeover, previous, issueKey, previous, next, now)
 	if err != nil {
 		return nil, fmt.Errorf("move the check-ins of %s from %s to %s: %w", issueKey, previous, next, err)
@@ -144,11 +141,8 @@ func Reassign(ctx context.Context, tx pgx.Tx, issueKey, previous, next string, n
 // opens again, so the time the issue was closed brings no reminder due at once. It answers one
 // reopened change where the issue has an active check-in.
 func RestartOnReopen(ctx context.Context, tx pgx.Tx, issueKey string, now time.Time) ([]model.CheckInChangedPayload, error) {
-	changes, err := changedRows(ctx, tx, `with restarted as (
-			update public.check_ins set anchor_at = $2, updated_at = $2
-			where issue_key = $1 and state = 'active'
-			returning id, thread_id, session_id, state)
-		select id::text, thread_id::text, session_id, state from restarted order by id`,
+	changes, err := changedRows(ctx, tx, `update public.check_ins set anchor_at = $2, updated_at = $2
+			where issue_key = $1 and state = 'active'`,
 		model.CheckInChangeReopened, "", issueKey, now)
 	if err != nil {
 		return nil, fmt.Errorf("restart the check-ins of %s at its reopen: %w", issueKey, err)
@@ -156,8 +150,9 @@ func RestartOnReopen(ctx context.Context, tx pgx.Tx, issueKey string, now time.T
 	return changes, nil
 }
 
-func changedRows(ctx context.Context, tx pgx.Tx, statement, change, previous string, args ...any) ([]model.CheckInChangedPayload, error) {
-	rows, err := tx.Query(ctx, statement, args...)
+func changedRows(ctx context.Context, tx pgx.Tx, update, change, previous string, args ...any) ([]model.CheckInChangedPayload, error) {
+	rows, err := tx.Query(ctx, `with changed as (`+update+` returning id, thread_id, session_id, state)
+		select id::text, thread_id::text, session_id, state from changed order by id`, args...)
 	if err != nil {
 		return nil, err
 	}

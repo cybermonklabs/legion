@@ -1405,7 +1405,7 @@ func (s *Server) PrepareIssueWrite(
 					by = ParentStatusRuleActor
 				}
 				for _, change := range restarted {
-					event, err := s.QueueEvent(ledger, IssueOwner(opened).Event(model.CheckInChanged, by, change))
+					event, err := s.QueueEvent(ledger, model.CheckInChangedEvent.New(IssueOwner(opened).Event("", by, nil), by, change))
 					if err != nil {
 						return IssueWriteResult{}, err
 					}

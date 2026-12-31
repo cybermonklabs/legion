@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 )
 
-func checkInClockOf(base clock.Clock) clock.Clock {
+func checkInClockOf(base clock.Clock) checkins.Clock {
 	if base == nil {
 		base = clock.Real()
 	}

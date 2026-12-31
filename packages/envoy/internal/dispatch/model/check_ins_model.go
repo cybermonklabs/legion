@@ -24,10 +24,11 @@ const (
 )
 
 // CheckInMark is what a check-in shows beside its thread: Kind is empty, silent, not_reminded or
-// paused, and Since is the time the mark counts from.
+// paused, and Since is the time the mark counts from. Since is set exactly when Kind is silent or
+// not_reminded (checkins.MarkOf).
 type CheckInMark struct {
-	Kind  string     `json:"kind" enum:",silent,not_reminded,paused"`
-	Since *time.Time `json:"since"`
+	Kind  string     `json:"kind" enum:",silent,not_reminded,paused" description:"Empty for no mark; silent while a reminder to the check-in's session has no later post of that session in the thread; not_reminded once a due time passed more than 10 minutes ago with no reminder; paused while the check-in is paused."`
+	Since *time.Time `json:"since" description:"For silent, the recorded_at of the first reminder with no later post; for not_reminded, the due time that passed. Null for no mark and for paused."`
 }
 
 // The changes a check_in.changed event names.

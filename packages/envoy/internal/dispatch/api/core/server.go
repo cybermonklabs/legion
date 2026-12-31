@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
@@ -327,8 +328,9 @@ type Deps struct {
 	Clock clock.Clock
 	// CheckInClock judges check-ins: their due times, next due times, marks and the now a check-in
 	// answer gives. Nil is Clock. A testhooks build moves it alone, so a test moves due times without
-	// moving the database's clock that orders a reminder against posts.
-	CheckInClock clock.Clock
+	// moving the database's clock that orders a reminder against posts. It gives the time alone
+	// (checkins.Clock): no check-in waits on a timer or a deadline of its own.
+	CheckInClock checkins.Clock
 	// Telemetry reads the event store's views: the Legion board's numbers (cmd/dispatch:
 	// DISPATCH_CLICKHOUSE_READ_USER beside DISPATCH_CLICKHOUSE_URL; telemetry.NewReader). Nil, a
 	// deployment with no ClickHouse or no read user, shows current state alone and says "telemetry
@@ -1700,7 +1702,7 @@ func (s *Server) Clock() clock.Clock {
 }
 
 // CheckInClock is the clock check-ins are judged by: Deps.CheckInClock, else Clock.
-func (s *Server) CheckInClock() clock.Clock {
+func (s *Server) CheckInClock() checkins.Clock {
 	if s.Deps.CheckInClock != nil {
 		return s.Deps.CheckInClock
 	}

@@ -2,6 +2,9 @@
 
 package api
 
-import "github.com/sjawhar/envoy/clock"
+import (
+	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/checkins"
+)
 
-func checkInClockOf(clock.Clock) clock.Clock { return nil }
+func checkInClockOf(clock.Clock) checkins.Clock { return nil }

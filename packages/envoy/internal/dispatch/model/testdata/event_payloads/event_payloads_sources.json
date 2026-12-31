@@ -4496,6 +4496,7 @@
         "change",
         "check_in_id",
         "previous_session_id",
+        "previous_thread_id",
         "session_id",
         "state",
         "thread_id"
