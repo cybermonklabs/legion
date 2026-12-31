@@ -183,8 +183,19 @@ jobs:
         run: .github/scripts/release-push.sh no-credential
 
 
-  pi_envoy_build:
+  legion_cli_build:
     needs: plan_and_reserve
+    if: >-
+      always() && !cancelled() && github.event_name == 'push' &&
+      needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.legion_cli_state == 'reserved'
+    uses: ./.github/workflows/release-legion-cli.yaml
+    permissions:
+      contents: read
+    with:
+      version: ${{ fromJSON(needs.plan_and_reserve.outputs.plan).legion_cli.version }}
+
+  pi_envoy_build:
+    needs: [plan_and_reserve, legion_cli_build]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.pi_envoy_state == 'reserved'
@@ -200,6 +211,7 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-bun
+      - uses: ./.github/actions/legion-cli-release
 
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
@@ -215,12 +227,21 @@ jobs:
       - name: Point the manifest at the publishing repository
         run: .github/scripts/release-pi-envoy-manifest-repository.sh
 
+      - name: Carry the Legion CLI
+        env: &carry_cli
+          PLAN: ${{ needs.plan_and_reserve.outputs.plan }}
+          SUMS: ${{ needs.legion_cli_build.outputs.sums }}
+        run: legion-cli-release release-carry pi-envoy packages/pi-envoy
+
       - name: Pack extension
         run: rm -f ./*.tgz && bun pm pack
         working-directory: packages/pi-envoy
 
       - name: Check the packed tarball names the publishing repository
         run: .github/scripts/release-check-packed-repository.sh packages/pi-envoy
+
+      - name: Check the packed tarball carries the listed Legion CLI
+        run: legion-cli-release check-packed pi-envoy packages/pi-envoy/*.tgz
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -323,7 +344,7 @@ jobs:
 
 
   claude_envoy_build:
-    needs: plan_and_reserve
+    needs: [plan_and_reserve, legion_cli_build]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' && needs.plan_and_reserve.outputs.claude_envoy_state == 'reserved'
@@ -339,6 +360,7 @@ jobs:
           persist-credentials: false
 
       - uses: ./.github/actions/setup-bun
+      - uses: ./.github/actions/legion-cli-release
 
       - name: Install dependencies
         run: bun install --frozen-lockfile --ignore-scripts
@@ -358,6 +380,10 @@ jobs:
       - name: Put the checked build into the checkout
         run: .github/scripts/release-push.sh extract-built "$RUNNER_TEMP/claude-envoy-built.tar"
 
+      - name: Carry the Legion CLI
+        env: *carry_cli
+        run: legion-cli-release release-carry claude-envoy packages/claude-envoy
+
       - name: Pack plugin
         run: rm -f ./*.tgz && bun pm pack
         working-directory: packages/claude-envoy
@@ -374,8 +400,10 @@ jobs:
           if-no-files-found: error
 
       - name: Build and pack the Codex plugin
+        env: *carry_cli
         run: |
           bun scripts/build.ts --codex-out "$RUNNER_TEMP/codex-envoy" --dist dist
+          legion-cli-release --repo "$GITHUB_WORKSPACE" release-carry codex-envoy "$RUNNER_TEMP/codex-envoy"
           mkdir "$RUNNER_TEMP/codex-envoy-tarball"
           cd "$RUNNER_TEMP/codex-envoy" && bun pm pack --destination "$RUNNER_TEMP/codex-envoy-tarball"
         working-directory: packages/claude-envoy
@@ -399,7 +427,7 @@ jobs:
 
 
   worker_image:
-    needs: [plan_and_reserve, image_source, daemon_rollback]
+    needs: [plan_and_reserve, image_source, daemon_rollback, legion_cli_build]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.image_source.result == 'success' && needs.plan_and_reserve.result == 'success' &&
@@ -417,6 +445,8 @@ jobs:
     env:
       RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
       RELEASE_PLAN: ${{ needs.plan_and_reserve.outputs.plan }}
+      LEGION_CLI_SUMS: ${{ needs.legion_cli_build.outputs.sums }}
+      LEGION_CLI_BUILD: ${{ needs.legion_cli_build.result }}
     outputs:
       image: ${{ steps.image.outputs.name }}
       digest: ${{ steps.archive.outputs.digest }}
@@ -429,6 +459,7 @@ jobs:
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.bazelversion
+            /.github/actions/legion-cli-release/
             /.github/actions/install-changie/
             /.github/actions/remote-cache-drain/
             /.github/actions/setup-bazel/
@@ -453,6 +484,29 @@ jobs:
         id: worker_notices
         with:
           source-directory: .release-source
+      - &legion_cli_download
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).legion_cli.state == 'reserved'
+        with:
+          name: legion-cli-assets
+          path: ${{ runner.temp }}/legion-cli-image
+      - &legion_cli_config
+        id: cli_config
+        if: github.event_name == 'push'
+        run: |
+          count=$(jq -er '.binaries | if type == "object" then length else error("binaries must be an object") end' .github/legion-cli.json)
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+      - &legion_cli_setup
+        uses: ./.github/actions/legion-cli-release
+        if: steps.cli_config.outcome == 'success' && steps.cli_config.outputs.count != '0'
+        with:
+          source-directory: .release-source
+      - &legion_cli_stage
+        id: legion_cli
+        if: steps.cli_config.outcome == 'success' && steps.cli_config.outputs.count != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: legion-cli-release image-assets "$RUNNER_TEMP/legion-cli-image"
       - name: Plan the test image's Legion version
         id: version
         if: github.event_name == 'workflow_dispatch'
@@ -508,7 +562,9 @@ jobs:
           DOCKER_BUILD_SUMMARY: 'false'
         with:
           context: .release-source
-          build-contexts: ${{ steps.worker_notices.outputs.build-contexts }}
+          build-contexts: |
+            ${{ steps.worker_notices.outputs.build-contexts }}
+            ${{ steps.legion_cli.outputs.build-contexts }}
           file: .release-source/packages/daemon/docker/worker.Dockerfile
           platforms: linux/amd64
           provenance: false
@@ -522,6 +578,7 @@ jobs:
             LEGION_CONTRACT_ORDER=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).contract_order || steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ steps.image.outputs.pi_legion }}
             PI_ENVOY_VERSION=${{ steps.image.outputs.pi_envoy }}
+            LEGION_CLI_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).legion_cli.resolved_version || '' }}
       - id: archive
         run: |
           digest=$(tar -xOf "$RUNNER_TEMP/worker.oci.tar" index.json |
@@ -556,7 +613,7 @@ jobs:
     steps: *worker_image_steps
 
   dist_build:
-    needs: [plan_and_reserve, image_source, worker_image_test, daemon_rollback]
+    needs: [plan_and_reserve, image_source, worker_image_test, daemon_rollback, legion_cli_build]
     if: >-
       always() && !cancelled() && needs.image_source.result == 'success' &&
       needs.daemon_rollback.result == 'success' &&
@@ -573,6 +630,8 @@ jobs:
     env:
       RELEASE_SHA: ${{ needs.image_source.outputs.commit }}
       RELEASE_PLAN: ${{ needs.plan_and_reserve.outputs.plan || '{}' }}
+      LEGION_CLI_SUMS: ${{ needs.legion_cli_build.outputs.sums }}
+      LEGION_CLI_BUILD: ${{ needs.legion_cli_build.result }}
       VERSION: ${{ github.event_name == 'push' && fromJSON(needs.plan_and_reserve.outputs.plan).legion.version || needs.worker_image_test.outputs.version }}
     outputs:
       image: ${{ steps.archive.outputs.image }}
@@ -597,6 +656,10 @@ jobs:
         with:
           source-directory: .release-source
           save-repository-cache: 'false'
+      - *legion_cli_download
+      - *legion_cli_config
+      - *legion_cli_setup
+      - *legion_cli_stage
       - name: Read the contract rank
         if: github.event_name == 'workflow_dispatch' && steps.dist_recipe.outputs.present == 'true'
         id: contract_order
@@ -617,7 +680,9 @@ jobs:
         with:
           context: .release-source
           file: .release-source/packages/daemon/docker/worker.Dockerfile
-          build-contexts: ${{ steps.notices.outputs.build-contexts }}
+          build-contexts: |
+            ${{ steps.notices.outputs.build-contexts }}
+            ${{ steps.legion_cli.outputs.build-contexts }}
           target: dist-input
           platforms: linux/amd64
           provenance: false
@@ -627,6 +692,7 @@ jobs:
             LEGION_CONTRACT_ORDER=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).contract_order || steps.contract_order.outputs.stamp }}
             PI_LEGION_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_legion.resolved_version || needs.worker_image_test.outputs.pi_legion }}
             PI_ENVOY_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).pi_envoy.resolved_version || needs.worker_image_test.outputs.pi_envoy }}
+            LEGION_CLI_VERSION=${{ github.event_name == 'push' && fromJSON(env.RELEASE_PLAN).legion_cli.resolved_version || '' }}
       - name: Build and check the distribution image
         if: *has_dist_recipe
         id: archive
@@ -1356,7 +1422,7 @@ jobs:
 
 
   publish:
-    needs: [plan_and_reserve, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, worker_image, dist_build]
+    needs: [plan_and_reserve, legion_cli_build, legion_build, pi_envoy_build, pi_legion_build, pi_dispatch_build, claude_envoy_build, worker_image, dist_build]
     if: >-
       always() && !cancelled() && github.event_name == 'push' &&
       needs.plan_and_reserve.result == 'success' &&

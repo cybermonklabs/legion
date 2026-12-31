@@ -1,0 +1,144 @@
+name: Check Legion CLI packages
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+    outputs:
+      sums:
+        value: ${{ jobs.build.outputs.sums }}
+      notes:
+        value: ${{ jobs.build.outputs.notes }}
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - .github/legion-cli.json
+      - .github/release-version-args.json
+      - .bun-version
+      - .github/actions/legion-cli-release/**
+      - .github/actions/setup-bun/**
+      - .github/workflows/release-legion-cli.yaml
+      - .github/workflows/release.yaml
+      - .github/workflows/worker-image.yaml
+      - .github/workflows/dispatch-grant-backfill.yaml
+      - tools/legion-cli-release/**
+      - tools/go.mod
+      - tools/go.sum
+      - .github/scripts/release-push.sh
+      - scripts/go-third-party-notices.sh
+      - scripts/assemble-third-party-notices.sh
+      - tools/pinned/go-licenses/**
+      - go.work
+      - go.work.sum
+      - packages/legion-cli/**
+      - packages/envoy/**
+      - packages/contracts/**
+      - LICENSE
+
+permissions: {}
+
+env:
+  VERSION: ${{ inputs.version || '0.0.0-ci' }}
+  GOPROXY: https://proxy.golang.org|direct
+
+jobs:
+  build:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    cache-mode: read
+    permissions:
+      contents: read
+    outputs:
+      targets: ${{ steps.config.outputs.targets }}
+      sums: ${{ steps.build.outputs.sums }}
+      notes: ${{ steps.build.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: config
+        run: |
+          targets=$(jq -ce '
+            if (.binaries | type) != "object" then error("binaries must be an object")
+            elif (.binaries | length) == 0 then []
+            else .targets | to_entries | map({platform: .key, runner: .value}) |
+              if length == 0 then error("no targets to check") else . end
+            end' .github/legion-cli.json)
+          printf 'targets=%s\n' "$targets" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/legion-cli-release
+        if: steps.config.outputs.targets != '[]'
+      - uses: ./.github/actions/setup-bun
+        if: steps.config.outputs.targets != '[]'
+      - name: Build Legion CLI packages
+        id: build
+        if: steps.config.outputs.targets != '[]'
+        shell: bash
+        run: |
+          legion-cli-release build --version "$VERSION" --out "$RUNNER_TEMP/legion-cli"
+          notes="$RUNNER_TEMP/legion-cli-notes.md"
+          legion-cli-release notes "$RUNNER_TEMP/legion-cli/assets" | tee "$notes" >> "$GITHUB_STEP_SUMMARY"
+          printf 'notes=%s\n' "$(jq -Rsc . "$notes")" >> "$GITHUB_OUTPUT"
+          printf 'sums=%s\n' "$(jq -Rsc . "$RUNNER_TEMP/legion-cli/assets/SHA256SUMS")" >> "$GITHUB_OUTPUT"
+      - name: Build the tools for the native ship checks
+        if: steps.config.outputs.targets != '[]'
+        env:
+          TARGETS: ${{ steps.config.outputs.targets }}
+          CGO_ENABLED: '0'
+          GOWORK: 'off'
+        run: |
+          targets=$(jq -er '.[].platform' <<< "$TARGETS")
+          while IFS=/ read -r os arch; do
+            tool_dir="$RUNNER_TEMP/legion-cli-ship-tools/$os-$arch"
+            mkdir -p "$tool_dir"
+            GOOS="$os" GOARCH="$arch" go -C tools build -trimpath -buildvcs=false -o "$tool_dir/legion-cli-release" ./legion-cli-release/cmd/legion-cli-release
+          done <<< "$targets"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.config.outputs.targets != '[]'
+        with:
+          name: legion-cli-assets
+          path: ${{ runner.temp }}/legion-cli/assets/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.config.outputs.targets != '[]'
+        with:
+          name: legion-cli-ship-tools
+          path: ${{ runner.temp }}/legion-cli-ship-tools/
+          if-no-files-found: error
+      - run: .github/scripts/release-push.sh no-credential
+
+  ship_check:
+    needs: build
+    if: always() && !cancelled() && needs.build.result == 'success' && needs.build.outputs.targets != '[]'
+    name: Ship check (${{ matrix.target.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.build.outputs.targets) }}
+    runs-on: ${{ matrix.target.runner }}
+    timeout-minutes: 10
+    cache-mode: read
+    permissions:
+      contents: read
+    env:
+      GIT_CONFIG_NOSYSTEM: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: legion-cli-assets
+          path: ${{ runner.temp }}/legion-cli-assets
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: legion-cli-ship-tools
+          path: ${{ runner.temp }}/legion-cli-ship-tools
+      - env:
+          TARGET: ${{ matrix.target.platform }}
+        run: |
+          tool_dir="$RUNNER_TEMP/legion-cli-ship-tools/${TARGET/\//-}"
+          chmod +x "$tool_dir/legion-cli-release"
+          "$tool_dir/legion-cli-release" ship-check --target "$TARGET" "$RUNNER_TEMP/legion-cli-assets" "$VERSION"
+      - run: .github/scripts/release-push.sh no-credential

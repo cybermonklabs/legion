@@ -1,0 +1,46 @@
+load("//bazel/go:defs.bzl", "all_files", "go_library", "go_test")
+
+all_files()
+
+go_library(
+    name = "release",
+    srcs = [
+        "archive.go",
+        "build.go",
+        "carry.go",
+        "image_assets.go",
+        "image_install.go",
+        "list.go",
+        "notes.go",
+        "packed.go",
+        "release.go",
+        "ship.go",
+    ],
+    importpath = "github.com/sjawhar/legion/tools/legion-cli-release/internal/release",
+    visibility = ["//tools/legion-cli-release:__subpackages__"],
+    deps = ["@com_github_spf13_cobra//:cobra"],
+)
+
+go_test(
+    name = "release_test",
+    size = "small",
+    srcs = [
+        "build_test.go",
+        "carry_test.go",
+        "image_install_test.go",
+        "notes_test.go",
+        "packed_test.go",
+        "release_test.go",
+        "ship_test.go",
+    ],
+    data = [
+        "//packages/daemon:docker/worker.Dockerfile",  # keep
+        "//tools/legion-cli-release/internal/shipfixture",  # keep
+    ],
+    embed = [":release"],
+    env = {
+        "LEGION_SHIP_FIXTURE": "$(rlocationpath //tools/legion-cli-release/internal/shipfixture)",
+        "LEGION_WORKER_DOCKERFILE": "$(rlocationpath //packages/daemon:docker/worker.Dockerfile)",
+    },  # keep
+    tools = ["bun"],  # keep
+)

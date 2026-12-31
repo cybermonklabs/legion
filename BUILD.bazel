@@ -21,6 +21,7 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/check-release-credentials.sh",
     data = [
+        ".github/actions/legion-cli-release/action.yml",
         ".github/actions/private-names-packed-plugin/action.yml",
         ".github/actions/private-names-release-notes/action.yml",
         ".github/scripts/shell_commands.py",
@@ -812,6 +813,7 @@ tool_harness_test(
         "//packages/claude-envoy:changelog",
         "//packages/daemon:changelog",
         "//packages/envoy:changelog",
+        "//packages/legion-cli:changelog",
         "//packages/pi-envoy:changelog",
         "//packages/pi-legion:changelog",
         "//plugins/pi-dispatch:changelog",
@@ -862,7 +864,14 @@ _RELEASE_PROGRAMS = {
         "//packages/envoy/cmd/listener",
         "//packages/envoy/cmd/merge-bot-check",
     ],
+    "legion_cli": [],
 }
+
+_LEGION_CLI_RELEASE_PACKAGES = [
+    ":legion_cli_release_packages",
+] if _RELEASE_PROGRAMS["legion_cli"] else []
+
+_LEGION_CLI_RELEASE_TOOL = "//tools/legion-cli-release/cmd/legion-cli-release"
 
 # keep
 [
@@ -875,7 +884,11 @@ _RELEASE_PROGRAMS = {
         ],
         scope = programs,
     )
-    for family, programs in _RELEASE_PROGRAMS.items()
+    for family, programs in _RELEASE_PROGRAMS.items() + [(
+        "legion_cli_tool",
+        [_LEGION_CLI_RELEASE_TOOL],
+    )]
+    if programs
 ]
 
 # keep
@@ -888,11 +901,15 @@ harness_test(
         "release_paths_test",
     ],
     data = [
+        ".github/legion-cli.json",
         ".github/release-version-args.json",
         ".github/scripts/release-build-agent-secrets.sh",
         ".github/scripts/release-build-legion.sh",
         ".github/scripts/release_paths_test.py",
         ".github/workflows/release.yaml",
+        ".github/workflows/release-legion-cli.yaml",
+        "BUILD.bazel",
+        ":legion_cli_tool_release_packages",
         ":legion_envoy_release_packages",
         ":legion_release_packages",
         "//packages/cipher-client:package.json",
@@ -902,7 +919,7 @@ harness_test(
         "//packages/pi-envoy:package.json",
         "//packages/pi-legion:package.json",
         "//packages/pi-shared:package.json",
-    ],
+    ] + _LEGION_CLI_RELEASE_PACKAGES,
 )
 
 # keep
@@ -946,6 +963,7 @@ tool_harness_test(
 
 # keep
 _RELEASE_WORKFLOW_DATA = [
+    ".github/actions/legion-cli-release/action.yml",
     ".github/actions/setup-bazel/action.yml",
     ".github/actions/setup-bazel/downloader.cfg",
     ".github/actions/setup-bazel/home-rc.sh",
@@ -969,8 +987,11 @@ _RELEASE_WORKFLOW_DATA = [
     ".github/workflows/dispatch-grant-backfill.yaml",
     ".github/workflows/release.yaml",
     ".github/workflows/release-envoy-infra.yaml",
+    ".github/workflows/release-legion-cli.yaml",
     ".github/workflows/release-envoy-listener.yaml",
     ".github/workflows/worker-image.yaml",
+    "//packages/legion-cli:launcher.js",
+    _LEGION_CLI_RELEASE_TOOL,
 ]
 
 # keep
@@ -986,6 +1007,7 @@ _RELEASE_WORKFLOW_DATA = [
         data = _RELEASE_WORKFLOW_DATA +
                ([] if module == "release_workflows_test" else [".github/scripts/" + module + ".py"]) +
                (["docs/kubernetes/worker-image.md"] if case == "ReleaseWorkflowsTest" else []),
+        env = {"LEGION_CLI_RELEASE_TEST_BINARY": "$(rootpath %s)" % _LEGION_CLI_RELEASE_TOOL},
         tags = ["block-network"],
         tools = [
             "git",
@@ -998,6 +1020,8 @@ _RELEASE_WORKFLOW_DATA = [
         ("release_publish_test", "release_workflows_test", "ReleaseWorkflowsTest"),
         ("release_publish_reservation_test", "release_workflows_test", "ReleaseWorkflowReservationTest"),
         ("release_publish_states_test", "release_workflows_states_test", "ReleaseWorkflowStatesTest"),
+        ("release_publish_cli_states_test", "release_workflows_states_test", "ReleaseWorkflowCliStatesTest"),
+        ("release_publish_cli_checks_test", "release_workflows_states_test", "ReleaseWorkflowCliChecksTest"),
         ("release_publish_failures_test", "release_workflows_states_test", "ReleaseWorkflowFailuresTest"),
         ("release_publish_images_test", "release_workflows_images_test", "ReleaseWorkflowImagesTest"),
         (

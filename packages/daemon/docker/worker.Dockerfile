@@ -141,13 +141,19 @@ COPY scripts/third-party-notices.ts scripts/third-party-notices.ts
 COPY scripts/bundled-dependencies.ts scripts/bundled-dependencies.ts
 COPY scripts/daemon-contract.sh scripts/daemon-contract.sh
 COPY scripts/codex-skill-transform.ts scripts/codex-skill-transform.ts
+COPY .github/legion-cli.json /repo/.github/legion-cli.json
+COPY packages/legion-cli/launcher.js /repo/packages/legion-cli/
+COPY --from=legion-cli-release-build /out/legion-cli-release /usr/local/bin/
 RUN bun build --target=bun scripts/codex-skill-transform.ts --outfile /out/codex-skill-transform.js
 RUN bun packages/contracts/scripts/gen-api.ts
 
 ARG PI_ENVOY_VERSION
+ARG LEGION_CLI_VERSION
 WORKDIR /repo/packages/pi-envoy
 RUN jq --arg v "$PI_ENVOY_VERSION" '(if $v != "" then .version = $v else . end) | .omp.extensions = ["dist/envoy.js"]' package.json > tmp.json \
     && mv tmp.json package.json \
+    && { set --; if [ -n "$LEGION_CLI_VERSION" ]; then set -- --version "$LEGION_CLI_VERSION"; fi; \
+      legion-cli-release --repo /repo carry pi-envoy "$PWD" "$@"; } \
     && rm -f ./*.tgz && bun pm pack \
     && mkdir -p /out/pi-envoy \
     && tar xzf ./*.tgz -C /out/pi-envoy --strip-components=1
@@ -172,9 +178,12 @@ COPY packages/claude-envoy /repo/packages/claude-envoy
 WORKDIR /repo/packages/claude-envoy
 RUN set -eu; \
     bun scripts/build.ts --out /out/claude-envoy; \
+    set --; if [ -n "${LEGION_CLI_VERSION:-}" ]; then set -- --version "$LEGION_CLI_VERSION"; fi; \
+    legion-cli-release --repo /repo carry claude-envoy /out/claude-envoy "$@"; \
     chmod -R go-w /out/claude-envoy; \
     test -f /out/claude-envoy/dist/envoy-channel.js; \
     bun scripts/build.ts --codex-out /out/codex-envoy --dist /out/claude-envoy/dist; \
+    legion-cli-release --repo /repo carry codex-envoy /out/codex-envoy "$@"; \
     test -s /out/claude-envoy/legion/codex-role-server.js; \
     for role in architect planner implementer tester reviewer merger; do \
       for plugin in legion superpowers compound-engineering; do \
@@ -333,7 +342,27 @@ COPY packages/envoy packages/envoy
 COPY tools tools
 WORKDIR /src/packages/daemon
 
-FROM go-source AS go-notices
+FROM go-source AS legion-cli-release-build
+RUN CGO_ENABLED=0 GOPROXY=off GOSUMDB=off go -C /src/tools build -trimpath -buildvcs=false \
+    -o /out/legion-cli-release ./legion-cli-release/cmd/legion-cli-release
+
+FROM go-source AS go-cli-tools
+RUN --mount=type=bind,source=packages/daemon/docker/retry-fetch.sh,target=/tmp/retry-fetch.sh \
+    sh /tmp/retry-fetch.sh apk add --no-cache jq
+
+FROM scratch AS legion-cli-assets
+
+FROM go-source AS legion-cli
+COPY --from=legion-cli-release-build /out/legion-cli-release /usr/local/bin/
+WORKDIR /src
+ARG TARGETARCH
+ARG LEGION_CLI_VERSION
+RUN --mount=type=bind,from=legion-cli-assets,target=/legion-cli-assets \
+    --mount=type=bind,source=.github/legion-cli.json,target=/src/.github/legion-cli.json \
+    --mount=type=bind,source=LICENSE,target=/src/LICENSE \
+    legion-cli-release --repo /src image-install /legion-cli-assets /out
+
+FROM go-cli-tools AS go-notices
 COPY scripts/go-third-party-notices.sh /usr/local/bin/
 COPY tools/pinned/go-licenses/go.mod tools/pinned/go-licenses/go.sum /usr/local/tools/pinned/go-licenses/
 COPY --from=go-licenses /root/.cache/legion /root/.cache/legion
@@ -346,6 +375,14 @@ RUN mkdir -p /out \
     && (cd /src/tools \
       && CGO_ENABLED=0 go-third-party-notices.sh /out/go-notices-legion-carry ./moves/cmd/legion-carry \
         github.com/bazelbuild/buildtools/buildozer github.com/bazelbuild/buildtools/buildifier)
+RUN --mount=type=bind,source=.github/legion-cli.json,target=/tmp/legion-cli.json \
+    set -eu; \
+    mkdir /cli-notices; \
+    names="$(jq -er '.binaries | keys | join("\n")' /tmp/legion-cli.json)"; \
+    for name in $names; do \
+      package="$(jq -er --arg name "$name" '.binaries[$name].package' /tmp/legion-cli.json)"; \
+      (cd "/src/$package" && CGO_ENABLED=0 go-third-party-notices.sh "/cli-notices/go-notices-$name" .); \
+    done
 
 FROM go-source AS go
 ARG LEGION_REVISION
@@ -829,6 +866,7 @@ COPY --from=go-notices /out/go-notices-legion-harness /in/go-notices-legion-harn
 COPY --from=go-notices /out/go-notices-legion-toolwrap /in/go-notices-legion-toolwrap
 COPY --from=go-notices /out/go-notices-agent-secrets /in/go-notices-agent-secrets
 COPY --from=go-notices /out/go-notices-legion-carry /in/go-notices-legion-carry
+COPY --from=go-notices /cli-notices/ /in/cli-notices/
 COPY --from=plugin /out/pi-envoy/dist/THIRD_PARTY_NOTICES /in/pi-envoy-notices
 COPY --from=plugin /out/pi-dispatch/dist/THIRD_PARTY_NOTICES /in/pi-dispatch-notices
 COPY --from=plugin /out/pi-legion/dist/THIRD_PARTY_NOTICES /in/pi-legion-notices
@@ -868,6 +906,12 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
     printf '/usr/bin/tar is GNU tar, which this image builds from the Ubuntu tar source package %s\n(https://launchpad.net/ubuntu/+source/tar/%s) and these two files of it, each checked against its SHA-256:\n\n  tar_%s.orig.tar.xz  %s\n  tar_%s.debian.tar.xz  %s\n\nLaunchpad serves each at https://launchpad.net/ubuntu/+archive/primary/+sourcefiles/tar/%s/<file>. The build\napplies the patches that debian/patches/series of that source lists, in its order, then the patches under\npackages/daemon/docker/tar/patches, and builds tar as the tar stage of packages/daemon/docker/worker.Dockerfile\nsays, linked statically with musl and libacl, whose sections follow this one. The patches and that Dockerfile\nare in https://github.com/cybermonklabs/legion at the commit that the org.opencontainers.image.revision label of\nthis image names. GNU tar is under the GNU General Public License, version 3 or later; the COPYING of that\nsource follows.\n\n' \
       "$TAR_VERSION" "$TAR_VERSION" "${TAR_VERSION%-*}" "$TAR_ORIG_SHA256" "$TAR_VERSION" "$TAR_DEBIAN_SHA256" "$TAR_VERSION" > /in/tar-source; \
     cat "/in/tar-licenses/tar-${TAR_VERSION}-COPYING" >> /in/tar-source; \
+    set --; \
+    for notice in /in/cli-notices/go-notices-*; do \
+      [ -f "$notice" ] || continue; \
+      name="${notice##*/go-notices-}"; \
+      set -- "$@" "Go modules compiled into the Legion CLI's $name: bin/$name of the platform package under /opt/legion/node_modules/@sjawhar, and /opt/legion/bin/$name where the image puts $name on PATH" "$notice"; \
+    done; \
     assemble-third-party-notices.sh /out/THIRD_PARTY_NOTICES \
       "Third-party software in the Legion worker image, with the license of each piece. Legion's own code is under the Apache License 2.0. The Debian packages the image installs, listed in the first section below, carry their terms in /usr/share/doc/<package>/copyright. /usr/bin/tar is not the binary of the Debian package tar, which that list still names: it is GNU tar, which this image builds from Ubuntu's tar source package and links statically with musl and libacl. Its section and theirs, next after that list, give their licenses and where that source is. The image ships only a chromium launcher and a download pin, not Chrome: a running pod fetches Chrome for Testing on first browser use. The downloaded browser's ABOUT and chrome://credits page stay with that runtime installation, not in these image notices. The CodeGraph plugin is patched (the patch is in /opt/omp-plugins/patches) and keeps its MIT license at /opt/omp-plugins/node_modules/@bopstack/pi-codegraph/LICENSE. npm packages installed unmodified carry their own license files beside them: the plugin's dependencies under /opt/omp-plugins/node_modules, the CodeGraph CLI's dependencies under /opt/codegraph/lib/node_modules, and the language servers under /opt/language-servers/node_modules, and the ACP adapter for Claude Code with the SDKs it runs under /opt/legion/claude-code-acp/node_modules (their sections below). azure-cli's Python distributions carry their own license files in their *.dist-info directories under /opt/azure-cli/env, where a wheel ships one (azure-cli's sections below)." \
       "Debian packages installed in the image, one per line, each with its terms in /usr/share/doc/<package>/copyright" /in/debian-packages \
@@ -881,6 +925,7 @@ RUN set -eu; mkdir -p /out; . /in/tags.env; \
       "Go modules compiled into /opt/legion/bin/legion-toolwrap" /in/go-notices-legion-toolwrap \
       "Go modules compiled into /opt/legion/bin/agent-secrets" /in/go-notices-agent-secrets \
       "Go modules compiled into /opt/legion/bin/legion-carry, buildozer and buildifier" /in/go-notices-legion-carry \
+      "$@" \
       "Biome 2.5.15, /opt/legion/bin/biome: LICENSE-MIT from @biomejs/biome npm package (Biome is offered under Apache-2.0 or MIT)" /in/biome-LICENSE-MIT \
       "npm packages inlined into the pi-envoy plugin, /opt/legion/pi-envoy (also its dist/THIRD_PARTY_NOTICES)" /in/pi-envoy-notices \
       "npm packages inlined into the pi-dispatch plugin, /opt/legion/pi-dispatch (also its dist/THIRD_PARTY_NOTICES)" /in/pi-dispatch-notices \
@@ -1024,7 +1069,9 @@ COPY --chmod=0555 packages/daemon/docker/gh-stock.sh /rootfs/usr/local/bin/gh
 COPY --chmod=0555 packages/daemon/docker/legion-testpg /rootfs/usr/local/bin/legion-testpg
 COPY --from=worker-notice-sources /bun-LICENSE.md /omp-LICENSE /omp-coding-agent-THIRD-PARTY-NOTICES.txt /omp-natives-THIRD-PARTY-NOTICES.txt /rootfs/usr/share/doc/legion-dist/
 COPY --from=go-notices /out/go-notices-legion /out/go-notices-legion-harness /out/go-notices-legion-toolwrap /out/go-notices-agent-secrets /out/go-notices-legion-carry /rootfs/usr/share/doc/legion-dist/
+COPY --from=go-notices /cli-notices/ /rootfs/usr/share/doc/legion-dist/
 COPY LICENSE /rootfs/usr/share/doc/legion-dist/LICENSE
+COPY --from=legion-cli /out/ /rootfs/opt/legion/
 
 FROM dist-runtime AS dist-direct-inventory
 RUN --mount=type=bind,from=dist-direct,source=/rootfs,target=/direct \
@@ -1254,6 +1301,7 @@ COPY --from=go /out/agent-secrets /opt/legion/bin/agent-secrets
 COPY --from=go /out/legion-carry /opt/legion/bin/legion-carry
 COPY --from=go-tools /out/buildozer /out/buildifier /opt/legion/bin/
 COPY --from=plugin-deps --chmod=0755 /out/biome /opt/legion/bin/biome
+COPY --from=legion-cli /out/ /opt/legion/
 COPY --from=virtual-git /out/opt/legion/virtual-git /opt/legion/virtual-git
 RUN --mount=type=bind,source=packages/daemon/docker/virtual-git/check.sh,target=/tmp/virtual-git-check.sh \
     set -eu; \
@@ -1407,6 +1455,45 @@ RUN --mount=type=bind,source=packages/pi-envoy/package.json,target=/tmp/source/p
     agent-secrets --help >/dev/null; \
     rm -rf /home/legion/.omp/profiles/legion/logs /home/legion/.config/go; \
     test -s /home/legion/.omp/profiles/legion/agent/agent.db
+ARG LEGION_CLI_VERSION
+ARG TARGETARCH
+RUN --network=none --mount=type=bind,source=.github/legion-cli.json,target=/tmp/legion-cli.json \
+    --mount=type=bind,source=packages/legion-cli/launcher.js,target=/tmp/legion-cli-launcher.js \
+    set -eu; \
+    list=/tmp/legion-cli.json; \
+    cpu="$TARGETARCH"; if [ "$cpu" = amd64 ]; then cpu=x64; fi; \
+    platform="/opt/legion/node_modules/@sjawhar/legion-cli-linux-$cpu"; \
+    names="$(jq -r '.binaries | keys[]' "$list")"; \
+    if [ -z "$names" ]; then \
+      test ! -e /opt/legion/bin/envoy; test ! -L /opt/legion/bin/envoy; test ! -e "$platform"; \
+      echo "legion-cli: no binary listed, no platform package"; \
+    fi; \
+    for name in $names; do \
+      version="$("$platform/bin/$name" --version)"; echo "legion-cli: $platform/bin/$name: $version"; \
+      if [ -n "${LEGION_CLI_VERSION:-}" ]; then test "$version" = "$name $LEGION_CLI_VERSION"; fi; \
+      if jq -e --arg name "$name" '.binaries[$name].image == true' "$list" >/dev/null; then \
+        path="$(command -v "$name")"; echo "legion-cli: command -v $name: $path"; \
+        test "$path" = "/opt/legion/bin/$name"; cmp "$path" "$platform/bin/$name"; \
+      else \
+        test ! -e "/opt/legion/bin/$name"; test ! -L "/opt/legion/bin/$name"; \
+        test "$(command -v "$name" || true)" != "/opt/legion/bin/$name"; \
+        echo "legion-cli: $name is absent from /opt/legion/bin"; \
+      fi; \
+      for plugin in $(jq -r --arg name "$name" '.binaries[$name].plugins[]' "$list"); do \
+        if [ -d "/opt/legion/$plugin" ]; then \
+          plugin_version="$("/opt/legion/$plugin/bin/$name" --version)"; \
+          echo "legion-cli: /opt/legion/$plugin/bin/$name: $plugin_version"; test "$plugin_version" = "$version"; \
+        else \
+          echo "legion-cli: $plugin is not in this image"; \
+        fi; \
+      done; \
+    done; \
+    for file in /opt/legion/*/bin/*; do \
+      if cmp -s "$file" /tmp/legion-cli-launcher.js; then \
+        plugin="${file#/opt/legion/}"; plugin="${plugin%%/*}"; \
+        jq -e --arg name "${file##*/}" --arg plugin "$plugin" '.binaries[$name].plugins // [] | index($plugin) != null' "$list" >/dev/null; \
+      fi; \
+    done
 RUN --network=none --mount=type=tmpfs,target=/run/codex-home set -eu; \
     test -z "$(find /opt/legion/codex-envoy /opt/legion/codex \( ! -user 0 -o ! -group 0 -o -perm /022 \) -print)"; \
     codex_version="$(HOME=/run/codex-home CODEX_HOME=/run/codex-home /opt/legion/codex/bin/codex --version)"; echo "$codex_version"; \

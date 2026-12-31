@@ -4,6 +4,7 @@ A commit outside those paths releases nothing. envoy_infra has no list: release-
 asks go for its paths.
 """
 
+import ast
 import json
 from pathlib import Path
 import re
@@ -55,6 +56,58 @@ class ReleasePathsTest(unittest.TestCase):
                 packages = go_packages(family)
                 self.assertGreater(len(packages), 100)
                 self.assertEqual(sorted(package for package in packages if not covered(package + "/", FAMILIES[family]["paths"])), [])
+
+    def test_cli_paths_cover_the_programs_declared_for_release(self):
+        programs = ast.literal_eval((ROOT / "BUILD.bazel").read_text().split("_RELEASE_PROGRAMS = ", 1)[1].split("\n}", 1)[0] + "\n}")
+        cli_programs = programs.get("legion_cli")
+        self.assertIsNotNone(cli_programs, "the CLI family needs its own program list")
+        binaries = json.loads((SCRIPTS.parent / "legion-cli.json").read_text())["binaries"]
+        self.assertEqual(set(cli_programs), {"//" + entry["package"] for entry in binaries.values()})
+        query = ROOT / "legion_cli_release_packages"
+        if not binaries:
+            self.assertFalse(query.exists())
+            return
+        packages = go_packages("legion_cli")
+        self.assertLessEqual({entry["package"] for entry in binaries.values()}, packages)
+        self.assertEqual(sorted(package for package in packages
+                                if not covered(package + "/", FAMILIES["legion_cli"]["paths"])), [])
+
+    def test_cli_paths_cover_the_release_tool_packages(self):
+        packages = go_packages("legion_cli_tool")
+        self.assertIn("tools/legion-cli-release/cmd/legion-cli-release", packages)
+        self.assertEqual(sorted(package for package in packages
+                                if not covered(package + "/", FAMILIES["legion_cli"]["paths"])), [])
+
+    def test_cli_npm_packages_are_the_ones_the_targets_build(self):
+        targets = json.loads((SCRIPTS.parent / "legion-cli.json").read_text())["targets"]
+        built = []
+        for target in targets:
+            os, arch = target.split("/")
+            built.append(f"@sjawhar/legion-cli-{os}-{'x64' if arch == 'amd64' else arch}")
+        self.assertEqual(len(built), 4)
+        self.assertCountEqual(FAMILIES["legion_cli"]["npm"], built)
+
+    def test_cli_paths_cover_the_release_tool_and_its_build_inputs(self):
+        for key in ("paths", "patch_paths"):
+            paths = FAMILIES["legion_cli"][key]
+            for path in ("tools/legion-cli-release/cmd/legion-cli-release/main.go",
+                         "tools/go.mod", "tools/go.sum", ".bun-version"):
+                with self.subTest(key=key, path=path):
+                    self.assertTrue(covered(path, paths))
+
+    def test_cli_pull_requests_check_every_release_path(self):
+        text = (SCRIPTS.parent / "workflows/release-legion-cli.yaml").read_text()
+        block = text.split("\n  pull_request:\n", 1)[1].split("\n    paths:\n", 1)[1]
+        patterns = []
+        for line in block.splitlines():
+            if not line.startswith("      - "):
+                break
+            pattern = re.escape(line.removeprefix("      - ")).replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
+            patterns.append(re.compile(pattern + "$"))
+        self.assertGreater(len(patterns), 0)
+        uncovered = [path for path in FAMILIES["legion_cli"]["paths"]
+                     if not any(pattern.match(path + "x" if path.endswith("/") else path) for pattern in patterns)]
+        self.assertEqual(uncovered, [])
 
     def test_the_go_programs_are_the_ones_the_release_builds(self):
         for family, module, sources in (

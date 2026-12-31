@@ -89,12 +89,12 @@ fi
 SH
 cat > "$work/bin/npm" <<'SH'
 #!/usr/bin/env bash
-[[ "$*" == 'view --json --prefer-online example version' ]] || exit 2
+[[ "$*" == 'view --json --prefer-online example versions' ]] || exit 2
 printf '%s\n' "$*" >> "$NPM_CALLS"
 case "${NPM_LATEST:-}" in
   missing) echo '{"error":{"code":"E404"}}'; exit 1 ;;
   unreadable) echo '{"error":{"code":"E503"}}'; exit 1 ;;
-  *) printf '"%s"\n' "$NPM_LATEST" ;;
+  *) jq -cn --arg versions "$NPM_LATEST" '$versions | split(" ") | if length == 1 then .[0] else . end' ;;
 esac
 SH
 chmod +x "$work/bin/gh" "$work/bin/npm"
@@ -287,6 +287,26 @@ superseded_plugin_has_no_resolved_version() {
     fail 'expected unchanged plugin to keep previous as resolved_version'
 }
 
+forced_plugin_patch_without_source_changes() {
+  remote "1.0.1:$older:public" "1.1.0:$next:public"
+  plan_at "$next" --npm example --force-patch
+  outputs skip=false superseded=false version=1.1.1 previous=1.1.0 tag=widget-v1.1.1 notes=false resolved_version=1.1.1 ||
+    fail 'expected a forced patch for the carrying plugin'
+  [ ! -e "$work/notes.md" ] || fail 'a forced patch wrote notes without fragments'
+}
+
+cli_resolves_only_a_public_release() {
+  remote
+  checkout "$initial"
+  plan --npm example --resolve-public-only
+  outputs skip=true superseded=false 'version=' previous=0.0.0 notes=false 'resolved_version=' ||
+    fail 'an unpublished family must have an empty resolved version'
+  remote "0.0.0:$initial:public"
+  plan --npm example --resolve-public-only
+  outputs skip=true superseded=false 'version=' previous=0.0.0 notes=false resolved_version=0.0.0 ||
+    fail 'a published 0.0.0 is a resolvable version'
+}
+
 unrelated_release_reads_are_required() {
   remote "1.0.1:$older:public" "1.2.0:$side:public"
   plan_at "$newer"
@@ -388,11 +408,18 @@ npm_orphan_without_tag_bumps_past_published_version() {
   remote "32.0.0:$older:public"
   plan_at "$newer" --npm example
   expect_plugin_release 33.0.1 32.0.0 newer
-  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example version' ] || fail 'the npm orphan was not read'
+  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example versions' ] || fail 'the npm orphan was not read'
   remote
   plan_at "$newer" --npm example
   expect_plugin_release 33.0.1 0.0.0 older newer
-  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example version' ] || fail 'npm was not read without any release tag'
+  [ "$(<"$work/npm-calls")" = 'view --json --prefer-online example versions' ] || fail 'npm was not read without any release tag'
+  npm_latest='33.0.0 0.0.0-stage 32.1.0'
+  remote "32.0.0:$older:public"
+  plan_at "$newer" --npm example
+  expect_plugin_release 33.0.1 32.0.0 newer
+  npm_latest=0.0.0-stage
+  plan_at "$newer" --npm example
+  expect_plugin_release 32.1.0 32.0.0 newer
   npm_latest=1.1.0
 }
 
@@ -591,6 +618,8 @@ if [ "$#" -eq 0 ]; then
     a_test_image_names_its_rollback_target
     only_a_public_release_ships_an_older_source
     superseded_plugin_has_no_resolved_version
+    forced_plugin_patch_without_source_changes
+    cli_resolves_only_a_public_release
     unrelated_release_reads_are_required
     coalesced_and_reordered_pushes_lose_no_change
     a_reservation_belongs_to_its_source
