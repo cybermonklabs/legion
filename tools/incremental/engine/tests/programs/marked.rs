@@ -23,6 +23,9 @@
 //!
 //! A unit `needs:<file>:<line>` gives the line to a shell, and the plug-in says before it runs that it needs that file.
 //!
+//! With `HAND_OUT` a unit can lose its end: the line of `cut:<line>` ends the process that marks the unit, the plug-in ends that of
+//! `limited:<line>` once the file `started` is there, and `unbuilt:` never gets a process. Each of them failed.
+//!
 //! With the word `loads` among the units it names `load.sh` as the program that loads the project, and no answer rests on it.
 //!
 //! The program of a unit `start:` can also say, in capitals so that no output holds a path as it stands: `variable:<NAME>`, the
@@ -90,9 +93,9 @@ fn work(name: &str, how: &str, what: &str) -> Value {
             incremental::clock::settle(&[PathBuf::from(what)]);
             return json!({"file": {"path": what}});
         }
-        "shell" | "by" | "unless" | "needs" => {
-            let line =
-                if how != "shell" { what.split_once(':').expect("programs or a file, and a line").1 } else { what };
+        "shell" | "by" | "unless" | "needs" | "cut" | "limited" => {
+            let is_whole = ["shell", "cut", "limited"].contains(&how);
+            let line = if is_whole { what } else { what.split_once(':').expect("programs or a file, and a line").1 };
             let out = std::process::Command::new("/bin/sh").args(["-c", line]).output();
             text(out.map(|out| String::from_utf8_lossy(&out.stdout).into_owned()))
         }
@@ -316,6 +319,24 @@ fn main() {
                 let whole = format!("{name}={how}:{what}");
                 let mut worker = std::process::Command::new(std::env::current_exe().expect("this"));
                 worker.args(["work", &whole]).envs(sets.iter().map(|word| (&word[1], &word[2])));
+                if ["cut", "limited", "unbuilt"].contains(&how) {
+                    let none = std::process::Stdio::null;
+                    worker.stdin(none()).stdout(none());
+                    let mut worker = (how != "unbuilt").then(|| worker.spawn().expect("a worker"));
+                    let is_there = |file: &str| std::path::Path::new(file).exists();
+                    let mut ended = || worker.as_mut().is_none_or(|one| one.try_wait().expect("its state").is_some());
+                    while how == "limited" && !is_there("started") && !ended() {
+                        std::thread::sleep(std::time::Duration::from_millis(5));
+                    }
+                    if let Some(worker) = &mut worker {
+                        let _ = if how == "limited" { worker.kill() } else { Ok(()) };
+                        assert!(!worker.wait().expect("its end").success(), "{name} came to its end");
+                        // What it started goes on until then.
+                        let _ = std::fs::remove_file("started");
+                    }
+                    say(&json!({"ran": {"unit": name, "ended": "failed", "outputs": {}}}));
+                    continue;
+                }
                 let done = worker.output();
                 let outputs: Value = serde_json::from_slice(&done.expect("a worker").stdout).expect("what it made");
                 let files = match how {

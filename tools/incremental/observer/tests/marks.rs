@@ -82,6 +82,35 @@ fn a_unit_that_never_marked_itself_has_no_record_where_others_did() {
     worker.end();
 }
 
+/// Where a test runs into its time limit, or its program is never built, the unit ends without a mark. Its record is not used, so it does not
+/// name what all the others used either: once that was 34 million answers for one test.
+#[test]
+fn a_unit_without_a_mark_does_not_get_what_others_used() {
+    let (scratch, mut settings) = ready("cut-short");
+    settings.accepted.push(observer::PLUG_IN.to_owned());
+    scratch.write("cut.sh", "test -e marks/begin/cut\nread line < a.txt\n");
+    scratch.write("whole.sh", "test -e marks/begin/whole\nread line < b.txt\ntest -e marks/end/whole\n");
+    scratch.write("beside.sh", "read line < c.txt\n");
+    let mut worker = start(&settings, &scratch.at);
+    for order in ["read d.txt", "runs /bin/sh cut.sh", "runs /bin/sh whole.sh", "runs /bin/sh beside.sh"] {
+        assert_eq!(worker.ask(order), "ok", "{order}");
+    }
+    let mut lists = Lists::default();
+    let mut used = |unit: &str| {
+        let seen = worker.watched.seen(unit, &[], &[]);
+        let files: Vec<String> = files(&lists.all(&seen)).into_iter().filter(|name| name.ends_with(".txt")).collect();
+        (files, seen.gaps.join("; "))
+    };
+    let (cut, why) = used("cut");
+    assert!(why.contains("its end mark is missing"), "{why}");
+    assert_eq!(cut, ["a.txt"]);
+    let (none, why) = used("never-began");
+    assert!(why.contains("its begin mark is missing"), "{why}");
+    assert_eq!(none, Vec::<String>::new());
+    assert_eq!(used("whole"), (vec!["b.txt".to_owned()], String::new()));
+    worker.end();
+}
+
 #[test]
 fn two_units_at_once_in_one_process_share_everything_and_guess_nothing() {
     let (scratch, settings) = ready("two-at-once");
