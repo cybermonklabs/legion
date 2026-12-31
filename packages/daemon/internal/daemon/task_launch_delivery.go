@@ -15,26 +15,44 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// settleTaskDeliveries settles the delivery of each active task launch of the snapshot's issue, then answers each
-// start a claim's machine asked the roster for since the last pass over the issue (answerTaskStarts).
 func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
-	asked := w.taskStartAsks.take(snapshot.Issue)
 	launches, err := w.bootStore.ActiveTaskLaunches(ctx, snapshot.Issue)
 	if err != nil {
-		w.taskStartAsks.keep(snapshot.Issue, asked...)
 		return err
 	}
 	for _, launch := range launches {
 		if err := w.settleTaskDelivery(ctx, snapshot, launch); err != nil {
-			w.taskStartAsks.keep(snapshot.Issue, asked...)
 			return err
 		}
 	}
-	return w.answerTaskStarts(ctx, snapshot, asked)
+	return nil
+}
+
+// taskStartPass is a roster pass over one issue (applyTaskSnapshot) as it answers the starts the claims' machines
+// asked the roster for (taskStartDue): the asks it took when it began, and each slot its task graph decision
+// launched. A pass that never reached that decision answers nothing, and keepUnanswered keeps its asks for the next.
+type taskStartPass struct {
+	issue    string
+	asked    []claim.Token
+	launched []dispatch.WorkflowTaskSlot
+	answered bool
+}
+
+// takeTaskStartAsks begins the answers of a roster pass over issue: it takes the starts asked for since the last
+// pass over the issue took them.
+func (w *workflowRuntime) takeTaskStartAsks(issue string) *taskStartPass {
+	return &taskStartPass{issue: issue, asked: w.taskStartAsks.take(issue)}
+}
+
+// keepUnanswered keeps the asks of a pass that answered none of them for the next pass over the issue.
+func (w *workflowRuntime) keepUnanswered(pass *taskStartPass) {
+	if !pass.answered {
+		w.taskStartAsks.keep(pass.issue, pass.asked...)
+	}
 }
 
 // taskStartAsks holds, for each issue, the claims whose machine asked the task roster for a start (taskStartDue)
-// since the roster's last pass over the issue took them (settleTaskDeliveries). Its zero value holds none.
+// since the roster's last pass over the issue took them (takeTaskStartAsks). Its zero value holds none.
 type taskStartAsks struct {
 	mu     sync.Mutex
 	issues map[string]map[claim.Token]struct{}
@@ -72,53 +90,52 @@ func (a *taskStartAsks) take(issue string) []claim.Token {
 	return tokens
 }
 
-// answerTaskStarts tells the machine of each claim that asked the roster for a start whether a slot of this pass
-// serves the claim (taskSlotServes). The pass starts a claim a slot serves; the machine starts one that no slot
-// serves, such as a reported worker a start row asks to run a production check's look
-// (supervise.Machine.AnswerTaskStart). A pass over an issue whose work is held keeps the asks for a later pass, as
-// does one that cannot read or answer an ask.
-func (w *workflowRuntime) answerTaskStarts(ctx context.Context, snapshot dispatch.WorkflowSnapshot, asked []claim.Token) error {
-	if len(asked) == 0 {
+// answerTaskStarts tells the machine of each claim whose ask the pass took whether a slot the pass's task graph
+// decision launched serves the claim (taskSlotServes). The pass started a claim that holds no task and that such a
+// slot serves; the machine starts any other (supervise.Machine.AnswerTaskStart), such as a reported worker a start row
+// asks to run a production check's look. A done issue's pass launches no slot but its retro's, and a stopped, parked
+// or unadmitted issue's none (taskgraph.Decide); a pass over an issue of another project launches none of it. A pass
+// over an issue whose work is held keeps the asks for a later pass, as does one that cannot read or answer an ask.
+func (w *workflowRuntime) answerTaskStarts(ctx context.Context, snapshot dispatch.WorkflowSnapshot, pass *taskStartPass) error {
+	pass.answered = true
+	if len(pass.asked) == 0 {
 		return nil
 	}
-	if hold, err := w.taskWorkHold(ctx, snapshot.Issue); hold != taskWorkFree || err != nil {
-		w.taskStartAsks.keep(snapshot.Issue, asked...)
+	if hold, err := w.taskWorkHold(ctx, pass.issue); hold != taskWorkFree || err != nil {
+		w.taskStartAsks.keep(pass.issue, pass.asked...)
 		return err
 	}
 	var failures []error
-	for _, token := range asked {
-		if err := w.answerTaskStart(ctx, snapshot, token); err != nil {
-			w.taskStartAsks.keep(snapshot.Issue, token)
+	for _, token := range pass.asked {
+		if err := w.answerTaskStart(ctx, snapshot, pass.launched, token); err != nil {
+			w.taskStartAsks.keep(pass.issue, token)
 			failures = append(failures, err)
 		}
 	}
 	return errors.Join(failures...)
 }
 
-func (w *workflowRuntime) answerTaskStart(ctx context.Context, snapshot dispatch.WorkflowSnapshot, token claim.Token) error {
+func (w *workflowRuntime) answerTaskStart(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launched []dispatch.WorkflowTaskSlot, token claim.Token) error {
 	m, unpin, exists, err := w.outbox.supervisor.MachineOf(ctx, token)
 	if err != nil || !exists {
 		return err
 	}
 	defer unpin()
-	served, err := w.taskSlotServes(ctx, snapshot, m.View().Claim)
+	served, err := w.taskSlotServes(ctx, snapshot, launched, m.View().Claim)
 	if err != nil {
 		return err
 	}
 	return m.AnswerTaskStart(ctx, served)
 }
 
-// taskSlotServes says whether a slot of the roster's pass over snapshot serves claim c, so that the pass starts c's
-// process (launchSelectedTask, runSelectedTask). Such a slot is open and launch-ready with a current attempt of its
-// task whose report Dispatch does not hold, and its latest launch is c's, or it has none and is of c's role, so the
-// pass may give c its first launch of it; a ready slot of c's role with no attempt yet is taken first. An answer
-// that a slot serves c when the pass then starts nothing leaves the start unmade; an answer that none does when the
-// pass starts c leaves one start, since a task process start refuses a claim whose launch is under way.
-func (w *workflowRuntime) taskSlotServes(ctx context.Context, snapshot dispatch.WorkflowSnapshot, c supervise.Claim) (bool, error) {
-	for _, slot := range taskSlots(snapshot) {
-		if slot.ClosedAt != nil || slot.Cancelled {
-			continue
-		}
+// taskSlotServes says whether a slot the roster's pass launched (taskStartPass.launched) serves claim c, so that the
+// pass started c's process (launchSelectedTask). Such a slot is launch-ready with a current attempt of its task whose
+// report Dispatch does not hold, and its latest launch is c's, or it has none and is of c's role, so the pass may
+// give c its first launch of it; a ready slot of c's role with no attempt yet is taken first. An answer that a slot
+// serves c when the pass then starts nothing leaves the start unmade; an answer that none does when the pass starts
+// c leaves one start, since a task process start refuses a claim whose launch is under way.
+func (w *workflowRuntime) taskSlotServes(ctx context.Context, snapshot dispatch.WorkflowSnapshot, launched []dispatch.WorkflowTaskSlot, c supervise.Claim) (bool, error) {
+	for _, slot := range launched {
 		if slot.Attempt == "" {
 			if slot.Ready && taskRuntimeRole(slot.Role) == c.Role {
 				return true, nil
