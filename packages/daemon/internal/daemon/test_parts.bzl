@@ -56,29 +56,43 @@ def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
         "subset",
         "outside-verified-close",
     ]:
-        go_test_part(
-            name = "composed_" + case.replace("-", "_") + "_test",
-            size = "small",
-            timeout = "short",
-            of = "step_records_writer_live_test",
-            args = [
-                "-test.run",
-                anchored(["TestComposedWorkflowsLive"]),
-                "-test.v",
-            ],
-            data = daemon_test_data,
-            deadline = 60,
-            env = dict(daemon_test_env, LEGION_E2E_COMPOSED_CASES = case),
-            images = [],
-            race = "off",
-            services = ["postgres_dispatch"],
-            tools = [
-                "bun",
-                "git",
-                "jj",
-                "tmux",
-            ],
+        _composed_workflow_test_part(case.replace("-", "_"), case, anchored(["TestComposedWorkflowsLive"]), daemon_test_env, daemon_test_data)
+    for name, rows in [
+        ("original_team", "management-fence|original-team"),
+        ("separate_team", "separate-team"),
+    ]:
+        _composed_workflow_test_part(
+            "handover_" + name,
+            "handover",
+            anchored(["TestComposedWorkflowsLive"]) + "/^handover$$/^(" + rows + ")$$",
+            daemon_test_env,
+            daemon_test_data,
         )
+
+def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_data):
+    go_test_part(
+        name = "composed_" + name + "_test",
+        size = "small",
+        timeout = "short",
+        of = "step_records_writer_live_test",
+        args = [
+            "-test.run",
+            run,
+            "-test.v",
+        ],
+        data = daemon_test_data,
+        deadline = 60,
+        env = dict(daemon_test_env, LEGION_E2E_COMPOSED_CASES = case),
+        images = [],
+        race = "off",
+        services = ["postgres_dispatch"],
+        tools = [
+            "bun",
+            "git",
+            "jj",
+            "tmux",
+        ],
+    )
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
