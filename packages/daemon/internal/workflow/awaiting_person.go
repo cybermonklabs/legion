@@ -75,7 +75,7 @@ func declaredAnswer(ctx context.Context, issue, ask string, mark record.EventMar
 		return false
 	}
 	wait, ok := owned.asks[ask]
-	return ok && wait.Revision < mark.Seq && mark.Seq <= wait.Answered
+	return ok && wait.Answered > 0 && mark.Seq == wait.Answered
 }
 
 func (e *Engine) personAnswered(ctx context.Context, tx pgx.Tx, root record.Issue, ask string, mark record.EventMark, decline *record.AskDecline) error {
