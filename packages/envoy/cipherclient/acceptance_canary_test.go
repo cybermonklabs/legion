@@ -38,6 +38,7 @@ type canaryRoundTripper func(*http.Request) (*http.Response, error)
 
 func (f canaryRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+//nolint:paralleltest // only the isolated subprocess changes the package's shared transport.
 func TestCredentialCanaryChild(t *testing.T) {
 	capturePath := os.Getenv("TEST_CREDENTIAL_CANARY_CAPTURE")
 	if capturePath == "" {

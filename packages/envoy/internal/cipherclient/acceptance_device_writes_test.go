@@ -152,6 +152,7 @@ func startDeviceLoginWriter(t *testing.T, ctx context.Context, writer, path, bro
 }
 
 func TestDeviceLoginWriterChild(t *testing.T) {
+	t.Parallel()
 	writer := os.Getenv(deviceWriteProcess)
 	if writer == "" {
 		return

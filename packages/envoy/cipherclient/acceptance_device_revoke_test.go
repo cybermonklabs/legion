@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -21,8 +23,24 @@ import (
 func TestRevokedDeviceLoginDropsARefusedKeptCredential(t *testing.T) {
 	for _, kept := range []string{"memory", "disk"} {
 		t.Run(kept, func(t *testing.T) {
-			counter := &tradeCounter{}
-			rig := ciphertest.NewRig(t, counter.option())
+			var exchanges atomic.Int64
+			var unread atomic.Bool
+			rig := ciphertest.NewRig(t, ciphertest.WithObserver(func(r *http.Request) {
+				if r.Method != http.MethodPost || r.URL.Path != "/v1/oauth/token" {
+					return
+				}
+				body, err := io.ReadAll(r.Body)
+				_ = r.Body.Close()
+				r.Body = io.NopCloser(bytes.NewReader(body))
+				form, parseErr := url.ParseQuery(string(body))
+				if err != nil || parseErr != nil {
+					unread.Store(true)
+					return
+				}
+				if form.Get("grant_type") == cipherclient.GrantTypeTokenExchange {
+					exchanges.Add(1)
+				}
+			}))
 			login := newDeviceLogin(t, rig)
 			o := &origin{}
 			var revoked atomic.Bool
@@ -52,6 +70,9 @@ func TestRevokedDeviceLoginDropsARefusedKeptCredential(t *testing.T) {
 				t.Fatal("the original device session did not reach the origin before revocation")
 			}
 			original := o.presentedOnce(t, rig, wantToken{session: session, person: rig.Operator, jkt: keyThumbprint(t, login.key)})
+			if exchanges.Load() == 0 || unread.Load() {
+				t.Fatal("the broker observer did not read the original token exchange")
+			}
 			if count := countCachedDeviceToken(t, env["XDG_RUNTIME_DIR"], original); count != 1 {
 				t.Fatalf("the runtime directory held %d cached copies before rejection, want one", count)
 			}
@@ -61,7 +82,7 @@ func TestRevokedDeviceLoginDropsARefusedKeptCredential(t *testing.T) {
 			}
 			revoked.Store(true)
 
-			before := counter.trades.Load()
+			before := exchanges.Load()
 			if kept == "memory" {
 				requireRevokedDeviceRequest(t, transport, o.server.URL)
 			} else {
@@ -78,8 +99,11 @@ func TestRevokedDeviceLoginDropsARefusedKeptCredential(t *testing.T) {
 			if seen := o.taken(); len(seen) != 1 || seen[0].authorization != "DPoP "+original {
 				t.Errorf("the origin received %d requests after revocation, want one presentation of the kept token and no resend", len(seen))
 			}
-			if got := counter.trades.Load() - before; got != 0 {
-				t.Errorf("handling token_not_active made %d token endpoint requests with the revoked login, want zero", got)
+			if unread.Load() {
+				t.Error("the broker observer could not read a request's grant type")
+			}
+			if got := exchanges.Load() - before; got != 0 {
+				t.Errorf("handling token_not_active made %d exchanges with the revoked login, want zero", got)
 			}
 			if count := countCachedDeviceToken(t, env["XDG_RUNTIME_DIR"], original); count != 0 {
 				t.Errorf("the runtime directory held %d cached copies after rejection, want zero", count)
@@ -99,6 +123,7 @@ func TestRevokedDeviceLoginDropsARefusedKeptCredential(t *testing.T) {
 }
 
 func TestRevokedDeviceCacheChild(t *testing.T) {
+	t.Parallel()
 	target := os.Getenv("TEST_REVOKED_DEVICE_ORIGIN")
 	if target == "" {
 		return
