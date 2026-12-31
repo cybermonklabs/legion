@@ -29,7 +29,11 @@ type ExpiryKey struct {
 }
 
 // ExpirySettled is a consumer's floor with the stream's first sequence at the floor's read. The
-// messages below FirstSequence were gone already, so the floor says nothing of them.
+// messages below FirstSequence were gone already, so the floor says nothing of them. Before a
+// consumer's delete, the listener saves its floor; the saved floor covers no mail before the first
+// message that the position proves (ExpiryProof.From), or before the consumer's start where the
+// position proves nothing, so a consumer that was made again settles no mail from before it (the
+// listener's sessionRelays.judgeStop).
 type ExpirySettled struct {
 	StreamID      string `json:"stream_id"`
 	FirstSequence uint64 `json:"first_sequence"`

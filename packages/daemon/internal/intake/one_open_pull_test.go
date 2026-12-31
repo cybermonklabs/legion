@@ -281,6 +281,13 @@ func TestEachReaderHasOneOpenPullHoweverOftenItsConnectionBreaks(t *testing.T) {
 	}
 }
 
+// TestAReaderHandlesOneMessageAtATimeHoweverOftenItsConnectionBreaks and
+// TestAMessageThatArrivedBeforeTheBreakIsHandledOnceAtItsFirstDelivery keep an exact count behind a
+// window far above the handler's own work. Each sets the consumer's acknowledgement window to one
+// minute. With the race detector on a build machine with 8 processors, the longest of 200 runs of
+// the first took 1.73 s, and the longest of 3,000 runs of the second took 0.36 s, so no message of
+// theirs falls due. The hub also delivers a message again at once, whatever the window, when it
+// finds no listener at the moment it sends the message.
 func TestAReaderHandlesOneMessageAtATimeHoweverOftenItsConnectionBreaks(t *testing.T) {
 	t.Parallel()
 	const messages = 20
@@ -375,6 +382,10 @@ func (n keepsOptions) again(ctx context.Context, physical string) (jetstream.Con
 	return readsWith{consumer, n.options}, err
 }
 
+// TestAMessageThatArrivedBeforeTheBreakIsHandledOnceAtItsFirstDelivery: the hub counts a message as
+// delivered before it sends it, so NumAckPending does not show that the client has the message. The
+// test therefore breaks the connection only after the client's own count of received messages has
+// grown.
 func TestAMessageThatArrivedBeforeTheBreakIsHandledOnceAtItsFirstDelivery(t *testing.T) {
 	t.Parallel()
 	r := newPullRig(t)

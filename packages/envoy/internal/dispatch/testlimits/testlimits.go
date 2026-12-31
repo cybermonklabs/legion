@@ -71,7 +71,7 @@ const ServerConnections = RequiredConnections + SuiteHeadroom
 // MaxProcessesAtOnce processes of store.ConnectionsPerTestProcess each, the test hooks' listener
 // counted, beside SuiteHeadroom. The Bazel PostgreSQL service allows that full budget, and the
 // pod's legion-testpg allows it plus the superuser reserve, so PoolBudget does not scale down its
-// pools there.
+// pools there. A pod's legion-testpg allows 1183 connections, and CI's Postgres allows 1255.
 const FullSizeServerConnections = MaxProcessesAtOnce*store.ConnectionsPerTestProcess + SuiteHeadroom
 
 // MinServerConnections is the fewest connections a test server must allow beyond its superuser

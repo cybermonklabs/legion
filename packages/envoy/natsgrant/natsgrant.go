@@ -141,6 +141,8 @@ func ConsumerRepairs() []string {
 // through the stream's info.
 // They also take edge handoff requests on bus.EdgeWaitingSubjects in bus.EdgeWaitingQueue and answer under
 // bus.EdgeWaitingReplyPrefix. Edge holds only its own machine's request publication and reply subscription.
+// Listener holds the exact $JS.API.STREAM.INFO.ENVOY_CI_COPIES beside the copy GET, and supplies it to ListenerHost and
+// Edge, not to the base shared by Host and Dispatch.
 func Listener(machineID string, storeWords []string) Permissions {
 	grant := listenerGrant(machineID)
 	grant.Publish = append(grant.Publish, jsAPI+"STREAM.PURGE."+kvStream+bus.MergeStateBucket)
@@ -718,6 +720,9 @@ func SessionPattern() Permissions {
 	return session("*", inboxes)
 }
 
+// Session is the grant of its own that a session the NATS auth service admits holds. It answers the
+// viewers of its own session on the ACP relay (package acprelay, envoy.acp.<session>.*); only
+// Dispatch's grant opens a viewer, and no machine's grant reaches those subjects.
 func Session(sessionID string) (Permissions, error) {
 	if !SessionToken(sessionID) {
 		return Permissions{}, fmt.Errorf("session id %q is not one subject token", sessionID)
