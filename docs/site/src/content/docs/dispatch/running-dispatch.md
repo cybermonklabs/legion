@@ -1573,7 +1573,13 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 Each of these names then ends with a space and the `process` ID that `dispatch: roles` logs, so `right(application_name, 36)` in `pg_stat_activity` names the process of a session.
 A shared pool with no configured name shows the ID alone.
 PostgreSQL keeps 63 bytes of a name, so only the last 26 bytes before the space remain: `X/dispatch-github-graphql-targeted` shows as `ch-github-graphql-targeted <process id>`.
-A step of the search index compaction shows `dispatch-search-index-compaction` alone while it runs.
+Three kinds of maintenance work show a name of their own without the ID while they run, because other processes compare it:
+
+- a step of the search index compaction: `dispatch-search-index-compaction`
+
+- a session that builds indexes: `dispatch-maintenance:index-build`, or `dispatch-index-build` for the owed index build
+
+- a reading transaction of the meaning vector prewarm pass: `dispatch-maintenance:meaning-vector-pass`
 
 When a `worker` process takes the events outbox from a process whose hold lapsed, because that process froze, died or could not renew it, it first finds that process's sessions in its own database and under its own login.
 It ends only the sessions that wait for their client inside a transaction begun before the lapse.
