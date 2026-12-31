@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
@@ -21,6 +22,7 @@ var (
 	credentialGrantMissingRefusal   = apicode.Refusal{Condition: apicode.CredentialGrantMissing, Code: apicode.CredentialGrantNotFound}
 	machineLoginMissingRefusal      = apicode.Refusal{Condition: apicode.MachineLoginMissing, Code: apicode.MachineLoginNotFound}
 	signinMissingRefusal            = apicode.Refusal{Condition: apicode.SigninMissing, Code: apicode.SigninNotFound}
+	scopesWithoutApprovalRefusal    = apicode.Refusal{Condition: apicode.ScopesWithoutApproval, Code: apicode.InvalidBody}
 )
 
 var (
@@ -178,8 +180,14 @@ func BrokerMessageOnWire(status int, name string) (string, bool) {
 	return "", false
 }
 
-type credentialRequestStateV2Input struct {
-	State string  `json:"state" enum:"approved,denied"`
+type credentialRequestApproveV2Input struct {
+	State  string    `json:"state" enum:"approved"`
+	Code   *string   `json:"code"`
+	Scopes *[]string `json:"scopes" description:"The scopes a Dispatch sign-in's approval grants, of those the sign-in asked for; [] grants none. A machine login takes none."`
+}
+
+type credentialRequestDenyV2Input struct {
+	State string  `json:"state" enum:"denied"`
 	Code  *string `json:"code"`
 }
 
@@ -230,40 +238,45 @@ func (s *Server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 	if !ok {
 		return
 	}
-	if _, dismissal := core.V2BodyArm(r).(credentialRequestDismissV2Input); dismissal {
-		s.dismissCredentialRequestV2(w, r, client, model.CanonicalLogin(actor.ID))
+	id, login := r.PathValue("id"), model.CanonicalLogin(actor.ID)
+	body := core.V2BodyArm(r)
+	approval, approves := body.(credentialRequestApproveV2Input)
+	if !approves && namesMember(r, "scopes") {
+		core.WriteError(w, r, apicode.InvalidBody, "scopes are what an approval grants: send them with state approved alone")
 		return
 	}
-	input, id, login := core.V2Body[credentialRequestStateV2Input](r), r.PathValue("id"), model.CanonicalLogin(actor.ID)
+	if _, dismisses := body.(credentialRequestDismissV2Input); dismisses {
+		s.dismissCredentialRequestV2(w, r, client, login)
+		return
+	}
+	decision, state, decide := cipher.Decision{Approver: login, Code: approval.Code, Scopes: approval.Scopes}, "approved", client.Approve
+	if denial, denies := body.(credentialRequestDenyV2Input); denies {
+		decision.Code, state, decide = denial.Code, "denied", client.Deny
+	}
 	browser := core.BrokerApproverAtBrowser(r)
 	var standing json.RawMessage
-	if input.Code != nil {
-		record, raw, err := lookupMachineRecord(r.Context(), client, *input.Code, browser)
+	if decision.Code != nil {
+		record, raw, err := lookupMachineRecord(r.Context(), client, *decision.Code, browser)
 		if err != nil {
 			s.WriteBrokerLookupError(w, r, err)
 			return
 		}
-		current := credentialRequestStateV2Input{State: record.State, Code: input.Code}
 		switch {
 		case raw == nil || record.RecordID != id:
-		case input.State == "denied" && record.Service != nil && *record.Service != "":
-			if record.State == input.State {
+		case !approves && record.Service != nil && *record.Service != "":
+			if record.State == state {
 				standing = raw
 			}
-		case apiform.ChangesNothing(input, current, recordSetter(record, login), login):
+		case decision.Scopes == nil && apiform.ChangesNothing(state, record.State, recordSetter(record, login), login):
 			s.RelayBrokerResponse(w, r, raw, nil)
 			return
 		}
-	}
-	decide := client.Deny
-	if input.State == "approved" {
-		decide = client.Approve
 	}
 	if err := s.BeforeOutsideWrite(r.Context()); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	decided, err := decide(r.Context(), id, cipher.Decision{Approver: login, Code: input.Code}, browser)
+	decided, err := decide(r.Context(), id, decision, browser)
 	if err != nil {
 		var brokerErr *cipher.Error
 		if standing != nil && errors.As(err, &brokerErr) &&
@@ -275,11 +288,11 @@ func (s *Server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	core.OutsideWriteMayStand(r.Context())
-	if input.Code == nil {
+	if decision.Code == nil {
 		s.RelayBrokerResponse(w, r, decided, nil)
 		return
 	}
-	record, raw, err := lookupMachineRecord(r.Context(), client, *input.Code, browser)
+	record, raw, err := lookupMachineRecord(r.Context(), client, *decision.Code, browser)
 	switch {
 	case err != nil:
 		s.WriteBrokerLookupError(w, r, err)
@@ -290,6 +303,16 @@ func (s *Server) putCredentialRequestStateV2(w http.ResponseWriter, r *http.Requ
 	default:
 		s.RelayBrokerResponse(w, r, raw, nil)
 	}
+}
+
+func namesMember(r *http.Request, name string) bool {
+	decoded, _ := core.DecodedV2(r)
+	for member, raw := range decoded.Members {
+		if strings.EqualFold(member, name) && string(raw) != "null" {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Server) dismissCredentialRequestV2(w http.ResponseWriter, r *http.Request, client *cipher.Client, login string) {

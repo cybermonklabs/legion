@@ -502,6 +502,7 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 	first, firstKey := rig.OpenBoxApprove(t, machine)
 	second, secondKey := rig.OpenBoxApprove(t, machine)
 	third, thirdKey := rig.OpenBoxApprove(t, machine)
+	fourth, fourthKey := rig.OpenBoxApprove(t, machine)
 	const browserRequired = "BROWSER_SIGN_IN_REQUIRED"
 
 	browser := func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
@@ -548,7 +549,16 @@ func TestContractABoxApproveRequestIsDecidedOnlyAtTheBrowser(t *testing.T) {
 		assertStored(t, firstKey, true)
 		assertStored(t, secondKey, false)
 	})
-	t.Run("browser on v2 has no scopes, but may deny", func(t *testing.T) {
+	t.Run("browser on v2 approves with scopes", func(t *testing.T) {
+		path := "/api/v2/credential-requests/" + fourth.ID + "/state"
+		response := browser(t, http.MethodPut, path,
+			map[string]any{"state": "approved", "code": fourth.Code, "scopes": []string{"approve"}})
+		if response.Code != http.StatusOK || apitest.DecodeBody[wire.RecordResponse](t, response).State != "approved" {
+			t.Fatalf("approve = %d %s, want 200 approved after reading the decision", response.Code, response.Body.String())
+		}
+		assertStored(t, fourthKey, true)
+	})
+	t.Run("browser on v2 approves nothing without scopes, and denies", func(t *testing.T) {
 		path := "/api/v2/credential-requests/" + second.ID + "/state"
 		assertRefusal(t, browser(t, http.MethodPut, path, map[string]string{"state": "approved", "code": second.Code}),
 			http.StatusBadRequest, apicode.ScopesRequired.Name())

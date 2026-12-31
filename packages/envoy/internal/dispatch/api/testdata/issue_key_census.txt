@@ -657,6 +657,7 @@ access.CreateProjectInput actor.service none
 access.CreateProjectInput default_assignee none
 access.CreateProjectInput key none
 access.CreateProjectInput name none
+api.createStagedInput image_links_only none
 api.createStagedInput on none
 core.CreateVersionInput actor.act.agent none
 core.CreateVersionInput actor.act.run none
@@ -680,9 +681,12 @@ core.CreateVersionInput actor.service none
 core.CreateVersionInput summary none
 access.credentialDecisionInput code none
 access.credentialDecisionInput scopes[] none
+access.credentialRequestApproveV2Input code none
+access.credentialRequestApproveV2Input scopes[] none
+access.credentialRequestApproveV2Input state none
+access.credentialRequestDenyV2Input code none
+access.credentialRequestDenyV2Input state none
 access.credentialRequestDismissV2Input state none
-access.credentialRequestStateV2Input code none
-access.credentialRequestStateV2Input state none
 core.DefineInput ask_id none
 core.DefineInput document none
 core.DefineInput version none
