@@ -545,6 +545,16 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_zz",
+    size = "small",
+    srcs = ["tests/zz-token.test.ts", ],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
     name = "bun_test_transcript_sources",
     size = "small",
     srcs = _TRANSCRIPT_SOURCES_TESTS + _PROGRAM_TESTS,
