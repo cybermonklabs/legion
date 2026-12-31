@@ -85,7 +85,17 @@ test("the priorities read holds every priority past the route's largest page, in
     "limit=200&offset=0",
     "limit=200&offset=199",
     "limit=200&offset=398",
+    "limit=200&offset=0",
+    "limit=200&offset=199",
+    "limit=200&offset=398",
   ]);
+});
+
+test("the priorities read asks once for a list of one page", async () => {
+  const asked = servePriorities(Array.from({ length: 199 }, (_, index) => row(index)));
+
+  expect((await queryClient().fetchQuery(prioritiesQuery())).items).toHaveLength(199);
+  expect(asked.map(String)).toEqual(["limit=200&offset=0"]);
 });
 
 test("the priorities summary asks for the two counts and no priority", async () => {
@@ -107,6 +117,26 @@ test.each([
   [
     "changes places with one of the next page",
     (rows: readonly PriorityRow[]) => swapped(rows, 1, 220),
+  ],
+  [
+    "moves down past the end of its page, the first ends and a new one is added",
+    (rows: readonly PriorityRow[]) => [
+      ...rows.slice(1, 199),
+      ...rows.slice(200, 201),
+      ...rows.slice(199, 200).map((moved) => ({ ...moved, rank: "0200a" })),
+      ...rows.slice(201),
+      row(900),
+    ],
+  ],
+  [
+    "moves up from the next page, the first ends and a new one is added",
+    (rows: readonly PriorityRow[]) => [
+      ...rows.slice(1, 100),
+      ...rows.slice(220, 221),
+      ...rows.slice(100, 220),
+      ...rows.slice(221),
+      row(900),
+    ],
   ],
 ] as const)(
   "the priorities read holds each priority once when one %s between two pages",
@@ -140,7 +170,23 @@ test("the priorities read holds a priority that is added between the count and t
   const read = await queryClient().fetchQuery(prioritiesQuery());
 
   expect(read.items?.map(({ id }) => id)).toEqual(all.map(({ id }) => id));
-  expect(asked.map((query) => query.get("offset"))).toEqual(["0", "199", "0", "199"]);
+  expect(asked.map((query) => query.get("offset"))).toEqual(["0", "199", "0", "199", "0", "199"]);
+});
+
+test("the priorities read fails when a priority moves up between the pages of each of its three walks", async () => {
+  const stood = Array.from({ length: 230 }, (_, index) => row(index));
+  const asked = servePriorities(stood, (rows, request) => [
+    ...rows.slice(1, 100),
+    ...rows.slice(220, 221),
+    ...rows.slice(100, 220),
+    ...rows.slice(221),
+    row(900 + request),
+  ]);
+
+  await expect(queryClient().fetchQuery(prioritiesQuery())).rejects.toThrow(
+    "The priorities kept changing while they were read. Try again."
+  );
+  expect(asked).toHaveLength(6);
 });
 
 test("the priorities read fails when the list changes in each of its three walks", async () => {
@@ -153,9 +199,12 @@ test("the priorities read fails when the list changes in each of its three walks
   expect(asked).toHaveLength(6);
 });
 
-function serveHistory(stood: readonly PriorityAct[], landsAfterEachRead = false) {
+function serveHistory(
+  stood: readonly PriorityAct[],
+  land = (acts: readonly PriorityAct[], _read: number) => acts
+) {
   let acts = stood;
-  let landed = 0;
+  let read = 0;
   answerRequests(
     http.get("/api/v2/priorities/:id/acts", ({ params, request }) => {
       if (params["id"] !== "p1") {
@@ -164,10 +213,8 @@ function serveHistory(stood: readonly PriorityAct[], landsAfterEachRead = false)
       const query = new URL(request.url).searchParams;
       const listed = query.get("sort") === "at" ? [...acts].reverse() : acts;
       const answer = pageOf(listed, query) satisfies PageOfPriorityAct;
-      if (landsAfterEachRead) {
-        landed += 1;
-        acts = [act(-landed), ...acts];
-      }
+      read += 1;
+      acts = land(acts, read);
       return Response.json(answer);
     })
   );
@@ -182,11 +229,34 @@ test("a priority's history holds every act past the route's largest page, newest
 
 test("a priority's history holds each act once while one lands after every read", async () => {
   const acts = Array.from({ length: 430 }, (_, index) => act(index));
-  serveHistory(acts, true);
+  serveHistory(acts, (landed, read) => [act(-read), ...landed]);
 
   expect(await queryClient().fetchQuery(priorityHistoryQuery("p1"))).toEqual([
     act(-2),
     act(-1),
     ...acts,
   ]);
+});
+
+const landsEarlier = (acts: readonly PriorityAct[], minutes: number) =>
+  [...acts, { ...act(minutes), value: `Late at ${minutes}` }].sort((one, other) =>
+    other.at.localeCompare(one.at)
+  );
+
+test("a priority's history holds an act that lands among the read ones between two pages", async () => {
+  const acts = Array.from({ length: 230 }, (_, index) => act(index));
+  serveHistory(acts, (landed, read) => (read === 1 ? landsEarlier(landed, 150.5) : landed));
+
+  expect(await queryClient().fetchQuery(priorityHistoryQuery("p1"))).toEqual(
+    landsEarlier(acts, 150.5)
+  );
+});
+
+test("a priority's history fails when an earlier act lands in each of its three walks", async () => {
+  const acts = Array.from({ length: 230 }, (_, index) => act(index));
+  serveHistory(acts, (landed, read) => landsEarlier(landed, 150 + read / 10));
+
+  await expect(queryClient().fetchQuery(priorityHistoryQuery("p1"))).rejects.toThrow(
+    "The history kept changing while it was read. Try again."
+  );
 });

@@ -1077,6 +1077,14 @@ describe("every committed recording answers what the generated contract declares
     expect(captured.har.log.entries).toHaveLength(1);
   });
 
+  test("a recording that ends with no request out keeps one that goes out within the quiet time", async () => {
+    const { captured, send } = await capturing(200);
+    const kept = captured.settled().then(() => captured.har.log.entries.length);
+    const left = send("GET", "http://127.0.0.1:4319/api/v1/issues/CORE-1", {}, sleep(20));
+    expect(await kept).toBe(1);
+    expect(await left).toBe("fulfill");
+  });
+
   test("the normaliser keeps every /api/v1 request and the reads alone of /api/v2", () => {
     const live = "http://127.0.0.1:4319";
     const har: Har = {

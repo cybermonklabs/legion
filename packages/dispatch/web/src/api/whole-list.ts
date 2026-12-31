@@ -1,5 +1,5 @@
 const PAGES_IN_FLIGHT = 4;
-const WALKS = 3;
+export const WALKS = 3;
 
 export interface PageRequest {
   readonly limit: number;
@@ -13,6 +13,7 @@ interface WholeListRules<Page, Row> {
   readonly keyOf: (row: Row) => string;
   readonly limit: number;
   readonly pageSlot?: PageSlot;
+  readonly rowsMoveUp?: boolean;
   readonly rowsOf: (page: Page) => readonly Row[] | null | undefined;
   readonly sameRow?: (before: Row, after: Row) => boolean;
 }
@@ -43,6 +44,7 @@ export function wholeList<Page extends { readonly total: number }, Row>({
   keyOf,
   limit,
   pageSlot,
+  rowsMoveUp = false,
   rowsOf,
   sameRow = () => true,
 }: WholeListRules<Page, Row>) {
@@ -61,6 +63,7 @@ export function wholeList<Page extends { readonly total: number }, Row>({
           throw error;
         }
       });
+    let lastOrder: string | undefined;
     for (let walk = 0; walk < WALKS; walk += 1) {
       const first = await read(0);
       const offsets: number[] = [];
@@ -88,7 +91,11 @@ export function wholeList<Page extends { readonly total: number }, Row>({
           sameRow(before, after)
         );
       });
-      if (consistent) return { first, rows: [...rows.values()] };
+      const order = consistent ? JSON.stringify([...rows.keys()]) : undefined;
+      if (consistent && (!rowsMoveUp || pages.length === 1 || order === lastOrder)) {
+        return { first, rows: [...rows.values()] };
+      }
+      lastOrder = order;
     }
     throw new Error(keptChanging);
   };

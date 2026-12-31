@@ -2931,6 +2931,9 @@ interface TableCell {
   using: boolean;
 }
 
+const isTableRead = ({ pathname, searchParams }: URL) =>
+  pathname === "/api/v2/priorities" && searchParams.get("limit") !== "0";
+
 async function tableCell(page: Page, field: TableField, title: string): Promise<TableCell> {
   const made = await createPriority({
     description: TABLE_START,
@@ -2950,8 +2953,7 @@ async function tableCell(page: Page, field: TableField, title: string): Promise<
   const sent = new Map<object, LoggedWrite>();
   const read = new Map<object, LoggedRead>();
   page.on("request", (request) => {
-    if (request.method() !== "GET" || new URL(request.url()).pathname !== "/api/v2/priorities")
-      return;
+    if (request.method() !== "GET" || !isTableRead(new URL(request.url()))) return;
     const one: LoggedRead = { sentAt: Date.now() };
     cell.reads.push(one);
     read.set(request, one);
@@ -3225,16 +3227,13 @@ async function holdTableReads(cell: TableCell) {
   let stopped = false;
   let held = 0;
   const release = Promise.withResolvers<void>();
-  await cell.page.route(
-    (url) => url.pathname === "/api/v2/priorities",
-    async (route) => {
-      if (armed && route.request().method() === "GET") {
-        held += 1;
-        await release.promise;
-      }
-      return route.fallback();
+  await cell.page.route(isTableRead, async (route) => {
+    if (armed && route.request().method() === "GET") {
+      held += 1;
+      await release.promise;
     }
-  );
+    return route.fallback();
+  });
   cell.page.on("request", (request) => {
     if (request.method() !== "PATCH" || !request.url().endsWith(`/api/v2/priorities/${cell.id}`))
       return;
@@ -3245,7 +3244,7 @@ async function holdTableReads(cell: TableCell) {
   return {
     stopped: async () => {
       await expect
-        .poll(() => held, { message: "a read of the priorities is held" })
+        .poll(() => held, { message: "a full read of the priorities is held" })
         .toBeGreaterThan(0);
       stopped = true;
     },
