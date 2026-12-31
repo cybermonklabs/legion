@@ -576,7 +576,7 @@ export async function seedDecisionsFilter(): Promise<DecisionsFilterSeed> {
     { question: "On a phone, where does the box you write in sit?", urgency: "med" },
     asPlanner
   );
-  await declineAsk(declined.id, { note: "The release owner decides this one." });
+  await declineAsk(declined.id, { reason: "The release owner decides this one." });
   const keptBlock = seeded.decisions[4] ?? "";
   const kept = ((await getIssueDecisions(seeded.key)).entries ?? []).find(
     (entry) => entry.document?.block_id === keptBlock

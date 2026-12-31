@@ -23,6 +23,7 @@ import {
 import {
   apiErrorMessage,
   NETWORK_ERROR_MESSAGE,
+  type SentRequest,
   type WriteBounds,
   type WriteMethod,
   type WriteRequest,
@@ -151,6 +152,7 @@ export interface KeptSurfaceWrite {
   readonly refusal: SendStoppedError;
   readonly refused?: Error;
   readonly method: WriteMethod;
+  readonly underKey?: true;
   readonly body: unknown;
   readonly retry: () => void;
   readonly discard: () => boolean;
@@ -221,6 +223,7 @@ export type KeyedWriteResult<TData, TVariables, TContext> = UseMutationResult<
   ) => KeyedPress<TVariables> | undefined;
   readonly again: (press: KeyedPress<TVariables>) => boolean;
   readonly method: WriteMethod | undefined;
+  readonly underKey?: true;
   readonly owns: (key: string) => boolean;
 } & SubjectWrites;
 
@@ -239,17 +242,25 @@ export interface OwnPresses {
   readonly lateWrites?: readonly WritePick[];
 }
 
-export function endedStopped<
-  W extends { readonly error: unknown; readonly method: WriteMethod | undefined },
->(write: W): write is W & { readonly error: SendStoppedError; readonly method: WriteMethod } {
+export interface EndedWrite {
+  readonly error: unknown;
+  readonly method: WriteMethod | undefined;
+  readonly underKey?: true;
+}
+
+export function endedStopped<W extends EndedWrite>(
+  write: W
+): write is W & { readonly error: SendStoppedError; readonly method: WriteMethod } {
   return write.error instanceof SendStoppedError && write.method !== undefined;
 }
 
-export function stoppedNote<
-  W extends { readonly error: unknown; readonly method: WriteMethod | undefined },
->(write: W, what: string, made: string): string | undefined {
+export function stoppedNote(write: EndedWrite, what: string, made: string): string | undefined {
   return endedStopped(write)
-    ? stoppedWriteNote(what, made, { method: write.method, stopped: write.error })
+    ? stoppedWriteNote(what, made, {
+        method: write.method,
+        stopped: write.error,
+        underKey: write.underKey,
+      })
     : undefined;
 }
 
@@ -258,12 +269,16 @@ export function refusedRetryNote(refused: Error): string {
 }
 
 export function keptNote(
-  kept: Pick<KeptSurfaceWrite, "method" | "refusal" | "refused">,
+  kept: Pick<KeptSurfaceWrite, "method" | "refusal" | "refused" | "underKey">,
   what: string,
   made: string
 ): string {
   return kept.refused === undefined
-    ? stoppedWriteNote(what, made, { method: kept.method, stopped: kept.refusal })
+    ? stoppedWriteNote(what, made, {
+        method: kept.method,
+        stopped: kept.refusal,
+        underKey: kept.underKey,
+      })
     : refusedRetryNote(kept.refused);
 }
 
@@ -361,12 +376,10 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     undefined
   );
   const forgetUnanswered = useCallback(() => setUnanswered(undefined), []);
-  const methodOf = (variables: TVariables): WriteMethod =>
+  const requestOf = (variables: TVariables): SentRequest =>
     request !== undefined
-      ? request(variables).method
-      : typeof method === "function"
-        ? method(variables)
-        : method;
+      ? request(variables)
+      : { method: typeof method === "function" ? method(variables) : method };
   const mutationOptions = useStableMutationOptions<
     TData | null,
     DefaultError,
@@ -415,7 +428,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
           write: write === undefined ? undefined : (bounds) => write(variables, bounds),
         });
       } else {
-        const builtMethod = methodOf(variables);
+        const builtMethod = requestOf(variables).method;
         replaceStoppedRow();
         started = writes.run({
           ...spec,
@@ -549,9 +562,9 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     [makePress]
   );
   const newest = mutation.variables;
-  const newestMethod =
+  const stoppedRequest =
     newest !== undefined && mutation.error instanceof SendStoppedError
-      ? methodOf(newest.variables)
+      ? requestOf(newest.variables)
       : undefined;
   const newestEnding = mutation.error;
   const anew = useCallback(
@@ -593,13 +606,14 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
     again,
     anew,
     forgetUnanswered,
-    method: newestMethod,
+    method: stoppedRequest?.method,
     mutate,
     mutateAsync,
     owns,
     retry,
     stopped,
     unanswered,
+    underKey: stoppedRequest?.underKey,
     variables: newest?.variables,
   } as KeyedWriteResult<TData, TVariables, TContext>;
 }
@@ -767,6 +781,7 @@ export function useSubjectWrites<TData>({
         }
         writes.retry(id);
       },
+      underKey: keptRequest.underKey,
     };
   }, [alertedKeptId, drawnFor, heldRetry, keptRow, retries, shownRefused, surface, writes]);
 

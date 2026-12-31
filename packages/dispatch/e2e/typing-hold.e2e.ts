@@ -17,7 +17,10 @@ import {
   editArtifact,
   getArtifact,
   getArtifactText,
+  getArtifactVersion,
   getIssue,
+  getIssueEvents,
+  getMyState,
   listPriorities,
   patchIssue,
   requestApproval,
@@ -203,7 +206,7 @@ async function changesNothing(page: Page, key: string, act: () => Promise<void>)
   await Promise.all(writes.map((request) => request.response()));
   const sent = writes.map((request) => `${request.method()} ${new URL(request.url()).pathname}`);
   expect(
-    sent.filter((write) => /\/(?:answer|reviews)$/u.test(write)),
+    sent.filter((write) => /\/(?:asks\/[^/]+\/state|reviews)$/u.test(write)),
     "the reviews and answers that the page sent"
   ).toEqual([]);
   expect(sent, "the page's writes").toEqual([]);
@@ -488,6 +491,25 @@ async function typeInTheRow(
   return transport;
 }
 
+async function untilNoReadMarkIsDue({
+  artifactId,
+  key,
+}: Pick<Opened, "artifactId" | "key">): Promise<void> {
+  await expect
+    .poll(
+      async () => {
+        const { markdown } = await getArtifactText(artifactId);
+        const newest = (await getArtifact(artifactId)).versions?.at(-1)?.number ?? 0;
+        const stored = (await getArtifactVersion(artifactId, newest)).markdown === markdown;
+        const [head] = await getIssueEvents(key, { limit: 1, order: "desc" });
+        const read = (await getMyState())[key]?.last_read_seq;
+        return stored && head !== undefined && read === head.seq;
+      },
+      { message: "the typed text is a version, and the newest event is read", timeout: 15_000 }
+    )
+    .toBe(true);
+}
+
 // SLOW(>=2s): the outline page opens with a request for approval, and the connection closes.
 test("a focus set on Approve or in a field ends no hold, and nothing is pressed or written there", async ({
   browser,
@@ -504,6 +526,7 @@ test("a focus set on Approve or in a field ends no hold, and nothing is pressed 
     await expect(approve, "the typed text passed the request to its agent").toHaveCount(0);
     await requestApproval(artifactId, { summary: "Read it." });
     await expect(approve, "the request is back with the person").toBeVisible();
+    await untilNoReadMarkIsDue(seeded);
     await approve.evaluate((element: HTMLElement) => element.focus());
     await expect(approve).toBeFocused();
     await changesNothing(page, key, async () => {
@@ -599,6 +622,7 @@ test("a sentence typed on after somebody else deleted the block of the row chang
     );
     await expect(row).toHaveCount(0);
     await expect(documentEditor(page)).toHaveCount(0);
+    await untilNoReadMarkIsDue(seeded);
     await changesNothing(page, seeded.key, () => page.keyboard.type(SENTENCE));
     await expectLine(page, lineWords.closed);
     await page.keyboard.press("Control+m");
@@ -777,7 +801,7 @@ for (const { lose, name, words } of [
 
     let approved = false;
     page.on("request", (request) => {
-      if (request.method() === "POST" && /\/(?:answer|reviews)$/u.test(request.url())) {
+      if (request.method() !== "GET" && /\/(?:asks\/[^/]+\/state|reviews)$/u.test(request.url())) {
         approved = true;
       }
     });
@@ -1429,6 +1453,7 @@ test("Tab and Shift+Tab stay in a row of an issue's page, and Control+M and then
 }) => {
   await phase(browser, openRowSpec, async (page, seeded) => {
     await typeInTheRow(page, seeded);
+    await untilNoReadMarkIsDue(seeded);
     await changesNothing(page, seeded.key, async () => {
       for (const pressed of ["Tab", "Shift+Tab"]) {
         await page.keyboard.press(pressed);

@@ -1,6 +1,6 @@
-import { ApiError, apiErrorMessage, type WriteMethod } from "../../api/client";
+import { ApiError, apiErrorMessage } from "../../api/client";
 import { ASK_FORM_WORDS } from "../ask-body/ask-body-words";
-import { stoppedNote } from "../writes/useKeyedWrite";
+import { type EndedWrite, stoppedNote } from "../writes/useKeyedWrite";
 
 export interface AskAnswerFailure {
   message: string;
@@ -17,10 +17,7 @@ export function withRefusalReason(reason: string, note: string): string {
 }
 
 export function answerFailure(
-  answer: {
-    readonly error: Error;
-    readonly method: WriteMethod | undefined;
-  },
+  answer: EndedWrite & { readonly error: Error },
   findingsSend: string = ASK_FORM_WORDS.answer
 ): AskAnswerFailure {
   const stopped = stoppedNote(answer, "your answer", "saved");
@@ -45,6 +42,7 @@ export function answerFailure(
           message: "An approval is a review; record a new review on the document.",
           retryable: false,
         };
+      case "ASK_ANSWERED":
       case "ASK_CLOSED":
         return {
           message: "This ask was already answered, so your answer was not saved.",
@@ -75,10 +73,7 @@ export function answerFailure(
   return { message: apiErrorMessage(error, "Could not save your answer."), retryable: true };
 }
 
-export function clarificationFailure(clarification: {
-  readonly error: unknown;
-  readonly method: WriteMethod | undefined;
-}): string {
+export function clarificationFailure(clarification: EndedWrite): string {
   return (
     stoppedNote(
       clarification,

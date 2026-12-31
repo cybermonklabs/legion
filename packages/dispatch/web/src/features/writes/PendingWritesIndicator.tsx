@@ -22,6 +22,7 @@ import {
   surfaceBg,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
+import { askStateText } from "../ask-body/ask-state-write";
 import { KEPT_EDIT_WORDS } from "../conversation/composer-words";
 import { type ComposerSend, composerSend } from "../conversation/held-sends";
 import { KeptEditNotHeldError, KeptEditUncheckedError } from "../conversation/send-request";
@@ -266,7 +267,11 @@ export function PendingWritesIndicator(): ReactNode {
                 checking !== undefined &&
                 row.status === "refused" &&
                 row.refusal instanceof KeptEditNotHeldError;
-              const draft = checking?.draft.draft.body ?? writeDraft(row);
+              const request = row.status === "refused" ? writes.requestOf(row.id) : undefined;
+              const draft =
+                checking?.draft.draft.body ??
+                writeDraft(row) ??
+                (request === undefined ? undefined : askStateText(request));
               return (
                 <li
                   className={`flex min-h-8 flex-wrap items-center gap-x-2 gap-y-1 ${pressClearance}`}

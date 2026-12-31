@@ -95,7 +95,7 @@ async function recordedFor(session: string, kind: "answer" | "comment", id: stri
 }
 
 async function answerNamingThePickedAgent(page: Page, askId: string): Promise<void> {
-  const answers = watchWrites(page, "POST", `/api/v1/asks/${askId}/answer`);
+  const answers = watchWrites(page, "PUT", `/api/v2/asks/${askId}/state`);
   await page.goto("/");
   const card = await askCard(page, askId);
   const field = card.getByLabel("Your answer");
@@ -107,7 +107,7 @@ async function answerNamingThePickedAgent(page: Page, askId: string): Promise<vo
   await card.getByRole("button", { exact: true, name: "Answer" }).click();
   await expect
     .poll(() => answers.map((write) => write.input))
-    .toEqual([{ expected_edited_at: null, selected: [], text: ANSWER }]);
+    .toEqual([{ expected_edited_at: null, selected: [], state: "answered", text: ANSWER }]);
 
   const one = [
     {

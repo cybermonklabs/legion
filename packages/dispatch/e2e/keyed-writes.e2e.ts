@@ -345,13 +345,13 @@ test("an ask answer whose answer is lost lands once, under one key @webkit", asy
     { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
     agent
   );
-  const path = `/api/v1/asks/${ask.id}/answer`;
+  const path = `/api/v2/asks/${ask.id}/state`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
-    const posts = watchWrites(page, "POST", path);
-    const first = dropFirstAnswer(page, `**${path}`, "POST");
-    const landed = replayed(page, "POST", path);
+    const posts = watchWrites(page, "PUT", path);
+    const first = dropFirstAnswer(page, `**${path}`, "PUT");
+    const landed = replayed(page, "PUT", path);
     await page.clock.install();
     await page.goto(`/issues/${issue.key}/conversation`);
     const card = page.getByRole("region", { name: "Conversation" }).getByTestId(`ask-${ask.id}`);
@@ -385,7 +385,7 @@ test("an answer whose request reached Dispatch before a reload says it may have 
     { options: [{ label: "Ship" }, { label: "Hold" }], question: "Ship it?" },
     agent
   );
-  const path = `/api/v1/asks/${ask.id}/answer`;
+  const path = `/api/v2/asks/${ask.id}/state`;
   const alice = await asUser(browser, "alice");
   try {
     const page = await alice.newPage();
@@ -395,7 +395,7 @@ test("an answer whose request reached Dispatch before a reload says it may have 
     const reached = Promise.withResolvers<number>();
     await page.route(`**${path}`, async (route) => {
       const request = route.request();
-      if (request.method() !== "POST") return route.fallback();
+      if (request.method() !== "PUT") return route.fallback();
       const key = request.headers()["idempotency-key"];
       if (retrying) {
         wire.push({ fate: "retried", key });
@@ -440,7 +440,7 @@ test("an answer whose request reached Dispatch before a reload says it may have 
     await expect(page.locator("body")).not.toContainText(/Not sent|Not saved/);
 
     const beforeRetry = wire.length;
-    const landed = replayed(page, "POST", path);
+    const landed = replayed(page, "PUT", path);
     retrying = true;
     await indicator.getByRole("button", { exact: true, name: "Retry" }).click();
     expect((await landed).status()).toBe(200);

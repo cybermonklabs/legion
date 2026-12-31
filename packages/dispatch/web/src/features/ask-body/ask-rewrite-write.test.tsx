@@ -1,15 +1,22 @@
 import { afterEach, expect, test } from "bun:test";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
-import { keptBeforeReload, keptWriteOf, reloadWith } from "../../__tests__/reloaded-write";
+import {
+  keptBeforeReload,
+  keptWriteOf,
+  reloadWith,
+  signedInClient,
+} from "../../__tests__/reloaded-write";
 import { answerRoute } from "../../__tests__/send-answers";
-import { ApiError, type WriteBounds, type WriteRequest } from "../../api/client";
+import { ApiError, api, type WriteBounds, type WriteRequest } from "../../api/client";
 import type { AskRewriteAnswer } from "../../api/types";
+import { renderCard } from "../inbox/ask-card-fixture";
 import "../writes/kinds";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import type { Writes } from "../writes/write-store";
+import { type Writes, writesOf } from "../writes/write-store";
+import { Body, openAsk } from "./ask-body-fixture";
 
 type RewriteRoute = (
   id: string,
@@ -42,12 +49,20 @@ const STARTED: AskRewriteAnswer = {
   started: true,
 };
 
+const RUNNING: AskRewriteAnswer = {
+  ...STARTED,
+  rewrite: { ...STARTED.rewrite, instructions: "Make it formal." },
+  started: false,
+};
+
 const never = () => new Promise<never>(() => {});
 
 const keyReused = () =>
   Promise.reject(new ApiError(422, { code: "KEY_REUSED", error: "the key names another write" }));
 
-let page: { readonly unmount: () => void; readonly writes: Writes } | undefined;
+let page:
+  | { readonly client: QueryClient; readonly unmount: () => void; readonly writes: Writes }
+  | undefined;
 
 function closePage(): void {
   page?.unmount();
@@ -65,7 +80,7 @@ function reload(key: string, kept: Record<string, unknown>, pressedAgo?: number)
       <PendingWritesIndicator />
     </QueryClientProvider>
   );
-  page = { unmount, writes };
+  page = { client, unmount, writes };
 }
 
 async function keptByTheEarlierPage() {
@@ -124,6 +139,67 @@ test("a rewrite's instructions that arrived without their answer are not sent as
   expect(after.mock.calls[1]?.[2].key).not.toBe(key);
   expect(after.mock.calls[1]?.[1]).toEqual({ instructions: INSTRUCTIONS });
   expect(before).not.toHaveBeenCalled();
+});
+
+test("instructions that a reload sends again while another rewrite runs come back into the box of their question", async () => {
+  const { key, kept } = await keptByTheEarlierPage();
+  const answered = Promise.withResolvers<AskRewriteAnswer>();
+  const after = now().mockImplementation(() => answered.promise);
+
+  reload(key, kept, 1_000);
+  await waitFor(() => expect(after).toHaveBeenCalledTimes(1));
+  await act(async () => answered.resolve(RUNNING));
+  await waitFor(() => expect(screen.queryByTestId("pending-writes")).toBeNull());
+
+  if (page === undefined) throw new Error("no page is open");
+  const ask = { ...openAsk(), id: "ask-1", rewrite: RUNNING.rewrite };
+  const { view } = renderCard(<Body ask={ask} />, page.client);
+  try {
+    const box = await within(view.container).findByRole("textbox", {
+      name: "Rewrite with instructions",
+    });
+    expect(box).toHaveValue(INSTRUCTIONS);
+    await userEvent.setup().clear(box);
+    expect(box).toHaveValue("");
+  } finally {
+    view.unmount();
+  }
+});
+
+test("a Rewrite without instructions that a reload interrupted goes once more under its key", async () => {
+  const rewrite = answerRoute<RewriteRoute>("POST", "/api/v2/asks/*/rewrites").mockImplementation(
+    never
+  );
+  const before = signedInClient();
+  const { view } = renderCard(
+    <Body
+      ask={openAsk({ id: "ask-1" })}
+      rewrite={(id, bounds, instructions) => api.rewriteAsk(id, bounds, instructions)}
+    />,
+    before
+  );
+  let key = "";
+  let kept: Record<string, unknown> = {};
+  try {
+    const user = userEvent.setup();
+    await user.click(within(view.container).getByRole("button", { name: "More actions" }));
+    await user.click(screen.getByRole("menuitem", { name: "Rewrite" }));
+    await waitFor(() => expect(rewrite).toHaveBeenCalledTimes(1));
+    key = writesOf(before).rows()[0]?.key ?? "";
+    kept = keptWriteOf(key);
+  } finally {
+    view.unmount();
+    writesOf(before).clear();
+  }
+  const landed = Promise.withResolvers<AskRewriteAnswer>();
+  rewrite.mockImplementation(() => landed.promise);
+
+  reload(key, kept, 1_000);
+  await waitFor(() => expect(rewrite).toHaveBeenCalledTimes(2));
+  expect(rewrite.mock.calls.map(([, , bounds]) => bounds.key)).toEqual([key, key]);
+  await act(async () => landed.resolve(STARTED));
+  await waitFor(() => expect(page?.writes.rows()).toEqual([]));
+  expect(rewrite).toHaveBeenCalledTimes(2);
 });
 
 test("the Retry of a rewrite that the earlier page kept too long ago to resend asks the new address under its key first", async () => {

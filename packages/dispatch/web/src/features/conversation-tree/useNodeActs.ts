@@ -1,7 +1,7 @@
 import { type InfiniteData, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { type RefObject, useCallback, useMemo, useRef, useState } from "react";
 
-import { ApiError, api, type WriteRequest } from "../../api/client";
+import { ApiError, api, retractAskRequest, type WriteRequest } from "../../api/client";
 import { readAfresh } from "../../api/query-client";
 import { endedWithoutVerdict } from "../writes/keyed-write";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
@@ -542,15 +542,14 @@ export function useNodeActs({
 
   const takeBack = useCallback(
     (rows: readonly string[], created: StoredNode) => {
-      const id = encodeURIComponent(created.id);
       const request: WriteRequest =
         created.kind === "comment"
-          ? { body: {}, method: "DELETE", path: `/api/v2/comments/${id}` }
-          : {
-              body: { kind: "retracted", reason: TREE_WORDS.takenBack },
-              method: "POST",
-              path: `/api/v1/asks/${id}/resolve`,
-            };
+          ? {
+              body: {},
+              method: "DELETE",
+              path: `/api/v2/comments/${encodeURIComponent(created.id)}`,
+            }
+          : retractAskRequest(created.id, TREE_WORDS.takenBack);
       hold(rows, true);
       api
         .send(request, { key: crypto.randomUUID(), login })

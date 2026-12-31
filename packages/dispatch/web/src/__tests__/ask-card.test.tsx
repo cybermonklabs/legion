@@ -1261,7 +1261,7 @@ test("a question that offers options names its box for the question back until a
 
 for (const refusal of [
   {
-    code: "ASK_CLOSED",
+    code: "ASK_ANSWERED",
     error: "ask is already answered",
     message: "This ask was already answered",
     status: 409,

@@ -171,16 +171,17 @@ export function keptAges(page: Page): Promise<KeptAge[]> {
   );
 }
 
-export async function watchStoredPuts(
+export async function watchStoredWrites(
   page: Page,
+  method: "PATCH" | "PUT",
   pattern: string | RegExp
 ): Promise<KeyedWrite<unknown>[]> {
   const writes: KeyedWrite<unknown>[] = [];
   await page.route(pattern, async (route) => {
     const request = route.request();
-    if (request.method() !== "PUT") return route.fallback();
+    if (request.method() !== method) return route.fallback();
     const key = await page.evaluate(
-      ({ path, body }) => {
+      ({ path, body, method }) => {
         const keys: string[] = [];
         for (const [name, json] of Object.entries(sessionStorage)) {
           if (!name.startsWith("dispatch.write:")) continue;
@@ -188,7 +189,7 @@ export async function watchStoredPuts(
           if (
             entry.sent &&
             (entry.state.status === "sending" || entry.state.status === "late") &&
-            entry.request?.method === "PUT" &&
+            entry.request?.method === method &&
             entry.request.path === path &&
             "body" in entry.request &&
             JSON.stringify(entry.request.body) === body
@@ -198,7 +199,7 @@ export async function watchStoredPuts(
         }
         return keys.length === 1 ? keys[0] : undefined;
       },
-      { body: request.postData(), path: new URL(request.url()).pathname }
+      { body: request.postData(), method, path: new URL(request.url()).pathname }
     );
     writes.push({ input: request.postDataJSON(), key });
     return route.fallback();

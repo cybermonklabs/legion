@@ -353,15 +353,18 @@ function requestLog({ fields, entry }: LogFields): RequestRow | undefined {
         return;
     }
     kind = revalidated ? "revalidation" : "read";
+  } else if (
+    method === "PUT" &&
+    route === ROUTES.askAnswer &&
+    status === 200 &&
+    fields.caller_kind === "user"
+  ) {
+    askId = text(/^\/api\/v2\/asks\/([^/]+)\/state$/.exec(path)?.[1], uuidPattern)?.toLowerCase();
+    const onlyAnAnswerSendsAnId = timingId !== undefined;
+    if (askId === undefined || !onlyAnAnswerSendsAnId) return;
+    kind = "write";
   } else if (method === "POST" && fields.caller_kind === "user") {
-    if (route === ROUTES.askAnswer && status === 200) {
-      askId = text(
-        /^\/api\/v1\/asks\/([^/]+)\/answer$/.exec(path)?.[1],
-        uuidPattern
-      )?.toLowerCase();
-      if (askId === undefined) return;
-      kind = "write";
-    } else if (route === ROUTES.issueComments && status === 201) {
+    if (route === ROUTES.issueComments && status === 201) {
       issue = text(
         /^\/api\/v1\/issues\/([^/]+)\/comments$/.exec(path)?.[1]?.toUpperCase(),
         issuePattern

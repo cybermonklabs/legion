@@ -156,7 +156,7 @@ test("a send holds every ask control", async ({ browser }) => {
   await withReaders(browser, "Held ask", async ({ alicePage }) => {
     await selectEditorText(alicePage, "brown");
     await barAction(alicePage, "Ask");
-    const refusal = await refusePosts(alicePage, "**/api/v1/issues/*/asks");
+    const refusal = await refusePosts(alicePage, "**/api/v2/issues/*/asks");
     const form = composer(alicePage);
     const question = form.getByLabel("Question");
     await question.fill("Why brown?");

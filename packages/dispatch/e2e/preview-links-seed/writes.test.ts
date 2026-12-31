@@ -56,7 +56,7 @@ describe("the seeder's writes to a stand-in preview", () => {
       "POST /api/v1/issues",
       "POST /api/v1/issues/ACME-90/messages",
       "POST /api/v1/issues/ACME-12/artifacts",
-      "POST /api/v1/issues/ACME-90/asks",
+      "POST /api/v2/issues/ACME-90/asks",
       "POST /api/v1/issues/ACME-90/artifacts",
       "POST /api/v1/issues/ACME-12/comments",
     ]);

@@ -119,7 +119,11 @@ export function AskShortRow({
             refusal={
               answer.error === null
                 ? undefined
-                : answerFailure({ error: answer.error, method: answer.method }).message
+                : answerFailure({
+                    error: answer.error,
+                    method: answer.method,
+                    underKey: answer.underKey,
+                  }).message
             }
           />
           <RowWriteNote

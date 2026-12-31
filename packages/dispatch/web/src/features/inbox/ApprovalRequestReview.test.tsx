@@ -33,7 +33,7 @@ const S4_APPROVAL =
   "Not sent: this page was closed before your approval went out. Retry sends it again. If you retry within 24 hours of the first try, Dispatch keeps it only once. After 24 hours, a Retry is a new write, and it can be recorded twice.";
 
 const droppedApproval = () =>
-  new NetworkError("/api/v1/asks/ask-a/answer", new TypeError("Failed to fetch"));
+  new NetworkError("/api/v2/asks/ask-a/state", new TypeError("Failed to fetch"));
 
 function leadDocument(): Artifact {
   return {
@@ -235,7 +235,7 @@ test("unknown outcome: after a reload interrupted a sent approval, Inbox Approve
 
     kept = keptWriteOf(originalKey);
     expect(kept.subject).toBe(`approval:${ask.id}`);
-    expect(kept.carried).toBe("POST");
+    expect(kept.carried).toBe("PUT");
   } finally {
     writesOf(beforeClient).clear();
     before.unmount();

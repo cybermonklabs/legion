@@ -254,9 +254,9 @@ readonly answered_ask
 edited_at="$(jq -c --arg id "$answered_ask" 'map(select(.id == $id)) | .[0].edited_at' "$work/body")"
 pass identity "the document's question opened ask $answered_ask on block transport"
 
-person_send POST "/api/v1/asks/$answered_ask/answer" \
+person_send PUT "/api/v2/asks/$answered_ask/state" \
   "$(jq -cn --argjson e "$edited_at" \
-    '{selected: ["REST"], text: "REST, to match the platform.", expected_edited_at: $e}')"
+    '{state: "answered", selected: ["REST"], text: "REST, to match the platform.", expected_edited_at: $e}')"
 want_status 200 identity "$dev_login answers the document's question"
 pass identity "$dev_login answered ask $answered_ask with REST"
 wait_until identity "the answer is written onto the block" block_answered "$carry"

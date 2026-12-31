@@ -24,7 +24,7 @@ export type TimingMarkName = (typeof RUM_MARKS)[number];
 
 export const TIMED_WRITE_ROUTES = {
   [TIMING_MARK.liveSend]: DISPATCH_TIMING_POST_ROUTES.live,
-  [TIMING_MARK.askAnswer]: DISPATCH_TIMING_POST_ROUTES.askAnswer,
+  [TIMING_MARK.askAnswer]: "/api/v2/asks/{id}/state",
   [TIMING_MARK.issueComment]: DISPATCH_TIMING_POST_ROUTES.issueComments,
 } as const;
 export type WritePressName = keyof typeof TIMED_WRITE_ROUTES;
