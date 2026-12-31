@@ -422,7 +422,6 @@ func (a *OwnerAppender) QueueRun(events []model.Event, appended func(model.Event
 	for start := 0; start < len(events); {
 		end := start + 1
 		owner, runs := runOwner(events[start])
-		runs = runs && (a.broker == nil || !a.broker.recordsRecipients)
 		for runs && end < len(events) {
 			if next, ok := runOwner(events[end]); !ok || next != owner {
 				break
