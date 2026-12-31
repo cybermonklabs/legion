@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func holdListedProject(ctx context.Context, viewer model.Viewer, listed string) {
@@ -45,14 +44,6 @@ func seenOutgoing(ctx context.Context, outgoing []model.OutgoingReference) []mod
 func seenReferencedBy(ctx context.Context, referencedBy []model.ReferencedBy) []model.ReferencedBy {
 	seen := core.ReferenceSeen(ctx)
 	return slices.DeleteFunc(referencedBy, func(edge model.ReferencedBy) bool { return !seen(edge.Project) })
-}
-
-// RestrictedMember reports whether login is a restricted member, for the router's routes beside
-// the table, which resolve no viewer of the table's: the GitHub proxy refuses such a member.
-func RestrictedMember(ctx context.Context, database *store.Store, login string) (bool, error) {
-	defer core.AuthTimeOf(ctx).Span()()
-	kind, err := access.MemberKind(ctx, database.Pool, login)
-	return kind == model.MemberRestricted, err
 }
 
 // check's (withinProjectScope, F0's R-35), and the credential's list decides it, with what its
