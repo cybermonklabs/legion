@@ -88,6 +88,7 @@ go_test(
         "session_use_packet_helpers_test.go",
         "session_use_request_test.go",
         "session_use_test.go",
+        "setting_origins_test.go",
         "sight_fixture_test.go",
         "sight_named_rows_test.go",
         "sight_seeds_test.go",

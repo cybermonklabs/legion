@@ -11,9 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
-
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 func (s *server) hideAgentOrigins(route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
@@ -62,19 +59,13 @@ func (s *server) withoutHiddenOrigins(ctx context.Context, header http.Header, b
 	if access.SeesEveryRow(viewer) {
 		return body, nil
 	}
-	hides, unasked := s.hiddenAgents(ctx, viewer, placed)
+	hides, unasked := s.HiddenAgents(ctx, viewer, placed)
 	if err := errors.Join(unread, unasked); err != nil {
-		s.Log().WarnContext(ctx, "dispatch: an answer leaves without the origins of agents, since it could not be read which of them its caller sees",
-			append([]any{"operation", core.RouteName(ctx)}, apirefusal.LogFields(err)...)...)
+		s.WarnOriginsUnread(ctx, err)
 		header.Del("ETag")
 	}
 	header.Del("Content-Length")
 	return agents.HideOrigins(hides), nil
-}
-
-func (s *server) hiddenAgents(ctx context.Context, viewer model.Viewer, agents []contracts.DispatchWorkflowActor) (func(contracts.DispatchWorkflowActor) bool, error) {
-	seen, err := s.ProjectVisibleSessions(ctx, s.Database(), core.AgentsToAskFor(viewer, agents), viewer)
-	return core.AgentsHiddenFrom(viewer, seen), err
 }
 
 type originWriter struct {

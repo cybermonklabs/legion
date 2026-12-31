@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -194,6 +195,7 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 	var hidden []int64
 	var viewer model.Viewer
 	var seesUnknownReplySource func() bool
+	var hides func(contracts.DispatchWorkflowActor) bool
 	var judgedEpoch <-chan struct{}
 	var resolved bool
 	for index, event := range events {
@@ -208,6 +210,10 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 			var err error
 			if hidden, err = d.hiddenEvents(events[index:]); err != nil {
 				endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read which events the reader sees", err: err})
+				return false
+			}
+			if hides, err = d.hiddenAgentsOf(events[index:], hidden); err != nil {
+				endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not read which agents the events name", err: err})
 				return false
 			}
 			judgedEpoch, resolved = d.epoch, false
@@ -237,12 +243,51 @@ func (d *socketEventDelivery) sendPage(ctx context.Context, after int64, events 
 				}
 			}
 		}
+		if hides != nil {
+			var err error
+			if event.Encoded, err = withoutHiddenOrigins(event.Encoded, hides); err != nil {
+				endEventsBehind(ctx, d.stream, d.sub, after, eventsEnd{reason: "could not take the origins of hidden agents out of an event", err: err})
+				return false
+			}
+		}
 		if d.stream.SendWait(ctx, liveEventFrameAt(d.sub, event, d.epoch)) != nil {
 			return false
 		}
 		after = event.Event.ID
 	}
 	return true
+}
+
+// hiddenAgentsOf tells which agents that page names the reader does not see, by one question for
+// the events that are not hidden. It is nil for a reader who sees every row.
+func (d *socketEventDelivery) hiddenAgentsOf(page []events.RelayedEvent, hidden []int64) (func(contracts.DispatchWorkflowActor) bool, error) {
+	if access.SeesEveryRow(d.viewer) {
+		return nil, nil
+	}
+	var placed []contracts.DispatchWorkflowActor
+	for _, event := range page {
+		if _, skip := slices.BinarySearch(hidden, event.Event.ID); skip {
+			continue
+		}
+		agents, err := contracts.FindDispatchAgents(event.Encoded)
+		if err != nil {
+			return nil, fmt.Errorf("event %d: %w", event.Event.ID, err)
+		}
+		placed = append(placed, agents.Placed()...)
+	}
+	hides, err := d.server.HiddenAgents(d.ctx, d.viewer, placed)
+	if err != nil {
+		d.server.WarnOriginsUnread(d.ctx, err)
+	}
+	return hides, nil
+}
+
+func withoutHiddenOrigins(encoded []byte, hides func(contracts.DispatchWorkflowActor) bool) ([]byte, error) {
+	agents, err := contracts.FindDispatchAgents(encoded)
+	if err != nil {
+		return nil, err
+	}
+	return agents.HideOrigins(hides), nil
 }
 
 const liveEventReaderSQL = `(select arg from record_visibility)`
@@ -480,23 +525,34 @@ func (d *socketEventDelivery) rereadDiscarded(after int64, frames []core.QueuedL
 			frames[i].Wire.Event = nil
 			continue
 		}
-		if !contracts.ProjectableDispatchRelationships(event.Type).Needed() {
+		if contracts.ProjectableDispatchRelationships(event.Type).Needed() {
+			if !resolved {
+				viewer, seesUnknownReplySource, err = d.eventProjection()
+				if err != nil {
+					return err
+				}
+				resolved = true
+			}
+			if seesUnknownReplySource != nil {
+				if _, err := d.server.ProjectEventRelationships(d.ctx, &event, viewer, seesUnknownReplySource); err != nil {
+					return err
+				}
+			}
+		}
+		if page[i].Encoded, err = core.EncodeLiveEvent(event); err != nil {
+			return err
+		}
+		frames[i].Wire.Event = page[i].Encoded
+	}
+	hides, err := d.hiddenAgentsOf(page, hidden)
+	if err != nil || hides == nil {
+		return err
+	}
+	for i := range frames {
+		if frames[i].Wire.Event == nil {
 			continue
 		}
-		if !resolved {
-			viewer, seesUnknownReplySource, err = d.eventProjection()
-			if err != nil {
-				return err
-			}
-			resolved = true
-		}
-		if seesUnknownReplySource != nil {
-			if _, err := d.server.ProjectEventRelationships(d.ctx, &event, viewer, seesUnknownReplySource); err != nil {
-				return err
-			}
-		}
-		frames[i].Wire.Event, err = core.EncodeLiveEvent(event)
-		if err != nil {
+		if frames[i].Wire.Event, err = withoutHiddenOrigins(frames[i].Wire.Event, hides); err != nil {
 			return err
 		}
 	}
