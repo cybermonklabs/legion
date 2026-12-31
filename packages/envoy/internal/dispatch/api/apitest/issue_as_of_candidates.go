@@ -8,6 +8,7 @@ import (
 	"maps"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -54,20 +55,35 @@ type CutBulkStatement struct {
 func RunCutBulk(t *testing.T, database *store.Store, what string, statements []CutBulkStatement) {
 	t.Helper()
 	ctx := t.Context()
+	started := time.Now()
+	record := func(phase string, index int) {
+		now := time.Now()
+		if t.Name() == "TestAListAtACutBuildsNoIssueThatNobodyTouched" {
+			t.Logf("fixture-phase bulk %q %s %d %.6f", what, phase, index, now.Sub(started).Seconds())
+		}
+		started = now
+	}
 	tx, err := database.Pool.Begin(ctx)
+	record("begin", 0)
 	if err != nil {
 		t.Fatalf("begin %s: %v", what, err)
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`); err != nil {
+	_, err = tx.Exec(ctx, `select set_config('statement_timeout', '0', true)`)
+	record("statement-timeout", 0)
+	if err != nil {
 		t.Fatalf("turn the statement_timeout of %s off: %v", what, err)
 	}
-	for _, statement := range statements {
-		if _, err := tx.Exec(ctx, statement.Text, statement.Arguments...); err != nil {
+	for index, statement := range statements {
+		_, err := tx.Exec(ctx, statement.Text, statement.Arguments...)
+		record("statement", index+1)
+		if err != nil {
 			t.Fatalf("%s: %v\n%s", what, err, statement.Text)
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
+	err = tx.Commit(ctx)
+	record("commit", 0)
+	if err != nil {
 		t.Fatalf("commit %s: %v", what, err)
 	}
 }

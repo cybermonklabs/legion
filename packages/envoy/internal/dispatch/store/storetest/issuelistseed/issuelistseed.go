@@ -34,6 +34,7 @@ package issuelistseed
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"time"
@@ -242,7 +243,9 @@ type Window struct {
 // statement, writes each part in a statement of its own, so a failure names the part, and all of
 // them in one transaction.
 func Seed(ctx context.Context, db DB, profile Profile) (Corpus, error) {
+	started := time.Now()
 	l, err := layoutOf(profile)
+	recordFixtureSeedPhase(profile, "plan layout", started)
 	if err != nil {
 		return Corpus{}, err
 	}
@@ -281,8 +284,12 @@ func layoutOf(profile Profile) (*layout, error) {
 }
 
 func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error) {
+	started := time.Now()
 	l.count()
+	recordFixtureSeedPhase(profile, "count layout", started)
+	started = time.Now()
 	tx, err := begin(ctx, db)
+	recordFixtureSeedPhase(profile, "begin", started)
 	if err != nil {
 		return Corpus{}, fmt.Errorf("issuelistseed: begin the seed of %s: %w", profile, err)
 	}
@@ -307,20 +314,34 @@ func seed(ctx context.Context, db DB, profile Profile, l *layout) (Corpus, error
 		{"the board's asks and read marks", l.writeBoard},
 		{"the derived tables", l.fillDerived},
 	} {
-		if err := step.write(ctx, tx); err != nil {
+		started = time.Now()
+		err := step.write(ctx, tx)
+		recordFixtureSeedPhase(profile, step.what, started)
+		if err != nil {
 			return Corpus{}, fmt.Errorf("issuelistseed: write %s of %s: %w", step.what, profile, err)
 		}
 	}
+	started = time.Now()
 	corpus := l.corpus
 	if len(l.events) > 0 {
 		if err := tx.QueryRow(ctx, changedAfterStatement, corpus.ProjectKeys(), len(l.events)*9/10).Scan(&corpus.ChangedAfter); err != nil {
 			return Corpus{}, fmt.Errorf("issuelistseed: read the event at 90%% of the log of %s: %w", profile, err)
 		}
 	}
-	if err := tx.Commit(ctx); err != nil {
+	recordFixtureSeedPhase(profile, "read changed-after", started)
+	started = time.Now()
+	err = tx.Commit(ctx)
+	recordFixtureSeedPhase(profile, "commit", started)
+	if err != nil {
 		return Corpus{}, fmt.Errorf("issuelistseed: commit the seed of %s: %w", profile, err)
 	}
 	return corpus, nil
+}
+
+func recordFixtureSeedPhase(profile Profile, name string, started time.Time) {
+	if profile == Production || profile.name == "scale" {
+		fmt.Fprintf(os.Stderr, "fixture-phase seed %q %q %.6f\n", profile, name, time.Since(started).Seconds())
+	}
 }
 
 const derivedBatch = 500

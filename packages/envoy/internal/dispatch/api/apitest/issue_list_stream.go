@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -69,22 +70,36 @@ func ScaleCorpus(n int) storetest.From {
 	profile := issuelistseed.Scale(n)
 	return storetest.From{Key: fmt.Sprintf("issuelistseed.Scale(%d)", n), Migrate: func(databaseURL string) error {
 		ctx := context.Background()
+		started := time.Now()
+		record := func(phase string) {
+			now := time.Now()
+			fmt.Fprintf(os.Stderr, "fixture-phase scale %d %q %.6f\n", n, phase, now.Sub(started).Seconds())
+			started = now
+		}
 		template, err := store.Open(ctx, databaseURL)
+		record("open")
 		if err != nil {
 			return fmt.Errorf("open the template of %s: %w", profile, err)
 		}
 		defer template.Pool.Close()
-		if err := template.Migrate(ctx); err != nil {
+		err = template.Migrate(ctx)
+		record("migrate")
+		if err != nil {
 			return fmt.Errorf("migrate the template of %s: %w", profile, err)
 		}
 		corpus, err := issuelistseed.Seed(ctx, template.Pool, profile)
+		record("seed")
 		if err != nil {
 			return err
 		}
-		if err := storetest.WithoutStatementTimeout(ctx, template.Pool, func(tx pgx.Tx) error { return advanceEveryIssue(ctx, tx, corpus) }); err != nil {
+		err = storetest.WithoutStatementTimeout(ctx, template.Pool, func(tx pgx.Tx) error { return advanceEveryIssue(ctx, tx, corpus) })
+		record("advance every issue")
+		if err != nil {
 			return fmt.Errorf("advance %s with every issue of %s: %w", ScaleEveryPriority, profile, err)
 		}
-		if _, err := template.Pool.Exec(ctx, "vacuum (analyze)"); err != nil {
+		_, err = template.Pool.Exec(ctx, "vacuum (analyze)")
+		record("vacuum (analyze)")
+		if err != nil {
 			return fmt.Errorf("vacuum and analyze the template of %s: %w", profile, err)
 		}
 		ScaleCorpora.Lock()

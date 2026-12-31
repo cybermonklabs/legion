@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -20,15 +21,28 @@ var SeededCorpora = struct {
 
 func IssueListCorpus(profile issuelistseed.Profile) storetest.Filled {
 	return storetest.Filled{Key: "issuelistseed." + profile.String(), Fill: func(ctx context.Context, database *store.Store) error {
+		started := time.Now()
+		record := func(phase string) {
+			now := time.Now()
+			if profile == issuelistseed.Production {
+				fmt.Fprintf(os.Stderr, "fixture-phase production %q %.6f\n", phase, now.Sub(started).Seconds())
+			}
+			started = now
+		}
 		corpus, err := issuelistseed.Seed(ctx, database.Pool, profile)
+		record("seed")
 		if err != nil {
 			return err
 		}
-		if corpus, err = issuelistseed.WriteBoard(ctx, database.Pool, corpus); err != nil {
+		corpus, err = issuelistseed.WriteBoard(ctx, database.Pool, corpus)
+		record("write board")
+		if err != nil {
 			return err
 		}
 		for _, vacuum := range []string{`vacuum (analyze)`, `vacuum issues`} {
-			if _, err := database.Pool.Exec(ctx, vacuum); err != nil {
+			_, err := database.Pool.Exec(ctx, vacuum)
+			record(vacuum)
+			if err != nil {
 				return fmt.Errorf("%s the template of %s: %w", vacuum, profile, err)
 			}
 		}
