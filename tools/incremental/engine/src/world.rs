@@ -123,6 +123,12 @@ pub struct World {
     followed: Cell<(usize, usize)>,
     /// Where set, a kept look from before this time is not used, but taken anew ([`World::anew_since`]).
     fresh: Cell<Option<SystemTime>>,
+    /// The time that was given last ([`World::now`]).
+    last_time: Cell<SystemTime>,
+    /// How often such a look was given where a kept one is older ([`World::after_read`]).
+    anew: Cell<usize>,
+    /// The time of the look which says what the file held that was read last, where one does ([`World::known`]).
+    read_by_look: Cell<Option<SystemTime>>,
     /// Whether a stamp was taken that was not among those remembered.
     learned: Cell<bool>,
     /// The kept looks for which it is known whether the rights in [`World::seen`] are of this user ([`World::rights_hold`]).
@@ -155,9 +161,17 @@ struct Held {
 }
 
 /// An answer that is kept, with how many outputs were foreseen to be put back when it was found ([`Foreseen::count`]), and with the
-/// time right before that where the question [`is_of_entries`]. The last part says whether what it rests on is another one after it
-/// was read than the kept looks say, once somebody asked ([`World::moved_by_read`]).
-type KeptAnswer = (Option<Answer>, u64, Option<SystemTime>, Option<bool>);
+/// time right before that where the question [`is_of_entries`]. The last part is of the look after it was read.
+type KeptAnswer = (Option<Answer>, u64, Option<SystemTime>, AfterRead);
+
+/// How what an answer rests on is, looked at after the answer was read ([`World::after_read`]).
+#[derive(Clone, Copy, Debug)]
+struct AfterRead {
+    /// From when on a look came after the read.
+    read: SystemTime,
+    /// What such looks say that the kept ones do not, once somebody asked: [`Since::Same`] where that is nothing.
+    is: Option<Since>,
+}
 
 /// Looks that are used again: one for each path and fact, shared by all units, while nothing that the run does writes.
 struct Looks {
@@ -172,6 +186,9 @@ struct Looks {
     /// a path hashes and compares itself by its parts, which is far more work, and byte equality is the stricter of the two,
     /// so a key that is not found can only cost a look and never give a wrong answer.
     there: [Map<Vec<u8>, Look>; 2],
+    /// The same for each look that was taken anew ([`World::anew_since`]). It serves only whoever needs one from its time on: one
+    /// request to the plug-in asks for many units, and what their answers rest on is mostly the same.
+    anew: [Map<Vec<u8>, Look>; 2],
     /// Where each link leads, by the bytes of the path.
     links: Map<Vec<u8>, Option<PathBuf>>,
     /// How each directory on the way of a path leads elsewhere ([`Ways`]), by the bytes of its path as [`Path::components`]
@@ -986,6 +1003,9 @@ impl World {
             answered_again: Cell::new(0),
             followed: Cell::default(),
             fresh: Cell::new(None),
+            last_time: Cell::new(SystemTime::UNIX_EPOCH),
+            anew: Cell::new(0),
+            read_by_look: Cell::new(None),
             learned: Cell::new(false),
             rights_of: Cell::new(None),
             loads: RefCell::default(),
@@ -1038,10 +1058,11 @@ impl World {
     pub fn begin_looks(&self, at: Moment) -> Moment {
         if self.shares.get() {
             self.moved();
-            let (number, there) = (self.next(), [Map::default(), Map::default()]);
+            let (number, none) = (self.next(), || [Map::default(), Map::default()]);
+            let (there, anew) = (none(), none());
             let (links, ways, answers) = (Map::default(), Map::default(), Map::default());
             let (gone, put, by_path) = (Vec::new(), Vec::new(), None);
-            let looks = Looks { number, first: number, at, there, links, ways, answers, gone, put, by_path };
+            let looks = Looks { number, first: number, at, there, anew, links, ways, answers, gone, put, by_path };
             *self.looks.borrow_mut() = Some(looks);
         }
         at
@@ -1241,6 +1262,7 @@ impl World {
         looks.number = self.next();
         // One can lead through this path by a link, which its own path does not tell.
         looks.ways.clear();
+        looks.anew.iter_mut().for_each(Map::clear);
         for Seen { paths, questions } in by_path.take(at) {
             for path in paths {
                 for (follow, there) in [false, true].into_iter().zip(&mut looks.there) {
@@ -1302,6 +1324,16 @@ impl World {
         answers
     }
 
+    /// The time, and a later one each time that somebody asks: which of a look and a read came first is told by it. A clock that was
+    /// put back by less than [`crate::clock::TICK`] counts as right ([`Moment::is_lost`]), so this goes on from the last time then.
+    fn now(&self) -> SystemTime {
+        let (now, last) = (SystemTime::now(), self.last_time.get());
+        let is_behind = last.duration_since(now).is_ok_and(|by| by <= crate::clock::TICK);
+        let now = if is_behind { last + Duration::from_nanos(1) } else { now };
+        self.last_time.set(now);
+        now
+    }
+
     /// What is at a path, with a link at the end followed where `follow` says so.
     fn there(&self, path: &Path, follow: bool) -> io::Result<Metadata> {
         self.looked(path, follow).map(|(there, _)| there)
@@ -1318,6 +1350,12 @@ impl World {
                 return kept.clone().map(|there| (there, *at)).map_err(io::Error::from);
             }
             is_kept = true;
+            self.anew.set(self.anew.get() + 1);
+            if let Some((anew, at, _)) = looks.anew[usize::from(follow)].get(bytes(path))
+                && fresh.is_some_and(|fresh| *at >= fresh)
+            {
+                return anew.clone().map(|there| (there, *at)).map_err(io::Error::from);
+            }
         }
         // A look at the path itself that found no link found what is there for one who follows links too.
         if follow
@@ -1341,9 +1379,10 @@ impl World {
         if !once.insert(number_of(path, follow)) {
             *again += 1;
         }
-        let at = SystemTime::now();
+        let at = self.now();
         let found = if follow { fs::metadata(path) } else { fs::symlink_metadata(path) };
-        // A look taken anew leaves the kept one in place, so that the decisions of this run see one look of each path.
+        // A look taken anew leaves the kept one in place, so that the decisions of this run see one look of each path. It is kept
+        // beside that for whoever needs one from the same time on.
         let kept = || (found.as_ref().map(Clone::clone).map_err(io::Error::kind), at, at);
         match &mut *self.looks.borrow_mut() {
             Some(looks) if !is_kept => {
@@ -1352,7 +1391,7 @@ impl World {
                     by_path.add_path(path);
                 }
             }
-            Some(_) => {}
+            Some(looks) => drop(looks.anew[usize::from(follow)].insert(bytes(path).to_vec(), kept())),
             None => {
                 if let Some(all) = &mut *self.all.borrow_mut() {
                     all.look(bytes(path).to_vec(), follow, kept());
@@ -1394,7 +1433,11 @@ impl World {
             if !is_fresh {
                 return kept.clone();
             }
-            return read_link(path).ok();
+            let found = read_link(path).ok();
+            if found != *kept {
+                self.anew.set(self.anew.get() + 1);
+            }
+            return found;
         }
         let found = read_link(path).ok();
         if let Some(looks) = &mut *self.looks.borrow_mut() {
@@ -1743,9 +1786,12 @@ impl World {
             drop(self.there(&self.place(path), false));
         }
         let at = is_of_entries(question).then(SystemTime::now);
+        self.read_by_look.set(None);
         let found = self.answer_now(question);
+        let by_look = self.read_by_look.take().filter(|_| matches!(question, Question::File(_)));
+        let after = AfterRead { read: by_look.unwrap_or_else(|| self.now()), is: None };
         if let Some(looks) = &mut *self.looks.borrow_mut() {
-            looks.answers.insert(question.clone(), (found.clone(), count, at, None));
+            looks.answers.insert(question.clone(), (found.clone(), count, at, after));
             if let Some(by_path) = &mut looks.by_path {
                 by_path.add_question(question);
             }
@@ -1753,6 +1799,12 @@ impl World {
             all.answer(question.clone(), found.clone(), at, &self.places);
         }
         found
+    }
+
+    /// Whether the content of the file at this path is known by its stamp.
+    #[cfg(test)]
+    pub(crate) fn remembers(&self, path: &str) -> bool {
+        self.seen.borrow().files.get(&self.place(path)).is_some_and(|known| known.content.is_some())
     }
 
     /// [`World::answer`], for a unit that ended: a file that somebody has open for writing is read once more, where that was not
@@ -2299,35 +2351,59 @@ impl World {
     /// same now. That shows no more than that: what was not there may have come and gone, and nobody can tell. For what the
     /// kernel makes up when it is read it is all that can be known, and this then says [`Since::Same`].
     pub fn since(&self, question: &Question, moment: Moment, is_known: bool) -> Since {
-        if self.moved_by_read(question) {
-            return Since::Changed;
+        match self.after_read(question) {
+            Since::Changed => Since::Changed,
+            after => after.max(self.since_by_looks(question, moment, is_known)),
         }
-        self.since_by_looks(question, moment, is_known)
     }
 
     /// No look from before an answer was read may vouch for that answer: whoever writes a file between the look and the read is not
     /// in the look, and what he wrote is in the answer. The look can be of the same question, or of another one about the same
-    /// file, as of a tree and of a file in it, or of a file and a link to it. So what an answer rests on is looked at once more
-    /// after the read, the first time that somebody asks. Where that shows a change that the looks which are kept do not show, the
-    /// answer counts as changed for as long as it is kept. Without looks that are kept, each look comes after the read anyway.
-    fn moved_by_read(&self, question: &Question) -> bool {
+    /// file, as of a tree and of a file in it, or of a file and a link to it. So the first time that somebody asks, what an answer
+    /// rests on is walked by looks from after the read. Where they show more than the kept ones, that counts for as long as the
+    /// answer is kept. One such look serves each answer that was read before it. Without looks that are kept, each look comes after
+    /// the read anyway.
+    ///
+    /// What came after the look, was read, and went again leaves only a time by which nobody can tell. There the question is asked
+    /// once more, and another answer is a change.
+    fn after_read(&self, question: &Question) -> Since {
         let looks = self.looks.borrow();
-        let Some((at, moved)) = looks.as_ref().and_then(|looks| Some((looks.at, looks.answers.get(question)?.3)))
+        let Some((at, after)) = looks.as_ref().and_then(|looks| Some((looks.at, looks.answers.get(question)?.3)))
         else {
-            return false;
+            return Since::Same;
         };
         drop(looks);
-        // Where the clock was put back, no look tells anything, and `since` says so itself.
-        if moved.is_some() || at.is_lost() {
-            return moved == Some(true);
+        // Where the clock was put back, or this is about an output that is still to be put back, no look tells anything, and
+        // `since` says so itself. Nothing was looked at then, so nothing is kept for later either.
+        if after.is.is_some() || at.is_lost() || self.is_foreseen(question) {
+            return after.is.unwrap_or(Since::Same);
         }
-        let by_kept = self.anew_since(None, || self.since_by_looks(question, at, true));
-        let after = self.anew_since(Some(SystemTime::now()), || self.since_by_looks(question, at, true));
-        let moved = after > by_kept;
+        let walked = |from| self.anew_since(from, || self.since_by_looks(question, at, true));
+        let given = self.anew.get();
+        let later = walked(Some(after.read));
+        let was_too_old = self.anew.get() != given;
+        let is_another = || {
+            let again = self.anew_since(Some(self.now()), || self.answer_now(question));
+            let looks = self.looks.borrow();
+            let was = looks.as_ref().and_then(|looks| looks.answers.get(question)).map(|(was, ..)| was);
+            was != Some(&again)
+        };
+        let is = if later == Since::CannotTell && is_another() {
+            Since::Changed
+        } else if was_too_old && later > walked(None) {
+            later
+        } else {
+            Since::Same // the kept looks say as much
+        };
         if let Some(one) = self.looks.borrow_mut().as_mut().and_then(|looks| looks.answers.get_mut(question)) {
-            one.3 = Some(moved);
+            one.3.is = Some(is);
         }
-        moved
+        is
+    }
+
+    /// Whether this is about an output that is still to be put back.
+    fn is_foreseen(&self, question: &Question) -> bool {
+        !self.foreseen.borrow().is_empty() && self.is_about_foreseen(question, 0)
     }
 
     fn since_by_looks(&self, question: &Question, moment: Moment, is_known: bool) -> Since {
@@ -2343,7 +2419,7 @@ impl World {
             return Since::Same;
         }
         // What is foreseen to be put back is not there yet: no answer to it stays for later, as a layer would.
-        if moment.is_lost() || !self.foreseen.borrow().is_empty() && self.is_about_foreseen(question, 0) {
+        if moment.is_lost() || self.is_foreseen(question) {
             return Since::CannotTell;
         }
         let mut walk = Walk { world: self, moment, is_known, links: LINKS, is: Since::Same, puts: false };
@@ -2417,7 +2493,7 @@ impl World {
     /// counts, or a time that shows that the mode, owner or access list changed since the moment ([`World::look`]).
     pub fn right_since(&self, question: &Question, then: &Answer, moment: Moment) -> Since {
         match self.anew_since(Some(SystemTime::now()), || self.answer_now(question)) {
-            // Not by a look from before this answer, as in `moved_by_read`.
+            // Not by a look from before this answer, as in `after_read`.
             Some(now) if now == *then => {
                 self.anew_since(Some(SystemTime::now()), || self.since_by_looks(question, moment, true))
             }
@@ -2534,6 +2610,7 @@ impl World {
     fn file(&self, path: &Path) -> io::Result<String> {
         let (there, looked) = self.looked(path, true)?;
         if !there.is_file() {
+            self.read_by_look.set(Some(looked));
             return Ok(kind(there.file_type()).to_owned());
         }
         let read = || {
@@ -2555,6 +2632,9 @@ impl World {
     /// stamp is the same, else what `read` gives, which is kept for later looks where it is of that same stamp. `read` says too
     /// whether somebody had the file open for writing. Then it is kept for this run alone, so each run reads the file until one
     /// finds that nobody has it open: who has it mapped can change it, and the stamp stays, also after it is closed.
+    ///
+    /// Where the content is that of the stamp which the look found, the look says what the file held, and counts as the read of it
+    /// ([`World::read_by_look`]): it came from memory by that stamp, or the stamp was the same after it was read.
     fn known(
         &self,
         path: &Path,
@@ -2568,6 +2648,7 @@ impl World {
         let mut may = 0;
         if let Some(known) = self.seen.borrow().files.get(path).filter(|known| known.stamp == stamp) {
             if let Some(content) = &known.content {
+                self.read_by_look.set(Some(looked));
                 return Ok(content.clone());
             }
             may = known.may;
@@ -2592,6 +2673,9 @@ impl World {
         self.held.borrow_mut().remove(path);
         if holds == Holds::No || !is_steady || is_made_up() {
             return Ok(content);
+        }
+        if holds == Holds::Yes {
+            self.read_by_look.set(Some(looked));
         }
         let mut seen = self.seen.borrow_mut();
         let is_the_same_again = |once: &ReadOnce| {
@@ -4094,6 +4178,132 @@ mod tests {
             let new = World::new(&root).answer(&asked);
             assert_ne!(old, new);
             if then(&world, &at, &asked, time) != if is_new { new } else { old } {
+                wrong.push(what);
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+        assert!(wrong.is_empty(), "another look served where {wrong:?}");
+    }
+
+    /// Who looks, reads and looks again gets a later time each time, also where the clock is put back a little meanwhile.
+    #[test]
+    fn a_clock_that_is_put_back_a_little_changes_no_order() {
+        let world = World::new(&std::env::temp_dir());
+        for ahead in [Duration::ZERO, TICK / 2, TICK] {
+            let last = SystemTime::now() + ahead;
+            world.last_time.set(last);
+            let times = [(); 3].map(|()| world.now());
+            assert!(
+                last < times[0] && times[0] < times[1] && times[1] < times[2],
+                "{ahead:?} ahead: {last:?}, {times:?}"
+            );
+        }
+        world.last_time.set(SystemTime::now() + Duration::from_secs(3600));
+        assert!(world.now() <= SystemTime::now(), "a clock that was an hour ahead goes on being so");
+    }
+
+    /// What somebody does between the look that is kept and the answer, or right after the answer, shows in a look from after it.
+    /// Only what surely is another thing counts as changed, since a unit starts for that: another name beside a file that is not there
+    /// is none. What came, was read and went is one, though its time alone does not tell. The answer is to a path by a link, since that
+    /// to a path that was looked at comes from that look.
+    #[test]
+    fn what_changed_between_a_look_and_the_answer_counts_and_what_nobody_can_tell_starts_nothing() {
+        type Do = fn(&Path);
+        let (nothing, more, comes, goes): (Do, Do, Do, Do) = (
+            |_| {},
+            |root| fs::write(root.join("dir/more"), "1").unwrap(),
+            |root| fs::write(root.join("dir/none"), "1").unwrap(),
+            |root| fs::remove_file(root.join("dir/none")).unwrap(),
+        );
+        let edit: Do = |root| fs::write(root.join("dir/in"), "2").unwrap();
+        let (dir, others) = ("dir".to_owned(), vec!["more".to_owned()]);
+        let file = |path: &str| Question::File(path.to_owned());
+        let by_link = file("link/none");
+        let early: Do = |root| fs::write(root.join("dir/early"), "1").unwrap();
+        let table: [(&str, Question, Do, Do, Do, Since); 8] = [
+            ("nothing", file("dir/in"), nothing, nothing, nothing, Since::Same),
+            ("another name beside a file that is there", file("dir/in"), nothing, more, nothing, Since::Same),
+            ("another name beside one that is not", file("dir/none"), nothing, more, nothing, Since::CannotTell),
+            ("a name that is left out", Question::OthersIn(dir, others), nothing, more, nothing, Since::CannotTell),
+            ("another content", file("dir/in"), nothing, edit, nothing, Since::Changed),
+            ("a file that came", by_link.clone(), nothing, comes, nothing, Since::Changed),
+            ("a file that came, was read and went", by_link.clone(), nothing, comes, goes, Since::Changed),
+            ("the same after another name came", by_link.clone(), early, comes, goes, Since::Changed),
+        ];
+        let root = std::env::temp_dir().join(format!("incremental-between-{}", std::process::id()));
+        let mut wrong = Vec::new();
+        for (what, question, first, before, after, is) in table {
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("dir")).unwrap();
+            fs::write(root.join("dir/in"), "1").unwrap();
+            std::os::unix::fs::symlink("dir", root.join("link")).unwrap();
+            std::thread::sleep(6 * TICK);
+            let world = World::new(&root);
+            world.share_looks();
+            let moment = world.begin_looks(Moment::now(SystemTime::now()));
+            first(&root);
+            let looked = if question == by_link { file("dir/none") } else { question.clone() };
+            let is_first = if root.join("dir/early").exists() { Since::CannotTell } else { Since::Same };
+            assert_eq!(world.since(&looked, moment, false), is_first, "UNKNOWN: {what}: before the read");
+            std::thread::sleep(2 * TICK);
+            before(&root);
+            std::thread::sleep(2 * TICK);
+            world.answer(&question).unwrap();
+            after(&root);
+            // The second time it comes from what is kept.
+            let says = [(); 2].map(|()| world.since(&question, moment, false));
+            if says != [is; 2] {
+                wrong.push(format!("{what}: {says:?}, not {is:?}"));
+            }
+        }
+        fs::remove_dir_all(&root).unwrap();
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// One request asks for many units, and what is kept of each answer rests on looks from after the request. One such look serves
+    /// all of them, and no longer than any other look: not after something was written there, and not whoever needs a later one.
+    #[test]
+    fn a_look_taken_anew_serves_all_who_need_one_from_the_same_time_on() {
+        type Then = fn(&World, &Path, SystemTime) -> SystemTime;
+        let root = std::env::temp_dir().join(format!("incremental-anew-{}", std::process::id()));
+        let (at, asked) = (root.join("dir/in"), Question::File("dir/in".to_owned()));
+        // What happens after the file was written once more, and the time from which on a look is needed then.
+        let table: [(&str, bool, Then); 4] = [
+            ("nobody says that it was", false, |_, _, time| time),
+            ("the engine put it there", true, |world, at, time| {
+                world.puts(at);
+                time
+            }),
+            ("a unit ended", true, |world, _, time| {
+                world.moved();
+                world.begin_looks(Moment::now(SystemTime::now()));
+                time
+            }),
+            ("a later look is needed", true, |_, _, _| SystemTime::now()),
+        ];
+        let mut wrong = Vec::new();
+        for (what, is_new, then) in table {
+            let _ = fs::remove_dir_all(&root);
+            fs::create_dir_all(root.join("dir")).unwrap();
+            fs::write(&at, "1").unwrap();
+            std::thread::sleep(2 * TICK);
+            let world = World::new(&root);
+            world.share_looks();
+            let moment = world.begin_looks(Moment::now(SystemTime::now()));
+            assert_eq!(world.since(&asked, moment, false), Since::Same);
+            std::thread::sleep(2 * TICK);
+            let time = SystemTime::now();
+            let is_from = |time| world.anew_since(Some(time), || world.since(&asked, moment, false));
+            let before = world.looked_again();
+            assert_eq!(is_from(time), Since::Same);
+            let once = world.looked_again();
+            assert!(once > before, "UNKNOWN: no look was taken anew");
+            assert_eq!(is_from(time), Since::Same);
+            assert_eq!(world.looked_again(), once, "the same looks were taken twice");
+            fs::write(&at, "2").unwrap();
+            std::thread::sleep(2 * TICK);
+            let time = then(&world, &at, time);
+            if (is_from(time) == Since::Changed) != is_new {
                 wrong.push(what);
             }
         }
