@@ -15,6 +15,11 @@
 // holds no "shell: " line, and its lines count), Bazel's output of a failed test (from
 // "==================== Test output for " to the line of 80 "=" that ends it), and a line that
 // quotes another (a shell's trace "+ ", a diff's "+" or "-", a go test line "    x_test.go:12: ").
+// Nor does a line that names no real installation (an ID of 1,000,000 or more: installations) where
+// a diff's "+" or "-" follows a test runner's process prefix "[0] " (processQuote) or where it is a
+// line of Python unittest's report, which names a test (unittestLine); nor a line in no JSON body
+// that names an installation ID below 1,000,000, a test's value, and no real one; nor a JSON body
+// that names such an ID on any of its lines and a real one on none (judge).
 //
 // It groups the prints of one answer, only by what names it: the same request ID anywhere in the
 // log; a script's copy of its mark and the mark the mark step prints of the same line (the i-th copy
@@ -43,6 +48,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -96,6 +102,7 @@ var (
 	requestID        = regexp.MustCompile(`request ID ([0-9A-F]{2,}(?::[0-9A-F]+){3,})|(?i:x-github-request-id):\s*([0-9A-Fa-f]{2,}(?::[0-9A-Fa-f]+){3,})`)
 	jsonMessage      = regexp.MustCompile(`"message":\s*"((?:[^"\\]|\\.)*)"`)
 	quotedLine       = regexp.MustCompile(`^[+-]`)
+	processQuote     = regexp.MustCompile(`^\[\d+\] [+-]`)
 	goTestLine       = regexp.MustCompile(`^\s+\S+_test\.go:\d+: `)
 	statusLine       = regexp.MustCompile(`^(?:< )?HTTP/[\d.]+ \d{3}\b`)
 	headerLine       = regexp.MustCompile(`^(?:< )?(?i:x-ratelimit-[a-z]+|retry-after|x-github-request-id):\s*\S`)
@@ -126,6 +133,21 @@ var (
 	testOutput      = []byte("==================== Test output for ")
 	testOutputEnd   = bytes.Repeat([]byte("="), 80)
 )
+
+// unittestTest is how Python unittest names a test in its report: the test's name, its dotted path,
+// and a subtest's label.
+const unittestTest = `[A-Za-z_]\w* \([A-Za-z_]\w*(?:\.[A-Za-z_]\w*)+\)(?: \[[^\]]*\])?`
+
+// unittestLine is a line of Python unittest's report, after a test runner's process prefix and an
+// indent: the verbose result line "NAME (DOTTED.PATH) [LABEL] ... RESULT", RESULT one of ok, FAIL,
+// ERROR, skipped REASON, expected failure and unexpected success, and the head of a failure's
+// report "FAIL: NAME (DOTTED.PATH) [LABEL]" or "ERROR: ...". A skip's REASON is Python's repr of
+// it (unittest prints "skipped {reason!r}"): in single or double quotes, a backslash before a
+// quote or a backslash in it, and nothing after its closing quote. It names a test, and its words
+// are none of GitHub's. Only the whole shape is such a line, and only one that names no real
+// installation holds no print for it (line).
+var unittestLine = regexp.MustCompile(`^(?:\[\d+\] )? *(?:` + unittestTest +
+	` \.\.\. (?:ok|FAIL|ERROR|skipped (?:'(?:[^'\\]|\\.)*'|"(?:[^"\\]|\\.)*")|expected failure|unexpected success)|(?:FAIL|ERROR): ` + unittestTest + `)$`)
 
 const (
 	scanBuffer  = 64 << 10
@@ -197,12 +219,17 @@ type scanner struct {
 	fold     *print
 	foldLine int
 	foldIn   bool
+	// ended is the JSON body the step's last line ended with its closing bracket, judged (judge) at
+	// the next line: that line's print is the body's.
+	ended *document
 }
 
 // document is a JSON body the log prints on one line or over several: id names its prints, depth
-// is how deep in it the end of its last line is.
+// is how deep in it the end of its last line is, and test and real whether its lines name a test's
+// installation and a real one (installations).
 type document struct {
-	id, depth int
+	id, depth  int
+	test, real bool
 }
 
 func (s *scanner) lose(text []byte) {
@@ -222,12 +249,15 @@ func (s *scanner) flush() {
 
 func (s *scanner) newStep() {
 	s.flush()
+	s.endBodies()
 	s.step++
-	s.doc, s.fold = nil, nil
+	s.fold = nil
 }
 
 // line takes one line of a step's output, past its time.
 func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
+	s.judge(s.ended)
+	s.ended = nil
 	if s.pending != nil && n-s.last > joinLines {
 		s.flush()
 	}
@@ -238,6 +268,19 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 	annotated := len(stripped) < len(text)
 	if quotedLine.Match(stripped) || goTestLine.Match(stripped) {
 		return
+	}
+	testID, realID := installations(stripped)
+	if !realID && (processQuote.Match(stripped) || unittestLine.Match(stripped)) {
+		return
+	}
+	body := bytes.TrimPrefix(stripped, relayPrefix)
+	doc, top := 0, []string(nil)
+	if testID && !realID {
+		// A test's installation: a line in no JSON body holds no print, and a body is judged whole
+		// where it ends (judge).
+		if doc, top = s.document(body, testID, realID); doc == 0 {
+			return
+		}
 	}
 	if marksNotKept.Match(text) || inMarkStep && (bytes.HasPrefix(text, catWords) && bytes.Contains(text, markFile) || bytes.HasPrefix(text, stepFailed)) {
 		s.lose(text)
@@ -251,8 +294,9 @@ func (s *scanner) line(n int, at time.Time, text []byte, inMarkStep bool) {
 		s.prints = append(s.prints, &print{line: n, at: at, step: s.step, text: string(stripped), credential: m.credential, request: m.request, mark: &m, file: inMarkStep})
 		return
 	}
-	body := bytes.TrimPrefix(stripped, relayPrefix)
-	doc, top := s.document(body)
+	if doc == 0 {
+		doc, top = s.document(body, testID, realID)
+	}
 	if s.continues(n, body, annotated || doc != 0) {
 		return
 	}
@@ -397,11 +441,14 @@ func inJSON(trimmed []byte) bool {
 
 // document reads a line as part of a JSON body: one that starts with an object, or the next line
 // of a body still open in the step. It answers the body's id, or 0 for a line of none, and the
-// values of the body's top-level "message" members the line holds. A line that cannot be JSON
-// closes an open body.
-func (s *scanner) document(body []byte) (int, []string) {
+// values of the body's top-level "message" members the line holds; the body keeps whether the line
+// names a test's installation and a real one (testID, realID). A line that cannot be JSON closes an
+// open body, which is judged (judge) before the line is read; a body that closes on its own line is
+// judged at the next line.
+func (s *scanner) document(body []byte, testID, realID bool) (int, []string) {
 	trimmed := bytes.TrimLeft(body, " \t")
 	if s.doc != nil && !inJSON(trimmed) {
+		s.judge(s.doc)
 		s.doc = nil
 	}
 	if s.doc == nil {
@@ -412,9 +459,10 @@ func (s *scanner) document(body []byte) (int, []string) {
 		s.doc = &document{id: s.docs}
 	}
 	d := s.doc
+	d.test, d.real = d.test || testID, d.real || realID
 	top, end := walkJSON(trimmed, &d.depth)
 	if end >= 0 {
-		s.doc = nil
+		s.doc, s.ended = nil, d
 	}
 	return d.id, top
 }
@@ -555,6 +603,61 @@ func credentialOf(line []byte) string {
 	return UnknownCredential
 }
 
+// realInstallation is the smallest installation ID the reader takes for a real one. The GitHub App
+// installations whose refusals job logs print have nine-digit IDs (161692015, 170684165, 177587497,
+// 177587978); a test's fixture names 1, 7 or 12345.
+const realInstallation = 1_000_000
+
+// installationID is an installation ID in each form a line names one, in any case: GitHub's
+// "installation ID 7", installation_id=7, JSON's "installation_id": 7, installation:7. Its second
+// group is " of M" after the number: "installation 2 of 3" counts installations and names none. The
+// Python copy of the rule reads the same pattern, ASCII and case-insensitive.
+var installationID = regexp.MustCompile(`(?i)\binstallation(?:[ _-]id)?["']?\s*[:=]?\s*["']?([1-9]\d*)\b( of \d+\b)?`)
+
+// installations answers whether a line names, in any form (installationID), an installation whose
+// ID is below realInstallation, a test's value (theorem-labs/machcsl-linux-task's job
+// 163520312835, line 2243, a test's diff of its fake git error, names installation ID 7), and
+// whether it names one at or above it, a real one. A line that names a test's installation and no
+// real one holds no refusal; a line that names a real one too is read as any other line. A user ID
+// is no installation, and a small one counts.
+func installations(line []byte) (testID, realID bool) {
+	for _, id := range installationID.FindAllSubmatch(line, -1) {
+		if len(id[2]) > 0 {
+			continue
+		}
+		if n, err := strconv.Atoi(string(id[1])); err == nil && n < realInstallation {
+			testID = true
+		} else {
+			realID = true
+		}
+	}
+	return testID, realID
+}
+
+// judge takes away a JSON body that has ended where it names a test's installation on any of its
+// lines and a real one on none: a body is one answer, here a test's fixture. It takes its prints
+// and the block of its lines that waits for a print (gh's indented "type": "RATE_LIMITED" member,
+// a REST body's "status" member). A body that names a real installation on any line is read as any
+// other, wherever the test's ID stands in it. It runs before a line after the body is read, so no
+// print after the body takes the waiting block and is taken away with it.
+func (s *scanner) judge(d *document) {
+	if d == nil || !d.test || d.real {
+		return
+	}
+	s.prints = slices.DeleteFunc(s.prints, func(p *print) bool { return p.doc == d.id })
+	if s.pending != nil && s.pending.doc == d.id {
+		s.pending = nil
+	}
+}
+
+// endBodies judges the body the last line ended and the body still open, where a step or the log
+// ends.
+func (s *scanner) endBodies() {
+	s.judge(s.ended)
+	s.judge(s.doc)
+	s.ended, s.doc = nil, nil
+}
+
 // specificity orders credentials: a mark's or a named id, then an installation with no id, then
 // none.
 func specificity(credential string) int {
@@ -651,6 +754,7 @@ func Scan(log io.Reader) ([]Record, error) {
 		closeHeader(false)
 	}
 	s.flush()
+	s.endBodies()
 	records := s.records()
 	if errors.Is(err, io.EOF) {
 		err = nil

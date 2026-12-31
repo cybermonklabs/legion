@@ -24,6 +24,9 @@ const (
 	// permissionWords is a documented message of a 403 that is no rate limit's.
 	permissionWords
 	tooMany
+	// tooManyError is "Too Many Requests" in the message of an entry of a JSON errors array the line
+	// quotes: on a 403, it names a limit beside a documented message (excluded).
+	tooManyError
 	rateLimitedType
 	gitTransport
 	// nonGitHubHost is a print whose line shows evidence of an answer and names URLs, none of them
@@ -110,6 +113,9 @@ func atoms(text, own []byte) evidence {
 	}
 	if bytes.Contains(text, tooManyRequests) {
 		e |= tooMany
+		if tooManyInErrors(text) {
+			e |= tooManyError
+		}
 	}
 	if rateLimitedWord.Match(text) {
 		e |= rateLimitedType
@@ -141,30 +147,48 @@ func withoutErrorEntries(text []byte) []byte {
 		if at == nil {
 			return text
 		}
-		end := len(text)
-		depth, quoted, escaped := 0, false, false
-	scan:
-		for i := at[1] - 1; i < len(text); i++ {
-			switch c := text[i]; {
-			case escaped:
-				escaped = false
-			case quoted && c == '\\':
-				escaped = true
-			case c == '"':
-				quoted = !quoted
-			case quoted:
-			case c == '[':
-				depth++
-			case c == ']':
-				depth--
-				if depth == 0 {
-					end = i + 1
-					break scan
-				}
-			}
-		}
+		end := arrayEnd(text, at[1]-1)
 		text = append(append([]byte(nil), text[:at[0]]...), text[end:]...)
 	}
+}
+
+// tooManyInErrors answers whether "Too Many Requests" is in the message of an entry of a JSON
+// errors array the line quotes, never in another member (GraphQL data's title) nor out of the
+// array.
+func tooManyInErrors(text []byte) bool {
+	for _, at := range errorsArray.FindAllIndex(text, -1) {
+		for _, message := range jsonMessage.FindAllSubmatch(text[at[1]-1:arrayEnd(text, at[1]-1)], -1) {
+			if bytes.Contains(message[1], tooManyRequests) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// arrayEnd answers the index past the bracket that closes the JSON array that opens at text[open],
+// or len(text) where it does not close on the line.
+func arrayEnd(text []byte, open int) int {
+	depth, quoted, escaped := 0, false, false
+	for i := open; i < len(text); i++ {
+		switch c := text[i]; {
+		case escaped:
+			escaped = false
+		case quoted && c == '\\':
+			escaped = true
+		case c == '"':
+			quoted = !quoted
+		case quoted:
+		case c == '[':
+			depth++
+		case c == ']':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		}
+	}
+	return len(text)
 }
 
 func gitHubHost(host string) bool {
@@ -209,11 +233,13 @@ func refused(e evidence) bool {
 
 // excluded answers rule (A): one of the six documented messages as the answer's own message
 // excludes a 403, or an answer whose status the log does not show, unless its prints name a limit
-// too (a limit's words or GraphQL's RATE_LIMITED, githubrate's body.said); it never excludes a 429,
-// a 422 or a 200, and headers alone never undo it.
+// too: a limit's words or GraphQL's RATE_LIMITED (githubrate's body.said), or, on a 403, "Too Many
+// Requests" in the message of an entry of its errors (tooManyError); the phrase anywhere else, or
+// with no 403 shown, names none. It never excludes a 429, a 422 or a 200, and headers alone never
+// undo it.
 func excluded(e evidence) bool {
 	return e&permissionWords != 0 && e&status429 == 0 && (e&status403 != 0 || e&shownStatus == 0) &&
-		e&(primaryWords|secondaryWords|rateLimitedType) == 0
+		e&(primaryWords|secondaryWords|rateLimitedType) == 0 && (e&status403 == 0 || e&tooManyError == 0)
 }
 
 // decide is the one rule of what is a refusal and of which class (testdata/refusal-cases.tsv),
@@ -222,7 +248,8 @@ func excluded(e evidence) bool {
 //  1. one of GitHub's six documented messages that are no rate limit's ("Resource not accessible
 //     by integration", "Must have admin rights", ...) as the answer's own message, never an entry
 //     of a GraphQL answer's errors, is no refusal of a 403 (or of an answer whose status the log
-//     does not show) where no limit is named (words, RATE_LIMITED), whatever its headers (excluded);
+//     does not show) where no limit is named (words, RATE_LIMITED, or a 403's error entry that says
+//     "Too Many Requests"), whatever its headers (excluded);
 //  2. an answer its status does not make a refusal (refused), or the request's own URLs, none of
 //     them GitHub's (nonGitHubHost), is no refusal of GitHub's;
 //  3. remaining 0 on a refusal is primary;

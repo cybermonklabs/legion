@@ -1,22 +1,25 @@
 import argparse
 from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing, suppress
 import datetime as dt
+import errno
 import fcntl
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 from uuid import uuid4
 
 import actions_refusal_inputs as base
-from actions_refusal_inputs import actions_credential, matching_lines, read_signed_actions_log as read_signed_log
+from actions_refusal_inputs import actions_credential, matching_lines
 
 ROOT = None
 SCANNER = None
@@ -29,6 +32,10 @@ HOURLY_REQUEST_CAP = None
 ROLLOVER_HOLD = 'GitHub log request deferred at the UTC hour boundary'
 HOURLY_CAP_HOLD = None
 PROJECTION_ALLOWANCE = dt.timedelta(minutes=45)
+# A workflow-job projection with no receipt in the hour after the hour end can lack the hour's last jobs. In watch mode
+# the final pass is read again until the projection passes the hour end, for at most six hours after the hour.
+PROJECTION_RECHECK = dt.timedelta(minutes=10)
+PROJECTION_WAIT = dt.timedelta(hours=6)
 SIGNED_DOWNLOADS = 4
 APP_NAMES = {15368: 'GitHub Actions'}
 HEADERS = {'resource': 'x-ratelimit-resource', 'used': 'x-ratelimit-used', 'limit': 'x-ratelimit-limit',
@@ -87,6 +94,10 @@ def initialize():
         if 'capture_id' not in {field[1] for field in db.execute('PRAGMA table_info(deferred_reports)')}:
             db.execute('ALTER TABLE deferred_reports ADD COLUMN capture_id TEXT')
         db.execute('CREATE INDEX IF NOT EXISTS report_jobs_identity ON report_jobs (job_id, report_hour)')
+        # Each repository a pass saw in the event projections, also one with no failed job, so a later pass that
+        # cannot read them still takes a line that names it for a refusal.
+        db.execute('CREATE TABLE IF NOT EXISTS observed_repositories (report_hour TEXT NOT NULL, '
+                   'repository TEXT NOT NULL, PRIMARY KEY (report_hour, repository))')
 
 
 def event_inputs(end):
@@ -112,6 +123,12 @@ def candidates(end, result, rows, errors, failed_at=None):
         return read
 
     pending = base.prepare_actions_jobs(end, result, {name: observed(name) for name in base.ACTIONS_SOURCES})
+    # The wait for the workflow-job projection ends on a receipt in the hour after the hour end, not on latest_receipt.
+    workflow = result['sources'].get('workflow_job_completions')
+    if workflow is not None:
+        receipts = [row['receipt_after_hour_end'] for row in rows.get('workflow_job_completions', [])
+                    if row.get('receipt_after_hour_end')]
+        workflow['receipt_after_hour_end_utc'] = max(receipts, key=dt.datetime.fromisoformat, default=None)
     # Prefer GitHub's completion time. For a PR-only job, use its first settlement in the hour.
     timestamps = {}
     out_of_scope = defaultdict(set)
@@ -301,9 +318,15 @@ SHELL_FIXTURE_SUMMARY = re.compile(
 FIXTURE_OWNER = re.compile(r'\bacme/[A-Za-z0-9_.-]+|\bowner["\']?\s*[:=]\s*["\']?acme\b', re.I)
 REPOSITORY_FIELD = re.compile(
     rf"""(?<![\w.-])(?:repo|repository)["']?\s*[:=]\s*["']?({base.REPOSITORY.pattern})(?=$|[\s"',;:)])""", re.I)
+# A repository a GitHub URL names: github.com/OWNER/NAME, github.com:OWNER/NAME (a git remote), github.com:443/OWNER/NAME
+# and api.github.com/repos/OWNER/NAME.
+REPOSITORY_URL = re.compile(rf'\b(?:api\.)?github\.com(?::443)?[/:](?:repos/)?({base.REPOSITORY.pattern})', re.I)
 REAL_OWNERS = set()
-INSTALLATION_ID = re.compile(r'\binstallation(?:[ _-]id)?["\']?\s*[:=]?\s*["\']?([1-9]\d*)\b', re.I)
-FIXTURE_INSTALLATIONS = {'1', '12345'}
+# A match whose second group holds " of M" names no installation: "installation 2 of 3" counts them.
+INSTALLATION_ID = re.compile(r'\binstallation(?:[ _-]id)?["\']?\s*[:=]?\s*["\']?([1-9]\d*)\b( of \d+\b)?', re.I)
+# Real installation IDs have nine digits (161692015, 170684165, 177587978). An ID below 1,000,000 on a rate-limit
+# line is a test value: 1, 12345, or 7 in a unittest diff. The pattern gives no leading zero.
+REAL_INSTALLATION_DIGITS = 7
 FIXTURE_OBJECT_ID = re.compile(r'\b(?:commit|merge|sha|head|base)=0{36}[0-9a-f]{4}\b', re.I)
 PYTHON_RATE_MESSAGE = re.compile(
     r"""^(?:RATE_MESSAGES\s*=\s*\{\s*)?['"][^'"]+['"]\s*:\s*['"](?:primary|secondary)['"]\s*,""")
@@ -311,50 +334,114 @@ GO_TEST_OK_RESPONSE = re.compile(r'^[\w./-]+_test\.go:\d+:\s+.*?\bGET /api/v2 an
 BROKER_POLICY_RATE_LIMIT = re.compile(
     r'^(?:\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2}\s+)?'
     r'INFO broker: policy request completed route="[^"]+" outcome=refused code=RATE_LIMITED\b')
+# Bazel prints a failed test's own output from the first line to the second. The Go reader skips it too.
+BAZEL_TEST_OUTPUT_START = '==================== Test output for '
+BAZEL_TEST_OUTPUT_END = '=' * 80
+# Two shapes of a test's output that the Go reader has no rule for: a pytest result line whose test ID holds the
+# words, and a line a script prints indented under its header "NAME: fixture FILE:".
+LOG_STAMP = re.compile(r'\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ', re.ASCII)
+LOG_ANNOTATIONS = ('##[error]', '##[warning]')
+# A test ID's parameters may hold a URL whose query the collector redacts to "?[redacted]" in the line it keeps.
+PYTEST_NODE = r'[\w./-]+\.py(?:::[\w.]+)+(?:\[(?:\[redacted\]|[^\]])*\])?'
+PYTEST_RESULT = r'(?:PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)'
+PYTEST_LINE = re.compile(rf'(?:\[\d+\] |[\w.+-]+> )? *(?:{PYTEST_RESULT} {PYTEST_NODE}'
+                         rf'|{PYTEST_NODE} {PYTEST_RESULT}(?: +\[ *\d+%\])?)', re.ASCII)
+FIXTURE_DUMP_HEADER = re.compile(r'[\w.-]+: fixture [^\s:]+:', re.ASCII)
+# The Go reader's pattern for an installation ID (scan.go installationID), read the same way.
+TEST_INSTALLATION = re.compile(r'''\binstallation(?:[ _-]id)?["']?\s*[:=]?\s*["']?([1-9]\d*)\b( of \d+\b)?''',
+                               re.ASCII | re.I)
+# A log read keeps at most 16 MiB of rate-limit lines, the limit main had for a whole log. A log with more is UNKNOWN.
+MATCHED_LINES_LIMIT = 16 * 1024**2
+
+
+def shape_text(line):
+    """The line's text past its time, one space and an annotation, without trailing blanks."""
+    line = line.removeprefix('\ufeff')
+    stamp = LOG_STAMP.match(line)
+    text = (line[stamp.end():] if stamp else line).rstrip(' \t\r')
+    for annotation in LOG_ANNOTATIONS:
+        text = text.removeprefix(annotation)
+    return text
+
+
+def installation_ids(pattern, text):
+    """The installation IDs that pattern finds in the text. "installation 2 of 3" counts installations and names
+    none, as the Go reader's installations reads it."""
+    return [number for number, count in pattern.findall(text) if not count]
+
+
+def names_test_installation(text):
+    """Whether the text names an installation ID below 1,000,000 and none above, as the Go reader's installations
+    reads it. The Go reader drops a JSON body that names such an ID on a line and a real one on none."""
+    lengths = [len(number) for number in installation_ids(TEST_INSTALLATION, text)]
+    return any(length < REAL_INSTALLATION_DIGITS for length in lengths) and all(
+        length < REAL_INSTALLATION_DIGITS for length in lengths)
 
 
 def known_repositories(db, observed):
     stored = db.execute('SELECT repository FROM report_jobs UNION SELECT repository FROM collector_requests '
-                        'UNION SELECT repository FROM requests')
+                        'UNION SELECT repository FROM requests UNION SELECT repository FROM observed_repositories')
     return {repo.casefold() for repo in observed} | {repo.casefold() for (repo,) in stored}
 
 
-def classify_rate_limit_lines(matches, repositories):
+def rate_line_text(line):
+    """A selected line's text past its time and indent."""
+    entry = LOG_TIMESTAMP.fullmatch(line)
+    return (entry[2] if entry else line).strip().lstrip('\x0f \t')
+
+
+def names_real_evidence(text, repositories):
+    """Whether a selected line names an observed owner, an installation ID of seven or more digits, or a known
+    repository, as a repo or repository field or in a GitHub URL."""
+    named = {repo.casefold() for repo in REPOSITORY_FIELD.findall(text)}
+    linked = {repo.casefold().removesuffix('.git') for repo in REPOSITORY_URL.findall(text)}
+    return bool(any(re.search(rf'(?<![\w-]){re.escape(owner)}(?![\w-])', text, re.I) for owner in REAL_OWNERS)
+                or any(len(number) >= REAL_INSTALLATION_DIGITS for number in installation_ids(INSTALLATION_ID, text))
+                or (named | linked) & repositories)
+
+
+def classify_rate_limit_lines(matches, repositories, test_output_at=(), fixture_dump_at=()):
+    """Yield the index in matches, the bucket and the line of each rate-limit line. test_output_at and fixture_dump_at
+    hold the indexes of the lines in a Bazel test-output section and in a fixture dump, so each line is read in its
+    own place: the same text elsewhere in the log is read apart."""
+    in_context = set(test_output_at) | set(fixture_dump_at)
     rows = []
-    for line in matching_lines('\n'.join(matches)):
-        entry = LOG_TIMESTAMP.fullmatch(line)
-        text = (entry[2] if entry else line).strip().lstrip('\x0f \t')
-        if PYTHON_RATE_MESSAGE.match(text) or GO_TEST_OK_RESPONSE.match(text):
-            continue
-        # The broker's policy code alone does not identify an upstream refusal.
-        policy = BROKER_POLICY_RATE_LIMIT.match(text)
-        if policy and not any(matching_lines(text[policy.end():])):
-            continue
-        rows.append((line, entry[1] if entry else None, text))
-    fixture_seconds = {second for _, second, text in rows if second
+    for index, match in enumerate(matches):
+        for line in matching_lines(match):
+            entry = LOG_TIMESTAMP.fullmatch(line)
+            text = rate_line_text(line)
+            if PYTHON_RATE_MESSAGE.match(text) or GO_TEST_OK_RESPONSE.match(text):
+                continue
+            # The broker's policy code alone does not identify an upstream refusal.
+            policy = BROKER_POLICY_RATE_LIMIT.match(text)
+            if policy and not any(matching_lines(text[policy.end():])):
+                continue
+            rows.append((index, line, entry[1] if entry else None, text))
+    fixture_seconds = {second for _, _, second, text in rows if second
                        and FIXTURE_OWNER.search(text) and 'stopped completing partial pull request' in text}
-    for index, (line, second, text) in enumerate(rows):
-        installations = set(INSTALLATION_ID.findall(text))
+    for position, (index, line, second, text) in enumerate(rows):
+        installations = set(installation_ids(INSTALLATION_ID, text))
         named_repositories = {repo.casefold() for repo in REPOSITORY_FIELD.findall(text)}
-        if (any(re.search(rf'(?<![\w-]){re.escape(owner)}(?![\w-])', text, re.I) for owner in REAL_OWNERS)
-                or installations - FIXTURE_INSTALLATIONS or named_repositories & repositories):
-            yield 'refusals', line
+        if names_real_evidence(text, repositories):
+            yield index, 'refusals', line
             continue
         shell_fixture = (
-            text == 'gh: API rate limit exceeded (HTTP 403)' and second and index + 1 < len(rows)
-            and rows[index + 1][1] == second and SHELL_FIXTURE_RATE_ERROR.fullmatch(rows[index + 1][2]))
+            text == 'gh: API rate limit exceeded (HTTP 403)' and second and position + 1 < len(rows)
+            and rows[position + 1][2] == second and SHELL_FIXTURE_RATE_ERROR.fullmatch(rows[position + 1][3]))
         go_fixture = second in fixture_seconds and 'reconcile partial pull requests error=' in text
         fixture_summary = text.startswith('PASS: a RATE_LIMITED answer ') and text.endswith(': passes')
+        # A line that named a real owner, installation or repository was a refusal above, whatever its shape.
         if (named_repositories or FIXTURE_OWNER.search(text) or FIXTURE_OBJECT_ID.search(text) or installations
                 or shell_fixture or go_fixture or fixture_summary or SHELL_FIXTURE_RATE_ERROR.fullmatch(text)
-                or SHELL_FIXTURE_SUMMARY.match(text)):
-            yield 'fixture_rate_limit_lines', line
+                or SHELL_FIXTURE_SUMMARY.match(text) or index in in_context or PYTEST_LINE.fullmatch(shape_text(line))):
+            yield index, 'fixture_rate_limit_lines', line
         else:
-            yield 'refusals', line
+            yield index, 'refusals', line
 
 
-def record_rate_limit_lines(cell, url, matches, report_hour, original_hour, repositories):
-    for bucket, line in classify_rate_limit_lines(matches, repositories):
+def record_rate_limit_lines(cell, url, matches, report_hour, original_hour, repositories, test_output_at=(),
+                            fixture_dump_at=()):
+    for _, bucket, line in classify_rate_limit_lines(matches, repositories, test_output_at, fixture_dump_at):
         entry = dict(job_url=url, matched_line=line)
         if original_hour and original_hour != report_hour:
             entry['report_hour_utc'] = original_hour
@@ -363,33 +450,274 @@ def record_rate_limit_lines(cell, url, matches, report_hour, original_hour, repo
         cell[bucket].append(entry)
 
 
-def read_signed_outcome(location, repositories):
-    try:
-        log = read_signed_log(location)
-    except base.READ_ERRORS as exc:
-        return dict(reason=str(exc) if type(exc) is RuntimeError else f'signed job log failed ({type(exc).__name__})')
-    matches = list(matching_lines(log))
-    fixtures = set(matches) - {line for kind, line in classify_rate_limit_lines(matches, repositories)
-                              if kind == 'refusals'}
-    if fixtures:
-        log = ''.join('\n' if fixtures.intersection(matching_lines(line)) else line
-                      for line in log.splitlines(keepends=True))
-    outcome = dict(matches=matches, dispatch_refusals=None, dispatch_scan_complete=False)
-    try:
-        scan = subprocess.run([SCANNER, 'scan-actions-log'], input=log, text=True, encoding='utf-8',
-                              capture_output=True, timeout=15, check=True)
-        answer = json.loads(scan.stdout)
-        if not isinstance(answer['records'], list) or type(answer['complete']) is not bool:
-            raise ValueError('scanner answer has no records list and complete flag')
-        outcome.update(dispatch_refusals=answer['records'], dispatch_scan_complete=answer['complete'])
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
-        outcome['dispatch_scan_reason'] = f'structured scan failed ({type(exc).__name__})'
+def dumped_lines(lines):
+    """Yield each line, which may keep its line end, with whether a script printed it indented under its header
+    "NAME: fixture FILE:" at the left margin; the dump ends at the next line at the left margin."""
+    in_dump = False
+    for line in lines:
+        raw = line.splitlines()[0] if line else line
+        entry = LOG_TIMESTAMP.fullmatch(raw)
+        text = (entry[2] if entry else raw).rstrip(' \t\r')
+        # LOG_TIMESTAMP takes every blank after the time; the indent is what follows its one space.
+        stamp = LOG_STAMP.match(raw)
+        indented = raw[stamp.end() if stamp else 0:][:1] in (' ', '\t')
+        dumped = in_dump and indented
+        in_dump = dumped or (not indented and bool(FIXTURE_DUMP_HEADER.fullmatch(text)))
+        yield line, dumped
+
+
+def log_outcome(lines):
+    """The log's rate-limit lines (matches), with the indexes in matches of those in a Bazel test-output section
+    (test_output_at) and of those a script prints indented under its header "NAME: fixture FILE:" (fixture_dump_at).
+    Raise once the rate-limit lines pass MATCHED_LINES_LIMIT bytes, before the read keeps more of them."""
+    matches, test_output_at, fixture_dump_at, in_section, kept = [], [], [], False, 0
+    for raw, dumped in dumped_lines(lines):
+        entry = LOG_TIMESTAMP.fullmatch(raw)
+        text = (entry[2] if entry else raw).rstrip(' \t\r')
+        inside = in_section or text.startswith(BAZEL_TEST_OUTPUT_START)
+        in_section = inside and not (in_section and text == BAZEL_TEST_OUTPUT_END)
+        for line in matching_lines(raw):
+            kept += len(line.encode())
+            if kept > MATCHED_LINES_LIMIT:
+                raise RuntimeError('signed job log has over 16 MiB of rate-limit lines')
+            if inside:
+                test_output_at.append(len(matches))
+            if dumped:
+                fixture_dump_at.append(len(matches))
+            matches.append(line)
+    outcome = dict(matches=matches)
+    if test_output_at:
+        outcome['test_output_at'] = test_output_at
+    if fixture_dump_at:
+        outcome['fixture_dump_at'] = fixture_dump_at
     return outcome
+
+
+def blanked_for_scanner(line, dumped, fixture=False, real=False):
+    """Whether the collector blanks the line, which may keep its line end, before the Go reader reads the log: each
+    line of a fixture dump and each pytest result line, rate-limit words or not, since the Go reader has neither
+    rule; and each other fixture line but one that names a test's installation, since the Go reader judges a JSON body
+    when it ends and drops it whole where a line names a test's installation and none a real one, so with that line
+    blanked it would count the body's other lines. A refusal that names an observed owner, a real installation or a
+    known repository (real) reaches the Go reader as the log holds it."""
+    if real:
+        return False
+    shape = shape_text(line.splitlines()[0])
+    return bool(dumped or PYTEST_LINE.fullmatch(shape) or (fixture and not names_test_installation(shape)))
+
+
+def scanner_lines(lines, outcome, repositories):
+    """Yield each line of the log, which keeps its line end, as the Go reader reads it: a line the collector blanks
+    is a line end alone. lines split as the lines log_outcome read did, so each rate-limit line is blanked or kept by
+    the classifier's decision for that line in its own place, not for the same text elsewhere."""
+    matches = outcome['matches']
+    refusals = {index for index, kind, _ in classify_rate_limit_lines(
+        matches, repositories, outcome.get('test_output_at', ()), outcome.get('fixture_dump_at', ()))
+        if kind == 'refusals'}
+    real_at = {index for index in refusals if names_real_evidence(rate_line_text(matches[index]), repositories)}
+    index = 0
+    for line, dumped in dumped_lines(lines):
+        fixture = real = False
+        # A line of the log is one rate-limit line or none.
+        for _ in matching_lines(line):
+            fixture, real = index not in refusals, index in real_at
+            index += 1
+        yield '\n' if blanked_for_scanner(line, dumped, fixture, real) else line
+
+
+def mount_id(fd):
+    """The ID of the mount that holds the open directory fd, or None where /proc does not say. A bind mount has an ID
+    of its own, though it has the device of its source."""
+    try:
+        with open(f'/proc/self/fdinfo/{fd}', encoding='ascii') as info:
+            for line in info:
+                if line.startswith('mnt_id:'):
+                    return int(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def directory_mount(fd):
+    return os.fstat(fd).st_dev, mount_id(fd)
+
+
+def remove_within(parent, name, mount):
+    """Remove name in the open directory parent, and return whether it went. A link or a file goes as itself, never
+    what a link points to. A directory goes with what it holds, but a directory on a mount other than mount (a bind
+    mount too) stays with all it holds, and so do the directories above it."""
+    try:
+        fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=parent)
+    except OSError as exc:
+        if exc.errno not in (errno.ENOTDIR, errno.ELOOP):
+            raise
+        os.unlink(name, dir_fd=parent)
+        return True
+    try:
+        if directory_mount(fd) != mount:
+            return False
+        with os.scandir(fd) as entries:
+            names = [entry.name for entry in entries]
+        kept = [entry for entry in names if not remove_within(fd, entry, mount)]
+    finally:
+        os.close(fd)
+    if not kept:
+        os.rmdir(name, dir_fd=parent)
+    return not kept
+
+
+def sweep_scratch():
+    """Remove what a killed run left in ROOT/scratch, on ROOT's mount only."""
+    root = os.open(ROOT, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        with suppress(FileNotFoundError):
+            remove_within(root, 'scratch', directory_mount(root))
+    finally:
+        os.close(root)
+
+
+def scan_seconds(size):
+    # The scanner had 15 seconds for a log of up to 16 MiB. A log of any size gets one more second per MiB.
+    return 15 + size // 2**20
+
+
+# The Go scanner reads its input with a 64 KiB buffer (scan.go scanBuffer, bufio ReadLine). A line whose bytes before
+# its LF fill the buffer, a CR at its end included, it judges by that part alone.
+SCANNER_LINE_BYTES = 64 * 1024
+SCANNER_CUT_LINE = 'scanner input has a line of 64 KiB or more, which the scanner reads only in part'
+
+
+def write_scanner_input(path, lines):
+    """Write the lines, which keep their line ends, to path as UTF-8, and return whether the scanner reads a line of
+    them only in part. The count is of the bytes written from one LF to the next, so lines that only Python splits,
+    at a bare CR for one, count as the one line the scanner reads."""
+    cut, open_bytes = False, 0
+    with path.open('wb') as out:
+        for line in lines:
+            data = line.encode()
+            out.write(data)
+            open_bytes += len(data)
+            # A line holds an LF only at its end.
+            ended = data.endswith(b'\n')
+            cut = cut or open_bytes - ended >= SCANNER_LINE_BYTES
+            if ended:
+                open_bytes = 0
+    return cut
+
+
+
+def read_signed_outcome(location, repositories):
+    # Only the lock holder reads logs, so what a killed run left in scratch is removed when the next one starts.
+    (ROOT / 'scratch').mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix='actions-log-', dir=ROOT / 'scratch') as scratch:
+        log, scan_input = Path(scratch, 'log'), Path(scratch, 'scan-input')
+        try:
+            base.download_signed_actions_log(location, log)
+            outcome = log_outcome(base.signed_log_lines(log))
+        except base.READ_ERRORS as exc:
+            reason = str(exc) if type(exc) is RuntimeError else f'signed job log failed ({type(exc).__name__})'
+            return dict(reason=reason)
+        outcome.update(dispatch_refusals=None, dispatch_scan_complete=False)
+        try:
+            # The scanner reads the log one line at a time from a file.
+            cut = write_scanner_input(scan_input, scanner_lines(base.signed_log_lines(log, keepends=True), outcome,
+                                                                repositories))
+            with scan_input.open('rb') as scanned:
+                scan = subprocess.run([SCANNER, 'scan-actions-log'], stdin=scanned, capture_output=True,
+                                      timeout=scan_seconds(scan_input.stat().st_size), check=True)
+            answer = json.loads(scan.stdout)
+            if not isinstance(answer['records'], list) or type(answer['complete']) is not bool:
+                raise ValueError('scanner answer has no records list and complete flag')
+            # A scan that read a line only in part is incomplete, whatever the scanner says.
+            outcome.update(dispatch_refusals=answer['records'], dispatch_scan_complete=answer['complete'] and not cut)
+            if cut:
+                outcome['dispatch_scan_reason'] = SCANNER_CUT_LINE
+        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError) as exc:
+            outcome['dispatch_scan_reason'] = f'structured scan failed ({type(exc).__name__})'
+        return outcome
+
+
+# GitHub's log API answers 404 for a job that ran no step. The event store shows whether the job ran one.
+NO_LOG_REASON = 'GitHub API HTTP 404'
+
+
+def job_step_facts(jobs):
+    """The event store's completed record of each job, where all its completed rows agree. A row whose field is not of
+    its column's type (an ID that is not a positive integer, a count that is no integer, a steps_present that is not 0,
+    1 or null, a start or end that is neither text nor null) makes the whole answer malformed."""
+    ids = ', '.join(str(int(job)) for job in sorted(jobs))
+    rows = base.event_rows(f"""
+        SELECT job_id, repository, runner_name, length(steps) AS steps, steps_read, steps_present,
+               toString(started_at) AS started_at, toString(completed_at) AS completed_at
+        FROM events.ci_jobs_public
+        WHERE job_id IN ({ids}) AND action = 'completed' AND status = 'completed'
+    """)
+    found, facts = defaultdict(list), {}
+    try:
+        for row in rows:
+            job, steps, steps_read, present = row['job_id'], row['steps'], row['steps_read'], row['steps_present']
+            times = (row['started_at'], row['completed_at'])
+            if (any(type(number) is not int for number in (job, steps, steps_read)) or job <= 0 or steps < 0
+                    or steps_read < 0 or type(row['repository']) is not str or type(row['runner_name']) is not str
+                    or not (present is None or type(present) is int and present in (0, 1))
+                    or any(time is not None and (type(time) is not str or not time) for time in times)):
+                raise ValueError('job row field of the wrong type')
+            found[job].append((row['repository'].casefold(), row['runner_name'], steps, steps_read, present, *times))
+        for job, records in found.items():
+            if len(set(records)) == 1:
+                repository, runner, steps, steps_read, present, started, completed = records[0]
+                facts[job] = dict(repository=repository, event_rows=len(records), runner_name=runner, steps=steps,
+                                  steps_read=steps_read, steps_present=present, started_at=started,
+                                  completed_at=completed)
+    except (TypeError, KeyError, AttributeError, ValueError) as exc:
+        raise RuntimeError('event store returned a malformed job row') from exc
+    return facts
+
+
+def ran_no_step(fact, repository):
+    """The job ran no step: GitHub's delivery held a step array (steps_present 1) and it was empty. A delivery that
+    omitted the array (0), or a row written before the store kept that column (null), shows no step list at all."""
+    return (fact.get('repository') == repository.casefold() and fact.get('runner_name') == ''
+            and fact.get('steps') == 0 and fact.get('steps_read') == 1 and fact.get('steps_present') == 1
+            and fact.get('started_at') is not None and fact.get('started_at') == fact.get('completed_at'))
+
+
+def settle_no_log_jobs(result):
+    """Move each API 404 of a job that ran no step from the unread logs to no_log_jobs, with its evidence."""
+    asked = {}
+    for repository, cell in result['repositories'].items():
+        cell['no_log_jobs'] = []
+        for log in cell['unknown_logs']:
+            if log['reason'] == NO_LOG_REASON:
+                asked[int(re.search(r'/jobs?/(\d+)$', log['job_url'])[1])] = repository
+    result.pop('no_log_check_error', None)
+    facts = {}
+    if asked:
+        try:
+            facts = job_step_facts(asked)
+        except base.READ_ERRORS as exc:
+            result['no_log_check_error'] = str(exc) if type(exc) is RuntimeError else type(exc).__name__
+    for repository, cell in result['repositories'].items():
+        unread = []
+        for log in cell['unknown_logs']:
+            job = int(re.search(r'/jobs?/(\d+)$', log['job_url'])[1])
+            if log['reason'] == NO_LOG_REASON and ran_no_step(facts.get(job, {}), repository):
+                cell['no_log_jobs'].append(dict(job_url=log['job_url'], status='NO_LOG', reason=log['reason'],
+                                                evidence=facts[job]))
+            else:
+                unread.append(log)
+        cell['unknown_logs'] = unread
+    result['no_log_jobs'] = sum(len(cell['no_log_jobs']) for cell in result['repositories'].values())
 
 
 def track_report(db, hour, capture_id):
     db.execute('INSERT INTO deferred_reports (report_hour, capture_id) VALUES (?, ?) '
                'ON CONFLICT(report_hour) DO UPDATE SET capture_id=excluded.capture_id', (hour, capture_id))
+
+
+def queued_in_earlier_report(db, job, repository, hour):
+    return db.execute('SELECT 1 FROM report_jobs JOIN deferred_reports USING (report_hour) '
+                      'WHERE job_id=? AND repository=? AND report_hour<? LIMIT 1', (job, repository, hour)).fetchone()
 
 
 def collect_logs(db, end, jobs, result, repositories, carried_unknown=None):
@@ -413,6 +741,8 @@ def collect_logs(db, end, jobs, result, repositories, carried_unknown=None):
                     scan_complete=outcome.get('dispatch_scan_complete', False))
         if scan['records'] is None:
             scan['reason'] = outcome.get('reason', outcome.get('dispatch_scan_reason', 'no structured scan was saved'))
+        elif not scan['scan_complete'] and 'dispatch_scan_reason' in outcome:
+            scan['reason'] = outcome['dispatch_scan_reason']
         cell['job_log_scans'].append(scan)
         if 'matches' in outcome:
             cell['logs_read'] += 1
@@ -421,17 +751,31 @@ def collect_logs(db, end, jobs, result, repositories, carried_unknown=None):
             if not original_hour or original_hour == hour:
                 cell['job_log_scans_unavailable'] += int(scan['records'] is None or not scan['scan_complete'])
                 cell['job_log_scan_refusals'] += len(scan['records'] or ())
-            record_rate_limit_lines(cell, url, outcome['matches'], base.iso(end), original_hour, repositories)
+            record_rate_limit_lines(cell, url, outcome['matches'], base.iso(end), original_hour, repositories,
+                                    outcome.get('test_output_at', ()), outcome.get('fixture_dump_at', ()))
         else:
             cell['unknown_logs'].append(dict(job_url=url, status='UNKNOWN', reason=outcome['reason']))
 
     def settle_download():
-        repo, run, job, future = inflight.popleft()
+        repo, run, job, future = inflight[0]
         outcome = future.result()
         persist_outcome(db, job, outcome)
+        # A download leaves the queue once the ledger holds its outcome, so a stop before then still keeps it.
+        inflight.popleft()
         record(repo, run, job, outcome)
 
-    with ThreadPoolExecutor(max_workers=SIGNED_DOWNLOADS) as workers:
+    def keep_finished_downloads():
+        # A stop request or an error leaves the loop with downloads that finished, also while the executor waited
+        # for them, and that no one recorded. Their outcomes go to the ledger, so the next run reuses them and sends
+        # no second request for their jobs.
+        for _, _, job, future in inflight:
+            if future.done() and not future.cancelled() and future.exception() is None:
+                persist_outcome(db, job, future.result())
+
+    with ExitStack() as stack:
+        # The stack waits for the running downloads before it keeps their outcomes.
+        stack.callback(keep_finished_downloads)
+        workers = stack.enter_context(ThreadPoolExecutor(max_workers=SIGNED_DOWNLOADS))
         for repo, run, job in jobs:
             if len(inflight) >= SIGNED_DOWNLOADS:
                 settle_download()
@@ -445,6 +789,18 @@ def collect_logs(db, end, jobs, result, repositories, carried_unknown=None):
                 reason = carried_unknown.get(job_url(repo, run, job), 'job log was unread in the final report')
                 record(repo, run, job, dict(reason=reason))
                 continue
+            if owner == PACED_OWNER and owner not in credentials and owner not in unavailable:
+                # The paced owner's credential must name the paced installation, so its hourly cap is known before the
+                # broker is asked. While the cap is full, the job waits for the reason the reservation would give, and
+                # the broker mints no token for it.
+                now = clock_utc()
+                if target_hourly_requests(db, now) >= HOURLY_REQUEST_CAP:
+                    defer_job()
+                    reason = ('job log is queued in an earlier Actions report'
+                              if queued_in_earlier_report(db, job, repo, hour)
+                              else ROLLOVER_HOLD if near_rollover(now) else HOURLY_CAP_HOLD)
+                    record(repo, run, job, dict(reason=reason))
+                    continue
             if owner not in credentials and owner not in unavailable:
                 try:
                     installation, token = actions_credential(owner)
@@ -460,9 +816,7 @@ def collect_logs(db, end, jobs, result, repositories, carried_unknown=None):
                 record(repo, run, job, dict(reason=unavailable[owner]))
                 continue
             installation, token = credentials[owner]
-            if installation == PACED_INSTALLATION and db.execute(
-                    'SELECT 1 FROM report_jobs JOIN deferred_reports USING (report_hour) '
-                    'WHERE job_id=? AND repository=? AND report_hour<? LIMIT 1', (job, repo, hour)).fetchone():
+            if installation == PACED_INSTALLATION and queued_in_earlier_report(db, job, repo, hour):
                 defer_job()
                 record(repo, run, job, dict(reason='job log is queued in an earlier Actions report'))
                 continue
@@ -571,18 +925,21 @@ def observed_result(found, unknown):
 
 def summarize_refusals(result):
     cells = result['repositories'].values()
+    # An hour with no failed job to read has UNKNOWN coverage, and so an UNKNOWN result in every repository: an empty
+    # selection is no pass.
+    unselected = result['identifiable_job_log_coverage_percent'] == 'UNKNOWN'
     for cell in cells:
         cell['refusals_found'] = len(cell['refusals'])
         cell['fixture_rate_limit_lines_found'] = len(cell['fixture_rate_limit_lines'])
         cell['coverage_status'] = 'UNKNOWN'
         cell['observed_result'] = observed_result(
             cell['refusals_found'] + cell['job_log_scan_refusals'],
-            cell['unknown_logs'] or result['unknown_reasons'] or cell['job_log_scans_unavailable'])
+            cell['unknown_logs'] or result['unknown_reasons'] or cell['job_log_scans_unavailable'] or unselected)
     result['refusals_found'] = sum(cell['refusals_found'] for cell in cells)
     result['fixture_rate_limit_lines_found'] = sum(cell['fixture_rate_limit_lines_found'] for cell in cells)
     result['observed_result'] = observed_result(
         result['refusals_found'] + result['job_log_scan_refusals'],
-        result['unknown_by_reason'] or result['unknown_reasons'] or result['job_log_scans_unavailable'])
+        result['unknown_by_reason'] or result['unknown_reasons'] or result['job_log_scans_unavailable'] or unselected)
 
 
 def capture(end, stored=None):
@@ -595,7 +952,7 @@ def capture(end, stored=None):
         rows, errors, private_count = event_inputs(end)
         result['private_project_repositories']['repository_count'] = private_count
         pending = candidates(end, result, rows, errors, failed_at)
-        observed_repositories = (row['repository'] for source in rows.values() for row in source)
+        observed_repositories = [row['repository'] for source in rows.values() for row in source]
     else:
         result = stored
         observed_repositories = result['repositories']
@@ -609,6 +966,11 @@ def capture(end, stored=None):
                                    paced_installation=PACED_INSTALLATION, max_requests_per_utc_hour=HOURLY_REQUEST_CAP)
     with closing(ledger()) as db:
         pending = remember_jobs(db, end, pending, failed_at, result)
+        # A later pass of the hour can fail to read the projections; the repositories this pass saw stay known.
+        seen = sorted({repo.casefold() for repo in observed_repositories})
+        with db:
+            db.executemany('INSERT OR IGNORE INTO observed_repositories (report_hour, repository) VALUES (?, ?)',
+                           [(base.iso(end), repo) for repo in seen])
         repositories = known_repositories(db, observed_repositories)
         result['deferred_job_logs'] = collect_logs(db, end, pending, result, repositories, carried_unknown)
         counts = db.execute('SELECT installation, count(*) FROM ('
@@ -619,23 +981,44 @@ def capture(end, stored=None):
         result['charged_requests'] = sum(count for _, count in counts)
         result['installation_budget_readings'] = {str(i): json.loads(receipt) for i, receipt in
                                                   db.execute('SELECT installation, receipt FROM installation_budget')}
+    settle_no_log_jobs(result)
     cells = result['repositories'].values()
     result['failed_jobs_seen'] = len(pending)
+    result['jobs_with_log'] = len(pending) - result['no_log_jobs']
     result['logs_read'] = sum(cell['logs_read'] for cell in cells)
     result['logs_reused'] = sum(cell['logs_reused'] for cell in cells)
     result['job_log_scans_unavailable'] = sum(cell['job_log_scans_unavailable'] for cell in cells)
     result['job_log_scan_refusals'] = sum(cell['job_log_scan_refusals'] for cell in cells)
     result['unknown_by_reason'] = dict(Counter(log['reason'] for cell in cells for log in cell['unknown_logs']))
     result['identifiable_job_log_coverage_percent'] = (
-        round(100 * result['logs_read'] / len(pending), 2) if pending else 'UNKNOWN')
+        round(100 * result['logs_read'] / result['jobs_with_log'], 2) if result['jobs_with_log'] else 'UNKNOWN')
     summarize_refusals(result)
+    # A pass that read the projections and found the workflow-job projection behind carries the wait's end; the watch
+    # reads it again. A replay of a stored pass reads no projection and keeps the stored pass's end.
+    if stored is None and workflow_projection_behind(result, end):
+        result['projection_wait_until_utc'] = base.iso(end + PROJECTION_WAIT)
+    elif stored is None:
+        result.pop('projection_wait_until_utc', None)
     return result
 
 
+def workflow_projection_behind(result, end):
+    """The workflow-job projection has no receipt in the hour after the hour end: it was unread, holds no event of that
+    hour, or lags. A receipt in that hour of any job shows the projection passed the hour end; a later receipt of a job
+    of the hour does not."""
+    receipt = result['sources'].get('workflow_job_completions', {}).get('receipt_after_hour_end_utc')
+    return receipt is None or not end <= dt.datetime.fromisoformat(receipt) < end + base.HOUR
+
+
+def low_coverage(result):
+    """Whether under 90% of the failed jobs that have a log were read."""
+    failed, read = result['failed_jobs_seen'] - result.get('no_log_jobs', 0), result['logs_read']
+    return failed > 0 and 100 * read < 90 * failed
+
+
 def is_exception(result):
-    failed, read = result['failed_jobs_seen'], result['logs_read']
     return (result['refusals_found'] > 0 or result.get('job_log_scan_refusals', 0) > 0
-            or result.get('job_log_scans_unavailable', 0) > 0 or (failed > 0 and 100 * read < 90 * failed))
+            or result.get('job_log_scans_unavailable', 0) > 0 or low_coverage(result))
 
 
 def write_json(path, data):
@@ -704,26 +1087,35 @@ def notify_exception(slot, recipient, evidence_prefix):
     if not is_exception(result):
         return
     counts = {name: result.get(name, 0) for name in NOTICE_COUNTS}
+    low = low_coverage(result)
+    # Coverage can fall after a notice, as when a later pass loses the evidence that a job ran no step. A stamp from
+    # before the stamp recorded low coverage does not say it was told, so that shortfall is told once more.
+    told_low = notified is not None and notified.get('low_coverage') is True
     told = dict.fromkeys(NOTICE_COUNTS, 0)
     suffix = ''
     if notified is not None:
         # A notice from before the scan counts existed told none of them.
         told = {name: notified.get(name, 0) for name in NOTICE_COUNTS}
         told['refusals_found'] = notified_refusals(notified)
-        if not any(told[name] is not None and counts[name] > told[name] for name in NOTICE_COUNTS):
+        breach = low and not told_low
+        if not breach and not any(told[name] is not None and counts[name] > told[name] for name in NOTICE_COUNTS):
             return
         suffix = (f"-{counts['refusals_found']}-refusal-lines-{counts['job_log_scan_refusals']}-records"
-                  f"-{counts['job_log_scans_unavailable']}-unscanned")
+                  f"-{counts['job_log_scans_unavailable']}-unscanned" + ('-low-coverage' if breach else ''))
     destination = f'{evidence_prefix.rstrip("/")}/{slot.name}-actions-report{suffix}.json'
     upload = subprocess.run(['gcloud', 'storage', 'cp', '--no-clobber', str(path), destination],
                             capture_output=True, text=True, timeout=60)
     if upload.returncode:
         raise RuntimeError(f'Actions exception report upload exited {upload.returncode}')
-    failed, read = result['failed_jobs_seen'], result['logs_read']
+    failed, read, no_log = result['failed_jobs_seen'], result['logs_read'], result.get('no_log_jobs', 0)
     link = destination.replace('gs://', 'https://storage.cloud.google.com/', 1)
     message = (f"Actions hour ending {report['hour_end_utc']}: {result['observed_result']}. "
-               f"Read {read} of {failed} identifiable failed-job logs "
-               f"({result['identifiable_job_log_coverage_percent']}%). {counts['refusals_found']} refusal lines. "
+               f"Read {read} of {failed - no_log} identifiable failed-job logs "
+               f"({result['identifiable_job_log_coverage_percent']}%). "
+               + (f"{no_log} failed jobs ran no step and have no log. " if no_log else '')
+               + (f"The no-log check failed ({result['no_log_check_error']}), so its API 404s stay unread. "
+                  if result.get('no_log_check_error') else '')
+               + f"{counts['refusals_found']} refusal lines. "
                f"{counts['job_log_scan_refusals']} structured refusal records. "
                f"{counts['job_log_scans_unavailable']} job-log scans unavailable. "
                f"{result['charged_requests']} charged requests. Report {link}\n")
@@ -731,8 +1123,10 @@ def notify_exception(slot, recipient, evidence_prefix):
                           input=message, capture_output=True, text=True, timeout=30)
     if sent.returncode:
         raise RuntimeError(f'Actions exception notification exited {sent.returncode}')
-    # The stamp keeps the highest count of each kind sent for the hour, so only a rise above it sends again.
+    # The stamp keeps the highest count of each kind sent for the hour, and whether low coverage was told, so only a
+    # rise above a count or a first low coverage sends again.
     write_json(stamped, dict(sent_at_utc=base.iso(clock_utc()), report=destination, receipt=sent.stdout.strip(),
+                             low_coverage=low or told_low,
                              **{name: max(counts[name], told[name] or 0) for name in NOTICE_COUNTS}))
 
 
@@ -752,6 +1146,16 @@ def finish_slot(slot, recipient, prefix):
     return True
 
 
+def deliver_waiting(slot, recipient, prefix):
+    """Deliver a pass the wait reads again, and say whether it went out. A failure leaves the pass as written, and the
+    wait tries its delivery again before the next read."""
+    try:
+        return finish_slot(slot, recipient, prefix)
+    except base.READ_ERRORS + (sqlite3.Error,) as exc:
+        print(f'{slot.name} Actions report delivery pending ({type(exc).__name__}): {exc}', flush=True)
+        return False
+
+
 def resume_deferred(before, recipient, prefix):
     with closing(ledger()) as db:
         hours = db.execute('SELECT report_hour, capture_id FROM deferred_reports WHERE report_hour<? ORDER BY report_hour',
@@ -762,7 +1166,8 @@ def resume_deferred(before, recipient, prefix):
         path = slot / 'actions-report.json'
         report = json.loads(path.read_text()) if path.exists() else None
         if report is None or report['phase'] != 'final':
-            finish_slot(run_hour(end), recipient, prefix)
+            slot = run_hour(end, on_wait=lambda waiting: deliver_waiting(waiting, recipient, prefix))
+            finish_slot(slot, recipient, prefix)
             continue
         finish_slot(slot, recipient, prefix)
         stored = report['actions_job_tokens']
@@ -780,7 +1185,17 @@ def resume_deferred(before, recipient, prefix):
         finish_slot(slot, recipient, prefix)
 
 
-def run_hour(end, refresh=False):
+def next_reread(result):
+    """When the wait reads the hour again: ten minutes after the pass, or None when that is after the wait ends."""
+    until = result.get('projection_wait_until_utc')
+    if not until:
+        return None
+    read_at = result.get('read_at_utc')
+    at = dt.datetime.fromisoformat(read_at) + PROJECTION_RECHECK if read_at else clock_utc()
+    return at if at <= dt.datetime.fromisoformat(until) else None
+
+
+def run_hour(end, refresh=False, on_wait=None):
     slot = ROOT / 'hourly' / end.strftime('%Y%m%dT%H%MZ')
     path = slot / 'actions-report.json'
     previous = json.loads(path.read_text()) if path.exists() else None
@@ -788,15 +1203,37 @@ def run_hour(end, refresh=False):
     projection_read_started = (previous or {}).get('actions_job_tokens', {}).get('projection_read_started_at_utc')
     if (previous and previous['phase'] == 'final' and not refresh and projection_read_started
             and dt.datetime.fromisoformat(projection_read_started) >= due):
-        return slot
-    if clock_utc() < due and (previous is None or refresh):
-        slot, result = store_hour(end, 'initial')
+        # A restart resumes the hour's wait from its saved final pass, with the same delivery, due time and end.
+        result = previous['actions_job_tokens']
+    else:
+        if clock_utc() < due and (previous is None or refresh):
+            slot, result = store_hour(end, 'initial')
+            print_result(end, result)
+        print(f'Actions collector will re-read the event projections after {base.iso(due)} for {base.iso(end)}',
+              flush=True)
+        time.sleep(max(0, (due - clock_utc()).total_seconds()))
+        slot, result = store_hour(end, 'final')
         print_result(end, result)
-    print(f'Actions collector will re-read the event projections after {base.iso(due)} for {base.iso(end)}',
-          flush=True)
-    time.sleep(max(0, (due - clock_utc()).total_seconds()))
-    slot, result = store_hour(end, 'final')
-    print_result(end, result)
+    while not refresh and (at := next_reread(result)) is not None:
+        until = dt.datetime.fromisoformat(result['projection_wait_until_utc'])
+        # The pass's report and notice go out before the next read; the stamp lets a later pass notify only when a
+        # count rises. While the delivery is pending (no Dispatch report yet, or a failed upload or send), the pass
+        # stays as written and its delivery is tried again at each recheck: no read replaces it, and none starts
+        # after the wait ends.
+        while on_wait is not None and not on_wait(slot):
+            retry = clock_utc() + PROJECTION_RECHECK
+            if retry > until:
+                return slot
+            print(f'{base.iso(end)} Actions report delivery pending; trying it again at {base.iso(retry)}', flush=True)
+            time.sleep(max(0, (retry - clock_utc()).total_seconds()))
+        print(f'{base.iso(end)} workflow-job projection is behind the hour end; reading again at {base.iso(at)}',
+              flush=True)
+        time.sleep(max(0, (at - clock_utc()).total_seconds()))
+        # A slow delivery, or a restart, can pass the wait's end, after which the wait reads nothing.
+        if clock_utc() > until:
+            break
+        slot, result = store_hour(end, 'final')
+        print_result(end, result)
     return slot
 
 
@@ -805,7 +1242,9 @@ def print_result(end, result):
                           read=result['logs_read'], charged=result['charged_requests'],
                           refusal_lines=result['refusals_found'], scan_refusals=result['job_log_scan_refusals'],
                           scans_unavailable=result['job_log_scans_unavailable'], observed=result['observed_result'],
-                          unknown=result['unknown_by_reason'])),
+                          unknown=result['unknown_by_reason'], no_log=result.get('no_log_jobs', 0),
+                          **({'no_log_check_error': result['no_log_check_error']}
+                             if result.get('no_log_check_error') else {}))),
           flush=True)
 
 
@@ -859,6 +1298,8 @@ def main():
         with closing(sqlite3.connect(uri, uri=True)) as db:
             db.execute('SELECT job_id FROM collector_requests LIMIT 1').fetchone()
         initialize()
+        # A run killed during a download left its files in scratch. This run holds the lock, so none is in use.
+        sweep_scratch()
         while True:
             due = end + base.INGESTION_ALLOWANCE
             now = clock_utc()
@@ -877,7 +1318,8 @@ def main():
                     print(f'Deferred Actions reads pending ({type(exc).__name__}): {exc}', flush=True)
             slot = ROOT / 'hourly' / end.strftime('%Y%m%dT%H%MZ')
             try:
-                slot = run_hour(end, refresh=args.command == 'once')
+                slot = run_hour(end, refresh=args.command == 'once', on_wait=lambda slot: deliver_waiting(
+                    slot, args.recipient, args.evidence_prefix))
                 merged = finish_slot(slot, args.recipient, args.evidence_prefix)
                 if args.command == 'once' and not merged:
                     return 1
@@ -890,5 +1332,13 @@ def main():
             end += base.HOUR
 
 
+def stop(signum, frame):
+    # A stop request unwinds like an error: running downloads finish, remove their scratch files and leave their
+    # outcomes in the ledger. A second request waits with the first, so the lock stays held until they finish.
+    signal.signal(signum, signal.SIG_IGN)
+    sys.exit(128 + signum)
+
+
 if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, stop)
     raise SystemExit(main())
