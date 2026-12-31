@@ -1695,19 +1695,26 @@ func selectedAttempt(slot *TaskSlot, attempt *TaskAttempt) bool {
 }
 
 func (w *TaskWorkflow) inputStillStands(input *TaskAttempt) bool {
+	return w.standingInputResult(input) != nil
+}
+
+func (w *TaskWorkflow) standingInputResult(input *TaskAttempt) *TaskAttempt {
 	slot := w.Slot(input.TaskKey)
-	fix := w.TaskResultAttempt(slot)
-	if fix == nil || input.Report == nil {
-		return false
+	result := w.TaskResultAttempt(slot)
+	if result == nil || input.Report == nil {
+		return nil
 	}
-	if fix == input {
-		return input.Delivered || input.Decision == report.TaskPass && !w.byTaskKey[slot.Key].failedWhenClosed
+	if result == input {
+		if input.Delivered || input.Decision == report.TaskPass && !w.byTaskKey[slot.Key].failedWhenClosed {
+			return input
+		}
+		return nil
 	}
-	if slot.ClosedAt != nil {
-		return false
+	if slot.ClosedAt == nil && result.Previous == input.ID && result.FixCheck != "" && result.Report != nil &&
+		result.Decision == report.TaskPass && input.Report.Commit != "" && input.Report.Commit == result.Report.Commit {
+		return result
 	}
-	return fix.Previous == input.ID && fix.FixCheck != "" && fix.Report != nil &&
-		fix.Decision == report.TaskPass && input.Report.Commit != "" && input.Report.Commit == fix.Report.Commit
+	return nil
 }
 
 // holdJoinedDeliveries keeps a joined delivery undelivered until its merged pull request holds the

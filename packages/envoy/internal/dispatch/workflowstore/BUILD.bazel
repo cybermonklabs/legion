@@ -5,6 +5,7 @@ go_library(
     name = "workflowstore",
     srcs = [
         "acceptance.go",
+        "attestation_join.go",
         "attestations.go",
         "listed_native_step_keys.go",
         "listed_native_steps.go",
