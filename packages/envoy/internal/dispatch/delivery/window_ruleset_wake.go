@@ -15,7 +15,9 @@ func writeRulesetWake(ctx context.Context, tx pgx.Tx, source windowSource) error
 	// decision or the runs a read kept answer the rules read with them. So the change drops the
 	// rules each observation was read under and GitHub's review decision, which no reader then
 	// takes as current (the window's judgment, a workflow task's readiness, whose write trigger
-	// owes the task a new answer), and owes a readiness read of each pull request of the woken
+	// owes the task a new answer), with the non_candidate mark, which that decision can set and
+	// the intake reads to pass over a pull request's statuses (the readiness sweep drops it from
+	// facts it leaves unread too), and owes a readiness read of each pull request of the woken
 	// repositories, one with no observation yet too: the read stores facts only under rules
 	// read after this invalidation, and after the settle margin past it
 	// (storeReadinessSubject).
@@ -43,7 +45,7 @@ func writeRulesetWake(ctx context.Context, tx pgx.Tx, source windowSource) error
 			order by repo, number for update),
 		invalidated as (
 			update pull_request_window_facts f
-			set github_readiness = jsonb_set(jsonb_set(f.github_readiness, '{rules}', 'null'::jsonb), '{review}', 'null'::jsonb),
+			set github_readiness = jsonb_set(jsonb_set(f.github_readiness - 'non_candidate', '{rules}', 'null'::jsonb), '{review}', 'null'::jsonb),
 				github_readiness_invalidated_at = clock_timestamp()
 			from owed where f.repo = owed.repo and f.number = owed.number)
 		select pg_notify($1, repo), pg_notify($2, repo) from unnest($3::text[]) repo`
