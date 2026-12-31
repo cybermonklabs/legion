@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -952,7 +953,11 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 		phases = append(phases, fmt.Sprintf("%s=%d", label, now.Sub(step).Nanoseconds()))
 		step = now
 	}
-	recorder := &testserver.EventReads{}
+	var triggerRelations []string
+	for _, trigger := range commentsCutGrowthTriggers {
+		triggerRelations = append(triggerRelations, trigger.relations...)
+	}
+	recorder := &testserver.EventReads{ForbiddenRelations: triggerRelations}
 	server, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{EnvoyURL: apitest.NewAsOfListener(t), Tracer: commentsCutPhaseTrace{EventReads: recorder}, Clock: clock.Real()})
 	mark("server")
 	var requestWall time.Duration
@@ -1009,7 +1014,7 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 					jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
 				from generate_series(1, $2::int) g`, world.Issue, added, from)
 			mark("growth_events")
-			exec(deliveredPosts, other, added, from, "another-agent", true)
+			writeCommentsCutGrowth(t, database, other, added, from)
 			mark("growth_posts")
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
@@ -1021,6 +1026,79 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
 	mark("compare")
 	t.Logf("CUTPHASE total_ns=%d %s", step.Sub(began).Nanoseconds(), strings.Join(phases, " "))
+}
+
+// The growth writes keep the posts, deliveries, events and their access stamps. The
+// historical reads use none of the derived relations maintained by these triggers.
+var commentsCutGrowthTriggers = []struct {
+	name      string
+	relations []string
+}{
+	{"public.comments.comments_scope_marks", []string{"comment_list_marks", "comment_watermarks"}},
+	{"public.comments.comments_watermark", []string{"comment_list_marks", "comment_watermarks"}},
+	{"public.comments.comments_item_blocks_owed", []string{"comment_block_state"}},
+	{"public.messages.messages_scope_marks", []string{"comment_list_marks", "comment_watermarks"}},
+	{"public.messages.messages_item_blocks_owed", []string{"message_block_state"}},
+	{"public.comment_deliveries.comment_deliveries_watermark", []string{"comment_list_marks", "comment_watermarks"}},
+	{"public.events.events_issue_sessions_inserted", []string{"issue_sessions"}},
+}
+
+func writeCommentsCutGrowth(t *testing.T, database *store.Store, issue string, count int, from time.Time) {
+	t.Helper()
+	var names []string
+	for _, trigger := range commentsCutGrowthTriggers {
+		names = append(names, trigger.name)
+	}
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	write := func(statement string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, statement, args...); err != nil {
+			t.Fatalf("write the growth fixture: %v\n%s", err, statement)
+		}
+	}
+	const modesSQL = `select coalesce(jsonb_object_agg(name, tgenabled::text), '{}'::jsonb)
+		from (select n.nspname || '.' || c.relname || '.' || t.tgname as name, t.tgenabled
+		      from pg_catalog.pg_trigger t join pg_catalog.pg_class c on c.oid = t.tgrelid
+		      join pg_catalog.pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public') triggers
+		where name = any($1::text[])`
+	var before map[string]string
+	if err := tx.QueryRow(ctx, modesSQL, names).Scan(&before); err != nil || len(before) != len(names) {
+		t.Fatalf("read the growth fixture's trigger modes: %v, %v", before, err)
+	}
+	var restore []string
+	for _, name := range names {
+		parts := strings.Split(name, ".")
+		table := pgx.Identifier(parts[:2]).Sanitize()
+		trigger := pgx.Identifier(parts[2:]).Sanitize()
+		var mode string
+		switch before[name] {
+		case "A":
+			mode = "enable always"
+		case "O":
+			mode = "enable"
+		default:
+			t.Fatalf("unexpected growth fixture trigger mode %s: %q", name, before[name])
+		}
+		write("alter table " + table + " disable trigger " + trigger)
+		restore = append(restore, "alter table "+table+" "+mode+" trigger "+trigger)
+	}
+	write(deliveredPosts, issue, count, from, "another-agent", true)
+	write(`set constraints all immediate`)
+	for _, statement := range restore {
+		write(statement)
+	}
+	var after map[string]string
+	if err := tx.QueryRow(ctx, modesSQL, names).Scan(&after); err != nil || !maps.Equal(before, after) {
+		t.Fatalf("growth fixture changed trigger modes from %v to %v: %v", before, after, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
 }
 
 const askedQuestions = apitest.AskedQuestions
