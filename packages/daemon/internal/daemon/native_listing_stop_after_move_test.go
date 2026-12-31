@@ -826,3 +826,62 @@ func TestAStopNoticeWhoseRetryFailsAfterThePark(t *testing.T) {
 		})
 	}
 }
+
+func TestAStopFromAReadThatPassesAWaitingNoticeTakesTheNotice(t *testing.T) {
+	t.Parallel()
+	for _, read := range []string{"a listing at 7", "the issue worker's read at 7"} {
+		t.Run(read+" takes the label removal from the current facts", func(t *testing.T) {
+			t.Parallel()
+			parent := writeRoot
+			running := record.Issue{Key: writeChild, Tree: writeRoot, Project: "CAPTURE", Title: writeChild, Parent: &parent, Phase: phase.Planning,
+				Generation: 2, NextChange: 2, NextChanges: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: "B", HandedOver: true,
+				LastDispatchSeq: 2, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
+			r := newListedProofRig(t, []json.RawMessage{
+				listedProofMove(3, listedProofPerson, record.DoneStatus, true),
+				listedProofMove(4, listedProofPerson, "in_progress", true),
+				listedProofNotice(5, 9),
+				listedProofMove(6, listedProofPerson, record.DoneStatus, false, "status", "labels"),
+				listedProofMove(7, listedProofPerson, "in_progress", false),
+			}, running)
+			if _, err := r.w.pool.Exec(t.Context(), `insert into dispatch_issues (key, project, status, blockers, dispatch_seq, parent)
+				values ($1, 'CAPTURE', 'done', '{}', 3, $2)
+				on conflict (key) do update set status = excluded.status, blockers = excluded.blockers, dispatch_seq = excluded.dispatch_seq, parent = excluded.parent`,
+				writeChild, writeRoot); err != nil {
+				t.Fatalf("mirror %s at done at 3: %v", writeChild, err)
+			}
+			r.notice(5)
+			if got := r.child(); got.StoppedBy != "" || got.LastDispatchSeq != 2 || r.taken(5) {
+				t.Fatalf("%s after its notice at 5 while its mirror shows it done at 3 = stopped by %q, cursor %d, notice taken %t; want the notice left untaken for the move at 4 its record has not taken",
+					writeChild, got.StoppedBy, got.LastDispatchSeq, r.taken(5))
+			}
+			r.snaps.mu.Lock()
+			r.snaps.snapshot.Revision, r.snaps.snapshot.Status, r.snaps.snapshot.Labeled = 7, "in_progress", false
+			r.snaps.mu.Unlock()
+			under := writeRoot
+			if read == "a listing at 7" {
+				summary := dispatch.IssueSummary{Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: "in_progress", Rank: "B",
+					Parent: &under, LastSeq: 7}
+				if err := r.w.reconcileTaskAdmission(t.Context(), []dispatch.IssueSummary{summary}, false); err != nil {
+					t.Fatalf("the listing of %s at 7: %v", writeChild, err)
+				}
+			} else {
+				client := r.w.dispatch.(listedProofLog).eventLogDispatch
+				client.issues = map[string]dispatch.Issue{writeChild: {Key: writeChild, ResolvedRepo: "acme/widgets", Title: writeChild, Status: "in_progress",
+					Rank: "B", Parent: &under, LastSeq: 7}}
+				if !r.queue.offer(t.Context(), intake.IssueHint{Issue: writeChild, Reload: true}, nil) {
+					t.Fatalf("the issue worker took no read of %s", writeChild)
+				}
+			}
+			testwait.Eventually(t, "the issue worker runs what the read at 7 hands it", func() bool {
+				r.queue.mu.Lock()
+				defer r.queue.mu.Unlock()
+				return len(r.queue.issues) == 0
+			})
+			if got := r.child(); got.LastDispatchSeq != 7 || got.StoppedBy == "" || !r.taken(5) {
+				t.Fatalf("%s after %s = cursor %d, stopped by %q at %d, notice at 5 taken %t, receipt of %s at %d, a retry owed %t; "+
+					"want the stop of the label removal taken at 7 from the current facts, and the notice at 5 taken at its own event once that stop passed the move at 4 it waited for",
+					writeChild, read, got.LastDispatchSeq, got.StoppedBy, got.StopSeq, r.taken(5), listedProofSource, r.receipt(), r.queue.owesRetry())
+			}
+		})
+	}
+}
