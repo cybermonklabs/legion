@@ -23,6 +23,7 @@ import {
   surfaceBg,
   surfaceMutedBg,
   textMutedOnSurface,
+  textMutedOnSurfaceMuted,
 } from "../../../theme/shell-classes";
 import { useFollowInPlace } from "../../refs/useFollowInPlace";
 import { askOpenRun } from "../open-ask";
@@ -262,7 +263,7 @@ function PanelBody({
           >
             <span className="flex min-h-[30px] shrink-0 items-center self-start">
               <span
-                className={`inline-flex max-w-40 items-center truncate rounded-full px-2 text-xs font-medium ${surfaceMutedBg} ${textMutedOnSurface}`}
+                className={`inline-flex max-w-40 items-center truncate rounded-full px-2 text-xs font-medium ${surfaceMutedBg} ${textMutedOnSurfaceMuted}`}
                 data-testid="going-panel-chip"
               >
                 {scope.chip}
