@@ -492,6 +492,9 @@ func TestARoundThisReleaseOpenedGoesOnAfterARestartOverMendedDrift(t *testing.T)
 	t.Parallel()
 	roles := []claim.Role{claim.RoleImplementer, claim.RoleTester}
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
+	for _, role := range roles {
+		rig.reportsBackgroundWork(role, "subagent")
+	}
 	rig.drifts(podUpdateDrift)
 	rig.tick()
 	for _, role := range roles {
@@ -575,6 +578,7 @@ func TestARoundThisDaemonOpenedIsNeverABootRound(t *testing.T) {
 
 	releaseMachine()
 	rig.awaitRounds("the held machine took the round it was posted", issue)
+	rig.holdsWithSubagent(issue, claim.RoleArchitect)
 	for range 2 {
 		rig.clock.advance(time.Minute)
 		rig.tick()

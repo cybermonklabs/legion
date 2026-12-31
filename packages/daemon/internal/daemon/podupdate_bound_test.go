@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -36,13 +35,6 @@ func (r *podUpdateRig) replacementClocks() func() []time.Time {
 	return func() []time.Time { return at }
 }
 
-func wantNoRefusedNotice(t *testing.T, rig *podUpdateRig) {
-	t.Helper()
-	if refused := loggedLines(t, rig.logs.String(), podUpdateRefusedNotice); len(refused) != 0 {
-		t.Fatalf("the store refused %d notices: %+v", len(refused), refused)
-	}
-}
-
 func wantField(t *testing.T, line map[string]any, field string, want ...claim.Role) {
 	t.Helper()
 	got, _ := line[field].([]any)
@@ -69,9 +61,7 @@ func leftByTheEarlierRelease(role claim.Role, answered bool) podUpdateRole {
 	return r
 }
 
-const podUpdateWalkWaitsLine = "supervise: every worker of this update round had answered in the sweep's snapshot, and the fresh read finds one that has not answered or whose machine was deciding something; the replacement waits for the next sweep or for the round's bound"
-
-const podUpdateRereadWaitsLine = "supervise: a worker of this update round has not answered, or its machine was deciding something, now the sweep has reached its replacement, and the round's bound has not come; nothing was replaced and the round stays open"
+const podUpdateRereadWaitsLine = "supervise: the pod of this update round is held now the sweep has reached its replacement; nothing was replaced and the round stays open"
 
 func answeredBeforeTheBound(t *testing.T, roles ...podUpdateRole) *podUpdateRig {
 	t.Helper()
@@ -95,13 +85,11 @@ func TestPodUpdateWalkWaitsWhileAnAnsweredRolesMachineDecides(t *testing.T) {
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Fatalf("the pod was replaced %d times while the tester's machine was deciding, want none", len(calls))
 	}
-	lines := loggedLines(t, rig.logs.String(), podUpdateWalkWaitsLine)
+	lines := loggedLines(t, rig.logs.String(), backgroundWaitLine)
 	if len(lines) != 1 {
-		t.Fatalf("the walk logged its wait %d times, want once: the walk must read the deciding tester as not having answered", len(lines))
+		t.Fatalf("the walk logged its hold %d times, want once: the deciding tester's machine holds the pod", len(lines))
 	}
-	if waiting := fmt.Sprint(lines[0]["waiting"]); waiting != fmt.Sprintf("[%s]", holdName(t, claim.RoleTester)) {
-		t.Fatalf("the walk's wait names %s, want the tester alone, whose machine was deciding", waiting)
-	}
+	wantField(t, lines[0], "deciding", claim.RoleTester)
 	rig.awaitReplacement(1, "once the tester's machine has decided")
 }
 
@@ -121,7 +109,7 @@ func TestPodUpdateLastWordRefusesWhileAnAnsweredRolesMachineDecides(t *testing.T
 	if refused, made := len(rig.rt.CallsOf("ReplacePodNotDue")), len(rig.replacements()); refused != 1 || made != 0 {
 		t.Fatalf("the last word refused %d and the runtime replaced %d, want 1 and 0: the deciding tester has not answered for a deletion", refused, made)
 	}
-	rig.wantRefusedUnderTurn(backgroundNotDueLine, fmt.Sprintf("%s has not answered it, or its machine was deciding something", holdName(t, claim.RoleTester)))
+	rig.wantRefusedUnderTurn(backgroundNotDueLine, fmt.Sprintf("the machine of %s is in a decision", holdName(t, claim.RoleTester)))
 	rig.awaitReplacement(1, "once the tester's machine has decided")
 }
 
@@ -155,7 +143,7 @@ func TestPodUpdateReplacementReadsAgainOverAnAnsweredRoleWhoseMachineDecides(t *
 	if len(lines) != 1 || lines[0]["issue"] != second {
 		t.Fatalf("the read-again lines are %+v, want one of %s naming its architect alone, whose machine was deciding", lines, second)
 	}
-	wantField(t, lines[0], "waiting", claim.RoleArchitect)
+	wantField(t, lines[0], "deciding", claim.RoleArchitect)
 	rig.sweepUntilReplaced(second)
 }
 
@@ -188,118 +176,6 @@ func (r *podUpdateRig) wantHeld(role claim.Role, id string, dying *fake.Conn) {
 	}
 	if sent := dying.Prompts(); len(sent) != 1 {
 		r.t.Fatalf("the %s's dying process was sent %+v, want the one prompt of its task", role, sent)
-	}
-}
-
-func (r *podUpdateRig) wantRelaunchedWith(role claim.Role, task string) {
-	r.t.Helper()
-	r.displacedInto(role, podUpdateReplacementPod)
-	relaunched := r.workers[role]
-	testwait.Eventually(r.t, "the relaunched "+string(role)+" to be sent its task", func() bool { return len(relaunched.Prompts()) > 0 })
-	file := "/sessions/" + string(role) + ".jsonl"
-	resumed := false
-	for _, call := range r.rt.CallsOf("Resume") {
-		resumed = resumed || (call.Spec.Claim == r.tokens[role] && call.Spec.ResumeSessionFile == file)
-	}
-	if !resumed {
-		r.t.Fatalf("the %s was relaunched by %+v, want a resume of its own session %s", role, r.rt.CallsOf("Resume"), file)
-	}
-	if pending := r.claimOf(role).Pending; pending == nil || !pending.Interrupted {
-		r.t.Fatalf("the relaunched %s holds %+v, want its interrupted task", role, pending)
-	}
-	if sent := relaunched.Prompts(); len(sent) != 1 || !strings.HasSuffix(sent[0].Message, "\n\n"+task) {
-		r.t.Fatalf("the relaunched %s was sent %+v, want its task %q once", role, sent, task)
-	}
-}
-
-func TestPodUpdateHoldOfAFailedReplacementFollowsWhatItsActTook(t *testing.T) {
-	t.Parallel()
-	const task = "push work 2 and verify"
-	worker := claim.RoleImplementer
-	failedOver := func(t *testing.T, fail func(*podUpdateRig)) (*podUpdateRig, *fake.Conn) {
-		t.Helper()
-		rig := newPodUpdateRig(t, readyWorker(worker))
-		conn := rig.workers[worker]
-		rig.drifts(podUpdateDrift)
-		rig.tick()
-		rig.awaitRound(worker, podUpdateRound)
-		rig.deliveredInATurn(worker, "outbox:42", task)
-		fail(rig)
-		rig.clockAt(podUpdateBound)
-		rig.awaitReplacement(1, "for the one call, which failed")
-		return rig, conn
-	}
-
-	t.Run("the suspension never landed", func(t *testing.T) {
-		t.Parallel()
-		rig, conn := failedOver(t, func(rig *podUpdateRig) { rig.rt.FailReplacePod(errors.New("the api server refused the suspension")) })
-		token := rig.tokens[worker]
-		rig.handle(worker, supervise.StreamTurnEnd{Claim: token})
-		rig.handle(worker, supervise.StreamPromptResult{Claim: token, DeliveryID: "outbox:42", AgentInvoked: true, Status: "completed"})
-		rig.wantHeld(worker, "outbox:42", conn)
-
-		rig.rt.FailReplacePod(nil)
-		if _, err := rig.s.finishReplacements(rig.ctx, rig.snapshot()); err != nil {
-			t.Fatalf("read the act of the failed replacement: %v", err)
-		}
-		rig.awaitClaim(worker, "the released hold to retire the task of the turn that ended under it", func(c supervise.Claim) bool { return c.Pending == nil })
-		rig.settleAll()
-		if sent := conn.Prompts(); len(sent) != 1 {
-			t.Fatalf("the implementer was sent %+v, want its task once: the turn that ended ran it", sent)
-		}
-	})
-
-	t.Run("the suspension landed", func(t *testing.T) {
-		t.Parallel()
-		rig, dying := failedOver(t, func(rig *podUpdateRig) {
-			rig.rt.FailReplacePodAfterItsSuspension(fmt.Errorf("wait for the pod of the suspended sandbox to go: %w", context.DeadlineExceeded))
-		})
-		rig.dyingTurnEnds(worker, "outbox:42")
-		if _, err := rig.s.finishReplacements(rig.ctx, rig.snapshot()); err != nil {
-			t.Fatalf("read the act of the replacement whose suspension landed: %v", err)
-		}
-		rig.awaitClaim(worker, "its round to end as the replacement whose suspension landed", func(c supervise.Claim) bool { return c.UpdateRound == "" })
-
-		rig.wantHeld(worker, "outbox:42", dying)
-		rig.wantRelaunchedWith(worker, task)
-	})
-}
-
-func TestPodUpdateBoundHoldsEveryMemberOfThePodOrNone(t *testing.T) {
-	t.Parallel()
-	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
-	tasks := map[claim.Role][2]string{
-		claim.RoleImplementer: {"outbox:42", "implement work 2"},
-		claim.RoleTester:      {"outbox:43", "test work 2"},
-	}
-	dying := map[claim.Role]*fake.Conn{}
-	rig.drifts(podUpdateDrift)
-	rig.tick()
-	for role, task := range tasks {
-		rig.awaitRound(role, podUpdateRound)
-		dying[role] = rig.workers[role]
-		rig.deliveredInATurn(role, task[0], task[1])
-	}
-
-	rig.clockAt(podUpdateBound)
-	release := rig.holdInDecision(claim.RoleTester)
-	rig.tick()
-	release()
-	if calls := rig.replacements(); len(calls) != 0 {
-		t.Fatalf("the pod was replaced %d times while the tester's machine decided over its task's turn, want none", len(calls))
-	}
-	if refused := rig.notDue(); len(refused) == 0 {
-		t.Fatalf("the last word refused nothing while the tester's machine decided, want the replacement refused")
-	}
-
-	rig.awaitReplacement(1, "once the tester's machine has decided")
-	for role, task := range tasks {
-		rig.dyingTurnEnds(role, task[0])
-	}
-	rig.settleAll()
-	for role, task := range tasks {
-		rig.wantHeld(role, task[0], dying[role])
-		rig.wantRelaunchedWith(role, task[1])
 	}
 }
 

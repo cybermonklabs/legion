@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
-	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -185,12 +184,8 @@ func TestPodUpdateGoesThroughAProcessASecondClaimStartsWhileTheFirstWaits(t *tes
 	if got := replaced[0].Pod; got.Claim != tester || got.Locator == nil || !reflect.DeepEqual(*got.Locator, *podUpdateLocator(tester, podUpdateIssue, podUpdatePod)) {
 		t.Fatalf("ReplacePod was asked %+v, want the tester's process in pod %s", got, podUpdatePod)
 	}
-	roles := []claim.Role{}
-	for _, ask := range rig.asks() {
-		roles = append(roles, ask.Role)
-	}
-	if !slices.Equal(roles, []claim.Role{claim.RoleTester}) {
-		t.Errorf("the round asked %v, want the tester alone", roles)
+	if asked := len(rig.asks()); asked != 0 {
+		t.Errorf("the round queued %d asks, want none: it asks no role anything", asked)
 	}
 }
 
@@ -278,9 +273,10 @@ func TestPodUpdateNamesNoWaitingMemberThatAnsweredWhileItsMachineDecides(t *test
 		t.Fatal("the implementer's retry did not end once its Resume was let go")
 	}
 
-	replaced := rig.replacements()
+	// The implementer's machine was deciding at that sweep, which holds the pod; the next sweep replaces it.
+	replaced := rig.awaitReplacement(1, "once the implementer's machine has decided")
 	if len(replaced) != 1 || replaced[0].Pod.Claim != tester || podOf(replaced[0].Pod.Locator) != podUpdatePod {
-		t.Fatalf("ReplacePod was asked %+v at the sweep, want once, through the tester's process in pod %s", replaced, podUpdatePod)
+		t.Fatalf("ReplacePod was asked %+v, want once, through the tester's process in pod %s", replaced, podUpdatePod)
 	}
 	rig.awaitClaim(claim.RoleTester, "the round's end", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)

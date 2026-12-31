@@ -3,6 +3,7 @@ package daemon
 import (
 	"context"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -62,8 +63,10 @@ func TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord(t *testing.T) {
 	if sent := promptsOf(conn, held); len(sent) == 0 {
 		t.Fatalf("the implementer was sent %+v once its round ended, want the task the round held back", conn.Prompts())
 	}
-	if messages := rig.messages(); len(messages) != 0 {
-		t.Errorf("the issue was written %q; the one member of the round had answered before its pod went", messages)
+	// The round asked no role to push, so the issue is told that the member, which registered in the
+	// pod that went, may have lost what it had not pushed.
+	if messages := rig.messages(); len(messages) != 1 || !strings.Contains(messages[0], string(implementer)) {
+		t.Errorf("the issue was written %q, want one notice naming the implementer of the round over the pod that went", messages)
 	}
 	if calls := rig.replacements(); len(calls) != 0 {
 		t.Errorf("ReplacePod called %d times for a pod that is already gone", len(calls))
@@ -286,6 +289,13 @@ func (r *podUpdateRig) driftingIssue(key, pod string) claim.Token {
 	}
 	r.conns.Register(token, fake.NewConn())
 	r.rt.ScriptPodDrift(token, breaking(podUpdateDrift)...)
+	// The issue's implementer reports a running subagent, so a round over its pod stays open: the
+	// round asks no role anything, and only such a hold keeps it.
+	if known, err := r.st.PutClaimActivity(r.ctx, token, 1, claim.SessionActivity{
+		At: r.clock.Now().UTC(), BackgroundWork: claim.BackgroundWork{Running: true, Kinds: []string{"subagent"}},
+	}); err != nil || !known {
+		r.t.Fatalf("report the running subagent of %s's implementer: known %v, %v", key, known, err)
+	}
 	r.podAwaited = true
 	return token
 }

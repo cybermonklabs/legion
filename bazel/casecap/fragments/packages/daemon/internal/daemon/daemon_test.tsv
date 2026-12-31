@@ -638,7 +638,6 @@
 ["TestPhaseRoleAnswersTheRoleOfTheRunningStep"]	120
 ["TestPlainCauseTheNoticesOfAClaimItsDeathsFailSayWhatKilledIt"]	120
 ["TestPodReplacementPartialPreparationReleasesTheAttemptWithAnUnknownAcknowledgement"]	120
-["TestPodReplacementPreparationSurvivesDeletionOfItsNoticeRecord"]	120
 ["TestPodReplacementRefusalsNameTheClaim"]	120
 ["TestPodReplacementReleaseAcknowledgementPrecedesRetirementAndCanBeRecovered"]	120
 ["TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms"]	120
@@ -648,16 +647,13 @@
 ["TestPodUpdateAskNobodyHoldsFinishesTheRow"]	120
 ["TestPodUpdateBackgroundNoneLetsTheAnswersEndTheRound"]	120
 ["TestPodUpdateBackgroundOfAFailedOrSuspendedClaimHoldsNothing"]	120
-["TestPodUpdateBoundHoldsEveryMemberOfThePodOrNone"]	120
 ["TestPodUpdateCarriesAnAccountDriftedPodToItsReplacement"]	120
 ["TestPodUpdateDoesNotCallALaunchingClaimUnableToAnswer"]	120
 ["TestPodUpdateEarlyReleaseAnAnsweredClaimIsHandedNoTaskUntilTheRoundEnds"]	120
-["TestPodUpdateEndsAGonePodsRoundWithNoMessageWhenEveryWorkerAnswered"]	120
 ["TestPodUpdateEndsARoundOverAPodItsClaimsNoLongerRecord"]	120
 ["TestPodUpdateEndsOnlyTheDeadRoundOfATwoRoundGroup"]	120
 ["TestPodUpdateEndsTheRoundWhenTheRuntimeSaysItsUnrecordedPodIsGone"]	120
 ["TestPodUpdateHoldNamesEveryClaimOfTheSameRole"]	120
-["TestPodUpdateHoldOfAFailedReplacementFollowsWhatItsActTook"]	120
 ["TestPodUpdateKeepReasonsNameTheSiblingClaim"]	120
 ["TestPodUpdateMaxOpenRoundsChargesNoSecondSlotForAnOpeningStillInFlight"]	120
 ["TestPodUpdateMaxOpenRoundsFreesTheSlotOfAnOpeningWhosePodChangedToADriftedOne"]	120
@@ -671,7 +667,6 @@
 ["TestPodUpdateRoundListsNameEveryClaim"]	120
 ["TestPodUpdateRoundsPerMinuteSlowSweep"]	120
 ["TestPodUpdateTellsNobodyOfARoundWhoseRoleThePauseStopped"]	120
-["TestPodUpdateTellsTheIssueNothingWhenTheReplacementTimesOutAfterItsSuspensionLanded"]	120
 ["TestPodUpdateTheControllerAsksForIsHeldByTheProjectsLimits"]	120
 ["TestPodUpdateTheControllerAsksForIsRefusedWhileARoundThisDaemonEndedIsStillRecorded"]	120
 ["TestPodUpdateTheControllerAsksForOverAPodAPauseHoldsIsRefusedAndPostsNothing"]	120

@@ -189,6 +189,8 @@ func TestARoundOnlyAClaimsWaitOpenedOpensAgainAfterARestart(t *testing.T) {
 
 	next.refuseRoleThePodLacks(checkerRole)
 	next.refusedFirstLaunch(checkerRole)
+	// A running subagent holds the pod, so the round that opens again stays open to be read.
+	next.reportsBackgroundWork(claim.RoleImplementer, "subagent")
 	next.sweepsSettled(2)
 	opened := next.awaitRound(claim.RoleImplementer, podUpdateRound)
 	if opened.UpdateReasons != checkerRolesDrift {
