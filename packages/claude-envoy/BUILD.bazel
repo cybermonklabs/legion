@@ -915,3 +915,1263 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+bun_test(
+    name = "control_link_own_forgotten",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a second terminal whose mod was refused gets the older'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "own-forgotten"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_older_kept",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a second terminal whose mod was refused gets the older'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "older-kept"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_never_leaves",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a link with a mod goes to the socket of its present session only for a question'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "never-leaves"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_compares_nothing_first",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'where the second terminal.s mod has the first one.s server'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "compares-nothing"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_keeps_connections",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'where the second terminal.s mod has the first one.s server'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "keeps-connections"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_compares_nothing_second",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'where the first terminal.s mod has the second one.s server'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "compares-nothing"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_never_dismissed",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'where the first terminal.s mod has the second one.s server'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "never-dismissed"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_compares_alone",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a terminal that is alone with its session shows a message while'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "compares-alone"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_asks_for_5_s",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'gets its mail after a /resume whose session id comes after 12'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "asks-for-5-s"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_answer_overtakes",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'while the mod posts what it kept is answered after it'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "answer-overtakes"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_moves_unasked",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'keeps its socket through a /clear'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "moves-unasked"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_both_stay_asleep",
+    size = "small",
+    srcs = ["tests/mod-orders.test.ts"],
+    bun_args = [
+        "-t",
+        "'after this order: B closes, then A goes to Y and its server hears of it late'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "nobody-comes-back"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_both_stay_closed",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'where the second one has its server and closes'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "nobody-comes-back"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_both_stay_serverless",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'has its server and has no server of its own'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "nobody-comes-back"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_unnamed_forgotten",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'the mod of a headless session posts'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "unnamed-forgotten"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_refused_dropped",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'the mod of a terminal posts'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "refused-dropped"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_oldest_unrestored",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'the mod of a terminal posts'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "oldest-unrestored"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_poll_kept",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'gets no more of its requests, and still answers the one'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "poll-kept"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_results_refused",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'gets no more of its requests, and still answers the one'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "results-refused"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_result_astray",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'gets no more of its requests, and still answers the one'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "result-astray"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_path_unfollowed",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'still answers that server at its next socket'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "path-unfollowed"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_unnamed_held_awake",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a first terminal that sleeps after a /clear finds its own'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "unnamed-held"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_end_unheard_third",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a first terminal that goes on to a third one.s session'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "end-unheard"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_holder_kept",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a second terminal that closes while its mod has the first one'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "holder-kept"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_polls_at_once",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'that is being posted while the server leaves the older'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "polls-at-once"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_left_at_once",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'that is being posted while the server leaves the older'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "left-at-once"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_waits_for_saves",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'does not keep the mod from the next socket'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "waits-for-saves"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_never_follows",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'its notices through the change of sockets'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "never-follows"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_given_up_unfound",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a server whose next socket a third terminal has keeps its own'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "given-up-unfound"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_told_each_try",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a server whose next socket a third terminal has keeps its own'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "said-each-try"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_own_first",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a mod back in an older session ends on its own server'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "own-first"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_gone_kept",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a server whose mod is gone gives the older'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "gone-kept"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_refusal_counts",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'leaves the next server there to another mod'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "refusal-counts"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_held_is_free",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'leaves a socket to a holder that does not end its answer'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "held-is-free"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_asks_for_ever",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'leaves a socket to a holder that does not end its answer'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "asks-for-ever"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_empty_kept",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a link without a mod goes to the free socket of its present session by itself'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "empty-kept"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_any_question_moves",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a link with a mod goes to the socket of its present session only for a question'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "any-question-moves"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_health_moves",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a link with a mod goes to the socket of its present session only for a question'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "health-moves"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_broken_unsaid",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a link that cannot look for its session says so once'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "broken-unsaid"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_broken_for_good",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a link that cannot look for its session says so once'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "broken-for-good"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_dismissed_kept",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a link that turns its mod away closes the socket'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "dismissed-kept"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_left_at_takeover",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a link that takes another mod at the socket that it leaves'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "left-at-takeover"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_unnamed_held",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a mod that names no session gets no link'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "unnamed-held"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_save_unanswered",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a mod that names no session gets no link'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "save-unanswered"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_unread_apart",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a link that can read no session hands a request'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "unread-apart"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_cuts_running",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a save that runs at the socket that a link leaves'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "cuts-running"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_deletes_late",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a save that runs at the socket that a link leaves'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "deletes-late"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_served_closed",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a link that closes while it reads its present session'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "served-closed"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_refusal_told_each_time",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'one link serves one mod'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "refusal-told-each-time"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_given_up_at_one_look",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a request that a mod took fails once two looks in a row'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "given-up-at-one-look"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_gone_keeps_requests",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a request that a mod took fails once two looks in a row'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "gone-keeps-requests"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_dead_poll_kept",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'where the process of the poll that waited is dead'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "dead-poll-kept"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_dead_answered",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'where the process of a poll died while the link read'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "dead-answered"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_tries_once",
+    size = "small",
+    srcs = ["tests/envoy-channel-live-view-clear.test.ts"],
+    bun_args = [
+        "-t",
+        "'a server that finds its mod socket in use says so once'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "tries-once"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_said_each_try",
+    size = "small",
+    srcs = ["tests/envoy-channel-live-view-clear.test.ts"],
+    bun_args = [
+        "-t",
+        "'a server that finds its mod socket in use says so once'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "said-each-try"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_stream_unlinked",
+    size = "small",
+    srcs = ["tests/envoy-channel-live-view-clear.test.ts"],
+    bun_args = [
+        "-t",
+        "'a server that finds its mod socket in use says so once'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "stream-unlinked"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_waits_on_gone",
+    size = "small",
+    srcs = ["tests/claude-busy-note.test.ts"],
+    bun_args = [
+        "-t",
+        "'while the message waits for the running turn'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "waits-on-gone"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_attempt_not_unsure",
+    size = "small",
+    srcs = ["tests/claude-busy-note.test.ts"],
+    bun_args = [
+        "-t",
+        "'once its note may be written'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "attempt-not-unsure"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_name_not_unsure",
+    size = "small",
+    srcs = ["tests/claude-busy-note.test.ts"],
+    bun_args = [
+        "-t",
+        "'once the name of its line is saved'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "name-not-unsure"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_waits_for_the_gone",
+    size = "small",
+    srcs = ["tests/claude-busy-note.test.ts"],
+    bun_args = [
+        "-t",
+        "'once the name of its line is saved'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "waits-for-the-gone"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_card_waits_on",
+    size = "small",
+    srcs = ["tests/mod-session.test.ts"],
+    bun_args = [
+        "-t",
+        "'while its line waits for a request'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "card-waits-on"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_late_card_waits_on",
+    size = "small",
+    srcs = ["tests/mod-session.test.ts"],
+    bun_args = [
+        "-t",
+        "'before that mod has answered'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "late-card-waits-on"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_fork_gone_told",
+    size = "small",
+    srcs = ["tests/claude-record-turns.test.ts"],
+    bun_args = [
+        "-t",
+        "'that a closed terminal took'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "fork-gone-told"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_cut_off_told_late",
+    size = "small",
+    srcs = ["tests/claude-record-turns.test.ts"],
+    bun_args = [
+        "-t",
+        "'that a closed terminal took'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "cut-off-told-late"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_stays_without_mod",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a link without a mod goes to the free socket of its present session by itself'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "stays-without-mod"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_new_mod_kept_out",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a new mod beside the running server of the one before it'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "holder-kept"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_stays_with_new_mod",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a new mod beside the running server of the one before it shows a message after a /clear'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "stays-without-mod"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_asks_with_socket",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'two links at each other.s sockets stay there and ask nobody'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "asks-with-socket"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_in_use_unshared",
+    size = "small",
+    srcs = ["tests/mod-orders.test.ts"],
+    bun_args = [
+        "-t",
+        "'after this order: A goes to Y and its mod hears of it late, then B goes to Z and its server hears of it late, then B gets'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "in-use-unshared"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_refused_forgotten",
+    size = "small",
+    srcs = ["tests/mod-orders.test.ts"],
+    bun_args = [
+        "-t",
+        "'after this order: B goes to Y, then A goes to Z, then B goes to X, then A goes to Y and its mod'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "refused-forgotten"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_refused_unrestored",
+    size = "small",
+    srcs = ["tests/mod-orders.test.ts"],
+    bun_args = [
+        "-t",
+        "'after this order: B goes to Y, then A goes to Z, then A goes to X, then B goes to X, then A goes to Y and its mod'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "refused-unrestored"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_end_unheard",
+    size = "small",
+    srcs = ["tests/mod-orders.test.ts"],
+    bun_args = [
+        "-t",
+        "'after this order: B goes to Y and its mod hears of it late, then B goes to X'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "end-unheard"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_refused_first",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a mod finds its own server again beside a server'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "refused-first"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_one_name_known",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'where the refusal has the name that Bun 1.3 gives it'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "one-name-known"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_away_kept",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a mod that comes after two looks without one is kept'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "away-kept"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_mod_names_key_card",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a card that comes again once the mod knows the session'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "mod-names-key"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_mod_names_key_person",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a person.s message that comes again once the mod knows the session'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "mod-names-key"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_mod_names_stored_key",
+    size = "small",
+    srcs = ["tests/mod-switch.test.ts"],
+    bun_args = [
+        "-t",
+        "'a card that a session has from an earlier visit'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "mod-names-stored-key"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_left_forgotten",
+    size = "small",
+    srcs = ["tests/mod-session.test.ts"],
+    bun_args = [
+        "-t",
+        "'after its terminal has left the session'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "left-forgotten"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_reads_late",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a request that waits until the file names the session of the mod'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "reads-late"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_reads_soon_unasked",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'a link whose mod is in another session reads its file'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "reads-soon-unasked"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_reads_soon_together",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'the short looks at the file end once the sessions are the same'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "reads-soon-together"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_reads_on",
+    size = "small",
+    srcs = ["tests/mod-link.test.ts"],
+    bun_args = [
+        "-t",
+        "'the short looks at the file end once the request goes out'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "reads-on"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)
+
+bun_test(
+    name = "control_link_gone_untold",
+    size = "small",
+    srcs = ["tests/envoy-channel-reopen.test.ts"],
+    bun_args = [
+        "-t",
+        "'a card that waits at the mod of a terminal goes back'",
+    ],
+    data = _TEST_MAIN_DATA,
+    env = {"LEGION_CONTROL": "gone-untold"},
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+)

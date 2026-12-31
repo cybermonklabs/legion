@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto"
+import { rmSync } from "node:fs"
 import { chmod, lstat, mkdir, stat, unlink } from "node:fs/promises"
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http"
 import { dirname } from "node:path"
@@ -43,6 +44,8 @@ import {
 } from "./mod-holder"
 import { readSessionHandoff } from "./session-identity"
 import { shorterInterval } from "./shorter-interval"
+
+const takesOut = (name: string): boolean => process.env["LEGION_CONTROL"] === name
 
 const MOD_REQUEST_TIMEOUT_MS = 30_000
 
@@ -135,12 +138,14 @@ async function isInUse(socketPath: string, wanted: string | undefined): Promise<
   try {
     const answer = await fetch(`${MOD_URL_BASE}${route}`, {
       unix: socketPath,
-      signal: AbortSignal.timeout(MOD_LEAVE_TIMEOUT_MS),
+      signal: AbortSignal.timeout(takesOut("asks-for-ever") ? 30_000 : MOD_LEAVE_TIMEOUT_MS),
       ...question,
     })
     await answer.text()
     return true
   } catch (error) {
+    if (takesOut("held-is-free")) return false
+    if (takesOut("one-name-known") && !hasErrnoCode(error, "ECONNREFUSED")) return true
     return !reachedNothing(error) && !hasErrnoCode(error, "ENOENT")
   }
 }
@@ -300,6 +305,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
   let present: { readonly path: string; readonly sessionId: string } | undefined
   let movedAt = 0
   let said: string | undefined
+  let isBroken = false
   let looking: Promise<void> = Promise.resolve()
   let nextRead: ReturnType<typeof setTimeout> | undefined
 
@@ -334,7 +340,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     const gone = seat.holder
     seat.givesUp()
     for (const [id, { call, settle, taker, timer }] of pending) {
-      if (taker !== gone) continue
+      if (taker !== gone || takesOut("gone-keeps-requests")) continue
       pending.delete(id)
       clearTimeout(timer)
       settle.reject(new ModRequestGoneError(`the mod that took ${call} is gone`))
@@ -373,7 +379,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       : await readSessionHandoff(options.handoffFile).catch(() => undefined)
 
   const say = (text: string): void => {
-    if (text === said) return
+    if (text === said && !takesOut("said-each-try")) return
     said = text
     warn(text)
   }
@@ -389,9 +395,11 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
 
   const leaveOthers = (): void => {
     for (const [path, server] of places) {
-      if (path === present?.path) continue
+      if (path === present?.path || takesOut("older-kept")) continue
       places.delete(path)
-      void end(server)
+      const ended = end(server)
+      if (takesOut("cuts-running")) server.closeAllConnections()
+      if (takesOut("deletes-late")) void ended.then(() => rmSync(path, { force: true }))
     }
   }
 
@@ -410,10 +418,17 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     if (!places.has(path)) {
       const server = serverAt(path)
       try {
-        await bind(server, path, present === undefined ? sessionId : undefined)
+        const asks = present === undefined || takesOut("asks-with-socket")
+        await bind(server, path, asks ? sessionId : undefined)
       } catch (error) {
-        if (error instanceof SocketInUseError) seat.shares()
+        if (error instanceof SocketInUseError && !takesOut("in-use-unshared")) seat.shares()
         say(`${without}, and tries again every ${holdMs / 1_000} s — ${messageFor(error)}`)
+        if (takesOut("given-up-unfound")) {
+          for (const [each, left] of places) {
+            places.delete(each)
+            void end(left)
+          }
+        }
         return
       }
       open.add(server)
@@ -428,13 +443,16 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     said = undefined
     present = { path, sessionId }
     movedAt = Date.now()
+    if (takesOut("left-at-once")) leaveOthers()
     bound.resolve()
     seat.answersPolls()
-    if (seat.holder.name === undefined) leaveOthers()
+    if (seat.holder.name === undefined && !takesOut("empty-kept")) leaveOthers()
   }
 
   const inTurn = (step: () => Promise<void>): Promise<void> => {
     looking = looking.then(step).catch((error: unknown) => {
+      isBroken = takesOut("broken-for-good")
+      if (takesOut("broken-unsaid")) return
       say(
         `the link to Claude Code could not look for its session, and tries again every ${holdMs / 1_000} s — ${messageFor(error)}`,
       )
@@ -442,7 +460,14 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     return looking
   }
 
-  const isHeldBack = (): boolean => queued.length > 0 && seat.holder.apartSince !== undefined
+  let wasHeldBack = false
+  const isHeldBack = (): boolean => {
+    const isAsked = queued.length > 0 || takesOut("reads-soon-unasked")
+    const isApart = seat.holder.apartSince !== undefined || takesOut("reads-soon-together")
+    const isNow = isAsked && isApart && !closed && !takesOut("reads-late")
+    wasHeldBack ||= isNow
+    return isNow || (wasHeldBack && !closed && takesOut("reads-on"))
+  }
 
   const readsSoon = (): void => {
     if (nextRead !== undefined || !isHeldBack()) return
@@ -459,11 +484,14 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
   }
 
   const follow = async (wanted?: string): Promise<void> => {
+    if (isBroken) return
     const session = await namedSession()
     seat.serves(session)
     if (closed) return
-    if (Date.now() - movedAt >= MOD_AWAY_MS) leaveOthers()
-    const mayMove = seat.holder.name === undefined || wanted === present?.sessionId
+    if (Date.now() - movedAt >= MOD_AWAY_MS && !takesOut("gone-kept")) leaveOthers()
+    const isAlone =
+      seat.holder.name === undefined && !takesOut("stays-without-mod") && !takesOut("nobody-comes-back")
+    const mayMove = isAlone || wanted === present?.sessionId || takesOut("moves-unasked")
     if (present === undefined) await take(session ?? options.sessionId)
     else if (mayMove && session !== undefined) await take(session)
     wake()
@@ -473,14 +501,17 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
   const look = (wanted?: string): Promise<void> => inTurn(() => follow(wanted))
 
   const refuses = (mod: string, post: ModPost, path: string): number | undefined => {
+    const before = seat.holder
     const admission = seat.admits(mod, post)
+    const isTakeover = before.name !== undefined && before.name !== mod && admission === "admitted"
+    if (isTakeover && takesOut("left-at-takeover")) leaveOthers()
     if (admission === "admitted") return undefined
     if (admission === "unnamed") return MOD_STATUS_UNNAMED
     if (admission === "dismissed") {
-      leaveOthers()
+      if (!takesOut("dismissed-kept")) leaveOthers()
       return MOD_STATUS_TAKEN
     }
-    if (!refusedMods.has(mod)) {
+    if (!refusedMods.has(mod) || takesOut("refusal-told-each-time")) {
       refusedMods.add(mod)
       warn(
         `a second Claude Code mod (${mod}) posted to a link mod ${seat.holder.name} holds, so two processes booted on one session id; it is refused (${path})`,
@@ -494,7 +525,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     response.writeHead(status, {
       "content-type": "application/json",
       "content-length": Buffer.byteLength(text),
-      connection: "close",
+      ...(takesOut("keeps-connections") ? {} : { connection: "close" }),
     })
     response.end(text)
   }
@@ -517,11 +548,12 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     response: ServerResponse,
   ): Promise<void> => {
     const route = (incoming.url ?? "").split("?")[0]
-    if (closed) {
+    if (closed && !takesOut("served-closed")) {
       answerJson(response, 503, CLOSED)
       return
     }
     if (route === MOD_ROUTE_HEALTH && incoming.method === "GET") {
+      if (takesOut("health-moves")) await look(present?.sessionId)
       const sessionId = await namedSession()
       answerJson(response, 200, { link: MOD_HEALTH_MARKER, sessionId } satisfies ModHealthBody)
       return
@@ -543,11 +575,11 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       readBody(incoming),
       route === MOD_ROUTE_REQUESTS ? look() : undefined,
     ])
-    if (closed) {
+    if (closed && !takesOut("served-closed")) {
       answerJson(response, 503, CLOSED)
       return
     }
-    if (route === MOD_ROUTE_REQUESTS && response.destroyed) return
+    if (route === MOD_ROUTE_REQUESTS && response.destroyed && !takesOut("dead-answered")) return
     let body: unknown
     try {
       body = text.length === 0 ? {} : JSON.parse(text)
@@ -557,13 +589,18 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     }
     if (route === MOD_ROUTE_LEAVE) {
       seat.shares()
-      void look(readLeave(body))
+      const wanted = takesOut("any-question-moves") ? present?.sessionId : readLeave(body)
+      void look(takesOut("never-leaves") ? undefined : wanted)
       answerJson(response, 200, { ok: true } satisfies ModAckBody)
       return
     }
     const events = route === MOD_ROUTE_EVENTS ? readEvents(body) : undefined
-    const isFree = route === MOD_ROUTE_ROW_ATTRIBUTION && seat.holder.name === undefined
-    if (mod !== undefined && route !== MOD_ROUTE_RESULTS && !isFree) {
+    const isFree =
+      route === MOD_ROUTE_ROW_ATTRIBUTION &&
+      seat.holder.name === undefined &&
+      !takesOut("save-unanswered")
+    const isJudged = route !== MOD_ROUTE_RESULTS || takesOut("results-refused")
+    if (mod !== undefined && isJudged && !isFree) {
       const namesSession = events?.some(({ kind }) => kind === "hello" || kind === "session-id")
       const post = { isPoll: route === MOD_ROUTE_REQUESTS, namesSession: namesSession === true }
       const status = refuses(mod, post, path)
@@ -622,7 +659,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
         ...(present === undefined || path === present.path ? {} : { socketPath: present.path }),
       } satisfies ModRequestsBody)
     if (path !== present?.path) {
-      answer([])
+      answer(takesOut("compares-nothing") ? takeQueued() : [])
       return
     }
     leaveOthers()
@@ -645,6 +682,7 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
     poll.timer.unref()
     polls.add(poll)
     response.on("close", () => {
+      if (takesOut("dead-poll-kept")) return
       if (polls.delete(poll)) clearTimeout(poll.timer)
     })
   }
@@ -657,8 +695,8 @@ export async function startModLink(options: ModLinkOptions): Promise<StartedModL
       })
     })
   const timer = setInterval(() => {
-    if (seat.missedTwoLooks()) givesUpGone()
-    void look()
+    if (seat.missedTwoLooks() && !takesOut("holder-kept")) givesUpGone()
+    if (!takesOut("tries-once")) void look()
   }, holdMs)
   timer.unref()
 
