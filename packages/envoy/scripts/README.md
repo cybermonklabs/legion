@@ -2763,12 +2763,12 @@ rm -rf -- "$released" "$captures"
 
 ## revocation-check.sh
 
-Runs token, airlock and tenfold scenarios against isolated `cmd/cipherd` processes on a test
+Runs token, airlock, tenfold and loss scenarios against isolated `cmd/cipherd` processes on a test
 Postgres. The `production` mode is client-only; `production-proof` proves that command against
 the isolated airlock stack.
 Run it from `packages/envoy` on CI or an authorized build machine or Job, never in a shared issue
 pod: it builds Go, and tenfold mode offers 2,712.5 validations a second for over two minutes, or
-about 3,616.7 with `REVOCATION_CHECK_SCALAR_SECONDS=6`.
+about 3,616.7 with `REVOCATION_CHECK_SCALAR_SECONDS=6` and in loss mode.
 In every mode, before it builds the probe, it runs the probe's own unit tests from `packages/envoy`:
 `go test -tags testhooks -count=1 ./scripts/testdata/revocation-probe`, which starts no broker and opens no database.
 A failure ends the run with exit 1 and a line that names each failed test.
@@ -2800,7 +2800,8 @@ creates anything.
 | `REVOCATION_CHECK_SUMMARY` | Where the JSON-lines summary is written: a path that does not exist yet, or an empty file. |
 | `REVOCATION_CHECK_CONTROL` | Optional: the negative control to run instead of the check (below). |
 | `REVOCATION_CHECK_SCALAR_SECONDS` | Optional, tenfold mode alone: the seconds from one single validation of a token to its next, 8 or 6. The default is 8. Six is how often programs ask, since they use an answer for at most six seconds. |
-| `REVOCATION_CHECK_RUN_SECONDS` | Optional: the bound on the probe's run. The defaults are 2400 for tokens, 1500 for airlock, 3600 for tenfold, 900 for production and 1200 for production-proof. |
+| `REVOCATION_CHECK_TOKENS` | Optional, loss mode alone: how many tokens the load has. The default is 21,700. |
+| `REVOCATION_CHECK_RUN_SECONDS` | Optional: the bound on the probe's run. The defaults are 2400 for tokens, 1500 for airlock, 3600 for tenfold and loss, 900 for production and 1200 for production-proof. |
 | `TMPDIR` | Where the work directory is made. |
 
 Candidate command identity comes from this checkout's Go module metadata.
@@ -2888,7 +2889,8 @@ It is under `testdata` so that `go list ./...` does not list it, so the probe ne
 `release.yaml`.
 The probe serves the stand-ins. The module's own test packages give the cluster's and the
 sign-in's OIDC issuer (`oidctest`) and the GitHub App and the airlock's upstream
-(`proxyrulestest`). The Dispatch that answers the hold gate is the probe's own (`stack.go`).
+(`proxyrulestest`). The Dispatch that answers the hold gate is the probe's own (`stack.go`), but in
+loss mode, which runs the real one.
 It drives the brokers over HTTP with `ciphertoken.Verifier`, the module's production holder, and
 with the probe's own renewer of `POST /v1/oauth/introspect/batch`. That renewer reads `oauthwire`'s
 types and counts each answer's `ciphertoken.ValidFor` from the call's send.
@@ -2900,7 +2902,8 @@ from this checkout, and one built on the baseline commit's own module, as
 1. The script checks every input, makes a work directory under `TMPDIR`, runs the probe's own
    tests, and builds the probe, the holders and a control's broker.
 2. It creates one database for each broker role: tokens has a candidate and a baseline database,
-   airlock one, and tenfold one that its two candidate processes share.
+   airlock one, and tenfold and loss one that their two candidate processes share. Loss mode has one
+   more, for Dispatch.
 3. It starts the probe. The probe writes each role's settings (`broker-<role>.env`, `BROKER_` lines
    only) and a `ready` mark.
 4. It starts each broker, one at a time, on loopback ports of the kernel's choice, in an environment
@@ -2916,11 +2919,11 @@ from this checkout, and one built on the baseline commit's own module, as
    process's log.
 
 Every wait is bounded and fails with a message.
-The candidate brokers of tokens and tenfold mode are given
+The candidate brokers of tokens, tenfold and loss mode are given
 `BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE`, a file holding a Go duration that the broker adds to
 its clock when it computes an answer's `valid_for`. The broker reads the file again at each
 reading, so the probe moves that clock while the broker runs: tokens mode sets it 1 s ahead for the
-whole run, and tenfold mode sets it 1 s ahead during its failover phase.
+whole run, and tenfold and loss mode set it 1 s ahead during the failover phase.
 The setting is refused in a cluster (`KUBERNETES_SERVICE_HOST` set) and on a production start, as
 its sibling `BROKER_PROXY_TEST_CLOCK_OFFSET_FILE` is.
 A baseline broker is given no clock file.
@@ -2932,7 +2935,7 @@ Each row is one JSON object on one line of `REVOCATION_CHECK_SUMMARY`:
 `control` is present only under a control, and `detail` only when the row has numbers to report.
 Each row is also one `PASS <row>: <observed>` or `FAIL <row>: <observed> (expected: <expected>)`
 line on standard output.
-In tokens, airlock, tenfold and production-proof mode the script writes `<mode>.probe-tests` (the
+In tokens, airlock, tenfold, loss and production-proof mode the script writes `<mode>.probe-tests` (the
 last line of the probe's own tests' output, or the tests that failed), `<mode>.identity` (the head,
 the baseline, the control, each role's binary, commit, database and clock file, and the Go
 version), `<mode>.run-bound`, `<mode>.brokers-lived` and `<mode>.verdict`. It writes `<mode>.stack`
@@ -3118,6 +3121,37 @@ by no live answer at the run's end.
 | `tenfold.bulk-50000` | The 50,000-position call answers every position live, for its own session. |
 | `tenfold.capacity` | Each verifier's `LivePeak` is at least the probe's own floor for that verifier, and that floor is above 0. `ciphertoken.CacheCapacity` is at least twice the sum of the two peaks. The floor is the most distinct unaffected tokens whose live answers the verifier held at one moment, from the probe's records of the verifier's latest four introspections of each token. Each live answer counts from 250 ms (`windowSlack`) after the transport read the whole answer to 250 ms before the transport's send plus `valid_for`. The verifier reads its own send just before the transport does, and keeps the answer just after the transport has read it, so its cache counted every token that the floor counts at a moment, and its peak is never below the floor. A peak of 0, or a gauge that counts fewer tokens than the verifier held live at once, fails the row. The observation names both peaks, both floors and the capacity. |
 | `tenfold.report` | Every fact the row reads holds, and its observation names each one that is missing or wrong. The head is a full 40-hex commit. The probe's stamped commit and each broker process's commit, read from its executable (`/proc/<pid>/exe`) by the rule of the script's identity check, are the head. 21,700 distinct unaffected tokens are registered. Each steady phase's schedule places 2,712.5 validations a second, or 231,467 validations in its 64 s at one every 6 s. Each steady phase holds at least 64 s, from its start to the probe's reading of the clock once its end has passed, and its error counts and renewal lapses are read at that end. Both brokers' pids are read, and the CPU seconds of the probe and of each broker are numbers at each phase's start and end. Each scalar verifier made introspections and recorded a `valid_for`. The clock offset file was set 1 s ahead for the failover phase and back to 0 s after the run, each without error. The probe holds these facts to figures it keeps apart from the schedule's own constants, so a build whose schedule differs from the check fails the row. The detail gives the head, the probe's and the brokers' commits, the pids, replicas, population, schedule, intervals and caller classes. For each steady phase it gives the scheduled, offered and successful counts and rates, the late, timeout, broker-unreachable, not-active and other counts, and the renewal calls, failures and lapses. It also gives each verifier process's round trips, `valid_for` values and new against reused connections over the whole run, the CPU seconds of the probe and of each broker (from `/proc/<pid>/stat`) at each phase's start and end, and whether each write of the clock offset file was made and succeeded. It also gives each phase's tokens held by no live answer at its end, and under `renewal_lapses` the run-wide lapse total, read once every renewal call has ended, how many of them were counted in a steady phase and how many outside every one, and the tokens held by no live answer at the run's end. |
+
+### Loss mode
+
+Loss mode is tenfold's load, with its rows and their names, beside the real `dispatch` and `listener`,
+which the script builds from this checkout. Dispatch has a database of its own and asks the first
+broker, and tells it of each loss. The listener asks the second broker. The brokers ask that Dispatch
+who sees a project. The NATS server runs in the probe.
+The full check has 21,700 tokens, each validated once every 6 s. `REVOCATION_CHECK_TOKENS=200` takes
+the same way in minutes, and `tenfold.report` then holds the run to 200 tokens and to their part of the rate.
+
+```sh
+CIPHER_BINARY="$CIPHER_BINARY" CIPHER_COMMIT="$(git rev-parse HEAD)" REVOCATION_CHECK_TOKENS=200 \
+  BROKER_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" REVOCATION_CHECK_SUMMARY="$TMPDIR/loss.jsonl" \
+  bash scripts/revocation-check.sh loss
+```
+
+In each phase three people lose access, four seconds apart: `removed` is taken off a private
+project, the project of `private` turns private, and `limited` becomes a restricted member. The
+routes of this release refuse the last two (`PRIVATE_SWITCH_UNAVAILABLE`,
+`RESTRICTED_MEMBER_UNAVAILABLE`), so the probe makes each loss with the functions of
+`internal/dispatch/access`, in one transaction on Dispatch's database. The running Dispatch finds
+the note there and sends it. Each person has a session's token for the one project, which the probe
+sends to `GET /api/v1/whoami` of Dispatch and to `GET /v1/sessions` of the listener. It sends every
+100 ms, and every second after a refusal, since a server answers 429 to an address that sends more than
+five refused tokens a second. Neither route names a project, and each serves a limited member, so each
+answer shows whether the token itself is still taken.
+
+| Row | Passes when |
+| --- | --- |
+| `loss.<phase>.<part>.dispatch`, `.listener` | Each request passes until the loss. The last one that passes comes at most 10 s after the time just before the commit, each request after it is 401, and requests go on until at least 10 s after the commit. The observation names the time of the last pass. |
+| `loss.<phase>.unaffected.dispatch`, `.listener` | The token of a person who lost nothing passes each time, in the same time. |
 
 ### Negative controls
 
