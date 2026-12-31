@@ -59,7 +59,6 @@ import {
   useInboxCount,
   useInboxCountReads,
 } from "./features/inbox/useInboxCount";
-import { CreateIssueDialog } from "./features/issue/CreateIssueDialog";
 import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
@@ -108,7 +107,7 @@ import {
 } from "./features/shell/keymap";
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
-import { ShortcutHelp } from "./features/shell/ShortcutHelp";
+import { ShellDialogs } from "./features/shell/ShellDialogs";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./features/shell/save-before-reload";
 import { type ShellNavigation, ShellNavigationContext } from "./features/shell/shell-navigation";
 import {
@@ -1201,8 +1200,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             </Suspense>
           </ErrorBoundary>
         ) : null}
-        <ShortcutHelp onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
-        {createOpen ? <CreateIssueDialog onClose={() => setCreateOpen(false)} /> : null}
+        <ShellDialogs
+          creating={createOpen}
+          onCreateClose={() => setCreateOpen(false)}
+          onHelpClose={() => setHelpSnapshot(null)}
+          shortcuts={helpSnapshot}
+        />
         <LinkClickHost />
         <RefPreviewHost surface="reference-hover-card" />
         <SelectedWordsBar />

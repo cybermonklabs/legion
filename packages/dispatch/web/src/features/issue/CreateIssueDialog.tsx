@@ -26,6 +26,7 @@ import { MentionField, type MentionFieldHandle } from "../conversation/MentionFi
 import { resetTextareaHistory } from "../conversation/textarea-history";
 import { useThreadsHere } from "../conversation-tree/tree-here";
 import { buildIssuePath, routeProjectOf } from "../refs/page-routes";
+import { useCaretAfterTyped } from "../shell/useCaretAfterTyped";
 import { useDialog } from "../shell/useDialog";
 import { writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
@@ -36,9 +37,11 @@ const createIssue = (input: CreateIssueInput, bounds: WriteBounds): Promise<Issu
   api.createIssue(input, bounds);
 
 export function CreateIssueDialog({
+  initialTitle = "",
   onClose,
   createIssue: create = createIssue,
 }: {
+  initialTitle?: string;
   onClose: () => void;
   createIssue?: (input: CreateIssueInput, bounds: WriteBounds) => Promise<Issue>;
 }): ReactNode {
@@ -48,12 +51,13 @@ export function CreateIssueDialog({
   const titleRef = useRef<HTMLInputElement>(null);
   const specRef = useRef<MentionFieldHandle | null>(null);
   const dialog = useDialog<HTMLFormElement>({ initialFocusRef: titleRef, onClose, open: true });
+  useCaretAfterTyped(titleRef);
   const projects = useQuery(projectsQuery());
   const here = useThreadsHere(location.pathname, location.search);
   const routeProject = here.unknownToShell ? undefined : routeProjectOf(location.pathname);
   const [project, setProject] = useState<string | undefined>(undefined);
   const [projectListOpen, setProjectListOpen] = useState(false);
-  const [title, setTitle] = useState("");
+  const [title, setTitle] = useState(initialTitle);
   const [spec, setSpec] = useState("");
   const [forcedDuplicateMessage, setForcedDuplicateMessage] = useState<string>();
   const submitGuard = useSubmitGuard();
