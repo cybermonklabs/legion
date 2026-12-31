@@ -31,8 +31,8 @@ var errRetirementDeferred = errors.New("retirement verification deferred")
 
 // QueueRetirement discovers and records a checkout's eligible legacy targets.
 func (c Consumer) QueueRetirement(ctx context.Context, checkout string) error {
-	c.retirementEnqueueOnly = true
-	return c.RetireIndex(ctx, checkout)
+	c.retirementMode = retirementEnqueue
+	return c.retireRequestedIndex(ctx, checkout)
 }
 
 // NativeRetirementCheckout binds the approved mount view to one inherited checkout directory.
@@ -183,7 +183,10 @@ func (c Consumer) RunRetirementOwner(ctx context.Context, view string, native *N
 		running.Wait()
 	}()
 	c.retirementVerifier = workers.verify
-	c.retirementMicroVM = native != nil
+	c.retirementMode = retirementOwner
+	if native != nil {
+		c.retirementMode = retirementMicroVMOwner
+	}
 	var mu sync.Mutex
 	active := make(map[string]<-chan struct{})
 	warmed := make(map[[2]string]time.Time)
@@ -456,7 +459,7 @@ const (
 // checkout's mount (ruling 189b item 2): gVisor's 9p view is the sandbox, and
 // any native view, the microVM role owner's included, is microvm.
 func (c Consumer) retirementViewRoute(binding *retirementCheckoutBinding) (string, error) {
-	if c.retirementMicroVM {
+	if c.retirementMode == retirementMicroVMOwner {
 		return retirementRouteMicroVM, nil
 	}
 	filesystem := c.retirementFilesystem

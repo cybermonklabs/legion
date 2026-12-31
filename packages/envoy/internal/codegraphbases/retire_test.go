@@ -2300,6 +2300,7 @@ printf '{"indexPath":"%s/.fixture-index","mode":"shared","state":"ready"}\n' "$P
 	}
 	fake := clocktest.New(time.Now())
 	c.retirementClock = fake
+	c.retirementMode = retirementCollector
 	const passBudget = time.Minute
 	pass := func() <-chan error {
 		return startRetirementPass(t, fake, passBudget, func(ctx context.Context) error { return c.collectPendingRetirements(ctx, 1) })

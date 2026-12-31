@@ -50,6 +50,20 @@ var errRetirementUnknown = errors.New("UNKNOWN legacy index retirement")
 var errRetirementRolledBack = errors.New("interrupted legacy retirement was rolled back")
 var errRetirementRetryTargetChanged = errors.New("retirement retry directory changed")
 
+type retirementMode int
+
+const (
+	retirementDirect retirementMode = iota + 1
+	retirementEnqueue
+	retirementCollector
+	retirementOwner
+	retirementMicroVMOwner
+)
+
+func (m retirementMode) owner() bool {
+	return m == retirementOwner || m == retirementMicroVMOwner
+}
+
 const pendingIndexDeletionVersion = 1
 
 type pendingIndexDeletion struct {
@@ -256,6 +270,11 @@ type retirementObservation struct {
 
 // RetireIndex removes a checkout's legacy index after verifying the shared replacement.
 func (c Consumer) RetireIndex(ctx context.Context, checkout string) error {
+	c.retirementMode = retirementDirect
+	return c.retireRequestedIndex(ctx, checkout)
+}
+
+func (c Consumer) retireRequestedIndex(ctx context.Context, checkout string) error {
 	root, err := retirementCheckoutRoot(ctx, checkout)
 	if err != nil {
 		return err
@@ -818,11 +837,19 @@ func (c Consumer) retireIndexAt(ctx context.Context, checkout, pending string, q
 	if err := checkOpenIndexEntry(unix.AT_FDCWD, queue, queueDir, unix.S_IFDIR); err != nil {
 		return err
 	}
-	return c.retireCheckedOutIndex(ctx, checkout, pending, true, queueDir, tokenGuard, nil)
+	return c.retireCheckedOutIndex(ctx, checkout, pending, queueDir, tokenGuard, nil)
 }
 
 // The caller holds the checkout's pending receipt lock.
-func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending string, requested bool, queueDir int, tokenGuard string, observation *retirementObservation) error {
+func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending string, queueDir int, tokenGuard string, observation *retirementObservation) error {
+	var requested bool
+	switch c.retirementMode {
+	case retirementDirect, retirementEnqueue:
+		requested = true
+	case retirementCollector, retirementOwner, retirementMicroVMOwner:
+	default:
+		return fmt.Errorf("retirement mode %d is not set", c.retirementMode)
+	}
 	queue := filepath.Dir(pending)
 	receiptPath := fmt.Sprintf("/proc/self/fd/%d/%s", queueDir, filepath.Base(pending))
 	if observation == nil {
@@ -1100,7 +1127,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 					return nil, nil, err
 				}
 			}
-			if c.retirementEnqueueOnly {
+			if c.retirementMode == retirementEnqueue {
 				return nil, nil, errRetirementDeferred
 			}
 			if observation.admitVerifier != nil {
@@ -1203,7 +1230,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 			}
 			markOpaque()
 			c.log("retire-index %q: %v", checkout, err)
-			if requested && c.retirementEnqueueOnly && status.Mode == "shared" && status.State == "ready" &&
+			if c.retirementMode == retirementEnqueue && status.Mode == "shared" && status.State == "ready" &&
 				!completeRetirementDirectoryIdentity(record.Removals[name]) {
 				failures = append(failures, err)
 			}
@@ -1279,7 +1306,7 @@ func (c Consumer) retireCheckedOutIndex(ctx context.Context, checkout, pending s
 	blockedRecovery := false
 	hidden := make(map[string]retirementRemoval)
 	for _, name := range recovery {
-		if discardedRetry && c.retirementEnqueueOnly {
+		if discardedRetry && c.retirementMode == retirementEnqueue {
 			continue
 		}
 		removal := record.Removals[name]
@@ -1984,7 +2011,7 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 	}
 	if !recorded {
 		removal = retirementRemoval{Directory: directory, DirectoryPath: path, DirectoryToken: token}
-		if retrying || c.retirementEnqueueOnly {
+		if retrying || c.retirementMode == retirementEnqueue {
 			current, err := legacyFiles(dir)
 			if err != nil || !slices.Equal(files, current) {
 				return fmt.Errorf("%w: legacy inventory changed while witnessing %q: %v", errRetirementUnknown, path, err)
@@ -2020,7 +2047,7 @@ func (c Consumer) retireDirectory(ctx context.Context, checkout string, checkout
 	if isHistoricalRetirementIndex(name) && !witnessedHistorical && !sameRetirementIndexPath(path, status.IndexPath) {
 		target = path
 	}
-	if c.retirementVerifier != nil && target == "" {
+	if c.retirementMode.owner() && target == "" {
 		target = status.IndexPath
 	}
 	ctx, releaseSlot, err := admit(func() error { return remember(removal) })
@@ -2747,6 +2774,7 @@ func removeRetirementReceipt(dir int, pending string) error {
 }
 
 func (c Consumer) retryPendingRetirements(ctx context.Context) error {
+	c.retirementMode = retirementCollector
 	workers := c.retirementSlots
 	if workers == 0 {
 		workers = retirementCheckoutWorkers
@@ -3001,7 +3029,7 @@ func (c Consumer) retryRetirement(ctx context.Context, queueDir int, checkout, p
 		attemptClock = clock.Real()
 	}
 	started := attemptClock.Now()
-	bounded, cancel := context.WithTimeout(ctx, retirementDiscoveryTimeout)
+	bounded, cancel := attemptClock.WithTimeout(ctx, retirementDiscoveryTimeout)
 	defer func() { cancel() }()
 	lockName := filepath.Base(pending) + ".lock"
 	lock, err := lockRetirementEntry(queueDir, lockName, true)
@@ -3035,7 +3063,7 @@ func (c Consumer) retryRetirement(ctx context.Context, queueDir int, checkout, p
 	}
 
 	verificationBudget := retirementCheckoutTimeout
-	if c.retirementVerifier != nil {
+	if c.retirementMode.owner() {
 		verificationBudget = retirementReadWindow + retirementReportAllowance
 	}
 	verificationStarted := false
@@ -3058,7 +3086,7 @@ func (c Consumer) retryRetirement(ctx context.Context, queueDir int, checkout, p
 			return bounded, func() { unix.Close(slot) }, nil
 		},
 	}
-	err = c.retireCheckedOutIndex(bounded, checkout, pending, false, queueDir, "", observation)
+	err = c.retireCheckedOutIndex(bounded, checkout, pending, queueDir, "", observation)
 	if errors.Is(err, errRetirementUnknown) {
 		c.log("pending retirement %q: %v", pending, err)
 		return stampReadErr
@@ -3069,11 +3097,11 @@ func (c Consumer) retryRetirement(ctx context.Context, queueDir int, checkout, p
 			c.log("retire-index %q: one-hour retirement deadline at risk, rollback exceeded the %s recovery allowance; deferring fresh verification", checkout, retirementRecoveryAllowance)
 			return stampReadErr
 		}
-		retryBounded, retryCancel := context.WithTimeout(ctx, retirementDiscoveryTimeout)
+		retryBounded, retryCancel := attemptClock.WithTimeout(ctx, retirementDiscoveryTimeout)
 		defer retryCancel()
 		bounded, cancel = retryBounded, retryCancel
 		verificationStarted = false
-		err = c.retireCheckedOutIndex(bounded, checkout, pending, false, queueDir, "", observation)
+		err = c.retireCheckedOutIndex(bounded, checkout, pending, queueDir, "", observation)
 	}
 	if (!verificationStarted || observation.opaque) && errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
 		return errors.Join(err, stampReadErr, advanceRetirementOrder(queueDir, pending))

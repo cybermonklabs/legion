@@ -293,13 +293,22 @@ func TestRetirementRouteKeepsPrivateReaderDataOutOfOwnerLog(t *testing.T) {
 				}
 				index = canonical
 				t.Setenv("LIFECYCLE_INDEX_PATH", index)
+				if err := c.QueueRetirement(t.Context(), checkout); err != nil {
+					t.Fatal(err)
+				}
 				t.Setenv("ROUTE_PREFLIGHT_INDEX", filepath.Join(checkout, source))
 				pool := verifierPool{ctx: t.Context(), consumer: c}
 				defer pool.close()
 				c.retirementNative = nil
 				c.retirementVerifier = pool.verify
+				c.retirementMode = retirementOwner
 			}
-			err := c.RetireIndex(t.Context(), checkout)
+			var err error
+			if name == "source-as-scoped-index" {
+				err = c.collectPendingRetirements(t.Context(), 1)
+			} else {
+				err = c.RetireIndex(t.Context(), checkout)
+			}
 			if name == "malformed-reply" {
 				if !errors.Is(err, ErrObjectIntegrity) {
 					t.Fatalf("malformed reply error = %v, want an integrity error", err)

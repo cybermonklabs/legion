@@ -63,14 +63,13 @@ type Consumer struct {
 	CodeGraph string
 	Log       io.Writer
 
-	retirementClock       clock.Clock
-	retirementSlots       int
-	retirementEnqueueOnly bool
-	retirementVerifier    func(context.Context, retirementRequest, *retirementCheckoutBinding) (retirementStatus, error)
-	retirementNative      retirementNativeReader
-	retirementMicroVM     bool
-	retirementFilesystem  func(*os.File) (int64, error)
-	retirementHeld        func(checkout, index string, checkoutDir int)
+	retirementMode       retirementMode
+	retirementClock      clock.Clock
+	retirementSlots      int
+	retirementVerifier   func(context.Context, retirementRequest, *retirementCheckoutBinding) (retirementStatus, error)
+	retirementNative     retirementNativeReader
+	retirementFilesystem func(*os.File) (int64, error)
+	retirementHeld       func(checkout, index string, checkoutDir int)
 }
 
 // EngineID identifies the engine selected by the installed CLI and its environment.

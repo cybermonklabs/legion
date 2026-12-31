@@ -369,6 +369,7 @@ func matrixOwnerAdmission(t *testing.T, owner Consumer, checkout, pending string
 		}
 		return lockRetirementWorkerSlot(queue, 0)
 	}
+	owner.retirementMode = retirementOwner
 	if err := owner.retryRetirement(t.Context(), queue, checkout, pending, time.Now(), admit, nil); err != nil {
 		t.Fatal(err)
 	}
