@@ -74,7 +74,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 				ErrRoomBehindHead, room, stand.through, stand.generation, head, historyGeneration))
 		}
 	}
-	first, err := s.readSettlementTree(state, st.doc, room, s.afterSettleAuthorsTake, false)
+	first, err := s.readSettlementTree(state, st.doc, room, false)
 	if err != nil {
 		if skipUnreadableSettlement(s.logger, room, err) {
 			return settleDone, settleOutcome{}
@@ -82,9 +82,7 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 		return settleDone, st.stoppedShort(err)
 	}
 	st.first, st.read = first, first.tree
-	if s.afterSettleTreeRead != nil {
-		s.afterSettleTreeRead(room, st.read)
-	}
+	s.serviceSeams.runAfterSettleTreeRead(room, st.read)
 	credit, err := s.settlementCredit(ctx, tx, state, room, first)
 	if err != nil {
 		return settleDone, st.stoppedShort(err)
@@ -92,8 +90,6 @@ func (st *settlement) readLocked(ctx context.Context, parent context.Context) (s
 	st.credit = credit
 
 	st.markdown, st.offsets, st.renderErr = renderTreeWithOffsets(st.read)
-	if s.afterSettleRead != nil {
-		s.afterSettleRead(room)
-	}
+	s.serviceSeams.runAfterSettleRead(room)
 	return settleOn, settleOutcome{}
 }

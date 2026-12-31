@@ -25,7 +25,7 @@ type commitHooks struct {
 
 type commitNotes [][]byte
 
-func (r *roomRendering) noted(note *commitNote) {
+func (notes *commitNotes) keep(r *roomRendering, note *commitNote) {
 	if r.hooks == nil {
 		return
 	}
@@ -38,7 +38,7 @@ func (r *roomRendering) noted(note *commitNote) {
 		logTo(r.logger).Error("dispatch: encode a commit note for a test", "room", r.room, "error", err)
 		return
 	}
-	r.notes = append(r.notes, raw)
+	*notes = append(*notes, raw)
 	(*hook)(r.room, raw)
 }
 

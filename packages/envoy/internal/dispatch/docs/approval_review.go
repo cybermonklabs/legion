@@ -138,16 +138,8 @@ func ScanReview(row pgx.Row) (model.ArtifactReview, error) {
 // leaves it. written receives the review and its event as the batch leaves them, and the caller,
 // which owns the transaction, publishes the event after its commit.
 //
-// It belongs to no service, so the warning of a review whose version names no stored text goes to
-// the default logger as it is when the batch runs. A caller joined to a service's transaction
-// queues through its ledger instead (Ledger.QueueReview), whose warning goes to that service's.
-func QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
-	return queueReview(nil, b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
-}
-
-// QueueReview is the package's QueueReview for a caller joined to this ledger's transaction, its
-// warning going to the logger of the service that joined it (Join), or where the default points
-// for a ledger of no service.
+// Its warning goes to the logger of the service that joined this ledger (Join), or where the
+// default points for a ledger of no service.
 func (l *Ledger) QueueReview(b *store.WriteBatch, broker *events.Broker, artifact model.Artifact, version int, state, kind string, actor model.Actor, reason *string, askID *string, written func(model.ArtifactReview, model.Event)) error {
 	return queueReview(l.logger(), b, broker, artifact, version, state, kind, actor, reason, askID, nil, nil, written)
 }
@@ -345,25 +337,6 @@ func namedDocumentsApproved(ctx context.Context, q store.Queryer, documents []mo
 		}
 	}
 	return true, nil
-}
-
-func changesRequestedSince(ctx context.Context, q store.Queryer, review model.ArtifactReview) (bool, error) {
-	var requested bool
-	if err := q.QueryRow(ctx, `
-		select exists(
-			select 1 from artifact_reviews
-			where artifact_id = $1 and state = 'changes_requested'
-			and case
-				when $4::bigint is not null and event_seq is not null then event_seq > $4::bigint
-				when $4::bigint is not null then false
-				when event_seq is not null then true
-				else (created_at, id) > ($2, $3::uuid)
-			end
-		)
-	`, review.ArtifactID, review.CreatedAt, review.ID, review.EventSeq).Scan(&requested); err != nil {
-		return false, fmt.Errorf("read reviews since the approval: %w", err)
-	}
-	return requested, nil
 }
 
 func reviewedArtifact(ctx context.Context, q store.Queryer, artifactID string) (model.Artifact, error) {

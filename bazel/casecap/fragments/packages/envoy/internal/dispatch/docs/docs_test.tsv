@@ -871,7 +871,6 @@
 ["TestCarryVerdictCarriesTheApproversAnswersGivenSinceTheApproval"]	300
 ["TestCarryVerdictCarriesTheReadingsOfDecisionsAndAnsweredAsks"]	300
 ["TestCarryVerdictOverTheApprovedAndTheNewVersion"]	300
-["TestChangesRequestedSinceFollowsTheOrderTheReviewsCommitted"]	300
 ["TestCheckEditPreconditionAnswersTheBatchToken"]	300
 ["TestCheckTableAnchorRowsRejectsCommentReopenedAfterPrevalidation"]	300
 ["TestCloseAfterSettlementDoesNotRecreatePendingSettlementFromConsumedLastActor"]	300

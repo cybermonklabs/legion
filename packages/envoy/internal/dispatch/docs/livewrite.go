@@ -303,12 +303,8 @@ func (s *Service) forkLive(ctx context.Context, write *liveWrite) (*crdt.Doc, er
 	if err := refuseStaleContentAt(ctx, write.deletes); err != nil {
 		return nil, err
 	}
-	if s.afterForkRead != nil {
-		s.afterForkRead(write.artifactID)
-	}
-	if s.checkRendering != nil {
-		s.checkRendering("fork", write)
-	}
+	s.serviceSeams.runAfterForkRead(write.artifactID)
+	s.serviceSeams.runCheckRendering("fork", write)
 	return fork, nil
 }
 
@@ -446,9 +442,7 @@ func (s *Service) roomBehindHead(ctx context.Context, room string, live *crdt.Do
 
 func (s *Service) warmFork(write *liveWrite, live *crdt.Doc) (*crdt.Doc, error) {
 	seq := write.state.creditSeq.Load()
-	if s.afterForkAuthorsTake != nil {
-		s.afterForkAuthorsTake(write.artifactID)
-	}
+	s.serviceSeams.runAfterForkAuthorsTake(write.artifactID)
 	fork, point, read, err := s.forkPoint(write.artifactID, live, write.clientID, nil)
 	if err != nil {
 		return nil, err
@@ -711,9 +705,7 @@ func (s *Service) reuseRendering(write *liveWrite, fork *crdt.Doc, at string) (r
 		return renderedTree{}, false
 	}
 	s.forkTrees.renderingReused.Add(1)
-	if s.checkRendering != nil {
-		s.checkRendering(at, write)
-	}
+	s.serviceSeams.runCheckRendering(at, write)
 	return rendering, true
 }
 
@@ -742,9 +734,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 	}()
 	s.hooks.parkAfterCommit(s.logger, write.artifactID)
 	defer s.closeShadow(write)
-	if s.beforePublish != nil {
-		s.beforePublish(write)
-	}
+	s.serviceSeams.runBeforePublish(write)
 	var written *crdt.Doc
 	if write.cold && write.unsharedFork() {
 		written = write.fork
@@ -772,9 +762,7 @@ func (s *Service) publishLiveWrite(write *liveWrite) {
 			continue
 		}
 		s.log().Error("dispatch: publish committed live document write", "room", write.artifactID, "error", err)
-		if s.afterPublishRefused != nil {
-			s.afterPublishRefused(write.artifactID)
-		}
+		s.serviceSeams.runAfterPublishRefused(write.artifactID)
 		if !errors.Is(err, ErrServiceUnavailable) {
 			s.failRoom(write.artifactID, err)
 		}

@@ -182,9 +182,7 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return Anchored{}, err
 	}
-	if s.afterReadWarm != nil {
-		s.afterReadWarm(artifactID)
-	}
+	s.serviceSeams.runAfterReadWarm(artifactID)
 
 	wait, stop := s.markTimer(s.markWait)
 	defer stop()
@@ -204,9 +202,7 @@ func (s *Service) VerifyMark(ctx context.Context, artifactID string, kind MarkKi
 		if final {
 			return Anchored{}, ErrAnchorMissing
 		}
-		if s.afterMarkMiss != nil {
-			s.afterMarkMiss(artifactID)
-		}
+		s.serviceSeams.runAfterMarkMiss(artifactID)
 
 		select {
 		case <-updates:

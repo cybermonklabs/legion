@@ -320,7 +320,7 @@ func (s *Service) seedLiveTree(ctx context.Context, artifactID string, tree pmdo
 	if err != nil && !errors.Is(err, websocket.ErrNoChanges) {
 		return err
 	}
-	if err := s.waitForPendingUpdates(ctx, artifactID); err != nil {
+	if err := s.waitForRoomIdle(ctx, artifactID, (*roomState).pendingLocked); err != nil {
 		return err
 	}
 	if err := s.waitForDurableAppends(ctx, artifactID); err != nil {
@@ -399,7 +399,7 @@ func (s *Service) ResumeOwedSettlementsForTest(ctx context.Context, age time.Dur
 // beside: no resident room's record counts an update its persistence has not taken or an append
 // that has not landed, no forced eviction is in flight, and no settlement runs or is armed to run
 // before ctx ends. For the first two it waits on the service's own signals: the evictions' group
-// (waitEvictions) and each such room's idle signal (waitForPendingUpdates, waitForDurableAppends),
+// (waitEvictions) and each such room's idle signal (waitForRoomIdle, waitForDurableAppends),
 // and it looks the rooms over again after each wait, since an eviction or an append can leave work
 // behind it. Nothing signals a settlement's end - settles counts the armed timers too, and a
 // service whose settle delay outlasts its test keeps one armed throughout - so IdleForTest does
@@ -428,7 +428,7 @@ func (s *Service) IdleForTest(ctx context.Context) error {
 			return nil
 		}
 		for _, room := range busy {
-			if err := s.waitForPendingUpdates(ctx, room); err != nil {
+			if err := s.waitForRoomIdle(ctx, room, (*roomState).pendingLocked); err != nil {
 				return err
 			}
 			if err := s.waitForDurableAppends(ctx, room); err != nil {

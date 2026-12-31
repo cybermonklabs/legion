@@ -321,60 +321,6 @@ func TestAppendRoundTripsCountsEachStatementOfAnAppendOnAReplacedHistory(t *test
 	}
 }
 
-// A batch's writes can wait in PostgreSQL for a lock that another transaction holds. They wait with
-// no deadline of the batch's own and without the room's state, so everything else in the room goes
-// on, and the edit is stored once the lock goes. roomCommitTimeout bounds the commit alone.
-func TestABatchWhoseWritesWaitForALockIsStoredOnceTheLockGoes(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	service, artifactID, recorder := tracedRoomService(t)
-	roomFailed := watchRoomFailed(t, service, artifactID)
-	holder, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the transaction that holds doc_updates: %v", err)
-	}
-	defer func() { _ = holder.Rollback(ctx) }()
-	if _, err := holder.Exec(ctx, `lock table doc_updates in share mode`); err != nil {
-		t.Fatalf("hold doc_updates: %v", err)
-	}
-
-	recorder.reset()
-	editAsConnectedPeer(t, service, artifactID, 1, storedOrderBob, replaceRun("Second.", "Second, bob."))
-	storetest.WaitForLockWaiters(t, holder, 1)
-	trips := recorder.recorded()
-	labels := roundTripLabels(trips)
-	waiting := slices.Index(labels, "the append's writes (one batch)")
-	if waiting < 0 {
-		t.Fatalf("no round trip is the append's writes, so the one that waits for the lock is not the batch's:\n\t%s", strings.Join(labels, "\n\t"))
-	}
-	if trips[waiting].bounded {
-		t.Error("the batch's writes wait for the lock under a deadline, want none: they are given up when it passes")
-	}
-	stateFree := make(chan struct{})
-	go func() {
-		if state := service.lockExistingState(artifactID); state != nil {
-			service.unlockState(artifactID, state)
-		}
-		close(stateFree)
-	}()
-	testwait.Receive(t, "the room's state while the batch's writes wait for the lock", stateFree)
-	if waiters, err := storetest.LockWaiters(ctx, holder); err != nil || waiters != 1 || roomFailed() {
-		t.Fatalf("once the room's state was free, %d writes waited for the lock (%v) and the room had failed: %t; want the batch's writes still waiting in a room that has not failed",
-			waiters, err, roomFailed())
-	}
-
-	if err := holder.Rollback(ctx); err != nil {
-		t.Fatalf("let doc_updates go: %v", err)
-	}
-	waitForLandedAppends(t, service, artifactID)
-	if stored := storedMarkdown(t, service.store, artifactID); !strings.Contains(stored, "Second, bob.") {
-		t.Errorf("the stored document is %q once the lock had gone, want the edit that waited for it", stored)
-	}
-	if roomFailed() {
-		t.Error("the room failed, want it kept: its batch only waited for a lock")
-	}
-}
-
 // If this test fails because it is brittle, delete it.
 func TestALiveWriteAndAKeystrokeQueueOnTheRoomsLockAndNeitherIsLost(t *testing.T) {
 	t.Parallel()

@@ -53,9 +53,7 @@ func (s *Service) acquireEditTurn(ctx context.Context, artifactID string, condit
 	gate := s.joinEditGate(artifactID)
 	if conditional {
 		err := s.admitConditionalEdit(ctx, artifactID, gate)
-		if s.afterConditionalEditAdmission != nil {
-			s.afterConditionalEditAdmission(artifactID)
-		}
+		s.serviceSeams.runAfterConditionalEditAdmission(artifactID)
 		if err != nil {
 			s.leaveEditGate(artifactID, gate)
 			return nil, err

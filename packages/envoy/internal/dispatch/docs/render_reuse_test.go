@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package docs
 
 import (
@@ -639,19 +641,6 @@ func newWarmRenderReuseRoomTo(t *testing.T, logger *slog.Logger) (*Service, stri
 	sh.check(t)
 	return service, artifactID, sh
 }
-
-func applyOps(service *Service, artifactID string, actor model.Actor, ops ...model.EditOp) func(ctx context.Context) error {
-	return func(ctx context.Context) error {
-		_, err := service.ApplyOps(ctx, artifactID, ops, actor, nil)
-		return err
-	}
-}
-
-var (
-	reuseAgent = model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
-	reuseAlice = model.Actor{Kind: "user", ID: "alice"}
-	reuseBob   = model.Actor{Kind: "user", ID: "bob"}
-)
 
 // If this test fails because it is brittle, delete it.
 func TestRenderReuseAWarmReplaceRendersOnlyItsResult(t *testing.T) {

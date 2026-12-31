@@ -796,7 +796,7 @@ func unloadAcrossAReloadOnClock(t *testing.T, serviceClock clock.Clock) *reloade
 			r.unloaded <- struct{}{}
 		}
 	}
-	go func() { r.closed <- service.srv.CloseRoom(r.room, true) }()
+	go func() { r.closed <- service.srv.closeRoom(context.Background(), r.room, true) }()
 	testwait.Receive(t, "the first room to reach its unload", entering)
 
 	r.socket = admitSocket(t, server.URL, r.room, "the socket that loads the second room")

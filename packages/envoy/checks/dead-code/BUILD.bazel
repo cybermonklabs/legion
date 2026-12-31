@@ -68,8 +68,6 @@ _PENDING = [
     # keep: server-command
     "cmd/dispatch",
     "internal/dispatch/routes",
-    # keep: docs
-    "internal/dispatch/docs",
     # keep: api
     "internal/dispatch/api",
     "internal/dispatch/api/access",
