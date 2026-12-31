@@ -30,7 +30,7 @@ func TestAProjectTokensWriteReadsTheProjectItNames(t *testing.T) {
 	issue := rig.Issue(t, apitest.PrivateTestProject, "An issue the token writes on", nil)
 	rig.MakePrivate(t)
 	token := rig.NamingTokenOf(apitest.UnlistedPerson)
-	path := "/api/v1/issues/" + issue
+	path := "/api/v2/issues/" + issue
 	invoked := rig.Send(t, token, http.MethodPost, path+"/lenses", map[string]any{
 		"on": "dispatch://" + issue, "kind": graphstore.LensKindPreMortem, "findings": []string{"The finding."},
 	})

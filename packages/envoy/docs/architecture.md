@@ -921,7 +921,7 @@ attempt:
 | Before the store read, the sending agent session's count under the operator's sender limit holds no message (below) | `429` with `Retry-After`, recorded `sender_rate_limited`, with nothing read, reported or stored |
 | Before that count, a listener with a report keeper is past the point of its stop where it waits for the requests that can still raise a report (`admitReports`) | `503 {"code":"listener_stopping","error":"envoy: the message was not sent, and may be sent again later: the listener is stopping"}` with `Retry-After: 1`, recorded `listener_stopping`, with nothing charged, reported or stored |
 
-Both routes hold the message to the max payload every send of their bus client is held to (`bus.Client.TooLargeToPublishAs`, or `SessionCopyTooLarge` for a message of Dispatch or for a role, then `measured` and `payloadLimit` in `internal/bus/payload_size.go`): the installed connection's own answer, read within `ConnLockWait` (100 ms) under `context.Background()` rather than the route's deadline, or the last limit that connection reported where a reconnect or a write holds nats.go's connection lock past that wait.
+Both routes hold the message to the max payload every send of their bus client is held to (`bus.Client.TooLargeToPublishAs`, or `bus.Client.FirstCopyTooLarge` for a message of Dispatch or for a role, then `measured` and `payloadLimit` in `internal/bus/payload_size.go`): the installed connection's own answer, read within `ConnLockWait` (100 ms) under `context.Background()` rather than the route's deadline, or the last limit that connection reported where a reconnect or a write holds nats.go's connection lock past that wait.
 So a message past that limit is the `413` above whatever is left of the route's deadline and while the lock is held, and a last reported limit left below the connection's own refuses nothing while the connection answers its read.
 Only a client that knows no max payload yet (0, before its first connection) refuses nothing there, and the route goes on to its usual answers.
 The check sends nothing, and a message it refuses is refused before the sender limit or any bus request.
@@ -956,10 +956,14 @@ did not answer. Its 400s and its 403 for a denied publish are unchanged, and its
 past the server's max payload comes before the role-holder resolution, the sender limit and the
 publish, as the send route's does. Its role 404s
 (`unclaimed`, `holder_lapsed`) keep their bodies, and a role send gives one only when the listener
-kept nothing: the request sent `keep: false`; the role's token is one `roles.Valid` refuses, which
-no claim can ever name; or the keep itself failed with an error that proves that it stored nothing
+kept nothing: the request sent `keep: false`; no session can take the role (`roles.Keepable`), since
+no claim can ever name its token, or nobody holds it and its name is longer than a new claim takes;
+or the keep itself failed with an error that proves that it stored nothing
 (`keepStoredNothing`): the bus or a full stream refused it, the grant denied it, or it never left.
-Any other failed keep is a `503` of the table. A keep the bus refuses for
+Any other failed keep is a `503` of the table.
+The send route refuses a send marked with a role that no session can take with `400` naming `role`:
+before it looks for a holder where no claim can ever name the token, and otherwise only once it found
+that nobody holds the role and no Legion daemon took the send. A keep the bus refuses for
 its size is no such 404 but the table's `413`. That holds too where the stream already knew the message and its
 copy was handed over or has ended: the `413` then says both, since no retry of that message can fit. A keep that may have stored the copy, since its
 publish went out and was never acknowledged or an earlier attempt of it is still in process, is the
