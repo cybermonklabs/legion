@@ -466,6 +466,9 @@ func (c *sample) hearsLog(id string) {
 		if c.is(losesWhatAnOpenListCarried) {
 			c.changes = slices.DeleteFunc(slices.Clone(c.changes), func(x runs.Change) bool { return c.askedIn[x.Topic] == c.listCall+1 })
 		}
+		if c.is(cutsAHeardWaitShort) && c.list.named {
+			c.list.notYet, c.list.held = time.Time{}, time.Time{}
+		}
 		c.listCall++
 		c.list.tries = 0
 	}
@@ -473,7 +476,7 @@ func (c *sample) hearsLog(id string) {
 }
 
 func (c *sample) givesUpAnOpenList() bool {
-	return c.is(givesUpTheOpenList) || c.is(losesWhatAnOpenListCarried)
+	return c.is(givesUpTheOpenList) || c.is(losesWhatAnOpenListCarried) || c.is(leavesOutTheNewestWait) || c.is(cutsAHeardWaitShort)
 }
 
 func (c *sample) openListEnds() {
@@ -653,6 +656,10 @@ func (c *sample) send(a *asking, verb string, body []byte, err error, take func(
 			}
 			if a == &c.list && c.is(forgetsASignInForAnotherAnswer) {
 				clear(c.startTries)
+			}
+			if a == &c.list && !a.open && c.owesStart && c.is(leavesOutTheNewestWait) {
+				a.notYet = time.Time{}
+				c.act()
 			}
 			if (c.is(hearsOlderTriesOnTheMailbox) || c.is(pausesAfterALateOtherMailbox)) && first && c.conn == conn && c.up {
 				c.hearsOfTheMailbox(verb, raw)
@@ -2389,7 +2396,11 @@ func (c *sample) sendBeat() {
 	sent := time.Now()
 	c.nextBeat = sent.Add(heartbeatEvery)
 	c.wakeAt(c.nextBeat)
-	if !sent.Before(c.regular.Add(-2*time.Second)) && !(c.regular.IsZero() && c.is(waitsForTheRegularBeat)) {
+	slack := 2 * time.Second
+	if c.is(waitsForTheRegularBeat) {
+		slack = 0
+	}
+	if !sent.Before(c.regular.Add(-slack)) && !(c.regular.IsZero() && c.is(waitsForTheRegularBeat)) {
 		for _, a := range []*asking{&c.list, &c.mail, &c.receipt} {
 			if a.heldOn = a.unfit && !a.heldOn && c.is(waitsForTheHeartbeatAfterNext); !a.heldOn {
 				a.unfit = false

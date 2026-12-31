@@ -197,7 +197,7 @@ type adoption struct {
 	had       []string
 	refused   []TopicWord
 	settles   []string
-	// maySettle are follows of the library's own that a whole list has named: its answer settles them, or they go out again.
+	// maySettle are follows of the library's own that a whole list has named: its answer settles them.
 	maySettle []string
 	changes   []string
 	missing   []Missing
@@ -463,7 +463,8 @@ func (w *world) counts(topic string) bool {
 	return slices.ContainsFunc(w.waiting(topic), func(c Change) bool { return !ends || c.Ends || !c.WasFollowed })
 }
 
-// idsOf says which waiting changes a list carries. A whole list carries each follow of a topic that it names, and no end (rule 7).
+// idsOf says which waiting changes a list carries. A whole list carries the last follow of each topic that it names, with what waits before
+// that follow, and no end behind it (rule 7).
 func (w *world) idsOf(r *native.SessionListRequest) map[string][]string {
 	out := map[string][]string{}
 	for i, topic := range slices.Concat(r.Add, r.Remove) {
@@ -854,7 +855,7 @@ func (w *world) hearsStored(t carried, result *native.SessionListResult) {
 	w.context, w.storedAs, w.mayState = w.rights, w.rights, false
 	isStep := len(t.request.Add)+len(t.request.Remove) > 0
 	if t.request.Whole {
-		isStep = slices.ContainsFunc(w.host.Changes, func(c Change) bool { return slices.Contains(t.request.Add, c.Topic) })
+		isStep = slices.ContainsFunc(t.request.Add, func(topic string) bool { return len(t.ids[topic]) > 0 })
 	}
 	if isStep || !slices.ContainsFunc(w.host.Changes, func(c Change) bool { return !w.settled[c.ID] }) {
 		w.changedRow, w.changedLeast, w.changedCarried = 0, 0, 0
