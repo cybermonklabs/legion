@@ -845,6 +845,9 @@ func (m *Machine) DeliveryHolds(ctx context.Context, d Delivery) (Delivery, stri
 	case drop != keepsTask:
 		return Delivery{}, dropWhy[drop], nil
 	}
+	if d.RetroRun >= 0 {
+		return d, "", nil
+	}
 	if d.Task, d.News, err = m.taskTextNow(ctx, d); err != nil {
 		return Delivery{}, "", err
 	}
