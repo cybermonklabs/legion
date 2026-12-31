@@ -7,6 +7,7 @@ go_library(
         "catalogue.go",
         "schema.go",
         "values.go",
+        "words.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/goingapi",
     visibility = ["//packages/envoy:__subpackages__"],
@@ -17,6 +18,7 @@ go_test(
     srcs = [
         "call_test.go",
         "values_test.go",
+        "words_test.go",
     ],
     embed = [":goingapi"],
 )

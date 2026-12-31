@@ -63,6 +63,9 @@ func (c Catalogue) Values(operation Operation, call Call, path map[string]string
 	for _, name := range slices.Sorted(maps.Keys(call.Body)) {
 		raw, _ := json.Marshal(call.Body[name])
 		value := Value{In: "body", Name: name, Label: operation.Word(name), Value: raw}
+		if operation.Edits == EditOps && name == "ops" {
+			value.Shown = opsWords(call.Body[name])
+		}
 		if member, declared := properties[name].(map[string]any); declared {
 			value.Type, value.Allowed = c.valueType(member)
 		}

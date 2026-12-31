@@ -4,6 +4,11 @@ import (
 	"strings"
 )
 
+const (
+	anchorHeading = "heading:"
+	calledRunes   = 60
+)
+
 var personWords = map[string]string{
 	"assignee": "assignee", "branch": "branch", "description": "description", "labels": "labels", "label": "label",
 	"name": "name", "options": "options", "owner": "owner", "parent": "parent", "priority": "priority",
@@ -60,4 +65,97 @@ func (c Catalogue) Noun(pattern, placeholder string) string {
 		}
 	}
 	return ""
+}
+
+func opsWords(ops any) string {
+	listed, isList := ops.([]any)
+	if !isList || len(listed) == 0 {
+		return ""
+	}
+	words := make([]string, 0, len(listed))
+	for _, op := range listed {
+		said := opWords(op)
+		if said == "" {
+			return ""
+		}
+		words = append(words, said)
+	}
+	return strings.Join(words, "; ")
+}
+
+func opWords(op any) string {
+	members, isRecord := op.(map[string]any)
+	if !isRecord {
+		return ""
+	}
+	text := func(name string) string {
+		value, _ := members[name].(string)
+		return value
+	}
+	switch text("op") {
+	case "replace":
+		if text("find") == "" {
+			return ""
+		}
+		return "in place of “" + text("find") + "”: “" + text("with") + "”"
+	case "insert":
+		if text("markdown") == "" {
+			return ""
+		}
+		return anchorWords(text("after"), text("before")) + ": “" + text("markdown") + "”"
+	}
+	return ""
+}
+
+func anchorWords(after, before string) string {
+	anchor, side := after, "after"
+	if anchor == "" {
+		anchor, side = before, "before"
+	}
+	switch {
+	case anchor == "start":
+		return "at the start"
+	case anchor == "end":
+		return "at the end"
+	case strings.HasPrefix(anchor, "block:"):
+		return side + " one of its blocks"
+	case strings.HasPrefix(anchor, anchorHeading):
+		return side + " the heading “" + strings.TrimPrefix(anchor, anchorHeading) + "”"
+	}
+	return side + " “" + anchor + "”"
+}
+
+// Called is what a person calls one record that list lists: "the spec" for a record with a slug,
+// followed by "of" and of where of is not empty, else its label, quoted and cut, else "".
+func Called(list Operation, item map[string]any, of string) string {
+	if slug, _ := item["slug"].(string); strings.TrimSpace(slug) != "" {
+		called := "the " + strings.ReplaceAll(strings.TrimSpace(slug), "-", " ")
+		if of != "" {
+			called += " of " + of
+		}
+		return called
+	}
+	label, _ := item[list.Label].(string)
+	if label = strings.Join(strings.Fields(label), " "); label == "" {
+		return ""
+	}
+	if runes := []rune(label); len(runes) > calledRunes {
+		label = strings.TrimSpace(string(runes[:calledRunes])) + "…"
+	}
+	return "“" + label + "”"
+}
+
+// CalledAt is what a person calls the record item, which the path pattern record names, as the
+// reads that list such records show it, of the issue or the project it belongs to; "" where no read
+// lists such records.
+func (c Catalogue) CalledAt(record string, item map[string]any) string {
+	lists := c.Lists(record)
+	if len(lists) == 0 {
+		return ""
+	}
+	of, _ := item["issue_key"].(string)
+	if of == "" {
+		of, _ = item["project"].(string)
+	}
+	return Called(lists[0], item, of)
 }

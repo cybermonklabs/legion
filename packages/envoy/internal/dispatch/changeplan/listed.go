@@ -18,9 +18,8 @@ const (
 )
 
 type entry struct {
-	id, called, parent, about string
-	slugged                   bool
-	names                     []string
+	id, called, shownAs, about string
+	names                      []string
 }
 
 type finding struct {
@@ -211,17 +210,16 @@ func describedEntry(id string, item map[string]any, list goingapi.Operation, par
 	label := firstText(item, []string{list.Label})
 	slug := firstText(item, []string{"slug"})
 	opening := firstText(item, []string{"body", "question", "markdown", "description", "summary"})
-	e := entry{id: id, parent: parent}
+	e := entry{id: id, called: goingapi.Called(list, item, ""), shownAs: goingapi.Called(list, item, parent)}
 	switch {
-	case slug != "":
-		e.called, e.slugged = "the "+strings.ReplaceAll(slug, "-", " "), true
-		e.names = append(e.names, strings.ReplaceAll(slug, "-", " "))
-	case label != "":
-		e.called = "“" + cut(label, calledRunes) + "”"
-	case opening != "":
+	case e.called == "" && opening != "":
 		e.called = "“" + cut(opening, calledRunes) + "”"
-	default:
-		e.called = id
+	case e.called == "":
+		e.called = "an untitled one"
+	}
+	e.shownAs = cmp.Or(e.shownAs, e.called)
+	if slug != "" {
+		e.names = append(e.names, strings.ReplaceAll(slug, "-", " "))
 	}
 	if label != "" && slices.Contains(strings.Fields(namedLabels), list.Label) {
 		e.names = append(e.names, strings.TrimSuffix(label, path.Ext(label)))
@@ -268,12 +266,7 @@ func cut(words string, runes int) string {
 	return words
 }
 
-func (e entry) shown() string {
-	if e.slugged && e.parent != "" {
-		return e.called + " of " + e.parent
-	}
-	return e.called
-}
+func (e entry) shown() string { return e.shownAs }
 
 func (found *finding) named(words string) (entry, bool) {
 	bare := unquoted(words)
