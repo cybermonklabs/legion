@@ -21,12 +21,12 @@ import (
 // work, its lock waits included. Its process cancels it then, and its join starts again from the
 // beginning.
 //
-// A step holds a snapshot, and a concurrent index build of any table waits for every older snapshot:
-// the small ones of a release for SmallIndexBuildBudget together, the job for owed indexes without a
-// limit and the others for pgmigrate.IndexBuildLockTimeout, which is shorter than this limit. So a
-// step is also cancelled where such a build waits for it (EndSearchIndexStepWaitedFor). The build
-// then waits for the step's clean-up too, which gives back the pages that the step wrote. It grows
-// with the amount written and not with this limit: 88 to 139 s for 10 GB.
+// A step holds a snapshot, and a concurrent index build of any table waits for every older snapshot.
+// README.md ("Joins of the bm25 indexes' segments") says how long each kind of build waits. Most give
+// up after pgmigrate.IndexBuildLockTimeout, which is shorter than this limit, so a step is also
+// cancelled where a build waits for it (EndSearchIndexStepWaitedFor). The build then waits for the
+// step's clean-up too, which gives back the pages that the step wrote. It grows with the amount
+// written and not with this limit: 88 to 139 s for 10 GB.
 //
 // The limit is measured for a step that writes one segment, of at most 4,095 MB, which takes 2 to 9
 // minutes. A step writes several where 8 segments of a level do not fit into one, so where an index

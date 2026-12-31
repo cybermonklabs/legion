@@ -748,7 +748,7 @@ The step's `statement_timeout`, at 20 minutes, also counts through the clean-up 
 An index build that comes to wait for so old a step waits for up to 4 minutes and the clean-up, or until its own limit.
 Where no process with the role `worker` runs, nobody looks: the step ends by itself, or after 20 minutes (its `statement_timeout`, a third longer than the limit) and its clean-up, and an index build waits for that or until its own limit.
 A `VACUUM` or an `ANALYZE` of `search_items` waits for a running step to its end, and so does `pg_repack`, which waits for old snapshots by asking for them again and again, where no look can see it.
-The job that repacks `search_items` first takes the lease `search-index-compaction` in shared mode and keeps it until it ends, so no step begins meanwhile.
+The script in agent-infra that repacks `search_items` (`legion/search-items-repack.sh`) first takes the lease `search-index-compaction` in shared mode and gives it back once it has ended, so no step begins meanwhile.
 
 To end a step by hand, run `envoy-dispatch end-search-index-step` with the server's `DATABASE_URL`.
 It cancels the running step as the processes do, whoever waits for it, and returns once the step has ended.
@@ -1092,6 +1092,8 @@ On a server that offers no `pg_repack`, [rewrite the table with `VACUUM FULL`](#
 Before it:
 
 - Allow no other build or large rewrite, and no deploy that changes `search_items`, until repacking ends; pg_repack's lock between its exclusive phases does not prevent all DDL.
+
+- A session that stays open until the repack has ended holds the lease `search-index-compaction` in shared mode, so that no step joins segments meanwhile: `select pg_advisory_lock_shared(1280266064, hashtext('search-index-compaction'))`, with `statement_timeout` at 0.
 
 - Free disk is at least twice `pg_total_relation_size('search_items')`, read from Cloud Monitoring's disk bytes used against the disk's size: the new copy, and WAL of about its size.
 

@@ -959,11 +959,11 @@ func TestAStepNearItsStatementTimeoutIsLeftToIt(t *testing.T) {
 	}
 }
 
-// Another process ends only a step. An operator who took the lease for a REINDEX keeps it, though a
-// build waits for that session too.
+// Another process ends only a step. A session that holds the lease of the steps in exclusive mode, as
+// a step does, but has another name keeps it, though a build waits for that session too.
 //
-// Negative controls: a query that asks for the lease alone cancels the operator's session, and one
-// that asks for the name alone the session without the lease.
+// Negative controls: a query that asks for the lease alone cancels the session with the lease, and
+// one that asks for the name alone the session without it.
 func TestAnotherProcessEndsOnlyAStep(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -972,7 +972,7 @@ func TestAnotherProcessEndsOnlyAStep(t *testing.T) {
 		want        bool
 	}{
 		{what: "a step", name: true, lease: true, want: true},
-		{what: "an operator's session with the lease of the steps", lease: true},
+		{what: "a session with the lease of the steps in exclusive mode and another name", lease: true},
 		{what: "a session with the name of a step and no lease", name: true},
 	} {
 		t.Run(row.what, func(t *testing.T) {
