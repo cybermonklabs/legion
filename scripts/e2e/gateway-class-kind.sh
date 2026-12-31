@@ -89,7 +89,7 @@ planted() {
 }
 
 build_driver() {
-  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go -C "$1/packages/daemon" test -c -trimpath -tags e2e -o "$work/driver-$2.test" ./internal/daemon
+  CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go -C "$1/packages/daemon" test -c $("$root/packages/envoy/scripts/nats-server-stamp.sh") -trimpath -tags e2e -o "$work/driver-$2.test" ./internal/daemon
   note "built $work/driver-$2.test from $1"
 }
 
