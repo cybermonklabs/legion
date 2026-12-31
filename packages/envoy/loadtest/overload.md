@@ -54,7 +54,11 @@ On a cluster, the pods' events and the readings come from its own records, in th
 - **Successful answers** are counted in the minute in which they arrive.
 - **The waits for a connection** of one request are added up, as `db_wait_ms` of its request line gives them.
   Each run's page counts, for each step, the requests that waited longer than 0.5, 1, 1.5 and 2 s.
+  A request without a request line may have waited longer than each of them, so the page gives each share a second time with all of these requests in it.
   It counts the first wait of each request beside it where the build's request line has `db_first_wait_ms`, which only a build made for that measurement writes.
+- **The waits for a connection by pool** come from the gauges of each server's pools, read twice a second.
+  A caller queues only while every connection of the pool is in use, so no wait was longer than the time between two readings that found one free.
+  This holds for each pool and for work that no request asked for, and it names the longest wait for a room's own connections.
 - **A void run** is named with its reason, kept beside the others and made again once.
 - **The control** is the overload on the base, with the schedule that the head needed.
   It has to fail line (e), or the half of (c) that asks for 90 % of the answers.

@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
@@ -48,6 +49,7 @@ func runOverloadSample(args []string) error {
 	pods := fs.String("pods", "", "the state file of loadgen pods (required)")
 	out := fs.String("out", "", "file of the readings (required)")
 	pgFile := fs.String("pg-file", "", "file with the direct Postgres URL, past the proxy (empty: no sessions read)")
+	poolsOut := fs.String("pools-out", "", "file of the readings of each server's connection pools, one every half second (empty: none)")
 	every := fs.Duration("interval", 5*time.Second, "time between two readings")
 	if err := parseCommandFlags(fs, args); err != nil {
 		return err
@@ -70,6 +72,17 @@ func runOverloadSample(args []string) error {
 	defer stop()
 	s := &overloadSampler{pods: *pods, pg: pg, ended: map[string]float64{}, last: map[string]processUse{}}
 	defer s.close()
+	if *poolsOut != "" {
+		pools, err := os.OpenFile(*poolsOut, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+		if err != nil {
+			return err
+		}
+		defer pools.Close()
+		var reading sync.WaitGroup
+		defer reading.Wait()
+		defer stop()
+		reading.Go(func() { readPools(ctx, *pods, pools) })
+	}
 	enc := json.NewEncoder(f)
 	for next := time.Now(); sleepUntil(ctx, next); next = next.Add(*every) {
 		if err := enc.Encode(s.read(ctx)); err != nil {

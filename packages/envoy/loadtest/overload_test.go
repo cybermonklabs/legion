@@ -640,14 +640,14 @@ func TestTheWaitsOfEachStepCountTheRequestsAboveEachBound(t *testing.T) {
 		case i%100 == 3:
 			try.waitMs, try.firstWaitMs = 500, 501
 		case i%100 == 4:
-			try.waitMs, try.firstWaitMs, try.serverMs = 9000, 9001, -1
+			try.waitMs, try.firstWaitMs, try.serverMs = 0, 0, -1
 		}
 	}
 	route := http.MethodGet + " /api/v1/issues/{key}"
 	want := []overloadWait{
 		{Step: stepReference, Of: waitsAll, Requests: 12000, Above: []int{0, 0, 0, 0}},
-		{Step: stepOverload, Of: waitsAll, Requests: 11880, P99Ms: 1001, P999Ms: 2001, Longest: 2001, Above: []int{252, 252, 12, 12}, Routes: []string{route + ": 252"}},
-		{Step: stepOverload, Of: waitsFirst, Requests: 11880, P99Ms: 500, P999Ms: 501, Longest: 501, Above: []int{12, 0, 0, 0}, Routes: []string{route + ": 12"}},
+		{Step: stepOverload, Of: waitsAll, Requests: 11880, NoLine: 120, P99Ms: 1001, P999Ms: 2001, Longest: 2001, Above: []int{252, 252, 12, 12}, Routes: []string{route + ": 252"}},
+		{Step: stepOverload, Of: waitsFirst, Requests: 11880, NoLine: 120, P99Ms: 500, P999Ms: 501, Longest: 501, Above: []int{12, 0, 0, 0}, Routes: []string{route + ": 12"}},
 		{Step: "after", Of: waitsAll, Requests: 18000, Above: []int{0, 0, 0, 0}},
 	}
 	if got := d.waits(); !reflect.DeepEqual(got, want) {
@@ -751,6 +751,16 @@ func TestAWorkerWithProductionsCPUsVoidsNoRun(t *testing.T) {
 	d.shared = true
 	if v := d.verdict(map[string]float64{partWorker: 8}); len(v.TooFew) != 0 || !slices.ContainsFunc(v.NotRead, func(s string) bool { return strings.Contains(s, "the worker used 8.5") }) {
 		t.Errorf("a trial is void for %v, and tells %v", v.TooFew, v.NotRead)
+	}
+}
+
+func TestARunThatFailedOnLessThanTheFullLoadSaysSo(t *testing.T) {
+	t.Parallel()
+	d := overloadRunOf(t, func(int, string) overloadTraffic { return overloadTraffic{perSecond: 100, ms: 5000} })
+	d.dropped = 7
+	drops := func(s string) bool { return strings.Contains(s, "dropped 7 requests at its cap") }
+	if v := d.verdict(map[string]float64{partWorker: 9}); v.Pass || slices.ContainsFunc(v.Void, drops) || !slices.ContainsFunc(v.NotRead, drops) {
+		t.Errorf("a run that failed (%t) is void for %v, and tells %v", !v.Pass, v.Void, v.NotRead)
 	}
 }
 

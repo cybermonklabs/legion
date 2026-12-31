@@ -340,7 +340,7 @@ stop_servers() { end_background pods; }
 
 sampling() {
   end_background sampler
-  background sampler "${CPU_LIST[rest]}" "$OV/sampler.log" "$LOADGEN" overload-sample -pods "$OV/pods-state.json" -out "$OV/samples.jsonl" -pg-file "$OV/secrets/pg"
+  background sampler "${CPU_LIST[rest]}" "$OV/sampler.log" "$LOADGEN" overload-sample -pods "$OV/pods-state.json" -out "$OV/samples.jsonl" -pools-out "$OV/pools.jsonl" -pg-file "$OV/secrets/pg"
 }
 
 # wait_quiet: the servers and Postgres together used under one CPU in each of the last two minutes.
@@ -380,35 +380,6 @@ cmd_install() {
   wait_quiet "$build after the reset"
 }
 
-read_metrics() {
-  local i
-  for i in 0 1; do
-    curl -fsS --max-time 10 "http://127.0.0.1:$(server_port "$i")/metrics" >"$1/metrics-$i-$2.txt" || note "server $i gave no metrics $2 the run"
-  done
-}
-
-# pool_waits: for each pool of the two servers, how often a caller took a connection from the warm-up
-# on, and the bound of the histogram's bucket that holds the longest wait.
-pool_waits() {
-  awk '/^envoy_dispatch_db_pool_acquire_seconds_bucket/ {
-      match($0, /pool="[^"]*"/); pool = substr($0, RSTART + 6, RLENGTH - 7)
-      match($0, /le="[^"]*"/); le = substr($0, RSTART + 4, RLENGTH - 5)
-      if (!(le in seen)) { seen[le] = 1; bounds[++n] = le }
-      pools[pool] = 1
-      count[pool, le] += (FILENAME ~ /-after/ ? 1 : -1) * $NF
-    }
-    END {
-      for (pool in pools) {
-        all = count[pool, "+Inf"]
-        if (all <= 0) continue
-        for (i = 1; i <= n; i++) if (count[pool, bounds[i]] >= all) break
-        printf "%s: %d acquires, the longest wait %s", pool, all, bounds[i] == "+Inf" ? "above " bounds[i - 1] " s" : "at most " bounds[i] " s"
-        for (i = 1; i <= n; i++) if (bounds[i] != "+Inf" && bounds[i] >= 0.5 && all > count[pool, bounds[i]]) printf ", %d above %s s", all - count[pool, bounds[i]], bounds[i]
-        printf "\n"
-      }
-    }' "$1"/metrics-?-before.txt "$1"/metrics-?-after.txt | sort
-}
-
 cmd_run() {
   local name=$1 rate=$2 steps=$3 dir build rc=0 worker_from shared="" warmup=${RUN_WARMUP:-$WARMUP}
   shift 3
@@ -417,7 +388,6 @@ cmd_run() {
   rm -rf "$dir"
   mkdir -p "$dir"
   sampling
-  read_metrics "$dir" before
   worker_from=$(stat -c %s "$OV/servers-$build/worker.log")
   note "$name: $build at rate $rate, steps $steps ${*}"
   env -u LOADTEST_SERVER_CPUS taskset -c "${CPU_LIST[generator]}" "$LOADGEN" run -source mix -name "$name" -out "$dir" -events 0 -requests 0 -allow-foreign \
@@ -431,12 +401,10 @@ cmd_run() {
     tail -n 15 "$dir/loadgen.log" >&2
     die "$name: loadgen run ended with exit $rc; log $dir/loadgen.log"
   fi
-  read_metrics "$dir" after
   tail -c "+$((worker_from + 1))" "$OV/servers-$build/worker.log" | grep -aoE '"(message|msg)": ?"[^"]*"|msg="[^"]*"' | sed -E 's/^[^"]*"(message|msg)": ?"|^msg="//; s/"$//' | sort | uniq -c | sort -rn | head -n 25 >"$dir/worker-work.txt" || true
-  pool_waits "$dir" >"$dir/pool-waits.txt"
   [ "$SCALE" = 1 ] || shared=-shared-machine
   # shellcheck disable=SC2086 # empty, or one flag
-  taskset -c "${CPU_LIST[generator]}" "$LOADGEN" overload-judge $shared -run "$dir" -pods-events "$OV/pods-events.jsonl" -samples "$OV/samples.jsonl" \
+  taskset -c "${CPU_LIST[generator]}" "$LOADGEN" overload-judge $shared -run "$dir" -pods-events "$OV/pods-events.jsonl" -samples "$OV/samples.jsonl" -pools "$OV/pools.jsonl" \
     -logs "$OV/servers-$build/server-0.log,$OV/servers-$build/server-1.log" -left-out "@$OV/left-out.txt" -failures-alone "$(state '.failures_alone // ""' || true)" \
     -cpus "server=$((2 * CPU_COUNT[server])),worker=${CPU_COUNT[worker]},postgres=${CPU_COUNT[postgres]},generator=${CPU_COUNT[generator]},address=${CPU_COUNT[address]},proxy=${CPU_COUNT[proxy]},rest=${CPU_COUNT[rest]}" \
     >"$dir/judge.log" 2>&1 || rc=$?
@@ -657,7 +625,7 @@ cmd_report() {
   local f
   {
     printf '# The overload check\n\n'
-    jq -r '"- Base: \(.builds.base.commit)\n- Head: \(.builds.head.commit)\n- Rows: \(.rows.issues) issues, \(.rows.documents_without_editor_state) documents without editor state\n- Highest load that holds on the base: \(.highest) times the mix\u0027s hour\n- Reference load: \(.reference)\n- The four runs: the head held in \(.four.head_held) of 2\n- The overload of the head: \(.overload.factor) times the reference load, refusals \(.overload.refusal_share) of the answers, 5 % reached: \(.overload.reached)\n- The control, the same schedule on the base: \(.control.outcome // "not run")"' "$STATE"
+    jq -r '"- Base: \(.builds.base.commit)\n- Head: \(.builds.head.commit)\n- Rows: \(.rows.issues) issues, \(.rows.documents_without_editor_state) documents without editor state\n- Highest load that holds on the base: \(.highest) times the mix\u0027s hour\n- Reference load: \(.reference)\n- The four runs: \(if .four then "the head held in \(.four.head_held) of 2" else "not run" end)\n- The overload of the head: \(.overload.factor) times the reference load, refusals \(.overload.refusal_share) of the answers, 5 % reached: \(.overload.reached)\n- The control, the same schedule on the base: \(.control.outcome // "not run")"' "$STATE"
     printf '\nProduction runs two workers beside its two servers. This installation has one, on %s CPUs where each of production'"'"'s has 9, and each run lists the background work that it did.\n' "${CPU_COUNT[worker]}"
     jq -r '"\nFiles of the base that name OVERLOADED or DATABASE_BUSY: \(if (.base_refusals // "") == "" then "none, so it gives neither refusal" else .base_refusals end)"' "$STATE"
     printf '\nNamed before the first run as entries that the rig cannot send:\n\n'
@@ -670,8 +638,6 @@ cmd_report() {
     for f in $(ls -tr "$RUNS"/*/overload-judge.md); do
       printf '\n'
       sed 's/^#/##/' "$f"
-      printf '\nWaits for a connection by pool, from the warm-up on:\n\n'
-      sed 's/^/- /' "$(dirname "$f")/pool-waits.txt" 2>/dev/null || true
       printf '\nThe lines that the worker logged most, from the warm-up on, which say what background work it did:\n\n'
       sed -E 's/^ *([0-9]+) (.*)$/- \1 of `\2`/' "$(dirname "$f")/worker-work.txt" 2>/dev/null || true
     done

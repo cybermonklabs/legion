@@ -98,6 +98,7 @@ type overloadData struct {
 	closed   *overloadReconnect
 	events   []podEvent
 	samples  []overloadSample
+	pools    []poolReading
 	servers  []string
 	dropped  int64
 	unsent   map[string]int64
@@ -232,9 +233,9 @@ func (d *overloadData) readServerLog(path string, server int, agent string, inde
 }
 
 type overloadPaths struct {
-	run, events, samples string
-	logs                 []string
-	leftOut, failOnly    []string
+	run, events, samples, pools string
+	logs                        []string
+	leftOut, failOnly           []string
 }
 
 func readOverloadData(p overloadPaths) (*overloadData, error) {
@@ -295,6 +296,11 @@ func readOverloadData(p overloadPaths) (*overloadData, error) {
 	}
 	if d.samples, err = readJSONLines[overloadSample](p.samples); err != nil {
 		return nil, err
+	}
+	if p.pools != "" {
+		if d.pools, err = readJSONLines[poolReading](p.pools); err != nil {
+			return nil, err
+		}
 	}
 	return d, nil
 }
@@ -992,11 +998,13 @@ const (
 )
 
 // overloadWait is how long the requests of a step waited for connections. A build that does not
-// give the first wait of a request in its request line has no row for it.
+// give the first wait of a request in its request line has no row for it. NoLine counts the
+// requests without a request line, whose waits nothing says, so each of them may be above a bound.
 type overloadWait struct {
 	Step     string   `json:"step"`
 	Of       string   `json:"of"`
 	Requests int      `json:"requests"`
+	NoLine   int      `json:"without_a_line"`
 	P99Ms    float64  `json:"p99_ms"`
 	P999Ms   float64  `json:"p99_9_ms"`
 	Longest  float64  `json:"longest_ms"`
@@ -1016,7 +1024,14 @@ func (d *overloadData) waits() []overloadWait {
 				if of == waitsFirst {
 					ms = t.firstWaitMs - 1
 				}
-				if ms < 0 || t.serverMs < 0 || t.sent < s.From.UnixNano() || t.sent >= s.To.UnixNano() {
+				if t.sent < s.From.UnixNano() || t.sent >= s.To.UnixNano() {
+					continue
+				}
+				if t.serverMs < 0 {
+					w.NoLine++
+					continue
+				}
+				if ms < 0 {
 					continue
 				}
 				waits = append(waits, float64(ms))
@@ -1043,15 +1058,15 @@ func (d *overloadData) waits() []overloadWait {
 
 func waitsMarkdown(waits []overloadWait) string {
 	var b strings.Builder
-	fmt.Fprint(&b, "\n## Waits for a connection\n\n| Step | Of each request | Requests | p99 | p99.9 | Longest |")
+	fmt.Fprint(&b, "\n## Waits for a connection\n\n| Step | Of each request | Requests | Without a line | p99 | p99.9 | Longest |")
 	for _, bound := range overloadWaitBounds {
-		fmt.Fprintf(&b, " Above %v |", bound)
+		fmt.Fprintf(&b, " Above %v (with those without a line) |", bound)
 	}
-	fmt.Fprint(&b, " Routes above the shortest |\n| --- | --- | --- | --- | --- | --- |"+strings.Repeat(" --- |", len(overloadWaitBounds)+1)+"\n")
+	fmt.Fprint(&b, " Routes above the shortest |\n| --- | --- | --- | --- | --- | --- | --- |"+strings.Repeat(" --- |", len(overloadWaitBounds)+1)+"\n")
 	for _, w := range waits {
-		fmt.Fprintf(&b, "| %s | %s | %d | %.0f ms | %.0f ms | %.0f ms |", w.Step, w.Of, w.Requests, w.P99Ms, w.P999Ms, w.Longest)
+		fmt.Fprintf(&b, "| %s | %s | %d | %d | %.0f ms | %.0f ms | %.0f ms |", w.Step, w.Of, w.Requests, w.NoLine, w.P99Ms, w.P999Ms, w.Longest)
 		for _, n := range w.Above {
-			fmt.Fprintf(&b, " %d (%.3f %%) |", n, 100*float64(n)/float64(w.Requests))
+			fmt.Fprintf(&b, " %d, %.3f %% (%.3f %%) |", n, 100*float64(n)/float64(w.Requests), 100*float64(n+w.NoLine)/float64(w.Requests+w.NoLine))
 		}
 		fmt.Fprintf(&b, " %s |\n", mdCell(strings.Join(w.Routes, ", ")))
 	}
@@ -1082,6 +1097,7 @@ type overloadVerdict struct {
 	Minutes []overloadMinute `json:"minutes"`
 	Facts   overloadFacts    `json:"facts"`
 	Waits   []overloadWait   `json:"waits"`
+	Pools   []overloadPool   `json:"pools,omitempty"`
 	NotRead []string         `json:"not_read,omitempty"`
 	TooFew  []string         `json:"too_few_cpus,omitempty"`
 }
@@ -1089,7 +1105,11 @@ type overloadVerdict struct {
 func (d *overloadData) verdict(cpus map[string]float64) overloadVerdict {
 	minutes := d.minutes()
 	out := overloadVerdict{Run: filepath.Base(filepath.Clean(d.dir)), Pass: true, Steps: d.steps, Stalls: d.stalls, Minutes: minutes, Facts: d.facts(), Waits: d.waits()}
+	out.Pools = poolWaits(d.pools, d.steps[0].From, d.steps[len(d.steps)-1].To)
 	out.Lines = d.judge(minutes)
+	for _, l := range out.Lines {
+		out.Pass = out.Pass && l.Pass
+	}
 	for _, name := range d.unjudged() {
 		out.NotRead = append(out.NotRead, "no line judges the limits of step "+name)
 	}
@@ -1107,14 +1127,14 @@ func (d *overloadData) verdict(cpus map[string]float64) overloadVerdict {
 	if unread > 0 {
 		out.NotRead = append(out.NotRead, fmt.Sprintf("%d readings of Postgres's sessions failed, so the sessions in use are those of the others", unread))
 	}
+	if d.dropped > 0 && !out.Pass {
+		out.NotRead = append(out.NotRead, fmt.Sprintf("the generator dropped %d requests at its cap, so the server had less than the full load", d.dropped))
+	}
 	if d.shared {
 		out.NotRead = append(out.NotRead, "a trial on a shared machine: neither work outside the run nor a helper with too few CPUs voids it")
 	}
 	if len(cpus) == 0 {
 		out.NotRead = append(out.NotRead, "without -cpus nothing says whether the generator, the address, the proxy or work outside the run was too busy")
-	}
-	for _, l := range out.Lines {
-		out.Pass = out.Pass && l.Pass
 	}
 	for _, s := range d.stalls {
 		if s.Error != "" {
@@ -1173,7 +1193,7 @@ func (v overloadVerdict) markdown() string {
 		fmt.Fprintf(&b, "| %s | %s | %.0f | %.0f | %.1f | %.1f | %.1f | %s | %s | %.1f | %.1f | %.1f | %.1f | %s |\n", m.At.Format(time.TimeOnly), m.Step, float64(m.Sent)/60, float64(m.OK)/60, float64(m.Refused)/60, float64(m.Late)/60, float64(m.Failed)/60,
 			strings.Join(split, " / "), strings.Join(servers, " / "), m.CPUs[partPostgres], m.CPUs[partGenerator], m.CPUs[partAddress], m.CPUs[partProxy], mdCell(strings.Join(inUse, ", ")))
 	}
-	fmt.Fprint(&b, waitsMarkdown(v.Waits))
+	fmt.Fprint(&b, waitsMarkdown(v.Waits), poolsMarkdown(v.Pools))
 	list := func(title string, lines []string) {
 		fmt.Fprintf(&b, "\n## %s\n\n", title)
 		if len(lines) == 0 {
@@ -1216,6 +1236,7 @@ func runOverloadJudge(args []string) error {
 	fs.StringVar(&p.run, "run", "", "the run's -out directory (required)")
 	fs.StringVar(&p.events, "pods-events", "", "the events file of loadgen pods (required)")
 	fs.StringVar(&p.samples, "samples", "", "the readings of loadgen overload-sample (required)")
+	fs.StringVar(&p.pools, "pools", "", "the readings of loadgen overload-sample -pools-out (empty: the page says nothing of the pools)")
 	logs := fs.String("logs", "", "the servers' logs, comma-separated, in the order of the pods (required)")
 	leftOut := fs.String("left-out", "", "entries of the mix named before the first run, as <METHOD> <route>, separated by commas, or @<file> with one on each line: no line counts them")
 	failOnly := fs.String("failures-alone", "", "families that the base misses at the lowest step, as <family> <read|write> or search, separated by commas: judged on failures alone")
