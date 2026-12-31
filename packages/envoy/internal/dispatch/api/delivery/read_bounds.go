@@ -10,7 +10,7 @@ import (
 )
 
 const (
-	mergeBotShadowReadBound = 101 * time.Second
+	mergeBotShadowReadBound = 130 * time.Second
 )
 
 func (s *Server) forwardMergeBound() time.Duration {

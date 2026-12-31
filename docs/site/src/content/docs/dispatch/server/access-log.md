@@ -212,14 +212,16 @@ A route whose answers production's access log showed reaching their header after
 
 | Read | Declared bound |
 | --- | --- |
-| `GET /api/v1/issues/{key}` | 67 s |
+| `GET /api/v1/issues/{key}` | 90 s |
 | `GET /api/v1/issues` at a past time | 77 s |
 | `GET /api/v1/issues/{key}/comments` at a past time | 118 s |
 | `GET /api/v1/issues/{key}/results` | 208 s |
-| `GET /api/v1/references` | 45 s |
-| `GET /api/v2/merge-bot/shadow` | 101 s |
-| `GET /api/v1/artifacts/{id}/versions/{number}` | 74 s |
-| `GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}` | 59 s |
+| `GET /api/v1/people/{login}/nodes` | 80 s |
+| `GET /api/v1/references` | 80 s |
+| `GET /api/v2/merge-bot/shadow` | 130 s |
+| `GET /api/v1/artifacts/{id}/text` at a past time | 80 s |
+| `GET /api/v1/artifacts/{id}/versions/{number}` | 100 s |
+| `GET /api/v1/issues/{key}/artifacts/{slug}/versions/{number}` | 80 s |
 
 A declaration after the deadline has passed changes nothing: the handler's answer, download, stream or upgrade gets the 503 in its place.
 So does whatever a handler answers after the deadline, a `200` among them, since the boundary cannot tell a complete answer from one whose reads the deadline cut.

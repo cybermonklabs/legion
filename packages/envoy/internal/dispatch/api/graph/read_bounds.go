@@ -5,5 +5,5 @@ import (
 )
 
 const (
-	referencesReadBound = 45 * time.Second
+	referencesReadBound = 80 * time.Second
 )

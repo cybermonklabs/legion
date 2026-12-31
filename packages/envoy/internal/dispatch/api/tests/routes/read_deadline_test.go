@@ -289,7 +289,7 @@ func TestAFileVersionWhoseOpenOutlivesTheDefaultSendsItsFile(t *testing.T) {
 	}
 }
 
-func TestAVersionReadMayTakeTwiceItsLongestLoggedTime(t *testing.T) {
+func TestAReadMayTakeTwiceItsLongestLoggedTime(t *testing.T) {
 	t.Parallel()
 	statements := &apitest.SlowStatements{Clock: clocktest.New(time.Now())}
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Tracer: statements})
@@ -304,14 +304,23 @@ func TestAVersionReadMayTakeTwiceItsLongestLoggedTime(t *testing.T) {
 			Slug string `json:"slug"`
 		} `json:"artifact"`
 	}](t, upload).Artifact
-	for path, logged := range map[string]time.Duration{
-		"/api/v1/artifacts/" + document.ID + "/versions/1":                        36985 * time.Millisecond,
-		"/api/v1/issues/" + issue + "/artifacts/" + document.Slug + "/versions/1": 29345 * time.Millisecond,
+	const versionStatement = "where v.artifact_id = $1::uuid and v.number = $2"
+	past := url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))
+	for _, row := range []struct {
+		path, statement, holds string
+		logged                 time.Duration
+	}{
+		{"/api/v1/artifacts/" + document.ID + "/versions/1", versionStatement, "# Slow", 36985 * time.Millisecond},
+		{"/api/v1/issues/" + issue + "/artifacts/" + document.Slug + "/versions/1", versionStatement, "# Slow", 29345 * time.Millisecond},
+		{"/api/v1/artifacts/" + document.ID + "/text?as_of=" + past, "from artifact_versions v where v.artifact_id = $1 and", "# Slow", 26795 * time.Millisecond},
+		{"/api/v1/issues/" + issue, "from design_gates where issue = $1", document.ID, 33927 * time.Millisecond},
+		{"/api/v1/people/alice/nodes", "join comments c on h.from_kind = ", "alice", 27470 * time.Millisecond},
+		{"/api/v1/references?to=" + url.QueryEscape("dispatch://"+issue), "from graph_edges g where g.to_kind = ", "", 28787 * time.Millisecond},
 	} {
-		request := apitest.NewDispatchRequest(t, http.MethodGet, path, nil, "alice")
-		response := statements.Read(t, handler, request, map[string]time.Duration{"where v.artifact_id = $1::uuid and v.number = $2": 2 * logged})
-		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), "# Slow") {
-			t.Errorf("GET %s, whose version statement takes %s, answered %d %s, want 200 with the document", path, 2*logged, response.Code, response.Body.String())
+		request := apitest.NewDispatchRequest(t, http.MethodGet, row.path, nil, "alice")
+		response := statements.Read(t, handler, request, map[string]time.Duration{row.statement: 2 * row.logged})
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), row.holds) {
+			t.Errorf("GET %s, one statement of which takes %s, answered %d %s, want 200 with %q", row.path, 2*row.logged, response.Code, response.Body.String(), row.holds)
 		}
 	}
 }

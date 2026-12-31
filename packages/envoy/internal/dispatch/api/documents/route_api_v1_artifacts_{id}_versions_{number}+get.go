@@ -59,5 +59,5 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		OpaqueContentTypes: []string{"application/octet-stream", "text/markdown"},
 	},
 	AbsentFields: []asof.AbsentField{},
-	Deadline:     74 * time.Second,
+	Deadline:     100 * time.Second,
 })

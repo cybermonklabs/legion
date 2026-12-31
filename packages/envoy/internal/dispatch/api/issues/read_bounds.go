@@ -10,7 +10,7 @@ const (
 	IssueReadAtCutReadBound = issueReadAtCutStatementTimeout + httpanswer.OwnBoundMargin
 	priorityReadBound       = priorityReadStatementTimeout + httpanswer.OwnBoundMargin
 
-	issueReadReadBound         = 67 * time.Second
+	issueReadReadBound         = 90 * time.Second
 	issueListingAtCutReadBound = 77 * time.Second
 
 	checkResultsReadBound = 208 * time.Second
