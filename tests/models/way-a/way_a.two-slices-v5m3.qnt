@@ -6,6 +6,9 @@
 
 
 
+
+
+
 module wayATwoSlices {
   const N: int
   const ASK: int
@@ -40,6 +43,7 @@ module wayATwoSlices {
     lostAge: int,
     owes: bool,
     reaches: bool,
+    debt: bool,
     gapAge: int,
     after: str -> bool,
     due: bool,
@@ -85,16 +89,29 @@ module wayATwoSlices {
 
 
 
-  def begins(hours: int): bool =
-    not(DATES) or st.cut == 0 or
-      (SIDES.exists(p => ageAsks(p, hours)) and SIDES.exists(p => not(st.places.get(p).over))) or
-      (endedAsks(hours) and st.places.get("B").start < st.target)
+  def begins(hours: int): bool = {
+    val aged = SIDES.exists(p => ageAsks(p, hours))
+    val byAge = aged and SIDES.exists(p => not(st.places.get(p).over))
+    val byEnded = endedAsks(hours) and st.places.get("B").start < st.target
+    not(DATES) or st.cut == 0 or byAge or (byEnded and not(FAULT == "since-of-one-cause" and aged))
+  }
+
+
+
+  def sentEarly: bool = st.reaches or (st.debt and not(FAULT == "since-of-one-cause" and st.owes))
+  def debtStays: bool = not(Set("since-of-one-cause", "rewrite-drops-owed-gap").contains(FAULT))
+
+
+
+  def answered(early: bool): State =
+    if (early or FAULT == "later-gap-spares") { ...st, gapAge: 0, after: SIDES.mapBy(_ => true) } else st
+
 
 
 
 
   def nothingOwed(s: str): bool =
-    s == "A" or FAULT == "place-before-gaps" or (not(st.owes) and not(endedAsks(0)) and not(st.due))
+    s == "A" or FAULT == "place-before-gaps" or (not(st.owes) and (st.debt or not(endedAsks(0))) and not(st.due))
 
   def mayWriteOn(s: str): bool =
     if (FAULT == "old-mail-only") not(oldAbove(s))
@@ -114,23 +131,25 @@ module wayATwoSlices {
   }
 
 
-  action loses(first: int, lostOne: int): bool = all {
-    st.cut == 0, first >= firstLeft, first <= st.last,
-    lostOne >= first, lostOne <= st.last, lostOne > st.had,
-    st' = { ...st,
-      cut: first, target: lostOne, former: st.last, last: first - 1, young: true,
-      ages: NUMBERS.mapBy(n => if (n < first) st.ages.get(n) else ENDED), freshFrom: smaller(st.freshFrom, first),
-      places: SIDES.mapBy(s => {
-        val r = st.places.get(s)
-        { ...r, lost: NUMBERS.filter(n => n >= first and n >= r.start and n <= r.place) }
-      }),
-      owners: SIDES.mapBy(s => {
-        val o = st.owners.get(s)
-        { ...o, lost: NUMBERS.filter(n => n >= first and n >= st.places.get(s).start and n <= o.pos) }
-      }),
-      had: 0, owed: lostOne <= st.places.get("A").place, open: lostOne > st.places.get("A").place,
-      lostAge: if (DATES) st.ages.get(lostOne) else 0,
-    },
+  action loses(first: int, lostOne: int): bool = {
+    val recorded = SIDES.exists(s => lostOne <= st.places.get(s).place)
+    all {
+      st.cut == 0, first >= firstLeft, first <= st.last,
+      lostOne >= first, lostOne <= st.last, lostOne > st.had,
+      st' = { ...st,
+        cut: first, target: lostOne, former: st.last, last: first - 1, young: true,
+        ages: NUMBERS.mapBy(n => if (n < first) st.ages.get(n) else ENDED), freshFrom: smaller(st.freshFrom, first),
+        places: SIDES.mapBy(s => {
+          val r = st.places.get(s)
+          { ...r, lost: NUMBERS.filter(n => n >= first and n >= r.start and n <= r.place) }
+        }),
+        owners: SIDES.mapBy(s => {
+          val o = st.owners.get(s)
+          { ...o, lost: NUMBERS.filter(n => n >= first and n >= st.places.get(s).start and n <= o.pos) }
+        }),
+        had: 0, owed: recorded, open: not(recorded), lostAge: if (DATES) st.ages.get(lostOne) else 0,
+      },
+    }
   }
 
   action leadChanges = all { not(st.young), st' = { ...st, young: true, former: 0 } }
@@ -162,16 +181,18 @@ module wayATwoSlices {
     st' = { ...st, owners: st.owners.set(s, DOWN),
       owes: st.owes and s == "A", reaches: st.reaches and s == "A", due: st.due and s == "A" },
   }
+
   action reads(s: str, stale: bool): bool = {
     val o = st.owners.get(s)
     val n = bigger(o.pos + 1, firstLeft)
-    val copied = stale and s == "B" and n == st.target
+    val copies = s == "B" and not(st.debt)
+    val copied = stale and copies and n == st.target
     all {
       o.checked,
       if (stale) formerAnswers and n >= st.cut and n <= st.former else n <= st.last,
       st' = { ...st,
         owners: st.owners.set(s, { ...o, pos: n, lost: if (stale) o.lost.union(Set(n)) else o.lost }),
-        had: if (s == "B" and st.cut == 0) bigger(st.had, n) else st.had,
+        had: if (copies and st.cut == 0) bigger(st.had, n) else st.had,
         owed: st.owed and not(copied), open: st.open and not(copied),
       },
     }
@@ -194,7 +215,7 @@ module wayATwoSlices {
     val o = st.owners.get(s)
     val r = st.places.get(s)
     val ns = r.lost.union(o.lost)
-    val records = s == "A" and st.open and ns.contains(st.target)
+    val records = (s == "A" or st.debt) and st.open and ns.contains(st.target)
     all {
       o.checked, st.young, nothingOwed(s), mayWriteOn(s), formerAnswers or not(differs(s)),
       st' = { ...st,
@@ -229,10 +250,35 @@ module wayATwoSlices {
       st' = { ...st, owes: st.owes or asked, reaches: st.reaches or (asked and begins(0)), due: false },
     }
   }
-  action tells = all {
-    st.owes, st.cut == 0,
-    st' = { ...st, owes: false, reaches: false, gapAge: 0, after: SIDES.mapBy(_ => true) },
+
+
+  action tells = {
+    val early = sentEarly
+    all {
+      st.owners.get("B").up, st.owes or st.debt, st.cut == 0 or not(early),
+      st' = { ...answered(early), owes: false, reaches: false, debt: false,
+        had: if (st.cut == 0) bigger(st.had, st.owners.get("B").pos) else st.had,
+      },
+    }
   }
+
+
+
+
+  action refuses = all {
+    st.owes,
+    st' = { ...st, owes: false, reaches: false,
+      debt: if (FAULT == "refused-gap-forgotten") st.debt or st.cut == 0 or st.places.get("B").start < st.target
+        else sentEarly,
+    },
+  }
+
+  action marksAgain = all {
+    st.owners.get("B").up, st.debt, st' = { ...st, debt: FAULT != "rewrite-drops-owed-gap" },
+  }
+
+
+  action otherGap = all { st.owners.get("B").up, st' = answered(false) }
 
 
 
@@ -275,7 +321,8 @@ module wayATwoSlices {
       places: SIDES.mapBy(_ => { start: 1, place: 1, lost: Set(), age: 0, over: false }),
       owners: SIDES.mapBy(_ => DOWN), hot: SIDES,
       had: 1, target: 0, owed: false, open: false, lostAge: 0,
-      owes: false, reaches: false, gapAge: NONE, after: SIDES.mapBy(_ => false), due: false, chain: false,
+      owes: false, reaches: false, debt: false, gapAge: NONE, after: SIDES.mapBy(_ => false), due: false,
+      chain: false,
     },
   }
   action sliceStep = {
@@ -291,20 +338,26 @@ module wayATwoSlices {
   }
   action step = all {
 
-    st.cut == 0 or st.owed or st.open,
-    any { publish, loss, leadChanges, sliceStep, readsTimes, tells, windowsEnd, halfDay(false), halfDay(true) },
+
+    st.cut == 0 or ((st.owed or st.open) and not(st.debt and debtStays)),
+    any {
+      publish, loss, leadChanges, sliceStep, readsTimes, tells, refuses, marksAgain, otherGap, windowsEnd,
+      halfDay(false), halfDay(true),
+    },
   }
 
 
 
 
 
+
   val NoSilentLoss = not(and {
-    st.owed, not(st.young), st.owners.get("B").up, not(st.owes), not(asks(0)), SIDES.forall(s => not(differs(s))),
+    st.owed, not(st.young), st.owners.get("B").up, not(st.owes and st.reaches), not(st.debt),
+    not(asks(0) and begins(0)), SIDES.forall(s => not(differs(s))),
   })
 
 
-  val GapReachesBack = not(and { st.owed, not(st.young), st.owes, not(st.reaches) })
+  val GapReachesBack = not(and { st.owed, not(st.young), st.owes, not(sentEarly) })
 
   val WellFormed = SIDES.forall(s => {
     val r = st.places.get(s)
@@ -322,6 +375,8 @@ module wayATwoSlices {
     st.owed, st.owes, st.places.get("A").age >= ENDED, st.places.get("B").place >= st.target,
   })
   val NeverCompared = not(and { st.owed, not(st.young), st.owners.get("A").up, differs("A") })
+
+  val NeverPlacedOverDebt = not(st.debt and st.cut == 0 and st.places.get("B").place > st.had)
 }
 
 module twoForm3 {
@@ -396,5 +451,21 @@ module twoSince120 {
 }
 module twoReached {
   import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 6, FAULT = "none", DATES = false,
+    SLEEP = "none").*
+}
+module twoLaterGapSpares {
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "later-gap-spares", DATES = false,
+    SLEEP = "none").*
+}
+module twoRefusedGapForgotten {
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "refused-gap-forgotten", DATES = false,
+    SLEEP = "none").*
+}
+module twoRewriteDropsOwedGap {
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "rewrite-drops-owed-gap",
+    DATES = false, SLEEP = "none").*
+}
+module twoSinceOfOneCause {
+  import wayATwoSlices(N = 3, ASK = 24, SPARE = 46, BACK = 120, CAP = 2, FAULT = "since-of-one-cause", DATES = true,
     SLEEP = "none").*
 }

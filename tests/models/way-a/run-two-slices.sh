@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Scratch runner for way_a.two-slices: TLC visits every state of each module that a row names. Never merged.
-# Usage: run-two-slices.v5m.sh [first|large|all]. "first" has three log numbers, "large" has four.
+# Usage: run-two-slices.v5m3.sh [first|large|all]. "first" has three log numbers, "large" has four.
 # FILE is the model. TOOLS is a directory with bin/quint, jre and home; without it the pinned tools are fetched.
 # ONLY keeps the rows whose module matches it. WORKERS and HEAP go to TLC, LIMIT is each row's limit in seconds.
 # TRACE is how many lines of a red row's order go out.
@@ -22,7 +22,12 @@ green twoSleepReadsFirst NoSilentLoss and WellFormed
 red twoSince72 GapReachesBack
 green twoSince120 NoSilentLoss and GapReachesBack and WellFormed
 red twoReached NeverOwedAfterThreeDays
-red twoReached NeverCompared'
+red twoReached NeverCompared
+red twoReached NeverPlacedOverDebt
+red twoLaterGapSpares NoSilentLoss
+red twoRefusedGapForgotten NoSilentLoss
+red twoRewriteDropsOwedGap NoSilentLoss
+red twoSinceOfOneCause NoSilentLoss'
 LARGE='red twoOldMailFree NoSilentLoss
 red twoYoungLook NoSilentLoss
 green twoForm4 NoSilentLoss and WellFormed'
@@ -32,7 +37,7 @@ case ${1:-first} in
   *) echo "unknown part: $1"; exit 64 ;;
 esac
 here=$(cd -- "$(dirname -- "$0")" && pwd)
-file=$(realpath -- "${FILE:-$here/way_a.two-slices-v5m.qnt}") || exit 70
+file=$(realpath -- "${FILE:-$here/way_a.two-slices-v5m3.qnt}") || exit 70
 work=$(mktemp -d "${RUNNER_TEMP:-/tmp}/two-slices.XXXXXX") || exit 70
 get() { curl -fsSL --retry 3 --max-time 300 -o "$2" "$1" && echo "$3  $2" | sha256sum -c - || exit 70; }
 if [ -z "${TOOLS:-}" ]; then
