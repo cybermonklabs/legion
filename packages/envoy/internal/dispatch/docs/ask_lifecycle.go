@@ -26,16 +26,18 @@ const issueDocumentIDs = `select a.id::text from artifacts a where a.issue_key =
 
 const issueDocumentRooms = `select a.id::text from artifacts a where a.issue_key = $1 and a.kind = 'doc' and not exists (select 1 from artifact_deletions d where d.artifact_id = a.id and d.deleted_at is not null) order by a.id`
 
-// ClaimIssueDocuments claims each document that WriteIssueAskStates can change, in the opening of the
-// write (store.ClaimDocument).
-func ClaimIssueDocuments(ctx context.Context, tx pgx.Tx, issueKey string) error {
-	documents, err := documentsOfIssue(ctx, tx, issueKey)
-	if err != nil {
-		return err
-	}
-	for _, document := range documents {
-		if err := store.ClaimDocument(tx, store.IssueOwner(issueKey), document); err != nil {
+// ClaimIssueDocuments claims each document that WriteIssueAskStates can change for one of the issues,
+// in the opening of the write (store.ClaimDocument).
+func ClaimIssueDocuments(ctx context.Context, tx pgx.Tx, issueKeys ...string) error {
+	for _, issueKey := range issueKeys {
+		documents, err := documentsOfIssue(ctx, tx, issueKey)
+		if err != nil {
 			return err
+		}
+		for _, document := range documents {
+			if err := store.ClaimDocument(tx, store.IssueOwner(issueKey), document); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

@@ -178,3 +178,24 @@ func TestEachWriteThatChangesADocumentWaitsForItsCheckWithNoConnection(t *testin
 		}
 	}
 }
+
+func TestACloseWaitsForTheCheckOfItsDocumentWithNoConnection(t *testing.T) {
+	t.Parallel()
+	done := map[string]any{"status": "done"}
+	for name, write := range map[string]func(issue, name string, status map[string]any) turnRequest{"a patch": turnPatch, "a state write": turnState} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			process, issue := openHungDocument(t, turnParagraphs(1)+apitest.WaveAsk)
+			if err := process.documents.SettleIssueDocuments(testwait.Context(t), issue.Key); err != nil {
+				t.Fatalf("settle the document, which makes the ask of its block: %v", err)
+			}
+			check, release := process.sendWhileReadsHang(t, issue.PrimaryArtifactID, turnReplace(issue.PrimaryArtifactID, turnParagraph(0), "checked"), "checked")
+			closing := process.send(t, write(issue.Key, "the close", done))
+			if places := process.awaitPlaces(t, "the close to wait for the check of the document", closing); places.InMemory != 1 {
+				t.Errorf("while the document's text is checked, the close %s; want it in memory", places)
+			}
+			release()
+			requireTurnsSucceed(t, check, closing)
+		})
+	}
+}
