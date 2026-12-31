@@ -25,7 +25,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 )
 
-const eventWakeFailuresMetric = "envoy_dispatch_event_wake_read_failures_total"
+const (
+	eventWakeFailuresMetric       = "envoy_dispatch_event_wake_read_failures_total"
+	searchQueueWakeFailuresMetric = "envoy_dispatch_search_queue_wake_read_failures_total"
+)
 
 func (state *startupState) configureWakes() {
 	embedder, natsClient, appCtx := state.embedder, state.natsClient, state.appCtx
@@ -164,11 +167,15 @@ func (state *startupState) configureLogWaker() {
 	failures := state.met.NewCounter(eventWakeFailuresMetric,
 		"Reads of how far the event log has come that failed. The process's readers of the log are woken by the next read that succeeds")
 	failures.Declare()
+	queueFailures := state.met.NewCounter(searchQueueWakeFailuresMetric,
+		"Reads of whether the search queue holds a row that failed. The process's readers of the queue are woken by the next event or the next read that succeeds")
+	queueFailures.Declare()
 	waker := events.NewLogWaker(pool)
 	state.listenerHub.SignalOnly(events.EventsChannel)
 	state.listenerHub.SignalOnly(events.SearchQueueChannel)
 	waker.Readers = func() { state.listenerHub.Signal(events.EventsChannel) }
 	waker.QueueReaders = func() { state.listenerHub.Signal(events.SearchQueueChannel) }
 	waker.Failed = func() { failures.Inc() }
+	waker.QueueFailed = func() { queueFailures.Inc() }
 	state.logWaker = waker
 }

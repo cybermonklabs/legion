@@ -136,12 +136,41 @@ func TestEachReaderIsWokenAfterTheCommitsItReadsWithNoNotification(t *testing.T)
 	t.Parallel()
 	database := storetest.Open(t)
 	readers := startLogWaker(t, storetest.SecondProcess(t, database))
-	commitUnownedEvent(testwait.Context(t), t, database)
-	receiveEach(t, readers.all(), "an event's commit")
-
 	queueSearchItem(testwait.Context(t), t, database)
 	receiveEach(t, readers.queue, "the commit of a queued search item with no event")
 	requireAsleep(t, readers.events, "a queued search item")
+
+	commitUnownedEvent(testwait.Context(t), t, database)
+	receiveEach(t, readers.all(), "an event's commit")
+}
+
+func TestALockedSearchQueueKeepsNoReaderOfTheEventLogAsleep(t *testing.T) {
+	t.Parallel()
+	database := storetest.Open(t)
+	ctx := testwait.Context(t)
+	meter := testwait.StartStallMeter(t)
+	readers := startLogWaker(t, storetest.SecondProcess(t, database)).events
+	lock, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin the transaction that locks the search queue: %v", err)
+	}
+	t.Cleanup(func() { _ = lock.Rollback(context.Background()) })
+	if _, err := lock.Exec(ctx, `lock table search_items_queue in access exclusive mode`); err != nil {
+		t.Fatalf("lock the search queue: %v", err)
+	}
+	for range 5 {
+		for _, wake := range readers {
+			select {
+			case <-wake:
+			default:
+			}
+		}
+		commitUnownedEvent(ctx, t, database)
+		committed := time.Now()
+		for reader, wake := range readers {
+			testwait.EndsByItsDeadline(t, meter, "the wake of "+reader+" after a commit, while another session locks the search queue", committed, time.Second, wake)
+		}
+	}
 }
 
 func TestTheNotificationOfACommitWakesNoReaderASecondTime(t *testing.T) {

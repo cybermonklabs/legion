@@ -25,8 +25,8 @@ import (
 
 type failingReads struct {
 	*store.Pool
-	fail, proofs atomic.Int32
-	failProofs   atomic.Bool
+	fail, failQueue, proofs atomic.Int32
+	failProofs              atomic.Bool
 }
 
 func (db *failingReads) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
@@ -38,8 +38,12 @@ func (db *failingReads) Acquire(ctx context.Context) (*pgxpool.Conn, error) {
 }
 
 func (db *failingReads) QueryRow(ctx context.Context, sql string, args ...any) pgx.Row {
-	if strings.Contains(sql, "search_items_queue") && db.fail.Load() > 0 {
-		db.fail.Add(-1)
+	fail := &db.fail
+	if strings.Contains(sql, "search_items_queue") {
+		fail = &db.failQueue
+	}
+	if fail.Load() > 0 {
+		fail.Add(-1)
 		return scanRow(func(...any) error { return errors.New("the test fails this read") })
 	}
 	return db.Pool.QueryRow(ctx, sql, args...)
@@ -53,7 +57,8 @@ type wakeRig struct {
 	horizon  *Horizon
 	readers  []<-chan struct{}
 	queue    []<-chan struct{}
-	failed   atomic.Int32
+
+	failed, queueFailed atomic.Int32
 }
 
 func newWakeRig(t *testing.T) *wakeRig {
@@ -73,6 +78,7 @@ func newWakeRig(t *testing.T) *wakeRig {
 	waker.Readers = func() { hub.Signal(EventsChannel) }
 	waker.QueueReaders = func() { hub.Signal(SearchQueueChannel) }
 	waker.Failed = func() { rig.failed.Add(1) }
+	waker.QueueFailed = func() { rig.queueFailed.Add(1) }
 	ctx, stop := context.WithCancel(context.Background())
 	stopped := make(chan struct{})
 	go func() {
@@ -155,19 +161,22 @@ func (r *wakeRig) commitAboveAnOpenWrite(ctx context.Context, t *testing.T) (ope
 
 func TestALostWakeHealsInTime(t *testing.T) {
 	t.Parallel()
-	const standing, queue = 250 * time.Millisecond, 500 * time.Millisecond
+	const standing, queue, retry = 250 * time.Millisecond, 500 * time.Millisecond, 250 * time.Millisecond
 	all := func(rig *wakeRig) []<-chan struct{} { return slices.Concat(rig.readers, rig.queue) }
 	queueAlone := func(rig *wakeRig) []<-chan struct{} { return rig.queue }
+	logRead := func(rig *wakeRig) *atomic.Int32 { return &rig.reads.fail }
+	queueRead := func(rig *wakeRig) *atomic.Int32 { return &rig.reads.failQueue }
 	for _, c := range []struct {
 		name          string
 		every, within time.Duration
 		of            func(*wakeRig) []<-chan struct{}
+		fail          func(*wakeRig) *atomic.Int32
 		write         func(ctx context.Context, t *testing.T, rig *wakeRig) (commit func())
 	}{
-		{name: "an event", every: standing, within: 2 * lookEvery, of: all, write: func(ctx context.Context, t *testing.T, rig *wakeRig) func() {
+		{name: "an event", every: standing, within: 2 * lookEvery, of: all, fail: logRead, write: func(ctx context.Context, t *testing.T, rig *wakeRig) func() {
 			return func() { commitHorizonEvent(ctx, t, rig.database) }
 		}},
-		{name: "an event below the newest id while an older write is open", every: standing, within: standing + lookEvery, of: all, write: func(ctx context.Context, t *testing.T, rig *wakeRig) func() {
+		{name: "an event below the newest id while an older write is open", every: standing, within: standing + lookEvery, of: all, fail: logRead, write: func(ctx context.Context, t *testing.T, rig *wakeRig) func() {
 			older, _ := openEventWriter(ctx, t, rig.database)
 			held := insertHorizonEvent(ctx, t, older)
 			lower, _ := openEventWriter(ctx, t, rig.database)
@@ -182,10 +191,10 @@ func TestALostWakeHealsInTime(t *testing.T) {
 				}
 			}
 		}},
-		{name: "a search item that joins an empty queue", every: queue, within: queue + lookEvery, of: queueAlone, write: func(ctx context.Context, t *testing.T, rig *wakeRig) func() {
+		{name: "a search item that joins an empty queue", every: queue, within: queue + retry, of: queueAlone, fail: queueRead, write: func(ctx context.Context, t *testing.T, rig *wakeRig) func() {
 			return func() { rig.queueSearchItem(ctx, t) }
 		}},
-		{name: "a search item that joins one that waits", every: queue, within: queue + lookEvery, of: queueAlone, write: func(ctx context.Context, t *testing.T, rig *wakeRig) func() {
+		{name: "a search item that joins one that waits", every: queue, within: queue + retry, of: queueAlone, fail: queueRead, write: func(ctx context.Context, t *testing.T, rig *wakeRig) func() {
 			rig.queueSearchItem(ctx, t)
 			return func() { rig.queueSearchItem(ctx, t) }
 		}},
@@ -202,12 +211,15 @@ func TestALostWakeHealsInTime(t *testing.T) {
 					rig.nextLook(t)
 				}
 
-				rig.reads.fail.Store(1)
+				fail := c.fail(rig)
+				fail.Store(1)
 				commit()
 				committed := rig.clock.Now()
-				rig.nextLook(t)
-				if rig.reads.fail.Load() != 0 {
-					t.Fatalf("the loop read nothing in %v, so no wake was lost", lookEvery)
+				for fail.Load() != 0 && rig.clock.Now().Before(committed.Add(c.every)) {
+					rig.nextLook(t)
+				}
+				if fail.Load() != 0 {
+					t.Fatalf("the loop made no such read in %v, so no wake was lost", c.every)
 				}
 				readers := wokenOf(wakes)
 				if readers != 0 {
@@ -482,26 +494,36 @@ func TestAProofOfANewLogForgetsWhatTheOldOneProved(t *testing.T) {
 	}
 }
 
-func TestTheProcesssReadCountsEachFailureAndLogsWhereTheyBeginAndEnd(t *testing.T) {
+func TestTheProcesssReadsCountEachFailureAndLogWhereTheyBeginAndEnd(t *testing.T) {
 	t.Parallel()
-	rig := newWakeRig(t)
-	lines := func() []string {
-		return slices.DeleteFunc(strings.Split(rig.logged.String(), "\n"), func(line string) bool { return line == "" })
-	}
-	rig.nextLook(t)
-	if failed, logged := rig.failed.Load(), lines(); failed != 0 || len(logged) != 0 {
-		t.Fatalf("a read that succeeded counted %d failures and logged %q", failed, logged)
-	}
+	for _, c := range []struct {
+		what, failedFor string
+		fail            func(*wakeRig) *atomic.Int32
+		log, queue      int32
+	}{
+		{what: "the event log", failedFor: "250ms", fail: func(rig *wakeRig) *atomic.Int32 { return &rig.reads.fail }, log: 2},
+		{what: "the search queue", failedFor: "500ms", fail: func(rig *wakeRig) *atomic.Int32 { return &rig.reads.failQueue }, queue: 2},
+	} {
+		t.Run(c.what, func(t *testing.T) {
+			t.Parallel()
+			rig := newWakeRig(t)
+			lines := func() []string {
+				return slices.DeleteFunc(strings.Split(rig.logged.String(), "\n"), func(line string) bool { return line == "" })
+			}
+			rig.wakesOver(t, time.Second)
+			if failed, queueFailed, logged := rig.failed.Load(), rig.queueFailed.Load(), lines(); failed != 0 || queueFailed != 0 || len(logged) != 0 {
+				t.Fatalf("a second of reads that succeeded counted %d failures of the log and %d of the queue, and logged %q", failed, queueFailed, logged)
+			}
 
-	rig.reads.fail.Store(2)
-	rig.nextLook(t)
-	rig.nextLook(t)
-	if failed, logged := rig.failed.Load(), lines(); failed != 2 || len(logged) != 1 || !strings.Contains(logged[0], "level=WARN") {
-		t.Fatalf("two failed reads in a row counted %d failures and logged %q, want 2 and one warning", failed, logged)
-	}
-	rig.nextLook(t)
-	rig.nextLook(t)
-	if failed, logged := rig.failed.Load(), lines(); failed != 2 || len(logged) != 2 || !strings.Contains(logged[1], "failed_for=250ms") {
-		t.Fatalf("after two reads that succeeded, the count is %d and the log %q; want 2 and one more line that says how long the reads failed", failed, logged)
+			c.fail(rig).Store(2)
+			rig.wakesOver(t, 1500*time.Millisecond)
+			if failed, queueFailed := rig.failed.Load(), rig.queueFailed.Load(); failed != c.log || queueFailed != c.queue {
+				t.Errorf("two failed reads of %s counted %d failures of the log and %d of the queue, want %d and %d", c.what, failed, queueFailed, c.log, c.queue)
+			}
+			logged := lines()
+			if len(logged) != 2 || !strings.Contains(logged[0], "level=WARN") || !strings.Contains(logged[0], c.what) || !strings.Contains(logged[1], "failed_for="+c.failedFor) || !strings.Contains(logged[1], c.what) {
+				t.Errorf("two failed reads in a row and the reads after them logged %q, want one warning and then one line that says how long the reads of %s failed, %s", logged, c.what, c.failedFor)
+			}
+		})
 	}
 }

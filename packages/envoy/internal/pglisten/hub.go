@@ -51,9 +51,9 @@ func (h *Hub) Wake(channel string) <-chan struct{} {
 	return wake
 }
 
-// SignalOnly has Signal alone wake what is registered on channel, for a channel whose changes the
-// process finds itself: Run sends no LISTEN for it, so a notification on it wakes nothing. Call it
-// before Run, before or after the registrations.
+// SignalOnly has no notification wake what is registered on channel, for a channel whose changes the
+// process finds itself: Run sends no LISTEN for it. Signal wakes it, and so does each new connection
+// of Run. Call it before Run, before or after the registrations.
 func (h *Hub) SignalOnly(channel string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
