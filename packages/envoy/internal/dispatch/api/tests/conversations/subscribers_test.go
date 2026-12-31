@@ -1588,7 +1588,7 @@ func TestTheRemovalNamesAndRemovesTopicsInTheListenersStoredOrder(t *testing.T) 
 
 func TestTwoUnsubscribesAtOnceAreTwoRequests(t *testing.T) {
 	t.Parallel()
-	rig := newUnsubscribeRig(t, testserver.TestServerOptions{})
+	rig := newUnsubscribeRig(t, testserver.TestServerOptions{Settle: apitest.PastTheRun})
 	ctx := context.Background()
 	for index, place := range rig.places {
 		t.Run(place.name, func(t *testing.T) {
@@ -1611,7 +1611,7 @@ func TestTwoUnsubscribesAtOnceAreTwoRequests(t *testing.T) {
 					answered <- response
 				}()
 			}
-			storetest.WaitForLockWaiters(t, holder, 2)
+			apitest.AwaitMarkTurnPlaces(t, rig.database, holder, 1, 1, answered)
 			if err := holder.Commit(ctx); err != nil {
 				t.Fatalf("release the owner's lock: %v", err)
 			}

@@ -72,11 +72,12 @@ const (
 const personMarksLockNamespace int32 = 0x4D41524B
 
 func LockPersonMarks(ctx context.Context, tx pgx.Tx, login string, mode personMarksLock) error {
+	lock := store.AdvisoryLock{Key: `$1::integer, hashtext($2::text)`, Arg: fmt.Sprint(personMarksLockNamespace), Second: login}
 	var err error
 	if mode == MarksBesideTheInbox {
-		err = store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`, personMarksLockNamespace, login)
+		err = store.LockAdvisoryShared(ctx, tx, lock)
 	} else {
-		err = store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock($1, hashtext($2::text))`, personMarksLockNamespace, login)
+		err = store.LockAdvisory(ctx, tx, lock)
 	}
 	if err != nil {
 		return fmt.Errorf("take the person's marks lock: %w", err)
