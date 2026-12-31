@@ -103,6 +103,21 @@ test("Enter on a change still plans in the bar, not in the panel", async () => {
   }
 });
 
+test("a run whose end the bar showed leaves no chip once the bar closes", async () => {
+  const shell = openShell();
+  try {
+    await startInTheBar(shell, "set DEMO-15 to P1");
+    await answered(shell, "run-1", "DEMO-15 is P1 already.");
+    expect(bar()?.textContent).toContain("DEMO-15 is P1 already.");
+    await shell.user.keyboard("{Escape}");
+    await flush();
+    expect(bar()).toBeNull();
+    expect(screen.queryByTestId("going-chip")).toBeNull();
+  } finally {
+    shell.restore();
+  }
+});
+
 test("Open in panel on the answer card closes the bar and runs the question at the side", async () => {
   window.localStorage.setItem(CARD_KEY, "on");
   const shell = openShell();
@@ -140,7 +155,7 @@ test("Keep at the side brings every turn of the bar's conversation to the panel"
   try {
     await startInTheBar(shell, "set DEMO-15 to P1");
     await answered(shell, "run-1", "DEMO-15 is P1 already.");
-    await shell.user.click(screen.getByRole("combobox", { name: "Say what to change" }));
+    await shell.user.click(screen.getByRole("combobox", { name: "Ask a follow-up" }));
     await shell.user.paste("and DEMO-16");
     await shell.user.keyboard("{Enter}");
     await flush();

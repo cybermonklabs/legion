@@ -138,6 +138,9 @@ func (p *planner) createValues() error {
 		if len(carried) != 0 {
 			arguments["labels"] = carried
 		}
+		if issue.Spec != "" {
+			arguments["spec"] = issue.Spec
+		}
 		if err := p.call(http.MethodPost, issuesPath, arguments, needs...); err != nil {
 			return err
 		}

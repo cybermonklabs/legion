@@ -66,6 +66,7 @@ import {
   markGone,
   runIsGone,
   type KeptRun as StoredRun,
+  seeEnd,
   stopOwed,
   subscribeKeptRuns,
   takeBarDraft,
@@ -95,13 +96,15 @@ export interface StepRow extends OfferRow {
   readonly words: string;
 }
 
-const SAY_WHAT_TO_CHANGE = "Follow up, or say what to change…";
+const BOX_WORDS = {
+  answer: "Answer",
+  change: "Say what to change",
+  follow: "Ask a follow-up",
+} as const;
 
 const PLAN_GONE = "The plan you were reading is gone: Continue asks for it again.";
 
-const ANSWER_OR_SAY = "Answer, or say what to change…";
-
-const ASKS_BACK = /\?[*_)"”’`]*(?:\s|$)/u;
+const ASKS_BACK = /\?[*_)]*(?:\s|$)/u;
 
 function asksBack(reply: string): boolean {
   const last =
@@ -144,7 +147,6 @@ export interface PlanBar {
   readonly head:
     | {
         readonly first: string | undefined;
-        readonly issue: string | undefined;
         readonly title: string;
       }
     | undefined;
@@ -158,6 +160,7 @@ export interface PlanBar {
       }
     | undefined;
   readonly foot: StepRow | undefined;
+  readonly fresh: (() => void) | undefined;
   readonly handOff: (() => StoredRun | undefined) | undefined;
   readonly kept: KeptRun | undefined;
   readonly lead: StepRow | undefined;
@@ -810,6 +813,10 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
   };
   const undoOpen = undoOpenOf(live);
   const settled = run !== undefined && runEnded(run.state);
+  const endedId = settled ? run.id : undefined;
+  useEffect(() => {
+    if (endedId !== undefined) seeEnd(endedId);
+  }, [endedId]);
   const toBox = () => input.inputRef.current?.focus();
   const note = (card: Card, change: (now: TurnFacts) => TurnFacts) => {
     card.facts = change(card.facts);
@@ -1386,6 +1393,7 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     return {
       box: undefined,
       foot: onTop === row ? undefined : row,
+      fresh: undefined,
       handOff: undefined,
       head: undefined,
       kept:
@@ -1612,6 +1620,11 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
     writing: local.writing,
   };
   const asks = shownPhase === "question" && asksBack(model.status);
+  const boxSays: keyof typeof BOX_WORDS = asks
+    ? "answer"
+    : shownPhase === "review"
+      ? "change"
+      : "follow";
   const earlier = above.map((one, at) => (
     <EarlierTurn
       id={one}
@@ -1635,17 +1648,32 @@ export function usePlanBar(input: PlanBarInput): PlanBar {
         firstTurn === undefined
           ? undefined
           : (facts.runs.get(firstTurn)?.said[0] ?? firstRun?.words ?? undefined),
-      issue: shown.place.context.issue === "" ? undefined : shown.place.context.issue,
       title: asked,
     },
     box: {
       hint,
-      label: asks ? "Answer, or say what to change" : "Say what to change",
+      label: BOX_WORDS[boxSays],
       onChange: setDraft,
-      placeholder: asks ? ANSWER_OR_SAY : SAY_WHAT_TO_CHANGE,
+      placeholder: `${BOX_WORDS[boxSays]}…`,
       value: draft,
     },
     foot: undefined,
+    fresh:
+      shown.id === undefined || input.login === undefined
+        ? undefined
+        : () => {
+            const id = shown.id as string;
+            const login = input.login as string;
+            keepRun({
+              ...(keptRun(id) ?? { id, login, place: shown.place, typed: ticket.typed }),
+              draft,
+              earlier: above,
+              facts: cardNow.current.facts,
+            });
+            setShown(undefined);
+            setDraft("");
+            input.onReturn("");
+          },
     handOff:
       shown.id === undefined || input.login === undefined
         ? undefined

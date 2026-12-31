@@ -145,6 +145,7 @@ func TestAWrittenFactThatNeitherTheWordsNorTheRecordsGiveIsNeverFiled(t *testing
 			"From DEMO-24 (\"Watch rota\"), assigned to Rowan Pike:\n\n> The watch changes at 06:00 on the pier."
 		question = "What should the title of the new issue be?"
 		leftOut  = "Left out: the spec, which says what neither your words nor the records I read say"
+		unsaid   = "Left out: the title I wrote, which says what neither your words nor the records I read say"
 	)
 	owner := "Rowan Pike"
 	page := demo("DEMO-24", func(issue *Issue) { issue.Title, issue.Assignee = "Watch rota", &owner })
@@ -179,8 +180,8 @@ func TestAWrittenFactThatNeitherTheWordsNorTheRecordsGiveIsNeverFiled(t *testing
 		}
 		switch {
 		case tc.asks:
-			if outcome.Proposal != nil || outcome.Question != question {
-				t.Errorf("%s: outcome = %+v, want the question %q", name, outcome, question)
+			if outcome.Proposal != nil || outcome.Question != question || !slices.Contains(notes, unsaid) {
+				t.Errorf("%s: outcome = %+v, notes %q; want the question %q after %q", name, outcome, notes, question, unsaid)
 			}
 			continue
 		case outcome.Proposal == nil:
@@ -197,6 +198,15 @@ func TestAWrittenFactThatNeitherTheWordsNorTheRecordsGiveIsNeverFiled(t *testing
 		if !tc.keeps && (filed != "" || !slices.Contains(notes, leftOut)) {
 			t.Errorf("%s: spec = %q, notes %q; want the spec left out with %q", name, filed, notes, leftOut)
 		}
+	}
+	var notes []string
+	source := scripted{issues: board(page), notes: &notes, titles: `{"title":"","spec":""}`}
+	outcome, err := File(t.Context(), source, Request{Words: words, Issue: "DEMO-24", Project: "DEMO"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Wrote no title for the new issue"; outcome.Question != question || !slices.Contains(notes, want) {
+		t.Errorf("an empty title: outcome = %+v, notes %q; want the question %q after %q", outcome, notes, question, want)
 	}
 }
 

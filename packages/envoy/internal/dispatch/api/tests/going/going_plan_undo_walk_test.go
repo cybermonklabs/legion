@@ -398,6 +398,15 @@ func undoWalkCases() []undoWalkCase {
 			apitest.ApproveAdviceDocument(t, w.Bob, f.Artifact)
 			return undoWalkSeed{item: f.Issue, issues: []string{f.Issue}, artifact: f.Artifact, change: f.EditChange(t)}
 		}},
+		{name: "project_document_block_edits_under_an_anchored_comment", operation: "POST /api/v2/artifacts/{id}/block-edits", seed: func(t *testing.T, w testserver.CommandWitness) undoWalkSeed {
+			document := walkProjectDocument(t, w)
+			anchored := walkDocumentComment(t, w, document, map[string]any{"body": "Is eight right?", "anchor": map[string]string{"artifact": document, "quote": "North gate opens at eight."}})
+			blocks := apitest.ReadDocumentPreconditionBlocks(t, w.Alice, document)
+			return undoWalkSeed{item: document, artifact: document, documentComments: true, names: map[string]string{document + " comments " + anchored: "comments"},
+				change: walkCall(t, http.MethodPost, "/api/v2/artifacts/"+document+"/block-edits", map[string]any{
+					"version": 1, "edits": []map[string]string{{"block": blocks[1].ID, "markdown": "North gate opens at nine."}}}),
+				says: "Also detaches 1 comment anchored in these blocks."}
+		}},
 	}
 }
 

@@ -22,6 +22,7 @@ const (
 	fileTitleQuestion = "What should the title of the new issue be?"
 	fileAsks          = "asks:file"
 	fileSpecUnsaid    = "Left out: the spec, which says what neither your words nor the records I read say"
+	fileTitleUnsaid   = "Left out: the title I wrote, which says what neither your words nor the records I read say"
 	fileFact          = "Does %s state a fact that none of `request`, `selected_text`, `this_issue` and `selected_issues` gives, such as a cause, an event, a state, a plan, an owner, a date, a number or the name of a person, a team or an organisation? Answer no when it only restates what they say in other words, or names the result they ask for."
 )
 
@@ -98,30 +99,39 @@ func (p *planner) write() (filedIssue, error) {
 	}
 	written, ok := filedFrom(answer)
 	if !ok {
-		return filedIssue{}, ask(fileTitleQuestion)
+		return filedIssue{}, p.askTitle("Wrote no title for the new issue")
 	}
 	said := p.fileSaid()
 	if _, claim, _ := strings.Cut(written.Title, " "); len(unsaid(written.Title, said)) != 0 || len(unsupported(claim, said)) != 0 {
-		return filedIssue{}, ask(fileTitleQuestion)
+		return filedIssue{}, p.askTitle(fileTitleUnsaid)
 	}
 	if text.Units16(written.Title) > fileTitleMax {
 		written.Title = cutUnits(written.Title, fileTitleMax)
 	}
-	switch {
-	case text.Units16(written.Spec) > fileSpecMax:
-		written.Spec = ""
-		if err := p.source.Note(p.ctx, "Left out: the spec, which came out longer than "+counted(fileSpecMax, "character")); err != nil {
-			return filedIssue{}, err
-		}
-	case len(unsaid(written.Spec, said)) != 0 || len(unsupported(written.Spec, said)) != 0:
-		if err := p.leaveOutSpec(&written); err != nil {
-			return filedIssue{}, err
-		}
+	if written.Spec, err = p.keptSpec(written.Spec, said); err != nil {
+		return filedIssue{}, err
 	}
 	if err := p.source.Note(p.ctx, "Wrote the title of the new issue"); err != nil {
 		return filedIssue{}, err
 	}
 	return written, nil
+}
+
+func (p *planner) askTitle(note string) error {
+	if err := p.source.Note(p.ctx, note); err != nil {
+		return err
+	}
+	return ask(fileTitleQuestion)
+}
+
+func (p *planner) keptSpec(spec, said string) (string, error) {
+	switch {
+	case text.Units16(spec) > fileSpecMax:
+		return "", p.source.Note(p.ctx, "Left out: the spec, which came out longer than "+counted(fileSpecMax, "character"))
+	case len(unsaid(spec, said)) != 0 || len(unsupported(spec, said)) != 0:
+		return "", p.source.Note(p.ctx, fileSpecUnsaid)
+	}
+	return spec, nil
 }
 
 func (p *planner) leaveOutSpec(written *filedIssue) error {
@@ -199,7 +209,7 @@ func (p *planner) fileValues(written *filedIssue) (map[string]any, error) {
 		written.Title = typed
 		p.created[0].Title = typed
 	} else if found.yes("unsaid:title") {
-		return nil, ask(fileTitleQuestion)
+		return nil, p.askTitle(fileTitleUnsaid)
 	}
 	if found.yes("unsaid:spec") {
 		if err := p.leaveOutSpec(written); err != nil {

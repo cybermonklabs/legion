@@ -56,11 +56,13 @@ type Run interface {
 // Read is what one route answered, and the step of the run that saved it. Unread, where it is not
 // empty, says in a person's words why the read gave no answer the answer can use: Dispatch refused
 // it, does not serve it, or could not answer it now. The answer goes on without it and says so.
+// Cut says that the server cut the answer at the bytes it reads, so that Body is its first part.
 type Read struct {
 	Step   int
 	Status int
 	Body   []byte
 	Unread string
+	Cut    bool
 }
 
 // Request is the question, the page it was asked on, and the earlier turns of its conversation
@@ -70,7 +72,10 @@ type Read struct {
 // Reads chooses the reads of the Dispatch API the answer makes beside its own, nil for none, and
 // Level is the run's level, which bounds how many of them it makes. Settle, when it is set, judges
 // what the words ask for in the answer's first typed decision, while the first reads run, before
-// anything is shown.
+// anything is shown. Looked holds the answers of that first decision from an earlier answer of
+// the same words in the same run, one that its Settle ended so that a plan came first: an answer
+// without Settle takes them and does not ask that decision again when they answer each of its
+// questions.
 type Request struct {
 	Words    string
 	Issue    string
@@ -83,6 +88,7 @@ type Request struct {
 	Reads    Reads
 	Level    string
 	Settle   *Settle
+	Looked   map[string]agentloop.Decision
 }
 
 // Settle is the judgment of what the words ask for, of a run that settles its own line. Its

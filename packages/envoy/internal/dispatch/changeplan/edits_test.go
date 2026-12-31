@@ -36,7 +36,7 @@ func TestADocumentChangeIsASuggestionUnlessTheWordsAskForADirectEdit(t *testing.
 		"a sentence replaced": {specMarkdown, "In the spec of DEMO-7, replace “Fast to read.” with “Fast to read and to scan.”", unsaid, "block:3",
 			scanSuggested},
 		"the planner is in doubt of an edit": {specMarkdown, "Edit the spec of DEMO-7 directly: add at its end “" + columnSentence + "”",
-			map[string]float64{"direct": 0.9, none: 0.1}, "", specAtEnd},
+			map[string]float64{"direct": 0.45, none: 0.4, "suggest": 0.15}, "", specAtEnd},
 		"the text changed now": {specMarkdown, "Change the text now: in the spec of DEMO-7, add this sentence at its end: “" + columnSentence + "”",
 			direct, "", specEditedAtEnd},
 		"an edit made directly": {specMarkdown, "Edit the spec of DEMO-7 directly, no suggestion: add this sentence at its end: “" + columnSentence + "”",
@@ -140,6 +140,7 @@ func TestASwapOfTwoStepsMovesTheStepThatTheWordsPutBeforeTheOther(t *testing.T) 
 		"edit:block": {"block:2": 0.51, "block:3": 0.44, none: 0.05},
 		"edit:to:2":  {"before:4": 0.41, "before:1": 0.3, "end": 0.2},
 		"edit:to:3":  {"before:2": 0.83, "before:1": 0.1, "end": 0.04},
+		"edit:move":  {"block:3:before:2": 0.7, "block:2:before:4": 0.2, "block:2:before:1": 0.1},
 	}
 	source.titles = `{"insert":"2. Write the changelog.","summary":"Moves the changelog step before the version bump."}`
 	var input string
@@ -150,6 +151,52 @@ func TestASwapOfTwoStepsMovesTheStepThatTheWordsPutBeforeTheOther(t *testing.T) 
 	}
 	if !strings.Contains(input, `"do":"move"`) {
 		t.Errorf("the writer saw %s; want the step marked as moved", input)
+	}
+}
+
+func TestTwoMovesThatAreAboutAsLikelyAreWeighedAgainstEachOther(t *testing.T) {
+	t.Parallel()
+	spec := "# Back-links in issue specs\n\n## Summary\n\nEach spec shows a link back to its issue.\n\n## Requirements\n\n" +
+		"- A back-link to the issue.\n- A back-link to the parent.\n- Back-links update.\n\n## Back-link\n\nPart of DEMO-3. Parent: none.\n"
+	for name, tc := range map[string]struct {
+		odds map[string]map[string]float64
+		asks bool
+	}{
+		"close": {map[string]map[string]float64{
+			"edit:block": {"block:8": 0.34, none: 0.23, "block:2": 0.14, "block:7": 0.14, "block:4": 0.05},
+			"edit:to:2":  {"before:1": 0.74, "before:0": 0.19, "before:4": 0.04, "before:7": 0.01},
+			"edit:to:7":  {"before:3": 0.35, "before:1": 0.33, "before:2": 0.16, "before:0": 0.12},
+			"edit:to:8":  {"before:0": 0.29, "before:1": 0.26, "before:3": 0.25, "before:2": 0.08},
+			"edit:move":  {"block:8:before:1": 0.55, "block:8:before:0": 0.25, "block:2:before:1": 0.15, "block:8:before:3": 0.05},
+		}, true},
+		"clear": {map[string]map[string]float64{
+			"edit:block": {"block:8": 0.8, none: 0.1, "block:2": 0.1},
+			"edit:to:2":  {"before:1": 0.74, "before:0": 0.19},
+			"edit:to:8":  {"before:1": 0.8, "before:0": 0.2},
+		}, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			source := hearing(documentedAs(spec, specEntry), "")
+			source.choices["edit:how"], source.odds = "move", tc.odds
+			source.titles = `{"insert":"Part of DEMO-3. Parent: none.","summary":"Puts the back-link first."}`
+			want := []string{
+				`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Part of DEMO-3. Parent: none."},"body":"Puts the back-link first.","suggestion":{"replace_with":""}}`,
+				`POST DEMO-7/comments {"anchor":{"artifact":"a-spec","quote":"Back-links in issue specs"},"body":"Puts the back-link first.",` +
+					`"suggestion":{"replace_with":"Back-links in issue specs\n\nPart of DEMO-3. Parent: none."}}`,
+			}
+			if got := filledRows(t, source, Request{Words: "suggest an edit of the spec so the back-link comes first", Issue: "DEMO-7", Project: "DEMO"}); !slices.Equal(got, want) {
+				t.Fatalf("rows = %s, want %s", got, want)
+			}
+			asked := false
+			for _, questions := range *source.asked {
+				_, held := questions["edit:move"]
+				asked = asked || held
+			}
+			if asked != tc.asks {
+				t.Errorf("the moves were weighed against each other: %v, want %v", asked, tc.asks)
+			}
+		})
 	}
 }
 

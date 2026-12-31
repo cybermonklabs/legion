@@ -278,9 +278,9 @@ test("a kept line says Answered for a question Dispatch answered, and A question
 
 test("the box names only what this server can do", async () => {
   for (const [shape, words] of [
-    [{ asks: true, canChange: true }, "Search, ask, or say what to change"],
-    [{ asks: false, canAnswer: true, canChange: true }, "Search, or say what to change"],
-    [{ asks: false, canChange: false }, "Search"],
+    [{ asks: true, canChange: true }, "Search or ask…"],
+    [{ asks: false, canAnswer: true, canChange: true }, "Search or say what to change…"],
+    [{ asks: false, canChange: false }, "Search…"],
   ] as const) {
     const bar = openBar(shape);
     try {

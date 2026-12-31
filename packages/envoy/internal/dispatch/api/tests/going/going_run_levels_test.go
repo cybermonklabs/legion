@@ -149,7 +149,8 @@ func (p *countedProse) Write(context.Context, changeplan.Bound, string, string) 
 // TestAModelCallPastItsDeadlineStopsTheRunAtThatBound: a decision call held past its 200 ms
 // deadline, and a prose call whose model reports it went past its time, stop the run at
 // MODEL_CALL_TIME, as R10 says of a bound: the run is stopped, not failed, keeps its steps and
-// offers Continue.
+// offers Continue. The decision held is the one of the new issue's values, which comes after the
+// run read the issue its words name: the run's first decision, of its line, comes before any step.
 func TestAModelCallPastItsDeadlineStopsTheRunAtThatBound(t *testing.T) {
 	t.Parallel()
 	for _, late := range []string{"a decision call", "a prose call"} {
@@ -160,7 +161,7 @@ func TestAModelCallPastItsDeadlineStopsTheRunAtThatBound(t *testing.T) {
 			decisions := &apitest.ScriptedDecisions{Yes: []string{"op:create"}, Picks: map[string]string{"project:$0": apitest.CommandWitnessProject}}
 			prose := newBoundProse()
 			if late == "a decision call" {
-				decisions.Held, decisions.Left, decisions.Release, decisions.HoldOn = make(chan struct{}, 4), make(chan struct{}), make(chan struct{}), `"op:create"`
+				decisions.Held, decisions.Left, decisions.Release, decisions.HoldOn = make(chan struct{}, 4), make(chan struct{}), make(chan struct{}), `"project:$0"`
 			} else {
 				prose.fault = agentloop.FaultTime
 			}
