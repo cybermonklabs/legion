@@ -247,7 +247,7 @@ async function seedInbox(): Promise<SeededInbox> {
   return {
     approvalAsk: approval.ask.id,
     deferredAsk: deferredAsk.id,
-    expiredDeadline: `${expiredSecond}.910Z`,
+    expiredDeadline: `${expiredSecond}.91Z`,
     gateIssue: gate.key,
     ordinaryAsk: ordinaryAsk.id,
     reviewedArtifact: reviewed.primary_artifact_id,
