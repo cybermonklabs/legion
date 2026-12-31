@@ -33,6 +33,27 @@ def _copy_tree(src, dst):
         ignore=shutil.ignore_patterns(".git", "node_modules"))
 
 
+def _make_writable(root):
+    """Add user-write permission to every regular file and directory under *root*.
+
+    Bazel remote runfiles are read-only.  Private staging copies
+    preserve those permissions, so mutations, stamps and prebuilds
+    fail with PermissionError.  This adds ``S_IWUSR`` to each
+    non-symlink entry without changing executable bits or group/other
+    permissions.  Symlinks are left untouched.
+    """
+    for dirpath, dirnames, filenames in os.walk(root):
+        dp = Path(dirpath)
+        if not dp.is_symlink():
+            dp.chmod(dp.stat().st_mode | stat.S_IWUSR)
+        # Skip symlinked directories so we never chmod through them.
+        dirnames[:] = [d for d in dirnames if not (dp / d).is_symlink()]
+        for fn in filenames:
+            fp = dp / fn
+            if not fp.is_symlink():
+                fp.chmod(fp.stat().st_mode | stat.S_IWUSR)
+
+
 def _install_dependencies(target_dir):
     """Install workspace dependencies into *target_dir* from the declared archive.
 
@@ -330,6 +351,8 @@ def _stage_working_copy(tmpdir_path):
             symlinks=True, ignore=_copy_ignore,
         )
 
+    _make_writable(work)
+
     # When Bazel resolves directory symlinks into declared files, the
     # entries under packages/claude-envoy/skills/ that are relative
     # links to skills/<name> in a real checkout become ordinary
@@ -382,6 +405,7 @@ def _stage_working_copy(tmpdir_path):
                 f"workspace {ws} has no package.json in {orig_dir}")
             ws_dir.mkdir(parents=True, exist_ok=True)
             shutil.copy2(orig_manifest, ws_dir / "package.json")
+            (ws_dir / "package.json").chmod((ws_dir / "package.json").stat().st_mode | stat.S_IWUSR)
             ws_data = json.loads(orig_manifest.read_text())
             for dep_spec in {**ws_data.get("dependencies", {}),
                              **ws_data.get("devDependencies", {})}.values():
@@ -401,6 +425,7 @@ def _stage_working_copy(tmpdir_path):
                         f"at {dep_src} (is it in the Bazel data deps?)")
                     dep_target.parent.mkdir(parents=True, exist_ok=True)
                     shutil.copy2(dep_src, dep_target)
+                    dep_target.chmod(dep_target.stat().st_mode | stat.S_IWUSR)
 
     return work
 
