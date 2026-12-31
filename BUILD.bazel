@@ -179,7 +179,7 @@ tool_harness_test(
 )
 
 # keep
-tool_harness_test(
+harness_test(
     name = "alpine_tools_mirror_test",
     size = "small",
     src = "//bazel/sh:python-unittest.sh",
