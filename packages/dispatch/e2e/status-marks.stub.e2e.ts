@@ -12,8 +12,9 @@
  *  place in the line. Each row reads what the page draws over one fixed answer, so it runs
  *  against a recording rather than against a harness (packages/dispatch/e2e/stub/README.md, "The
  *  stubbed layer"). The Board's cards draw no status mark of their own: a card stands in its
- *  status's column. The two rows, one for each pointer, also run the design audit controls
- *  (`design-audits-controls.ts`) and read the compact popover (`compact-popover.ts`) in project POP. */
+ *  status's column. The rows with a mouse and the row with a finger also run the
+ *  design audit controls (`design-audits-controls.ts`) and read the compact popover
+ *  (`compact-popover.ts`) in project POP. */
 import { expect, type Locator, type Page } from "@playwright/test";
 
 import { answerAsk, createAsk, createComment, createIssue, createProject, patchIssue } from "./api";
@@ -355,15 +356,24 @@ async function expectInboxGrey(
   }
 }
 
-async function inboxRows(page: Page, asks: Record<string, string>, where: string): Promise<void> {
-  await expectInboxGrey(page, asks, where);
-  await afterCaptures(page, "/?assignee=everyone");
+function inboxRoots(page: Page, asks: Record<string, string>): Promise<string> {
   const rows = Object.values(asks).map((id) => `[data-inbox-row="${id}"]`);
-  const roots = await auditRoots(
+  return auditRoots(
     page.locator(rows.join(", ")).locator("[data-inbox-priority], [data-inbox-urgency]")
   );
-  await expectDesignAudits(page, roots, "the Inbox rows' priority and urgency", {
-    nothingToRead: [...NO_CONTROL, "icons"],
+}
+
+async function inboxRows(
+  page: Page,
+  asks: Record<string, string>,
+  where: string,
+  audit: boolean
+): Promise<void> {
+  await expectInboxGrey(page, asks, where);
+  if (!audit) return;
+  await afterCaptures(page, "/?assignee=everyone");
+  await expectDesignAudits(page, await inboxRoots(page, asks), INBOX_ROWS.name, {
+    nothingToRead: INBOX_ROWS.nothingToRead,
   });
 }
 
@@ -488,10 +498,15 @@ async function settledRecords(
   }
 }
 
-async function marksAndColours(page: Page, scene: Scene, where: string): Promise<void> {
+async function marksAndColours(
+  page: Page,
+  scene: Scene,
+  where: string,
+  audit = true
+): Promise<void> {
   await sourceConversation(page, scene, where);
   await coreIssues(page, scene.project, where);
-  await inboxRows(page, scene.asks, where);
+  await inboxRows(page, scene.asks, where, audit);
   await expectAskCards(page, scene, where);
   await settledRecords(page, scene, where);
 }
@@ -569,6 +584,15 @@ interface AuditedSurface {
 
 const NO_CONTROL: readonly DesignAudit[] = ["controls", "presses"];
 
+const INBOX_ROWS: AuditedSurface = {
+  name: "the Inbox rows' priority and urgency",
+  nothingToRead: [...NO_CONTROL, "icons"],
+  open: async (page, scene) => {
+    await page.goto("/?assignee=everyone");
+    return inboxRoots(page, scene.asks);
+  },
+};
+
 const AUDITED: readonly AuditedSurface[] = [
   {
     name: "the Issues list's status pills",
@@ -611,19 +635,35 @@ const AUDITED: readonly AuditedSurface[] = [
   },
 ];
 
-test('every status mark, colour and surface this pull request draws holds its look and passes the design audits at 1440 and 1024 px, the priority "+" at 1440 and 390 px with a mouse, the design audits fail on their own seeded faults, and the compact popover passes them, draws no choice under Clear and grows a choice whose words wrap', async ({
+test("the design audits fail on their own seeded faults, and with a mouse the compact popover passes them, draws no choice under Clear and grows a choice whose words wrap", async ({
   page,
   scene,
 }) => {
   test.setTimeout(480_000);
   await auditControlsWithMouse(page);
   await popoverWithMouse(page, scene.popover);
+  await page.setViewportSize({ height: 900, width: 1440 });
+  await expectLongChoiceWraps(page, scene.popover.long, 28);
+});
+
+test('with a mouse every status mark and colour holds its look at 1440 and 1024 px, and the priority "+" at 1440 and 390 px', async ({
+  page,
+  scene,
+}) => {
+  test.setTimeout(480_000);
   for (const [where, width] of DESKTOP) {
     await page.setViewportSize({ height: 900, width });
-    await marksAndColours(page, scene, where);
+    await marksAndColours(page, scene, where, false);
   }
   await ghostWithMouse(page, scene);
-  for (const surface of AUDITED) {
+});
+
+test("with a mouse every surface that draws a mark passes the design audits at 1440 and 1024 px, and the new issue page's add row stands in its line", async ({
+  page,
+  scene,
+}) => {
+  test.setTimeout(480_000);
+  for (const surface of [...AUDITED, INBOX_ROWS]) {
     for (const [, width] of DESKTOP) {
       await page.setViewportSize({ height: 900, width });
       const roots = await surface.open(page, scene);
@@ -634,8 +674,6 @@ test('every status mark, colour and surface this pull request draws holds its lo
     await page.setViewportSize({ height: 900, width });
     await addRow(page, scene, where);
   }
-  await page.setViewportSize({ height: 900, width: 1440 });
-  await expectLongChoiceWraps(page, scene.popover.long, 28);
 });
 
 test('every status mark, colour and surface this pull request draws holds its look and passes the design audits with a finger at 390 px, the priority "+" at 390 and 1024 px, the design audits read a finger\'s press squares, and the compact popover passes them, draws no choice under Clear, gives the choice above Clear its own presses and grows a choice whose words wrap @phone @phone-only', async ({

@@ -747,9 +747,11 @@ on a private network.
 
 A failed write of the record logs at ERROR and leaves the preceding attempt in `github`.
 
-The delivery intakes also read GitHub, for each webhook event, and have no entry of their own: look
-at `delivery_reconcile`, which checks the same App's access and replays the merges, reopens and
-deploy runs that the intake saved for it.
+The delivery intake also reads GitHub, for each webhook event, and has no entry of its own: look
+at `delivery_reconcile`, which checks the same App's access and does the work of the events that
+[the intake kept for it](/legion/dispatch/server/background-loops/#the-github-intake).
+A server without an App key does that work too, but its `delivery_reconcile` stays `off`: there, a
+failed read is only in the ERROR line `dispatch delivery: replay owed deliveries`.
 
 An attempt is one pass of a loop, on the server that holds the loop's lease. It is recorded when
 the pass ends, in place of the attempt before it. A pass records nothing when it sent GitHub
@@ -1053,7 +1055,7 @@ its first reading, and after GitHub no longer has the repository it read before.
   merge window's reconcile and its evaluator, including the reads that confirm the conflict
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's reads, and in the metrics its writes too), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and
   for a topic record its reads of an installation's repositories), `webhook_intake` (the delivery
-  intakes), `results` (results reads, including check-run listings only in legacy serving),
+  intake), `results` (results reads, including check-run listings only in legacy serving),
   `proxy` (the GitHub proxy), `api` (every other route of the API) and `rate_reading` (the reading itself).
   A call without an explicit caller is grouped under `source:<function>` when Dispatch can identify the initiating function, or `UNKNOWN` otherwise.
   `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token; today
@@ -1371,7 +1373,7 @@ Leased timer loops, including the [HNSW freeze](#hnsw-heap-freezing), the legacy
 Each loop runs once per period across the servers.
 A server whose roles run the legacy CI loops also reserves the legacy CI verify loop's own lease, even when it is serving the event-fed CI record and runs neither legacy loop.
 Each server reserves a connection by name at boot for each lease caller of its roles, a caller of a loop its configuration leaves idle included, and Dispatch refuses to serve unless the reservations match the callers its roles declare.
-The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the six callers of the three take-over intakes' holds, the six callers of the CI intake's three holds, the two callers of the push sender's hold and the two callers of the keyword fill's hold.
+The [lease pool](/legion/dispatch/reference/limits/) also reserves connections for the four callers of the two take-over intakes' holds, the six callers of the CI intake's three holds, the two callers of the push sender's hold and the two callers of the keyword fill's hold.
 
 A second server also costs connections: each server opens its own, under Postgres's one limit.
 Each server opens connections up to the [pool limits](/legion/dispatch/reference/limits/) for requests,
@@ -1395,7 +1397,7 @@ out.
 
 A server process that runs `all` at the default pool sizes has a ceiling of `ConnectionsPerProcess` connections, which include its `LeasePoolSize` lease connections, its `IndexBuildConnections` connections for the background index builds and its `HNSWFreezeConnections` direct work connections for the HNSW freeze; the [operating limits](/legion/dispatch/reference/limits/) page gives each value.
 The HNSW freeze runs in `worker`, and uses one lease reservation and those direct work connections.
-Those direct connections and the background index builds' pool remain unscaled even in a budgeted test process, and the lease pool's test minimum is four.
+Those direct connections and the background index builds' pool remain unscaled even in a budgeted test process, and the lease pool's test minimum is three.
 Count serving, surge and terminating Dispatch processes together when sizing a roll, and with `DISPATCH_MIGRATE_STEP=on` the `envoy-dispatch migrate` processes beside them.
 Four kinds of connection are outside `ConnectionsPerProcess` ([Connection budget](/legion/dispatch/server/database-limits/#connection-budget)).
 Two of them can last for minutes or hours, and are four connections at most across the deployment.
@@ -1559,12 +1561,12 @@ The room-sync listener and sender always use `dispatch-listener <process id>` an
 
 | Role set | Connections at the default sizes | Lease callers |
 | --- | ---: | ---: |
-| `api` or `api,rooms` | 81 | 3 |
+| `api` or `api,rooms` | 78 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 140 | 50 |
-| `api,worker` or `all` | 145 | 53 |
+| `worker` or `rooms,worker` | 139 | 49 |
+| `api,worker` or `all` | 141 | 49 |
 
-The lease callers are three with `api`, the keyword fill's, its hold renewal's and the BM25 counts fill's, and fifty with `worker`, among them separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
+A process without `worker` has no lease caller. With `worker` there are forty-nine, among them two for the keyword fill and its hold's renewal, one for the BM25 counts fill and the search word counts' walk after it, separate callers for the merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator, six for the CI intake's three holds and their renewals, two for the push sender's hold and its renewal, and four for the holds of the search upkeep and the embedding queue and their renewals.
 
 ### Delivery-rank cutover
 
@@ -1799,6 +1801,58 @@ select (select count(*) from session_titles_backfill)
 Otherwise searches, issue lists, priorities, session names, the Legion board and Legion facts leave out or misreport the rows a fill had not reached.
 `GET /api/v1/issues` answers `500` where an issue it lists has no row in `issue_resolved`, or, once it has written, ends its body before the run of up to 40,000 issues that holds the issue.
 With `priority=` it leaves that issue out.
+
+A server's own backup or point-in-time recovery brings back its roles with the database; a dump does not.
+Before you restore a dump of a Dispatch database, look for the three roles that its migrations make on the target server:
+
+```sql
+SELECT role, pg_catalog.to_regrole(role) FROM unnest(ARRAY['dispatch_reader', 'dispatch_app', 'dispatch_row_limited']) AS role;
+```
+
+Make each role that it shows without a second value, as a login that may make roles:
+
+```sql
+CREATE ROLE dispatch_reader NOLOGIN;
+CREATE ROLE dispatch_app NOLOGIN NOBYPASSRLS NOINHERIT;
+CREATE ROLE dispatch_row_limited NOLOGIN;
+```
+
+Then let Dispatch's login act as `dispatch_app`, as its requests do: `GRANT dispatch_app TO <service login> WITH SET TRUE, INHERIT FALSE`.
+No dump holds the roles or this grant, because both belong to the server.
+The dump holds the database's grants and row policies for the roles, so without a role each statement that names it fails, for example with `role "dispatch_reader" does not exist`.
+Restore a dump with its grants into an existing database and in one transaction, so that the first such error stops the restore and leaves the database as it was: `pg_restore --single-transaction --dbname=<database> <archive>` for an archive, `psql -X --dbname=<database> --single-transaction --set=ON_ERROR_STOP=1 --file=<dump>` for plain SQL, where `-X` keeps a `psqlrc` file from changing the restore's settings.
+Neither command can make the database inside its transaction, so make the database first, owned by Dispatch's login as the AWS bootstrap makes it (`CREATE DATABASE <database> OWNER <service login>`, as a login that may make databases and is a member of Dispatch's login, such as an administrator), and do not use `pg_restore --create` or a plain dump that `pg_dump --create` wrote.
+The owner holds every privilege on its database, the `TEMPORARY` that a migration uses included.
+A restore into a database you made brings back none of the source database's own settings, which only `--create` restores, so set three of them yourself.
+
+Before the restore, as the database's owner or an administrator, let only this Dispatch's own logins connect to the database, its read and export logins included:
+
+```sql
+REVOKE CONNECT, TEMPORARY ON DATABASE <database> FROM PUBLIC;
+GRANT CONNECT ON DATABASE <database> TO <service login>, <read login>, <export login>;
+```
+
+Name the logins as SQL identifiers, and list each read and export login this Dispatch has.
+A login without the right to grant on the database gets only a warning from these statements, such as `no privileges could be revoked`, and they change nothing, so check that `select has_database_privilege('public', '<database>', 'CONNECT')` then answers false.
+PostgreSQL lets every login of the server connect to a database that you make.
+The restored grants to `dispatch_reader` hold in this database, and that role belongs to the whole server, so without the `REVOKE` a read login of another Dispatch database on the same server could connect to this one and read it, comment bodies included.
+`REVOKE` stops new connections only, so before the restore, as an administrator, end each session that another login already holds to the database: `pg_stat_activity` lists them, and `select pg_terminate_backend(<pid>, 5000)` ends one and answers true once it has ended.
+
+After the restore and before Dispatch starts, connect to the database as Dispatch's login, give that login back its statement timeout, and give the database back its maintenance in one process:
+
+```sql
+ALTER ROLE CURRENT_USER IN DATABASE <database> SET statement_timeout = '30s';
+ALTER DATABASE <database> SET max_parallel_maintenance_workers = 0;
+```
+
+The migrations `20261224031500_role_statement_timeout` and `20261230125920_one_process_maintenance` set them in the source database, and the restored database records both, so no later run sets them again.
+Without the first, Dispatch's sessions in the database start with no statement timeout of their own.
+Without the second, an index build that sets nothing itself can run in several processes, and a keyword index built so can lack rows.
+
+With their default error handling, `pg_restore` reports each failed grant and exits `1`, `psql` reports them and exits `0`, and both leave the data restored without the grants.
+A restore that leaves the grants out loses the grants of every migration the database already records.
+Where `dispatch_reader` is absent when migrations next run on a database that records `20261224052013_dispatch_reader_columns`, the migration runner makes it before it applies a migration.
+A login that may not make roles, such as the one the AWS bootstrap makes, stops there with `permission denied to create role` before it applies a migration, and Dispatch's error says that the deployment must make the role first: make it as a login that may, then start Dispatch again.
 
 After you restore a backup, or upgrade a database that an earlier release created, compare the two tables that issue lists read with the issues themselves:
 

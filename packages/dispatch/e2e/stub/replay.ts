@@ -16,8 +16,6 @@ import {
   recordedWrite,
 } from "./recording";
 
-const BUILD_POLL = /^(.*\/)api\/v1\/dashboard\/builds$/;
-
 const FETCHED_ROUTES = ["*/api/v1/*", "*/api/v2/*", "*/api/github/*", "*/auth/whoami*"];
 
 interface Fulfilment {
@@ -37,6 +35,7 @@ type Replayed =
 
 export interface Replay {
   readonly har: Har;
+  readonly origin: string;
   readonly refuse: (sent: SentRequest) => void;
 }
 
@@ -59,12 +58,14 @@ function recordedAnswer(found: Extract<HarLookup, { action: "fulfill" }>): Repla
   return { fulfilment: { body: found.body, headers, status: found.status }, kind: "fulfil" };
 }
 
-function replayedAnswer(har: Har, request: LookedUp, held = false): Replayed {
+function replayedAnswer(replay: Replay, request: LookedUp, held = false): Replayed {
+  const { har } = replay;
   const { method, url } = request;
   if (held && method !== "GET" && HELD_WRITE.test(url)) {
     return { fulfilment: HELD_ANSWER, kind: "fulfil" };
   }
-  if (method !== "GET" && method !== "POST" && recordable(method, url)) {
+  if (!recordable(method, url)) return { kind: "continue" };
+  if (method !== "GET" && method !== "POST") {
     const write = recordedWrite(har, method, url, request.postData ?? null);
     if (write === undefined) return { kind: "refuse" };
     return {
@@ -76,16 +77,17 @@ function replayedAnswer(har: Har, request: LookedUp, held = false): Replayed {
     const batched = readsBatchedAnotherWay(har, method, url);
     if (batched !== undefined) return answered(batched);
   }
-  if (BUILD_POLL.test(url)) return { kind: "build-poll" };
+  if (method === "GET" && url === `${replay.origin}/api/v1/dashboard/builds`) {
+    return { kind: "build-poll" };
+  }
   const found = harLookup(har, request);
   if (found.action === "fulfill") return recordedAnswer(found);
   if (found.action === "redirect") return { kind: "redirect", url: found.redirectURL };
-  if (!recordable(method, url)) return { kind: "continue" };
   const alone = readAloneFromItsBatch(har, method, url);
   return alone === undefined ? { kind: "refuse" } : answered(alone);
 }
 
-export function buildPoll(entry: string): Fulfilment {
+function buildPoll(entry: string): Fulfilment {
   return {
     body: JSON.stringify({ live: [entry], serving: entry }),
     contentType: "application/json",
@@ -96,7 +98,7 @@ function redirectTo(url: string): Fulfilment {
   return { body: "", headers: { location: url }, status: 302 };
 }
 
-export function entryScript(page: Page): Promise<string> {
+function entryScript(page: Page): Promise<string> {
   return page.evaluate(() => {
     const script = document.querySelector<HTMLScriptElement>('script[src^="/assets/"]');
     return script === null ? "" : new URL(script.src).pathname;
@@ -178,7 +180,7 @@ export async function replayByRoute(
       postData: request.postDataBuffer() ?? undefined,
       url: request.url(),
     };
-    const answer = replayedAnswer(replay.har, asked, held());
+    const answer = replayedAnswer(replay, asked, held());
     switch (answer.kind) {
       case "build-poll":
         return routed.fulfill(buildPoll(await entryScript(page)));
@@ -260,7 +262,7 @@ export async function replayByFetch(
       session
         .send("Fetch.fulfillRequest", { requestId, ...fetchFulfilment(fulfilment, asked) })
         .catch(ignoreAClosedTarget);
-    const answer = replayedAnswer(replay.har, asked, held());
+    const answer = replayedAnswer(replay, asked, held());
     switch (answer.kind) {
       case "build-poll": {
         const entry = await entryScript(page);

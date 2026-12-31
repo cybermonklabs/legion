@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { type BrowserContext, test as base, type Page } from "@playwright/test";
 
 import { keepTodaysConversation } from "../conversation-option";
-import { isLiveSocketUrl } from "../live-socket-watch";
+import { answerTheBuildPoll, answerTheLiveSocket } from "./fixtures/browser";
 import { holdsInTheReplay } from "./held-writes";
 import {
   type KnownMisses,
@@ -12,33 +12,12 @@ import {
   type SentRequest,
   unknownMisses,
 } from "./known-misses";
-import { answerTo, type LiveClientFrame } from "./live-frames";
-import { captureReads, type Har, normalise, retargeted, written } from "./recording";
+import { captureReads, normalise, retargeted, written } from "./recording";
 import { recordingPath } from "./recordings";
-import { buildPoll, entryScript, type Replay, replayByFetch, replayByRoute } from "./replay";
+import { type Replay, replayByFetch, replayByRoute } from "./replay";
 import { stubRecording } from "./selection";
 
-export async function answerTheBuildPoll(page: Page): Promise<void> {
-  await page.route("**/api/v1/dashboard/builds", async (route) =>
-    route.fulfill(buildPoll(await entryScript(page)))
-  );
-}
-
-async function answerTheLiveSocket(page: Page): Promise<void> {
-  await page.routeWebSocket(isLiveSocketUrl, (socket) => {
-    socket.onMessage((sent) => {
-      if (typeof sent !== "string") return;
-      let frame: LiveClientFrame;
-      try {
-        frame = JSON.parse(sent) as LiveClientFrame;
-      } catch {
-        return;
-      }
-      const answer = answerTo(frame);
-      if (answer !== undefined) socket.send(JSON.stringify(answer));
-    });
-  });
-}
+export { answerTheBuildPoll };
 
 export function stubbed<Scene>(seed: () => Promise<Scene>) {
   const scened = new Set<string>();
@@ -65,9 +44,7 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
               : "";
         if (why === "") return;
         throw new Error(
-          `${har} is committed and ${why}, so no row writes it any more. Delete it, with the ` +
-            "`.scene.json` beside it. A recording nothing writes passes every check of a pull " +
-            "request and fails the next re-record run of the nightly."
+          `${har} is committed and ${why}. Delete it and the matching \`.scene.json\`.`
         );
       },
       { auto: true },
@@ -87,12 +64,12 @@ export function stubbed<Scene>(seed: () => Promise<Scene>) {
           }
           return;
         }
+        const origin = new URL(baseURL ?? "").origin;
         await keepTodaysConversation(context, "alice");
         const unanswered: SentRequest[] = [];
         const replay: Replay = {
-          har: JSON.parse(
-            retargeted(readFileSync(har, "utf8"), new URL(baseURL ?? "").origin)
-          ) as Har,
+          har: retargeted(readFileSync(har, "utf8"), origin),
+          origin,
           refuse: (sent) => unanswered.push(sent),
         };
         const moves = new Set<() => Promise<void>>();
