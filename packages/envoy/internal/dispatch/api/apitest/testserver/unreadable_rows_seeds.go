@@ -122,6 +122,14 @@ func (s *UnreadableRowSeeds) answeredAsk(words string) apitest.UnreadableRowSeed
 	}
 }
 
+func (s *UnreadableRowSeeds) askToAgreeWith(words string, body map[string]any) apitest.UnreadableRowSeed {
+	return func(t *testing.T, place apitest.UnreadableRowPlace) (string, string) {
+		id, _ := s.answeredAsk(words)(t, place)
+		body["answer_event_id"] = apitest.AnswerEventIDsOf(t, s.Rig.Database, id)[0]
+		return id, ""
+	}
+}
+
 func (s *UnreadableRowSeeds) retractedResult(onChild bool) apitest.UnreadableRowSeed {
 	return func(t *testing.T, place apitest.UnreadableRowPlace) (string, string) {
 		id, _ := s.Result(onChild)(t, place)
@@ -139,6 +147,7 @@ func (s *UnreadableRowSeeds) AcceptedSuggestion(word string) apitest.UnreadableR
 }
 
 func (s *UnreadableRowSeeds) RouteWrites() []UnreadableRowWrite {
+	agreement := map[string]any{"agreed": true}
 	writes := []UnreadableRowWrite{
 		{Route: "PATCH /api/v1/comments/{id}", Method: http.MethodPatch, Path: "/api/v1/comments/{id}",
 			Body: map[string]any{"body": apitest.UnreadableRowEdited}, RefusedBody: map[string]any{"body": 7},
@@ -234,6 +243,9 @@ func (s *UnreadableRowSeeds) RouteWrites() []UnreadableRowWrite {
 		{Route: "PUT /api/v2/asks/{id}/state declined", Method: http.MethodPut, Path: "/api/v2/asks/{id}/state",
 			Body: map[string]any{"state": "declined", "reason": apitest.UnreadableRowDecline}, RefusedBody: map[string]any{"state": "declined", "reason": 7}, bodyPersonScope: true,
 			Missing: apicode.AskNotFound, Seed: s.Question("Which way does the v2 decline take?")},
+		{Route: "PUT /api/v2/asks/{id}/agreement", Method: http.MethodPut, Path: "/api/v2/asks/{id}/agreement",
+			Body: agreement, RefusedBody: map[string]any{"answer_event_id": "one", "agreed": true}, PersonScope: true,
+			Missing: apicode.AskNotFound, Seed: s.askToAgreeWith("Which way does the v2 agreement take?", agreement)},
 	}
 	s.byRoute = make(map[string]UnreadableRowWrite, len(writes))
 	for _, write := range writes {

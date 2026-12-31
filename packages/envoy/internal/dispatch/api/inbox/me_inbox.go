@@ -397,6 +397,7 @@ func (s *Server) decodeInboxAsks(ctx context.Context, rows []inbox.AskRow) ([]co
 	}
 	for index := range shown {
 		reads[index].Ask = core.InboxAskOf(shown[index])
+		reads[index].Ask.PriorityFrom = core.ShownIssueKey(ctx, reads[index].Ask.PriorityFrom)
 	}
 	return reads, ranks, nil
 }

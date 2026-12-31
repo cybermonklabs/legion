@@ -52,6 +52,7 @@ func askWrites() []apitest.AskWrite {
 		{Route: "PUT /api/v1/me/threads/{id}/read", Path: "/api/v1/me/threads/{id}/read", Body: readThrough, Replied: true},
 		{Route: "POST /api/v1/me/inbox/dismiss", Path: "/api/v1/me/inbox/dismiss", Body: `{"threads":["reply:{ask}"],"seen_replies":{"reply:{ask}":{"version":0}}}`, Replied: true},
 		{Route: "PATCH /api/v2/asks/{id}", Path: "/api/v2/asks/{id}", Body: reword},
+		{Route: "PUT /api/v2/asks/{id}/agreement", Path: "/api/v2/asks/{id}/agreement", Body: `{"answer_event_id":{event},"agreed":true}`, Answered: true},
 		{Route: "PUT /api/v2/asks/{id}/followers/{session_id}", Path: "/api/v2/asks/{id}" + follower, Body: `{}`},
 		{Route: "DELETE /api/v2/asks/{id}/followers/{session_id}", Path: "/api/v2/asks/{id}" + follower, Body: `{}`, Followed: true},
 		{Route: "POST /api/v2/asks/{id}/rewrites", Path: "/api/v2/asks/{id}/rewrites", Body: ``},

@@ -134,6 +134,10 @@ func meTourSteps() []TourStep {
 			Setup: onToken(map[string]any{"scopes": []string{model.ScopePerson}}), Missing: tokenMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/me/agreements", Status: http.StatusOK,
+			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{As: alice} },
+		},
+		{
 			Method: http.MethodGet, Pattern: "/me/answers", Status: http.StatusOK,
 			Setup: func(*testing.T, *RouteTour) TourRequest { return TourRequest{As: alice} },
 		},

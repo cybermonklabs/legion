@@ -272,6 +272,104 @@ func TestEveryPriorityReaderOrdersFiltersAndCountsByTheResolvedPriority(t *testi
 		}
 	})
 
+	t.Run("every /api/v2 read of an ask resolves its issue's priority", func(t *testing.T) {
+		handler, _, seed := seeded(t)
+		asked(t, handler, seed, "session-asks-on-v2", seed.Nc, seed.M2c, seed.X, seed.B, seed.M0c)
+		document := testserver.CreateProjectDocument(t, handler, "ACME", "Notes", "# Notes\n")
+		onDocument := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/asks", map[string]any{
+			"question": "Are the notes ready?", "actor": map[string]any{"kind": "session", "id": "session-asks-on-v2"},
+		})
+		apitest.RequireTaken(t, "ask on a project's document", onDocument, http.StatusCreated)
+		type row struct {
+			ID               string  `json:"id"`
+			IssueKey         *string `json:"issue_key"`
+			Priority         *int    `json:"priority"`
+			ResolvedPriority *int    `json:"resolved_priority"`
+			PriorityFrom     *string `json:"priority_from"`
+		}
+		list := func(target string) []row {
+			t.Helper()
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+			apitest.RequireTaken(t, "GET "+target, response, http.StatusOK)
+			read := apitest.DecodeBody[struct {
+				Items []row
+				Asks  []row `json:"open_asks"`
+			}](t, response)
+			return append(read.Items, read.Asks...)
+		}
+		check := func(target string, read row) {
+			t.Helper()
+			if read.IssueKey != nil {
+				seed.RequireResolvedAs(t, "GET "+target+"'s ask", seed.Want(t, *read.IssueKey), read.Priority, read.ResolvedPriority, read.PriorityFrom)
+			}
+		}
+		order := func(query string) []string {
+			t.Helper()
+			var keys []string
+			for _, read := range list("/api/v2/asks?project=ACME&" + query) {
+				check("/api/v2/asks?"+query, read)
+				key := "the document"
+				if read.IssueKey != nil {
+					key = seed.IssueNames[*read.IssueKey]
+				}
+				keys = append(keys, key)
+			}
+			return keys
+		}
+		ids := map[string]string{}
+		for _, read := range list("/api/v2/asks?project=ACME&sort=created_at") {
+			if read.IssueKey != nil {
+				ids[*read.IssueKey] = read.ID
+			}
+		}
+		for _, state := range []string{"open", "answered"} {
+			if state == "answered" {
+				for key, id := range ids {
+					apitest.RequireTaken(t, "answer the ask on "+seed.Name(key), apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/asks/"+id+"/answer", map[string]any{"text": "Yes."}, "alice"), http.StatusOK)
+				}
+			}
+			up, down := order("state="+state+"&sort=priority"), order("state="+state+"&sort=-priority")
+			if len(up) < 5 || up[0] != "M0c" || !slices.Contains(up[1:3], "B") || !slices.Contains(up[1:3], "X") || up[3] != "M2c" {
+				t.Errorf("state=%s by priority: %v, want M0c at P0, then B and X at P1, then M2c at P2, then those with none", state, up)
+			}
+			slices.Reverse(down)
+			if !slices.Equal(up, down) {
+				t.Errorf("state=%s by -priority reversed: %v, want %v", state, down, up)
+			}
+			if paged := order("state=" + state + "&sort=priority&limit=2&offset=2"); !slices.Equal(paged, up[2:4]) {
+				t.Errorf("state=%s, the second page of two: %v, want %v", state, paged, up[2:4])
+			}
+			for key, id := range ids {
+				targets := []string{"/api/v2/issues/" + key + "/asks"}
+				if state == "open" {
+					targets = append(targets, "/api/v2/issues/"+key+"?include=open_asks")
+				}
+				for _, target := range targets {
+					found := list(target)
+					if len(found) != 1 || found[0].ID != id {
+						t.Fatalf("GET %s holds %+v, want the one ask %s", target, found, id)
+					}
+					check(target, found[0])
+				}
+				one := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/asks/"+id, nil, "alice")
+				apitest.RequireTaken(t, "GET /api/v2/asks/"+id, one, http.StatusOK)
+				check("/api/v2/asks/"+id, apitest.DecodeBody[row](t, one))
+			}
+		}
+		target := "/api/v2/artifacts/" + document.ID + "/asks"
+		read := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice")
+		apitest.RequireTaken(t, "GET "+target, read, http.StatusOK)
+		if found := apitest.DecodeBody[struct{ Items []map[string]any }](t, read).Items; len(found) != 1 {
+			t.Errorf("GET %s holds %d asks, want one", target, len(found))
+		} else {
+			for _, member := range []string{"priority", "resolved_priority", "priority_from"} {
+				if value, held := found[0][member]; !held || value != nil {
+					t.Errorf("GET %s: the ask on a project's document carries %s %v (held %t), want null", target, member, value, held)
+				}
+			}
+		}
+	})
+
 	t.Run("the Legion board's card of M0c", func(t *testing.T) {
 		handler, database, seed := seeded(t)
 		apitest.NameLegionDaemon(t, handler, "ACME", "http://legion-acme.invalid:13370")

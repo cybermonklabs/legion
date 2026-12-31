@@ -56,10 +56,11 @@ func nameAskStatements(t *testing.T, ctx context.Context, add func(name, sql str
 		"asks.OfIssue": asks.OfIssue("RINB-1", asks.StateAll, nil), "asks.OfDocument": asks.OfDocument(apitest.MissingReadID, asks.StateAll, nil),
 	} {
 		add(name, QueuedCase(t, ctx, asks.Reader{}, c)[0].SQL)
+		add(name, QueuedCase(t, ctx, asks.Reader{}, c.Resolved())[0].SQL)
 	}
 	paged := map[string][]asks.Case{
-		"asks.OfIssue":    {asks.OfIssue("RINB-1", asks.StateAll, page)},
-		"asks.OfDocument": {asks.OfDocument(apitest.MissingReadID, asks.StateAll, page)},
+		"asks.OfIssue":    {asks.OfIssue("RINB-1", asks.StateAll, page).Resolved()},
+		"asks.OfDocument": {asks.OfDocument(apitest.MissingReadID, asks.StateAll, page).Resolved()},
 	}
 	for _, projects := range [][]string{nil, {"RINB"}} {
 		all := asks.Filter{State: asks.StateOpen, Projects: projects}

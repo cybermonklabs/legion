@@ -133,6 +133,10 @@ func (agentMarkV2Input) SessionsAddressed(r *http.Request) []string {
 	return []string{r.PathValue("id")}
 }
 
+type marksPatchV2Query struct {
+	Type []string `query:"type,comma" enum:"question,decision,approval,comment,message,agent"`
+}
+
 type marksPatchV2Input struct {
 	Items  []MarkItemV2        `json:"items"`
 	Filter *inboxThreadFilters `json:"filter"`
@@ -179,6 +183,13 @@ type markListV2Query struct {
 	core.PageQuery `dispatch:"private"`
 	Kind           *string  `query:"kind" enum:"issue,agent,document,thread,message,ask"`
 	ID             []string `query:"id"`
+	Has            []string `query:"has,comma" enum:"pinned,unread_replies"`
+}
+
+func (query markListV2Query) holds(mark core.MarkV2) bool {
+	return len(query.Has) == 0 ||
+		slices.Contains(query.Has, "pinned") && mark.Pinned != nil && *mark.Pinned ||
+		slices.Contains(query.Has, "unread_replies") && mark.UnreadReplies != nil && *mark.UnreadReplies > 0
 }
 
 func markTargetID(kind, id string) string {
@@ -247,7 +258,7 @@ func (s *Server) listMarksV2(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		for _, mark := range of {
-			if len(wanted) == 0 || wanted[mark.ID] {
+			if (len(wanted) == 0 || wanted[mark.ID]) && query.holds(mark) {
 				marks = append(marks, mark)
 			}
 		}
@@ -294,9 +305,12 @@ func (s *Server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	body := core.V2Body[marksPatchV2Input](r)
+	body, types := core.V2Body[marksPatchV2Input](r), core.V2Query[marksPatchV2Query](r).Type
 	var updated int
 	switch {
+	case len(body.Items) > 0 && len(types) > 0:
+		core.WriteError(w, r, apicode.InvalidQuery, "type narrows the threads a set takes: name items, or type with set, not both")
+		return
 	case len(body.Items) > 0 && (body.Filter != nil || body.Set != nil):
 		core.WriteError(w, r, apicode.InvalidQuery, "name items, or a filter with set, not both")
 		return
@@ -323,7 +337,7 @@ func (s *Server) patchMarksV2(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "name items, or a filter with set: set is what the narrowing's threads take")
 		return
 	default:
-		if updated, ok = s.patchMarksByFilter(w, r, actor, body.Filter, *body.Set); !ok {
+		if updated, ok = s.patchMarksByFilter(w, r, actor, types, body.Filter, *body.Set); !ok {
 			return
 		}
 	}
@@ -754,12 +768,23 @@ func (s *Server) planAskMark(w http.ResponseWriter, r *http.Request, actor model
 
 const restoreThroughAll = "infinity"
 
-func (s *Server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, actor model.Actor, filter *inboxThreadFilters, set markSetV2) (int, bool) {
+func parseMarksScope(types []string, filters inboxThreadFilters) (inboxReadScope, error) {
+	switch {
+	case len(types) == 0:
+		return parseInboxReadScope(filters)
+	case len(filters.Kind) > 0:
+		return inboxReadScope{}, core.Errorf(apicode.InvalidQuery, "narrow the threads by type or by filter.kind, not by both")
+	default:
+		return parseInboxTypedScope(inboxTypedThreadFilters{Type: types, inboxScopeFilters: filters.inboxScopeFilters})
+	}
+}
+
+func (s *Server) patchMarksByFilter(w http.ResponseWriter, r *http.Request, actor model.Actor, types []string, filter *inboxThreadFilters, set markSetV2) (int, bool) {
 	var filters inboxThreadFilters
 	if filter != nil {
 		filters = *filter
 	}
-	scope, err := parseInboxReadScope(filters)
+	scope, err := parseMarksScope(types, filters)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return 0, false

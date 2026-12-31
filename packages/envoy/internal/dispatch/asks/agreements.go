@@ -139,18 +139,30 @@ func HoldMarked(ctx context.Context, tx pgx.Tx, owner store.Owner, askID string,
 	return marked, err
 }
 
-// AgreementsUnchecked are the marks that a person put on answers, the newest first, on the asks with
-// the ids or, where ids is nil, on any, with how many there are beside the page. It checks nobody
-// against the asks: a person reads their own marks.
-func (r *Reads) AgreementsUnchecked(ctx context.Context, login string, ids []string, page Page) (marks []model.MyAgreementRow, total int, err error) {
+// Agreements are the marks that a person put on the answers of asks that viewer reads, the newest
+// first, on the asks with the ids or, where ids is nil, on any, with how many there are beside the page.
+func (r *Reads) Agreements(ctx context.Context, login string, viewer model.Viewer, ids []string, page Page) (marks []model.MyAgreementRow, total int, err error) {
 	marks = []model.MyAgreementRow{}
-	found, err := r.db.Query(ctx, agreementsStatement, login, ids, page.Limit, page.Offset)
+	statement, args := agreementsOf(""), []any{login, ids, page.Limit, page.Offset}
+	if !access.SeesEveryRow(viewer) {
+		statement = agreementsOf(` and exists (select from ` + rows.Sight("$5") + ` seen where seen.id = g.ask_id and seen.sees)`)
+		args = append(args, access.VisibilityArgument(viewer))
+	}
+	found, err := r.db.Query(ctx, statement, args...)
 	if err != nil {
 		return nil, 0, fmt.Errorf("list my agreements: %w", err)
 	}
 	defer found.Close()
 	made := map[int]string{}
 	for found.Next() {
+		if values := found.RawValues(); values[0] == nil {
+			dest := make([]any, len(values))
+			dest[len(values)-1] = &total
+			if err := found.Scan(dest...); err != nil {
+				return nil, 0, fmt.Errorf("scan how many my agreements are: %w", err)
+			}
+			continue
+		}
 		var row model.MyAgreementRow
 		var markedAnswer, askAnswer, nodeAnswer, changedBy []byte
 		var askState string
@@ -207,28 +219,34 @@ func (r *Reads) nameTokens(ctx context.Context, login string, marks []model.MyAg
 	return nil
 }
 
-var agreementsStatement = `
-	with page as (
-		select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session, count(*) over () as total
+func agreementsOf(seen string) string {
+	return `
+	with mine as (
+		select g.ask_id, g.answer_event_id, g.answer_at, g.agreed_at, g.token_id, g.session
 		from answer_agreements g
-		where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))
-		order by g.agreed_at desc, g.answer_event_id desc
+		where g.login = $1 and ($2::uuid[] is null or g.ask_id = any($2::uuid[]))` + seen + `
+	), counted as (
+		select count(*) as total from mine
+	), page as (
+		select mine.* from mine
+		order by mine.agreed_at desc, mine.answer_event_id desc
 		limit $3 offset $4
 	)
 	select g.ask_id::text, g.answer_event_id, g.answer_at, g.agreed_at, marked.payload->'answer',
 	       a.state, a.answer, ` + rows.NodeAnswerColumn("a") + `,
-	       change.event_id, change.at, change.actor, g.token_id, g.session, g.total
-	from page g
-	join asks a on a.id = g.ask_id
+	       change.event_id, change.at, change.actor, g.token_id, g.session, counted.total
+	from counted
+	left join (page g join asks a on a.id = g.ask_id) on true
 	left join events marked on marked.id = g.answer_event_id
 	left join lateral (
 		select x.event_id, x.at, x.actor
 		from (
 			` + rows.AnswerEvents(`e.id as event_id, (e.payload->'answer'->>'at')::timestamptz as at, e.actor as actor`,
-	`events e`, `e.payload->>'id' = g.ask_id::text`) + `
+		`events e`, `e.payload->>'id' = g.ask_id::text`) + `
 		) x
 		where x.at > g.answer_at
 		order by x.at, x.event_id
 		limit 1
 	) change on true
 	order by g.agreed_at desc, g.answer_event_id desc`
+}

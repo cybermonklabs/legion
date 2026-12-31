@@ -102,6 +102,17 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 			return apitest.DispatchRequest(t, handler, method, target, body, "alice")
 		}
 	}
+	agree := func(asks string) func(t *testing.T) *httptest.ResponseRecorder {
+		return func(t *testing.T) *httptest.ResponseRecorder {
+			answered := question("answered")
+			events := apitest.AnswerEventIDsOf(t, tour.Database, answered)
+			if len(events) == 0 {
+				t.Fatalf("ask %s holds no answer event to agree with", answered)
+			}
+			return apitest.DispatchRequest(t, handler, http.MethodPut, asks+answered+"/agreement",
+				map[string]any{"answer_event_id": events[len(events)-1], "agreed": true}, "alice")
+		}
+	}
 	instructedRewrite := func(version, id string) func(t *testing.T) *httptest.ResponseRecorder {
 		return func(t *testing.T) *httptest.ResponseRecorder {
 			t.Helper()
@@ -249,15 +260,8 @@ func TestOnlyDeclaredRoutesWriteContent(t *testing.T) {
 
 		{"POST /api/v1/asks/{id}/answer", questions.ID, http.StatusOK,
 			request(http.MethodPost, "/api/v1/asks/"+question("answered")+"/answer", map[string]any{"selected": []string{"Postgres"}, "expected_edited_at": nil})},
-		{"PUT /api/v1/asks/{id}/agreement", questions.ID, http.StatusOK, func(t *testing.T) *httptest.ResponseRecorder {
-			answered := question("answered")
-			events := apitest.AnswerEventIDsOf(t, tour.Database, answered)
-			if len(events) == 0 {
-				t.Fatalf("ask %s holds no answer event to agree with", answered)
-			}
-			return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v1/asks/"+answered+"/agreement",
-				map[string]any{"answer_event_id": events[len(events)-1], "agreed": true}, "alice")
-		}},
+		{"PUT /api/v1/asks/{id}/agreement", questions.ID, http.StatusOK, agree("/api/v1/asks/")},
+		{"PUT /api/v2/asks/{id}/agreement", questions.ID, http.StatusOK, agree("/api/v2/asks/")},
 		{"POST /api/v1/asks/{id}/decline", questions.ID, http.StatusOK,
 			request(http.MethodPost, "/api/v1/asks/"+question("declined")+"/decline", map[string]any{"note": "Not mine to say."})},
 		{"POST /api/v1/asks/{id}/resolve", questions.ID, http.StatusOK,

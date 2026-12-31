@@ -79,6 +79,17 @@ func asksTourSteps() []TourStep {
 			Setup: onAsk(nil, map[string]any{"asked_of": "alice"}), Missing: askMissing,
 		},
 		{
+			Method: http.MethodPut, Pattern: "/asks/{id}/agreement", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				ask := tour.Ask(t, tour.Issue(t))
+				apitest.RequireTaken(t, "answer the ask to agree with", apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/asks/"+ask+"/state",
+					map[string]any{"state": "answered", "text": "Yes.", "expected_edited_at": nil}, "alice"), http.StatusOK)
+				return TourRequest{Path: map[string]string{"id": ask}, As: alice,
+					Body: map[string]any{"answer_event_id": apitest.AnswerEventIDsOf(t, tour.Database, ask)[0], "agreed": true}}
+			},
+			Missing: askMissing,
+		},
+		{
 			Method: http.MethodDelete, Pattern: "/asks/{id}/followers/{session_id}", Status: http.StatusNoContent,
 			Setup:   follower(func(*testing.T, *RouteTour) string { return apitest.TourSession }),
 			Missing: askMissing,

@@ -129,14 +129,23 @@ func TestAnAgreementNamesItsReadersOwnTokenAlone(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "record another person's token on a mark",
 		`update answer_agreements set token_id = $2 where answer_event_id = $1`, foreignMark, other.ID)
 	requireSameAnswer(t, owner, requests, "/api/v1/me/agreements", apitest.AccessFull)
+	requireSameAnswer(t, owner, requests, "/api/v2/me/agreements", apitest.AccessFull)
 	requireMarks := func(what string, want map[int64]string) {
 		t.Helper()
 		page := agreementsOf(t, requests, apitest.AccessFull, "")
-		if page.Total != len(want) || len(page.Rows) != len(want) {
-			t.Fatalf("%s: %d marks and a total of %d, want %d: %+v", what, len(page.Rows), page.Total, len(want), page.Rows)
-		}
-		for event, name := range want {
-			requireMadeThrough(t, what, markOf(t, page, event).ThroughToken, session, name)
+		response := apitest.DispatchRequest(t, requests, http.MethodGet, "/api/v2/me/agreements", nil, apitest.AccessFull)
+		apitest.RequireTaken(t, what+", on /api/v2", response, http.StatusOK)
+		v2 := apitest.DecodeBody[struct {
+			Items []agreementRow
+			Total int
+		}](t, response)
+		for _, listed := range []agreementsPage{page, {Rows: v2.Items, Total: v2.Total}} {
+			if listed.Total != len(want) || len(listed.Rows) != len(want) {
+				t.Fatalf("%s: %d marks and a total of %d, want %d: %+v", what, len(listed.Rows), listed.Total, len(want), listed.Rows)
+			}
+			for event, name := range want {
+				requireMadeThrough(t, what, markOf(t, listed, event).ThroughToken, session, name)
+			}
 		}
 	}
 	every := map[int64]string{openMark: "own", privateMark: "own", foreignMark: ""}
@@ -145,6 +154,8 @@ func TestAnAgreementNamesItsReadersOwnTokenAlone(t *testing.T) {
 	requireMarks("to a reader who does not see the private project", map[int64]string{openMark: "own", foreignMark: ""})
 	requireAgreementRefusal(t, "a mark on an unseen ask", putAgreement(t, requests, apitest.AccessFull, asks[privateMark], privateMark, true),
 		http.StatusNotFound, "NOT_FOUND")
+	requireAgreementRefusal(t, "a mark on an unseen ask, on /api/v2", apitest.DispatchRequest(t, requests, http.MethodPut, "/api/v2/asks/"+asks[privateMark]+"/agreement",
+		map[string]any{"answer_event_id": privateMark, "agreed": true}, apitest.AccessFull), http.StatusNotFound, "ASK_NOT_FOUND")
 	rig.Admit(t, "PRIV", apitest.AccessFull)
 	requireMarks("to a reader who sees the private project", every)
 	apitest.RequireTaken(t, "revoke the token", apitest.DispatchRequest(t, requests, http.MethodDelete, "/api/v1/me/agent-tokens/"+own.ID, nil, apitest.AccessFull), http.StatusNoContent)

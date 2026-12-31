@@ -79,8 +79,9 @@ type Agreement struct {
 }
 
 // Agree puts a person's mark on the answer that an ask holds, or takes it off. answerEvent is the
-// event that recorded the answer.
-func (a *Asks) Agree(ctx context.Context, askID string, answerEvent int64, agreed bool, who model.Actor) (Agreement, error) {
+// event that recorded the answer, and namedBy says in a refusal where a caller reads its id. It fails
+// with asks.ErrNone where there is no ask.
+func (a *Asks) Agree(ctx context.Context, askID string, answerEvent int64, namedBy string, agreed bool, who model.Actor) (Agreement, error) {
 	var marked asks.Marked
 	tx, err := a.Server.BeginInTurn(ctx, func(ctx context.Context, tx store.Tx) error {
 		facts, err := asks.FactsUnchecked(ctx, tx, askID)
@@ -90,9 +91,6 @@ func (a *Asks) Agree(ctx context.Context, askID string, answerEvent int64, agree
 		marked, err = asks.HoldMarked(ctx, tx, facts.Owner(), askID, answerEvent)
 		return err
 	})
-	if errors.Is(err, asks.ErrNone) {
-		return Agreement{}, apicode.Refuse(apicode.NotFound, "no ask %s", askID)
-	}
 	if err != nil {
 		return Agreement{}, err
 	}
@@ -100,7 +98,7 @@ func (a *Asks) Agree(ctx context.Context, askID string, answerEvent int64, agree
 	switch {
 	case marked.Answer == nil:
 		return Agreement{}, apicode.Refuse(apicode.AnswerNotFound,
-			"event %d records no answer of ask %s: name the event_id GET /api/v1/me/answers carries on the answer's row", answerEvent, askID)
+			"event %d records no answer of ask %s: name %s", answerEvent, askID, namedBy)
 	case !asks.AnswerStands(marked.Ask, marked.Answer.At):
 		return Agreement{}, apicode.Refuse(apicode.AnswerNotCurrent,
 			"the answer event %d records is no longer the answer of ask %s: a mark endorses the answer the ask holds now", answerEvent, askID)

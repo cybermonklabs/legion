@@ -130,6 +130,11 @@ func seedHiddenReads(t *testing.T, tour *testserver.RouteTour, f *testserver.Sig
 			t.Fatalf("correct %s: %d %s", path, edited.Code, edited.Body.String())
 		}
 	}
+	agreed := tour.Ask(t, issue)
+	apitest.RequireTaken(t, "answer HIDDEN's ask", apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/asks/"+agreed+"/state",
+		map[string]any{"state": "answered", "text": "This way.", "expected_edited_at": nil}, "alice"), http.StatusOK)
+	apitest.RequireTaken(t, "agree with HIDDEN's answer", apitest.DispatchRequest(t, tour.Handler, http.MethodPut, "/api/v2/asks/"+agreed+"/agreement",
+		map[string]any{"answer_event_id": apitest.AnswerEventIDsOf(t, tour.Database, agreed)[0], "agreed": true}, apitest.SightControl), http.StatusOK)
 	seedHiddenAttestation(t, tour, f)
 	seedHiddenDesignGateChange(t, tour, f)
 	seedHiddenLabel(t, tour, f)

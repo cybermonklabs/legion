@@ -384,6 +384,82 @@ func TestAnAgreeMarkIsThePersonsOwnAndOnlyOnTheCurrentAnswer(t *testing.T) {
 	}
 }
 
+func TestAnAgreeMarkOnV2IsListedUntilThePersonTakesItOff(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "AGREE", "Agreeing with an answer", "A spec")
+	first := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which transport?")
+	second := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which region?")
+	browserAnswer(t, handler, first, "alice", "Yes", nil)
+	browserAnswer(t, handler, second, "alice", "No", nil)
+	put := func(askID string, body map[string]any) *httptest.ResponseRecorder {
+		t.Helper()
+		return apitest.DispatchRequest(t, handler, http.MethodPut, "/api/v2/asks/"+askID+"/agreement", body, "alice")
+	}
+	mark := func(askID string, event int64, agreed bool) agreementWrite {
+		t.Helper()
+		response := put(askID, map[string]any{"answer_event_id": event, "agreed": agreed})
+		written := apitest.DecodeBody[agreementWrite](t, response)
+		if response.Code != http.StatusOK || written.AskID != askID || written.AnswerEventID != event || written.Agreed != agreed || (written.AgreedAt != nil) != agreed {
+			t.Fatalf("agreed=%t on answer event %d of ask %s: status=%d body=%s", agreed, event, askID, response.Code, response.Body.String())
+		}
+		return written
+	}
+	require := func(query string, limit, offset, total int, want ...int64) {
+		t.Helper()
+		response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/agreements"+query, nil, "alice")
+		page := apitest.DecodeBody[struct {
+			Items                []agreementRow
+			Total, Limit, Offset int
+		}](t, response)
+		var got []int64
+		for _, item := range page.Items {
+			got = append(got, item.AnswerEventID)
+			if !item.Current || item.Change != nil || item.ThroughToken != nil {
+				t.Errorf("alice's agreements%s hold %+v, want a mark of her own on the current answer", query, item)
+			}
+		}
+		if response.Code != http.StatusOK || !slices.Equal(got, want) || page.Total != total || page.Limit != limit || page.Offset != offset {
+			t.Fatalf("alice's agreements%s: status=%d body=%s, want the marks on %v of %d", query, response.Code, response.Body.String(), want, total)
+		}
+	}
+	events := map[string]int64{}
+	for _, ask := range []string{first, second} {
+		events[ask] = apitest.AnswerEventIDsOf(t, database, ask)[0]
+	}
+
+	require("", 50, 0, 0)
+	marked := mark(first, events[first], true)
+	mark(second, events[second], true)
+	if again := mark(first, events[first], true); *again.AgreedAt != *marked.AgreedAt {
+		t.Errorf("a repeated mark answered agreed_at %s, want the first one's %s", *again.AgreedAt, *marked.AgreedAt)
+	}
+	require("", 50, 0, 2, events[second], events[first])
+	require("?limit=1&offset=1", 1, 1, 2, events[first])
+	require("?limit=1&offset=2", 1, 2, 2)
+	require("?ask="+first, 50, 0, 1, events[first])
+	require("?ask="+first+","+second+","+first, 50, 0, 2, events[second], events[first])
+
+	mark(first, events[first], false)
+	require("", 50, 0, 1, events[second])
+
+	requireAgreementRefusal(t, "a mark naming no answer", put(first, map[string]any{"agreed": true}), http.StatusBadRequest, "INVALID_BODY")
+	requireAgreementRefusal(t, "a mark saying neither", put(first, map[string]any{"answer_event_id": events[first]}), http.StatusBadRequest, "INVALID_BODY")
+	requireAgreementRefusal(t, "a mark on another ask's answer", put(first, map[string]any{"answer_event_id": events[second], "agreed": true}),
+		http.StatusConflict, "ANSWER_NOT_FOUND")
+	requireAgreementRefusal(t, "a mark on an ask nobody made", put("00000000-0000-4000-8000-00000000dead", map[string]any{"answer_event_id": events[first], "agreed": true}),
+		http.StatusNotFound, "ASK_NOT_FOUND")
+	for _, query := range []string{"?ask=not-an-ask", "?ask=", "?ask=" + strings.Repeat(first+",", 200) + first} {
+		requireAgreementRefusal(t, "agreements"+query[:min(len(query), 20)], apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/agreements"+query, nil, "alice"),
+			http.StatusBadRequest, "INVALID_QUERY")
+	}
+	row := doneRowOf(t, doneAnswers(t, handler, "alice"), first, "answer")
+	browserAnswer(t, handler, first, "alice", "No", &row.Answer.At)
+	requireAgreementRefusal(t, "a mark on the replaced answer", put(first, map[string]any{"answer_event_id": events[first], "agreed": true}),
+		http.StatusConflict, "ANSWER_NOT_CURRENT")
+	require("", 50, 0, 1, events[second])
+}
+
 func tokenMarks(t *testing.T, handler http.Handler, token, session, askID string, event int64, agreed bool) agreementWrite {
 	t.Helper()
 	response := apitest.AgentRequest(t, handler, http.MethodPut, "/api/v1/asks/"+askID+"/agreement?session="+session,

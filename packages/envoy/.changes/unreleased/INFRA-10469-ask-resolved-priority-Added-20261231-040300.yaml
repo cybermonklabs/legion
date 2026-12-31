@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  Each ask that `/api/v2` reads carries `resolved_priority`, the priority its issue resolves to, and `priority_from`, the issue above it which that priority comes from. `sort=priority` and `sort=-priority` of `GET /api/v2/asks` order by the resolved priority, where they ordered by the issue's own.
+time: 2026-12-31T04:03:00Z
+custom:
+  Issue: INFRA-10469

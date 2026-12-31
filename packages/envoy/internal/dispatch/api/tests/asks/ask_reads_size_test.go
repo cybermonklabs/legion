@@ -196,7 +196,7 @@ func (b *readSize) issueAskLists(call askSizeCall) {
 		if form.thread {
 			call.route += "?include=thread"
 		}
-		ids := b.askPage(call, "asks.OfIssue", asks.OfIssue(key, asks.StateAll, &asks.Page{Limit: form.limit}))
+		ids := b.askPage(call, "asks.OfIssue", asks.OfIssue(key, asks.StateAll, &asks.Page{Limit: form.limit}).Resolved())
 		b.askDetails(call, ids)
 		if form.thread {
 			b.askThreads(call, ids, true)

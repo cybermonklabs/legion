@@ -25,15 +25,23 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"taking out of the Inbox the threads it narrows to whose newest reply is at or before it; or {dismissed: " +
 			"false, dismissed_through?}, putting back the dismissed threads it narrows to, dismissed at or before " +
 			"dismissed_through where it is given. Each time is RFC3339 and no more than a minute ahead of the server. " +
-			"Both forms at once, neither, a malformed filter, and items naming one mark twice are 400 INVALID_QUERY. " +
+			"type in the query, beside a set and in place of filter.kind, takes one or more, separated by commas, of the " +
+			"types the Inbox's Type filter draws a thread row as: question, decision and approval for the thread of an " +
+			"ask of that type (the row's ask_type, as GET /api/v2/me/threads answers it), comment for a comment thread, " +
+			"message for an issue message thread and agent for an Agent row, so type=comment,message takes no ask's " +
+			"thread. The rest of the filter narrows beside it. A server that does not know the key refuses it 400 " +
+			"QUERY_KEY_UNKNOWN, where it would leave out an unknown member of the body and take the threads of every type. " +
+			"Both forms at once, neither, a malformed filter, type beside items or beside filter.kind, an empty type or " +
+			"one outside those six, and items naming one mark twice are 400 INVALID_QUERY. " +
 			markWriteText + " Needs the person scope, which a project-scoped session's token does not hold. A " +
 			"credential that proved a session, a token the secrets broker issued, writes through items the agent " +
 			"marks of that session alone: an agent item of another session is 403 SESSION_SCOPE, and no item is " +
-			"written. The filter form names no session, so with kind agent it marks the agent replies of every " +
-			"session, as POST /api/v1/me/inbox/read does.",
+			"written. The filter form names no session, so with kind agent or type=agent it marks the agent replies " +
+			"of every session.",
 		Handler:  (&Server{Server: s}).patchMarksV2,
 		Resource: "marks", Kind: core.KindCollectionForAPI, Key: "{kind}/{id}",
-		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: marksPatchV2Input{}},
+		Query: marksPatchV2Query{},
+		Body:  core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: marksPatchV2Input{}},
 		Shape: core.RouteShape{
 			Status: http.StatusOK, Response: markUpdatesV2{},
 			Refusals: []core.RouteAnswer{{Status: http.StatusConflict, Body: markStaleV2{}}},

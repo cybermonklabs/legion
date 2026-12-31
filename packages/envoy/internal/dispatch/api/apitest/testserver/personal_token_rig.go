@@ -23,6 +23,7 @@ var personalTokenPatterns = []string{
 	"/api/v2/me/agent-tokens", "/api/v2/me/agent-tokens/{id}",
 	"/api/v1/me/answers", "/api/v2/me/answers",
 	"/api/v1/me/agreements", "/api/v1/asks/{id}/agreement",
+	"/api/v2/me/agreements", "/api/v2/asks/{id}/agreement",
 }
 
 type PersonalTokenRig struct {
