@@ -691,6 +691,9 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	whole := make([]apitest.AsOfAnswer, len(reads))
 	for index, read := range reads {
 		whole[index] = world.Read(t, rig, read)
+		if index == 0 {
+			whole[index].Header.Set("X-Sweep-Control", "changed")
+		}
 		if difference := deltaDifference(deltaRouteOf(mux, read.target), firstWhole[index], whole[index]); difference != "" {
 			t.Errorf("whole sweep request %d (%s): %s", index, read.target, difference)
 		}
