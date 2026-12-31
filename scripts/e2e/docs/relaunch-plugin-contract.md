@@ -68,6 +68,8 @@ The script starts one nats-server with JetStream and HTTP monitoring for the rig
 Each row prints `== <row>`, what it read and `ok <row> (<s>s)` only after every read the table above names for that row holds, or `FAIL <row> at <assertion> (<s>s)`.
 Each runs as a subtest of its own, so a row that fails does not keep the next from running.
 Before its relaunch, every row but `Spawn` reads back that its claim is registered on D in a session of its own, so its relaunch's spec carries no pair of the claim's own.
+Before each row, the rig sends the report of the implementer's task for its worker, as Dispatch takes it from a launch, and waits until the daemon drops the task launch's delivery: until that report the claim holds that delivery and so never holds no task.
+The implementer's task merges its own work in the rig's plan, so the report leaves the task unfinished and the daemon does not ask Dispatch to close the issue.
 
 | Row | The claim and its pod | Held to |
 | :--- | :--- | :--- |

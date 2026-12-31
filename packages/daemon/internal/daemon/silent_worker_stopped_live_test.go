@@ -118,6 +118,12 @@ func newSilentProof(t *testing.T) *silentProof {
 		configure:   p.configure,
 		Clock:       supervise.RealClock{},
 		launchTools: p.launchTools,
+		// Each row's implementer reports its task before the row starts (silentProofRow.begin), and a plan with no
+		// unfinished task makes the daemon ask Dispatch to close the issue (core/taskgraph/decide.go:79-80), which would
+		// stop the claim the row works on. So its task merges its own work, as Dispatch takes an implementer's task that
+		// no other task needs (envoy dispatch/workflowstore/task_dependency_graph.go:89-102): such a task stays
+		// unfinished from its report until Dispatch shows its merge delivered (internal/daemon/task_reconcile.go:2813-2817).
+		MergingRole: claim.RoleImplementer,
 		BeforeBoot:  p.beforeBoot,
 	}, nil, silentProofRetire, silentProofAnswer, silentProofTaskTurn, silentProofOwnTurn)
 	cfg := p.rig.cfg
@@ -481,6 +487,10 @@ func (p *silentProof) row(name string, body func(*silentProofRow)) {
 
 func (r *silentProofRow) begin() {
 	r.t.Helper()
+	// The implementer's task ends with its report before the row, as in a real run: until that report the claim keeps
+	// its task launch's delivery and refuses every other delivery (reportTask), so it never holds no task. The report's
+	// waits are the row's own, each bounded by silentProofWithin.
+	r.rig.reportTask(r.t, r.api, r.issue, func(what func() string, done func() bool) { r.withinText("the report", what, done) })
 	held := r.settle("before the row")
 	r.arrivals = r.control.script(r.issue.key, r.role, true)
 	processes := r.control.processesOf(r.issue.key, r.role)
@@ -555,8 +565,14 @@ func (r *silentProofRow) fatal(checkpoint, format string, args ...any) {
 
 func (r *silentProofRow) within(checkpoint, what string, condition func() bool) {
 	r.t.Helper()
+	r.withinText(checkpoint, func() string { return what }, condition)
+}
+
+// withinText is within with a text read when the bound runs out, so the text can name what the last poll found.
+func (r *silentProofRow) withinText(checkpoint string, what func() string, condition func() bool) {
+	r.t.Helper()
 	if !testwait.Holds(silentProofWithin, idleRigPoll, condition) {
-		r.fatal(checkpoint, "timed out after %s waiting for %s", silentProofWithin, what)
+		r.fatal(checkpoint, "timed out after %s waiting for %s", silentProofWithin, what())
 	}
 }
 
@@ -655,8 +671,8 @@ func (r *silentProofRow) await(checkpoint string) *silentProofPrompt {
 			return p
 		case <-tick.C:
 		}
-		if held := r.claim(); claimHeldIn(held, supervise.StateFailed, nil) {
-			r.stop(checkpoint, "the claim failed (%s) before the prompt arrived", silentProofFailure(held))
+		if held := r.claim(); silentProofEnded(held) {
+			r.stop(checkpoint, "the claim ended (%s) before the prompt arrived", silentProofFailure(held))
 			return nil
 		}
 		if time.Now().After(deadline) {
@@ -713,8 +729,8 @@ func (r *silentProofRow) charged(checkpoint string, failures, retires int) {
 		case <-tick.C:
 		}
 		held := r.claim()
-		if claimHeldIn(held, supervise.StateFailed, nil) {
-			r.stop(checkpoint, "the claim failed (%s) before the charge was read", silentProofFailure(held))
+		if silentProofEnded(held) {
+			r.stop(checkpoint, "the claim ended (%s) before the charge was read", silentProofFailure(held))
 			return
 		}
 		if ranOut.IsZero() {
@@ -823,8 +839,8 @@ func (r *silentProofRow) awaitProcess(checkpoint string, old silentProofProcess)
 		if slices.ContainsFunc(processes, func(process silentProofProcess) bool { return process.At.After(old.At) && process.PID != old.PID }) {
 			return processes[len(processes)-1], true
 		}
-		if held := r.claim(); claimHeldIn(held, supervise.StateFailed, nil) {
-			r.stop(checkpoint, "the claim failed (%s) instead of being relaunched", silentProofFailure(held))
+		if held := r.claim(); silentProofEnded(held) {
+			r.stop(checkpoint, "the claim ended (%s) instead of being relaunched", silentProofFailure(held))
 			return silentProofProcess{}, false
 		}
 		if ranOut := len(r.records(silentProofWaitRanOut)); ranOut > r.waits+1 {
@@ -845,7 +861,10 @@ func (r *silentProofRow) gone(process silentProofProcess) bool {
 	})
 }
 
-func (r *silentProofRow) failedAtBound(checkpoint string) {
+// exhaustedAtBound reads the charge at the retirement bound: the daemon ends a task worker whose prompt retirements ran
+// out as exhausted, with cause prompt_retires_exhausted (supervise/budgets.go:680-685), and starts nothing of it again.
+// The bound does not fail the claim, so a failed claim stops the row.
+func (r *silentProofRow) exhaustedAtBound(checkpoint string) {
 	r.t.Helper()
 	if r.stopped {
 		return
@@ -859,36 +878,40 @@ func (r *silentProofRow) failedAtBound(checkpoint string) {
 		select {
 		case p := <-r.arrivals:
 			p.action <- silentProofSilent
-			r.stop(checkpoint, "delivery %s reached agent process %d: the claim was not failed at the retirement bound", p.Delivery, p.PID)
+			r.stop(checkpoint, "delivery %s reached agent process %d: the claim was not exhausted at the retirement bound", p.Delivery, p.PID)
 			return
 		case <-tick.C:
 		}
 		processes := r.control.processesOf(r.issue.key, r.role)
 		if next := processes[len(processes)-1]; next.At.After(old.At) && next.PID != old.PID {
-			r.stop(checkpoint, "agent process %d started in session %s (resumed %t): the claim was relaunched instead of failed at the retirement bound",
+			r.stop(checkpoint, "agent process %d started in session %s (resumed %t): the claim was relaunched instead of exhausted at the retirement bound",
 				next.PID, next.Session, next.Resumed)
 			return
 		}
-		if held = r.claim(); claimHeldIn(held, supervise.StateFailed, nil) {
+		if held = r.claim(); claimHeldIn(held, supervise.StateExhausted, nil) {
 			break
 		}
+		if claimHeldIn(held, supervise.StateFailed, nil) {
+			r.stop(checkpoint, "the claim failed (%s) at the retirement bound, want it exhausted", silentProofFailure(held))
+			return
+		}
 		if ranOut := len(r.records(silentProofWaitRanOut)); ranOut > r.waits+1 {
-			r.stop(checkpoint, "the daemon's wait for the turn ran out %d times on agent process %d since the row's last charge, and the claim is %s: the charge did not fail it at the retirement bound",
+			r.stop(checkpoint, "the daemon's wait for the turn ran out %d times on agent process %d since the row's last charge, and the claim is %s: the charge did not exhaust it at the retirement bound",
 				ranOut-r.waits, old.PID, held.State)
 			return
 		}
 		if time.Now().After(deadline) {
-			r.stop(checkpoint, "the claim did not fail within %s; it is %s", silentProofWithin, held.State)
+			r.stop(checkpoint, "the claim was not exhausted within %s; it is %s", silentProofWithin, held.State)
 			return
 		}
 	}
 	if f := held.Failure; f == nil || f.Cause != supervise.CausePromptRetiresExhausted ||
 		f.Attempts.PromptFailures != silentProofFailureLimit || f.Attempts.PromptRetires != silentProofRetireLimit {
-		r.mismatch(checkpoint, "the claim failed with %s, want cause %s with attempts of %d failures and %d retirements",
+		r.mismatch(checkpoint, "the claim is exhausted with %s, want cause %s with attempts of %d failures and %d retirements",
 			silentProofFailure(held), supervise.CausePromptRetiresExhausted, silentProofFailureLimit, silentProofRetireLimit)
 	}
 	if !r.gone(old) {
-		r.mismatch(checkpoint, "agent process %d or its shim %d still runs after the claim failed", old.PID, old.PPID)
+		r.mismatch(checkpoint, "agent process %d or its shim %d still runs after the claim was exhausted", old.PID, old.PPID)
 	}
 	starts, processes := r.rig.pods.starts(r.issue.pod), len(r.control.processesOf(r.issue.key, r.role))
 	quiet := time.Now().Add(r.quietFor)
@@ -896,15 +919,15 @@ func (r *silentProofRow) failedAtBound(checkpoint string) {
 		select {
 		case p := <-r.arrivals:
 			p.action <- silentProofSilent
-			r.mismatch(checkpoint, "delivery %s reached agent process %d after the claim failed", p.Delivery, p.PID)
+			r.mismatch(checkpoint, "delivery %s reached agent process %d after the claim was exhausted", p.Delivery, p.PID)
 		case <-time.After(wait):
 		}
 	}
 	if started := len(r.control.processesOf(r.issue.key, r.role)) - processes; started != 0 {
-		r.mismatch(checkpoint, "%d processes of the claim started within %s of its failure, want none", started, r.quietFor)
+		r.mismatch(checkpoint, "%d processes of the claim started within %s of its exhaustion, want none", started, r.quietFor)
 	}
 	if launched := r.rig.pods.starts(r.issue.pod) - starts; launched != 0 {
-		r.mismatch(checkpoint, "the pod's launchers started %d more times within %s of the claim's failure, want none", launched, r.quietFor)
+		r.mismatch(checkpoint, "the pod's launchers started %d more times within %s of the claim's exhaustion, want none", launched, r.quietFor)
 	}
 	silentProofNote("%s: %s; agent process %d and its shim %d are gone; for %s no process started, no launcher started and no prompt arrived",
 		checkpoint, silentProofFailure(held), old.PID, old.PPID, r.quietFor)
@@ -914,8 +937,8 @@ func (r *silentProofRow) notFailed(checkpoint string, p *silentProofPrompt) {
 	if p == nil {
 		return
 	}
-	if held := p.read; claimHeldIn(held, supervise.StateFailed, nil) || held.Failure != nil {
-		r.mismatch(checkpoint, "the claim is %s, want it not failed", silentProofFailure(held))
+	if held := p.read; silentProofEnded(held) || held.Failure != nil {
+		r.mismatch(checkpoint, "the claim is %s, want it neither failed nor exhausted", silentProofFailure(held))
 	}
 }
 
@@ -1094,6 +1117,14 @@ func silentProofDeliveredAt(held api.OperatorClaim) time.Time {
 	return *held.Pending.DeliveredAt
 }
 
+// silentProofEnded reports whether the daemon has ended the claim before the step a row waits for: failed, as a real
+// failure ends it, or exhausted, as a budget that ran out too soon ends a task worker (supervise/budgets.go:680-685).
+// Neither starts the claim again, so a row stops at either at once instead of at its deadline. It never passes a row:
+// the claim at the retirement bound is read by exhaustedAtBound, which wants exhausted alone.
+func silentProofEnded(held api.OperatorClaim) bool {
+	return claimHeldIn(held, supervise.StateFailed, nil) || claimHeldIn(held, supervise.StateExhausted, nil)
+}
+
 func silentProofFailure(held api.OperatorClaim) string {
 	f := held.Failure
 	if f == nil {
@@ -1124,7 +1155,7 @@ func (r *silentProofRow) silentRetire() {
 	r.silentRun("the first run", 0)
 	r.relaunched("the first run's third charge")
 	r.silentRun("the second run", 1)
-	r.failedAtBound("the second run's third charge")
+	r.exhaustedAtBound("the second run's third charge")
 }
 
 func (r *silentProofRow) answerBetween() {
@@ -1141,7 +1172,7 @@ func (r *silentProofRow) answerBetween() {
 	r.charged("the relaunch's run, charge 1", 1, 1)
 	r.answered("the result with no turn at 1 failure and 1 retirement", p)
 	r.silentRun("after the second answer", 1)
-	r.failedAtBound("the third silent charge after the second answer")
+	r.exhaustedAtBound("the third silent charge after the second answer")
 	r.noTurnStarted("no turn started in the row")
 }
 

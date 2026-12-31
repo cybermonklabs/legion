@@ -44,6 +44,7 @@ type idleRigTaskWork struct {
 	slots      map[string]idleRigTaskSlot
 	takes      map[string]idleRigTaskTake
 	executions map[string]idleRigTaskExecution
+	reports    map[string]report.Receipt
 }
 
 type idleRigTaskGiven struct {
@@ -71,7 +72,7 @@ func newIdleRigTaskWork(r *idleWakeRig) *idleRigTaskWork {
 	r.t.Helper()
 	work := &idleRigTaskWork{rig: r, t: r.t, fail: r.t.Errorf, project: r.cfg.Project, held: map[string][]idleRigTaskGiven{}, runs: map[string]string{}, folds: map[string]int{},
 		launches: map[string][]dispatch.WorkflowLaunch{}, attempts: map[string]string{}, teams: map[string]string{}, slots: map[string]idleRigTaskSlot{},
-		takes: map[string]idleRigTaskTake{}, executions: map[string]idleRigTaskExecution{}}
+		takes: map[string]idleRigTaskTake{}, executions: map[string]idleRigTaskExecution{}, reports: map[string]report.Receipt{}}
 	work.publish = func(subject string, data []byte) {
 		if _, err := r.js.Publish(context.Background(), subject, data); err != nil {
 			work.fail("publish %s: %v", subject, err)
@@ -318,10 +319,14 @@ func (w *idleRigTaskWork) taskChangedLocked(issue, task string, actor map[string
 }
 
 func (w *idleRigTaskWork) publishChanged(issue, eventID string, stored json.RawMessage) {
+	w.publishEvent(issue, report.TaskChangedEvent, eventID, stored)
+}
+
+func (w *idleRigTaskWork) publishEvent(issue, kind, eventID string, stored json.RawMessage) {
 	if w.publish == nil {
 		return
 	}
-	subject := "notifications.dispatch.issue." + issue + "." + report.TaskChangedEvent
+	subject := "notifications.dispatch.issue." + issue + "." + kind
 	envelope, err := idleRigNotification(subject, "dispatch", eventID, string(stored))
 	if err != nil {
 		w.fail("encode the %s envelope: %v", subject, err)
@@ -698,12 +703,20 @@ func (w *idleRigTaskWork) foldTasksLocked(key string, snapshot *dispatch.Workflo
 	var folded []string
 	for _, task := range given {
 		slot := w.slots[key+"/"+task.key]
+		reported, holdsReport := w.reports[key+"/"+task.attempt]
 		held := dispatch.WorkflowTaskSlot{ID: task.key, Key: task.key, Attempt: task.attempt, ReadinessRevision: task.revision,
 			ReleaseID: slot.releaseID, ClosedAt: slot.closedAt, DependencyInputs: slices.Clone(task.dependencies)}
 		if task.attempt != "" {
-			held.TeamRun, held.LaunchReady = task.team, true
+			// The current attempt may confirm a launch until it holds a report (LaunchAllowed, envoy
+			// dispatch/workflowstore/task_custody.go:314-319).
+			held.TeamRun, held.LaunchReady = task.team, !holdsReport
 		} else {
 			held.Ready = !slot.closed
+		}
+		if task.definition.Merges != nil && *task.definition.Merges {
+			// Dispatch shows a task that merges its own work as not yet delivered until its merge is finalized
+			// (envoy dispatch/workflowstore/task_dependency_results.go:497-520), which the rig never models.
+			held.DeliveryReady = new(false)
 		}
 		snapshot.Tasks = append(snapshot.Tasks, held)
 		for _, earlier := range task.earlier {
@@ -713,9 +726,16 @@ func (w *idleRigTaskWork) foldTasksLocked(key string, snapshot *dispatch.Workflo
 		}
 		folded = append(folded, task.earlier...)
 		if task.attempt != "" {
-			snapshot.Attempts = append(snapshot.Attempts, dispatch.WorkflowAttempt{ID: task.attempt, Task: task.key,
+			current := dispatch.WorkflowAttempt{ID: task.attempt, Task: task.key,
 				TaskKey: task.key, Definition: task.definition, TeamRun: task.team, TeamProject: w.project,
-				PlanID: plan.ID, Current: true, Launches: slices.Clone(w.launches[key+"/"+task.attempt])})
+				PlanID: plan.ID, Current: true, Launches: slices.Clone(w.launches[key+"/"+task.attempt])}
+			if holdsReport {
+				// A report with no verdict on a task that is no check decides a pass (TaskReportDecision, envoy
+				// dispatch/api/core/workflow_tasks.go:246), and the pass of the attempt that holds the slot stands
+				// (attemptPassStands, workflowstore/task_snapshot.go:1779-1787): its attempts hold no inputs.
+				current.Report, current.Decision, current.PassStands = &reported, string(report.TaskPass), true
+			}
+			snapshot.Attempts = append(snapshot.Attempts, current)
 			folded = append(folded, task.attempt)
 		}
 	}
@@ -746,8 +766,11 @@ func (w *idleRigTaskWork) give(ctx context.Context, st *store.Store, issue strin
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.held[issue] = append(w.held[issue], idleRigTaskGiven{key: task, attempt: attempt, team: take.TeamRun, revision: revision,
-		definition: dispatch.WorkflowTask{ID: task, Role: string(role), Type: "implementation", Agent: agent}})
+	definition := dispatch.WorkflowTask{ID: task, Role: string(role), Type: "implementation", Agent: agent}
+	if role == w.rig.options.MergingRole {
+		definition.Merges = new(true)
+	}
+	w.held[issue] = append(w.held[issue], idleRigTaskGiven{key: task, attempt: attempt, team: take.TeamRun, revision: revision, definition: definition})
 	w.runs["/api/v2/issues/"+issue+"/runs/"+attempt+"/launches/"] = issue
 	w.attempts[issue+"/"+attempt] = task
 	w.teams[issue+"/"+attempt] = take.TeamRun
