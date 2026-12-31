@@ -1194,7 +1194,7 @@ whose every base passes the bound gets no link, with the reason on stderr, never
 users share. One link serves one mod: the first mod instance to name itself holds it, and a
 second Claude Code process on the same session id is refused, so a server shows its messages in one
 terminal. That process's own server finds the socket in use, says so once on stderr, and tries
-again at each heartbeat. The refused mod keeps looking there too, so the second terminal gets its
+again every 5 s. The refused mod keeps looking there too, so the second terminal gets its
 messages once the first one has gone on to another session.
 
 The mod starts separate event and request workers from `session.start`.
@@ -1214,13 +1214,20 @@ In a terminal the mod then looks for a server every 5 s (`AWAY_PROBE_MS`), since
 Its events wait for that server in order, the newest 2,048 of them (`EVENT_QUEUE_MAX`).
 While no server is there, a new snapshot of a step takes the place of the one queued just before it, so a long answer pushes nothing else out.
 It takes a server that it finds twice in a row, so a server of another Claude Code process on the same session goes to the mod of that process first.
-A server binds the socket of the session in which Claude Code is when the server starts, and moves when Claude Code goes on to another session (`move` in `src/mod-link.ts`).
-It binds the socket of the present session beside the older one, and answers the waiting poll with no request and the new path (`socketPath`).
-The mod sends everything after that to the new path, but polls there only once each request that it began at the older path has its answer.
-That poll tells the server that nothing is on its way to the older socket, and the server closes it.
-A server that has heard nothing from its mod for 10 s closes the older socket at the next look at it, without that poll.
-Where the socket of the present session is in use, the server keeps the one that it has and stays linked, says so once on stderr, and tries again every 5 s at most.
+A server binds the socket of the session in which Claude Code is when the server starts, and moves when Claude Code goes on to another session (`take` in `src/mod-link.ts`).
 It reads its present session from the `session-id` file, so it moves only after the SessionStart hook has written there.
+It reads that file every 5 s, at each poll, before it hands out a request, and when its mod names another session, but not when it is asked for its health.
+It binds the socket of the present session beside the older one, and answers each poll at the older one at once, with no request and the new path (`socketPath`).
+The mod goes there if the path is the one of its own session, and asks again after 250 ms where it is not, as it can still wait for the id of its next session.
+It sends everything after that to the new path, but polls there only once each request that it began at the older path has its answer, a save of a line aside, which it sends again where it fails.
+That poll tells the server that nothing is on its way to the older socket, and the server closes it.
+Without that poll the server closes the older socket 10 s after it moved.
+A socket is free only where its file is missing or a connection to it is refused, so a server that is slow or stopped keeps its socket.
+Where the socket of the present session is in use, the server keeps the one that it has and stays linked, says so once on stderr, and tries again every 5 s.
+A server hands out requests only while the session that its mod named last is the one in its file, so a message never goes to a terminal that is in another session.
+After 10 s in two sessions it answers the mod's next poll with 409 (`MOD_STATUS_TAKEN`) and takes another mod (`admits` in `src/mod-link.ts`).
+It also takes another mod in place of one that it has not heard for 10 s, as where a terminal was closed.
+A server that can read no session from its file compares nothing and hands out its requests.
 Until the server has moved, the mod can find it only at an older socket, so the mod looks at the socket of each session that it has been in.
 The server's answer to that look names the session in which its own Claude Code is now (`sessionId`), read each time from the `session-id` file that the SessionStart hook writes.
 On the socket of its present session the mod takes any server, also one of another terminal in the same session.
@@ -1245,6 +1252,7 @@ Claude Code run headless (`claude -p`) waits for the poll in flight before it st
 So the end of a turn answers the held poll at once, and for 1 s after it each poll is held for 50 ms: a message that comes just after a turn starts the next one without waiting for a whole hold.
 An exit at any other moment still waits for up to one hold.
 `CLAUDE_ENVOY_MOD_POLL_HOLD_MS` names a shorter hold, a whole number of milliseconds from 1 to 5000, which the real-binary tests that run Claude Code with Envoy on set to 250; the mod counts as connected for 10 s after its last poll whatever the hold.
+The server reads its `session-id` file at the same pace.
 A command a person sent that is still running after 10 s gets a reply saying so before its output; `CLAUDE_ENVOY_COMMAND_WAITING_MS` names a shorter wait in the same way.
 A failed event batch is dropped rather than replayed.
 An aborted turn is confirmed by its named `turn-complete` event, after the writer finishes any withdrawal note.

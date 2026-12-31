@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { agentStreamControlSubject } from "@legion/contracts"
 import { useRowGuard } from "@legion/test-fixtures/deadline"
 import { MOD_ROUTE_HEALTH, MOD_URL_BASE } from "../hooks/mod-protocol"
-import { type ModLink, startModLink } from "../src/mod-link"
+import { MOD_POLL_HOLD_VARIABLE, type ModLink, startModLink } from "../src/mod-link"
 import { sessionHandoffFile, writeSessionHandoff } from "../src/session-identity"
 import { waitFor } from "./channel-session-harness"
 import { sessionModSocket } from "./mod-socket-scratch"
@@ -79,7 +79,7 @@ test("after a /clear the server names Claude Code's own new session at its mod s
   expect(await (await probed()).json()).toMatchObject({ sessionId: AFTER })
 })
 
-test("a server that finds its mod socket in use says so once, gets it at a later heartbeat, and then offers its delivery modes", async () => {
+test("a server that finds its mod socket in use says so once, gets it once it is free, and then offers its delivery modes", async () => {
   useRowGuard(30_000)
   const holders: ModLink[] = []
   releases.push(async () => {
@@ -90,6 +90,7 @@ test("a server that finds its mod socket in use says so once, gets it at a later
     env: (stateDirectory) => ({
       CLAUDE_CODE_SESSION_ID: BEFORE,
       CLAUDE_PLUGIN_DATA: stateDirectory,
+      [MOD_POLL_HOLD_VARIABLE]: "250",
     }),
     prepare: async (stateDirectory) => {
       const env = { XDG_RUNTIME_DIR: stateDirectory }

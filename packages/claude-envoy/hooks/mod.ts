@@ -411,6 +411,7 @@ function createLink(): SessionLink {
     path = socketPath,
   ): Promise<string | undefined> => {
     const sent = exchange(route, body, path)
+    if (route === MOD_ROUTE_ROW_ATTRIBUTION) return sent
     running.add(sent)
     return sent.finally(() => running.delete(sent))
   }
@@ -883,7 +884,7 @@ function createLink(): SessionLink {
       }
       const { requests, socketPath: moved } = readPoll(text)
       for (const request of requests) void answer(request).catch(() => undefined)
-      if (moved !== undefined && sockets.has(moved)) {
+      if (moved !== undefined && moved === ownSocket) {
         socketPath = moved
         await Promise.allSettled(running)
         continue

@@ -21,11 +21,17 @@ import type {
 import type { register } from "../hooks/mod"
 import {
   MOD_PLUGIN_NAME,
+  MOD_POLL_HOLD_MS,
   MOD_ROUTE_EVENTS,
   MOD_TURN_PROMPT_CLAUDE_VERSION,
   type ModEvent,
 } from "../hooks/mod-protocol"
-import { type ModLink, type ModLinkOptions, startModLink } from "../src/mod-link"
+import {
+  MOD_POLL_HOLD_VARIABLE,
+  type ModLink,
+  type ModLinkOptions,
+  startModLink,
+} from "../src/mod-link"
 import { writeSessionHandoff } from "../src/session-identity"
 import { modSocketScratch } from "./mod-socket-scratch"
 
@@ -105,9 +111,23 @@ interface HeldWait extends Wait {
 export function heldClock() {
   let now = Date.now()
   let waits: readonly HeldWait[] = []
-  const time = spyOn(Date, "now").mockImplementation(() => now)
+  const looks = new Map<unknown, { readonly look: () => void; due: number }>()
+  const { clearInterval: stops, setInterval: starts } = globalThis
+  const mocks = [
+    spyOn(Date, "now").mockImplementation(() => now),
+    spyOn(globalThis, "setInterval").mockImplementation(((look: () => void, ms?: number) => {
+      if (ms !== MOD_POLL_HOLD_MS) return starts(look, ms)
+      const timer = starts(() => undefined, ms)
+      looks.set(timer, { look, due: now + ms })
+      return timer
+    }) as unknown as typeof setInterval),
+    spyOn(globalThis, "clearInterval").mockImplementation((timer) => {
+      looks.delete(timer)
+      stops(timer)
+    }),
+  ]
   onTestFinished(() => {
-    time.mockRestore()
+    for (const mock of mocks) mock.mockRestore()
   })
   const clock: EngineInterface["clock"] = {
     sleep(ms, { signal } = {}) {
@@ -137,6 +157,11 @@ export function heldClock() {
       const over = waits.filter(({ due }) => due <= now)
       waits = waits.filter(({ due }) => due > now)
       for (const { wake } of over) wake()
+      for (const each of looks.values()) {
+        if (each.due > now) continue
+        each.due = now + MOD_POLL_HOLD_MS
+        each.look()
+      }
     },
     breaks(ms: number): void {
       now += ms
@@ -211,6 +236,7 @@ interface ClaudeHooks {
 
 interface ModRig extends Pick<ModLinkOptions, "attribute" | "warn"> {
   readonly beside?: { readonly directory: string; readonly server: ModLink }
+  readonly holdMs?: number
   readonly sessionId?: () => string
   readonly version?: string
   readonly append?: (
@@ -233,6 +259,7 @@ export async function startMod({
   attribute,
   warn,
   beside,
+  holdMs = MOD_POLL_HOLD_MS,
   clock = startClock(),
 }: ModRig = {}) {
   const directory = beside?.directory ?? (await modSocketScratch("mod-switch-"))
@@ -247,7 +274,7 @@ export async function startMod({
   const startServer = async (serves = sessionId(), file = handoffFile): Promise<ModLink> => {
     const started = await startModLink({
       sessionId: serves,
-      env: { XDG_RUNTIME_DIR: directory },
+      env: { XDG_RUNTIME_DIR: directory, [MOD_POLL_HOLD_VARIABLE]: String(holdMs) },
       handoffFile: file,
       ...(attribute === undefined ? {} : { attribute }),
       ...(warn === undefined ? {} : { warn }),
