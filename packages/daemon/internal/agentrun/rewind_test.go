@@ -212,6 +212,38 @@ func TestAnUnreadMessageThatWasTakenBackGetsNoTurn(t *testing.T) {
 	})
 }
 
+func TestAnUnreadMessageGetsItsTurnAfterATakeBackThatFailed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r, s := scripted(t)
+		s.unseen.Store(true)
+		r.agent.Steering, r.agent.Unshown = true, true
+		r.agent.Rewinds = func(string) (string, *acp.RequestError) {
+			time.Sleep(30 * time.Second)
+			return "notFound", nil
+		}
+		r.agent.Play = func(turn *agentruntest.Turn) agentruntest.Outcome {
+			if turn.Text() != "Do m-2." {
+				return turn.Reply("OK")
+			}
+			turn.Show()
+			turn.ShowSteered(<-turn.Steers())
+			time.Sleep(10 * time.Second)
+			return agentruntest.Outcome{}
+		}
+		r.launch()
+		writer := r.viewAs(ana, "write")
+		writer.sends("m-1", "m-2")
+		writer.steer("m-3", "Do m-3.", legionacp.OutcomeInjected)
+		pass(10500 * time.Millisecond)
+		asked := writer.takesBack("m-2")
+		pass(29 * time.Second)
+		wantPrompts(t, r, "Do m-1.", "Do m-2.")
+		pass(time.Minute)
+		writer.gets(asked, `{"rewound":false,"reason":"not_found"}`)
+		wantPrompts(t, r, "Do m-1.", "Do m-2.", "you have not read yet")
+	})
+}
+
 func TestTakingAMessageBackStopsTheTurn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		r := rewindable(t)
