@@ -200,9 +200,7 @@ export default function ConversationTreeTab({
   );
   const liveItem = lines.live === null ? undefined : itemOf.get(lines.live);
   const here =
-    liveItem !== undefined
-      ? (liveItem.parent ?? liveItem.id)
-      : hereOf(tree, reader, maySettle, askedBack);
+    liveItem !== undefined ? (liveItem.parent ?? liveItem.id) : hereOf(tree, reader, maySettle);
 
   const afterOwnScroll = useRef<() => void>(() => {});
   const focusRow = useCallback((id: string, scroll: boolean) => {
@@ -359,16 +357,13 @@ export default function ConversationTreeTab({
     }
     if (lines.live === null) {
       const id =
-        target !== null && tree.rows.has(target)
-          ? target
-          : hereOf(tree, reader, maySettle, askedBack);
+        target !== null && tree.rows.has(target) ? target : hereOf(tree, reader, maySettle);
       if (id !== undefined) {
         setSelected(id);
         focusRowSoon(id, true);
       }
     }
   }, [
-    askedBack,
     focusRowSoon,
     lines,
     maySettle,

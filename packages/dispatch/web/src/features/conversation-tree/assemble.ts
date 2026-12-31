@@ -383,8 +383,7 @@ function asNewAs(at: string | null, other: string | null): boolean {
 export function hereOf(
   tree: AssembledTree,
   reader: string | undefined,
-  maySettle: boolean,
-  askedBack: ReadonlySet<string> = NONE_ASKED_BACK
+  maySettle: boolean
 ): string | undefined {
   let last = -1;
   let lastAt: string | null = null;
@@ -403,7 +402,7 @@ export function hereOf(
       newest = id;
       newestAt = at;
     }
-    if (waitsOnReader(row, maySettle, reader, askedBack)) waiting.push({ at, id, index });
+    if (waitsOnReader(row, maySettle, reader)) waiting.push({ at, id, index });
   });
   const lastId = tree.order[last];
   if (lastId !== undefined) {
