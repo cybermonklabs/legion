@@ -1028,7 +1028,7 @@ func undeclaredStreamChanges(grant natsgrant.Permissions, declared []string) []s
 func listenerStreamOwners() []string {
 	var names []string
 	for _, id := range []string{"example-host-a", "example-dispatch", "example-hub"} {
-		for _, grant := range []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch"} {
+		for _, grant := range []string{"Listener", "ListenerHost", "WebhookListener", "WebhookListenerHost", "Dispatch", "DispatchListener"} {
 			names = append(names, grant+"("+id+")")
 		}
 	}
@@ -1323,7 +1323,7 @@ func TestOnlyWritePathAndReadGrantsHoldStreamNames(t *testing.T) {
 	for name, grant := range grantTable(t) {
 		fn, _, _ := strings.Cut(name, "(")
 		want := fn == "Listener" || fn == "ListenerHost" || fn == "WebhookListener" ||
-			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "Host" ||
+			fn == "WebhookListenerHost" || fn == "Edge" || fn == "Dispatch" || fn == "DispatchListener" || fn == "Host" ||
 			fn == "Measure" || fn == "JSRead" || name == "Operator(held)" || fn == "OperatorHeldIn"
 		require.Equal(t, want, admits(grant.Publish, streamNames), "%s publish reach of %s", name, streamNames)
 	}
