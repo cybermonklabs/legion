@@ -1606,6 +1606,8 @@ func TestPausedRelayRecordsFirstHandlingFromTheOnlyBufferedDelivery(t *testing.T
 			buffered = frames[1]
 		}
 		awaitSessionConsumerStored(t, rig.harness.client.Conn, sessionID)
+		planted := fake.NewTimer(relayReceiptWait + relayPauseFirst)
+		time.AfterFunc(300*time.Millisecond, func() { planted.Stop() })
 		resume := expireReceiptWaitIntoPause(t, fake, relayPauseFirst)
 		if i < len(replies)-1 {
 			fake.Set(resume)
