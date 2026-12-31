@@ -91,6 +91,15 @@ func TestARenamedTaskKeepsItsBranchAndItsOpenPullRequest(t *testing.T) {
 	if got := recorded.start(t, edited, reused, issuePlacement); got.Branch == "legion/LEGION-208.a" || got.Branch != Of(issue, reused.TaskKey, 1) {
 		t.Errorf("a new task a added after the rename got %+v, want a branch of its own, %s", got, Of(issue, reused.TaskKey, 1))
 	}
+	imported := attemptOf("attempt-imported", "b")
+	imported.Launches = []dispatch.WorkflowLaunch{{Number: 1, Placement: &report.Placement{Workspace: "worktree", PlaceKey: "legion/LEGION-208.b"}}}
+	native := attemptOf("attempt-native-b", "b")
+	native.TaskKey = "default/b-added"
+	edited.Attempts = append(edited.Attempts, imported)
+	if got := recorded.start(t, edited, native, issuePlacement); got.Branch != Of(issue, native.TaskKey, 1) {
+		t.Errorf("a native task b beside an imported task on legion/LEGION-208.b got %+v, want %s", got, Of(issue, native.TaskKey, 1))
+	}
+	edited.Attempts = edited.Attempts[:2]
 
 	pull := &report.ResultPullRequest{Repository: "acme/widgets", Number: 9}
 	first.Report = &report.Receipt{Facts: report.Facts{PullRequest: pull}}

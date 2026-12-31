@@ -57,8 +57,8 @@ func ProducesWork(task dispatch.WorkflowTask) bool {
 // of the open pull request an earlier attempt of the task reported, the first branch recorded for
 // a launch of the task in this plan, and last the branch its id gives. The id decides the last
 // one, so two tasks get the same branches in either start order. Where another task of the issue
-// recorded that branch already, as after a rename gave a new task the old task's id, the branch
-// comes from the task's key instead.
+// recorded that branch or was imported on it, as after a rename gave a new task the old task's id,
+// the branch comes from the task's key instead.
 func Choose(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, placement report.Placement, launches []Launch) Choice {
 	issue := snapshot.Issue
 	outside := attempt.TeamIssue != "" && attempt.TeamIssue != issue
@@ -98,6 +98,13 @@ func Choose(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt
 			}
 		case ours[l.Attempt]:
 			c.Earlier = c.Earlier || l.RanBefore
+		}
+	}
+	for _, other := range snapshot.Attempts {
+		for _, prior := range other.Launches {
+			if other.TaskKey != attempt.TaskKey && prior.Placement != nil && issueBranch(issue, prior.Placement.PlaceKey) {
+				taken[prior.Placement.PlaceKey] = true
+			}
 		}
 	}
 	for _, l := range launches {
