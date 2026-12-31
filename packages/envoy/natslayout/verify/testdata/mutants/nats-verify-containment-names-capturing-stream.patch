@@ -5,7 +5,7 @@
 # must fail: TestTheVerifierRefuses/ci-state-in-legacy
 # must fail: TestTheVerifierRefuses/redelivery-in-legacy
 # must fail: TestTheVerifierRefuses/mailboxes-in-notifications
-# must fail: TestTheVerifierRefuses/leases-and-succession-together
+# must fail: TestTheVerifierRefuses/presence-beside-leases
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
 @@ -660,7 +660,7 @@
