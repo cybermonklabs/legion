@@ -34,6 +34,7 @@ go_test(
         "no_nats_test.go",
         "route_test.go",
     ],
+    data = ["//packages/contracts:fixtures/envoy-native/publisher-source.json"],  # keep
     embed = [":route"],
     deps = [
         "//packages/envoy/internal/contracts",
@@ -90,6 +91,7 @@ _CONTROLS = [(
     ("dispatch-lane-chain-by-named-rights", "TestDispatchLaneGoesByTheRightsAtTheEndOfTheChain", "Dispatch lane, project form after the handover: got [ses_b in ctx-end], want [ses_b withheld]"),
     ("dispatch-lane-no-project-dropped", "TestDispatchLaneGoesByTheRightsOfTheListThatCounts", "Dispatch lane, no-project form under the older list: got [], want [ses_a in ctx-older]"),
     ("dispatch-lane-ignores-scope", "TestDispatchLaneGoesByTheRightsOfTheListThatCounts", "Dispatch lane, project form under the newer list: got [ses_a in ctx-newer], want [ses_a withheld]"),
+    ("program-mail-called-an-agents", "TestPublisherOfEachSourcesLanes", "publisherOf(notifications.team.program.deploys.started) = \"agent\", want \"program\""),
     ("unsafe-too-large-summary", "TestTooLargeWordKeepsOnlyASafeSummary", "too_large summary = \"a summary\", want \"\""),
 ]
 

@@ -1,0 +1,11 @@
+--- a/packages/envoy/internal/fanout/route/body.go
++++ b/packages/envoy/internal/fanout/route/body.go
+@@ -22,7 +22,7 @@
+ const maxFinishedBody = copyrules.MaxFinishedBody
+ 
+ var publishersWithLanes = [...]string{
+-	native.CopyPublisherDispatch, native.CopyPublisherGithub, native.CopyPublisherProgram,
++	native.CopyPublisherDispatch, native.CopyPublisherGithub,
+ 	native.CopyPublisherSlack, native.CopyPublisherWhatsapp, native.CopyPublisherGhostwispr,
+ }
+ 

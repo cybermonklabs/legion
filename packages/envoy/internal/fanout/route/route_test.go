@@ -1,9 +1,11 @@
 package route
 
 import (
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -892,6 +894,42 @@ func TestPublisherOfEachSubject(t *testing.T) {
 	} {
 		if got := publisherOf(row.subject); got != row.publisher {
 			t.Errorf("publisherOf(%s) = %q, want %q", row.subject, got, row.publisher)
+		}
+	}
+}
+
+func TestPublisherOfEachSourcesLanes(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile("../../../../contracts/fixtures/envoy-native/publisher-source.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Vectors []struct {
+			Source        string `json:"source"`
+			OriginSubject string `json:"origin_subject"`
+			Allowed       bool   `json:"allowed"`
+		} `json:"vectors"`
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	publishers := make(map[string]string)
+	for _, v := range fixture.Vectors {
+		if !v.Allowed {
+			continue
+		}
+		publisher := v.Source
+		if native.PublisherSourceAllowed("github", v.OriginSubject) {
+			publisher = "github"
+		}
+		if publisher != "" && publisher != "agent" || publishers[v.OriginSubject] == "" {
+			publishers[v.OriginSubject] = cmp.Or(publisher, "agent")
+		}
+	}
+	for subject, publisher := range publishers {
+		if got := publisherOf(subject); got != publisher {
+			t.Errorf("publisherOf(%s) = %q, want %q", subject, got, publisher)
 		}
 	}
 }
