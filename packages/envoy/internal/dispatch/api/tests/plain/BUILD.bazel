@@ -16,7 +16,6 @@ go_test(
         "spec_form_bound_plain_test.go",
         "spec_form_bound_test.go",
         "spec_form_terms_work_test.go",
-        "v1_same_answers_test.go",
         "write_advice_approval_test.go",
         "write_advice_count_test.go",
         "write_advice_moved_approval_test.go",

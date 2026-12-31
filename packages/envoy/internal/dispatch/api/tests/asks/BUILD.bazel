@@ -48,6 +48,7 @@ go_test(
         "ask_snooze_test.go",
         "ask_text_unnamed_row_test.go",
         "ask_texts_test.go",
+        "ask_threads_v2_test.go",
         "ask_transition_lock_steps_test.go",
         "ask_turn_test.go",
         "ask_wording_test.go",

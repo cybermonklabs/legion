@@ -163,6 +163,17 @@ SERVICES = {
         },
         data = [],
     ),
+    "clickhouse_replicas_first_migrated": struct(
+        label = "//bazel/clickhouse:replicas_first_migrated",
+        env = {
+            "TELEMETRY_CLICKHOUSE_STATE": "migrated",
+            "TELEMETRY_REPLICA_HTTP_1": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_1_migrated.http}",
+            "TELEMETRY_REPLICA_HTTP_2": "http://127.0.0.1:$${@@//bazel/clickhouse:replica_2.http}",
+            "TELEMETRY_REPLICA_NATIVE_1": "127.0.0.1:$${@@//bazel/clickhouse:replica_1_migrated.native}",
+            "TELEMETRY_REPLICA_NATIVE_2": "127.0.0.1:$${@@//bazel/clickhouse:replica_2.native}",
+        },
+        data = [],
+    ),
     "clickhouse_volume": struct(
         label = "//bazel/clickhouse:server_volume",
         env = {
