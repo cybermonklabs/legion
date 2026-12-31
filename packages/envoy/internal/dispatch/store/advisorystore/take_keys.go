@@ -289,7 +289,7 @@ func tryKeysSQL(function, first, second string) string {
 	if second != "" {
 		key += ", " + second
 	}
-	return `select k.n - 1, clock_timestamp(), statement_timestamp() from unnest($1::text[]) with ordinality as k(input, n) where ` +
+	return `select k.n - 1, clock_timestamp(), clock_timestamp() from unnest($1::text[]) with ordinality as k(input, n) where ` +
 		function + `(` + key + `)`
 }
 
@@ -431,7 +431,9 @@ func (a *KeyAnswer) read(results pgx.BatchResults) error {
 			continue
 		}
 		a.granted = append(a.granted, index)
-		a.grant = at
+		if a.grant.IsZero() {
+			a.grant = at
+		}
 	}
 	rows.Close()
 	a.err = rows.Err()
@@ -446,6 +448,10 @@ func (a *KeyAnswer) finish(conn *pgx.Conn, state *connection) {
 		return
 	}
 	if a.err == nil && a.grant.IsZero() {
+		t.abandon()
+		return
+	}
+	if a.begun.IsZero() {
 		t.abandon()
 		return
 	}
