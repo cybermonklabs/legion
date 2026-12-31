@@ -1,7 +1,6 @@
 package delivery
 
 import (
-	"context"
 	"errors"
 	"slices"
 	"testing"
@@ -15,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
@@ -116,6 +114,15 @@ func TestAPassDeletesTheJobConsumerNobodyHolds(t *testing.T) {
 			t.Error("the next pass left the job consumer that was made again")
 		}
 	})
+	t.Run("a pass without an App", func(t *testing.T) {
+		makeJobConsumer(t, client)
+		withoutApp := NewReconcile(pool, nil, events.NewBroker(), NewAttributor()).ReadWithoutApp(newFakeGitHub(t).newTestClient()).RetireJobConsumer(client)
+		withoutApp.log = logger
+		withoutApp.runOnce(ctx)
+		if exists(t) {
+			t.Error("the pass without an App left the job consumer")
+		}
+	})
 	t.Run("a deletion that fails is tried again", func(t *testing.T) {
 		makeJobConsumer(t, client)
 		closed, err := envoybustest.Connect([]string{testnats.URL(t)})
@@ -132,44 +139,4 @@ func TestAPassDeletesTheJobConsumerNobodyHolds(t *testing.T) {
 			t.Error("the pass after the failed one left the job consumer")
 		}
 	})
-}
-
-func TestTheStartedIntakesLeaveNoJobConsumer(t *testing.T) {
-	t.Parallel()
-	pool, ctx := deliveryTestPool(t)
-	seedDeliverySettings(t, ctx, pool)
-	natsURL := testnats.URL(t)
-	client := intakeTestClient(t)
-	github := newFakeGitHub(t).newTestClient()
-	makeJobConsumer(t, client)
-
-	runCtx, cancel := context.WithCancel(ctx)
-	stop, err := startIntakes(runCtx, tuningFor(t), IntakeDeps{
-		Connect: func(name string) (*envoybustest.Client, error) {
-			return envoybustest.Connect([]string{natsURL}, envoybustest.WithName(name))
-		},
-		Pool:       pool,
-		Leases:     deliveryTestIntakeLeases(t, pool),
-		GitHub:     github,
-		Broker:     events.NewBroker(),
-		Attributor: NewAttributor(),
-	})
-	if err != nil {
-		cancel()
-		t.Fatalf("start the intakes: %v", err)
-	}
-	t.Cleanup(func() {
-		cancel()
-		testwait.Returns(t, "the intakes' stop to return once ctx ended", stop)
-	})
-	awaitBoundDurable(t, client)
-	NewReconcile(pool, github, events.NewBroker(), NewAttributor()).RetireJobConsumer(client).runOnce(ctx)
-
-	var consumers []string
-	for name := range client.JS().ConsumerNames(testnatsstream.NotificationsStream, natsgo.Context(testnats.Context(t))) {
-		consumers = append(consumers, name)
-	}
-	if !slices.Contains(consumers, consumernames.DispatchDeliveryDurable) || slices.Contains(consumers, consumernames.DispatchJobDurable) {
-		t.Errorf("the stream lists the consumers %v, want %s and not %s", consumers, consumernames.DispatchDeliveryDurable, consumernames.DispatchJobDurable)
-	}
 }

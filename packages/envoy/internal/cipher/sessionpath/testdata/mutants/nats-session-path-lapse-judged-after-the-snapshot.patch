@@ -7,9 +7,9 @@
 @@ -23,7 +23,7 @@
  
  const (
- 	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '31 days')`
--	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '31 days')`
-+	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '31 days')`
+ 	counts           = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '33 days')`
+-	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > now() - interval '33 days')`
++	countsAtTheStart = `(p.path <> 'legacy' or p.used_at > clock_timestamp() - interval '33 days')`
  )
  
  const overARowThatCountsAsNone = ` on conflict (session) do update set path = excluded.path, link = excluded.link, set_at = excluded.set_at,

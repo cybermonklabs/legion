@@ -311,7 +311,7 @@ export function createRegistrationState(deps: RegistrationStateDeps): Registrati
       const restored = await holds.settleEnded(acting, (hold) => {
         if (
           wanted === undefined ||
-          hold.topic !== ROLE_TOPIC_PREFIX + wanted ||
+          listenerRoleKey(hold.topic.slice(ROLE_TOPIC_PREFIX.length)) !== listenerRoleKey(wanted) ||
           !deps.sessionOpen(hold.id)
         ) {
           return false;

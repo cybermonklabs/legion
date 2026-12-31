@@ -221,7 +221,6 @@ func keptCIRuns(t *testing.T, pool *store.Pool, number int) int {
 	return count(t, t.Context(), pool, `select count(*) from ci_merged_head_runs where head_sha = $1`, eventHead(number))
 }
 
-// refuseHeadValues has PostgreSQL refuse each write of the pull request's head as a value that it cannot store.
 func refuseHeadValues(t *testing.T, pool *store.Pool, number int) {
 	t.Helper()
 	if _, err := pool.Exec(t.Context(), fmt.Sprintf(`

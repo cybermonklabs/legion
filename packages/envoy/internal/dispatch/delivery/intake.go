@@ -61,6 +61,12 @@ type Intake struct {
 	heldDurable
 }
 
+func (in *Intake) readTime() time.Time {
+	if in.clock == nil {
+		return time.Now()
+	}
+	return in.clock.Now()
+}
 func newIntake(tuning *intakeTuning, natsClient *bus.Client, pool *store.Pool, leases DurableLeases, github *githubapp.Client, broker *events.Broker, settings *SettingsCache, attributor *Attributor) *Intake {
 	in := &Intake{pool: pool, github: github, events: broker, settings: settings, attributor: attributor}
 	in.heldDurable = newHeldDurable(tuning, natsClient, leases, deliveryConsumerConfig, func(msg *natsgo.Msg) (string, *contracts.Envelope, bool) {
@@ -192,8 +198,6 @@ func (in *Intake) Run(ctx context.Context) {
 	in.records.running.Wait()
 }
 
-// route applies one event and returns each part of it that failed. handled says that the event is
-// one whose arrival the delivery settings record.
 func (in *Intake) route(ctx context.Context, settings *DeliverySettings, envelope *contracts.Envelope) (handled bool, failures []partFailure) {
 	ctx = withReceivedAt(withDeliveryID(ctx, envelope.SourceEventID), envelopeReceivedAt(envelope))
 	failed := func(part eventPart, errs ...error) {
@@ -266,7 +270,6 @@ func sameWorkflow(a, b string) bool {
 }
 
 var (
-	errWorkflowRunID      = errors.New("workflow envelope: malformed run_id")
 	errDeployNotInstalled = errors.New("the App is not installed on the deploy repository")
 	errRunJobsNotAllEnded = errors.New("GitHub's list of the run's jobs is not whole, or names a job that has not ended")
 )
@@ -528,7 +531,7 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	}
 	runID, err := strconv.ParseInt(payload["run_id"], 10, 64)
 	if err != nil {
-		return false, fmt.Errorf("%w %q: %w", errWorkflowRunID, payload["run_id"], err)
+		return false, fmt.Errorf("%w: the run_id of a workflow run of %s: %w", errMalformedPayload, repoFull, err)
 	}
 
 	fetched, err := FetchWorkflowRun(ctx, clock, github, owner, repo, runID)
@@ -565,8 +568,6 @@ func storeWorkflowDelivery(ctx context.Context, clock pageClock, pool *store.Poo
 	if err := UpsertRunJobs(ctx, pool, repoFull, runID, fetched.RunAttempt, jobs, listedAfterEnd(fetched.RunAttempt, whole)); err != nil {
 		return true, err
 	}
-	// The reconcile lists the runs of the pull request checks and reads their jobs again, and no pass
-	// does that for a deploy.
 	if kind == DeliveryRunKindDeploy && (!whole || slices.ContainsFunc(jobs, jobUnfinished)) {
 		return true, fmt.Errorf("%w: run %d of %s", errRunJobsNotAllEnded, runID, repoFull)
 	}

@@ -63,7 +63,6 @@ func (r *Reconcile) expireOwedDeliveries(ctx context.Context, cutoff time.Time) 
 			order by owed_since, delivery_guid limit $2
 		) returning delivery_guid, subject, kind, owed_since, coalesce(last_error, '')`, cutoff, owedDeliveryBatch)
 	for _, delivery := range expired {
-		// A newer build can have kept a kind that this build does not know.
 		part := cmp.Or(keptKinds[delivery.Kind].part, partEnvelope)
 		r.logger().Error(eventTooOldLine, "delivery_guid", delivery.GUID, "subject", delivery.Subject, "part", part,
 			"owed_since", delivery.OwedSince, "last_error", delivery.LastError)
@@ -80,24 +79,21 @@ type owedDelivery struct {
 	ReceivedAt time.Time
 }
 
-type owedFailure struct {
+type owedAttempt struct {
 	delivery owedDelivery
 	err      error
 }
 
-// replayOwedDeliveries does the work of the kept events of kinds that are due, and of those in kept.
-// With keepRows each row stays for a later call of the pass, which has the settings, and the failures
-// are returned for that call.
-func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, kinds []string, now time.Time, keepRows bool, kept []owedFailure) ([]owedFailure, error) {
-	keptGUIDs := make([]string, 0, len(kept))
-	for _, failure := range kept {
-		keptGUIDs = append(keptGUIDs, failure.delivery.GUID)
+func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *DeliverySettings, kinds []string, now time.Time, settingsFollow bool, waiting []owedAttempt) ([]owedAttempt, error) {
+	waitingGUIDs := make([]string, 0, len(waiting))
+	for _, attempt := range waiting {
+		waitingGUIDs = append(waitingGUIDs, attempt.delivery.GUID)
 	}
 	rows, err := r.pool.Query(ctx, `
 		select delivery_guid, kind, payload, attempts, received_at from delivery_owed_envelopes
 		where (owed_since >= $1 and next_attempt_at <= $2 and kind = any($4)) or delivery_guid = any($5)
 		order by next_attempt_at, owed_since, delivery_guid limit $3`,
-		now.Add(-BackfillWindow), now, owedDeliveryBatch+len(keptGUIDs), kinds, keptGUIDs)
+		now.Add(-BackfillWindow), now, owedDeliveryBatch+len(waitingGUIDs), kinds, waitingGUIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -105,24 +101,22 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 	if err != nil || len(owed) == 0 {
 		return nil, err
 	}
-	var failed []owedFailure
+	waiting = nil
 	deadline := time.Now().Add(intakeMessageTimeout)
 	for _, delivery := range owed {
 		if time.Now().After(deadline) {
 			break
 		}
 		readCtx, cancel := context.WithTimeout(ctx, intakeMessageTimeout)
-		final, err := r.replayOwedDelivery(withReceivedAt(withDeliveryID(readCtx, delivery.GUID), delivery.ReceivedAt), settings, delivery)
+		merge, final, err := r.replayOwedDelivery(withReceivedAt(withDeliveryID(readCtx, delivery.GUID), delivery.ReceivedAt), settings, delivery)
 		cancel()
 		_, limited := githubapp.AsRateLimit(err)
 		switch {
-		case keepRows:
-			if err != nil {
-				failed = append(failed, owedFailure{delivery: delivery, err: err})
-			}
+		case settingsFollow && (merge || err != nil && !final):
+			waiting = append(waiting, owedAttempt{delivery: delivery, err: err})
 		case err == nil || final:
 			if _, err := duty.ExecFenced(ctx, r.pool, `delete from delivery_owed_envelopes where delivery_guid = $1`, delivery.GUID); err != nil {
-				return failed, fmt.Errorf("clear owed delivery %s: %w", delivery.GUID, err)
+				return waiting, fmt.Errorf("clear owed delivery %s: %w", delivery.GUID, err)
 			}
 			if err == nil {
 				r.logger().Info("dispatch delivery: applied an owed envelope", "delivery_guid", delivery.GUID)
@@ -132,34 +126,43 @@ func (r *Reconcile) replayOwedDeliveries(ctx context.Context, settings *Delivery
 				r.outcomes.count(part, outcomeGaveUp)
 			}
 		default:
-			if err := r.oweAgain(ctx, owedFailure{delivery: delivery, err: err}); err != nil {
-				return failed, err
+			if err := r.oweAgain(ctx, owedAttempt{delivery: delivery, err: err}); err != nil {
+				return waiting, err
 			}
 		}
 		if limited {
 			break
 		}
 	}
-	return failed, nil
+	return waiting, nil
 }
 
-func (r *Reconcile) oweAgain(ctx context.Context, failures ...owedFailure) error {
-	for _, failure := range failures {
-		_, limited := githubapp.AsRateLimit(failure.err)
-		attempts, wait := failure.delivery.Attempts, 2*r.tickInterval()
+func (r *Reconcile) oweTimelines(ctx context.Context, cause error, waiting []owedAttempt) error {
+	for i := range waiting {
+		if waiting[i].err == nil {
+			waiting[i].err = fmt.Errorf("the merge is stored, and its timeline row waits: %w", cause)
+		}
+	}
+	return r.oweAgain(ctx, waiting...)
+}
+
+func (r *Reconcile) oweAgain(ctx context.Context, attempts ...owedAttempt) error {
+	for _, attempt := range attempts {
+		_, limited := githubapp.AsRateLimit(attempt.err)
+		made, wait := attempt.delivery.Attempts, 2*r.tickInterval()
 		if !limited {
-			attempts++
-			wait = r.owedBackoff(attempts)
+			made++
+			wait = r.owedBackoff(made)
 		}
 		next := r.clock.Now().Add(wait)
-		shown := githubapp.ShownErr(failure.err)
+		shown := githubapp.ShownErr(attempt.err)
 		if _, err := duty.ExecFenced(ctx, r.pool, `
 			update delivery_owed_envelopes set last_error = $2, next_attempt_at = $3, attempts = $4 where delivery_guid = $1`,
-			failure.delivery.GUID, shown.Error(), next, attempts); err != nil {
-			return fmt.Errorf("retain owed delivery %s: %w", failure.delivery.GUID, err)
+			attempt.delivery.GUID, shown.Error(), next, made); err != nil {
+			return fmt.Errorf("retain owed delivery %s: %w", attempt.delivery.GUID, err)
 		}
-		r.logger().Warn("dispatch delivery: an owed envelope is still owed", "delivery_guid", failure.delivery.GUID,
-			"attempts", attempts, "next_attempt_at", next, "error", shown)
+		r.logger().Warn("dispatch delivery: an owed envelope is still owed", "delivery_guid", attempt.delivery.GUID,
+			"attempts", made, "next_attempt_at", next, "error", shown)
 	}
 	return nil
 }
@@ -168,30 +171,28 @@ func (r *Reconcile) owedBackoff(attempts int64) time.Duration {
 	return retry.Backoff{Base: min(2*r.tickInterval(), maxOwedBackoff), Cap: maxOwedBackoff}.Ceiling(int(attempts))
 }
 
-// replayOwedDelivery does the work of one kept event. final says that no later try can do what failed.
-func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySettings, delivery owedDelivery) (final bool, err error) {
+func (r *Reconcile) replayOwedDelivery(ctx context.Context, settings *DeliverySettings, delivery owedDelivery) (merge, final bool, err error) {
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(delivery.Payload, &fields); err != nil {
-		return false, err
+		return false, false, err
 	}
+	payload := flatPayload(fields)
 	apply := eventApply{pullRequestWriter: pullRequestWriter{
-		pool: r.pool, github: r.github, events: r.events, attributor: r.attributor,
+		pool: r.pool, github: cmp.Or(r.github, r.withoutApp), events: r.events, attributor: r.attributor,
 		clock: r.clock, deadlines: clock.Real(), log: r.logger(), mergedHeadRecords: r.mergedHeadRecords,
 	}, pushes: r.pushes}
 	if apply.mergedHeadRecords == nil {
 		apply.mergedHeadRecords = noCIRecords{}
 	}
 	work := keptKinds[delivery.Kind]
-	_, errs := work.apply(apply, ctx, settings, flatPayload(fields))
+	_, errs := work.apply(apply, ctx, settings, payload)
 	final = true
 	for _, err := range errs {
 		final = final && fateOf(partFailure{work.part, err}, true) == giveUp
 	}
-	return final, errors.Join(errs...)
+	return isMerge(payload), final, errors.Join(errs...)
 }
 
-// noCIRecords stands for the reader that a server without NATS lacks, so that an event whose work
-// needs that reader stays kept.
 type noCIRecords struct{}
 
 func (noCIRecords) Head(context.Context, string, string, string, string) (cistore.State, bool, error) {

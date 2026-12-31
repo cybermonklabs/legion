@@ -27,6 +27,7 @@ type NotificationStreamState struct {
 	Now                 time.Time
 	MaxAge              time.Duration
 	Bytes, MaxBytes     int64
+	Replicas            int
 }
 
 func StreamEpoch(created time.Time) int64 { return created.UnixMicro() }
@@ -57,6 +58,7 @@ func StreamEpochFromLeader(ctx context.Context, conn *nats.Conn, stream string) 
 func streamEpochAnswer(stream string, data []byte) (int64, error) {
 	var answer struct {
 		Created time.Time              `json:"created"`
+		Config  jetstream.StreamConfig `json:"config"`
 		Cluster *jetstream.ClusterInfo `json:"cluster"`
 		Error   *jetstream.APIError    `json:"error"`
 	}
@@ -66,7 +68,7 @@ func streamEpochAnswer(stream string, data []byte) (int64, error) {
 	if answer.Error != nil {
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, answer.Error)
 	}
-	if err := answeredByLeader(answer.Cluster); err != nil {
+	if err := answeredByLeader(answer.Cluster, answer.Config.Replicas); err != nil {
 		return 0, fmt.Errorf("bus: read the epoch of %s: %w", stream, err)
 	}
 	if epoch := StreamEpoch(answer.Created); epoch > 0 {
@@ -116,6 +118,7 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		Config  struct {
 			MaxAge   time.Duration `json:"max_age"`
 			MaxBytes int64         `json:"max_bytes"`
+			Replicas int           `json:"num_replicas"`
 		} `json:"config"`
 		State struct {
 			FirstSeq  uint64    `json:"first_seq"`
@@ -141,7 +144,39 @@ func (c *Client) CIStreamInfo(ctx context.Context, stream string) (NotificationS
 		FirstTime: response.State.FirstTime, LastTime: response.State.LastTime,
 		Epoch: StreamEpoch(response.Created), Now: response.Now, MaxAge: response.Config.MaxAge,
 		Bytes: response.State.Bytes, MaxBytes: response.Config.MaxBytes,
+		Replicas: response.Config.Replicas,
 	}, nil
+}
+
+// MessageStoredAt reads when the notification stream stored the message at sequence seq, by the clock
+// of the server that led the stream then. It is the zero time where the stream holds no such message.
+func (c *Client) MessageStoredAt(ctx context.Context, seq uint64) (time.Time, error) {
+	request, err := json.Marshal(struct {
+		Seq      uint64 `json:"seq"`
+		NoHeader bool   `json:"no_hdr"`
+	}{Seq: seq, NoHeader: true})
+	if err != nil {
+		return time.Time{}, err
+	}
+	reply, err := c.requestConfirmed(ctx, storedMessageAPI, request)
+	if err != nil {
+		return time.Time{}, err
+	}
+	message, err := readStoredMessage[struct {
+		Sequence uint64    `json:"seq"`
+		Time     time.Time `json:"time"`
+	}](Stream, reply.Data)
+	eventline.APIError("Client.MessageStoredAt", "STREAM.MSG.GET", err)
+	if errors.Is(err, nats.ErrMsgNotFound) {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("bus: read when %s stored the message at %d: %w", Stream, seq, err)
+	}
+	if message.Sequence != seq {
+		return time.Time{}, otherSequence(seq, message.Sequence)
+	}
+	return message.Time, nil
 }
 
 func (c *Client) FirstStoredAfter(ctx context.Context, seq uint64, filters []string) (published time.Time, found bool, err error) {

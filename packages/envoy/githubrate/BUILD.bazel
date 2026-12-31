@@ -1,5 +1,10 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+exports_files(
+    ["native-cost.receipt.schema.json"],
+    visibility = ["//packages/envoy/githubreceipts:__pkg__"],
+)
+
 go_library(
     name = "githubrate",
     srcs = [

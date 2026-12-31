@@ -9,15 +9,18 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -40,6 +43,33 @@ func oweEventCase(t *testing.T, pool *store.Pool, name string, number int) {
 	oweEnvelope(t, t.Context(), pool, envelope.SourceEventID, envelope.Topic, envelope.Payload, "the database was away")
 }
 
+func storeSettings(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) {
+	t.Helper()
+	seedDeliverySettings(t, ctx, pool)
+}
+
+func refuseTheAccessCheck(t *testing.T, ctx context.Context, pool *store.Pool, fake *fakeGitHub) {
+	t.Helper()
+	seedDeliverySettings(t, ctx, pool)
+	fake.permissions["actions"] = "none"
+}
+
+func storeHalfADeployRepository(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) {
+	t.Helper()
+	seedDeliverySettings(t, ctx, pool)
+	if _, err := pool.Exec(ctx, `update delivery_settings set deploy_repo = 'widgets'`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func takeTheSettingsAway(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) {
+	t.Helper()
+	seedDeliverySettings(t, ctx, pool)
+	if _, err := pool.Exec(ctx, `alter table delivery_settings rename to delivery_settings_away`); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 	t.Parallel()
 	const pushed, settled = firstEventNumber, firstEventNumber + 1
@@ -50,7 +80,8 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 			exists (select from delivery_pull_requests where number = 42))`},
 		{"push", `select format('importer told %s', exists (select from pushed_branches_test))`},
 		{"checks", `select format('CI kept %s', exists (select from ci_merged_head_runs where head_sha <> 'cafef00d'))`},
-		{"workflow", `select format('run stored %s', exists (select from delivery_runs where run_id = 900))`},
+		{"workflow", `select format('run stored %s, deploy recorded %s', exists (select from delivery_runs where run_id = 900),
+			exists (select from deploys where source = 'delivery_run' and run_id = 900))`},
 	}
 	var listed []string
 	for _, row := range kinds {
@@ -60,46 +91,39 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 	if table := slices.Sorted(maps.Keys(keptKinds)); !slices.Equal(listed, table) {
 		t.Fatalf("the test replays the kinds %v, want each kind that can be kept: %v", listed, table)
 	}
-	storeSettings := func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) {
-		seedDeliverySettings(t, ctx, pool)
+	all := map[string]string{
+		"pr":       "head merged, CI kept t, timeline row t; event kept f",
+		"push":     "importer told t; event kept f",
+		"checks":   "CI kept t; event kept f",
+		"workflow": "run stored t, deploy recorded t; event kept f",
 	}
+	withoutSettings := map[string]string{
+		"pr":       "head merged, CI kept t, timeline row f; event kept f",
+		"push":     "importer told t; event kept f",
+		"checks":   "CI kept t; event kept f",
+		"workflow": "run stored f, deploy recorded f; event kept t",
+	}
+	whileTheTimelineWaits := map[string]string{
+		"pr":       "head merged, CI kept t, timeline row f; event kept t",
+		"push":     "importer told t; event kept f",
+		"checks":   "CI kept t; event kept f",
+		"workflow": "run stored f, deploy recorded f; event kept t",
+	}
+	noSettings := func(*testing.T, context.Context, *store.Pool, *fakeGitHub) {}
 	for _, state := range []struct {
 		name    string
+		noApp   bool
 		prepare func(t *testing.T, ctx context.Context, pool *store.Pool, fake *fakeGitHub)
 		want    map[string]string
 	}{
-		{"no settings are stored", func(*testing.T, context.Context, *store.Pool, *fakeGitHub) {}, map[string]string{
-			"pr":       "head merged, CI kept t, timeline row f; event kept f",
-			"push":     "importer told t; event kept f",
-			"checks":   "CI kept t; event kept f",
-			"workflow": "run stored f; event kept t",
-		}},
-		{"the access check fails", func(t *testing.T, ctx context.Context, pool *store.Pool, fake *fakeGitHub) {
-			seedDeliverySettings(t, ctx, pool)
-			fake.permissions["actions"] = "none"
-		}, map[string]string{
-			"pr":       "head merged, CI kept t, timeline row f; event kept t",
-			"push":     "importer told t; event kept f",
-			"checks":   "CI kept t; event kept f",
-			"workflow": "run stored f; event kept t",
-		}},
-		{"the access check passes", storeSettings, map[string]string{
-			"pr":       "head merged, CI kept t, timeline row t; event kept f",
-			"push":     "importer told t; event kept f",
-			"checks":   "CI kept t; event kept f",
-			"workflow": "run stored t; event kept f",
-		}},
-		{"the read of the settings fails", func(t *testing.T, ctx context.Context, pool *store.Pool, _ *fakeGitHub) {
-			seedDeliverySettings(t, ctx, pool)
-			if _, err := pool.Exec(ctx, `alter table delivery_settings rename to delivery_settings_away`); err != nil {
-				t.Fatal(err)
-			}
-		}, map[string]string{
-			"pr":       "head none, CI kept f, timeline row f; event kept t",
-			"push":     "importer told t; event kept f",
-			"checks":   "CI kept t; event kept f",
-			"workflow": "run stored f; event kept t",
-		}},
+		{"no settings are stored", false, noSettings, withoutSettings},
+		{"the access check fails", false, refuseTheAccessCheck, whileTheTimelineWaits},
+		{"the access check passes", false, storeSettings, all},
+		{"the name of the deploy repository is not whole", false, storeHalfADeployRepository, whileTheTimelineWaits},
+		{"the read of the settings fails", false, takeTheSettingsAway, whileTheTimelineWaits},
+		{"no App, and no settings are stored", true, noSettings, withoutSettings},
+		{"no App, and settings are stored", true, storeSettings, all},
+		{"no App, and the read of the settings fails", true, takeTheSettingsAway, whileTheTimelineWaits},
 	} {
 		t.Run(state.name, func(t *testing.T) {
 			t.Parallel()
@@ -115,9 +139,27 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 			oweEventCase(t, pool, "settlement of a merged pull request", settled)
 			oweEnvelope(t, ctx, pool, "a deploy run", deployRun900Subject, deployRun900Payload, "the database was away")
 
-			NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).
+			var calls sync.Mutex
+			callers, counter := map[string]int{}, githubrate.NewCounter()
+			counter.SetRecorder(func(call githubrate.Call) {
+				calls.Lock()
+				defer calls.Unlock()
+				callers[call.Caller]++
+			})
+			app, reader := fake.newTestClient(githubapp.WithRateCounter(counter)), (*githubapp.Client)(nil)
+			if state.noApp {
+				app, reader = nil, app
+			}
+			NewReconcile(pool, app, events.NewBroker(), NewAttributor()).ReadWithoutApp(reader).
 				ReadMergedHeadCI(recordsOfOneSuccess()).ImportPushes(branchPushes{pool}).runOnce(ctx)
 
+			calls.Lock()
+			defer calls.Unlock()
+			for caller, sent := range callers {
+				if caller != string(githubreads.DeliveryReconcile) {
+					t.Errorf("the pass sent GitHub %d requests as %q, want each as %q", sent, caller, githubreads.DeliveryReconcile)
+				}
+			}
 			for _, row := range kinds {
 				t.Run(row.kind, func(t *testing.T) {
 					var stored string
@@ -130,6 +172,58 @@ func TestEachKeptKindIsReplayedByTheSettingsThatExist(t *testing.T) {
 						t.Errorf("after the pass: %s\nwant: %s", got, state.want[row.kind])
 					}
 				})
+			}
+		})
+	}
+}
+
+func TestMoreKeptHeadsThanABatchEachGetTheirTurnWhileTheTimelineWaits(t *testing.T) {
+	t.Parallel()
+	for _, state := range []struct {
+		name    string
+		prepare func(t *testing.T, ctx context.Context, pool *store.Pool, fake *fakeGitHub)
+	}{
+		{"the access check fails", refuseTheAccessCheck},
+		{"the name of the deploy repository is not whole", storeHalfADeployRepository},
+		{"the read of the settings fails", takeTheSettingsAway},
+	} {
+		t.Run(state.name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			fake := newFakeGitHub(t)
+			answerGitHub(t, fake, nil)
+			state.prepare(t, ctx, pool, fake)
+			const merges, last = owedDeliveryBatch / 2, firstEventNumber + owedDeliveryBatch
+			for number := firstEventNumber; number <= last; number++ {
+				name := "pull request opened"
+				if number < firstEventNumber+merges {
+					name = "pull request merged"
+				}
+				oweEventCase(t, pool, name, number)
+			}
+			var logs logtest.Buffer
+			reconcile := NewReconcile(pool, fake.newTestClient(), events.NewBroker(), NewAttributor()).ReadMergedHeadCI(recordsOfOneSuccess())
+			reconcile.log = slog.New(slog.NewJSONHandler(&logs, nil))
+			reconcile.runOnce(ctx)
+			if stored := count(t, ctx, pool, `select count(*) from pull_request_heads where number = $1`, last); stored != 0 {
+				t.Fatal("the first pass reached the last event, so the test does not fill a batch")
+			}
+			reconcile.runOnce(ctx)
+
+			if stored := count(t, ctx, pool, `select count(*) from pull_request_heads where number = $1`, last); stored != 1 {
+				t.Errorf("after two passes the head of #%d is stored %d times, want once: the %d events before it held its place", last, stored, owedDeliveryBatch)
+			}
+			if saved := owedCount(t, ctx, pool); saved != merges {
+				t.Errorf("after two passes %d events are kept, want the %d merges whose timeline waits", saved, merges)
+			}
+			if moved := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes
+				where attempts = 1 and next_attempt_at > now() and last_error like 'the merge is stored, and its timeline row waits: %'`); moved != merges {
+				t.Errorf("%d merges wait for a later attempt with what they wait for, want %d", moved, merges)
+			}
+			for _, line := range messagesOf(loggedRecords(&logs), "dispatch delivery: an owed envelope is still owed") {
+				if line["error"] == nil || line["error"] == "" {
+					t.Errorf("the line %v names no cause", line)
+				}
 			}
 		})
 	}
@@ -341,7 +435,6 @@ func replayAtOnce(t *testing.T, pool *store.Pool) {
 	}
 }
 
-// interceptedClient reads GitHub from intercept where that answers the request, and else from fake.
 func interceptedClient(t *testing.T, fake *fakeGitHub, intercept func(w http.ResponseWriter, r *http.Request) bool) *githubapp.Client {
 	t.Helper()
 	return newAppClient(t, githubtest.Spec{Handle: func(w http.ResponseWriter, r *http.Request) {

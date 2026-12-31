@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 )
 
@@ -298,7 +299,7 @@ func fillPullIDs(pull map[string]any, path string, number int) {
 
 func (f *fakeGitHub) newHoldingClient(options ...githubapp.Option) *githubapp.Client {
 	f.t.Helper()
-	return f.newTestClient(append(options, githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(f.t)))...)
+	return f.newTestClient(append(options, githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(f.t)))...)
 }
 
 var fixtureAppKey = sync.OnceValues(func() (*rsa.PrivateKey, error) { return rsa.GenerateKey(rand.Reader, 2048) })

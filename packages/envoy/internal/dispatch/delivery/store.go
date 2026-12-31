@@ -671,7 +671,6 @@ func UpsertRunJobs(ctx context.Context, pool *store.Pool, repo string, runID int
 		}
 		return nil
 	}
-	// Only the final list uses up the delivery's effect, so that the same delivery can write the rest.
 	if !final {
 		return duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error { return write(tx) })
 	}

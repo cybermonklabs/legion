@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp/ratelimit"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -777,7 +778,7 @@ func (rig *budgetRig) startProcess() {
 		})
 	}
 	options := []githubapp.Option{githubapp.WithRateCounter(counter),
-		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
+		githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t))}
 	if rig.limits != nil {
 		options = append(options, githubapp.WithLimits(rig.limits))
 	}

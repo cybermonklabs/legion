@@ -437,61 +437,91 @@ func TestAPullRequestEventWithAMalformedBodyMovesEventFreshnessOnlyOnceItIsParke
 		number  = 42
 		headSHA = "4242424242424242424242424242424242424242"
 	)
-	lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
-	pool, ctx := deliveryTestPool(t)
-	key := seedHeadIssue(t, ctx, pool, 60)
-	seedDeliverySettings(t, ctx, pool)
-	old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	if _, err := pool.Exec(ctx, `update delivery_settings set last_event_at = $1 where singleton`, old); err != nil {
-		t.Fatalf("stamp an old last_event_at: %v", err)
-	}
-	refuseFirstInsert(t, ctx, pool, "merge_window_event_gaps")
-	redeliverHeadWritesSoon(t)
-	natsClient := intakeTestClient(t)
-	intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(),
-		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
-	intake.windowRepos = []string{deliveryRepo}
-	startIntake(t, intake)
-	awaitBoundDurable(t, natsClient)
-	handBacks := countHandBacks(t, ctx, pool, intake, func(handBack int32) {
-		var heads int
-		if err := pool.QueryRow(ctx, `select count(*) from pull_request_heads where repo = $1 and number = $2 and head_sha = $3 and state = 'open'`,
-			deliveryRepo, number, headSHA).Scan(&heads); err != nil || heads != 1 {
-			t.Errorf("before hand-back %d: %d open head rows at %s, %v; want the one the event's own work stored", handBack, heads, headSHA, err)
+	refuseGaps := func(t *testing.T, ctx context.Context, pool *store.Pool) {
+		t.Helper()
+		if _, err := pool.Exec(ctx, `
+			create function refuse_window_gap() returns trigger language plpgsql as $$
+			begin
+				raise exception 'the values of the gap are refused' using errcode = '22021';
+			end;
+			$$;
+			create trigger refuse_window_gap before insert on merge_window_event_gaps
+				for each row execute function refuse_window_gap()`); err != nil {
+			t.Fatalf("refuse each insert into merge_window_event_gaps: %v", err)
 		}
-		settings, err := GetSettings(ctx, pool)
-		if err != nil || settings.LastEventAt == nil || !settings.LastEventAt.Equal(old) {
-			t.Errorf("before hand-back %d: last_event_at is %v, %v; want it still %v", handBack, settings.LastEventAt, err, old)
-		}
-	})
-	payload, err := json.Marshal(withTestIDs(openedForKey(number, key, headSHA), deliveryRepo, number))
-	if err != nil {
-		t.Fatalf("encode the opened payload: %v", err)
 	}
-	id := testID(t)
-	opened, err := natsClient.PublishAckWithin(testwait.Context(t), contracts.Envelope{
-		EventID: id, Source: "github", SourceEventID: id, Topic: contracts.GithubResourceSubject("acme", "widgets", "pr", "42"),
-		Payload: string(payload), GithubEvent: "pull_request", TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
-		GithubBody: `{"action":"opened","number":42,"repository":{"full_name":"acme/widgets"},"pull_request":{"number":42,"state":"open","labels":"task"}}`,
-	})
-	if err != nil {
-		t.Fatalf("publish the opened envelope: %v", err)
+	for _, row := range []struct {
+		name      string
+		refuse    func(t *testing.T, ctx context.Context, pool *store.Pool)
+		handBacks int32
+		parked    bool
+		acks      []string
+	}{
+		{"its first park fails", func(t *testing.T, ctx context.Context, pool *store.Pool) {
+			t.Helper()
+			refuseFirstInsert(t, ctx, pool, "merge_window_event_gaps")
+		}, 1, true, []string{"nak 1", "give_up 2"}},
+		{"PostgreSQL refuses the values of its park", refuseGaps, 0, false, []string{"give_up 1"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			lines := eventlinetest.Install(t, eventline.Dispatch, "replica-a", time.Hour)
+			pool, ctx := deliveryTestPool(t)
+			key := seedHeadIssue(t, ctx, pool, 60)
+			seedDeliverySettings(t, ctx, pool)
+			old := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			if _, err := pool.Exec(ctx, `update delivery_settings set last_event_at = $1 where singleton`, old); err != nil {
+				t.Fatalf("stamp an old last_event_at: %v", err)
+			}
+			row.refuse(t, ctx, pool)
+			redeliverHeadWritesSoon(t)
+			natsClient := intakeTestClient(t)
+			intake := newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), newFakeGitHub(t).newTestClient(),
+				events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor())
+			intake.windowRepos = []string{deliveryRepo}
+			startIntake(t, intake)
+			awaitBoundDurable(t, natsClient)
+			handBacks := countHandBacks(t, ctx, pool, intake, func(handBack int32) {
+				var heads int
+				if err := pool.QueryRow(ctx, `select count(*) from pull_request_heads where repo = $1 and number = $2 and head_sha = $3 and state = 'open'`,
+					deliveryRepo, number, headSHA).Scan(&heads); err != nil || heads != 1 {
+					t.Errorf("before hand-back %d: %d open head rows at %s, %v; want the one the event's own work stored", handBack, heads, headSHA, err)
+				}
+				settings, err := GetSettings(ctx, pool)
+				if err != nil || settings.LastEventAt == nil || !settings.LastEventAt.Equal(old) {
+					t.Errorf("before hand-back %d: last_event_at is %v, %v; want it still %v", handBack, settings.LastEventAt, err, old)
+				}
+			})
+			payload, err := json.Marshal(withTestIDs(openedForKey(number, key, headSHA), deliveryRepo, number))
+			if err != nil {
+				t.Fatalf("encode the opened payload: %v", err)
+			}
+			id := testID(t)
+			opened, err := natsClient.PublishAckWithin(testwait.Context(t), contracts.Envelope{
+				EventID: id, Source: "github", SourceEventID: id, Topic: contracts.GithubResourceSubject("acme", "widgets", "pr", "42"),
+				Payload: string(payload), GithubEvent: "pull_request", TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
+				GithubBody: `{"action":"opened","number":42,"repository":{"full_name":"acme/widgets"},"pull_request":{"number":42,"state":"open","labels":"task"}}`,
+			})
+			if err != nil {
+				t.Fatalf("publish the opened envelope: %v", err)
+			}
+			awaitAcknowledged(t, natsClient)
+			if got := handBacks.Load(); got != row.handBacks {
+				t.Errorf("the event was handed back %d times, want %d", got, row.handBacks)
+			}
+			settings, err := GetSettings(ctx, pool)
+			if err != nil || settings.LastEventAt == nil || settings.LastEventAt.After(old) != row.parked {
+				t.Errorf("after the event: last_event_at is %v, %v; want it past %v: %t", settings.LastEventAt, err, old, row.parked)
+			}
+			if gaps := windowGapsRecorded(t, ctx, pool); (gaps == 1) != row.parked {
+				t.Errorf("after the event: %d gaps recorded, want one: %t", gaps, row.parked)
+			}
+			var want []string
+			for _, ack := range row.acks {
+				want = append(want, fmt.Sprintf("%d github %s", opened.Sequence, ack))
+			}
+			awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, want)
+		})
 	}
-	awaitAcknowledged(t, natsClient)
-	if got := handBacks.Load(); got != 1 {
-		t.Errorf("the event was handed back %d times, want once, for its refused gap", got)
-	}
-	settings, err := GetSettings(ctx, pool)
-	if err != nil || settings.LastEventAt == nil || !settings.LastEventAt.After(old) {
-		t.Errorf("after the event was parked: last_event_at is %v, %v; want it past %v", settings.LastEventAt, err, old)
-	}
-	if gaps := windowGapsRecorded(t, ctx, pool); gaps != 1 {
-		t.Errorf("after the event was parked: %d gaps recorded, want one", gaps)
-	}
-	awaitDurableAckLines(t, lines, bus.DispatchDeliveryDurable, []string{
-		fmt.Sprintf("%d github nak 1", opened.Sequence),
-		fmt.Sprintf("%d github give_up 2", opened.Sequence),
-	})
 }
 
 //nolint:paralleltest // eventlinetest.Install replaces the process's Log.

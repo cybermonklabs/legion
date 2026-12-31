@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp/githubapptest"
 	"github.com/sjawhar/envoy/internal/dispatch/lanerepair"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/logtest"
@@ -63,7 +64,7 @@ func newNeedsRig(t *testing.T) *needsRig {
 	_, key := githubtest.Key(t)
 	app, err := githubapp.New(&auth.AppConfig{ClientID: "Iv1.cievents", PEM: key}, rig.github.URL(),
 		githubapp.WithHTTPClient(rig.github.HTTPClient(githubrate.CallerOf)), githubapp.WithRateCounter(githubrate.NewCounter()),
-		githubapp.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
+		githubapptest.WithRequestDeadline(githubtest.RequestDeadlineAtTheGiveUp(t)))
 	if err != nil {
 		t.Fatal(err)
 	}

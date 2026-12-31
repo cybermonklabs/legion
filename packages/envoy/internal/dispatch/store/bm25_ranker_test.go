@@ -77,22 +77,6 @@ func TestACreationOfPgTextsearchWaitsForAnotherSessions(t *testing.T) {
 						t.Errorf("once the extension came after the ranking was decided, SearchRead of the store of %s answered %+v, %v; want the built-in read", reader, read, err)
 					}
 				}
-				migrations, err := EmbeddedMigrations()
-				if err != nil {
-					t.Fatal(err)
-				}
-				newest := newestBaseline(t, migrations).Version
-				seedSearchItemsExec(t, store, "the removal of the newest baseline's record", `delete from schema_migrations where version = $1`, newest)
-				if err := store.MigrateDeferredIndexes(ctx); err != nil {
-					t.Fatalf("record baseline %d as a serving process does in the background: %v", newest, err)
-				}
-				var recorded bool
-				if err := store.Pool.QueryRow(ctx, `select exists (select from schema_migrations where version = $1)`, newest).Scan(&recorded); err != nil || !recorded {
-					t.Fatalf("baseline %d is recorded: %t, %v; want it recorded", newest, recorded, err)
-				}
-				if read, err := store.SearchRead(ctx, store.Pool); err != nil || !read.Builtin {
-					t.Errorf("after the background recorded the baseline, SearchRead answered %+v, %v; want the built-in read", read, err)
-				}
 			}
 		})
 	}

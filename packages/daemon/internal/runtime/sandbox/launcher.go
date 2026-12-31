@@ -68,6 +68,7 @@ type launcherSession struct {
 	readsWorkspace   bool
 	credentialWait   bool
 	agentPrograms    []string
+	orders           []string
 	sequence         uint64
 
 	mu                 sync.Mutex
@@ -92,7 +93,8 @@ func (d *launchers) accept(token claim.Token, issue string, keptSince time.Time,
 	s := &launcherSession{owner: d, token: token, issue: issue, keptSince: keptSince, id: hello.LauncherID, podUID: hello.PodUID,
 		ready: make(chan struct{}), waiters: map[string]chan shimwire.Frame{},
 		leakCheckTag: hello.LeakCheckTag, leakCheckInstalled: hello.LeakCheckInstalled, resumesBySession: hello.ResumesBySession,
-		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait, agentPrograms: hello.AgentPrograms}
+		readsWorkspace: hello.ReadsWorkspace, credentialWait: hello.CredentialWait, agentPrograms: hello.AgentPrograms,
+		orders: hello.Orders}
 	d.mu.Lock()
 	d.opened++
 	s.sequence = d.opened
@@ -170,6 +172,10 @@ func (s *launcherSession) ServeLauncher(conn net.Conn, reader *bufio.Reader, wri
 		case shimwire.AgentSecretsEnrollmentResult:
 			s.deliver(value.ID, value)
 		case shimwire.AgentSecretsTokenResult:
+			s.deliver(value.ID, value)
+		case shimwire.LauncherCancelTurnAnswer:
+			s.deliver(value.ID, value)
+		case shimwire.LauncherCompactAnswer:
 			s.deliver(value.ID, value)
 		case shimwire.LauncherStartTask:
 			go s.startTask(serving, value)
@@ -339,16 +345,22 @@ func (r *Runtime) launcherWorkspaceWork(ctx context.Context, issue, pod string, 
 		return work, err
 	}
 	return r.leaveOutOriginHeld(ctx, issue, mergedHeads, work, func(heads []string) (runtime.WorkspaceWork, error) {
-		return r.launcherWorkspaceRead(ctx, issue, pod, heads)
+		return r.podLauncherRead(ctx, issue, pod, &requestHeads{sent: heads})
 	}), nil
 }
 
 func (r *Runtime) launcherWorkspaceRead(ctx context.Context, issue, pod string, mergedHeads []string) (runtime.WorkspaceWork, error) {
+	return firstWorkspaceRead(mergedHeads, func(heads *requestHeads) (runtime.WorkspaceWork, error) {
+		return r.podLauncherRead(ctx, issue, pod, heads)
+	})
+}
+
+func (r *Runtime) podLauncherRead(ctx context.Context, issue, pod string, heads *requestHeads) (runtime.WorkspaceWork, error) {
 	session, silent := r.launchers.podLaunchers(issue, pod)
 	if session == nil {
 		return runtime.WorkspaceWork{PodUID: pod}, noLauncherRead(issue, pod, silent, nil, nil)
 	}
-	return r.launcherRead(ctx, issue, pod, session, false, mergedHeads)
+	return r.launcherRead(ctx, issue, pod, session, false, heads)
 }
 
 func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, unasked []claim.Token) error {
@@ -374,7 +386,27 @@ func noLauncherRead(issue, pod string, silent []claim.Token, shims []string, una
 	return &runtime.NoWorkspaceReaderError{Issue: issue, PodUID: pod, Evidence: evidence, ShimRefused: len(shims) > 0}
 }
 
-func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *launcherSession, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
+func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *launcherSession, allHeads bool, heads *requestHeads) (runtime.WorkspaceWork, error) {
+	work, err := retryMergedHeadWidth(r, heads, workspaceWorkFrames, []any{"issue", issue, "pod", pod, "launcher", session.token},
+		func(sent []string) (runtime.WorkspaceWork, error) {
+			return r.launcherRequest(ctx, issue, pod, session, allHeads, sent)
+		})
+	if !allHeads && (errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead) ||
+		refusedSideHeadWidth(runtime.ResultRefusal(err, shimwire.TypeWorkspaceWorkResult))) {
+		return r.launcherRead(ctx, issue, pod, session, true, heads)
+	}
+	return work, err
+}
+
+type launcherRefusal string
+
+func (e launcherRefusal) Error() string { return string(e) }
+
+func (e launcherRefusal) RefusalReason() string { return string(e) }
+
+func (launcherRefusal) RefusalFrame() string { return shimwire.TypeWorkspaceWorkResult }
+
+func (r *Runtime) launcherRequest(ctx context.Context, issue, pod string, session *launcherSession, allHeads bool, mergedHeads []string) (runtime.WorkspaceWork, error) {
 	none := runtime.WorkspaceWork{PodUID: pod}
 	id := rand.Text()
 	budget := runtime.WorkspaceReadBudget(ctx, r.slowCommandTimeout)
@@ -397,14 +429,10 @@ func (r *Runtime) launcherRead(ctx context.Context, issue, pod string, session *
 	}
 	work, refused, err := runtime.WorkspaceWorkOf(result)
 	switch {
-	case errors.Is(err, runtime.ErrWorkspaceSideHeadsNotRead) && !allHeads:
-		return r.launcherRead(ctx, issue, pod, session, true, mergedHeads)
 	case err != nil:
 		return none, fmt.Errorf("read %s's workspace through launcher %s: %w", issue, session.token, err)
-	case refused != "" && !allHeads && refusedSideHeadWidth(refused):
-		return r.launcherRead(ctx, issue, pod, session, true, mergedHeads)
 	case refused != "":
-		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher refused: %s", issue, session.token, refused)
+		return none, fmt.Errorf("read %s's workspace through launcher %s: the launcher refused: %w", issue, session.token, launcherRefusal(refused))
 	}
 	work.PodUID = pod
 	return work, nil

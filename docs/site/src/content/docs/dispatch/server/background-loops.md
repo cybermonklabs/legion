@@ -49,8 +49,9 @@ At its start, a process moves the rows that wait in the outbox of the delivery c
 
 With an embedder configured, Dispatch repairs the coverage of issues itself after a `worker` process registers.
 A window row lost from a document, comment, message or ask comes back only once its owner is marked owed, as `rebuild-refs` marks comments, messages and asks at once, and documents as they are indexed again.
-A row with text to embed that died under the configured embedder needs a new text, or `dead = false` and `confirmed_failures = 0` set by hand.
+A row with text to embed that died under the configured embedder needs a new text or, once search upkeep is active, `dead = false` and `confirmed_failures = 0` set by hand in `embedding_queue`.
 Then run `NOTIFY dispatch_embeddings`, because an idle queue sleeps until that notice and the change sends none.
+Search upkeep is active while `select activated_at from search_upkeep_state` answers a time.
 During a roll to another embedder, the vectors of the earlier one remain until no live process carries it.
 Nothing wakes the coverage loop when the last such process stops, so the loop looks for such vectors again about every `identityRecheckInterval`.
 
@@ -67,10 +68,12 @@ The ERROR line `a keyword version names a spec vector that changed` names the fi
 ## Documents
 
 In the excerpt reconciliation, a document whose read fails waits until a backoff of its own ends or it gets a new version, so that documents that keep failing neither keep the loop busy nor hold back the documents that sort after them.
+A document that a block-schema install overtakes between its read and the record of its excerpts is left owed without backoff, so the next unchanged pass can record them.
 A document that cannot be loaded, or that is outside the schema, does not wait: it counts as holding no blocks, so its version is recorded with no excerpt.
 While two builds serve, a newer build can store an element that an older build cannot read, so the older build leaves that document's mentions owed for a build that reads it.
 For a read with stored document state, the reconciliation compares the text that it read with the stored text of the version that it lists, because an older read, such as one of an empty document, would otherwise clear that version's excerpts.
 It leaves out a retired document, because such a document can hold accepted edits that no version stores.
+The block index and document-window pass also leave overtaken work owed rather than treating it as a failed read.
 
 A process reads the block schema in one repeatable-read transaction, so that it never installs half of a migration that commits during the read.
 A command that parses or writes documents must install the store's block schema, as `openMigrated` does, because stored documents follow the store's types and not the ones built into the binary.
@@ -129,7 +132,7 @@ The intake acknowledges an event only when each part is applied, kept or given u
 One rule, [`fateOf`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/delivery/event_outcome.go), decides for each part that failed:
 
 - **Given up at once:** a part that no repeat can apply.
-  Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), the App is not installed on the repository, or the CI record of a settled merge is gone.
+  Its payload cannot be read, PostgreSQL cannot store one of its values (SQLSTATE class 22), the App is not installed on the repository, or no later read can bring the CI runs of a merged head: its only CI record overflowed, NATS holds no CI bucket, or the record of a settled merge is gone.
 
 - **Kept at once:** a part that another try within minutes does not help.
   GitHub answered with its rate limit, GitHub shows no such pull request or run (the App can lack access to it for a time), the App cannot read the repository or the run, the deploy repository has no App, a merge carries no label, or an event names too little for the merge window.
@@ -165,8 +168,21 @@ The row's `token` in `duty_holds` is the durable's deliver subject, followed by 
 While two builds run, a worker of an older build that takes over can still write the deliver subject alone, which erases the recorded position.
 A take-over that finds no durable and no recorded position, as in a new database or after such a write, begins at the end of the stream, so that the intake does not replay the history that the stream retains.
 The events before that end are skipped, a GitHub authority event among them, so an outdated visibility decision can stand for up to 24 hours.
-A recorded position beyond the end reported by the take-over's one stream-info read falls back to that read's first retained message, even when the read trails the stream's current state.
-That fallback can replay every event the stream still retains.
+NATS can answer with an old state of the stream: a copy that sees no leader answers from what it holds, and a busy leader can answer late.
+So where the stream has more than one copy, an end before the last event that was handed out moves no position by itself.
+The take-over then stores nothing and deletes nothing, logs an ERROR line that names the position and that end, at most one in 30 seconds, and the next attempt asks again.
+The process remembers the time of the first such answer until it has bound the durable or until the position changes.
+Each later attempt reads when the stream stored one event: the last one that was handed out, or the stream's last one where the stream still ends before that.
+Where that time is more than 5 seconds after the first answer, the stream lost events and gave their numbers to new ones, so the durable starts at the first event that the stream holds.
+Where each answer since then was about the same stream and none named an end before the last event that was handled, the durable starts right after that event instead, so that a loss of the newest few events does not replay the rest.
+An ERROR line names the position and the chosen start.
+The hold's row records each start before the take-over deletes a durable or creates one.
+A durable that stands with a start of its own after the recorded one is one whose delete never landed, so the next take-over creates it at the recorded start.
+A stream of one copy has no copy that can be behind, so there the first such answer decides.
+The 5 seconds are Dispatch's own choice: the server that stores an event and the server that answers each name their own time, so an event from before the answer can carry a later one.
+They cost the events stored since a real loss where the stream passes the position within those 5 seconds: the durable then starts at the position.
+The same happens where the process ends before it has chosen a start and the stream passes the position before another process looks.
+No answer shows a loss that the stream had made good past the last handled event before the first old answer: the new events up to that number are then passed over.
 When a recorded position precedes the stream's first retained message, the take-over records a merge-window gap because the missing events cannot be replayed.
 
 An intake that stops hands its waiting messages back only after its running handlers have ended, so that the next holder cannot start a pull request's next message while this process still works on the one before it.
@@ -181,6 +197,8 @@ An unsubscribe does not wait for a callback that is still running, so the intake
 The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads and records deliveries.
 It also does the work of the kept pushes and settlements before that read, because neither needs the settings.
 The rule of the intake says which failures give a kept event up; after any other, the event waits for a later pass, until it is 28 days old.
+A pass takes the 100 events that have waited longest for their next attempt, and moves each one that stays to a later time, so that events that cannot be applied do not hold up the others.
+A process with no GitHub App key whose intake runs with the read-only broker reader also runs the reconcile, but a pass there only does the work of the kept events with that reader and deletes what is too old.
 The warning `dispatch delivery: a row names another repository that is no parent of it` needs no action when it has no `error`: another fork's pull request leaves such a row, and the reconcile leaves it where it is.
 With an `error`, the App could not read the row's repository, the one it names or the pull request: check the App's access to both.
 The reconcile checks such a row again only after a write changes it.

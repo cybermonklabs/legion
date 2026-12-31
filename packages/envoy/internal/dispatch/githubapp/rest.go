@@ -273,7 +273,7 @@ func (c *Client) buildREST() error {
 			return refuse(err)
 		}
 		if call.bounded == nil {
-			call.bounded, call.cancel = c.requestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
+			call.bounded, call.cancel = c.RequestDeadline.WithTimeout(clock.Real(), req.Context(), c.callTimeout())
 			githubreads.NoteSent(call.caller)
 		}
 		call.answer = nil

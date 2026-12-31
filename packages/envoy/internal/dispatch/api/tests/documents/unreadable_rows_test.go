@@ -124,7 +124,7 @@ func TestAShortAnswerCountsOnlyTheOpenChildrenItsReaderMayRead(t *testing.T) {
 		if err != nil || !found {
 			t.Fatalf("read %s's run: found %t, %v", login, found, err)
 		}
-		return slices.ContainsFunc(node.Frames, func(frame model.GraphFrame) bool { return frame.Data["text"] == words })
+		return slices.ContainsFunc(node.Frames, func(frame model.GraphFrame) bool { return string(frame.Data["text"]) == `"`+words+`"` })
 	}
 	counts := func(who, given, want string) {
 		t.Helper()
