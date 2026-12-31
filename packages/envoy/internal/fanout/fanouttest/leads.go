@@ -191,8 +191,6 @@ func (r *Rig) Ready(ctx context.Context, server string, apart time.Duration, sta
 
 const leadWithin = 2 * time.Second
 
-// askLeader bounds one request of a caller that asks again: no server answers a request that comes between
-// two leaders.
 func askLeader(ctx context.Context, ask func(context.Context) error) error {
 	asking, stop := context.WithTimeout(ctx, leadWithin)
 	defer stop()

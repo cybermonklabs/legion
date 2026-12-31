@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/fanouttest/measure.go b/packages/envoy/internal/fanout/fanouttest/measure.go
 --- a/packages/envoy/internal/fanout/fanouttest/measure.go
 +++ b/packages/envoy/internal/fanout/fanouttest/measure.go
-@@ -262,7 +262,7 @@
+@@ -260,7 +260,7 @@
  		answered := write[1]
  		if answered == 0 {
  			q.Unanswered++

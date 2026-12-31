@@ -72,6 +72,8 @@ The four share one module, which pins their dependency versions, and one image; 
   Copies of one session stay ordered while unrelated sessions proceed independently.
   A copy that stands in a mailbox proves that each message up to its number was handled, within its own stay and log alone; a gap proves this up to its last lost number.
   A `project_removed` word at the same number is proved by its own id alone, since one list entry can owe a word for each of several projects.
+  A copy that the server refuses for good, or whose mailbox cannot be read, holds its session: nothing more is written for it until the caller has established its state again.
+  Once an entry of another log stands in a mailbox, a process writes behind it only while the session is still its own, because two log identities do not say which log is the later one.
   Its test harness replays eight slices, each under its own owner claim, without a service shell; the full-day pace proof runs separately under measured CPU and memory limits.
 
 - `eventline` holds the form and the writer of the traffic measurement's event lines: one structured line on standard error for each event that the measurement counts.
