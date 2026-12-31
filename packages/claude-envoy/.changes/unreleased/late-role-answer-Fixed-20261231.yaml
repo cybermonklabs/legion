@@ -1,0 +1,17 @@
+kind: Fixed
+body: |-
+  A role that the listener grants a Claude Code or Codex session too late no
+  longer costs the session the role it has. If the session id changed or Legion
+  gave the agent a role before the answer came, or if the new role could not be
+  saved, `envoy_role_set` now fails, the session keeps its role, and the new one
+  is given back. Until now the session could end with neither role, or with both,
+  and nobody was told. Two roles asked for at once are taken one after the other.
+  If the listener refuses a role without naming its holder, the agent now hears
+  that another session holds it. After a kill, a session returns only to the role
+  that it left itself, not to one that it was giving back for another process.
+  A Codex thread that ended before it got its Legion role asks for that role
+  again each time it is resumed, also where the listener refused it before.
+  `envoy_role_set` now leaves out spaces around a role's name, as Envoy does.
+time: 2026-12-31T22:30:00Z
+custom:
+    Issue: INFRA-8612

@@ -13,10 +13,13 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -167,9 +170,11 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		problems.invalid("DISPATCH_FILE_STORE_BUCKET", files.CheckGCSBucket(bucket))
 	}
 	if boot.SpecRoots != "" {
-		_, err := api.NewSpecForm(boot.SpecRoots, text.Origins{}, &docs.Service{})
+		_, err := documents.NewSpecForm(boot.SpecRoots, text.Origins{}, &docs.Service{})
 		problems.invalid("DISPATCH_SPEC_ROOTS", err)
 	}
+	problems.invalid("DISPATCH_NEW_ISSUE_LABEL", api.NewIssueSettingsRefusal(boot.NewIssueLabel, ""))
+	problems.invalid("DISPATCH_NEW_ISSUE_SESSION", api.NewIssueSettingsRefusal("", boot.NewIssueSession))
 	cfg := collectEnvoyConfig(env, &problems)
 	serverURL := ""
 	if cfg != nil && cfg.Dispatch != nil {
@@ -186,7 +191,16 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 	if boot.DevSignIn && !problems.has("DISPATCH_GITHUB_API_BASE", "DISPATCH_CANCEL_APP_PEM_B64") {
 		problems.add("DISPATCH_CANCEL_APP_PEM_B64", "conflict", devSignInCancelAppFence(boot))
 	}
-	collectAppCredentials(boot, env, &problems)
+	if !problems.has("DISPATCH_SERVER_URL", "XDG_CONFIG_HOME") {
+		class := "invalid"
+		if serverURL == "" {
+			class = "required"
+		}
+		_, err := brokerTokenVerifier(boot, &store.Store{}, serverURL)
+		problems.add("DISPATCH_SERVER_URL", class, err)
+	}
+	app := collectAppCredentials(boot, env, &problems)
+	collectMergeBotNeeds(boot, app, env, &problems)
 	if !boot.NATSDisabled {
 		collectNATSSettings(env, cfg, boot.NATSCredential, &problems)
 	}
@@ -207,13 +221,16 @@ func collectEnvoyConfig(env settingValues, problems *settingProblems) *config.En
 	var dropped []string
 	var options config.LoadOptions
 	lookup := func(name string) (string, bool) {
+		if name == "XDG_CONFIG_HOME" && options.CWD != "" {
+			return os.DevNull, true
+		}
 		if slices.Contains(dropped, name) {
 			return "", false
 		}
 		return env.lookup(name)
 	}
 	for {
-		cfg, err := loadEnvoyConfigLogged(lookup, options, problems.logger, io.Discard)
+		cfg, err := loadEnvoyConfigLogged(lookup, options, problems.logger)
 		if err == nil {
 			return cfg
 		}
@@ -224,7 +241,6 @@ func collectEnvoyConfig(env settingValues, problems *settingProblems) *config.En
 				return nil
 			}
 			options = config.LoadOptions{CWD: os.DevNull, HomeDir: os.DevNull}
-			dropped = append(dropped, "XDG_CONFIG_HOME")
 			continue
 		}
 		problems.invalid(name, err)
@@ -232,11 +248,34 @@ func collectEnvoyConfig(env settingValues, problems *settingProblems) *config.En
 	}
 }
 
-func collectAppCredentials(boot bootConfig, env settingValues, problems *settingProblems) {
+func collectMergeBotNeeds(boot bootConfig, app *auth.AppConfig, env settingValues, problems *settingProblems) {
+	if problems.has("DISPATCH_MERGE_WINDOW_REPOS") {
+		return
+	}
+	set := func(name string) bool { return strings.TrimSpace(env.get(name)) != "" }
+	modesTaken := !problems.has("DISPATCH_MERGE_BOT_MODES")
+	appTaken := !problems.has("HOME", "DISPATCH_APP_CLIENT_ID", "DISPATCH_APP_PEM_B64")
+	if modesTaken && appTaken {
+		missing := slices.DeleteFunc([]string{"DISPATCH_APP_CLIENT_ID", "DISPATCH_APP_PEM_B64"}, set)
+		problems.group("required", mergeBotNeedsAppKey(boot, app), missing...)
+	}
+	if slices.ContainsFunc(brokerSettings, set) {
+		return
+	}
+	if modesTaken {
+		problems.group("required", mergeBotWithoutBroker(boot.MergeBotModes, boot.MergeWindowRepos), brokerSettings...)
+	}
+	windowOn := appTaken && app != nil && app.PEM != ""
+	if windowOn && !problems.has("DISPATCH_MERGE_WINDOW_CI_GATE") {
+		problems.group("required", ciGateWithoutBroker(boot.MergeWindowCIGate), brokerSettings...)
+	}
+}
+
+func collectAppCredentials(boot bootConfig, env settingValues, problems *settingProblems) *auth.AppConfig {
 	dataDir, err := defaultDataDir()
 	if err != nil {
 		problems.invalid("HOME", err)
-		return
+		return nil
 	}
 	for {
 		app, source, err := loadAppCredentials(env, dataDir)
@@ -250,15 +289,16 @@ func collectAppCredentials(boot bootConfig, env settingValues, problems *setting
 					problems.add(name, "conflict", devSignInAppFence(boot, app, source))
 				}
 			}
-			if app != nil && app.PEM != "" && strings.TrimSpace(env.get(gitHubReadProfileSetting)) != "" {
-				problems.add(gitHubReadProfileSetting, "conflict", api.ErrMixedGitHubCredentials)
-			}
-			return
+			reader := strings.TrimSpace(env.get(gitHubReadProfileSetting)) != ""
+			problems.add(gitHubReadProfileSetting, "conflict", api.RefuseMixedGitHubCredentials(app, reader))
+			_, err := githubapp.New(app, "")
+			problems.invalid("DISPATCH_APP_CLIENT_ID", err)
+			return app
 		}
 		name := settingErrorPrefix(err, "load app from env: ", "DISPATCH_APP_PEM_B64", "DISPATCH_APP_ID")
 		if name == "" {
 			problems.invalid("DISPATCH_APP_CLIENT_ID", err)
-			return
+			return nil
 		}
 		problems.invalid(name, err)
 		env = maps.Clone(env)
