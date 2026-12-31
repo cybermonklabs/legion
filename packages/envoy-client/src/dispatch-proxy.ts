@@ -311,7 +311,7 @@ function methodRefusal(method: string, path: string, key: string | undefined): s
     if (!API_ROUTE_PATTERN.test(path)) {
       return `${SENDS} ${method} ${quoted} is another write, outside /api/v1, and no dispatch command sends it.`;
     }
-    return `${SENDS} ${method} ${quoted} is another write, and no named dispatch command sends it. Send it with dispatch api --method ${method} --path <path>.`;
+    return `${SENDS} ${method} ${quoted} is another write. If a dispatch command does it (dispatch --help lists them), use that command. If none does, send it with dispatch api --method ${method} --path <path>.`;
   }
   return `${SENDS} ${method} is no method it sends. Read the route with a GET, or with dispatch api.`;
 }

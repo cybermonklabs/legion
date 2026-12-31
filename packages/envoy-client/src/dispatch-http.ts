@@ -187,6 +187,7 @@ import {
   retryAfterMs,
 } from "@legion/contracts/http-status";
 import { errorClass, isCleanUrl, requestForText, urlForText } from "@legion/contracts/log-text";
+import { canonicalRepo } from "@legion/contracts/repo";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { type ZodType, z } from "zod";
 import { version as envoyClientVersion } from "../package.json" with { type: "json" };
@@ -597,6 +598,13 @@ const PROJECT_DOCUMENT_PAGE = 200;
 const PROJECT_DOCUMENT_PAGES_AT_ONCE = 4;
 
 const PROJECT_DOCUMENT_READINGS = 3;
+
+function listMoved(path: readonly string[]): Error {
+  return new Error(
+    `The list /${path.join("/")} changed during each of ${LIST_READINGS} readings, ` +
+      "so this command did not read all of it. Run the command again."
+  );
+}
 
 export class ProjectDocumentsMovedError extends Error {
   override readonly name = "ProjectDocumentsMovedError";
@@ -2289,7 +2297,8 @@ export class DispatchClient {
       ({ program }) => program,
       { repo }
     );
-    return { repo: repo.toLowerCase(), deploys };
+    const [owner = "", name = ""] = repo.split("/");
+    return { repo: canonicalRepo(owner, name), deploys };
   }
 
   async mergeBotShadow(repo: string, day: string): Promise<MergeBotShadowV2> {
@@ -3316,10 +3325,13 @@ export class DispatchClient {
   }
 
   async listIssueSubscribers(issue: string): Promise<Subscriber[]> {
-    return this.#everyRow<Subscriber>(
-      ["api", "v2", "issues", await this.#resolveIssue(issue), "subscribers"],
-      ({ session_id }) => session_id
-    );
+    return this.#everySubscriber([
+      "api",
+      "v2",
+      "issues",
+      await this.#resolveIssue(issue),
+      "subscribers",
+    ]);
   }
 
   async listProjectPlans(
@@ -3461,9 +3473,35 @@ export class DispatchClient {
       const rows = await this.#readRows(path, keyOf, query);
       if (rows !== undefined) return rows;
     }
-    throw new Error(
-      `The list /${path.join("/")} changed during each of ${LIST_READINGS} readings, ` +
-        "so this command did not read all of it. Run the command again."
+    throw listMoved(path);
+  }
+
+  async #everySubscriber(path: readonly string[]): Promise<Subscriber[]> {
+    const found = new Map<string, Subscriber>();
+    let listed: number | undefined;
+    for (let reading = 1; reading <= LIST_READINGS; reading++) {
+      for (let offset = 0; offset === 0 || offset < (listed ?? 0); offset += LIST_PAGE) {
+        const { items, total } = await this.#listPage<Subscriber>(path, {}, offset);
+        if (total !== listed || found.size > total) found.clear();
+        listed = total;
+        for (const row of items ?? []) found.set(row.session_id, row);
+        if (found.size === total) {
+          return [...found.values()].sort(
+            (left, right) =>
+              right.last_seen - left.last_seen || (left.session_id < right.session_id ? -1 : 1)
+          );
+        }
+      }
+    }
+    throw listMoved(path);
+  }
+
+  #listPage<T>(path: readonly string[], query: Readonly<Record<string, string>>, offset: number) {
+    return this.#json<{ readonly items: readonly T[] | null; readonly total: number }>(
+      "GET",
+      path,
+      undefined,
+      { ...query, limit: LIST_PAGE, offset }
     );
   }
 
@@ -3477,22 +3515,17 @@ export class DispatchClient {
     for (;;) {
       const last = rows.at(-1);
       const offset = last === undefined ? 0 : rows.length - 1;
-      const { items, total } = await this.#json<{
-        readonly items: readonly T[] | null;
-        readonly total: number;
-      }>("GET", path, undefined, { ...query, limit: LIST_PAGE, offset });
+      const { items, total } = await this.#listPage<T>(path, query, offset);
       listed ??= total;
       if (total !== listed) return undefined;
       const page = items ?? [];
       if (last !== undefined && (page[0] === undefined || keyOf(page[0]) !== keyOf(last))) {
         return undefined;
       }
-      const added = last === undefined ? page : page.slice(1);
-      rows.push(...added);
-      if (rows.length === total) {
-        return new Set(rows.map(keyOf)).size === total ? rows : undefined;
+      rows.push(...(last === undefined ? page : page.slice(1)));
+      if (page.length < LIST_PAGE) {
+        return rows.length === total && new Set(rows.map(keyOf)).size === total ? rows : undefined;
       }
-      if (added.length === 0 || rows.length > total) return undefined;
     }
   }
 

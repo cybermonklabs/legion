@@ -2218,6 +2218,7 @@ const listedRows = (count: number): ListedRow[] =>
     id: `handoff-${index}`,
     session_id: `session-${index}`,
     program: `program-${index}`,
+    last_seen: count - index,
   }));
 
 function servedInPages(lists: readonly (readonly ListedRow[])[]) {
@@ -2253,11 +2254,66 @@ test("reads an issue's handoffs and subscribers and a repository's deploys to th
   });
   expect(asked).toEqual(
     [
-      "/api/v2/issues/DSP-1/handoffs ",
-      "/api/v2/issues/DSP-1/subscribers ",
-      "/api/v2/deploys Acme/Widgets",
-    ].flatMap((read) => [0, 199, 398].map((offset) => `${read} 200 ${offset}`))
+      ["/api/v2/issues/DSP-1/handoffs ", [0, 199, 398]],
+      ["/api/v2/issues/DSP-1/subscribers ", [0, 200, 400]],
+      ["/api/v2/deploys Acme/Widgets", [0, 199, 398]],
+    ].flatMap(([read, offsets]) => (offsets as number[]).map((offset) => `${read} 200 ${offset}`))
   );
+});
+
+test("deploys names the repository in Dispatch's own form", async () => {
+  const { client } = servedInPages([[]]);
+
+  expect(await client.deploys("Acme/Widgets.git")).toEqual({ repo: "acme/widgets", deploys: [] });
+});
+
+test("a full last page is followed by one more read, so a row written between the count and the rows of a page is not lost", async () => {
+  const before = listedRows(200);
+  const written: ListedRow = { ...before[0], id: "handoff-new" } as ListedRow;
+  const after = [written, ...before];
+  const offsets: number[] = [];
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const offset = Number(new URL(String(input)).searchParams.get("offset"));
+    offsets.push(offset);
+    return jsonResponse({
+      items: after.slice(offset, offset + 200),
+      total: offsets.length === 1 ? before.length : after.length,
+      limit: 200,
+      offset,
+    });
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+
+  expect((await client.listHandoffs("DSP-1")) as unknown).toEqual(after);
+  expect(offsets).toEqual([0, 199, 0, 199]);
+});
+
+test("followers whose heartbeats move them to the front between every two pages are each listed once, newest first", async () => {
+  let sessions = listedRows(450);
+  let reads = 0;
+  const fetchImpl = (async (input: RequestInfo | URL) => {
+    const offset = Number(new URL(String(input)).searchParams.get("offset"));
+    const page = sessions.slice(offset, offset + 200);
+    const moved = { ...sessions.at(-1), last_seen: 1000 + reads++ } as ListedRow;
+    sessions = [moved, ...sessions.slice(0, -1)];
+    return jsonResponse({ items: page, total: sessions.length, limit: 200, offset });
+  }) as typeof fetch;
+  const client = new DispatchClient("http://dispatch.test", bearerCredential("secret"), fetchImpl);
+
+  const listed = await client.listIssueSubscribers("DSP-1");
+
+  expect(new Set(listed.map((row) => row.session_id)).size).toBe(450);
+  expect(listed).toHaveLength(450);
+  const seen = listed.map((row) => row.last_seen);
+  expect(seen).toEqual([...seen].sort((left, right) => right - left));
+  expect(reads).toBe(4);
+});
+
+test("a follower who leaves between two pages is not listed", async () => {
+  const before = listedRows(202);
+  const { client } = servedInPages([before, before.slice(1)]);
+
+  expect((await client.listIssueSubscribers("DSP-1")) as unknown).toEqual(before.slice(1));
 });
 
 test.each([
@@ -2266,7 +2322,7 @@ test.each([
     "leaves as another joins at the end",
     (rows: ListedRow[]) => [
       ...rows.slice(1),
-      { id: "handoff-new", session_id: "session-new", program: "program-new" },
+      { id: "handoff-new", session_id: "session-new", program: "program-new", last_seen: 0 },
     ],
   ],
   [
@@ -2278,7 +2334,7 @@ test.each([
   const after = change(before);
   const { asked, client } = servedInPages([before, after]);
 
-  expect((await client.listIssueSubscribers("DSP-1")) as unknown).toEqual(after);
+  expect((await client.listHandoffs("DSP-1")) as unknown).toEqual(after);
   expect(asked.map((read) => read.split(" ").at(-1))).toEqual(["0", "199", "0", "199"]);
 });
 
@@ -2287,8 +2343,8 @@ test("a list that changes during every reading is refused, not answered short", 
     Array.from({ length: 6 }, (_, index) => listedRows(202 + index))
   );
 
-  await expect(client.listIssueSubscribers("DSP-1")).rejects.toThrow(
-    "The list /api/v2/issues/DSP-1/subscribers changed during each of 3 readings"
+  await expect(client.listHandoffs("DSP-1")).rejects.toThrow(
+    "The list /api/v2/issues/DSP-1/handoffs changed during each of 3 readings"
   );
   expect(asked).toHaveLength(6);
 });

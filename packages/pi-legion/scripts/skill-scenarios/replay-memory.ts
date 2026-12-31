@@ -625,19 +625,7 @@ export class RunMemory {
     if (segments === undefined) return undefined;
     const [api, version, kind, id, sub, name, part, ...rest] = segments;
     if (api !== "api" || id === undefined || rest.length > 0) return undefined;
-    if (version === "v2") {
-      return kind === "issues" &&
-        sub === "handoffs" &&
-        name === undefined &&
-        this.#issues.get(id)?.filed !== undefined
-        ? jsonRead({
-            items: [],
-            total: 0,
-            limit: Number(query.get("limit") ?? 50),
-            offset: Number(query.get("offset") ?? 0),
-          })
-        : undefined;
-    }
+    if (version === "v2" && name === undefined) return this.#handoffReadV2(kind, id, sub, query);
     if (version !== "v1") return undefined;
     if (kind === "issues") {
       const state = this.#issues.get(id);
@@ -723,6 +711,30 @@ export class RunMemory {
       });
     }
     return undefined;
+  }
+
+  #handoffReadV2(
+    kind: string | undefined,
+    id: string,
+    sub: string | undefined,
+    query: URLSearchParams
+  ): ServedRead | undefined {
+    if (kind === "handoffs" && sub === undefined) {
+      const handoff = this.#captured(`/api/v1/handoffs/${id}`);
+      return handoff === undefined ? undefined : jsonRead(handoff);
+    }
+    if (kind !== "issues" || sub !== "handoffs") return undefined;
+    const filed = this.#issues.get(id)?.filed !== undefined;
+    const rows = filed ? [] : this.#captured(`/api/v1/issues/${id}/handoffs`);
+    if (!Array.isArray(rows)) return undefined;
+    const limit = Number(query.get("limit") ?? 50);
+    const offset = Number(query.get("offset") ?? 0);
+    return jsonRead({
+      items: rows.slice(offset, offset + limit),
+      total: rows.length,
+      limit,
+      offset,
+    });
   }
 
   #anchorPosition(comment: Json): AnchorPosition {

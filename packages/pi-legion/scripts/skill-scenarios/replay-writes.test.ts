@@ -18,6 +18,7 @@ import {
 import type { AnsweredWorld } from "./replay-memory";
 import { ReplayWrites } from "./replay-writes";
 import { PLAN_PARSER_CASES } from "./scored-run-fixtures";
+import { jsonRead } from "./stand-in-answers";
 
 const fresh = temporaryDirectories("skill-scenarios-replay-writes");
 const parser = repositoryParser();
@@ -358,6 +359,30 @@ test("a read of what the run wrote answers each query as Dispatch's route reads 
     [`${version}?download=true`, 404, "REBUILD_NOT_CAPTURED"],
     [`${child}/comments?order=activity`, 404, "REBUILD_NOT_CAPTURED"],
   ]);
+});
+
+test("a captured handoff read answers at the address dispatch handoff-read asks", () => {
+  const rows = [3, 2, 1].map((version) => ({ id: `handoff-${version}`, version }));
+  const body = { ...rows[2], body: "The captured handoff." };
+  const { memory } = replay(
+    [
+      capturedAnswer("/api/v1/issues/DEMO-21/handoffs", rows),
+      capturedAnswer("/api/v1/handoffs/handoff-1", body),
+      embeddedSchema,
+    ],
+    { at }
+  );
+  const read = (path: string) => {
+    const url = new URL(path, "http://127.0.0.1");
+    return memory.read(url.pathname, url.searchParams);
+  };
+
+  expect(read("/api/v2/issues/DEMO-21/handoffs?limit=2&offset=1")).toEqual(
+    jsonRead({ items: rows.slice(1), total: 3, limit: 2, offset: 1 })
+  );
+  expect(read("/api/v2/handoffs/handoff-1")).toEqual(jsonRead(body));
+  expect(read("/api/v2/issues/DEMO-22/handoffs")).toBeUndefined();
+  expect(read("/api/v2/handoffs/handoff-9")).toBeUndefined();
 });
 
 test("stored upload lines keep each document's canonical plan tasks for scoring", async () => {

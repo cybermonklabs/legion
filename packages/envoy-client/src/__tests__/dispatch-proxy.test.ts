@@ -2422,6 +2422,21 @@ test("refuses each write DispatchClient sends with 405 PROXY_METHOD_REFUSED, nam
   expect(lastLine(exit.stderr)).toBe(exitLine(0, 1, 0));
 }, 20_000);
 
+test("the refusal of a write at an old address of a dispatch command sends the reader to the commands first", async () => {
+  const broker = standInBroker({ kind: "token", seconds: 3600 });
+  const dispatch = standInDispatch();
+  const run = await startedProxy(podProxyEnvironment(broker.url, dispatch.url));
+
+  const answer = await viaSocket(run.socket, "/api/v1/issues/DSP-1/results", { method: "POST" });
+
+  const { code, error } = refusalOf(answer);
+  expect({ status: answer.status, code }).toEqual({ status: 405, code: "PROXY_METHOD_REFUSED" });
+  expect(error).not.toContain("no named dispatch command");
+  expect(error).toContain("If a dispatch command does it (dispatch --help lists them), use that");
+  expect(dispatch.received).toEqual([]);
+  await finish(run);
+});
+
 test("dispatch --help lists proxy, and the refusal of an unknown command names it", async () => {
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();

@@ -152,15 +152,15 @@ export function instance(raw: Schema, extent: Extent, depth = 0, held = document
   }
 }
 
-function operationOf(route: string, version = versionOf(route)) {
+function operationOf(route: string) {
   const [method, path] = route.split(" ") as [string, string];
-  const operation = version.document.paths[path]?.[method.toLowerCase()];
+  const operation = versionOf(route).document.paths[path]?.[method.toLowerCase()];
   if (operation === undefined) throw new Error(`the document holds no operation ${route}`);
   return { method: method.toLowerCase(), path, operation };
 }
 
-function answerSchema(route: string, status: number, version = versionOf(route)): Schema {
-  const answer = operationOf(route, version).operation.responses[String(status)];
+function answerSchema(route: string, status: number): Schema {
+  const answer = operationOf(route).operation.responses[String(status)];
   const schema = (answer?.content as Record<string, { schema: Schema }> | undefined)?.[
     "application/json"
   ]?.schema;
@@ -175,17 +175,18 @@ export interface DeclaredAnswer {
   readonly held: OpenApiDocument;
 }
 
-export function answersOf(route: string, version = versionOf(route)): DeclaredAnswer[] {
+export function answersOf(route: string): DeclaredAnswer[] {
+  const { document: held } = versionOf(route);
   const out: DeclaredAnswer[] = [];
-  const declared = Object.keys(operationOf(route, version).operation.responses).filter((status) =>
+  const declared = Object.keys(operationOf(route).operation.responses).filter((status) =>
     status.startsWith("2")
   );
   for (const status of declared.map(Number)) {
-    const schema = answerSchema(route, status, version);
-    const top = resolved(schema, version.document);
+    const schema = answerSchema(route, status);
+    const top = resolved(schema, held);
     const branches = (top.anyOf ?? top.oneOf) as Schema[] | undefined;
     for (const [branch, part] of (branches ?? [schema]).entries()) {
-      out.push({ status, branch, schema: part, held: version.document });
+      out.push({ status, branch, schema: part, held });
     }
   }
   return out;
@@ -219,15 +220,15 @@ export function leastAnswerFor(
   const route = routeOf(method, path);
   if (route === undefined) return undefined;
   const version = versionOf(route);
-  const first = answersOf(route, version)[0];
+  const first = answersOf(route)[0];
   if (first === undefined) return undefined;
   return { status: first.status, body: instance(first.schema, "least", 0, version.document) };
 }
 
 export function answerErrors(route: string, status: number, body: unknown): string[] {
   const version = versionOf(route);
-  answerSchema(route, status, version);
-  const { method, path } = operationOf(route, version);
+  answerSchema(route, status);
+  const { method, path } = operationOf(route);
   const pointer = path.replaceAll("~", "~0").replaceAll("/", "~1");
   const validate = version.ajv.getSchema(
     `${version.id}#/paths/${pointer}/${method}/responses/${status}/content/application~1json/schema`

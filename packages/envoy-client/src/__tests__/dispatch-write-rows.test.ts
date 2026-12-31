@@ -46,7 +46,6 @@ interface WriteRowCase {
   readonly never?: { readonly status: number; readonly branch: number; readonly why: string };
   readonly noRouteFirst?: string;
   readonly variant?: string;
-  /** Members this write's answer always holds, which its schema, one a read shares, leaves optional. */
   readonly always?: Readonly<Record<string, unknown>>;
 }
 
