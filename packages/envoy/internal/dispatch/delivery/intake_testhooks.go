@@ -33,7 +33,7 @@ func WithTestStandbyReports(enabled bool) IntakeOption {
 }
 
 func (h intakeHooks) shortSchedule() (ttl, renew, poll time.Duration, short bool) {
-	return intakeHoldTTL / 2, ShortTestIntakeRenewal, durableBindInterval / 2, h.shortHolds
+	return intakeHoldTTL / 2, ShortTestIntakeRenewal, durableBindInterval / 2, false
 }
 
 func (h intakeHooks) reportsEveryStandby() bool { return h.reportEveryStandby }
