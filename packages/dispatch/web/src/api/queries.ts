@@ -251,6 +251,28 @@ export const issueQuery = (key: string | undefined, full = false) =>
       olderIssue(next, cached) ? cached : replaceEqualDeep(cached, next),
   });
 
+export function heldIssueQuery(client: QueryClient, key: string | undefined) {
+  if (key === undefined) return issueQuery(key);
+  const whole = client.getQueryState<IssueDetails>(issueQuery(key, true).queryKey);
+  const narrow = client.getQueryState<IssueDetails>(issueQuery(key).queryKey);
+  if (whole?.data === undefined) return issueQuery(key);
+  if (narrow?.data === undefined) return issueQuery(key, true);
+  const told =
+    isTimestamp(whole.data.updated_at) && isTimestamp(narrow.data.updated_at)
+      ? compareTimestamps(whole.data.updated_at, narrow.data.updated_at)
+      : 0;
+  if (told !== 0) return issueQuery(key, told > 0);
+  return issueQuery(key, whole.dataUpdatedAt >= narrow.dataUpdatedAt);
+}
+
+export function issueQueryToFetch(client: QueryClient, key: string | undefined) {
+  const pending = [issueQuery(key, true), issueQuery(key)].find(({ queryKey }) => {
+    const status = client.getQueryState(queryKey)?.fetchStatus;
+    return status === "fetching" || status === "paused";
+  });
+  return pending ?? heldIssueQuery(client, key);
+}
+
 export const issueArtifactsQuery = (key: string | undefined) =>
   queryOptions({
     queryKey: ["artifacts", key],
