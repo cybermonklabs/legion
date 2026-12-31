@@ -24,7 +24,8 @@ The selector runs those two for changes in other packages, so removing or renami
 When the change selects `//:gazelle_test` or the architecture notes test, the check fails if the selected label is missing.
 For a nonempty selection, both package checks require a complete Bazel event file and one passing attempt per shard for each selected test in the configuration Bazel announced.
 They reject `FLAKY` and retries even when the final attempt passed.
-The first `package-part` job of the required check, or `ci` when the plan has no parts, checks the test inventory against the comparison base.
+The first `package-part` job of the required check, or `ci` when the run has no parts, checks the test inventory against the comparison base.
+A pull request from a branch of this repository has no parts: `ci` runs its whole selection.
 Except on a pull request whose Build and test runs on the build service, a failed inventory check stops that job before its tests.
 On such a pull request the check runs beside Build and test instead: the job waits for the check after Build and test ends, and fails if the check failed.
 The separate `Full CI` workflow is not required for merging.
@@ -65,7 +66,7 @@ The combined `ci-failed-targets.json` can name a failure in the `guard` phase ev
 After an interruption or a passed deadline, no later command starts.
 On any other run, after a build that let no test start, `ci-failed-targets.json` describes the build and is the only record.
 On a staging push or an unsplit pull request, `ci` publishes the record.
-On a split pull request, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
+On a split pull request, from a fork or from Dependabot, each `package-part` job publishes `bazel-bep-part-<attempt>-<part>`.
 Its `part.json` lists the assigned tests, even when the list is empty.
 For a nonempty list, use `bep.json` to check what actually ran.
 The `ci` job saves its own selection as `required-targets.txt` in `bazel-bep` and checks it against the parts from that attempt.

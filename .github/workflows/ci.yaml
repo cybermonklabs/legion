@@ -23,8 +23,11 @@ concurrency:
 
 jobs:
   prepare-packages:
+    # A pull request from a branch of this repository signs in to the build service, so ci runs all of
+    # its required tests itself and waits for a runner once. The plan and its parts serve the others.
     if: >-
-      github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required')
+      github.event_name == 'pull_request' && !github.event.pull_request.draft && (!inputs.selection || inputs.selection == 'required') &&
+      (github.event.pull_request.head.repo.full_name != github.repository || github.event.pull_request.user.login == 'dependabot[bot]')
     runs-on: ubuntu-24.04
     timeout-minutes: 6
     outputs:
@@ -96,6 +99,8 @@ jobs:
       LEGION_PLAN_RESULT: ${{ needs.prepare-packages.result }}
       LEGION_PART_RESULT: ${{ needs.package-part.result }}
       LEGION_PACKAGE_PARTS: ${{ needs.prepare-packages.outputs.parts }}
+      # True exactly where prepare-packages' `if` leaves out a ready pull request's required tests.
+      LEGION_ONE_JOB: ${{ github.event_name == 'pull_request' && (!inputs.selection || inputs.selection == 'required') && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]' }}
       LEGION_PACKAGE_TESTS: ${{ github.event_name == 'pull_request' && inputs.selection != 'affected' && (inputs.selection || 'required') || '' }}
       LEGION_REPORT_SUFFIX: ${{ inputs.selection == 'larger' && '-larger' || '' }}
       BAZELISK_SKIP_WRAPPER: ${{ github.event_name == 'pull_request' && '1' || '' }}
@@ -119,9 +124,10 @@ jobs:
             fi
             exit 0
           fi
-          expected=skipped
+          expected=skipped plan=success
           if [[ -n ${LEGION_PACKAGE_PARTS:-} ]]; then expected=success; fi
-          if [[ ${LEGION_PLAN_RESULT:-} != success || ${LEGION_PART_RESULT:-} != "$expected" ]]; then
+          if [[ ${LEGION_ONE_JOB:-} == true && -z ${LEGION_PACKAGE_PARTS:-} ]]; then plan=skipped; fi
+          if [[ ${LEGION_PLAN_RESULT:-} != "$plan" || ${LEGION_PART_RESULT:-} != "$expected" ]]; then
             echo '::error::The plan or a required test job did not finish successfully. To retry, re-run all jobs.'
             exit 1
           fi

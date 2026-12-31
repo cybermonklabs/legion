@@ -324,14 +324,17 @@ class PackagePartsStepTest(BuildAndTestStep):
             if step.get("if", "").startswith("always()") and step.get("name") != "Stop isolated test Docker":
                 self.assertIn(f"steps.{first['id']}.outcome != 'failure'", step["if"])
         outcomes = ("success", "skipped", "failure", "cancelled", "")
-        for plan in outcomes:
-            for workers in outcomes:
-                for parts in ("", '["other"]'):
-                    with self.subTest(plan=plan, workers=workers, parts=parts):
-                        ran = self.step(first["name"], self.temp, LEGION_PLAN_RESULT=plan,
-                                        LEGION_PART_RESULT=workers, LEGION_PACKAGE_PARTS=parts)
-                        expected = plan == "success" and workers == ("success" if parts else "skipped")
-                        self.assertEqual(expected, ran.returncode == 0, ran.stdout + ran.stderr)
+        for one_job in ("", "false", "true"):
+            for plan in outcomes:
+                for workers in outcomes:
+                    for parts in ("", '["other"]'):
+                        with self.subTest(one_job=one_job, plan=plan, workers=workers, parts=parts):
+                            ran = self.step(first["name"], self.temp, LEGION_ONE_JOB=one_job, LEGION_PLAN_RESULT=plan,
+                                            LEGION_PART_RESULT=workers, LEGION_PACKAGE_PARTS=parts)
+                            # One job: prepare-packages' `if` was false, so neither a plan nor a worker ran.
+                            planned = "skipped" if one_job == "true" and not parts else "success"
+                            expected = plan == planned and workers == ("success" if parts else "skipped")
+                            self.assertEqual(expected, ran.returncode == 0, ran.stdout + ran.stderr)
 
     def test_workers_require_a_plan_from_the_same_attempt_before_checkout(self):
         for attempt in ("2", "1", ""):
@@ -455,6 +458,31 @@ class PackagePartsStepTest(BuildAndTestStep):
         self.assertNotEqual(ran.returncode, 0)
         self.assertIn('The package plan lost its workers: ["layout","web","other"]', ran.stdout)
         self.assertFalse((runner / "affected-targets.txt").exists())
+
+    def test_one_job_selects_every_required_test_without_a_plan(self):
+        # A stand-in for the comparison base's selector: the plan is what this test is about.
+        workspace = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
+        (workspace / ".github/scripts").mkdir(parents=True)
+        (workspace / ".github/scripts/ci-required.py").write_text("print('//:selected_test')\n")
+        skipped = dict(LEGION_PLAN_RESULT="skipped", LEGION_PART_RESULT="skipped")
+        for given, error in ((dict(skipped, LEGION_ONE_JOB="true"), None),
+                             (dict(skipped, LEGION_ONE_JOB="false"), "Expected a successful plan"),
+                             (dict(skipped, LEGION_ONE_JOB=""), "Expected a successful plan"),
+                             (dict(skipped, LEGION_ONE_JOB="true", LEGION_PLAN_RESULT="success"), "Expected one job"),
+                             (dict(skipped, LEGION_ONE_JOB="true", LEGION_PLAN_RESULT="failure"), "Expected one job"),
+                             (dict(skipped, LEGION_ONE_JOB="true", LEGION_PART_RESULT="cancelled"), "Expected one job")):
+            with self.subTest(**given):
+                runner = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.temp)))
+                ran = self.step("Select affected targets with bazel-diff", runner, LEGION_PACKAGE_PARTS="",
+                                GITHUB_WORKSPACE=str(workspace), GITHUB_ENV=str(runner / "env"), **given)
+                self.assertEqual(error is None, ran.returncode == 0, ran.stdout + ran.stderr)
+                if error is None:
+                    self.assertIn("//:selected_test\n", (runner / "affected-targets.txt").read_text())
+                    self.assertEqual(f"LEGION_SELECTION_COMPLETE={self.environment['TESTED_SHA']}\n",
+                                     (runner / "env").read_text())
+                else:
+                    self.assertIn(f"::error::{error}", ran.stdout)
+                    self.assertFalse((runner / "affected-targets.txt").exists())
 
     def test_an_empty_selection_cannot_skip_the_check_against_the_workers(self):
         runner = self.collector()

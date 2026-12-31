@@ -30,7 +30,9 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   Once it exists, the selector queries its tests on the base and the merge, even when only the implementation changed.
   Remove a label from `KNOWN_FAILURES` with its repair.
 
-- For some large selections, `prepare-packages` divides that work among `package-part` jobs.
+- A pull request from a branch of this repository runs its whole selection in `ci` alone: its Build and test runs on the build service, so `prepare-packages` and `package-part` skip, and the run waits for one runner.
+  A rerun of all jobs then tests the head merged into the target branch's current tip, on the same terms as below; `ci`'s log names the merge.
+- On a pull request from a fork or from Dependabot, which gets no build service secret, `prepare-packages` divides some large selections among `package-part` jobs.
   The required `ci` job checks their results against its own selection of the same merge.
   The first `package-part` job, or `ci` when the plan has no parts, checks the test inventory against the comparison base with the base's checker.
   To repeat a split run, rerun all jobs.
