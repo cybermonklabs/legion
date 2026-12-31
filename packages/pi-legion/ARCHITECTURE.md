@@ -35,6 +35,7 @@ It reaches pi-envoy only through the interface `packages/pi-shared/ARCHITECTURE.
   Its arm is the issue key's, so every role of an issue and every subagent share one arm.
   A failed Dispatch read keeps the last assignee read for the issue, also in a subagent's worker thread, so an outage does not change the prompt an issue's runs get.
   It changes a run's blocks at `before_agent_start` and each request's system text at `before_provider_request`, so a turn Oh My Pi starts without preparing a run carries the same arm.
+  Once a turn of a session ran on it or on an instruction trial, each later run without a trial returns the host's own prompt with `replaceSystemPromptPrefix`, since Oh My Pi otherwise keeps the prompt that a GPT-6.2 session first sent, also over a restart (`hasPreparedTrialPolicy`).
 
 - A Task child's live instruction-trial lookup waits at most 1 s to choose its prompt.
   Only its root's authenticated roster can supply an arm.

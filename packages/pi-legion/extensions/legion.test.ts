@@ -9146,6 +9146,74 @@ describe("the vendor base trial", () => {
     return dir;
   };
 
+  test("a session that ran on the vendor base replaces it when the trial ends and after a restart", async () => {
+    const trialPath = path.join(await trialDir(), "trial.json");
+    process.env.LEGION_VENDOR_BASE_TRIAL = trialPath;
+    const roster = testAgentRoster();
+    const registry = { list: () => roster };
+    const globalRegistry = spyOn(hostAgentRegistryMock.AgentRegistry, "global").mockReturnValue(
+      registry
+    );
+    trialLineageFor(registry).registerAssignee("REPO-43", "person@example.com");
+    onTestFinished(() => {
+      trialLineageFor(registry).forget("ses_vendor_ended");
+      globalRegistry.mockRestore();
+    });
+    const worker = await claimPane({
+      role: "implementer",
+      issue: "REPO-43",
+      sessionId: "ses_vendor_ended",
+    });
+    await worker.start();
+    const context: SessionContext = {
+      ...worker.context,
+      sessionManager: { ...worker.context.sessionManager, getBranch: () => worker.entries },
+    };
+    const systemPrompt = ["base", "context"];
+    const start = (handlers: typeof worker.handlers) =>
+      hook(handlers, "before_agent_start")({ prompt: "Work.", systemPrompt }, context);
+    expect(await start(worker.handlers)).toEqual({
+      systemPrompt: ["VENDOR", "context"],
+      replaceSystemPromptPrefix: true,
+    });
+
+    const config = await readFile(trialPath, "utf8");
+    await writeFile(trialPath, config.replace("2099-01-01", "2026-01-02"));
+    const own = { systemPrompt, replaceSystemPromptPrefix: true };
+    expect(await start(worker.handlers)).toEqual(own);
+
+    delete process.env.LEGION_VENDOR_BASE_TRIAL;
+    const restarted = await createPi({ bindEnvoy: false });
+    legionExtension(restarted.pi);
+    expect(await start(restarted.handlers)).toEqual(own);
+  });
+
+  test.each(["control", "excluded", "inactive", "not_applicable", "failed"])(
+    "a session whose only vendor base record is %s keeps the host's prompt as it is",
+    async (status) => {
+      const fixture = await createPi({ bindEnvoy: false });
+      legionExtension(fixture.pi);
+      const ordinary = sessionContext("ses_vendor_never");
+      const live = {
+        experiment: "vendor-base-hook-4",
+        arm: "current",
+        issueKey: "REPO-43",
+        status,
+        surface: "system_prompt",
+        transform: "vendor-base",
+      };
+      const context: SessionContext = {
+        ...ordinary,
+        sessionManager: {
+          ...ordinary.sessionManager,
+          getBranch: () => [{ type: "custom", customType: "experiments", data: { v: 1, live } }],
+        },
+      };
+      const event = { prompt: "Work.", systemPrompt: ["base", "context"] };
+      expect(await hook(fixture.handlers, "before_agent_start")(event, context)).toBeUndefined();
+    }
+  );
+
   test("two lookups completing in reverse order: the older failure does not erase the newer answer", async () => {
     const dir = await trialDir();
     const trialConfigPath = path.join(dir, "trial.json");

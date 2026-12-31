@@ -9,12 +9,15 @@ import {
 } from "@legion/pi-shared/test/omp-harness";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
 import { systemPromptArmsVariable } from "../src/arm-prompt-exposure";
+import { vendorBaseTrialVariable } from "../src/vendor-base-trial";
 import { PANE_ROW_GUARD_MS } from "../test/phase-stall-pane";
 import { roleCards } from "../test/role-card";
 
 const { skip, setup } = ompNatsGuard();
 const ISSUE = "TRIAL-2";
 const PASSAGE = "Trial passage: name the check before you run it.";
+const VENDOR_BASE = "Vendor base: answer in one sentence.";
+const ASSIGNEE = "person@example.com";
 const cleanup: Cleanup = [];
 
 afterEach(async () => {
@@ -51,6 +54,69 @@ function trialLaunch(name: string) {
     env[systemPromptArmsVariable] = `${prompt}.arms.json`;
   };
   return { name, role, tree: "TRIAL-1", issue: ISSUE, env, prepare };
+}
+
+function vendorLaunch(name: string) {
+  const env: Record<string, string> = {};
+  const prepare = async ({ state }: { readonly state: string }): Promise<void> => {
+    const trial = path.join(state, "vendor-trial.json");
+    await writeFile(
+      path.join(state, "vendor-base.ts"),
+      `export const vendorBase = (blocks) => [${JSON.stringify(VENDOR_BASE)}, ...blocks.slice(1)];\n` +
+        "export const vendorBasePayload = () => undefined;\n"
+    );
+    await writeFile(
+      trial,
+      JSON.stringify({
+        experiment: "vendor-base",
+        startsAt: "2026-01-01T00:00:00Z",
+        endsAt: "2099-01-01T00:00:00Z",
+        arms: [
+          { name: "vendor", weight: 9999 },
+          { name: "current", weight: 1 },
+        ],
+        vendorArm: "vendor",
+        assignee: ASSIGNEE,
+        module: "vendor-base.ts",
+      })
+    );
+    env[vendorBaseTrialVariable] = trial;
+  };
+  const role = "implementer" as const;
+  return { name, role, tree: "TRIAL-1", issue: ISSUE, env, prepare, dispatch: true };
+}
+
+async function requestsWithTrialText(
+  launch: ReturnType<typeof trialLaunch>,
+  variable: string,
+  text: string
+): Promise<boolean[]> {
+  const { binary, nats } = setup();
+  const bodies: Record<string, unknown>[] = [];
+  const run = await runLegionPane(
+    binary,
+    [],
+    {
+      ...launch,
+      nats,
+      providers: [{ provider: "openai", models: ["gpt-6.2-sol"], api: "openai-responses" }],
+      prompt: `Work ${ISSUE}.`,
+      answer: (url, body) => {
+        if (url.pathname === `/api/v1/issues/${ISSUE}`) {
+          return Response.json({ key: ISSUE, assignee: ASSIGNEE });
+        }
+        if (url.pathname !== "/openai/responses") return undefined;
+        bodies.push(body);
+        return responsesText(bodies.length, "Done.");
+      },
+    } satisfies LegionPaneOptions,
+    cleanup
+  );
+  delete launch.env[variable];
+  await run.resume([], "Continue.");
+  return bodies.map(({ instructions, input }) =>
+    JSON.stringify([instructions, input]).includes(text)
+  );
 }
 
 test.skipIf(skip)(
@@ -90,32 +156,19 @@ test.skipIf(skip)(
   "a session of a prefix-bound model that resumes after its trial ended no longer runs on the trial's passage",
   async () => {
     useRowGuard(PANE_ROW_GUARD_MS);
-    const { binary, nats } = setup();
-    const launch = trialLaunch("trial-end");
-    const bodies: Record<string, unknown>[] = [];
-    const run = await runLegionPane(
-      binary,
-      [],
-      {
-        ...launch,
-        nats,
-        providers: [{ provider: "openai", models: ["gpt-6.2-sol"], api: "openai-responses" }],
-        prompt: `Work ${ISSUE}.`,
-        answer: (url, body) => {
-          if (url.pathname !== "/openai/responses") return undefined;
-          bodies.push(body);
-          return responsesText(bodies.length, "Done.");
-        },
-      } satisfies LegionPaneOptions,
-      cleanup
-    );
-    delete launch.env[systemPromptArmsVariable];
-    await run.resume([], "Continue.");
-
     expect(
-      bodies.map(({ instructions, input }) =>
-        JSON.stringify([instructions, input]).includes(PASSAGE)
-      )
+      await requestsWithTrialText(trialLaunch("trial-end"), systemPromptArmsVariable, PASSAGE)
+    ).toEqual([true, false]);
+  },
+  60_000
+);
+
+test.skipIf(skip)(
+  "a session of a prefix-bound model that resumes after its vendor base trial ended runs on the host's own base",
+  async () => {
+    useRowGuard(PANE_ROW_GUARD_MS);
+    expect(
+      await requestsWithTrialText(vendorLaunch("vendor-end"), vendorBaseTrialVariable, VENDOR_BASE)
     ).toEqual([true, false]);
   },
   60_000
