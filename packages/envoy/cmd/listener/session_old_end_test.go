@@ -20,9 +20,6 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// questionClock tells when a relay waits for its next question about the stream's end. A call of the
-// relay ends as long after its start as that wait lasts, so the time armed on the clock does not tell
-// the two apart.
 type questionClock struct {
 	*clocktest.Fake
 	waits chan struct{}
