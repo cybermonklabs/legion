@@ -1415,15 +1415,14 @@ mod tests {
 
         /// The same, but it closed its memory to all others once it was traced.
         fn closed() -> Self {
-            let (mut ends, mut byte) = ([0; 2], 0_u8);
-            assert_eq!(unsafe { socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, ends.as_mut_ptr()) }, 0);
-            let [here, there] = ends;
+            let (mut to, mut from, mut byte) = ([0; 2], [0; 2], 0_u8);
+            assert_eq!(unsafe { (pipe2(to.as_mut_ptr(), O_CLOEXEC), pipe2(from.as_mut_ptr(), O_CLOEXEC)) }, (0, 0));
             let pid = unsafe { fork() };
             if pid == 0 {
                 unsafe {
-                    let is_traced = libc::read(there, (&raw mut byte).cast(), 1) == 1;
+                    let is_traced = libc::read(to[0], (&raw mut byte).cast(), 1) == 1;
                     if is_traced && prctl(PR_SET_DUMPABLE, 0) == 0 {
-                        write(there, (&raw const byte).cast(), 1);
+                        write(from[1], (&raw const byte).cast(), 1);
                     }
                     loop {
                         pause();
@@ -1434,10 +1433,10 @@ mod tests {
             let one = Self(pid);
             one.trace();
             unsafe {
-                assert_eq!(write(here, (&raw const byte).cast(), 1), 1);
-                let mut answer = pollfd { fd: here, events: POLLIN, revents: 0 };
+                assert_eq!(write(to[1], (&raw const byte).cast(), 1), 1);
+                let mut answer = pollfd { fd: from[0], events: POLLIN, revents: 0 };
                 assert_eq!(poll(&raw mut answer, 1, 20_000), 1, "the process did not close its memory");
-                assert_eq!((close(here), close(there)), (0, 0));
+                assert!([to, from].concat().into_iter().all(|end| close(end) == 0));
             }
             one.stop();
             one
@@ -1471,7 +1470,7 @@ mod tests {
 
         /// No byte is zero, and some words are -1, which the C library gives for an error too.
         fn byte(at: usize) -> u8 {
-            if at / 8 % 5 == 0 { 0xff } else { (at * 7 % 251) as u8 + 1 }
+            if (at / 8).is_multiple_of(5) { 0xff } else { (at * 7 % 251) as u8 + 1 }
         }
 
         fn new(last: &[u8]) -> Self {
