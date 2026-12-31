@@ -49,6 +49,13 @@ claude-envoy is the same design for Claude Code.
   A command can end while the session stops, after its relay closed and before its journal does, so its frame then saves the outcome by itself.
   The notice of a message that the session could not be shown is a card with that message's identity, and the message counts as handled only once the card's line is saved, since a kill before that would lose the message and the word of its loss.
 
+- Beside Envoy's own program (`ENVOY_INBOUND=off`) the plugin receives nothing and registers nothing, because that program registers the session and delivers its messages.
+  The plugin claims the role itself, and each heartbeat checks only that claim.
+  A claim that comes before the program has registered the session waits for it, since the listener answers it with 404.
+  The main conversation's topics and inbox, and the notices that Legion follows for the role, are asked of the program at `ENVOY_AGENT_SOCKET` (`src/program-beside.ts`): the program would register again a topic that ended at the listener alone.
+  A task subagent follows no topics there, because the program writes to the main conversation.
+  Receiving that is off for a fault still refuses the claim and the subscriptions.
+
 - Oh My Pi lists a line, and gives it to the model, before its store holds it, so the plugin asks for the save itself, with `flushSyncThenConfirm()` of Oh My Pi's session manager.
   Oh My Pi's published types leave that function out, so an update can drop it without a word: a test on the pinned build guards it, and where it is missing each line counts as saved once it is written, which the plugin logs at its start.
   The function speaks of the session that Oh My Pi has open, which a person can delete or leave during the wait, and it says yes for a line that Oh My Pi dropped because it was closing the session.

@@ -113,6 +113,7 @@ import {
   MIN_PASS_DEADLINE_MS,
   REGISTRATION_SETTLE_MS,
   SHUTDOWN_SETTLE_MS,
+  unreachedRetryDelayMs,
 } from "@legion/envoy-client/envoy-settings";
 import {
   hasErrnoCode,
@@ -399,6 +400,7 @@ import {
 } from "../src/missed-messages";
 import { ompToolDescriber } from "../src/omp-tool-kinds";
 import { opensAsk } from "../src/opens-ask";
+import { PROGRAM_SOCKET_VAR, type ProgramBeside, programBesideAt } from "../src/program-beside";
 import {
   createRecordRuntime,
   gapEvent,
@@ -1142,6 +1144,10 @@ interface EnvoyExtensionSetup {
   readonly envoy: SessionSettings["envoy"];
   readonly dispatchConfigFor: (session: BrokerSessionName) => Promise<ActiveDispatchConfig>;
   readonly inbound: boolean;
+  /** Envoy's own program runs beside the agent: it holds the registration and delivers the messages. */
+  readonly programBeside: boolean;
+  /** That program's socket, where the launcher named one. */
+  readonly program: ProgramBeside | undefined;
   readonly startNotice: string;
   readonly askNudge: SessionSwitchSetting;
 }
@@ -1260,6 +1266,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const { envoy } = atStart;
   const dispatchConfigFor = (session: BrokerSessionName) => dispatchConfigForSession(session);
   const inbound = envoy.enabled && !("off" in envoy.inbound);
+  const programBeside = envoy.enabled && "off" in envoy.inbound && envoy.inbound.chosen === true;
+  const programSocket = process.env[PROGRAM_SOCKET_VAR] ?? "";
+  const program =
+    programBeside && programSocket !== "" ? programBesideAt(programSocket) : undefined;
   const startNotice = atStart.notice ?? "";
   const askNudgeRead = askNudgeSettingFor();
   const askNudge = askNudgeRead instanceof Promise ? await askNudgeRead : askNudgeRead;
@@ -1272,6 +1282,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     envoy,
     dispatchConfigFor,
     inbound,
+    programBeside,
+    program,
     startNotice,
     askNudge,
   };
@@ -1394,6 +1406,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   );
   const roleClaimBridgePart = installRoleClaimBridge(
     {
+      ...setup,
       ...markLegionManagedPart,
       ...inboundDialPart,
       ...deliveryPart,
@@ -1474,6 +1487,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   );
   installEnvoyToolExecute(
     {
+      ...setup,
       ...envoyClientPart,
       ...inboundDialPart,
       ...deliveryPart,
@@ -7552,6 +7566,8 @@ function installRegistration(
     pi,
     logger,
     notify,
+    programBeside,
+    program,
     active,
     requireEnvoy,
     passDeadlineMs,
@@ -7687,34 +7703,37 @@ function installRegistration(
               ? subjects.filter((topic) => !parentTopicHeld(topic) && !childTopicHeld(topic))
               : subjects;
           if (removed.length === 0) return;
-          const keptBase = takesFollowedBase(removed) && id === vars.sessionID;
-          await active?.client
-            .unsubscribe({
+          const keptBase =
+            program === undefined && takesFollowedBase(removed) && id === vars.sessionID;
+          // The program registers again what it follows, so it must end them itself.
+          await (
+            program?.unsubscribe(removed) ??
+            active?.client.unsubscribe({
               sessionID: id,
               topics: removed,
               exactTopics: vars.hasRelayedSubagentTopics && id === vars.sessionID,
               shortRegistryKeys: shortRegistryKeysFor(id),
             })
-            .then(
-              () =>
-                keptBase
-                  ? registerSession().then(
-                      () => undefined,
-                      (error: unknown) =>
-                        logger.warn(
-                          `envoy: a followed subject was not registered again; ${registrations.retryingText("the next heartbeat does it")}`,
-                          { sessionID: id, error: messageFor(error) }
-                        )
-                    )
-                  : undefined,
-              (error: unknown) =>
-                logger.warn(
-                  isBusUnanswered(error)
-                    ? busUnansweredRemoval("a role's notice subjects or topics")
-                    : "envoy: a role's notice subjects or topics were not taken out of the registry",
-                  { topics: removed, sessionID: id, error: messageFor(error) }
-                )
-            );
+          )?.then(
+            () =>
+              keptBase
+                ? registerSession().then(
+                    () => undefined,
+                    (error: unknown) =>
+                      logger.warn(
+                        `envoy: a followed subject was not registered again; ${registrations.retryingText("the next heartbeat does it")}`,
+                        { sessionID: id, error: messageFor(error) }
+                      )
+                  )
+                : undefined,
+            (error: unknown) =>
+              logger.warn(
+                isBusUnanswered(error)
+                  ? busUnansweredRemoval("a role's notice subjects or topics")
+                  : "envoy: a role's notice subjects or topics were not taken out of the registry",
+                { topics: removed, sessionID: id, error: messageFor(error) }
+              )
+          );
         },
         later.sharedInterestTurns
       );
@@ -7728,7 +7747,8 @@ function installRegistration(
     settleMs: number = REGISTRATION_SETTLE_MS,
     endsAt?: number
   ): Promise<void> => {
-    if (id === "" || active === undefined) return;
+    // The program's registration is not this process's to end.
+    if (id === "" || active === undefined || programBeside) return;
     await registrations.deregister(
       id,
       () =>
@@ -8025,6 +8045,7 @@ function installReconcile(
     notify,
     publishedInterface,
     inbound,
+    programBeside,
     requireEnvoy,
     passDeadlineMs,
     continues,
@@ -8112,6 +8133,7 @@ function installReconcile(
       unwritten.handBackWithdrawn();
       void vars.relay?.tellUntold();
       if (healing) {
+        if (programBeside) return;
         const refreshMs = requireEnvoy().settings.heartbeatMs;
         if (refreshing || registrationState.registrationFresherThan(vars.sessionID, refreshMs))
           return;
@@ -8676,23 +8698,26 @@ function installReconcile(
       inboundFailure === undefined ? undefined : natsFailureReason(inboundFailure);
     vars.passFailure =
       failureText === undefined ? undefined : { sessionID: host, text: failureText };
-    const registration = await registrations
-      .register({
-        send: (sent) => sendRegistration(handle.register, sent, failureText),
-        fence: () => {
-          handle.check();
-          if (
-            cause.registeredSince !== undefined &&
-            registrations.acceptedAfter(cause.registeredSince)
-          ) {
-            refuseStep("a registration of this session was accepted since its start began");
-          }
-        },
-      })
-      .then(
-        () => undefined,
-        (error: unknown) => ({ error })
-      );
+    // The program beside the agent registers the session; the pass goes on to check the role.
+    const registration = programBeside
+      ? undefined
+      : await registrations
+          .register({
+            send: (sent) => sendRegistration(handle.register, sent, failureText),
+            fence: () => {
+              handle.check();
+              if (
+                cause.registeredSince !== undefined &&
+                registrations.acceptedAfter(cause.registeredSince)
+              ) {
+                refuseStep("a registration of this session was accepted since its start began");
+              }
+            },
+          })
+          .then(
+            () => undefined,
+            (error: unknown) => ({ error })
+          );
     if (registration !== undefined && stepWasRefused(registration.error)) throw registration.error;
     handle.check();
     if (vars.shuttingDown) return false;
@@ -8869,7 +8894,8 @@ function installReconcile(
 type ReconcilePart = ReturnType<typeof installReconcile>;
 
 function installRoleClaimBridge(
-  scope: MarkLegionManagedPart &
+  scope: EnvoyExtensionSetup &
+    MarkLegionManagedPart &
     InboundDialPart &
     DeliveryPart &
     HostSessionPart &
@@ -8880,6 +8906,9 @@ function installRoleClaimBridge(
   vars: EnvoyExtensionState
 ) {
   const {
+    logger,
+    programBeside,
+    program,
     markLegionManagedSession,
     requireInbound,
     followNew,
@@ -8902,6 +8931,35 @@ function installRoleClaimBridge(
       }
     );
 
+  // The program registers the session from its own process, so a claim can come before it. The
+  // listener answers that with 404, which would end the agent's start as a refusal.
+  const onceRegistered = async <T>(
+    targetSessionID: string,
+    role: string,
+    claimNow: () => Promise<T>
+  ): Promise<T> => {
+    for (let retries = 0; ; retries += 1) {
+      try {
+        return await claimNow();
+      } catch (error) {
+        const early =
+          programBeside && error instanceof EnvoyApiError && error.details.status === 404;
+        if (!early) throw error;
+        if (retries === 0) {
+          logger.warn(
+            "envoy: Envoy's program beside the agent has not registered this session yet; the role is claimed again until it has",
+            { role, sessionID: targetSessionID }
+          );
+        }
+      }
+      const { promise, resolve } = Promise.withResolvers<void>();
+      setTimeout(resolve, unreachedRetryDelayMs(retries));
+      await promise;
+      refuseClaimWhileStopping(role);
+      if (!sessionOpen(targetSessionID)) throw sessionLeftDuringClaim(targetSessionID, role, false);
+    }
+  };
+
   const claim: LegionRoleClaim = async (
     targetSessionID,
     role,
@@ -8915,34 +8973,52 @@ function installRoleClaimBridge(
       throw new Error(`Envoy has no active session for Legion role claim: ${targetSessionID}`);
     }
     markLegionManagedSession(targetSessionID);
-    requireInbound();
+    if (!programBeside) requireInbound();
     requireSessionRoleFor(targetSessionID, role);
     if (registrationState.establishedFor() !== targetSessionID) {
       await establishForBridge(context);
     }
     refuseClaimWhileStopping(role);
-    await registerSession().catch((error: unknown) => {
-      if (sessionOpen(targetSessionID)) throw error;
-      throw sessionLeftDuringClaim(targetSessionID, role, false);
-    });
+    if (!programBeside) {
+      await registerSession().catch((error: unknown) => {
+        if (sessionOpen(targetSessionID)) throw error;
+        throw sessionLeftDuringClaim(targetSessionID, role, false);
+      });
+    }
     let claimAdopted = false;
-    const claimed = await registrationState.roleMoves.run(
-      async (handle) => {
-        handle.actFor(targetSessionID);
-        await handle.claimRole(role, {
-          previousSessionID: replaces,
-          ...(retryState ? { retryUnansweredConditionally: true, retryState } : {}),
-        });
-        await registerRoleTopics(handle, targetSessionID);
-        return true;
-      },
-      (refusal) => {
-        claimAdopted = refusal.claimAdopted;
-      }
+    const claimed = await onceRegistered(targetSessionID, role, () =>
+      registrationState.roleMoves.run(
+        async (handle) => {
+          handle.actFor(targetSessionID);
+          await handle.claimRole(role, {
+            previousSessionID: replaces,
+            ...(retryState ? { retryUnansweredConditionally: true, retryState } : {}),
+          });
+          await registerRoleTopics(handle, targetSessionID);
+          return true;
+        },
+        (refusal) => {
+          claimAdopted = refusal.claimAdopted;
+        }
+      )
     );
     if (claimed === undefined) {
       refuseClaimWhileStopping(role);
       throw sessionLeftDuringClaim(targetSessionID, role, claimAdopted);
+    }
+  };
+
+  const followByProgram = async (beside: ProgramBeside, topic: string): Promise<void> => {
+    const answer = await beside.subscribe(expandSubscriptionTopics([topic]));
+    const [refused] = answer.refused;
+    if (refused !== undefined) {
+      throw new LoggableError(`Envoy refused ${refused.topic}: ${refused.reason}`);
+    }
+    if (answer.registration_error !== undefined) {
+      logger.warn("envoy: Envoy's program follows a notice from its next registration on", {
+        topic,
+        error: answer.registration_error,
+      });
     }
   };
 
@@ -8959,7 +9035,7 @@ function installRoleClaimBridge(
         `Envoy has no active session for Legion notice subscription: ${targetSessionID}`
       );
     }
-    requireInbound();
+    if (program === undefined) requireInbound();
     if (registrationState.establishedFor() !== targetSessionID) {
       try {
         await establishForBridge(context);
@@ -8980,7 +9056,7 @@ function installRoleClaimBridge(
     const endsBefore = registrationState.roleEndCount();
     const followedHere = followNew(topic);
     try {
-      await registerSession();
+      await (program === undefined ? registerSession() : followByProgram(program, topic));
     } catch (error) {
       if (registrationState.roleEndCount() === endsBefore) {
         for (const subject of followedHere) dropFollow(subject);
@@ -10321,7 +10397,8 @@ function installRunHooks(
 }
 
 function installEnvoyToolExecute(
-  scope: EnvoyClientPart &
+  scope: EnvoyExtensionSetup &
+    EnvoyClientPart &
     InboundDialPart &
     DeliveryPart &
     RoleClaimErrorsPart &
@@ -10333,6 +10410,8 @@ function installEnvoyToolExecute(
   later: EnvoyExtensionLater
 ) {
   const {
+    programBeside,
+    program,
     requireEnvoy,
     inbox,
     requireInbound,
@@ -10363,6 +10442,12 @@ function installEnvoyToolExecute(
     replyAddress,
   } = scope;
   later.execute = execute;
+  // Envoy's program has the main conversation's topics and inbox. A task subagent's are not there.
+  const programFor = async (context: SessionContext): Promise<ProgramBeside | undefined> => {
+    if (!programBeside || (await isSubagent(context))) return undefined;
+    if (program === undefined) requireInbound();
+    return program;
+  };
   async function execute(
     operation: EnvoyToolOperation,
     rawParameters: Record<string, unknown>,
@@ -10374,6 +10459,8 @@ function installEnvoyToolExecute(
       const { client } = requireEnvoy();
       switch (operation) {
         case EnvoyToolOperation.subscribe: {
+          const beside = await programFor(context);
+          if (beside !== undefined) return await subscribeByProgram(beside, parameters, signal);
           requireInbound();
           const saves = new FollowSaves(signal);
           const named = namedTopicsFor(parameters) ?? [];
@@ -10446,6 +10533,11 @@ function installEnvoyToolExecute(
         }
         case EnvoyToolOperation.unsubscribe: {
           if (vars.shuttingDown) throw new Error(STOPPING_UNSUBSCRIBES_NOTHING);
+          const beside = await programFor(context);
+          if (beside !== undefined) {
+            const notices = registrationState.pluginRoleSubjects();
+            return await unsubscribeByProgram(beside, parameters, notices, signal);
+          }
           const saves = new FollowSaves(signal);
           if (vars.sessionID === "" && (await isSubagent(context))) {
             if (vars.parentTopicRelay === undefined)
@@ -10575,8 +10667,10 @@ function installEnvoyToolExecute(
             }
           );
         }
-        case EnvoyToolOperation.inbox:
-          return toolSuccess(JSON.stringify(inbox, null, 2), { count: inbox.length });
+        case EnvoyToolOperation.inbox: {
+          const received = (await (await programFor(context))?.inbox(signal)) ?? inbox;
+          return toolSuccess(JSON.stringify(received, null, 2), { count: received.length });
+        }
         case EnvoyToolOperation.send: {
           const targetSessionID = stringFor(parameters, "session_id");
           const idempotencyKey = parameters.idempotency_key;
@@ -10833,6 +10927,58 @@ function subscribedTopics(
     ...(registrationError === undefined ? {} : { registrationError }),
     ...(saves.isLate && { saved: false }),
   });
+}
+
+async function subscribeByProgram(
+  program: ProgramBeside,
+  parameters: Record<string, unknown>,
+  signal: AbortSignal | undefined
+): Promise<ToolResult> {
+  const topics = expandSubscriptionTopics(namedTopicsFor(parameters) ?? []);
+  const answer = await program.subscribe(topics, signal);
+  return subscribedTopics(
+    answer.added,
+    answer.already,
+    answer.refused.map(({ topic }) => topic),
+    answer.warnings,
+    answer.registration_error,
+    new FollowSaves(signal)
+  );
+}
+
+/** `notices` are what Legion follows for the role, which the agent's own request leaves. */
+async function unsubscribeByProgram(
+  program: ProgramBeside,
+  parameters: Record<string, unknown>,
+  notices: readonly string[],
+  signal: AbortSignal | undefined
+): Promise<ToolResult> {
+  const named = namedTopicsFor(parameters);
+  const asked =
+    named !== undefined
+      ? expandSubscriptionTopics(named)
+      : notices.length > 0
+        ? await program.following(signal)
+        : undefined;
+  const topics = asked?.filter((topic) => !notices.includes(topic));
+  // To the program an empty list is every topic.
+  const answer =
+    topics?.length === 0 ? { removed: [], kept: [] } : await program.unsubscribe(topics, signal);
+  const kept = [...answer.kept, ...(asked ?? []).filter((topic) => notices.includes(topic))];
+  const registrationError = "registration_error" in answer ? answer.registration_error : undefined;
+  return unsubscribedTopics(
+    [
+      `Unsubscribed: ${answer.removed.join(", ") || "(none)"}`,
+      ...(kept.length === 0 ? [] : [`Kept: ${kept.join(", ")}`]),
+      ...(registrationError === undefined ? [] : [`Not registered yet: ${registrationError}`]),
+    ],
+    new FollowSaves(signal),
+    {
+      removed: answer.removed,
+      ...(kept.length === 0 ? {} : { kept }),
+      ...(registrationError === undefined ? {} : { registrationError }),
+    }
+  );
 }
 
 function unsubscribedTopics(

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  With `ENVOY_INBOUND=off`, where Envoy's own program beside the agent delivers the messages, the extension accepts Legion's role claim instead of refusing it, and the heartbeat goes on checking that the session still has its role.
+  `envoy_subscribe`, `envoy_unsubscribe` and `envoy_inbox` ask that program at `ENVOY_AGENT_SOCKET`.
+  Receiving that is off for a fault still refuses the claim.
+time: 2026-12-31T00:46:32Z
+custom:
+  Issue: INFRA-8609
