@@ -22,6 +22,14 @@ type itemHeadEvidence struct {
 	whole       bool
 }
 
+func (e *itemHeadEvidence) readWhole(repo string) bool {
+	return e != nil && e.whole && strings.EqualFold(e.check.facts.Repo, repo)
+}
+
+func (e *itemHeadEvidence) readThroughAnother(repo string) bool {
+	return e != nil && !strings.EqualFold(e.check.facts.Repo, repo)
+}
+
 func (e *itemHeadEvidence) ownInputs(head itemAnswerHead) itemOwnInputs {
 	inputs := e.inputs
 	inputs.TitleOnlyKeys, inputs.TitleKeys = nonNil(inputs.TitleOnlyKeys), nonNil(inputs.TitleKeys)
@@ -204,7 +212,7 @@ func (a HeadAnswers) itemArgs(ctx context.Context, q store.Queryer, pulls []Pull
 				row.Head.CommitKeysVersion = &version
 				row.Head.CommitKeys, row.Head.CommitTrailerKeys = words.Inputs.CommitKeys, words.Inputs.CommitTrailerKeys
 			}
-			row.Evidence = &itemWords{itemOwnInputs: words, CommitsRead: commitsRead, Whole: evidence.whole}
+			row.Evidence = &itemWords{itemOwnInputs: words, CommitsRead: commitsRead, Whole: evidence.readWhole(answer.head.Repo)}
 		}
 		rows = append(rows, row)
 	}
