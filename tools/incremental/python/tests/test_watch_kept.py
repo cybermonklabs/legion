@@ -270,6 +270,26 @@ def test_what_a_module_keeps_counts_for_a_later_stage(
     assert [record["as_of"] for record in records] == [{}, {"table.txt": records[0]["began"]}]
 
 
+def test_the_same_answer_of_a_function_from_another_file_is_left_too(
+    root: pathlib.Path, stage: Finish, load: Callable[..., types.ModuleType]
+) -> None:
+    """The function keeps what it kept before, but a later stage has it from the second file now."""
+    (root / "own.txt").write_text("old")
+    tables = load("""
+        import functools, os
+        @functools.cache
+        def use():
+            return len(open("own.txt" if os.path.exists("flag") else "table.txt").read())
+        def again():
+            open("flag", "w").close()
+            use.cache_clear()
+            use()
+        """)
+    assert stage(tables.use)["files"] == ["table.txt"]
+    stage(tables.again)
+    assert "own.txt" in stage(tables.use)["files"]
+
+
 @pytest.mark.parametrize("way", WAYS)
 def test_what_no_module_keeps_does_not(
     way: str, stage: Finish, load: Callable[..., types.ModuleType]

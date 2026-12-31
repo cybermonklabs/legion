@@ -793,6 +793,16 @@ def test_the_names_in_a_directory_for_everybody_are_not_noted(
     assert names(stage) == []
 
 
+LISTS_IN_A_HOOK = """
+import sys
+own = lib.watch_own_listing
+def hook(event, given):
+    if event == "open":
+        own(1), os.listdir("makes"), own(0)
+sys.addaudithook(hook)
+"""
+
+
 @uses("creat", "watch_note")
 def test_the_names_from_before_what_python_announces_are_not_noted(
     library: str, makes: pathlib.Path
@@ -800,7 +810,10 @@ def test_the_names_from_before_what_python_announces_are_not_noted(
     """Its own hooks look at these. A process that the stage forked tells the library."""
     for stage, noted in (
         ("open('makes/new', 'w')", False),
+        (LISTS_IN_A_HOOK + "open('makes/new', 'w')", False),
         ("ctypes.CDLL(None).creat(b'makes/new', 0o644)", True),
+        # Python announces the first and does not call the kernel for it, and says nothing of the second.
+        ("open('other', opener=lambda *_: os.dup(0)); os.mkfifo('makes/new')", True),
         ("lib.watch_note(b'w', os.path.abspath('makes/new').encode())", True),
         ("lib.watch_note(b'r', os.path.abspath('makes/new').encode())", False),
     ):
@@ -1878,10 +1891,21 @@ LOADS = """
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <sys/mman.h>
 #include <unistd.h>
 void *volatile got;  // so that the call does not come from the loader, which starts the library
 void ask(void) { got = dlsym(RTLD_DEFAULT, "nothing"); }
 void load_inner(void) { got = dlopen("./inner.so", RTLD_NOW); }
+static void *loaded;
+void begins(const char *name, int how) { loaded = dlopen(name, how); }
+int uses(const char *name) { return ((int (*)(const char *))dlsym(loaded, "reads"))(name); }
+#define SIGNS ((volatile int *)0x5000000000)
+void may_wait(void) {
+    int how = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
+    got = mmap((void *)SIGNS, 4096, PROT_READ | PROT_WRITE, how, -1, 0);
+}
+int waits(void) { return SIGNS[0]; }
+void goes_on(void) { SIGNS[1] = 1; }
 static void *load(void *name) { return dlopen(name, RTLD_NOW); }
 int both(void) {
     pthread_t one, two;
@@ -1929,6 +1953,8 @@ INNER = """
 #include <fcntl.h>
 int reads(const char *name) { return open(name, O_RDONLY); }
 """
+# The loader fills all of these before the table of functions.
+WIDE = INNER + "const void *more[60000] = {[0 ... 59999] = &more};"
 
 
 @pytest.fixture
@@ -1939,6 +1965,7 @@ def loads(tmp_path: pathlib.Path) -> str:
         ("slow.so", SLOW),
         ("other.so", OTHER),
         ("inner.so", INNER, "-Wl,-z,relro,-z,now"),
+        ("wide.so", WIDE, "-Wl,-z,relro,-z,now"),
     ):
         source = tmp_path / f"{name}.c"
         source.write_text(text)
@@ -1964,6 +1991,129 @@ def test_threads_that_load_libraries_at_once(library: str, loads: str, tmp_path:
     (notes, lost), said = host(library, tmp_path, f"{loads}; print(loads.many())")
     assert (said, lost) == ("160\n", 0)
     assert len([n for n in notes if n[0] == "r" and "/of-many" in n[1]]) == 160
+    assert [n for n in notes if n[0] == "U"] == []
+
+
+@pytest.mark.parametrize("name", ["./wide.so", "wide.so"])
+def test_a_stage_begins_and_ends_while_a_thread_loads_a_library(
+    name: str, library: str, loads: str, tmp_path: pathlib.Path
+):
+    """The loader fills the tables of functions meanwhile: whoever closes them before it ends the process."""
+    stage = f"""
+        import threading, _ctypes
+        def load():
+            for _ in range(60):
+                _ctypes.dlclose(_ctypes.dlopen({name!r}, os.RTLD_NOW))
+        thread = threading.Thread(target=load)
+        thread.start()
+        while thread.is_alive():
+            lib.watch_end(), lib.watch_begin(notes.encode())
+        print("loaded")
+        """
+    (_, lost), said = host(library, tmp_path, stage, LD_LIBRARY_PATH=str(tmp_path))
+    assert (said, lost) == ("loaded\n", 0)
+
+
+def test_the_end_of_a_stage_waits_for_a_library_that_a_thread_loads(
+    library: str, loads: str, tmp_path: pathlib.Path
+):
+    """It would be called one that nobody could hear."""
+    stage = f"""
+        import threading, time
+        {loads}
+        thread = threading.Thread(target=loads.begins, args=(b"./slow.so", os.RTLD_NOW))
+        thread.start()
+        time.sleep(0.2)
+        assert thread.is_alive()
+        """
+    (notes, lost), _ = host(library, tmp_path, stage)
+    assert [n for n in notes if n[0] == "U"] == []
+    assert lost == 0
+
+
+# The loader asks `chosen` which function `early` is as it fills the table, and waits there until `goes_on`: before `open`
+# is in the table, after it, or before it adds the place of the library to what the table holds.
+HALF_LOADED = """
+#include <fcntl.h>
+#define SIGNS ((volatile int *)0x5000000000)
+static int one(void) { return 1; }
+static int (*chosen(void))(void) { SIGNS[0] = 1; while (!SIGNS[1]) {} return one; }
+int early(void) __attribute__((ifunc("chosen")));
+"""
+WAITS = {
+    "before": ("int reads(const char *n) { return early() ? open(n, O_RDONLY) : 0; }", "now"),
+    "after": ("int reads(const char *n) { int fd = open(n, O_RDONLY); return fd * early(); }", "now"),
+    "later": (
+        """
+        int (*volatile kept)(void) = early;
+        int reads(const char *n) { return open(n, O_RDONLY); }
+        __attribute__((constructor)) static void starts(void) { reads("nothing"); }
+        """,
+        "lazy",
+    ),
+}
+
+
+def library_of_a_thread(tmp_path: pathlib.Path, text: str, binding: str = "now") -> None:
+    (tmp_path / "half.c").write_text(HALF_LOADED + text)
+    bound = f"-Wl,-z,relro,-z,{binding}"
+    compile_c(tmp_path / "libhalf.so", "-shared", "-fPIC", tmp_path / "half.c", bound)
+
+
+@pytest.mark.parametrize("when", WAITS)
+def test_a_library_that_is_half_loaded_is_looked_at_once_it_is_whole(
+    when: str, library: str, loads: str, tmp_path: pathlib.Path
+):
+    """A stage begins while the loader fills its table, and uses it."""
+    library_of_a_thread(tmp_path, *WAITS[when])
+    stage = f"""
+        import threading
+        {loads}
+        loads.may_wait()
+        thread = threading.Thread(target=loads.begins, args=(b"libhalf.so", os.RTLD_LAZY))
+        thread.start()
+        while thread.is_alive() and not loads.waits():
+            pass
+        print(thread.is_alive())
+        assert lib.watch_end() or lib.watch_begin(b"second.notes") == 0
+        loads.goes_on()
+        thread.join()
+        print(loads.uses(b"of-half"))
+        """
+    _, said = host(library, tmp_path, stage, LD_LIBRARY_PATH=str(tmp_path))
+    assert said == "True\n-1\n"
+    notes, lost = read(tmp_path / "second.notes")
+    assert lost == 0
+    assert {("r", str(tmp_path / "libhalf.so")), ("r", str(tmp_path / "of-half"))} <= {*notes}
+    assert [n for n in notes if n[0] == "U"] == []
+
+
+def test_a_library_that_comes_after_the_first_look_for_it_is_no_stranger(
+    library: str, loads: str, tmp_path: pathlib.Path
+):
+    """A stage begins while the loader still looks for the file, which it finds in the second directory."""
+    library_of_a_thread(tmp_path, WAITS["before"][0])
+    (tmp_path / "first").mkdir()
+    os.mkfifo(tmp_path / "first" / "libhalf.so")
+    stage = f"""
+        import threading
+        {loads}
+        loads.may_wait()
+        loads.goes_on()
+        thread = threading.Thread(target=loads.begins, args=(b"libhalf.so", os.RTLD_NOW))
+        thread.start()
+        first = os.open("first/libhalf.so", os.O_WRONLY)  # once the loader has it open
+        assert lib.watch_end() or lib.watch_begin(b"second.notes") == 0
+        os.write(first, b"\\x7fELF\\x01\\x01\\x01" + bytes(1000))  # of another machine
+        os.close(first)
+        thread.join()
+        print(loads.uses(b"of-half"))
+        """
+    path = f"{tmp_path}/first:{tmp_path}"
+    _, said = host(library, tmp_path, stage, LD_LIBRARY_PATH=path)
+    assert said == "-1\n"
+    notes, lost = read(tmp_path / "second.notes")
+    assert ("r", str(tmp_path / "libhalf.so")) in notes and lost == 0
     assert [n for n in notes if n[0] == "U"] == []
 
 
