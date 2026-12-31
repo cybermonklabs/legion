@@ -17,7 +17,7 @@ use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, SystemTime};
 
@@ -249,6 +249,10 @@ impl<'s> Says<'s> {
             let at = |path: &str| self.places.get(place).map_or(path.to_owned(), |place| format!("{place}/{path}"));
             if one == "a text" {
                 ran.outputs.insert(format!("output {number}"), Output::Text("the same".to_owned()));
+                continue;
+            }
+            if one == "may miss something" {
+                ran.complete = incremental::message::Complete::No("it skipped a part".into());
                 continue;
             }
             if one == "fails" {
@@ -4053,4 +4057,163 @@ fn no_unit_is_kept_with_what_was_left_whatever_two_versions_did_before() {
     });
     let (left, kept) = found.iter().fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
     assert!(left > 1000 && kept > 1000, "{left} times it was left, {kept} times the reader was kept");
+}
+
+/// Asks for the reader of `out/b` beside each of these stores, by each of two versions. `one` has `out/a` alone, and it left `out/b`.
+fn runs_beside_each(project: &Path, stores: &[PathBuf], case: &str) {
+    for store in stores {
+        for asker in ["1", "2"] {
+            let trial = Scratch::new();
+            copy(project, &trial.store_dir().with_file_name("project"));
+            copy(store, &trial.store_dir());
+            let mut says = Says::new(&trial);
+            says.version = asker;
+            let ends = says.drive(&[("one", "out/a"), ("read", "read 1 reads out/b")], &["read"]);
+            assert_eq!(word(&ends["read"]), "ran", "{case}, {} for {asker}", store.display());
+        }
+    }
+}
+
+/// Runs of `one` by these versions with these outputs, and then of the reader of `out/b` by both versions, while `one` has `out/a`
+/// alone and `out/b` is there. Gives the project and the store.
+fn left_beside(scratch: &Scratch, runs: &[(&'static str, String)]) -> (PathBuf, PathBuf) {
+    let mut says = Says::new(scratch);
+    let read = ("read", "read 1 reads out/b");
+    for (version, place) in runs {
+        says.version = version;
+        says.drive(&[("one", place.as_str()), read], &["one"]);
+    }
+    scratch.write("out/a", "the same");
+    scratch.write("out/b", "the same");
+    for version in ["1", "2"] {
+        says.version = version;
+        assert_eq!(word(&says.drive(&[("one", "out/a"), read], &["read"])["read"]), "ran");
+    }
+    let beside = |name: &str| scratch.store_dir().with_file_name(name);
+    copy(&beside("project"), &beside("then"));
+    copy(&scratch.store_dir(), &beside("whole"));
+    (beside("then"), beside("whole"))
+}
+
+/// Says that these files of records were used last so many days ago.
+fn used_days_ago(store: &Path, files: &[String], days: u64) {
+    let then = SystemTime::now() - Duration::from_secs(days * 24 * 60 * 60);
+    for name in files {
+        let file = fs::File::options().append(true).open(store.join("records").join(name)).unwrap();
+        file.set_modified(then).unwrap();
+    }
+}
+
+fn files_of(store: &Path, unit: &str) -> Vec<String> {
+    let store = Store::open(store).unwrap();
+    let of = |record: &std::rc::Rc<incremental::store::Record>| record.id.split(':').next().unwrap().to_owned();
+    store.records(unit).iter().chain(store.older(unit)).map(of).collect()
+}
+
+/// Nobody used the store for long, so all results go, one file after the other, and a collection can be stopped in between. The first
+/// one to go says alone that `one` does not have `out/b`, which was left in this project. The results of the reader go last, and it
+/// is not kept in any state on the way: not where one of the two results of `one` may miss something, and not where they are of two
+/// versions.
+#[cfg(target_os = "linux")]
+#[test]
+fn what_a_unit_has_does_not_go_by_which_result_went_first() {
+    for version in ["1", "2"] {
+        for (without, with_it) in [("", ""), ("", ", may miss something"), (", may miss something", "")] {
+            let scratch = Scratch::new();
+            let runs = [("1", format!("out/a{without}")), (version, format!("out/a, out/b{with_it}"))];
+            let (project, whole) = left_beside(&scratch, &runs);
+            let store = scratch.store_dir();
+            used_days_ago(&store, &names(&store.join("records")), 40);
+            let mut states = states_of_a_collection(&store, &store.with_file_name("states"));
+            assert!(names(&store.join("records")).is_empty() && states.len() > 3, "all go, one after the other");
+            states.push(whole);
+            runs_beside_each(&project, &states, &format!("{version}{without}{with_it}"));
+        }
+    }
+}
+
+/// Nobody used `one` for long, and somebody used its reader. Then no result of `one` goes, since nobody would know that it left `out/b`.
+/// Where all its results have the same files, none can have been left, and they all go.
+#[test]
+fn a_unit_that_can_have_left_something_does_not_go_by_its_age() {
+    let age = Duration::from_secs(30 * 24 * 60 * 60);
+    let scratch = Scratch::new();
+    let (project, _) = left_beside(&scratch, &["out/a", "out/a, out/b"].map(|place| ("1", place.to_owned())));
+    let store = scratch.store_dir();
+    used_days_ago(&store, &files_of(&store, "one"), 40);
+    scratch.store().collect(age, 16).unwrap();
+    assert_eq!(files_of(&store, "one").len(), 2);
+    runs_beside_each(&project, &[store], "used by nobody");
+
+    let scratch = Scratch::new();
+    left_beside(&scratch, &["out/a = 1", "out/a"].map(|place| ("1", place.to_owned())));
+    let store = scratch.store_dir();
+    used_days_ago(&store, &files_of(&store, "one"), 40);
+    scratch.store().collect(age, 16).unwrap();
+    assert!(files_of(&store, "one").is_empty() && !files_of(&store, "read").is_empty());
+}
+
+/// Two results of `one` go together, and what stays of it has another text in `out/a`, with `out/b` and without. The one that goes and has
+/// `out/b` would say alone that the unit has it, once the other one is gone. The two are of two versions, and either can go first.
+#[cfg(target_os = "linux")]
+#[test]
+fn of_two_results_that_go_together_neither_says_what_the_unit_has() {
+    let scratch = Scratch::new();
+    let mut runs = vec![("1", "out/a".to_owned()), ("2", "out/a, out/b".to_owned())];
+    for number in 0..LOOKED_AT {
+        runs.push(("1", format!("out/a = {number}")));
+        runs.push(("2", format!("out/a = {number}, out/b")));
+    }
+    let (project, whole) = left_beside(&scratch, &runs);
+    let store = scratch.store_dir();
+    let mut states = states_of_a_collection(&store, &store.with_file_name("states"));
+    let stay = names(&store.join("records"));
+    assert_eq!(files_of(&store, "one").len(), 2 * LOOKED_AT, "two went");
+    let both = states.iter().rfind(|state| names(&state.join("records")).len() == stay.len() + 2).unwrap().clone();
+    for name in names(&both.join("records")).iter().filter(|name| !stay.contains(name)) {
+        let without = store.with_file_name(format!("without {name}"));
+        copy(&both, &without);
+        fs::remove_file(without.join("records").join(name)).unwrap();
+        states.push(without);
+    }
+    states.push(whole);
+    runs_beside_each(&project, &states, "two versions");
+}
+
+/// The newest result of `one` has `out/b`, and only an older one says that `one` can be whole without it. A collection that keeps one result
+/// of each unit keeps that older one too: whoever looks for the `out/b` that was left beside it is not kept. The oldest one also has no
+/// `out/b`. But it has another text in `out/a`, so it is never whole where the newest one is, and it goes.
+#[test]
+fn a_collection_keeps_the_result_that_says_what_a_unit_has_not() {
+    let read = ("read", "read 1 reads out/b");
+    let scratch = Scratch::new();
+    let says = Says::new(&scratch);
+    for place in ["out/a = another", "out/a", "out/a, out/b", "out/a"] {
+        says.drive(&[("one", place), read], &[]);
+    }
+    scratch.write("out/b", "the same");
+    let of_one = || scratch.store().records("one").len();
+    assert_eq!(of_one(), 3);
+    scratch.store().collect(Duration::from_secs(24 * 60 * 60), 1).unwrap();
+    assert_eq!(of_one(), 2);
+    let ends = says.drive(&[("one", "out/a"), read], &["read"]);
+    assert_eq!(word(&ends["read"]), "ran");
+}
+
+/// All results of `one` that are among the newest have `out/b`, and one of them is whole beside the file that was left there. An older one
+/// than those says that `one` can be whole without it, so whoever looks for it is not kept.
+#[test]
+fn what_a_unit_has_goes_by_its_older_results_too() {
+    let read = ("read", "read 1 reads out/b");
+    let scratch = Scratch::new();
+    let says = Says::new(&scratch);
+    let others = (1..LOOKED_AT).map(|number| format!("out/a = {number}, out/b"));
+    for place in ["out/a".to_owned()].into_iter().chain(others).chain(["out/a, out/b", "out/a"].map(str::to_owned)) {
+        says.drive(&[("one", &place), read], &[]);
+    }
+    scratch.write("out/b", "the same");
+    let store = scratch.store();
+    assert!(store.records("one").iter().all(|record| record.outputs.len() == 2) && store.older("one").len() == 1);
+    let ends = says.drive(&[("one", "out/a"), read], &["read"]);
+    assert_eq!(word(&ends["read"]), "ran");
 }

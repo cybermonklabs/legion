@@ -801,6 +801,9 @@ Another mode, owner or access list moves the time.
 One case is not seen: a link on the way that now leads to the same file by another mount, which may only be read.
 `layers` and `stamps` only save time, and can be deleted at any moment.
 `incremental-engine collect` removes the records that nobody used for 30 days, and the objects that nothing names any more.
+Of a unit that somebody used, it keeps the 16 newest results of each version of a plug-in.
+An older one stays too where nothing else says that the unit can be whole without a file that those have.
+A unit whose results have files at different places keeps as many also where nobody used it, as long as somebody used another one: only they say which files it left.
 Other engines can use the store meanwhile, and it can be killed at any moment: on the way no result holds that did not hold before.
 It also removes `sets` and `loads`, which older engines kept and this one never reads.
 One engine at most works in a project directory at a time; another one ends with an error.

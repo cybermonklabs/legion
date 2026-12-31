@@ -5035,13 +5035,12 @@ impl<'a> Engine<'a> {
     }
 
     /// What a unit has now to which the run did not come: the outputs of its result that is whole in its place. Where that is so of
-    /// more than one, nobody can tell which one is wanted, and it is what all of them have. The others count as left then. A result of
-    /// another version that was not taken in can be the later one, so it only takes away from that.
+    /// more than one, however old, nobody can tell which one is wanted, and it is what all of them have. The others count as left then. A
+    /// result of another version that was not taken in can be the later one, so it only takes away from that. So does one that is given up:
+    /// another one that had less can be gone already.
     fn has_now(&self, unit: &str) -> Cow<'_, BTreeMap<String, Kept>> {
-        let good = || {
-            let done = self.store.records(unit).iter().filter(|record| record.ended == Ended::Done);
-            done.map(|record| &record.outputs)
-        };
+        let done = || self.store.all(unit).iter().filter(|record| record.ended == Ended::Done);
+        let good = || done().map(|record| &record.outputs);
         let has = |all: &BTreeMap<String, Kept>, one: &Kept| match one {
             Kept::Path(path, _) => all.values().any(|other| is_at(other, path)),
             Kept::Text(_) => true,
@@ -5059,9 +5058,10 @@ impl<'a> Engine<'a> {
             Kept::Path(path, content) => matches!(self.world.has(path, content), Ok(true)),
             Kept::Text(_) => true,
         };
-        let mut whole = good().filter(|had| had.values().all(is_there));
-        let mut now = whole.next().cloned().unwrap_or_default();
-        whole.for_each(|had| now.retain(|_, one| has(had, one)));
+        let whole: Vec<_> = done().filter(|record| record.outputs.values().all(is_there)).collect();
+        let stays = whole.iter().find(|record| !record.is_given_up());
+        let mut now = stays.map(|record| record.outputs.clone()).unwrap_or_default();
+        whole.iter().for_each(|record| now.retain(|_, one| has(&record.outputs, one)));
         for had in waiting.iter().filter(|had| had.values().all(is_there)) {
             now.retain(|_, one| has(had, one));
         }

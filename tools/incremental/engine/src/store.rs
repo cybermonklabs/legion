@@ -134,7 +134,15 @@ impl Record {
     pub fn first(&self) -> &str {
         self.of.as_deref().unwrap_or(&self.id)
     }
+
+    /// Whether it is taken out of the store with others at this moment, or was when a process stopped ([`Store::give_up`]).
+    pub fn is_given_up(&self) -> bool {
+        matches!(&self.complete, Complete::No(why) if why.to_string() == GIVEN_UP)
+    }
 }
+
+/// Why a record that is given up may miss something.
+const GIVEN_UP: &str = "it is taken out of the store with others of its unit";
 
 /// What raises the withdrawal number.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1700,7 +1708,9 @@ impl Store {
     /// * `age`, per UNIT, not per record: where nobody wrote or used ANY record of a unit for `age`, they all go together,
     ///   so a unit never loses a part of what it rests on and then keeps a result it would not have kept. Where one of them
     ///   is younger than that, none of the unit's `newest` goes, however old it is. A record was used last when any of its file
-    ///   was.
+    ///   was. A unit of which one result can have left something where another one has nothing ([`can_have_left`]) keeps its
+    ///   `newest` also where nobody used one, as long as somebody used any record of the store: only they say what was left, and
+    ///   whoever looks there can have a result that stays.
     ///
     /// Beside these it keeps each record without which nobody knew what a result of the unit left in a project
     /// ([`keep_who_left_something`]).
@@ -1766,13 +1776,19 @@ impl Store {
             Some((newest.max(most), since(age)))
         };
         let withdrawn = self.withdrawn()?;
+        let is_used_at_all = |record: &Rc<Record>| {
+            used_since(record, oldest)
+                || text_of(record, keeps).and_then(promised).is_some_and(|(_, at)| used_since(record, at))
+        };
+        let is_store_used = !in_use.is_empty() || self.records.values().flatten().any(is_used_at_all);
         let mut goes: HashSet<String> = HashSet::new();
         for (unit, all) in &self.records {
-            let is_used = all.iter().any(|record| used_since(record, oldest));
+            let stays_used = is_store_used && can_have_left(all);
+            let is_used = stays_used || all.iter().any(|record| used_since(record, oldest));
             let mut used_of: HashSet<&str> = HashSet::new();
             for record in all {
-                let text =
-                    text_of(record, keeps).filter(|text| promised(text).is_some_and(|(_, at)| used_since(record, at)));
+                let text = text_of(record, keeps)
+                    .filter(|text| promised(text).is_some_and(|(_, at)| stays_used || used_since(record, at)));
                 if let Some(text) = text {
                     used_of.insert(text);
                 }
@@ -1924,7 +1940,8 @@ impl Store {
 
     /// Says of the records of a unit that go that they may miss something, where one of them could hold with another one gone and
     /// does not now ([`Store::holds_without_one`]), or could be put back beside a file of which nobody knows any more
-    /// ([`leaves_something`]). It is written first, in one file for each plug-in and version, which comes at
+    /// ([`leaves_something`]), or could say on the way that the unit has more than it has ([`says_more_on_the_way`]): one that is given
+    /// up does not say that. It is written first, in one file for each plug-in and version, which comes at
     /// once and goes last: from then on none of these records holds, and none counts as a run. Gives the names of the records
     /// that go now.
     fn give_up(&mut self, goes: &HashSet<String>) -> Result<HashSet<String>> {
@@ -1932,7 +1949,9 @@ impl Store {
         let mut of_maker: Vec<(Rc<Maker>, Vec<Record>)> = Vec::new();
         for all in self.records.values() {
             let mut makers: HashMap<(&str, &str), (Ranks, Vec<Ranked>)> = HashMap::new();
-            for record in all.iter().filter(|record| record.complete == Complete::Yes) {
+            // Then one that may miss something is given up too, as it counts for what the unit has like all others.
+            let says_more = says_more_on_the_way(all, goes);
+            for record in all.iter().filter(|record| says_more || record.complete == Complete::Yes) {
                 let of_these = (record.maker.plugin.as_str(), record.maker.version.as_str());
                 let (ranks, go) = makers.entry(of_these).or_default();
                 let newer = ranks.newer_than(record);
@@ -1941,13 +1960,12 @@ impl Store {
                 }
             }
             let go = makers.into_values().map(|(_, go)| go);
-            let go = go.filter(|go| self.holds_without_one(go, runs) || leaves_something(all, goes, go));
+            let go = go.filter(|go| says_more || self.holds_without_one(go, runs) || leaves_something(all, goes, go));
             for (_, record) in go.flatten() {
-                let why = "it is taken out of the store with others of its unit";
                 let given_up = Record {
                     id: String::new(),
                     of: Some(record.first().to_owned()),
-                    complete: Complete::No(why.into()),
+                    complete: Complete::No(GIVEN_UP.into()),
                     notes: record.notes[..1].to_vec(),
                     carried: Vec::new(),
                     sees: None,
@@ -2223,8 +2241,11 @@ fn order(record: &Record) -> (u64, (&str, usize), (&str, usize)) {
 /// A place in a project, and the path below it.
 type At<'r> = (&'r str, &'r str);
 
+/// What a record has at each place, and whether that is a directory.
+type Places<'r> = HashMap<At<'r>, (&'r str, bool)>;
+
 /// Where each output of this record is, what it has there, and whether that is a directory.
-fn places_of<'r>(record: &'r Record) -> HashMap<At<'r>, (&'r str, bool)> {
+fn places_of<'r>(record: &'r Record) -> Places<'r> {
     let place = |kept: &'r Kept| match kept {
         Kept::Path(at, content) => {
             Some(((at.place.as_str(), at.path.as_str()), (content.as_str(), world::kind_of(content).0 == Kind::Tree)))
@@ -2250,10 +2271,19 @@ fn text_of<'r>(record: &'r Record, keeps: Option<&Keeps>) -> Option<&'r str> {
 /// stays by this. Where none of a unit would stay, as where each of its runs may miss something, the newest does: the next run can
 /// have other places.
 ///
-/// Two cases are left, both with a file or a directory in one project whose record went, and a result with other places that
-/// another project made after that: all records of the unit went, since nobody used one for so long, or all had the same places
-/// until then.
+/// What a unit has to which a run does not come is what all of its good results have that are whole in their places
+/// ([`Engine::has_now`](crate::engine::Engine)), and where all have the same places, nobody looks whether one is whole. So that must not
+/// be more without those that go:
+/// - One that has nothing at a place stays where each good one that stays has something there. That is one for each place at most.
+/// - One stays that can be whole in one project with one that stays and has more ([`can_be_beside`]). It can go where a good one that stays
+///   has nothing but what this one has, since that is whole wherever this one is, and lacks the same. The more often results differ
+///   in what they have at one place, the fewer stay by this.
+///
+/// One case is left: a file or a directory in one project whose record went when all results of the unit had the same places, and a
+/// result with other places that another project made after that.
 fn keep_who_left_something(all: &[Rc<Record>], goes: &mut HashSet<String>) {
+    let good: HashSet<&str> =
+        all.iter().filter(|record| record.ended == Ended::Done).map(|record| record.id.as_str()).collect();
     let all: Vec<_> = all.iter().map(|record| (record.id.as_str(), places_of(record))).collect();
     // Of those that stay: how many have each place, where one has something else than a directory, and what they have there.
     let mut there: HashMap<At, usize> = HashMap::new();
@@ -2275,16 +2305,63 @@ fn keep_who_left_something(all: &[Rc<Record>], goes: &mut HashSet<String>) {
         let is_needed = |at: &At, is_dir: bool| {
             is_dir && no_dirs.contains(at) || there.get(at).is_none_or(|records| *records < count)
         };
-        let says_alone = |(name, places): &&(&str, HashMap<At, (&str, bool)>)| {
+        let says_alone = |(name, places): &&(&str, Places)| {
             let says = |(at, (content, is_dir)): (&At, &(&str, bool))| {
                 is_needed(at, *is_dir) && !said.contains(&(*at, *content))
             };
             goes.contains(*name) && places.iter().any(says)
         };
-        let Some(one) = all.iter().find(says_alone) else { return };
+        let stay: Vec<_> = all.iter().filter(|(name, _)| good.contains(name) && !goes.contains(*name)).collect();
+        // What each good one has that stays.
+        let each_has: Vec<&At> = stay.first().map_or(Vec::new(), |(_, first)| {
+            first.keys().filter(|at| stay.iter().all(|(_, places)| places.contains_key(at))).collect()
+        });
+        let says_what_it_lacks = |(name, places): &&(&str, Places)| {
+            if !goes.contains(*name) || !good.contains(name) {
+                return false;
+            }
+            let mut beside = stay.iter().filter(|(_, one)| can_be_beside(one, places)).peekable();
+            each_has.iter().any(|at| !places.contains_key(at))
+                || beside.peek().is_some() && beside.all(|(_, one)| has_more(one, places))
+        };
+        let Some(one) = all.iter().find(|one| says_alone(one) || says_what_it_lacks(one)) else { return };
         goes.remove(one.0);
         new = vec![one];
     }
+}
+
+/// Whether one of these records of a unit can have left something where a good one has nothing.
+fn can_have_left(all: &[Rc<Record>]) -> bool {
+    let [first, others @ ..] = all else { return false };
+    let first = places_of(first);
+    // Nearly all results of a unit have the same places.
+    let is_alike = |places: Places| places.len() == first.len() && !has_more(&places, &first);
+    if others.iter().all(|record| is_alike(places_of(record))) {
+        return false;
+    }
+    let all: Vec<_> = all.iter().map(|record| (record.ended == Ended::Done, places_of(record))).collect();
+    let mut good = all.iter().filter(|(is_good, _)| *is_good);
+    good.any(|(_, places)| all.iter().any(|(_, one)| has_more(one, places)))
+}
+
+/// Whether the first of these two results has something at a place where the second one has nothing.
+fn has_more(one: &Places, than: &Places) -> bool {
+    one.keys().any(|at| !than.contains_key(at))
+}
+
+/// Whether both of these results can be whole in one project: they have the same wherever both have something.
+fn can_be_beside(one: &Places, other: &Places) -> bool {
+    one.iter().all(|(at, what)| other.get(at).is_none_or(|its| its == what))
+}
+
+/// Whether what a unit has could be more on the way, as one of these records of it that go is gone and another one is not
+/// ([`keep_who_left_something`]). Where a good one stays, one stays that lacks what those that go lack.
+fn says_more_on_the_way(all: &[Rc<Record>], goes: &HashSet<String>) -> bool {
+    let good = all.iter().filter(|record| record.ended == Ended::Done);
+    let (go, stay): (Vec<_>, Vec<_>) = good.partition(|record| goes.contains(&record.id));
+    let go: Vec<_> = go.into_iter().map(|record| places_of(record)).collect();
+    let is_more = |one, than| has_more(one, than) && (stay.is_empty() || can_be_beside(one, than));
+    go.iter().any(|one| go.iter().any(|than| is_more(one, than)))
 }
 
 /// Whether one of these records, which are complete and go, could be put back on the way when nobody knows any more what
@@ -2550,6 +2627,102 @@ mod tests {
             sees: None,
             carried: Vec::new(),
         }
+    }
+
+    /// Whatever results go, a unit does not count as one that has a place which it would not have counted for with all of them
+    /// ([`Engine::has_now`](crate::engine::Engine)). Each case of three results with two places, of which some go and some ended badly,
+    /// with each state of the project. That holds on the way too, whichever of them went already. Those that are given up first only take
+    /// away then.
+    #[test]
+    fn what_a_unit_has_grows_by_no_result_that_goes() {
+        let contents = [None, Some("1"), Some("2")];
+        let states: Vec<[Option<&str>; 2]> = contents.iter().flat_map(|a| contents.map(|b| [*a, b])).collect();
+        let places = ["out/a", "out/b"];
+        let mut facts = Facts::default();
+        let mut of = |state: &[Option<&str>; 2], ended: Ended| {
+            let outputs = places.iter().zip(state).filter_map(|(at, content)| {
+                content.map(|content| ((*at).to_owned(), Kept::Path((*at).into(), content.to_owned())))
+            });
+            Record { outputs: outputs.collect(), ..record(&mut facts, "u", 0, ended) }
+        };
+        let kinds: Vec<(usize, bool, Record)> = (0..states.len())
+            .flat_map(|state| [true, false].map(|is_good| (state, is_good)))
+            .map(|(state, is_good)| {
+                (state, is_good, of(&states[state], if is_good { Ended::Done } else { Ended::Failed }))
+            })
+            .collect();
+        // Which places those of these results have in common that are as they are in this project, or all where none is so. Beside results
+        // that are given up, it has nothing where no other one is so.
+        let has = |all: &[usize], given_up: &[usize], here: &[Option<&str>; 2]| -> Option<[bool; 2]> {
+            let good = |all: &[usize]| -> Vec<[Option<&str>; 2]> {
+                all.iter().filter(|kind| kinds[**kind].1).map(|kind| states[kinds[*kind].0]).collect()
+            };
+            let is_whole =
+                |state: &[Option<&str>; 2]| state.iter().zip(here).all(|(has, is)| has.is_none() || has == is);
+            let (all, given_up) = (good(all), good(given_up));
+            let whole: Vec<_> = all.iter().filter(|state| is_whole(state)).collect();
+            let of: Vec<_> = match (whole.is_empty(), given_up.is_empty()) {
+                (true, true) => all.iter().collect(),
+                (true, false) => return Some([false; 2]),
+                (false, _) => whole.into_iter().chain(given_up.iter().filter(|state| is_whole(state))).collect(),
+            };
+            (!of.is_empty()).then(|| [0, 1].map(|at| of.iter().all(|state| state[at].is_some())))
+        };
+        // Those that stay, those that go, and whether these are given up first.
+        let after = |all: &[usize], going: usize| -> (Vec<usize>, Vec<usize>, bool) {
+            let named =
+                |(place, kind): (usize, &usize)| Rc::new(Record { id: place.to_string(), ..kinds[*kind].2.clone() });
+            let records: Vec<_> = all.iter().enumerate().map(named).collect();
+            let mut goes =
+                (0..all.len()).filter(|place| going >> place & 1 == 1).map(|place| place.to_string()).collect();
+            keep_who_left_something(&records, &mut goes);
+            let (go, stay): (Vec<_>, Vec<_>) = (0..all.len()).partition(|place| goes.contains(&place.to_string()));
+            let kinds_of = |places: Vec<usize>| places.into_iter().map(|place| all[place]).collect();
+            (kinds_of(stay), kinds_of(go), says_more_on_the_way(&records, &goes))
+        };
+        let (mut went, mut on_the_way, mut together, mut count) = (0, 0, 0, 0);
+        for number in 0..kinds.len().pow(3) {
+            let all = [0, 1, 2].map(|place| number / kinds.len().pow(place) % kinds.len());
+            for going in 1..8 {
+                let (stay, go, are_given_up) = after(&all, going);
+                went += usize::from(stay.len() < 3);
+                on_the_way += usize::from(go.len() > 1);
+                together += usize::from(are_given_up);
+                for still in 0..1 << go.len() {
+                    let still = go.iter().enumerate().filter(|(place, _)| still >> place & 1 == 1);
+                    let mut still: Vec<usize> = still.map(|(_, kind)| *kind).collect();
+                    let mut there = stay.clone();
+                    if !are_given_up {
+                        there.append(&mut still);
+                    }
+                    for here in &states {
+                        let (now, before) = (has(&there, &still, here), has(&all, &[], here));
+                        let (Some(now), Some(before)) = (now, before) else { continue };
+                        let is_more = now.iter().zip(before).any(|(now, before)| *now && !before);
+                        assert!(
+                            !is_more,
+                            "{all:?} {going:b}: {there:?} and {still:?}, of which {stay:?} stay, in {here:?}"
+                        );
+                        count += 1;
+                    }
+                }
+            }
+        }
+        let shows = went > 3000 && on_the_way > 1000 && together > 300 && count > 100_000;
+        assert!(shows, "this shows little: {went} {on_the_way} {together} {count}");
+        // One goes all the same where one that stays has the same, and where it ended badly.
+        let kind = |state: [Option<&str>; 2], is_good: bool| {
+            kinds.iter().position(|(of, good, _)| states[*of] == state && *good == is_good).unwrap()
+        };
+        let (both, one) = (kind([Some("1"); 2], true), [Some("1"), None]);
+        assert_eq!(after(&[both, kind(one, true), kind(one, true)], 0b100).0, [both, kind(one, true)]);
+        assert_eq!(after(&[both, both, kind(one, false)], 0b100).0, [both, both]);
+        assert_eq!(after(&[both, both, kind(one, true)], 0b100).0.len(), 3);
+        // Two go together here, and the first one can go before the second one. Where the second one is whole, it alone would say then
+        // that the unit has both. The two that stay are not whole there.
+        let all = [[Some("2"), None], [Some("2"), Some("1")], [Some("1"), None], [Some("1"); 2]]
+            .map(|state| kind(state, true));
+        assert_eq!(after(&all, 0b1100), (all[..2].to_vec(), all[2..].to_vec(), true));
     }
 
     /// A store that lives on says of each unit what one says that is opened on the same directory now: when units were met of which only
