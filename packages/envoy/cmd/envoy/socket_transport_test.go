@@ -67,6 +67,41 @@ func TestCommandSocketSessionThatIsNotAUUID(t *testing.T) {
 	}
 }
 
+// Spec R7, R9 and c-socket part (3): a one-shot command reads GET /session again before its write.
+// When only that second read answers a session that is not a UUID, the command exits 1 with
+// INVALID_SOCKET_SESSION, applied no, and nothing goes to the listener. The control: a second read
+// that names the same session lets the write go once.
+func TestCommandPreWriteSessionThatIsNotAUUID(t *testing.T) {
+	for name, tc := range map[string]struct {
+		args  []string
+		route string
+	}{
+		"session send":  {[]string{"session", "send", sessionB, "--message-file", "-", "--json"}, "/v1/messages/send"},
+		"topic publish": {[]string{"topic", "publish", topic, "--message-file", "-", "--json"}, "/v1/messages/publish"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := socketRig(t, envoyopstest.SocketSession(sessionA, ""))
+			r.Socket.Script(http.MethodGet, "/session", envoyopstest.SocketSession(sessionA, ""), envoyopstest.SocketSession("bad-session", ""))
+			problem := expectFailure(t, rigEnvoy(t, r, "omp", "hello", tc.args...), 1, "INVALID_SOCKET_SESSION")
+			if problem["applied"] != "no" {
+				t.Errorf("problem %v; want applied no", problem)
+			}
+			if reads, sent := len(r.SocketRequests("/session")), len(r.Listener.Requests()); reads != 2 || sent != 0 {
+				t.Errorf("%d session reads and %d listener requests; want the two reads and nothing sent", reads, sent)
+			}
+		})
+		t.Run(name+"/the control, a second read that names the same session", func(t *testing.T) {
+			r := socketRig(t, envoyopstest.SocketSession(sessionA, ""))
+			if c := rigEnvoy(t, r, "omp", "hello", tc.args...); c.exit != 0 {
+				t.Fatalf("exit %d, stderr %q; want the write done under session A", c.exit, c.stderr)
+			}
+			if reads, sent := len(r.SocketRequests("/session")), len(r.Requests(tc.route)); reads != 2 || sent != 1 {
+				t.Errorf("%d session reads and %d writes to %s; want two reads and one write", reads, sent, tc.route)
+			}
+		})
+	}
+}
+
 var commandAgent = regexp.MustCompile(`^envoy/[^ ()]+ \((.+)\)$`)
 
 // c-requests part (3): each request of the command to the socket names the program, its version
