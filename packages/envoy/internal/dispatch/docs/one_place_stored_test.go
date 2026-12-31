@@ -245,7 +245,7 @@ func TestAnEditThatNamesTheTokensJustReadIsTakenOnADocumentStoredWithTwoPlaces(t
 					connectWithScope(t, url, stored.artifactID, "bob", "read-write", twoPlacesText)
 				}
 				guard := row.names(stored.readTokens(t))
-				if _, err := joinedApplyOps(stored.service, stored.artifactID, ops, preloadedAgent, &guard); err != nil {
+				if _, err := joinedApplyOps(stored.service, stored.artifactID, ops, reuseAgent, &guard); err != nil {
 					t.Fatalf("an edit that names what it just read: %v", err)
 				}
 				stored.requireMarkedBlocks(t, "after the edit", 2)
@@ -290,7 +290,7 @@ func TestARefusedEditNamesTheTokensThatTheNextEditIsComparedWithOnADocumentStore
 			stored, _ := serveStored(t, storeCopyBehind(t, first, text, "Nested"))
 			document, blocks := stored.readTokens(t)
 			guard := row.names(persistedProofTree(t, stored.service.store, stored.artifactID), blocks)
-			_, err := joinedApplyOps(stored.service, stored.artifactID, []model.EditOp{row.op}, preloadedAgent, &guard)
+			_, err := joinedApplyOps(stored.service, stored.artifactID, []model.EditOp{row.op}, reuseAgent, &guard)
 			var refused *ErrPreconditionFailed
 			if !errors.As(err, &refused) || refused.CurrentDocument != document {
 				t.Fatalf("the edit answers %v, want a refusal that names the token %s of the document as read", err, document)
@@ -298,7 +298,7 @@ func TestARefusedEditNamesTheTokensThatTheNextEditIsComparedWithOnADocumentStore
 			stored.requireMarkedBlocks(t, "after the refusal", 1, 3)
 
 			next := row.next(guard, refused)
-			if _, err := joinedApplyOps(stored.service, stored.artifactID, []model.EditOp{row.op}, preloadedAgent, &next); err != nil {
+			if _, err := joinedApplyOps(stored.service, stored.artifactID, []model.EditOp{row.op}, reuseAgent, &next); err != nil {
 				t.Fatalf("the same edit with the tokens of its refusal: %v", err)
 			}
 			stored.requireMarkedBlocks(t, "after the edit", 1)
@@ -333,7 +333,10 @@ func TestATablesRowOrColumnIsDeletedUnderATokenWhereACopyIsStored(t *testing.T) 
 				}
 			}
 			ops := []model.EditOp{{Op: row.op, Block: table.ID(), Index: []byte(row.index)}}
-			if _, _, err := applyLoadedEdit(stored.service, ctx, stored.artifactID, ops, &model.EditPrecondition{Document: document}, func() {}); err != nil {
+			if err := joinedWriteContext(ctx, stored.service, func(joined context.Context) error {
+				_, err := stored.service.ApplyOps(joined, stored.artifactID, ops, reuseAgent, &model.EditPrecondition{Document: document})
+				return err
+			}); err != nil {
 				t.Fatalf("delete %s under the token just read: %v", row.name, err)
 			}
 			stored.requireMarkedBlocks(t, "after the edit", 1)
