@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -29,19 +30,21 @@ func (s *Store) markRenamedItems(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("read the renamed repositories: %w", err)
 	}
+	var failed []error
 	for _, repository := range repositories {
 		var passed []int64
 		if err := s.Pool.QueryRow(ctx, `select public.pass_pull_request_item_rename($1)`, repository).Scan(&passed); err != nil {
-			return fmt.Errorf("look for open saves of the renamed repository %d: %w", repository, err)
+			failed = append(failed, fmt.Errorf("look for open saves of the renamed repository %d: %w", repository, err))
+			continue
 		}
 		if len(passed) == 0 {
 			continue
 		}
 		if _, err := s.Pool.Exec(ctx, `select public.mark_pull_request_item_rename($1, $2)`, repository, passed); err != nil {
-			return fmt.Errorf("mark the pull requests of the renamed repository %d: %w", repository, err)
+			failed = append(failed, fmt.Errorf("mark the pull requests of the renamed repository %d: %w", repository, err))
 		}
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
 // OldestItemRename is how long the oldest rename of a repository waits for its pull requests to be marked, and 0 where none does.

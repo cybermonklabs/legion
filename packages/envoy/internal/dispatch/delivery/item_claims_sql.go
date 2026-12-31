@@ -6,17 +6,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// ItemClaimSQL is the SQL of the claims in the stage that store.RowSecurityRepositoryItemMigrations renders.
-// It composes directly from the canonical attribution candidate/citation builders and shared GitHub
-// item-link matcher so database triggers, old-build writers, and raw writes apply the same claim
-// ranking and repository resolution as Go attribution.
+// ItemClaimSQL is the SQL of the tables, the functions and the triggers that keep the claims of each pull request.
 func ItemClaimSQL() string {
 	var b strings.Builder
-	b.WriteString(`-- Pull request item-claim metadata and retained protection records.
--- Keeps known claim issue keys and unread uncertainty on pull_request_heads and
--- delivery_pull_requests so raw writes, link edits and older builds maintain complete item claims
--- atomically, while retaining authenticated PR-kind and current/former head protection across
--- close, reopen and raw head deletion without changing pull_request_former_heads semantics.
+	b.WriteString(`-- The issues that claim each pull request, and the commits it had. Both stay after its live head is deleted.
+-- Triggers keep them, so that they hold for a server of the release before and for a write by hand too.
 set local lock_timeout = '500ms';
 
 create table public.pull_request_items (
@@ -32,7 +26,7 @@ create table public.pull_request_items (
     item_words_unread boolean not null default false,
     -- The keys that the words name and no issue has. An issue that is created later finds the pull request by them.
     unfound_issue_keys text[] not null default '{}',
-    -- Each address that the words cite, in lower case. A link that is made or removed later finds the pull request by them.
+    -- Each GitHub issue that the words cite, as owner/name/issues/7. A link that is made or removed later finds the pull request by them.
     cited_addresses text[] not null default '{}',
     own_issue_keys text[] not null default '{}',
     own_claims_unread boolean not null default false,
@@ -102,8 +96,7 @@ language sql stable parallel safe security definer set search_path = pg_catalog,
 -- repository is known or not, and for a pull request from a fork. A citation can only hide a pull request, so a condition
 -- that attribution needs to choose one issue would open it here.
 select coalesce(array_agg(distinct l.issue_key order by l.issue_key), '{}'::text[])
-from public.github_item_address_forms($2) cited
-    join public.issue_external_links l on lower(l.url) = cited.form
+from ` + linksOfItems("array(select "+store.GitHubItemNamed("cited.url")+" from unnest($2) cited(url))") + `
 $$;
 
 create or replace function public.pull_request_item_claims(p_repo text, p_number integer)
@@ -134,14 +127,14 @@ begin
         except
         select unnest(i.cited_addresses) from public.pull_request_items i where i.repo = p_repo and i.number = p_number
     );
-    v_unnamed := array(select public.github_item_address_repository(url) from unnest(v_uncited) url)
+    v_unnamed := array(select ` + repositoryOfItem("cited") + ` from unnest(v_uncited) cited)
         || array(select p_repo where not exists (select from public.pull_request_items i where i.repo = p_repo and i.number = p_number));
     -- An issue, a link or a rename that is being stored finds the names, the keys and the addresses that the item stores. It
     -- cannot find one that this transaction is about to store, and this count can hold what another transaction has just undone.
     if v_unstored <> '{}' or v_uncited <> '{}' or v_unnamed <> '{}' then
         ` + store.SharedValueLocksSQL(repositoryNamesLock, "v_unnamed") + `
         ` + store.SharedValueLocksSQL("issues", "v_unstored") + `
-        ` + itemAddressLocks("v_uncited") + `
+        ` + store.SharedValueLocksSQL("issue_external_links", lowestNames("v_uncited")) + `
         select * into c from public.pull_request_item_claims(p_repo, p_number);
     end if;
     return query select c.issue_keys, c.unread, c.own_claimed, c.words_unread, c.unfound_issue_keys, c.cited_addresses;
@@ -171,10 +164,10 @@ begin
         array(select claimed.repo from claimed
             where not exists (select from public.pull_request_items i where i.repo = claimed.repo and i.number = claimed.number))
     into v_unstored, v_uncited, v_unnamed;
-    v_unnamed := v_unnamed || array(select public.github_item_address_repository(url) from unnest(v_uncited) url);
+    v_unnamed := v_unnamed || array(select ` + repositoryOfItem("cited") + ` from unnest(v_uncited) cited);
     ` + store.SharedValueLocksSQL(repositoryNamesLock, "v_unnamed") + `
     ` + store.SharedValueLocksSQL("issues", "v_unstored") + `
-    ` + itemAddressLocks("v_uncited") + `
+    ` + store.SharedValueLocksSQL("issue_external_links", lowestNames("v_uncited")) + `
 end $$;
 
 create or replace function public.refresh_pull_request_item_claims(p_repo text, p_number integer) returns void
@@ -264,61 +257,13 @@ func itemClaimPickColumns() attributionColumns {
 	return columns
 }
 
-// ItemClaimDownSQL is the reverse of ItemClaimSQL.
-func ItemClaimDownSQL() string {
-	return `set local lock_timeout = '500ms';
-
-` + itemClaimMarksTriggerDownSQL() + itemClaimMarksDownSQL() + `
-drop function if exists public.projects_item_claims();
-drop function if exists public.issues_item_claims();
-drop function if exists public.refresh_issue_pull_request_item_claims(text[]);
-drop function if exists public.workflow_task_pull_requests_item_claims();
-drop function if exists public.issue_external_links_item_claims();
-drop function if exists public.delivery_pull_requests_item_claims();
-drop function if exists public.pull_request_former_heads_item_heads();
-drop function if exists public.pull_request_items_item_heads();
-drop function if exists public.pull_request_items_first_unread_at();
-drop function if exists public.pull_request_heads_item_claims();
-drop function if exists public.fill_pull_request_item_claims(text, integer);
-drop function if exists public.pull_request_item_admission(text, integer);
-drop function if exists public.pull_request_items_admission(text[], integer[]);
-drop function if exists public.pull_request_item_current_claims(text, integer);
-drop function if exists public.pull_request_repository_named_unseen(text, text[]);
-drop function if exists public.refresh_pull_request_item_claims(text, integer);
-drop function if exists public.lock_unfound_item_sources(text[], bigint[]);
-drop function if exists public.settled_pull_request_item_claims(text, integer);
-drop function if exists public.pull_request_item_claims(text, integer);
-drop function if exists public.pull_request_item_cited_keys(text, text[]);
-drop function if exists public.pull_request_item_pick(text, text[], text[], text[], text[], text, text[], text[], text[]);
-
-drop table if exists public.pull_request_item_heads;
-drop table if exists public.pull_request_items;
-`
-}
-
-// ItemClaimColumns is, for each table that keeps the claims of a pull request, the SQL that adds their columns and the SQL
-// that drops them.
-func ItemClaimColumns() (up, down map[string]string) {
-	up, down = map[string]string{}, map[string]string{}
-	for _, table := range []string{"delivery_pull_requests", "pull_request_heads"} {
-		up[table] = `alter table public.` + table + `
-    add column item_claim_issue_keys text[],
-    add column item_claims_unread boolean,
-    add column item_own_claimed boolean,
-    add column item_words_unread boolean;
-do $$
-begin
-    if exists (select from pg_roles where rolname = 'dispatch_reader') then
-        grant select (item_claim_issue_keys, item_claims_unread, item_own_claimed, item_words_unread) on public.` + table + ` to dispatch_reader;
-    end if;
-end $$;
-`
-		down[table] = `alter table public.` + table + `
-    drop column if exists item_words_unread,
-    drop column if exists item_own_claimed,
-    drop column if exists item_claims_unread,
-    drop column if exists item_claim_issue_keys;
-`
-	}
-	return up, down
+// linksOfItems renders the FROM items of each link to one of items, a text[] of names as store.GitHubItemNamed gives
+// them, under any name of its repository. An address spells a repository with a .git or as it is, unless its name itself
+// ends in one.
+func linksOfItems(items string) string {
+	item := store.GitHubItemOfLink("l.url")
+	return "public.github_item_names(" + items + `) named(given, item)
+    join public.issue_external_links l on ` + item + ` is not null and ` + item + ` = any(array[
+        case when named.item !~ '\.git/(?:issues|pull)/[0-9]+$' then named.item end,
+        regexp_replace(named.item, '(/(?:issues|pull)/[0-9]+)$', '.git\1')])`
 }

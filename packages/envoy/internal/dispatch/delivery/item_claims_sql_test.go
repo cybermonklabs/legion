@@ -8,86 +8,81 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 var (
+	claimFunction = regexp.MustCompile(`(?ms)^create (?:or replace )?function public\..*?^(?:end )?\$\$;$`)
 	claimTrigger  = regexp.MustCompile(`(?m)^create trigger [^;]*;\n`)
-	claimFunction = regexp.MustCompile(`(?s)create (?:or replace )?function public\.(\w+)\([^;$]*\$\$.*?\$\$;\n`)
 )
 
-const (
-	claimsMigration   = "20261229080704_pull_request_item_claims"
-	triggersMigration = "20261229080705_pull_request_item_claim_triggers"
-	namesMigration    = "20261230213509_pull_request_item_repository_names"
-)
-
-func itemClaimMigration(t *testing.T, name string) string {
-	t.Helper()
-	held, err := fs.ReadFile(store.Migrations(), "migrations/"+name+".sql")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(held)
-}
-
-func claimFunctionsOf(texts ...string) map[string]string {
-	functions := map[string]string{}
-	for _, text := range texts {
-		for _, found := range claimFunction.FindAllStringSubmatch(text, -1) {
-			functions[found[1]] = found[0]
-		}
-	}
-	return functions
-}
-
-func TestTheItemClaimMigrationsHoldTheirRenderers(t *testing.T) {
+// TestTheDatabaseHoldsTheClaimsThatTheRenderersGive compares each function and trigger of the claims in a migrated
+// database with its renderer. The control empties one of them there, and the comparison names it alone.
+func TestTheDatabaseHoldsTheClaimsThatTheRenderersGive(t *testing.T) {
 	t.Parallel()
-	up, down := ItemClaimSQL(), ItemClaimDownSQL()
-	dropped := regexp.MustCompile(`(?m)^drop trigger [^;]*;\n`)
-	apart := func(text string) string {
-		return claimFunction.ReplaceAllString(claimTrigger.ReplaceAllString(text, ""), "")
+	database := storetest.Open(t)
+	rendered := ItemClaimSQL() + ItemNamesSQL()
+	functions, triggers := claimFunction.FindAllString(rendered, -1), claimTrigger.FindAllString(rendered, -1)
+	if len(functions) == 0 || len(triggers) == 0 {
+		t.Fatalf("the renderers give %d functions and %d triggers", len(functions), len(triggers))
 	}
-	for _, file := range []struct{ name, held, rendered string }{
-		{claimsMigration + ".up", apart(itemClaimMigration(t, claimsMigration+".up")), apart(up)},
-		{triggersMigration + ".up", itemClaimMigration(t, triggersMigration+".up"), strings.Join(claimTrigger.FindAllString(up, -1), "")},
-		{claimsMigration + ".down", itemClaimMigration(t, claimsMigration+".down"), dropped.ReplaceAllString(down, "")},
-		{triggersMigration + ".down", itemClaimMigration(t, triggersMigration+".down"), strings.Join(dropped.FindAllString(down, -1), "")},
-		{namesMigration + ".up", itemClaimMigration(t, namesMigration+".up"), ItemNamesSQL()},
-		{namesMigration + ".down", itemClaimMigration(t, namesMigration+".down"), ItemNamesDownSQL()},
-	} {
-		if file.rendered == "" || !strings.Contains(file.held, file.rendered) {
-			t.Errorf("%s does not hold what its renderers give", file.name)
+	const definitions = `select coalesce(jsonb_object_agg(named.name, named.definition), '{}') from (
+		select 'function ' || p.oid::regprocedure::text as name, pg_get_functiondef(p.oid) as definition from pg_proc p
+		where p.pronamespace = 'public'::regnamespace and p.prokind = 'f'
+			and not exists (select from pg_depend d where d.classid = 'pg_proc'::regclass and d.objid = p.oid and d.deptype = 'e')
+		union all
+		select 'trigger ' || g.tgname || ' on ' || g.tgrelid::regclass::text, pg_get_triggerdef(g.oid) from pg_trigger g where not g.tgisinternal) named`
+	unlike := func(change string) (names []string) {
+		t.Helper()
+		tx, err := database.Pool.Begin(t.Context())
+		if err != nil {
+			t.Fatal(err)
 		}
+		defer tx.Rollback(t.Context())
+		claimMarkExec(t, tx, change)
+		var held, given map[string]string
+		if err := tx.QueryRow(t.Context(), definitions).Scan(&held); err != nil {
+			t.Fatal(err)
+		}
+		for _, function := range functions {
+			claimMarkExec(t, tx, strings.Replace(function, "create function", "create or replace function", 1))
+		}
+		for _, trigger := range triggers {
+			claimMarkExec(t, tx, strings.Replace(trigger, "create trigger", "create or replace trigger", 1))
+		}
+		if err := tx.QueryRow(t.Context(), definitions).Scan(&given); err != nil {
+			t.Fatal(err)
+		}
+		for name, definition := range given {
+			if held[name] != definition {
+				names = append(names, name)
+			}
+		}
+		slices.Sort(names)
+		return names
 	}
-
-	first, last := claimFunctionsOf(itemClaimMigration(t, claimsMigration+".up")), claimFunctionsOf(itemClaimMigration(t, namesMigration+".up"))
-	for name, rendered := range claimFunctionsOf(up, ItemNamesSQL()) {
-		held, replaced := last[name]
-		if !replaced {
-			held = first[name]
-		}
-		if held != rendered {
-			t.Errorf("the newest migration that creates %s does not hold what its renderer gives:\n%s", name, rendered)
-		}
+	if names := unlike(`select`); len(names) != 0 {
+		t.Errorf("the database holds others than the renderers give: %q", names)
 	}
-	restored := claimFunctionsOf(itemClaimMigration(t, namesMigration+".down"))
-	for name := range last {
-		if restored[name] != first[name] {
-			t.Errorf("the down file does not put back the %s of before", name)
-		}
+	const emptied = `create or replace function public.projects_item_claims() returns trigger language plpgsql security definer
+		set search_path = pg_catalog, public, pg_temp as $$ begin return null; end $$`
+	if names := unlike(emptied); !slices.Equal(names, []string{"function projects_item_claims()"}) {
+		t.Errorf("control: with that function emptied the comparison names %q", names)
 	}
 }
 
 func TestTheItemClaimTriggersLockTheirTablesAndNoOther(t *testing.T) {
 	t.Parallel()
 	for _, file := range []struct{ name, mode, statement string }{
-		{triggersMigration + ".up", "share row exclusive", "create"},
-		{triggersMigration + ".down", "access exclusive", "drop"},
-		{namesMigration + ".up", "share row exclusive", "create"},
-		{namesMigration + ".down", "access exclusive", "drop"},
+		{"up", "share row exclusive", "create"},
+		{"down", "access exclusive", "drop"},
 	} {
 		t.Run(file.name, func(t *testing.T) {
 			t.Parallel()
+			held, err := fs.ReadFile(store.Migrations(), "migrations/20261229080705_pull_request_item_claim_triggers."+file.name+".sql")
+			if err != nil {
+				t.Fatal(err)
+			}
 			tables := func(named *regexp.Regexp, text string) []string {
 				var names []string
 				for _, found := range named.FindAllStringSubmatch(text, -1) {
@@ -96,7 +91,7 @@ func TestTheItemClaimTriggersLockTheirTablesAndNoOther(t *testing.T) {
 				slices.Sort(names)
 				return slices.Compact(names)
 			}
-			locks, triggers, one := strings.Cut(itemClaimMigration(t, file.name), "in "+file.mode+" mode nowait;\n")
+			locks, triggers, one := strings.Cut(string(held), "in "+file.mode+" mode nowait;\n")
 			if !one || strings.Count(locks, "lock table ") != 1 {
 				t.Fatalf("the migration does not begin with one lock of its tables in %s mode", file.mode)
 			}

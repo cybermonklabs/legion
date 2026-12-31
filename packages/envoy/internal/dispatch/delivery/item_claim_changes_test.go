@@ -323,21 +323,24 @@ func TestAnUnreadPullRequestThatAnIssueLinksAdmitsTheReaderOfEveryProjectAlone(t
 
 func TestAnUnreadPullRequestAnswersAlikeWhicheverNameIsLinked(t *testing.T) {
 	t.Parallel()
-	const first = 51
+	const first, unlinked = 51, 54
 	r := newClaimChangesRig(t, storetest.Open(t))
 	r.learnNames(t)
-	for index, linked := range claimedRepositoryNames {
+	for number := first; number <= unlinked; number++ {
 		claimMarkExec(t, r.pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url)
 			values ($1, $2, repeat('a', 40), 'PUB-1', 'main', 'open', 'PUB-1', 'branch', 'Work', $3)`,
-			firstClaimedName, first+index, claimedURL(firstClaimedName, "pull", first+index))
+			firstClaimedName, number, claimedURL(firstClaimedName, "pull", number))
+	}
+	for index, linked := range claimedRepositoryNames {
 		r.link(t, claimedURL(linked, "pull", first+index))
 	}
 	r.settle(t)
-	require := func(when string, want claimReaders) {
-		for index, linked := range claimedRepositoryNames {
-			for _, asked := range claimedRepositoryNames {
-				r.requireAdmission(t, when+", linked as "+linked, asked, first+index, want)
+	require := func(when string, wantUnlinked claimReaders) {
+		for _, asked := range claimedRepositoryNames {
+			for index, linked := range claimedRepositoryNames {
+				r.requireAdmission(t, when+", linked as "+linked, asked, first+index, claimReaders{everyone: true})
 			}
+			r.requireAdmission(t, when+", not linked", asked, unlinked, wantUnlinked)
 		}
 	}
 	require("named by its own branch", hiddenFromSome)
@@ -553,47 +556,69 @@ func migrateBeforeRepositoryNames(databaseURL string) error {
 }
 
 // TestAForksWordsHideItsPullRequestAndAttributeNothing reads a fork's pull request to a repository where the App is not
-// installed. A parent's words are no evidence of attribution, and they still name the issue.
+// installed. A parent's words are no evidence of attribution, and they still name the issue. Dispatch does not hear of a
+// change to them, so they never count as read whole.
 func TestAForksWordsHideItsPullRequestAndAttributeNothing(t *testing.T) {
 	t.Parallel()
 	const number, sha = 41, "4141414141414141414141414141414141414141"
-	r := newClaimChangesRig(t, storetest.Open(t))
-	claimMarkExec(t, r.pool, `update projects set default_repo = $1 where key = 'PUB'`, forkRepo)
-	claimMarkExec(t, r.pool, `update issues set repo = $1 where key = 'HIDE-1'`, forkRepo)
-	for _, project := range []string{"PUB", "HIDE"} {
-		seedProjectRepositoryID(t, r.ctx, r.pool, project, forkRepo, testRepositoryID(forkRepo))
+	cited := claimedURL(forkRepo, "issues", 60)
+	for _, tc := range []struct {
+		name, body, commit string
+		linked             bool
+		admits             claimReaders
+		stored             []string
+		credit             string
+		source             attributionSource
+	}{
+		{"its body names an issue", "Dispatch: HIDE-1", "feat: work\n\nDispatch: PUB-1", false, hiddenFromSome, []string{"HIDE-1", "PUB-1"}, "PUB-1", sourceCommitMessage},
+		{"its body cites a GitHub issue that an issue links", "Closes " + cited, "feat: work", true, claimReaders{everyone: true}, []string{"HIDE-1"}, "", sourceNone},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newClaimChangesRig(t, storetest.Open(t))
+			claimMarkExec(t, r.pool, `update projects set default_repo = $1 where key = 'PUB'`, forkRepo)
+			claimMarkExec(t, r.pool, `update issues set repo = $1 where key = 'HIDE-1'`, forkRepo)
+			for _, project := range []string{"PUB", "HIDE"} {
+				seedProjectRepositoryID(t, r.ctx, r.pool, project, forkRepo, testRepositoryID(forkRepo))
+			}
+			if tc.linked {
+				r.link(t, cited)
+			}
+			fake := newFakeGitHub(t)
+			fake.answerInstallation(parentRepo, http.StatusNotFound)
+			serveForkOf(t, fake, forkRepo, parentRepo)
+			pull := parentPullJSON(number, "Work", "work", sha, "open")
+			pull["body"], pull["commits"] = tc.body, 1
+			fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{pull})
+			})
+			path := fmt.Sprintf("/repos/%s/pulls/%d", parentRepo, number)
+			fake.handle("GET "+path, func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, pull) })
+			fake.handle("GET "+path+"/commits", func(w http.ResponseWriter, _ *http.Request) {
+				mustEncode(t, w, []any{headReadCommit(sha, tc.commit)})
+			})
+			client := fake.newTestClient()
+			require := func(when string) {
+				t.Helper()
+				r.settle(t)
+				r.requireAdmission(t, when, parentRepo, number, tc.admits)
+				r.requireStored(t, when, parentRepo, number, tc.stored...)
+				r.requireCredit(t, when, parentRepo, number, tc.credit, tc.source)
+				var unread bool
+				if err := r.pool.QueryRow(r.ctx, `select item_words_unread from pull_request_items where repo = $1 and number = $2`, parentRepo, number).Scan(&unread); err != nil || !unread {
+					t.Errorf("%s, the words count as read whole: %t, %v", when, !unread, err)
+				}
+			}
+			if written, _, err := NewAttributor().ReadThroughCommitPulls(r.ctx, r.pool, client, nil, forkRepo, sha, time.Now()); err != nil || written != 1 {
+				t.Fatalf("the read through the fork's commit wrote %d rows, %v; want 1", written, err)
+			}
+			require("read through the fork's commit")
+			if err := NewAttributor().RefreshPullRequestHead(r.ctx, r.pool, client, nil, nil, parentRepo, number, time.Now()); err != nil {
+				t.Fatalf("read the pull request again: %v", err)
+			}
+			require("read again")
+		})
 	}
-	fake := newFakeGitHub(t)
-	fake.answerInstallation(parentRepo, http.StatusNotFound)
-	serveForkOf(t, fake, forkRepo, parentRepo)
-	pull := parentPullJSON(number, "Work", "work", sha, "open")
-	pull["body"], pull["commits"] = "Dispatch: HIDE-1", 1
-	fake.handle("GET /repos/acme/widgets/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{pull})
-	})
-	path := fmt.Sprintf("/repos/%s/pulls/%d", parentRepo, number)
-	fake.handle("GET "+path, func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, pull) })
-	fake.handle("GET "+path+"/commits", func(w http.ResponseWriter, _ *http.Request) {
-		mustEncode(t, w, []any{headReadCommit(sha, "feat: work\n\nDispatch: PUB-1")})
-	})
-	client := fake.newTestClient()
-	if written, _, err := NewAttributor().ReadThroughCommitPulls(r.ctx, r.pool, client, nil, forkRepo, sha, time.Now()); err != nil || written != 1 {
-		t.Fatalf("the read through the fork's commit wrote %d rows, %v; want 1", written, err)
-	}
-	r.settle(t)
-	when := "read through the fork's commit"
-	r.requireAdmission(t, when, parentRepo, number, hiddenFromSome)
-	r.requireStored(t, when, parentRepo, number, "HIDE-1", "PUB-1")
-	r.requireCredit(t, when, parentRepo, number, "PUB-1", sourceCommitMessage)
-
-	if err := NewAttributor().RefreshPullRequestHead(r.ctx, r.pool, client, nil, nil, parentRepo, number, time.Now()); err != nil {
-		t.Fatalf("read the pull request again: %v", err)
-	}
-	r.settle(t)
-	when = "read again"
-	r.requireAdmission(t, when, parentRepo, number, hiddenFromSome)
-	r.requireStored(t, when, parentRepo, number, "HIDE-1", "PUB-1")
-	r.requireCredit(t, when, parentRepo, number, "PUB-1", sourceCommitMessage)
 }
 
 const renameFirstName = `insert into github_repository_observations
@@ -651,10 +676,11 @@ func TestARenameWaitsForASaveThatReadTheOldNames(t *testing.T) {
 	for _, tc := range []struct {
 		name, link string
 		save       func(*testing.T, *claimChangesRig) func() error
+		admits     claimReaders
 		want       []string
 	}{
-		{"the save stores the pull request", claimedURL(secondClaimedName, "pull", number), storesThePull, []string{"HIDE-1", "PUB-1"}},
-		{"the save stores a cited address", claimedURL(secondClaimedName, "issues", issue), storesACitedAddress, []string{"HIDE-1"}},
+		{"the save stores an unread pull request", claimedURL(secondClaimedName, "pull", number), storesThePull, claimReaders{everyone: true}, []string{"HIDE-1", "PUB-1"}},
+		{"the save stores a cited address", claimedURL(secondClaimedName, "issues", issue), storesACitedAddress, hiddenFromSome, []string{"HIDE-1"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -669,12 +695,12 @@ func TestARenameWaitsForASaveThatReadTheOldNames(t *testing.T) {
 			if err := commit(); err != nil {
 				t.Fatalf("save: %v", err)
 			}
-			r.requireAdmission(t, "before the worker's next pass", firstClaimedName, number, hiddenFromSome)
+			r.requireAdmission(t, "before the worker's next pass", firstClaimedName, number, tc.admits)
 			r.settle(t)
 			if pending := r.pendingRenames(t); pending != 0 {
 				t.Errorf("%d renames wait after the save, want none", pending)
 			}
-			r.requireAdmission(t, "after the worker's next pass", firstClaimedName, number, hiddenFromSome)
+			r.requireAdmission(t, "after the worker's next pass", firstClaimedName, number, tc.admits)
 			r.requireStored(t, "after the worker's next pass", firstClaimedName, number, tc.want...)
 		})
 	}

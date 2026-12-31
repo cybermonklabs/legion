@@ -12,7 +12,7 @@ import (
 func StoreWholeRead(t testing.TB, pool *store.Pool, repo string, numbers ...int) {
 	t.Helper()
 	for _, number := range numbers {
-		if _, err := pool.Exec(t.Context(), `select public.settle_pull_request_item_claim_marks($1, $2)`, repo, number); err != nil {
+		if _, err := pool.Exec(t.Context(), `select public.settle_pull_request_item_claim_marks(regexp_replace(lower($1), '\.git$', ''), $2)`, repo, number); err != nil {
 			t.Fatalf("settle the item of %s#%d: %v", repo, number, err)
 		}
 		if _, err := pool.Exec(t.Context(), `
@@ -29,7 +29,7 @@ func StoreWholeRead(t testing.TB, pool *store.Pool, repo string, numbers ...int)
 			repo, number, attributiontext.Version); err != nil {
 			t.Fatalf("store the words of %s#%d: %v", repo, number, err)
 		}
-		if _, err := pool.Exec(t.Context(), `select public.refresh_pull_request_item_claims($1, $2)`, repo, number); err != nil {
+		if _, err := pool.Exec(t.Context(), `select public.refresh_pull_request_item_claims(regexp_replace(lower($1), '\.git$', ''), $2)`, repo, number); err != nil {
 			t.Fatalf("refresh the claims of %s#%d: %v", repo, number, err)
 		}
 		var unread bool

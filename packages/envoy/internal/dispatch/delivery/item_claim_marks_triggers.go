@@ -1,10 +1,8 @@
 package delivery
 
 import (
-	"slices"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -25,7 +23,7 @@ func itemClaimRemovedHeadsSQL(removed string) string {
                 cross join lateral unnest(
                     case when n.own_decided then array[h.issue_key] else '{}'::text[] end
                     || coalesce(ak.title_keys, '{}'::text[]) || coalesce(ak.branch_keys, '{}'::text[])
-                    || case when h.commits_current or n.words_unread then coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[]) else '{}'::text[] end
+                    || case when h.commits_current or not n.words_present then coalesce(h.commit_keys, '{}'::text[]) || coalesce(h.commit_trailer_keys, '{}'::text[]) else '{}'::text[] end
                 ) k(key)
                 order by k.key
             ),
@@ -40,6 +38,9 @@ func itemClaimRemovedHeadsSQL(removed string) string {
         cross join lateral (select regexp_replace(lower(h.repo), '\.git$', '') as repo) named
         cross join lateral (
             select named.repo, h.issue_key is not null and h.attribution_source in ` + itemClaimOwnSources + ` as own_decided,
+                exists (select from public.pull_request_items s
+                    where s.repo = named.repo and s.number = h.number and ` + itemClaimInputsWhole + `
+                        and not ` + itemClaimInputsDiffer + `) as words_present,
                 not exists (select from public.pull_request_items s
                     where s.repo = named.repo and s.number = h.number and ` + itemClaimInputsWhole + `
                         and (not ` + itemClaimInputsDiffer + ` or s.own_words_owed_head is not null and s.item_claims_gone_since is null
@@ -90,6 +91,26 @@ func itemClaimLeftKeySQL(columns ...string) string {
         where r.gone is not null and not r.respelled;`
 }
 
+func itemClaimDroppedKeysSQL(keys, trailerKeys string) string {
+	named := func(row string) string {
+		return "coalesce(" + row + "." + keys + ", '{}'::text[]) || coalesce(" + row + "." + trailerKeys + ", '{}'::text[])"
+	}
+	return `-- A list of commits that replaces another can be cut off. The keys that it lacks stay with the item until a whole read.
+        select coalesce(v_writes, '[]'::jsonb) || coalesce(jsonb_agg(jsonb_build_object('repo', dropped.repo, 'number', dropped.number, 'head_sha', '', 'own_issue_keys', dropped.keys)), '[]'::jsonb)
+        into v_writes
+        from (
+            select gone.repo, gone.number, array_agg(gone.key order by gone.key) as keys
+            from (
+                select regexp_replace(lower(o.repo), '\.git$', '') as repo, o.number, k.key
+                from old_rows o cross join lateral unnest(` + named("o") + `) k(key)
+                except
+                select regexp_replace(lower(n.repo), '\.git$', ''), n.number, k.key
+                from new_rows n cross join lateral unnest(` + named("n") + `) k(key)
+            ) gone
+            group by gone.repo, gone.number
+        ) dropped;`
+}
+
 func itemClaimMarksTriggersSQL() string {
 	return `create or replace function public.pull_request_heads_item_claims() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
@@ -116,6 +137,7 @@ begin
                 and not exists (select from public.pull_request_items i
                 where i.repo = regexp_replace(lower(o.repo), '\.git$', '') and i.number = o.number)
         ) h;
+        ` + itemClaimDroppedKeysSQL("commit_keys", "commit_trailer_keys") + `
         ` + itemClaimLeftKeySQL("head_sha") + `
     end if;
     if v_removed is not null then
@@ -207,6 +229,7 @@ begin
             except
             select ` + itemClaimDeliveryInputs + ` from old_rows
         ) d;
+        ` + itemClaimDroppedKeysSQL("attribution_commit_keys", "attribution_commit_trailer_keys") + `
         ` + itemClaimLeftKeySQL("url", "issue_key", "attribution_title_keys", "attribution_cited_issues", "attribution_branch_keys",
 		"attribution_commit_keys", "attribution_body_trailer_keys", "attribution_commit_trailer_keys", "attribution_title_only_keys",
 		"attribution_head_repo", "attribution_inputs_stale") + `
@@ -225,6 +248,7 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp
 set plan_cache_mode = force_custom_plan as $$
 declare
     v_urls text[];
+    v_cited text[];
     v_writes jsonb;
 begin
     if tg_op = 'INSERT' then
@@ -238,25 +262,19 @@ begin
             (select issue_key, url from old_rows except select issue_key, url from new_rows)
         ) l;
     end if;
-    if v_urls is null then
-        return null;
-    end if;
     -- A pull request that first cites an address while its link goes has counted the link, and is found once it is stored. A
     -- new link holds these locks since before its row was stored.
     if tg_op <> 'INSERT' then
         perform public.lock_external_link_addresses(v_urls);
     end if;
-    v_urls := array(select distinct f.form from public.github_item_address_forms(v_urls) f);
-    with urls as materialized (
-        select u.url, regexp_match(u.url, '` + refs.GitHubItemLinkPattern + `') as part from unnest(v_urls) u(url)
-    ), direct (repo, number) as (
-        select regexp_replace(part[1] || '/' || part[2], '\.git$', ''),
-            case when pg_input_is_valid(part[3], 'integer') then part[3]::integer end
-        from urls where part is not null
+    v_cited := array(select n.named from public.github_item_names(array(select ` + store.GitHubItemNamed("u.url") + ` from unnest(v_urls) u(url))) n);
+    with direct (repo, number) as (
+        select ` + repositoryOfItem("cited.item") + `, case when pg_input_is_valid(cited.number, 'integer') then cited.number::integer end
+        from (select item, substring(item from '[0-9]+$') as number from unnest(v_cited) item) cited
     ), affected (repo, number) as (
         select repo, number from direct where number > 0
         union
-        select i.repo, i.number from public.pull_request_items i where i.cited_addresses <> '{}' and public.item_search_hashes(i.cited_addresses) && public.item_search_hashes(v_urls)
+        select i.repo, i.number from public.pull_request_items i where i.cited_addresses <> '{}' and public.item_search_hashes(i.cited_addresses) && public.item_search_hashes(v_cited)
     )
     select jsonb_agg(jsonb_build_object('repo', repo, 'number', number)) into v_writes from affected;
     perform public.maintain_pull_request_item_claims(v_writes);
@@ -313,8 +331,8 @@ begin
     with named as materialized (
         select public.item_search_hashes(array[key]) as hashes from unnest(v_keys) k(key)
     ), linked as materialized (
-        select distinct public.item_search_hashes(array[lower(l.url)]) as hashes
-        from public.issue_external_links l where l.issue_key = any(v_keys)
+        select distinct public.item_search_hashes(array[` + store.GitHubItemNamed("l.url") + `]) as hashes
+        from public.issue_external_links l where l.issue_key = any(v_keys) and ` + store.GitHubItemOfLink("l.url") + ` is not null
     ), affected (repo, number) as (
         select regexp_replace(lower(h.repo), '\.git$', ''), h.number from public.pull_request_heads h where h.issue_key = any(v_keys)
         union
@@ -412,22 +430,5 @@ func itemClaimMarksTriggerDDL() string {
 		"    for each row execute function public.pull_request_items_first_unread_at();\n")
 	b.WriteString("create trigger pull_request_items_item_heads after insert on public.pull_request_items\n" +
 		"    for each row execute function public.pull_request_items_item_heads();\n")
-	return b.String()
-}
-
-func itemClaimMarksTriggerDownSQL() string {
-	var b strings.Builder
-	b.WriteString("drop trigger if exists pull_request_items_item_heads on public.pull_request_items;\n" +
-		"drop trigger if exists pull_request_items_first_unread_at on public.pull_request_items;\n" +
-		"drop trigger if exists issue_external_links_value_lock on public.issue_external_links;\n" +
-		"drop trigger if exists issues_value_lock on public.issues;\n" +
-		"drop function if exists public.issue_external_links_value_lock();\n" +
-		"drop function if exists public.issues_value_lock();\n")
-	for _, trigger := range slices.Backward(itemClaimTriggers) {
-		for _, operation := range trigger.operations {
-			b.WriteString("drop trigger if exists " + trigger.function + "_" + operation + " on public." + trigger.table + ";\n")
-		}
-	}
-	b.WriteString("drop trigger if exists pull_request_item_claim_marks_notify on public.pull_request_item_claim_marks;\n")
 	return b.String()
 }

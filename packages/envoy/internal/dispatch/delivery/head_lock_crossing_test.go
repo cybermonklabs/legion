@@ -325,7 +325,7 @@ func TestADeployFanOutAndAHeadsIssueMoveDoNotDeadlock(t *testing.T) {
 		t.Errorf("the head is credited to %q, want %s", got, to)
 	}
 	var moves int
-	if err := pool.QueryRow(ctx, `select count(*) from events where type = $1 and issue_key in ($2, $3)`, AttributionEventType, from, to).Scan(&moves); err != nil || moves != 2 {
+	if err := pool.QueryRow(ctx, `select count(*) from events where type = $1 and issue_key in ($2, $3)`, model.IssuePullRequestAttributionChanged.Type(), from, to).Scan(&moves); err != nil || moves != 2 {
 		t.Errorf("the move appended %d attribution events (%v), want one on each issue", moves, err)
 	}
 }
@@ -489,7 +489,7 @@ func TestALinkWriteAndAHeadWriteDoNotDeadlock(t *testing.T) {
 		}
 		requireLinkedHead(t, rig.ctx, rig.pool, number, rig.issue)
 		var moves int
-		if err := rig.pool.QueryRow(rig.ctx, `select count(*) from events where type = $1`, AttributionEventType).Scan(&moves); err != nil || moves != 1 {
+		if err := rig.pool.QueryRow(rig.ctx, `select count(*) from events where type = $1`, model.IssuePullRequestAttributionChanged.Type()).Scan(&moves); err != nil || moves != 1 {
 			t.Errorf("the first head's credit appended %d attribution events (%v), want 1", moves, err)
 		}
 	})
@@ -521,7 +521,7 @@ func TestAHeadWriteThatMovesNoIssueWaitsForNoOwnerLock(t *testing.T) {
 	var moves int
 	if err := pool.QueryRow(ctx, `select h.issue_key, h.issue_key = any(i.item_claim_issue_keys), (select count(*) from events where type = $3)
 		from pull_request_heads h join pull_request_items i on i.repo = lower(h.repo) and i.number = h.number
-		where h.repo = $1 and h.number = $2`, deliveryRepo, number, AttributionEventType).Scan(&credited, &claimed, &moves); err != nil {
+		where h.repo = $1 and h.number = $2`, deliveryRepo, number, model.IssuePullRequestAttributionChanged.Type()).Scan(&credited, &claimed, &moves); err != nil {
 		t.Fatalf("read what the push committed: %v", err)
 	}
 	if credited != issue || !claimed || moves != 0 {
@@ -579,7 +579,7 @@ func TestAMoveOrADropTakesItsIssuesOwnersBeforeTheHeadRow(t *testing.T) {
 				t.Errorf("the head is credited to %q, want %s", got, want)
 			}
 			var appended int
-			if err := pool.QueryRow(ctx, `select count(*) from events where type = $1`, AttributionEventType).Scan(&appended); err != nil || appended != 0 {
+			if err := pool.QueryRow(ctx, `select count(*) from events where type = $1`, model.IssuePullRequestAttributionChanged.Type()).Scan(&appended); err != nil || appended != 0 {
 				t.Errorf("the write appended %d attribution events (%v), want none", appended, err)
 			}
 		})
@@ -654,7 +654,7 @@ func TestAHeadWriteStoresNothingWhenItsIssueChangedWhileItWaited(t *testing.T) {
 			t.Errorf("%s: the head is at %.4s credited to %q, want %.4s and %s", step, got.HeadSHA, creditedTo(got.IssueKey), head, issue)
 		}
 		var moves int
-		if err := pool.QueryRow(ctx, `select count(*) from events where type = $1`, AttributionEventType).Scan(&moves); err != nil || moves != want {
+		if err := pool.QueryRow(ctx, `select count(*) from events where type = $1`, model.IssuePullRequestAttributionChanged.Type()).Scan(&moves); err != nil || moves != want {
 			t.Errorf("%s: %d attribution events (%v), want %d", step, moves, err, want)
 		}
 	}
@@ -695,7 +695,7 @@ func TestADeployFanOutAndADropOfItsHeadDoNotDeadlock(t *testing.T) {
 	}
 	var left, reached int
 	if err := pool.QueryRow(ctx, `select count(*) filter (where issue_key = $2), count(*) filter (where issue_key = $3)
-			from events where type = $1`, AttributionEventType, checked, kept).Scan(&left, &reached); err != nil {
+			from events where type = $1`, model.IssuePullRequestAttributionChanged.Type(), checked, kept).Scan(&left, &reached); err != nil {
 		t.Fatalf("count the attribution events: %v", err)
 	}
 	if left != 1 || reached != 1 {
@@ -846,7 +846,7 @@ func TestADeployRecorderAMergeBotGroupAndAHeadsIssueMoveDoNotDeadlock(t *testing
 			(select count(*) from events where project_key = $4 and type = $5),
 			(select count(*) from events where project_key = $4 and type = $6),
 			(select count(*) from merge_bot_staging_left where repo = $1 and number = $2)`,
-		deliveryRepo, number, runID, deliveryProject, model.DeployWrittenEventType, model.GroupRecordedEventType).
+		deliveryRepo, number, runID, deliveryProject, model.DeployWritten.Type(), model.GroupRecordedEventType).
 		Scan(&credited, &deploys, &written, &groups, &departures); err != nil {
 		t.Fatalf("read what the crossing committed: %v", err)
 	}
@@ -854,7 +854,7 @@ func TestADeployRecorderAMergeBotGroupAndAHeadsIssueMoveDoNotDeadlock(t *testing
 		t.Errorf("the head is credited to %q, want %s", credited, to)
 	}
 	if deploys != 1 || written != 1 {
-		t.Errorf("the recorder left %d deploys and %d %s events, want 1 of each", deploys, written, model.DeployWrittenEventType)
+		t.Errorf("the recorder left %d deploys and %d %s events, want 1 of each", deploys, written, model.DeployWritten.Type())
 	}
 	if groups != 1 || departures != 1 {
 		t.Errorf("the merge bot left %d group events and %d departures, want 1 of each", groups, departures)

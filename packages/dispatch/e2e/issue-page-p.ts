@@ -168,8 +168,8 @@ export function timesDrawn(scope: Locator, words: string): Promise<number> {
 export function firstControlOfRowOne(page: Page): Promise<string | null> {
   return identityBand(page).evaluate((band) => {
     const row = band.firstElementChild;
-    const control = [...(row?.querySelectorAll("a, button, select, input, textarea") ?? [])].find(
-      (one) => one.checkVisibility()
+    const control = [...(row?.querySelectorAll("a, button, input, textarea") ?? [])].find((one) =>
+      one.checkVisibility()
     );
     if (control === undefined) return null;
     return control.getAttribute("aria-label") ?? (control.textContent ?? "").trim();
@@ -333,7 +333,7 @@ export function headerParts(page: Page): Promise<string[]> {
               .join(" "))
       );
     };
-    const all = [...header.querySelectorAll("a, button, select, h1, textarea, [data-testid]")];
+    const all = [...header.querySelectorAll("a, button, h1, textarea, [data-testid]")];
     const leaves = all.filter(
       (part) => !all.some((other) => other !== part && part.contains(other))
     );
@@ -360,7 +360,7 @@ export function headerParts(page: Page): Promise<string[]> {
 
 export function undersizedTargets(page: Page): Promise<string[]> {
   return issueHeader(page).evaluate((header) => {
-    const targets = [...header.querySelectorAll<HTMLElement>("a, button, select")]
+    const targets = [...header.querySelectorAll<HTMLElement>("a, button")]
       .filter((target) => target.checkVisibility())
       .map((target) => ({
         box: target.getBoundingClientRect(),
@@ -393,7 +393,7 @@ export function shortControls(page: Page, key: string): Promise<string[]> {
               ?.textContent === name
         ) ?? null;
       const named: [string, Element | null][] = [
-        ["the status", header.querySelector('select[aria-label="Status"]')],
+        ["the status", header.querySelector('[role="combobox"][aria-label="Status"]')],
         ["the priority", trigger(`Priority of ${key}`)],
         ["the assignee", trigger(`Assignee of ${key}`)],
         ["the count", header.querySelector('button[data-testid="issue-whose-turn"]')],
@@ -524,7 +524,7 @@ export function headerReading(page: Page): Promise<HeaderReading | null> {
     for (let node = walker.nextNode(); node !== null; node = walker.nextNode()) {
       const content = node.textContent ?? "";
       const element = node.parentElement;
-      if (content.trim() === "" || element === null || element.closest("select") !== null) continue;
+      if (content.trim() === "" || element === null) continue;
       const room = shown(element) ? roomIn(element) : null;
       if (room === null) continue;
       const range = document.createRange();
@@ -550,7 +550,9 @@ export function headerReading(page: Page): Promise<HeaderReading | null> {
         pieces.push({ bottom: box.bottom, left: box.left, text, top: box.top });
       });
     }
-    for (const control of root.querySelectorAll("select, input:not([type='hidden']), textarea")) {
+    for (const control of root.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(
+      "input:not([type='hidden']), textarea"
+    )) {
       const room = shown(control) ? roomIn(control) : null;
       if (room === null) continue;
       const box = control.getBoundingClientRect();
@@ -561,11 +563,7 @@ export function headerReading(page: Page): Promise<HeaderReading | null> {
         room
       );
       if (!inBand(kept)) continue;
-      const text =
-        control instanceof HTMLSelectElement
-          ? (control.selectedOptions[0]?.textContent ?? "").trim()
-          : (control as HTMLInputElement).value;
-      pieces.push({ bottom: kept.bottom, left: kept.left, text, top: kept.top });
+      pieces.push({ bottom: kept.bottom, left: kept.left, text: control.value, top: kept.top });
     }
     pieces.sort((a, b) => a.top - b.top);
     const lines: (typeof pieces)[] = [];

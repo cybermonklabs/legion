@@ -120,13 +120,13 @@ func linksGivenAgainstTheirOrder(t *testing.T, ctx context.Context, database *st
 	for number := first; number < first+64; number++ {
 		links = append(links, fmt.Sprintf("https://github.com/%s/issues/%d", repo, number))
 	}
-	key := func(url string) string { return store.ValueLockKey("issue_external_links", "lower("+url+")") }
+	key := func(url string) string { return store.ValueLockKey("issue_external_links", store.GitHubItemNamed(url)) }
 	var second string
 	if err := database.Pool.QueryRow(ctx, `select url from unnest($1::text[]) url
 		where url > $2 and `+key("url")+` < `+key("$2::text")+` order by url limit 1`, links, links[0]).Scan(&second); err != nil {
 		t.Fatalf("find an address after %s whose lock has a lower key: %v", links[0], err)
 	}
-	return []string{second, links[0]}
+	return []string{links[0], second}
 }
 
 func crossingWaits(ctx context.Context, database *store.Store, want int) func() (int, bool) {

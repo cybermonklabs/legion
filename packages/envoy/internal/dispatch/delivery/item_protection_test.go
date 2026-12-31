@@ -12,6 +12,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/attributiontext"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -156,13 +157,13 @@ func TestReadPullRequestItemUsesKeepsBatchDecisionsAndTargetsAligned(t *testing.
 			name:     "known claims do not imply every project",
 			projects: []string{"HIDE", "PUB"},
 			want: []PullRequestItemUse{
-				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
+				{GitHubItemUse: GitHubItemUse{Hidden: true}},
 				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
 				{GitHubItemUse: GitHubItemUse{Hidden: true}},
 				{GitHubItemUse: GitHubItemUse{UnobservedKind: true}},
 				{GitHubItemUse: GitHubItemUse{UnobservedKind: true}},
 				{},
-				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
+				{GitHubItemUse: GitHubItemUse{Hidden: true}},
 			},
 		},
 		{
@@ -170,13 +171,13 @@ func TestReadPullRequestItemUsesKeepsBatchDecisionsAndTargetsAligned(t *testing.
 			projects:     []string{"HIDE", "PUB", "SEALED"},
 			everyProject: true,
 			want: []PullRequestItemUse{
-				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
+				{TargetProjectKeys: []string{store.EveryProjectTarget, "HIDE", "PUB"}, Observed: true},
 				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
 				{TargetProjectKeys: []string{store.EveryProjectTarget, "PUB"}, Observed: true},
 				{TargetProjectKeys: []string{"PUB"}},
 				{TargetProjectKeys: []string{"HIDE", "PUB"}},
 				{},
-				{TargetProjectKeys: []string{"HIDE", "PUB"}, Observed: true},
+				{TargetProjectKeys: []string{store.EveryProjectTarget, "HIDE", "PUB"}, Observed: true},
 			},
 		},
 	} {
@@ -374,7 +375,7 @@ func TestPullRequestItemAnswersUseCanonicalClaimsWithoutStoringThem(t *testing.T
 	}{
 		{
 			name: "a hidden files link counts beside the own branch", branch: "own", hiddenLink: "files",
-			source: sourceBranch, issue: "own", hidden: true, targets: []string{"GDGT", "HIDE"},
+			source: sourceBranch, issue: "own", hidden: true, targets: []string{store.EveryProjectTarget, "GDGT", "HIDE"},
 		},
 		{
 			name: "a hidden exact link precedes the viewers own branch", branch: "own", hiddenLink: "exact",
@@ -544,6 +545,30 @@ func TestItemClaimsFollowChangedAnswerWordsWithoutChangingTheHeadFold(t *testing
 	}
 }
 
+func TestAnAnswerWithACutListTakesBackNoKeyOfTheStoredHead(t *testing.T) {
+	t.Parallel()
+	rig := newItemProtectionRig(t)
+	const number = 894
+	rig.link(t, rig.own, firstSourceURL(number))
+	claimMarkExec(t, rig.pool, `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title,
+			commit_keys, commit_trailer_keys, commit_keys_head, commit_keys_base, commit_keys_version)
+		values ($1, $2, 'first', 'work', 'main', 'open', 'Work', array[$3::text], '{}', 'first', 'main', $4)`,
+		gadgetsRepo, number, hiddenIssue, attributiontext.Version)
+	fake := newFakeGitHub(t)
+	pull := firstSourcePull{title: "Work", branch: "work", merged: true, commits: slices.Repeat([]string{"feat: work"}, pullRequestCommitsLimit+1)}
+	serveFirstSourcePull(t, fake, number, &pull)
+	requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests})
+	pulls, err := NewAttributor().ReadPullRequestHead(requestCtx, rig.requests, fake.newTestClient(), &CommitMessageReads{},
+		gadgetsRepo, number, firstSourceMerged.Add(time.Hour), HeadAnswers{})
+	if err != nil || len(pulls.Heads) != 1 {
+		t.Fatalf("read the answer: %+v %v", pulls, err)
+	}
+	var answers HeadAnswers
+	answers.Add(pulls)
+	requireAnswerItemUse(t, readAnswerItemUse(t, rig, number, answers, []string{deliveryProject, "GDGT", "HIDE", "SEALED"}, true),
+		PullRequestItemUse{TargetProjectKeys: []string{store.EveryProjectTarget, "GDGT", "HIDE"}})
+}
+
 func TestItemClaimAnswerStampsPreserveStoredWordsAndUncertainty(t *testing.T) {
 	t.Parallel()
 	for _, own := range []bool{true, false} {
@@ -557,7 +582,7 @@ func TestItemClaimAnswerStampsPreserveStoredWordsAndUncertainty(t *testing.T) {
 			if own {
 				branch = "legion/" + rig.own
 				rig.link(t, hiddenIssue, firstSourceURL(number)+"/files")
-				everyTargets = []string{"GDGT", "HIDE"}
+				everyTargets = append(everyTargets, "HIDE")
 			} else {
 				rig.link(t, rig.own, firstSourceURL(number))
 			}
@@ -601,7 +626,51 @@ func TestItemClaimAnswerStampsPreserveStoredWordsAndUncertainty(t *testing.T) {
 	}
 }
 
+func TestAnAnswerReadThroughAForkHoldsTheKeysOfTheBody(t *testing.T) {
+	t.Parallel()
+	const number, sha = 941, "9419419419419419419419419419419419419419"
+	for _, from := range []string{forkRepo, parentRepo} {
+		t.Run(from, func(t *testing.T) {
+			t.Parallel()
+			rig := newItemProtectionRig(t)
+			fake := newFakeGitHub(t)
+			pull := parentPullJSON(number, "Work", "work", sha, "open")
+			pull["body"] = "The work.\n\nDispatch: " + hiddenIssue
+			if from == forkRepo {
+				fake.answerInstallation(parentRepo, http.StatusNotFound)
+				serveForkOf(t, fake, forkRepo, parentRepo)
+			}
+			fake.handle("GET /repos/"+from+"/commits/{sha}/pulls", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, []any{pull}) })
+			for _, repo := range []string{forkRepo, parentRepo} {
+				fake.handle("GET /repos/"+repo+"/pulls/941", func(w http.ResponseWriter, _ *http.Request) { mustEncode(t, w, pull) })
+				fake.handle("GET /repos/"+repo+"/pulls/941/commits", func(w http.ResponseWriter, _ *http.Request) {
+					mustEncode(t, w, []any{map[string]any{"sha": sha, "commit": map[string]any{"message": "feat: work\n\nDispatch: " + rig.own}}})
+				})
+			}
+			requestCtx := store.WithOwnerRules(rig.everyone, t.Name(), []store.OwnerRule{store.OwnerAttributesPullRequests, store.OwnerStoresPullRequestHeads})
+			pulls, err := NewAttributor().ReadCommitPulls(requestCtx, rig.requests, fake.newTestClient(), &CommitMessageReads{}, from, sha, time.Now())
+			if err != nil || len(pulls.Heads) != 1 || pulls.Heads[0].itemEvidence == nil {
+				t.Fatalf("read the pull request of the commit: %+v, %v", pulls, err)
+			}
+			var answers HeadAnswers
+			answers.Add(pulls)
+			use := readAnswerItemUseIn(t, rig, parentRepo, number, answers, []string{deliveryProject, "GDGT", "HIDE"}, true)
+			if !slices.Contains(use.TargetProjectKeys, "HIDE") {
+				t.Errorf("a pull request whose body names %s, found in %s, is for readers of %v, want HIDE among them", hiddenIssue, from, use.TargetProjectKeys)
+			}
+			if use := readAnswerItemUseIn(t, rig, parentRepo, number, answers, []string{deliveryProject, "GDGT"}, false); !use.Hidden {
+				t.Errorf("a reader without HIDE sees it: %+v", use)
+			}
+		})
+	}
+}
+
 func readAnswerItemUse(t *testing.T, rig *itemProtectionRig, number int, answers HeadAnswers, projects []string, everyProject bool) PullRequestItemUse {
+	t.Helper()
+	return readAnswerItemUseIn(t, rig, gadgetsRepo, number, answers, projects, everyProject)
+}
+
+func readAnswerItemUseIn(t *testing.T, rig *itemProtectionRig, repo string, number int, answers HeadAnswers, projects []string, everyProject bool) PullRequestItemUse {
 	t.Helper()
 	ctx := store.WithOwnerRules(store.WithViewer(rig.ctx, store.Viewer{
 		Person: "reader@example.com", Sees: projects, Open: true,
@@ -614,7 +683,7 @@ func readAnswerItemUse(t *testing.T, rig *itemProtectionRig, number int, answers
 	var uses []PullRequestItemUse
 	if err := store.AsOwner(ctx, tx, store.OwnerReadsRepositoryReferences, func(tx pgx.Tx) error {
 		var err error
-		uses, err = ReadPullRequestItemUsesWithAnswers(ctx, tx, []PullRequestKey{{Repo: gadgetsRepo, Number: number}},
+		uses, err = ReadPullRequestItemUsesWithAnswers(ctx, tx, []PullRequestKey{{Repo: repo, Number: number}},
 			projects, everyProject, true, answers)
 		return err
 	}); err != nil {

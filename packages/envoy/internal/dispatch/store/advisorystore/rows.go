@@ -51,6 +51,8 @@ const (
 	ExtendedHashLiteral
 	// InputNumber is a bigint the caller supplies whole, as a storetest run's 64 random bits are.
 	InputNumber
+	// ValueNumber is one of the 1,024 numbers that the values of the table Text share (store.ValueLockKey).
+	ValueNumber
 )
 
 type InputTransform uint8
@@ -63,7 +65,7 @@ type Key struct {
 }
 
 func (k Key) hashesInput() bool {
-	return k.First.Form == HashInput || k.First.Form == ExtendedHashInput || k.Second.Form == HashInput
+	return k.First.Form == HashInput || k.First.Form == ExtendedHashInput || k.Second.Form == HashInput || k.Second.Form == ValueNumber
 }
 
 func literal(n int64) KeyPart              { return KeyPart{Form: Literal, Number: n} }
@@ -690,11 +692,11 @@ var (
 	// No take of this registry takes PullRequestRepositoryName's key: the functions that take it run in the triggers of a
 	// pull request's rows, of issue links and of task bindings, and in the worker that marks a renamed repository.
 	PullRequestRepositoryName = Row{
-		Name: "pull-request-repository-name", Key: pair(literal(1397052244), hashInput("github_repository_observations ")), Modes: Shared | Tried, Scopes: Transaction, Extent: PerEntity,
+		Name: "pull-request-repository-name", Key: pair(literal(1397052244), KeyPart{Form: ValueNumber, Text: "github_repository_observations"}), Modes: Shared | Tried, Scopes: Transaction, Extent: PerEntity,
 		Guards:        "The names by which a transaction counts the issues of a pull request: each save that reads the names of a repository takes the name that it knows shared, and the worker that marks the pull requests of a renamed repository tries every name exclusive, so it marks them after each save that read the names before the rename.",
-		ChanceMeeting: chance32,
+		ChanceMeeting: "The names of all repositories share 1,024 keys, because one transaction can name any number of them.",
 		ReachedBy:     "settled_pull_request_item_claims and lock_unfound_item_sources, which settle a pull request, lock_external_link_addresses, which a write of issue_external_links calls, and workflow_task_pull_requests_item_claims take it shared; pass_pull_request_item_rename, which the worker of the marks calls (store.SettleItemClaimMarks), tries it for each name of a repository.",
-		KeyCapturedAt: "38ff18c9",
+		KeyCapturedAt: "d68dbb36",
 	}
 	GitHubSnippetCache = Row{
 		Name: "github-snippet-cache", Key: pair(hashName("dispatch-github-snippet-cache"), literal(0)), Modes: Exclusive, Scopes: Transaction, Extent: Deployment,

@@ -38,6 +38,7 @@ var ownerRunFunctions = []string{
 	"delivery_runs_changed",
 	"delivery_session_groups_changed",
 	"delivery_settings_changed",
+	"file_text_search_items_queue",
 	"github_repository_observations_item_names",
 	"merge_bot_mirror_mark",
 	"merge_bot_mirror_marker",

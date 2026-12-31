@@ -7,20 +7,41 @@ import (
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
 
-const pullRequestHeadKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
+// PullRequestHeadLockKey is the key of the pull request $1, pr.number that each lock of a head takes.
+const PullRequestHeadLockKey = `hashtextextended('pull-request-link-read:' || lower($1) || '#' || number::text, 0)`
+
+// PullRequestHeadLockKeyOf is PullRequestHeadLockKey for the repository that the SQL expression repo names, as it is
+// spelled, in lower case. Every running build and the lock registry (store/advisorystore) take this key, so a trailing
+// .git stays in it.
+func PullRequestHeadLockKeyOf(repo string) string {
+	return strings.Replace(PullRequestHeadLockKey, "$1", repo, 1)
+}
 
 // PullRequestHeadLock locks one repository's pull request head in its transaction.
-const PullRequestHeadLock = `select pg_advisory_xact_lock(` + pullRequestHeadKey + `) from (values ($2::bigint)) pr(number)`
+const PullRequestHeadLock = `select pg_advisory_xact_lock(` + PullRequestHeadLockKey + `) from (values ($2::bigint)) pr(number)`
 
 // PullRequestHeadsLock locks one repository's distinct pull request heads in key order.
 const PullRequestHeadsLock = `select pg_advisory_xact_lock(key)
-	from (select distinct ` + pullRequestHeadKey + ` as key
+	from (select distinct ` + PullRequestHeadLockKey + ` as key
 		from unnest($2::bigint[]) as pr(number) order by key offset 0) keys`
 
 // PullRequestHeadRowsLock locks repository and pull request pairs in key order.
 const PullRequestHeadRowsLock = `select pg_advisory_xact_lock(key)
 	from (select distinct hashtextextended('pull-request-link-read:' || lower(pr.repo) || '#' || number::text, 0) as key
 		from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`
+
+// PullRequestWritersMark retains the names whose link-read keys this transaction holds. An item settles in the
+// transaction only where its own name is among them.
+const PullRequestWritersMark = `
+	select set_config('dispatch.pull_request_item_writers',
+		coalesce(jsonb_agg(item order by item collate "C"), '[]'::jsonb)::text, true)
+	from (
+		select jsonb_array_elements_text(
+			coalesce(nullif(current_setting('dispatch.pull_request_item_writers', true), ''), '[]')::jsonb) as item
+		union
+		select lower(pr.repo) || '#' || pr.number::text
+		from unnest($1::text[], $2::bigint[]) pr(repo, number)
+	) items`
 
 // SessionOwnerLock is the namespace for changes to a person's session ownership.
 const SessionOwnerLock = "dispatch-session-owner"

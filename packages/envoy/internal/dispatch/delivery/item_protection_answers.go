@@ -22,6 +22,16 @@ type itemHeadEvidence struct {
 	whole       bool
 }
 
+// readWhole answers whether the evidence can stand for every word of repo's pull request until one changes. The digest of
+// a head that was read through another repository leaves out the title and the body, so a change of them would not show.
+func (e *itemHeadEvidence) readWhole(repo string) bool {
+	return e != nil && e.whole && strings.EqualFold(e.check.facts.Repo, repo)
+}
+
+func (e *itemHeadEvidence) readElsewhere(repo string) bool {
+	return e != nil && !strings.EqualFold(e.check.facts.Repo, repo)
+}
+
 func (e *itemHeadEvidence) ownInputs(head itemAnswerHead) itemOwnInputs {
 	inputs := e.inputs
 	inputs.TitleOnlyKeys, inputs.TitleKeys = nonNil(inputs.TitleOnlyKeys), nonNil(inputs.TitleKeys)
@@ -81,19 +91,25 @@ type itemAnswerHead struct {
 	CommitTrailerKeys   []string   `json:"commit_trailer_keys"`
 }
 
-func itemEvidenceOf(facts, words attributionFacts, headRepo string, attributor *Attributor, whole bool) *itemHeadEvidence {
-	body := facts.bodyInputs()
-	body.Keys, body.Cites, body.Trailers = slices.Clone(body.Keys), slices.Clone(body.Cites), slices.Clone(body.Trailers)
-	inputs := attributionInputsFrom(words)
+func itemEvidenceOf(facts, own attributionFacts, headRepo string, attributor *Attributor, whole bool) *itemHeadEvidence {
+	held, body := ownedBodyInputs(facts), ownedBodyInputs(own)
+	own.CommitMessages, own.commits = facts.CommitMessages, facts.commits
+	inputs := attributionInputsFrom(own)
 	inputs.CommitKeys, inputs.CommitTrailerKeys = slices.Clone(inputs.CommitKeys), slices.Clone(inputs.CommitTrailerKeys)
 	commitsRead := facts.CommitMessages != nil || facts.commits != nil
 	inputs.HeadRepo = &headRepo
 	facts.Body, facts.CommitMessages, facts.commits = "", nil, nil
-	facts.body = &body
+	facts.body = &held
 	return &itemHeadEvidence{
 		check:  headAttributionCheck{attributor: attributor, facts: facts, headRepo: headRepo},
 		inputs: inputs, body: body, commitsRead: commitsRead, whole: whole,
 	}
+}
+
+func ownedBodyInputs(facts attributionFacts) attributiontext.BodyInputs {
+	body := facts.bodyInputs()
+	body.Keys, body.Cites, body.Trailers = slices.Clone(body.Keys), slices.Clone(body.Cites), slices.Clone(body.Trailers)
+	return body
 }
 
 func itemAnswerOf(head PullRequestHead, stamp bool) itemHeadAnswer {
@@ -150,8 +166,6 @@ func (a *itemHeadAnswer) sameClaims(b *itemHeadAnswer) bool {
 		l.check.facts.HeadRef == r.check.facts.HeadRef && l.body.Version == r.body.Version &&
 		slices.Equal(l.body.Keys, r.body.Keys) && slices.Equal(l.body.Cites, r.body.Cites) &&
 		slices.Equal(l.body.Trailers, r.body.Trailers) &&
-		slices.Equal(l.inputs.TitleKeys, r.inputs.TitleKeys) && slices.Equal(l.inputs.CitedIssues, r.inputs.CitedIssues) &&
-		slices.Equal(l.inputs.BodyTrailerKeys, r.inputs.BodyTrailerKeys) &&
 		l.commitsRead == r.commitsRead &&
 		slices.Equal(l.inputs.CommitKeys, r.inputs.CommitKeys) &&
 		slices.Equal(l.inputs.CommitTrailerKeys, r.inputs.CommitTrailerKeys)
@@ -200,7 +214,7 @@ func (a HeadAnswers) itemArgs(ctx context.Context, q store.Queryer, pulls []Pull
 				row.Head.CommitKeysVersion = &version
 				row.Head.CommitKeys, row.Head.CommitTrailerKeys = words.Inputs.CommitKeys, words.Inputs.CommitTrailerKeys
 			}
-			row.Evidence = &itemWords{itemOwnInputs: words, CommitsRead: commitsRead, Whole: evidence.whole}
+			row.Evidence = &itemWords{itemOwnInputs: words, CommitsRead: commitsRead, Whole: evidence.readWhole(answer.head.Repo)}
 		}
 		rows = append(rows, row)
 	}
@@ -261,8 +275,9 @@ func itemAnswerRelations() string {
             when ` + guard + ` then laid.held || jsonb_build_object(` + strings.Join(updates, ", ") + `)
                 || case when not step.stamp and (step.evidence->>'commits_read')::boolean
                     then jsonb_build_object('commit_keys_head', excluded.commit_keys_head, 'commit_keys_base', excluded.commit_keys_base,
-                        'commit_keys_version', excluded.commit_keys_version, 'commit_keys', to_jsonb(excluded.commit_keys),
-                        'commit_trailer_keys', to_jsonb(excluded.commit_trailer_keys)) else '{}'::jsonb end
+                        'commit_keys_version', excluded.commit_keys_version,
+                        'commit_keys', to_jsonb(coalesce(stored.commit_keys, '{}'::text[]) || coalesce(excluded.commit_keys, '{}'::text[])),
+                        'commit_trailer_keys', to_jsonb(coalesce(stored.commit_trailer_keys, '{}'::text[]) || coalesce(excluded.commit_trailer_keys, '{}'::text[]))) else '{}'::jsonb end
             else laid.held end,
         case when (not laid.found or (` + guard + `)) and not step.stamp then step.evidence else laid.evidence end,
         case when (not laid.found or (` + guard + `)) and not step.stamp and excluded.attribution_complete

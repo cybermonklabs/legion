@@ -6,6 +6,7 @@ load("//packages/envoy/internal/dispatch/api/tests:parts.bzl", "API_DATA", "skip
 go_test(
     name = "issues_test",
     size = "medium",  # keep
+    # keep
     srcs = [
         "a_new_issue_gets_its_default_assignee_test.go",
         "ask_roster_read_test.go",
@@ -55,9 +56,7 @@ go_test(
         "issue_collaborators_test.go",
         "issue_components_test.go",
         "issue_continuation_token_test.go",
-        "issue_create_deadlock_test.go",
         "issue_create_gated_steps_test.go",
-        "issue_create_named_key_test.go",
         "issue_create_repeatable_read_test.go",
         "issue_create_scope_test.go",
         "issue_create_self_reference_test.go",
@@ -81,7 +80,6 @@ go_test(
         "issue_link_heads_test.go",
         "issue_link_intent_test.go",
         "issue_link_window_test.go",
-        "issue_links_write_test.go",
         "issue_list_as_of_bounded_test.go",
         "issue_list_as_of_plan_test.go",
         "issue_list_closed_by_client_test.go",
@@ -163,7 +161,6 @@ go_test(
         "issue_tree_plan_test.go",
         "issue_tree_work_test.go",
         "issues_test.go",
-        "item_claim_marks_test.go",
         "main_test.go",
         "new_issue_settings_privacy_test.go",
         "new_issue_settings_test.go",
@@ -240,8 +237,6 @@ go_test(
         "rank_request_role_test.go",
         "rank_route_status_test.go",
         "rank_test.go",
-        "route_finds_head_test.go",
-        "save_crossing_test.go",
         "server_test.go",
         "statement_timing_test.go",
         "status_change_comment_visibility_test.go",
@@ -295,6 +290,7 @@ go_test(
         "testdata/priority-list-main-ef59383e.sql",
     ],
     env = {"GIT_CONFIG_NOSYSTEM": "1"},  # keep
+    glob_test_srcs = True,
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
     shards = 7,  # keep

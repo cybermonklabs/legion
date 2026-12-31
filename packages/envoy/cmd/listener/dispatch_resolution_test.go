@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchapi "github.com/sjawhar/envoy/internal/dispatch/api"
@@ -711,7 +712,7 @@ func TestPublicTaskWakeSubscriptionConcealsThePrivateActor(t *testing.T) {
 	private := "PRIV"
 	actor := model.Actor{Kind: "session", ID: "legion-daemon:" + private, Project: &private, Proven: true,
 		Act: &model.ActorAct{Session: "legion-daemon:" + private, SessionProven: true}}
-	event, err := broker.Append(ctx, tx, model.Event{Type: kind, IssueKey: &source.Key, Actor: actor, Payload: map[string]string{"task": "default/work"}})
+	event, err := broker.Append(ctx, tx, model.Event{Type: kind, IssueKey: &source.Key, Actor: actor, Payload: report.TaskChanged{Task: "default/work"}})
 	if err != nil {
 		t.Fatal(err)
 	}

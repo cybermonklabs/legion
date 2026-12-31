@@ -21,7 +21,7 @@ const attributionMovesTogether = 25
 // AttributePullRequests resolves the credit of up to limit stored rows again, those checked longest ago first, and returns
 // how many it changed. It commits after every attributionMovesTogether rows that it credits anew, because until then it holds
 // the locks on the issues and links that they name, and a person's save waits for those no longer than store.SaveLockWait.
-// The rows of one number share a transaction, since one of them moves the head that the others follow. After an error, the
+// The rows of one pull request share a transaction, since one of them moves the head that the others follow. After an error, the
 // changes of its transactions before stay.
 func (a *Attributor) AttributePullRequests(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int) (int64, error) {
 	var changed int64
@@ -48,7 +48,7 @@ func (a *Attributor) attributeTogether(ctx context.Context, pool *store.Pool, br
 }
 
 func (a *Attributor) attributeTogetherAttempt(ctx context.Context, pool *store.Pool, broker *events.Broker, limit int, ahead []store.Owner) (taken int, changed int64, more bool, err error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
+	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return 0, 0, false, fmt.Errorf("attribute stored pull requests: %w", err)
 	}
@@ -135,20 +135,24 @@ func (a *Attributor) attributeTogetherAttempt(ctx context.Context, pool *store.P
 	return len(judged), writes.changed, len(judged) < len(found), nil
 }
 
+func (j storedJudgement) pullRequest() PullRequestKey {
+	return PullRequestKey{Repo: refs.RepoKey(j.repo), Number: j.number}
+}
+
 func movesTogether(judged []storedJudgement) []storedJudgement {
-	moves := map[int]int{}
+	moves := map[PullRequestKey]int{}
 	for _, j := range judged {
 		if j.write != writeNothing {
-			moves[j.number]++
+			moves[j.pullRequest()]++
 		}
 	}
-	together, taken, count := make([]storedJudgement, 0, len(judged)), map[int]bool{}, 0
+	together, taken, count := make([]storedJudgement, 0, len(judged)), map[PullRequestKey]bool{}, 0
 	for _, j := range judged {
-		if moves[j.number] > 0 && !taken[j.number] {
+		if pull := j.pullRequest(); moves[pull] > 0 && !taken[pull] {
 			if count >= attributionMovesTogether {
 				continue
 			}
-			taken[j.number], count = true, count+moves[j.number]
+			taken[pull], count = true, count+moves[pull]
 		}
 		together = append(together, j)
 	}
@@ -648,12 +652,8 @@ func lockUnfoundItemSources(ctx context.Context, tx pgx.Tx, repos []string, numb
 }
 
 func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
-	batch := &pgx.Batch{}
-	store.QueueLockWait(batch, "", `
-		select pg_advisory_xact_lock(key)
-		from (select distinct `+refs.PullRequestHeadLockKeyOf("pr.repo")+` as key
-			from unnest($1::text[], $2::bigint[]) as pr(repo, number) order by key offset 0) keys`,
-		repos, numbers)
-	batch.Queue(refs.PullRequestWritersMark, repos, numbers)
-	return tx.SendBatch(ctx, batch).Close()
+	batch := &store.LockBatch{}
+	store.QueueLockWait(batch, "", store.PullRequestHeadRowsLock, repos, numbers)
+	batch.Queue(store.PullRequestWritersMark, repos, numbers)
+	return store.SendBatch(ctx, tx, batch)
 }

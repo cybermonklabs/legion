@@ -82,10 +82,10 @@ const lockItemHeads = `
 	order by h.repo for no key update`
 
 func (r *Reconcile) storeObservedPullRequest(ctx context.Context, pull PullRequestKey, now time.Time, budget *callBudget) error {
-	if !budget.reserve(maxAttributionCalls) {
+	if !budget.reserve(observedItemReadCalls) {
 		return nil
 	}
-	defer budget.settle(maxAttributionCalls, maxAttributionCalls)
+	defer budget.settle(observedItemReadCalls, observedItemReadCalls)
 	_, err := r.attributor.refreshPullRequestHead(ctx, r.clock, r.pool, r.github, r.events, itemSpelling(pull.Repo), pull.Number, now, false)
 	return err
 }
@@ -150,7 +150,8 @@ const (
 
 func storeReadWords(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
 	item, evidence := refs.RepoKey(head.Repo), head.itemEvidence
-	if !head.itemWordsRefused && (evidence == nil || !evidence.whole) {
+	elsewhere := evidence.readElsewhere(head.Repo)
+	if !head.itemWordsRefused && !elsewhere && !evidence.readWhole(head.Repo) {
 		return nil
 	}
 	settle := markItemClaims
@@ -161,14 +162,15 @@ func storeReadWords(ctx context.Context, tx pgx.Tx, head PullRequestHead) error 
 		}
 	}
 	if head.itemWordsRefused {
-		return refuseItemWords(ctx, tx, item, settle, head.Number, time.Now())
-	}
-	if settle == refreshItemClaims {
-		if _, err := tx.Exec(ctx, `select settle_pull_request_item_claim_marks($1, $2)`, item, head.Number); err != nil {
+		if err := refuseItemWords(ctx, tx, item, settle, head.Number, time.Now()); err != nil || !elsewhere {
 			return err
 		}
 	}
-	stored, err := storeItemWords(ctx, tx, head.Repo, head.Number, evidence.ownInputs(itemAnswerOf(head, false).head), true)
+	read := wordsReadWhole
+	if elsewhere {
+		read = wordsReadElsewhere
+	}
+	stored, err := storeItemWords(ctx, tx, head.Repo, head.Number, read, evidence.ownInputs(itemAnswerOf(head, false).head))
 	if err != nil || !stored {
 		return err
 	}
@@ -176,21 +178,25 @@ func storeReadWords(ctx context.Context, tx pgx.Tx, head PullRequestHead) error 
 	return err
 }
 
-func storeItemWords(ctx context.Context, tx pgx.Tx, repo string, number int, words itemOwnInputs, replacesKept bool) (bool, error) {
+const (
+	wordsReadWhole = `own_inputs = $4::jsonb || jsonb_build_object('read_inputs_digest', h.read_inputs_digest),
+			own_words_owed_head = null, item_claims_gone_since = null, item_claims_retry_after = null,
+			own_issue_keys = case when i.own_claims_unread or i.own_words_unread is true then i.own_issue_keys else '{}' end`
+	wordsReadElsewhere = `own_inputs = coalesce(i.own_inputs, '{}') || jsonb_build_object('elsewhere', $4::jsonb)`
+)
+
+func storeItemWords(ctx context.Context, tx pgx.Tx, repo string, number int, read string, words itemOwnInputs) (bool, error) {
 	encoded, err := json.Marshal(words)
 	if err != nil {
 		return false, err
 	}
 	tag, err := tx.Exec(ctx, `
 		update pull_request_items i
-		set own_inputs = $4::jsonb || jsonb_build_object('read_inputs_digest', h.read_inputs_digest),
-			own_words_owed_head = null, item_claims_gone_since = null, item_claims_retry_after = null,
-			own_claims_unread = i.own_claims_unread and not $10, own_words_unread = case when $10 then false else i.own_words_unread end,
-			own_issue_keys = case when $10 then '{}' else i.own_issue_keys end
+		set `+read+`
 		from pull_request_heads h
 		where i.repo = $1 and i.number = $3 and h.repo = $2 and h.number = $3
 			and h.head_sha = $5 and h.base_ref = $6 and h.head_ref = $7 and h.title = $8 and h.event_at is not distinct from $9::timestamptz`,
-		refs.RepoKey(repo), repo, number, encoded, words.Head, words.Base, words.Branch, words.Title, words.EventAt, replacesKept)
+		refs.RepoKey(repo), repo, number, encoded, words.Head, words.Base, words.Branch, words.Title, words.EventAt)
 	return tag.RowsAffected() == 1, err
 }
 
@@ -334,16 +340,15 @@ func (r *Reconcile) storeObservedItemClaims(ctx context.Context, pull PullReques
 			return fmt.Errorf("the head of %s#%d overtook its input read", pull.Repo, pull.Number)
 		}
 		if _, err := tx.Exec(ctx, `
-			update pull_request_items set own_claims_unread = false, own_words_unread = false, own_issue_keys = '{}'
-			where repo = $1 and number = $2 and (own_claims_unread or own_words_unread is distinct from false or own_issue_keys <> '{}')
-				and xmin::text = $3`, pull.Repo, pull.Number, itemBefore); err != nil {
+			update pull_request_items set own_claims_unread = false, own_words_unread = false
+			where repo = $1 and number = $2 and (own_claims_unread or own_words_unread is distinct from false) and xmin::text = $3`, pull.Repo, pull.Number, itemBefore); err != nil {
 			return err
 		}
 		written, err = upsertPreparedHeadInTx(ctx, tx, r.events, head, heldOwners)
 		if err != nil {
 			return err
 		}
-		stored, err := storeItemWords(ctx, tx, written.repo, pull.Number, words, false)
+		stored, err := storeItemWords(ctx, tx, written.repo, pull.Number, wordsReadWhole, words)
 		if err != nil {
 			return err
 		}

@@ -241,12 +241,3 @@ func tryMeaningVectorOwners(ctx context.Context, tx pgx.Tx, part meaningVectorPa
 	}
 	return free, held, nil
 }
-
-func queueMeaningVectorRepairs(ctx context.Context, tx pgx.Tx, part meaningVectorPartition, rows, held string) error {
-	if _, err := tx.Exec(ctx, `insert into public.meaning_vectors_owner_repairs (kind, owner_id)
-		select distinct v.kind, `+meaningVectorRepairOwner+`
-		from `+part.sql()+` v where v.ctid = any($1::text::tid[]) and (v.ctid = any($2::text::tid[]) or not (`+meaningVectorHasSource+` and `+meaningVectorInItsProject+`))`, rows, held); err != nil {
-		return fmt.Errorf("queue the repairs of the vectors' owners: %w", err)
-	}
-	return nil
-}

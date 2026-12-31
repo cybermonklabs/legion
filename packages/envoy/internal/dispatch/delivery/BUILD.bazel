@@ -135,7 +135,6 @@ go_library(
         "//packages/envoy/internal/dispatch/cievents",
         "//packages/envoy/internal/dispatch/delivery/distinct",
         "//packages/envoy/internal/dispatch/deliveryrank",
-        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/docs",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
@@ -144,6 +143,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/mergewindow/cancel",
+        "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/processes",
         "//packages/envoy/internal/dispatch/refs",
@@ -309,6 +309,7 @@ go_test(
         "item_admission_list_test.go",
         "item_admission_test.go",
         "item_claim_changes_test.go",
+        "item_claim_links_test.go",
         "item_claim_marks_lock_test.go",
         "item_claim_marks_many_rows_test.go",
         "item_claim_marks_provenance_test.go",
@@ -382,6 +383,7 @@ go_test(
         "takeover_start_test.go",
         "task_binding_claims_test.go",
         "task_pull_evidence_test.go",
+        "task_pull_read_inputs_test.go",
         "tester_continuation_failures_test.go",
         "tester_incomplete_reviews_test.go",
         "uncredited_identity_test.go",
@@ -456,7 +458,7 @@ go_test(
     embed = [":delivery"],
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 16,  # keep
+    shards = 32,  # keep
     tags = [
         "cpu:3",
         "resources:memory:1600",
@@ -489,11 +491,11 @@ go_test(
         "//packages/envoy/internal/dispatch/delivery/distinct",
         "//packages/envoy/internal/dispatch/delivery/measures",
         "//packages/envoy/internal/dispatch/deliveryrank",
-        "//packages/envoy/internal/dispatch/displaymodel",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/duty/dutytest",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/githubapp",
+        "//packages/envoy/internal/dispatch/githubapp/githubapptest",
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/lanerepair",
@@ -532,6 +534,7 @@ go_test(
         "//packages/envoy/lockwaittest",
         "//packages/envoy/natsconn",
         "//packages/envoy/natsgrant",
+        "//packages/envoy/natslayout",
         "//packages/envoy/poolguard",
         "//packages/envoy/testnatsstream",
         "//packages/envoy/webhooktest",  # keep

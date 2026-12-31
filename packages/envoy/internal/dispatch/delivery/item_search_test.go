@@ -48,7 +48,7 @@ func TestANewIssueAndANewLinkSearchTheItemsByAnIndex(t *testing.T) {
 		}
 		exec(`set local enable_bitmapscan = on`)
 		exec(`insert into pull_request_items (repo, number, unfound_issue_keys, cited_addresses)
-			select 'acme/found', n, array['FIND-' || n], array['https://github.com/acme/cited/issues/' || n] from generate_series(1, $1::integer) n`, items)
+			select 'acme/found', n, array['FIND-' || n], array['acme/cited/issues/' || n] from generate_series(1, $1::integer) n`, items)
 		if searched := pullRequestsReadInOrder(t, tx, func() { saves(before + 1) }); (searched == 0) != !kept {
 			t.Errorf("a new issue and a new link read %d items one after another, with functions that keep their first plan: %t", searched, kept)
 		}
@@ -136,7 +136,7 @@ func TestAMovedIssueFindsEveryPullRequestThatNamesItsSubtreeByAnIndex(t *testing
 			case "issue_key":
 				value = "'FIND-3'"
 			case "cited_addresses":
-				value = "array['https://github.com/acme/cited/issues/3']"
+				value = "array['acme/cited/issues/3']"
 			}
 			exec(`update `+named.table+` set `+named.column+` = `+value+` where number = $1`, index+1)
 		}
@@ -198,7 +198,7 @@ func TestWordsTooLongForAnIndexEntryAreStoredAndFound(t *testing.T) {
 					gadgetsRepo, number).Scan(&keys, &addresses); err != nil {
 					t.Fatal(err)
 				}
-				if !slices.Equal(keys, []string{unknown}) || !slices.Equal(addresses, []string{strings.ToLower(address)}) {
+				if !slices.Equal(keys, []string{unknown}) || !slices.Equal(addresses, []string{strings.TrimPrefix(strings.ToLower(address), "https://github.com/")}) {
 					t.Errorf("#%d holds %d unknown keys and %d addresses, want the one that it names and the one that it cites", number, len(keys), len(addresses))
 				}
 			}
@@ -208,10 +208,10 @@ func TestWordsTooLongForAnIndexEntryAreStoredAndFound(t *testing.T) {
 					t.Errorf("the long key is admitted %t for %v, want %t for %v as a short one that no issue has", long, longProjects, known, projects)
 				}
 			}
-			if _, err := rig.pool.Exec(rig.ctx, `insert into pull_request_items (repo, number, cited_addresses) values ($1, 705, array[repeat('a', 20000)])`, gadgetsRepo); err != nil {
-				t.Fatalf("store an item that cites an address of one letter: %v", err)
+			if _, err := rig.pool.Exec(rig.ctx, `insert into pull_request_items (repo, number, cited_addresses) values ($1, 705, array['acme/' || repeat('a', 20000) || '/issues/5'])`, gadgetsRepo); err != nil {
+				t.Fatalf("store an item that cites a repository of one letter: %v", err)
 			}
-			if _, err := rig.pool.Exec(rig.ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, repeat('A', 20000), 'url')`, hiddenIssue); err != nil {
+			if _, err := rig.pool.Exec(rig.ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, 'https://github.com/acme/' || repeat('A', 20000) || '/issues/5', 'url')`, hiddenIssue); err != nil {
 				t.Fatalf("link that address: %v", err)
 			}
 			var marked int

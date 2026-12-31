@@ -3,7 +3,6 @@ package delivery
 import (
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -24,8 +23,12 @@ func observedAs(name string) string {
 	return `array[lower(o.repository), lower(o.previous_repository), lower(o.queried_repository)] @> array[` + name + `]`
 }
 
-func itemAddressLocks(addresses string) string {
-	return store.SharedValueLocksSQL("issue_external_links", "array(select min(f.form) from public.github_item_address_forms("+addresses+") f group by f.url)")
+func repositoryOfItem(item string) string {
+	return "regexp_replace(" + item + `, '/(?:issues|pull)/[0-9]+$', '')`
+}
+
+func lowestNames(items string) string {
+	return "array(select min(n.named) from public.github_item_names(" + items + ") n group by n.item)"
 }
 
 // ItemNamesSQL is the SQL of the stage that counts a repository under every name that GitHub gave it.
@@ -55,31 +58,26 @@ cross join lateral (
 where public.github_repository_id(other.name) = asked.id
 $$;
 
-create function public.github_item_address_repository(p_url text) returns text
-language sql immutable strict parallel safe as $$
-select regexp_replace((regexp_match(lower(p_url), '` + refs.GitHubItemAddressPattern + `'))[2], '\.git$', '')
-$$;
-
-create function public.github_item_address_forms(p_urls text[]) returns table (url text, form text)
+create function public.github_item_names(p_items text[]) returns table (item text, named text)
 language sql stable parallel safe security definer set search_path = pg_catalog, public, pg_temp as $$
--- Each address in lower case, with itself and with the same address under each other name of its repository. The first form of
--- an address stands for all of them.
+-- Each GitHub issue or pull request, as owner/name/issues/7, with itself and with its name under each other name of its
+-- repository. The lock on the lowest of them stands for all.
 with given as materialized (
-    select distinct lower(address) as url, regexp_match(lower(address), '` + refs.GitHubItemAddressPattern + `') as part from unnest(p_urls) address
+    select distinct address as item, ` + repositoryOfItem("address") + ` as repo from unnest(p_items) address where address is not null
 ), named as materialized (
     -- Few cited repositories were ever observed, and this count costs much less than a call for each. With exists, the planner
     -- hopes for an early match and reads every observation.
     select asked.repo, names.name
     from (
-        select cited.repo from (select distinct regexp_replace(part[2], '\.git$', '') as repo from given where part is not null) cited
+        select cited.repo from (select distinct repo from given) cited
         where (select count(*) from public.github_repository_observations o where ` + observedAs("cited.repo") + `) > 0
         offset 0
     ) asked
     cross join lateral public.pull_request_repository_names(asked.repo) names
 )
-select g.url, g.url from given g
+select g.item, g.item from given g
 union
-select g.url, g.part[1] || n.name || g.part[3] from given g join named n on n.repo = regexp_replace(g.part[2], '\.git$', '')
+select g.item, n.name || substring(g.item from length(g.repo) + 1) from given g join named n on n.repo = g.repo
 $$;
 
 create function public.lock_external_link_addresses(p_urls text[]) returns void
@@ -87,13 +85,14 @@ language plpgsql security definer set search_path = pg_catalog, public, pg_temp 
 -- A pull request that first cites an address holds a lock on it until it commits. A write that makes or removes links takes
 -- the locks of all of them here before it changes one, in the order in which a pull request takes them.
 declare
-    v_repos text[] := array(select public.github_item_address_repository(url) from unnest(p_urls) url);
-    v_address text;
+    v_items text[] := array(select ` + store.GitHubItemNamed("url") + ` from unnest(p_urls) url);
+    v_repos text[] := array(select ` + repositoryOfItem("item") + ` from unnest(v_items) item);
+    v_key integer;
 begin
     ` + store.SharedValueLocksSQL(repositoryNamesLock, "v_repos") + `
-    for v_address in select distinct min(f.form) from public.github_item_address_forms(p_urls) f group by f.url order by 1 loop
+    for v_key in select distinct ` + store.ValueLockKey("issue_external_links", "value") + ` as key from unnest(` + lowestNames("v_items") + `) value order by key loop
         perform set_config('lock_timeout', greatest(1, ` + fmt.Sprint(store.SaveLockWait.Milliseconds()) + ` - 1000 * extract(epoch from clock_timestamp() - statement_timestamp()))::integer::text, true);
-        perform pg_advisory_xact_lock(` + fmt.Sprint(store.ValueLockNamespace) + `, ` + store.ValueLockKey("issue_external_links", "v_address") + `);
+        perform pg_advisory_xact_lock(` + fmt.Sprint(store.ValueLockNamespace) + `, v_key);
     end loop;
 end $$;
 
@@ -134,8 +133,8 @@ select exists (
     select from (
         select p_repo as name
         union
-        select public.github_item_address_repository(cited.url)
-        from public.pull_request_items i cross join lateral unnest(i.cited_addresses) cited(url)
+        select ` + repositoryOfItem("cited.item") + `
+        from public.pull_request_items i cross join lateral unnest(i.cited_addresses) cited(item)
         where i.repo = p_repo and i.number = p_number
         offset 0
     ) held
@@ -164,16 +163,14 @@ create function public.mark_pull_request_item_rename(p_repository_id bigint, p_i
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp set plan_cache_mode = force_custom_plan as $$
 declare
     v_names text[] := array(` + everyNameOfRepository + `);
-    v_urls text[];
+    v_items text[];
 begin
     if cardinality(v_names) > 1 then
-        v_urls := array(
-            select address.part[1] || named.name || address.part[3]
-            from public.issue_external_links l
-            cross join lateral (select regexp_match(lower(l.url), '` + refs.GitHubItemAddressPattern + `') as part) address
-            cross join unnest(v_names) named(name)
+        v_items := array(
+            select named.name || substring(` + store.GitHubItemNamed("l.url") + ` from '/(?:issues|pull)/[0-9]+$')
+            from public.issue_external_links l cross join unnest(v_names) named(name)
             where ` + store.GitHubRepositoryOfLink("l.url") + ` = any(v_names || array(select spelled || '.git' from unnest(v_names) spelled))
-                and address.part is not null
+                and ` + store.GitHubItemOfLink("l.url") + ` is not null
         );
         insert into public.pull_request_item_claim_marks (repo, number)
         select i.repo, i.number from public.pull_request_items i where i.repo = any(v_names)
@@ -185,30 +182,20 @@ begin
         where regexp_replace(lower(d.repo), '\.git$', '') = any(v_names)
         union
         select i.repo, i.number from public.pull_request_items i
-        where i.cited_addresses <> '{}' and public.item_search_hashes(i.cited_addresses) && public.item_search_hashes(v_urls);
+        where i.cited_addresses <> '{}' and public.item_search_hashes(i.cited_addresses) && public.item_search_hashes(v_items);
     end if;
     delete from public.pull_request_item_renames r where r.id = any(p_ids);
-end $$;
-
-create function public.pull_request_items_own_keys() returns trigger
-language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
-begin
-    -- Only a whole read of the present words ends what an earlier row left unread, and it takes the place of that row's keys.
-    new.own_issue_keys := '{}';
-    return new;
 end $$;
 
 revoke all on function
     public.github_repository_id(text),
     public.pull_request_repository_names(text),
-    public.github_item_address_repository(text),
-    public.github_item_address_forms(text[]),
+    public.github_item_names(text[]),
     public.lock_external_link_addresses(text[]),
     public.github_repository_observations_item_names(),
     public.pull_request_item_renamed(text, integer),
     public.pass_pull_request_item_rename(bigint),
-    public.mark_pull_request_item_rename(bigint, bigint[]),
-    public.pull_request_items_own_keys()
+    public.mark_pull_request_item_rename(bigint, bigint[])
 from public, dispatch_app, dispatch_row_limited;
 grant execute on function public.lock_external_link_addresses(text[]) to dispatch_app;
 
@@ -216,9 +203,6 @@ create trigger github_repository_observations_item_names_insert after insert on 
     referencing new table as new_rows for each statement execute function public.github_repository_observations_item_names();
 create trigger github_repository_observations_item_names_update after update on public.github_repository_observations
     referencing old table as old_rows new table as new_rows for each statement execute function public.github_repository_observations_item_names();
-create trigger pull_request_items_own_keys before update of own_claims_unread, own_words_unread on public.pull_request_items
-    for each row when (old.own_claims_unread and not new.own_claims_unread or old.own_words_unread and not new.own_words_unread)
-    execute function public.pull_request_items_own_keys();
 
 insert into public.pull_request_item_renames (repository_id)
 select o.repository_id
@@ -256,24 +240,5 @@ begin
 end $$;
 revoke all on function public.issue_external_links_value_lock() from public, dispatch_app, dispatch_row_limited;
 create trigger issue_external_links_value_lock before insert on public.issue_external_links for each row execute function public.issue_external_links_value_lock();
-`
-}
-
-// ItemNamesDownSQL drops what ItemNamesSQL makes.
-func ItemNamesDownSQL() string {
-	return `drop trigger if exists pull_request_items_own_keys on public.pull_request_items;
-drop trigger if exists github_repository_observations_item_names_update on public.github_repository_observations;
-drop trigger if exists github_repository_observations_item_names_insert on public.github_repository_observations;
-drop function if exists public.pull_request_items_own_keys();
-drop function if exists public.mark_pull_request_item_rename(bigint, bigint[]);
-drop function if exists public.pass_pull_request_item_rename(bigint);
-drop function if exists public.pull_request_item_renamed(text, integer);
-drop function if exists public.github_repository_observations_item_names();
-drop table if exists public.pull_request_item_renames;
-drop function if exists public.lock_external_link_addresses(text[]);
-drop function if exists public.github_item_address_forms(text[]);
-drop function if exists public.github_item_address_repository(text);
-drop function if exists public.pull_request_repository_names(text);
-drop function if exists public.github_repository_id(text);
 `
 }

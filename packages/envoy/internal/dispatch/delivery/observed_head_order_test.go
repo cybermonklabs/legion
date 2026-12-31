@@ -202,7 +202,7 @@ func observedWriteState(t *testing.T, m *everyMove, number int) string {
 			'marks', (select jsonb_agg(to_jsonb(m) order by m.id) from pull_request_item_claim_marks m where m.repo = $1 and m.number = $2),
 			'seeds', (select count(*) from branch_commits b where b.repo = $1),
 			'events', (select count(*) from events e where e.type = any($3)))::text`, gadgetsRepo, number,
-		[]string{FinalizedEventType, AttributionEventType, model.IssueEligibilityChangedEventType}).Scan(&state); err != nil {
+		[]string{FinalizedEventType, model.IssuePullRequestAttributionChanged.Type(), model.IssueEligibilityChangedEventType}).Scan(&state); err != nil {
 		t.Fatalf("read what the observed write can change: %v", err)
 	}
 	return state
@@ -268,8 +268,8 @@ func TestAnObservedHeadRestartsWithNewOwnersAndStopsAtItsBound(t *testing.T) {
 			if state != "merged" || words != firstSourceHead(number) || seeds != 1 {
 				t.Errorf("the head is %s with the words of %q and %d merges on its branch, want merged, %s and 1", state, words, seeds, firstSourceHead(number))
 			}
-			if !captured || marks != 0 {
-				t.Errorf("the item took the key of the mark behind the read: %t, and holds %d marks; want true and none", captured, marks)
+			if captured || marks != 0 {
+				t.Errorf("the item keeps the key of a mark beside a whole read: %t, and holds %d marks; want false and none", captured, marks)
 			}
 			if got := finalizedPayloads(t, m.ctx, m.pool, m.issues.own); len(got) != 1 || notices != 1 || len(published) != 2 {
 				t.Errorf("the write stored %d finalized events and %d notices and published %d, want 1, 1 and both", len(got), notices, len(published))
