@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"strconv"
 	"time"
 
@@ -235,7 +236,7 @@ func (r *Reconciler) stampGivenUp(ctx context.Context, head unreadHead) bool {
 	if err != nil {
 		return failed(err)
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
+	defer func() { _ = rollbackOnItsOwnContext(ctx, tx) }()
 	if _, err := tx.Exec(ctx, `
 		update pull_request_heads set ci_read_sha = $3, ci_gave_up_sha = $3
 		where repo = $1 and number = $2 and head_sha = $3
@@ -373,7 +374,7 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 	if err != nil {
 		return false, err
 	}
-	defer rollbackOnItsOwnContext(ctx, tx)
+	defer func() { _ = rollbackOnItsOwnContext(ctx, tx) }()
 	if err := delivery.LockPullRequestHead(ctx, tx, repo, number); err != nil {
 		return false, err
 	}
@@ -392,15 +393,18 @@ func (r *Reconciler) writeUnderHeadLock(ctx context.Context, repo string, number
 		write(ctx)
 		return ctx.Err()
 	})
+	if err := rollbackOnItsOwnContext(ctx, tx); err != nil {
+		return false, fmt.Errorf("keep the lock of the pull request's head until the write ended: %w", err)
+	}
 	return true, nil
 }
 
 const headLockRelease = 2 * time.Second
 
-func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) {
+func rollbackOnItsOwnContext(ctx context.Context, tx pgx.Tx) error {
 	rollback, cancel := context.WithTimeout(context.WithoutCancel(ctx), headLockRelease)
 	defer cancel()
-	_ = tx.Rollback(rollback)
+	return tx.Rollback(rollback)
 }
 
 type recordAge struct {
@@ -662,7 +666,7 @@ func (r *Reconciler) takeUpHead(ctx context.Context, writer Writer, head unreadH
 		if !r.cutShort(ctx, c) {
 			c.failed++
 			retry := r.headFailed(head, r.clock())
-			r.Logger.Warn("ci reconcile wrote nothing of a head it read: it did not hold the lock of the pull request's head",
+			r.Logger.Warn("ci reconcile did not hold the lock of the pull request's head through the write of a head it read",
 				"repository", head.repo, "pr", head.number, "sha", head.sha, "retry_in", retry.String(), "error", err)
 			r.leftUnstamped(ctx, writer, head, false)
 		}
