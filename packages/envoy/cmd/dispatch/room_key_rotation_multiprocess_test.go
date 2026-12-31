@@ -4,17 +4,14 @@ package main
 
 import (
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/roombus"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natscred"
 )
 
 const rotationRoomSpec = "Intro.\n\nThe pear is ripe.\n\nThe plum is ripe.\n\nOutro."
@@ -26,8 +23,6 @@ type rotationRoom struct {
 	bob, bobsOtherTab *docstest.Peer
 }
 
-// The processes run without the Postgres room channels and without the reread, because either would
-// bring over an edit whose bus message did not open.
 func TestRoomsConvergeWhileTheSigningKeysRotate(t *testing.T) {
 	t.Parallel()
 	dispatchSlots.reserve(t, 2)
@@ -38,7 +33,6 @@ func TestRoomsConvergeWhileTheSigningKeysRotate(t *testing.T) {
 			NATSURL: pair.nats, SkipProvision: true, SigningKey: setting, SettleDelay: time.Hour,
 			Env: map[string]string{
 				"DISPATCH_TEST_ROOM_REREAD":          "off",
-				"DISPATCH_TEST_ROOM_DROP_LEGACY":     strings.Join(legacyRoomStateChannels, ","),
 				"DISPATCH_TEST_ROOM_QUERY_DEADLINE":  clock.DeadlineAt(testwait.GiveUpAt(t)).String(),
 				"DISPATCH_TEST_STORE_DELIVERY_LIMIT": testwait.UntilGiveUp(t).String(),
 			},
@@ -68,10 +62,7 @@ func awaitOnTheRoomBus(t *testing.T, pair *dispatchPair, process *dispatchProces
 	if err != nil {
 		t.Fatalf("parse the signing keys the process was given: %v", err)
 	}
-	rooms, err := envoybus.ConnectRooms(t.Name()+"/asker", []string{pair.nats}, func(string) (string, bool) { return "", false }, natscred.Credential{}, keys.Derive(roomKeysInfo))
-	if err != nil {
-		t.Fatalf("connect to the room bus: %v", err)
-	}
+	rooms := connectRoomBus(t, pair.nats, "asker", keys)
 	defer rooms.Close()
 	asker := roombus.New(roombus.Over(rooms), "asker", roombus.Options{})
 	id := roleProcessID(t, process)
@@ -111,7 +102,7 @@ func (r rotationRoom) requireShared(t *testing.T, other *dispatchProcess, fruit,
 	if owner, _ := roomProofOwner(t, r.pair, r.artifactID); owner != roleProcessID(t, r.owner) {
 		t.Fatalf("%s, process %q owns the document, want %s, which %s then has to ask", when, owner, r.pair.name(r.owner), r.pair.name(other))
 	}
-	r.owner.holdPersistenceUntilFlush(t, r.artifactID)
+	r.owner.holdPersistenceUntilRelease(t, r.artifactID)
 	deleteParagraph(t, r.bob, fruit)
 	barrier := map[string]any{"barrier": "bob's delete of the " + fruit}
 	if err := r.bob.SetAwareness(bobAwarenessClient, barrier); err != nil {

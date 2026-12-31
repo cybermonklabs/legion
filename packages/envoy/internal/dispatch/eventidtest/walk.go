@@ -35,7 +35,12 @@ type Visitor struct {
 // and constant ts_stat and ts_rewrite queries it holds. Missing dynamic-SQL handling is an error,
 // not evidence that an unread body is clear.
 func Walk(sql string, visitor Visitor) error {
-	err := walkSQL(sql, &visitor)
+	return wasmParser.Walk(sql, visitor)
+}
+
+// Walk visits SQL using this parser for every statement, body, and nested expression.
+func (p *Parser) Walk(sql string, visitor Visitor) error {
+	err := p.walkSQL(sql, &visitor)
 	var callback *visitorError
 	if errors.As(err, &callback) {
 		return callback.err

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -31,26 +32,35 @@ func oweWindowTaskReadiness(ctx context.Context, tx pgx.Tx, repo string, number 
 const windowReadinessPushHeld = windowReadinessPushDelay + windowReadinessRetry
 
 func recordWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, sha string, at time.Time) (moved, believed bool, err error) {
-	err = tx.QueryRow(ctx, `
-		with held as materialized (
-			select sha, pushed_at from workflow_task_readiness_base_tips
-			where repo = $1 and base_ref = $2 for update
+	var added, changed bool
+	batch := &pgx.Batch{}
+	batch.Queue(`
+		insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at)
+		values ($1, $2, $3, $4)
+		on conflict (repo, base_ref) do nothing`, repo, base, sha, at).Exec(func(tag pgconn.CommandTag) error {
+		added = tag.RowsAffected() == 1
+		return nil
+	})
+	batch.Queue(`
+		with before as (
+			select sha, observed_at, pushed_at from workflow_task_readiness_base_tips
+			where repo = $1 and base_ref = $2
+			for no key update
 		), belief as materialized (
-			select not exists (select from held
+			select not exists (select from before
 				where pushed_at > $4::timestamptz - $5::interval and sha is distinct from $3) as believed
 		), tip as (
-			insert into workflow_task_readiness_base_tips as stored (repo, base_ref, sha, observed_at)
-			select $1, $2, $3, $4 from belief where believed
-			on conflict (repo, base_ref) do update
-			set sha = excluded.sha, observed_at = excluded.observed_at,
-				pushed_at = case when stored.sha = excluded.sha then stored.pushed_at end
-			where stored.observed_at < excluded.observed_at and (stored.pushed_at is null
-				or stored.sha is not distinct from excluded.sha or stored.pushed_at <= excluded.observed_at - $5::interval)
-			returning old.sha is distinct from new.sha as moved
+			update workflow_task_readiness_base_tips held set sha = $3, observed_at = $4,
+				pushed_at = case when before.sha = $3 then before.pushed_at end
+			from before, belief where held.repo = $1 and held.base_ref = $2 and belief.believed
+				and before.observed_at < $4 and (before.pushed_at is null
+				or before.sha is not distinct from $3 or before.pushed_at <= $4::timestamptz - $5::interval)
+			returning before.sha is distinct from $3 as moved
 		)
 		select exists(select from tip where moved), (select believed from belief)`,
-		repo, base, sha, at, windowReadinessPushHeld).Scan(&moved, &believed)
-	return moved, believed, err
+		repo, base, sha, at, windowReadinessPushHeld).QueryRow(func(row pgx.Row) error { return row.Scan(&changed, &believed) })
+	err = tx.SendBatch(ctx, batch).Close()
+	return added || changed, believed, err
 }
 
 func advanceWindowTaskBase(ctx context.Context, tx pgx.Tx, repo, base, before, after string, at *time.Time) (priorSHA *string, priorAt *time.Time, err error) {

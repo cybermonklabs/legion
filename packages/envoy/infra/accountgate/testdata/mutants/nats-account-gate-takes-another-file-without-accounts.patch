@@ -1,0 +1,15 @@
+# nats-account-gate-takes-another-file-without-accounts: a hub without accounts whose StatefulSet names another file passes.
+# package: ./infra/accountgate/
+# must fail: TestAccountGateCompareRefusesAHubThatHasAnotherFile
+--- a/packages/envoy/infra/accountgate/gate.go
++++ b/packages/envoy/infra/accountgate/gate.go
+@@ -125,9 +125,6 @@
+ 	if g.request.Accounts != NoAccounts {
+ 		return g.ask(ctx, last)
+ 	}
+-	if _, err := g.hub(ctx); err != nil {
+-		return Passed{}, err
+-	}
+ 	return Passed{}, g.withdrawStanding(ctx)
+ }
+ 

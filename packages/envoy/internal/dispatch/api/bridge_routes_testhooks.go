@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+
 	"io"
 	"net/http"
 	apiMoveHttp "net/http"
@@ -17,8 +18,6 @@ import (
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-var ApplyRefusalFormsForTest = applyRefusalForms
 
 var ApproveOnlyRefusalForForTest = approveOnlyRefusalFor
 
@@ -157,6 +156,8 @@ var ServerNameWriteRecipientsForTest = (*server).NameWriteRecipients
 
 var ServerPrepareKeyedRequestForTest = (*server).prepareKeyedRequest
 
+func ServerQuestionMapSealForTest(v *server) *core.QuestionMapETagSeal { return &v.QuestionMapSeal }
+
 var ServerReadEventsForTest = (*server).ReadEvents
 
 var ServerReadV2BodyForTest = (*server).readV2Body
@@ -186,6 +187,8 @@ var ServerWriteRefreshedForTest = (*server).WriteRefreshed
 var ShapelessRoutesForTest = shapelessRoutes
 
 const SocketsGaugeForTest = socketsGauge
+
+var StartTestHookFanoutForTest = startTestHookFanout
 
 var SweepRequestInvocationsForTest = sweepRequestInvocations
 

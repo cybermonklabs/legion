@@ -5,12 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
-	"fmt"
 	"strings"
 	"sync"
 	"time"
-	"unicode"
-	"unicode/utf8"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -22,131 +19,80 @@ func newRequestID() string {
 	return hex.EncodeToString(id[:])
 }
 
-type unfit struct {
-	field string
-	bytes int
-}
-
-func (u *unfit) Error() string {
-	return fmt.Sprintf("the presence's %s, of %d bytes, does not fit", u.field, u.bytes)
-}
-
-func (s *Session) heartbeat(end bool) (id string, body []byte, err error) {
-	request := native.HeartbeatRequest{RequestID: newRequestID()}
-	if end {
-		request.End = s.cfg.ClientInstanceID
-	} else {
-		presence, bad := s.presence()
-		if bad != nil {
-			return "", nil, bad
-		}
-		request.Presence = &presence
-	}
-	body, err = native.EncodeHeartbeatRequest(request)
-	return request.RequestID, body, err
-}
-
-func (s *Session) presence() (native.Presence, *unfit) {
-	var p native.Presence
-	s.callsHost("Presence", func() { p = s.cfg.Presence() })
-	p.SessionID, p.ClientInstanceID = s.cfg.Session, s.cfg.ClientInstanceID
-	given := p.Title
-	p.Title = fittingTitle(given)
-	s.repaired("title", &unfit{"title", len(given)}, p.Title != given)
-	bad := misfit(p)
-	noPlace := bad != nil && strings.HasPrefix(bad.field, placeField)
-	s.repaired(placeField, bad, noPlace)
-	if noPlace {
-		p.TmuxPlace, bad = nil, nil
-	}
-	return p, bad
-}
-
-func (s *Session) repaired(part string, bad *unfit, now bool) {
-	s.mu.Lock()
-	first := now && !s.repairs[part]
-	s.repairs[part] = now
-	s.mu.Unlock()
-	if first {
-		s.log.Warn("a field of the session's presence does not fit, so it goes out changed or not at all", "field", bad.field, "bytes", bad.bytes)
-	}
-}
-
-func fittingTitle(title string) string {
-	title = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
-			return ' '
-		}
-		return r
-	}, title)
-	if len(title) <= native.PresenceTitleMaxBytes {
-		return title
-	}
-	end := native.PresenceTitleMaxBytes
-	for !utf8.RuneStart(title[end]) {
-		end--
-	}
-	return title[:end]
-}
-
-const placeField = "tmux_place"
-
-func misfit(p native.Presence) *unfit {
-	grown := native.Presence{SessionID: p.SessionID, ClientInstanceID: p.ClientInstanceID}
-	fits := func() bool {
-		_, err := native.EncodePresence(grown)
-		return err == nil
-	}
-	type text struct {
-		field, value string
-		in           *string
-	}
-	first := func(texts ...text) *unfit {
-		for _, t := range texts {
-			if *t.in = t.value; !fits() {
-				return &unfit{t.field, len(t.value)}
-			}
-		}
-		return nil
-	}
-	if bad := first(
-		text{"plugin", p.Plugin, &grown.Plugin},
-		text{"plugin_version", p.PluginVersion, &grown.PluginVersion},
-		text{"machine_id", p.MachineID, &grown.MachineID},
-		text{"host", p.Host, &grown.Host},
-		text{"machine_label", p.MachineLabel, &grown.MachineLabel},
-		text{"dir", p.Dir, &grown.Dir},
-		text{"title", p.Title, &grown.Title},
-	); bad != nil {
-		return bad
-	}
-	if grown.Capabilities = p.Capabilities; !fits() {
-		return &unfit{"capabilities", len(strings.Join(p.Capabilities, ""))}
-	}
-	if p.TmuxPlace == nil {
-		return nil
-	}
-	const some = "x"
-	place := &native.TmuxPlace{Socket: some, ServerPID: some, SessionName: some, WindowID: some, PaneID: some}
-	grown.TmuxPlace = place
-	if bad := first(
-		text{placeField + ".socket", p.TmuxPlace.Socket, &place.Socket},
-		text{placeField + ".server_pid", p.TmuxPlace.ServerPID, &place.ServerPID},
-		text{placeField + ".session_name", p.TmuxPlace.SessionName, &place.SessionName},
-		text{placeField + ".window_id", p.TmuxPlace.WindowID, &place.WindowID},
-		text{placeField + ".window_name", p.TmuxPlace.WindowName, &place.WindowName},
-		text{placeField + ".pane_id", p.TmuxPlace.PaneID, &place.PaneID},
-		text{placeField + ".layout", p.TmuxPlace.Layout, &place.Layout},
-	); bad != nil {
-		return bad
-	}
-	if grown = p; !fits() {
-		return &unfit{placeField, 0}
+func (s *Session) capabilities() []string {
+	if shown := s.modes.Load(); shown != nil {
+		return *shown
 	}
 	return nil
 }
 
-func (l *link) heartbeat(id string, body []byte, end bool) (Pending, error) {
+func (s *Session) heartbeat(end bool) (request native.HeartbeatRequest, body []byte, err error) {
+	request.RequestID = newRequestID()
+	if end {
+		request.End = s.cfg.ClientInstanceID
+	} else {
+		presence := s.presence()
+		request.Presence = &presence
+	}
+	body, err = native.EncodeHeartbeatRequest(request)
+	return request, body, err
+}
+
+func (s *Session) presence() native.Presence {
+	var given native.Presence
+	s.callsHost("Presence", func() { given = s.cfg.Presence() })
+	given.SessionID, given.ClientInstanceID = s.cfg.Session, s.cfg.ClientInstanceID
+	sent := native.FitPresence(given)
+	noPlace := given.TmuxPlace != nil && sent.TmuxPlace == nil
+	s.fitted("tmux_place", 0, noPlace)
+	if noPlace {
+		given.TmuxPlace = nil
+	}
+	fits := descriptions(sent)
+	for i, d := range descriptions(given) {
+		s.fitted(d.field, len(d.text), d != fits[i])
+	}
+	return sent
+}
+
+func (s *Session) fitted(field string, bytes int, now bool) {
+	s.mu.Lock()
+	first := now && !s.repairs[field]
+	s.repairs[field] = now
+	s.mu.Unlock()
+	if first {
+		s.log.Warn("a field of the session's presence does not fit, so it goes out changed or not at all", "field", field, "bytes", bytes)
+	}
+}
+
+type description struct{ field, text string }
+
+func descriptions(p native.Presence) []description {
+	var place native.TmuxPlace
+	if p.TmuxPlace != nil {
+		place = *p.TmuxPlace
+	}
+	return []description{
+		{"plugin", p.Plugin},
+		{"plugin_version", p.PluginVersion},
+		{"machine_id", p.MachineID},
+		{"host", p.Host},
+		{"machine_label", p.MachineLabel},
+		{"dir", p.Dir},
+		{"title", p.Title},
+		{"capabilities", strings.Join(p.Capabilities, " ")},
+		{"tmux_place.socket", place.Socket},
+		{"tmux_place.server_pid", place.ServerPID},
+		{"tmux_place.session_name", place.SessionName},
+		{"tmux_place.window_id", place.WindowID},
+		{"tmux_place.window_name", place.WindowName},
+		{"tmux_place.pane_id", place.PaneID},
+		{"tmux_place.layout", place.Layout},
+	}
+}
+
+func (l *link) heartbeat(request native.HeartbeatRequest, body []byte) (Pending, error) {
+	end := request.Presence == nil
 	subject, err := native.SessionServiceSubject(native.HeartbeatVerb, l.s.cfg.Session, l.rights.Context)
 	if err != nil {
 		return nil, err
@@ -155,9 +101,6 @@ func (l *link) heartbeat(id string, body []byte, end bool) (Pending, error) {
 	defer l.s.sending.Unlock()
 	l.s.mu.Lock()
 	over := !end && (l.s.saidEnd || l.change != l.s.changes)
-	if !over {
-		l.s.saidEnd = end
-	}
 	if end {
 		l.s.openAtEnd = l.s.openBeat
 	}
@@ -165,11 +108,16 @@ func (l *link) heartbeat(id string, body []byte, end bool) (Pending, error) {
 	if over {
 		return nil, errOver
 	}
-	pending, err := l.conn.Send(subject, nil, body, id)
+	pending, err := l.conn.Send(subject, nil, body, request.RequestID)
 	if err == nil {
+		if !end {
+			l.s.modes.Store(&request.Presence.Capabilities)
+		}
 		l.s.mu.Lock()
 		l.s.shown = true
-		if !end {
+		if end {
+			l.s.saidEnd = true
+		} else {
 			l.s.openBeat = make(chan struct{})
 		}
 		l.s.mu.Unlock()
@@ -194,9 +142,9 @@ func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
 	for ctx.Err() == nil {
 		at := s.clock.Now()
 		var pending Pending
-		id, body, err := s.heartbeat(false)
+		request, body, err := s.heartbeat(false)
 		if err == nil {
-			pending, err = l.heartbeat(id, body, false)
+			pending, err = l.heartbeat(request, body)
 		}
 		if errors.Is(err, errOver) {
 			break
@@ -205,12 +153,6 @@ func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
 			close(sent)
 			sent = nil
 		}
-		var bad *unfit
-		if errors.As(err, &bad) {
-			s.refused(bad.field, "a field of the session's presence does not fit, so the session is not present", "field", bad.field, "bytes", bad.bytes)
-			_ = s.clock.Sleep(ctx, s.times.Heartbeat)
-			continue
-		}
 		if err != nil {
 			l.warnOnce("the session's heartbeat cannot go out", err)
 		}
@@ -218,7 +160,7 @@ func (s *Session) beat(ctx context.Context, l *link, sent chan<- struct{}) {
 		var answer native.HeartbeatAnswer
 		if err == nil {
 			try, cancel := s.clock.WithTimeout(ctx, s.times.HeartbeatAnswer)
-			answer, again = beaten(try, pending, id)
+			answer, again = beaten(try, pending, request.RequestID)
 			cancel()
 			s.mu.Lock()
 			close(s.openBeat)
@@ -325,12 +267,22 @@ type goodbye struct {
 	open    <-chan struct{}
 }
 
-func (s *Session) farewell(ctx context.Context, d time.Duration) {
+func (s *Session) farewell(ctx context.Context, share time.Duration) {
+	s.mu.Lock()
+	now := s.clock.Now()
+	if by := now.Add(share); by.Before(s.endsBy) {
+		s.endsBy = by
+	}
+	d := s.endsBy.Sub(now)
+	s.mu.Unlock()
 	var tries sync.WaitGroup
 	defer tries.Wait()
-	bound, cancel := s.clock.WithTimeout(ctx, d)
+	bound, cancel := context.WithCancel(ctx)
 	defer cancel()
-	defer context.AfterFunc(s.ctx, cancel)()
+	tries.Go(func() {
+		s.within(bound, &s.endsBy, nil)
+		cancel()
+	})
 	answers := make(chan goodbye)
 	for {
 		s.sending.Lock()
@@ -375,11 +327,11 @@ func hearsGoodbye(bound context.Context, answers <-chan goodbye, again <-chan ti
 }
 
 func (l *link) sayGoodbye(ctx context.Context, tries *sync.WaitGroup, answers chan<- goodbye) {
-	id, body, err := l.s.heartbeat(true)
+	request, body, err := l.s.heartbeat(true)
 	if err != nil {
 		return
 	}
-	pending, err := l.heartbeat(id, body, true)
+	pending, err := l.heartbeat(request, body)
 	if err != nil {
 		return
 	}
@@ -387,7 +339,7 @@ func (l *link) sayGoodbye(ctx context.Context, tries *sync.WaitGroup, answers ch
 	said := goodbye{open: l.s.openAtEnd}
 	l.s.mu.Unlock()
 	tries.Go(func() {
-		answer, again := beaten(ctx, pending, id)
+		answer, again := beaten(ctx, pending, request.RequestID)
 		if again || answer.Refusal == nil && answer.Presence != native.HeartbeatPresenceEnded {
 			return
 		}

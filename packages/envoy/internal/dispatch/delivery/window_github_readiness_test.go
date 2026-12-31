@@ -48,7 +48,11 @@ func (r *WindowReconcile) sweepGitHubReadiness(ctx context.Context) error {
 
 func primeReadiness(t *testing.T, r *WindowReconcile) {
 	t.Helper()
-	if err := r.Pass(t.Context()); err != nil {
+	waiting := r.clock
+	r.clock = &passedSleeps{Clock: waiting}
+	err := r.Pass(t.Context())
+	r.clock = waiting
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := r.sweepGitHubReadiness(t.Context()); err != nil {
