@@ -318,7 +318,7 @@ func (q *taskIssueQueue) reconcile(ctx context.Context, hint intake.IssueHint) e
 	}
 	if snapshot.Project == q.work.dispatchProject {
 		eligibility := snapshot.Open && hint.Kind == "issue.eligibility_changed"
-		if q.work.admission != nil && (eligibility || resumed && snapshot.Status == "todo") {
+		if q.work.admission != nil && resumed && snapshot.Status == "todo" {
 			err := store.TransactAdmission(ctx, q.work.pool, func(ctx context.Context, tx pgx.Tx) error {
 				return q.work.admission.KeepTaskAdmissionBlockers(ctx, tx, admissionAnswer)
 			})
