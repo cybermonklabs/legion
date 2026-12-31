@@ -50,10 +50,12 @@ import {
   pickNamed,
   textBoxes,
 } from "../../__tests__/list-picks";
+import { pressEachControlAtItsOwnPlace } from "../../__tests__/press-places";
 import { statesOf } from "../../__tests__/registry-states";
 import { keptBeforeReload, reloadWith, signedInClient } from "../../__tests__/reloaded-write";
 import { endWindowScroll, type WatchedScroll, watchScrolls } from "../../__tests__/scroll-box";
 import {
+  type AskSnoozeMark,
   answerAskAnswers,
   answerAskDeclines,
   answerAskHandOns,
@@ -92,7 +94,6 @@ import type {
   Artifact,
   Ask,
   AskRead,
-  AskSnooze,
   Comment,
   CredentialPendingRow,
   DispatchEvent,
@@ -171,6 +172,8 @@ import { buildInboxPath, type InboxRoute } from "./inbox-route";
 import { dismissedId, dismissedThreads, layDismissedRows } from "./inbox-window-fixture";
 import { MARK_ALL_STOPPED_TEXT } from "./mark-all";
 import { SnoozeControl } from "./SnoozeControl";
+
+pressEachControlAtItsOwnPlace();
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -858,7 +861,6 @@ test.each([1024, 1279])(
     const hidden = (control: HTMLElement) =>
       control.querySelector<HTMLElement>("[aria-hidden='true']");
     const doneItem = () => screen.getByRole("menuitemcheckbox", { name: "Done" });
-    const tick = () => doneItem().querySelector('svg[data-icon="check"]')?.parentElement;
     try {
       const waiting = await screen.findByRole("button", { name: "Blocked on you" });
       expect(waiting.textContent).toBe("You");
@@ -877,11 +879,11 @@ test.each([1024, 1279])(
       if (more === undefined) throw new Error("the bar drew no More");
       await user.click(more);
       expect(doneItem()).toHaveAttribute("aria-checked", "false");
-      expect(tick()).toHaveClass("invisible");
+      expect(hidden(doneItem())).toBeNull();
 
       await user.click(doneItem());
       await waitFor(() => expect(doneItem()).toHaveAttribute("aria-checked", "true"));
-      expect(tick()).not.toHaveClass("invisible");
+      expect(hidden(doneItem())).toBeVisible();
     } finally {
       unmount();
       listMyReplies.mockRestore();
@@ -5007,7 +5009,7 @@ test("Snooze folds a row into Snoozed until the reader un-snoozes it", async () 
       within(later as HTMLElement).getByRole("button", { name: "Un-snooze CORE-2: Which format?" })
     );
     await waitFor(() => expect(headings()).toEqual(["Waiting on you (2)"]));
-    expect(unsnoozeAsk).toHaveBeenCalledWith("ask-b", undefined, keyedAttempt);
+    expect(unsnoozeAsk).toHaveBeenCalledWith("ask-b", { snoozed_until: null }, keyedAttempt);
     expect(rowIds()).toEqual(["ask-a", "ask-b"]);
     expect(screen.getByRole("button", { name: /Blocked on you: 2 items/ })).toBeTruthy();
   } finally {
@@ -5167,7 +5169,7 @@ test("a snooze the reader stopped says what Retry does, not a message's words", 
   const row = issueAsk({ id: "ask-b", question: "Which format?" });
   const getInbox = spyOn(api, "getInbox").mockResolvedValue([row]);
   const snoozeAsk = answerAskSnoozes().mockRejectedValue(
-    new NetworkError("/api/v1/me/asks/ask-b/snooze", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks/ask/ask-b", new TypeError("Failed to fetch"))
   );
   const getAsk = mockAskReads([row]);
   const { queryClient, unmount } = renderInbox("/?group=waiting-on", { pane: false });
@@ -5180,7 +5182,7 @@ test("a snooze the reader stopped says what Retry does, not a message's words", 
 
     expect(screen.getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the snooze", "saved", {
-        method: "PUT",
+        method: "PATCH",
         stopped: new SendStoppedError(),
       })
     );
@@ -5197,7 +5199,7 @@ test("a snooze's Retry is of the ask its press was of, under its key, from the c
   jest.useFakeTimers();
   const user = userOnFakeClock();
   const snoozeAsk = answerAskSnoozes().mockRejectedValue(
-    new NetworkError("/api/v1/me/asks/ask-a/snooze", new TypeError("Failed to fetch"))
+    new NetworkError("/api/v2/me/marks/ask/ask-a", new TypeError("Failed to fetch"))
   );
   const queryClient = new QueryClient({
     defaultOptions: { mutations: { retry: false }, queries: { retry: false } },
@@ -5222,7 +5224,7 @@ test("a snooze's Retry is of the ask its press was of, under its key, from the c
 
     view.rerender(drawn("ask-a"));
     snoozeAsk.mockImplementation((_id, { snoozed_until }) => {
-      const { promise, resolve } = Promise.withResolvers<AskSnooze>();
+      const { promise, resolve } = Promise.withResolvers<AskSnoozeMark>();
       setTimeout(() => resolve({ snoozed_until }), 100);
       return promise;
     });
@@ -6644,9 +6646,7 @@ test("a snooze whose write never answers keeps its row where it was, and the sto
     const silent = Promise.withResolvers<{ snoozed_until: string }>();
     setTimeout(
       () =>
-        silent.reject(
-          new RequestTimeoutError("/api/v1/me/asks/ask-b/snooze", KEYED_SEND_ATTEMPT_MS)
-        ),
+        silent.reject(new RequestTimeoutError("/api/v2/me/marks/ask/ask-b", KEYED_SEND_ATTEMPT_MS)),
       KEYED_SEND_ATTEMPT_MS
     );
     return silent.promise;
@@ -6673,7 +6673,7 @@ test("a snooze whose write never answers keeps its row where it was, and the sto
     expect(drawnSnooze("ask-b", "CORE-2: Which format?")).toBe("Snooze free");
     expect(within(rowOf("ask-b")).getByRole("alert").querySelector("p")?.textContent).toBe(
       stoppedWriteNote("the snooze", "saved", {
-        method: "PUT",
+        method: "PATCH",
         stopped: new SendStoppedError(),
       })
     );
@@ -13916,6 +13916,7 @@ describe("the approval mark", () => {
           <MarginProvider>
             <IssueHeader
               documentArtifact={spec}
+              documentPageVersion={undefined}
               isClosed={false}
               issue={issue}
               priorityWrite={idlePriorityWrite}

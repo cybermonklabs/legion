@@ -12,7 +12,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodGet,
 	Pattern: "/api/v1/agents",
 	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightUntilPrivateForAPI,
+	Sight:   core.SightOpenOnlyForAPI,
 	Description: fmt.Sprintf("Live sessions with roles, capabilities, open asks, and last activity, from "+
 		"Dispatch's shared copy of the Envoy listener's session list, at most %d s old. "+
 		"Includes only sessions the caller may read. "+core.AgentRosterScope+" "+
