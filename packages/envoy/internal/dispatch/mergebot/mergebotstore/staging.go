@@ -117,18 +117,21 @@ func (s *Store) StartStaging(ctx context.Context, staging mergebot.Staging, drop
 	members := memberRowsOf(staging.Members)
 	// A member whose GitHub facts hold no rules (null) has no facts the window can judge now: a
 	// ruleset wake drops them until a readiness read under the rules GitHub applies now, as does a
-	// read whose rules read failed. The judgment the bot holds read them under rules that may have
-	// changed, so no staging starts until the window judges the member again. Nor does one start
-	// where a member's facts of the judged rules' branch were read again under rules of another
+	// read whose rules read failed. Nor does a member whose facts row holds no GitHub facts at all
+	// (github_readiness SQL null, or JSON that is not an object): bool_or skips a SQL null, so the
+	// check answers false for it, never null. The judgment the bot holds read them under rules that
+	// may have changed, so no staging starts until the window judges the member again. Nor does one
+	// start where a member's facts of the judged rules' branch were read again under rules of another
 	// Version (HeldRulesVersion) since the judgment: the judgment chose the group by other facts.
-	// The members' facts rows stay locked shared, in key order as the wake locks them, until the
-	// start commits: a wake that commits first is read here, and one that commits after waits for
-	// the start.
+	// Facts that hold no rules key are read. The members' facts rows stay locked shared, in key order
+	// as the wake locks them, until the start commits: a wake that commits first is read here, and
+	// one that commits after waits for the start.
 	var unread bool
 	if err = tx.QueryRow(ctx, `with held as (
-			select f.github_readiness ? 'rules' and (f.github_readiness->'rules' = 'null'::jsonb
-				or $4 <> '' and f.github_readiness->'rules'->>'ref' = $3
-					and f.github_readiness->'rules'->'checks'->>'Version' is distinct from $4) as unread
+			select coalesce(jsonb_typeof(f.github_readiness), 'null') <> 'object'
+				or coalesce(f.github_readiness->'rules' = 'null'::jsonb
+					or $4 <> '' and f.github_readiness->'rules'->>'ref' = $3
+						and f.github_readiness->'rules'->'checks'->>'Version' is distinct from $4, false) as unread
 			from pull_request_window_facts f
 			where f.repo = lower($1) and f.number in (select (m->>'number')::int from jsonb_array_elements($2::jsonb) m)
 			order by f.number for share of f)
