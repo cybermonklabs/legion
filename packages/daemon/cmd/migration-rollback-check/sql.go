@@ -962,7 +962,7 @@ func classifyAddedColumn(table relation, def *pgquery.ColumnDef) ([]columnChange
 		problem, falseForDefault, undecided := checkOnAddedColumn(c, def, defaultExpr, check.GetRawExpr())
 		// The evaluator's verdict on the default of a filled column reads no value an insert takes; the
 		// statement's own refusal covers its CHECK. What the CHECK reads still refuses on its own.
-		if problem == "" || filled && (falseForDefault || undecided) {
+		if problem == "" || filled && undecided {
 			continue
 		}
 		change := columnChange{column: column{relation: table}, undecided: undecided, risk: "adds a CHECK constraint to " + c.String() + " " + problem}
