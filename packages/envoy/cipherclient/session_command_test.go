@@ -5,8 +5,10 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os/exec"
 	"strings"
 	"testing"
@@ -44,6 +46,49 @@ func runCommand(t *testing.T, binary string, env environment, args ...string) co
 		t.Fatalf("run the command: %v", err)
 	}
 	return run
+}
+
+func TestTheInstalledCommandWithholdsAnEchoedCredential(t *testing.T) {
+	t.Parallel()
+	binary := buildSessionRequest(t)
+	const token = "fixture-origin-echo-credentials"
+	key := ciphertest.NewSigningKey(t)
+	der, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal("could not encode the signing key")
+	}
+	keyPEM := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der}))
+	for _, status := range []int{http.StatusOK, http.StatusUnauthorized} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			t.Parallel()
+			echoed := make(chan bool, 1)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				authorization := r.Header.Get("Authorization")
+				echoed <- authorization == "DPoP "+token
+				w.WriteHeader(status)
+				_, _ = io.WriteString(w, authorization)
+			}))
+			t.Cleanup(server.Close)
+			env := environment{
+				"DISPATCH_BROKER_TOKEN_FILE":    writeSecretFile(t, "dispatch-token", token+"\n"),
+				"DISPATCH_BROKER_DPOP_KEY_FILE": writeSecretFile(t, "dispatch-key.pem", keyPEM),
+				"DISPATCH_URL":                  server.URL, "HOME": t.TempDir(),
+			}
+			run := runCommand(t, binary, env, server.URL+originPath)
+			select {
+			case sent := <-echoed:
+				if !sent {
+					t.Fatal("the origin did not receive the authorization fixture")
+				}
+			default:
+				t.Fatal("the command never reached the echo origin")
+			}
+			requireNoSecret(t, "the command output", run.stdout+run.stderr, map[string]string{"echoed access token": token})
+			if !strings.Contains(run.stdout, http.StatusText(status)+"\n") {
+				t.Error("the command output omitted the HTTP status")
+			}
+		})
+	}
 }
 
 //nolint:paralleltest // the rig's requests send on http.DefaultTransport, whose idle connections another test's httptest.Server.Close closes

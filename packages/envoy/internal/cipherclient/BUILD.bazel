@@ -122,6 +122,7 @@ go_test(
         "accountsession_test.go",
         "airlock_placeholder_test.go",
         "authority_test.go",
+        "brokerclient_redaction_test.go",
         "compact_test.go",
         "connproof_test.go",
         "detect_test.go",

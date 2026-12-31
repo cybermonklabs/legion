@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -18,6 +19,8 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -101,4 +104,30 @@ func TestLiveSend(t *testing.T) {
 		t.Fatalf("the listener's answer is not a send response: %v", err)
 	}
 	t.Logf("the listener answered HTTP 200: event_id %s, recipient %s, state %s, source_session %s", accepted.EventID, accepted.Recipient, accepted.State, accepted.SourceSession)
+}
+
+//nolint:paralleltest // the rig's requests send on http.DefaultTransport, whose idle connections another test's httptest.Server.Close closes
+func TestLiveRevocationRejectsAnUnrelatedFinalRefusal(t *testing.T) {
+	rig := ciphertest.NewRig(t)
+	pane := registerPane(t, rig)
+	o := newOrigin(t)
+	env := pane.environment(t, rig).
+		with("CIPHERCLIENT_LIVE_TARGET", "fixture-target").
+		with("CIPHERCLIENT_LIVE_IDENTITY", "pane").
+		with("ENVOY_URL", o.server.URL).
+		with("CIPHERCLIENT_LIVE_EXPECT", "refused")
+	binary, err := os.Executable()
+	if err != nil {
+		t.Fatal("could not locate the live test executable")
+	}
+	cmd := exec.CommandContext(testwait.Context(t), binary, "-test.run=^TestLiveSend$")
+	cmd.Env = env.list()
+	if err := cmd.Run(); err == nil {
+		t.Fatal("the live revocation test passed when the broker required a pane session")
+	} else if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 1 {
+		t.Fatal("the live test did not start and exit with a test failure")
+	}
+	if got := len(o.taken()); got != 0 {
+		t.Errorf("the origin received %d requests after the broker refused, want none", got)
+	}
 }

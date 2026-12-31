@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -58,6 +59,54 @@ func TestDeviceLoginBrokerURLAndSessionName(t *testing.T) {
 	}
 	if got := DeviceLoginSessionName("abcdefghijklmnopqrst"); got != "device-login-abcdefghijkl" {
 		t.Errorf("session name = %q", got)
+	}
+}
+
+// Not parallel: this test sets the process-wide trade attempt budget.
+func TestDeviceLoginTradeStopsWhileAnotherProcessHoldsTheLock(t *testing.T) {
+	const budget = 100 * time.Millisecond
+	previous := deviceLoginAttempt
+	deviceLoginAttempt = budget
+	t.Cleanup(func() { deviceLoginAttempt = previous })
+
+	broker := newStubBroker(t, func(int, url.Values) (int, map[string]any) {
+		return http.StatusOK, map[string]any{"access_token": "fixture-exchanged", "token_type": "DPoP", "expires_in": 3600}
+	})
+	path := filepath.Join(t.TempDir(), "device-login.json")
+	key := testKey(t)
+	now := time.Now()
+	writeDeviceLoginSpendFile(t, path, key, deviceLoginCorpusFields{
+		CredentialID: "fixture-login", RefreshToken: "fixture-refresh", Broker: broker.URL(),
+		ExpiresAt: now.Add(time.Hour), AccessToken: "fixture-device-access", AccessExpiresAt: now.Add(time.Hour),
+	})
+	lock := path + ".lock"
+	if err := os.WriteFile(lock, []byte("1 01234567-89ab-4cde-8fab-0123456789ab\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fresh := now.Add(time.Minute)
+	if err := os.Chtimes(lock, fresh, fresh); err != nil {
+		t.Fatal(err)
+	}
+	login, err := NewDeviceLoginIdentity(path, broker.Address(), ownHTTPClient(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := New(Config{BrokerURL: broker.Address(), Key: key, Subject: login, HTTP: ownHTTPClient(t)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	watchdog := time.AfterFunc(8*budget, cancel)
+	defer watchdog.Stop()
+	started := time.Now()
+	token, err := client.Token(ctx)
+	elapsed := time.Since(started)
+	if token != nil || !errors.Is(err, context.DeadlineExceeded) || elapsed > 5*budget {
+		t.Errorf("the client waited %s on the held lock with a %s budget, timed out: %t", elapsed, budget, errors.Is(err, context.DeadlineExceeded))
+	}
+	if got := len(broker.Requests()); got != 0 {
+		t.Errorf("the broker received %d requests while the lock was held, want none", got)
 	}
 }
 
