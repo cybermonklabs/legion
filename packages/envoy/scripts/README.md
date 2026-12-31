@@ -3262,9 +3262,7 @@ when the list ends before its `total`, when its `total` changes between two page
 repeat a row. The issue list is sorted by status, so a new issue or a changed status can stop the
 export while it reads that list, which it does first: run it again. An issue's events are read up to
 the `last_seq` that the issue's own read gave, so a later event does not stop the export and is not
-in it. `dispatch-export.test.sh` (`//packages/envoy/scripts:dispatch_export_test`) runs
-both exports against a stand-in `curl` with lists of more than one page, lists that end short and
-lists that change; `bash packages/envoy/scripts/dispatch-export.test.sh` runs it without Bazel.
+in it. No test runs the two exports.
 
 ## Measuring Dispatch's statements and its write routes on the seeded database
 
