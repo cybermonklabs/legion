@@ -163,7 +163,7 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 			}
 			gotRoot, gotChild := readIssue(t, r.st.Pool(), root), readIssue(t, r.st.Pool(), child)
 			if !taken() || gotRoot.Status != "in_progress" || gotRoot.ReadmittedSeq != 4 {
-				issues := []record.Issue{gotRoot, gotChild}
+				issues := []record.Issue{*gotRoot, *gotChild}
 				_, err := store.ReadOnly(t.Context(), r.st.Pool(), "diagnose reopened root admission", func(ctx context.Context, tx pgx.Tx) (bool, error) {
 					facts, err := record.ReadLineFacts(ctx, tx, r.records, r.cfg.Project, issues, nil)
 					if err != nil {
@@ -173,7 +173,7 @@ func TestAPersonsReopenOfADoneChildReadmitsTheRootDispatchReopensWithItAndTheChi
 					lifecycle, gate := facts.Lifecycles[root], facts.Gates[root]
 					t.Logf("DIAG root admitted at generation %d, lifecycle %+v open %t, gate %+v open %t ever opened %t, queued root %t, live roots %v, line %+v, held %+v",
 						gotRoot.Generation, lifecycle, lifecycle.OpenUnderWorkflow(), gate, gate.Open(), gate.EverOpened(),
-						record.QueuedRoot(gotRoot, lifecycle, gate), record.LiveRoots(issues, facts), line, held)
+						record.QueuedRoot(*gotRoot, lifecycle, gate), record.LiveRoots(issues, facts), line, held)
 					return true, nil
 				})
 				if err != nil {
