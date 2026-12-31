@@ -3,11 +3,12 @@
 # must fail: TestAYesThatALossOvertakesIsNotKept/the_person_loses_another_project
 --- a/packages/envoy/internal/cipher/store/project_standing.go
 +++ b/packages/envoy/internal/cipher/store/project_standing.go
-@@ -69,7 +69,7 @@
+@@ -73,8 +73,7 @@
  			return err
  		}
- 		if slices.ContainsFunc(names, func(name accesscount.Name) bool { return now[name] != counts[name] }) {
--			return accesscount.ErrMoved
+ 		if moved = slices.ContainsFunc(names, func(name accesscount.Name) bool { return now[name] != counts[name] }); moved {
+-			_, err := tx.Exec(ctx, endMissingProjectSQL, project, standing.AskedAt)
+-			return err
 +			standing.Visible = false
  		}
  		_, err = tx.Exec(ctx, keepProjectStandingSQL, person, project, standing.Visibility, standing.Visible, standing.AskedAt)
