@@ -252,7 +252,7 @@ func TestTwoBuildsKeepOneOfTwoEndingsOfAShortAnswer(t *testing.T) {
 					done <- err
 				}()
 			}
-			queuedBackend(t, s.builds.database, holder, []string{application[one.through]}, lock, testwait.UntilGiveUp(t))
+			queuedBackend(t, s.builds.database, holder, []string{application[one.through]}, lock)
 		}
 		release(t, holder)
 		for _, done := range cancelled {

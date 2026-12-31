@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore/graphstoretest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -41,7 +42,7 @@ func TestAnswerActIsThatOfTheNewestAnswer(t *testing.T) {
 		{"the question comes back with its answer", NowRestored(alice, third), act},
 	} {
 		settleAsk(t, database, id, step.ending)
-		value, held, err := graphstore.CurrentValue(ctx, database.Pool, graphstore.KindAsk, id, graphstore.TupleAnswerAct)
+		value, held, err := graphstoretest.CurrentValue(ctx, database.Pool, graphstore.KindAsk, id, graphstore.TupleAnswerAct)
 		if err != nil {
 			t.Fatal(err)
 		}
