@@ -58,6 +58,8 @@ const OMITTED_V2: Record<string, string> = {
     "Searches related issues without writing a setting.",
   "POST /api/v2/projects/{key}/legion-outages":
     "The daemon's outage report, an operational publication rather than a setting.",
+  "POST /api/v2/projects/{key}/test-reports":
+    "A CI job's test report, an operational publication rather than a setting.",
   "PUT /api/v2/projects/{key}/legion/fence":
     "The daemon raises its writer fence, an operational publication rather than a setting.",
   "PUT /api/v2/projects/{key}/access":
