@@ -164,26 +164,21 @@ func claimWorkEnded(ctx context.Context, records record.Store, tx pgx.Tx, c supe
 			return "", err
 		}
 	}
+	end, err := record.WorkEnded(ctx, records, tx, *issue, root)
+	if err != nil {
+		return "", err
+	}
 	var ended string
-	switch {
-	case !record.InWorkflow(*issue):
+	switch end {
+	case record.WorkEndLeft:
 		ended = fmt.Sprintf("%s has left the workflow (phase %s, status %s), so the work of %s ended and no grant is minted for it",
 			c.Issue, issue.Phase, issue.Status, c.Token)
-	case root != nil && root.Lingers() && (root.Status == record.DoneStatus || root.DispatchStatus == record.DoneStatus):
+	case record.WorkEndRootDone:
 		ended = fmt.Sprintf("the root %s of %s closed done, so the work of %s ended and no grant is minted for it", c.Tree, c.Issue, c.Token)
-	case !rooted && root != nil && record.LingerHolds(*root):
-		spared, err := records.SparedThroughLinger(ctx, tx, *root)
-		if err != nil || spared[issue.Key] && issue.StoppedBy == "" {
-			return "", err
-		}
+	case record.WorkEndRootStopped:
 		ended = fmt.Sprintf("the stop of the root %s left the tree of %s, so the work of %s ended and no grant is minted for it", c.Tree, c.Issue, c.Token)
 	default:
 		return "", nil
-	}
-	if rooted {
-		if held, err := record.OperatorHoldsTree(ctx, records, tx, *issue); err != nil || held {
-			return "", err
-		}
 	}
 	spared, err := lingerKeeps(ctx, records, tx, *issue, !rooted && root != nil && record.LingerHolds(*root), c.Token)
 	if err != nil || spared {

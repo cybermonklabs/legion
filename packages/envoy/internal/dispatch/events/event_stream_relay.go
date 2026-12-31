@@ -131,12 +131,11 @@ type EventStreamRelay struct {
 	dial                  func(ctx context.Context) (*pgx.Conn, error)
 	coalesce, gapFallback time.Duration
 	clock                 clock.Clock
-	aroundPage            func() (ended func())
-	aroundRead            func() (ended func())
-	afterRead             func(safe int64, gap Gap)
 	lagEvery              time.Duration
 	gapLimit, keptLimit   int
 	counts                readAheadCounts
+
+	relayTestHooks
 
 	running duty.Work
 
@@ -357,31 +356,22 @@ func (r *EventStreamRelay) run(ctx context.Context, g *relayGeneration) {
 			}
 		}
 		gaps.stop()
-		var ended func()
-		if r.aroundRead != nil {
-			ended = r.aroundRead()
-		}
+		ended := r.beforeRead()
 		started := timers.Now()
 		safe, gap, ok := r.read(ctx, g, checkReset)
 		for !ok {
 			r.measureLag(g, timers.Now(), timers.Now().Sub(started))
 			if timers.Sleep(ctx, EventRelayRetry) != nil {
-				if ended != nil {
-					ended()
-				}
+				ended()
 				return
 			}
 			safe, gap, ok = r.read(ctx, g, checkReset)
 		}
-		if ended != nil {
-			ended()
-		}
+		ended()
 		gaps.schedule(safe, gap)
 		r.measureLag(g, timers.Now(), timers.Now().Sub(started))
 		r.readAhead(ctx, g, checkReset)
-		if r.afterRead != nil {
-			r.afterRead(safe, gap)
-		}
+		r.runAfterRead(safe, gap)
 	}
 }
 
@@ -445,11 +435,7 @@ func gapAbove(horizon *Horizon, safe int64) Gap {
 }
 
 func (r *EventStreamRelay) page(ctx context.Context, after, through int64) (page, stored []model.Event, log string, err error) {
-	if r.aroundPage != nil {
-		if ended := r.aroundPage(); ended != nil {
-			defer ended()
-		}
-	}
+	defer r.beforePage()()
 	page, stored, log, err = r.deps.ReadLog(ctx, after, through, r.deps.PageLimit)
 	if err == nil {
 		err = knownEventLog(log)
