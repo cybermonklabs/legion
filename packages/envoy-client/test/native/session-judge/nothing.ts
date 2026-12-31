@@ -54,6 +54,7 @@ export const NOTHING: Facts = {
   taken: new Map(),
   highestById: new Map(),
   dropped: new Map(),
+  shownAway: new Map(),
   passed: new Set(),
   had: NONE,
   putOff: new Map(),

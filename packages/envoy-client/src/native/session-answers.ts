@@ -185,7 +185,7 @@ function refused(turn: Turn, attempt: Attempt, refusal: SessionCallRefusal): voi
     );
     if (follows === turn.state.follows) {
       if (attempt.list.version === follows.version) defer(turn, attempt, paceOf(turn, attempt));
-      else settle(turn, "list", attempt.call);
+      else settle(turn, "list", lastTry(turn, attempt));
       return;
     }
     update(turn, { follows });
@@ -306,6 +306,14 @@ const isQuestion = ({ changes, debts, notices }: ListCall): boolean =>
   changes.length === 0 &&
   notices.size === 0;
 
+/** The newest try of the same list: a definite answer to any of them ends the others, also once another list has to take its place. */
+function lastTry({ state }: Turn, { call, list }: Extract<Attempt, { kind: "list" }>): number {
+  const tries = state.attempts.flatMap((one) =>
+    one.kind === "list" && one.list.version === list.version ? [one.call] : []
+  );
+  return Math.max(call, ...tries);
+}
+
 /** Whether this try signs in for another reason than that list, so its answer can still name the list that stands. */
 const isOtherStart = (attempt: Attempt, { debts }: ListCall): boolean =>
   attempt.kind === "list" && attempt.list.start && attempt.list.debts.start !== debts.start;
@@ -333,7 +341,7 @@ function listAnswered(
   const isLost = result.status === "no_list";
   const { list: before } = turn.state.lanes;
   if (isNew) outdate(turn, (one) => isOtherStart(one, list));
-  settle(turn, "list", isNew ? Infinity : call);
+  settle(turn, "list", isNew ? Infinity : lastTry(turn, attempt));
   update(turn, {
     follows,
     saving: follows.news.some(({ id }) => id === saving?.id) ? saving : undefined,

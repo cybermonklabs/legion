@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import { hexId } from "../../test/native/hex-id";
 import {
+  ack,
   answerTo,
   comes,
   copy,
@@ -141,6 +142,14 @@ test("confirmed H9: after a restart mail that was handled before is nothing miss
   saveAll(rig);
   beat(rig, 10, 20, known(5n));
   expect(times(rig)).toEqual([10, 10]);
+});
+
+test("HB11: a program that handled its last message three weeks ago has both times of its newest heartbeat", () => {
+  const rig = ack(comes(running(), copy(1)).word("m1", "handled"));
+  beat(rig, 100, 200, known(1n));
+  const sent = 21 * 24 * 3_600_000;
+  beat(rig, sent, sent + 300, known(1n));
+  expect(times(rig)).toEqual([sent, sent]);
 });
 
 test("confirmed H10: a late answer does not cover what a newer one showed missing", () => {

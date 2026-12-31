@@ -28,7 +28,7 @@ import { hostIsDone } from "./row";
 import { forgetMail, free, hasWaiting } from "./session-delivery";
 import { elsewhereUntil } from "./session-elsewhere";
 import { isGapBeingSaved } from "./session-news";
-import { numbered, paced } from "./session-refusals";
+import { numbered, paced, type Refusal } from "./session-refusals";
 import {
   type Attempt,
   isHeldElsewhere,
@@ -91,7 +91,11 @@ function readNow(turn: Turn, read: ReadCall): ReadCall | undefined {
 }
 
 export function callRead(turn: Turn): void {
-  if (turn.state.end !== undefined && (turn.state.mailbox.reading !== "none" || !owed(turn.state)))
+  const { end, mailbox } = turn.state;
+  if (
+    end !== undefined &&
+    ((mailbox.reading !== "none" && !isRefusalAhead(turn.state)) || !owed(turn.state))
+  )
     return;
   if (!can(turn, turn.state.lanes.mail)) return;
   const demand = readWanted(turn.state.mailbox, {
@@ -151,6 +155,26 @@ function hasReceipt(state: Session): boolean {
   );
 }
 
+const opensAt = (pace: Pace): number => regular(pace, -Infinity).wait?.until ?? -Infinity;
+
+/** Whether neither a wait nor a pause holds this refusal beyond the time that the end leaves it. */
+const isRefusalInTime = ({ elsewhere, end }: Session, refusal: Refusal): boolean =>
+  Math.max(opensAt(refusal), elsewhereUntil(elsewhere, { kind: "refuse", store: refusal.store })) <=
+  (end?.sendAt ?? Infinity);
+
+/** Whether the next page can show a message whose refusal has no answer yet, and nothing of this page waits for the host. */
+function isRefusalAhead(state: Session): boolean {
+  const { mailbox, refusals } = state;
+  const shown = numbered(refusals, mailbox);
+  return (
+    mailbox.reading !== "none" &&
+    mailbox.hasMore &&
+    free(state) &&
+    !hasWaiting(state) &&
+    [...refusals.pending].some(([id, one]) => !shown.has(id) && isRefusalInTime(state, one))
+  );
+}
+
 /**
  * Whether a session that ends waits for a receipt or a refusal: one is out, or it can go before the end of the presence.
  * A call that the service refuses counts as one that can go, since a heartbeat can still come.
@@ -158,36 +182,35 @@ function hasReceipt(state: Session): boolean {
 function owed(state: Session): boolean {
   const { attempts, elsewhere, end, follows, lanes, mailbox, name, refusals } = state;
   const { sendAt = Infinity } = end ?? {};
-  const isHeld = (kind: "receipt" | "refuse", store = ""): boolean =>
-    elsewhereUntil(elsewhere, { kind, store }) > sendAt;
-  const opensAt = (pace: Pace): number => regular(pace, -Infinity).wait?.until ?? -Infinity;
+  const isHeld =
+    elsewhereUntil(elsewhere, { kind: "receipt", store: mailbox.store ?? "" }) > sendAt;
   const goes = (pace: Pace): boolean => opensAt(pace) <= sendAt;
   const isOut = (which: Attempt["kind"]): boolean => attempts.some(({ kind }) => kind === which);
   const { closedUntil = -Infinity } = lanes.mail;
   const isReadOut = attempts.some(
     (open) => open.kind === "mail" && (open.read.moment > mailbox.readsFrom || closedUntil < sendAt)
   );
-  const isReadable =
-    mailbox.reading !== "none" ||
-    ((!isMailHeld(follows) || opensAt(lanes.list) < sendAt || isOut("list")) &&
-      (Math.max(opensAt(lanes.mail), pageWait(mailbox) ?? 0) < sendAt || isReadOut));
-  if (!isReadable) return false;
+  const canRead =
+    (!isMailHeld(follows) || opensAt(lanes.list) < sendAt || isOut("list")) &&
+    (Math.max(opensAt(lanes.mail), pageWait(mailbox) ?? 0) < sendAt || isReadOut);
+  if (mailbox.reading === "none" && !canRead) return false;
+  if (canRead && isRefusalAhead(state)) return true;
   const isPlaceOut = attempts.some(
     (open) =>
       open.kind === "receipt" &&
       (open.request.places.get(name)?.seq ?? -1n) > (mailbox.answered?.seq ?? -1n)
   );
   const shown = numbered(refusals, mailbox);
+  const canShow = (id: string): boolean => mailbox.reading === "none" || shown.has(id);
   return (
     [...refusals.pending].some(
-      ([id, pace]) =>
-        (shown.has(id) && goes(pace) && !isHeld("refuse", pace.store)) ||
+      ([id, refusal]) =>
+        (canShow(id) && isRefusalInTime(state, refusal)) ||
         attempts.some((open) => open.kind === "refuse" && open.messageId === id)
     ) ||
     isPlaceOut ||
     (hasReceipt(state) &&
-      ((!isHeld("receipt", mailbox.store) &&
-        (goes(lanes.receipt) || (lanes.receipt.hold === "repair" && hasNews(state)))) ||
+      ((!isHeld && (goes(lanes.receipt) || (lanes.receipt.hold === "repair" && hasNews(state)))) ||
         isOut("receipt")))
   );
 }

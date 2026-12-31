@@ -157,7 +157,7 @@ export const REFUSED_CONTROLS: readonly Control[] = [
     edits: [
       [
         "session-answers.ts",
-        'if (attempt.list.version === follows.version) defer(turn, attempt, paceOf(turn, attempt));\n      else settle(turn, "list", attempt.call);',
+        'if (attempt.list.version === follows.version) defer(turn, attempt, paceOf(turn, attempt));\n      else settle(turn, "list", lastTry(turn, attempt));',
         "defer(turn, attempt, paceOf(turn, attempt));",
       ],
     ],
