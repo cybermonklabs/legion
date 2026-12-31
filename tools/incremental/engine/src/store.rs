@@ -264,9 +264,10 @@ pub struct Store {
     /// For each file of the outputs that are kept now, the file of the host's that it says has the same bytes
     /// ([`Store::copies_are`]).
     copies: RefCell<HashMap<PathBuf, PathBuf>>,
-    /// The stamp, links and digest of each file of the host's that the store kept as its object since this was asked last, as
-    /// the read found them, before the store's name of it moved its time of a change ([`Store::read_before`]).
-    read_before: RefCell<Vec<(world::Stamp, u64, String)>>,
+    /// Of each file of the host's that the store kept as its object since this was asked last, by each path at which it was read
+    /// (the output's, and the host's own): the stamp, links and digest as the read found them, before the store's name of it moved
+    /// its time of a change ([`Store::read_before`]).
+    read_before: RefCell<Vec<(PathBuf, world::Stamp, u64, String)>>,
     /// The device of a file in `scratch/`, and so in `objects/`, where each file of `scratch/` goes ([`Store::file_device`]).
     file_device: Cell<Option<u64>>,
     /// The object that the last [`Store::restore`] found damaged, where it did, and where it is now ([`Store::set_aside`]).
@@ -1234,9 +1235,10 @@ impl Store {
         std::mem::take(&mut *self.written_to.borrow_mut())
     }
 
-    /// The stamp, links and digest of each file of the host's that the store kept as its object since this was asked last, as
-    /// its read found them: the name that the store made of it later moved its time of a change.
-    pub fn read_before(&self) -> Vec<(world::Stamp, u64, String)> {
+    /// Of each file of the host's that the store kept as its object since this was asked last, by each path at which it was read
+    /// (the output's, and the host's own): the stamp, links and digest as its read found them. The name that the store made of it
+    /// later moved its time of a change.
+    pub fn read_before(&self) -> Vec<(PathBuf, world::Stamp, u64, String)> {
         std::mem::take(&mut *self.read_before.borrow_mut())
     }
 
@@ -1330,12 +1332,14 @@ impl Store {
         {
             let after = world::Stamp::of(&now);
             self.checked.borrow_mut().insert(digest.clone(), (after, now.nlink()));
-            self.named.borrow_mut().push((beside, before, after));
+            self.named.borrow_mut().push((beside.clone(), before, after));
         }
         if is_written_to {
             self.written_to.borrow_mut().push(path.to_owned());
         }
-        self.read_before.borrow_mut().push((read.0, read.1, digest.clone()));
+        let mut read_before = self.read_before.borrow_mut();
+        read_before.push((path.to_owned(), read.0, read.1, digest.clone()));
+        read_before.push((beside, read.0, read.1, digest.clone()));
         Ok(Some(digest))
     }
 
