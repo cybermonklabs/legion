@@ -1121,8 +1121,7 @@ test("c-c-expiry-notice: at 390 px the page does not scroll sideways and each to
       fields: { ...longest, revoked_at: revokedAt, revoked_by: "admin@example.com" },
       lines: 4,
       name: "Short-lived token",
-      third:
-        /^Created 11mo ago · Used 11mo ago · Revoked (May 1|1 May) by admin@example\.com$/,
+      third: /^Created 11mo ago · Used 11mo ago · Revoked (May 1|1 May) by admin@example\.com$/,
       token: tokens.shortLived,
     },
   ];
@@ -1592,9 +1591,7 @@ test("a token that another person revoked is one line of a table the column hold
       `the card's words at ${width} px, each whole`
     ).toEqual({ facts: true, name: true });
     expect(mark, "beside the name").toBe("Revoked");
-    expect(facts.text).toMatch(
-      /^Created .+ · Used never · Revoked \S+ \S+ by admin@example\.com$/
-    );
+    expect(facts.text).toMatch(/^Created .+ · Used never · Revoked \S+ \S+ by admin@example\.com$/);
     await assertPageFits(page);
     await section.screenshot({ path: testInfo.outputPath(`revoked-by-another-${width}.png`) });
   }
@@ -1634,7 +1631,10 @@ test("at 390 px the card of a revoked token keeps its name whole beside Revoked 
     const { facts, mark, name } = await revokedCard(card);
     expect(name.whole, `the name ${label} stands whole`).toBe(true);
     expect(mark, `beside the name ${label}`).toBe("Revoked");
-    expect(facts.text.replace(/Revoked \S+ \S+/, "Revoked on a day"), `the last line of ${label}`).toBe(
+    expect(
+      facts.text.replace(/Revoked \S+ \S+/, "Revoked on a day"),
+      `the last line of ${label}`
+    ).toBe(
       `Created 12mo ago · Used 12mo ago · Revoked on a day${by === undefined ? "" : ` by ${by}`}`
     );
     expect(facts.whole, `"${facts.text}" cut nowhere`).toBe(true);
@@ -1655,9 +1655,10 @@ test("at 390 px the card of a revoked token keeps its name whole beside Revoked 
       await dialog.evaluate((form) => form.querySelector("p")?.textContent),
       `the first line of ${name}'s dialog`
     ).toBe(`dsp_${token.prefix} · revoked ${at} by ${by ?? "you"}`);
-    expect(await wholeWords(dialog), `${by ?? "you"} stands whole in the width of ${name}'s dialog`).toBe(
-      true
-    );
+    expect(
+      await wholeWords(dialog),
+      `${by ?? "you"} stands whole in the width of ${name}'s dialog`
+    ).toBe(true);
     await assertPageFits(page);
     await dialog.screenshot({
       path: testInfo.outputPath(`revoked-by-another-dialog-${index + 1}.png`),

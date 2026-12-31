@@ -115,28 +115,22 @@ function CardFacts({
     forms
   );
   const tight = form === forms - 1;
-  const end =
-    revoked ? (
-      <RevokedOn
-        className={textSecondaryOnSurface}
-        date={shortDate}
-        person={person}
-        token={token}
-      />
-    ) : state === "expired" ? (
-      <span className={textSecondaryOnSurface}>Expired</span>
-    ) : at === undefined ? null : (
-      <>
-        Expires{" "}
-        <FixedTimestamp
-          at={token.expires_at}
-          className={soon ? inlineWarningText : textSecondaryOnSurface}
-          title={at.toLocaleString()}
-        >
-          {dates[Math.min(form, dates.length - 1)]}
-        </FixedTimestamp>
-      </>
-    );
+  const end = revoked ? (
+    <RevokedOn className={textSecondaryOnSurface} date={shortDate} person={person} token={token} />
+  ) : state === "expired" ? (
+    <span className={textSecondaryOnSurface}>Expired</span>
+  ) : at === undefined ? null : (
+    <>
+      Expires{" "}
+      <FixedTimestamp
+        at={token.expires_at}
+        className={soon ? inlineWarningText : textSecondaryOnSurface}
+        title={at.toLocaleString()}
+      >
+        {dates[Math.min(form, dates.length - 1)]}
+      </FixedTimestamp>
+    </>
+  );
   return (
     <p
       className={`mt-2 text-xs ${revoked ? "wrap-anywhere" : "truncate"} ${tight ? "tracking-tighter" : ""} ${textMutedOnSurface}`}

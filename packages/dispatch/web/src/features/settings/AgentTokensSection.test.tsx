@@ -1647,7 +1647,7 @@ test("below the table's width each token is a card of three lines, and its name 
     }),
     tokenNamed("soon", { expires_at: new Date(2026, 11, 8, 12).toISOString() }),
     tokenNamed("revoked", {
-      expires_at: new Date(2027, 11, 1, 12).toISOString(),
+      expires_at: new Date(2027, 10, 20, 12).toISOString(),
       revoked_at: new Date(2026, 11, 1, 12).toISOString(),
     }),
     tokenNamed("expired", { expires_at: new Date(2026, 11, 1, 12).toISOString() }),
@@ -1691,7 +1691,7 @@ test("below the table's width each token is a card of three lines, and its name 
       ],
       ["expired", "Created 3mo ago · Used never · Expired"],
     ]);
-    expect(ended.textContent).not.toContain(dayMonth.format(new Date(2027, 11, 1, 12)));
+    expect(ended.textContent).not.toContain(dayMonth.format(new Date(2027, 10, 20, 12)));
 
     await user.click(within(name).getByRole("button", { name: long }));
     const dialog = await screen.findByRole("dialog", { name: `Edit ${long}` });
@@ -3306,7 +3306,10 @@ test("a revoke pressed on a list read before an administrator's revoke shows the
       const cell = screen.getByText("architect").closest("tr")?.lastElementChild;
       return [cell?.textContent, cell?.querySelector("[title]")?.getAttribute("title")];
     };
-    expect(revoked()).toEqual(["Revoked", `Revoked ${pressedOn.toLocaleString()}`]);
+    expect(revoked()).toEqual([
+      `Revoked ${dayMonthYear.format(pressedOn)}`,
+      `Revoked ${pressedOn.toLocaleString()}`,
+    ]);
 
     reread.resolve([
       { ...token, revoked_at: REVOKED_AT.toISOString(), revoked_by: "admin@example.com" },
