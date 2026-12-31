@@ -330,7 +330,6 @@ class ReleaseWorkflowImageTagsTest(ReleaseWorkflowTestCase):
 case "$3" in
   inspect)
     if [ "$4" = --format ]; then
-      # A registry can answer a read of the tag with the digest it held before the write.
       reads=$(( $(cat "$READS") + 1 ))
       printf '%s' "$reads" > "$READS"
       if [ "$reads" -le "$STALE_READS" ]; then printf '%s\\n' "$STALE"; else printf '%s\\n' "$DIGEST"; fi
@@ -380,9 +379,6 @@ esac
             self.assertEqual(latest(newer, held).returncode, 0)
             self.assertEqual(len(writes.read_text().splitlines()), 1)
             self.assertEqual((reads.read_text(), sleeps.read_text()), ("1", ""))
-        # A read just after the write can still name the digest the tag held before it (run 52994341681
-        # read 74.1.0's digest back about 1 s after moving latest to 74.2.0's). The step reads again until
-        # the tag names the written digest, and fails if it never does.
         for stale_reads in (1, 11):
             result = latest(newer, "missing", stale_reads=stale_reads)
             self.assertEqual(result.returncode, 0, result.stderr)

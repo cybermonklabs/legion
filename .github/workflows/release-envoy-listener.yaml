@@ -293,10 +293,6 @@ jobs:
             exit 1
           fi
           docker buildx imagetools create --tag "$ref" "$IMAGE@$DIGEST"
-          # For some seconds after the write, the registry can answer a read of the tag with the digest it
-          # held before (run 52994341681 read 74.1.0's digest about 1 s after moving latest to 74.2.0's).
-          # Read again until the tag names the written digest; a tag that names another digest after 12
-          # reads fails the step.
           for attempt in {1..12}; do
             stored=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$ref")
             if [ "$stored" = "$DIGEST" ]; then
