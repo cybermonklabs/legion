@@ -105,6 +105,11 @@ func treeToCompare(tree *Node, document string) (*Node, func(*Node) *Node, error
 	if err != nil {
 		return nil, nil, fmt.Errorf("pmdoc: the %s document as its markdown reads back holds other blocks: %w", document, err)
 	}
+	for read, block := range twins {
+		if id := block.ID(); read.ID() != id {
+			read.SetID(id)
+		}
+	}
 	return compared, func(block *Node) *Node { return twins[block] }, nil
 }
 
@@ -125,21 +130,16 @@ func UnchangedUploadedBlock(next, live *Node) bool {
 
 func asReadBack(tree *Node) *Node {
 	written := asWritten(tree)
-	if read := addressesAsText(written, false); read != written {
+	if read := inlineAsReadBack(written, false); read != written {
 		return asWritten(read)
 	}
 	return written
 }
 
-func addressesAsText(node *Node, onOneLine bool) *Node {
+func inlineAsReadBack(node *Node, onOneLine bool) *Node {
 	switch node.Type {
 	case "text":
-		for index, mark := range node.Marks {
-			if writtenAsItsText(mark, []*Node{node}) {
-				return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: slices.Delete(slices.Clone(node.Marks), index, index+1)}
-			}
-		}
-		return node
+		return textAsReadBack(node)
 	case "hardbreak":
 		if onOneLine {
 			return &Node{Type: "text", Text: " "}
@@ -152,7 +152,7 @@ func addressesAsText(node *Node, onOneLine bool) *Node {
 	}
 	children, kept := node.Children, true
 	for index, child := range children {
-		read := addressesAsText(child, onOneLine)
+		read := inlineAsReadBack(child, onOneLine)
 		if read == child {
 			continue
 		}
@@ -165,6 +165,35 @@ func addressesAsText(node *Node, onOneLine bool) *Node {
 		return node
 	}
 	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: node.Marks, Children: children}
+}
+
+func textAsReadBack(node *Node) *Node {
+	marks, kept := make([]Mark, 0, len(node.Marks)), true
+	for _, mark := range node.Marks {
+		switch {
+		case mark.Type == "link" && readsAsAddress(mark, node):
+			kept = false
+			continue
+		case mark.Type == "strong" && attrsOf[StrongAttrs](mark.Attrs.Core).Marker.Value() != "*":
+			mark.Attrs.Core, kept = StrongAttrs{Marker: Some("*")}, false
+		case mark.Type == "emphasis" && attrsOf[EmphasisAttrs](mark.Attrs.Core).Marker.Value() != "*":
+			mark.Attrs.Core, kept = EmphasisAttrs{Marker: Some("*")}, false
+		}
+		marks = append(marks, mark)
+	}
+	if kept {
+		return node
+	}
+	return &Node{Type: node.Type, Attrs: node.Attrs, Text: node.Text, Marks: marks}
+}
+
+func readsAsAddress(mark Mark, node *Node) bool {
+	if writtenAsItsText(mark, []*Node{node}) {
+		return true
+	}
+	link := attrsOf[LinkAttrs](mark.Attrs.Core)
+	length, www := literalURL([]byte(node.Text), &literalDomains{from: -1, end: -1})
+	return length > 0 && length == len(node.Text) && !www && link.Href.Value() == node.Text && link.Title.Value() == ""
 }
 
 func unchangedWrittenAttrs(n, o *Node) bool {
