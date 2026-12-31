@@ -896,10 +896,11 @@ func TestAnAnswerKeptForARepeatedReadIsConfirmed(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			f := newMergedFamily(t, "abc")
-			issue, facts := f.issues[0], core.IssueGitHubFacts{}
+			issue := f.issues[0]
+			ctx := core.WithCloseRequest(t.Context(), issue)
 			var repeated *core.CloseCheckRead
 			for range 2 {
-				read, err := f.served.ReadCloseChecks(facts.Under(t.Context(), issue), issue, nil, false)
+				read, err := f.served.ReadCloseChecks(ctx, issue, nil, func(context.Context) error { return nil })
 				if err != nil {
 					t.Fatalf("read the checks of %s: %v", issue, err)
 				}

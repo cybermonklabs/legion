@@ -4,7 +4,6 @@ package access_test
 
 import (
 	"context"
-	"maps"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,6 +19,7 @@ import (
 )
 
 const (
+	linkedRepo        = "acme/tools"
 	openHiddenCloses  = `update issues set status = 'triage', closed_at = null where key = any($1)`
 	storeHiddenResult = `
 		insert into check_results (id, issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256,
@@ -37,7 +37,7 @@ type hiddenClose struct {
 
 func newHiddenClose(t *testing.T, check string, compared func(base, head string) (int, string)) hiddenClose {
 	t.Helper()
-	options, _ := testserver.ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseCheckRepo: true}, nil, "main", compared)
+	options, _ := testserver.ResultsGitHubCountedOptions(t, map[string]bool{apitest.CloseCheckRepo: true, linkedRepo: true}, nil, "main", compared)
 	rig := hiddenClose{PrivateProjectRig: testserver.NewPrivateProjectRig(t, options)}
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
 	testserver.SetDefaultRepository(t, rig.Handler, apitest.BrokerTestProject, apitest.CloseCheckRepo)
@@ -243,36 +243,39 @@ func TestADryRunOfACloseTellsNothingOfAParentThatItsCallerDoesNotSee(t *testing.
 
 func TestACloseThatClearsItsParentIsRefusedTheSameWithAnyParent(t *testing.T) {
 	t.Parallel()
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
-	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
-	testserver.SetDefaultRepository(t, rig.Handler, apitest.BrokerTestProject, apitest.CloseCheckRepo)
-	seen := rig.Issue(t, apitest.BrokerTestProject, "A parent that everyone sees", nil)
+	const (
+		linkedMerge, newMerge = "8181818181818181818181818181818181818181", "8282828282828282828282828282828282828282"
+		linked, added         = "https://github.com/" + linkedRepo + "/pull/70", "https://github.com/" + linkedRepo + "/pull/71"
+	)
+	rig := newHiddenClose(t, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary+` when="after_merge" ci_repo="`+linkedRepo+`"`), func(base, head string) (int, string) {
+		if base == "main" && (head == linkedMerge || head == newMerge) {
+			return http.StatusOK, "behind"
+		}
+		return diverged(base, head)
+	})
+	apitest.LinkPullRequests(t, rig.Handler, rig.issue, linked)
+	apitest.WriteKnownMergeOnBase(t, rig.Database, linkedRepo, 70, linkedMerge, "", "main", linkedMerge)
+	apitest.WriteKnownMergeOnBase(t, rig.Database, linkedRepo, 71, newMerge, "", "main", newMerge)
+	apitest.SeedExec(t, rig.Database, "the pull request that is not linked merged later, and is read through the issue's repository", `
+		update pull_request_heads set read_via = $1, merged_at = merged_at + interval '1 hour' where repo = $2 and number = 71
+	`, apitest.CloseCheckRepo, linkedRepo)
+	rig.record(t, rig.issue, "pass", shownResultRun, linkedMerge)
 	hidden := rig.Issue(t, apitest.PrivateTestProject, "A parent in private", nil)
-	issue := rig.Issue(t, apitest.BrokerTestProject, "Closes without its parent", nil)
-	apitest.CloseCheckDocument(t, rig.Handler, issue, apitest.CiCheckBlock("k1", apitest.CiCheckOrdinary))
-	apitest.WritePullRequestHeads(t, rig.Database, apitest.PullRequestHead{Repo: "acme/gadgets", Number: 5, State: "merged", MergedAt: &apitest.MergedHeadsAt})
-	rig.MakePrivate(t)
-	const added = "https://github.com/acme/gadgets/pull/5"
-	closing := map[string]any{"status": "done", "parent": nil, "external_links": []map[string]string{{"url": added}}}
-	preview := maps.Clone(closing)
-	preview["dry_run"] = true
-	for _, way := range []struct {
-		name, method, path string
-		fields             map[string]any
-	}{
-		{"PATCH v1", http.MethodPatch, "/api/v1/issues/" + issue, closing},
-		{"PATCH v2", http.MethodPatch, "/api/v2/issues/" + issue, closing},
-		{"dry run", http.MethodPost, apitest.LegionStatusChangePath(issue), preview},
-	} {
+	rig.hide(t)
+	if stands := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.issue), "k1").PassStands; stands.Answer != model.PassStandsYes {
+		t.Fatalf("before the close k1 stands %+v, want yes", stands)
+	}
+	closing := map[string]any{"status": "done", "parent": nil, "external_links": []map[string]string{{"url": linked}, {"url": added}}}
+	for _, version := range []string{"v1", "v2"} {
 		under := func(parent any) *httptest.ResponseRecorder {
-			apitest.RequireTaken(t, "move the issue", rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+issue, map[string]any{"parent": parent}), http.StatusOK)
-			return apitest.DispatchRequest(t, rig.Handler, way.method, way.path, way.fields, apitest.UnlistedPerson)
+			apitest.RequireTaken(t, "move the issue", rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+rig.issue, map[string]any{"parent": parent}), http.StatusOK)
+			return apitest.DispatchRequest(t, rig.Handler, http.MethodPatch, "/api/"+version+"/issues/"+rig.issue, closing, apitest.UnlistedPerson)
 		}
 		none := under(nil)
-		apitest.CloseCheckRefusal(t, none, http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", added)
-		for what, parent := range map[string]string{"sees": seen, "does not see": hidden} {
+		apitest.CloseCheckRefusal(t, none, http.StatusConflict, "ISSUE_CLOSE_BASIS_CHANGED", added+" and the removal of its parent", "k1 (no")
+		for what, parent := range map[string]string{"sees": rig.above, "does not see": hidden} {
 			if answer := under(parent); answer.Code != none.Code || answer.Body.String() != none.Body.String() {
-				t.Errorf("%s of an issue whose parent its caller %s: %d %s, want the answer of an issue with no parent: %d %s", way.name, what, answer.Code, answer.Body, none.Code, none.Body)
+				t.Errorf("a %s PATCH of an issue whose parent its caller %s: %d %s, want the answer of an issue with no parent: %d %s", version, what, answer.Code, answer.Body, none.Code, none.Body)
 			}
 		}
 	}
