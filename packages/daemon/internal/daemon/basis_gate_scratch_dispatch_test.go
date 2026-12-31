@@ -64,6 +64,10 @@ func (h *outboxHold) holds(row record.OutboxRow) bool {
 	return h.held[row.Issue][row.Kind] && !h.released[row.ID]
 }
 
+func insertAtEnd(markdown string) map[string]string {
+	return map[string]string{"op": "insert", "after": "end", "markdown": markdown}
+}
+
 func (r *personHandoverRig) dispatchRowsDone(key string) {
 	t := r.t
 	t.Helper()

@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/record/recordtest"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -87,4 +88,16 @@ func seedLineRole(p phase.Phase) claim.Role { return recordtest.LineRole(p) }
 func (r *personHandoverRig) resolveAsk(ask string, identity scratchIdentity) {
 	r.t.Helper()
 	dispatchCallAs(r.t, r.baseURL, http.MethodPost, "/api/v1/asks/"+ask+"/resolve", map[string]any{"kind": "resolved", "reason": "The request is withdrawn."}, nil, identity)
+}
+
+func (r *personHandoverRig) launchedArchitect(key string) storedTask {
+	t := r.t
+	t.Helper()
+	settled(t, r.d, "admit "+key+" into a slot", func(s api.State) bool { return slices.Contains(s.Admission.Active, key) })
+	token := r.architectToken(key)
+	testwait.Eventually(t, "the daemon to launch the architect of "+key, func() bool { return r.launches(string(token)) > 0 })
+	launch := lastLaunch(t, r.rt, token)
+	session, secret := registerLaunch(t, r.d, launch)
+	r.architects[key] = rigArchitect{launch: launch, session: session, secret: secret}
+	return r.heldStartTask(key)
 }

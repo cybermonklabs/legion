@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -270,6 +271,104 @@ func (h *handoverHold) before(ctx context.Context, row record.OutboxRow, payload
 	case <-held.read:
 	case <-ctx.Done():
 	}
+}
+
+func (e scratchEvent) version() int {
+	var payload struct {
+		Version int `json:"version"`
+	}
+	_ = json.Unmarshal(e.Payload, &payload)
+	return payload.Version
+}
+
+func (h *handoverHold) hold(issue string, generation uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.held == nil {
+		h.held = map[string]*heldHandover{}
+	}
+	h.held[issue] = &heldHandover{generation: generation, read: make(chan struct{})}
+}
+
+func (h *handoverHold) readOnce(issue string) {
+	h.mu.Lock()
+	held := h.held[issue]
+	h.mu.Unlock()
+	if held != nil {
+		held.once.Do(func() { close(held.read) })
+	}
+}
+
+func (h *handoverHold) row(issue string) int64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if held := h.held[issue]; held != nil {
+		return held.row
+	}
+	return 0
+}
+
+func (h *handoverHold) generation(issue string) uint64 {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if held := h.held[issue]; held != nil {
+		return held.generation
+	}
+	return 0
+}
+
+type storedTask struct {
+	ID         string
+	Generation int64
+	Kept       record.KeptDecisions
+}
+
+func (r *personHandoverRig) storedTask(token claim.Token) storedTask {
+	t := r.t
+	t.Helper()
+	var task storedTask
+	var kept []byte
+	err := r.pool.QueryRow(t.Context(), `select delivery_id, generation, kept_decisions from pending_task_deliveries where claim_token = $1`,
+		string(token)).Scan(&task.ID, &task.Generation, &kept)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return storedTask{}
+	}
+	if err != nil {
+		t.Fatalf("read the task claim %s holds: %v", token, err)
+	}
+	if len(kept) > 0 {
+		if err := json.Unmarshal(kept, &task.Kept); err != nil {
+			t.Fatalf("decode the kept decisions of the task claim %s holds: %v", token, err)
+		}
+	}
+	return task
+}
+
+func (r *personHandoverRig) heldStartTask(key string) storedTask {
+	t := r.t
+	t.Helper()
+	generation := r.handovers.generation(key)
+	if generation == 0 {
+		t.Fatalf("the rig holds no architect start of %s", key)
+	}
+	if recorded := r.record(key).Generation; recorded != generation {
+		t.Fatalf("%s stands at generation %d, want %d, the generation whose architect start the rig holds", key, recorded, generation)
+	}
+	token := r.architectToken(key)
+	task := testwait.Until(t, fmt.Sprintf("the claim of the architect of %s to hold the start task of generation %d", key, generation), func() (storedTask, bool) {
+		held := r.storedTask(token)
+		r.handovers.readOnce(key)
+		return held, held.Generation == int64(generation)
+	})
+	switch row := r.handovers.row(key); {
+	case row == 0:
+		t.Errorf("no architect start of generation %d of %s had reached the hand-over when its claim was read, and the claim holds delivery %q of generation %d",
+			generation, key, task.ID, task.Generation)
+	case task.ID != fmt.Sprintf("%s%d", outboxDeliveryPrefix, row):
+		t.Errorf("the claim of the architect of %s holds delivery %q of generation %d, want %s%d, the start row the hand-over held",
+			key, task.ID, task.Generation, outboxDeliveryPrefix, row)
+	}
+	return task
 }
 
 const personHandoverSpec = "# Plan\n\nThe service ships behind a flag.\n"
