@@ -97,33 +97,26 @@ func TestTheClientSpeaksTheContract(t *testing.T) {
 	secret := bytes.Repeat([]byte{7}, SecretSize)
 	path := fakeServer(t, func(request Request) []byte {
 		if request.Version != Version || !bytes.Equal(request.Secret, secret) {
-			reply, _ := json.Marshal(Answer{Error: &Error{Code: CodeUnauthorized, Message: "no secret"}})
-			return reply
+			return []byte(`{"error":{"code":"UNAUTHORIZED","message":"no secret"}}`)
 		}
 		switch request.Call {
 		case CallHello:
 			var hello HelloRequest
 			if err := json.Unmarshal(request.Body, &hello); err != nil || hello.Instance != "i-1" {
-				reply, _ := json.Marshal(Answer{Error: &Error{Code: CodeBadRequest, Message: "no instance"}})
-				return reply
+				return []byte(`{"error":{"code":"BAD_REQUEST","message":"no instance"}}`)
 			}
-			reply, _ := json.Marshal(Answer{Body: json.RawMessage(`{"freed":2}`)})
-			return reply
+			return []byte(`{"body":{"freed":2}}`)
 		case CallFrames:
 			var frames FramesRequest
 			if err := json.Unmarshal(request.Body, &frames); err != nil || frames.Run != "r" || frames.LeaseToken != "l" ||
 				len(frames.Frames) != 1 || frames.Frames[0].Name != "call" || string(frames.Frames[0].Data) != `{"step":2}` {
-				reply, _ := json.Marshal(Answer{Error: &Error{Code: CodeBadRequest, Message: "not the call frame sent"}})
-				return reply
+				return []byte(`{"error":{"code":"BAD_REQUEST","message":"not the call frame sent"}}`)
 			}
-			reply, _ := json.Marshal(Answer{Body: json.RawMessage(`{"sequence":3}`)})
-			return reply
+			return []byte(`{"body":{"sequence":3}}`)
 		case CallCall:
-			reply, _ := json.Marshal(Answer{Error: &Error{Code: CodeGrantEnded, Message: "signed out", Reason: "SESSION_ENDED"}})
-			return reply
+			return []byte(`{"error":{"code":"GRANT_ENDED","message":"signed out","reason":"SESSION_ENDED"}}`)
 		}
-		reply, _ := json.Marshal(Answer{Body: json.RawMessage(`{"pad":"` + string(bytes.Repeat([]byte("z"), 8<<10)) + `"}`)})
-		return reply
+		return []byte(`{"body":{"pad":"` + string(bytes.Repeat([]byte("z"), 8<<10)) + `"}}`)
 	})
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
@@ -135,7 +128,7 @@ func TestTheClientSpeaksTheContract(t *testing.T) {
 	}
 	_, err = client.Call(ctx, CallRequest{Run: "r", Kind: KindRoute, Tool: "dispatch_read"})
 	var refused *Error
-	if !errors.As(err, &refused) || refused.Code != CodeGrantEnded || refused.Reason != "SESSION_ENDED" {
+	if !errors.As(err, &refused) || refused.Code != "GRANT_ENDED" || refused.Reason != "SESSION_ENDED" {
 		t.Fatalf("a refused call answered %v, want *Error GRANT_ENDED with its reason", err)
 	}
 	appended, err := client.Frames(ctx, FramesRequest{Run: "r", LeaseToken: "l", Frames: []Frame{{Name: "call", Data: json.RawMessage(`{"step":2}`)}}})
@@ -143,7 +136,7 @@ func TestTheClientSpeaksTheContract(t *testing.T) {
 		t.Fatalf("a frames call answered %+v, %v; want the sequence 3 its frame took", appended, err)
 	}
 	_, err = Client{Path: path, Secret: []byte("wrong")}.Hello(ctx, HelloRequest{Instance: "i-1"})
-	if !errors.As(err, &refused) || refused.Code != CodeUnauthorized {
+	if !errors.As(err, &refused) || refused.Code != "UNAUTHORIZED" {
 		t.Fatalf("a hello under another secret answered %v, want *Error UNAUTHORIZED", err)
 	}
 	var tooLarge FrameTooLargeError
