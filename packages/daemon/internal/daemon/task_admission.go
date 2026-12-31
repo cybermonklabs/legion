@@ -46,7 +46,6 @@ func (w *workflowRuntime) reconcileTaskAdmissionWithBarrier(ctx context.Context,
 		// Replace a withdrawn listing before classifying unrecorded issues. If release won
 		// the lock first, the records read below include the issue it admitted.
 		if err := store.TransactAdmission(ctx, w.pool, func(_ context.Context, _ pgx.Tx) error {
-			w.admission.RefreshHeldListings(listed)
 			return nil
 		}); err != nil {
 			return fmt.Errorf("refresh held admission listings: %w", err)
