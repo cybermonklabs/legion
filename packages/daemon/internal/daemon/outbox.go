@@ -2193,6 +2193,13 @@ func (r *outbox) deliverNotice(ctx context.Context, row record.OutboxRow, payloa
 			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
 		return nil
 	}
+	if recovered, err := r.failedChildRecovered(ctx, tree.project, issue, payload); err != nil || recovered {
+		if recovered {
+			r.log.Info("outbox notice finished without publishing: the child architect it names started again",
+				"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect)
+		}
+		return err
+	}
 	if payload.OwnerStep != nil {
 		runs, err := r.ownerStepRuns(ctx, row.Issue, *payload.OwnerStep)
 		if err != nil {
@@ -2867,7 +2874,7 @@ func readmissionOf(payload record.SuperviseRequest) supervise.Readmission {
 }
 
 func checkerWakeEnded(payload record.SuperviseRequest, state supervise.ClaimState) bool {
-	return checkWaitStart(payload) && state == supervise.StateFailed
+	return checkWaitStart(payload) && supervise.IsGone(state)
 }
 
 func (r *outbox) finishCheckerWake(row record.OutboxRow, issue string, token claim.Token, reason string) error {
@@ -3404,7 +3411,7 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 			}
 			readmission := readmissionOf(payload)
 			releasedHold = !current.Readmissions.Took(readmission) && machine.Claim().Readmissions.Took(readmission)
-		case supervise.StateFailed:
+		case supervise.StateFailed, supervise.StateExhausted:
 			if payload.RuleResume {
 				r.log.Info("outbox boot rule-resume finished: its claim spent the launch budget", "row", row.ID, "issue", issue.Key, "role", payload.Role)
 				return nil
@@ -3436,12 +3443,12 @@ func (r *outbox) supervise(ctx context.Context, row record.OutboxRow, payload re
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "error", brought)
 			return nil
 		}
-		if ended := machine.Claim(); brought != nil && ended.State == supervise.StateFailed &&
+		if ended := machine.Claim(); brought != nil && (ended.State == supervise.StateFailed || ended.State == supervise.StateExhausted) &&
 			ended.Generation != current.Generation && supervise.BudgetRanOut(ended.Failure) {
-			// The start launched the claim, and the launch failed it with a failure budget spent. Running the row
+			// The start launched the claim, and the launch ended it with a failure budget spent. Running the row
 			// again would retry the claim on a new budget, and a failure that stays would start it again forever;
-			// the failure goes to the workflow as every other failure of the claim does.
-			r.log.Info("outbox start's launch failed its claim with a failure budget spent; finished without launching it again",
+			// the end goes to the workflow as every other end of the claim does.
+			r.log.Info("outbox start's launch ended its claim with a failure budget spent; finished without launching it again",
 				"row", row.ID, "issue", issue.Key, "phase", payload.Phase, "role", payload.Role, "claim", token, "failure", ended.Failure, "error", brought)
 			return nil
 		}

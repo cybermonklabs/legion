@@ -9,6 +9,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
@@ -105,25 +106,14 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 }
 
 func (m *Machine) chargeRelaunch(ctx context.Context, o runtime.Outcome) (bool, error) {
-	if !m.launchExhausted(ctx, m.spendRelaunchBudget(o)) {
+	if !m.spendRelaunchBudget(o) {
 		return false, nil
 	}
-	return true, m.fail(ctx, failureCause(o), LaunchFailuresRanOut)
+	return true, m.exhaust(ctx, failureCause(o), LaunchFailuresRanOut)
 }
 
-func (m *Machine) launchExhausted(ctx context.Context, spent bool) bool {
-	if !spent {
-		return false
-	}
-	if !m.claim.treeRoot() || m.deps.HeldRefreshPending == nil {
-		return true
-	}
-	pending, err := m.deps.HeldRefreshPending(ctx, m.claim.Issue)
-	if err != nil {
-		m.logFarSideError(ctx, slog.LevelWarn, "supervise: cannot read whether the root architect owes a held refresh", err)
-		return false
-	}
-	return !pending
+func (m *Machine) exhausts() bool {
+	return m.claim.Role != claim.RoleArchitect
 }
 
 func (m *Machine) spendRelaunchBudget(o runtime.Outcome) bool {
@@ -140,7 +130,7 @@ func (m *Machine) finishTaskLaunchFailure(ctx context.Context, o runtime.Outcome
 	ended := m.claim.EndedWork
 	checkoutFailed := ended.Generation == m.claim.Generation && ended.Death == runtime.DeathMissingCheckout
 	if !checkoutFailed && Charges(o) && m.spendRelaunchBudget(o) {
-		return m.persistFailedClaim(ctx, failureCause(o), LaunchFailuresRanOut)
+		return m.persistEndedClaim(ctx, StateExhausted, failureCause(o), LaunchFailuresRanOut)
 	}
 	return m.queueEndedTaskProcess(ctx)
 }
@@ -347,7 +337,7 @@ func (m *Machine) TakeTaskReadmission(ctx context.Context, r Readmission) error 
 		return nil
 	}
 	m.takeReadmission(r)
-	if m.claim.State == StateFailed {
+	if IsGone(m.claim.State) {
 		m.log.Info("supervise: a re-admission queues the failed task claim again with its budgets whole",
 			"readmittedIssue", r.Issue, "readmittedSeq", r.Seq, "cause", string(m.claim.FailureCause), "budgets", m.claim.Budgets)
 		m.claim.State = StateQueued
@@ -417,7 +407,7 @@ func (m *Machine) launchBudgetSpent() bool {
 }
 
 func (m *Machine) launchBudgetSpentAt(failures int) bool {
-	return failures >= m.deps.Limits.LaunchFailures
+	return m.exhausts() && failures >= m.deps.Limits.LaunchFailures
 }
 
 func (m *Machine) relaunchSpends(o runtime.Outcome) bool {
@@ -446,7 +436,7 @@ func (m *Machine) chargeDeath(o runtime.Outcome) bool {
 	m.closeEndedTurn()
 	m.log.Warn("supervise: the agent died with work outstanding", "outcome", string(o), "deaths", m.claim.Budgets.Deaths,
 		"limit", m.deps.Limits.LaunchFailures, "pending", pendingID(m.claim.Pending), "turnOpen", open)
-	return m.claim.Budgets.Deaths >= m.deps.Limits.LaunchFailures
+	return m.exhausts() && m.claim.Budgets.Deaths >= m.deps.Limits.LaunchFailures
 }
 
 func (m *Machine) turnOpen() bool {
@@ -471,7 +461,7 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 		return err
 	}
 	retires := m.claim.Budgets.PromptRetires + 1
-	last := retires >= m.deps.Limits.PromptRetires
+	last := m.exhausts() && retires >= m.deps.Limits.PromptRetires
 	if task {
 		if err := m.endTaskProcessForRecovery(ctx, endRetired); err != nil {
 			return fmt.Errorf("retire %s after %d prompt failures: %w", m.claim.Token, failures, err)
@@ -492,9 +482,9 @@ func (m *Machine) chargePrompt(ctx context.Context, o runtime.Outcome) error {
 	if last {
 		m.claim.Budgets.PromptFailures = failures
 		if task {
-			return m.persistFailedClaim(ctx, CausePromptRetiresExhausted, PromptRetiresRanOut)
+			return m.persistEndedClaim(ctx, StateExhausted, CausePromptRetiresExhausted, PromptRetiresRanOut)
 		}
-		return m.fail(ctx, CausePromptRetiresExhausted, PromptRetiresRanOut)
+		return m.exhaust(ctx, CausePromptRetiresExhausted, PromptRetiresRanOut)
 	}
 	m.claim.Budgets.PromptFailures = 0
 	if task {
