@@ -18,6 +18,7 @@
 # TYPE envoy_listener_ci_copy_stale_epoch_answers_total counter
 # TYPE envoy_listener_direct_refusals_total counter
 # TYPE envoy_listener_durable_outcomes_total counter
+# TYPE envoy_listener_finished_body_refused_total counter
 # TYPE envoy_listener_full_registration_writes_total counter
 # TYPE envoy_listener_handovers_pending_total counter
 # TYPE envoy_listener_interest_row_held_total counter
@@ -289,6 +290,7 @@ envoy_session_delivery_refusals_total{reason="ambiguous_key"}
 envoy_session_delivery_refusals_total{reason="another_session_form"}
 envoy_session_delivery_refusals_total{reason="answer_unknown"}
 envoy_session_delivery_refusals_total{reason="dispatch_project_unread"}
+envoy_session_delivery_refusals_total{reason="forged_topic"}
 envoy_session_delivery_refusals_total{reason="frame_unread"}
 envoy_session_delivery_refusals_total{reason="lane_direct_get"}
 envoy_session_delivery_refusals_total{reason="lane_header_block"}

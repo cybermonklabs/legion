@@ -118,7 +118,7 @@ func (c *stampSourceCache) plainStampSQL() (string, error) {
 		switch column {
 		case table.KeyColumn():
 			value = "own_project"
-		case "owner", table.PartiesColumn():
+		case table.OwnerColumn(), table.PartiesColumn():
 			value = "null"
 		case table.TargetColumn():
 			value = "case when target_project is null then '{}'::text[] else array[target_project] end"
@@ -186,7 +186,7 @@ func (l RowSecurityList) plainSourceSQL(name string, source plainStampSource) (s
 		plain = append(plain, "count(*) over () = 1")
 	}
 	if l.HoldsOwner(source.table) {
-		plain = append(plain, "p.owner is null")
+		plain = append(plain, "p."+above.OwnerColumn()+" is null")
 	}
 	if above.HasTargets() {
 		empty := "''"
