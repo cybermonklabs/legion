@@ -160,10 +160,16 @@ func documentAccess(alias string, viewer func() string) string {
 	return ` and ` + access.DocumentClause(alias, viewer())
 }
 
+// storeSourceReadable is the rule of a kind the graph store holds alone. A node that stands on
+// another gets the project of that node when it is written, so one that names neither a project nor
+// parties and still has a place is shown only to a reader who sees every project.
 func storeSourceReadable(kind string) sourceAccessRule {
 	return func(id string, _ bool, viewer func() string) string {
 		return `exists (select 1 from graph_nodes source_node
 			where source_node.kind = '` + StoredKindOf(kind) + `' and source_node.id = ` + id + `
-			and ` + access.StoreNodeClause("source_node.project_key", "source_node.parties", viewer()) + ` offset 0)`
+			and ` + access.StoreNodeClause("source_node.project_key", "source_node.parties", viewer()) + `
+			and (source_node.project_key is not null or coalesce(cardinality(source_node.parties), 0) > 0
+				or not exists (` + CurrentFarEndSQL(`source_node.kind`, `source_node.id`, graphstore.TuplePartOf) + `)
+				or ` + access.EveryProjectClause(viewer()) + `) offset 0)`
 	}
 }

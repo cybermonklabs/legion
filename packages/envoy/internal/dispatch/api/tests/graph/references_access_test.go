@@ -24,7 +24,10 @@ import (
 
 const referencesAccessConcurrentReads = 8
 
-type referencesAccessClient struct{ handler http.Handler }
+type referencesAccessClient struct {
+	handler http.Handler
+	agent   func(method, path string) http.Header
+}
 
 func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, login string, header http.Header) (int, []byte) {
 	t.Helper()
@@ -45,7 +48,11 @@ func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, 
 	for name, values := range header {
 		request.Header[textproto.CanonicalMIMEHeaderKey(name)] = values
 	}
-	if login != "" {
+	switch login {
+	case "":
+	case apitest.ReferencesAccessAgentReader:
+		maps.Copy(request.Header, c.agent(method, path))
+	default:
 		request.Header.Set("X-Dispatch-User", login)
 	}
 	response := httptest.NewRecorder()
@@ -57,8 +64,9 @@ func (c referencesAccessClient) Do(t testing.TB, method, path string, body any, 
 // c-access with a private project, over the nodes the second reader may read. Two servers, each on a
 // database of its own, take c-access's seed and the same seed without the rows the second reader may
 // not read, and each is sent its own world's whole reads, paired by name: every form of a read as the
-// second reader, one form for each node as the first, and those of X as the third. Each answer
-// of the second reader, normalized by its world, must be the same on both databases; the third
+// second reader and as the agent whose token names the public project alone, one form for each node
+// as the first, and those of X as the third. Each answer of the second reader and of the agent,
+// normalized by its world, must be the same on both databases; the third
 // reader's answers 403 on both; and a read must not err alike on both. The first reader may read
 // every row, so her answers on the two databases differ: the comparison of hers must fail, or the
 // normalizer erases a difference. To stay within the 60 s of a small target, both databases are
@@ -78,7 +86,7 @@ func TestEachReferencesAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotR
 // TestEachBacklinksAnswerToTheSecondReaderIsItsAnswerWithoutTheRowsItMayNotRead is Part 1 of
 // c-access with a private project, over the backlinks read of each issue: whole and by relation, and
 // of each but Y by its counts and by windows of one row too, a request for each offset. Each answer
-// of the second reader and of the third must be the same on both databases, and the second reader's
+// of the second reader, of the agent and of the third must be the same on both databases, and the second reader's
 // reads must hold every readable row.
 //
 //nolint:paralleltest // its two databases and their reads already run side by side (withReferencesAccessArms) to end within a case's 60-second cap, and a test beside it would share their processors.
@@ -118,8 +126,8 @@ func requireReadableRows(t *testing.T, full referencesAccessArm) {
 
 // TestAReferencesReadOfANodeTheReaderMayNotReadAnswersAsOneNoNodeHolds is Part 1 of c-access with a
 // private project, over each node the second reader may not read: the full seed holds it and the
-// other database holds no node at its address. Every form of a read is sent as the second reader. One
-// form for each node as the first reader shows that the seed holds it, and the reads of one node as
+// other database holds no node at its address. Every form of a read is sent as the second reader and
+// as the agent. One form for each node as the first reader shows that the seed holds it, and the reads of one node as
 // the third show the refusal, which the route answers before it looks for a node.
 //
 //nolint:paralleltest // its two databases and their reads already run side by side (withReferencesAccessArms) to end within a case's 60-second cap, and a test beside it would share their processors.
@@ -246,8 +254,14 @@ func referencesAccessServer(t *testing.T) (apitest.ReferencesAccessDatabase, ref
 	t.Helper()
 	database := storetest.Open(t)
 	database = apitest.PlanCacheStore(t, database, "force_generic_plan", 2)
-	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database})
-	return database.Pool, referencesAccessClient{handler: handler}
+	rig, agent := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{Store: database}), testserver.NewBrokerCaller(t)
+	const token = "a token that names PUB"
+	held := apitest.LiveNamedToken(agent.Jkt)
+	held.Person, held.Projects = apitest.ReferencesAccessAgentPerson, []string{apitest.ReferencesAccessPublicProject}
+	rig.Broker.Says(token, held)
+	return database.Pool, referencesAccessClient{handler: rig.Handler, agent: func(method, path string) http.Header {
+		return agent.Presenting(t, method, path, token, nil).Header
+	}}
 }
 
 func compareReferencesAccess(t *testing.T, full, without referencesAccessArm, compares func(apitest.ReferencesAccessRead) bool) {
