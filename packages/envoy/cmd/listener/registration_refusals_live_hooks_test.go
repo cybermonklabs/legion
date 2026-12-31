@@ -42,7 +42,7 @@ func TestEachRegistrationRefusalCountsItsCause(t *testing.T) {
 		}, run: openAndEdgeRefusals},
 		{name: "a listener under the stub broker", causes: []registrationRefusal{
 			refusedTokenNotActive, refusedTokenRefused, refusedMembershipHeld, refusedMembershipLapsed, refusedDelegationOnly,
-			refusedSessionNotBound, refusedRegistrationNotProven, refusedBrokerUnreachable, refusedTokenCheckFailed, refusedKnownRecordUnreadable,
+			refusedSessionNotBound, refusedRegistrationNotProven, refusedRegistrationMoveRefused, refusedBrokerUnreachable, refusedTokenCheckFailed, refusedKnownRecordUnreadable,
 			refusedRateLimited,
 		}, run: brokerRefusals},
 		{name: "a listener taking an issuer's identity tokens", causes: []registrationRefusal{
