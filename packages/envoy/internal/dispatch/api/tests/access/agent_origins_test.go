@@ -425,6 +425,66 @@ func TestAnAnswerKeepsWhatAHiddenAgentWroteWithoutItsOrigin(t *testing.T) {
 	}
 }
 
+func TestAReadByItsTagIsAnsweredAgainOnceAnAgentItNamesIsHidden(t *testing.T) {
+	t.Parallel()
+	rig := newOriginRig(t, testserver.TestServerOptions{})
+	rig.MakePrivate(t)
+	outsider, tags := rig.readers()[0], map[string]string{}
+	for _, read := range rig.reads() {
+		if !slices.Contains(read.names, agentOfOpen) {
+			continue
+		}
+		what := outsider.name + " reads " + read.path + " while the open project's agent works there alone"
+		open := outsider.send(t, read.path, "")
+		apitest.RequireTaken(t, what, open, http.StatusOK)
+		requireOrigins(t, what, open, []string{agentOfOpen}, nil)
+		if tag := open.Header().Get("ETag"); tag != "" {
+			tags[read.path] = tag
+			apitest.RequireTaken(t, what+" by its tag", outsider.send(t, read.path, tag), http.StatusNotModified)
+		}
+	}
+	if len(tags) == 0 {
+		t.Fatal("no read that names the open project's agent has a tag, so none can be asked by it")
+	}
+	apitest.SeedExec(t, rig.Database, "the open project's agent begins to work in the private one",
+		`insert into session_projects (session_id, project_key) values ($1, $2)`, agentOfOpen, apitest.PrivateTestProject)
+	for path, tag := range tags {
+		what := outsider.name + " reads " + path + " by the tag of the answer that held the origin"
+		hidden := outsider.send(t, path, tag)
+		if hidden.Code != http.StatusOK {
+			t.Errorf("%s: status=%d, want 200", what, hidden.Code)
+			continue
+		}
+		requireOrigins(t, what, hidden, []string{agentOfOpen}, []string{agentOfOpen})
+		apitest.RequireTaken(t, what+", then by the cut answer's", outsider.send(t, path, hidden.Header().Get("ETag")), http.StatusNotModified)
+	}
+	apitest.SeedExec(t, rig.Database, "the agent is of the open project alone again",
+		`delete from session_projects where session_id = $1 and project_key = $2`, agentOfOpen, apitest.PrivateTestProject)
+	for path, tag := range tags {
+		apitest.RequireTaken(t, outsider.name+" reads "+path+" by its first tag once the agent is shown again", outsider.send(t, path, tag), http.StatusNotModified)
+	}
+}
+
+func TestAFileIsAnsweredByItsTagWhileAProjectIsPrivate(t *testing.T) {
+	t.Parallel()
+	rig := newOriginRig(t, testserver.TestServerOptions{})
+	uploaded := apitest.MultipartRequest(t, rig.Handler, "/api/v1/issues/"+rig.issue+"/artifacts", map[string]string{"name": "quay.png"},
+		"quay.png", "image/png", apitest.PngBytes("the quay"), apitest.BrokerTestPerson)
+	apitest.RequireTaken(t, "upload an image", uploaded, http.StatusCreated)
+	image := "/api/v2/artifacts/" + apitest.DecodeBody[apitest.Uploaded](t, uploaded).Artifact.ID + "/versions/1"
+	rig.MakePrivate(t)
+	outsider := rig.readers()[0]
+	for name, path := range map[string]string{
+		"an image": image, "an image as a download": image + "?download=true",
+		"a document as a download": "/api/v2/artifacts/" + rig.document + "/versions/1?download=true",
+	} {
+		t.Run(name, func(t *testing.T) {
+			tag := apitest.ListETagOf(t, outsider.send(t, path, ""), outsider.name+" reads "+path)
+			apitest.RequireNotModified(t, outsider.send(t, path, tag), tag, outsider.name+" reads "+path+" by its tag")
+		})
+	}
+}
+
 func (rig *originRig) pastTheOrigins(t *testing.T, target string) (with, without *httptest.ResponseRecorder) {
 	t.Helper()
 	hides := reflect.ValueOf(api.ServerHideAgentOriginsForTest).Pointer()
