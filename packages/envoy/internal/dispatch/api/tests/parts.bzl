@@ -282,6 +282,14 @@ _PARTS = {
         ["independent_attestation"],
         check = _SKIPS_CHECK,
     ),
+    "kept_items_test": _part(
+        ["kept_items"],
+        check = _SKIPS_CHECK,
+        tags = [
+            "cpu:4",
+            "resources:memory:5000",
+        ],
+    ),
     # A change of cmd/listener runs this part and no shard.
     "listener_sends_test": _part(
         ["listener_sends"],
@@ -306,6 +314,59 @@ _PARTS = {
         check = _SKIPS_CHECK,
     ),
     "no_database_test": _part(["no_database"], **_NO_DATABASE),
+    # Package search's tests of the one keyword list, in parts that each end well inside 60 s.
+    "one_list_depth_test": _part(
+        ["one_list_depth"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_indexes_test": _part(
+        ["one_list_indexes"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_kind_scans_test": _part(
+        ["one_list_kind_scans"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_order_test": _part(
+        ["one_list_order"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_private_full_test": _part(
+        ["one_list_private_full"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_private_keywords_test": _part(
+        ["one_list_private_keywords"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_scores_test": _part(
+        ["one_list_scores"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_settings_test": _part(
+        ["one_list_settings"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_ties_test": _part(
+        ["one_list_ties"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_totals_test": _part(
+        ["one_list_totals"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_twins_test": _part(
+        ["one_list_twins"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_upkeep_test": _part(
+        ["one_list_upkeep"],
+        check = _SKIPS_CHECK,
+    ),
+    "one_list_ways_test": _part(
+        ["one_list_ways"],
+        check = _SKIPS_CHECK,
+    ),
     # Package routes' tests that render the OpenAPI documents themselves, in two parts: most of the time
     # of its tests that use no database, which cannot all run inside 60 s beside the other tests of a CI
     # run.
@@ -317,6 +378,10 @@ _PARTS = {
     ),
     "plan_deliveries_test": _part(
         ["plan_deliveries"],
+        check = _SKIPS_CHECK,
+    ),
+    "private_projects_lists_test": _part(
+        ["private_projects_lists"],
         check = _SKIPS_CHECK,
     ),
     "reads_rest_on_test": _part(
@@ -469,6 +534,11 @@ _PARTS = {
         check = _CASES_CHECK,
         plain = True,
     ),
+    "edit_time_test": _part(
+        ["edit_time"],
+        check = _CASES_CHECK,
+        plain = True,
+    ),
     "issue_list_test": _part(
         ["issue_list_gathering"],
         check = _SKIPS_CHECK,
@@ -542,6 +612,7 @@ _PARTS = {
             "DISPATCH_ISSUE_LIST_SCALE_TESTS": "1",
         },
         plain = True,
+        tags = _ALONE,
     ),
     "norace_test": _part(
         ["norace"],
@@ -614,6 +685,7 @@ _KEPT_BY_THE_GO_TEST = [
     "bm25_project_access",
     "bm25_ranker",
     "continued_walk",
+    "edit_time",
     "edit_time_rig",
     "edit_time_rows",
     "either_ranker",

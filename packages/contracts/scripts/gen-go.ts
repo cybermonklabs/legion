@@ -84,6 +84,7 @@ import {
   HISTORICAL_TREE_CONTENTS,
   HISTORICAL_TREE_MEMBER_CLASSES,
   HISTORICAL_TREE_MEMBERSHIPS,
+  HIDDEN_DELIVERY_CAUSE,
   HISTORICAL_TREE_PARTS,
   HISTORICAL_TREE_REASONS,
   HISTORICAL_TREE_SHAPES,
@@ -104,7 +105,11 @@ import {
   IDEMPOTENCY_LEASE_MS,
   IDEMPOTENCY_REPLAYED_HEADER,
   IDEMPOTENCY_RUN_LIMIT_MS,
+  ISSUE_CHECKS_CHANGED,
+  ISSUE_CHECKS_NOT_PASSING,
+  ISSUE_CHECKS_UNREADABLE,
   ISSUE_CLAIM_UNRESPONSIVE_GRACE_MS,
+  ISSUE_CLOSE_BASIS_CHANGED,
   ISSUE_LABEL_MAX,
   ISSUE_TITLE_MAX,
   JSON_REQUEST_MAX_BYTES,
@@ -155,6 +160,7 @@ import {
   STALE_EPOCH_CODE,
   STORE_UNCONFIRMED_CAUSE,
   TEXT_REFUSAL_HEADER,
+  WITHHELD_EVENT_TYPE,
 } from "../src/dispatch-api";
 import {
   DISPATCH_AGENT_HISTORY_PROBE_HEADER,
@@ -190,7 +196,6 @@ import {
   PLAN_INPUT_CODE,
   PLAN_OTHER_ISSUE_CODE,
   PLANNED_STEP_STATES,
-  PROJECT_KEY_PATTERN,
   PROJECT_KEY_RULE,
   SEARCH_KIND_DEPTH,
   SEARCH_OWN_WINDOW_COMMENT_WINDOWS,
@@ -210,6 +215,11 @@ import {
   STEP_TASK_RULE_WORDS,
   STEP_WRITER_CODE,
 } from "../src/dispatch-tools";
+import {
+  ISSUE_NUMBER_SHAPE,
+  PROJECT_KEY_PATTERN,
+  PROJECT_NUMBER_SHAPE,
+} from "../src/dispatch-tools-constants";
 import { GITHUB_PUSH_FORCED_FIELD, MINTED_DEDUPE_KEY_PATTERN } from "../src/envelope";
 import {
   BUS_UNANSWERED_PREFIX,
@@ -301,7 +311,6 @@ import { renderEnvoyNativeCopyGo } from "./gen-go-envoy-native-copy";
 import { renderEnvoyNativeFanoutGo } from "./gen-go-envoy-native-fanout";
 import { renderEnvoyNativeFramesGo } from "./gen-go-envoy-native-frames";
 import { renderEnvoyNativeHeartbeatGo } from "./gen-go-envoy-native-heartbeat";
-import { renderEnvoyNativeMarksGo } from "./gen-go-envoy-native-marks";
 import { renderEnvoyNativeNumbers } from "./gen-go-envoy-native-numbers";
 import { renderEnvoyNativeRecordsGo } from "./gen-go-envoy-native-records";
 import { renderEnvoyNativeRoleCallsGo } from "./gen-go-envoy-native-role-calls";
@@ -622,6 +631,11 @@ const StoreUnconfirmedCause = ${JSON.stringify(STORE_UNCONFIRMED_CAUSE)}
 // string the dashboard keys its retry wording on cannot drift apart.
 const KeptForwardUnconfirmedCause = ${JSON.stringify(KEPT_FORWARD_UNCONFIRMED_CAUSE)}
 
+// HiddenDeliveryCause is the reason of a failed delivery for a reader who may not see the agent.
+// Generated from HIDDEN_DELIVERY_CAUSE in packages/contracts so the string Dispatch writes and the
+// string the dashboard keys its retry wording on cannot drift apart.
+const HiddenDeliveryCause = ${JSON.stringify(HIDDEN_DELIVERY_CAUSE)}
+
 // MaxBroadcastRecipients is the most sessions one broadcast sends to. Generated from
 // MAX_BROADCAST_RECIPIENTS in packages/contracts so the server's limit and the dashboard's
 // cannot drift apart.
@@ -677,10 +691,9 @@ const ProjectKeyRule = ${JSON.stringify(PROJECT_KEY_RULE)}
 // command checks a key against, so the two accept the same keys.
 const ProjectKeyPattern = ${JSON.stringify(PROJECT_KEY_PATTERN.source)}
 
-// SearchKindDepth is how many of its best matches each kind of content lists before
-// GET /api/v1/search merges the kinds; a kind's later matches count in the total and no offset
-// returns them. Generated from SEARCH_KIND_DEPTH in packages/contracts so the server's cut and the
-// \`dispatch search\` command's account of it cannot drift apart.
+// SearchKindDepth is how many of its best matches each kind of content puts into a list of
+// GET /api/v1/search that is cut by kind; a match that no list holds counts in the total and no
+// offset returns it. Generated from SEARCH_KIND_DEPTH in packages/contracts.
 const SearchKindDepth = ${SEARCH_KIND_DEPTH}
 
 // SearchTotalCap is how many items a search of the present (GET /api/v1/search) counts at most:
@@ -943,6 +956,11 @@ const DispatchEventBodyMax = ${DISPATCH_EVENT_BODY_MAX}
 var DispatchEventTypes = []string{
 ${DISPATCH_EVENT_TYPES.map((type) => `\t${JSON.stringify(type)},`).join("\n")}
 }
+
+// DispatchWithheldEvent is the type of the row that one issue's event list shows in place of a child event whose child its reader
+// may not see. Dispatch writes no event of this type. Generated from WITHHELD_EVENT_TYPE in packages/contracts, which Dispatch's web
+// app reads to draw no line for the row.
+const DispatchWithheldEvent = ${JSON.stringify(WITHHELD_EVENT_TYPE)}
 
 // CheckCICaseJobRecorded and CheckCICasesNotEnded are the cases a check.state_changed of a check a
 // CI job runs may name in ci_case that are no conclusion GitHub writes. CheckCICaseJobRecorded is
@@ -1335,6 +1353,14 @@ const NoRouteRollingReleaseMessage = ${JSON.stringify(NO_ROUTE_ROLLING_RELEASE_M
 // server's code and the clients' reading of it cannot drift apart.
 const CheckStatesUnsettled = ${JSON.stringify(CHECK_STATES_UNSETTLED)}
 
+// Close refusal codes shared by Dispatch and its clients.
+const (
+	IssueChecksChanged = ${JSON.stringify(ISSUE_CHECKS_CHANGED)}
+	IssueChecksNotPassing = ${JSON.stringify(ISSUE_CHECKS_NOT_PASSING)}
+	IssueChecksUnreadable = ${JSON.stringify(ISSUE_CHECKS_UNREADABLE)}
+	IssueCloseBasisChanged = ${JSON.stringify(ISSUE_CLOSE_BASIS_CHANGED)}
+)
+
 // IdempotencyKeyTTL is how long Dispatch keeps a key's answer, and IdempotencyLease how long a
 // key's first request holds it before a repeat may run it again. Generated from
 // IDEMPOTENCY_KEY_TTL_MS and IDEMPOTENCY_LEASE_MS in packages/contracts so the server's windows and
@@ -1637,7 +1663,7 @@ func GithubSubject(owner string, repo string, kind string) string {
 
 // GithubCIKind is the kind token, after a repository, under which every CI subject of GitHub's lane
 // sits: notifications.github.<owner>.<repo>.ci.>. The copy GitHub's lane carries of a CI delivery
-// whole (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
+// (GithubCICopy), notifications.github.<owner>.<repo>.ci.<event>.<token>, is one of them.
 // check_run and check_suite are named by it in githubEventKinds too, and the listener publishes no
 // other envelope of either: a pull request's CI folds into the CI store, and a finished Actions job
 // is also published as job.<run_id>.completed.
@@ -2167,6 +2193,30 @@ ${keep}
 `;
 }
 
+function renderKeyShapes() {
+  const projectKeyShape = PROJECT_KEY_PATTERN.source.slice(1, -1);
+  return `// Code generated by packages/contracts/scripts/gen-go.ts from
+// packages/contracts/src/dispatch-tools-constants.ts. DO NOT EDIT.
+
+package keyshape
+
+// ProjectKeyPattern matches a whole project key.
+const ProjectKeyPattern = ${JSON.stringify(PROJECT_KEY_PATTERN.source)}
+
+// ProjectKeyShape matches a project key without anchors.
+const ProjectKeyShape = ${JSON.stringify(projectKeyShape)}
+
+// IssueNumberShape matches a positive issue number with no leading zero.
+const IssueNumberShape = ${JSON.stringify(ISSUE_NUMBER_SHAPE)}
+
+// IssueKeyShape matches an issue key without anchors.
+const IssueKeyShape = ProjectKeyShape + "-" + IssueNumberShape
+
+// ProjectNumberShape identifies a project followed by decimal digits, without validating an issue number.
+const ProjectNumberShape = ${JSON.stringify(PROJECT_NUMBER_SHAPE)}
+`;
+}
+
 type BlockProp = {
   description?: string;
   type?: "object" | "array" | "string" | "integer" | "boolean";
@@ -2410,6 +2460,11 @@ const outputs = [
     language: "go",
   },
   {
+    path: resolve(import.meta.dir, "../../envoy/internal/contracts/keyshape/keyshape_generated.go"),
+    rendered: renderKeyShapes(),
+    language: "go",
+  },
+  {
     path: resolve(import.meta.dir, "../../envoy/internal/dispatch/webcaps/generated.go"),
     rendered: `// Code generated by packages/contracts/scripts/gen-go.ts from src/dispatch-api-limits.ts. DO NOT EDIT.
 
@@ -2587,11 +2642,6 @@ const CodeDelegationOnlyToken = ${JSON.stringify(DISPATCH_DELEGATION_ONLY_TOKEN)
   {
     path: resolve(import.meta.dir, "../../envoy/listenerwire/native/token_generated.go"),
     rendered: renderEnvoyNativeTokenGo(),
-    language: "go",
-  },
-  {
-    path: resolve(import.meta.dir, "../../envoy/listenerwire/native/marks_generated.go"),
-    rendered: renderEnvoyNativeMarksGo(),
     language: "go",
   },
   {

@@ -8,6 +8,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
@@ -228,6 +229,7 @@ func requireRecordedScopeCalls(t *testing.T, ctx context.Context, tx pgx.Tx, whi
 func TestCommentListMarkScopeUsesEachReachedCommentsOwner(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedScopeMarkGraph(t, database)
 	ctx := context.Background()
 	for _, row := range []struct {
@@ -266,6 +268,7 @@ func TestCommentListMarkScopeUsesEachReachedCommentsOwner(t *testing.T) {
 func TestCommentListMarkScopeDeferredWritesUseFinalOwnersAndEdges(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedScopeMarkOwners(t, database)
 	ctx := context.Background()
 	if _, err := database.Pool.Exec(ctx, `
@@ -293,6 +296,7 @@ func TestCommentListMarkScopeDeferredWritesUseFinalOwnersAndEdges(t *testing.T) 
 		`update comments set issue_key = null, artifact_id = '20000000-0000-4000-8000-000000000001' where id = '10000000-0000-4000-8000-000000000002'`,
 		`update comments set replies_to_block = 'comment/10000000-0000-4000-8000-000000000006#b1' where id = '10000000-0000-4000-8000-000000000004'`,
 		`update comments set replies_to_block = 'comment/10000000-0000-4000-8000-000000000003#b1' where id = '10000000-0000-4000-8000-000000000004'`,
+		`select by_hand.follow_rows()`,
 	} {
 		if _, err := tx.Exec(ctx, statement); err != nil {
 			t.Fatalf("edit owner or edge before deferred marking: %v", err)
@@ -550,6 +554,7 @@ func TestCommentListMarkScopeSettledMeasurementsReadTheMeasuredCall(t *testing.T
 func scopeDatabaseAmong(t *testing.T, unrelated int) *Store {
 	t.Helper()
 	database := openMigratedTestStore(t, latestVersion)
+	facts.LoadHandWrittenRows(t, database.Pool)
 	seedScopeMarkGraph(t, database)
 	if _, err := database.Pool.Exec(context.Background(), `alter table comments set (autovacuum_enabled = off, toast.autovacuum_enabled = off)`); err != nil {
 		t.Fatal(err)

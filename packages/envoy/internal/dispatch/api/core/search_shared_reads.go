@@ -207,9 +207,7 @@ func (r *sharedReads) join(ctx context.Context, own pgx.Tx) (page pgx.Tx, err er
 	if r.pageTx == r.beside {
 		unused = own
 	}
-	ending, cancel := context.WithTimeout(context.WithoutCancel(ctx), readRollbackBound)
-	defer cancel()
-	if err := unused.Rollback(ending); err != nil {
+	if err := store.RollbackDetached(ctx, unused); err != nil {
 		slog.WarnContext(ctx, "dispatch search: a search at a past time did not end the connection that its page does not need", "error", err)
 	}
 	return r.pageTx, nil
@@ -224,7 +222,7 @@ func (r *sharedReads) end(ctx context.Context) {
 		return
 	}
 	defer func() {
-		_ = r.beside.Rollback(context.WithoutCancel(ctx))
+		store.RollbackDetached(ctx, r.beside)
 		r.beside = nil
 	}()
 	r.stop()

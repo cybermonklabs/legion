@@ -20,6 +20,9 @@ type SearchTestOptions struct {
 	HedgeEmbedder             embed.Embedder
 	SearchHedgeAfter          time.Duration
 	SearchAddedIssues         bool
+	SearchOneKeywordList      bool
+	SearchOneListRestricted   bool
+	KeywordListWideRows       int
 	SlotWait                  time.Duration
 	MeaningSlots              int
 	EmbedBudget               time.Duration
