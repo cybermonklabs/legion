@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package bus_test
 
 import (
@@ -7,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
 	"net/url"
 	"slices"
 	"strings"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -26,16 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testsocks5"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func startNATS(t *testing.T) (*testnats.Server, string) {
-	t.Helper()
-	return testnats.Start(t)
-}
-
-func waitFor(t *testing.T, desc string, cond func() bool) {
-	t.Helper()
-	testwait.Until(t, desc, func() (struct{}, bool) { return struct{}{}, cond() })
-}
 
 var recoveryBackOffs = func() []time.Duration {
 	var backOffs []time.Duration
@@ -99,64 +91,6 @@ func waitForRecovery(t *testing.T, clock *clocktest.Fake, desc string, cond func
 	})
 }
 
-func callbackDispatchersIdle() bool {
-	dispatchers := 0
-	for _, trace := range goroutinetest.Traces() {
-		if strings.Contains(trace, bus.CallbackLinesWriterName+"(") {
-			return false
-		}
-		if !strings.Contains(trace, ".(*asyncCallbacksHandler).asyncCBDispatcher(") {
-			continue
-		}
-		dispatchers++
-		if traceState(trace) != "sync.Cond.Wait" {
-			return false
-		}
-	}
-	return dispatchers > 0
-}
-
-func callbackLinesWritten() bool {
-	for _, trace := range goroutinetest.Traces() {
-		if strings.Contains(trace, bus.CallbackLinesWriterName+"(") {
-			return false
-		}
-	}
-	return true
-}
-
-func subscriptionsOn(t *testing.T, srv *testnats.Server, subject string) []string {
-	t.Helper()
-	endpoint := srv.MonitorURL() + "/subsz?subs=1&test=" + url.QueryEscape(subject)
-	response, err := http.Get(endpoint)
-	if err != nil {
-		t.Fatalf("read %s: %v", endpoint, err)
-	}
-	defer response.Body.Close()
-	var subsz struct {
-		Subscriptions []struct {
-			Subject string `json:"subject"`
-			CID     uint64 `json:"cid"`
-		} `json:"subscriptions_list"`
-	}
-	if err := json.NewDecoder(response.Body).Decode(&subsz); err != nil {
-		t.Fatalf("decode the subscriptions on %s: %v", subject, err)
-	}
-	held := make([]string, 0, len(subsz.Subscriptions))
-	for _, subscription := range subsz.Subscriptions {
-		held = append(held, fmt.Sprintf("%s (connection %d)", subscription.Subject, subscription.CID))
-	}
-	return held
-}
-
-func awaitOneSubscriptionOn(t *testing.T, srv *testnats.Server, subject string) {
-	t.Helper()
-	testwait.Until(t, fmt.Sprintf("the server to hold one subscription on %s", subject), func() ([]string, bool) {
-		held := subscriptionsOn(t, srv, subject)
-		return held, len(held) == 1
-	})
-}
-
 func awaitMarkerAfterDelivery(t *testing.T, srv *testnats.Server, deliverSubject string, publish func() error, markers *atomic.Int32) {
 	t.Helper()
 	awaitOneSubscriptionOn(t, srv, deliverSubject)
@@ -164,52 +98,6 @@ func awaitMarkerAfterDelivery(t *testing.T, srv *testnats.Server, deliverSubject
 		t.Fatalf("publish the marker: %v", err)
 	}
 	waitFor(t, "the marker published after the message to reach the handler", func() bool { return markers.Load() >= 1 })
-}
-
-func deliverSubjectOf(t *testing.T, client *bus.Client, durable string) string {
-	t.Helper()
-	info, err := client.JS().ConsumerInfo(bus.Stream, durable)
-	if err != nil {
-		t.Fatalf("read the durable %s: %v", durable, err)
-	}
-	if info.Config.DeliverSubject == "" {
-		t.Fatalf("the durable %s delivers to no subject", durable)
-	}
-	return info.Config.DeliverSubject
-}
-
-func failIfReturned[A any](t *testing.T, call, what string, answered <-chan A) {
-	t.Helper()
-	select {
-	case answer := <-answered:
-		t.Fatalf("%s returned before %s, and answered %+v", call, what, answer)
-	default:
-	}
-}
-
-func allNotificationsDurable(t *testing.T, client *bus.Client, durable string, policy natsgo.DeliverPolicy) string {
-	t.Helper()
-	config := natsgo.ConsumerConfig{
-		Durable:        durable,
-		DeliverSubject: client.Connection().NewInbox(),
-		DeliverPolicy:  policy,
-		AckPolicy:      natsgo.AckExplicitPolicy,
-		FilterSubjects: bus.StreamSubjects(),
-	}
-	if _, err := client.JS().AddConsumer(bus.Stream, &config); err != nil {
-		t.Fatalf("create the durable %s: %v", durable, err)
-	}
-	return durable
-}
-
-func subscribeAllNotifications(t *testing.T, client *bus.Client, name string, handler natsgo.MsgHandler) *natsgo.Subscription {
-	t.Helper()
-	durable := allNotificationsDurable(t, client, name, natsgo.DeliverNewPolicy)
-	sub, err := client.Subscribe(bus.PushConsumer{Stream: bus.Stream, Name: durable}, handler)
-	if err != nil {
-		t.Fatalf("subscribe: %v", err)
-	}
-	return sub
 }
 
 func TestPublishBoundsReconnectWhenNATSUnavailable(t *testing.T) {
@@ -285,7 +173,7 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 	publisher := testnats.Connect(t, uri)
 	defer publisher.Close()
 
-	if client.CoreSubOK() {
+	if client.CoreSubOK("notifications.team.core-sub-ok") {
 		t.Fatal("CoreSubOK is true before SubscribeCore")
 	}
 	var received atomic.Int32
@@ -294,20 +182,25 @@ func TestCoreSubOKReportsTheReplacementAfterTheClientReplacesAClosedConnection(t
 	if err != nil {
 		t.Fatalf("subscribe core: %v", err)
 	}
-	if !client.CoreSubOK() {
+	if !client.CoreSubOK(subject) {
 		t.Fatal("CoreSubOK is false after SubscribeCore")
 	}
 
 	client.Conn.Close()
-	waitFor(t, "the client to bind a replacement core subscription", client.CoreSubOK)
+	waitFor(t, "the client to bind a replacement core subscription", func() bool { return client.CoreSubOK(subject) })
 	if returned.IsValid() {
 		t.Fatal("the handle SubscribeCore returned is still valid after its connection closed; the test proves nothing")
 	}
+	flushes, release := clock.WithShownDeadline(testwait.Context(t))
+	t.Cleanup(release)
 	waitFor(t, "the replacement core subscription to deliver", func() bool {
 		if err := publisher.Publish(subject, []byte("recovered")); err != nil {
 			t.Fatalf("publish: %v", err)
 		}
-		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
+		if err := publisher.FlushWithContext(flushes); err != nil {
+			if testwait.PastGiveUp(flushes) {
+				return false
+			}
 			t.Fatalf("flush: %v", err)
 		}
 		return received.Load() > 0
@@ -336,11 +229,16 @@ func TestACoreSubscriptionRecoversWhileTheJetStreamOneCannotBind(t *testing.T) {
 	}
 
 	client.Conn.Close()
+	flushes, release := clock.WithShownDeadline(testwait.Context(t))
+	t.Cleanup(release)
 	waitFor(t, "core role subscription to recover beside a durable that refuses the bind", func() bool {
 		if err := publisher.Publish("notifications.role.held-durable", []byte("recovered")); err != nil {
 			t.Fatalf("publish to the core role lane: %v", err)
 		}
-		if err := publisher.FlushWithContext(testnats.Context(t)); err != nil {
+		if err := publisher.FlushWithContext(flushes); err != nil {
+			if testwait.PastGiveUp(flushes) {
+				return false
+			}
 			t.Fatalf("flush the core role publish: %v", err)
 		}
 		return received.Load() > 0
@@ -707,6 +605,7 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 
 	logs := clientLogs.fromHere()
 	proxy.arm("$JS.API.CONSUMER.INFO.")
+	giveUp := testwait.Context(t)
 	go func() {
 		_, err := client.Subscribe(bus.PushConsumer{Stream: bus.Stream, Name: consumer}, func(msg *natsgo.Msg) {
 			if msg.Subject == markerSubject {
@@ -717,7 +616,9 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 			_ = msg.Ack()
 		})
 		bindReturned.Store(true)
-		bound <- err
+		if err == nil || !testwait.PastGiveUp(giveUp) {
+			bound <- err
+		}
 	}()
 	waitFor(t, "the bind's consumer lookup to reach the link", func() bool {
 		failIfReturned(t, "the bind", "its consumer lookup reached the link", bound)
@@ -1098,101 +999,6 @@ func TestAClosedConnectionIsReplacedOnceAndCloseLeavesNoneOpen(t *testing.T) {
 			}
 		}
 	})
-}
-
-func closedConnectionIsReplacedOnce(t *testing.T, through func(uri string) []bus.ConnectOption) {
-	srv, uri := testnats.StartConfig(t, "jetstream {}\n", []string{"-js"}, true)
-	const name = "replaced-once"
-	byName := serverConnections(t, srv)
-	connections := func() int {
-		t.Helper()
-		return len(byName()[name])
-	}
-	settle := func(want int, when string) {
-		t.Helper()
-		testwait.Until(t, fmt.Sprintf("%d connection(s) open %s", want, when), func() (int, bool) {
-			open := connections()
-			return open, open == want
-		})
-	}
-
-	logs := captureBusLogs()
-	options := bus.Answered(t, bus.WithReplicas(1), bus.WithName(name), bus.WithLogger(logs.logger))
-	if through != nil {
-		options = append(options, through(uri)...)
-	} else {
-		options = append(options, bus.WithEnvironment(lookupOf(nil)))
-	}
-	client, err := bus.ConnectOwningStream([]string{uri}, options...)
-	if err != nil {
-		t.Fatalf("connect: %v", err)
-	}
-	t.Cleanup(client.Close)
-	observer := testnats.Connect(t, uri)
-	t.Cleanup(observer.Close)
-	var mu sync.Mutex
-	arrived := map[string]int{}
-	if _, err := observer.Subscribe("notifications.github.acme.widgets.push.branch.main", func(msg *natsgo.Msg) {
-		var item contracts.Envelope
-		if json.Unmarshal(msg.Data, &item) == nil {
-			mu.Lock()
-			arrived[item.DedupeKey]++
-			mu.Unlock()
-		}
-	}); err != nil {
-		t.Fatalf("observer subscribe: %v", err)
-	}
-	if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
-		t.Fatalf("observer flush: %v", err)
-	}
-	arrivals := func(key string) int {
-		mu.Lock()
-		defer mu.Unlock()
-		return arrived[key]
-	}
-	publishOnce(t, client, "before-the-close")
-
-	const maxRounds = 5
-	rounds := 0
-	for logs.count(name, "envoy nats discarded a second replacement connection") == 0 {
-		if rounds == maxRounds {
-			t.Fatalf("in %d closes the publish never raced the recovery to replace the connection", maxRounds)
-		}
-		rounds++
-		key := fmt.Sprintf("after-close-%d", rounds)
-		client.Conn.Close()
-		publishOnce(t, client, key)
-		waitFor(t, "the publish after the close to reach the observer", func() bool { return arrivals(key) > 0 })
-		waitFor(t, fmt.Sprintf("the recovery close %d started to end", rounds), func() bool {
-			return logs.count(name, "envoy nats recovery successful") == rounds
-		})
-		settle(1, "once the publish and the recovery have replaced the closed one")
-		if err := observer.FlushWithContext(testnats.Context(t)); err != nil {
-			t.Fatalf("observer flush: %v", err)
-		}
-		done := make(chan struct{})
-		if err := observer.Barrier(func() { close(done) }); err != nil {
-			t.Fatalf("queue the publish observation barrier: %v", err)
-		}
-		testwait.Receive(t, "queued publish observations to finish", done)
-		if got := arrivals(key); got != 1 {
-			t.Fatalf("the publish after close %d arrived %d times, want 1", rounds, got)
-		}
-	}
-	t.Logf("close %d raced: the publish and the recovery each replaced the closed connection", rounds)
-	waitFor(t, "every nats.go callback dispatcher to have run what it was handed", callbackDispatchersIdle)
-	for _, msg := range []string{"envoy nats connection closed", "envoy nats disconnected", "envoy nats recovery attempt"} {
-		if got := logs.count(name, msg); got != rounds {
-			t.Errorf("%d %q records after %d close(s), want one each: the discarded connection's callbacks ran", got, msg, rounds)
-		}
-	}
-	if got := logs.count(name, "envoy nats recovery: already healthy"); got != 0 {
-		t.Errorf("%d %q records, want none: the discarded connection's close started a recovery", got, "envoy nats recovery: already healthy")
-	}
-
-	observer.Close()
-	client.Close()
-	settle(0, "after Close")
 }
 
 // If this test fails because it is brittle, delete it.

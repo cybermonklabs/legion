@@ -13,6 +13,8 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
@@ -64,7 +66,7 @@ func (a *AgentListener) planChanges(ctx context.Context) {
 		claim, refusal := a.claimChange(ctx, instance)
 		if refusal != nil {
 			if ctx.Err() == nil {
-				s.Log().Warn("dispatch: claim a command-bar run", "error", refusal)
+				s.Log().Warn("dispatch: claim a command-bar run", apirefusal.LogFields(refusal)...)
 			}
 			_ = pauseFor(ctx, changeClaimPause)
 			continue
@@ -81,7 +83,7 @@ func (a *AgentListener) planChanges(ctx context.Context) {
 	defer done()
 	freed, _, err := goingrun.ReleaseInstance(a.storeContext(releasing), s.Deps.Store.Pool, instance, false)
 	if err != nil {
-		s.Log().Warn("dispatch: give back the command-bar runs", "error", err)
+		s.Log().Warn("dispatch: give back the command-bar runs", apirefusal.LogFields(err)...)
 	}
 	if freed != 0 {
 		s.GoingRunEvents.Wake()
@@ -90,14 +92,14 @@ func (a *AgentListener) planChanges(ctx context.Context) {
 
 func (s *Server) surviveChange(doing, run string, then func()) {
 	if recovered := recover(); recovered != nil {
-		s.Log().Error("dispatch: "+doing+" panicked", "run", run, "panic", recovered, "stack", string(debug.Stack()))
+		s.Log().Error("dispatch: "+doing+" panicked", "run", run, "panic_type", fmt.Sprintf("%T", recovered), "stack", string(debug.Stack()))
 		then()
 	}
 }
 
-func (a *AgentListener) claimChange(ctx context.Context, instance string) (claim agentwire.ClaimAnswer, refusal *agentwire.Error) {
+func (a *AgentListener) claimChange(ctx context.Context, instance string) (claim agentwire.ClaimAnswer, refusal *apirefusal.AgentRefusal) {
 	defer a.S.surviveChange("claim a command-bar run", "", func() {
-		refusal = goingAgentRefusal(agentwire.CodeCallPanicked, "the claim of a command-bar run panicked")
+		refusal = GoingAgentRefusal(apicode.AgentCallPanicked, "the claim of a command-bar run panicked")
 	})
 	return a.claim(ctx, agentwire.ClaimRequest{Instance: instance})
 }
@@ -106,6 +108,20 @@ var (
 	errChangeWaits   = errors.New("the plan waits for its person again")
 	errRowsUnwritten = errors.New("the approved changes are not all written")
 )
+
+type rowUnwritten struct {
+	change  int
+	refusal *apirefusal.AgentRefusal
+}
+
+func (e rowUnwritten) Error() string {
+	return fmt.Sprintf("%v: change %d: %v", errRowsUnwritten, e.change, e.refusal)
+}
+
+func (e rowUnwritten) Unwrap() []error { return []error{errRowsUnwritten, e.refusal} }
+
+// RefusalLogFields names the approved change that waits.
+func (e rowUnwritten) RefusalLogFields() []any { return []any{"change", e.change} }
 
 type changeWork struct {
 	a      *AgentListener
@@ -130,11 +146,11 @@ func (a *AgentListener) workChange(process context.Context, instance string, run
 		return
 	}
 	if errors.Is(err, errRowsUnwritten) {
-		a.S.Log().Warn("dispatch: approved command-bar changes wait to be written", "run", run.ID, "error", err)
+		a.S.Log().Warn("dispatch: approved command-bar changes wait to be written", append([]any{"run", run.ID}, apirefusal.LogFields(err)...)...)
 		releasing, done := context.WithTimeout(a.storeContext(context.WithoutCancel(ctx)), changeEndTime)
 		defer done()
 		if err := goingrun.ReleaseUnfinished(releasing, a.S.Deps.Store.Pool, run.ID, run.LeaseToken); err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			a.S.Log().Error("dispatch: give back a command-bar run", "run", run.ID, "error", err)
+			a.S.Log().Error("dispatch: give back a command-bar run", append([]any{"run", run.ID}, apirefusal.LogFields(err)...)...)
 		}
 		return
 	}
@@ -142,12 +158,13 @@ func (a *AgentListener) workChange(process context.Context, instance string, run
 		Used: agentwire.Budget{WorkingMS: time.Since(started).Milliseconds(), Tokens: w.tokens}}
 	if err != nil {
 		end.State, end.Reason = changeEnding(err)
-		a.S.Log().Warn("dispatch: a command-bar change did not finish", "run", run.ID, "state", end.State, "error", err)
+		a.S.Log().Warn("dispatch: a command-bar change did not finish",
+			append([]any{"run", run.ID, "state", end.State, "reason", end.Reason}, apirefusal.LogFields(err)...)...)
 	}
 	ending, done := context.WithTimeout(context.WithoutCancel(ctx), changeEndTime)
 	defer done()
-	if _, refusal := a.end(ending, end); refusal != nil && refusal.Code != agentwire.CodeStaleLease {
-		a.S.Log().Error("dispatch: end a command-bar run", "run", run.ID, "error", refusal)
+	if _, refusal := a.end(ending, end); refusal != nil && !refusal.HasCode(apicode.AgentStaleLease) {
+		a.S.Log().Error("dispatch: end a command-bar run", append([]any{"run", run.ID}, apirefusal.LogFields(refusal)...)...)
 	}
 }
 
@@ -179,10 +196,10 @@ func (w *changeWork) request(kind string) agentwire.CallRequest {
 	return agentwire.CallRequest{Run: w.run.ID, LeaseToken: w.run.LeaseToken, Step: w.step + 1, Call: 1, Kind: kind}
 }
 
-func (w *changeWork) retried(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *agentwire.Error) {
+func (w *changeWork) retried(ctx context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
 	for try := 1; ; try++ {
 		answer, refusal := w.a.call(ctx, request)
-		if refusal == nil || refusal.Code != agentwire.CodeCallFailed || try == changeTries || pauseFor(ctx, changeRetryPause) != nil {
+		if refusal == nil || !refusal.HasCode(apicode.AgentCallFailed) || try == changeTries || pauseFor(ctx, changeRetryPause) != nil {
 			return answer, refusal
 		}
 	}
@@ -192,7 +209,7 @@ func (w *changeWork) do(ctx context.Context) (state string, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			w.a.S.Log().Error("dispatch: planning a change panicked", "run", w.run.ID, "stack", string(debug.Stack()))
-			err = goingAgentRefusal(agentwire.CodeCallPanicked, "%v", recovered)
+			err = GoingAgentRefusal(apicode.AgentCallPanicked, "planning the change panicked")
 		}
 	}()
 	if len(w.run.Rows) != 0 {
@@ -228,11 +245,11 @@ func (w *changeWork) carryOut(ctx context.Context) (string, error) {
 		request.Step, request.Row, request.Tool, request.Arguments = first+row.Row, &row.PlanRow, row.Tool, row.Arguments
 		refusal := w.write(ctx, request)
 		switch {
-		case refusal == nil || refusal.Code == agentwire.CodeRowSkipped:
-		case refusal.Code == agentwire.CodeRowWaits:
+		case refusal == nil || refusal.HasCode(apicode.AgentRowSkipped):
+		case refusal.HasCode(apicode.AgentRowWaits):
 			return "", errChangeWaits
 		case passingRefusal(refusal):
-			return "", fmt.Errorf("%w: change %d: %w", errRowsUnwritten, row.Row+1, refusal)
+			return "", rowUnwritten{change: row.Row + 1, refusal: refusal}
 		default:
 			return "", refusal
 		}
@@ -240,7 +257,7 @@ func (w *changeWork) carryOut(ctx context.Context) (string, error) {
 	return agentwire.StateDone, nil
 }
 
-func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest) *agentwire.Error {
+func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest) *apirefusal.AgentRefusal {
 	started, final := time.Now(), false
 	for pause := changeRetryPause; ; pause = min(2*pause, changeLongestPause) {
 		_, refusal := w.a.callWith(ctx, request, final)
@@ -261,8 +278,8 @@ func (w *changeWork) write(ctx context.Context, request agentwire.CallRequest) *
 	}
 }
 
-func passingRefusal(refusal *agentwire.Error) bool {
-	return refusal.Code == agentwire.CodeCallFailed || refusal.Code == agentwire.CodeSignInUnavailable
+func passingRefusal(refusal *apirefusal.AgentRefusal) bool {
+	return refusal.HasCode(apicode.AgentCallFailed) || refusal.HasCode(apicode.AgentSignInUnavailable)
 }
 
 func (w *changeWork) propose(ctx context.Context, login string) (string, error) {
@@ -295,8 +312,8 @@ func (w *changeWork) propose(ctx context.Context, login string) (string, error) 
 	switch {
 	case refusal == nil:
 		return agentwire.StateWaiting, nil
-	case refusal.Code == agentwire.CodeCallRefused:
-		w.a.S.Log().Warn("dispatch: a planned change was refused", "run", w.run.ID, "error", refusal)
+	case refusal.HasCode(apicode.AgentCallRefused):
+		w.a.S.Log().Warn("dispatch: a planned change was refused", append([]any{"run", w.run.ID}, apirefusal.LogFields(refusal)...)...)
 		return agentwire.StateDone, w.reply(ctx, changeRefusedReply)
 	default:
 		return "", refusal
@@ -308,7 +325,7 @@ func (w *changeWork) reply(ctx context.Context, words string) error {
 }
 
 func changeEnding(err error) (state, reason string) {
-	var refusal *agentwire.Error
+	var refusal *apirefusal.AgentRefusal
 	var fault changeplan.ModelFault
 	switch {
 	case errors.Is(err, context.DeadlineExceeded):
@@ -316,12 +333,12 @@ func changeEnding(err error) (state, reason string) {
 	case errors.As(err, &fault):
 		return agentwire.StateFailed, changeFaultCode(fault.Fault) + ": " + string(fault.Fault)
 	case !errors.As(err, &refusal):
-		return agentwire.StateFailed, agentwire.CodeCallFailed
-	case refusal.Code == agentwire.CodeGrantEnded && refusal.Reason != "":
+		return agentwire.StateFailed, apicode.AgentCallFailed.FrameName()
+	case refusal.HasCode(apicode.AgentGrantEnded) && refusal.Reason != "":
 		return agentwire.StateStopped, refusal.Reason
-	case refusal.Code == agentwire.CodeCallBudget, refusal.Code == agentwire.CodeTimeBudget:
+	case refusal.HasCode(apicode.AgentCallBudget), refusal.HasCode(apicode.AgentTimeBudget):
 		return agentwire.StateStopped, refusal.Code
-	case refusal.Code == agentwire.CodeCallPanicked:
+	case refusal.HasCode(apicode.AgentCallPanicked):
 		return agentwire.StateFailed, "AGENT_KILLED: planning the change panicked"
 	}
 	return agentwire.StateFailed, refusal.Code

@@ -148,7 +148,7 @@ done
 
 root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd -P)
 readonly root
-readonly release_floor=legion-envoy-v56.2.3
+readonly release_floor=legion-envoy-v65.6.0
 source_repo=${repo:-$root}
 readonly source_repo
 

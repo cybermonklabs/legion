@@ -1,8 +1,7 @@
 """The measuring half of card-questions.sh: read, load-plan, plan-sql, verify, ask, grade-file and score.
 
 card-questions.sh starts and stops the servers; this module reads production, writes the plan that
-loads the corpus, asks the questions and grades the answers (packages/envoy/scripts/README.md,
-"Measuring the card on a fixed set of questions")."""
+loads the corpus, asks the questions and grades the answers."""
 
 import argparse
 import datetime
@@ -303,8 +302,13 @@ def load_plan(args):
     """The plan that loads the corpus in one transaction: one JSON object a line, a statement
     ({"sql": ...}) or a document version ({"version": ...}). `envoy-dispatch load-card-corpus`
     writes it where the database has the version accessor, each version through it; plan-sql
-    turns it into SQL for a database that has none. A block's text goes to document_block_text_store,
-    or to the table under it, document_block_texts, in a database from before that view."""
+    turns it into SQL for a database that has none. The loaded documents hold no Yjs state, so a
+    re-index deletes their blocks. A delete from refs_forms_owed relays its row into
+    refs_one_source_owed, so that queue is cleared after it. The seed's artifact cursor is ended,
+    or the next server would seed the loaded documents. --one-source-tables names those tables the
+    database has, since an older build migrates none. A block's text goes to
+    document_block_text_store, or to the table under it, document_block_texts, in a database from
+    before that view."""
     block_texts = ("document_block_text_store (artifact_id, block_id, version, kept_text)" if args.text_store == "true"
                    else "document_block_texts (artifact_id, block_id, version, text)")
     items = jsonl(os.path.join(args.corpus, "items.jsonl"))
@@ -422,10 +426,13 @@ def load_plan(args):
         for queue in ("refs_grammar_owed", "refs_forms_owed", "refs_decisions_forms_owed", "refs_decisions_forms_seed_owed",
                       "refs_result_forms_owed", "refs_store_forms_owed", "block_grammar_owed"):
             out.append("delete from %s where id = any(%s);" % (queue, ids))
-        if args.one_source_owed == "true":
-            out.append("delete from refs_one_source_owed where id = any(%s);" % ids)
         for queue in ("reference_excerpt_owed", "doc_compaction_owed"):
             out.append("delete from %s where artifact_id = any(%s);" % (queue, ids))
+        for queue in ("refs_one_source_owed", "refs_one_source_seed_owed"):
+            if queue in args.one_source_tables:
+                out.append("delete from %s where kind = 'artifact' and id = any(%s);" % (queue, ids))
+        if "refs_one_source_seed_cursor" in args.one_source_tables:
+            out.append("update refs_one_source_seed_cursor set done_at = coalesce(done_at, now()) where kind = 'artifact';")
     out += stated
     for step in out:
         sys.stdout.write(json.dumps(step if isinstance(step, dict) else {"sql": step}) + "\n")
@@ -594,7 +601,9 @@ def read_stream(args, run, started):
 
 def log_lines(path, offset, run, wait_seconds=10):
     """The run's record, the steps line logged before it, and the frozen seed the server logged it
-    served the run, read from offset on."""
+    served the run, read from offset on. Since --binary and --server can name any build, ask reads
+    the log in each form, through scripts/e2e/lib/dispatch_log_line.py: slog's text line, slog's
+    JSON object or the JSON object of logging.NewCloudHandler."""
     deadline = time.monotonic() + wait_seconds
     while True:
         record, steps, seed = None, None, None
@@ -873,7 +882,7 @@ def main():
     loading = commands.add_parser("load-plan")
     loading.add_argument("--corpus", required=True)
     loading.add_argument("--text-store", required=True, choices=("true", "false"))
-    loading.add_argument("--one-source-owed", required=True, choices=("true", "false"))
+    loading.add_argument("--one-source-tables", nargs="*", default=[])
     planning = commands.add_parser("plan-sql")
     planning.add_argument("--plan", required=True)
     verifying = commands.add_parser("verify")

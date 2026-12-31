@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/sjawhar/envoy/dispatchwire/report"
@@ -19,8 +20,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/dispatch/dispatchtest"
+	"github.com/sjawhar/legion/daemon/internal/engine"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -50,6 +55,8 @@ func assertTaskIssueQueueOrder(t *testing.T, bypassA2 bool) {
 	aEntered := make(chan struct{})
 	releaseA := make(chan struct{})
 	var a2ReadHeld atomic.Bool
+	var currentA atomic.Int64
+	currentA.Store(a1.Seq)
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		if cutoverSnapshot(req, a) {
 			select {
@@ -62,11 +69,13 @@ func assertTaskIssueQueueOrder(t *testing.T, bypassA2 bool) {
 			default:
 			}
 		}
-		for _, issue := range []string{a, b} {
-			if cutoverSnapshot(req, issue) {
-				writeCutoverSnapshot(t, w, r.cfg.Project, issue, 3)
-				return true
-			}
+		switch {
+		case cutoverSnapshot(req, a):
+			writeCutoverSnapshot(t, w, r.cfg.Project, a, currentA.Load())
+			return true
+		case cutoverSnapshot(req, b):
+			writeCutoverSnapshot(t, w, r.cfg.Project, b, b1.Seq)
+			return true
 		}
 		return false
 	})
@@ -76,27 +85,26 @@ func assertTaskIssueQueueOrder(t *testing.T, bypassA2 bool) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
-		if snapshot.Issue != hint.Issue || snapshot.Revision != 3 {
-			return fmt.Errorf("read workflow %+v for hint %+v", snapshot, hint)
-		}
-		switch hint.Event {
-		case a1.ID:
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
+		switch {
+		case snapshot.Issue == a && snapshot.Revision == a1.Seq:
 			close(aEntered)
 			select {
 			case <-releaseA:
 			case <-ctx.Done():
 				return ctx.Err()
 			}
-		case a2.ID:
+		case snapshot.Issue == a && snapshot.Revision == a2.Seq:
 			select {
 			case <-releaseA:
 				a2Ran <- false
 			default:
 				a2Ran <- true
 			}
-		case b1.ID:
+		case snapshot.Issue == b && snapshot.Revision == b1.Seq:
 			bRan <- struct{}{}
+		default:
+			return fmt.Errorf("unexpected workflow snapshot of %s at revision %d", snapshot.Issue, snapshot.Revision)
 		}
 		return nil
 	})
@@ -109,10 +117,15 @@ func assertTaskIssueQueueOrder(t *testing.T, bypassA2 bool) {
 			return true
 		}
 		return queue.offer(ctx, hint, done)
-	})
+	}, expectTaskQueueHint(t,
+		intake.IssueHint{Issue: a, Event: a1.ID, Revision: a1.Seq, Kind: a1.Type},
+		intake.IssueHint{Issue: a, Event: a2.ID, Revision: a2.Seq, Kind: a2.Type},
+		intake.IssueHint{Issue: b, Event: b1.ID, Revision: b1.Seq, Kind: b1.Type},
+	))
 	defer consumers.Close()
 	r.publish(a1)
 	testwait.ReceiveWithin(t, taskCutoverObservation, "A1's in-flight snapshot", "hold A until the probe exercises A2 and B", aEntered)
+	currentA.Store(a2.Seq)
 	r.publish(a2)
 	through := r.publish(b1)
 	testwait.ReceiveWithin(t, taskCutoverObservation, "B's applied snapshot", "B uses the same receiver while A1 remains held", bRan)
@@ -149,10 +162,10 @@ func TestTaskIssueQueueReadsAnArrivalDuringTheInitialRoster(t *testing.T) {
 	arrival := r.issueUpdated(issue, "in_progress", 6)
 	listed := make(chan struct{})
 	releaseList := make(chan struct{})
-	seen := make(chan intake.IssueHint, 1)
+	seen := make(chan dispatch.WorkflowSnapshot, 1)
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues":
+		case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues":
 			close(listed)
 			select {
 			case <-releaseList:
@@ -160,7 +173,7 @@ func TestTaskIssueQueueReadsAnArrivalDuringTheInitialRoster(t *testing.T) {
 				return true
 			}
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte("[]"))
+			_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []any{}))
 			return true
 		case cutoverSnapshot(req, issue):
 			writeCutoverSnapshot(t, w, r.cfg.Project, issue, 6)
@@ -172,25 +185,24 @@ func TestTaskIssueQueueReadsAnArrivalDuringTheInitialRoster(t *testing.T) {
 	ctx, stop := context.WithCancel(t.Context())
 	defer stop()
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
-		if snapshot.Issue != issue || snapshot.Revision != 6 {
-			return fmt.Errorf("the arrival read a different snapshot: %+v", snapshot)
-		}
-		seen <- hint
+	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
+		seen <- snapshot
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer)
+	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer, expectTaskQueueHint(t, intake.IssueHint{
+		Issue: issue, Event: arrival.ID, Revision: arrival.Seq, Kind: "issue.updated",
+	}))
 	defer consumers.Close()
 	rosterDone := make(chan error, 1)
 	go func() { rosterDone <- queue.readRoster(ctx) }()
 	testwait.ReceiveWithin(t, taskCutoverObservation, "the initial roster cut", "hold the listing empty until JetStream delivers the new issue", listed)
 	through := r.publish(arrival)
-	delivered := testwait.ReceiveWithin(t, taskCutoverObservation, "issue revision 6 during the initial listing", "the listing did not contain this issue", seen)
-	if delivered.Event != arrival.ID || delivered.Revision != 6 {
-		t.Fatalf("the worker reconciled %+v, want the exact arrival %+v", delivered, arrival)
+	snapshot := testwait.ReceiveWithin(t, taskCutoverObservation, "issue revision 6 during the initial listing", "the listing did not contain this issue", seen)
+	if snapshot.Issue != issue || snapshot.Revision != arrival.Seq {
+		t.Fatalf("the worker applied %s at revision %d, want the arrival of %s at revision %d", snapshot.Issue, snapshot.Revision, issue, arrival.Seq)
 	}
 	close(releaseList)
 	if err := testwait.ReceiveWithin(t, taskCutoverObservation, "the initial roster return", "the list must finish after the new issue was read", rosterDone); err != nil {
@@ -220,8 +232,9 @@ func TestTaskIssueQueueAcknowledgesCoalescedHintsAfterApplication(t *testing.T) 
 	firstEntered := make(chan struct{})
 	releaseFirst := make(chan struct{})
 	lastOffered := make(chan bool, 1)
-	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, _ dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
-		if hint.Event == first.ID {
+	var applications atomic.Int64
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, _ dispatch.WorkflowSnapshot) error {
+		if applications.Add(1) == 1 {
 			close(firstEntered)
 			select {
 			case <-releaseFirst:
@@ -240,7 +253,11 @@ func TestTaskIssueQueueAcknowledgesCoalescedHintsAfterApplication(t *testing.T) 
 			lastOffered <- accepted
 		}
 		return accepted
-	})
+	}, expectTaskQueueHint(t,
+		intake.IssueHint{Issue: issue, Event: first.ID, Revision: first.Seq, Kind: first.Type},
+		intake.IssueHint{Issue: issue, Event: second.ID, Revision: second.Seq, Kind: second.Type, Reload: true},
+		intake.IssueHint{Issue: issue, Event: last.ID, Revision: last.Seq, Kind: last.Type, Reload: true},
+	))
 	defer consumers.Close()
 	r.publish(first)
 	testwait.ReceiveWithin(t, taskCutoverObservation, "the first issue read to enter application", "hold it before offering the next two changes", firstEntered)
@@ -289,7 +306,7 @@ func TestTaskIssueQueueRetriesAStaleSnapshotWithoutReadingHistory(t *testing.T) 
 			}
 			writeCutoverSnapshot(t, w, r.cfg.Project, issue, revision)
 			return true
-		case strings.HasSuffix(req.URL.Path, "/events") || req.URL.Path == "/api/v1/events/log":
+		case strings.HasSuffix(req.URL.Path, "/events"):
 			historyReads.Add(1)
 			http.Error(w, "event history unavailable", http.StatusServiceUnavailable)
 			return true
@@ -300,7 +317,7 @@ func TestTaskIssueQueueRetriesAStaleSnapshotWithoutReadingHistory(t *testing.T) 
 	defer cancel()
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		select {
 		case applied <- snapshot.Revision:
 		default:
@@ -343,7 +360,7 @@ func TestTaskIssueQueueRecoversTheLastUnacknowledgedNotification(t *testing.T) {
 	read := make(chan struct{}, 1)
 	ctx, cut := context.WithCancel(t.Context())
 	defer cut()
-	first, err := newTaskIssueQueue(w, client, func(ctx context.Context, _ dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
+	first, err := newTaskIssueQueue(w, client, func(ctx context.Context, _ dispatch.WorkflowSnapshot) error {
 		select {
 		case read <- struct{}{}:
 		default:
@@ -362,10 +379,10 @@ func TestTaskIssueQueueRecoversTheLastUnacknowledgedNotification(t *testing.T) {
 	cut()
 	consumer.Close()
 
-	applied := make(chan intake.IssueHint, 1)
-	replacement, err := newTaskIssueQueue(w, client, func(_ context.Context, _ dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+	applied := make(chan dispatch.WorkflowSnapshot, 1)
+	replacement, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		select {
-		case applied <- hint:
+		case applied <- snapshot:
 		default:
 		}
 		return nil
@@ -373,11 +390,13 @@ func TestTaskIssueQueueRecoversTheLastUnacknowledgedNotification(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	restarted := startTaskQueueReceiver(t, t.Context(), r, client, replacement.offer, ackWait)
+	restarted := startTaskQueueReceiver(t, t.Context(), r, client, replacement.offer, ackWait, expectTaskQueueHint(t, intake.IssueHint{
+		Issue: issue, Event: last.ID, Revision: last.Seq, Kind: "issue.updated",
+	}))
 	defer restarted.Close()
-	hint := testwait.ReceiveWithin(t, taskCutoverObservation, "the last notification at the replacement issue worker", "JetStream already holds it and no other message is published", applied)
-	if hint.Event != last.ID || hint.Revision != last.Seq || hint.Issue != issue {
-		t.Fatalf("redelivery applied %+v, want %s revision %d from event %d", hint, issue, last.Seq, last.ID)
+	snapshot := testwait.ReceiveWithin(t, taskCutoverObservation, "the last notification at the replacement issue worker", "JetStream already holds it and no other message is published", applied)
+	if snapshot.Revision != last.Seq || snapshot.Issue != issue {
+		t.Fatalf("redelivery applied %s at revision %d, want %s at revision %d", snapshot.Issue, snapshot.Revision, issue, last.Seq)
 	}
 	r.handled(through)
 }
@@ -388,14 +407,14 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 	issue := r.key(1)
 	missing := r.issueUpdated(issue, "in_progress", 7)
 	initialRoster := make(chan struct{}, 1)
-	applied := make(chan intake.IssueHint, 1)
+	applied := make(chan dispatch.WorkflowSnapshot, 1)
 	var visible atomic.Bool
 	var historyReads atomic.Int64
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == "/api/v1/issues" && !visible.Load():
+		case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues" && !visible.Load():
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte("[]"))
+			_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []any{}))
 			select {
 			case initialRoster <- struct{}{}:
 			default:
@@ -404,7 +423,7 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 		case cutoverSnapshot(req, issue):
 			writeCutoverSnapshot(t, w, r.cfg.Project, issue, 7)
 			return true
-		case strings.HasSuffix(req.URL.Path, "/events") || req.URL.Path == "/api/v1/events/log":
+		case strings.HasSuffix(req.URL.Path, "/events"):
 			historyReads.Add(1)
 			http.Error(w, "event history unavailable", http.StatusServiceUnavailable)
 			return true
@@ -427,9 +446,9 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 	}
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
-	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, _ dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		select {
-		case applied <- hint:
+		case applied <- snapshot:
 		default:
 		}
 		return nil
@@ -438,9 +457,13 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 		t.Fatal(err)
 	}
 	consumers, err := intake.OpenConsumers(ctx, receiving, r.st.Pool(), intake.ConsumerSpec{
-		Project: r.cfg.Project, Names: r.cfg.ConsumerNames, AckWait: time.Minute, Logger: quietLogger(),
+		Project: r.cfg.Project, AckWait: time.Minute, Logger: quietLogger(),
 		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent,
-		HandoffIssue: queue.offer, DispatchGap: queue.requestRoster,
+		HandoffIssue: func(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
+			t.Errorf("the deleted stream notification reached the queue as %+v", hint)
+			return queue.offer(ctx, hint, complete)
+		},
+		DispatchGap: queue.requestRoster,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -465,10 +488,41 @@ func TestTaskIssueQueueRecoversAStreamGapFromTheCurrentRoster(t *testing.T) {
 	if err := stream.DeleteMsg(ctx, seq); err != nil {
 		t.Fatal(err)
 	}
+	releaseRosterIssue := make(chan struct{})
+	held, err := queue.engine.Offer(ctx, engine.Task{
+		Name: "hold the recovered issue before its snapshot",
+		Keys: []engine.Key{engine.Issue(issue)},
+		Root: engine.NoTree(),
+		Open: func(ctx context.Context) error {
+			select {
+			case <-releaseRosterIssue:
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		},
+	}, nil)
+	if err != nil || !held {
+		t.Fatalf("hold the issue key for the gap recovery: accepted %t, error %v", held, err)
+	}
 	proxy.Restore()
-	hint := testwait.ReceiveWithin(t, taskCutoverObservation, "the current issue after the stream gap", "only relisting on reconnect can find the suppressed change", applied)
-	if hint.Issue != issue || hint.Event != 0 {
-		t.Fatalf("gap recovery read %+v, want %s from the roster", hint, issue)
+	var rosterHint intake.IssueHint
+	testwait.WithinPolling(t, taskCutoverObservation, testwait.Poll, "the roster to queue a read for the recovered issue", func() bool {
+		queue.mu.Lock()
+		defer queue.mu.Unlock()
+		if pending := queue.issues[issue]; pending != nil && pending.reload != nil {
+			rosterHint = pending.reload.hint
+			return true
+		}
+		return false
+	})
+	if rosterHint.Issue != issue || !rosterHint.Reload || rosterHint.Event != 0 {
+		t.Fatalf("gap recovery queued %+v, want a roster reload of %s with event ID 0", rosterHint, issue)
+	}
+	close(releaseRosterIssue)
+	snapshot := testwait.ReceiveWithin(t, taskCutoverObservation, "the current issue after the stream gap", "only relisting on reconnect can find the suppressed change", applied)
+	if snapshot.Issue != issue || snapshot.Revision != missing.Seq {
+		t.Fatalf("gap recovery applied %s at revision %d, want %s at revision %d from the roster", snapshot.Issue, snapshot.Revision, issue, missing.Seq)
 	}
 	if reads := historyReads.Load(); reads != 0 {
 		t.Fatalf("recovering the current issue read event history %d times", reads)
@@ -491,36 +545,39 @@ func TestTaskIssueQueueAcceptsOnlyTheCanonicalDependencySubject(t *testing.T) {
 	defer cancel()
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: project, log: quietLogger(), now: time.Now}
-	applied := make(chan intake.IssueHint, 2)
-	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, _ dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
-		applied <- hint
+	applied := make(chan dispatch.WorkflowSnapshot, 2)
+	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
+		applied <- snapshot
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer)
+	forgedID, canonicalID := r.freshID(), r.freshID()
+	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer, expectTaskQueueHint(t, intake.IssueHint{
+		Issue: issue, Event: canonicalID, Kind: report.TaskDependencyChangedEvent, Reload: true,
+	}))
 	defer consumers.Close()
-	publish := func(projectInSubject string) (int64, uint64) {
-		event := report.NewTaskDependencyWake(r.freshID(), issue, project)
+	publish := func(projectInSubject string, id int64) uint64 {
+		event := report.NewTaskDependencyWake(id, issue, project)
 		raw, err := json.Marshal(event)
 		if err != nil {
 			t.Fatal(err)
 		}
 		subject := fmt.Sprintf("notifications.dispatch.issue.%s.%s.workflow.task.dependency_changed", projectInSubject, issue)
-		return event.ID, r.publishEnvelope(subject, dispatchEnvelope(subject, event.ID, raw))
+		return r.publishEnvelope(subject, dispatchEnvelope(subject, event.ID, raw))
 	}
-	_, forged := publish("OTHER")
+	forged := publish("OTHER", forgedID)
 	r.handled(forged)
 	select {
-	case hint := <-applied:
-		t.Fatalf("a dependency sent to another project's subject applied %+v", hint)
+	case snapshot := <-applied:
+		t.Fatalf("a dependency sent to another project's subject applied %s at revision %d", snapshot.Issue, snapshot.Revision)
 	default:
 	}
-	id, through := publish(project)
-	hint := testwait.ReceiveWithin(t, taskCutoverObservation, "the canonical dependency cue", "the affected issue must read again even without a new issue revision", applied)
-	if hint.Issue != issue || hint.Event != id || hint.Revision != 0 || !hint.Reload {
-		t.Fatalf("dependency handoff = %+v, want a fresh read of %s for event %d", hint, issue, id)
+	through := publish(project, canonicalID)
+	snapshot := testwait.ReceiveWithin(t, taskCutoverObservation, "the canonical dependency cue", "the affected issue must read again even without a new issue revision", applied)
+	if snapshot.Issue != issue || snapshot.Revision != 4 {
+		t.Fatalf("dependency handoff applied %s at revision %d, want %s at revision 4", snapshot.Issue, snapshot.Revision, issue)
 	}
 	r.handled(through)
 }
@@ -540,24 +597,26 @@ func TestTaskIssueQueueReloadsTheIssueOfAFinalizedPullRequest(t *testing.T) {
 	defer cancel()
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
 	w := &workflowRuntime{pool: r.st.Pool(), records: record.NewStore(), dispatch: client, dispatchProject: r.cfg.Project, log: quietLogger(), now: time.Now}
-	applied := make(chan intake.IssueHint, 1)
-	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, _ dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
-		applied <- hint
+	applied := make(chan dispatch.WorkflowSnapshot, 1)
+	queue, err := newTaskIssueQueue(w, client, func(_ context.Context, snapshot dispatch.WorkflowSnapshot) error {
+		applied <- snapshot
 		return nil
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer)
-	defer consumers.Close()
 	finalized := r.event(issue, "pull_request.finalized", 5, map[string]any{"kind": "system", "id": "pull-request-finalized"}, map[string]any{
 		"repository": liveRepo, "number": 7, "head": strings.Repeat("a", 40), "merge": strings.Repeat("b", 40),
 		"state": "merged", "base": "main", "protected": true,
 	})
+	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer, expectTaskQueueHint(t, intake.IssueHint{
+		Issue: issue, Event: finalized.ID, Revision: finalized.Seq, Kind: "pull_request.finalized", Reload: true,
+	}))
+	defer consumers.Close()
 	through := r.publish(finalized)
-	hint := testwait.ReceiveWithin(t, taskCutoverObservation, "the finalized pull request's cue", "a pull request's delivery reaches the daemon only as this event", applied)
-	if hint.Issue != issue || hint.Event != finalized.ID || hint.Revision != 5 || !hint.Reload {
-		t.Fatalf("finalized handoff = %+v, want a fresh read of %s at revision 5 for event %d", hint, issue, finalized.ID)
+	snapshot := testwait.ReceiveWithin(t, taskCutoverObservation, "the finalized pull request's cue", "a pull request's delivery reaches the daemon only as this event", applied)
+	if snapshot.Issue != issue || snapshot.Revision != finalized.Seq {
+		t.Fatalf("finalized handoff applied %s at revision %d, want %s at revision %d", snapshot.Issue, snapshot.Revision, issue, finalized.Seq)
 	}
 	r.handled(through)
 }
@@ -583,11 +642,11 @@ func TestTaskReadinessNotificationRetriesAfterSnapshotFailure(t *testing.T) {
 	client := dispatch.New(r.cfg.DispatchURL, api.DaemonAPIVersion(), nil)
 	w := &workflowRuntime{pool: r.st.Pool(), dispatch: client, dispatchProject: r.cfg.Project,
 		log: quietLogger(), now: time.Now, records: record.NewStore()}
-	applying := make(chan intake.IssueHint, 1)
+	applying := make(chan dispatch.WorkflowSnapshot, 1)
 	release := make(chan struct{})
-	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, _ dispatch.WorkflowSnapshot, hint intake.IssueHint) error {
+	queue, err := newTaskIssueQueue(w, client, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot) error {
 		select {
-		case applying <- hint:
+		case applying <- snapshot:
 		default:
 		}
 		select {
@@ -600,18 +659,20 @@ func TestTaskReadinessNotificationRetriesAfterSnapshotFailure(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer, func(spec *intake.ConsumerSpec) {
-		spec.NakDelay = time.Millisecond
-	})
-	defer consumers.Close()
 	readiness := r.event(issue, report.TaskGitHubReadinessChangedEvent, 5,
 		map[string]any{"kind": "system", "id": "github-readiness"},
 		map[string]any{"repository": liveRepo, "number": 7, "head": strings.Repeat("a", 40)})
+	consumers := startTaskQueueReceiver(t, ctx, r, client, queue.offer, expectTaskQueueHint(t, intake.IssueHint{
+		Issue: issue, Event: readiness.ID, Revision: readiness.Seq, Kind: report.TaskGitHubReadinessChangedEvent, Reload: true,
+	}), func(spec *intake.ConsumerSpec) {
+		spec.NakDelay = time.Millisecond
+	})
+	defer consumers.Close()
 	through := r.publish(readiness)
-	hint := testwait.ReceiveWithin(t, taskCutoverObservation, "the readiness cue after a failed snapshot",
+	snapshot := testwait.ReceiveWithin(t, taskCutoverObservation, "the readiness cue after a failed snapshot",
 		"JetStream must redeliver the same notification", applying)
-	if hint.Issue != issue || hint.Event != readiness.ID || hint.Revision != 5 || !hint.Reload {
-		t.Fatalf("readiness handoff = %+v, want a fresh read of %s at revision 5 for event %d", hint, issue, readiness.ID)
+	if snapshot.Issue != issue || snapshot.Revision != readiness.Seq {
+		t.Fatalf("readiness handoff applied %s at revision %d, want %s at revision %d", snapshot.Issue, snapshot.Revision, issue, readiness.Seq)
 	}
 	stream, err := r.js.Stream(ctx, "ENVOY_NOTIFICATIONS")
 	if err != nil {
@@ -637,10 +698,23 @@ func TestTaskReadinessNotificationRetriesAfterSnapshotFailure(t *testing.T) {
 	r.handled(through)
 }
 
+func expectTaskQueueHint(t *testing.T, want ...intake.IssueHint) func(*intake.ConsumerSpec) {
+	t.Helper()
+	return func(spec *intake.ConsumerSpec) {
+		handoff := spec.HandoffIssue
+		spec.HandoffIssue = func(ctx context.Context, hint intake.IssueHint, complete func(error)) bool {
+			if !slices.Contains(want, hint) {
+				t.Errorf("intake handed the queue %+v, want one of %+v", hint, want)
+			}
+			return handoff(ctx, hint, complete)
+		}
+	}
+}
+
 func startTaskQueueReceiver(t *testing.T, ctx context.Context, r *busRig, client *dispatch.HTTPClient, handoff func(context.Context, intake.IssueHint, func(error)) bool, tune ...func(*intake.ConsumerSpec)) *intake.Consumers {
 	t.Helper()
 	spec := intake.ConsumerSpec{
-		Project: r.cfg.Project, Names: r.cfg.ConsumerNames, AckWait: time.Minute, Logger: quietLogger(),
+		Project: r.cfg.Project, AckWait: time.Minute, Logger: quietLogger(),
 		ReadDispatchEvent: client.IssueEvent, ReadDispatchProjectEvent: client.ProjectEvent, HandoffIssue: handoff,
 	}
 	for _, change := range tune {
@@ -662,7 +736,7 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 	const project, task = "LEGION", "check"
 	ctx := t.Context()
 	board := startScratchDispatchOn(t, scratchDispatchOptions{})
-	dispatchCallAs(t, board.base, http.MethodPost, "/api/v1/projects",
+	dispatchCallAs(t, board.base, http.MethodPost, "/api/v2/projects",
 		map[string]string{"key": project, "name": "Stop-source proof"}, nil, asPerson)
 	create := func(title, parent string) string {
 		t.Helper()
@@ -690,7 +764,7 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := daemonDispatchClient(cfg, transport, "", quietLogger())
+	client := daemonDispatchClient(cfg, transport, "")
 	st := openOutboxStore(t, isolatedOutboxPool(t))
 	pool := st.Pool()
 	exec := func(sql string, args ...any) {
@@ -718,7 +792,7 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 	}
 	w := &workflowRuntime{pool: pool, bootStore: st, dispatch: client, dispatchProject: project, projectID: "legion",
 		log: quietLogger(), now: time.Now, records: record.NewStore()}
-	queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot, intake.IssueHint) error { return nil })
+	queue, err := newTaskIssueQueue(w, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -847,6 +921,22 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 		t.Fatalf("local custody after stored stop: nested %q and sibling %q, want both attempts released (originals %q and %q)",
 			nestedAfterStop, siblingAfterStop, oldNested, oldSibling)
 	}
+	// Each stopped child's agents have ended (it had no launch), so its grant is open again while
+	// it stays stopped (R57), and nothing starts it (R36).
+	opened := func(issue, original, team string) {
+		t.Helper()
+		snapshot, slot := read(issue)
+		if slot.ClosedAt != nil || slot.Attempt != "" {
+			t.Fatalf("%s's grant is not open again after its agents ended: closed at %v, held attempt %q", issue, slot.ClosedAt, slot.Attempt)
+		}
+		if !slices.ContainsFunc(snapshot.Attempts, func(a dispatch.WorkflowAttempt) bool {
+			return a.ID == original && a.TeamRun == team && !a.Current
+		}) {
+			t.Fatalf("%s's open grant lost its original attempt %s of team %s", issue, original, team)
+		}
+	}
+	opened(nested, oldNested, nestedTeam)
+	opened(sibling, oldSibling, siblingTeam)
 
 	receive(rootResume)
 	if err := queue.reconcile(ctx, rootStop); err != nil {
@@ -864,23 +954,23 @@ func TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed(t *testing.T) {
 	}
 	receive(write(sibling, map[string]any{"status": "backlog"}, "issue.updated"))
 	source(sibling, root)
-	receive(write(sibling, map[string]any{"status": "todo"}, "issue.updated"))
+	siblingTodo := write(sibling, map[string]any{"status": "todo"}, "issue.updated")
+	receive(siblingTodo)
 	source(sibling, "")
 	write(sibling, map[string]any{"status": "in_progress"}, "issue.updated")
-	reconcile(sibling)
-	_, closed := read(sibling)
-	if closed.ClosedAt == nil || closed.ReleaseID == "" || closed.Attempt != oldSibling || closed.TeamRun != siblingTeam {
-		t.Fatalf("the separately resumed child did not retain its closed task grant: %+v", closed)
-	}
-	if _, err := client.OpenTaskRelease(ctx, sibling, closed.Key, dispatch.TaskReleaseOpen{
-		ReleaseID: closed.ReleaseID, TeamRun: closed.TeamRun, Ended: []dispatch.TaskLaunchEnd{},
-	}); err != nil {
-		t.Fatalf("authorize Open of the separately resumed child's exact grant: %v", err)
+	_, reopened := read(sibling)
+	stop := stopTaskReleaseID(sibling, dispatch.WorkflowTaskSlot{Key: reopened.Key, TeamRun: siblingTeam, Attempt: oldSibling})
+	if reopened.ClosedAt != nil || reopened.ReleaseID != stop {
+		t.Fatalf("the separately resumed child's task is %+v, want the grant its stop closed, release %s, open again before its todo", reopened, stop)
 	}
 	reconcile(sibling)
 	newSibling, newSiblingTeam = custody(sibling)
 	if newSibling == "" || newSibling == oldSibling || newSiblingTeam != siblingTeam {
 		t.Fatalf("the sibling's own resume left %q/%q, want a new attempt under team %q", newSibling, newSiblingTeam, siblingTeam)
+	}
+	receive(siblingTodo)
+	if again, team := custody(sibling); again != newSibling || team != siblingTeam {
+		t.Fatalf("a second delivery of the sibling's todo left %q/%q, want its one new attempt %q", again, team, newSibling)
 	}
 	source(nested, ancestor)
 	receive(write(root, map[string]any{"status": "done"}, "issue.closed"))
@@ -916,7 +1006,6 @@ func TestTaskStopRequiresPersonTodoForARoot(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
 			st := openOutboxStore(t, isolatedOutboxPool(t))
-			// Each issue holds itself through its own backlog at its own 14, the event stop_seq records.
 			if _, err := st.Pool().Exec(ctx, `insert into issues (key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, stopped_by, stop_seq)
 				values ($1, $1, 'LEGION', 'Root', 'implementing', 1, 'backlog', 'B', 14, $1, 14)`, root); err != nil {
 				t.Fatal(err)
@@ -977,4 +1066,20 @@ func (e *stoppedTaskEvent) IssueEvent(_ context.Context, issue string, id int64)
 		return nil, false, fmt.Errorf("unexpected Dispatch event %d for %s", id, issue)
 	}
 	return e.raw, true, nil
+}
+
+func TestTheFirstRosterPassIsMarkedWhileTheNextPassHoldsAConnection(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	queue := &taskIssueQueue{work: &workflowRuntime{pool: pool, dispatchProject: "LEGION", log: quietLogger()}}
+	passes := pg.Worker(t.Context(), pg.ClassSupervise)
+	if err := store.Transact(passes, pool, func(context.Context, pgx.Tx) error {
+		queue.endBootPass(passes, &rosterPass{boot: 1}, nil)
+		testwait.Eventually(t, "the mark of the boot's first task roster pass", func() bool {
+			return len(textRows(t, pool, `select event_id from processed_events where source = 'daemon' and event_id = $1`, bootPassEvent("LEGION", 1))) == 1
+		})
+		return nil
+	}); err != nil {
+		t.Fatalf("hold the next pass's connection: %v", err)
+	}
 }

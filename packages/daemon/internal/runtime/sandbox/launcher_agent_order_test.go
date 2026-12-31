@@ -30,6 +30,8 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 		t.Fatal(err)
 	}
 	spec := agentOrderSpec(t)
+	const keyCommand = "cat /etc/model-key"
+	spec.Secrets[runtime.ClaudeModelKeyCommandSecret] = keyCommand
 	l := launchOf(t, r, spec)
 	start := launcherCommand(l, r)
 	if start.Agent == nil {
@@ -56,11 +58,15 @@ func TestTheStartOfARunOfTheNewWayOrdersTheAdapterAndNamesItsProgram(t *testing.
 			t.Errorf("the order's %s is %q, want %q", tc.name, tc.got, tc.want)
 		}
 	}
+	pointer := startEnv(start)[runtime.ClaudeModelKeyCommandFileVariable]
+	if want := generationDir(spec.Generation) + "/" + runtime.ClaudeModelKeyCommandSecret; pointer != want || start.Files[runtime.ClaudeModelKeyCommandSecret] != keyCommand {
+		t.Errorf("the start names the model key command at %q with the text %q, want %q with %q", pointer, start.Files[runtime.ClaudeModelKeyCommandSecret], want, keyCommand)
+	}
 	if !slices.Equal(order.PluginDirs, []string{claudePluginDir}) {
 		t.Errorf("the order names the plugin directories %q, want %q", order.PluginDirs, []string{claudePluginDir})
 	}
-	if order.NewTries != agentNewTries {
-		t.Errorf("the order allows %d new tries after a model error, want %d", order.NewTries, agentNewTries)
+	if order.NewTries != 6 {
+		t.Errorf("the order allows %d new tries after a model error, want 6", order.NewTries)
 	}
 	if len(order.ToolServers) != 1 || order.ToolServers[0].Name != claudelaunch.MCPServer ||
 		order.ToolServers[0].Command == "" || len(order.ToolServers[0].Args) == 0 {
@@ -194,10 +200,13 @@ func TestAnUnknownAgentConversationUsesTheMissingSessionRestart(t *testing.T) {
 	spec := agentOrderSpec(t)
 	spec.Generation = 2
 	spec.ResumeSessionFile = claudeTranscript(claim.RoleImplementer)
-	session := r.launchers.accept(spec.Claim, spec.Issue, time.Time{},
+	session := r.launchers.Accept(spec.Claim, spec.Issue, time.Time{},
 		shimwire.LauncherHello{PodUID: "pod-1", LauncherID: "launcher-1", AgentPrograms: []string{shimwire.AgentProgramClaudeCode}})
-	session.state.LastExit = &shimwire.LauncherExit{Generation: 1, Code: shimwire.LauncherExitConversationUnknown}
-	close(session.ready)
+	launcher, _ := serveLauncherPipe(t, session)
+	sendFrame(t, launcher, shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 1, Code: shimwire.LauncherExitConversationUnknown}})
+	if _, err := r.launchers.Await(t.Context(), spec.Claim, "pod-1"); err != nil {
+		t.Fatal(err)
+	}
 	prev := runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: spec.Claim, Incarnation: runtime.SandboxIncarnation("pod-1", 1),
 		Sandbox: &runtime.SandboxLocator{Namespace: "test", PodUID: "pod-1", Generation: 1, Name: "old-pod", Container: "roles"}}
 	ctx, cancel := context.WithCancel(t.Context())
@@ -205,5 +214,40 @@ func TestAnUnknownAgentConversationUsesTheMissingSessionRestart(t *testing.T) {
 	_, err = r.Resume(ctx, &prev, spec)
 	if !errors.Is(err, runtime.ErrSessionFileMissing) {
 		t.Fatalf("resume after an unknown conversation = %v, want ErrSessionFileMissing so supervision starts a new session", err)
+	}
+}
+
+func TestAnUnsupportedAgentProgramIsRefusedBeforeTaskConfirmation(t *testing.T) {
+	t.Parallel()
+	for _, agent := range []bool{true, false} {
+		name := "the new way refuses before confirming"
+		if !agent {
+			name = "the old way still confirms"
+		}
+		t.Run(name, func(t *testing.T) {
+			g := newRig(t, nil)
+			spec := agentOrderSpec(t)
+			if !agent {
+				spec.AgentProgram = ""
+			}
+			g.launcher(spec.Claim)
+			var confirmed bool
+			refused := errors.New("the task confirmation refused")
+			spec.PrepareTaskPodStart = func(context.Context, runtime.Locator) error {
+				confirmed = true
+				return refused
+			}
+			_, err := g.r.Spawn(g.ctx, spec)
+			if agent {
+				if confirmed || err == nil || !strings.Contains(err.Error(), shimwire.AgentProgramClaudeCode) {
+					t.Fatalf("unsupported program: confirmed %t, error %v; want refusal before confirmation", confirmed, err)
+				}
+			} else if !confirmed || !errors.Is(err, refused) {
+				t.Fatalf("legacy start: confirmed %t, error %v; want the confirmation refusal", confirmed, err)
+			}
+			if commands := commandsOf(g.sent(spec.Claim)); commands != "" {
+				t.Fatalf("a refused start sent commands %q", commands)
+			}
+		})
 	}
 }

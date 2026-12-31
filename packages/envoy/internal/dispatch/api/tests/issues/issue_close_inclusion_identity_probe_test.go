@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -217,7 +218,7 @@ func (rig *inclusionCloseRig) upgradeLegacyReceipt(t *testing.T, attempt string)
 		where run_id = $1 and state = 'accepted'`, attempt).Scan(&receipt); err != nil {
 		t.Fatal(err)
 	}
-	applied, err := rig.Database.MigrateVersions(t.Context(), nil, []int{version})
+	applied, err := storetest.MigrateVersions(t.Context(), rig.Database, []int{version})
 	if err != nil || len(applied) != 1 || applied[0] != version {
 		t.Fatalf("identity upgrade applied %v, %v, want version %d", applied, err, version)
 	}
@@ -280,7 +281,7 @@ func (rig *inclusionCloseRig) acceptIdentityProbeReport(t *testing.T, attempt st
 	if _, err := tx.Exec(ctx, `delete from workflow_run_reports where issue_key = $1 and run_id = $2`, rig.Issue, attempt); err != nil {
 		t.Fatal(err)
 	}
-	identity, err := workflowstore.ReadReportPullIdentity(ctx, tx, rig.Issue, apitest.CloseRepo, inclusionPull)
+	identity, _, err := workflowstore.ReadReportPullIdentityInRepository(ctx, tx, rig.Issue, apitest.CloseRepo, inclusionPull, 0, false)
 	if err != nil {
 		t.Fatal(err)
 	}

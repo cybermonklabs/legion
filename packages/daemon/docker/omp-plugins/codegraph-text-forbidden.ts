@@ -27,6 +27,16 @@ const FORBIDDEN_PATTERNS = [
     pattern:
       /(^|[.!?:;]\s+|^\W+)(build|rebuild|refresh|repair|update|sync|initiali[sz]e|init|unlock)\b[^.\n]*\b(index|graph|codegraph)\b/gi,
   },
+  {
+    id: 6,
+    name: "run, use or call a maintenance action, in any case",
+    pattern: /\b(?:run|use|call|try)\b[^.\n]*\b(?:init|index|sync|unlock)["'`]?\s+action\b/gi,
+  },
+  {
+    id: 7,
+    name: "retry",
+    pattern: /\bre-?try\b(?!\()/gi,
+  },
 ] as const;
 
 const PATTERNS = FORBIDDEN_PATTERNS.map((entry) => ({

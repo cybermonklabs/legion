@@ -355,7 +355,7 @@ func insertAt(doc *Node, pos int, with *Node, rows *CutRows) (*Node, error) {
 	for index := len(boundaries) - 1; index >= 0; index-- {
 		boundary := boundaries[index]
 		parent := nodeAtPath(doc, boundary.path)
-		replacement, fits := fitReplacement(parent, with, enclosingListItem(doc, boundary.path), parent.Children[:boundary.index])
+		replacement, fits := fitReplacement(parent, with, enclosingListItem(doc, boundary.path), parent.Children[:boundary.index], true)
 		if !fits {
 			continue
 		}
@@ -476,7 +476,7 @@ func fitContent(parent *Node, selection spliceSelection, path []int, r Range, wi
 	if before != nil {
 		kept = before.Children
 	}
-	replacement, fits := fitReplacement(parent, with, openingItem, kept)
+	replacement, fits := fitReplacement(parent, with, openingItem, kept, holdsBlockID(before, openingItem))
 	if !fits {
 		return nil, CutRows{}, false, nil
 	}
@@ -762,7 +762,7 @@ func EmptyDocument(doc *Node) bool {
 	return len(doc.Children) == 1 && doc.Children[0].Type == "paragraph" && len(doc.Children[0].Children) == 0
 }
 
-func fitReplacement(parent, with, openingListItem *Node, kept []*Node) ([]*Node, bool) {
+func fitReplacement(parent, with, openingListItem *Node, kept []*Node, openingItemStands bool) ([]*Node, bool) {
 	var source []*Node
 	if !EmptyDocument(with) {
 		source = make([]*Node, 0, len(with.Children))
@@ -778,12 +778,19 @@ func fitReplacement(parent, with, openingListItem *Node, kept []*Node) ([]*Node,
 			return source[0].Children, true
 		}
 		items := make([]*Node, 0, len(source))
+		carried := !openingItemStands
 		for _, node := range source {
 			if node.Type == "list_item" {
 				items = append(items, node)
 				continue
 			}
-			item := &Node{Type: "list_item", Attrs: listItemAttrs(openingListItem)}
+			attrs := listItemAttrs(openingListItem)
+			if carried {
+				carried = false
+			} else {
+				attrs = attrs.withoutID()
+			}
+			item := &Node{Type: "list_item", Attrs: attrs}
 			if node.Type == "paragraph" {
 				item.Children = []*Node{node}
 			} else {
@@ -966,6 +973,9 @@ func spliceInline(block *Node, r Range, blockStart int, replacement []*Node) err
 	block.Children = children
 	return nil
 }
+
+// Clone copies n and all that stands under it, with its marks and block ids.
+func (n *Node) Clone() *Node { return cloneNode(n) }
 
 func cloneNode(node *Node) *Node {
 	if node == nil {

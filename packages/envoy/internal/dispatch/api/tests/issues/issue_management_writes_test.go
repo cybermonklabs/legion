@@ -16,7 +16,9 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -259,12 +261,14 @@ func TestWithProvenSessionsOnlyAPersonOrTheControllerDefersLegionWork(t *testing
 			t.Helper()
 			read.RequireIssue(t, tree.Child, status, tree.Root)
 			read.RequireIssue(t, tree.Root, "in_progress", "")
+			read.RequireStatusRights(t, tree.Child)
 		}
 	}
 	rootMoved := func(status string) func(*testing.T, testserver.RuleRig, apitest.ManagedTree, childStatusRoute) {
 		return func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, _ childStatusRoute) {
 			t.Helper()
 			read.RequireIssue(t, tree.Root, status, "")
+			read.RequireStatusRights(t, tree.Root)
 		}
 	}
 	parked := func(t *testing.T, read testserver.RuleRig, tree apitest.ManagedTree, route childStatusRoute) {
@@ -459,7 +463,7 @@ func TestWithProvenSessionsAnArchitectsMoveHoldsItsTreeUntilItCommits(t *testing
 	running.Go(func() {
 		response := httptest.NewRecorder()
 		publisher.ServeHTTP(response, caller.Presenting(t, http.MethodPut, "/api/v1/issues/"+root+"/role-holders",
-			daemonToken, map[string]any{"holders": []api.IssueRoleHolderForTest{testserver.ArchitectOf("ses-new-managing-architect")}}))
+			daemonToken, map[string]any{"holders": []issues.IssueRoleHolderForTest{testserver.ArchitectOf("ses-new-managing-architect")}}))
 		published <- response
 	})
 	early := awaitAnswerOrQueueBehindIssuePatch(t, rig, pid, "the publication's backend to queue behind the architect's move, or the publication to answer", published)
@@ -477,35 +481,44 @@ func TestWithProvenSessionsAnArchitectsMoveHoldsItsTreeUntilItCommits(t *testing
 	apitest.RequireTaken(t, "the publication of the new architect", second, http.StatusOK)
 }
 
-// TestWithProvenSessionsARefusedParentChangeNamesNoParentTheCallerCannotSee (R38): a Legion child
-// in a project whose proven sessions are on has its parent in a private project. A broker token
-// naming only the child's project reads the child without its parent and cannot read the parent;
-// its parent clear on either PATCH route is refused 403 STATUS_WRITE_NOT_PERMITTED with an answer
-// that does not hold the parent's key, and the child keeps its parent.
-func TestWithProvenSessionsARefusedParentChangeNamesNoParentTheCallerCannotSee(t *testing.T) {
+// TestWithProvenSessionsAClearKeepsTheParentItsCallerCannotSee (R38): a Legion child in a project whose
+// proven sessions are on has its parent in a private project. A broker token naming only the child's
+// project reads the child without its parent and cannot read the parent. Its parent clear on either PATCH
+// route answers what the clear of a Legion issue with no parent answers, does not hold the parent's key,
+// and leaves the child its parent. The clear of a parent that the caller sees is refused 403
+// STATUS_WRITE_NOT_PERMITTED.
+func TestWithProvenSessionsAClearKeepsTheParentItsCallerCannotSee(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
 	parent := rig.Issue(t, apitest.PrivateTestProject, "Private parent", nil)
+	seen := rig.Issue(t, apitest.BrokerTestProject, "Public parent", nil)
 	rig.MakePrivate(t)
-	apitest.RequireTaken(t, "require proven sessions", rig.AsPerson(t, http.MethodPut,
-		"/api/v1/projects/"+apitest.BrokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
+	apitest.RequireTaken(t, "require proven sessions", rig.AsPerson(t, http.MethodPatch,
+		"/api/v2/projects/"+apitest.BrokerTestProject, map[string]any{"proven_sessions": true}), http.StatusOK)
 	if hidden := rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+parent, nil); hidden.Code == http.StatusOK {
 		t.Fatalf("the scoped caller reads the private parent %s: %s", parent, hidden.Body)
 	}
 	for _, version := range []string{"v1", "v2"} {
 		t.Run(version, func(t *testing.T) {
 			child := rig.Issue(t, apitest.BrokerTestProject, "Legion child "+version, map[string]any{"parent": parent, "labels": []string{"legion"}})
+			root := rig.Issue(t, apitest.BrokerTestProject, "Legion root "+version, map[string]any{"labels": []string{"legion"}})
 			read := rig.Send(t, apitest.ScopedToken, http.MethodGet, "/api/v1/issues/"+child, nil)
 			apitest.RequireTaken(t, "the scoped caller reads the child", read, http.StatusOK)
 			if got := apitest.DecodeBody[model.Issue](t, read); got.Parent != nil {
 				t.Fatalf("the scoped caller reads %s's parent %s", child, *got.Parent)
 			}
-			response := rig.Send(t, apitest.ScopedToken, http.MethodPatch, "/api/"+version+"/issues/"+child, map[string]any{"parent": nil})
-			apitest.RequireRefused(t, response, http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED")
-			if strings.Contains(response.Body.String(), parent) {
-				t.Errorf("the refusal names the private parent %s: %s", parent, response.Body)
+			clear := func(key string) *httptest.ResponseRecorder {
+				return rig.Send(t, apitest.ScopedToken, http.MethodPatch, "/api/"+version+"/issues/"+key, map[string]any{"parent": nil})
+			}
+			response, ofRoot := clear(child), clear(root)
+			if response.Code != http.StatusOK || ofRoot.Code != http.StatusOK || strings.Contains(response.Body.String(), parent) {
+				t.Errorf("the clear of the child's parent: %d %s, want 200 with no word of %s, as an issue with no parent answers: %d %s",
+					response.Code, response.Body, parent, ofRoot.Code, ofRoot.Body)
 			}
 			(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, child, model.IssueStatusTriage, parent)
+			below := rig.Issue(t, apitest.BrokerTestProject, "Legion child of a public issue "+version, map[string]any{"parent": seen, "labels": []string{"legion"}})
+			apitest.RequireRefused(t, clear(below), http.StatusForbidden, "STATUS_WRITE_NOT_PERMITTED")
+			(testserver.RuleRig{Database: rig.Database}).RequireIssue(t, below, model.IssueStatusTriage, seen)
 		})
 	}
 }
@@ -584,8 +597,8 @@ func TestTurningOffProvenSessionsWaitsForAWriteJudgedWithProofOn(t *testing.T) {
 		"/api/v2/issues/"+root+"/role-holder-session-set", map[string]any{
 			"actor": apitest.DaemonSessionOf(apitest.BrokerTestProject), "holders": []core.IssueRoleHolderSetEntryForTest{{Role: "architect", Session: apitest.ChildStatusArchitect}},
 		}), http.StatusOK)
-	provenSessions := "/api/v1/projects/" + apitest.BrokerTestProject + "/proven-sessions"
-	apitest.RequireTaken(t, "turn proven sessions on", rig.AsPerson(t, http.MethodPut, provenSessions, map[string]any{}), http.StatusOK)
+	project := "/api/v2/projects/" + apitest.BrokerTestProject
+	apitest.RequireTaken(t, "turn proven sessions on", rig.AsPerson(t, http.MethodPatch, project, map[string]any{"proven_sessions": true}), http.StatusOK)
 	architect := rig.ProvenSession(t, apitest.ChildStatusArchitect)
 	disabler, pid := testserver.OneConnectionHandler(t, rig.Deps)
 	var running sync.WaitGroup
@@ -602,7 +615,7 @@ func TestTurningOffProvenSessionsWaitsForAWriteJudgedWithProofOn(t *testing.T) {
 	testwait.Receive(t, "the park to reach its hold, once it has read the child under its locks", hold.reached)
 	disabled := make(chan *httptest.ResponseRecorder, 1)
 	running.Go(func() {
-		disabled <- apitest.DispatchRequest(t, disabler, http.MethodDelete, provenSessions, nil, apitest.BrokerTestPerson)
+		disabled <- apitest.DispatchRequest(t, disabler, http.MethodPatch, project, map[string]any{"proven_sessions": false}, apitest.BrokerTestPerson)
 	})
 	early := awaitAnswerOrQueueBehindIssuePatch(t, rig, pid, "the turn-off's backend to queue behind the park, or the turn-off to answer", disabled)
 	if early != nil {
@@ -716,7 +729,7 @@ func TestAWriteReadsTheProvenSessionsSettingBeforeItReservesAGitHubLink(t *testi
 		t.Fatal(err)
 	}
 	testcleanup.Add(t, func() { _ = setting.Rollback(context.Background()) })
-	if err := api.LockProvenSessionsForTest(t.Context(), setting, project); err != nil {
+	if err := access.LockProvenSessionsForTest(t.Context(), setting, project); err != nil {
 		t.Fatal(err)
 	}
 	answered := make(chan *httptest.ResponseRecorder, 1)
@@ -778,7 +791,7 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 					for _, stage := range []string{"testing", "needs_review"} {
 						t.Run(route.version+"/"+stage, func(t *testing.T) {
 							root := rig.Issue(t, []string{"legion"}, "", "in_progress")
-							holders := []api.IssueRoleHolderForTest{testserver.ArchitectOf(rootArchitect)}
+							holders := []issues.IssueRoleHolderForTest{testserver.ArchitectOf(rootArchitect)}
 							apitest.RequireTaken(t, "publish the architect while proven sessions are off", legacyDaemon.Send(t, http.MethodPut,
 								"/api/v1/issues/"+root+"/role-holders", map[string]any{"holders": holders}), http.StatusOK)
 							requireDisplayHolder(t, rig, root, rootArchitect, "architect", false)
@@ -794,8 +807,8 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 				}
 			})
 
-			apitest.RequireTaken(t, "require proven sessions", person.Send(t, http.MethodPut,
-				"/api/v1/projects/"+apitest.BrokerTestProject+"/proven-sessions", map[string]any{}), http.StatusOK)
+			apitest.RequireTaken(t, "require proven sessions", person.Send(t, http.MethodPatch,
+				"/api/v2/projects/"+apitest.BrokerTestProject, map[string]any{"proven_sessions": true}), http.StatusOK)
 			otherTree := rig.Issue(t, []string{"legion"}, "", "in_progress")
 			rig.PublishRoles(t, otherTree, testserver.ArchitectOf(manager))
 			requireDisplayHolder(t, rig, otherTree, manager, "architect", true)
@@ -811,7 +824,7 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 							newRoot := func(t *testing.T) string {
 								t.Helper()
 								root := rig.Issue(t, []string{"Legion"}, "", "in_progress")
-								rig.PublishRoles(t, root, testserver.ArchitectOf(rootArchitect), api.IssueRoleHolderForTest{Role: "implementer", Session: rootWorker})
+								rig.PublishRoles(t, root, testserver.ArchitectOf(rootArchitect), issues.IssueRoleHolderForTest{Role: "implementer", Session: rootWorker})
 								requireDisplayHolder(t, rig, root, rootArchitect, "architect", true)
 								requireDisplayHolder(t, rig, root, rootWorker, "implementer", true)
 								return root
@@ -850,7 +863,7 @@ func TestParentlessRootDisplayStagesOnOrdinaryPatch(t *testing.T) {
 									}
 									if plan.held {
 										workflow := "/api/v2/issues/" + root
-										read := apitest.DecodeBody[api.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan's custody",
+										read := apitest.DecodeBody[core.IssueWorkflowSnapshotForTest](t, apitest.WantStatus(t, "read the plan's custody",
 											daemon.Send(t, http.MethodGet, workflow+"/workflow", nil), http.StatusOK))
 										apitest.RequireTaken(t, "the daemon takes the plan task", daemon.Send(t, http.MethodPost, workflow+"/tasks/@plan/take",
 											apitest.TakeTaskBody(uuid.NewString(), uuid.NewString(), read.PlanCustody.ReadinessRevision)), http.StatusOK)

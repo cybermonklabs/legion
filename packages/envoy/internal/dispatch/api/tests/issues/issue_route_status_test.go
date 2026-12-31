@@ -20,6 +20,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -292,8 +294,8 @@ func TestRouteStatusFilterListsOnlyOpenIssuesInThatState(t *testing.T) {
 	roster.Down.Store(false)
 	roster.Refilling.Store(true)
 	for _, filter := range []string{"no_holder", "live"} {
-		refused := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues?project=TEST&route_status="+filter, nil, "alice")
-		apitest.RequireEnvoyRefilling(t, refused, "7")
+		target := "/api/v1/issues?project=TEST&route_status=" + filter
+		testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), target, apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "alice"), "7")
 	}
 	if got := list("unknown"); len(got.keys) != 3 || got.reasons["refilling"] != 3 {
 		t.Fatalf("route_status=unknown while the listener refills returned %v, want the three open routed issues, each refilling", got)
@@ -309,7 +311,7 @@ func stateRosterServer(t *testing.T, rows []map[string]any) *api.ServerForTest {
 		}
 		answer := rows
 		if r.URL.Query().Get("include") != "unresponsive" {
-			answer = nil
+			answer = []map[string]any{}
 			for _, row := range rows {
 				if row["state"] == "live" {
 					answer = append(answer, row)
@@ -372,11 +374,11 @@ func TestRouteReachNamesAnUnresponsiveHolderRatherThanDroppingIt(t *testing.T) {
 func TestRouteStatusFilterTakesHolderUnresponsive(t *testing.T) {
 	t.Parallel()
 	for _, value := range []string{"live", "holder_unresponsive", "no_holder", "unknown", ""} {
-		if got, err := api.ParseRouteStatusFilterForTest(value); err != nil || got != value {
+		if got, err := issues.ParseRouteStatusFilterForTest(value); err != nil || got != value {
 			t.Errorf("route_status=%q: %q, %v; want it accepted", value, got, err)
 		}
 	}
-	_, err := api.ParseRouteStatusFilterForTest("unresponsive")
+	_, err := issues.ParseRouteStatusFilterForTest("unresponsive")
 	if err == nil || !strings.Contains(err.Error(), "holder_unresponsive") {
 		t.Fatalf("route_status=unresponsive: %v, want a refusal naming holder_unresponsive", err)
 	}
@@ -705,7 +707,7 @@ func TestARefillOneServerMetIsARefillOnTheOther(t *testing.T) {
 	requireReach(t, handler, key, "unknown", "", "refilling")
 	testwait.Returns(t, "the storage of the listener's refill to end", served.ReadWorkers.Wait)
 	requireReach(t, other, key, "unknown", "", "refilling")
-	apitest.RequireEnvoyRefilling(t, apitest.DispatchRequest(t, other, http.MethodGet, "/api/v1/agents", nil, "alice"), "7")
+	testserver.RequireEnvoyRefilling(t, apptest.ReadOnlyTable(), "/api/v2/agents", apitest.DispatchRequest(t, other, http.MethodGet, "/api/v2/agents", nil, "alice"), "7")
 }
 
 // A listener answer is stored only over an older one, by when its call was sent: a fetch that was

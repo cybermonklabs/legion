@@ -27,7 +27,7 @@ import (
 
 func bearerRetryDelivery(t *testing.T, handler http.Handler, messageID, delivery, session string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v1/messages/"+messageID+"/deliveries", map[string]any{
+	return apitest.BearerRequest(t, handler, http.MethodPost, "/api/v2/messages/"+messageID+"/deliveries", map[string]any{
 		"delivery": delivery, "actor": map[string]any{"kind": "session", "id": session},
 	})
 }
@@ -57,16 +57,14 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 		t.Fatalf("accepted attempt = %+v, want the stored body sent as an aside", attempt)
 	}
 
-	read := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v1/messages/"+root.ID+"?session=s1", nil)
+	read := apitest.BearerRequest(t, handler, http.MethodGet, "/api/v2/messages/"+root.ID+"?session=s1", nil)
 	var thread struct {
-		Message struct {
-			Deliveries []apitest.AcceptedAttempt `json:"deliveries"`
-		} `json:"message"`
+		Deliveries []apitest.AcceptedAttempt `json:"deliveries"`
 	}
-	if err := json.Unmarshal(read.Body.Bytes(), &thread); err != nil || len(thread.Message.Deliveries) != 1 {
+	if err := json.Unmarshal(read.Body.Bytes(), &thread); err != nil || len(thread.Deliveries) != 1 {
 		t.Fatalf("thread read: status=%d body=%s", read.Code, read.Body.String())
 	}
-	if got := thread.Message.Deliveries[0]; got.AcceptedAs == nil || *got.AcceptedAs != "user_turn" {
+	if got := thread.Deliveries[0]; got.AcceptedAs == nil || *got.AcceptedAs != "user_turn" {
 		t.Fatalf("the thread reads attempt 1 as %+v, want it accepted as the session's turn", got)
 	}
 
@@ -92,8 +90,9 @@ func TestAcceptRecordsAPersonsFreshAttemptAsTheSessionsTurnOnce(t *testing.T) {
 	}
 }
 
+//nolint:paralleltest // it swaps the default logger (CaptureLog, logtest.SetDefault).
 func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
-	t.Parallel()
+	logged := apitest.CaptureLog(t)
 	registry := metrics.New()
 	live := true
 	var sent []map[string]any
@@ -103,19 +102,27 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 	const body = "The private body of the test Send"
 	var sum float64
 	const storedAt = "2026-12-03T04:05:06.123456789Z"
-	cases := []struct {
+	type timedAccept struct {
 		name       string
 		apiVersion string
 		timing     map[string]any
-	}{
-		{"with timing", "v1", map[string]any{
-			"envoy_stored_at": "2026-12-03T05:05:06.123456789+01:00", "plugin_receipt_to_accept_ms": 12.5,
-		}},
-		{"invalid timing", "v1", map[string]any{
-			"envoy_stored_at": storedAt, "plugin_receipt_to_accept_ms": "not a duration",
-		}},
-		{"partial timing", "v1", map[string]any{"envoy_stored_at": storedAt}},
-		{"without timing", "v2", nil},
+		recorded   bool
+	}
+	var cases []timedAccept
+	for _, apiVersion := range []string{"v1", "v2"} {
+		cases = append(cases,
+			timedAccept{"with timing", apiVersion, map[string]any{
+				"envoy_stored_at": "2026-12-03T05:05:06.123456789+01:00", "plugin_receipt_to_accept_ms": 12.5,
+			}, true},
+			timedAccept{"with an invalid elapsed time", apiVersion, map[string]any{
+				"envoy_stored_at": storedAt, "plugin_receipt_to_accept_ms": "not a duration",
+			}, false},
+			timedAccept{"with an invalid store time", apiVersion, map[string]any{
+				"envoy_stored_at": map[string]any{"at": storedAt}, "plugin_receipt_to_accept_ms": 12.5,
+			}, false},
+			timedAccept{"with partial timing", apiVersion, map[string]any{"envoy_stored_at": storedAt}, false},
+			timedAccept{"without timing", apiVersion, nil, false},
+		)
 	}
 	for _, row := range cases {
 		apiVersion := row.apiVersion
@@ -145,23 +152,35 @@ func TestDirectSendTelemetryMatchesAcceptAndCountsOnlyTheCommit(t *testing.T) {
 		} else {
 			path += "accept"
 		}
+		before := len(apitest.AccessLines(t, logged))
 		accepted := apitest.BearerRequest(t, handler, method, path, state)
 		if accepted.Code != http.StatusOK {
 			t.Fatalf("the %s accept %s answered %d, want 200: %s", apiVersion, row.name, accepted.Code, accepted.Body.String())
 		}
+		wantStoredAt, wantElapsed := "", ""
+		if row.recorded {
+			wantStoredAt, wantElapsed = storedAt, "12.5"
+		}
+		t.Logf("the %s accept %s", apiVersion, row.name)
+		apitest.Carries(t, apitest.OneAccessLogLine(t, logged, before),
+			"message_id="+root.ID, "envoy_stored_at="+wantStoredAt, "plugin_receipt_to_accept_ms="+wantElapsed)
 		delivery := apitest.DecodeBody[core.AcceptedDeliveryForTest](t, accepted)
 		if delivery.AcceptedAt == nil || delivery.MessageID != root.ID || delivery.Body != body {
 			t.Fatalf("the %s accept did not return the Send's id, body and acceptance time", apiVersion)
 		}
 		sum += delivery.AcceptedAt.Sub(delivery.CreatedAt).Seconds()
+		before = len(apitest.AccessLines(t, logged))
 		repeat := apitest.BearerRequest(t, handler, method, path, state)
+		apitest.Carries(t, apitest.OneAccessLogLine(t, logged, before),
+			"message_id=", "envoy_stored_at=", "plugin_receipt_to_accept_ms=")
 		if repeat.Code != repeatStatus {
 			t.Errorf("the repeated %s accept answered %d, want %d", apiVersion, repeat.Code, repeatStatus)
 		} else if apiVersion == "v2" {
 			replayed := apitest.DecodeBody[core.AcceptedDeliveryForTest](t, repeat)
 			if replayed.AcceptedAt == nil || !replayed.AcceptedAt.Equal(*delivery.AcceptedAt) ||
-				replayed.MessageID != root.ID || replayed.Body != body {
-				t.Errorf("the v2 no-op must return the original accepted attempt and body")
+				replayed.MessageID != root.ID || replayed.Body != body ||
+				!apitest.DecodeBody[apitest.AcceptedAttempt](t, repeat).AlreadyAccepted {
+				t.Errorf("the v2 no-op must return the original accepted attempt and body, and say already_accepted")
 			}
 		}
 	}
@@ -453,6 +472,12 @@ func TestAcceptAClaimAndAReplyOfOneAttemptAllLand(t *testing.T) {
 			for queued, call := range []string{"reply", test.first, test.second} {
 				go func() { outcomes <- outcome{call: call, response: calls[call]()} }()
 				apitest.WaitForDatabaseLocks(t, holder, queued+1)
+				if call == test.first {
+					testwait.Until(t, "the "+call+" to hold the message row", func() (error, bool) {
+						free, err := database.Pool.Exec(ctx, `select 1 from messages where id = $1 for no key update skip locked`, root.ID)
+						return err, err == nil && free.RowsAffected() == 0
+					})
+				}
 			}
 			if err := holder.Rollback(ctx); err != nil {
 				t.Fatalf("release the attempt row: %v", err)

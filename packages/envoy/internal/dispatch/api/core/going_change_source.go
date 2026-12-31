@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/agentloop"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 	"github.com/sjawhar/envoy/internal/dispatch/goingrun"
 	"github.com/sjawhar/envoy/internal/dispatch/searchorigin"
@@ -34,10 +35,10 @@ const (
 
 var _ changeplan.Source = (*changeWork)(nil)
 
-func (w *changeWork) read(ctx context.Context, path string, query url.Values, into any) (bool, error) {
+func (w *changeWork) answer(ctx context.Context, path string, query url.Values) (agentwire.CallAnswer, error) {
 	caller, refusal := w.a.authorizeCall(ctx, w.request(agentwire.KindRoute))
 	if refusal != nil {
-		return false, refusal
+		return agentwire.CallAnswer{}, refusal
 	}
 	asked := path
 	if len(query) != 0 {
@@ -46,11 +47,19 @@ func (w *changeWork) read(ctx context.Context, path string, query url.Values, in
 	answer := w.a.serveRead(ctx, caller, asked)
 	switch {
 	case ctx.Err() != nil:
-		return false, ctx.Err()
+		return agentwire.CallAnswer{}, ctx.Err()
 	case answer.Status == http.StatusNotFound || answer.Status == http.StatusGone:
-		return false, nil
+		return answer, nil
 	case answer.Status != http.StatusOK || answer.Cut:
-		return false, goingAgentRefusal(agentwire.CodeCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
+		return agentwire.CallAnswer{}, GoingAgentRefusal(apicode.AgentCallFailed, "read %s: status %d, cut %t", path, answer.Status, answer.Cut)
+	}
+	return answer, nil
+}
+
+func (w *changeWork) read(ctx context.Context, path string, query url.Values, into any) (bool, error) {
+	answer, err := w.answer(ctx, path, query)
+	if err != nil || answer.Status != http.StatusOK {
+		return false, err
 	}
 	if err := json.Unmarshal(answer.Body, into); err != nil {
 		return false, fmt.Errorf("read %s: %w", path, err)
@@ -113,7 +122,7 @@ func (w *changeWork) Issues(ctx context.Context, filter changeplan.Filter) ([]ch
 		}
 		listed, err := w.read(ctx, path, asked, &got)
 		if err == nil && !listed {
-			err = goingAgentRefusal(agentwire.CodeCallFailed, "read %s: no such list", path)
+			err = GoingAgentRefusal(apicode.AgentCallFailed, "read %s: no such list", path)
 		}
 		return got, err
 	}
@@ -130,7 +139,7 @@ func (w *changeWork) Issues(ctx context.Context, filter changeplan.Filter) ([]ch
 			defer func() {
 				if recovered := recover(); recovered != nil {
 					w.a.S.Log().Error("dispatch: a read of a project's issues panicked", "run", w.run.ID, "stack", string(debug.Stack()))
-					err = goingAgentRefusal(agentwire.CodeCallPanicked, "%v", recovered)
+					err = GoingAgentRefusal(apicode.AgentCallPanicked, "a read of the project's issues panicked")
 				}
 			}()
 			pages[at], err = pageAt(reading, at*changePageLimit)
@@ -237,8 +246,16 @@ func (w *changeWork) comments(ctx context.Context, key string, offset int) (chan
 }
 
 func (w *changeWork) People(ctx context.Context) ([]changeplan.Person, error) {
-	var people []changeplan.Person
-	_, err := w.read(ctx, "/api/v1/people", nil, &people)
+	directory, _, err := GoingPeople(func(page url.Values) (agentwire.CallAnswer, error) {
+		return w.answer(ctx, "/api/v2/users", page)
+	})
+	people := make([]changeplan.Person, len(directory))
+	for i, person := range directory {
+		people[i].Email = person.Email
+		if person.Name != nil {
+			people[i].Name = *person.Name
+		}
+	}
 	return people, err
 }
 

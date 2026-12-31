@@ -31,6 +31,7 @@ func TestRunQuotesGitArgumentsAndStderr(t *testing.T) {
 }
 
 func TestWholeSplitRecoveryNext(t *testing.T) {
+	t.Parallel()
 	const id = "20261201150000-guide"
 	for _, adapter := range []struct {
 		name string

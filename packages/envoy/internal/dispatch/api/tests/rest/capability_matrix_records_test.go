@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
@@ -586,8 +587,8 @@ func TestCapabilityResultCIReadFailureKeepsItsMappedRefusal(t *testing.T) {
 	if answer.Decision != "denied" || len(answer.Gaps) != 0 || step.Verdict != "denied" ||
 		step.Method != http.MethodPost || step.Route != "/api/v2/issues/{key}/results" ||
 		step.Path != "/api/v2/issues/"+issue+"/results" || step.Code != "CHECK_PROVED_BY_CI" ||
-		step.Reason != "" || step.Input != "" || !strings.Contains(step.Message, "lock timeout") {
-		t.Errorf("the failed CI record read answered %+v, want denied CHECK_PROVED_BY_CI naming the lock timeout", answer)
+		step.Reason != "" || step.Input != "" || strings.Contains(step.Message, "lock timeout") {
+		t.Errorf("the failed CI record read answered %+v, want denied CHECK_PROVED_BY_CI without the lock timeout", answer)
 	}
 	statements := trace.Read()
 	begun := apitest.CheckBegins(statements)
@@ -619,7 +620,7 @@ func TestCapabilityResultCIReadFailureKeepsItsMappedRefusal(t *testing.T) {
 	call := rig.Check.Serve(rig.class.Request(t, http.MethodPost, "/api/v2/issues/"+issue+"/results", policy))
 	apitest.RequireTaken(t, "record a result whose CI record read fails", call, http.StatusConflict)
 	refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, call)
-	if refusal.Code != "CHECK_PROVED_BY_CI" || !strings.Contains(refusal.Error, "lock timeout") || step.Message != refusal.Error {
+	if refusal.Code != "CHECK_PROVED_BY_CI" || strings.Contains(refusal.Error, "lock timeout") || step.Message != refusal.Error {
 		t.Errorf("the real result call answered %s, want the capability's CHECK_PROVED_BY_CI refusal %q", call.Body, step.Message)
 	}
 	if stored := apitest.CountRows(t, rig.Check.Database, `select count(*) from check_results
@@ -658,9 +659,8 @@ func TestResultCheckMappedRefusalsRespectTheOriginalViewer(t *testing.T) {
 	for _, schemas := range []struct {
 		name          string
 		parent, child int
-		hidden        bool
 	}{
-		{name: "different newer schemas", parent: pmdoc.SchemaVersion() + 2, child: pmdoc.SchemaVersion() + 1, hidden: true},
+		{name: "different newer schemas", parent: pmdoc.SchemaVersion() + 2, child: pmdoc.SchemaVersion() + 1},
 		{name: "identical newer schemas", parent: pmdoc.SchemaVersion() + 1, child: pmdoc.SchemaVersion() + 1},
 	} {
 		t.Run(schemas.name, func(t *testing.T) {
@@ -696,14 +696,12 @@ func TestResultCheckMappedRefusalsRespectTheOriginalViewer(t *testing.T) {
 						t.Fatalf("read the paired call's refusal: %v", err)
 					}
 					if call.Status != http.StatusConflict || call.Code != "DOC_NEWER_CONTENT" ||
-						!strings.Contains(refusal.Error, fmt.Sprintf("the version declares schema version %d,", schemas.parent)) ||
+						!strings.Contains(refusal.Error, fmt.Sprintf("the version declares schema version %d,", schemas.child)) ||
 						!strings.Contains(refusal.Error, fmt.Sprintf("this build reads schema version %d and below", pmdoc.SchemaVersion())) {
-						t.Fatalf("the paired call answered %d %s, want 409 DOC_NEWER_CONTENT for the private parent's schema %d",
-							call.Status, call.Body, schemas.parent)
+						t.Fatalf("the paired call answered %d %s, want 409 DOC_NEWER_CONTENT for the child's own schema %d",
+							call.Status, call.Body, schemas.child)
 					}
-					if schemas.hidden {
-						apitest.RequireUnreadableStep(t, route.name, answer, http.MethodPost, route.pattern)
-					} else if answer.Decision != "denied" || len(answer.Gaps) != 0 ||
+					if answer.Decision != "denied" || len(answer.Gaps) != 0 ||
 						step.Method != http.MethodPost || step.Route != route.pattern ||
 						step.Path != strings.ReplaceAll(route.pattern, "{key}", child) ||
 						step.Verdict != "denied" || step.Code != refusal.Code || step.Message != refusal.Error {
@@ -882,7 +880,7 @@ func writeMatrixLenses(t *testing.T, fill capabilityMatrixFill) error {
 	defer func() { _ = tx.Rollback(fill.ctx) }()
 	person, key := model.Actor{Kind: "user", ID: apitest.BrokerTestPerson}, matrixRecord(matrixLenses)
 	reader := apitest.RecordedReader(t, tx, person)
-	_, on, err := api.FindEndUnderIssueForTest(fill.ctx, tx, reader, key, matrixLensSpec)
+	_, on, err := issues.FindEndUnderIssueForTest(fill.ctx, tx, reader, key, matrixLensSpec)
 	if err != nil {
 		return err
 	}
@@ -1057,13 +1055,11 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 		restricted: new(apitest.WantDenied("PROJECT_SCOPE"))},
 	{tool: "dispatch_result", state: "a-check-its-private-parent-shares", route: "POST /api/v2/issues/{key}/results", traced: true,
 		targets: map[string]string{"issue": matrixRecord(matrixSharedCheck)}, policy: map[string]any{"check": "k1", "verdict": "fail", "commit": apitest.HeadCommit},
-		want:   matrixRecordsWant(apitest.WantRuleAtCall("CHECK_PROVED_BY_CI"), map[string]apitest.MatrixWant{"browser": apitest.WantDenied("CHECK_AMBIGUOUS")}),
-		unseen: &apitest.MatrixWant{Verdict: "at-call", Reason: "TARGET_NOT_READABLE", Status: http.StatusConflict, CallCode: "CHECK_AMBIGUOUS", Writable: true}},
+		want: matrixRecordsWant(apitest.WantRuleAtCall("CHECK_PROVED_BY_CI"), map[string]apitest.MatrixWant{"browser": apitest.WantDenied("CHECK_AMBIGUOUS")})},
 	{tool: "dispatch_result", state: "a-private-parents-pinned-check", route: "POST /api/v2/issues/{key}/results", traced: true,
 		targets: map[string]string{"issue": matrixRecord(matrixPrivateCheckResults)},
 		policy:  map[string]any{"check": matrixPrivateCarry, "verdict": "fail", "commit": apitest.NewHeadCommit},
-		want:    matrixRecordsWant(apitest.WantDenied("UNKNOWN_CHECK"), map[string]apitest.MatrixWant{"browser": apitest.WantAllowed()}),
-		unseen:  &apitest.MatrixWant{Verdict: "at-call", Reason: "TARGET_NOT_READABLE", Status: http.StatusCreated}},
+		want:    matrixRecordsWant(apitest.WantDenied("UNKNOWN_CHECK"), map[string]apitest.MatrixWant{"browser": apitest.WantAllowed()})},
 	{tool: "dispatch_result", state: "an-unknown-check-beside-a-private-parent", route: "POST /api/v2/issues/{key}/results", traced: true,
 		targets: map[string]string{"issue": matrixRecord(matrixSharedCheck)},
 		policy:  map[string]any{"check": "k9", "verdict": "fail", "commit": apitest.HeadCommit},
@@ -1137,18 +1133,15 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 	{tool: "dispatch_result", state: "carry-a-private-parents-check", route: "POST /api/v2/issues/{key}/result-carries", traced: true,
 		targets: map[string]string{"issue": matrixRecord(matrixPrivateCheckResults)},
 		policy:  map[string]any{"check": matrixPrivateCarry, "commit": apitest.NewHeadCommit, "carried_from": apitest.FormerA, "reason": apitest.CarryReason},
-		want:    matrixRecordsWant(apitest.WantDenied("UNKNOWN_CHECK"), map[string]apitest.MatrixWant{"browser": apitest.WantAllowed()}),
-		unseen:  &apitest.MatrixWant{Verdict: "at-call", Reason: "TARGET_NOT_READABLE", Status: http.StatusCreated}},
+		want:    matrixRecordsWant(apitest.WantDenied("UNKNOWN_CHECK"), map[string]apitest.MatrixWant{"browser": apitest.WantAllowed()})},
 	{tool: "dispatch_result", state: "carry-a-private-parents-unpinned-check", route: "POST /api/v2/issues/{key}/result-carries", traced: true,
 		targets: map[string]string{"issue": matrixRecord(matrixPrivateCheckResults)},
 		policy:  map[string]any{"check": "k1", "commit": apitest.NewHeadCommit, "carried_from": apitest.FormerA, "reason": apitest.CarryReason},
-		want:    matrixRecordsWant(apitest.WantDenied("UNKNOWN_CHECK"), map[string]apitest.MatrixWant{"browser": apitest.WantRuleAtCallAnswering("CHECK_PROVED_BY_CI", http.StatusCreated)}),
-		unseen:  &apitest.MatrixWant{Verdict: "at-call", Reason: "TARGET_NOT_READABLE", Status: http.StatusCreated}},
+		want:    matrixRecordsWant(apitest.WantDenied("UNKNOWN_CHECK"), map[string]apitest.MatrixWant{"browser": apitest.WantRuleAtCallAnswering("CHECK_PROVED_BY_CI", http.StatusCreated)})},
 	{tool: "dispatch_result", state: "carry-a-check-its-private-parent-shares", route: "POST /api/v2/issues/{key}/result-carries", traced: true,
 		targets: map[string]string{"issue": matrixRecord(matrixSharedCheck)},
 		policy:  map[string]any{"check": "k1", "commit": apitest.NewHeadCommit, "carried_from": apitest.FormerA, "reason": apitest.CarryReason},
-		want:    matrixRecordsWant(apitest.WantRuleAtCall("CHECK_PROVED_BY_CI"), map[string]apitest.MatrixWant{"browser": apitest.WantDenied("CHECK_AMBIGUOUS")}),
-		unseen:  &apitest.MatrixWant{Verdict: "at-call", Reason: "TARGET_NOT_READABLE", Status: http.StatusConflict, CallCode: "CHECK_AMBIGUOUS", Writable: true}},
+		want:    matrixRecordsWant(apitest.WantRuleAtCall("CHECK_PROVED_BY_CI"), map[string]apitest.MatrixWant{"browser": apitest.WantDenied("CHECK_AMBIGUOUS")})},
 	{tool: "dispatch_result", state: "carry-an-unknown-check", route: "POST /api/v2/issues/{key}/result-carries", traced: true,
 		targets: map[string]string{"issue": matrixRecord(matrixSharedCheck)},
 		policy:  map[string]any{"check": "k9", "commit": apitest.NewHeadCommit, "carried_from": apitest.FormerA, "reason": apitest.CarryReason},
@@ -1294,8 +1287,7 @@ var capabilityMatrixRecordsCases = []capabilityMatrixCase{
 	{tool: "dispatch_lens", state: "on-a-private-issue",
 		targets: map[string]string{"issue": matrixRecordsPrivate + "-1"},
 		policy:  map[string]any{"on": "dispatch://" + matrixRecordsPrivate + "-1/artifact/verification-md", "kind": "trade-off"},
-		want:    matrixRecordsWant(wantTargetNotReadable(), map[string]apitest.MatrixWant{"browser": apitest.WantAllowed(), "project-scoped": apitest.WantDenied("PROJECT_SCOPE")}),
-		unseen:  &apitest.MatrixWant{Verdict: "at-call", Reason: "TARGET_NOT_READABLE", Status: http.StatusCreated}},
+		want:    matrixRecordsWant(wantTargetNotReadable(), map[string]apitest.MatrixWant{"browser": apitest.WantAllowed(), "project-scoped": apitest.WantDenied("PROJECT_SCOPE")})},
 	{tool: "dispatch_lens", state: "unknown-kind",
 		targets: map[string]string{"issue": matrixRecord(matrixLenses)}, policy: map[string]any{"on": matrixLensSpec, "kind": "matrix-no-such-kind"},
 		want: matrixRecordsWant(apitest.WantDenied("INVALID_POINTER"))},

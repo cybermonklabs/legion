@@ -1,7 +1,5 @@
 package asof
 
-import "slices"
-
 const projectDefaultsRecordedFrom = `'2026-11-15T07:01:28Z'::timestamptz`
 
 const (
@@ -12,15 +10,12 @@ const (
 var (
 	projectTypes         = []string{"project.created", "project.updated"}
 	defaultAssigneeTypes = []string{"settings.project_default_assignee.updated"}
-	projectSettingTypes  = slices.Concat(projectTypes, defaultAssigneeTypes)
 )
 
 var (
 	projectList         = sqlList(projectTypes)
 	defaultAssigneeList = sqlList(defaultAssigneeTypes)
 )
-
-func ProjectSettingTypes() []string { return slices.Clone(projectSettingTypes) }
 
 func projectsShadow(cut string) string {
 	return `select p.key as key,

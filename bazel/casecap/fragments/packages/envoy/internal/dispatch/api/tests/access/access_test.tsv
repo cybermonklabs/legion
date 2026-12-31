@@ -124,7 +124,6 @@
 ["TestAStatusChangeLeavesOutAPrivateProjectsIssue"]	300
 ["TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne"]	300
 ["TestATokenFromItsExpiryOnGets401TokenExpired"]	300
-["TestATokenNamingAPrivateProjectWritesByItsListWhereNoDocumentIDIsNamed"]	300
 ["TestATokenNamingAPrivateProjectWritesOnlyWhatItsPersonReads"]	300
 ["TestATokensUseIsWrittenAtMostOnceAMinuteAcrossRefills"]	300
 ["TestAViewerWhoSeesARowWritesIt"]	300
@@ -153,7 +152,6 @@
 ["TestConversationUploadLogsOnlyACommittedFilePickerUpload"]	300
 ["TestCoverageCountsNoCheckOfAHiddenChild"]	300
 ["TestCredentialCapabilitiesFollowTheBrokersMetadata"]	300
-["TestCredentialRouteForwardsBrokerErrorStatusAndBodyVerbatim"]	300
 ["TestCredentialRouteForwardsBrokerSuccessBodyAndAuth"]	300
 ["TestCredentialRouteRelaysRequestBodyVerbatim"]	300
 ["TestCredentialRouteTransportFailureIsAgentSecretsUnavailable"]	300

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -42,13 +43,13 @@ type sizedRig struct {
 	writer  *bus.Client
 }
 
-func newSizedRig(t *testing.T) *sizedRig {
+func newSizedRig(t *testing.T, options ...bus.ConnectOption) *sizedRig {
 	t.Helper()
 	url := testnats.URL(t)
-	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url, bus.WithMaxPayloadCap(sizedCap)))
+	harness := newListenerDeliveryHarnessOn(t, setupPublishTestClientOn(t, url, append(options, bus.WithMaxPayloadCap(sizedCap))...))
 	cfg := wireTestRoleForwarder(t, harness.config)
 	cfg.known = openKnownSessionsOn(t, harness.client.Conn, time.Now)
-	return &sizedRig{harness: harness, cfg: cfg, writer: setupPublishTestClientOn(t, url)}
+	return &sizedRig{harness: harness, cfg: cfg, writer: setupPublishTestClientOn(t, url, options...)}
 }
 
 func (r *sizedRig) store(t *testing.T, subject string, item contracts.Envelope, msgID, origin string) bus.StoredMessage {
@@ -312,7 +313,9 @@ func TestTheOriginHeaderAloneStopsNoCopy(t *testing.T) {
 			}
 			const calibration = 300
 			first := carries("the first message", sizedPayload(calibration), true)
-			most := sizedCap - storedBytes(first.Header, nil) - (len(first.Data) - calibration)
+			header := maps.Clone(first.Header)
+			header.Del(bus.KeptKeyedHeader)
+			most := sizedCap - storedBytes(header, nil) - (len(first.Data) - calibration)
 			carries("the message just inside the limit", sizedPayload(most-sizedMargin), true)
 			carries("the message that only its header takes past the limit", sizedPayload(most+sizedMargin), false)
 			carries("the message behind it", sizedPayload(calibration), true)
@@ -384,8 +387,13 @@ func TestAWalkPastAWithdrawnFrameReportsEachMessageThatLosesItsOriginOnce(t *tes
 				late.IssuedAt = time.Now().Add(-2 * lateFrameAge).UnixMilli()
 				stored := rig.store(t, holder, late, roleForward{item: kept, sessionID: sizedHolder}.msgID(holder), topic)
 				key := strings.TrimPrefix(late.DedupeKey, contracts.RoleForwardDedupePrefix)
-				rig.store(t, lane, withdrawnFrame(late, key, stored.Sequence), takenFrameMsgID(key, role, stored.Sequence), topic)
+				rig.store(t, lane, withdrawnFrame(late, key, stored.Sequence), bus.TakenFrameMsgID(key, role, stored.Sequence), topic)
 				rig.store(t, lane, kept, bus.KeptMsgID(kept.DedupeKey, role), topic)
+				if row.another {
+					recovery := earlier
+					recovery.Payload = ""
+					rig.store(t, lane, recovery, bus.ForwardMsgID(recovery.EventID, lane), topic)
+				}
 				if err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now); err != nil {
 					t.Fatalf("drain the role's lane: %v", err)
 				}
@@ -401,6 +409,32 @@ func TestAWalkPastAWithdrawnFrameReportsEachMessageThatLosesItsOriginOnce(t *tes
 				}
 				if again == nil {
 					t.Fatalf("UNKNOWN: the walk forwarded nothing past the withdrawn frame at %d", stored.Sequence)
+				}
+				var recovered contracts.Envelope
+				if err := json.Unmarshal(again.Data, &recovered); err != nil || recovered.Payload != earlier.Payload || recovered.PayloadSummary != earlier.PayloadSummary {
+					t.Fatalf("the recovered frame lost A's complete content: %v", err)
+				}
+				if row.another {
+					for _, held := range storedEnvelopes(t, rig.harness.client, holder) {
+						if held.item.EventID == kept.EventID {
+							t.Fatalf("distinct B reached the holder at %d, want terminal key_conflict", held.seq)
+						}
+					}
+					letters := 0
+					for _, letter := range sentTo(t, rig.harness.client, sizedSender) {
+						if letter.Source == "envoy" && letter.SourceEventID == kept.EventID {
+							letters++
+						}
+					}
+					if got := linesIn(rig.harness.logs.String(), roleDeadLetterStoredLine, map[string]any{"event_id": kept.EventID, "reason": "key_conflict"}); letters != 1 || len(got) != 1 {
+						t.Fatalf("distinct B has %d letters and %d key_conflict outcomes, want one of each", letters, len(got))
+					}
+					following := listenerCopy(role, sizedSender, "the copy following distinct B and A's recovery")
+					rig.store(t, lane, following, bus.KeptMsgID(following.DedupeKey, role), topic)
+					if err := drainKeptRole(testwait.Context(t), rig.cfg, role, time.Now); err != nil {
+						t.Fatal(err)
+					}
+					rawCopy(t, rig.harness.client, holder, following.EventID)
 				}
 				return again, kept, earlier
 			}
@@ -463,7 +497,7 @@ func TestARetryPastAWithdrawnForwardReportsTheStoredMessageItSends(t *testing.T)
 				waiting, release := rig.holdForwardOf(func(item contracts.Envelope) bool { return item.Payload == payload })
 				body := keyedRoleMessage(t, role, sizedSender, payload)
 				answered := make(chan *httptest.ResponseRecorder, 1)
-				go func() { answered <- rig.send(rig.mux, http.MethodPost, publishRoute, body) }()
+				go func() { answered <- rig.serve(rig.mux, http.MethodPost, publishRoute, body) }()
 				testwait.Receive(t, "the forward to "+holder+" passing its fence and waiting", waiting)
 				rig.claim(rig.mux, next, role)
 				rig.idle(rig.cfg(), role)
@@ -573,10 +607,9 @@ func sizedRetry(t *testing.T) (listenerDeliveryHarness, sizedSend) {
 		rig.gone(withdrawnFrom)
 		rig.claim(rig.away, withdrawnFrom, role)
 		waiting, release := rig.holdForwardOf(func(item contracts.Envelope) bool { return item.Payload == payload })
+		body := keyedRoleMessage(t, role, sizedSender, payload)
 		answered := make(chan *httptest.ResponseRecorder, 1)
-		go func() {
-			answered <- rig.send(rig.mux, http.MethodPost, publishRoute, keyedRoleMessage(t, role, sizedSender, payload))
-		}()
+		go func() { answered <- rig.serve(rig.mux, http.MethodPost, publishRoute, body) }()
 		testwait.Receive(t, "the forward to "+withdrawnFrom+" passing its fence and waiting", waiting)
 		rig.claim(rig.mux, next, role)
 		rig.idle(rig.cfg(), role)
@@ -599,6 +632,7 @@ func TestTheRoleLaneRefusesAMessageWhoseSubjectAloneNamesItsProject(t *testing.T
 		{"from a session, to a role nobody holds", "agent", sizedSender, "", false},
 		{"from no session", "agent", "", "", true},
 		{"under a publisher's source", "dispatch", sizedSender, "", true},
+		{"under a program's source", "program", sizedSender, "", true},
 		{"with a role mark whose project no reader finds", "agent", sizedSender, "PRIV." + role + ".x", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {

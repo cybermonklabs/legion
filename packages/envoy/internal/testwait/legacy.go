@@ -62,30 +62,3 @@ func waitUntil(deadline time.Time, poll time.Duration, condition func() bool) bo
 	}
 	return condition()
 }
-
-func HoldsOnChange(bound, poll time.Duration, condition func() bool, changed func() <-chan struct{}) bool {
-	deadline := time.Now().Add(bound)
-	var timer *time.Timer
-	defer func() {
-		if timer != nil {
-			timer.Stop()
-		}
-	}()
-	for time.Now().Before(deadline) {
-		next := changed()
-		if condition() {
-			return true
-		}
-		wait := min(poll, time.Until(deadline))
-		if timer == nil {
-			timer = time.NewTimer(wait)
-		} else {
-			timer.Reset(wait)
-		}
-		select {
-		case <-next:
-		case <-timer.C:
-		}
-	}
-	return condition()
-}

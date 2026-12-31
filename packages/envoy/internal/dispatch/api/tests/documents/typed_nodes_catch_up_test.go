@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -46,7 +46,7 @@ func catchUpMarkdown(key, askID string, later bool) string {
 func uploadAsTheAgent(t *testing.T, handler http.Handler, database *store.Store, issueKey, specID, content string) int {
 	t.Helper()
 	before := apitest.LatestVersion(t, database, specID).Number
-	apitest.RequireAgentWrite(t, "the agent's upload of the spec", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]any{
+	apitest.RequireAgentWrite(t, "the agent's upload of the spec", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issueKey+"/artifacts", map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec.md", "content": content, "precondition": apitest.UploadBase(t, handler, specID),
 	}), http.StatusCreated)
 	written := apitest.LatestVersion(t, database, specID).Number
@@ -275,7 +275,7 @@ func TestTheDrainNamesNoAuthorOfABlockByAFirstVersionNoSessionWroteAlone(t *test
 			if held := apitest.CurrentTies(t, database, reading, graphstore.TupleAuthoredBy); len(held) != 0 {
 				t.Errorf("after this build's drain g2 states the authored_by %s, want none: version %d, which first holds it, records the authors %s, which name no session as its one writer", apitest.TuplesText(held), seeded.written, row.authors)
 			}
-			var entry *api.DecisionEntryForTest
+			var entry *issues.DecisionEntryForTest
 			view := testserver.ReadIssueDecisions(t, seeded.handler, seeded.issueKey)
 			for index := range view.Entries {
 				if held := &view.Entries[index]; held.Document != nil && held.Document.BlockID == "d2" {

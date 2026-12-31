@@ -116,7 +116,7 @@ func TestAStartOfAStepThePlanDoesNotRunIsRefused(t *testing.T) {
 func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 	t.Parallel()
 	const key, branch, dir = "LEGION-209", "legion/LEGION-209.b", "/work/legion-209.b"
-	for _, kind := range []string{"first start", "transition", "move back", "retry", "fresh retry", "hand-on", "resume", "news only", "task joined"} {
+	for _, kind := range []string{"first start", "transition", "move back", "retry", "fresh retry", "hand-on", "resume", "news only"} {
 		t.Run(kind, func(t *testing.T) {
 			pool := migratedPool(t)
 			engine := returnEngine()
@@ -196,9 +196,6 @@ func TestEveryStartRowNamesItsStepsBranch(t *testing.T) {
 				if err != nil || result.Refusal != nil {
 					t.Fatalf("the operator's retry = %+v, %v; want it taken", result.Refusal, err)
 				}
-			case "task joined":
-				joinWaits(t, pool, key, 1, "b")
-				settleOnce(t, pool, engine, key)
 			default:
 				onTask(t, pool, engine, key, "b", func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
 					switch kind {

@@ -65,14 +65,16 @@ stack, `dispatch` for the Dispatch stack, `cipherd`, `dev-oidc-issuer`, `dev-pro
 `agent-secrets` for the CI results stack, `ci-report` and `spec-check` for the fixture CI job's
 suite, and `calloutd` for the broker credential suite. A start refuses a relative directory, or one
 that lacks what it starts or holds it as no regular file. Build them from this checkout in
-`packages/envoy` to run the commands above with `LEGION_ENVOY_STACK_BIN=<dir>`. The first build has
-`-tags testhooks`, which the stacks' Dispatch server needs for the `DISPATCH_TEST_*` settings they
-start it with; that one `go build` gives the tag to every command it builds:
+`packages/envoy` to run the commands above with `LEGION_ENVOY_STACK_BIN=<dir>`. The first two builds
+have `-tags testhooks`, which the stacks' Dispatch server needs for the `DISPATCH_TEST_*` settings
+they start it with, and the second also takes the flags of `scripts/nats-server-stamp.sh`, since
+`natsd` and `fixturebuckets` link nats-server:
 
 ```bash
-go build -tags testhooks -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets ./cmd/listener \
+go build -tags testhooks -o <dir>/ ./cmd/listener \
   ./cmd/dispatch ./cmd/cipherd ./cmd/dev-oidc-issuer ./cmd/dev-proxy-stands ./cmd/ci-report \
   ./cmd/spec-check ./internal/testnats/cmd/calloutd
+go build -tags testhooks $(scripts/nats-server-stamp.sh) -o <dir>/ ./internal/testnats/cmd/natsd ./internal/testnats/cmd/fixturebuckets
 go build -o <dir>/agent-secrets ./cmd/cipher
 ```
 
@@ -85,6 +87,72 @@ A session whose settings say `ENVOY_INBOUND=listener` takes its inbound messages
 listener's relay socket rather than NATS, so an agent on a machine outside the deployment's network
 reaches Envoy over HTTPS alone.
 The socket carries neither the connection probe nor the agent stream, so a host opens no live view over it, and the start notice says so.
+
+## Session mail
+
+`openSessionMail` receives a session's messages over one NATS connection, follows topics for it, and holds its roles.
+It gives each message to the host in the order in which the messages were stored, and sends a receipt after the host has handled it.
+`@legion/envoy-client/session-mail` exports it, with `brokerSignIn` and each type of the host.
+
+This program opens the mail of a session with a record of its own.
+`Store` is that record, and each of its writes is on disk once its promise resolves:
+
+```ts
+import {
+  openSessionMail,
+  type SessionMail,
+  type SessionMailOpening,
+  type SessionMailOptions,
+  type SessionNews,
+  type TopicChange,
+} from "@legion/envoy-client/session-mail";
+
+export interface Store {
+  start(): SessionMailOptions;
+  isHandled(id: string): boolean;
+  handled(id: string, listConfirmedAt?: number): Promise<void>;
+  save(news: SessionNews): Promise<void>;
+  topics(): Promise<readonly TopicChange[]>;
+}
+
+export function openMail(
+  opening: Omit<SessionMailOpening, "host" | "start">,
+  store: Store,
+  show: (text: string) => Promise<void>
+): SessionMail {
+  const mail: SessionMail = openSessionMail({
+    ...opening,
+    start: store.start(),
+    host: {
+      give: async (item) => {
+        if (item.kind !== "message" && item.kind !== "copy") {
+          await show(`mail: ${item.kind}`);
+          item.answer("handled");
+          return;
+        }
+        const id = item.kind === "copy" ? item.mail.copy : item.mail.message_id;
+        if (store.isHandled(id)) {
+          item.answer("handled-before");
+          return;
+        }
+        await show(item.envelope.payload_summary);
+        await store.handled(id, mail.status().listConfirmedAt);
+        item.answer("handled");
+      },
+      tell: ({ role }, { kind }) => opening.log("info", `role ${role}: ${kind}`),
+      tellSession: ({ kind }) => opening.log("info", `session: ${kind}`),
+      save: (news) => store.save(news),
+      wholeList: () => store.topics(),
+    },
+  });
+  return mail;
+}
+```
+
+`opening.signIn` is what `brokerSignIn` returns.
+`change` follows a topic and ends one, `want` asks for a role, `close` stops the program, and `end` ends the session.
+The interface stands in `src/native/mail-open.ts`, `src/native/mail-options.ts` and `src/native/host.ts`.
+What the host has to save is in [`ARCHITECTURE.md`](ARCHITECTURE.md#what-a-host-relies-on).
 
 ## Dispatch
 

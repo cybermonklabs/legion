@@ -9,13 +9,16 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -34,8 +37,6 @@ const (
 	branchNewestZ = "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c"
 	branchNewestW = "7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d7d"
 )
-
-type branchNewestStands = apitest.AfterMergeStands
 
 type branchNewestRig struct {
 	rig   *testserver.AfterMergeRig
@@ -64,13 +65,16 @@ func (r branchNewestRig) Record(t *testing.T, check, role, verdict, commit strin
 	return r.rig.Record(t, r.issue, check, role, verdict, commit)
 }
 
-func (r branchNewestRig) stands(t *testing.T, check string) branchNewestStands {
+func (r branchNewestRig) stands(t *testing.T, check string) displaymodel.CheckPassStands {
 	t.Helper()
-	read, held := r.rig.Read(t, r.issue)[check]
-	if !held {
-		t.Fatalf("the read of %s holds no check %s", r.issue, check)
-	}
-	return read.PassStands
+	return apitest.CheckOf(t, r.results(t, ""), check).PassStands
+}
+
+func (r branchNewestRig) results(t *testing.T, query string) apitest.IssueResults {
+	t.Helper()
+	response := apitest.DispatchRequest(t, r.rig.Handler, http.MethodGet, "/api/v1/issues/"+r.issue+"/results"+query, nil, "alice")
+	apitest.RequireTaken(t, "read the results of "+r.issue+query, response, http.StatusOK)
+	return apitest.IssueResults{Checks: apitest.DecodeBody[core.IssueCheckResultsForTest](t, response).Checks}
 }
 
 func annotateTestResult(t *testing.T, handler http.Handler, later, earlier string) {
@@ -221,7 +225,7 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		if err != nil || events != 1 {
 			t.Fatalf("supersession wake events = %d, err=%v, want one after the original write and retry", events, err)
 		}
-		check := apitest.CheckOf(t, apitest.ReadResults(t, rig.rig.Handler, rig.issue), "c9")
+		check := apitest.CheckOf(t, rig.results(t, ""), "c9")
 		if len(check.Results) != 2 || check.Results[0].ID != pass.ID || check.Results[1].ID != fail.ID {
 			t.Fatalf("results = %+v, want both measurements in recorded order", check.Results)
 		}
@@ -243,7 +247,7 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		if history.Code != http.StatusOK {
 			t.Fatalf("read results at the earlier cut: status=%d body=%s", history.Code, history.Body.String())
 		}
-		asOf := apitest.CheckOf(t, apitest.DecodeBody[apitest.IssueResults](t, history), "c9")
+		asOf := apitest.CheckOf(t, apitest.IssueResults{Checks: apitest.DecodeBody[core.IssueCheckResultsForTest](t, history).Checks}, "c9")
 		if len(asOf.Results) != 2 || asOf.Results[0].ID != pass.ID || asOf.Results[1].ID != fail.ID ||
 			asOf.Results[0].Supersession != nil || asOf.Results[1].Retracted != nil {
 			t.Fatalf("at the earlier cut both original results should appear without the later annotation: %+v", asOf.Results)
@@ -262,7 +266,7 @@ func TestTheNewestResultDecidesACheckComparedWithABranch(t *testing.T) {
 		if response.Code != http.StatusOK {
 			t.Fatalf("retract the later pass: status=%d body=%s", response.Code, response.Body.String())
 		}
-		check := apitest.CheckOf(t, apitest.ReadResults(t, rig.rig.Handler, rig.issue), "c9")
+		check := apitest.CheckOf(t, rig.results(t, ""), "c9")
 		if len(check.Results) != 2 || check.Results[0].ID != pass || check.Results[0].Retracted == nil ||
 			check.PassStands.Answer != "no" || !slices.Equal(check.PassStands.Results, []string{fail}) {
 			t.Fatalf("the retracted pass should remain readable and the original fail should count: %+v", check)
@@ -625,6 +629,7 @@ func TestSupersessionChecksGitHubBeforeTakingTheIssueLock(t *testing.T) {
 		apitest.ResultBody("c9", "fail", branchNewestC, map[string]any{"failed": 1, "run_branch": "main"}))
 	pass := apitest.RecordBranchResultAsPerson(t, rig.rig.Handler, rig.issue, "bob",
 		apitest.ResultBody("c9", "pass", branchNewestC, map[string]any{"run_branch": "main"}))
+	testserver.SettlePendingDocuments(t, rig.rig.Database, rig.rig.Served)
 
 	reachedGitHub := make(chan struct{})
 	ctx := testwait.Context(t)
@@ -648,13 +653,17 @@ func TestSupersessionChecksGitHubBeforeTakingTheIssueLock(t *testing.T) {
 		t.Fatal("the annotation did not reach GitHub")
 	}
 
-	free, err := apitest.IssueOwnerIsFree(ctx, rig.rig.Database, rig.issue)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !free {
-		t.Fatal("the annotation held the issue lock while waiting for GitHub")
-	}
+	beforeAnIdleHolderEnds := time.Now().Add(store.IdleTransactionTimeout / 2)
+	testwait.Eventually(t, "the issue's lock is free while the annotation waits for GitHub", func() bool {
+		free, err := apitest.IssueOwnerIsFree(ctx, rig.rig.Database, rig.issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !free && time.Now().After(beforeAnIdleHolderEnds) {
+			t.Fatal("the annotation held the issue lock while waiting for GitHub")
+		}
+		return free
+	})
 	apitest.RequireTaken(t, "retract the earlier result while GitHub is waiting",
 		apitest.RetractAsPerson(t, rig.rig.Handler, fail.ID, "The measurement was retracted while review was in progress."), http.StatusCreated)
 	releaseGitHub()
