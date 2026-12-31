@@ -582,7 +582,8 @@ func DispatchOutboxInbox(machineID string) string {
 }
 
 // Dispatch is the grant of Dispatch's one NATS user, which envoy-dispatch and the envoy-listener
-// beside it share: the listener grant (listenerGrant) of the listener's machine id, then what
+// beside it share until a deployment gives that listener an entry of its own kind (DispatchListener):
+// the listener grant (listenerGrant) of the listener's machine id, then what
 // Dispatch itself needs. It holds no session-consumer call (sessionConsumerCalls), so the listener
 // beside envoy-dispatch keeps its own durable alone and refuses every registration that asks for
 // consumer delivery 503 no_grant (bus.ErrConsumerNotGranted), writing nothing of the session it
@@ -728,6 +729,39 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 		Subscribe:   append(listener.Subscribe, contracts.AgentStreamFramesSubject("*"), bus.RoomSubjectPrefix+">", acprelay.Subject("*", "up.*"), bus.DispatchSessionAccessSubjects+" "+bus.DispatchSessionAccessQueue, bus.DispatchSessionAccessReplyPrefix+">", bus.PrivacyAnswerReplyPrefix+">", bus.SessionUseFloorReplyPrefix+">", DispatchReplyPrefix(machineID)+".>"),
 		PublishDeny: append(listener.PublishDeny, resumeLane),
 	})
+}
+
+// DispatchListener is the grant of the listener beside envoy-dispatch where it signs in under an entry
+// of its own kind (KindDispatchListener): of the grant that every listener starts from (listenerGrant),
+// what this listener uses. It receives no webhook, takes no broker token and holds no session's
+// consumer, so of the CI state, merge state and spent-proof buckets it holds only what raises their
+// copies and makes the last of them, and nothing of the refusal history or the last-seen records. It
+// keeps listenerGrant's denies, the lanes of Dispatch, GitHub and CI among them: its publish route
+// refuses each, and Dispatch's outbox and the webhook listener write them. It denies the resume lane
+// too, since a listener writes that lane only where it deletes a session's consumer.
+//
+// It adds the origin record of a direct send, which Dispatch makes through this listener, the read of
+// the stream's consumer names, which a start that owns the stream makes (migrationNames), the
+// address of the server's answers about the stored privacy answer, and its own account replies, for
+// storeWords as Listener takes them. It holds no call on a session's presence record: no session
+// registers at this listener, and no program ends one through it.
+//
+// Dispatch's own rights are not here: a fault in this listener can then not speak as Dispatch, and one
+// in Dispatch cannot take a role from an agent at work.
+func DispatchListener(machineID string, storeWords []string) Permissions {
+	grant := listenerGrant(machineID)
+	unused := slices.Concat(Refusals(machineID), LastSeen())
+	copied := []string{jsAPI + "STREAM.CREATE." + kvStream + bus.DPoPProofBucket}
+	for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.DPoPProofBucket} {
+		unused = append(unused, KVWrite(bucket)...)
+		copied = append(copied, jsAPI+"STREAM.INFO."+kvStream+bucket, jsAPI+"STREAM.UPDATE."+kvStream+bucket)
+	}
+	grant.Publish = slices.DeleteFunc(grant.Publish, func(entry string) bool { return slices.Contains(unused, entry) })
+	grant.Publish = slices.Concat(grant.Publish, copied, []string{bus.DirectSendOriginSubject, migrationNames})
+	grant.Subscribe = append(grant.Subscribe, bus.PrivacyAnswerReplyPrefix+">")
+	grant.Subscribe = append(grant.Subscribe, accountReplies(machineID, storeWords)...)
+	grant.PublishDeny = append(grant.PublishDeny, resumeLane)
+	return built(grant)
 }
 
 func session(sessionID, replies string) Permissions {
