@@ -44,7 +44,7 @@
   After submission, leave the head in place until the train or an issue comment identifies a conflict or failed check.
   For a named conflict, merge the conflicting base (`main` or the stack's lower layer) into the head and resolve it yourself.
   For a named failed check, follow “Diagnosis” in the merger prompt.
-  If you move the head other than by merging main, submit it once the architect accepts the new head.
+  If you move the head, submit it with the acceptance above.
   Rerun none of the train's jobs.
   If the change did not cause the failure, tell the architect once with the train's evidence, then declare the wait above.
 
