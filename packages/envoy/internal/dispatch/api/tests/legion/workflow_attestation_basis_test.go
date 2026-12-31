@@ -122,6 +122,9 @@ func TestJoinedCheckUsesTheRepositoryOfItsCapturedProducers(t *testing.T) {
 		t.Errorf("the daemon cannot select the captured join's repository from the attempt: %+v", projected)
 	}
 	binding.Repository = projected.Definition.Repository
+	if binding.Repository == "" && snapshot.Repository != nil {
+		binding.Repository = *snapshot.Repository
+	}
 	response := r.Call(t, http.MethodPut, path, r.Daemon, binding)
 	confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm on the captured join", response, http.StatusOK))
 	if p := confirmed.Placement; p == nil || p.Repository != joinedRepo || p.Revision != apitest.TaskWorkflowHead {

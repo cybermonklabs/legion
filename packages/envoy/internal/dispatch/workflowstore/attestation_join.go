@@ -309,7 +309,7 @@ func (w *TaskWorkflow) ResolveAttestationJoins(ctx context.Context, q store.Quer
 		}
 		if launch := check.LatestLaunch(); launch != nil && !launch.Retired {
 			if saved := w.JoinedLaunchBasis(check, launch.Number); saved.Attempt != "" {
-				check.JoinedInputAttempt = saved.Attempt
+				w.projectJoinedCheck(check, saved.Attempt, launch.Placement.Repository)
 				continue
 			}
 		}
@@ -322,10 +322,20 @@ func (w *TaskWorkflow) ResolveAttestationJoins(ctx context.Context, q store.Quer
 			return err
 		}
 		if input != nil {
-			check.JoinedInputAttempt = input.ID
+			w.projectJoinedCheck(check, input.ID, repo)
 		}
 	}
 	return nil
+}
+
+func (w *TaskWorkflow) projectJoinedCheck(check *TaskAttempt, joined, repository string) {
+	check.JoinedInputAttempt = joined
+	if check.Definition.Repository == "" && check.Authority.Capability == nil &&
+		!strings.EqualFold(repository, w.TaskSourceRepository(PlanTask(check.Definition))) {
+		// Older daemons read the attempt's repository before falling back to the issue default.
+		// The attempt projection supplies the checkout. The authored plan retains its own fields.
+		check.Definition.Repository = repository
+	}
 }
 
 // JoinedAttestationInput finds the report that supplies the exact checkout for an unassigned check.
