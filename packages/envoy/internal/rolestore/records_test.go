@@ -1,9 +1,10 @@
 package rolestore_test
 
 import (
-	"github.com/sjawhar/envoy/listenerwire/native"
+	"encoding/json"
 	"log/slog"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/rolelease"
 )
 
@@ -31,6 +33,7 @@ func TestRecordsOfOthers(t *testing.T) {
 	client := r.client(t, r.cluster.URL())
 	t.Run("groups", func(t *testing.T) { groupRecords(t, r, r.open(t, client).Groups) })
 	t.Run("projects", func(t *testing.T) { projectsWithoutAWholeList(t, r, client) })
+	t.Run("a list without its mark", func(t *testing.T) { projectsWithoutTheirMark(t, r) })
 	t.Run("changed while it is read", func(t *testing.T) { changedWhileRead(t, r) })
 	t.Run("a kept answer", func(t *testing.T) { answerIsKept(t, r) })
 	t.Run("notices", func(t *testing.T) { noticeWithoutItsStream(t, r, r.open(t, client).Notices) })
@@ -96,6 +99,36 @@ func projectsWithoutAWholeList(t *testing.T, r *rig, client *nats.Conn) {
 				t.Errorf("a list that is not whole is given as %v", named)
 			}
 		})
+	}
+}
+
+func projectsWithoutTheirMark(t *testing.T, r *rig) {
+	r.empty(t, projectsStream)
+	rolestoretest.Private(t, r.conn, "ACME", "CORE")
+	const every, prefix = "$KV." + bus.PrivateProjectsBucket + ".>", "$KV." + bus.PrivateProjectsBucket + "."
+	var only atomic.Pointer[string]
+	relay := testnats.StartPublishRewriteRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.INFO."+projectsStream, func(request []byte) ([]byte, error) {
+		var ask map[string]any
+		if key := only.Load(); key == nil || json.Unmarshal(request, &ask) != nil || ask["subjects_filter"] != every {
+			return request, nil
+		}
+		ask["subjects_filter"] = prefix + *only.Load()
+		return json.Marshal(ask)
+	})
+	projects := r.open(t, r.client(t, relay.URL())).Projects
+	named, err := projects.Named(t.Context())
+	if slices.Sort(named); err != nil || !slices.Equal(named, []string{"ACME", "CORE"}) {
+		t.Fatalf("the private projects are read as %v (%v)", named, err)
+	}
+	for what, key := range map[string]string{"a list with a project alone": "ACME", "a list with nothing": "NOBODY"} {
+		only.Store(&key)
+		if named, err := projects.Named(t.Context()); err == nil {
+			t.Errorf("%s, while the mark stands, is given as %v", what, named)
+		}
+	}
+	only.Store(nil)
+	if named, err := projects.Named(t.Context()); err != nil || len(named) != 2 {
+		t.Errorf("the whole list is read as %v (%v) again", named, err)
 	}
 }
 
