@@ -739,6 +739,25 @@ func (m *keptObserverMeasurements) report(t *testing.T) {
 		t.Logf("kept detail clocks: scenario=%q site=%q calls=%d total=%s rows=%d",
 			t.Name(), key, len(m.phases[key]), elapsed, m.detailRows[key])
 	}
+	for _, phase := range []string{"handover/linger-fact", "handover/linger-rank", "handover/member-fact", "handover/member-rank"} {
+		for _, site := range []string{"transaction/begin-batch", "transaction/begin", "transaction/commit", "transaction/rollback", "transaction/advisory-lock"} {
+			var calls int
+			var elapsed time.Duration
+			for _, operation := range m.phases[site] {
+				for _, part := range m.phases[phase] {
+					if !operation.start.Before(part.start) && !operation.end.After(part.end) {
+						calls++
+						elapsed += operation.end.Sub(operation.start)
+						break
+					}
+				}
+			}
+			if calls > 0 {
+				t.Logf("kept hand-over transaction clocks: scenario=%q phase=%q site=%q calls=%d total=%s",
+					t.Name(), phase, site, calls, elapsed)
+			}
+		}
+	}
 	for _, phase := range []string{"before", "selection", "callback", "after", "quiesce", "rank", "execute", "machine-join"} {
 		reportKeptActionSpans(t, phase, m.phases[phase])
 	}
@@ -771,11 +790,53 @@ type keptSQLTimingKey struct{}
 
 type keptSQLTracer struct{ observer *keptObserverMeasurements }
 
+func keptTransactionSite(sql string) string {
+	switch sql {
+	case "commit", "rollback":
+		return "transaction/" + sql
+	}
+	if strings.HasPrefix(sql, "begin") {
+		return "transaction/begin"
+	}
+	if strings.HasPrefix(sql, "select pg_advisory_xact_lock") {
+		return "transaction/advisory-lock"
+	}
+	return ""
+}
+
+func (k keptSQLTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	if len(data.Batch.QueuedQueries) > 0 && keptTransactionSite(data.Batch.QueuedQueries[0].SQL) == "transaction/begin" {
+		return context.WithValue(ctx, keptSQLBatchTimingKey{}, time.Now())
+	}
+	return ctx
+}
+
+type keptSQLBatchTimingKey struct{}
+
+func (keptSQLTracer) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (k keptSQLTracer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchEndData) {
+	if start, ok := ctx.Value(keptSQLBatchTimingKey{}).(time.Time); ok {
+		k.transaction("transaction/begin-batch", start, time.Now(), data.Err != nil)
+	}
+}
+
+func (k keptSQLTracer) transaction(site string, start, end time.Time, failed bool) {
+	var failures int64
+	if failed {
+		failures = 1
+	}
+	k.observer.addDetail(site, start, end, failures)
+}
+
 func (k keptSQLTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
 	sql := strings.TrimSpace(data.SQL)
 	verb := sql
 	if space := strings.IndexAny(sql, " \t\r\n"); space >= 0 {
 		verb = sql[:space]
+	}
+	if keptTransactionSite(sql) != "" {
+		return context.WithValue(ctx, keptSQLTimingKey{}, keptSQLTiming{sql: sql, start: time.Now()})
 	}
 	switch strings.ToLower(verb) {
 	case "insert", "update", "delete", "with", "merge":
@@ -793,6 +854,11 @@ func (k keptSQLTracer) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.
 		return
 	}
 	end := time.Now()
+	if site := keptTransactionSite(query.sql); site != "" {
+		rolledBack := query.sql == "commit" && data.CommandTag.String() == "ROLLBACK"
+		k.transaction(site, query.start, end, data.Err != nil || rolledBack)
+		return
+	}
 	tag := data.CommandTag
 	write := tag.Insert() || tag.Update() || tag.Delete() || strings.HasPrefix(tag.String(), "MERGE ")
 	if !write && !strings.HasPrefix(query.sql, "select key, tree, project, title, parent, phase,") {
@@ -1597,18 +1663,28 @@ func (r *keptRun) applyHandOverEvent(member *keptTree, parent string) {
 }
 
 func (r *keptRun) applyHandOverEventErr(member *keptTree, parent string) error {
+	defer r.observer.timeDetail("handover/member")()
+	source := r.observer.timeDetail("handover/member-blockers")
 	seq := member.issue.LastDispatchSeq + 1
 	blocked := r.mirroredBlockers(member.key)
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("hand-over:%s:%d", member.key, seq),
+	source()
+	fact := r.observer.timeDetail("handover/member-fact")
+	_, err := intake.ApplyFact(r.ctx, r.pool, "dispatch", fmt.Sprintf("hand-over:%s:%d", member.key, seq),
 		intake.DispatchIssue{Key: member.key, ResolvedRepo: "acme/widgets", Seq: seq, Type: "issue.updated", Status: "todo", StatusChanged: true,
 			Title: member.issue.Title, Parent: parent, Rank: member.issue.Rank, Blockers: blocked, HandedOver: true,
 			DaemonActor: true},
-		r.engine, r.admission); err != nil {
+		r.engine, r.admission)
+	fact()
+	if err != nil {
 		return fmt.Errorf("apply the hand-over of %s: %w", member.key, err)
 	}
-	if err := r.readRank(); err != nil {
+	rank := r.observer.timeDetail("handover/member-rank")
+	err = r.readRank()
+	rank()
+	if err != nil {
 		return err
 	}
+	defer r.observer.timeDetail("handover/member-readback")()
 	carried := r.issueRecord(member.key)
 	if carried == nil || carried.Tree != member.key {
 		return fmt.Errorf("the handed-over member %s = %+v, want a tree of its own", member.key, carried)
@@ -1741,6 +1817,7 @@ func (r *keptRun) closeTree() {
 }
 
 func (r *keptRun) closeTheTree(first *keptTree) error {
+	defer r.observer.timeDetail("handover/close")()
 	generation := r.root.issue.Generation
 	narrow := !r.handsOverEveryMember()
 	var mustHandOver []*keptTree
@@ -1753,13 +1830,21 @@ func (r *keptRun) closeTheTree(first *keptTree) error {
 		return fmt.Errorf("the hand-over of %s at generation %d is none the close of %s would make", first.key, generation, keptRoot)
 	}
 	r.closed[generation] = true
+	pre := r.observer.timeDetail("handover/owed")
 	owed := r.owedOfTheClosingTree()
 	mark := r.closeLog.mark()
-	if _, err := intake.ApplyFact(r.ctx, r.pool, "linger", fmt.Sprintf("linger-close:%s:%d", keptRoot, generation),
-		intake.LingerExpired{Issue: keptRoot, Generation: generation}, r.engine, r.admission); err != nil {
+	pre()
+	fact := r.observer.timeDetail("handover/linger-fact")
+	_, err := intake.ApplyFact(r.ctx, r.pool, "linger", fmt.Sprintf("linger-close:%s:%d", keptRoot, generation),
+		intake.LingerExpired{Issue: keptRoot, Generation: generation}, r.engine, r.admission)
+	fact()
+	if err != nil {
 		return fmt.Errorf("expire the linger of %s at generation %d: %w", keptRoot, generation, err)
 	}
-	if err := r.readRank(); err != nil {
+	rank := r.observer.timeDetail("handover/linger-rank")
+	err = r.readRank()
+	rank()
+	if err != nil {
 		return fmt.Errorf("rank the line after the linger ended: %w", err)
 	}
 	logged := r.closeLog.since(mark)
@@ -1820,6 +1905,7 @@ func (r *keptRun) owedOfTheClosingTree() []string {
 }
 
 func (r *keptRun) handedOverByTheClose(key string) bool {
+	defer r.observer.timeDetail("handover/close-row")()
 	var queued bool
 	if err := r.pool.QueryRow(r.ctx, `select exists (select 1 from outbox where issue = $1 and kind = $2
 		and payload->>'kind' = $3)`, key, string(record.OutboxKindDispatchStatus), string(record.HandOverStatusRow)).Scan(&queued); err != nil {
