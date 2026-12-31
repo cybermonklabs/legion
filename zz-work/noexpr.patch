@@ -1,0 +1,28 @@
+diff --git a/packages/envoy/internal/dispatch/refs/block_nodes.go b/packages/envoy/internal/dispatch/refs/block_nodes.go
+index fda613f85f8..df4c172a6c9 100644
+--- a/packages/envoy/internal/dispatch/refs/block_nodes.go
++++ b/packages/envoy/internal/dispatch/refs/block_nodes.go
+@@ -605,8 +605,7 @@ func namedLinks(arrays, columns string) string {
+ 
+ const isLinkOfItsBlock = `r.block_id = p.block_id
+ 		  and (r.to_kind, r.to_id, r.kind) >= (p.to_kind, p.to_id, p.kind)
+-		  and (r.to_kind, r.to_id, r.kind) <= (p.to_kind, p.to_id, p.kind)
+-		  and (r.to_id || '') = p.to_id`
++		  and (r.to_kind, r.to_id, r.kind) <= (p.to_kind, p.to_id, p.kind)`
+ 
+ const isNamedLink = `r.artifact_id = p.owner_id and ` + isLinkOfItsBlock
+ 
+diff --git a/packages/envoy/internal/dispatch/refs/refs.go b/packages/envoy/internal/dispatch/refs/refs.go
+index cc51843a075..332e1b4b51e 100644
+--- a/packages/envoy/internal/dispatch/refs/refs.go
++++ b/packages/envoy/internal/dispatch/refs/refs.go
+@@ -191,8 +191,7 @@ const insertReferencesWithExcerptsStatement = `
+ `
+ 
+ const isNamedTarget = `(r.to_kind, r.to_id) >= (p.to_kind, p.to_id)
+-		  and (r.to_kind, r.to_id) <= (p.to_kind, p.to_id)
+-		  and (r.to_id || '') = p.to_id`
++		  and (r.to_kind, r.to_id) <= (p.to_kind, p.to_id)`
+ 
+ const isNamedReference = `r.from_kind = p.from_kind and r.from_id = p.from_id and ` + isNamedTarget
+ 

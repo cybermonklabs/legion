@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/internal/dispatch/refs/excerpts.go b/packages/envoy/internal/dispatch/refs/excerpts.go
+index e176399e5eb..0fc9dbd8d1a 100644
+--- a/packages/envoy/internal/dispatch/refs/excerpts.go
++++ b/packages/envoy/internal/dispatch/refs/excerpts.go
+@@ -143,7 +143,7 @@ var recordRuleWrites = `
+ 			select * from refs
+ 			where from_kind = 'artifact' and from_id = $1::text and (select recorded from document)
+ 		) r
+-		full join e on e.kind = r.to_kind and e.id = r.to_id
++		left join e on e.kind = r.to_kind and e.id = r.to_id
+ 		where ` + excerptNeedsWrite("e") + `
+ 	),
+ 	written as (
