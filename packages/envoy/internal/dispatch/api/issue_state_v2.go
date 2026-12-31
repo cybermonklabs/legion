@@ -481,6 +481,7 @@ func (run *issueStateRun) lockDependencies(
 		read = again
 		return run.dependencyTrees(ctx, tx, preparation, again)
 	}
+	write.Again = nil
 	trees, err := run.server.LockDependencyWrite(ctx, tx, write, apicode.CapExceeded)
 	return trees, read, err
 }
