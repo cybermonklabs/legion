@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -144,8 +145,24 @@ func TestAWriteThatMissesEachRoundRunsWhenSentAgain(t *testing.T) {
 		}
 	})
 
+	t.Run("a state write whose issue gets another child in each round", func(t *testing.T) {
+		roles := planting("issue")(t, rig, "CHILDREN")
+		late := func(n int) string { return fmt.Sprintf("%s-%d", roles.project, 90+n) }
+		key := uuid.NewString()
+		request := func() *http.Request { return keyed(closingUnlinked("issue")(roles), key) }
+		stored := storedOf(t, rig.Database, roles.key("issue"))
+		wantConflict(t, missesRounds(t, rig.Database, []string{roles.key("issue root"), late(1), late(2), late(3)},
+			func() *writing { return start(t, rig.Handler, request(), nil) },
+			func(_, child string) { appears(t, rig.Database, child, roles.key("issue")) }))
+		requireStored(t, rig.Database, roles.key("issue"), stored)
+		apitest.WantStatus(t, "the same request again", rig.Serve(request()), http.StatusOK)
+		requireStatusOf(t, roles, "issue", "done")
+	})
+
 	t.Run("the parent of a close that closed a child", func(t *testing.T) {
-		roles := planting("issue", "second", "third", "fourth").then(func(roles dependencyRoles) { roles.plant("child", "issue") })(t, rig, "STEPS")
+		roles := planting("issue", "second", "third", "fourth", "fifth", "sixth", "seventh").then(func(roles dependencyRoles) {
+			roles.elsewhere("H").plant("child", "issue")
+		})(t, rig, "STEPS")
 		roots := roles.rootsOf("issue", "second", "third", "fourth")
 		stepped, resume := make(chan struct{}), make(chan struct{})
 		(*api.ServerStatusChangeAfterStepForTest(rig.Served)) = func(_ context.Context, step int) {
@@ -175,6 +192,15 @@ func TestAWriteThatMissesEachRoundRunsWhenSentAgain(t *testing.T) {
 		requireStatusOf(t, roles, "issue", "todo")
 		requireStored(t, rig.Database, roles.key("issue"), stored)
 		closed := eventsOf(t, rig.Database, roles.key("child"))
+		apitest.SeedExec(t, rig.Database, "the child goes out of the caller's sight", `update projects set owner = 'carol', visibility = 'private' where key = $1`, roles.project+"H")
+		unseen := missesRounds(t, rig.Database, roles.rootsOf("fourth", "fifth", "sixth", "seventh"),
+			func() *writing { return start(t, rig.Handler, request(), nil) },
+			moving(t, rig.Database))
+		wantConflict(t, unseen)
+		said, saidUnseen := apitest.DecodeBody[core.StatusChangeRefusal](t, answer), apitest.DecodeBody[core.StatusChangeRefusal](t, unseen)
+		if len(saidUnseen.Changed) != 0 || saidUnseen.Error != said.Error {
+			t.Errorf("the answer shows that the change wrote an issue that the caller no longer sees:\n%s\nit said before:\n%s", unseen.Body, answer.Body)
+		}
 		apitest.WantStatus(t, "the same request again", rig.Serve(request()), http.StatusOK)
 		requireStatusOf(t, roles, "issue", "done")
 		if now := eventsOf(t, rig.Database, roles.key("child")); now != closed {

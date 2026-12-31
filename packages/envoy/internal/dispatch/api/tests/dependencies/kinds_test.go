@@ -310,7 +310,6 @@ type dependencyKind struct {
 }
 
 func dependencyKinds() []dependencyKind {
-	const closed = `status = 'done', closed_at = now()`
 	noComponents := map[string]any{"mode": "none", "reason": "It changes no component."}
 	issue := []string{"issue"}
 	parent := []string{"parent"}
@@ -323,7 +322,7 @@ func dependencyKinds() []dependencyKind {
 	})
 	admissible := planting("issue", "blocker").then(func(roles dependencyRoles) {
 		roles.waits("issue", "blocker")
-		roles.set("blocker", closed)
+		roles.set("blocker", closedIssue)
 		roles.set("issue", `labels = '{legion}'`)
 	})
 	move := planting("issue", "parent", "blocker", "distant").then(func(roles dependencyRoles) {
@@ -333,7 +332,7 @@ func dependencyKinds() []dependencyKind {
 	})
 	create := planting("parent", "blocker", "far").then(func(roles dependencyRoles) { roles.waits("blocker root", "far") })
 	waited := planting("issue", "waiter").then(func(roles dependencyRoles) { roles.waits("waiter", "issue") })
-	reopened := waited.then(func(roles dependencyRoles) { roles.set("issue", closed) })
+	reopened := waited.then(func(roles dependencyRoles) { roles.set("issue", closedIssue) })
 	running := planting("issue").then(func(roles dependencyRoles) { roles.set("issue", legionRun) })
 	managed := waited.then(dependencyRoles.managed)
 	sourced := planting("issue", "source", "far").then(func(roles dependencyRoles) { roles.waits("source root", "far") })
@@ -352,9 +351,7 @@ func dependencyKinds() []dependencyKind {
 	return []dependencyKind{
 		{
 			name: "blocked_by", seed: swap, exclusive: issue, shared: []string{"kept", "added", "far", "removed"},
-			request: requesting(http.MethodPatch, "v1", "issue", "", func(roles dependencyRoles) map[string]any {
-				return map[string]any{"blocked_by": []string{roles.key("kept"), roles.key("added")}}
-			}),
+			request: blocking("issue", "kept", "added"),
 		},
 		{
 			name: "needs", seed: swap, exclusive: issue, shared: []string{"kept", "added", "far", "removed"},
@@ -376,9 +373,7 @@ func dependencyKinds() []dependencyKind {
 		},
 		{
 			name: "a reparent", seed: move, exclusive: []string{"issue", "parent"}, shared: []string{"blocker", "distant"},
-			request: requesting(http.MethodPatch, "v1", "issue", "", func(roles dependencyRoles) map[string]any {
-				return map[string]any{"parent": roles.key("parent")}
-			}),
+			request: reparenting("issue", "parent"),
 		},
 		{
 			name: "a reparent of a root", seed: move, exclusive: []string{"issue root", "parent"}, shared: []string{"blocker", "distant"},
@@ -405,7 +400,7 @@ func dependencyKinds() []dependencyKind {
 		{
 			name: "an unlink of two children by a state write", exclusive: []string{"issue root"}, ownKeys: []string{"issue", "sibling"},
 			seed:    planting("issue").then(func(roles dependencyRoles) { roles.plant("sibling", "issue root") }),
-			request: putting("issue root", map[string]any{"state": "done", "unlink_children": true}),
+			request: closingUnlinked("issue root"),
 		},
 		{
 			name: "an unlink of a child beside one that the caller may not see", exclusive: []string{"issue root"}, ownKeys: issue,
@@ -414,7 +409,7 @@ func dependencyKinds() []dependencyKind {
 				apitest.SeedExec(roles.t, roles.rig.Database, "the private child", `update issues set parent_key = $2 where key = $1`, hidden.key("hidden"), roles.key("issue root"))
 				apitest.SeedExec(roles.t, roles.rig.Database, "its private project", `update projects set owner = 'carol', visibility = 'private' where key = $1`, hidden.project)
 			}),
-			request: putting("issue root", map[string]any{"state": "done", "unlink_children": true}),
+			request: closingUnlinked("issue root"),
 		},
 		{
 			name: "a create under a parent with blockers", seed: create, exclusive: parent, shared: blockers,
@@ -430,7 +425,7 @@ func dependencyKinds() []dependencyKind {
 		},
 		{
 			name: "a create under a parent", seed: create, shared: parent,
-			request: creating("v2", func(roles dependencyRoles) map[string]any { return map[string]any{"parent": roles.key("parent")} }),
+			request: childOf("parent"),
 		},
 		{
 			name: "a create with blockers", seed: create, shared: blockers,
@@ -469,7 +464,7 @@ func dependencyKinds() []dependencyKind {
 			name: "refuse_open_foreign_children", seed: running, exclusive: issue, keepsGraph: true,
 			request: patching("v2", "issue", map[string]any{"status": "retro", "refuse_open_foreign_children": true}),
 		},
-		{name: "a close", seed: waited, exclusive: issue, request: patching("v2", "issue", map[string]any{"status": "done"})},
+		{name: "a close", seed: waited, exclusive: issue, request: movingTo("issue", "done")},
 		{
 			name: "a close by a marked status write", seed: waited, exclusive: issue,
 			request: requesting(http.MethodPost, "v2", "issue", "/status-writes", func(roles dependencyRoles) map[string]any {
@@ -523,17 +518,12 @@ func dependencyKinds() []dependencyKind {
 		{
 			name: "the end of an outage", exclusive: issue,
 			seed: planting("waiter").then(func(roles dependencyRoles) {
-				joined := roles.send("join the outage", outage(roles, map[string]any{
-					"action": "join", "item": 1, "effect": 1, "kind": "step", "subject": roles.project + "-9/a/1/tester/1", "episode": 1,
-				}))
-				roles.issues["issue"] = apitest.DecodeBody[core.LegionOutageRecord](roles.t, joined).Issue
+				roles.joinsOutage("issue")
 				roles.waits("waiter", "issue")
 			}),
-			request: func(roles dependencyRoles) *http.Request {
-				return outage(roles, map[string]any{"action": "end", "item": 1, "effect": 2})
-			},
+			request: endingOutage,
 		},
-		{name: "a reopen", seed: reopened, exclusive: issue, request: patching("v2", "issue", map[string]any{"status": "todo"})},
+		{name: "a reopen", seed: reopened, exclusive: issue, request: movingTo("issue", "todo")},
 		{
 			name: "a reopen by a status change", seed: reopened, exclusive: issue,
 			request: requesting(http.MethodPost, "v1", "issue", "/status-change", func(dependencyRoles) map[string]any { return map[string]any{"status": "todo"} }),
@@ -545,24 +535,21 @@ func dependencyKinds() []dependencyKind {
 		{
 			name: "a reopen that the parent-status rule repeats above", exclusive: issue,
 			seed: reopened.then(func(roles dependencyRoles) {
-				roles.set("issue root", closed)
-				rule := &api.ServerDepsForTest(roles.rig.Served).ParentStatusRule
-				held := append(slices.Clone(rule.Projects), roles.project)
-				slices.Sort(held)
-				*rule = *core.NewParentStatusRuleForTest(core.ParentStatusRuleFieldsForTest{Projects: held})
+				roles.set("issue root", closedIssue)
+				ruled(roles)
 			}),
-			request: patching("v2", "issue", map[string]any{"status": "todo"}),
+			request: movingTo("issue", "todo"),
 		},
 		{
 			name: "a reopen by the boot repair", exclusive: []string{"issue root"},
-			seed: planting("issue").then(func(roles dependencyRoles) { roles.set("issue root", closed) }),
+			seed: planting("issue").then(func(roles dependencyRoles) { roles.set("issue root", closedIssue) }),
 			request: func(roles dependencyRoles) *http.Request {
 				return roles.asPerson(http.MethodPost, bootRepairPath+roles.project, nil)
 			},
 		},
 		{
 			name: "a stop by a move to backlog", seed: running, exclusive: issue, keepsGraph: true,
-			request: patching("v2", "issue", map[string]any{"status": "backlog"}),
+			request: movingTo("issue", "backlog"),
 		},
 		{
 			name: "a stop by a state write", seed: running, exclusive: issue, keepsGraph: true,
@@ -586,21 +573,15 @@ func dependencyKinds() []dependencyKind {
 		},
 		{
 			name: "a first plan", seed: planting("issue"), exclusive: issue,
-			request: func(roles dependencyRoles) *http.Request {
-				return roles.planRequest("issue", 1, apitest.GraphTask("work"))
-			},
+			request: planning("issue", 1, working("work")),
 		},
 		{
 			name: "a plan that needs an issue", seed: planned, exclusive: issue, shared: []string{"source", "far"},
-			request: func(roles dependencyRoles) *http.Request {
-				return roles.planRequest("issue", 2, apitest.GraphTask("work", issueNeed(roles, "source")))
-			},
+			request: planning("issue", 2, working("work", "source")),
 		},
 		{
 			name: "a plan that needs a task", seed: planned, exclusive: issue, shared: []string{"source", "far"},
-			request: func(roles dependencyRoles) *http.Request {
-				return roles.planRequest("issue", 2, apitest.GraphTask("work", taskNeed(roles, "source", "made")))
-			},
+			request: planning("issue", 2, working("work", "source/made")),
 		},
 		{
 			name: "a new version of a plan that needs an issue", exclusive: issue, shared: []string{"source", "far"},
@@ -627,9 +608,7 @@ func dependencyKinds() []dependencyKind {
 			seed: sourced.then(func(roles dependencyRoles) {
 				roles.selects("issue", apitest.GraphTask("work", issueNeed(roles, "source")))
 			}),
-			request: func(roles dependencyRoles) *http.Request {
-				return roles.planRequest("issue", 2, apitest.GraphTask("work"))
-			},
+			request: planning("issue", 2, working("work")),
 		},
 		{
 			name: "a plan that drops a task another plan needs", exclusive: issue,
@@ -637,9 +616,7 @@ func dependencyKinds() []dependencyKind {
 				roles.selects("issue", apitest.GraphTask("work"), apitest.GraphTask("rest"))
 				roles.selects("waiter", apitest.GraphTask("next", taskNeed(roles, "issue", "work")))
 			}),
-			request: func(roles dependencyRoles) *http.Request {
-				return roles.planRequest("issue", 2, apitest.GraphTask("rest"))
-			},
+			request: planning("issue", 2, working("rest")),
 		},
 		{
 			name: "a plan that delegates to a child", seed: delegating, exclusive: issue, shared: []string{"far"},
@@ -647,9 +624,7 @@ func dependencyKinds() []dependencyKind {
 		},
 		{
 			name: "an import of a plan", seed: planting("issue"), exclusive: issue,
-			request: func(roles dependencyRoles) *http.Request {
-				return roles.importRequest("issue", apitest.GraphTask("work"))
-			},
+			request: importing("issue", working("work")),
 		},
 		{
 			name: "an import of a plan that delegates to a child", seed: delegating, exclusive: issue, shared: []string{"far"},
@@ -657,11 +632,7 @@ func dependencyKinds() []dependencyKind {
 		},
 		{
 			name: "an import of a plan that needs an issue", seed: sourced, exclusive: issue, shared: []string{"source", "far"},
-			request: func(roles dependencyRoles) *http.Request {
-				work := apitest.GraphTask("work", issueNeed(roles, "source"))
-				work["qualified_needs"] = []any{map[string]any{"reference": issueNeed(roles, "source"), "issue": roles.key("source")}}
-				return roles.importRequest("issue", work)
-			},
+			request: importing("issue", needing("source")),
 		},
 		{
 			name: "advances set", seed: advancing, exclusive: issue, noDeploymentLock: true, keepsGraph: true,
