@@ -323,6 +323,9 @@ func (r *runner) given(it *item, t *turn, sought Sought, inside bool) {
 	r.hub.Message(it.id, legionacp.ActorLegion, it.blocks)
 	r.seek(it, func() bool {
 		over := !t.runs()
+		r.mu.Lock()
+		past := r.past
+		r.mu.Unlock()
 		shown, read := r.shows(t.conversation, sought)
 		if shown || over && it.quiet && t.answered() {
 			r.mu.Lock()
@@ -336,16 +339,17 @@ func (r *runner) given(it *item, t *turn, sought Sought, inside bool) {
 		unseen := sought
 		unseen.Seen = false
 		shown, read = r.shows(t.conversation, unseen)
-		return read && (!shown || r.pointTo(it))
+		return read && (!shown || r.pointTo(it, past))
 	})
 }
 
 // pointTo starts a turn that points to an item, because the conversation shows it and the model did not see it.
-// While another turn runs or is due, it says no: the first request of that turn has the item too.
-func (r *runner) pointTo(it *item) bool {
+// While another turn runs or is due, it says no: the first request of that turn has the item too. So it does when
+// more turns are past than before the look at the conversation.
+func (r *runner) pointTo(it *item, past int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if !r.starts() {
+	if !r.starts() || r.past != past {
 		return false
 	}
 	blocks := []acp.ContentBlock{acp.TextBlock("The message before this one came in at the very end of your turn, so you have not read it yet. Read it now, and go on.")}
