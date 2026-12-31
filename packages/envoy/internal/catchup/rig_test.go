@@ -102,7 +102,21 @@ func startHub(t *testing.T) *hub {
 
 func startHubFor(t *testing.T, users string) *hub {
 	t.Helper()
-	cluster := testnats.StartClusterConfig(t, 3, users)
+	return hubWithPresences(t, testnats.StartClusterConfig(t, 3, users))
+}
+
+func startHubOnDisk(t *testing.T, users string) *hub {
+	t.Helper()
+	cluster := testnats.StartClusterPart(t, 3, 3)
+	for i := range cluster.Servers {
+		cluster.RestartMember(t, i, users)
+	}
+	cluster.AwaitReady(t)
+	return hubWithPresences(t, cluster)
+}
+
+func hubWithPresences(t *testing.T, cluster *testnats.Cluster) *hub {
+	t.Helper()
 	admin := testnats.Connect(t, cluster.URL())
 	cluster.CreateStream(t, bucketStream(3))
 	cluster.AwaitBucket(t, native.PresenceBucket)

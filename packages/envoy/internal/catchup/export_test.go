@@ -11,8 +11,11 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/catchup/calls"
+	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/catchup/duties"
 	"github.com/sjawhar/envoy/internal/catchup/lists"
+	"github.com/sjawhar/envoy/internal/catchup/topics"
 	"github.com/sjawhar/envoy/presence"
 )
 
@@ -26,6 +29,15 @@ func NewFollowing(settings Values, logger *slog.Logger, c clock.Clock, mayFollow
 
 // AnswerBy has c answer what sessions ask about their mail. It is for before Run, as EndsBy and KeepDutiesBy.
 func (s *Service) AnswerBy(c SessionCalls) { s.calls = c }
+
+// ReadOldBy has old answer for the copies that the service does not give out by itself, for programs that may follow what
+// the patterns of mayFollow match. It is for before Run and before the rig plants a move.
+func (s *Service) ReadOldBy(old chains.Old, mayFollow []string) {
+	s.calls = calls.New(calls.Settings{
+		Clock: s.clock, Places: s.requestPlaces, Keeper: s.keeper, Private: topics.NewPrivate(s.clock), MayFollow: mayFollow, Found: s.found,
+		Walker: &chains.Walker{Clock: s.clock, Old: old}, Copies: func(what calls.Fate, n int) { s.series.copies.Add(int64(n), string(what)) },
+	})
+}
 
 // EndsBy has left tell how long the answering connection has still to live, in place of the NATS server.
 func (s *Service) EndsBy(left func() (time.Duration, error)) {

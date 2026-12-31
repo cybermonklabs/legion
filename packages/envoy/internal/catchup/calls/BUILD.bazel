@@ -54,7 +54,6 @@ go_test(
     srcs = [
         "again_test.go",
         "answer_test.go",
-        "counted_live_test.go",
         "end_live_test.go",
         "full_record_live_test.go",
         "leaving_live_test.go",

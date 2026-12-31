@@ -1,8 +1,9 @@
 # nats-lists-own-bytes-are-the-yes: a write counts as this process's own where only its bytes stand in the store
 # package: ./internal/catchup/lists/
 # must fail: TestAWriteOfTheServiceCountsOnceAtTwoReplicas
-# package: ./internal/catchup/calls/
-# must fail: TestACopyCountsOnceWhereTwoReplicasWriteTheSame
+# package: ./internal/catchup/
+# must fail: TestAReceiptMovesThePlaceOnceAndForward/the_same_receipt_at_two_replicas
+# must fail: TestARefusalTellsTheSender/the_same_refusal_at_two_replicas
 --- a/packages/envoy/internal/catchup/lists/record.go
 +++ b/packages/envoy/internal/catchup/lists/record.go
 @@ -125,7 +125,7 @@

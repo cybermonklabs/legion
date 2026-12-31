@@ -1,6 +1,6 @@
 # nats-calls-refused-without-the-yes: a refusal counts the copy that another replica has refused
-# package: ./internal/catchup/calls/
-# must fail: TestACopyCountsOnceWhereTwoReplicasWriteTheSame
+# package: ./internal/catchup/
+# must fail: TestARefusalTellsTheSender/the_same_refusal_at_two_replicas
 --- a/packages/envoy/internal/catchup/calls/refuse.go
 +++ b/packages/envoy/internal/catchup/calls/refuse.go
 @@ -111,7 +111,7 @@
