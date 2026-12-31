@@ -3,11 +3,11 @@
 # must fail: TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts/serving/mailboxes-delete
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -353,6 +353,7 @@
- 	b.service(holder(bus.Stream), FanoutAccount, bus.PrivateLegionWakeSubjects(), Response{})
- 
- 	b.service(holder(native.MailboxStream), RoleAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
+@@ -419,6 +419,7 @@
+ 		b.service(holder(bus.Stream), RoleAccount, subject, Response{})
+ 	}
+ 	b.stream(holder(kvStream+bus.RoleLeasesBucket), RoleAccount, natsgrant.RoleStorageInbox+".>")
 +	b.service(holder(native.MailboxStream), ServingAccount, jsAPI+"STREAM.MSG.DELETE."+native.MailboxStream, Response{})
- 	b.service(holder(fanoutStream), RoleAccount, readiness, singleResponse)
  
  	targets := catchupTargets()
+ 	for _, c := range in.CatchupStorageCalls {
