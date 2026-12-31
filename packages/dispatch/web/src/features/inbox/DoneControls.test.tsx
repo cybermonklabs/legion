@@ -237,11 +237,13 @@ test("an Agree still being saved for one answer draws no mark on the answer that
     const pressed = document.querySelector('[data-done-agree="101"]') as HTMLElement;
     await user.click(pressed);
     await waitFor(() => expect(agreements).toHaveBeenCalledTimes(1));
-    expect(pressed.textContent).toBe("✓Agreed");
+    expect(pressed.textContent).toBe("Agreed");
+    expect(pressed.querySelector('svg[data-icon="check"]')).not.toBeNull();
     rendered.rerender(line(replaced));
     const replacement = document.querySelector('[data-done-agree="105"]');
     expect(replacement).toHaveAttribute("aria-pressed", "false");
     expect(replacement?.textContent).toBe("Agree");
+    expect(replacement?.querySelector('svg[data-icon="check"]')).toBeNull();
     expect(replacement).toHaveAttribute("aria-disabled", "true");
     expect(replacement).toHaveAccessibleDescription(
       "Still saving the Agree mark on the earlier answer"

@@ -34,7 +34,7 @@ func TestALaunchStartsItsRoleOnALauncherThatReconnectsDuringIt(t *testing.T) {
 			g := newRig(t, nil, withOptions(func(o *Options) { o.BootTimeout = reconnectBoot }))
 			first := g.spawn(workerSpec(t))
 			dropLauncher(t, g, workerToken)
-			if _, connected := g.r.launchers.state(workerToken, first.Sandbox.PodUID); connected {
+			if _, connected := g.r.launchers.State(workerToken, first.Sandbox.PodUID); connected {
 				t.Fatal("the tester's launcher still reads connected after its connection dropped")
 			}
 
@@ -81,7 +81,7 @@ func TestALaunchWhoseLauncherReconnectsBeforeItsStartIsWrittenFailsAndTheNextTry
 	g.r.launchers.beforeStart = func(ctx context.Context, _ claim.Token) {
 		if armed.CompareAndSwap(true, false) {
 			if session := launcherSessionOf(g, workerToken); session != nil {
-				session.close()
+				session.Close()
 			}
 			close(dropped)
 			select {
@@ -200,7 +200,7 @@ func dropLauncher(t *testing.T, g *rig, token claim.Token) {
 	if session == nil {
 		t.Fatalf("no launcher of %s is connected to drop", token)
 	}
-	session.close()
+	session.Close()
 }
 
 type redialedLauncher struct {

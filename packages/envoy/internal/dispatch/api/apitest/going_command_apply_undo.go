@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
 const (
@@ -73,7 +74,7 @@ func ApplyCommandRows(t *testing.T, client agentwire.Client, runID string, want 
 	for i, row := range refused {
 		_, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,
 			Step: step, Call: i + 2, Kind: agentwire.KindRoute, Row: &row.PlanRow, Tool: row.Tool, Arguments: row.Arguments})
-		RequireAgentCode(t, err, agentwire.CodeWriteNotApproved)
+		RequireAgentCode(t, err, apicode.AgentWriteNotApproved.FrameName())
 	}
 	for _, row := range run.Rows {
 		result, err := client.Call(t.Context(), agentwire.CallRequest{Run: run.ID, LeaseToken: run.LeaseToken,

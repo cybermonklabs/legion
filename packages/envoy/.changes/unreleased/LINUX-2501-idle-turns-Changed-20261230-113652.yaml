@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  In an agent's live view, a screen reader now hears at once that a turn ended in a session with
+  no working stop path too, once the session's plugin says that it is idle. With an older plugin it
+  still hears it when the next turn starts.
+time: 2026-12-30T11:36:52Z
+custom:
+  Issue: LINUX-2501

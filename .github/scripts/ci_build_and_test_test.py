@@ -14,7 +14,17 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).absolute().parents[2]
-STEPS = {step.get("name"): step.get("run") for step in yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())["jobs"]["ci"]["steps"]}
+# A step that runs a script of .github/scripts/ci-steps runs that script in place of a run: block.
+STEP_SCRIPT = re.compile(r"exec bash -e (\.github/scripts/ci-steps/[\w.-]+\.sh)")
+
+
+def step_script(run):
+    found = STEP_SCRIPT.fullmatch(run or "")
+    return (ROOT / found[1]).read_text() if found else run
+
+
+STEPS = {step.get("name"): step_script(step.get("run"))
+         for step in yaml.safe_load((ROOT / ".github/workflows/ci.yaml").read_text())["jobs"]["ci"]["steps"]}
 COLD_STREAM = Path(__file__).with_name("testdata") / "bazel-cold-test-start.jsonl"
 COLD_LABEL = "//:check_ci_workflow_steps\n"
 HEAD = "a" * 40
@@ -645,7 +655,7 @@ class RecorderTest(LocalBuildStep):
                                               BAZEL_EVENTS_test=package_events(*package_test()) if not status else "")
             self.assertEqual(ran.returncode, status, ran.stderr)
             self.assertEqual(["test.exit"], [path.name for path in (runner / "ci-build-and-test").glob("*.exit")])
-            self.assertIn("--test_size_filters=small", (runner / "test.args").read_text().splitlines())
+            self.assertIn("--test_size_filters=small,medium", (runner / "test.args").read_text().splitlines())
             self.assertIn("--flaky_test_attempts=1", (runner / "test.args").read_text().splitlines())
             self.assertIn("--package_path=%workspace%", (runner / "test.args").read_text().splitlines())
         self.assertIn("--test_size_filters=small", (self.both / "test.args").read_text().splitlines())
@@ -893,7 +903,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")' "${{@:2}}"
                 self.assertEqual(ran.returncode, status, ran.stderr)
                 self.assertEqual(["test.exit"], [path.name for path in (runner / "ci-build-and-test").glob("*.exit")])
                 args = (runner / "test.args").read_text().splitlines()
-                self.assertIn("--test_size_filters=small", args)
+                self.assertIn("--test_size_filters=small,medium", args)
                 self.assertIn("--test_timeout=60,300,900,4200", args)
                 self.assertFalse((runner / "bazel-bep/go-work-sum-bep.json").exists())
                 self.assertEqual(self.record(runner)["ci-failed-targets"],
