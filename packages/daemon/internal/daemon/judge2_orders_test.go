@@ -38,6 +38,7 @@ type j2Agent struct {
 	token claim.Token
 	told  []j2Told
 	entry int64
+	task  string
 }
 
 // j2Told names a record of what an agent was told: of its own as the root's architect, or as the holder of an issue.
@@ -221,6 +222,9 @@ func (o *j2Orders) send(_ context.Context, msg notify.Message) error {
 	}
 	for _, opening := range carried.Openings {
 		h.news.add("opening", opening.Issue, opening.Audience, opening.Seq)
+		if opening.Closed {
+			h.news.add("closing after opening", opening.Issue, opening.Audience, opening.Seq)
+		}
 		if !opening.Closed && !strings.Contains(msg.Text, "The design gate of LEGION-800 opened") {
 			o.bad("row %d records opening %d as told and says %q", o.running, opening.Seq, msg.Text)
 		}
@@ -510,6 +514,7 @@ func (o *j2Orders) architectStarts() {
 	a.entry++
 	o.words++
 	words := fmt.Sprintf("Own words %d.", o.words)
+	a.task = words
 	o.architectRow(a.entry, words)
 	id := enqueueID(o.t, o.pool, o.records, mustOutboxRow(o.t, pathRoot, record.SuperviseRequest{Op: "start", Tree: pathRoot, Role: a.role,
 		Generation: 1, Entry: a.entry, Task: words}, time.Now()))
@@ -521,6 +526,7 @@ func (o *j2Orders) testerEntersAgain() {
 	a := o.agents[1]
 	a.entry++
 	task := fmt.Sprintf("Test %s again.", pathRoot)
+	a.task = task
 	o.inTx(func(tx pgx.Tx) error {
 		_, err := recordtest.SeedEntry(o.ctx, tx, o.records, pathRoot, a.role, record.RunEntry{Entry: a.entry, Task: task}, time.Time{})
 		return err
@@ -564,7 +570,7 @@ func (o *j2Orders) breaksTheNextFinish() {
 		if moves {
 			o.designEvent()
 			for _, look := range o.queued() {
-				if look.kind == record.OutboxKindDesignChanges && look.id != row.ID {
+				if look.kind == record.OutboxKindDesignChanges && look.id != row.ID && row.Kind != record.OutboxKindSupervise {
 					o.note("    look %d runs before that end", look.id)
 					o.runID(look.id)
 				}
@@ -592,6 +598,34 @@ func (o *j2Orders) before(a *j2Agent) j2Before {
 		told[of] = o.toldOf(of.issue, of.audience)
 	}
 	return j2Before{stopped: found && c.StopHolds() && c.State == supervise.StateQueued, told: told}
+}
+
+// owesEntry is workflow.OwedEntry: a stop ended the start of the newest entry unrun. After an asked retry the daemon
+// owes the agent that entry's start again, and that start carries the news.
+func (o *j2Orders) owesEntry(a *j2Agent, c supervise.Claim) bool {
+	return c.GivenEntryOf(a.role) < a.entry
+}
+
+func (o *j2Orders) owedStartsComeAgain() (queued bool) {
+	o.t.Helper()
+	for _, a := range o.agents {
+		c, _, found := o.claimOf(a)
+		waits := slices.ContainsFunc(o.queued(), func(row pathRow) bool {
+			request, start := row.payload.(record.SuperviseRequest)
+			return start && request.Op == "start" && request.Entry >= a.entry && o.tokenOf(row) == a.token
+		})
+		if !found || c.StopHolds() || !o.owesEntry(a, c) || waits {
+			continue
+		}
+		request := record.SuperviseRequest{Op: "start", Tree: pathRoot, Role: a.role, Generation: 1, Entry: a.entry, Task: a.task}
+		if a.role != claim.RoleArchitect {
+			request.Phase = phase.Testing
+		}
+		id := enqueueID(o.t, o.pool, o.records, mustOutboxRow(o.t, pathRoot, request, time.Now()))
+		o.note("start %d of the %s at entry %d is queued again, because it was never given", id, a.name, a.entry)
+		queued = true
+	}
+	return queued
 }
 
 // check is what has to hold after each event.
@@ -648,7 +682,7 @@ func (o *j2Orders) check(before map[*j2Agent]j2Before, mayStart bool) {
 			if of.audience == record.AudienceHolder {
 				_, owed = owedNews.Member(of.issue)
 			}
-			if owed && found && looks == 0 && len(waiting) == 0 && len(starts) == 0 && !o.noLook[a] {
+			if owed && found && looks == 0 && len(waiting) == 0 && len(starts) == 0 && !o.noLook[a] && !o.owesEntry(a, c) {
 				o.bad("the %s, which is %s, is owed news for %v (told of version %d of %d, opening owed %t), and no row will look again", a.name, c.State, of, took, o.approved, told.OpeningOwed)
 			}
 		}
@@ -781,6 +815,7 @@ func (o *j2Orders) drain() {
 			}
 			o.event(func() bool { moved = o.answers(a) || moved; return true })
 		}
+		o.event(func() bool { moved = o.owedStartsComeAgain() || moved; return true })
 		for _, row := range o.queued() {
 			if _, _, held := rowUnder(o.t, o.pool, row.id); held {
 				o.event(func() bool { return o.runOne(row) })

@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -273,6 +274,52 @@ func TestJudge2ManyLooksAtOnce(t *testing.T) {
 	o.atRest()
 	if keys := o.sentTo(architect, "version 5"); len(keys) > 2 {
 		o.bad("the architect heard of version 5 under %d keys, want at most the lost one and its follower", len(keys))
+	}
+	o.report()
+}
+
+// TestJudge2AFailedArchitectOfTypedWordsHearsTheNewestNews is the old way in the order of
+// TestJudge2AFailedArchitectsNewsIsNotLost: the news waits as a typed task behind a turn.
+func TestJudge2AFailedArchitectOfTypedWordsHearsTheNewestNews(t *testing.T) {
+	t.Parallel()
+	o := j2New(t, 1, false)
+	o.sup.deps.TaskByCommand = func(supervise.Claim) bool { return false }
+	architect := o.agents[0]
+	o.architectStarts()
+	o.runKind(record.OutboxKindSupervise)
+	machine, _ := o.connect(pathRoot, claim.RoleArchitect)
+	o.settled()
+	o.startTurn(machine)
+	endTurn(o.ctx, t, machine, architect.token)
+	ownTurn(o.ctx, t, machine, architect.token)
+	o.approvesNext()
+	o.runKind(record.OutboxKindDesignChanges, record.OutboxKindSupervise)
+	if p := machine.Claim().Pending; p == nil || !p.NewsOnly {
+		t.Fatalf("UNKNOWN: the typed architect holds %+v, want its news behind the turn", p)
+	}
+	o.processEnds(architect, true)
+	if c := machine.Claim(); c.State != supervise.StateFailed {
+		t.Fatalf("UNKNOWN: the typed architect is %s, want failed", c.State)
+	}
+	o.approvesNext()
+	o.rounds(3)
+	t.Logf("OBSERVED: while it is failed it holds %+v", machine.Claim().Pending)
+	o.personRetries(architect)
+	machine, conn := o.connect(pathRoot, claim.RoleArchitect)
+	applyFact(t, o.pool, "supervise", fmt.Sprintf("supervise:%s:%d:ready", architect.token, machine.Claim().Generation),
+		intake.ClaimReady{Issue: pathRoot, Role: architect.role, Launch: machine.Claim().Generation}, o.engine, o.admission)
+	for range 4 {
+		o.settled()
+		if p := machine.Claim().Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
+			o.startTurn(machine)
+			endTurn(o.ctx, t, machine, architect.token)
+		}
+		o.rounds(2)
+	}
+	took, _ := o.toldOf(pathRoot, record.AudienceArchitect).Took(record.DesignStepSpec)
+	t.Logf("OBSERVED: the typed architect was told of version %d of %d; its prompts: %d", took, o.approved, len(conn.Prompts()))
+	if took != o.approved {
+		o.bad("the typed architect was told of version %d, want %d; %d rows wait", took, o.approved, len(o.queued()))
 	}
 	o.report()
 }
