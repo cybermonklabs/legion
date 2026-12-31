@@ -1,7 +1,9 @@
 package taskgraph
 
 import (
+	"fmt"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -149,11 +151,11 @@ func TestGroupedReturnUsesEveryConfirmedResultAndNamesTheFailedInput(t *testing.
 	round := FailureRound{ID: "joined-head", Members: []string{"tester", "reviewer", "passing"},
 		Failed: []string{"a"}, Reports: []string{"test-finding", "review-finding", "pass"}}
 	issue := Issue{Runnable: true, Admitted: true, Selected: true, TeamRun: "holder",
-		Slots: []Slot{{Key: "A", Attempt: "a", TeamRun: "holder"}, {Key: "B", Attempt: "b", TeamRun: "holder"}},
+		Slots:         []Slot{{Key: "A", Attempt: "a", TeamRun: "holder"}, {Key: "B", Attempt: "b", TeamRun: "holder"}},
 		FailureRounds: []FailureRound{round},
 		FailureAttempts: map[string]FailureAttempt{
-			"a":       {Current: true, Receipt: "a-result", Decision: "pass"},
-			"b":       {Current: true, Receipt: "b-result", Decision: "pass"},
+			"a":        {Current: true, Receipt: "a-result", Decision: "pass"},
+			"b":        {Current: true, Receipt: "b-result", Decision: "pass"},
 			"reviewer": {Receipt: "review-finding", Decision: "fail", Failed: []string{"a"}},
 			"passing":  {Receipt: "pass", Decision: "pass"},
 			"old-test": {Receipt: "old-finding", Decision: "fail", Failed: []string{"a"}},
@@ -201,7 +203,7 @@ func TestGroupedReturnUsesEveryConfirmedResultAndNamesTheFailedInput(t *testing.
 func TestCurrentCIFailureReturnsBeforeTheManualChecksSettle(t *testing.T) {
 	t.Parallel()
 	issue := Issue{Runnable: true, Admitted: true, Selected: true, TeamRun: "holder",
-		Slots: []Slot{{Key: "A", Attempt: "a", TeamRun: "holder"}},
+		Slots:         []Slot{{Key: "A", Attempt: "a", TeamRun: "holder"}},
 		FailureRounds: []FailureRound{{ID: "round", Members: []string{"a", "reviewer"}, Failed: []string{"a"}, Reports: []string{"a-result"}}},
 		FailureAttempts: map[string]FailureAttempt{
 			"a":        {Current: true, Receipt: "a-result", Decision: "pass"},
@@ -219,4 +221,74 @@ func TestCurrentCIFailureReturnsBeforeTheManualChecksSettle(t *testing.T) {
 	if got := Decide(issue); len(got) != 0 {
 		t.Fatalf("decisions after the CI fix is current = %+v", got)
 	}
+}
+
+// T attests A, W attests A and B, R attests B and C, and S attests C. T failed A and R failed B, and
+// Dispatch joined both groups into one round through W and R. Neither A nor B returns while W or S
+// is open; after S settles, each failed input returns once with only the reports that failed it,
+// and C, which no report named, does not return.
+func TestOverlappingFailureGroupsReturnEachNamedInputOnceAfterTheUnionSettles(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name string
+		w    FailureAttempt
+		a, b []string
+	}{
+		{name: "W passes", w: FailureAttempt{Current: true, Receipt: "w-report", Decision: "pass"},
+			a: []string{"t-report"}, b: []string{"r-report"}},
+		{name: "W fails A and B", w: FailureAttempt{Current: true, Receipt: "w-report", Decision: "fail", Failed: []string{"a", "b"}},
+			a: []string{"t-report", "w-report"}, b: []string{"r-report", "w-report"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			issue := Issue{Runnable: true, Admitted: true, Selected: true, TeamRun: "holder",
+				Slots: []Slot{
+					{Key: "A", Attempt: "a", TeamRun: "holder"}, {Key: "B", Attempt: "b", TeamRun: "holder"},
+					{Key: "C", Attempt: "c", TeamRun: "holder"}, {Key: "T", Attempt: "t", TeamRun: "holder"},
+					{Key: "W", Attempt: "w", TeamRun: "holder"}, {Key: "R", Attempt: "r", TeamRun: "holder"},
+					{Key: "S", Attempt: "s", TeamRun: "holder"},
+				},
+				FailureRounds: []FailureRound{{ID: "union", Members: []string{"t", "w", "r", "s"},
+					Failed: []string{"a", "b"}, Reports: []string{"t-report", "r-report"}}},
+				FailureAttempts: map[string]FailureAttempt{
+					"a": {Current: true, Receipt: "a-report", Decision: "pass"},
+					"b": {Current: true, Receipt: "b-report", Decision: "pass"},
+					"c": {Current: true, Receipt: "c-report", Decision: "pass"},
+					"t": {Current: true, Receipt: "t-report", Decision: "fail", Failed: []string{"a"}},
+					"r": {Current: true, Receipt: "r-report", Decision: "fail", Failed: []string{"b"}},
+					"w": {Current: true},
+					"s": {Current: true},
+				},
+			}
+			if got := Decide(issue); len(got) != 0 {
+				t.Fatalf("decisions after T failed A and R failed B, while W and S are open = %s, want none", returnsText(got))
+			}
+			issue.FailureAttempts["w"] = tc.w
+			issue.FailureRounds[0].Reports = append(issue.FailureRounds[0].Reports, "w-report")
+			if got := Decide(issue); len(got) != 0 {
+				t.Fatalf("decisions after W's report, while S is open = %s, want none", returnsText(got))
+			}
+			issue.FailureAttempts["s"] = FailureAttempt{Current: true, Receipt: "s-report", Decision: "pass"}
+			issue.FailureRounds[0].Reports = append(issue.FailureRounds[0].Reports, "s-report")
+			want := []Action{
+				{Kind: Return, Task: "A", Attempt: "a", Retry: &Retry{Round: "union", Findings: tc.a}},
+				{Kind: Return, Task: "B", Attempt: "b", Retry: &Retry{Round: "union", Findings: tc.b}},
+			}
+			if got := Decide(issue); !reflect.DeepEqual(got, want) {
+				t.Fatalf("decisions after S settled the union = %s, want only A and B, each once with its own findings: %s", returnsText(got), returnsText(want))
+			}
+		})
+	}
+}
+
+func returnsText(actions []Action) string {
+	var text []string
+	for _, action := range actions {
+		line := fmt.Sprintf("{kind %d task %s attempt %s", action.Kind, action.Task, action.Attempt)
+		if action.Retry != nil {
+			line += fmt.Sprintf(" retry %+v", *action.Retry)
+		}
+		text = append(text, line+"}")
+	}
+	return "[" + strings.Join(text, " ") + "]"
 }
