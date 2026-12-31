@@ -90,7 +90,7 @@ func (c DeleteConditions) keeps(stored SessionEntry) DeleteOutcome {
 }
 
 func (r *SessionRegistry) DeleteIf(ctx context.Context, sessionID string, conditions DeleteConditions) (DeleteOutcome, error) {
-	return r.deleteIf(ctx, sessionID, conditions, false, nil)
+	return r.deleteIf(ctx, sessionID, conditions, false, nil, nil)
 }
 
 type Stopping struct {
@@ -103,13 +103,22 @@ func (s Stopping) Stands(ctx context.Context) (bool, error) {
 	return s.stands(ctx)
 }
 
+// ErrEntryUnjudged says that a deletion had to judge the session's entry, and that the bus client
+// refused the read of it, so nothing was deleted.
+var ErrEntryUnjudged = errors.New("the session's entry could not be read, so nothing says who may delete it, and it was not deleted")
+
 var ErrStopRevisionMoved = errors.New("session: the live revision the stop read is no longer the one the bucket holds")
 
-func (r *SessionRegistry) StopWithin(ctx context.Context, sessionID string, conditions DeleteConditions, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
-	return r.deleteIf(ctx, sessionID, conditions, true, beforeDelete)
+// StopWithin deletes sessionID's entry at the revision that it read from the leader, where that entry
+// meets conditions, and calls beforeDelete on it first. Each of checks judges every entry read before
+// anything else does, and its refusal is the error, with nothing deleted. Where the bus client refuses
+// the read, an unconditional stop deletes what it could not read, and a stop with checks answers
+// ErrEntryUnjudged.
+func (r *SessionRegistry) StopWithin(ctx context.Context, sessionID string, conditions DeleteConditions, beforeDelete func(ctx context.Context, stopping Stopping) error, checks ...EntryCheck) (DeleteOutcome, error) {
+	return r.deleteIf(ctx, sessionID, conditions, true, beforeDelete, checks)
 }
 
-func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, conditions DeleteConditions, fromLeader bool, beforeDelete func(ctx context.Context, stopping Stopping) error) (DeleteOutcome, error) {
+func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, conditions DeleteConditions, fromLeader bool, beforeDelete func(ctx context.Context, stopping Stopping) error, checks []EntryCheck) (DeleteOutcome, error) {
 	r.mu.Lock()
 	kv, epoch := r.watcher.Handle()
 	fence := r.cache.FenceFor(epoch, sessionID)
@@ -124,6 +133,9 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 		}
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			return EntryDeleted, nil
+		}
+		if len(checks) > 0 && errors.Is(err, bus.ErrRefused) {
+			return EntryUnanswered, fmt.Errorf("%w: %v", ErrEntryUnjudged, err)
 		}
 		if beforeDelete != nil && conditions == (DeleteConditions{}) && errors.Is(err, bus.ErrRefused) {
 			if _, answered, err := bus.BoundedOn(ctx, kv, func() (struct{}, error) { return struct{}{}, kv.DeleteWithin(ctx, sessionID) }); !answered || err != nil {
@@ -145,6 +157,9 @@ func (r *SessionRegistry) deleteIf(ctx context.Context, sessionID string, condit
 				slog.Uint64("revision", revision),
 				slog.String("error", err.Error()),
 			)
+		}
+		if err := checkEntry(checks, stored, record); err != nil {
+			return EntryUnanswered, err
 		}
 		if kept := conditions.keeps(stored); kept != EntryDeleted {
 			if !fromLeader {
