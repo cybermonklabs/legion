@@ -1,6 +1,7 @@
 package codegraphbases
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/jsontext"
 	jsonv2 "encoding/json/v2"
@@ -24,6 +25,29 @@ const indexReadTimeout = 4 * time.Second
 
 // ErrObjectIntegrity means an object's name, version, size, or digest disagrees with the index.
 var ErrObjectIntegrity = errors.New("object integrity check failed")
+
+// ErrIndexPartial means a consumer read only part of an index: the read failed
+// after the object answered, or entries were skipped. Withdrawals that parsed on
+// their own still count.
+var ErrIndexPartial = errors.New("index-partial")
+
+type partialIndexRead struct{ err error }
+
+func (e *partialIndexRead) Error() string        { return e.err.Error() }
+func (e *partialIndexRead) Unwrap() error        { return e.err }
+func (e *partialIndexRead) Is(target error) bool { return target == ErrIndexPartial }
+
+type indexPartialReason struct {
+	bucket, object string
+	err            error
+}
+
+func (e *indexPartialReason) typed() string {
+	return ErrIndexPartial.Error() + ": gs://" + e.bucket + "/" + e.object
+}
+func (e *indexPartialReason) Error() string        { return e.typed() + ": " + e.err.Error() }
+func (e *indexPartialReason) Unwrap() error        { return e.err }
+func (e *indexPartialReason) Is(target error) bool { return target == ErrIndexPartial }
 
 func (s Store) bucketObject(bucket, name string) (*storage.ObjectHandle, error) {
 	if !bucketPattern.MatchString(bucket) {
@@ -79,16 +103,22 @@ func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID 
 	if err != nil {
 		return Index{}, 0, false, err
 	}
-	stored, generation, err := readStoreJSON[storedIndex](ctx, s, bucket, name)
+	stored, generation, body, answered, err := readStoreJSONBody[storedIndex](ctx, s, bucket, name, 0)
+	fail := func(err error) (Index, int64, bool, error) {
+		if mode != indexConsumer || !answered {
+			return Index{}, 0, false, err
+		}
+		return Index{Withdrawn: salvageWithdrawals(body, repositoryID)}, 0, false, &partialIndexRead{err: err}
+	}
 	if err != nil {
-		return Index{}, 0, false, err
+		return fail(err)
 	}
 	index := stored.Index
 	if stored.Entries == nil || index.Withdrawn == nil || index.Retired == nil || index.Engine.Settings == nil {
-		return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w: index requires entries, withdrawn, retired and engine settings", bucket, name, ErrObjectIntegrity)
+		return fail(fmt.Errorf("read gs://%s/%s: %w: index requires entries, withdrawn, retired and engine settings", bucket, name, ErrObjectIntegrity))
 	}
 	if index.Engine.Hash != engineHash {
-		return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w: index engine hash is %q, expected %q", bucket, name, ErrObjectIntegrity, index.Engine.Hash, engineHash)
+		return fail(fmt.Errorf("read gs://%s/%s: %w: index engine hash is %q, expected %q", bucket, name, ErrObjectIntegrity, index.Engine.Hash, engineHash))
 	}
 	index.Entries = make([]Entry, 0, len(stored.Entries))
 	complete := true
@@ -151,7 +181,7 @@ func (s Store) readIndex(ctx context.Context, bucket, repo string, repositoryID 
 		index.Entries = append(index.Entries, entry.Entry)
 	}
 	if err := validateIndexRetirements(index.Retired); err != nil {
-		return Index{}, 0, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+		return fail(fmt.Errorf("read gs://%s/%s: %w", bucket, name, err))
 	}
 	if mode == indexAdministrative {
 		if err := validateIndexObjectNames(repo, repositoryID, index); err != nil {
@@ -333,36 +363,41 @@ func readStoreJSON[T any](ctx context.Context, s Store, bucket, name string) (re
 	return readStoreJSONVersion[T](ctx, s, bucket, name, 0)
 }
 
-func readStoreJSONVersion[T any](ctx context.Context, s Store, bucket, name string, objectGeneration int64) (result T, generation int64, err error) {
+func readStoreJSONVersion[T any](ctx context.Context, s Store, bucket, name string, objectGeneration int64) (T, int64, error) {
+	result, generation, _, _, err := readStoreJSONBody[T](ctx, s, bucket, name, objectGeneration)
+	return result, generation, err
+}
+
+func readStoreJSONBody[T any](ctx context.Context, s Store, bucket, name string, objectGeneration int64) (result T, generation int64, body []byte, answered bool, err error) {
 	o, err := s.bucketObject(bucket, name)
 	if err != nil {
-		return result, 0, err
+		return result, 0, nil, false, err
 	}
 	if objectGeneration > 0 {
 		o = o.Generation(objectGeneration)
 	}
 	r, err := o.NewReader(ctx)
 	if err != nil {
-		return result, 0, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+		return result, 0, nil, false, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 	}
 	defer func() { err = finishStoreRead(r, bucket, name, err) }()
 	if r.Attrs.Generation <= 0 {
-		return result, 0, fmt.Errorf("read gs://%s/%s: %w: response omitted the object generation", bucket, name, ErrObjectIntegrity)
+		return result, 0, nil, true, fmt.Errorf("read gs://%s/%s: %w: response omitted the object generation", bucket, name, ErrObjectIntegrity)
 	}
 	if objectGeneration > 0 && r.Attrs.Generation != objectGeneration {
-		return result, 0, fmt.Errorf("%w: gs://%s/%s returned generation %d, expected %d", ErrObjectIntegrity, bucket, name, r.Attrs.Generation, objectGeneration)
+		return result, 0, nil, true, fmt.Errorf("%w: gs://%s/%s returned generation %d, expected %d", ErrObjectIntegrity, bucket, name, r.Attrs.Generation, objectGeneration)
 	}
-	body, err := io.ReadAll(io.LimitReader(r, maxObjectJSON+1))
+	body, err = io.ReadAll(io.LimitReader(r, maxObjectJSON+1))
 	if err != nil {
-		return result, 0, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
+		return result, 0, body, true, fmt.Errorf("read gs://%s/%s: %w", bucket, name, err)
 	}
 	if len(body) > maxObjectJSON {
-		return result, 0, fmt.Errorf("read gs://%s/%s: %w: exceeds %d JSON bytes", bucket, name, ErrObjectIntegrity, maxObjectJSON)
+		return result, 0, body, true, fmt.Errorf("read gs://%s/%s: %w: exceeds %d JSON bytes", bucket, name, ErrObjectIntegrity, maxObjectJSON)
 	}
 	if err := decodeStoreRecord(body, &result); err != nil {
-		return result, 0, fmt.Errorf("decode gs://%s/%s: %w", bucket, name, err)
+		return result, 0, body, true, fmt.Errorf("decode gs://%s/%s: %w", bucket, name, err)
 	}
-	return result, r.Attrs.Generation, nil
+	return result, r.Attrs.Generation, body, true, nil
 }
 
 func finishStoreRead(r *storage.Reader, bucket, name string, err error) error {
@@ -432,6 +467,54 @@ func canonicalWithdrawal(raw jsontext.Value, repositoryID int64) string {
 		return ""
 	}
 	return mark.Generation
+}
+
+func salvageWithdrawals(body []byte, repositoryID int64) []string {
+	var withdrawn []string
+	decoder := jsontext.NewDecoder(bytes.NewReader(body))
+	if token, err := decoder.ReadToken(); err != nil || token.Kind() != '{' {
+		return nil
+	}
+	for decoder.PeekKind() == '"' {
+		name, err := decoder.ReadToken()
+		if err != nil {
+			break
+		}
+		member := name.String()
+		if (member != "withdrawn" && member != "entries") || decoder.PeekKind() != '[' {
+			if decoder.SkipValue() != nil {
+				break
+			}
+			continue
+		}
+		if _, err := decoder.ReadToken(); err != nil {
+			break
+		}
+		for decoder.PeekKind() != ']' {
+			value, err := decoder.ReadValue()
+			if err != nil {
+				return withdrawn
+			}
+			if id := salvagedWithdrawal(member, value, repositoryID); id != "" {
+				withdrawn = append(withdrawn, id)
+			}
+		}
+		if _, err := decoder.ReadToken(); err != nil {
+			break
+		}
+	}
+	return withdrawn
+}
+
+func salvagedWithdrawal(member string, value jsontext.Value, repositoryID int64) string {
+	if member == "entries" {
+		return canonicalWithdrawal(value, repositoryID)
+	}
+	var id string
+	if value.Kind() != '"' || jsonv2.Unmarshal(value, &id) != nil || !ValidGeneration(id) {
+		return ""
+	}
+	return id
 }
 
 func indexEntryLabel(raw jsontext.Value, row int) string {
