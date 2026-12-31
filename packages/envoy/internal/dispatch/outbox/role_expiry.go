@@ -390,12 +390,13 @@ func eventKeptAgain(ctx context.Context, deps Deps, held expiredCopy, holder str
 		return event, false, nil
 	}
 	found := &lookups{eventIntents: map[int64][]eventIntent{}}
-	if err := loadEventIntents(ctx, deps.Store.Pool, []int64{held.eventID}, found); err != nil {
+	if err := loadEventIntents(ctx, deps.Store.Pool, deps.relaying, []int64{held.eventID}, found); err != nil {
 		return nil, false, err
 	}
-	if targets := intentTargetsOf(found.intentsOfEvent(held.eventID)); len(targets) > 0 {
+	intents := found.intentsOfEvent(held.eventID)
+	if targets := intentTargetsOf(intents); len(targets) > 0 {
 		comment, _ := commentOf(event.event)
-		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, comment.ID, held.eventID, held.role, holder, targets)
+		taken, event.item.MentionDedupeKeys, err = decideRoleIntentCopy(ctx, deps, comment.ID, held.eventID, held.role, holder, targets, lostAnswersOf(intents))
 	}
 	return event, taken, err
 }

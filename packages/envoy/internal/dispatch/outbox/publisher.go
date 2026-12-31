@@ -1411,7 +1411,7 @@ func resolveDestinations(ctx context.Context, deps Deps, events []*batchEvent) e
 	var dependencyErr error
 	if err := deps.lanes.statement(func() error {
 		var err error
-		found, err = loadLookups(ctx, deps.Store.Pool, want)
+		found, err = loadLookups(ctx, deps.Store.Pool, deps.relaying, want)
 		if err != nil {
 			return err
 		}
@@ -1682,8 +1682,9 @@ type destinations struct {
 	// carries, and commentID the id of its comment, for a comment event that has intents. The
 	// comment's other copies go on their chains behind those intents, where the attempts of these
 	// mentions, and of no other mention of the comment, decide each one's skip or dedupe key
-	// (decidePostIntentCopy).
+	// (decidePostIntentCopy). lostAnswers are the ids of those whose answer was lost.
 	intentTargets []string
+	lostAnswers   []string
 	commentID     string
 	// followers are the sessions the comment's thread reaches because they follow it, whose
 	// copies say so (destination.followsThread).
@@ -1697,6 +1698,7 @@ func (d *destinations) markPostIntentCopy(dest *destination) {
 	if d.commentID != "" {
 		dest.postIntentComment = d.commentID
 		dest.postIntentTargets = d.intentTargets
+		dest.postIntentLost = d.lostAnswers
 	}
 }
 
@@ -1783,7 +1785,7 @@ func eventDestinations(item *batchEvent, look lookup) (*destinations, error) {
 	if targeted || carriesMentionIntents(event) {
 		eventIntents = look.intentsOfEvent(event.ID)
 	}
-	d.intentTargets = intentTargetsOf(eventIntents)
+	d.intentTargets, d.lostAnswers = intentTargetsOf(eventIntents), lostAnswersOf(eventIntents)
 	if len(eventIntents) > 0 && !targeted {
 		comment, _ := commentOf(event)
 		d.commentID = comment.ID
@@ -2628,6 +2630,16 @@ func stepSummary(step model.StepRecordedEventPayload) string {
 func carriesMentionIntents(event model.Event) bool {
 	comment, _ := commentOf(event)
 	return (event.Type == "comment.created" || event.Type == "comment.edited") && len(comment.Mentions) > 0
+}
+
+func lostAnswersOf(intents []eventIntent) []string {
+	var lost []string
+	for _, one := range intents {
+		if one.answerLost {
+			lost = append(lost, one.intent.ID)
+		}
+	}
+	return lost
 }
 
 func intentTargetsOf(intents []eventIntent) []string {

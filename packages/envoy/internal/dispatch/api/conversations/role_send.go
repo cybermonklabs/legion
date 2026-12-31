@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
@@ -13,14 +14,27 @@ func (s *Server) throughRoleService(route string, checked bool) bool {
 	return s.Deps.RoleSender != nil && routeRole(route) != "" && !checked
 }
 
-// recordable is what an attempt keeps of the read behind m where the role service sends it. The service
-// chooses the holder itself, so a read that refused decided nothing. The listener's way takes a refusal
-// on the attempt for the end of its last try, and would send to the refused session alone.
-func (m ResolvedMention) recordable() ResolvedMention {
-	if m.ResolveError != "" {
-		m.SessionID, m.attemptSessionID, m.title = nil, "", ""
+// naming is m for an attempt that names session, or nobody where session is empty. The role service
+// chooses the holder itself, so what Dispatch reads before a send decides nothing, and the attempt keeps
+// none of it. The listener's way sends to the session that an attempt names and to no other, so one that
+// was named for a read alone would lose the post at a turn to it, where that session has gone.
+func (m ResolvedMention) naming(session string) ResolvedMention {
+	if m.attemptSessionID != session {
+		m.title = ""
+	}
+	m.SessionID, m.attemptSessionID, m.namesExactly = nil, session, true
+	if session != "" {
+		m.SessionID = &session
 	}
 	return m
+}
+
+// holder is the session that the read behind m found to send to, and empty where it refused one.
+func (m ResolvedMention) holder() string {
+	if m.ResolveError != "" {
+		return ""
+	}
+	return core.Deref(m.SessionID)
 }
 
 func (s *Server) sendToRole(ctx context.Context, d PreparedDelivery) SendOutcome {
@@ -59,11 +73,10 @@ func (outcome SendOutcome) leftUnsent() bool {
 	return outcome.notSent || outcome.answer != nil && outcome.answer.Outcome == rolesend.NotSent
 }
 
-// roleServiceTookNothing says that no session can have the message by this try. The attempt then forgets
-// the holder that Dispatch read for it, and the next try, at either value of the setting, goes to
-// whoever holds the role by then. After a lost answer that holder may have the message, and stays.
-func (outcome SendOutcome) roleServiceTookNothing() bool {
-	return outcome.answer != nil && outcome.failure != "" && outcome.answer.Reason != rolesend.MaybeStored
+// answerLost says that the role service may have taken this try. The attempt then names the holder that
+// Dispatch read, since that session may have the post and may answer it.
+func (outcome SendOutcome) answerLost() bool {
+	return outcome.answer != nil && outcome.answer.Reason == rolesend.MaybeStored
 }
 
 func (outcome SendOutcome) takenByRoleService() bool {

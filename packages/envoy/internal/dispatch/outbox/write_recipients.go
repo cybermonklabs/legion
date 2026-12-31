@@ -91,7 +91,7 @@ func SelectWriteDestinations(ctx context.Context, envoy func() context.Context, 
 			_, _ = eventDestinations(item, want)
 		}
 	}
-	found, err := loadLookups(ctx, deps.Store.Pool, want)
+	found, err := loadLookups(ctx, deps.Store.Pool, deps.relaying, want)
 	if err != nil {
 		return nil, err
 	}

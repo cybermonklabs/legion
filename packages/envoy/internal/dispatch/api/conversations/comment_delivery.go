@@ -43,6 +43,9 @@ type ResolvedMention struct {
 	attemptSessionID string
 	redirect         *handoffRedirect[ResolvedMention]
 	unheldRole       string
+	// namesExactly has the attempt name this session, or none, in place of the one it named before.
+	// Without it an attempt keeps the first session it named.
+	namesExactly bool
 }
 
 func (s *Server) resolveMentionTarget(ctx context.Context, target, delivery string) ResolvedMention {
@@ -109,14 +112,12 @@ type resolvedDelivery struct {
 	connectedOnly  bool
 	directSend     *listenerwire.DirectSend
 	deadline       func() time.Time
-	checked        bool
 	anyPrivate     bool
-}
 
-type PreparedDelivery struct {
-	resolvedDelivery
 	throughRoleService bool
 }
+
+type PreparedDelivery struct{ resolvedDelivery }
 
 func (d PreparedDelivery) sendLimitPassed() bool {
 	if d.deadline == nil {
@@ -128,8 +129,7 @@ func (d PreparedDelivery) sendLimitPassed() bool {
 
 func (s *Server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery) (PreparedDelivery, SendOutcome) {
 	target := d.target
-	throughRoleService := s.throughRoleService(d.route, d.checked)
-	if target.ResolveError != "" && !throughRoleService {
+	if target.ResolveError != "" && !d.throughRoleService {
 		return PreparedDelivery{}, SendOutcome{failure: target.ResolveError}
 	}
 	session := ""
@@ -142,7 +142,7 @@ func (s *Server) prepareDeliveryAudience(ctx context.Context, d resolvedDelivery
 		return PreparedDelivery{}, SendOutcome{failure: "could not read the receiving session's audience"}
 	}
 	d.frame = frame
-	return PreparedDelivery{resolvedDelivery: d, throughRoleService: throughRoleService}, SendOutcome{}
+	return PreparedDelivery{resolvedDelivery: d}, SendOutcome{}
 }
 
 func (s *Server) SendResolvedDelivery(ctx context.Context, d PreparedDelivery) SendOutcome {
@@ -1048,7 +1048,8 @@ func (s *Server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		core.WriteError(w, r, apicode.ReplyForbidden, replyForbiddenSession)
 		return
 	}
-	if intentNamesActor {
+	// Whoever replies has the mention, so an attempt that names nobody names the session that replied.
+	if attempt.SessionID == nil {
 		pinned, err := core.ScanCommentDelivery(tx.QueryRow(r.Context(), `
 			update comment_deliveries set session_id = $4
 			where comment_id = $1 and target = $2 and attempt = $3

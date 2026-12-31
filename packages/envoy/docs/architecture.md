@@ -4255,7 +4255,9 @@ An actor or an author past that size stays, with each of its long texts cut the 
 A comment or a message to a role that ends undelivered gets such a comment too, in the transaction
 that ends its attempt. Three ends count: the relay's limit with no final answer
 (`model.DeliveryIntent.RetryDeadline`), an expiry notice of the copy that was kept for it, and a
-refusal of the role service. A refusal of the listener stays on the delivery line alone. The comment gives the time of the post's first try
+refusal of the role service. A refusal of the listener stays on the delivery line alone, except where an
+earlier answer of the role service was lost (`rolesend.UnconfirmedCause`): the session that is refused now, or another
+one, may have the post, so the comment says that Dispatch does not know. The comment gives the time of the post's first try
 (`delivery_intents.first_tried_at`), or says that it was never tried or that the time is not known.
 Where one of its tries may have arrived (`rolesend.PossiblyDeliveredCauses`), the comment says that
 Dispatch does not know, whatever the last answer was.
@@ -4294,8 +4296,13 @@ Where Dispatch has a role sender (`RoleSender` in the API's and the outbox's `De
 messages and event copies for a role go to Envoy's role service, and never to the outbox's own forwards and keeps.
 A message with a check tied to its resolved session is the exception.
 It keeps the listener's send route; after its turn comes, the relay checks that the check still names that session before it records the first try.
-The role service chooses the holder, so a read of Dispatch's own that refused one decides nothing there: the attempt keeps neither its error nor its session, and an error on an attempt is always one that ended a try.
+The role service chooses the holder, so what Dispatch reads before a send decides nothing there, and the attempt keeps none of it.
+An attempt names a session from an answer alone: the holder that the role service names, or after a lost answer the holder that Dispatch had read, since that session may have the post and may reply to it.
+So a stop, or a turn of the setting, never leaves a session named that nobody sent to: the listener's way asks a named session and no other.
+Until the answer is recorded, the role's present holder replies as the role's holder (`roleReply`).
 After a lost answer a session can have a mention that its attempt does not name in the end, since the retry can reach another holder.
+The mention's intent keeps that cause in `last_error` however it ends, beside what its attempt says of the end (`lastingError`), unless the role service itself says how the post ended (`ended`).
+A try that Dispatch stopped before its record has no cause in its row, and neither has one that is on its way: `loadEventIntents` tells them apart, since it reads the row before the batch's own tries.
 Each other copy of that comment therefore goes out under the mention's key, to whichever session it is bound: a session that has the mention drops the copy, and one that has not gets it once (`decideRoleIntentCopy`, `decidePostIntentCopy`).
 That holds for a mention of the copy's own event alone, since an edit's copy has another text.
 `internal/dispatch/rolesend` holds the rules that both sides follow.

@@ -848,7 +848,8 @@ func (s *Server) answerMessageDelivery(w http.ResponseWriter, r *http.Request, i
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if intentNamesActor {
+	// Whoever replies has the message, so an attempt that names nobody names the session that replied.
+	if attempt.SessionID == "" {
 		if _, err := tx.Exec(r.Context(), `
 			update message_deliveries set session_id = $3 where message_id = $1 and attempt = $2
 		`, message.ID, input.Attempt, actor.ID); err != nil {

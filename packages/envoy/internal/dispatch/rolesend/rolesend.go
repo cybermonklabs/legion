@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -284,6 +285,18 @@ func TellExpiry(kept string, forwardUnconfirmed bool) Account {
 		return Tell(kept, contracts.KeptForwardUnconfirmedCause)
 	}
 	return Tell(kept, Words(expired))
+}
+
+// EarlierCause is what is known of intent's tries before this one. A try that Dispatch stopped before
+// its record leaves its time and no cause, and may have arrived.
+func EarlierCause(intent model.DeliveryIntent) string {
+	if intent.LastError != nil && *intent.LastError != "" {
+		return *intent.LastError
+	}
+	if intent.FirstTriedAt != nil && !intent.FoundNobody {
+		return UnconfirmedCause
+	}
+	return ""
 }
 
 // LastingCause is the kept Failure where it says that a try may have arrived, and empty otherwise. A

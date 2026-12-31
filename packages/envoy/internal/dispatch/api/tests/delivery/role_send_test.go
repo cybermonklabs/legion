@@ -133,6 +133,13 @@ func newRoleSendRig(t *testing.T, options ...func(*testserver.TestServerOptions)
 	return rig
 }
 
+func (rig *roleSendRig) exec(t *testing.T, statement string, args ...any) {
+	t.Helper()
+	if _, err := rig.database.Pool.Exec(t.Context(), statement, args...); err != nil {
+		t.Fatalf("%s: %v", statement, err)
+	}
+}
+
 func (rig *roleSendRig) seed(t *testing.T, kind string) listenerwire.DispatchPost {
 	t.Helper()
 	return testserver.SeedKeptAttempt(t, rig.server, rig.database, rig.issue, kind, "role:"+servedRole).Post

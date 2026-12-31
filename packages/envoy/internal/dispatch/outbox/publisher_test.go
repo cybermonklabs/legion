@@ -145,7 +145,7 @@ func publish(ctx context.Context, deps Deps, event model.Event, slug string, rou
 	}
 	want := newWanted()
 	_, _ = eventDestinations(single, want)
-	found, err := loadLookups(ctx, deps.Store.Pool, want)
+	found, err := loadLookups(ctx, deps.Store.Pool, deps.relaying, want)
 	if err != nil {
 		return err
 	}
@@ -207,7 +207,7 @@ func routeTopics(t *testing.T, database *store.Store, event model.Event, add fun
 	t.Helper()
 	want := newWanted()
 	_ = add(event, routing{}, want, &destinations{seen: map[string]struct{}{}})
-	found, err := loadLookups(context.Background(), database.Pool, want)
+	found, err := loadLookups(context.Background(), database.Pool, nil, want)
 	if err != nil {
 		t.Fatalf("read the lookups: %v", err)
 	}

@@ -30,7 +30,9 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 // intent(s) on this chain have settled, a pending one that a later attempt delivered as failed
 // (intentAttemptStateSQL). It leaves out each one that waits for the later release
 // (model.MentionLeftToLaterReleaseSQL), which can still fail, and each taken attempt of a role that
-// names no session: the listener keeps it for the role's next holder, so it reached nobody yet.
+// names no session: Envoy keeps it for the role's next holder, so it reached nobody yet. Where the
+// role service keeps one for a role that sessionID holds now, it returns skip = true: that mention
+// comes to sessionID (keptMentionComesTo).
 //   - if any attempt of one of them ended sent or queued naming sessionID, returns skip = true
 //     (the session already got the comment through the mention);
 //   - if one of them is still pending for sessionID and the relay's to send before this copy
@@ -50,13 +52,13 @@ var errIntentCopyWaits = intentRetryError{text: "the comment's mention intent is
 // statements of the batches running beside it, and on an issue with N followers all but one or
 // two of those reads could match no row.
 func decidePostIntentCopy(
-	ctx context.Context, deps Deps, commentID string, eventID int64, sessionID string, targets []string,
+	ctx context.Context, deps Deps, commentID string, eventID int64, sessionID string, targets, lostIntents []string,
 ) (skip bool, dedupeKey string, err error) {
 	named := intentCopyTargets(sessionID, targets)
 	if len(named) == 0 {
 		return false, "", nil
 	}
-	attempts, err := readCopyAttempts(ctx, deps, commentID, eventID, named)
+	attempts, err := readCopyAttempts(ctx, deps, commentID, eventID, named, lostIntents)
 	if err != nil {
 		return false, "", err
 	}
@@ -64,7 +66,9 @@ func decidePostIntentCopy(
 	taken, pending := false, false
 	var lost, failed mentionAttempt
 	for _, read := range attempts {
-		if read.mayHaveArrived && read.ofEvent && lost.target == "" {
+		comes, err := keptMentionComesTo(ctx, deps, read, sessionID)
+		taken, pending = taken || comes, pending || err != nil
+		if read.mayHaveArrived && read.ofEvent && (lost.target == "" || read.target < lost.target) {
 			lost = read.mentionAttempt
 		}
 		if !read.canName(sessionID) {
@@ -145,20 +149,20 @@ const attemptIntentSQL = `delivery_intents i on i.post_kind = 'comment' and i.po
 // of event eventID, each target's newest first, less each one that waits for the later release
 // (model.MentionLeftToLaterReleaseSQL).
 func readCopyAttempts(
-	ctx context.Context, deps Deps, commentID string, eventID int64, targets []string,
+	ctx context.Context, deps Deps, commentID string, eventID int64, targets, lostIntents []string,
 ) (attempts []intentCopyAttempt, err error) {
 	err = deps.lanes.statement(func() error {
 		rows, err := deps.Store.Pool.Query(ctx, `
 			select d.target, coalesce(m.delivery, d.delivery), d.attempt, i.dedupe_id, `+intentAttemptStateSQL+`, `+model.MentionSessionSQL("d")+`,
 			       `+model.MentionAbandonedSQL("d")+`, `+ofEventSQL("$3")+`, `+model.MentionAttemptStandsSQL("d")+`,
-			       $4 and d.target like 'role:%' and coalesce(i.last_error = any($5), false)
+			       $4 and d.target like 'role:%' and coalesce(i.last_error = any($5) or i.id = any($6::uuid[]), false)
 			from comment_deliveries d
 			left join comment_mentions m on m.comment_id = d.comment_id and m.target = d.target
 			left join `+attemptIntentSQL+`
 			where d.comment_id = $1 and d.target = any($2)
 			  and not `+model.MentionLeftToLaterReleaseSQL("d")+`
 			order by d.target, d.attempt desc
-		`, commentID, targets, eventID, deps.RoleSender != nil, rolesend.PossiblyDeliveredCauses)
+		`, commentID, targets, eventID, deps.RoleSender != nil, rolesend.PossiblyDeliveredCauses, lostIntents)
 		if err != nil {
 			return err
 		}
@@ -195,6 +199,19 @@ func (a intentCopyAttempt) canName(sessionID string) bool {
 		return *a.sessionID == sessionID
 	}
 	return strings.HasPrefix(a.target, "role:") && !model.DeliveryTaken(a.state)
+}
+
+// keptMentionComesTo is whether the role service keeps read's mention for its role, and sessionID holds
+// that role now. The mention then comes to sessionID, which its attempt does not name, and a copy would
+// show it the comment twice. The copy is skipped and does not go under the mention's key: it only tells, and a
+// host that had it first would drop the mention, which says how to take it and what to answer.
+func keptMentionComesTo(ctx context.Context, deps Deps, read intentCopyAttempt, sessionID string) (bool, error) {
+	role, ofRole := strings.CutPrefix(read.target, "role:")
+	if !ofRole || deps.RoleSender == nil || sessionID == "" || read.sessionID != nil || !model.DeliveryTaken(read.state) {
+		return false, nil
+	}
+	resolved, err := resolveRole(ctx, deps, role)
+	return resolved.Holder == sessionID, err
 }
 
 func (a intentCopyAttempt) goesBeforeTheCopy() bool {
@@ -266,7 +283,8 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 		if forward.service != nil {
 			role, holder = forward.service.role, forward.holder
 		}
-		skip, keys, err := decideRoleIntentCopy(ctx, deps, send.dest.postIntentComment, send.event.event.ID, role, holder, send.dest.postIntentTargets)
+		skip, keys, err := decideRoleIntentCopy(ctx, deps, send.dest.postIntentComment, send.event.event.ID, role, holder,
+			send.dest.postIntentTargets, send.dest.postIntentLost)
 		switch {
 		case errors.Is(err, errIntentCopyWaits):
 			return waiting, nil
@@ -289,7 +307,8 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 		send.intentDecided = true
 		return unsent, nil
 	}
-	skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, send.event.event.ID, sessionID, send.dest.postIntentTargets)
+	skip, key, err := decidePostIntentCopy(ctx, deps, send.dest.postIntentComment, send.event.event.ID, sessionID,
+		send.dest.postIntentTargets, send.dest.postIntentLost)
 	switch {
 	case errors.Is(err, errIntentCopyWaits):
 		return waiting, nil
@@ -309,7 +328,8 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 // event's own intents, a pending one that a later attempt delivered as failed (intentAttemptStateSQL),
 // and leaves out each one that waits for the later release (model.MentionLeftToLaterReleaseSQL):
 //   - an attempt of a mention of role itself that is taken (sent, or kept for that role), or a taken
-//     one that names holder, delivered the comment already, so the copy is skipped;
+//     one that names holder or comes to it (keptMentionComesTo), delivered the comment already, so the
+//     copy is skipped;
 //   - a pending one that a send is still coming for holds the copy back (errIntentCopyWaits), since
 //     its key is known once it has settled: without that key its session would see the comment twice
 //     if it claims the role later. One that the relay sends only once this copy is out of the way
@@ -323,9 +343,9 @@ func decideIntentCopy(ctx context.Context, deps Deps, send *chainSend) (sendStat
 //     wins (settledMention.beats). The session that claims the role next drops the copy when its
 //     host already holds that mention.
 func decideRoleIntentCopy(
-	ctx context.Context, deps Deps, commentID string, eventID int64, role, holder string, targets []string,
+	ctx context.Context, deps Deps, commentID string, eventID int64, role, holder string, targets, lostIntents []string,
 ) (skip bool, settledKeys map[string]string, err error) {
-	attempts, err := readCopyAttempts(ctx, deps, commentID, eventID, targets)
+	attempts, err := readCopyAttempts(ctx, deps, commentID, eventID, targets, lostIntents)
 	if err != nil {
 		return false, nil, err
 	}
@@ -347,6 +367,11 @@ func decideRoleIntentCopy(
 			read.sessionID = &holder
 		}
 		pending = pending || read.state == model.DeliveryStatePending && read.goesBeforeTheCopy() && !read.abandoned
+		comes, err := keptMentionComesTo(ctx, deps, read, holder)
+		if comes {
+			return true, nil, nil
+		}
+		pending = pending || err != nil
 		if holder != "" && read.mayHaveArrived && read.ofEvent {
 			choose(holder, read, mentionLost)
 		}

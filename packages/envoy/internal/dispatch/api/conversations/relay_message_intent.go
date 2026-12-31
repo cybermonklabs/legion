@@ -29,6 +29,9 @@ type MessageRelay struct {
 	Actor   model.Actor `json:"-" dispatch:"private"`
 	title   string
 	pending PendingMessageDelivery
+
+	target             ResolvedMention
+	throughRoleService bool
 }
 
 func (m *MessageRelay) load(ctx context.Context) (bool, error) {
@@ -120,11 +123,15 @@ func (m *MessageRelay) resolve(ctx context.Context) ResolvedMention {
 }
 
 func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (resolvedDelivery, *RelaySettle, error) {
-	resolved := m.resolve(ctx)
-	kept, checked := resolved, strings.HasPrefix(m.Intent.DedupeID, core.TaskFixFindingIntentPrefix)
-	throughRoleService := (&Server{Server: m.S}).throughRoleService(core.MessageTarget(m.Message.Target), checked)
-	if throughRoleService {
-		kept = resolved.recordable()
+	checked := strings.HasPrefix(m.Intent.DedupeID, core.TaskFixFindingIntentPrefix)
+	m.throughRoleService = (&Server{Server: m.S}).throughRoleService(core.MessageTarget(m.Message.Target), checked)
+	if m.throughRoleService && !state.mayHaveArrived(m.Intent) {
+		m.read.SessionID = ""
+	}
+	m.target = m.resolve(ctx)
+	kept := m.target
+	if m.throughRoleService {
+		kept = kept.naming(m.read.SessionID)
 	}
 	stands, err := (&Server{Server: m.S}).newerMessageAttemptInAnotherModeStands(ctx, m.Intent, m.read.Delivery)
 	if err != nil {
@@ -150,8 +157,8 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 	pending.anyPrivate = state.anyPrivate
 	m.Message, m.pending = pending.message, pending
 	target := pending.resolved
-	if throughRoleService {
-		target = resolved
+	if m.throughRoleService {
+		target = m.target
 	}
 	var directSend *listenerwire.DirectSend
 	if !state.connectedOnly && m.Message.IssueKey == nil && m.Message.BroadcastID == nil &&
@@ -165,7 +172,7 @@ func (m *MessageRelay) prepare(ctx context.Context, state relayAttemptState) (re
 		post: listenerwire.DispatchPost{Kind: listenerwire.DispatchPostMessage, ID: m.Message.ID},
 		body: m.Message.Body, idempotencyKey: m.Intent.DedupeID, urgency: pending.urgency,
 		wanted: contracts.ExpectsReplyOptional, frame: pending.frame, connectedOnly: state.connectedOnly,
-		directSend: directSend, checked: checked,
+		directSend: directSend, throughRoleService: m.throughRoleService,
 		anyPrivate: state.anyPrivate,
 	}, nil, nil
 }
@@ -210,7 +217,19 @@ func (m *MessageRelay) undoStopped(ctx context.Context, fence model.Fence) error
 
 func (m *MessageRelay) createdAt() time.Time { return m.read.CreatedAt }
 
+func (m *MessageRelay) nameHolder(ctx context.Context, tx pgx.Tx) error {
+	_, err := tx.Exec(ctx, `
+		update message_deliveries set session_id = $3
+		where message_id = $1 and attempt = $2 and state = 'pending' and session_id = ''
+		  and `+intentClaimHeldHere("$4"),
+		m.Intent.PostID, m.pending.attempt, m.target.holder(), m.Intent.ID)
+	return err
+}
+
 func (m *MessageRelay) answer(ctx context.Context, outcome SendOutcome, state relayAttemptState) (relayAnswer, error) {
+	if m.throughRoleService && m.pending.resolved.attemptSessionID == "" && m.target.ResolveError == "" {
+		m.pending.resolved.attemptSessionID, m.pending.resolved.title = m.target.attemptSessionID, m.target.title
+	}
 	if refused := outcome.refused; refused != nil {
 		m.pending.resolved.attemptSessionID, m.pending.resolved.title = refused.attemptSessionID, refused.title
 	}
@@ -376,7 +395,7 @@ func (s *Server) prepareMessageIntentSend(
 
 var messageIntentClaimSQL = intentClaimMirrorSQL("message_deliveries",
 	`,
-			    session_id = coalesce(nullif(session_id, ''), $3)`,
+			    session_id = case when $5 then $3 else coalesce(nullif(session_id, ''), $3) end`,
 	`message_id = $1 and attempt = $2 and state = 'pending' and `+intentClaimHeldHere("$4"),
 	"claimed_at, session_id", "$4")
 
@@ -389,7 +408,7 @@ func renewMessageIntentClaimTx(
 	var claimedAt time.Time
 	var sessionID string
 	err = tx.QueryRow(ctx, messageIntentClaimSQL,
-		messageID, pending.attempt, pending.resolved.attemptSessionID, intentID,
+		messageID, pending.attempt, pending.resolved.attemptSessionID, intentID, pending.resolved.namesExactly,
 	).Scan(&claimedAt, &sessionID, nil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
