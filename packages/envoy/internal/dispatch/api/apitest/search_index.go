@@ -274,7 +274,7 @@ func SeedNearCopyPlanCorpus(t *testing.T, database *store.Store, filler int) {
 	} {
 		SeedExec(t, database, step.what, step.statement)
 	}
-	resume()
+	_ = resume
 	DrainThenAnalyze(t, context.Background(), database, "analyze")
 }
 
