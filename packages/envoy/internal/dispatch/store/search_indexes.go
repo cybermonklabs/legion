@@ -90,9 +90,9 @@ var searchFilteredPassIndexes = []SearchIndex{
 var searchIndexes = slices.Concat(searchIndexesOfThePresent, searchFilteredPassIndexes)
 
 // FilteredPassIndexesCurrentSQL is a boolean SQL expression of the catalog alone: whether each of
-// the filtered count pass's four indexes is valid, ready and live (searchIndexReadable). The pass
-// reads it in its own statement, so it proves no count while one is missing or building, and no
-// search is marked indexes_building for one.
+// the four indexes that the filtered count pass and the lists of a filter's items read is valid,
+// ready and live (searchIndexReadable). Each reads it in its own statement, so it proves no count and
+// no list while one is missing or building, and no search is marked indexes_building for one.
 const FilteredPassIndexesCurrentSQL = `((select count(*) from pg_index i join pg_class c on c.oid = i.indexrelid
 	where ` + searchIndexReadable + `
 	  and (i.indrelid = to_regclass('search_items') and c.relname in ('` + searchIndexProjectKindAuthor + `', '` + searchIndexProjectKindWrittenAt + `', '` + searchIndexProjectKindIssueKey + `')
@@ -260,7 +260,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 	locking := s.locking
 	locking.WatchConn = s.indexBuildWatchConn(conns)
 	configured := searchBM25Configured{q: conn}
-	var heldRows, readRows, keysTaken bool
+	var keysTaken bool
 	for _, index := range ranking.needs(indexes) {
 		catalog, err := searchIndexCatalogOn(ctx, conn, index)
 		if err != nil {
@@ -306,13 +306,6 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 		if swap {
 			target = searchIndexNext(index.Name)
 		}
-		bm25 := index.bm25()
-		if bm25 && !readRows {
-			if err := conn.QueryRow(ctx, `select exists (select from search_items)`).Scan(&heldRows); err != nil {
-				return built, fmt.Errorf("read whether search_items holds rows: %w", err)
-			}
-			readRows = true
-		}
 		outcome := SearchIndexSwapFinished
 		if !keepNext {
 			outcome = SearchIndexBuilt
@@ -320,20 +313,32 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 			if err != nil {
 				return built, err
 			}
+			var overRows bool
+			if index.bm25() {
+				if err := conn.QueryRow(ctx, `select exists (select from search_items)`).Scan(&overRows); err != nil {
+					return built, fmt.Errorf("read whether search_items holds rows: %w", err)
+				}
+			}
 			statement := searchIndexStatement(target, definition)
 			started := time.Now()
 			slog.Info("dispatch: building a search index", "index", target, "leftover", !swap && catalog.current == searchIndexLeftover)
 			migration := pgmigrate.Migration{Name: "search index " + target, SQL: statement, NonTransactional: true}
 			var buildErr error
-			outlived, buildErr = s.buildOutlivingContext(ctx, pooled, target, "search_items", nil, nil, func(sent func()) error {
-				return locking.ExecNonTransactionalWith(ctx, conn, migration, nil, pgmigrate.ExecOptions{Sent: sent, Before: deferToPartialIndexBuilds})
+			var ran, refused bool
+			answered := make(chan struct{})
+			outlived, buildErr = s.buildOutlivingContext(ctx, pooled, target, "search_items", answered, nil, func(sent func()) error {
+				return locking.ExecNonTransactionalWith(ctx, conn, migration, nil, pgmigrate.ExecOptions{
+					Sent:     func() { ran = true; sent() },
+					Answered: func(answer error) { refused = answer != nil; close(answered) },
+					Before:   deferToPartialIndexBuilds,
+				})
 			})
 			buildErr = s.afterSearchIndexStatement(ctx, statement, buildErr)
 			if buildErr != nil {
+				if overRows && (outlived || ran && !refused) {
+					logBM25Repack(ranking.version, target)
+				}
 				if outlived {
-					if bm25 && heldRows {
-						logBM25Repack(ranking.version, target)
-					}
 					return built, fmt.Errorf("build the search index %s: %w", target, buildErr)
 				}
 				if errors.Is(buildErr, ErrIndexBuildDeferred) {
@@ -343,7 +348,7 @@ func (s *Store) buildSearchIndexes(ctx context.Context, indexes []SearchIndex) (
 				return built, buildErr
 			}
 			slog.Info("dispatch: built a search index", "index", target, "took", time.Since(started).String())
-			if bm25 && heldRows {
+			if overRows {
 				logBM25Repack(ranking.version, target)
 			}
 		}
@@ -607,8 +612,8 @@ func (set SearchIndexSet) Has(name string) bool {
 // are not on search_items valid, ready and live, which is when a search of the present can read
 // them: none where every one is built (the zero set), and every one where search_items is not
 // there. A search of the present reads the same set (SearchRead) and reads around its indexes. It
-// leaves out the filtered count pass's indexes, which no search of the present reads, so a missing
-// one marks no search indexes_building (FilteredPassIndexesCurrentSQL).
+// leaves out the indexes of the filtered count pass and of a filter's lists, which test them for
+// themselves, so a missing one marks no search indexes_building (FilteredPassIndexesCurrentSQL).
 func (s *Store) MissingSearchIndexes(ctx context.Context) (SearchIndexSet, error) {
 	ranking, err := s.SearchRanking(ctx, s.Pool)
 	if err != nil {

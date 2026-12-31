@@ -68,6 +68,7 @@ func seedSearchItemsParent(t *testing.T, database *store.Store) {
 	searchItemsCommit(t, database, "seed the project and the posts' issue", []searchItemsStatement{
 		searchItemsSQL(`insert into projects (key, name, default_assignee) values ('SRCH', 'Search', 'alice@d.example')`),
 		insertSearchIssue("SRCH-1", 1, "The posts' issue"),
+		searchItemsSQL(`select by_hand.write('person', 'alice', now(), $1, array[('person', 'alice', null, null)::by_hand.node], '{}')`, searchItemsAuthorJSON),
 	})
 }
 
@@ -114,7 +115,7 @@ func insertSearchAsk(id, question string) searchItemsStatement {
 }
 
 func settleSearchAsk(id, text string) searchItemsStatement {
-	return searchItemsSQL(`update asks set state = 'answered', answer = $2::jsonb, resolution = null where id = $1::uuid`,
+	return searchItemsSQL(`select by_hand.settle($1::uuid, 'answered', $2::jsonb)`,
 		id, fmt.Sprintf(`{"user":"alice","selected":[],"text":%q,"at":"2026-12-01T00:00:00Z"}`, text))
 }
 
