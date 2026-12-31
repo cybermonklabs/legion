@@ -134,7 +134,7 @@ func closeBasisChanged(key string) error {
 		"%s cannot be closed in the same write that changes the pull requests its checks are compared with; save the links, repository or parent first, then retry the close", key)
 }
 
-func closeProposalNotPassing(key string, read *CloseCheckRead, view *closeView, proposed storedDecision) error {
+func closeProposalNotPassing(ctx context.Context, q Queryer, key string, read *CloseCheckRead, proposed storedDecision) error {
 	var unpassed []string
 	for _, block := range read.run.blocks {
 		if answer := proposed.answers[block.BlockID]; answer != model.PassStandsYes {
@@ -144,18 +144,24 @@ func closeProposalNotPassing(key string, read *CloseCheckRead, view *closeView, 
 	if len(unpassed) == 0 {
 		return closeBasisChanged(key)
 	}
+	stored, err := issueExternalLinks(ctx, q, key)
+	if err != nil {
+		return err
+	}
 	return Errorf(apicode.IssueCloseBasisChanged,
 		"%s cannot be closed in the same write that saves %s: with it, these checks do not pass: %s. Save the change first, and close the issue once they pass.",
-		key, closeEditNames(read.edit, view.snapshot), listCheckAnswers(unpassed))
+		key, closeEditNames(read.edit, stored), listCheckAnswers(unpassed))
 }
 
-func closeEditNames(edit *delivery.CloseBasisEdit, snapshot delivery.CloseSnapshot) string {
+func closeEditNames(edit *delivery.CloseBasisEdit, stored []model.ExternalLink) string {
 	var names []string
 	if edit.Links != nil {
-		stored, proposed := linkedClosePulls(snapshot.Stored), linkedClosePulls(*snapshot.Proposed)
+		held := make(map[string]bool, len(stored))
+		for _, link := range stored {
+			held[linkIdentity(link.URL)] = true
+		}
 		for _, url := range *edit.Links {
-			repo, number, _ := openingPullURLParts(url)
-			if pull := repo + "#" + number; proposed[pull] && !stored[pull] {
+			if !held[linkIdentity(url)] {
 				names = append(names, url)
 			}
 		}
@@ -178,19 +184,11 @@ func closeEditNames(edit *delivery.CloseBasisEdit, snapshot delivery.CloseSnapsh
 	return JoinAnd(names)
 }
 
-func linkedClosePulls(facts delivery.CloseFacts) map[string]bool {
-	pulls := make(map[string]bool)
-	for _, linked := range facts.Linked {
-		for _, pull := range linked.Pulls {
-			pulls[fmt.Sprintf("%s#%d", strings.ToLower(linked.Repo), pull.Number)] = true
-		}
+func linkIdentity(url string) string {
+	if repo, number, pull := openingPullURLParts(url); pull {
+		return repo + "#" + number
 	}
-	for _, head := range facts.Heads {
-		if head.LinkedRepo != "" {
-			pulls[fmt.Sprintf("%s#%d", strings.ToLower(head.LinkedRepo), head.Number)] = true
-		}
-	}
-	return pulls
+	return url
 }
 
 func (s *Server) closeBasisMoves(key string, before closeCheckInputs, edit *delivery.CloseBasisEdit, statement closeStatement) (moves, recheck bool, err error) {
@@ -436,7 +434,7 @@ func (s *Server) readCloseChecksUnderSchema(
 			return read, nil
 		}
 	}
-	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, false, nil, nil, ResultsView{closeChecks: true, selected: &read.Inputs}, projection)
+	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, false, nil, nil, ResultsView{EveryResult: true, closeChecks: true, selected: &read.Inputs}, projection)
 	if reader != nil {
 		request := reader.Live().requestOf(ctx)
 		if err := read.authorizeWholeReads(ctx, request); err != nil {
@@ -578,7 +576,7 @@ func (s *Server) readCloseChecksReadOnly(ctx context.Context, q Queryer, key str
 		read.Refusal = err
 		return read, nil
 	}
-	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, true, nil, nil, ResultsView{selected: &read.Inputs}, projection)
+	results, reader, err := s.discoverIssueChecks(ctx, key, NoCommitNamed, true, nil, nil, ResultsView{EveryResult: true, selected: &read.Inputs}, projection)
 	if err != nil {
 		read.Refusal = err
 		return read, nil
@@ -841,7 +839,7 @@ func (s *Server) decideFromStorage(ctx context.Context, key string, read *CloseC
 	return decided, nil
 }
 
-func (s *Server) decideCloseAgain(ctx context.Context, key string, read *CloseCheckRead, view *closeView) error {
+func (s *Server) decideCloseAgain(ctx context.Context, q Queryer, key string, read *CloseCheckRead, view *closeView) error {
 	if !view.snapshot.Found {
 		return ErrStaleCloseChecks
 	}
@@ -879,7 +877,7 @@ func (s *Server) decideCloseAgain(ctx context.Context, key string, read *CloseCh
 	case proposed.misses.any(), proposed.unread(stored.answers):
 		return proposed.stale(stored.answers)
 	}
-	return closeProposalNotPassing(key, read, view, proposed)
+	return closeProposalNotPassing(ctx, q, key, read, proposed)
 }
 
 func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key string, read *CloseCheckRead) (recheck bool, err error) {
@@ -919,7 +917,7 @@ func (s *Server) ConfirmCloseCheckRead(ctx context.Context, q Queryer, key strin
 				return false, err
 			}
 		}
-		if err := s.decideCloseAgain(ctx, key, read, view); err != nil {
+		if err := s.decideCloseAgain(ctx, q, key, read, view); err != nil {
 			return false, err
 		}
 	}

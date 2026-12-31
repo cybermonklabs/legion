@@ -935,6 +935,15 @@ func ScanExternalLinks(rows pgx.Rows) ([]model.ExternalLink, error) {
 	return links, nil
 }
 
+func issueExternalLinks(ctx context.Context, q Queryer, key string) ([]model.ExternalLink, error) {
+	rows, err := q.Query(ctx, IssueExternalLinksStatement, key)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	return ScanExternalLinks(rows)
+}
+
 func (s *Server) LoadIssueWithProgress(ctx context.Context, q Queryer, key string) (model.Issue, model.IssueProgress, error) {
 	return LoadIssueForm(ctx, q, key, IssueRowFormAt(ctx, true))
 }
@@ -944,12 +953,7 @@ func LoadIssueForm(ctx context.Context, q Queryer, key string, form IssueRowForm
 	if err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}
-	rows, err := q.Query(ctx, IssueExternalLinksStatement, key)
-	if err != nil {
-		return model.Issue{}, model.IssueProgress{}, err
-	}
-	defer rows.Close()
-	links, err := ScanExternalLinks(rows)
+	links, err := issueExternalLinks(ctx, q, key)
 	if err != nil {
 		return model.Issue{}, model.IssueProgress{}, err
 	}
