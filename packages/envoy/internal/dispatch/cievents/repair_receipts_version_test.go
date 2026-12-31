@@ -966,7 +966,13 @@ func TestARefusedClaimLeavesALaterStatusOfItsContextToTheSamePass(t *testing.T) 
 			if err := rig.js.PurgeStream(cievidence.CopiesStream, &natsgo.StreamPurgeRequest{Sequence: 8}); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := rig.pool.Exec(ctx, `update ci_loss_recovery set last_seq = 7, retained_through = 7`); err != nil {
+			copies := rig.copies()
+			if copies.FirstSeq != 8 || copies.LastSeq != 7 {
+				t.Fatalf("copy stream after the purge: first=%d last=%d, want 8 and 7", copies.FirstSeq, copies.LastSeq)
+			}
+			if _, err := rig.pool.Exec(ctx, `update ci_loss_recovery
+				set last_seq = $1, retained_through = $1, request_retained_through = $1 where id = $2`,
+				int64(copies.LastSeq), rig.auth.id); err != nil {
 				t.Fatal(err)
 			}
 			rig.graphQLAt = func(context string) string { return statusContextAt(context, "failure", stamp(56)) }
