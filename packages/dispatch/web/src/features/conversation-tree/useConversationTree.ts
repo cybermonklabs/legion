@@ -3,10 +3,10 @@ import { useCallback } from "react";
 
 import { ApiError } from "../../api/client";
 import { queryRetry, useFailedRead } from "../../api/query-client";
+import { conversationTreeKey } from "./conversation-tree-key";
 import {
   type ConversationNode,
   type ConversationPage,
-  conversationTreeKey,
   readConversationPage,
 } from "./conversation-wire";
 

@@ -148,7 +148,7 @@ func refusedPrompt(request savedRequest) []acp.ContentBlock {
 			"If it does not, tell your architect which facts are right and end your turn.", request.answer.Status, request.answer.Body, request.path))}
 	}
 	return []acp.ContentBlock{acp.TextBlock(fmt.Sprintf("A report that you saved was refused. The answer has the status %d: %s\n\n"+
-		"The report is still in the file `%s`, and your architect hears of the refusal too. Do not do the work again. "+
+		"The report is still in the file `%s`. Do not do the work again. "+
 		"Run `dispatch start-task`. When you may start, correct what the answer names, or write the report anew, and report again. "+
 		"If you cannot, tell your architect why and end your turn.", request.answer.Status, request.answer.Body, request.path))}
 }
