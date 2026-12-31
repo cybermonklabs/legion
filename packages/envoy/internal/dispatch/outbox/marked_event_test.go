@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -179,6 +180,14 @@ func TestAnUndecodedEventReachesItsRecordedRecipients(t *testing.T) {
 			}
 			if row := readEventRow(t, database, event); row.publishedAt == nil || !slices.Equal(row.destinations, want) {
 				t.Errorf("the %s has published_at %v and reached %v, want it published to %v", written.kind, row.publishedAt, row.destinations, want)
+			}
+			answers, err := SelectWriteDestinations(t.Context(), t.Context, deps, []int64{event})
+			if (err == nil) != written.marked {
+				t.Errorf("the write's answer for the %s gives the error %v, want one only where no recipients are recorded", written.kind, err)
+			}
+			named := []model.WriteRecipient{{Kind: model.RecipientKindSession, ID: written.reached, State: "routed"}}
+			if len(answers) != 1 || !reflect.DeepEqual(answers[0].Items, named) {
+				t.Errorf("the write's answers for the %s are %+v, want one that names %+v", written.kind, answers, named)
 			}
 		})
 	}
