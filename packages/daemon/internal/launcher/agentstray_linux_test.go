@@ -489,6 +489,40 @@ func failedStart(t *testing.T, unseen bool) *strayRig {
 	return a
 }
 
+// TestAPodsLauncherSaysThatAStartThatRanNoProgramHasEnded has the start of a role in a pod fail. No exit
+// names that start, and its task waits until the launcher says that nothing of it is left. A run that did
+// not ask for the end of its scope gets no such word.
+func TestAPodsLauncherSaysThatAStartThatRanNoProgramHasEnded(t *testing.T) {
+	t.Parallel()
+	const role = "a"
+	a := &strayRig{agentLive: newNamespacedAgentLive(t)}
+	order := a.order(role, strayGeneration)
+	order.TaskScope = true
+	order.Agent.SkillInstaller = filepath.Join(a.state, "installer")
+	if err := execfile.Write(order.Agent.SkillInstaller, []byte("#!/bin/sh\nstate="+a.state+"\n"+writer+
+		"\nsetsid /bin/sh -c \"$write\" \"$state/job\" </dev/null >/dev/null 2>&1 &\nuntil [ -s \"$state/job\" ]; do sleep 0.05; done; exit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if result := a.conn.start(order); result.OK || a.written(t, "job") == 0 {
+		t.Fatalf("the start was answered %#v and its installer's job wrote %d bytes, so this test shows nothing", result, a.written(t, "job"))
+	}
+	result := a.stopResult(t, strayGeneration, time.Second)
+	wrote := a.written(t, "job")
+	if !result.OK || !result.ScopeEnded {
+		t.Errorf("the stop of a start that ran no program was answered %#v, want the word that nothing of it is left", result)
+	}
+	time.Sleep(time.Second)
+	if now := a.written(t, "job"); now != wrote {
+		t.Errorf("the job of the failed start wrote %d bytes after the answer to the stop", now-wrote)
+	}
+	if result := a.conn.start(a.order(role, strayGeneration+1)); !result.OK {
+		t.Fatalf("the next start was answered %#v; the launcher's log:\n%s", result, a.log.String())
+	}
+	if result := a.stopResult(t, strayGeneration+1, time.Second); !result.OK || result.ScopeEnded {
+		t.Errorf("the stop of a run without the order to prove its scope was answered %#v, want OK alone", result)
+	}
+}
+
 // TestTheEndOfAFailedStartNeedsNoFurtherOrder has a start fail when the launcher can see no process. It
 // answers that it cannot tell what is left, and the daemon sends nothing more.
 func TestTheEndOfAFailedStartNeedsNoFurtherOrder(t *testing.T) {
