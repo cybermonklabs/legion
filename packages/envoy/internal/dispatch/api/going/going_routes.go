@@ -93,12 +93,12 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	// scopeProjectInBody and withinProjectScope leaves the check here, as it leaves createIssueFrom's
-	covers, scoped, err := s.CallerProject(r)
+	covers, err := s.CallerProject(r)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if scoped && project != "" {
+	if covers.Tied() && project != "" {
 		private, found, err := core.ProjectVisibility(r.Context(), s.Deps.Store.Pool, project)
 		if err != nil {
 			s.WriteHandlerError(w, r, err)
@@ -111,7 +111,7 @@ func (s *Server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 		}
 		// A restricted member's token is held to what its person reads on a private project, as
 		// projectScopeRefusal holds it, so the answer is a missing project's.
-		if !found || !access.CredentialCovers(access.Credential{Listed: []string{covers}, Restricted: viewer.Restricted}, project, private) ||
+		if !found || !access.CredentialCovers(covers.Credential(viewer.Restricted), project, private) ||
 			private && viewer.Restricted && !viewer.Reads(project) {
 			s.WriteHandlerError(w, r, core.ErrProjectNotFound())
 			return
