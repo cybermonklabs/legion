@@ -26,8 +26,9 @@ func rulesetCutOver(rules mergewindow.BranchRules) bool {
 
 // judgedLandingAllowed reports whether the window's last judgment of repo let the bot land: the rules
 // it judged under let the bot land (rulesetCutOver) and the bot can write. It reads nothing, so the
-// bot's steps that only consider a landing (the sweep of unmerged checks, the hold of a stack merge
-// in doubt, the choice to try a passed staging) make no call.
+// bot's steps that only consider a new post or merge (a landing's next unit, the hold of a stack
+// merge in doubt) make no call. Settling recorded merges and the sweep of unmerged checks do not ask
+// it: a success the bot posted is taken back whatever the rules.
 func (b *Bot) judgedLandingAllowed(repo string) bool {
 	seen, judged := b.latest[repo]
 	return judged && rulesetCutOver(seen.snapshot.Rules) && b.Writes != nil
