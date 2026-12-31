@@ -428,9 +428,9 @@ func copyDatabase(ctx context.Context, target copyTarget, opts copyOptions) (_ *
 			return nil, err
 		}
 	}
-	if scrubbed && len(rec.Largest.Clone) == 0 {
+	if scrubbed && len(rec.Largest.Clone) == 0 && !fillsControl("no-ranking") {
 		// A ranking from before the scrub still names private keys, and stands in a file with no copy id.
-		if existing, err := readCopyRecordFile(opts.OutDir); err == nil && existing.CopyID == rec.CopyID {
+		if existing, err := readCopyRecordFile(opts.OutDir); err == nil && (existing.CopyID == rec.CopyID || fillsControl("any-ranking")) {
 			rec.Largest = existing.Largest
 		}
 	}

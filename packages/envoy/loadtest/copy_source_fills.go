@@ -5,12 +5,21 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
+
+// fillsControl says whether a red control is on: FILLS_CONTROL names one.
+//
+//	no-fill, no-restart, restart-each-run, no-indexes, leave-out-dropped: TestTheMultiplyStartsWithTheSourcesFills
+//	no-guard, guard-after-multiply, guard-before-scrub: TestTheSecondPartRefusesADatabaseOnWhichAServerStarted
+//	no-ranking, any-ranking: TestTheSecondPartKeepsTheRankingOfTheScrubbedCopy
+func fillsControl(name string) bool { return os.Getenv("FILLS_CONTROL") == name }
 
 const copyStepVectorFill = "vector fill start"
 
@@ -24,16 +33,19 @@ func (mp *copyMultiplier) fillSource(ctx context.Context, logger *log.Logger) er
 	if err != nil || mapped {
 		return err
 	}
-	if err := mp.fillVectors(ctx, logger); err != nil {
+	if fillsControl("no-fill") {
+	} else if err := mp.fillVectors(ctx, logger); err != nil {
 		return fmt.Errorf("fill the source's meaning vectors: %w", err)
 	}
 	owed, err := mp.db.OwedIndexes(ctx)
-	if err != nil || len(owed) == 0 {
+	if err != nil || len(owed) == 0 || fillsControl("no-indexes") {
 		return err
 	}
 	logger.Printf("building the %d indexes that the source's migrations declare and it lacks", len(owed))
 	began := time.Now()
-	built, err := mp.db.BuildOwedIndexes(ctx, nil, nil)
+	built, err := mp.db.BuildOwedIndexes(ctx, func(name store.IndexName) bool {
+		return fillsControl("leave-out-dropped") && strings.HasPrefix(name.Index, "graph_tuples_")
+	}, nil)
 	if err != nil {
 		return fmt.Errorf("build the indexes that the source's migrations declare (%d of %d are built; the same command goes on from there): %w", len(built), len(owed), err)
 	}
@@ -62,8 +74,15 @@ func (mp *copyMultiplier) fillVectors(ctx context.Context, logger *log.Logger) e
 	if missing > 0 {
 		return fmt.Errorf("%d projects still have no partition after the server's pass over them, whose log lines say why; run the same command again", missing)
 	}
-	if _, err := mp.runStep(ctx, copyStepVectorFill, "", 0, func(tx pgx.Tx) error {
-		_, err := tx.Exec(ctx, `update public.meaning_vectors_fill set kind = '', id = '', paused = false, backup_ref = coalesce(backup_ref, $1)`,
+	from, step := `kind = '', id = ''`, copyStepVectorFill
+	if fillsControl("no-restart") {
+		from = `kind = kind, id = id`
+	}
+	if fillsControl("restart-each-run") {
+		step += time.Now().String()
+	}
+	if _, err := mp.runStep(ctx, step, "", 0, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update public.meaning_vectors_fill set `+from+`, paused = false, backup_ref = coalesce(backup_ref, $1)`,
 			"the dump of "+mp.rec.Clone.RecoveryPoint.UTC().Format(time.RFC3339)+" that the copy was restored from")
 		return err
 	}); err != nil {
@@ -90,11 +109,11 @@ func (mp *copyMultiplier) fillVectors(ctx context.Context, logger *log.Logger) e
 // takes a row away, and the scrub empties the table.
 func (p copyProgress) refuseServedSinceScrub(ctx context.Context) error {
 	scrubbed, err := p.done(ctx, copyStepScrub, "", 0)
-	if err != nil || !scrubbed {
+	if err != nil || !scrubbed && !fillsControl("guard-before-scrub") || fillsControl("no-guard") {
 		return err
 	}
 	multiplied, err := p.done(ctx, copyStepStatistics, "", 0)
-	if err != nil || multiplied {
+	if err != nil || multiplied && !fillsControl("guard-after-multiply") {
 		return err
 	}
 	var build string
