@@ -230,10 +230,6 @@ func TestRecordRevisionsResumePastNoRecordAnEarlyEndOfScanMarkerLeftUnread(t *te
 			silenceAt := start.Add(kvwatch.BackoffScanIdleTimeout)
 			timers.AwaitArmedAt(t, "the limit on the silence of the read that resumed", silenceAt)
 			before, attempt := timers.Arms(), attempts.Load()
-			// unattached waits until the read has begun the limit on its silence again resets times since
-			// armsFrom, then moves the clock to the read's next probe. Nothing else moves the clock, so the
-			// silence deadline is kvwatch.BackoffScanIdleTimeout after the clock's time when the wait ends,
-			// and the probe after that comes revisionsProbeEvery later.
 			unattached := func(at string, armsFrom, resets int) {
 				t.Helper()
 				times := strconv.Itoa(resets) + " times"
