@@ -20,10 +20,10 @@ type PlaceRow struct {
 
 // OwnPlace is the one text of a document on which a comment, a suggestion or an ask stands.
 // Range runs from its first character to its last, and Quote is the text a quote of it reads.
-// Torn says that words without the mark stand between the marked ones, where the whole is not the row's quote, or that a
-// picture, a footnote reference or HTML does, which no quote shows.
-// Parts holds the text of each textblock where the marked text of several textblocks is one place only because
-// nothing tells one part from another; it is nil for every other place.
+// Torn says that words without the mark stand between the marked ones, where all the text from the first to the last is not
+// the row's quote, or that a picture, a footnote reference or HTML does, which no quote shows.
+// Parts holds the text of each textblock where the marked text stands in several table cells, or where that of several
+// textblocks is one place only because nothing tells one part from another; it is nil for every other place.
 type OwnPlace struct {
 	Range Range
 	Quote string
@@ -86,11 +86,11 @@ func (f *PlaceFinder) MarkedOutside(mark MarkRef, ranges []Range) bool {
 func (f *PlaceFinder) NamesSeveral(row PlaceRow) bool { return len(f.blocksNamed(row.BlockID)) > 1 }
 
 // Find returns the own place of row, which is one of the finder's rows, or false where it has none.
-// The place of a row with no quote and no block, as at a create, is its first marked text, or all of it where it stands in
-// several table cells.
+// Where a row has no quote and no block, as at a create, and one text is marked several times, but not in several table cells,
+// the place is the first of them.
 // All the marked text of the named block, or of the document where no such block stands, is the place where it stands in
 // several table cells and joined it is the quote. Words of one cell are never completed with those of another.
-// Else the place is the first of these: the only place; of several, the one in the named block that contains the quote, where
+// Else the place is the first of these: the only place, with all its cells where it stands in several; of several, the one in the named block that contains the quote, where
 // no second one there does; where no place contains the quote, all the marked text of the named block together, or of the
 // document where the row names no block that stands, or of the one textblock that holds it all.
 // Where only places outside the named block contain the quote, all the marked text of that block together is the place, if it
@@ -146,20 +146,21 @@ func (f *PlaceFinder) find(row PlaceRow) (candidatePlace, bool, error) {
 	if place, whole, err := f.quotedWhole(row, runs, parts); err != nil || whole {
 		return place, whole, err
 	}
-	overCells := f.inSeveralCells(parts)
-	if row.Quote == "" && row.BlockID == "" && !overCells {
-		return candidatePlace{OwnPlace: OwnPlace{Range: runs[0].Range, Quote: lineending.ToLF(runs[0].Quote), Attrs: runs[0].Attrs}}, true, nil
+	if row.Quote == "" && row.BlockID == "" && !f.inSeveralCells(parts) &&
+		!slices.ContainsFunc(runs[1:], func(run MarkFound) bool { return run.Quote != runs[0].Quote }) {
+		first := OwnPlace{Range: runs[0].Range, Quote: lineending.ToLF(runs[0].Quote), Attrs: runs[0].Attrs}
+		return candidatePlace{OwnPlace: first}, true, nil
 	}
 	places, err := f.places(row.Quote, runs, parts)
 	if err != nil {
 		return candidatePlace{}, false, err
 	}
 	if len(places) == 1 {
-		if places[0].quoted || !overCells {
+		if !f.inSeveralCells(parts) {
 			return places[0], true, nil
 		}
 		place, err := f.together(runs, parts)
-		return candidatePlace{OwnPlace: place}, err == nil, err
+		return candidatePlace{OwnPlace: place, quoted: places[0].quoted}, err == nil, err
 	}
 	blocks := f.blocksNamed(row.BlockID)
 	holding := slices.DeleteFunc(slices.Clone(blocks), func(block BlockSpan) bool {
@@ -214,6 +215,9 @@ func (f *PlaceFinder) quotedWhole(row PlaceRow, runs []MarkFound, parts []marked
 }
 
 func (f *PlaceFinder) inSeveralCells(parts []markedPart) bool {
+	if len(parts) < 2 {
+		return false
+	}
 	held := 0
 	for _, cell := range f.tableCells() {
 		if slices.ContainsFunc(parts, func(part markedPart) bool { return overlap(part.Range, cell) }) {

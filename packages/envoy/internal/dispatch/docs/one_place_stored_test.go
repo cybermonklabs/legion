@@ -298,7 +298,7 @@ func TestZZFirstEditOfAStoredDocument(t *testing.T) {
 	}
 	commented()
 	for index := 0; text.Len() < pmdoc.MaxDocumentBytes-40<<10; index++ {
-		fmt.Fprintf(&text, "Paragraph %d has **bold words**, _slanted ones_ and an address, [the page](https://a.example/page/%d), and then some more words that make it as long as a usual paragraph of a document is.\n\n", index, index)
+		fmt.Fprintf(&text, "Paragraph %d names [a page](https://a.example/page/%d) and goes on.%s\n\n", index, index, strings.Repeat(" It has more plain words, as a long paragraph of a document does.", 14))
 	}
 	commented()
 	text.WriteString("Tail.\n")

@@ -391,6 +391,8 @@ func TestAPlaceOverTableCellsIsTheMarkedCells(t *testing.T) {
 			"/ h1 h2 h3 / a1 [b1] [c1] / a2 [b2] [c2]", "b1 c1 b2 c2"},
 		{"a table row", "a1 b1", "T-r1", []*Node{placeTable("T", "h1|h2", "[a1]|[b1]", "a2|b2")}, "/ h1 h2 / [a1] [b1] / a2 b2", "a1 b1"},
 		{"a table row, one cell edited", "a1 b1", "T-r1", []*Node{placeTable("T", "h1|h2", "[a1]|[x]", "a2|b2")}, "/ h1 h2 / [a1] [x] / a2 b2", "a1 x"},
+		{"a table row, a cell that grew and still holds its words", "5 10", "T-r1", []*Node{placeTable("T", "h1|h2", "[5]|[100]", "a2|b2")},
+			"/ h1 h2 / [5] [100] / a2 b2", "5 100"},
 		{"the table deleted and pasted again", "b1 b2", "T", []*Node{placeTable("U", "h1|h2", "a1|[b1]", "a2|[b2]")}, "/ h1 h2 / a1 [b1] / a2 [b2]", "b1 b2"},
 		{"the same word, one cell edited", "yes yes yes", "T", []*Node{placeTable("T", "h1|h2", "yes|[yes]", "yes|[no]", "yes|[yes]")},
 			"/ h1 h2 / yes [yes] / yes [no] / yes [yes]", "yes no yes"},
@@ -406,6 +408,8 @@ func TestAPlaceOverTableCellsIsTheMarkedCells(t *testing.T) {
 		{"a new mark on a column", "", "", []*Node{column("T")}, marked, "b1 b2 b3"},
 		{"a new mark on a table row", "", "", []*Node{placeTable("T", "h1|h2", "[a1]|[b1]", "a2|b2")}, "/ h1 h2 / [a1] [b1] / a2 b2", "a1 b1"},
 		{"a new mark on two paragraphs apart", "", "", []*Node{paragraph("[blue]"), paragraph("x"), paragraph("[blue]")}, "[blue] x blue", "blue"},
+		{"a new mark on two paragraphs apart with different words", "", "", []*Node{paragraph("[first]"), paragraph("x"), paragraph("[second]")},
+			"[first] x [second]", "first second"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

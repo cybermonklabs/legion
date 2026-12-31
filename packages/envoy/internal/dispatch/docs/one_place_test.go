@@ -568,7 +568,13 @@ func TestAnOrphanStandsAgainWhereAnUndoBringsItsMarkBack(t *testing.T) {
 	onWord := func(word string) onePlaceWant {
 		return onePlaceWant{drawn: "Intro. | Alpha [" + word + "] one. | Tail.", quote: word}
 	}
-	var pieces, letters []pmdoc.Mark
+	var late, pieces, letters, together, changed []pmdoc.Mark
+	runOnePlaceRows(t, []onePlaceKind{onePlaceOpenComment, onePlaceOpenAsk, onePlaceResolvedComment, onePlaceAnsweredAsk}, []onePlaceRow{
+		{"a letter typed inside the words arrives after they went", text, "beta", []onePlaceStep{
+			{[]onePlaceEdit{keepMarksOf(1, "beta", &late), deleteWords(1, "beta")}, orphanOf("beta")},
+			{[]onePlaceEdit{typeMarked(1, "Alpha ", "X", &late)}, onWord("X")},
+		}},
+	})
 	runOnePlaceRows(t, []onePlaceKind{onePlaceOpenComment, onePlaceOpenAsk}, []onePlaceRow{
 		{"an undo brings the word back in two pieces", text, "beta", []onePlaceStep{
 			{[]onePlaceEdit{keepMarksOf(1, "beta", &pieces), deleteWords(1, "beta")}, orphanOf("beta")},
@@ -582,7 +588,33 @@ func TestAnOrphanStandsAgainWhereAnUndoBringsItsMarkBack(t *testing.T) {
 			{[]onePlaceEdit{deleteWords(1, "b")}, orphanOf("b")},
 			{[]onePlaceEdit{typeMarked(1, "Alpha ", "beta", &letters)}, onWord("beta")},
 		}},
+		{"the words go and the letter arrives before one settlement", text, "beta", []onePlaceStep{
+			{[]onePlaceEdit{keepMarksOf(1, "beta", &together), deleteWords(1, "beta"), typeMarked(1, "Alpha ", "X", &together)}, onWord("X")},
+		}},
+		{"one of two words comes back beside another", "Intro.\n\nAlpha beta gamma one.\n\nTail.\n", "beta gamma", []onePlaceStep{
+			{[]onePlaceEdit{keepMarksOf(1, "beta gamma", &changed), deleteWords(1, "beta gamma")}, orphanOf("beta gamma")},
+			{[]onePlaceEdit{typeMarked(1, "Alpha ", "delta gamma", &changed)}, onWord("delta gamma")},
+		}},
 	})
+}
+
+func TestAWriteBesideALateLetterPutsTheCommentOnTheLetter(t *testing.T) {
+	t.Parallel()
+	d := newOnePlaceDocument(t, newOnePlaceService(t), "Intro.\n\nAlpha beta one.\n\nTail.\n", "beta", onePlaceOpenComment, onePlaceOpenAsk)
+	var held []pmdoc.Mark
+	d.peerEdits(t, keepMarksOf(1, "beta", &held), deleteWords(1, "beta"))
+	d.settle(t)
+	d.peerEdits(t, typeMarked(1, "Alpha ", "X", &held))
+	if _, err := joinedApplyOps(d.service, d.artifactID, []model.EditOp{{Op: "replace", Find: "Tail.", With: "End."}}, model.Actor{Kind: "user", ID: "bob"}, nil); err != nil {
+		t.Fatalf("write beside the late letter: %v", err)
+	}
+	for _, anchor := range d.anchors {
+		if row := d.row(t, anchor); row.orphaned || row.quote != "X" {
+			t.Errorf("after the write the row of %s reads %s, want it on the letter with the quote %q", anchor.name, row.raw, "X")
+		}
+	}
+	d.settle(t)
+	d.require(t, onePlaceWant{drawn: "Intro. | Alpha [X] one. | End.", quote: "X"})
 }
 
 func putBetween(at int, after string, node func(tree *pmdoc.Node) *pmdoc.Node) onePlaceEdit {
@@ -840,25 +872,29 @@ func TestAStoredQuoteOfAnotherPlaceLeavesTheCommentInItsBlock(t *testing.T) {
 func TestAnUploadThatChangesOneCellOfACommentLeavesItOnTheOthers(t *testing.T) {
 	t.Parallel()
 	const text = "Intro.\n\n| h1 | h2 |\n| :--- | :--- |\n| a1 | b1 |\n| a2 | b2 |\n\nTail.\n"
+	numbers := strings.NewReplacer("a1", "5", "b1", "10").Replace(text)
 	for _, test := range []struct {
 		name  string
+		text  string
 		cells []int
 		edits []onePlaceEdit
 		find  string
 		want  onePlaceWant
 	}{
-		{"a table row", []int{3, 4}, nil, "b1",
+		{"a table row", text, []int{3, 4}, nil, "b1",
 			onePlaceWant{drawn: "Intro. | h1 | h2 | [a1] | other words | a2 | b2 | Tail.", quote: "a1"}},
-		{"a column", []int{4, 6}, nil, "b1",
+		{"a column", text, []int{4, 6}, nil, "b1",
 			onePlaceWant{drawn: "Intro. | h1 | h2 | a1 | other words | a2 | [b2] | Tail.", quote: "b2"}},
-		{"a table row, its other cell edited before", []int{3, 4}, []onePlaceEdit{changeWords(4, "b1", "new")}, "a1",
+		{"a table row, its other cell edited before", text, []int{3, 4}, []onePlaceEdit{changeWords(4, "b1", "new")}, "a1",
 			onePlaceWant{drawn: "Intro. | h1 | h2 | other words | [new] | a2 | b2 | Tail.", quote: "new"}},
-		{"a column, its other cell edited before", []int{4, 6}, []onePlaceEdit{changeWords(4, "b1", "new")}, "b2",
+		{"a column, its other cell edited before", text, []int{4, 6}, []onePlaceEdit{changeWords(4, "b1", "new")}, "b2",
 			onePlaceWant{drawn: "Intro. | h1 | h2 | a1 | [new] | a2 | other words | Tail.", quote: "new"}},
+		{"a table row, a number in its other cell grown before", numbers, []int{3, 4}, []onePlaceEdit{changeWords(4, "10", "100")}, "5",
+			onePlaceWant{drawn: "Intro. | h1 | h2 | other words | [100] | a2 | b2 | Tail.", quote: "100"}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			d := newOnePlaceText(t, newOnePlaceService(t), text)
+			d := newOnePlaceText(t, newOnePlaceService(t), test.text)
 			for _, kind := range []onePlaceKind{onePlaceOpenComment, onePlaceOpenAsk} {
 				d.anchorOnBlocks(t, kind, test.cells...)
 			}
@@ -881,4 +917,14 @@ func TestACommentCreatedOnAMarkOverTwoParagraphsApartStandsOnTheFirst(t *testing
 	}
 	d.settle(t)
 	d.require(t, onePlaceWant{drawn: "Intro. | [A blue sky.] | Other. | A blue sky. | Tail.", quote: "A blue sky."})
+}
+
+func TestACommentCreatedAroundACodeBlockStandsOnBothParagraphs(t *testing.T) {
+	t.Parallel()
+	d := newOnePlaceText(t, newOnePlaceService(t), "Intro.\n\nfirst words\n\n```\ncode\n```\n\nsecond words\n\nTail.\n")
+	for _, kind := range []onePlaceKind{onePlaceOpenComment, onePlaceOpenAsk} {
+		d.anchorOnBlocks(t, kind, 1, 2)
+	}
+	d.settle(t)
+	d.require(t, onePlaceWant{drawn: "Intro. | [first words] | [second words] | Tail.", quote: "first words second words"})
 }
