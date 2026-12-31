@@ -556,13 +556,21 @@ export default function ThreadsTab({
   useLayoutEffect(() => {
     if (listElement === null || scroller === null) return;
     const reveal = () => {
-      const shown = heldNear(listElement, scroller.getBoundingClientRect());
-      if (shown.length === 0) return;
-      const atEnd = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
-      flushSync(() => {
-        for (const id of shown) cards.show(id);
-      });
-      if (atEnd) scroller.scrollTop = scroller.scrollHeight;
+      const drawn = new Set<string>();
+      for (;;) {
+        const shown = heldNear(listElement, scroller.getBoundingClientRect()).filter(
+          (id) => !drawn.has(id)
+        );
+        if (shown.length === 0) return;
+        const atEnd = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+        flushSync(() => {
+          for (const id of shown) {
+            drawn.add(id);
+            cards.show(id);
+          }
+        });
+        if (atEnd) scroller.scrollTop = scroller.scrollHeight;
+      }
     };
     const jump = (event: KeyboardEvent) => {
       if (event.key !== "Home" && event.key !== "End") return;
