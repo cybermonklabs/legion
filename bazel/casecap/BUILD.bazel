@@ -79,7 +79,8 @@ tool_harness_test(
     tools = ["bun"],
 )
 
-# Graph controls using the pinned TypeScript syntax tree reader.
+# Graph controls using the pinned TypeScript syntax tree reader; the flag tables held to the pinned
+# Bun's help and to bazel/bun/case-timeout.sh.
 tool_harness_test(
     name = "bun_timeouts_test",
     size = "small",
@@ -93,14 +94,17 @@ tool_harness_test(
         "bun_timeouts.py",
         "bun_timeouts_test.py",
         "graph.py",
+        "//:.bun-version",
         "//bazel:bazel_patterns.py",
         "//bazel:ratchet_moves.py",
+        "//bazel/bun:case-timeout.sh",
         "//bazel/bun:typescript",
     ],
     env = {
         "BUN_TIMEOUT_TYPESCRIPT_RUNFILE": "$(rlocationpath //bazel/bun:typescript)",
     },
     tools = [
+        "bun",
         "git",
         "node",
     ],

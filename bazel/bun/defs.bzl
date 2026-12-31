@@ -13,7 +13,12 @@ bun_test: one `bun test` run of a workspace package (or of one test directory ou
   it, and those that an earlier word's scan read (bun_scan). So a word that names a directory
   above the run's directory does not run the test files of the one that holds it. A file in
   bun_args but not in srcs or data is not in the target's sandbox, so the inventory does not
-  count it as run by that target.
+  count it as run by that target. Where the inventory cannot tell which files the command runs, it
+  fails and names the target (held_files): a word that Bun 1.4.4's `bun test` does not read,
+  --shard, --changed, --cwd, --test-worker, -h or --help, or a word that names no declared file
+  and no directory that holds one, before a word whose scan depends on what that word's scan met.
+  A capped run (bazel/bun/case-timeout.sh) refuses a word that Bun 1.4.4's `bun test` does not
+  read.
   The runner passes Bun's JUnit reporter, so Bazel's test.xml holds each test file's results; a
   check (an executable given as `check`) runs over that report once the run has passed.
   A run whose tests start containers is tagged requires-docker and names the images they start
