@@ -48,6 +48,9 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
   `dispatch start-task` waits at most 5 seconds for that answer, so that the daemon has its own 25 seconds, and without one the agent must wait and the daemon is not asked.
   The daemon sends it to Dispatch only under a launch that its own record gives to the role that asks, because Dispatch lets the daemon report for each session.
   The controller's orders come the other way, on the same connection: the launcher's hello names the orders that it takes, and `launcher_cancel_turn` and `launcher_compact` each name the generation and the conversation that they are for, so a late order for an agent that was replaced changes nothing.
+  `launcher_admission` names only the generation: it closes or opens the runner's turn admission, or reads it, before and after a suspend of the actor.
+  While admission is closed no turn starts, a client's message gets the hub's own error `admission_closed` and is sent again later, and the answer says whether a turn, a turn of the program's own or a job runs and whether input came since the close.
+  A launcher without an agent run for the generation answers `unsupported`.
   A compaction is a turn of the runner of its own kind, so the daemon sees an ordinary start and end.
   The launcher does not try a failed one again, and work that failed before it keeps its own new try.
   A program keeps a prompt that it took in its memory for as long as it lives, so the text of that message is written again only after the program has ended without showing it.
