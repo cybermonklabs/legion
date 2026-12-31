@@ -628,27 +628,83 @@ stub_embed_check_opts() {
     die "$cmd: --stub-embed-documents-latency '${OPT[stub-embed-documents-latency]}' is not a whole number of ms or s above 0 (for example 300ms): a stand-in that answers at once stands for no service"
 }
 
+stub_embed_describe() {
+  stand_in_describe "$1" "$LOADGEN" embed '.embed, .embed_documents' embed-sample=-sample embed-no-record=-no-record \
+    stub-embed-latency=-latency stub-embed-documents-latency=-documents-latency
+}
+
+stub_embed_says() {
+  printf "a meaning search's answer time %s, a document embedding call's %s" \
+    "$(stand_in_says "$(jq -c .embed <<<"$1")")" "$(stand_in_says "$(jq -c .embed_documents <<<"$1")")"
+}
+
+stub_embed_state() { state '{embed: .stub_embed, embed_documents: .stub_embed_documents} | tojson'; }
+
+stub_embed_delays_sum() {
+  [ -z "${OPT[embed-query-delays]:-}" ] || sha256sum <"${OPT[embed-query-delays]}" | cut -d' ' -f1
+}
+
+stub_embed_reuse_check() {
+  local name=$1 job described running
+  job=$(state '.stub_embed_job // empty') || die "replay-mix $name: reading the run's stub embedder from $STATE failed; nothing was started"
+  [ -n "$job" ] || return 0
+  described=$(stub_embed_describe "replay-mix $name") || exit 1
+  running=$(stub_embed_state)
+  # shellcheck disable=SC2016 # $d is jq's variable
+  jq -e --argjson d "$described" '. == $d' <<<"$running" >/dev/null ||
+    die "replay-mix $name: the run's running stub embedder (runner job $job) answers at $(stub_embed_says "$running"); this replay-mix states $(stub_embed_says "$described"). Give replay-mix the answer times that stub embedder was started with; nothing was started"
+  [ "$(state '.stub_embed_query_delays // ""')" = "$(stub_embed_delays_sum)" ] ||
+    die "replay-mix $name: the run's running stub embedder (runner job $job) was started with another file of --embed-query-delays than this replay-mix gives, or one of the two with none. Give replay-mix what that stub embedder was started with; nothing was started"
+}
+
+# LISTED is whether the servers call the session list now. session_list_start changes that in state.json alone, so
+# the roll here is what gives it to the servers, also where their embedder is running already.
 stub_embed_start() {
-  local name=$1 i
-  stub_embed_up "$name" replay-mix "/work/steps/$name"
+  local name=$1 listed=$2
+  REPLAY_EMBED_JOB=$(state '.stub_embed_job // empty') || die "replay-mix $name: reading the run's stub embedder from $STATE failed"
+  if [ -z "$REPLAY_EMBED_JOB" ]; then
+    REPLAY_EMBED_JOB=stub-embed-$name
+    stub_embed_up "$name" replay-mix "/work/steps/$name"
+    stub_embed_roll "replay-mix $name"
+    return 0
+  fi
+  copy_vectors_count "/work/steps/$name" before >/dev/null ||
+    die "replay-mix $name: loadgen copy-vectors did not count the copy's vectors, or found those of more than one embedder (above), so no load was sent"
+  if [ "$(state '.session_list != null')" = "$listed" ]; then stub_embed_resolves "replay-mix $name"; else stub_embed_roll "replay-mix $name"; fi
+  note "replay-mix $name: the copy's Dispatch embeds through the run's running stub embedder (runner job $REPLAY_EMBED_JOB), $(stub_embed_says "$(stub_embed_state)")"
+}
+
+stub_embed_roll() {
+  local cmd=$1 i
   for i in $(dispatch_roll_order); do dispatch_roll "$i"; done
-  stub_embed_resolves replay-mix
-  note "replay-mix $name: the copy's Dispatch embeds through the stub embedder, a meaning search's answer time $(stand_in_says "$(state .stub_embed)"), a document embedding call's $(stand_in_says "$(state .stub_embed_documents)")"
+  stub_embed_resolves "$cmd"
+  note "$cmd: the copy's Dispatch embeds through the stub embedder, $(stub_embed_says "$(stub_embed_state)")"
+}
+
+stub_embed_stop() {
+  local cmd=$1 job
+  job=$(state '.stub_embed_job // empty') || {
+    note "$cmd: reading the run's stub embedder from $STATE failed, so it is not stopped"
+    return 0
+  }
+  [ -n "$job" ] || return 0
+  runner_stop "$job" TERM || note "$cmd: stopping the stub embedder (runner job $job) returned non-zero"
+  state_set 'del(.stub_embed_job)'
 }
 
 stub_embed_up() {
   local name=$1 cmd=$2 dir=$3 described
   copy_is_ours "the run's Secret and the Service ${P}stub-embed" ||
     die "$cmd: refusing to start the stub embedder: the lock does not give this run the copy (above)"
-  described=$(stand_in_describe "$cmd" "$LOADGEN" embed '.embed, .embed_documents' embed-sample=-sample embed-no-record=-no-record \
-    stub-embed-latency=-latency stub-embed-documents-latency=-documents-latency) || exit 1
+  described=$(stub_embed_describe "$cmd") || exit 1
   note "$cmd $name: starting the copy's stub embedder (loadgen stub-embed) in the runner pod, behind the Service stub-embed"
   if [ -z "$(state '.secrets.stub_embed_key // empty')" ]; then
     # shellcheck disable=SC2016 # $k is jq's variable
     state_set '.secrets.stub_embed_key = $k' --rawfile k <(random_hex 32)
   fi
-  # shellcheck disable=SC2016 # $e is jq's variable
-  state_set '.stub_embed = $e.embed | .stub_embed_documents = $e.embed_documents' --argjson e "$described"
+  # shellcheck disable=SC2016 # $e, $j and $q are jq's variables
+  state_set '.stub_embed = $e.embed | .stub_embed_documents = $e.embed_documents | .stub_embed_job = $j | .stub_embed_query_delays = $q' \
+    --argjson e "$described" --arg j "stub-embed-$name" --arg q "$(stub_embed_delays_sum)"
   apply_manifest secrets.yaml.tmpl
   stub_embed_place "$cmd" "$dir"
   stub_embed_serve "$name" "$cmd $name: the stub embedder"
@@ -656,12 +712,11 @@ stub_embed_up() {
 
 # Dispatch deletes each vector whose identity, its embedder's host and deployment, is not its own
 # embedder's. So the stand-in answers under the host that made the copy's vectors, which the pods
-# resolve to its Service.
+# resolve to its Service. A database that holds no vector yet, as before a seed, is given no DIR to count them in.
 stub_embed_place() {
-  local cmd=$1 dir=$2 said host deployment ip
+  local cmd=$1 dir=$2 said="" host deployment ip
   if [ -z "$(state '.stub_embed_host // empty')" ]; then
-    # shellcheck disable=SC2016
-    said=$(runner_exec -t "$COPY_VECTORS_SECONDS" sh -c "$(printf '# copy-vectors\n%s\n/work/loadgen copy-vectors -pg-file "$f" -step %s -phase before\n' "$COPY_DSN_ENV_PREFIX" "$dir")" sh) ||
+    [ -z "$dir" ] || said=$(copy_vectors_count "$dir" before) ||
       die "$cmd: loadgen copy-vectors named no one embedder that made the copy's vectors (above), so no server was given an embedder and no load was sent"
     read -r host deployment <<<"${said:-stub-embed.$NS.svc $STUB_EMBED_DEPLOYMENT}"
     case $host in
@@ -698,12 +753,16 @@ stub_embed_resolves() {
   note "$cmd: each Dispatch pod resolves its embedder's host to the stand-in"
 }
 
+copy_vectors_count() {
+  # shellcheck disable=SC2016
+  runner_exec -t "$COPY_VECTORS_SECONDS" sh -c "$(printf '# copy-vectors\n%s\n/work/loadgen copy-vectors -pg-file "$f" -step %s -phase %s\n' "$COPY_DSN_ENV_PREFIX" "$1" "$2")" sh
+}
+
 copy_vectors_after() {
   local name=$1
   runner_exec test -e "/work/steps/$name/vectors-before.json" || return 0
   note "replay-mix $name: counting the copy's vectors by their embedder again (loadgen copy-vectors)"
-  # shellcheck disable=SC2016
-  runner_exec -t "$COPY_VECTORS_SECONDS" sh -c "$(printf '# copy-vectors\n%s\n/work/loadgen copy-vectors -pg-file "$f" -step %s -phase after\n' "$COPY_DSN_ENV_PREFIX" "/work/steps/$name")" sh ||
+  copy_vectors_count "/work/steps/$name" after ||
     note "replay-mix $name: the second count of the copy's vectors failed, so the judge finds void.embed.vectors_dropped unmeasured"
 }
 

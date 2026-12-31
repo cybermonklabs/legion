@@ -3915,6 +3915,7 @@ _CLUSTER_PARTS_OF_MINUTES = [
     "prepare-multiplied-resume-failed",
     "prewindow-failures",
     "requests-shape",
+    "seed-embed",
     "shape-after-hour-lost",
     "shape-agents-order",
     "shape-connection-memory",

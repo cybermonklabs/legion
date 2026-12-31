@@ -75,6 +75,7 @@ CLUSTER_TEST_PARTS = [
     "tenfold-seed-stops",
     "tenfold-seed-image",
     "tenfold-seed-image-settings",
+    "seed-embed",
     "image-tenfold-seed",
     "image-open-docs",
     "layout-json",

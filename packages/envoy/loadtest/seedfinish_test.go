@@ -117,6 +117,7 @@ func TestSeedFinishOnlyTakesAKnownBootWorkAndNoEmbeddingFlag(t *testing.T) {
 		{"-url", "http://10.138.0.21:8766", "-token-file", tokenFile},
 		{"-embed-timeout", "1h"},
 		{"-embed-progress", filepath.Join(t.TempDir(), "seedfinish.embed.json")},
+		{"-embed-drain", "1h"},
 	} {
 		_, err := seedFinishResolve(t, append(slices.Clone(only), extra...)...)
 		if err == nil || !strings.Contains(err.Error(), extra[0]) || !strings.Contains(err.Error(), "-only") {
@@ -129,6 +130,7 @@ type fakeSeedDB struct {
 	counts     map[string][]int64
 	keyed      bool
 	termTotals bool
+	queues     bool
 	ran        []string
 }
 
@@ -153,6 +155,8 @@ func (db *fakeSeedDB) QueryRow(_ context.Context, sql string, _ ...any) pgx.Row 
 		return fakeRow{db.keyed}
 	case sqlSearchTermTotalsTable:
 		return fakeRow{db.termTotals}
+	case sqlEmbeddingQueueTable:
+		return fakeRow{db.queues}
 	}
 	if strings.HasPrefix(sql, "select to_regclass(") {
 		return fakeRow{false}
@@ -313,6 +317,104 @@ func TestSeedFinishEndsOnlyOnceDispatchOwesNoSearchWindows(t *testing.T) {
 	exec("alter table ask_block_state drop column windows_owed_at cascade")
 	if err := f.finish(t.Context(), db.Pool); err != nil {
 		t.Errorf("seed-finish on a build with no windows_owed_at in ask_block_state: %v", err)
+	}
+}
+
+func TestSeedFinishDrainsTheEmbedderBeforeItSettles(t *testing.T) {
+	t.Parallel()
+	for _, build := range []struct {
+		name    string
+		queues  bool
+		waiting string
+	}{
+		{"a build with the embedding queue", true, sqlTextsWaitingOrQueued},
+		{"a build older than the embedding queue", false, sqlTextsWaiting},
+	} {
+		t.Run(build.name, func(t *testing.T) {
+			t.Parallel()
+			drain := func(bound time.Duration, waiting, embedded []int64) (*fakeSeedDB, string, error) {
+				var logged logtest.Buffer
+				f, _ := fakeFinisher(15*time.Minute, &logged)
+				f.poll, f.embedDrain = 20*time.Second, bound
+				db := &fakeSeedDB{keyed: true, queues: build.queues, counts: map[string][]int64{
+					sqlUnpublishedEvents: {0}, sqlRequestKeysCount: {0}, build.waiting: waiting, sqlTextsEmbedded: embedded,
+				}}
+				err := f.finish(t.Context(), db)
+				return db, logged.String(), err
+			}
+			db, logged, err := drain(time.Hour, []int64{1500, 1400, 1300, 1200, 0}, []int64{200, 300, 400, 500, 1700})
+			if err != nil {
+				t.Fatalf("texts embedded within the bound: seed-finish ended with %v", err)
+			}
+			if keys := slices.Index(db.ran, sqlRequestKeysDel); keys < 0 || count(db.ran[:keys], build.waiting) != 5 {
+				t.Errorf("seed-finish ran %q, want five counts of the texts that wait, then the delete of the keys", db.ran)
+			}
+			for _, want := range []string{
+				"waiting up to 3600 s for the embedder: 1500 texts pending, 200 embedded\n",
+				"1200 texts pending, 500 embedded after 60 s, 300 a minute since the wait began\n",
+				"no text waits for its vector, after 80 s\n",
+			} {
+				if !strings.Contains(logged, want) {
+					t.Errorf("the log lacks %q:\n%s", want, logged)
+				}
+			}
+			db, _, err = drain(5*time.Second, []int64{300}, []int64{100})
+			if want := "300 texts still wait for their vectors after 5 s, 100 embedded, 0 a minute since the wait began"; err == nil || err.Error() != want {
+				t.Errorf("texts that wait past the bound: seed-finish ended with %v, want %q", err, want)
+			}
+			if count(db.ran, sqlRequestKeysDel)+count(db.ran, sqlVacuumAnalyze) != 0 {
+				t.Errorf("a stopped drain went on to the keys or the vacuum: %q", db.ran)
+			}
+			if db, _, err = drain(0, nil, nil); err != nil || count(db.ran, build.waiting) != 0 {
+				t.Errorf("without -embed-drain seed-finish ended with %v after %q, want no count of the texts that wait", err, db.ran)
+			}
+		})
+	}
+	if _, err := seedFinishResolve(t, "-pg", "postgres://dispatch@127.0.0.1/dispatch", "-embed-drain", "-1s"); err == nil || !strings.Contains(err.Error(), "-embed-drain must be 0") {
+		t.Errorf("-embed-drain -1s: refusal %v, want one naming the flag", err)
+	}
+}
+
+func TestSeedFinishDrainEndsOnlyWhenNeitherPlaceHoldsAWaitingText(t *testing.T) {
+	t.Parallel()
+	db := storetest.Open(t)
+	exec := func(sql string) {
+		t.Helper()
+		if _, err := db.Pool.Exec(t.Context(), sql); err != nil {
+			t.Fatalf("%s: %v", sql, err)
+		}
+	}
+	exec(`insert into embedding_queue (kind, id, text_snapshot, content_hash, dead) values
+		('comment_block', 'queued', 'one', 'h1', false), ('comment_block', 'both', 'two', 'h2', false), ('comment_block', 'dead', 'three', 'h3', true)`)
+	exec(`insert into embeddings (kind, id, text_snapshot, content_hash, dead) values
+		('issue', 'alone', 'four', 'h4', false), ('comment_block', 'both', 'two', 'h2', false), ('comment_block', 'dead', 'three', 'h3', true)`)
+	var logged logtest.Buffer
+	f, clock := fakeFinisher(time.Minute, &logged)
+	f.embedDrain = time.Hour
+	polls := 0
+	f.sleep = func(_ context.Context, d time.Duration) bool {
+		*clock = clock.Add(d)
+		switch polls++; polls {
+		case 1:
+			exec(`update embeddings set embedded_hash = content_hash where id = 'both'`)
+			exec(`delete from embedding_queue where not dead`)
+		case 2:
+			exec(`update embeddings set embedded_hash = content_hash where id = 'alone'`)
+		}
+		return true
+	}
+	if err := f.waitEmbeddingDrained(t.Context(), db.Pool); err != nil {
+		t.Fatal(err)
+	}
+	var alone int
+	if err := db.Pool.QueryRow(t.Context(), `select count(*) from embeddings where embedded_hash is distinct from content_hash and not dead`).Scan(&alone); err != nil {
+		t.Fatal(err)
+	}
+	if polls != 2 || alone != 0 {
+		t.Errorf("the drain ended after %d polls with %d texts that wait in embeddings alone, want 2 polls and none", polls, alone)
+	}
+	if want := "3 texts pending"; !strings.Contains(logged.String(), want) {
+		t.Errorf("the drain began with another count than %q, a text of both places counted once and a dead one not at all:\n%s", want, logged.String())
 	}
 }
 

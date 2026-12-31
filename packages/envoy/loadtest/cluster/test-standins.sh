@@ -514,7 +514,12 @@ start=$(grep '^replay-mix-padded ' "$fake/runner-starts") || fail "the driver wa
   fail "the driver does not keep the real listener and the front's id file: $start"
 jq -e '.session_list.sessions | .registered == 2289 and .added == 20601 and .added_without_events == 20165 and .added_registry_live == true and .traffic.writes.registered_sender == 17 and .traffic.writes.daemon_writes == 3 and (has("ids") | not) and (has("registered_ids") | not)' "$run_dir/steps/padded/stand-ins.json" >/dev/null ||
   fail "stand-ins.json does not state the population, shortfall, registry lookup and write classes"
+jq '.stub_embed_job = "stub-embed-seed"' "$run_dir/state.json" >"$tmp/session-list-state.json" && mv "$tmp/session-list-state.json" "$run_dir/state.json"
+run_cluster replay-mix --namespace "$ns" again --mix "$replay_mix_file" --rate-multiple 10 --session-multiple 10 --mix-hour day --duration 1m "${embed_args[@]}"
+((RC == 0)) || fail "a plain replay after the padded one, on a running stub embedder, failed: $(cat "$tmp/out")"
+grep -A1 -- '- name: ENVOY_URL' <<<"$(doc_of Deployment dispatch)" | grep -qF "http://dispatch-listener.$ns.svc:9020" && ! grep -q '^stub-embed-again ' "$fake/runner-starts" ||
+  fail "a replay that reuses a running stub embedder leaves Dispatch on the session list of the replay before it, or started a second stub embedder"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down failed: $(cat "$tmp/out")"
-pass "a smaller registered population puts Dispatch behind session-list, whose upstream is dispatch-listener, and keeps the driver on the sessions' listener with the same added ids; registering all calls dispatch-listener directly"
+pass "a smaller registered population puts Dispatch behind session-list, whose upstream is dispatch-listener, and keeps the driver on the sessions' listener with the same added ids; registering all calls dispatch-listener directly, also where the replay reuses a running stub embedder"
 }

@@ -74,6 +74,7 @@ func (c dispatchCoverage) readCoverage(ctx context.Context) (model.SearchCoverag
 type seedFinisher struct {
 	timeout, poll           time.Duration
 	embedTimeout, embedPoll time.Duration
+	embedDrain              time.Duration
 	coverage                coverageReader
 	embedProgress           string
 	only                    string
@@ -90,6 +91,7 @@ type seedFinishFlags struct {
 	pgGiven               argvFlag
 	tokenGiven            removedFlag
 	timeout, embedTimeout time.Duration
+	embedDrain            time.Duration
 	embedProgress         string
 	only                  string
 	unindexed             int64
@@ -105,6 +107,7 @@ func (f *seedFinishFlags) register(fs *flag.FlagSet) {
 	f.tokenGiven.register(fs, "token", "-token-file")
 	fs.DurationVar(&f.embedTimeout, "embed-timeout", seedEmbedTimeout, "how long the wait for meaning search may take before it fails")
 	fs.StringVar(&f.embedProgress, "embed-progress", "", "where that wait's poll record is written (default $LOADTEST_ROOT/seedfinish.embed.json)")
+	fs.DurationVar(&f.embedDrain, "embed-drain", 0, "after the other waits, wait at most this long until no text waits for its vector, so that a template made next holds the seed's vectors (default: no wait)")
 	fs.Int64Var(&f.unindexed, "unindexed-documents", 0, "how many documents of the seed the server can never index, since what it renders of their stored state is not their latest version's text: the waits for the block index and for the reference forms, which settle together, end at that count")
 	fs.StringVar(&f.only, "only", "", "wait without other seed work: search_upkeep (the search upkeep's first count), meaning_vectors (fill, partitions and graphs), vectors (that first count, block indexes, windows and vectors), or, with -image-migrated, server_work (that first count and live-schema work including residency and both counts)")
 	fs.BoolVar(&f.imageMigrated, "image-migrated", false, "the image migrated this dump: use live-schema vector, search-index, count and retirement waits; full seed-finish leaves residency to graph-walkable")
@@ -146,6 +149,8 @@ func (f *seedFinishFlags) resolve(fs *flag.FlagSet) error {
 		return fmt.Errorf("-timeout must be more than 0, not %s", f.timeout)
 	case f.embedTimeout <= 0:
 		return fmt.Errorf("-embed-timeout must be more than 0, not %s", f.embedTimeout)
+	case f.embedDrain < 0:
+		return fmt.Errorf("-embed-drain must be 0, for no wait, or more, not %s", f.embedDrain)
 	case f.url == "" && f.token != "":
 		return fmt.Errorf("-token-file names no deployment to read: it needs -url")
 	case f.url != "" && f.token == "":
@@ -168,7 +173,7 @@ func runSeedFinish(args []string) error {
 	var f seedFinishFlags
 	f.register(fs)
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>] | -only meaning_vectors | -only search_upkeep]")
+		_, _ = fmt.Fprintln(fs.Output(), "usage: loadgen seed-finish (-pg <postgres url> | -pg-file <path>) [-timeout <duration>] [[-url <dispatch url> -token-file <path> [-embed-timeout <duration>] [-embed-progress <path>]] [-embed-drain <duration>] | -only meaning_vectors | -only search_upkeep]")
 		_, _ = fmt.Fprintln(fs.Output(), "With -image-migrated, live-schema waits replace this binary's meaning-vector, search-index and index-retirement rules.")
 		_, _ = fmt.Fprintln(fs.Output(), "The full seed-finish leaves residency to graph-walkable. -only meaning_vectors includes current-start residency;")
 		_, _ = fmt.Fprintln(fs.Output(), "-only server_work includes it, search indexes, retirement and both counts. Missing tables are reported absent, not measured as zero.")
@@ -214,7 +219,7 @@ func runSeedFinish(args []string) error {
 	defer conn.Close(context.Background())
 	fin := seedFinisher{
 		timeout: f.timeout, poll: seedFinishPoll,
-		embedTimeout: f.embedTimeout, embedPoll: seedEmbedPoll, embedProgress: f.embedProgress,
+		embedTimeout: f.embedTimeout, embedPoll: seedEmbedPoll, embedProgress: f.embedProgress, embedDrain: f.embedDrain,
 		only: f.only, unindexed: f.unindexed,
 		imageMigrated: f.imageMigrated,
 		now:           time.Now,
@@ -245,6 +250,9 @@ func (f seedFinisher) finish(ctx context.Context, db pgSession) error {
 		return err
 	}
 	if err := f.waitEmbedded(ctx); err != nil {
+		return err
+	}
+	if err := f.waitEmbeddingDrained(ctx, db); err != nil {
 		return err
 	}
 	return f.settle(ctx, db)
@@ -609,6 +617,67 @@ func (f seedFinisher) waitEmbedded(ctx context.Context) (err error) {
 			return ctx.Err()
 		}
 	}
+}
+
+const (
+	sqlEmbeddingQueueTable = "select to_regclass('public.embedding_queue') is not null"
+	sqlTextsEmbedded       = `select count(*) from public.embeddings where embedded_hash = content_hash and embedding is not null`
+	sqlTextsWaiting        = `select count(*) from public.embeddings e where e.embedded_hash is distinct from e.content_hash and not e.dead`
+	// The search upkeep queues an issue's text some time after its write, so until then the text waits in
+	// embeddings alone. One statement reads both places, since a text can move between two.
+	sqlTextsWaitingOrQueued = `select (` + sqlVectorsOwed + `) + (` + sqlTextsWaiting + `
+		and not exists (select from public.embedding_queue q where q.kind = e.kind and q.id = e.id and not q.dead))`
+)
+
+func (f seedFinisher) waitEmbeddingDrained(ctx context.Context, db pgSession) error {
+	if f.embedDrain == 0 {
+		f.lg.Print("no -embed-drain: not waiting for the seed's texts to have their vectors")
+		return nil
+	}
+	var queued bool
+	if err := f.bounded(ctx, "", func(ctx context.Context) error { return scanOn(ctx, db, sqlEmbeddingQueueTable, &queued) }); err != nil {
+		return err
+	}
+	waiting := sqlTextsWaiting
+	if queued {
+		waiting = sqlTextsWaitingOrQueued
+	}
+	count := func() (n backgroundEmbedding, err error) {
+		err = f.bounded(ctx, "", func(ctx context.Context) error {
+			if err := scanOn(ctx, db, waiting, &n.Pending); err != nil {
+				return err
+			}
+			return scanOn(ctx, db, sqlTextsEmbedded, &n.Embedded)
+		})
+		return n, err
+	}
+	first, err := count()
+	if err != nil {
+		return err
+	}
+	start := f.now()
+	logged := start
+	f.lg.Printf("waiting up to %s for the embedder: %d texts pending, %d embedded", seconds(f.embedDrain), first.Pending, first.Embedded)
+	for texts := first; texts.Pending > 0; {
+		at := f.now()
+		waited := at.Sub(start)
+		rate := float64(texts.Embedded-first.Embedded) / max(waited, time.Second).Minutes()
+		if waited >= f.embedDrain {
+			return fmt.Errorf("%d texts still wait for their vectors after %s, %d embedded, %.0f a minute since the wait began", texts.Pending, seconds(waited), texts.Embedded, rate)
+		}
+		if at.Sub(logged) >= time.Minute {
+			f.lg.Printf("%d texts pending, %d embedded after %s, %.0f a minute since the wait began", texts.Pending, texts.Embedded, seconds(waited), rate)
+			logged = at
+		}
+		if !f.sleep(ctx, min(f.poll, f.embedDrain-waited)) {
+			return ctx.Err()
+		}
+		if texts, err = count(); err != nil {
+			return err
+		}
+	}
+	f.lg.Printf("no text waits for its vector, after %s", seconds(f.now().Sub(start)))
+	return nil
 }
 
 type coverageKind struct {
