@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"slices"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -79,7 +78,7 @@ func RequireSeen(ctx context.Context, q store.Queryer, viewer model.Viewer, proj
 	switch {
 	case !viewer.AnyPrivate:
 		return nil
-	case project != "" && !slices.Contains(viewer.Sees, project):
+	case project != "" && !viewer.Reads(project):
 		return ErrProjectUnseen
 	case issue == "":
 		return nil

@@ -3,8 +3,10 @@
 package going_test
 
 import (
+	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -101,4 +103,35 @@ func TestAStartAboutAHiddenNameAnswersAsAboutOneThatNobodyMade(t *testing.T) {
 	requireStarts("once a project is private", sees, theirs)
 	w.takeTheMemberOff(t)
 	requireAlike("once the member left the project", sees)
+}
+
+// Every statement of the request counts, since what a start asks about its name isn't all about runs.
+func TestAStartAboutANameAddsNoStatementWhileEveryProjectIsPublic(t *testing.T) {
+	t.Parallel()
+	trace := &apitest.ListReadStatements{}
+	w := newGoingWorld(t, testserver.TestServerOptions{Tracer: trace})
+	start := func(about map[string]string) int {
+		t.Helper()
+		request, answer := w.member.request(t, http.MethodPost, apitest.CommandBarRuns, runInput(about, "")), httptest.NewRecorder()
+		trace.Take()
+		w.rig.Handler.ServeHTTP(answer, request.WithContext(context.WithValue(request.Context(), apitest.CountedRead{}, true)))
+		apitest.RequireTaken(t, "start a run", answer, http.StatusCreated)
+		return len(trace.Take())
+	}
+	start(nil)
+	for _, state := range []struct {
+		name           string
+		project, issue int
+	}{{"while every project is public", 0, 0}, {"once a project is private", 0, 1}} {
+		if state.issue != 0 {
+			w.rig.MakePrivate(t)
+		}
+		plain := start(nil)
+		project, issue := start(map[string]string{"project": apitest.PrivateTestProject}), start(map[string]string{"issue": w.hiddenIssue})
+		t.Logf("%s a start sends %d statements, %d about a project and %d about an issue", state.name, plain, project, issue)
+		if project != plain+state.project || issue != plain+state.issue {
+			t.Errorf("%s a start sends %d statements, %d about a project and %d about an issue, want %d and %d more",
+				state.name, plain, project, issue, state.project, state.issue)
+		}
+	}
 }
