@@ -345,14 +345,22 @@ func TestAnOwnersOwnWordStartsNoReadToTheEnd(t *testing.T) {
 	for seq := uint64(1); seq <= 20; seq++ {
 		mail = append(mail, func() (route.Copy, route.Message) { return copyFor("session", strings.Repeat("a", 64), seq) })
 	}
-	for name, lost := range map[string]int32{"every answer comes": 0, "the second word's answer is lost": 2} {
-		t.Run(name, func(t *testing.T) {
-			session := fmt.Sprintf("alone-%d", lost)
+	for i, tc := range []struct {
+		name  string
+		lost  int32
+		lands bool
+	}{{"every answer comes", 0, true}, {"the second word's answer is lost", 2, true}, {"the second word's write is lost", 2, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			session := fmt.Sprintf("alone-%d", i)
 			stood := store(t, js, session, mail...)
 			var writes atomic.Int32
 			w := New(intercepted{JetStream: js, publish: func(ctx context.Context, msg *nats.Msg, opts ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+				lost := writes.Add(1) == tc.lost
+				if lost && !tc.lands {
+					return nil, nats.ErrTimeout
+				}
 				ack, err := js.PublishMsg(ctx, msg, opts...)
-				if writes.Add(1) == lost {
+				if lost {
 					return nil, nats.ErrTimeout
 				}
 				return ack, err

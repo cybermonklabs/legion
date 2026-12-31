@@ -5,7 +5,6 @@ package copywrite
 import (
 	"bytes"
 	"context"
-	"errors"
 	"fmt"
 	"strconv"
 	"strings"
@@ -370,13 +369,20 @@ func BenchmarkCopies(b *testing.B) {
 				w.Send(c, m, func(r Result) {
 					if r.Answer.Outcome != Stored {
 						mu.Lock()
-						failed = errors.New("copy not stored")
+						failed = fmt.Errorf("copy not stored: %w", r.Err)
 						mu.Unlock()
 					}
 					wg.Done()
 				})
 			}
-			wg.Wait()
+			stored := make(chan struct{})
+			go func() { wg.Wait(); close(stored) }()
+			select {
+			case <-stored:
+			case <-time.After(time.Minute):
+				w.cancel()
+				b.Fatalf("%d copies of %d sessions did not end in a minute", b.N, sessions)
+			}
 			b.StopTimer()
 			b.ReportMetric(float64(b.N)/b.Elapsed().Seconds(), "copies/s")
 			closeWriter(b, w)

@@ -181,18 +181,16 @@ type SessionJudged struct {
 // Copies are the copies the window owes against those that ENVOY_MAILBOXES holds. A copy that is stored a
 // second time or out of order behind one of the window's counts as the window's, whenever its message came.
 type Copies struct {
-	Owed       int64 `json:"owed"`
-	Stored     int64 `json:"stored"`
-	Missing    int64 `json:"missing"`
-	TooLate    int64 `json:"too_late"`
-	Doubled    int64 `json:"doubled"`
-	OutOfOrder int64 `json:"out_of_order"`
-	Unowed     int64 `json:"unowed"`
-	// OtherContext are the stored copies under a context that is not their session's own.
-	OtherContext int64 `json:"other_context"`
-	// NoContext are the stored copies of a record that does not hold their context.
-	NoContext int64    `json:"no_context,omitempty"`
-	Examples  []string `json:"examples"`
+	Owed         int64    `json:"owed"`
+	Stored       int64    `json:"stored"`
+	Missing      int64    `json:"missing"`
+	TooLate      int64    `json:"too_late"`
+	Doubled      int64    `json:"doubled"`
+	OutOfOrder   int64    `json:"out_of_order"`
+	Unowed       int64    `json:"unowed"`
+	OtherContext int64    `json:"other_context"`
+	NoContext    int64    `json:"no_context,omitempty"`
+	Examples     []string `json:"examples"`
 }
 
 // QuietCopies are the window's copies to sessions that had rested on the day, whether the run judges them or
