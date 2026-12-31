@@ -123,6 +123,40 @@ func TestALostLeaseIsNoWordOnTheRoleUntilItsAgentCanHaveClaimedAgain(t *testing.
 	}
 }
 
+func TestWhenALeaseThatWasSeenMayBeGone(t *testing.T) {
+	const day = 24 * time.Hour
+	never := time.Time{}
+	held := func(claimed, back, gone time.Time) rolelease.Lease {
+		return rolelease.Lease{Epoch: 1, Holder: &rolelease.Holder{ClaimedAt: claimed, HandedBackAt: back}, GoneAt: gone}
+	}
+	for name, row := range map[string]struct {
+		lease rolelease.Lease
+		lost  time.Time
+		want  bool
+	}{
+		"released for 72 hours by another clock":       {rolelease.Lease{Epoch: 1, ReleasedAt: ago(72*time.Hour - 20*time.Second)}, never, true},
+		"released for less":                            {rolelease.Lease{Epoch: 1, ReleasedAt: ago(72*time.Hour - 21*time.Second)}, never, false},
+		"released long ago, with a gap since":          {rolelease.Lease{Epoch: 1, ReleasedAt: ago(90 * time.Hour), GapAt: ago(time.Hour)}, never, false},
+		"a gap alone, 72 hours old":                    {rolelease.Lease{GapAt: ago(72 * time.Hour)}, never, true},
+		"held by a session that is gone for 30 days":   {held(ago(40*day), never, ago(30*day-20*time.Second)), never, true},
+		"held by a session that is gone for less":      {held(ago(40*day), never, ago(30*day-21*time.Second)), never, false},
+		"held for a year":                              {held(ago(365*day), never, never), never, false},
+		"held since before a loss":                     {held(ago(2*time.Hour), never, never), ago(time.Hour), true},
+		"held since after a loss":                      {held(ago(time.Hour), never, never), ago(2 * time.Hour), false},
+		"held since a moment after a loss":             {held(ago(time.Hour-20*time.Second), never, never), ago(time.Hour), true},
+		"held since 21 seconds after a loss":           {held(ago(time.Hour-21*time.Second), never, never), ago(time.Hour), false},
+		"held since before a loss, handed back since":  {held(ago(3*time.Hour), ago(time.Hour), never), ago(2 * time.Hour), false},
+		"held since before a loss, with a gap since":   {held(ago(3*time.Hour), never, never).WithGap(ago(time.Hour)), ago(2 * time.Hour), true},
+		"released before a loss":                       {rolelease.Lease{Epoch: 1, ReleasedAt: ago(2 * time.Hour)}, ago(time.Hour), true},
+		"released after a loss":                        {rolelease.Lease{Epoch: 1, ReleasedAt: ago(time.Hour)}, ago(2 * time.Hour), false},
+		"claimed after a loss, and no time of release": {rolelease.Lease{Epoch: uint64(ago(time.Hour).UnixMicro())}, ago(2 * time.Hour), false},
+	} {
+		if got := row.lease.MayBeGone(now, row.lost); got != row.want {
+			t.Errorf("%s: a lease may be gone: %v, want %v", name, got, row.want)
+		}
+	}
+}
+
 func TestALeaseEndsAfterItsHolderWent(t *testing.T) {
 	const day = 24 * time.Hour
 	goneSince := func(age time.Duration) func(*rolelease.Lease) {
