@@ -185,17 +185,6 @@ func (s *Server) requireReadReplyParent(ctx context.Context, id string) error {
 	return err
 }
 
-func attemptAsCommitted(deliveries []model.MessageDelivery) []model.MessageDelivery {
-	if len(deliveries) == 0 {
-		return deliveries
-	}
-	first := deliveries[0]
-	return []model.MessageDelivery{{
-		MessageID: first.MessageID, Attempt: first.Attempt, Delivery: first.Delivery, State: model.DeliveryStatePending,
-		CreatedAt: first.CreatedAt, RequestedBy: first.RequestedBy,
-	}}
-}
-
 func noteAgentSend(ctx context.Context, message *model.Message) {
 	if len(message.Deliveries) != 0 {
 		attempt := &message.Deliveries[0]
@@ -230,7 +219,7 @@ func (s *Server) replayAgentMessage(w http.ResponseWriter, r *http.Request, poin
 	}
 	if !seen {
 		core.WithholdWriteRecipients(r.Context())
-		message.Deliveries = attemptAsCommitted(message.Deliveries)
+		message.Deliveries = core.AttemptsAsCommitted(message.Deliveries)
 	}
 	accesslog.NoteDirectMessage(r.Context(), message.ID, point.LiveView && hasLiveViewMessageSource(r))
 	core.WriteJSON(w, http.StatusCreated, core.NewShapedMessage(message, texttrees.Wanted(r)))
