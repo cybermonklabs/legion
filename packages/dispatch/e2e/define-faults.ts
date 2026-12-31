@@ -32,6 +32,10 @@ const DEFINING = `Defining “${WORDS}”…`;
 const FAILED = "Dispatch could not define these words.";
 const DEFINITIONS_PATH = "/api/v2/definitions";
 const BOUND_MS = 150_000;
+const HELD_DEFINE_TEST_BOUND_MS = 10_000;
+const HELD_DEFINE_END_TOLERANCE_MS = 3_000;
+const usesHeldDefineTestBound =
+  process.env.DISPATCH_TEST_DEFINE_BOUND?.trim() === `${HELD_DEFINE_TEST_BOUND_MS / 1_000}s`;
 const WATCH_MS = 210_000;
 const RELEASE_BY_MS = WATCH_MS + 60_000;
 export const DEFINE_ROW_TIMEOUT_MS = RELEASE_BY_MS + 60_000;
@@ -328,6 +332,7 @@ interface InsertRecord {
   readonly held: boolean;
   readonly action: "hold" | "refuse";
   endedAt?: number;
+  endedNoLaterThan?: number;
   endedBy?: "slept" | "cancelled" | "ended";
 }
 
@@ -423,7 +428,7 @@ async function installTrigger(
     table,
   });
   const lastHeldAt = new Map<number, number>();
-  const polledEndAt = new Map<number, number>();
+  const polledEnd = new Map<number, { lastHeldAt: number; firstGoneAt: number }>();
   let fixtureEndsSleepers = false;
   const record = async (): Promise<TriggerRecord> => {
     const read = JSON.parse(
@@ -447,18 +452,20 @@ async function installTrigger(
       const heldAt = lastHeldAt.get(insert.n);
       if (insert.held) {
         lastHeldAt.set(insert.n, read.at);
-        polledEndAt.delete(insert.n);
+        polledEnd.delete(insert.n);
       } else if (
         heldAt !== undefined &&
         !fixtureEndsSleepers &&
         insert.leftAt === null &&
         insert.cancelledAt === null &&
-        insert.refusedAt === null
+        insert.refusedAt === null &&
+        !polledEnd.has(insert.n)
       ) {
-        polledEndAt.set(insert.n, heldAt);
+        polledEnd.set(insert.n, { lastHeldAt: heldAt, firstGoneAt: read.at });
       }
-      const polled = polledEndAt.get(insert.n);
-      insert.endedAt = insert.leftAt ?? insert.cancelledAt ?? polled;
+      const polled = polledEnd.get(insert.n);
+      insert.endedAt = insert.leftAt ?? insert.cancelledAt ?? polled?.lastHeldAt;
+      insert.endedNoLaterThan = insert.leftAt ?? insert.cancelledAt ?? polled?.firstGoneAt;
       insert.endedBy =
         insert.leftAt !== null
           ? "slept"
@@ -889,6 +896,19 @@ export async function checkDefineEnds(
           ["cancelled", "ended"],
           `(${letter}) Dispatch, not the fixture, cancelled or ended the statement`
         ).toContain(first?.endedBy);
+      }
+      if (usesHeldDefineTestBound) {
+        expect(
+          first?.leftAt,
+          `(${letter}) Dispatch ended the insert before the fixture woke`
+        ).toBeNull();
+        expect(
+          (first?.endedNoLaterThan ?? Infinity) - (first?.enteredAt ?? 0),
+          `(${letter}) Dispatch ended the held insert within 3 seconds of its 10-second test bound`
+        ).toBeLessThanOrEqual(HELD_DEFINE_TEST_BOUND_MS + HELD_DEFINE_END_TOLERANCE_MS);
+        expect(rows, `(${letter}) the ended insert left no definition to recover`).toHaveLength(
+          0
+        );
       }
       expect(
         beforeCount?.inserts.some((insert) => insert.held),
