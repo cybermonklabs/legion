@@ -2304,6 +2304,9 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   On other subjects, `KeepOf` returns only the stored subject as the origin.
   The relay also requires an owed receipt's id to belong to the listener's `envoy.receipt.` namespace.
 
+- The stream compares message ids over all its subjects, so the message that a duplicate names can be one that the drain of the role's kept lanes hands to nobody, and no writer takes such a message for its own copy, except a withdrawal mark.
+  A takeover copy or a withdrawal that meets the mark of its own frame lets that mark stand, because the message was withdrawn on purpose; a mark whose source the listener's check refuses does not stand.
+
 - Only keyed listener admission reserves predictable future-copy room, while the original sender awaits acceptance, including when no session holds the role.
   One listener-owned builder supplies the takeover copy for actual publication and admission; the bus checks that supplied copy's bytes.
   Delivery of accepted mail checks the actual publication's bytes, not a hypothetical later copy.
