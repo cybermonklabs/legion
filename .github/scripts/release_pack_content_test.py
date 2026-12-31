@@ -54,6 +54,28 @@ def _make_writable(root):
                 fp.chmod(fp.stat().st_mode | stat.S_IWUSR)
 
 
+def _normalize_skill_modes(root):
+    """Strip execute bits from shared skill data under *root*/skills/.
+
+    Git tracks every file under skills/ as 100644 (non-executable).
+    Bazel runfiles may mark them executable.  ``_make_writable`` adds
+    ``S_IWUSR`` but preserves the execute bit, so ``cp -R`` and
+    ``chmod -R go-w,a+rX`` in the prepack hooks propagate the
+    spurious mode into tarballs.  This walks only the shared skills
+    directory and sets each non-symlink regular file to ``0o644``.
+    """
+    skills_dir = Path(root) / "skills"
+    if not skills_dir.is_dir():
+        return
+    for dirpath, dirnames, filenames in os.walk(skills_dir):
+        dp = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if not (dp / d).is_symlink()]
+        for fn in filenames:
+            fp = dp / fn
+            if not fp.is_symlink():
+                fp.chmod(0o644)
+
+
 def _install_dependencies(target_dir):
     """Install workspace dependencies into *target_dir* from the declared archive.
 
@@ -352,6 +374,8 @@ def _stage_working_copy(tmpdir_path):
         )
 
     _make_writable(work)
+
+    _normalize_skill_modes(work)
 
     # When Bazel resolves directory symlinks into declared files, the
     # entries under packages/claude-envoy/skills/ that are relative
