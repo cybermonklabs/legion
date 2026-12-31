@@ -360,6 +360,7 @@ export class ReferencedByReads implements ReferencedByRead {
   };
   readonly #counts = new Map<number, number>();
   #awaited = false;
+  #reach = 0;
   #running = false;
   #unhold: (() => void) | undefined;
 
@@ -512,19 +513,19 @@ export class ReferencedByReads implements ReferencedByRead {
     if (query.state.fetchStatus === "idle") this.#release();
     else this.#hold();
     const next = query.state.fetchMeta?.fetchMore !== undefined;
-    if (action.type === "fetch" && !next && query.state.data !== undefined) {
-      const pages = this.#held();
-      this.#awaited = [...this.#lists].some((list) => stopsShort(pages, list.drawn.rows));
+    if (action.type === "fetch") {
+      this.#reach = this.#target();
+      this.#awaited = stopsShort(this.#held(), this.#reach);
     }
     if (action.type === "error") {
       this.#settled += 1;
       if (query.state.data === undefined) return;
       if (next) {
-        this.#fail(heldRows(this.#held()) + REFERENCED_BY_PAGE_ROWS);
+        this.#fail();
         query.setState({ ...query.state, isInvalidated: false });
       } else {
         this.#set({ refreshFailed: true });
-        if (this.#awaited) this.#fail(this.#target());
+        if (this.#awaited) this.#fail();
       }
       return;
     }
@@ -559,10 +560,10 @@ export class ReferencedByReads implements ReferencedByRead {
     return window;
   }
 
-  #fail(window: number): void {
+  #fail(): void {
     if (this.#state.failed !== undefined) return;
     const again = [...this.#asks].find((ask) => ask.again !== undefined)?.again;
-    this.#set({ failed: { again, window } });
+    this.#set({ failed: { again, window: Math.max(this.#reach, this.#target()) } });
   }
 
   #set(patch: Partial<ReferencedByReadState>): void {
@@ -620,7 +621,7 @@ export class ReferencedByReads implements ReferencedByRead {
     if (this.#settled === settled) return "cancelled";
     const asks = [...this.#asks];
     if (answer.isError) {
-      if (before !== undefined && asks.some((ask) => ask.pressed)) this.#fail(this.#target());
+      if (before !== undefined && asks.some((ask) => ask.pressed)) this.#fail();
       return "failed";
     }
     if (answer.data?.pages[0]?.sent === before?.pages[0]?.sent) {
