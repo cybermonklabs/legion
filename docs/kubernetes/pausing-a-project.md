@@ -68,6 +68,8 @@ Resume asks for eligible work and respects an issue's Backlog, Close and other s
 
 On upgrade, a pending `pause_stop` row from an earlier daemon is cancelled without stopping the role.
 Where the earlier daemon already stopped a role and recorded that the pause owes it a launch, Resume keeps the exact claim generation and releases the owed launch.
+This includes a launch recorded after Resume when an earlier stop cut the worker's start short.
+For a task worker, the roster reads the queued claim before starting the owed launch.
 
 **The pods.**
 The pause neither deletes a pod nor saves its workspace.
