@@ -301,9 +301,6 @@ var keyStatements = func() map[keyForm]string {
 		if row.triesShared {
 			statements[keyForm{row, sharedTry}] = tryKeysSQL("pg_try_advisory_xact_lock_shared", first, second)
 		}
-		if row == &OwnerIssue {
-			statements[keyForm{row, keyWait}] = strings.Replace(statements[keyForm{row, keyWait}], "order by ", "order by split_part(k.input, ':', 1), ", 1)
-		}
 	}
 	return statements
 }()
