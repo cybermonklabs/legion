@@ -169,7 +169,6 @@ type CheckBlock struct {
 	Program         string             `json:"program,omitempty"`
 	RequiredWords   string             `json:"-"`
 	CI              *model.CheckCI     `json:"ci,omitempty"`
-	Report          *model.CheckReport `json:"report,omitempty"`
 	CIUnread        bool               `json:"ci_unread,omitempty" description:"True while the check's ci, or the CI of any of its heads, is unread. Left out otherwise."`
 	Version         int                `json:"version"`
 	SHA256          string             `json:"sha256"`

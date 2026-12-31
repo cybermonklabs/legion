@@ -153,8 +153,6 @@ func TestEveryDispatchFactIsReadBackBeforeItApplies(t *testing.T) {
 				payload := object(t, event, "payload")
 				payload["by"], payload["by_seq"] = "OTHER-2", 15
 			})},
-		{name: "test_report.recorded", eventType: "test_report.recorded", want: "DispatchResultChanged",
-			pair: testReportPair, fields: []string{"Seq"}, diverge: seqAlone},
 	}
 
 	for _, typ := range dispatchFactTypes {

@@ -330,7 +330,7 @@ func (g *statesGitHub) summary(from time.Time) string {
 		return "no request"
 	}
 	var parts []string
-	for _, maker := range []string{statesMakerApp, statesMakerIntake, statesMakerReconcile, statesMakerRepair, statesMakerBackfill, statesMakerDaemon, statesMakerReportIdentity, statesMakerSettlement, statesMakerNobody} {
+	for _, maker := range []string{statesMakerApp, statesMakerIntake, statesMakerReconcile, statesMakerRepair, statesMakerBackfill, statesMakerDaemon, statesMakerSettlement, statesMakerNobody} {
 		if counts[maker] > 0 {
 			parts = append(parts, fmt.Sprintf("%s %d", maker, counts[maker]))
 		}
@@ -340,14 +340,6 @@ func (g *statesGitHub) summary(from time.Time) string {
 
 func (g *statesGitHub) answer(maker, token, method, path string, query url.Values, body []byte) (int, any) {
 	switch {
-	case maker == statesMakerReportIdentity:
-		if method == http.MethodGet {
-			g.mu.Lock()
-			answer := g.reportIdentity[path]
-			g.mu.Unlock()
-			return http.StatusOK, answer
-		}
-		return http.StatusMethodNotAllowed, map[string]any{"message": "Method not allowed"}
 	case maker == statesMakerSettlement:
 		return http.StatusInternalServerError, map[string]any{"message": "the check states proof's stand-in answers every read attributable to state settlement 500"}
 	case statesIsJWT(token):
@@ -593,7 +585,7 @@ const statesRepositoryID = 4242
 
 func statesRepository(full string) map[string]any {
 	owner, name, _ := strings.Cut(full, "/")
-	return map[string]any{"id": statesRepositoryID, "full_name": full, "name": name, "owner": map[string]any{"login": owner, "id": 4844}, "default_branch": "main"}
+	return map[string]any{"id": statesRepositoryID, "full_name": full, "name": name, "owner": map[string]any{"login": owner}, "default_branch": "main"}
 }
 
 func statesPullObject(pull statesPull) map[string]any {

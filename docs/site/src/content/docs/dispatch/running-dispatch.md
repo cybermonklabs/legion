@@ -1041,8 +1041,7 @@ its first reading, and after GitHub no longer has the repository it read before.
   (the import a push of a source's branch starts counts as `architecture_import` too),
   `ci_reconcile` and `ci_verify` (the legacy polling loops),
   `ci_repair` (the [CI repair](/legion/dispatch/server/ci-repair/) the delivery reconcile's pass
-  runs), `default_repository_ids_fill` (the boot pass and authority-change passes that confirm
-  projects' default repository IDs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
+  runs), `parent_pull_requests` (the delivery reconcile's hourly read of the pull requests of a
   fork's parent, with the fork's token), `merge_window` (the
   merge window's reconcile and its evaluator, including the reads that confirm the conflict
   worker's token mints), `merge_group_cancel` (the cancel worker), `merge_bot` (the merge bot's reads, and in the metrics its writes too), `merge_state` (the merge-state reader: its queries of pull requests' `mergeable`, and

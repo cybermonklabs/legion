@@ -88,7 +88,6 @@ export const EVENT_TYPE_MEMBERS: Record<EventType, EventTextEffect> = {
   "subscription.removed": "no_text",
   "suggestion.accepted": "no_text",
   "suggestion.rejected": "no_text",
-  "test_report.recorded": "no_text",
   "thread.follower_added": "no_text",
   "thread.follower_removed": "no_text",
   "user_agent_state.updated": "no_text",

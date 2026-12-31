@@ -408,14 +408,6 @@ export const CHECK_CI_CASES_NOT_ENDED = [
   "ambiguous",
 ] as const;
 
-export const CHECK_CI_CASES_TEST_REPORT = [
-  "test_pass",
-  "test_fail",
-  "test_unknown",
-  "test_not_run",
-  "test_stale",
-] as const;
-
 export const CheckStateChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
   "CheckStateChangedEventPayloadSchema",
   () =>
@@ -436,12 +428,7 @@ export const CheckStateChangedEventPayloadSchema = /* @__PURE__ */ lazySchema(
         result_sources: z
           .array(z.strictObject({ project: z.string(), role: z.string() }).readonly())
           .optional(),
-        ci_case: z.enum([
-          "",
-          ...CHECK_CI_CASES_ENDED,
-          ...CHECK_CI_CASES_NOT_ENDED,
-          ...CHECK_CI_CASES_TEST_REPORT,
-        ]),
+        ci_case: z.enum(["", ...CHECK_CI_CASES_ENDED, ...CHECK_CI_CASES_NOT_ENDED]),
         failed_ci_run_ids: z.array(z.number().int().positive()).optional(),
         serial: z.number().int(),
         quiet: z.literal(true).optional(),

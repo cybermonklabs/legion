@@ -129,35 +129,6 @@ type PassStandsSubject struct {
 	CI      *CheckCI   `json:"ci,omitempty"`
 }
 
-type CheckReportTest struct {
-	TestID    string `json:"test_id"`
-	Outcome   string `json:"outcome" enum:"pass,fail,not_run"`
-	Revision  int    `json:"revision"`
-	Freshness string `json:"freshness" enum:"fresh,stale"`
-}
-
-type CheckReportObservation struct {
-	ReportID        int64             `json:"report_id"`
-	RunID           int64             `json:"run_id"`
-	RunAttempt      int               `json:"run_attempt"`
-	RunKind         string            `json:"run_kind" enum:"pull_request,group,main"`
-	State           string            `json:"state" enum:"pass,fail,unknown,not_run,stale,none"`
-	Tests           []CheckReportTest `json:"tests"`
-	Applicable      bool              `json:"applicable"`
-	AttemptConflict bool              `json:"attempt_conflict"`
-}
-
-type CheckReport struct {
-	RunID        int64                    `json:"run_id"`
-	RunAttempt   int                      `json:"run_attempt"`
-	RunKind      string                   `json:"run_kind" enum:",pull_request,group,main"`
-	RunURL       string                   `json:"run_url,omitempty"`
-	Tests        []CheckReportTest        `json:"tests"`
-	MissingTests []string                 `json:"missing_tests,omitempty"`
-	Reason       string                   `json:"reason"`
-	History      []CheckReportObservation `json:"history,omitempty"`
-}
-
 // The reasons a pass_stands answer and its subjects give. PassStandsReasonPassAndFail is a pass
 // and a fail that count at one commit, from any role. PassSubjectReasonReadFailed is a subject
 // alone: the check runs at that head, of a check CI proves, could not be read.

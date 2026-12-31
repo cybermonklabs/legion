@@ -70,7 +70,7 @@ function checkState(check: CheckStateReads, standing: readonly CheckResult[]): C
   return newest.commit_stands?.answer === "other_commit" ? "older" : "failed";
 }
 
-export type CheckStateReads = Pick<CheckBlock, "ci_unread" | "report" | "results" | "when"> & {
+export type CheckStateReads = Pick<CheckBlock, "ci_unread" | "results" | "when"> & {
   readonly pass_stands?: CheckBlock["pass_stands"];
   readonly subject?: CheckBlock["subject"];
 };
@@ -78,20 +78,9 @@ export type CheckStateReads = Pick<CheckBlock, "ci_unread" | "report" | "results
 export interface CheckStanding {
   readonly state: CheckState;
   readonly stands?: CheckResult;
-  readonly reportCommit?: string;
 }
 
 export function checkStanding(check: CheckStateReads): CheckStanding {
-  if (check.report !== undefined) {
-    const answer = check.pass_stands;
-    if (answer === undefined) return { state: "unreadable" };
-    if (answer.answer === "unknown") return { state: "unmarked" };
-    if (answer.answer === "no" && answer.reason !== "fail") return { state: "no-result" };
-    return {
-      state: answer.answer === "yes" ? "passed" : "failed",
-      ...(answer.commit === undefined ? {} : { reportCommit: answer.commit }),
-    };
-  }
   if (couldNotRead(check)) return { state: "unreadable" };
   if (readsTheLiveDeploy(check) && check.pass_stands?.reason !== "no_result") {
     return liveStanding(check);
@@ -159,9 +148,7 @@ export function namedCommit(checks: readonly CheckStateReads[]): string | undefi
 export function stateAtCommit(standing: CheckStanding, commit: string | undefined): CheckState {
   if (commit === undefined) return standing.state;
   if (standing.state !== "passed" && standing.state !== "failed") return standing.state;
-  return (standing.reportCommit ?? standing.stands?.commit_sha) === commit
-    ? standing.state
-    : "older";
+  return standing.stands?.commit_sha === commit ? standing.state : "older";
 }
 
 export function statementState(

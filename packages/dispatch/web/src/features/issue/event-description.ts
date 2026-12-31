@@ -87,11 +87,6 @@ const CHECK_CI_CASE_WORDS: Readonly<
   not_started: "the read of CI had not started",
   ambiguous:
     "the CI runs of its name ended and give no one outcome: runs of two or more workflow files, runs one suite's recorded attempts cannot tell apart, or two suites of one workflow file that give two outcomes",
-  test_pass: "every declaring test in the report passed",
-  test_fail: "a declaring test in the report failed",
-  test_unknown: "the test reports do not decide the check",
-  test_not_run: "a declaring test did not run",
-  test_stale: "a test declares a different revision of this check",
 };
 
 const NODE_ACT_VERBS: Readonly<Record<NodeChangedEventPayload["nodes"][number]["act"], string>> = {
@@ -449,8 +444,6 @@ function describe(event: DispatchEvent): string | SentencePart[] {
       return `Check ${event.payload.check_block_id}'s result at ${event.payload.commit_sha} was retracted: ${event.payload.reason}`;
     case "result.superseded":
       return `The result for check ${event.payload.check_block_id} at ${event.payload.commit_sha} was replaced.`;
-    case "test_report.recorded":
-      return `Recorded a test report from CI run ${event.payload.run_id} attempt ${event.payload.run_attempt} at ${event.payload.commit}.`;
     case "check.state_changed": {
       const sentence = checkStateSentence(event.payload);
       return `${sentence.charAt(0).toUpperCase()}${sentence.slice(1)}`;

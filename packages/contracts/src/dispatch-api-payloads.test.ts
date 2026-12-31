@@ -56,24 +56,6 @@ describe("check.state_changed as Go writes it", () => {
     });
   }
 
-  test("the schema reads exactly the five test report cases", () => {
-    for (const ciCase of [
-      "test_pass",
-      "test_fail",
-      "test_unknown",
-      "test_not_run",
-      "test_stale",
-      "test_skipped",
-    ]) {
-      expect(
-        CheckStateChangedEventPayloadSchema.safeParse({
-          ...(fixture.check_form as Record<string, unknown>),
-          ci_case: ciCase,
-        }).success
-      ).toBe(ciCase !== "test_skipped");
-    }
-  });
-
   test("a notice names failed runs apart from the results that count", () => {
     const payload = {
       ...(fixture.check_form as Record<string, unknown>),

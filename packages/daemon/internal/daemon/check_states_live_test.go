@@ -54,7 +54,6 @@ type statesIssue struct {
 	links           []string
 	opened          statesPull
 	tester          bool
-	reportRevision  int
 }
 
 func (i *statesIssue) head(word string) string {
@@ -77,7 +76,6 @@ type statesProof struct {
 	cases       []statesCase
 	issues      map[string][]*statesIssue
 	dispatchEnv []string
-	reportGrant *statesResultGrant
 	windows     map[string]*rankWindow
 	land        *statesLandGitHub
 	pane        *statesTesterPane
@@ -187,10 +185,6 @@ func newStatesProof(t *testing.T, cases []statesCase) *statesProof {
 	}
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
-	if r.reportGrant != nil {
-		o = bootEnviron(r.cfg, o)
-		o.environ = r.reportGrant.daemonIdentity(o.environment())
-	}
 	r.daemonLog = newRecordingLog(r.log())
 	r.d = startDaemonLogging(t, r.cfg, o, slog.New(r.daemonLog))
 	if r.pane != nil {
