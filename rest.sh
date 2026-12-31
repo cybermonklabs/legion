@@ -7,10 +7,10 @@ KIT=/work/tmp/kit; mkdir -p /work/out; [ -s $KIT/controls16.py ] || exit 71
 D=./internal/dispatch; bad=0
 echo "INPUT head=$J main=$M dirty=$(git status --porcelain | wc -l)"
 tests() { local n=$1 want=$2 q rx l; shift 2; for q in "$@"; do rx=${RX:-$(grep "^$q " $KIT/pkgs.txt | cut -d' ' -f2-)}; l=/work/out/$n.$(echo $q | tr / _).log
-  (cd packages/envoy && go test -tags testhooks -count=1 -v -timeout 50m -run "$rx" $D/$q/) > $l 2>&1; local rc=$?
+  (cd packages/envoy && go test -tags testhooks -count=1 -v -timeout 30m -run "$rx" $D/$q/) > $l 2>&1; local rc=$?
   echo "RUN $n $q exit=$rc passed=$(grep -c -- '^--- PASS' $l) failed=$(grep -c -- '^--- FAIL' $l) skipped=$(grep -c -- '^--- SKIP' $l)"
   grep -ahE '^--- FAIL' $l | sed -E 's/--- FAIL: (\S+) .*/\1/' | sort -u | paste -sd' ' | cut -c1-1500 | sed "s|^|FAILED $n $q: |"
-  grep -aE -- '_test\.go:[0-9]+:|build failed|^panic|^[a-z_/.]+\.go:[0-9]+' $l | grep -avE 'storetest: |cloned from|level=(INFO|WARN|DEBUG)' | cut -c1-330 | head -8 | sed "s/^/  $n: /"
+  grep -aE -- 'build failed|^panic|^[a-z_/.]+\.go:[0-9]+' $l | cut -c1-330 | head -8 | sed "s/^/  $n: /"; python3 $KIT/reasons.py $l $n
   grep -ahE '^--- (PASS|SKIP)' $l | sed -E "s#^--- (PASS|SKIP): (\S+) .*#NAME $n $q \1 \2#"
   grep -ahE '^--- (PASS|FAIL): ' $l | sed -E 's/^--- (PASS|FAIL): (\S+) \((.*)s\)$/\3 \2 \1/' | sort -rn | head -12 | sed "s|^|TIME $n $q |"
   grep -ahoE 'ROWS (words|page) .*' $l | sed "s/^/$n: /"; grep -ahE 'GET .* rows, and then' $l | sed -E "s/^ +/$n: /" | cut -c1-300
