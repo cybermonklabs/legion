@@ -114,6 +114,7 @@ func TestBuildShadowFromFile(t *testing.T) {
 		{"recorded-group-not-in-journal", func(r map[string]any) {
 			recordAppend(r, map[string]any{"stagings": []any{map[string]any{"id": shadowAbsent, "commit": sha("5a5a"), "result": "passed"}},
 				"members": []any{}, "counted": true}, "session", "groups")
+			shadowReaderNames(r)
 		}, 1, "the session's record names staging " + shadowAbsent + ", but the journal holds no stage-mode group " + shadowAbsent + " on the build service " + window},
 
 		// A merge call or a merge-bot post for a stage group.
@@ -320,6 +321,8 @@ func TestBuildShadowHelpGivesPurposeEvidenceExitsFlagsAndSessionShape(t *testing
 		`"planted"`, `"staging"`, `"member"`, `"comment"`, `"merged_stack"`,
 		"no_result", "runs_missing", "not_merged_at_tested_head", "other_changes", "planted_fault", "FAILED", "TIMEOUT", "FAILED_TO_BUILD",
 		"At least 25 groups count", "UUIDv7", "release", "half_of", "group_id", "smoke window",
+		"no run id", "leaves that member's comparison unread", "the planted member the only member that left the group for its own failure",
+		"names each staging that the session's record names", "a version ends at",
 		"the first staging start of the first stage-mode group at the first release that holds the full-coverage and shared-cache change",
 		"-since", "-until", "-session", "-objects", "-query-dir", "-ref-prefix", "-principal", "-cluster", "-project", "-namespace",
 	} {

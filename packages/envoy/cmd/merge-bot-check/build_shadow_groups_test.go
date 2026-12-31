@@ -43,7 +43,26 @@ func shadowRecord(t *testing.T, copies int) map[string]any {
 	stackSet(r, shadowPlantedStaging, "session", "planted", "staging")
 	stackSet(r, 302, "session", "planted", "member")
 	stackSet(r, "Planted fault: #302 fails //c:c_test on purpose, so the bot must fail its group with the cause leaves #302.", "planted_comment", "body")
+	shadowReaderNames(r)
 	return r
+}
+
+// shadowReaderNames has the reader's comment name each staging of the session's record that it
+// does not name yet, as the comment of a reader that checked each comparison and cause does.
+func shadowReaderNames(r map[string]any) {
+	c := shadowAt(r, "id", shadowReaderID, "reader_comments")
+	body := c["body"].(string)
+	var ids []string
+	for _, g := range stackValue(r, "session", "groups").([]any) {
+		for _, s := range stackValue(g, "stagings").([]any) {
+			if id := s.(map[string]any)["id"].(string); !strings.Contains(body, id) && !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	if len(ids) > 0 {
+		c["body"] = body + " Stagings checked: " + strings.Join(ids, ", ") + "."
+	}
 }
 
 // shadowAddCopy adds a copy of staging from as staging id of the bot's group group: the staging,
@@ -292,10 +311,12 @@ func TestBuildShadowJudgesTheRecordsGroups(t *testing.T) {
 			"FAIL: the session's record leaves out stage-mode staging " + copy1}},
 		{name: "staging-the-journal-does-not-hold", edit: func(r map[string]any) {
 			recordAppend(r, map[string]any{"id": shadowAbsent, "commit": sha("5a5a"), "result": "passed"}, "session", "groups", 2, "stagings")
+			shadowReaderNames(r)
 		}, code: 1, lines: []string{
 			"FAIL: the session's record names staging " + shadowAbsent + ", but the journal holds no stage-mode group " + shadowAbsent + " on the build service " + window}},
 		{name: "staging-of-the-github-tester", edit: func(r map[string]any) {
 			recordAppend(r, map[string]any{"id": shadowGitHub, "commit": sha("7c7c"), "result": "passed"}, "session", "groups", 2, "stagings")
+			shadowReaderNames(r)
 		}, code: 1, lines: []string{
 			"FAIL: the session's record names staging " + shadowGitHub + ", but the journal holds no stage-mode group " + shadowGitHub + " on the build service " + window}},
 		{name: "group-with-no-staging", edit: func(r map[string]any) {
@@ -372,6 +393,12 @@ func TestBuildShadowJudgesTheRecordsGroups(t *testing.T) {
 			"FAIL: group " + copy1 + " is counted with a run of main missing for #201: the run at its merge commit " + sha("e0c9") + " is of commit " + other}},
 		{name: "failures-of-a-run-of-main-unread", edit: func(r map[string]any) { recordDelete(shadowMember(r, copy1, 202), "failures", "merge_run") }, code: 1, lines: []string{
 			"FAIL: group " + copy1 + " is counted with a run of main missing for #202: the failures of the run at its merge commit " + sha("e0ca") + " were not read"}},
+		{name: "run-of-main-with-no-run-id", edit: func(r map[string]any) { stackSet(shadowMember(r, copy1, 201), " ", "merge_run", "run") }, code: 1, lines: []string{
+			"FAIL: group " + copy1 + " is counted with a run of main missing for #201: the run at its merge commit " + sha("e0c9") + " gives no run id"}},
+		{name: "runs_missing-holds-for-a-run-with-no-run-id", edit: func(r map[string]any) {
+			stackSet(shadowMember(r, copy1, 201), "", "parent_run", "run")
+			shadowUncount(r, copy1, "runs_missing")
+		}, lines: []string{counts(27, 25, 25, 2), pass}},
 		{name: "runs_missing-holds", edit: func(r map[string]any) {
 			delete(shadowMember(r, copy1, 201), "parent_run")
 			shadowUncount(r, copy1, "runs_missing")
@@ -421,6 +448,18 @@ func TestBuildShadowJudgesTheRecordsGroups(t *testing.T) {
 			stackSet(shadowMember(r, copy1, 202), shadowFailures("FLAKY", "a.TestA"), "merge_run", "failures")
 		}, code: 3, lines: []string{
 			`UNKNOWN: the session's record gives #202's run at ` + sha("e0ca") + ` a failure of //a:a_test with status "FLAKY", which is none of FAILED, TIMEOUT and FAILED_TO_BUILD`}},
+		{name: "run-of-main-missing-beside-a-failure-with-a-status-r5-does-not-count", edit: func(r map[string]any) {
+			delete(shadowMember(r, copy1, 201), "parent_run")
+			stackSet(shadowMember(r, copy1, 202), shadowFailures("FLAKY", "a.TestA"), "merge_run", "failures")
+		}, code: 1, verdicts: 2, lines: []string{
+			"FAIL: group " + copy1 + " is counted with a run of main missing for #201: no run at its parent " + sha("f001"),
+			`UNKNOWN: the session's record gives #202's run at ` + sha("e0ca") + ` a failure of //a:a_test with status "FLAKY", which is none of FAILED, TIMEOUT and FAILED_TO_BUILD`}},
+		{name: "new-failure-beside-a-failure-with-no-label", edit: func(r map[string]any) {
+			newFailure(r)
+			stackSet(shadowMember(r, copy1, 201), []any{map[string]any{"label": "", "status": "FAILED", "records": []any{"a.TestA"}}}, "parent_run", "failures")
+		}, code: 1, verdicts: 2, lines: []string{
+			"FAIL: the bot passed group " + copy1 + ", but #202's merge commit " + sha("e0ca") + " has failures its parent lacks: //a:a_test",
+			"UNKNOWN: the session's record gives #201's run at " + sha("f001") + " a failure with no label"}},
 		{name: "new-failure-with-other-changes", edit: both(otherChanges, newFailure), code: 1, lines: []string{
 			"FAIL: group " + copy1 + " is counted where other changes that the train merged between its members can cause the failure at #202's merge commit: " + other + " is not #201's merge commit"}},
 		{name: "other_changes-holds", edit: both(otherChanges, newFailure, func(r map[string]any) { shadowUncount(r, copy1, "other_changes") }),
@@ -436,8 +475,18 @@ func TestBuildShadowJudgesTheRecordsGroups(t *testing.T) {
 			"FAIL: group " + copy1 + " is counted, but gives the reason runs_missing"}},
 		{name: "group-that-does-not-count-with-no-reason", edit: func(r map[string]any) { shadowGroup(r, copy1)["counted"] = false }, code: 1, lines: []string{
 			"FAIL: group " + copy1 + " does not count, and the session's record gives no reason"}},
-		{name: "reason-outside-the-codes", edit: func(r map[string]any) { shadowUncount(r, copy1, "flaky") }, code: 3, lines: []string{
-			`UNKNOWN: group ` + copy1 + ` gives the reason "flaky", which is none of no_result, runs_missing, not_merged_at_tested_head, other_changes and planted_fault`}},
+		{name: "reason-outside-the-codes", edit: func(r map[string]any) { shadowUncount(r, copy1, "flaky") }, code: 1, lines: []string{
+			`FAIL: group ` + copy1 + ` gives the reason "flaky", which is none of no_result, runs_missing, not_merged_at_tested_head, other_changes and planted_fault`}},
+		{name: "counted-group-with-a-reason-outside-the-codes", edit: func(r map[string]any) { shadowGroup(r, copy1)["reason"] = "flaky" }, code: 1, verdicts: 2, lines: []string{
+			`FAIL: group ` + copy1 + ` gives the reason "flaky", which is none of no_result, runs_missing, not_merged_at_tested_head, other_changes and planted_fault`,
+			"FAIL: group " + copy1 + " is counted, but gives the reason flaky"}},
+		{name: "counted-group-with-a-reason-outside-the-codes-and-a-run-missing", edit: func(r map[string]any) {
+			shadowGroup(r, copy1)["reason"] = "flaky"
+			delete(shadowMember(r, copy1, 201), "parent_run")
+		}, code: 1, verdicts: 3, lines: []string{
+			`FAIL: group ` + copy1 + ` gives the reason "flaky", which is none of no_result, runs_missing, not_merged_at_tested_head, other_changes and planted_fault`,
+			"FAIL: group " + copy1 + " is counted with a run of main missing for #201: no run at its parent " + sha("f001"),
+			"FAIL: group " + copy1 + " is counted, but gives the reason flaky"}},
 		{name: "planted_fault-of-another-group", edit: func(r map[string]any) { shadowUncount(r, copy1, "planted_fault") }, code: 1, lines: []string{
 			"FAIL: group " + copy1 + " does not count as planted_fault, but the planted fault names staging " + planted + " of another group"}},
 		{name: "planted-group-with-another-reason", edit: func(r map[string]any) { shadowGroup(r, planted)["reason"] = "no_result" }, code: 1, lines: []string{
@@ -517,6 +566,31 @@ func TestBuildShadowJudgesTheRecordsGroups(t *testing.T) {
 			stackDrop(r, 0, "reader_comments")
 			stackSet(r, "Reader's check of merge-bot-record-json@v31: each comparison holds.", "reader_comments", 0, "body")
 		}, code: 1, lines: []string{"FAIL: no reader's comment names merge-bot-record-json@v3"}},
+		{name: "reader-comment-names-v3beta", edit: func(r map[string]any) {
+			stackDrop(r, 0, "reader_comments")
+			c := shadowAt(r, "id", reader, "reader_comments")
+			c["body"] = strings.Replace(c["body"].(string), "merge-bot-record-json@v3:", "merge-bot-record-json@v3beta:", 1)
+		}, code: 1, lines: []string{"FAIL: no reader's comment names merge-bot-record-json@v3"}},
+		{name: "reader-comment-names-v3-at-the-end-of-a-sentence", edit: func(r map[string]any) {
+			c := shadowAt(r, "id", reader, "reader_comments")
+			c["body"] = strings.Replace(c["body"].(string), "merge-bot-record-json@v3:", "the record:", 1) + " Read merge-bot-record-json@v3."
+		}, lines: []string{
+			"the reader's comment " + reader + " names merge-bot-record-json@v3: its session " + shadowReaderSession +
+				" started at 2026-12-24T11:40:00Z, after release v1.2.0 (published 2026-12-24T08:00:00Z), the newest before the last staging ended at 2026-12-24T11:20:00Z",
+			pass}},
+		{name: "reader-comment-leaves-out-a-staging", edit: func(r map[string]any) {
+			c := shadowAt(r, "id", reader, "reader_comments")
+			c["body"] = strings.ReplaceAll(c["body"].(string), copy1, "")
+		}, code: 1, lines: []string{
+			"FAIL: the reader's comment " + reader + " does not name staging " + copy1 + " of the session's record, so it does not show the reader checked their comparisons and causes"}},
+		{name: "reader-comment-leaves-out-seven-stagings", edit: func(r map[string]any) {
+			c := shadowAt(r, "id", reader, "reader_comments")
+			for k := 1; k <= 7; k++ {
+				c["body"] = strings.ReplaceAll(c["body"].(string), fmt.Sprintf("01a2a77e-5%03d-7000-8000-%012d", k, k), "")
+			}
+		}, code: 1, lines: []string{
+			"FAIL: the reader's comment " + reader + " does not name stagings " + copy1 + ", " + copy2 +
+				", 01a2a77e-5003-7000-8000-000000000003, 01a2a77e-5004-7000-8000-000000000004, 01a2a77e-5005-7000-8000-000000000005 and 2 more of the session's record, so it does not show the reader checked their comparisons and causes"}},
 		{name: "reader-session-started-before-the-newest-release", edit: func(r map[string]any) {
 			stackSet(r, shadowEarlySession, "reader_comments", 1, "author", "id")
 			recordAppend(r, map[string]any{"tag_name": "v1.2.1", "published_at": "2026-12-24T11:10:00Z", "draft": false}, "releases")
@@ -587,13 +661,15 @@ func TestBuildShadowJudgesTheRecordsGroups(t *testing.T) {
 }
 
 // shadowCopyAt adds a copy of 01…01 as staging id of the bot's group group, started at start,
-// and, unless named, leaves it out of the session's record.
+// and, unless named, leaves it out of the session's record; named, the reader's comment names it.
 func shadowCopyAt(r map[string]any, id, group string, k int, numbers map[int]int, start string, named bool) {
 	shadowAddCopy(r, shadowPassed, id, group, k, numbers)
 	shadowAt(r, "id", id, "stagings")["started_at"] = start
 	if !named {
 		shadowForget(r, id)
+		return
 	}
+	shadowReaderNames(r)
 }
 
 // shadowForget leaves the record group of staging id out of the session's record.
@@ -699,5 +775,35 @@ func TestBuildShadowCountsGroupsInTheWindowOfTheirFirstStaging(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A version a reader's comment names is <artifact>@v<N> where the name starts a word and the
+// digits end it: at the end of the text, a space, or a mark other than -, _ and a . that a letter
+// or digit follows.
+func TestBuildShadowReadsTheVersionsAReaderNames(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		body string
+		want []int
+	}{
+		{"Read merge-bot-record-json@v3", []int{3}},
+		{"Read merge-bot-record-json@v3.", []int{3}},
+		{"Read merge-bot-record-json@v3. Then the stagings.", []int{3}},
+		{"Read merge-bot-record-json@v3, each comparison.", []int{3}},
+		{"Read merge-bot-record-json@v3\nnext line", []int{3}},
+		{"(merge-bot-record-json@v3)", []int{3}},
+		{"merge-bot-record-json@v2 and merge-bot-record-json@v3", []int{2, 3}},
+		{"Read merge-bot-record-json@v3beta", nil},
+		{"Read merge-bot-record-json@v3.1", nil},
+		{"Read merge-bot-record-json@v3.x", nil},
+		{"Read merge-bot-record-json@v3_x", nil},
+		{"Read merge-bot-record-json@v3-rc", nil},
+		{"Read old-merge-bot-record-json@v3", nil},
+		{"Read merge-bot-record-json@v", nil},
+	} {
+		if got := shadowArtifactVersions(tc.body, "merge-bot-record-json"); !slices.Equal(got, tc.want) {
+			t.Errorf("the versions %q names = %v, want %v", tc.body, got, tc.want)
+		}
 	}
 }

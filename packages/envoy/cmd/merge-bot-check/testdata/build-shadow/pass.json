@@ -1253,7 +1253,7 @@
         "id": "01a2a7d9-d280-7000-8000-000000000a10",
         "proven": true
       },
-      "body": "Reader's check of merge-bot-record-json@v3: each comparison and each failed group's cause hold against the run evidence and the failed-test files."
+      "body": "Reader's check of merge-bot-record-json@v3: each comparison and each failed group's cause hold against the run evidence and the failed-test files, for stagings 01a2a77e-4500-7000-8000-000000000001 and 01a2a77e-4600-7000-8000-000000000002."
     }
   ],
   "releases": [

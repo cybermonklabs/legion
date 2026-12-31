@@ -200,6 +200,7 @@ func TestBuildShadowCountsOnlyGroupsAdmittedInStageMode(t *testing.T) {
 		{"land-mode-group-named-in-the-passed-group", func(r map[string]any) {
 			landAtThePassedHead(r)
 			recordAppend(r, map[string]any{"id": landing, "commit": sha("5a5a"), "result": "passed"}, "session", "groups", 0, "stagings")
+			shadowReaderNames(r)
 		}, 1, []string{leftOut, "FAIL: the session's record names staging " + landing + ", but the journal holds no stage-mode group " + landing + " on the build service " + window}, ""},
 		{"failed-group-admitted-in-land-mode", func(r map[string]any) { stackSet(r, "land", "group_modes", 2, "mode") }, 1,
 			[]string{leftOut, "26 stage-mode groups on the build service " + window + ": 25 passed, 1 failed, 0 with no accepted result",
@@ -211,6 +212,7 @@ func TestBuildShadowCountsOnlyGroupsAdmittedInStageMode(t *testing.T) {
 			s["members"], s["pushes"], s["left"] = []any{stackValue(s, "members", 0)}, []any{}, []any{}
 			recordAppend(r, s, "stagings")
 			recordAppend(r, map[string]any{"id": owed, "commit": sha("6b6b")}, "session", "groups", 1, "stagings")
+			shadowReaderNames(r)
 			shadowUncount(r, shadowFailed, "no_result")
 		}, 0, []string{"28 stage-mode groups on the build service " + window + ": 25 passed, 2 failed, 1 with no accepted result", "PASS: build-shadow"}, "left out"},
 		{"github-tested-group-with-no-mode", func(r map[string]any) { stackSet(r, "", "group_modes", 1, "mode") }, 0,
