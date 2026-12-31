@@ -60,7 +60,7 @@ import { useSteadyThreadLayout } from "../threads/thread-layout";
 import { type ThreadOrder, useThreadOrder } from "../threads/thread-order";
 import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { keptNote, stoppedNote, useKeyedWrite } from "../writes/useKeyedWrite";
-import { AskAnswerArea } from "./AskAnswerArea";
+import { AskAnswerArea, AskAnswerNotes } from "./AskAnswerArea";
 import { AskReaches } from "./AskRecipients";
 import { askCommentRequest } from "./ask-comment";
 import type { AskPress } from "./ask-writes";
@@ -86,6 +86,7 @@ import {
   useReplyDraft,
   useReplyDraftSelected,
 } from "./reply-drafts";
+import { useAskSubmitGuard } from "./second-press";
 import { ThreadOn } from "./ThreadOn";
 import { UnreadDot } from "./UnreadDot";
 import { UnsentText } from "./UnsentText";
@@ -384,6 +385,7 @@ export function AskReplyComposer({
   const writing = ownSending || inboxHold?.writing === true || submit.keptPending;
   const held = useHeldThroughAnswer(sending);
   const replyHeld = () => held || sendingNow();
+  const { press } = useAskSubmitGuard(ask.id);
   const unsettled = inInbox ? inboxHold?.unsettled : undefined;
   const refusal = emptyDraftRefusal(draft.text);
   const replySent = useReplySent(
@@ -394,12 +396,14 @@ export function AskReplyComposer({
 
   const sendReply = () => {
     if (refusal !== null || replyHeld() || uploading) return;
-    submit.mutate({
-      ask,
-      inboxSend: inInbox,
-      questionWords: question.line(),
-      text: draft.text,
-    });
+    press(() =>
+      submit.mutate({
+        ask,
+        inboxSend: inInbox,
+        questionWords: question.line(),
+        text: draft.text,
+      })
+    );
   };
 
   return (
@@ -414,7 +418,16 @@ export function AskReplyComposer({
     >
       {question.reads}
       <AskAnswerArea
-        actions={({ reasonId, refusedPress }) => {
+        draft={draft.text}
+        keySends="reply"
+        onDraftChange={setDraft}
+        readOnly={held}
+        refusals={{ reply: refusal }}
+        upload={upload}
+        uploadDraft={{ askId: ask.id, settled }}
+        uploadOwner={uploadOwner}
+      >
+        {({ field, notes, reasonId, refusedPress }) => {
           const reply = (
             <RefusableButton
               busy={writing ? "Replying…" : uploading ? "Reply" : undefined}
@@ -430,50 +443,48 @@ export function AskReplyComposer({
             </RefusableButton>
           );
           const sent = replySent ? <ReplySent className={textSecondaryOnCanvas} /> : null;
-          return reaches === undefined ? (
+          return (
             <>
-              {reply}
-              {sent}
+              <MentionField
+                {...field}
+                held={held}
+                fieldRef={fieldHandle}
+                issueKey={ask.issue_key ?? undefined}
+                label="Reply"
+                labelClassName={
+                  tooltips ? `block text-sm font-medium ${textSecondaryOnCanvas}` : undefined
+                }
+                onDrop={(event) => {
+                  if (replyHeld()) event.preventDefault();
+                  else field.onDrop?.(event);
+                }}
+                onPaste={(event) => {
+                  if (replyHeld()) event.preventDefault();
+                  else field.onPaste?.(event);
+                }}
+                sharedDraft={{ askId: ask.id, store: "reply" }}
+                writing={dispatchWritingBox("ask-thread-reply", "comment")}
+              />
+              <AskAnswerNotes {...notes} />
+              {reaches === undefined ? (
+                <>
+                  {reply}
+                  {sent}
+                </>
+              ) : (
+                <div
+                  className="flex flex-wrap items-center gap-x-2 gap-y-3"
+                  data-ask-box-controls=""
+                >
+                  <AskReaches ask={ask} thread={reaches.thread} />
+                  {sent}
+                  {reply}
+                </div>
+              )}
             </>
-          ) : (
-            <div className="flex flex-wrap items-center gap-x-2 gap-y-3" data-ask-box-controls="">
-              <AskReaches ask={ask} thread={reaches.thread} />
-              {sent}
-              {reply}
-            </div>
           );
         }}
-        draft={draft.text}
-        field={(props) => (
-          <MentionField
-            {...props}
-            held={held}
-            fieldRef={fieldHandle}
-            issueKey={ask.issue_key ?? undefined}
-            label="Reply"
-            labelClassName={
-              tooltips ? `block text-sm font-medium ${textSecondaryOnCanvas}` : undefined
-            }
-            onDrop={(event) => {
-              if (replyHeld()) event.preventDefault();
-              else props.onDrop?.(event);
-            }}
-            onPaste={(event) => {
-              if (replyHeld()) event.preventDefault();
-              else props.onPaste?.(event);
-            }}
-            sharedDraft={{ askId: ask.id, store: "reply" }}
-            writing={dispatchWritingBox("ask-thread-reply", "comment")}
-          />
-        )}
-        keySends="reply"
-        onDraftChange={setDraft}
-        readOnly={held}
-        refusals={{ reply: refusal }}
-        upload={upload}
-        uploadDraft={{ askId: ask.id, settled }}
-        uploadOwner={uploadOwner}
-      />
+      </AskAnswerArea>
       {unsettled !== undefined ? (
         <QueryError message={`${INBOX_NOT_REFRESHED} ${unsettled}.`} />
       ) : null}
@@ -483,14 +494,17 @@ export function AskReplyComposer({
             alert={submit.kept.alert}
             message={keptNote(submit.kept, REPLY_WORDS.what, REPLY_WORDS.made)}
             onDiscard={submit.kept.discard}
-            onRetry={submit.kept.retry}
+            onRetry={() => {
+              const kept = submit.kept;
+              if (kept !== undefined) press(kept.retry);
+            }}
           />
         )
       ) : (
         <QueryError
           message={replyRefusal(submit)}
           onRetry={() => {
-            if (!replyHeld()) submit.retry();
+            if (!replyHeld()) press(submit.retry);
           }}
           retrying={sending}
         />

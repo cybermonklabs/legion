@@ -75,10 +75,8 @@ func TestAStoredWildcardHandsNoFrameOfAProjectMadePrivate(t *testing.T) {
 			marker, _ := rig.storeEvent(t, infraEvent)
 			if row.withheld {
 				standIn.noneBefore(t, marker)
-				if got := rig.withheld(t, withheldPrivateProject); got != 1 {
-					t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, got)
-				}
-				requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldPrivateProject): 1, refusalSeries(metrics.Other): 0})
+				rig.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's event")
+				awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldPrivateProject): 1, refusalSeries(metrics.Other): 0})
 				return
 			}
 			frames := receiveFrames(t, standIn, 2)
@@ -300,6 +298,43 @@ func TestThePrivateFrameVerdict(t *testing.T) {
 		}
 		if sent := got.data(row.data); got.action == framePass && bytes.Contains(sent, []byte("references_changed_truncated")) {
 			t.Errorf("%s: the frame says that its list of references was cut: %s", row.name, sent)
+		}
+	}
+	for _, row := range []struct {
+		name            string
+		copied          *privateProjects
+		projects        []string
+		daemon, session frameAction
+	}{
+		{"a notice across two public projects", known, []string{"INFRA", "PUB"}, framePass, frameDrop},
+		{"a notice across two public projects, no list", blind, []string{"INFRA", "PUB"}, frameGiveBack, frameDrop},
+		{"a notice of an event of PRIV", known, []string{"INFRA", "PRIV"}, frameDrop, frameDrop},
+		{"a notice that names no projects", known, nil, frameDrop, frameDrop},
+		{"a notice that names no projects, no list", blind, nil, frameGiveBack, frameGiveBack},
+	} {
+		scope := storedScope(payloadSession, undeliveredSubject, undelivered(row.projects...))
+		if got := row.copied.handOffVerdict(scope); got.action != row.daemon {
+			t.Errorf("a Legion daemon, %s: action %d (%q), want %d", row.name, got.action, got.reason, row.daemon)
+		}
+		if got := privateFrameVerdict(mailAccess{known: true, receives: []string{"INFRA"}}, row.copied.current, row.copied.present, scope); got.action != row.session {
+			t.Errorf("a session of INFRA, %s: action %d (%q), want %d", row.name, got.action, got.reason, row.session)
+		}
+	}
+
+	for name, row := range map[string]struct {
+		copied *privateProjects
+		want   frameAction
+	}{"nothing private": {public, framePass}, "PRIV private": {known, frameDrop}, "no list": {blind, frameGiveBack}} {
+		if got := row.copied.handOffVerdict(storedScope(payloadSession, updatedSubject, cutReferences)); got.action != row.want {
+			t.Errorf("a Legion daemon, %s, a public event whose list of references was cut: action %d (%q), want %d", name, got.action, got.reason, row.want)
+		}
+	}
+
+	unlisted := privateRecordMessage(t, "PUB")
+	for name, copied := range map[string]*privateProjects{"no list": nil, "a list without its project": known} {
+		got := copied.handOffVerdict(storedScope(payloadSession, unlisted.Subject, unlisted.Data))
+		if got.action != frameDrop || got.reason != withheldPrivateProject {
+			t.Errorf("a Legion daemon, %s, a record on its project's private subject: action %d (%q), want %d (%q)", name, got.action, got.reason, frameDrop, withheldPrivateProject)
 		}
 	}
 
@@ -628,9 +663,7 @@ func TestARoleClaimedWhileItsProjectWasPublicHandsNothingOnceItIsPrivate(t *test
 			if !row.withheld {
 				return
 			}
-			testwait.Eventually(t, "the relay to count PRIV's two frames withheld", func() bool {
-				return rig.withheld(t, withheldPrivateProject) == 2
-			})
+			rig.awaitWithheld(t, withheldPrivateProject, 2, "PRIV's two frames")
 			after, _ := rig.storeEvent(t, infraEvent)
 			standIn.noneBefore(t, after)
 		})
@@ -820,10 +853,8 @@ func TestAGivenBackFrameWaitsAndADroppedFrameIsNotDeliveredLater(t *testing.T) {
 	_, droppedSeq := rig.storeEvent(t, privEvent)
 	second, _ := rig.storeEvent(t, infraEvent)
 	standIn.noneBefore(t, second)
-	if got := rig.withheld(t, withheldPrivateProject); got != 1 {
-		t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, got)
-	}
-	requireCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldPrivateProject): 1})
+	rig.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's event while the project is private")
+	awaitCounts(t, rig.met, outcomeCounts{outcomeSeries(outcomeRefused): 1, refusalSeries(withheldPrivateProject): 1})
 	testwait.Until(t, "the consumer's acknowledgement floor to pass the dropped frame", func() (*natsgo.ConsumerInfo, bool) {
 		info := consumerInfo(t, rig, privIntruder)
 		return info, info.AckFloor.Stream > droppedSeq
@@ -906,9 +937,7 @@ func TestTheSessionsDispatchFormOfAPrivateProjectItsTokenDoesNotNameIsWithheld(t
 				t.Errorf("the session received %v, want %v", got, want)
 			}
 			if row.withheld {
-				if withheld := rig.withheld(t, withheldPrivateProject); withheld != 1 {
-					t.Errorf("envoy_private_frames_withheld_total{reason=%q} = %d, want 1", withheldPrivateProject, withheld)
-				}
+				rig.awaitWithheld(t, withheldPrivateProject, 1, "PRIV's comment to the agent")
 			}
 		})
 	}
@@ -944,9 +973,7 @@ func TestThePrivateRoleFrameGateRunsAfterTheClaimRead(t *testing.T) {
 	letGo()
 	marker, _ := rig.storeEvent(t, infraEvent)
 	standIn.noneBefore(t, marker)
-	if got := rig.withheld(t, withheldPrivateProject); got != 1 {
-		t.Errorf("withheld private frames = %d, want 1", got)
-	}
+	rig.awaitWithheld(t, withheldPrivateProject, 1, "the message of PRIV's role")
 }
 
 func TestPrivateRelayUsesRegistrationFromAnotherReplica(t *testing.T) {

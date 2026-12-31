@@ -262,7 +262,7 @@ func TestEachReaderOfWhoApprovedTakesOnlyAPersonsApprovalOrItsCarry(t *testing.T
 				rig.holder(reconcileRoot, claim.RoleReviewer, supervise.StateIdle, 1)
 				history := reviewList(m.listed("approved", 4, basisAt(6)), whoMakers()[0].listed("approved", 3, basisAt(5)))
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-					if req.Method != http.MethodGet || req.URL.Path != "/api/v1/artifacts/"+reconcileDoc+"/reviews" {
+					if req.Method != http.MethodGet || req.URL.Path != "/api/v2/artifacts/"+reconcileDoc+"/reviews" {
 						t.Errorf("Dispatch request = %s %s, want the review history of %s", req.Method, req.URL.Path, reconcileDoc)
 						http.NotFound(w, req)
 						return

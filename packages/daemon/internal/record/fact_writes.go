@@ -16,6 +16,7 @@ type issueWrites struct {
 	dispatchIssue string
 	dispatchSeq   int64
 	beforeMirror  int64
+	resumed       map[string]bool
 }
 
 func WithIssueWrites(ctx context.Context) context.Context {
@@ -35,6 +36,23 @@ func NoteDispatchEvent(ctx context.Context, issue string, seq, before int64) {
 func FirstDispatchEventAt(ctx context.Context, issue string, seq int64) bool {
 	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
 	return ok && seq > 0 && writes.dispatchIssue == issue && writes.dispatchSeq == seq && writes.beforeMirror < seq
+}
+
+// StopResumedInFact reports whether this fact's own writes cleared the stop of issue
+// (ResumeStopped): the issue worker's custody write, which runs before the workflow's handlers in
+// the same transaction, took the fact as the move that ends the stop.
+func StopResumedInFact(ctx context.Context, issue string) bool {
+	writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites)
+	return ok && writes.resumed[issue]
+}
+
+func noteStopResumed(ctx context.Context, issue string) {
+	if writes, ok := ctx.Value(issueWritesKey{}).(*issueWrites); ok {
+		if writes.resumed == nil {
+			writes.resumed = map[string]bool{}
+		}
+		writes.resumed[issue] = true
+	}
 }
 
 func IssuesWritten(ctx context.Context) []string {

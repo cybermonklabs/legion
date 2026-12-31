@@ -224,6 +224,8 @@ var RegisterWithForTest = registerWith
 
 const RoomReadIntervalForTest = roomReadInterval
 
+const DefaultSocketCheckBoundForTest = defaultSocketCheckBound
+
 var RouteContextForTest = routeContext
 
 func RouteLayerAppliesForTest(v *routeLayer) func(core.ApiRoute) bool { return v.applies }
@@ -392,6 +394,8 @@ var ServerHeldByTheHiddenTargetCheckForTest = func(apiMoveServer *server, arg0 a
 	return (&apiaccess.Server{Server: apiMoveServer.Server}).HeldByTheHiddenTargetCheck(arg0)
 }
 
+var ServerHideAgentOriginsForTest = (*server).hideAgentOrigins
+
 var ServerHorizonForTest = (*server).Horizon
 
 func ServerHorizonOnceForTest(v *server) *sync.Once { return &v.HorizonOnce }
@@ -484,7 +488,7 @@ var ServerReadPrioritiesForTest = func(apiMoveServer *server, arg0 apiMoveContex
 	return (&apiissues.Server{Server: apiMoveServer.Server}).ReadPriorities(arg0, arg1, arg2)
 }
 
-func ServerReadWorkersForTest(v *server) **duty.Work { return &v.ReadWorkers }
+func ServerReadWorkersForTest(v *server) *duty.Work { return &v.ReadWorkers }
 
 func ServerReceivingForTest(v *server) *core.ReceivingBodies { return &v.Receiving }
 
