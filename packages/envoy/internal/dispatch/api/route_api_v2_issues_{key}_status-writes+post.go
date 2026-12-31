@@ -7,6 +7,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
+	"github.com/sjawhar/envoy/internal/dispatch/goingapi"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -41,6 +42,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"releases its claim; reopening it opens those asks again. 404 ISSUE_NOT_FOUND. One row serves the " +
 			"route at /api/v1 and /api/v2. The Legion daemon calls the /api/v2 path, where a build without the " +
 			"route answers its router's 404 NO_ROUTE." + core.IssueCloseChecksText,
+		Going:    goingapi.Declared{Row: "Write the status of", Words: map[string]string{"expected_sequence": "sequence", "write_id": "write key"}},
 		Handler:  (&server{Server: s}).createIssueStatusWrite,
 		Resource: "status-writes", Kind: core.KindCollectionForAPI,
 		Body: core.RequestBodyForAPI{Kind: core.BodyJSONForAPI, Type: issueStatusWriteInput{}},

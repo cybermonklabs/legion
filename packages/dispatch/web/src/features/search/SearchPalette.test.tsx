@@ -98,6 +98,7 @@ beforeEach(() => {
 afterEach(realClock);
 
 let getIssueSummary: Mock<typeof api.getIssueSummary>;
+let getNewIssueSettings: Mock<typeof api.getNewIssueSettings>;
 
 beforeEach(() => {
   getIssueSummary = spyOn(api, "getIssueSummary").mockImplementation((key) =>
@@ -109,10 +110,15 @@ beforeEach(() => {
       title: `Instrument ${key}`,
     } satisfies IssueReferenceSummary)
   );
+  getNewIssueSettings = spyOn(api, "getNewIssueSettings").mockResolvedValue({
+    label: "",
+    session: "",
+  });
 });
 
 afterEach(() => {
   getIssueSummary.mockRestore();
+  getNewIssueSettings.mockRestore();
 });
 
 function CurrentRoute(): ReactNode {

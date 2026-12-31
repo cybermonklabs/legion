@@ -237,7 +237,7 @@ test("the chip opens its own run, not the list of kept runs", async () => {
   await chip();
   await userEvent.setup().click(screen.getByTestId("going-chip-open"));
   expect(open.onOpen).toHaveBeenCalled();
-  expect(openRunAsked()).toBe("run-1");
+  expect(openRunAsked("bar")).toBe("run-1");
 });
 
 test("a run that ended can be hidden, and hiding it forgets the run", async () => {

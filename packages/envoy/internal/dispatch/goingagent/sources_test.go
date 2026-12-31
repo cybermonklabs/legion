@@ -2,6 +2,7 @@ package goingagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"slices"
@@ -38,10 +39,10 @@ func TestARunSavesItsSourcesOnceBeforeItsPlanAndOnlyWhileTheyWait(t *testing.T) 
 					return agentwire.CallAnswer{Status: 200, Decision: decided(yes, nil, request.Decision)}, nil
 				case request.Kind == agentwire.KindPlan:
 					return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
-				case request.Read != "":
-					answer, known := reads[request.Read]
+				case readOf(request) != "":
+					answer, known := reads[readOf(request)]
 					if !known {
-						t.Errorf("a read of %s the test does not answer", request.Read)
+						t.Errorf("a read of %s the test does not answer", readOf(request))
 						return agentwire.CallAnswer{Status: 404, Unsaved: tc.unsaved}, nil
 					}
 					return agentwire.CallAnswer{Status: 200, Body: []byte(answer), Unsaved: tc.unsaved}, nil
@@ -105,11 +106,11 @@ func TestAPlanWritesTheRowsAutoReviewApprovedAndWaitsOnlyForTheRest(t *testing.T
 					return agentwire.CallAnswer{Status: 200, Decision: decided(yes, nil, request.Decision)}, nil
 				case request.Kind == agentwire.KindPlan:
 					return agentwire.CallAnswer{Status: 200, Body: []byte(tc.answer)}, nil
-				case request.Read != "":
-					if answer, known := reads[request.Read]; known {
+				case readOf(request) != "":
+					if answer, known := reads[readOf(request)]; known {
 						return agentwire.CallAnswer{Status: 200, Body: []byte(answer)}, nil
 					}
-					t.Errorf("a read of %s the test does not answer", request.Read)
+					t.Errorf("a read of %s the test does not answer", readOf(request))
 					return agentwire.CallAnswer{Status: 404}, nil
 				}
 				return agentwire.CallAnswer{Status: 200}, nil
@@ -131,6 +132,51 @@ func TestAPlanWritesTheRowsAutoReviewApprovedAndWaitsOnlyForTheRest(t *testing.T
 				t.Fatalf("want a plan, %d writes and the end %q:\n%s", tc.writes, tc.end, strings.Join(said, "\n"))
 			}
 		})
+	}
+}
+
+func TestAnEarlierQuestionReachesThePlannerAsNoPartOfTheRequest(t *testing.T) {
+	t.Parallel()
+	reads := map[string]string{
+		"/api/v2/projects?limit=200":       `{"items":[{"key":"DEMO","name":"Demo"}]}`,
+		"/api/v2/users?limit=200&offset=0": `{"items":[],"total":0}`,
+		"/api/v2/issues/DEMO-1":            `{"key":"DEMO-1","title":"The export page","status":"todo"}`,
+		"/api/v2/projects/DEMO/labels":     `{"labels":["wontfix"]}`,
+	}
+	yes := map[string]bool{"op:label_add": true, "add:DEMO-1:wontfix": true}
+	var intent []string
+	wire := &fakeWire{}
+	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
+		switch {
+		case request.Kind == agentwire.KindDecision:
+			if _, held := request.Decision.Questions["op:label_add"]; held {
+				var state struct {
+					Request string `json:"request"`
+				}
+				if err := json.Unmarshal(request.Decision.State, &state); err != nil {
+					t.Error(err)
+				}
+				intent = append(intent, state.Request)
+			}
+			return agentwire.CallAnswer{Status: 200, Decision: decided(yes, nil, request.Decision)}, nil
+		case request.Kind == agentwire.KindPlan:
+			return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
+		case readOf(request) != "":
+			if answer, known := reads[readOf(request)]; known {
+				return agentwire.CallAnswer{Status: 200, Body: []byte(answer)}, nil
+			}
+			return agentwire.CallAnswer{Status: 404}, nil
+		}
+		return agentwire.CallAnswer{Status: 200}, nil
+	}
+	run := agentwire.ClaimedRun{ID: "run-asked-before", LeaseToken: "lease-asked-before", Words: "label it wontfix", Line: agentwire.LineDo, Person: "person@example.com",
+		Earlier: []agentwire.EarlierTurn{{Words: "What is DEMO-1?", Reply: "DEMO-1 is the export page.", Question: true}}}
+	(&Agent{Wire: wire}).Work(t.Context(), run)
+	if len(intent) != 1 {
+		t.Fatalf("the planner asked which changes the words ask for %d times; want once:\n%s", len(intent), strings.Join(wire.said(), "\n"))
+	}
+	if !strings.HasSuffix(intent[0], "\n\nThe request: label it wontfix") || !strings.Contains(intent[0], "What is DEMO-1?") {
+		t.Errorf("the planner read the request as %q; want the earlier question before it, as no part of it", intent[0])
 	}
 }
 

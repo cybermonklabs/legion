@@ -6,8 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
-	"strconv"
 	"strings"
 
 	"github.com/sjawhar/envoy/agentloop"
@@ -132,16 +130,17 @@ func (w *Work) answerWith(ctx context.Context, thenPlan bool, settle *question.S
 }
 
 func (w questionWork) Get(ctx context.Context, label, path string) (question.Read, error) {
-	arguments, err := readArguments(path)
-	if err != nil {
-		return question.Read{}, err
+	arguments, refused := readCall(path)
+	if refused != nil {
+		return question.Read{}, refused
 	}
-	read := heldRead{label: label, tool: agentwire.ReadTool, arguments: arguments, step: w.step + 1, call: len(w.held) + 1}
+	read := heldRead{label: label, tool: agentwire.ToolDispatch, arguments: arguments, step: w.step + 1, call: len(w.held) + 1}
 	if !w.holding {
-		if read.step, err = w.starts(ctx, label); err != nil {
+		step, err := w.starts(ctx, label)
+		if err != nil {
 			return question.Read{}, err
 		}
-		read.call, read.shown = 1, true
+		read.step, read.call, read.shown = step, 1, true
 	}
 	answer, refusal := w.readAnswer(ctx, path)
 	switch {
@@ -311,28 +310,6 @@ func (w questionWork) savedRead(ctx context.Context, read heldRead) (question.Re
 		return question.Read{}, refusal
 	}
 	return question.Read{Step: w.step, Status: read.answer.Status, Body: read.answer.Body}, nil
-}
-
-func readArguments(path string) (json.RawMessage, error) {
-	asked, err := url.Parse(path)
-	if err != nil || !strings.HasPrefix(asked.Path, "/api/") || asked.Host != "" || asked.Scheme != "" {
-		return nil, &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: fmt.Sprintf("%q is no read of this server", path)}
-	}
-	values := asked.Query()
-	arguments := map[string]any{}
-	for _, name := range []string{"limit", "offset"} {
-		if value := values.Get(name); value != "" {
-			number, err := strconv.Atoi(value)
-			if err != nil {
-				return nil, &agentwire.Error{Code: apicode.AgentBadRequest.FrameName(), Message: fmt.Sprintf("the %s of %q is no number", name, path)}
-			}
-			arguments[name] = number
-			values.Del(name)
-		}
-	}
-	asked.RawQuery = values.Encode()
-	arguments["path"] = asked.RequestURI()
-	return json.Marshal(arguments)
 }
 
 func (w questionWork) Write(ctx context.Context, system, input string, onText func(string) error) (string, error) {

@@ -63,7 +63,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			core.UndeclaredKeyRefusal, core.ProjectMissingRefusal, projectInputRefusal, core.AssigneeNotSignedInRefusal,
 			{Condition: apicode.DeploymentMemberScoped, Code: apicode.ProjectScopeDeployment},
 		},
-		Going:       goingapi.Declared{Own: goingapi.OwnAccess},
+		Going:       goingapi.Declared{Own: goingapi.OwnAccess, Row: "Change", Words: map[string]string{"default_assignee": "default assignee", "default_repository": "default repository", "proven_sessions": "proven sessions"}},
 		RefusalForm: core.RefusalProblem,
 	}
 })

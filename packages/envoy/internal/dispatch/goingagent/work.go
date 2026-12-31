@@ -282,7 +282,8 @@ func (w *Work) asked(ctx context.Context) (changeplan.Request, error) {
 		}
 	}
 	for _, turn := range w.run.Earlier {
-		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Done, Dropped: turn.Dropped, Outside: turn.Outside})
+		asked.Earlier = append(asked.Earlier, changeplan.Turn{Words: turn.Words, Reply: turn.Reply, Done: turn.Done, Dropped: turn.Dropped, Outside: turn.Outside,
+			Question: turn.Question})
 	}
 	return asked, nil
 }

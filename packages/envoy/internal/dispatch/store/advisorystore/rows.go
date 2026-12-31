@@ -270,6 +270,8 @@ const (
 	goingRunsSQL                  = `select pg_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	goingRunsTry                  = `select pg_try_advisory_xact_lock(hashtextextended('going_runs:' || $1, 0))`
 	goingPlanWritesSQL            = `select pg_advisory_xact_lock(hashtextextended('going_plan_writes:' || $1, 0))`
+	goingPlanWritesSession        = `select pg_catalog.pg_advisory_lock(pg_catalog.hashtextextended('going_plan_writes:' OPERATOR(pg_catalog.||) $1::pg_catalog.text, 0))`
+	goingPlanWritesUnlock         = `select pg_catalog.pg_advisory_unlock(pg_catalog.hashtextextended('going_plan_writes:' OPERATOR(pg_catalog.||) $1::pg_catalog.text, 0))`
 	externalLinkSQL               = `select pg_advisory_xact_lock(hashtextextended('external-link:' || $1, 0))`
 	provenSessionsSQL             = `select pg_advisory_xact_lock(hashtext('dispatch-proven-sessions'), hashtext($1))`
 	provenSessionsShared          = `select pg_advisory_xact_lock_shared(hashtext('dispatch-proven-sessions'), hashtext($1))`
@@ -628,11 +630,12 @@ var (
 		Statements:    []Statement{{Exclusive, Transaction, goingRunsSQL}, {Tried, Transaction, goingRunsTry}},
 	}
 	GoingPlanWrites = Row{
-		Name: "going-plan-writes", Key: single(extendedHash("going_plan_writes:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards:        "One command-bar run's approved row execution and saved outcomes against duplicate calls, and each reversal's receipt against another reversal of that run.",
+		Name: "going-plan-writes", Key: single(extendedHash("going_plan_writes:")), Modes: Exclusive, Scopes: Transaction | Session, Extent: PerEntity,
+		Guards:        "One command-bar run's approved row execution and saved outcomes against duplicate calls, and each reversal's receipt against another reversal of that run. An approved call holds it on a session of its own that holds no transaction while the canonical route writes on other connections; a reversal takes it in its transaction.",
 		ChanceMeeting: chance64,
 		KeyCapturedAt: "cae6f56f",
-		Statements:    []Statement{{Exclusive, Transaction, goingPlanWritesSQL}},
+		Statements:    []Statement{{Exclusive, Transaction, goingPlanWritesSQL}, {Exclusive, Session, goingPlanWritesSession}}, unlockSQL: goingPlanWritesUnlock,
+		StatementCaptures: []StatementCapture{{Exclusive, Session, "f6787aee"}},
 	}
 	ExternalLink = Row{
 		Name: "external-link", Key: single(extendedHash("external-link:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,

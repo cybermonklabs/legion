@@ -309,29 +309,10 @@ func (a *AgentListener) claimOne(ctx context.Context, instance string) (*agentwi
 				step.Body, step.Note = nil, "Processed an approved change"
 				continue
 			}
-			var roster []byte
-			if tool == agentwire.ReadRoster {
-				const rosterNote = "Read the roster"
-				if len(step.Body) == 0 {
-					step.Note = rosterNote
-					continue
-				}
-				saved, err := agentwire.ReadSavedResult(step.Body)
-				if err == nil && len(saved.Body) == 0 && !saved.Shortened && !saved.Counted {
-					step.Body = nil
-					step.Note = rosterNote
-					continue
-				}
-				if err != nil || saved.Cut || saved.Shortened {
-					refusal := GoingAgentRefusal(apicode.AgentCallRefused, "saved roster evidence is incomplete or unreadable")
-					return nil, a.finishRefusedClaim(ctx, run, refusal)
-				}
-				roster = saved.Body
-			}
 			if saved, err := agentwire.ReadSavedResult(step.Body); err == nil && saved.Status/100 != 2 {
 				continue
 			}
-			if refusal := a.checkSavedRead(ctx, caller, run.ID, tool, args, roster, checked); refusal != nil {
+			if refusal := a.checkSavedRead(ctx, caller, run.ID, tool, args, checked); refusal != nil {
 				return nil, a.finishRefusedClaim(ctx, run, refusal)
 			}
 		}

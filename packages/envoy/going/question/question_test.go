@@ -725,7 +725,7 @@ func (r drawingRun) Draw(_ context.Context, block going.RunBlock) (going.BlockDa
 	}
 	saved := make([]going.Result, len(block.Steps))
 	for at, ref := range block.Steps {
-		saved[at] = going.Result{Step: ref.Step, Call: ref.Call, Tool: "dispatch_get", Status: 200, Body: []byte(r.reads[r.steps[ref.Step]])}
+		saved[at] = going.Result{Step: ref.Step, Call: ref.Call, Tool: "dispatch", Status: 200, Body: []byte(r.reads[r.steps[ref.Step]])}
 	}
 	data, err := parsed.Draw(saved)
 	if err != nil {
@@ -923,7 +923,7 @@ func TestIssuesThatAreAskedForByAGroupAreListedInTheirGroups(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%q: the table is refused: %v", c.words, err)
 		}
-		table, err := block.Draw([]going.Result{{Step: 1, Call: 1, Tool: "dispatch_get", Status: 200, Body: saved}})
+		table, err := block.Draw([]going.Result{{Step: 1, Call: 1, Tool: "dispatch", Status: 200, Body: saved}})
 		if err != nil {
 			t.Errorf("%q: the table is not drawn: %v", c.words, err)
 			continue

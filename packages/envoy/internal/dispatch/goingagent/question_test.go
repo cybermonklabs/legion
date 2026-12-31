@@ -16,15 +16,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/changeplan"
 )
 
-func TestAQuestionsReadIsSavedAsADispatchGetOfItsPath(t *testing.T) {
+// TestAQuestionsReadIsOneDispatchCallOfItsPath: a question's read is sent, and saved as its step,
+// as a call of the one dispatch tool a plan row names too: method GET, the path, and the query.
+func TestAQuestionsReadIsOneDispatchCallOfItsPath(t *testing.T) {
 	t.Parallel()
 	const path = "/api/v2/issues/DEMO-1/comments?limit=5&offset=10"
 	const label = "Read the comments on DEMO-1"
+	const call = `{"method":"GET","path":"/api/v2/issues/DEMO-1/comments","query":{"limit":"5","offset":"10"}}`
 	comments := `{"items":[{"body":"It shipped."}],"total":11}`
 	wire := &fakeWire{}
 	wire.answer = func(_ context.Context, request agentwire.CallRequest) (agentwire.CallAnswer, error) {
-		if request.Read != path {
-			t.Errorf("a read of %q, want %q", request.Read, path)
+		if request.Tool != agentwire.ToolDispatch || string(request.Arguments) != call {
+			t.Errorf("a read sent as %q %s, want %q %s", request.Tool, request.Arguments, agentwire.ToolDispatch, call)
 			return agentwire.CallAnswer{Status: 500}, nil
 		}
 		return agentwire.CallAnswer{Status: 200, Body: []byte(comments), Unsaved: true}, nil
@@ -53,23 +56,19 @@ func TestAQuestionsReadIsSavedAsADispatchGetOfItsPath(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var arguments map[string]any
-	if err := json.Unmarshal(saved.Arguments, &arguments); err != nil {
-		t.Fatal(err)
+	if saved.Tool != agentwire.ToolDispatch || saved.Call != 1 || saved.Status != 200 || string(saved.Body) != comments {
+		t.Errorf("the saved result = %+v, want the comments as call 1 of %s", saved, agentwire.ToolDispatch)
 	}
-	if saved.Tool != agentwire.ReadTool || saved.Call != 1 || saved.Status != 200 || string(saved.Body) != comments {
-		t.Errorf("the saved result = %+v, want the comments as call 1 of %s", saved, agentwire.ReadTool)
-	}
-	if arguments["path"] != "/api/v2/issues/DEMO-1/comments" || arguments["limit"] != 5.0 || arguments["offset"] != 10.0 || len(arguments) != 3 {
-		t.Errorf("the saved arguments = %s, want the path with its limit and offset as numbers", saved.Arguments)
+	if string(saved.Arguments) != call {
+		t.Errorf("the saved arguments = %s, want the call %s", saved.Arguments, call)
 	}
 	before := len(wire.seen())
 	for _, refused := range []string{
 		"https://example.com/api/v2/issues",
 		"//example.com/api/v2/issues",
 		"/web/issues/DEMO-1",
-		"/api/v2/issues?limit=five",
-		"/api/v2/issues?offset=-x",
+		"/api/v2/issues?limit=5&limit=6",
+		"/api/v2/issues?q=%zz",
 		"%zz",
 	} {
 		_, err := asked.Get(t.Context(), label, refused)
@@ -299,8 +298,8 @@ func TestARunWithNoLineOrTheLineAskSettlesItsOwn(t *testing.T) {
 					return agentwire.CallAnswer{Status: 200, Body: []byte(`{"plan":1,"rows":[{"row":0,"tool":"dispatch","arguments":{}}]}`)}, nil
 				case request.Kind == agentwire.KindGrant && request.Prose:
 					return agentwire.CallAnswer{Status: 200, Bound: &agentwire.ProseBound{OutputTokens: 4000, Effort: "low"}}, nil
-				case request.Read != "":
-					if answer, known := reads[request.Read]; known {
+				case readOf(request) != "":
+					if answer, known := reads[readOf(request)]; known {
 						return agentwire.CallAnswer{Status: 200, Body: []byte(answer)}, nil
 					}
 					return agentwire.CallAnswer{Status: 404, Body: []byte(`{"code":"NOT_FOUND"}`)}, nil
