@@ -45,8 +45,9 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	ctx := context.Background()
 	builds := newTwoBuilds(t)
 	dispatchSlots.reserve(t, 2)
-	previous := builds.startPrevious(t, nil)
-	current := builds.startCurrent(t, nil)
+	env := map[string]string{"DISPATCH_TEST_SETTLE_DELAY": "200ms"}
+	previous := builds.startPrevious(t, env)
+	current := builds.startCurrent(t, env)
 	project := uniqueProjectKey(t, "PRC")
 	previous.createProject(t, project, "The previous CLI")
 	issue, spec := previous.createIssueIn(t, project, "Decided asks", previousCLISpec)
@@ -72,7 +73,10 @@ func TestThePreviousReleasesCLIRequestsApprovalOverDecidedAsksOnceTheFleetIsOneB
 	builds.currentCLI(t).runOK(t, current, builds.currentName(), home, "doc-edit", "--issue", issue,
 		"--ops-json", `[{"op":"replace","find":"behind a flag","with":"behind a switch"}]`)
 	waitForNoSettlementOwed(t, ctx, builds, spec)
-	proseVersion, _ := latestVersionOf(t, current, spec)
+	proseVersion, prose := latestVersionOf(t, current, spec)
+	if !strings.Contains(prose, "behind a switch") {
+		t.Fatalf("the settled prose edit is missing from version %d:\n%s", proseVersion, prose)
+	}
 
 	answerThrough(t, current, second, "Hold", "Hold the second.")
 	current.call(t, http.MethodPost, "/api/v1/asks/"+third+"/decline", `{"note":"Not this release."}`, http.StatusOK)
@@ -287,7 +291,6 @@ func waitForNoSettlementOwed(t *testing.T, ctx context.Context, builds *twoBuild
 	t.Helper()
 	deadline := time.Now().Add(60 * time.Second)
 	for {
-		time.Sleep(3 * time.Second)
 		var owed bool
 		if err := builds.database.Pool.QueryRow(ctx, `select exists (select 1 from doc_settlements_pending where artifact_id = $1::uuid)`, artifactID).Scan(&owed); err != nil {
 			t.Fatalf("read whether %s owes a settlement: %v", artifactID, err)
@@ -298,6 +301,7 @@ func waitForNoSettlementOwed(t *testing.T, ctx context.Context, builds *twoBuild
 		if time.Now().After(deadline) {
 			t.Fatalf("%s still owes a settlement after 60s", artifactID)
 		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
 
