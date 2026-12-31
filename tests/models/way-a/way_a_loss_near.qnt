@@ -849,7 +849,8 @@ module wayALossNearNamed {
   action goesOn: bool =
     val r = bkt.owner
     val me = nodes.get(r)
-    val due = SESSIONS.filter(s => me.pend.get(s).st == "idle" and me.sc.get(s) <= log.last)
+    val due = SESSIONS.filter(s =>
+      me.pend.get(s).st == "idle" and me.sc.get(s) <= log.last and not(rsMarkOwes(me, s)))
     val low = due.filter(s => due.forall(x => me.sc.get(s) <= me.sc.get(x)))
     val refused = SESSIONS.filter(s => me.pend.get(s).st == "check")
     if (not(rsCompared(me))) rsLookAgain(r)
@@ -1030,7 +1031,7 @@ module wayALossNearNamed {
     goesOn, goesOn, goesOn, goesOn, workWide, writePlace(bkt.owner), followTail(bkt.owner), formerLearns, formerLands,
     newEntry, behindLoses, timePasses, all { log.lead.id < 4, rsLeadMoves }, rsLooksStale(bkt.owner), takes,
     mainReads, mainReads, minuteGoesOn, minuteGoesOn, minuteGoesOn, rsLookAgain(bkt.owner), rsSumCompared(bkt.owner),
-    writeM(bkt.owner), nondet s = SESSIONS.oneOf() rsMarkMoves(bkt.owner, s),
+    writeM(bkt.owner), nondet s = SESSIONS.oneOf() any { rsMarkMoves(bkt.owner, s), rsMarkTakes(bkt.owner, s) },
     nondet r = REPLICAS.oneOf() all { env.now < log.lead.since + OLDLEAD, rsTakesStale(r) },
     nondet s = SESSIONS.oneOf() any { rsReadsOld(bkt.owner, s), rsReceivesOld(bkt.owner, s) },
     nondet s = SESSIONS.oneOf() any { rsFallsBehind(bkt.owner, s), rsMarkEnds(bkt.owner, s) },
@@ -1591,6 +1592,28 @@ module wayALossNearStartOrders {
   run rsSinceBothOnceOrder = rsSinceBoth.expect(rsAgedGood and PlaceReadLossTold and rsOpenEach and bkt.pseq == 8)
   run rsSinceBothTwiceOrder =
     rsSinceBoth.expect(rsNoStop and not(GapOnce) and rsOpenGapsOf("s2").size() == 2 and bkt.pseq == 8)
+
+
+
+
+
+  action rsMarkTakesOr(r: str, s: str): bool = if (rsMarkMayTake(nodes.get(r), s)) rsMarkTakes(r, s) else unchangedAll
+  action rsMarkFullTaken: bool =
+    rsEndedTaken.then(ownerReads("r2", "s1")).then(ownerReads("r2", "s1")).then(rsSinceOr("r2", "s1")).then(fill)
+      .then(rsSinceSent("r2", "s2")).then(rsPushOr("r2")).then(rsStoreOr("r2")).then(rsMarkTakesOr("r2", "s2"))
+      .then(ownerWrites("r2"))
+  action rsMarkFull: bool =
+    rsMarkFullTaken.then(room).then(if (bkt.sign) unchangedAll else secondTakeover.then(rsOldRows("r1"))
+      .then(rsSinceOr("r1", "s2")).then(ownerReads("r1", "s2")).then(ownerReads("r1", "s2")).then(ownerWrites("r1"))
+      .then(ownerEndsMark("r1", "s2")))
+  run rsMarkFullTakenOrder = rsMarkFullTaken.expect(rsAgedGood and PlaceReadLossTold and rsOpenGapsOf("s2") == Set()
+    and bkt.pseq == 8 and bkt.look._1 == 8 and bkt.marks.get("s2") == 3 and bkt.owes.get("s2").since == ent(3).uid)
+  run rsMarkFullStaysOrder =
+    rsMarkFullTaken.expect(rsNoStop and rsOpenGapsOf("s2") == Set() and bkt.pseq == 6 and bkt.look._1 == 3)
+  run rsMarkFullToldOrder = rsMarkFull.expect(rsAgedGood and PlaceReadLossTold and rsOpenEach and bkt.pseq == 8
+    and not(rsIsBehind("s2")) and Set(5, 6).forall(q => held("s2", ent(q).uid)))
+  run rsMarkFullUntoldOrder = rsMarkFull.expect(rsNeverHeardOf(8) and rsOpenGapsOf("s2") == Set())
+
 
 
   action rsEndedDone(r: str): bool =

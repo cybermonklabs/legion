@@ -242,8 +242,12 @@ module wayA {
   type Bucket = {
     rev: int, owner: str, keys: str -> Key, krev: str -> int, m: int, plog: int, pseq: int, pw: int, sign: bool,
     hi: MRec, bid: int, pat: int, logAt: int, mid: int, lists: str -> Row, began: (int, int), gone: Set[str],
-    entry: int, note: int, marks: str -> int, look: (int, int), stretch: Set[(int, int)],
+    entry: int, note: int, marks: str -> int, owes: str -> RSOwes, look: (int, int), stretch: Set[(int, int)],
   }
+
+
+
+  type RSOwes = { since: int, after: int, by: int }
 
 
 
@@ -668,6 +672,8 @@ module wayA {
   pure val ZERO: Key = { num: 0, mlog: 0, mseq: 0, muid: 0, e: 0 }
   pure val NOROW: Row = { logId: 0, seq: 0, write: 0 }
   pure val NOMARKS: str -> int = SESSIONS.mapBy(s => -1)
+  pure val NOOWES: RSOwes = { since: -1, after: 0, by: 0 }
+  pure val NONEOWED: str -> RSOwes = SESSIONS.mapBy(s => NOOWES)
   pure val NOLIMIT: (int, int, int) = (0, 0, 0)
   pure val IDLE: Pend = {
     st: "idle", wid: 0, items: [], cond: 0, prev: 0, gen: 0, cend: 0, named: 0, since: -1, mfl: NOEND,
@@ -878,7 +884,7 @@ module wayA {
 
     else if (p == "agedPass")
       Map("publish" -> 4, "rewrite" -> 4, "pause" -> 3, "takeover" -> 3, "cut" -> 2, "ageLog" -> 4, "behind" -> 1,
-        "lost" -> 1)
+        "lost" -> 1, "full" -> 1)
 
 
     else if (p == "valueCases")
@@ -1029,7 +1035,8 @@ module wayA {
         rev: 1, owner: if (unstarted) "" else "r1", keys: SESSIONS.mapBy(s => ZERO), krev: SESSIONS.mapBy(s => 0), m: 0,
         plog: plog0, pseq: 0, pw: pw0, sign: false, hi: NOREC, bid: 1, pat: pat0,
         logAt: -1, mid: if (RSKEPT.contains(p)) 1 else 0, lists: SESSIONS.mapBy(s => NOROW),
-        began: (plog0, 0), gone: Set(), entry: 0, note: -1, marks: NOMARKS, look: (0, 0), stretch: Set(),
+        began: (plog0, 0), gone: Set(), entry: 0, note: -1, marks: NOMARKS, owes: NONEOWED, look: (0, 0),
+        stretch: Set(),
       },
       backup' = {
         taken: false, mbox: m0, keys: SESSIONS.mapBy(s => ZERO), m: 0, plog: plog0, pseq: 0, pw: pw0, hi: NOREC,
@@ -1116,7 +1123,8 @@ module wayA {
         rev: 1, owner: "r1", keys: SESSIONS.mapBy(s => if (s == "s1") row else ZERO),
         krev: SESSIONS.mapBy(s => if (s == "s1") (if (aged or pub) 3 else n) else 0), m: n, plog: 1, pseq: n + 1, pw: -1,
         sign: false, hi: { logId: 1, seq: n + 1, t: n, at: -1 }, bid: 1,
-        gone: if (p == "rowAgedZero") Set("s1") else Set(), began: (1, 0), entry: 0, note: -1, marks: NOMARKS,
+        gone: if (p == "rowAgedZero") Set("s1") else Set(), began: (1, 0), entry: 0, note: -1,
+        marks: NOMARKS, owes: NONEOWED,
         look: (0, 0), stretch: Set(),
         pat: -1, logAt: -1, mid: 0, lists: SESSIONS.mapBy(s => NOROW),
       },
@@ -1228,7 +1236,8 @@ module wayA {
         hi: if (empty) NOREC else { logId: 1, seq: c1.seq, t: c1.seq, at: -1 }, bid: if (empty) 2 else 1,
         pat: -1, logAt: -1, mid: 0, lists: SESSIONS.mapBy(s => NOROW),
         gone: if (empty) Set() else Set("s1"), began: if (began) (1, 2) else if (empty) (0, 0) else (1, 0), entry: 0,
-        note: -1, marks: NOMARKS, look: (0, 0), stretch: Set(),
+        note: -1, marks: NOMARKS, owes: NONEOWED, look: (0, 0),
+        stretch: Set(),
       },
       backup' = {
         taken: false, mbox: m1, keys: SESSIONS.mapBy(s => ZERO), m: 0, plog: 1, pseq: 0, pw: -1, hi: NOREC,
@@ -1733,7 +1742,7 @@ module wayA {
         rev: bkt.rev + 1, owner: "", keys: SESSIONS.mapBy(s => ZERO), krev: SESSIONS.mapBy(s => bkt.krev.get(s) + 1),
         m: 0, plog: 0, pseq: 0, pw: -1, sign: false, hi: NOREC, bid: bkt.bid + 1, pat: -1,
         logAt: -1, mid: 0, lists: SESSIONS.mapBy(s => NOROW), began: (0, 0), gone: Set(), entry: 0, note: -1,
-        marks: NOMARKS, look: (0, 0), stretch: Set(),
+        marks: NOMARKS, owes: NONEOWED, look: (0, 0), stretch: Set(),
       },
       env' = spend("bucketLoss"),
       log' = log, mbox' = mbox, nodes' = nodes, wire' = wire, backup' = backup, ses' = ses, priv' = priv,
@@ -2023,6 +2032,7 @@ module wayA {
 
   def rsStartOf(s: str, start: int): int = if (not(rsIsBehind(s))) start
     else if (rsStores and FAULT != "mark-beyond-start") min2(bkt.marks.get(s), start) else bkt.marks.get(s)
+
 
 
 
@@ -2446,6 +2456,7 @@ module wayA {
         began: if (noPlace) beganStart(start) else bkt.began,
         look: if (noPlace) rsEntryAt(rsReadTo(start), start) else bkt.look,
         stretch: if (noPlace) Set() else bkt.stretch, marks: if (sign) bkt.marks else rsMarksAgain(start),
+        owes: if (FAULT == "rewrite-drops-owed-gap") NONEOWED else bkt.owes,
       },
       nodes' = nodes.set(r,
         if (LEAD_LOOK == "gap-copy" and rsLooks) rsLimitRead(rsCountsRead(taken, start, looked, stale), stale)
@@ -3117,29 +3128,50 @@ module wayA {
 
 
 
+
+
+
   def rsListEnded(me: Rep): bool = rsByStart and me.stretch != Set() and log.first > bkt.look._1 + 1
 
 
 
 
 
-  def rsSinceStands(me: Rep, s: str): bool = copiesOf(s).exists(c => rsOpenGap(c) and c.forLog == log.id
-    and c.forUid == bkt.look._2 and c.at >= mbox.first and not(hidden(c))
-    and ((rsg.wrote.contains((me.rev, c.at)) and c.at <= me.key.get(s).num)
-      or (FAULT != "open-gap-not-sought" and copiesOf(s).forall(x => x.gapTo > 0 or x.at < c.at))))
+  def rsOwnGap(me: Rep, s: str, c: Copy): bool = rsg.wrote.contains((me.rev, c.at)) and c.at <= me.key.get(s).num
+  def rsOpenFound(me: Rep, s: str, c: Copy): bool = rsOpenGap(c) and c.forLog == log.id and c.at >= mbox.first
+    and not(hidden(c)) and (rsOwnGap(me, s, c)
+      or (FAULT != "open-gap-not-sought" and copiesOf(s).forall(x => x.gapTo > 0 or x.at < c.at)))
+
+  def rsSinceStands(me: Rep, s: str): bool = copiesOf(s).exists(c => rsOpenFound(me, s, c)
+    and (c.forUid == bkt.look._2 or (rsOwnGap(me, s, c) and c.forUid < bkt.look._2)))
     or (FAULT == "numbered-gap-spares" and rsGapHolds(me, s, log.first - 1))
-  def rsSinceDue(me: Rep, s: str): bool = rsListEnded(me)
+
+  def rsMarkTook(me: Rep, s: str): bool =
+    rsIsBehind(s) and (bkt.owes.get(s).by == me.rev or FAULT == "any-mark-stands-in")
+  def rsSinceDue(me: Rep, s: str): bool = rsListEnded(me) and not(rsMarkTook(me, s))
     and not(Set("ended-sum-tells-nobody", "ended-sum-never-done").contains(FAULT)) and not(rsSinceStands(me, s))
+
+
+  def rsMarkOwes(me: Rep, s: str): bool =
+    val o = bkt.owes.get(s)
+    rsIsBehind(s) and o.since >= 0
+      and not(copiesOf(s).exists(c => rsOpenFound(me, s, c) and c.at > o.after and c.forUid <= o.since))
+
+
+  def rsGapSince(me: Rep, s: str): int =
+    if (not(rsMarkOwes(me, s))) bkt.look._2
+    else if (rsSinceDue(me, s)) min2(bkt.look._2, bkt.owes.get(s).since) else bkt.owes.get(s).since
 
   def rsSinceOut(me: Rep, s: str): bool =
     val sent = me.pend.get(s).items
     sent.indices().exists(i => rsOpenItem(sent[i]))
-  def rsSinceNext(me: Rep, s: str): bool = rsSinceDue(me, s) and me.pend.get(s).st == "idle"
+  def rsSinceNext(me: Rep, s: str): bool =
+    (rsSinceDue(me, s) or rsMarkOwes(me, s)) and me.pend.get(s).st == "idle"
 
 
 
-  def rsSinceTold(me: Rep, s: str): bool =
-    if (rsSinceOut(me, s)) FAULT == "sent-gap-counts" else not(rsSinceDue(me, s))
+  def rsSinceTold(me: Rep, s: str): bool = rsMarkTook(me, s)
+    or (if (rsSinceOut(me, s)) FAULT == "sent-gap-counts" else not(rsSinceDue(me, s)))
 
 
 
@@ -3148,7 +3180,7 @@ module wayA {
     val num = me.key.get(s).num
     val items = [{
       logId: 0, seq: 0, uid: 0, gapLog: 0, gapFrom: 0, gapTo: max2(1, bkt.look._1), topic: "", reason: "stood_still",
-      forLog: log.id, forUid: bkt.look._2,
+      forLog: log.id, forUid: rsGapSince(nodes.get(r), s),
     }]
     all {
       rsSinceNext(nodes.get(r), s), bkt.plog == log.id, active(me), me.role == "owner", bkt.rev == me.rev,
@@ -3168,7 +3200,7 @@ module wayA {
       },
     }
   def rsSumDue(me: Rep): bool =
-    if (rsListEnded(me)) FAULT != "ended-sum-never-done" and SESSIONS.forall(s => rsSinceTold(me, s) or rsIsBehind(s))
+    if (rsListEnded(me)) FAULT != "ended-sum-never-done" and SESSIONS.forall(s => rsSinceTold(me, s))
     else rsSumRead(me) and (rsSumStands(me)
       or (not(rsYoungLead) and SESSIONS.forall(s => me.pend.get(s).st == "idle")))
   action rsSumCompared(r: str): bool =
@@ -3236,12 +3268,14 @@ module wayA {
 
 
 
+
   action rsWritesMark(r: str, s: str, n: int): bool =
     val me = nodes.get(r)
     all {
       rsLooks, active(me), me.role == "owner", bkt.owner == r, bkt.rev == me.rev, bkt.plog == log.id, rsCompared(me),
-      me.pend.get(s).st == "idle", not(me.dirty.contains(s)), me.inHand.get(s) == NOLIST,
-      bkt' = { ...bkt, marks: bkt.marks.set(s, n) }, nodes' = nodes.set(r, { ...me, namedLead: 0 }),
+      me.pend.get(s).st == "idle", not(me.dirty.contains(s)), me.inHand.get(s) == NOLIST, not(rsMarkOwes(me, s)),
+      bkt' = { ...bkt, marks: bkt.marks.set(s, n), owes: bkt.owes.set(s, NOOWES) },
+      nodes' = nodes.set(r, { ...me, namedLead: 0 }),
       log' = log, mbox' = mbox, wire' = wire, ghost' = ghost, backup' = backup, rs' = rs, ses' = ses, priv' = priv,
     }
   action rsFallsBehind(r: str, s: str): bool = all {
@@ -3258,6 +3292,32 @@ module wayA {
   action rsMarkEnds(r: str, s: str): bool = all {
     rsIsBehind(s), nodes.get(r).sc.get(s) > bkt.pseq, rsWritesMark(r, s, -1), env' = env, rsg' = rsg,
   }
+
+
+
+
+  def rsMarkMayTake(me: Rep, s: str): bool =
+    rsSinceOut(me, s) and rsListEnded(me) and not(rsMarkTook(me, s)) and FAULT != "refused-gap-holds-place"
+      and me.pend.get(s).st != "check" and not(wire.exists(w => w.wid == me.pend.get(s).wid and w.stage == "client"))
+      and SESSIONS.forall(x => x == s or not(rsIsBehind(x)))
+  action rsMarkTakes(r: str, s: str): bool =
+    val me = nodes.get(r)
+    val had = bkt.owes.get(s).since
+    all {
+      rsMarkMayTake(me, s), active(me), me.role == "owner", bkt.owner == r, bkt.rev == me.rev, bkt.plog == log.id,
+      rsCompared(me), fanoutMayWrite,
+      bkt' = {
+        ...bkt, marks: bkt.marks.set(s, if (rsIsBehind(s)) bkt.marks.get(s) else bkt.look._1),
+        owes: bkt.owes.set(s, {
+          since: if (FAULT == "refused-gap-forgotten") -1 else if (had < 0) me.pend.get(s).items[0].forUid
+            else min2(had, me.pend.get(s).items[0].forUid),
+          after: mbox.last, by: me.rev,
+        }),
+      },
+      nodes' = nodes.set(r, { ...me, namedLead: 0, pend: me.pend.set(s, IDLE) }), rsg' = { ...rsg, marked: true },
+      env' = env, log' = log, mbox' = mbox, wire' = wire, ghost' = ghost, backup' = backup, rs' = rs, ses' = ses,
+      priv' = priv,
+    }
   def rsMayPlace(me: Rep): bool = not(rsLooks) or FAULT == "place-before-look"
     or (me.looked and not(rsUnsaid(me)) and rsFirstPlaceCompared(me) and me.stretch == Set())
   action handle(r: str, s: str, batch: bool): bool =
@@ -3310,7 +3370,7 @@ module wayA {
     all {
       rsRowWord(r, s) == "", not(rsRowOpen(r, s)),
       active(me), me.role == "owner", me.pend.get(s).st == "idle", p <= log.last,
-      not(me.owe.contains(s)), me.inHand.get(s) == NOLIST,
+      not(me.owe.contains(s)), me.inHand.get(s) == NOLIST, not(rsMarkOwes(me, s)),
       not(env.bad.contains(p)) or FAULT == "pass-unreadable",
       below or owed or env.bad.contains(p) or e.kind != "msg" or (skipped(me, s, p) and not(absent))
         or not(follows(me.lst.get(s)).contains(e.topic)) or judgeable(me, e.topic),
@@ -4149,7 +4209,8 @@ module wayA {
   pure val RSNOPLACE: Bucket = {
     rev: 0, owner: "", keys: SESSIONS.mapBy(s => ZERO), krev: SESSIONS.mapBy(s => 0), m: 0, plog: 0, pseq: 0, pw: -1,
     sign: false, hi: NOREC, bid: 0, pat: -1, logAt: -1, mid: 0, lists: SESSIONS.mapBy(s => NOROW),
-    began: (0, 0), gone: Set(), entry: 0, note: -1, marks: NOMARKS, look: (0, 0), stretch: Set(),
+    began: (0, 0), gone: Set(), entry: 0, note: -1, marks: NOMARKS, owes: NONEOWED, look: (0, 0),
+    stretch: Set(),
   }
   pure def rsStart0(on: bool, ents: int -> Entry): ReadServiceState = {
     records: SESSIONS.mapBy(s => rsRecordAt(if (FAULT == "bid-after-list") 0 else 1)),
@@ -7056,6 +7117,7 @@ module wayA {
     val t = env.stored.get(x._5) / SUB
     val signed = bkt.sign and ghost.signLog == log.id
     held(x._1, x._5) or (signed and (log.id != x._2 or rsTellsLost(bkt.note, x._4, x._5))) or rsGapSaysLost(x)
+      or rsMarkWillTell(x)
       or (log.id == x._2 and (rsLossUnread(x._4, x._5) or (not(signed) and (bkt.plog != log.id or bkt.pseq < x._4
         or rsLossNamed(x._4, x._5)))))
       or (log.id >= x._3 and a.logId != log.id and (not(r.drawn) or a.logId != r.before or r.at <= t
@@ -7070,6 +7132,13 @@ module wayA {
   def rsGapSaysLost(x: (str, int, int, int, int)): bool = rsByStart and copiesOf(x._1).exists(c =>
     rsOpenTells(c, x._2, x._5) or (c.gapTo > 0 and c.gapLog == x._2 and c.gapFrom <= x._4 and x._4 <= c.gapTo
       and utime(x._5) / SUB <= c.st))
+
+
+  def rsMarkWillTell(x: (str, int, int, int, int)): bool =
+    val o = bkt.owes.get(x._1)
+    rsByStart and rsIsBehind(x._1) and log.id == x._2 and o.since >= 0
+      and (o.since == 0 or utime(o.since) / SUB <= utime(x._5) / SUB)
+      and not(copiesOf(x._1).exists(c => rsOpenGap(c) and c.at > o.after and c.forUid <= o.since))
   def rsReadsTold(form: str): bool = rsg.readOwes.forall(x => rsReadLossTold(x) or rsGapReaches(x, form))
   val StoredReadLossTold: bool = rsReadsTold("")
 

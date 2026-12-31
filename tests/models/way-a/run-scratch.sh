@@ -533,7 +533,7 @@ searches() { local s f st inv want o="$work/$1.search" rows="$work/out/$1.row" b
 # was written then. Each position has rows of its own, and so has each fault, at the position where nothing else finds the
 # same loss. "none.by-start" is the rule. The orders of the own position, of the judgement by each message's own copy and
 # of what the stored start decides (STARTNEW) have rows from "stored-sum" on.
-STARTNEW='^rs(Owed|GapNumber|TwoDays|LateLands|ShortCut|LaterPass|Floor|WalkPastGap|SignLate|LimitStart|SlowRecovery|SecondRead|StartGone|NoteStart|NoteThird|NoteOlder|NoteNewer|UndatedSign|LateOwed|AgedPass|AgedPlace|Ended|MarkAgain|SinceAgain|OlderGap|MarkStandsIn|StartEnded|SinceUnsent|SinceUnanswered|SinceReadBack|SinceBoth)[A-Z]'
+STARTNEW='^rs(Owed|GapNumber|TwoDays|LateLands|ShortCut|LaterPass|Floor|WalkPastGap|SignLate|LimitStart|SlowRecovery|SecondRead|StartGone|NoteStart|NoteThird|NoteOlder|NoteNewer|UndatedSign|LateOwed|AgedPass|AgedPlace|Ended|MarkAgain|SinceAgain|OlderGap|MarkStandsIn|StartEnded|SinceUnsent|SinceUnanswered|SinceReadBack|SinceBoth|MarkFull)[A-Z]'
 START_ALWAYS=rsUntoldReadNoStopOrder,rsOldReadNoLossOrder,rsRowBetweenToldOrder,rsPlaceCheckedSignedOrder,rsPlaceConfirmedSignedOrder,rsPassRunningSignedOrder,rsPassReceivedSignedOrder,rsOldReadLowerSignedOrder,rsOldReadComparedSignedOrder,rsOldReadDueSignedOrder
 START_UNSEEN=rsPassOldOwnerUnseenOrder,rsPassMarkMovedUnseenOrder,rsPassTwoOwnersUnseenOrder
 START_TOLD=rsPassOldOwnerToldOrder,rsPassMarkMovedToldOrder,rsPassTwoOwnersToldOrder
@@ -556,16 +556,18 @@ TIME_UNSEEN=rsLimitStartNextUnseenOrder,rsSlowRecoveryUnseenOrder
 NOTE_UNTOLD=rsNoteStartUntoldOrder,rsNoteThirdUntoldOrder,rsNoteOlderUntoldOrder,rsNoteNewerUntoldOrder
 NOTE_SIGNED=rsNoteStartSignedOrder,rsNoteThirdSignedOrder,rsNoteOlderSignedOrder,rsNoteNewerSignedOrder
 # Ended mail between the start and the place. Up to "own-copy" the lost message in the stored list is a sign in both
-# orders. "by-start" is silent in both. That is an open defect of the rule and no limit: a position that repairs it has
-# to turn each pair.
+# orders. "by-start" is silent in the first one: an older gap spares its session. What closes that is the time at which a
+# gap was stored, and this model has no clock for it. The second one needs the gap for a session that is behind.
 ENDED_TOLD=rsOlderGapToldOrder,rsMarkStandsInToldOrder
-ENDED_UNTOLD=rsOlderGapUntoldOrder,rsMarkStandsInUntoldOrder
+ENDED_UNTOLD=rsOlderGapUntoldOrder
+# A session that is behind gets the gap too, and its mark owes the one that a full mailbox refuses.
+MARK_TOLD=rsMarkStandsInToldOrder,rsMarkFullTakenOrder,rsMarkFullToldOrder
 # The log has aged past what a session, or the slice, still has to get.
 AGED_OLD=rsAgedPassUnseenOrder,rsAgedPlaceRowOrder
 AGED_TOLD=rsAgedPassToldOrder,rsAgedPlaceToldOrder
 # The gap without a number counts once it is answered or read back.
 SENT_TOLD=rsSinceUnsentToldOrder,rsSinceUnansweredStaysOrder,rsSinceReadBackOrder,rsSinceBothOnceOrder
-START_RULE=$NOTE_SIGNED,$AGED_TOLD,$SENT_TOLD,rsLateOwedToldOrder,rsSlowRecoveryToldOrder,rsEndedToldOrder,rsMarkAgainSparedOrder,rsSinceAgainToldOrder,$ENDED_UNTOLD
+START_RULE=$NOTE_SIGNED,$AGED_TOLD,$SENT_TOLD,$MARK_TOLD,rsLateOwedToldOrder,rsSlowRecoveryToldOrder,rsEndedToldOrder,rsMarkAgainSparedOrder,rsSinceAgainToldOrder,$ENDED_UNTOLD
 # FAULT POSITION GREEN RED.
 STARTROWS="takeover-from-place stored-start rsPassNextOwnerUnseenOrder,$START_UNSEEN rsPassNextOwnerSignedOrder,$START_TOLD
 start-in-first-minute stored-start rsPassNextOwnerUnseenOrder,rsPassRunningUnseenOrder,rsPassReceivedUnseenOrder,$START_UNSEEN rsPassNextOwnerSignedOrder,rsPassRunningSignedOrder,rsPassReceivedSignedOrder,$START_TOLD
@@ -607,6 +609,10 @@ open-gap-not-sought by-start rsSinceAgainTwiceOrder,rsAgedPassToldOrder rsSinceA
 numbered-gap-spares by-start rsEndedUntoldOrder,rsAgedPassToldOrder rsEndedToldOrder
 sent-gap-counts by-start rsSinceUnsentUntoldOrder,rsSinceUnansweredPassedOrder,rsSinceReadBackOrder rsSinceUnsentToldOrder,rsSinceUnansweredStaysOrder
 no-condition by-start rsSinceBothTwiceOrder,rsSinceReadBackOrder rsSinceBothOnceOrder
+any-mark-stands-in by-start rsMarkStandsInUntoldOrder,rsSinceUnsentToldOrder rsMarkStandsInToldOrder
+refused-gap-holds-place by-start rsMarkFullStaysOrder,rsMarkStandsInToldOrder rsMarkFullTakenOrder
+refused-gap-forgotten by-start rsMarkFullUntoldOrder,rsMarkStandsInToldOrder rsMarkFullToldOrder
+rewrite-drops-owed-gap by-start rsMarkFullUntoldOrder,rsMarkFullTakenOrder rsMarkFullToldOrder
 sum-ignored by-start rsStartEndedUntoldOrder rsStartEndedSignedOrder"
 start_rows() { local mod=wayALossNearStartOrders all one two f at green red
   all=$(runs "$near" $mod 'Order$'); one=$(grep -vE "^rsSum|$STARTNEW" <<< "$all"); two=$(grep -v '^rsUntoldTwice' <<< "$one")
