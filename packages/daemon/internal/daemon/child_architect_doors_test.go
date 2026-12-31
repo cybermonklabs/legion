@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -27,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -76,9 +78,11 @@ type childArchitectRig struct {
 	// task-native rig pays as the daemon's owed-pass loop does.
 	work *workflowRuntime
 	// failed holds the errors of the notifications the task-native rig delivered through the task
-	// issue queue, whose workers answer them off the test's goroutine (deliver).
-	failedMu sync.Mutex
-	failed   []error
+	// issue queue, whose workers answer them off the test's goroutine (deliver), and outstanding
+	// counts the notifications whose worker has not yet reported its outcome to the rig.
+	failedMu    sync.Mutex
+	failed      []error
+	outstanding atomic.Int64
 }
 
 func newChildArchitectRig(t *testing.T) *childArchitectRig {
@@ -100,7 +104,14 @@ func newChildArchitectRigWithWire(t *testing.T, taskNative bool) *childArchitect
 		t.Fatalf("open the store: %v", err)
 	}
 	t.Cleanup(st.Close)
-	records := record.NewStore()
+	// work is the task workflow's runtime. The task-native rig's records are the daemon's own
+	// (projectRecords, as workflow.go builds them): a stop of an issue waits while its architect's
+	// process start is open (architectStarts, which orderArchitectStart registers).
+	work := &workflowRuntime{}
+	var records record.Store = record.NewStore()
+	if taskNative {
+		records = projectRecords{Store: record.NewStore(), project: "LEGION", starts: &work.architectStarts}
+	}
 	root := record.Issue{Key: doorRoot, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Project: "LEGION", Tree: doorRoot,
 		Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U", HandedOver: true, LastDispatchSeq: 1}
 	if taskNative {
@@ -174,8 +185,8 @@ func newChildArchitectRigWithWire(t *testing.T, taskNative bool) *childArchitect
 	}
 	client.issueRow, client.statusWritten = rig.board.IssueRow, rig.board.daemonWrite
 	rig.runner.dispatch = boardOutboxDispatch{outboxDispatch: client, board: rig.board}
-	work := &workflowRuntime{pool: pool, records: records, engine: engine, admission: admission, dispatch: rig.board, dispatchProject: "LEGION",
-		projectID: "legion", bootStore: st, outbox: rig.runner, handlers: handlers, log: quietLogger(), now: time.Now}
+	work.pool, work.records, work.engine, work.admission, work.dispatch, work.dispatchProject = pool, records, engine, admission, rig.board, "LEGION"
+	work.projectID, work.bootStore, work.outbox, work.handlers, work.log, work.now = "legion", st, rig.runner, handlers, quietLogger(), time.Now
 	rig.work = work
 	queue, err := newTaskIssueQueue(work, rig.board, func(ctx context.Context, snapshot dispatch.WorkflowSnapshot, _ intake.IssueHint) error {
 		return work.applyTaskSnapshot(ctx, snapshot, rig.board, nil)
@@ -207,9 +218,12 @@ func newChildArchitectRigWithWire(t *testing.T, taskNative bool) *childArchitect
 		})
 		admission.UseTaskAdmission(rig.workflowSnapshot, work.wakeIssueReconcile)
 		// The supervisor checks an architect's admission again before it spawns or resumes the
-		// architect's process (checkArchitectProcessStart, which daemon.go wires for the task
-		// workflow).
+		// architect's process (checkArchitectProcessStart), and orders the process's start against a
+		// stop of the issue (orderArchitectStart), as daemon.go wires both for the task workflow. The
+		// runtime calls both at the process's creation, as a real runtime does (orderedStartRuntime).
 		sup.deps.CheckProcessStart = work.checkArchitectProcessStart
+		sup.deps.OrderProcessStart = work.orderArchitectStart
+		sup.deps.Runtime = orderedStartRuntime{Runtime: rt}
 		// The checked admission configureTaskWorkflow wires (workflow_configuration.go): admission
 		// reserves the slot, then checks it with Dispatch before it grants it, and Dispatch moves a
 		// todo issue to in_progress at the reserved revision under the reservation's key.
@@ -317,6 +331,9 @@ type childArchitectBoard struct {
 	// delivered names the issues whose log holds an event committed during the test, which a seed
 	// no longer replaces (seed).
 	delivered map[string]bool
+	// refusedReads holds, by issue, the error Dispatch answers a workflow read of the issue with, for
+	// the rig's own control (TestTheChildArchitectRigReportsAWorkerErrorFromItsDelivery).
+	refusedReads map[string]error
 }
 
 type childArchitectBoardEvent struct {
@@ -1046,6 +1063,12 @@ func (b *childArchitectBoard) ListChildren(ctx context.Context, parent string) (
 }
 
 func (b *childArchitectBoard) WorkflowSnapshot(ctx context.Context, key string) (dispatch.WorkflowSnapshot, error) {
+	b.mu.Lock()
+	refused := b.refusedReads[key]
+	b.mu.Unlock()
+	if refused != nil {
+		return dispatch.WorkflowSnapshot{}, refused
+	}
 	return b.rig.workflowSnapshot(ctx, key)
 }
 
@@ -1084,13 +1107,23 @@ func (r *childArchitectRig) lifecycle(move intake.DispatchIssue) {
 	}
 }
 
-// deliver offers each of hints to the task issue queue, as the daemon's intake offers each issue
-// event of the project (enqueue), and waits until the queue's workers have taken them and every read
-// they woke. A notification the worker could not take fails the test, from what.
+// deliver offers each of hints to the task issue queue and waits until the queue's workers have
+// taken them and every read they woke (offer, waitQueue).
 func (r *childArchitectRig) deliver(what string, hints []intake.IssueHint) {
 	r.t.Helper()
+	r.offer(what, hints)
+	r.waitQueue()
+}
+
+// offer offers each of hints to the task issue queue, as the daemon's intake offers each issue
+// event of the project (enqueue). Each notification the queue takes stays outstanding until its
+// worker reports its outcome, and an error is kept, from what, for the next wait (queueErr).
+func (r *childArchitectRig) offer(what string, hints []intake.IssueHint) {
+	r.t.Helper()
 	for _, hint := range hints {
+		r.outstanding.Add(1)
 		err := r.queue.enqueue(r.ctx, hint, func(err error) {
+			defer r.outstanding.Add(-1)
 			if err != nil {
 				r.failedMu.Lock()
 				defer r.failedMu.Unlock()
@@ -1099,28 +1132,37 @@ func (r *childArchitectRig) deliver(what string, hints []intake.IssueHint) {
 			}
 		})
 		if err != nil {
+			r.outstanding.Add(-1)
 			r.t.Fatalf("offer the %s of %s at revision %d, from %s, to the task issue queue: %v", hint.Kind, hint.Issue, hint.Revision, what, err)
 		}
 	}
-	r.waitQueue()
 }
 
-// waitQueue waits until the task issue queue holds no read, and fails the test on any notification
-// deliver offered that its worker could not take.
+// waitQueue waits as queueErr does and fails the test on any notification offer gave the queue that
+// its worker could not take.
 func (r *childArchitectRig) waitQueue() {
 	r.t.Helper()
-	testwait.Eventually(r.t, "the task issue queue's workers to take every read offered to them", func() bool {
+	if err := r.queueErr(); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// queueErr waits until the task issue queue holds no read and the worker of every notification offer
+// gave it has reported its outcome, and answers the errors kept since the last wait. The queue drops
+// an issue's pending reads before it runs their callbacks (taskIssueQueue.offer), so an empty queue
+// alone does not show that each outcome has reached the rig.
+func (r *childArchitectRig) queueErr() error {
+	r.t.Helper()
+	testwait.Eventually(r.t, "the task issue queue's workers to take every read offered to them and report each outcome", func() bool {
 		r.queue.mu.Lock()
 		defer r.queue.mu.Unlock()
-		return len(r.queue.issues) == 0
+		return len(r.queue.issues) == 0 && r.outstanding.Load() == 0
 	})
 	r.failedMu.Lock()
 	failed := r.failed
 	r.failed = nil
 	r.failedMu.Unlock()
-	if err := errors.Join(failed...); err != nil {
-		r.t.Fatal(err)
-	}
+	return errors.Join(failed...)
 }
 
 // openDescendants answers the open descendants of key at every depth, as Dispatch's stop fan-out
@@ -1343,8 +1385,9 @@ func (r *childArchitectRig) admissionCtx(ctx context.Context) context.Context {
 // delivers the notifications of the daemon's own writes through the task issue queue, runs the issue
 // reconcile admission woke (reconcileOwed) and the reads the queue deferred (retry), as the daemon's
 // issue reconcile loop does, and settles again until none of them, no read on the queue and no owed
-// pass is left: an answered rank ask can owe the pass that checks a reserved slot, and the daemon's
-// owed-pass loop pays it at once.
+// pass is left: an answered rank ask can owe the pass that checks a reserved slot. The daemon's
+// owed-pass loop pays an owed pass once its rest since the last pass has passed (owedPassRest); the
+// rig pays it at once, without that wait.
 func (r *childArchitectRig) settle() {
 	r.t.Helper()
 	ctx := pg.Worker(r.ctx, pg.ClassSupervise)
@@ -1615,7 +1658,9 @@ func TestEveryDoorStartsTheChildsArchitect(t *testing.T) {
 		rig := newTaskNativeChildArchitectRig(t)
 		rig.put(rig.member(doorChild, doorRoot, phase.Done, "done", "V"), rig.member(doorGrandchild, doorChild, phase.Done, "done", "W"))
 		confirmOutboxNeverMerged(t, rig.pool, doorChild)
-		rig.personMoves("rerun", childAt("todo", 2), doorRootArchitect)
+		// Dispatch lets only a person or the project's controller reopen a closed child
+		// (RequireChildReopenAuthority), not the managing architect's session.
+		rig.personMoves("rerun", childAt("todo", rig.board.revision(doorChild)+1), dispatch.Actor{Kind: "user", ID: "a-person"})
 		rig.wantChildsArchitectToldItsIssues([]string{doorChild, doorGrandchild})
 	})
 
@@ -1781,6 +1826,77 @@ func TestTheChildArchitectRigBindsAChildOnlyThroughItsParentsPlan(t *testing.T) 
 func childAt(status string, seq int64) dispatch.Issue {
 	return dispatch.Issue{Key: doorChild, Status: status, Title: doorChild, Parent: new(doorRoot), Rank: "V", ResolvedRepo: "acme/widgets", LastSeq: seq,
 		HandedOver: true, Labels: []string{dispatch.LegionLabel}}
+}
+
+// orderedStartRuntime is the fake runtime with the two calls a real runtime makes when it creates an
+// architect's process (tmux's spawn and createPane, sandbox's relaunch): the second admission check
+// (spec.CheckProcessStart), then the order of the process's start against a stop of the issue
+// (spec.OrderProcessStart), whose finish it reports once the fake has created the process. A revoke
+// that comes before the creation stops it, as tmux's revoke of the pane's start permit does.
+type orderedStartRuntime struct{ *fake.Runtime }
+
+func (r orderedStartRuntime) Spawn(ctx context.Context, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	return orderedStart(ctx, spec, func() (runtime.Locator, error) { return r.Runtime.Spawn(ctx, spec) })
+}
+
+func (r orderedStartRuntime) Resume(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (runtime.Locator, error) {
+	return orderedStart(ctx, spec, func() (runtime.Locator, error) { return r.Runtime.Resume(ctx, prev, spec) })
+}
+
+func orderedStart(ctx context.Context, spec runtime.SpawnSpec, create func() (runtime.Locator, error)) (runtime.Locator, error) {
+	if spec.CheckProcessStart != nil {
+		if err := spec.CheckProcessStart(ctx); err != nil {
+			return runtime.Locator{}, err
+		}
+	}
+	if spec.OrderProcessStart == nil {
+		return create()
+	}
+	var mu sync.Mutex
+	created, revoked := false, false
+	finish, err := spec.OrderProcessStart(ctx, spec.Issue, func(context.Context) (bool, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		revoked = revoked || !created
+		return revoked, nil
+	})
+	if err != nil {
+		return runtime.Locator{}, err
+	}
+	defer finish(nil)
+	mu.Lock()
+	stopped := revoked
+	created = !stopped
+	mu.Unlock()
+	if stopped {
+		return runtime.Locator{}, runtime.ErrProcessStartStopped
+	}
+	return create()
+}
+
+// The rig fails a test on a notification the task issue queue's worker could not take, from the
+// delivery that offered it, also when the worker reports after the queue dropped the issue
+// (queueErr). As the control, Dispatch refuses the workflow read of the root, and the rig must report
+// that refusal from that delivery; once Dispatch answers the read again, the next wait reports none.
+func TestTheChildArchitectRigReportsAWorkerErrorFromItsDelivery(t *testing.T) {
+	t.Parallel()
+	rig := newTaskNativeChildArchitectRig(t)
+	refused := errors.New("Dispatch refuses this workflow read for the rig's control")
+	rig.board.mu.Lock()
+	rig.board.refusedReads = map[string]error{doorRoot: refused}
+	rig.board.mu.Unlock()
+	rig.offer("the control's delivery", []intake.IssueHint{{Issue: doorRoot, Kind: "issue.updated", Revision: rig.board.revision(doorRoot), Reload: true}})
+	if err := rig.queueErr(); !errors.Is(err, refused) || !strings.Contains(err.Error(), "from the control's delivery") {
+		t.Fatalf("the rig's wait after a refused workflow read = %v, want the refusal from the control's delivery", err)
+	}
+
+	rig.board.mu.Lock()
+	rig.board.refusedReads = nil
+	rig.board.mu.Unlock()
+	rig.offer("the next delivery", []intake.IssueHint{{Issue: doorRoot, Kind: "issue.updated", Revision: rig.board.revision(doorRoot), Reload: true}})
+	if err := rig.queueErr(); err != nil {
+		t.Fatalf("the rig's wait after an answered workflow read = %v, want no error", err)
+	}
 }
 
 func wantAdmittedChild(rig *childArchitectRig) {
