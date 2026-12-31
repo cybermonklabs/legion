@@ -234,8 +234,12 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 	}()
 }
 
-func (w *workflowRuntime) queueArchitectFailure(ctx context.Context, tx pgx.Tx, c supervise.Claim) error {
-	row, err := record.NewOutboxRow(c.Issue, architectFailingNotice(c, w.limits), w.clockNow())
+func (w *workflowRuntime) queueArchitectFailure(ctx context.Context, tx pgx.Tx, c supervise.Claim, deaths bool) error {
+	notice := architectFailingNotice(c, w.limits)
+	if deaths {
+		notice = architectDyingNotice(c, w.limits)
+	}
+	row, err := record.NewOutboxRow(c.Issue, notice, w.clockNow())
 	if err != nil {
 		return err
 	}
@@ -254,6 +258,17 @@ func architectFailingNotice(c supervise.Claim, limits supervise.Limits) record.N
 			Cause: cause, Detail: record.ArchitectLaunchesFailing,
 			StartFailure: c.LastStartFailure, Death: c.LastDeathCause,
 			LaunchFailures: record.FailureBudget{Count: c.Budgets.LaunchFailures, Limit: limits.LaunchFailures},
+		},
+	}
+}
+
+func architectDyingNotice(c supervise.Claim, limits supervise.Limits) record.Notice {
+	return record.Notice{Kind: "worker-died", Role: claim.RoleArchitect,
+		Reason: fmt.Sprintf("The architect of %s died with work outstanding %d times with no turn ended between. The daemon keeps launching it until a turn ends or a stop ends it.",
+			c.Issue, c.Budgets.Deaths),
+		Failure: &record.NoticeFailure{
+			Cause: string(supervise.CauseDied), Detail: record.ArchitectDiesWithWork, Death: c.LastDeathCause,
+			Deaths: record.FailureBudget{Count: c.Budgets.Deaths, Limit: limits.LaunchFailures},
 		},
 	}
 }

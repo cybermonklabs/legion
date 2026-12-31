@@ -212,11 +212,15 @@ func (s *Store) putClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (boo
 
 func (s *Store) architectFailureAtLimit(c supervise.Claim) *architectFailurePublication {
 	p := s.architectFailures.Load()
-	count := c.Budgets.LaunchFailures
-	if p == nil || p.limit <= 0 || c.Role != claim.RoleArchitect || c.Issue == "" || count <= 0 || count%p.limit != 0 {
+	if p == nil || p.limit <= 0 || c.Role != claim.RoleArchitect || c.Issue == "" ||
+		!p.atLimit(c.Budgets.LaunchFailures) && !p.atLimit(c.Budgets.Deaths) {
 		return nil
 	}
 	return p
+}
+
+func (p *architectFailurePublication) atLimit(count int) bool {
+	return count > 0 && count%p.limit == 0
 }
 
 func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (over, stale bool, err error) {
@@ -252,9 +256,16 @@ func (s *Store) putClaimRow(ctx context.Context, tx pgx.Tx, c supervise.Claim) (
 	if err != nil {
 		return false, false, err
 	}
-	if failure != nil && stored.role == claim.RoleArchitect && !over && stored.launchFailures < c.Budgets.LaunchFailures {
-		if err := failure.queue(ctx, tx, c); err != nil {
-			return false, false, fmt.Errorf("queue the launch failure notice of %s: %w", c.Token, err)
+	if failure != nil && stored.role == claim.RoleArchitect && !over {
+		if stored.launchFailures < c.Budgets.LaunchFailures && failure.atLimit(c.Budgets.LaunchFailures) {
+			if err := failure.queue(ctx, tx, c, false); err != nil {
+				return false, false, fmt.Errorf("queue the launch failure notice of %s: %w", c.Token, err)
+			}
+		}
+		if stored.deaths < c.Budgets.Deaths && failure.atLimit(c.Budgets.Deaths) {
+			if err := failure.queue(ctx, tx, c, true); err != nil {
+				return false, false, fmt.Errorf("queue the death notice of %s: %w", c.Token, err)
+			}
 		}
 	}
 	if holders && (roleHolder(c.State, c.Session) != roleHolder(stored.state, stored.session) || over != stored.over) {
@@ -289,15 +300,16 @@ type storedClaim struct {
 	generation     uint64
 	incarnation    string
 	launchFailures int
+	deaths         int
 }
 
 func lockedClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (storedClaim, error) {
 	var stored storedClaim
 	var storedState, session *string
 	err := tx.QueryRow(ctx, `select state, session, over, locator is not null, role, generation,
-		coalesce(locator->>'incarnation', ''), launch_failures from claims where token = $1 for update`,
+		coalesce(locator->>'incarnation', ''), launch_failures, deaths from claims where token = $1 for update`,
 		string(c.Token)).Scan(&storedState, &session, &stored.over, &stored.hasProcess, &stored.role, &stored.generation,
-		&stored.incarnation, &stored.launchFailures)
+		&stored.incarnation, &stored.launchFailures, &stored.deaths)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return stored, nil
 	}

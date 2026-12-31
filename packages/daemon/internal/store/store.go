@@ -32,11 +32,12 @@ type Store struct {
 
 type architectFailurePublication struct {
 	limit int
-	queue func(context.Context, pgx.Tx, supervise.Claim) error
+	queue func(ctx context.Context, tx pgx.Tx, c supervise.Claim, deaths bool) error
 }
 
-// PublishArchitectFailures queues a notice in the transaction that records a crossing of the launch failure limit.
-func (s *Store) PublishArchitectFailures(limit int, queue func(context.Context, pgx.Tx, supervise.Claim) error) {
+// PublishArchitectFailures queues a notice in the transaction that records a crossing of the launch failure limit
+// by an architect's failed launches, or by its deaths with work outstanding (deaths), once per crossing.
+func (s *Store) PublishArchitectFailures(limit int, queue func(ctx context.Context, tx pgx.Tx, c supervise.Claim, deaths bool) error) {
 	s.architectFailures.Store(&architectFailurePublication{limit: limit, queue: queue})
 }
 
