@@ -521,6 +521,9 @@ func (t *Turn) end(outcome Outcome) {
 		if t.Prompt != nil {
 			result["user_message_uuids"] = []string{t.id}
 		}
+		if outcome.Error != nil {
+			result["result"] = strings.TrimPrefix(outcome.Error.Message, "Internal error: ")
+		}
 		if outcome.Status != 0 {
 			result["api_error_status"] = outcome.Status
 		}

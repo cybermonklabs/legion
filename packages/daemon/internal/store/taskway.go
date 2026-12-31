@@ -79,25 +79,27 @@ func (s *Store) SaveTurnEnd(ctx context.Context, token claim.Token, ended shimwi
 }
 
 // TurnEndOf reads the saved end of a turn of a session, or its newest one when turn is empty.
-func (s *Store) TurnEndOf(ctx context.Context, session, turn string) (end shimwire.LauncherTurnEnd, found bool, err error) {
+func (s *Store) TurnEndOf(ctx context.Context, session, turn string) (ended shimwire.LauncherTurnEnded, found bool, err error) {
+	var generation int64
 	record, err := ReadOnly(ctx, s.pool, "read the end of a turn", func(ctx context.Context, tx pgx.Tx) (record []byte, err error) {
 		if err := treelock.ProjectRead(ctx); err != nil {
 			return nil, err
 		}
-		err = tx.QueryRow(ctx, `select record from taskway_turn_ends where session = $1 and ($2 = '' or turn = $2)
-			order by recorded_at desc, number desc limit 1`, session, turn).Scan(&record)
+		err = tx.QueryRow(ctx, `select record, generation from taskway_turn_ends where session = $1 and ($2 = '' or turn = $2)
+			order by recorded_at desc, number desc limit 1`, session, turn).Scan(&record, &generation)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, nil
 		}
 		return record, err
 	})
 	if err != nil || record == nil {
-		return end, false, err
+		return ended, false, err
 	}
-	if err := json.Unmarshal(record, &end); err != nil {
-		return end, false, fmt.Errorf("read the end of turn %q of session %s: %w", turn, session, err)
+	ended.Session, ended.Generation = session, uint64(generation)
+	if err := json.Unmarshal(record, &ended.End); err != nil {
+		return ended, false, fmt.Errorf("read the end of turn %q of session %s: %w", turn, session, err)
 	}
-	return end, true, nil
+	return ended, true, nil
 }
 
 const (

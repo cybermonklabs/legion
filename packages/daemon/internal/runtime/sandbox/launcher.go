@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -422,6 +423,9 @@ func agentOrder(l launch, r *Runtime) *shimwire.LauncherAgentOrder {
 		Executable: claudeCodeBinary(roleStateHome(slot), l.spec.Generation), Model: l.spec.Model,
 		RoleTextFile: systemPromptPath(l.spec.Generation), PluginDirs: []string{claudePluginDir},
 		SkillInstaller: skillInstaller, NewTries: agentNewTries,
+	}
+	if slot == claim.Agent(claim.RoleArchitect) {
+		order.NewTries = math.MaxInt32
 	}
 	if l.claude.resume {
 		order.Conversation = l.claude.session

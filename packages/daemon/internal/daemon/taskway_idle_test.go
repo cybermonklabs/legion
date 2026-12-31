@@ -139,7 +139,6 @@ func TestAnIdleAgentIsNotAskedWhileItOwesNoReport(t *testing.T) {
 		"another launch counts":     {func(rig *taskNoticeRig) { rig.board.Attempts[0].Launches[0].Number = 2 }, func(rig *taskNoticeRig) { rig.board.Attempts[0].Launches[0].Number = 1; next(rig) }},
 		"its launch is retired":     {func(rig *taskNoticeRig) { rig.board.Attempts[0].Launches[0].Retired = true }, func(rig *taskNoticeRig) { rig.board.Attempts[0].Launches[0].Retired = false; next(rig) }},
 		"a person stopped its turn": {ends(launcherwire.EndReasonStopped), next},
-		"its model failed":          {ends(launcherwire.EndReasonFailed), next},
 		"it declared a wait": {
 			func(rig *taskNoticeRig) { rig.declares(func(*report.TaskWait) {}) },
 			func(rig *taskNoticeRig) { rig.board.People.Waits[0].TaskWait.Current = false },
