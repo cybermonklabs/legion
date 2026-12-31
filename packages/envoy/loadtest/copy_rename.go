@@ -311,7 +311,7 @@ func renameWholeNames(ctx context.Context, tx pgx.Tx, byTable map[string][]copyR
 func copyDocumentSeed(document, markdown string) ([]byte, error) {
 	seed, err := docs.CopySeedUpdate(markdown)
 	if err != nil {
-		return nil, fmt.Errorf("CopySeedUpdate for %s: %w", document, errDocumentUnread)
+		return nil, fmt.Errorf("CopySeedUpdate for %s: %w", document, err)
 	}
 	return seed, nil
 }
