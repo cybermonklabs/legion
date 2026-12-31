@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
@@ -1009,7 +1010,7 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 					jsonb_build_object('id', gen_random_uuid()), false, $3::timestamptz + g * interval '1 millisecond', $3::timestamptz + g * interval '1 millisecond'
 				from generate_series(1, $2::int) g`, world.Issue, added, from)
 			mark("growth_events")
-			exec(deliveredPosts, other, added, from, "another-agent", true)
+			writeCommentsCutGrowth(t, database, other, added, from)
 			mark("growth_posts")
 		}
 		if err := testdb.ExecSetupMaintenance(t.Context(), database.Pool, `vacuum (analyze)`); err != nil {
@@ -1021,6 +1022,45 @@ func TestAnIssuesCommentsAndAnAgentsAnswersAtACutReadNoMoreOfALongerLog(t *testi
 	apitest.RequireNoMoreWork(t, targets, 0, read, lengthen)
 	mark("compare")
 	t.Logf("CUTPHASE total_ns=%d %s", step.Sub(began).Nanoseconds(), strings.Join(phases, " "))
+}
+
+func writeCommentsCutGrowth(t *testing.T, database *store.Store, issue string, count int, from time.Time) {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatalf("begin growth fixture: %v", err)
+	}
+	defer tx.Rollback(ctx)
+	write := func(text string, args ...any) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, text, args...); err != nil {
+			t.Fatalf("grow the fixture: %v\n%s", err, text)
+		}
+	}
+	const modesSQL = `select array_agg(trigger.tgenabled::text order by relation.relname)
+		from pg_catalog.pg_trigger trigger
+		join pg_catalog.pg_class relation on relation.oid = trigger.tgrelid
+		where trigger.tgname = 'zz_row_security_propagate'
+		  and relation.oid in ('public.comments'::regclass, 'public.messages'::regclass)`
+	verifyModes := func() {
+		t.Helper()
+		var modes []string
+		if err := tx.QueryRow(ctx, modesSQL).Scan(&modes); err != nil || !slices.Equal(modes, []string{"O", "O"}) {
+			t.Fatalf("growth fixture expects two origin propagation triggers, got %v: %v", modes, err)
+		}
+	}
+	verifyModes()
+	write(`alter table public.comments disable trigger zz_row_security_propagate`)
+	write(`alter table public.messages disable trigger zz_row_security_propagate`)
+	write(deliveredPosts, issue, count, from, "another-agent", true)
+	write(`set constraints all immediate`)
+	write(`alter table public.messages enable trigger zz_row_security_propagate`)
+	write(`alter table public.comments enable trigger zz_row_security_propagate`)
+	verifyModes()
+	if err := tx.Commit(ctx); err != nil {
+		t.Fatalf("commit growth fixture: %v", err)
+	}
 }
 
 const askedQuestions = apitest.AskedQuestions
