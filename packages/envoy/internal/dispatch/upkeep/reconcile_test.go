@@ -247,13 +247,21 @@ func TestTheReconcileDoesTheRestOfAPageAndKeepsTheIssueAnotherWriterHolds(t *tes
 				from pg_catalog.pg_stat_activity where pid <> %d)`, txPID(t, owner)))
 			reachHeld := func(ctx context.Context) <-chan error {
 				t.Helper()
-				var waits atomic.Bool
-				w.BeforeHeldRetry(func() { waits.Store(true) })
-				ran := async(func() error { return w.Activate(ctx) })
-				testwait.UntilBeforeAnswer(t, "the reconcile came to wait for "+held, "the activation", ran, func() (bool, bool) {
-					reached := waits.Load()
-					return reached, reached
+				began := time.Now()
+				var first, second atomic.Int64
+				w.BeforeHeldRetry(func() {
+					if waited := int64(time.Since(began)); !first.CompareAndSwap(0, waited) {
+						second.CompareAndSwap(0, waited)
+					}
 				})
+				ran := async(func() error { return w.Activate(ctx) })
+				again := testwait.UntilBeforeAnswer(t, "the reconcile came to wait a second time for "+held, "the activation", ran, func() (time.Duration, bool) {
+					waited := second.Load()
+					return time.Duration(waited), waited != 0
+				})
+				if pause := again - time.Duration(first.Load()); pause < time.Second {
+					t.Errorf("the reconcile tried %s again %s after it found it held, want a pause of at least 1s", held, pause)
+				}
 				if !done(other) || done(held) {
 					t.Fatalf("while %s is held the reconcile has done it: %t, and has done %s: %t; want only the second", held, done(held), other, done(other))
 				}
