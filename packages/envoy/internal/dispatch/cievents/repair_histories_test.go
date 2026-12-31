@@ -879,6 +879,10 @@ func compareRecoveryRules(outage *lostObjects, kinds []historyKind, recorded []l
 // CI_REPAIR_HISTORIES above 1 at the start of each recorded pass. No receipt may expire whose object
 // main read in time, and in the outage none at all, even where no other caller's answer names the count.
 //
+// The passes run in the processes that TestAPeakOutageDrainsInsideTheReceiptsLifeAndTheOldCapDoesNot
+// names, and a process knows only the lists of runs that it read itself. A job that is alone on its head
+// has its first receipt after its run's last change.
+//
 // Every request is judged in every history, whatever the other callers send. The count that its pass
 // knows may be at most knownCountLife old and, with the requests of the pass since then, under
 // countStopsAt percent of the limit. GitHub's own count must be under that line too, but for what others

@@ -228,6 +228,13 @@ func (s *installationScan) readREST(object int32, at time.Duration) {
 			continue
 		}
 		s.apply(shows, ended)
+		if request == listRuns {
+			process := processOf(s.pass.index)
+			if s.listed[process] == nil {
+				s.listed[process] = map[int32]time.Duration{}
+			}
+			s.listed[process][s.history.objects[shows].run] = at
+		}
 	}
 	if s.rule.neverAlone && failed {
 		for _, shows := range shown {
@@ -245,7 +252,8 @@ func (s *installationScan) requestOf(object int32) (leading int32, request repai
 	var run *lostRun
 	if o.run >= 0 {
 		run = &h.runs[o.run]
-		beside.startedAgain = run.startedAgain || run.unlisted && o.kind != workflowRun
+		beside.startedAgain = run.startedAgain
+		beside.attemptUnproved = o.kind == workflowJob && (run.unlisted || !s.mayComeFromTheHead(object))
 	}
 	switch {
 	case o.kind == workflowRun && !run.startedAgain:
@@ -256,7 +264,7 @@ func (s *installationScan) requestOf(object int32) (leading int32, request repai
 	case o.kind == checkSuite && (run == nil || !run.unlisted):
 		shown = s.owedOnPage(listSuites, head.suites, int(o.place), 0)
 		beside.suites = len(shown)
-	case o.kind == workflowJob && beside.startedAgain:
+	case o.kind == workflowJob && beside.attemptUnproved:
 		shown = s.owedOnPage(listJobs, run.jobs, int(o.place-run.firstJob), int(run.firstJob))
 		beside.jobs = len(shown)
 	case (o.kind == checkRun || o.kind == workflowJob) && (run == nil || !run.unlisted):
@@ -269,7 +277,7 @@ func (s *installationScan) requestOf(object int32) (leading int32, request repai
 			}
 			of := &h.runs[c.run]
 			switch {
-			case of.startedAgain || of.object >= 0 && s.state[of.object] == claimed:
+			case !s.mayComeFromTheHead(object) || of.object >= 0 && s.state[of.object] == claimed:
 				return true
 			case of.object >= 0 && s.state[of.object] == owedNow && (unread < 0 || of.object < unread):
 				unread = of.object
@@ -282,6 +290,18 @@ func (s *installationScan) requestOf(object int32) (leading int32, request repai
 		}
 	}
 	return object, requestFor(kindsOfObjects[o.kind], beside), shown
+}
+
+func (s *installationScan) mayComeFromTheHead(job int32) bool {
+	of := s.history.objects[job].run
+	run, first := &s.history.runs[of], s.first[of]
+	if run.startedAgain || run.object >= 0 && s.state[run.object] != answered {
+		return !run.startedAgain
+	}
+	if at, listed := s.listed[processOf(s.pass.index)][of]; listed {
+		first = first.listed(modelStart.Add(at), DefaultWaits.G)
+	}
+	return first.has(s.history.jobSince(job))
 }
 
 func (s *installationScan) readsAlone(object int32) bool {
@@ -428,8 +448,8 @@ func groupHistories() []historyKind {
 // Which request answers an owed object, by what else is owed on the page of the list that shows it: a
 // list from two owed objects on, and a single read for one. The attempts of a run that was started
 // again are read alone, because the repository's list shows only its newest one, under the time of the
-// first. Its jobs come from the run's own list: a job's receipt names no attempt, and the head's list
-// of check runs does not either.
+// first. A job comes from the head's list of check runs only where times prove that it is of the first
+// attempt: neither its receipt nor that list names one. Any other comes from the run's own list of jobs.
 func TestAListAnswersWhatIsOwedOnItsPage(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -445,9 +465,9 @@ func TestAListAnswersWhatIsOwedOnItsPage(t *testing.T) {
 		{"two suites of a head", checkSuite, owedBeside{suites: 2}, listSuites},
 		{"one check run", checkRun, owedBeside{checks: 1, suites: 9}, readAlone},
 		{"a check run and its job", checkRun, owedBeside{checks: 2}, listChecks},
-		{"a job of a run with one attempt", workflowJob, owedBeside{checks: 2, jobs: 9}, listChecks},
-		{"two jobs of a run that was started again", workflowJob, owedBeside{jobs: 2, startedAgain: true}, listJobs},
-		{"one job of a run that was started again", workflowJob, owedBeside{jobs: 1, checks: 9, startedAgain: true}, readAlone},
+		{"a job of a first attempt", workflowJob, owedBeside{checks: 2, jobs: 9}, listChecks},
+		{"two jobs whose attempt nothing proves", workflowJob, owedBeside{jobs: 2, attemptUnproved: true}, listJobs},
+		{"one job whose attempt nothing proves", workflowJob, owedBeside{jobs: 1, checks: 9, attemptUnproved: true}, readAlone},
 		{"a status", commitStatus, owedBeside{runs: 9, suites: 9, checks: 9, jobs: 9}, readAlone},
 	} {
 		t.Run(c.name, func(t *testing.T) {

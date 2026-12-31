@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -48,7 +49,38 @@ func capturedHead(t *testing.T) listedHead {
 		h.alone[kind] = each(read)
 	}
 	h.sha = h.alone[contracts.GithubCheckRun][0]["head_sha"].(string)
+	shift := mins(15).Sub(timeIn(t, h.jobStartedAgain(), "created_at"))
+	for _, kinds := range []map[string][]githubObject{h.lists, h.alone} {
+		for _, objects := range kinds {
+			for _, of := range objects {
+				for name, value := range of {
+					if text, _ := value.(string); strings.HasSuffix(name, "_at") && text != "" {
+						of[name] = timeIn(t, of, name).Add(shift).Format(time.RFC3339)
+					}
+				}
+			}
+		}
+	}
 	return h
+}
+
+func timeIn(t *testing.T, of githubObject, name string) time.Time {
+	t.Helper()
+	at, err := time.Parse(time.RFC3339, of[name].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
+func (h listedHead) jobStartedAgain() githubObject {
+	for _, job := range h.alone[contracts.GithubWorkflowJob] {
+		if numberIn(job, "run_attempt") > 1 {
+			return job
+		}
+	}
+	h.t.Fatal("the captured head holds no job of a second attempt")
+	return nil
 }
 
 func (h listedHead) startedAgain() int64 {
@@ -59,6 +91,30 @@ func (h listedHead) startedAgain() int64 {
 	}
 	h.t.Fatal("the captured head holds no run with two attempts")
 	return 0
+}
+
+func (h listedHead) withJobs(jobs int) int64 {
+	for _, run := range h.alone[contracts.GithubWorkflowRun] {
+		if id := numberIn(run, "id"); id != h.startedAgain() && len(h.jobsOf(id)) == jobs {
+			return id
+		}
+	}
+	h.t.Fatalf("the captured head holds no run with one attempt and %d jobs", jobs)
+	return 0
+}
+
+func (h listedHead) attemptOf(run, attempt int64) githubObject {
+	for _, of := range h.alone[contracts.GithubWorkflowRun] {
+		if numberIn(of, "id") == run && numberIn(of, "run_attempt") == attempt {
+			return of
+		}
+	}
+	h.t.Fatalf("the captured head holds no attempt %d of run %d", attempt, run)
+	return nil
+}
+
+func (h listedHead) withCheck(job githubObject) []listedObject {
+	return append(lostAt(contracts.GithubWorkflowJob, job), lostAt(contracts.GithubCheckRun, h.check(numberIn(job, "id")))...)
 }
 
 func (h listedHead) jobsOf(run int64) (jobs []githubObject) {
@@ -169,6 +225,27 @@ func newCapturedRig(t *testing.T, h listedHead, lost []listedObject) *needsRig {
 	return rig
 }
 
+func (rig *needsRig) receivedAt(at time.Time, id int64) {
+	rig.t.Helper()
+	rig.exec(`update ci_receipt_debts set received_at = $1 where object_id = $2 and kind in ('check_run', 'workflow_job')`, at, id)
+}
+
+func (rig *needsRig) wantJobsOfTheirAttempts(lost []listedObject) {
+	rig.t.Helper()
+	for _, o := range lost {
+		if o.kind != contracts.GithubWorkflowJob {
+			continue
+		}
+		var attempt int64
+		if err := rig.pool.QueryRow(rig.t.Context(), `select run_attempt from ci_workflow_jobs where job_id = $1`, numberIn(o.of, "id")).Scan(&attempt); err != nil {
+			rig.t.Fatal(err)
+		}
+		if want := numberIn(o.of, "run_attempt"); attempt != want {
+			rig.t.Errorf("job %d is stored with attempt %d, want %d", numberIn(o.of, "id"), attempt, want)
+		}
+	}
+}
+
 func (rig *needsRig) left() int {
 	rig.t.Helper()
 	var n int
@@ -220,6 +297,14 @@ func (rig *needsRig) wantAnswersOfSingleReads(lost []listedObject) {
 //   - One object is owed that a list could answer, so no list goes out. A job and its check run are two.
 //   - Two are owed and the list holds one: the other is read alone.
 //   - Dispatch does not know how many attempts a run has: its jobs come from the run's own list.
+//   - The times of the run prove that a job is of its first attempt: a stored or answered attempt 1 changed
+//     last when a receipt of the job was already there. The list of check runs answers that job, with no
+//     request more. An answered receipt proves it too. Where the end of that attempt is owed, it is read
+//     before the jobs.
+//   - A run was started again, and Dispatch knows its first attempt alone. The job of the second attempt has
+//     its first receipt after the last change of attempt 1, so it is read alone, and stored with attempt 2.
+//     So is one whose run GitHub's list of runs still shows at attempt 1, where its first receipt is less
+//     than Waits.G older than that list.
 //   - 130 owed check runs take two pages, the one with the oldest first. An object on the page that is not
 //     owed is not applied. Where the pass ends after one page, that page's answers count.
 //   - Every list fails: the objects go out alone, the pass sends its hundred, and the next pass reads the
@@ -229,19 +314,14 @@ func (rig *needsRig) wantAnswersOfSingleReads(lost []listedObject) {
 //
 // The controls: a list goes out for one lost object; the newest attempt alone is listed; what is not owed
 // is applied; an object that the list left out counts as answered; a job of a run with two attempts comes
-// from the head's list; the claims are those of a single read.
+// from the head's list; that list answers a job where attempt 1 is the newest known one, or where its run's
+// list went out after its first receipt by any time; the claims are those of a single read.
 func TestOneListAnswersTheOwedObjectsOfAHead(t *testing.T) {
 	t.Parallel()
 	h := capturedHead(t)
 	runs, suites, checks, jobs := h.alone[contracts.GithubWorkflowRun], h.alone[contracts.GithubCheckSuite],
 		h.alone[contracts.GithubCheckRun], h.alone[contracts.GithubWorkflowJob]
-	again := h.startedAgain()
-	var once int64
-	for _, run := range runs {
-		if id := numberIn(run, "id"); id != again && len(h.jobsOf(id)) == 2 {
-			once = id
-		}
-	}
+	again, once := h.startedAgain(), h.withJobs(2)
 	whole := slices.Concat(lostAt(contracts.GithubWorkflowRun, runs...), lostAt(contracts.GithubCheckSuite, suites...),
 		lostAt(contracts.GithubCheckRun, checks...), lostAt(contracts.GithubWorkflowJob, jobs...))
 	var attempts []string
@@ -256,6 +336,10 @@ func TestOneListAnswersTheOwedObjectsOfAHead(t *testing.T) {
 	for _, job := range h.jobsOf(once) {
 		jobsAndChecks = append(jobsAndChecks, lostAt(contracts.GithubCheckRun, h.check(numberIn(job, "id")))...)
 	}
+	secondJob := h.jobStartedAgain()
+	secondJobAndCheck := h.withCheck(secondJob)
+	firstOf := func(id int64) string { return readAloneKey(contracts.GithubWorkflowRun, h.attemptOf(id, 1)) }
+	firstEnded := timeIn(t, h.attemptOf(again, 1), "updated_at")
 	began := mins(10)
 	for _, row := range []struct {
 		name string
@@ -270,7 +354,33 @@ func TestOneListAnswersTheOwedObjectsOfAHead(t *testing.T) {
 			want: []string{readAloneKey(contracts.GithubCheckSuite, suites[0]), fmt.Sprintf("GET /repos/%s/actions/runs/%d/attempts/1", testRepo, once)}},
 		{name: "a job and its check run", lost: jobAndCheck, want: []string{checksPage(h.sha, 1)}, seed: func(rig *needsRig) {
 			rig.attempt(attemptSeed{run: once, attempt: 1, suite: 1, sha: h.sha, status: "completed", startedAt: &began, updatedAt: began, firstStored: began})
+			rig.exec(`insert into ci_receipt_debts (repo, repository_id, head_sha, kind, object_id, context, attempt, delivery_guid, stream_epoch,
+				raw_seq, received_at, receipt_seq, raw_stream, answered_through)
+				select repo, repository_id, head_sha, kind, object_id, context, attempt, 'queued', stream_epoch, raw_seq, $1, receipt_seq, raw_stream, raw_seq
+				from ci_receipt_debts where raw_seq = 1`, began)
 		}},
+		{name: "a run, and a job of it with its check run", lost: append(lostAt(contracts.GithubWorkflowRun, h.attemptOf(once, 1)), jobAndCheck...),
+			seed: func(rig *needsRig) { rig.receivedAt(timeIn(t, jobOnce, "created_at"), numberIn(jobOnce, "id")) },
+			want: []string{firstOf(once), checksPage(h.sha, 1)}},
+		{name: "jobs that are stored as queued, and then the end of their run", lost: append(slices.Clone(jobsAndChecks), lostAt(contracts.GithubWorkflowRun, h.attemptOf(once, 1))...),
+			seed: func(rig *needsRig) {
+				queued := timeIn(t, jobOnce, "created_at")
+				started := queued.Add(-time.Second)
+				rig.attempt(attemptSeed{run: once, attempt: 1, suite: 1, sha: h.sha, status: "in_progress", startedAt: &started, updatedAt: started, firstStored: started})
+				for _, job := range h.jobsOf(once) {
+					rig.job(numberIn(job, "id"), once, 1, h.sha, "queued", queued)
+					rig.receivedAt(queued, numberIn(job, "id"))
+				}
+			}, want: []string{firstOf(once), checksPage(h.sha, 1)}},
+		{name: "a job of a second attempt that nobody knows", lost: secondJobAndCheck, seed: func(rig *needsRig) {
+			rig.attempt(attemptSeed{run: again, attempt: 1, suite: 1, sha: h.sha, status: "completed", startedAt: &firstEnded, updatedAt: firstEnded, firstStored: firstEnded})
+		}, want: []string{checksPage(h.sha, 1), readAloneKey(contracts.GithubWorkflowJob, secondJob)}},
+		{name: "a job of a second attempt that GitHub's list of runs does not show yet",
+			lost: slices.Concat(lostAt(contracts.GithubWorkflowRun, h.attemptOf(again, 1), h.attemptOf(once, 1)), secondJobAndCheck),
+			seed: func(rig *needsRig) {
+				rig.set(runsPage(mins(15), mins(15)), listOf("workflow_runs", []githubObject{h.attemptOf(again, 1), h.attemptOf(once, 1)}, 2))
+				rig.receivedAt(mins(28), numberIn(secondJob, "id"))
+			}, want: []string{runsPage(mins(15), mins(15)), checksPage(h.sha, 1), readAloneKey(contracts.GithubWorkflowJob, secondJob)}},
 		{name: "two suites, one of which the list leaves out", lost: lostAt(contracts.GithubCheckSuite, suites[:2]...), seed: func(rig *needsRig) {
 			left := slices.DeleteFunc(slices.Clone(h.lists["suites"]), func(s githubObject) bool { return numberIn(s, "id") == numberIn(suites[1], "id") })
 			rig.set(suitesPage(h.sha), listOf("check_suites", left, len(left)))
@@ -292,6 +402,7 @@ func TestOneListAnswersTheOwedObjectsOfAHead(t *testing.T) {
 			if rig.applyWithReceipts(); rig.left() != 0 {
 				t.Errorf("%d receipts are not answered, want none", rig.left())
 			}
+			rig.wantJobsOfTheirAttempts(row.lost)
 		})
 	}
 
@@ -705,4 +816,116 @@ func TestAFailedGroupDoesNotTakeTheOnlyRequestOfEveryPass(t *testing.T) {
 		}
 		eachAloneOnce(t, alone)
 	})
+}
+
+// A list of runs that names a run at attempt 1 proves the attempt of each job whose first receipt is at
+// least Waits.G older than the moment before that list went out. It proves it in later passes too, as a
+// job never changes its attempt. A list goes out at minute 24 and is all that its pass reads. Each job
+// here has its first receipt after the last change of its run's attempt 1, so nothing else proves it.
+//
+//   - Two passes later the job comes from the head's list. The first receipt can be that of its check run.
+//   - The run was started again after the list: the job of the second attempt is read alone, and stored
+//     with attempt 2.
+//   - A job whose first receipt is one minute older than the list is read alone. So is one whose first
+//     receipt is one minute older than a list that takes two minutes to come.
+//   - A later list names attempt 2: the job of the first attempt still comes from the head's list, and that
+//     of the second is read alone.
+//   - Another process does the last pass. It knows no list, and reads the job alone.
+//
+// Once a head owes no job, the next pass that reads anything forgets its runs.
+//
+// The controls: the process keeps that attempt 1 was named, but not when; it leaves out the two minutes, or
+// counts them from the list's answer; it forgets the run when a list names attempt 2; it takes the first
+// receipt of the job's own kind; it keeps nothing; it forgets nothing.
+func TestAListOfRunsProvesTheJobsKnownBeforeItInLaterPasses(t *testing.T) {
+	t.Parallel()
+	h := capturedHead(t)
+	again, once := h.startedAgain(), h.withJobs(2)
+	job, second := h.jobsOf(once)[0], h.jobStartedAgain()
+	first := h.jobsOf(again)[slices.IndexFunc(h.jobsOf(again), func(job githubObject) bool { return numberIn(job, "run_attempt") == 1 })]
+	other := h.attemptOf(h.withJobs(1), 1)
+	another := maps.Clone(other)
+	another["id"], another["check_suite_id"] = float64(1000099), float64(1000098)
+	listed := lostAt(contracts.GithubWorkflowRun, h.attemptOf(again, 1), h.attemptOf(once, 1))
+	suite := lostAt(contracts.GithubCheckSuite, h.alone[contracts.GithubCheckSuite][0])
+	alone := func(job githubObject) string { return readAloneKey(contracts.GithubWorkflowJob, job) }
+	for _, row := range []struct {
+		name  string
+		lost  []listedObject
+		first map[int64]time.Time
+		seed  func(*needsRig)
+		moves bool
+		want  []string
+	}{
+		{name: "two passes later", lost: slices.Concat(suite, h.withCheck(job)), first: map[int64]time.Time{numberIn(job, "id"): mins(21)},
+			want: []string{checksPage(h.sha, 1)}},
+		{name: "the check run's receipt came first", lost: slices.Concat(suite, h.withCheck(job)), first: map[int64]time.Time{numberIn(job, "id"): mins(21)},
+			seed: func(rig *needsRig) {
+				rig.exec(`update ci_receipt_debts set received_at = $1 where object_id = $2 and kind = 'workflow_job'`, mins(26), numberIn(job, "id"))
+			}, want: []string{checksPage(h.sha, 1)}},
+		{name: "the run was started again after the list", lost: slices.Concat(suite, h.withCheck(second)),
+			first: map[int64]time.Time{numberIn(second, "id"): mins(26)}, want: []string{checksPage(h.sha, 1), alone(second)}},
+		{name: "one minute before the list", lost: slices.Concat(suite, h.withCheck(job)), first: map[int64]time.Time{numberIn(job, "id"): mins(23)},
+			want: []string{checksPage(h.sha, 1), alone(job)}},
+		{name: "one minute before a list that takes two minutes", lost: slices.Concat(suite, h.withCheck(job)),
+			first: map[int64]time.Time{numberIn(job, "id"): mins(23)}, seed: func(rig *needsRig) {
+				rig.during = func(key string) {
+					if key == runsPage(mins(15), mins(15)) {
+						rig.mu.Lock()
+						defer rig.mu.Unlock()
+						rig.now = mins(26)
+					}
+				}
+			}, want: []string{checksPage(h.sha, 1), alone(job)}},
+		{name: "a later list names attempt 2", lost: slices.Concat(lostAt(contracts.GithubWorkflowRun, other, another), h.withCheck(first), h.withCheck(second)),
+			first: map[int64]time.Time{numberIn(first, "id"): mins(21), numberIn(second, "id"): mins(26)},
+			want:  []string{runsPage(mins(15), mins(15)), checksPage(h.sha, 1), alone(second)}},
+		{name: "another process", lost: slices.Concat(suite, h.withCheck(job)), first: map[int64]time.Time{numberIn(job, "id"): mins(21)}, moves: true,
+			want: []string{checksPage(h.sha, 1), alone(job)}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			lost := slices.Concat(listed, row.lost)
+			rig := newCapturedRig(t, h, lost)
+			runs := func(of ...githubObject) needAnswer { return listOf("workflow_runs", of, len(of)) }
+			rig.set(runsPage(mins(15), mins(15)), runs(h.attemptOf(again, 1), h.attemptOf(once, 1)), runs(h.attemptOf(again, 2), other, another))
+			for id, at := range row.first {
+				rig.receivedAt(at, id)
+			}
+			if row.seed != nil {
+				row.seed(rig)
+			}
+			if _, err := rig.step.Publisher.GitHub.RepositoryToken(t.Context(), "octo-org", "octo-repo"); err != nil {
+				t.Fatal(err)
+			}
+			rig.step.ReadsPerPass = 1
+			if got, want := rig.passAt(mins(24), time.Minute), []string{runsPage(mins(15), mins(15))}; !slices.Equal(got, want) {
+				t.Fatalf("the first pass asked for %q, want %q\n%s", got, want, rig.logs)
+			}
+			rig.applyWithReceipts()
+			if row.lost[0].kind == contracts.GithubCheckSuite {
+				if got, want := rig.passAt(mins(29), time.Minute), []string{readAloneKey(contracts.GithubCheckSuite, suite[0].of)}; !slices.Equal(got, want) {
+					t.Fatalf("the second pass asked for %q, want %q\n%s", got, want, rig.logs)
+				}
+				rig.applyWithReceipts()
+			}
+			if rig.step.ReadsPerPass = 0; row.moves {
+				rig.step.runsListed.at = nil
+			}
+			got := rig.passAt(mins(34), time.Minute)
+			slices.Sort(got)
+			if want := slices.Sorted(slices.Values(row.want)); !slices.Equal(got, want) {
+				t.Errorf("the last pass asked for %q, want %q\n%s", got, want, rig.logs)
+			}
+			rig.wantAnswersOfSingleReads(lost)
+			if rig.applyWithReceipts(); rig.left() != 0 {
+				t.Errorf("%d receipts are not answered, want none", rig.left())
+			}
+			rig.wantJobsOfTheirAttempts(lost)
+			rig.step.knownRuns(t.Context())
+			if repos, _ := rig.step.runsListed.heads(); len(repos) != 0 {
+				t.Errorf("the process keeps the listed runs of %d heads that owe no job, want none", len(repos))
+			}
+		})
+	}
 }

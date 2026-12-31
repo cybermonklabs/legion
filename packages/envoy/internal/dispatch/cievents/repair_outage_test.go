@@ -201,7 +201,9 @@ func outageTimes(copies int) (*lostObjects, error) {
 			put(checkSuite, run, r.place)
 			for job := range r.jobs {
 				put(checkRun, run, r.firstJob+job)
+				o.late = job == 0
 				put(workflowJob, run, r.firstJob+job)
+				o.late = false
 			}
 			if r.first {
 				oldest := h.runs[0].firstJob + h.runs[0].jobs
@@ -300,7 +302,7 @@ func (d *lossDraw) onItsOwnHead(account int, kind objectKind, lossRange int32) {
 	o := lostObject{head: d.head(repository), run: -1, account: uint8(account), kind: kind, lossRange: lossRange, place: int32(d.rng.IntN(placesInAList))}
 	if kind == workflowRun || kind == workflowJob {
 		d.each += objectsPerPage
-		o.run = int32(len(d.runs))
+		o.run, o.late = int32(len(d.runs)), kind == workflowJob
 		d.runs = append(d.runs, lostRun{number: runsBetweenEach + d.each, firstJob: o.place, object: -1})
 	}
 	d.add(o)

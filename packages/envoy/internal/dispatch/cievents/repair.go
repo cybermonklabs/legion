@@ -102,6 +102,7 @@ type RepairStep struct {
 	lastPass          time.Time
 	staleHolds        staleHolds
 	aloneNext         map[lanerepair.Object]bool
+	runsListed        listedRuns
 	stopAfterStore    func() bool
 	turnTaken         func()
 	stopBeforePublish func() bool

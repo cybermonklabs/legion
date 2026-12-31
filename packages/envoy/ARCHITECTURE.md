@@ -820,7 +820,9 @@ The three share one module, which pins their dependency versions, and one image;
 - The loss recovery asks for all other lost objects by GitHub's lists of a commit (`internal/dispatch/cievents/repair_lists.go`), because a commit has tens of them and one page answers up to 100.
   `requestFor` in `repair_budget.go` decides which list goes out, and the model of the recovery's tests calls it too, so the tests judge the rule that the code follows.
   The page that a pass asks for is worked out from the ids that the record and the receipts hold, because GitHub names no page for an object: it lists check runs from the newest id and suites from the oldest.
-  The runs of a commit are read before its check runs, because a job is answered from the list of check runs only where its run has one attempt: that list names no attempt, and a guess would store a job under the wrong one.
+  The runs of a commit are read before its check runs, because the list of check runs names no attempt, and a guess would store a job under the wrong one.
+  So that list answers a job only where times prove attempt 1 (`firstAttempt`), and a job without that proof costs a request more.
+  The process keeps the time at which a list of runs named attempt 1, because the jobs of 100 runs take more than one pass.
   Where a list or a query fails with the last request of a pass, the object that it went out for goes alone in the next pass, before that list goes out again: a pass that has one request would otherwise send the same list each time and answer nothing.
   The process keeps that object in memory, so after a restart the list can go out once more.
   An object that a list leaves out gives its claim back and goes alone at a later turn, so that a list of 100 that fails does not take 100 turns of its kind in a row, and one whose answer cannot be prepared keeps its claim: without that the next pass would ask for it again before all others.

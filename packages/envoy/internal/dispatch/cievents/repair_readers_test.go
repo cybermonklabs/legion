@@ -327,6 +327,19 @@ func TestAListingPageGitHubFailsEndsTheListingWithTheSuitesStatus(t *testing.T) 
 	}
 }
 
+// An entry with no id ends the listing with an error that names its page and its number there. The
+// entry's own text stays out of it, because the pass logs the error.
+func TestAListedRunWithNoIDIsNamedByItsPlaceAlone(t *testing.T) {
+	const marked = "text-of-the-entry"
+	rig := newReaderRig(t, func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, `{"total_count":2,"check_runs":[%s,{"name":%q}]}`, listedSuiteRun(1), marked)
+	})
+	_, err := rig.read(t, lanerepair.Object{Kind: lanerepair.SuiteRuns, Repo: testRepo, HeadSHA: readerSHA, ID: 9001, Attempt: 2})
+	if err == nil || strings.Contains(err.Error(), marked) || !strings.Contains(err.Error(), "page 1, lists a run with no id as its entry 2") {
+		t.Fatalf("the listing's error is %v, want one that names page 1 and entry 2, and not the entry's text", err)
+	}
+}
+
 // A page shorter than 100 whose Link names a next page is read past; a full page whose Link names
 // none is the listing's last, whatever total_count said; a total_count of 0 reads one page and
 // answers the suite's read, 200 with no body, so the read is recorded; and a listing reads at most

@@ -93,8 +93,8 @@ const (
 )
 
 type owedBeside struct {
-	runs, suites, checks, jobs int
-	startedAgain               bool
+	runs, suites, checks, jobs    int
+	startedAgain, attemptUnproved bool
 }
 
 func requestFor(kind string, beside owedBeside) repairRequest {
@@ -104,7 +104,7 @@ func requestFor(kind string, beside owedBeside) repairRequest {
 		request, owed = listRuns, beside.runs
 	case kind == contracts.GithubCheckSuite:
 		request, owed = listSuites, beside.suites
-	case kind == contracts.GithubWorkflowJob && beside.startedAgain:
+	case kind == contracts.GithubWorkflowJob && beside.attemptUnproved:
 		request, owed = listJobs, beside.jobs
 	case kind == contracts.GithubCheckRun, kind == contracts.GithubWorkflowJob:
 		request, owed = listChecks, beside.checks
@@ -350,8 +350,7 @@ type installationReads struct {
 	seen          map[lanerepair.Object]bool
 	busy          map[lanerepair.Object]bool
 	alone         map[lanerepair.Object]bool
-	runOf         map[int64]int64
-	attempts      map[int64]int
+	runs          knownRuns
 	repos         map[string]repoState
 	counted       map[string]bool
 	ctx           context.Context
@@ -854,7 +853,7 @@ func (s *RepairStep) readsPerPass() int {
 func (s *RepairStep) readsOf(ctx context.Context, p *repairPass, account string) *installationReads {
 	r := &installationReads{account: account, allowance: s.readsPerPass(), deadline: p.start.Add(p.interval),
 		pace: s.readPace(), turnTaken: s.turnTaken, seen: map[lanerepair.Object]bool{}, repos: map[string]repoState{},
-		busy: map[lanerepair.Object]bool{}, alone: s.goAloneNow(), runOf: map[int64]int64{}, attempts: map[int64]int{},
+		busy: map[lanerepair.Object]bool{}, alone: s.goAloneNow(), runs: s.knownRuns(ctx),
 		counted: map[string]bool{}, admit: s.Publisher.GitHub.RateAdmit, holds: &s.staleHolds, pass: p, log: s.log(),
 		mostLostBytes: cmp.Or(s.answerBytes, CIRepairAnswerBytesPerPass), mostNeedBytes: s.needAnswerBytes}
 	r.streamRoom = func(ctx context.Context) error {
@@ -869,6 +868,7 @@ func (s *RepairStep) readsOf(ctx context.Context, p *repairPass, account string)
 		})
 	}
 	r.ctx = githubapp.WithRESTRequestPermit(githubreads.WithBudget(githubrate.WithCaller(ctx, RepairCaller), r.allowance), r.permit)
+	r.ctx = notingRuns(r.ctx, r.runs)
 	return r
 }
 

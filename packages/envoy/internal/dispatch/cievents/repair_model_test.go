@@ -66,6 +66,7 @@ type lostObject struct {
 	account    uint8
 	failsQuery bool
 	leftOut    bool
+	late       bool
 }
 
 type lostHead struct {
@@ -197,6 +198,40 @@ type gitHubSend struct {
 	applied  bool
 }
 
+const (
+	processOfEachPass = "aaabbbbbbaaaaaaaaaabbbbbbbbbbbaaabbbbbbbbbbbbbbaabbbbbbbbbbbbaaaaaaaaabbbaabbbbaabbbbbbbbbabbaaaabbbbaaaba" +
+		"bbbbbbabbaaaaaaabaaaabbbbbbbaaaaaaaaababaaabbbbbbbbbbaaabbbbbabbbbabbbabbbbbbbbaabaabbabbbbbbabbbbaaabbbbb" +
+		"bbbbbbbbbbbabbbbbbbbbbbbbbaaabaaaaaaaaaaaaaaaabbaaaaaaaaaaaccccccccdcccccccccceffffeffffffffeefffggggggggg"
+	passesOfAProcess = 150
+)
+
+func processOf(pass int) [3]int {
+	day, at := pass/len(processOfEachPass), pass%len(processOfEachPass)
+	return [3]int{pass / passesOfAProcess, day, int(processOfEachPass[at])}
+}
+
+func (h *recoveryHistory) receivedAt(object int32) time.Duration {
+	return time.Duration(h.objects[object].stored)*time.Second + oldestHasLeft - contracts.GitHubCIReceiptTTL
+}
+
+func (h *recoveryHistory) jobSince(job int32) time.Time {
+	since := modelStart.Add(h.receivedAt(job))
+	if h.objects[job].late {
+		since = since.Add(time.Second)
+	}
+	return since
+}
+
+func (h *recoveryHistory) firstAttempts() []firstAttempt {
+	first := make([]firstAttempt, len(h.runs))
+	for object, o := range h.objects {
+		if o.run >= 0 {
+			first[o.run] = first[o.run].updated(modelStart.Add(h.receivedAt(int32(object))))
+		}
+	}
+	return first
+}
+
 type modelClaim struct {
 	object int32
 	until  time.Duration
@@ -270,13 +305,15 @@ type recoveryRun struct {
 	sends       []gitHubSend
 	counts      recoveryCounts
 	readAgain   []int32
+	first       []firstAttempt
+	listed      map[[3]int]map[int32]time.Duration
 }
 
 func newRecoveryRun(h *recoveryHistory, rule recoveryRule) *recoveryRun {
 	n := len(h.objects)
 	r := &recoveryRun{history: h, rule: rule, applied: make([]time.Duration, n), state: make([]objectState, n),
 		goesAlone: make([]int32, n), lastAsked: make([]int32, n), minted: [2]time.Duration{-tokenLife, -tokenLife},
-		looked: make([]time.Duration, h.repositories)}
+		looked: make([]time.Duration, h.repositories), first: h.firstAttempts(), listed: map[[3]int]map[int32]time.Duration{}}
 	for i := range r.applied {
 		r.applied[i], r.lastAsked[i] = never, -1
 	}

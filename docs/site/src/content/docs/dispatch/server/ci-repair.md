@@ -193,7 +193,7 @@ When a pass comes to any other lost object, it takes the other owed objects that
 | Workflow runs | the runs of the repository that were created in the time of the owed ones | 100 |
 | Check suites | the suites of the commit | 30 |
 | Check runs, and jobs, which have the id of their check run | the check runs of the commit, of every attempt | 100 |
-| Jobs of a run that was started again, or whose attempts nobody knows | the jobs of that run, of every attempt | 30 |
+| Jobs that nothing proves to be of their run's first attempt | the jobs of that run, of every attempt | 30 |
 
 A page takes one request of the pass, and the objects that it answers take none.
 Each object keeps its own receipt, claim and answer, and the answer is the one of its single read.
@@ -209,7 +209,9 @@ Each object keeps its own receipt, claim and answer, and the answer is the one o
   So are the attempts of a run that was started again, because a list shows only the newest one, and the suites past the newest 1,000 of a commit.
 
 - Where a run of the commit is owed too, the runs go first, because the list of check runs does not say which attempt a job belongs to.
-  It answers a job only where its run has one attempt.
+  That list answers a job only where one of two times proves that the job is of attempt 1: a list of the repository's runs named the run at attempt 1 at least 2 minutes after the job's first receipt was stored, or attempt 1 of the run changed after that receipt was stored.
+  The process keeps the time of such a list in memory until the commit owes no job.
+  After a restart, or where another process runs the pass, a job that only that list proved comes from the list of its run's jobs, or is read alone.
 
 - Where a list fails, its objects give their claims back, and each goes alone at a turn of its own while the pass has requests.
   The next list still goes out.
@@ -316,6 +318,7 @@ A receipt that inherits an object's claim takes the same lock and copies the cla
 A range stays open for late receipts during the coverage window.
 The ready ranges go in the order of their stream sequences, the oldest first, and the pass finds out which ones are ready before its first read.
 A pass reads objects of at most 8 ranges for each installation (`lossRangesPerPass`), and only a range that it sent a request for counts, so a range with nothing to send hides none behind it.
+The objects that a list or a query takes along do not count: they can come from any ready range, and they take no request.
 A range ends once it was found 72 hours ago, holds no owed receipt, and no read of it is without an answer.
 After the reads the pass counts and reports what each installation still owes, within 30 seconds.
 

@@ -74,6 +74,13 @@ const movedAccount = "acme"
 // (testdata/repair_passes.txt). Dispatch resumes at the start of those days and two days in, at each
 // quarter of the hour of each window.
 //
+// Which process runs a pass decides which lists of runs it still knows (listedRuns). The order is
+// production's, counted from the log line of each repair pass in 24 hours: 318 passes, which moved to
+// another of 7 processes 68 times, over 4 releases (processOfEachPass). It repeats, and on top of it all
+// processes are new every passesOfAProcess passes, the first time near the middle of the drain. The first
+// job of each run has its first receipt after its run's last change, so that only a list of runs can prove
+// its attempt.
+//
 // The rule is the repair's own (theRule), asked before each request against the count that the pass
 // knows then (testdata/repair_counts.txt). An object counts at its answer, and each must be answered
 // before its own receipt expires, 47 hours after the resume plus its storage's offset. The budget, in

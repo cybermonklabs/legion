@@ -36,12 +36,16 @@ func readCheckSuite(ctx context.Context, client *githubapp.Client, token string,
 }
 
 func readWorkflowRun(ctx context.Context, client *githubapp.Client, token string, o lanerepair.Object) ([]lanerepair.Answer, error) {
-	return readOne(o, contracts.GithubWorkflowRun, func(owner, repo string) ([]byte, int, error) {
+	answers, err := readOne(o, contracts.GithubWorkflowRun, func(owner, repo string) ([]byte, int, error) {
 		if o.Attempt == 0 {
 			return client.WorkflowRunJSON(ctx, token, owner, repo, o.ID)
 		}
 		return client.WorkflowRunAttemptJSON(ctx, token, owner, repo, o.ID, o.Attempt)
 	})
+	if runs, noted := ctx.Value(runsNoted{}).(knownRuns); noted && err == nil && answers[0].Status == http.StatusOK {
+		runs.noteRun(answers[0].Body)
+	}
+	return answers, err
 }
 
 func readWorkflowJob(ctx context.Context, client *githubapp.Client, token string, o lanerepair.Object) ([]lanerepair.Answer, error) {
@@ -172,12 +176,12 @@ func readSuiteRuns(ctx context.Context, client *githubapp.Client, token string, 
 			failed = fmt.Errorf("cievents: decode the runs of check suite %d of %s, page %d: %w", o.ID, o.Repo, page, err)
 			return false, failed
 		}
-		for _, run := range listing.Runs {
+		for i, run := range listing.Runs {
 			var id struct {
 				ID int64 `json:"id"`
 			}
 			if err := json.Unmarshal(run, &id); err != nil || id.ID <= 0 {
-				failed = fmt.Errorf("cievents: check suite %d of %s, page %d, lists a run with no id: %s", o.ID, o.Repo, page, run)
+				failed = fmt.Errorf("cievents: check suite %d of %s, page %d, lists a run with no id as its entry %d", o.ID, o.Repo, page, i+1)
 				return false, failed
 			}
 			answers = append(answers, lanerepair.Answer{
