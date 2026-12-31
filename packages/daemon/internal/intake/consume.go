@@ -116,6 +116,7 @@ type Consumers struct {
 	lanes    []intakeLane
 
 	remade      *remadeFailures
+	warned      *issueWarnings
 	sweepEvery  time.Duration
 	scopedReads scopedReads
 
@@ -153,7 +154,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	if err := natsversion.ConnectedRefusal(ctx, js.Conn()); err != nil {
 		return nil, fmt.Errorf("open the intake consumers: %w", err)
 	}
-	consumers := &Consumers{spec: spec, pool: pool, js: js, remade: remade, sweepEvery: failureSweepEvery}
+	consumers := &Consumers{spec: spec, pool: pool, js: js, remade: remade, warned: &issueWarnings{}, sweepEvery: failureSweepEvery}
 	opened := false
 	defer func() {
 		if !opened {
@@ -200,7 +201,7 @@ func (c *Consumers) openLanes(ctx context.Context, dispatch jetstream.ConsumerCo
 	}
 	for _, split := range []bool{true, false} {
 		for _, row := range rows {
-			if !row.Intake || row.Name == githubConsumerName(c.spec.Project) || (row.StartsAfter != "") != split || split && !c.spec.Scoped {
+			if !row.Intake || (row.StartsAfter != "") != split || split && !c.spec.Scoped {
 				continue
 			}
 			config := jetstream.ConsumerConfig{Durable: row.Name, FilterSubject: row.Filter,
@@ -1051,7 +1052,7 @@ func (c *Consumers) beginConsumer(ctx context.Context, lane intakeLane, handlers
 	names := &issueNames{}
 	applied := newAppliedEvents()
 	filter := consumer.CachedInfo().Config.FilterSubject
-	run := consumerRun{spec: c.spec, pool: c.pool, names: names, remade: c.remade, applied: applied, placed: &time.Time{}}
+	run := consumerRun{spec: c.spec, pool: c.pool, names: names, remade: c.remade, applied: applied, placed: &time.Time{}, warned: c.warned}
 	handle := func(message jetstream.Msg, metadata *jetstream.MsgMetadata) {
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.settle(metadata, c.spec.Clock.Now())

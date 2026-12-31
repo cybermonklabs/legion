@@ -917,7 +917,6 @@ What each part is for:
   `register_plan` answers a version that changes more with `409 PLAN_REFUSED`; where Dispatch
   refuses it for the experiment group, the reason is "the recorded plan experiment allows only the
   default work task's text to change".
-  `stop_task` of a task of a `default` issue is answered `409 PLAN_NOT_TAKEN`.
   The first step passes over an earlier plan without implementation work. If that would drop
   unmerged work, it keeps the plan instead. In either case the `plan-not-taken` notice explains the choice.
   The draw records the arm's `plan` beside the arm, and the issue keeps it for its whole life,
@@ -1193,6 +1192,16 @@ What each part is for:
   reads the state. A file that cannot be read refuses the start.
 - **`nats_nkey_seed_file`** and **`nats_daemon_nkey_seed_file`** (optional) are the NATS nkey user
   seeds for the agents and for the daemon's own connection, each in a file only its owner can read.
+- **`role_service`** (optional) is which side serves the roles of the daemon's stack: `true` for the
+  Envoy role service, `false` (the default) for the Envoy listener. That side takes each message of
+  the daemon to a role and answers who holds a role. The daemon never tries the other side after a
+  failed call. `true` needs `dispatch_url`, `nats_daemon_service_token_file` or
+  `NATS_DAEMON_SERVICE_TOKEN_FILE`, `scoped_nats_intake: true`, a `daemon/-/-` entry of the broker,
+  and the daemon's row in the role service's `ENVOY_ROLE_TRUSTED_SCOPES`. Set it only on a daemon
+  image whose label `org.cybermonklabs.envoy.role-rules` says 2 or more: the label says that the
+  image's daemon was tested against the role service itself. The daemon asks one question at its start:
+  a missing row ends the start with an error that names that setting, and no answer keeps the daemon
+  waiting and not ready.
 - **`consumer_names`** (optional) accepts only `fixed`, the default.
   The daemon uses `legion-go-<project>-dispatch`, `-wake` and `-kept`, and the two readers of the project's own wakes, `-wake-project` and `-private-wake`.
   With `scoped_nats_intake`, it also opens `-project`, `-project-access`, `-private-dispatch` and `-private-project`.
@@ -2221,12 +2230,12 @@ Closing the terminal leaves the project without one, and the daemon logs
 
   The plain line does not say how much of a stale-plugin wave is still to come, and the JSON body
   does: `legion state --json | jq .claimsToRefresh` is how many sessions the lane still has to
-  relaunch onto this daemon's plugin.
+  relaunch onto this daemon's plugin: those on an earlier plugin that owe a task their process has
+  not taken. A new release alone restarts no agent.
   The lane holds at most one minute of the pacing at a time, so its `plugin-refresh` wakes are the
   share of that count the pacing holds now, not a second number beside it: a claim keeps its place
   in the count until the wake it is reserved for has run.
-  It is 0 whenever no session is on an earlier plugin, which is every moment but the minutes
-  after a boot onto a new plugin contract.
+  It is 0 whenever no session on an earlier plugin owes such a task.
 
   The `consumer` lines are the lag of the daemon's durable consumers on the
   `ENVOY_NOTIFICATIONS` stream: `legion-go-<project>-dispatch` (Dispatch's issue events),

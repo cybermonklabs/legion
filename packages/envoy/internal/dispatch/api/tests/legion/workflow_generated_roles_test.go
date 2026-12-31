@@ -19,11 +19,57 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	apiMoveDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
+
+func TestGeneratedMergerTakeUsesRecordedIssueRepositoryWithoutPull(t *testing.T) {
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": "work", "role": "implementer", "merges": true},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}})
+	work := f.Take(t, "work", f.Team)
+	implementer := f.Worker(t, "session-no-pull-implementer")
+	receipt := f.ReportFor(t, work, f.ConfirmRevision(t, work, implementer, apitest.TaskWorkflowHead), implementer,
+		report.Facts{Summary: "Work ready", Commit: apitest.TaskWorkflowHead, Body: "{}"})
+	if receipt.PullRequest != nil {
+		t.Fatalf("the implementation unexpectedly named a pull: %+v", receipt.PullRequest)
+	}
+	review := f.Take(t, "review", f.Team)
+	reviewer := f.Worker(t, "session-no-pull-reviewer")
+	f.ReportReview(t, review, f.ConfirmRevision(t, review, reviewer, apitest.TaskWorkflowHead), reviewer, "pass")
+	slots := generatedRoleSlots(f.Workflow(t), "work", "review")
+	index := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
+	if index < 0 || !slots[index].Ready || slots[index].Attempt != "" {
+		t.Fatalf("passing review of work with no pull did not produce an unheld ready merger: %+v", slots)
+	}
+	merger := slots[index]
+	team, run := testserver.ActiveTaskTeam(t, f.RouteTour)
+	if core.LegionProjectOfForTest(team.Issue.Key) == core.LegionProjectOfForTest(f.Issue.Key) {
+		t.Fatal("the outside reader needs its own project")
+	}
+	readRepository := func(caller testserver.TourCaller, want string) {
+		t.Helper()
+		response := apitest.WantStatus(t, "read the merger by original slot key",
+			f.Call(t, http.MethodGet, "/workflow", caller, nil), http.StatusOK)
+		view := apitest.DecodeBody[report.IssueWorkflowSnapshot](t, response)
+		index := slices.IndexFunc(view.Tasks, func(slot report.TaskSlot) bool { return slot.Key == merger.Key })
+		if index < 0 || view.Tasks[index].TakeRepository != want {
+			t.Fatalf("generated merger without a pull: slot %+v, want Take repository %q", view.Tasks, want)
+		}
+	}
+	readRepository(team.Daemon, apitest.SettlementRepo)
+	readRepository(testserver.TourPerson("alice"), "")
+	body := apitest.OutsideTaskTakeBody(team.Issue.Key, run, merger.ReadinessRevision, apitest.SettlementRepo, "merger")
+	grant := apitest.DecodeBody[apitest.TaskTakeResult](t, apitest.WantStatus(t, "take the generated merger using the recorded issue repository",
+		f.Call(t, http.MethodPost, "/tasks/"+url.PathEscape(merger.Key)+"/take", team.Daemon, body), http.StatusOK))
+	if grant.Attempt == "" {
+		t.Fatal("the outside team did not get the original generated merger attempt")
+	}
+	readRepository(team.Daemon, apitest.SettlementRepo)
+}
 
 func TestGeneratedMergerAndRetroUseOrdinaryTaskCustody(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
@@ -233,6 +279,7 @@ func TestGeneratedRolesKeepTwoMergingTasksIndependent(t *testing.T) {
 }
 
 func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
+	contract := testserver.NewTourContract(t)
 	for _, tc := range []struct {
 		name string
 		base string
@@ -262,7 +309,7 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 			review := f.Take(t, "review", f.Team)
 			reviewer := f.Worker(t, "session-merger-test-reviewer")
 			f.ReportReview(t, review, f.ConfirmAt(t, review, reviewer, apitest.TaskWorkflowHead), reviewer, "pass")
-			slots := generatedRoleSlots(f.Workflow(t), "work", "review")
+			slots := generatedRoleSlots(f.HeldWorkflow(t, contract), "work", "review")
 			index := slices.IndexFunc(slots, func(slot workflowstore.TaskSlot) bool { return slot.Role == "merger" })
 			if index < 0 || !slots[index].Ready {
 				t.Fatalf("the standing review produced no ready merger: %+v", slots)
@@ -308,7 +355,7 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 			if !final.Protected {
 				apitest.WantStatus(t, "refuse an exact report for the unprotected merge",
 					sendReport(exact, uuid.NewString()), http.StatusBadRequest)
-				state := f.Workflow(t)
+				state := f.HeldWorkflow(t, contract)
 				if apitest.TaskAttemptIn(t, state, work).Delivered || apitest.TaskAttemptIn(t, state, attempt).Report != nil {
 					t.Fatalf("unprotected finalization conferred delivery or a report: %+v", state.Attempts)
 				}
@@ -323,15 +370,20 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 					sendReport(wrong, uuid.NewString()), http.StatusBadRequest)
 			}
 			acceptedKey := uuid.NewString()
-			receipted := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "record the bound merger's exact report",
-				sendReport(exact, acceptedKey), http.StatusOK))
+			reports := f.RequireMounted(t, http.MethodPut, "/issues/{key}/runs/{run}/reports")
+			recorded := apitest.WantStatus(t, "record the bound merger's exact report",
+				sendReport(exact, acceptedKey), http.StatusOK)
+			contract.Hold(t, reports, recorded)
+			receipted := apitest.DecodeBody[report.Receipt](t, recorded)
 			if receipted.ID == "" || !receipted.ForLaunch(f.Issue.Key, attempt, 1, worker.Token) ||
 				receipted.Status != report.Accepted || receipted.Commit != apitest.TaskWorkflowHead ||
 				receipted.PullRequest == nil || receipted.PullRequest.MergeCommit != merge {
 				t.Fatalf("the merger did not receive its exact typed receipt: %+v", receipted)
 			}
-			replay := apitest.DecodeBody[report.Receipt](t, apitest.WantStatus(t, "recover the same merger receipt",
-				sendReport(exact, acceptedKey), http.StatusOK))
+			replayed := apitest.WantStatus(t, "recover the same merger receipt",
+				sendReport(exact, acceptedKey), http.StatusOK)
+			contract.Hold(t, reports, replayed)
+			replay := apitest.DecodeBody[report.Receipt](t, replayed)
 			if replay.ID != receipted.ID || !replay.Facts.SameAs(receipted.Facts) {
 				t.Fatalf("replayed merger report %+v, want original receipt %+v", replay, receipted)
 			}
@@ -347,7 +399,7 @@ func TestTypedMergerReportRequiresExactProtectedFinalization(t *testing.T) {
 			}
 			apitest.WantStatus(t, "refuse changed merge facts for an existing receipt",
 				sendReport(submission(apitest.TaskWorkflowHead, apitest.LifecycleNextHead, apitest.SettlementPull), uuid.NewString()), http.StatusConflict)
-			state := f.Workflow(t)
+			state := f.HeldWorkflow(t, contract)
 			if !apitest.TaskAttemptIn(t, state, work).Delivered || apitest.TaskAttemptIn(t, state, attempt).Report == nil {
 				t.Fatalf("the protected merge or the bound receipt is missing: %+v", state.Attempts)
 			}
@@ -549,6 +601,27 @@ func checkProductionFollowsEachProtectedMerge(t *testing.T, siblingFirst, failLa
 		}
 	}
 	firstSlot := slots[0]
+	type slotRead struct {
+		Key            string `json:"key"`
+		TakeRepository string `json:"take_repository"`
+	}
+	for _, reader := range []struct {
+		caller     testserver.TourCaller
+		repository string
+	}{
+		{f.Daemon, apitest.SettlementRepo},
+		{testserver.TourPerson("alice"), ""},
+	} {
+		type workflowRead struct {
+			Tasks []slotRead `json:"tasks"`
+		}
+		response := apitest.WantStatus(t, "read the ready generated duty", f.Call(t, http.MethodGet, "/workflow", reader.caller, nil), http.StatusOK)
+		view := apitest.DecodeBody[workflowRead](t, response)
+		i := slices.IndexFunc(view.Tasks, func(slot slotRead) bool { return slot.Key == firstSlot.Key })
+		if i < 0 || view.Tasks[i].TakeRepository != reader.repository {
+			t.Fatalf("the generated duty %s has the wrong Take repository in %+v, want %q", firstSlot.Key, view.Tasks, reader.repository)
+		}
+	}
 	attempt := testserver.TakeGeneratedRolesTask(t, f, firstSlot)
 	worker := f.Worker(t, "session-production-first")
 	binding := uuid.NewString()
@@ -809,6 +882,55 @@ func TestTaskPlanRefusesTransitiveMergeWaitCycles(t *testing.T) {
 	})
 }
 
+// An issue's architect selects f1 and f2, which start at once, and f3, which joins them and merges.
+// Before f3 runs, the architect's next version adds two merges whose checks wait, through each
+// other's consumers, on each other's delivery. Dispatch refuses the version, names each task of the
+// cycle in its order, and keeps the selected plan.
+func TestAPlanVersionWhoseChecksWaitOnEachOthersDeliveryIsRefusedNamingTheCycle(t *testing.T) {
+	rig := testserver.NewTaskWorkflowRig(t)
+	selected := []map[string]any{
+		{"id": "f1", "role": "implementer"},
+		{"id": "f2", "role": "implementer"},
+		{"id": "f3", "role": "joiner", "needs": []string{"f1", "f2"}, "merges": true},
+	}
+	rig.SetPlan(t, selected...)
+	before := rig.Snapshot(t)
+	ready := make(map[string]bool, len(before.Tasks))
+	for _, task := range before.Tasks {
+		ready[task.ID] = task.Ready
+	}
+	if !ready["f1"] || !ready["f2"] || ready["f3"] {
+		t.Fatalf("selected plan readiness = %v, want f1 and f2 ready at once and f3 waiting for them", ready)
+	}
+	cycle := []map[string]any{
+		{"id": "f4", "role": "implementer"},
+		{"id": "m4", "role": "implementer", "needs": []string{"f4"}, "merges": true},
+		{"id": "u4", "role": "implementer", "needs": []string{"m4"}},
+		{"id": "ft4", "role": "reviewer", "attests": []string{"f4"}, "needs": []string{"u5"}},
+		{"id": "f5", "role": "implementer"},
+		{"id": "m5", "role": "implementer", "needs": []string{"f5"}, "merges": true},
+		{"id": "u5", "role": "implementer", "needs": []string{"m5"}},
+		{"id": "ft5", "role": "reviewer", "attests": []string{"f5"}, "needs": []string{"u4"}},
+	}
+	response := rig.Call(t, http.MethodPut, "/plans/"+uuid.NewString(), rig.Daemon, map[string]any{
+		"source": "default", "generation": 2, "tasks": append(slices.Clone(selected), cycle...),
+	})
+	apitest.WantStatus(t, "refuse the version whose checks wait on each other's delivery", response, http.StatusBadRequest)
+	const want = "cycle of task dependencies through merge delivery: " +
+		"u4 (ready) needs m4 (delivered) needs ft4 (ready) needs u5 (ready) needs m5 (delivered) needs ft5 (ready) needs u4 (ready)"
+	if code := apitest.ResponseCode(t, response); code != "PLAN_INPUT" || !strings.Contains(response.Body.String(), want) {
+		t.Fatalf("refusal = %s %s, want PLAN_INPUT naming the cycle %q", code, response.Body.String(), want)
+	}
+	after := rig.Snapshot(t)
+	kept := make([]string, 0, len(after.Plan.Tasks))
+	for _, task := range after.Plan.Tasks {
+		kept = append(kept, task.ID)
+	}
+	if after.Revision != before.Revision || !slices.Equal(kept, []string{"f1", "f2", "f3"}) {
+		t.Fatalf("refusing the cycle changed the selected plan: revision %d -> %d, tasks %v", before.Revision, after.Revision, kept)
+	}
+}
+
 func TestTaskPlanHoldsMergeWorkUntilTheReviewerReportsItsBoundHead(t *testing.T) {
 	f := testserver.NewTaskSettlementFixture(t, apitest.JoinedTask(), apitest.ReviewOfJoin("review"))
 	if _, err := f.Database.Pool.Exec(t.Context(), `update pull_request_heads set attribution_complete = true
@@ -885,7 +1007,7 @@ func TestTaskMergeGateKeepsTheAuthoredPullBindingAfterRetro(t *testing.T) {
 		apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead); err != nil {
 		t.Fatal(err)
 	}
-	gate := api.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
+	gate := apiMoveDelivery.NewGateReader((*api.ServerDepsForTest(f.Served)), nil)
 	beforeReport, err := gate.ResultsAt(t.Context(), f.Issue.Key, apitest.TaskWorkflowHead, apitest.SettlementRepo, "", apitest.SettlementPull)
 	if err != nil || !slices.Contains(beforeReport.Failing, "task_check:review") {
 		t.Fatalf("a person's GitHub approval substituted for the authored review: %+v, err=%v", beforeReport, err)
@@ -1004,7 +1126,7 @@ func TestGeneratedMergerCarriesTheGateVerifiedForwardMerge(t *testing.T) {
 	}
 	deps := (*api.ServerDepsForTest(f.Served))
 	deps.GitHub = h.GitHubClient()
-	gate := api.NewGateReader(deps, h.Evaluator.Worker)
+	gate := apiMoveDelivery.NewGateReader(deps, h.Evaluator.Worker)
 	ordinary := h.Origin.Commit(t, worktree, checked, "ordinary change", map[string]string{"ordinary.txt": "new code\n"})
 	h.Origin.Push(t, worktree, ordinary)
 	readHead(ordinary)
