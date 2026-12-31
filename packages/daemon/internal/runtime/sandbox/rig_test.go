@@ -294,6 +294,7 @@ type fakeStore struct {
 	homes           map[string]string
 	waiting         map[string]bool
 	homeRead        func()
+	beforeHome      func()
 	live            map[claim.Token]bool
 	claims          []supervise.Claim
 	over            map[claim.Token]bool
@@ -531,6 +532,7 @@ func (s *fakeStore) forget(token claim.Token) {
 }
 
 func (s *fakeStore) IssueSandboxHome(_ context.Context, _, issue string) (string, error) {
+	s.runBeforeHomeRead()
 	s.mu.Lock()
 	home := s.homes[issue]
 	read := s.takeHomeRead()
@@ -542,6 +544,7 @@ func (s *fakeStore) IssueSandboxHome(_ context.Context, _, issue string) (string
 }
 
 func (s *fakeStore) ReadIssueHome(_ context.Context, _, issue string) (runtime.IssueHome, error) {
+	s.runBeforeHomeRead()
 	s.mu.Lock()
 	home := s.issueHome(issue)
 	read := s.takeHomeRead()
@@ -585,6 +588,24 @@ func (s *fakeStore) afterHomeRead(read func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.homeRead = read
+}
+
+// beforeHomeRead runs read once, before the next read of an issue's home answers: the change read makes lands
+// between any read a decision took before that read of the home and the read of the home itself.
+func (s *fakeStore) beforeHomeRead(read func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.beforeHome = read
+}
+
+func (s *fakeStore) runBeforeHomeRead() {
+	s.mu.Lock()
+	read := s.beforeHome
+	s.beforeHome = nil
+	s.mu.Unlock()
+	if read != nil {
+		read()
+	}
 }
 
 func (s *fakeStore) TreeLive(_ context.Context, _, tree string) (bool, error) {
