@@ -50,7 +50,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		}
 	}
 	reason := request.Reason
-	cutShort := m.startCutShort()
+	cutShort := m.endCutStartShort(request)
 	if m.pauseEnded(request) && !cutShort {
 		m.log.Info("supervise: the pause this end names has ended; nothing is ended", "pause", request.Pause, "reason", reason)
 		return fmt.Errorf("end %s for pause %d: %w", m.claim.Token, request.Pause, ErrPauseEnded)
@@ -124,7 +124,7 @@ func (m *Machine) cutShortEndFailed(request RequestEnd, cutShort bool, err error
 func (m *Machine) endCutShortAgain(ctx context.Context) error {
 	request := m.cutShortEnd
 	m.cutShortEnd = nil
-	if request == nil || !m.startCutShort() {
+	if request == nil || !m.endCutStartShort(*request) {
 		return nil
 	}
 	m.log.Info("supervise: ending again the start an end cut short", "pause", request.Pause, "reason", request.Reason)
@@ -186,6 +186,19 @@ func (m *Machine) startCutShort() bool {
 	m.startMu.Lock()
 	defer m.startMu.Unlock()
 	return m.startStopped && m.launchRecordsNoProcess()
+}
+
+func (m *Machine) endCutStartShort(request RequestEnd) bool {
+	if request.Pause != 0 && m.releaseCutTheStart() {
+		return false
+	}
+	return m.startCutShort()
+}
+
+func (m *Machine) releaseCutTheStart() bool {
+	m.startMu.Lock()
+	defer m.startMu.Unlock()
+	return m.cutStartAttempt != "" && m.cutStartAttempt == m.startAttempt
 }
 
 func (m *Machine) endNow(ctx context.Context, kind endKind, release bool) error {
