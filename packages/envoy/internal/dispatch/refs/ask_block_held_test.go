@@ -70,14 +70,14 @@ func TestTheDocumentsBlockIndexDecidesWhetherABlockHoldsTheAsk(t *testing.T) {
 			if edges := edgesFrom(t, tx, "ask", ask); len(edges) != 0 {
 				t.Fatalf("the ask whose block its document holds writes the edges %v, want none", edges)
 			}
-			read, err := sourceRead("ask", ask)
+			read, args, err := sourceRead("ask", ask)
 			if err != nil {
 				t.Fatal(err)
 			}
 			readText := func() string {
 				t.Helper()
 				var text string
-				if err := tx.QueryRow(ctx, read, ask).Scan(&text, nil, nil); err != nil {
+				if err := tx.QueryRow(ctx, read, args...).Scan(&text, nil, nil); err != nil {
 					t.Fatalf("read the ask's text as the rebuild does: %v", err)
 				}
 				return text
@@ -147,12 +147,12 @@ func TestABlockOfAnotherTypeWithTheAsksBlockIDDoesNotHoldIt(t *testing.T) {
 	if edges := edgesFrom(t, tx, "ask", ask); !slices.Equal(edges, []string{"issue CORE-2"}) {
 		t.Fatalf("the ask whose id a paragraph carries writes the edges %v, want its question's edge to CORE-2", edges)
 	}
-	read, err := sourceRead("ask", ask)
+	read, args, err := sourceRead("ask", ask)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var body string
-	if err := tx.QueryRow(ctx, read, ask).Scan(&body, nil, nil); err != nil {
+	if err := tx.QueryRow(ctx, read, args...).Scan(&body, nil, nil); err != nil {
 		t.Fatalf("read the ask's text as the rebuild does: %v", err)
 	}
 	if body != "Which way for CORE-2?" {

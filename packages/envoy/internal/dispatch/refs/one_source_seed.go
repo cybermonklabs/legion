@@ -80,20 +80,32 @@ const OneSourceAskOwed = "block_id is not null or ((question ~ " + OneSourceCode
 	") ~ " + OneSourceJSONBareToken + ")"
 
 // oneSourceSeedKind is how the seed reads one kind of source: its batch statement from the kind's
-// start, and past a key.
+// start, and past a key, and the arguments each takes after the limit.
 type oneSourceSeedKind struct {
 	first, after string
+	extra        []any
+}
+
+// args are the arguments of the kind's batch statement: the limit, extra, and the key past which
+// it reads where there is one.
+func (k oneSourceSeedKind) args(limit int, after *string) []any {
+	args := append([]any{limit}, k.extra...)
+	if after != nil {
+		args = append(args, *after)
+	}
+	return args
 }
 
 // oneSourceSeedRead builds a kind's two batch statements around read, which selects the kind's
-// next rows in primary key order with the columns its predicate reads (filtered past $2, a key,
-// in the statement past a key, and limited by $1). Each answers one row for every source the
-// batch read, in key order: its id, whether the kind's predicate holds for it (a candidate), and,
-// for a candidate alone, the text columns the seed parses (columns, over the candidate flag c):
-// a text, an ask's options and answer as JSON, and whether a document block holds the ask. The
-// predicate is a cheap pre-filter, a superset of the texts whose edges move; the seed parses each
-// candidate's text in Go and owes only the ones whose edges do (oneSourceMoves).
-func oneSourceSeedRead(read, predicate, columns string) oneSourceSeedKind {
+// next rows in primary key order with the columns its predicate reads (filtered past a key, the
+// parameter after extra, in the statement past a key, and limited by $1). Each answers one row for
+// every source the batch read, in key order: its id, whether the kind's predicate holds for it (a
+// candidate), and, for a candidate alone, the text columns the seed parses (columns, over the
+// candidate flag c): a text, an ask's options and answer as JSON, and whether a document block
+// holds the ask. columns binds extra as $2 onward. The predicate is a cheap pre-filter, a superset
+// of the texts whose edges move; the seed parses each candidate's text in Go and owes only the
+// ones whose edges do (oneSourceMoves).
+func oneSourceSeedRead(read, predicate, columns string, extra ...any) oneSourceSeedKind {
 	statement := func(past string) string {
 		return `
 			select b.id::text, c.candidate, ` + columns + `
@@ -101,7 +113,7 @@ func oneSourceSeedRead(read, predicate, columns string) oneSourceSeedKind {
 			  cross join lateral (select coalesce(` + predicate + `, false) as candidate) c
 			 order by b.id`
 	}
-	return oneSourceSeedKind{first: statement(""), after: statement("where id > $2::uuid")}
+	return oneSourceSeedKind{first: statement(""), after: statement(fmt.Sprintf("where id > $%d::uuid", 2+len(extra))), extra: extra}
 }
 
 // oneSourceTextColumns is a comment's or an issue message's candidate columns: its text, and no
@@ -119,7 +131,8 @@ func oneSourceSeedKinds() map[string]oneSourceSeedKind {
 			`select id, block_id, block_artifact_id, question, options, answer from asks %s order by id limit $1`,
 			OneSourceAskOwed,
 			`case when c.candidate then b.question end, case when c.candidate then coalesce(b.options, '[]'::jsonb) end,
-		 case when c.candidate then b.answer end, coalesce(`+AskBlockHeldSQL("b")+`, false)`),
+		 case when c.candidate then b.answer end, coalesce(`+AskBlockHeldSQL("b", "$2")+`, false)`,
+			AskBlockWaitingTypes()),
 		"comment": oneSourceSeedRead(
 			`select id, body from comments %s order by id limit $1`,
 			OneSourceCodeOwed("body"),
@@ -336,10 +349,11 @@ func SeedOneSourceBatch(ctx context.Context, pool Pool, limit int, origins text.
 	if !known {
 		return OneSourceSeedBatch{}, fmt.Errorf("the one source seed's cursor names %q, a kind it does not read", batch.Kind)
 	}
-	statement, args := statements.first, []any{limit}
+	statement := statements.first
 	if after != nil {
-		statement, args = statements.after, []any{limit, *after}
+		statement = statements.after
 	}
+	args := statements.args(limit, after)
 	candidates, last, err := readOneSourceBatch(ctx, tx, statement, args, &batch)
 	if err != nil {
 		return OneSourceSeedBatch{}, fmt.Errorf("read a batch of %s sources the one source seed owes: %w", batch.Kind, err)

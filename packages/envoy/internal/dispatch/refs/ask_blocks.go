@@ -172,8 +172,8 @@ func AskIndexedText(ask model.Ask, held bool) AskText {
 // AskBlockHeldSQL answers, over the asks row aliased alias, whether a document block holds the
 // ask, for a writer of the ask's own edges: the row names a block that its document's block index
 // holds under a type that waits on a person (pmdoc.WaitingTypes). A writer that reads the ask's row
-// selects it as a column of that read, and builds the statement for each read: the types are those
-// of the block schema in use at the call.
+// selects it as a column of that read, and binds the types at each read: they are those of the
+// block schema in use at the call.
 //
 // Why the document's block index decides it, rather than the ask's own row. A block leaves its
 // document in several ways the row records differently or not at all: settlement retracts an open
@@ -188,15 +188,20 @@ func AskIndexedText(ask model.Ask, held bool) AskText {
 // It answers no reader: it tells a writer a fact of that index, not what anyone may see, so it
 // binds no visibility predicate.
 //
-// The types come from the block schema the store holds, not from this build, so they are written
-// by store.QuoteLiteral, which reads as written whatever the connection's
-// standard_conforming_strings. They stay a literal, not a parameter: each caller splices this
-// fragment into its own statement and numbers that statement's parameters itself.
-func AskBlockHeldSQL(alias string) string {
+// The types come from the block schema the store holds, not from this build, and the statement
+// binds them: waitingTypes is the caller's own next parameter, such as "$2", and the caller passes
+// AskBlockWaitingTypes() as its value, a text[] as asks.OpenQuestions binds the same names.
+func AskBlockHeldSQL(alias, waitingTypes string) string {
 	return alias + `.block_id is not null and exists (
 		select 1 from document_blocks held
 		where held.artifact_id = ` + alias + `.block_artifact_id and held.block_id = ` + alias + `.block_id
-		  and held.type = any (string_to_array(` + store.QuoteLiteral(strings.Join(pmdoc.WaitingTypes(), ",")) + `, ',')))`
+		  and held.type = any (` + waitingTypes + `::text[]))`
+}
+
+// AskBlockWaitingTypes is the value of AskBlockHeldSQL's parameter: the waiting types of the block
+// schema in use at the call.
+func AskBlockWaitingTypes() []string {
+	return pmdoc.WaitingTypes()
 }
 
 // PartLinks is the text the links of part, one of the ask's parts (AskParts), are read from: the
@@ -352,10 +357,10 @@ func askPartsSource(ask model.Ask, parts []itemblocks.Block, sum string, r *Read
 // scanAskForParts reads them: the three texts the parts are made of, the time the row was last
 // written, the block a document holds the ask as, and whether its document's block index still
 // holds that block, which decide what each of the ask's own indexes reads of that text
-// (AskIndexedText).
-func askPartColumns() string {
+// (AskIndexedText). waitingTypes is the statement's parameter that AskBlockHeldSQL binds.
+func askPartColumns(waitingTypes string) string {
 	return `a.question, coalesce(a.options, '[]'::jsonb), a.answer, coalesce(a.edited_at, a.created_at), a.block_id, ` +
-		AskBlockHeldSQL("a")
+		AskBlockHeldSQL("a", waitingTypes)
 }
 
 // askRead is an ask as a plan of its parts reads it: the ask, the time its row was last written,
@@ -393,8 +398,8 @@ func scanAskForParts(row pgx.Row, askID string, extra ...any) (askRead, error) {
 // is gone.
 func askForParts(ctx context.Context, q store.Queryer, askID string) (read askRead, found bool, err error) {
 	read, err = scanAskForParts(q.QueryRow(ctx, `
-		select `+askPartColumns()+` from asks a where a.id = $1::uuid
-	`, askID), askID)
+		select `+askPartColumns("$2")+` from asks a where a.id = $1::uuid
+	`, askID, AskBlockWaitingTypes()), askID)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		return askRead{}, false, nil
@@ -418,10 +423,10 @@ func planAskIfOwed(ctx context.Context, q store.Queryer, askID string, origins t
 	var sum *string
 	var author []byte
 	scanned, err := scanAskForParts(q.QueryRow(ctx, `
-		select `+askPartColumns()+`, s.ask_id is not null, s.owed_at is not null, s.body_sha256, a.author
+		select `+askPartColumns("$2")+`, s.ask_id is not null, s.owed_at is not null, s.body_sha256, a.author
 		from asks a left join ask_block_state s on s.ask_id = a.id
 		where a.id = $1::uuid
-	`, askID), askID, &stated, &owed, &sum, &author)
+	`, askID, AskBlockWaitingTypes()), askID, &stated, &owed, &sum, &author)
 	if err != nil {
 		return ItemRepair{}, fmt.Errorf("read the block state of ask %s: %w", askID, err)
 	}

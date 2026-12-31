@@ -54,12 +54,15 @@ const (
 		left join artifact_deletions pa_deletion on pa_deletion.artifact_id = pa.id`
 )
 
-func knownStatement(ctx context.Context, opened bool, columns, joins, where string) string {
+// knownStatement reads asks as scanKnown reads them. where numbers its own parameters from $1;
+// waitingTypes is the statement's next one, which binds refs.AskBlockWaitingTypes()
+// (refs.AskBlockHeldSQL).
+func knownStatement(ctx context.Context, opened bool, columns, joins, where, waitingTypes string) string {
 	event := `null::bigint`
 	if opened {
 		event = events.AskOpenedEventIDSQL(ctx)
 	}
-	return `select ` + placedColumns + `, ` + refs.AskScopeColumn("a", "sp") + `::text, ` + refs.AskBlockHeldSQL("a") + `, ` + event + columns + `
+	return `select ` + placedColumns + `, ` + refs.AskScopeColumn("a", "sp") + `::text, ` + refs.AskBlockHeldSQL("a", waitingTypes) + `, ` + event + columns + `
 		` + placedFrom + `
 		` + refs.AskScopeJoin("a", "sp") + joins + `
 		where ` + where
@@ -85,7 +88,7 @@ func Locked(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (St
 	id = canonicalID(id)
 	var read storedRead
 	b := &pgx.Batch{}
-	b.Queue(storedStatement(ctx), id).QueryRow(read.scan)
+	b.Queue(storedStatement(ctx), id, refs.AskBlockWaitingTypes()).QueryRow(read.scan)
 	keep, err := u.queueReads(b, id)
 	if err != nil {
 		return Stored{}, err
@@ -110,7 +113,7 @@ func Locked(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (St
 // the owner and knows of no write that a transaction queued. It fails with pgx.ErrNoRows where no ask has the id.
 func StoredUnchecked(ctx context.Context, q store.Queryer, id string) (Stored, error) {
 	var read storedRead
-	if err := read.scan(q.QueryRow(ctx, storedStatement(ctx), canonicalID(id))); err != nil {
+	if err := read.scan(q.QueryRow(ctx, storedStatement(ctx), canonicalID(id), refs.AskBlockWaitingTypes())); err != nil {
 		return Stored{}, err
 	}
 	if read.ask.opened == nil {
@@ -126,8 +129,9 @@ func canonicalID(id string) string {
 	return id
 }
 
+// storedStatement reads one ask by its id, $1, and binds the waiting types as $2.
 func storedStatement(ctx context.Context) string {
-	return knownStatement(ctx, true, documentColumns, documentJoins, `a.id = $1::uuid`)
+	return knownStatement(ctx, true, documentColumns, documentJoins, `a.id = $1::uuid`, "$2")
 }
 
 type storedRead struct {
@@ -242,7 +246,8 @@ func (u *Unsent) read(ctx context.Context, lock store.OwnerLock, opened bool, wh
 	if err := u.refusal(); err != nil {
 		return nil, err
 	}
-	rows, err := u.writes.Tx().Query(ctx, knownStatement(ctx, opened, "", "", where), args...)
+	statement := knownStatement(ctx, opened, "", "", where, fmt.Sprintf("$%d", len(args)+1))
+	rows, err := u.writes.Tx().Query(ctx, statement, append(slices.Clone(args), refs.AskBlockWaitingTypes())...)
 	if err != nil {
 		return nil, err
 	}
