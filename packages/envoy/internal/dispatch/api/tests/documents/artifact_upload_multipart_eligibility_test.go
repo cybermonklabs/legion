@@ -21,8 +21,11 @@ import (
 	"testing/synctest"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 )
 
 const artifactMultipartEligibilityChild = "DISPATCH_MULTIPART_ELIGIBILITY_CHILD"
@@ -126,17 +129,17 @@ func compareArtifactMultipartEligibility(t *testing.T, body []byte, contentType,
 		if err == nil {
 			return artifactMultipartEligibilityResult{}
 		}
-		var refusal *core.ApiErrorForTest
+		var refusal *apicode.Refused
 		if !errors.As(err, &refusal) {
 			t.Fatalf("multipart refusal has type %T: %v, want an API error", err, err)
 		}
-		code, status, _ := core.CodePairForTest(core.ApiV1ForTest, core.ApiErrorCodeForTest(refusal))
-		return artifactMultipartEligibilityResult{status: status, code: code, message: core.ApiErrorMessageForTest(refusal)}
+		code, status, _ := apirefusal.VersionPair(apirefusal.V1, refusal.Code)
+		return artifactMultipartEligibilityResult{status: status, code: code, message: refusal.Message}
 	}
 	want := classify(ordinaryErr)
 	want.established = established
 	discarded := request(discardedWrap)
-	actor, repeatedErr := api.RepeatedUploadActorForTest(discarded, core.ArtifactUploadMediaTypeForTest(discarded))
+	actor, repeatedErr := documents.RepeatedUploadActorForTest(discarded, core.ArtifactUploadMediaTypeForTest(discarded))
 	got := classify(repeatedErr)
 	got.established = repeatedErr == nil
 	if got.established != want.established {
@@ -281,6 +284,8 @@ func TestArtifactMultipartEligibilityMatchesOrdinaryFields(t *testing.T) {
 			{name: "empty-filename-actor-is-a-value", parts: []artifactMultipartEligibilityPart{{headers: "Content-Disposition: form-data; name=\"actor\"; filename=\"\"\r\n", body: artifactMultipartEligibilityWrongActor}}, established: true, status: 400, code: "INVALID_ARTIFACT"},
 			{name: "query-actor-masks-body-actor", parts: []artifactMultipartEligibilityPart{wrongActor}, query: "actor=" + url.QueryEscape(artifactMultipartEligibilityActor), established: true, status: 400, code: "INVALID_ARTIFACT"},
 			{name: "empty-query-actor-masks-invalid-body-actor", parts: []artifactMultipartEligibilityPart{artifactMultipartEligibilityText("actor", "not JSON")}, query: "actor=", established: true, status: 400, code: "INVALID_ARTIFACT"},
+			{name: "extended-name-does-not-rename-the-actor", parts: []artifactMultipartEligibilityPart{{headers: "Content-Disposition: form-data; name=\"actor\"; name*=UTF-8''metadata\r\n", body: artifactMultipartEligibilityWrongActor}}, established: true, status: 400, code: "INVALID_ARTIFACT"},
+			{name: "extended-name-makes-no-actor", parts: []artifactMultipartEligibilityPart{{headers: "Content-Disposition: form-data; name*=UTF-8''actor\r\n", body: artifactMultipartEligibilityWrongActor}, actor}, established: true, status: 400, code: "INVALID_ARTIFACT"},
 			{name: "later-upload-semantic-error-keeps-admission", parts: []artifactMultipartEligibilityPart{actor, artifactMultipartEligibilityText("primary", "true")}, established: true, status: 400, code: "ARTIFACT_INPUT"},
 		}
 	})

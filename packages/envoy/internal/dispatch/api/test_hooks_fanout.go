@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package api
 
 import (
@@ -6,6 +8,18 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/pglisten"
 )
+
+func (s *server) startTestHooks(lifetime context.Context) {
+	if s.Deps.TestHooks.Enabled && s.Deps.Store != nil {
+		s.Hooks.Fanout = startTestHookFanout(s, lifetime)
+	}
+}
+
+func (s *server) waitTestHooks() {
+	if s.Hooks.Fanout != nil {
+		s.Hooks.Fanout.Wait()
+	}
+}
 
 func startTestHookFanout(s *server, lifetime context.Context) *core.TestHookFanout {
 	fanout := &core.TestHookFanout{

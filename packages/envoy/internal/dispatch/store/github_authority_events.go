@@ -54,20 +54,26 @@ func EndGitHubAuthority(ctx context.Context, tx pgx.Tx, change GitHubAuthorityCh
 }
 
 func (s GitHubSnippets) Generations(ctx context.Context, repositories []string) (map[string]int64, error) {
-	rows, err := s.Pool.Query(ctx, `select repository, generation from github_repository_generations
-		where repository = any($1::text[])`, repositories)
+	generations := make(map[string]int64, len(repositories))
+	err := AsOwnerIn(ctx, s.Pool, OwnerReadsGitHubSnippetGenerations, func(q Queryer) error {
+		rows, err := q.Query(ctx, `select repository, generation from github_repository_generations
+			where repository = any($1::text[])`, repositories)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var repository string
+			var generation int64
+			if err := rows.Scan(&repository, &generation); err != nil {
+				return err
+			}
+			generations[repository] = generation
+		}
+		return rows.Err()
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
-	generations := make(map[string]int64, len(repositories))
-	for rows.Next() {
-		var repository string
-		var generation int64
-		if err := rows.Scan(&repository, &generation); err != nil {
-			return nil, err
-		}
-		generations[repository] = generation
-	}
-	return generations, rows.Err()
+	return generations, nil
 }

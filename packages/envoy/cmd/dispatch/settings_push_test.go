@@ -10,6 +10,7 @@ import (
 
 var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	"DISPATCH_PUSH_VAPID_KEY": func(t *testing.T) {
+		t.Parallel()
 		const key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE"
 		const public = "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"
 		unset := resolveWith(t, nil)

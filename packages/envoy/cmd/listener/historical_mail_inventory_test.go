@@ -38,9 +38,9 @@ func TestHistoricalControllerMailInventory(t *testing.T) {
 		}}
 	}
 	server := testnats.StartGranted(t,
-		asUser(public, natsgrant.Listener(machine)),
-		asUser(deniedPublic, natsgrant.Listener(machine), "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"),
-		asUser(dispatchPublic, natsgrant.Dispatch(machine)),
+		asUser(public, natsgrant.Listener(machine, storeWords)),
+		asUser(deniedPublic, natsgrant.Listener(machine, storeWords), "$JS.API.STREAM.MSG.GET.ENVOY_NOTIFICATIONS"),
+		asUser(dispatchPublic, natsgrant.Dispatch(machine, storeWords)),
 	)
 	bustest.ProvisionURL(t, server.AdminURL, 1)
 	admin := testnats.Connect(t, server.AdminURL)

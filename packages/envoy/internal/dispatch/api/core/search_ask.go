@@ -11,9 +11,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
+	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
 func nameSearchHitDocuments(results []displaymodel.SearchResult) {
@@ -37,10 +37,10 @@ func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameter
 	}
 	trace := SearchTraceOf(ctx)
 	display := parameters.Display
-	var trees *DisplayTreeReader
+	var trees *texttrees.Reader
 	if display {
 		nameSearchHitDocuments(results)
-		trees = s.ReadDisplayTrees(ctx, parameters.Trees).readingOn(reads)
+		trees = s.ReadDisplayTrees(ctx, parameters.Trees).ReadingOn(reads)
 	}
 	step := trace.start(searchStepPostMarks)
 	items, err := s.openPageItems(ctx, reads, parameters, results, display, trees)
@@ -61,7 +61,7 @@ func (s *Server) readAfterPage(ctx context.Context, reads searchReads, parameter
 		}
 	}
 	step = trace.start(searchStepDisplay)
-	err = s.attachResolvedAnswers(ctx, items, trees)
+	err = attachResolvedAnswers(ctx, items, trees)
 	items.reads.end(ctx)
 	if err == nil {
 		trees.Resolve()
@@ -99,15 +99,15 @@ func pageItemsOf(results []displaymodel.SearchResult) *pageItems {
 // openPageItems reads the items of a page's hits in one read-only snapshot that reads the reader's
 // access again, and leaves the snapshot open for the reads that depend on what it found. An item
 // the reader may no longer read keeps what the page had and gets nothing newer.
-func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameters SearchParameters, results []displaymodel.SearchResult, display bool, trees *DisplayTreeReader) (*pageItems, error) {
+func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameters SearchParameters, results []displaymodel.SearchResult, display bool, trees *texttrees.Reader) (*pageItems, error) {
 	if display && s.BeforeSearchAskStates != nil {
 		if err := s.BeforeSearchAskStates(ctx); err != nil {
 			return nil, err
 		}
 	}
 	items := pageItemsOf(results)
-	posts, asks := len(items.comments)+len(items.messages) > 0, display && len(items.asks) > 0
-	if !posts && !asks {
+	posts, asked := len(items.comments)+len(items.messages) > 0, display && len(items.asks) > 0
+	if !posts && !asked {
 		return items, nil
 	}
 	snapshot, viewer, err := s.openSnapshot(ctx, reads)
@@ -117,17 +117,17 @@ func (s *Server) openPageItems(ctx context.Context, reads searchReads, parameter
 	batch := &pgx.Batch{}
 	err = snapshot.queueBound(batch)
 	if err == nil {
-		credential, sees := refs.VisibilityArg(parameters.Who), access.VisibilityArgument(viewer)
 		if posts {
+			credential, sees := refs.VisibilityArg(parameters.Who), access.VisibilityArgument(viewer)
 			batch.Queue(searchPostMarksQuery, items.comments, items.messages, sees).Query(items.stampSearchPostMarks)
+			if display {
+				batch.Queue(searchHitAuthorsQuery, items.comments, items.messages, credential, sees).Query(items.attachItemAuthors)
+			}
 		}
-		if asks {
-			batch.Queue(searchAskStatesQuery, items.asks, credential, sees).Query(func(rows pgx.Rows) error {
-				return items.attachAskStates(rows, trees)
+		if asked {
+			asks.QueueEndings(batch, items.asks, parameters.Who, viewer, func(found asks.Ended) {
+				items.attachAskState(found, trees)
 			})
-		}
-		if posts && display {
-			batch.Queue(searchHitAuthorsQuery, items.comments, items.messages, credential, sees).Query(items.attachItemAuthors)
 		}
 		err = snapshot.tx.SendBatch(ctx, batch).Close()
 	}
@@ -160,36 +160,19 @@ func (p *pageItems) stampSearchPostMarks(rows pgx.Rows) error {
 	return nil
 }
 
-func (p *pageItems) attachAskStates(rows pgx.Rows, trees *DisplayTreeReader) error {
-	for rows.Next() {
-		var nodeAnswer []byte
-		var scope *string
-		ask, err := docs.ScanAsk(rows, &nodeAnswer, &scope)
-		if err != nil {
-			return fmt.Errorf("scan search ask state: %w", err)
-		}
-		node, err := asks.ReadNodeAnswer(nodeAnswer)
-		if err != nil {
-			return fmt.Errorf("read search ask %s: %w", ask.ID, err)
-		}
-		node.ApplyTo(&ask)
-		p.asksRead = append(p.asksRead, ask.ID)
-		if ask.State == "resolved" {
-			p.asksResolved = append(p.asksResolved, ask.ID)
-		}
-		hit := p.hits[[2]string{"ask", ask.ID}]
-		hit.Ask = &displaymodel.SearchAsk{
-			State:      ask.State,
-			Answer:     NewAskAnswerWithTree(ask.Answer, trees),
-			Resolution: NewAskResolutionWithTree(ask.Resolution, trees),
-		}
-		hit.Author = &ask.Author
-		hit.NamedDocument = model.NamedDocumentOf(model.ScopeNamed(scope))
+func (p *pageItems) attachAskState(found asks.Ended, trees *texttrees.Reader) {
+	p.asksRead = append(p.asksRead, found.ID)
+	if found.State == asks.StateResolved {
+		p.asksResolved = append(p.asksResolved, found.ID)
 	}
-	if err := rows.Err(); err != nil {
-		return fmt.Errorf("load search ask states: %w", err)
+	hit := p.hits[[2]string{"ask", found.ID}]
+	hit.Ask = &displaymodel.SearchAsk{
+		State:      found.State,
+		Answer:     texttrees.NewAskAnswer(found.Answer, trees),
+		Resolution: NewAskResolutionWithTree(found.Resolution, trees),
 	}
-	return nil
+	hit.Author = &found.Author
+	hit.NamedDocument = model.NamedDocumentOf(found.Scope)
 }
 
 func (p *pageItems) attachItemAuthors(rows pgx.Rows) error {
@@ -210,17 +193,22 @@ func (p *pageItems) attachItemAuthors(rows pgx.Rows) error {
 	return nil
 }
 
-func (s *Server) attachResolvedAnswers(ctx context.Context, items *pageItems, trees *DisplayTreeReader) error {
+func attachResolvedAnswers(ctx context.Context, items *pageItems, trees *texttrees.Reader) error {
 	if len(items.asksResolved) == 0 {
 		return nil
 	}
-	answers, err := s.loadAskAnswersByAsk(ctx, items.reads, items.asksResolved)
-	if err != nil {
+	batch := &pgx.Batch{}
+	if err := items.reads.queueBound(batch); err != nil {
 		return fmt.Errorf("load search ask answers: %w", err)
 	}
+	given := asks.QueueAnswersUnchecked(ctx, batch, items.asksResolved)
+	if err := items.reads.tx.SendBatch(ctx, batch).Close(); err != nil {
+		return fmt.Errorf("load search ask answers: %w", err)
+	}
+	answers := given()
 	for _, id := range items.asksResolved {
 		if history := answers[id]; len(history) > 0 {
-			items.hits[[2]string{"ask", id}].Ask.Answer = NewAskAnswerWithTree(&history[len(history)-1], trees)
+			items.hits[[2]string{"ask", id}].Ask.Answer = texttrees.NewAskAnswer(&history[len(history)-1], trees)
 		}
 	}
 	return nil
@@ -234,10 +222,6 @@ var searchPostMarksQuery = `
 		select 'message', m.id::text, m.edited_at, m.deleted_at, m.deleted_by from messages m
 		where m.id = any($2::uuid[]) and (m.edited_at is not null or m.deleted_at is not null)
 		  and ` + access.IssueProjectClause("m.issue_key", "$3")
-
-var searchAskStatesQuery = `select ` + docs.AskColumns + `, ` + asks.NodeAnswerColumn("a") + `, ` + AskReaderScopeColumn(2) + `
-		from asks a where a.id = any($1::uuid[])
-		  and ` + access.ItemOwnerClause("a.issue_key", "coalesce(a.artifact_id, a.block_artifact_id)", "$3")
 
 var searchHitAuthorsQuery = `
 		select 'comment', c.id::text, c.author, ` + refs.ScopeColumn("comment", "c.id", "$3") + ` from comments c

@@ -15,8 +15,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -32,7 +32,7 @@ import (
 
 type laneBatchCall struct {
 	items      []contracts.Envelope
-	outcome    bus.BatchOutcome
+	outcome    envoybustest.BatchOutcome
 	answered   bool
 	overlapped bool
 }
@@ -69,7 +69,7 @@ type laneRecordingPublisher struct {
 	stopOnce     sync.Once
 }
 
-func (p *laneRecordingPublisher) WindowUntil(deadline func() time.Time) bus.Sender {
+func (p *laneRecordingPublisher) WindowUntil(deadline func() time.Time) envoybustest.Sender {
 	return laneRecordingSender{Sender: p.Publisher.WindowUntil(deadline), publisher: p}
 }
 
@@ -95,7 +95,7 @@ func (p *laneRecordingPublisher) snapshot() ([]laneBatchCall, []contracts.Envelo
 }
 
 type laneRecordingSender struct {
-	bus.Sender
+	envoybustest.Sender
 	publisher *laneRecordingPublisher
 }
 
@@ -125,18 +125,18 @@ func (s laneRecordingSender) BatchRefusals(items []contracts.Envelope) ([]error,
 	return refusals, window
 }
 
-func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) bus.BatchSends {
-	return s.publisher.recordBatch(ctx, items, false, func() bus.BatchSends {
+func (s laneRecordingSender) PublishBatchAsync(ctx context.Context, items []contracts.Envelope) envoybustest.BatchSends {
+	return s.publisher.recordBatch(ctx, items, false, func() envoybustest.BatchSends {
 		return s.Sender.PublishBatchAsync(ctx, items)
 	})
 }
 
-func (s laneRecordingSender) PublishAutomaticBatch(ctx context.Context, batch []bus.AutomaticDeliveryBatchItem) bus.BatchSends {
+func (s laneRecordingSender) PublishAutomaticBatch(ctx context.Context, batch []bus.AutomaticDeliveryBatchItem) envoybustest.BatchSends {
 	items := make([]contracts.Envelope, len(batch))
 	for i, send := range batch {
 		items[i] = send.Envelope
 	}
-	return s.publisher.recordBatch(ctx, items, true, func() bus.BatchSends {
+	return s.publisher.recordBatch(ctx, items, true, func() envoybustest.BatchSends {
 		if hook := s.publisher.beforeAutomaticBatch; hook != nil {
 			hook(ctx)
 		}
@@ -144,7 +144,7 @@ func (s laneRecordingSender) PublishAutomaticBatch(ctx context.Context, batch []
 	})
 }
 
-func (p *laneRecordingPublisher) recordBatch(ctx context.Context, items []contracts.Envelope, guarded bool, publish func() bus.BatchSends) bus.BatchSends {
+func (p *laneRecordingPublisher) recordBatch(ctx context.Context, items []contracts.Envelope, guarded bool, publish func() envoybustest.BatchSends) envoybustest.BatchSends {
 	copied := slices.Clone(items)
 	p.mu.Lock()
 	overlapped := p.plainActive != 0 || p.batchActive != 0
@@ -163,7 +163,7 @@ func (p *laneRecordingPublisher) recordBatch(ctx context.Context, items []contra
 		held[i] = make(chan error, 1)
 		answers[i] = held[i]
 	}
-	outcomes := make(chan bus.BatchOutcome, 1)
+	outcomes := make(chan envoybustest.BatchOutcome, 1)
 	go func() {
 		outcome := <-sends.Outcome
 		verdicts := make([]error, len(held))
@@ -199,7 +199,7 @@ func (p *laneRecordingPublisher) recordBatch(ctx context.Context, items []contra
 		}
 		outcomes <- outcome
 	}()
-	return bus.BatchSends{Answers: answers, Outcome: outcomes}
+	return envoybustest.BatchSends{Answers: answers, Outcome: outcomes}
 }
 
 func (s laneRecordingSender) plain(item contracts.Envelope, send func() <-chan error) <-chan error {
@@ -214,18 +214,18 @@ func (s laneRecordingSender) plain(item contracts.Envelope, send func() <-chan e
 	return answer
 }
 
-func (p *laneRecordingPublisher) PublishAutomaticEnvelope(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep bus.Keep) (bus.StoredAck, error) {
+func (p *laneRecordingPublisher) PublishAutomaticEnvelope(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep) (envoybustest.StoredAck, error) {
 	return p.PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, nil)
 }
 
-func (p *laneRecordingPublisher) PublishAutomaticEnvelopeUntil(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep bus.Keep, deadline func() time.Time) (bus.StoredAck, error) {
+func (p *laneRecordingPublisher) PublishAutomaticEnvelopeUntil(ctx context.Context, holder, subject string, item contracts.Envelope, msgID string, keep envoybustest.Keep, deadline func() time.Time) (envoybustest.StoredAck, error) {
 	item.Topic = subject
 	if p.refusesToWrite(item) {
-		return bus.StoredAck{}, errNeverWritten
+		return envoybustest.StoredAck{}, errNeverWritten
 	}
 	finish := p.startSingle(item)
 	ack, err := p.Publisher.(interface {
-		PublishAutomaticEnvelopeUntil(context.Context, string, string, contracts.Envelope, string, bus.Keep, func() time.Time) (bus.StoredAck, error)
+		PublishAutomaticEnvelopeUntil(context.Context, string, string, contracts.Envelope, string, envoybustest.Keep, func() time.Time) (envoybustest.StoredAck, error)
 	}).PublishAutomaticEnvelopeUntil(ctx, holder, subject, item, msgID, keep, deadline)
 	finish(err)
 	return ack, err
@@ -247,7 +247,7 @@ func (p *laneRecordingPublisher) startSingle(item contracts.Envelope) func(error
 	}
 }
 
-var errNeverWritten = fmt.Errorf("%w: the client wrote nothing", bus.ErrUnsent)
+var errNeverWritten = fmt.Errorf("%w: the client wrote nothing", envoybustest.ErrUnsent)
 
 func (p *laneRecordingPublisher) refusesToWrite(item contracts.Envelope) bool {
 	return p.neverWritten != nil && p.neverWritten(item)
@@ -260,12 +260,13 @@ func (s laneRecordingSender) PublishAsync(item contracts.Envelope) <-chan error 
 	return s.plain(item, func() <-chan error { return s.Sender.PublishAsync(item) })
 }
 
-func (s laneRecordingSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string) <-chan error {
-	item.Topic = subject
-	return s.plain(item, func() <-chan error { return s.Sender.PublishStoredAsync(subject, item, msgID) })
+func (s laneRecordingSender) PublishStoredAsync(subject string, item contracts.Envelope, msgID string, identity *envoybustest.KeptCopyIdentity) <-chan error {
+	recorded := item
+	recorded.Topic = subject
+	return s.plain(recorded, func() <-chan error { return s.Sender.PublishStoredAsync(subject, item, msgID, identity) })
 }
 
-func (s laneRecordingSender) Request(subject string, item contracts.Envelope, options bus.RequestOptions) <-chan error {
+func (s laneRecordingSender) Request(subject string, item contracts.Envelope, options envoybustest.RequestOptions) <-chan error {
 	s.publisher.mu.Lock()
 	s.publisher.requests = append(s.publisher.requests, item)
 	s.publisher.mu.Unlock()
@@ -276,7 +277,7 @@ type laneScene struct {
 	url       string
 	conn      *natsgo.Conn
 	proxy     *testnats.Proxy
-	client    *bus.Client
+	client    *envoybustest.Client
 	database  *store.Store
 	broker    *events.Broker
 	publisher *laneRecordingPublisher
@@ -285,35 +286,24 @@ type laneScene struct {
 	gate      *store.ControllerDeliveryGate
 }
 
-func newLaneScene(t *testing.T, options ...bus.ConnectOption) *laneScene {
+func newLaneScene(t *testing.T, options ...envoybustest.ConnectOption) *laneScene {
 	t.Helper()
 	_, url := testnats.Start(t)
-	bustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
+	envoybustest.ProvisionStream(t, []string{url}, testnatsstream.Settings{})
 	conn := testnats.Connect(t, url)
 	t.Cleanup(conn.Close)
-	ctx := testwait.Context(t)
-	config, err := bus.ServedStreamConfig(ctx, conn, bus.Stream)
-	if err != nil {
-		t.Fatal(err)
-	}
-	config.AllowBatchPublish, config.AllowAtomicPublish = true, true
-	js, err := jetstream.New(conn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := js.UpdateStream(ctx, config); err != nil {
-		t.Fatal(err)
-	}
+	envoybustest.SetStreamAllowsBatches(t, conn, true)
+	changeNotificationsStream(t, conn, func(config *jetstream.StreamConfig) { config.AllowAtomicPublish = true })
 	return laneSceneOn(t, url, conn, testnats.StartProxy(t, url), options...)
 }
 
-func laneSceneOn(t *testing.T, url string, conn *natsgo.Conn, proxy *testnats.Proxy, options ...bus.ConnectOption) *laneScene {
+func laneSceneOn(t *testing.T, url string, conn *natsgo.Conn, proxy *testnats.Proxy, options ...envoybustest.ConnectOption) *laneScene {
 	t.Helper()
-	client, err := bus.Connect([]string{proxy.URL()}, options...)
+	client, err := envoybustest.Connect([]string{proxy.URL()}, options...)
 	if err != nil {
 		t.Fatalf("connect the lane's publisher: %v", err)
 	}
-	t.Cleanup(func() { bustest.Close(t, client) })
+	t.Cleanup(func() { envoybustest.Close(t, client) })
 	database, broker := storetest.Open(t), events.NewBroker()
 	seedIssue(t, database, "T-1", nil)
 	gate := store.NewControllerDeliveryGate(database.Pool)
@@ -440,7 +430,7 @@ func TestAGuardedBatchSuppressesControllerCopiesAndKeepsOrdinaryCopiesInOrder(t 
 	for _, event := range written[1:] {
 		for _, recipient := range recipients {
 			item := addressed(event, recipient)
-			items = append(items, bus.AutomaticDeliveryBatchItem{SessionID: recipient, Envelope: item, MessageID: bus.StoredMsgID(item)})
+			items = append(items, bus.AutomaticDeliveryBatchItem{SessionID: recipient, Envelope: item, MessageID: envoybustest.StoredMsgID(item)})
 		}
 	}
 	window := scene.publisher.WindowUntil(nil)
@@ -528,7 +518,7 @@ func TestAGuardedBatchKeepsTheConnectionPinnedByPreflight(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
 	path, err := bus.DialReplyPath([]string{scene.proxy.URL()}, "_INBOX_envoy.dispatch.lane-reconnect.outbox", nil,
-		bus.WithReconnectWait(10*time.Millisecond))
+		envoybustest.WithReconnectWait(10*time.Millisecond))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -562,7 +552,7 @@ func TestAGuardedBatchKeepsTheConnectionPinnedByPreflight(t *testing.T) {
 	if len(calls) != 1 || !calls[0].answered {
 		t.Fatalf("guarded batch calls = %+v, want one answered batch", calls)
 	}
-	if got := calls[0].outcome; got.Sent != 0 || got.Stored != 0 || !errors.Is(got.Err, bus.ErrUnavailable) {
+	if got := calls[0].outcome; got.Sent != 0 || got.Stored != 0 || !errors.Is(got.Err, envoybustest.ErrUnavailable) {
 		t.Errorf("guarded run after the pinned connection ended = %+v, want no handoffs or storage and ErrUnavailable", got)
 	}
 	bySubject, _ := streamOrder(t, scene.conn)
@@ -622,7 +612,7 @@ func TestAStoppedGuardedRunOfRoutineCopiesReplaysItsUnstoredSuffixInOrder(t *tes
 	failed.Drop()
 	commit.Release()
 	call := scene.batchAt(t, run, 1)
-	if len(call.items) != 5 || call.outcome.Sent == 0 || call.outcome.Stored != 0 || !errors.Is(call.outcome.Err, bus.ErrBatchStopped) {
+	if len(call.items) != 5 || call.outcome.Sent == 0 || call.outcome.Stored != 0 || !errors.Is(call.outcome.Err, envoybustest.ErrBatchStopped) {
 		t.Fatalf("the interrupted guarded batch = %+v, want a stop with no effect stored", call)
 	}
 	bySubject, _ := streamOrder(t, scene.conn)
@@ -656,7 +646,7 @@ func (s *laneScene) append(t *testing.T, count, offset, oversized, routed int) [
 		}
 		written[index] = model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: actor,
-			Payload: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: body},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("lane-message-%03d", number), IssueKey: new("T-1"), Body: body}},
 		}
 	}
 	return appendEvents(t, s.database, s.broker, written...)
@@ -854,9 +844,9 @@ func expireAcknowledgement(t *testing.T, acknowledgements *clocktest.Fake, what 
 func newOldServerScene(t *testing.T) (*laneScene, *clocktest.Fake) {
 	t.Helper()
 	acknowledgements := clocktest.New(time.Now())
-	return newLaneScene(t, bus.WithConnectedVersion(func(context.Context, *natsgo.Conn) (string, error) {
+	return newLaneScene(t, envoybustest.WithConnectedVersion(func(context.Context, *natsgo.Conn) (string, error) {
 		return "2.13.9", nil
-	}), bus.WithPublishAcknowledgementClock(acknowledgements)), acknowledgements
+	}), envoybustest.WithPublishAcknowledgementClock(acknowledgements)), acknowledgements
 }
 
 func laneOldServer(t *testing.T, scene *laneScene, acknowledgements *clocktest.Fake) {
@@ -881,7 +871,7 @@ func laneOldServer(t *testing.T, scene *laneScene, acknowledgements *clocktest.F
 		t.Fatal("the lane never asked for a fast batch")
 	}
 	for _, call := range calls {
-		if call.outcome.Sent != 0 || !errors.Is(call.outcome.Err, bus.ErrBatchStopped) {
+		if call.outcome.Sent != 0 || !errors.Is(call.outcome.Err, envoybustest.ErrBatchStopped) {
 			t.Fatalf("a batch to the old server = %+v, want a stop with nothing sent", call.outcome)
 		}
 	}

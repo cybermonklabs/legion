@@ -29,6 +29,7 @@ import {
   connectedDot,
   type DocumentTransport,
   documentEditor,
+  documentTexts,
   editorMemory,
   lastFrameIndex,
   mountedEditorHandle,
@@ -121,6 +122,10 @@ function expectNoServerClose(page: OnePage, what: string): void {
   expectNoStateless(page, what);
 }
 
+function expectTextOutsideCards(page: Page) {
+  return expect.poll(() => documentTexts(documentEditor(page)));
+}
+
 function blockIn(page: Page, blockId: string | null) {
   return documentEditor(page).evaluate((dom, blockId) => {
     const handle = window.__dispatchEditorHandles?.get(dom);
@@ -155,7 +160,7 @@ async function storedBlock(artifactId: string, blockId: string) {
 }
 
 async function editKind(browser: Browser, kind: string): Promise<string[]> {
-  const issue = await kindIssue(browser, kind, {
+  const issue = await kindIssue(kind, {
     project: "ORDINARY",
     title: `Ordinary edits of ${kind}`,
   });
@@ -243,7 +248,10 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
         await b.page.keyboard.press("Backspace");
         await b.page.keyboard.press("Backspace");
       },
-      () => expect(documentEditor(a.page)).not.toContainText("Inserted paragraph."),
+      () =>
+        expectTextOutsideCards(a.page).toStrictEqual([
+          expect.not.stringContaining("Inserted paragraph."),
+        ]),
       markdown("Inserted paragraph.", false)
     );
     await edit(
@@ -251,7 +259,10 @@ async function editKind(browser: Browser, kind: string): Promise<string[]> {
       b,
       a,
       () => b.page.keyboard.press("ControlOrMeta+z"),
-      () => expect(documentEditor(a.page)).toContainText("Inserted paragraph."),
+      () =>
+        expectTextOutsideCards(a.page).toStrictEqual([
+          expect.stringContaining("Inserted paragraph."),
+        ]),
       markdown("Inserted paragraph.")
     );
 

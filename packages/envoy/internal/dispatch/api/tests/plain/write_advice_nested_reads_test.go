@@ -4,7 +4,6 @@ package plain_test
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -178,8 +178,8 @@ func TestANestedAdviceReadWhoseEndFailsGivesTheWriteItsTransactionBack(t *testin
 				t.Fatalf("advice = %#v, want none: a read nested in it lost its savepoint", advice)
 			}
 			_, err = write.Exec(ctx, "release savepoint "+tx.outer)
-			if pgErr := (*pgconn.PgError)(nil); !errors.As(err, &pgErr) || pgErr.Code != "3B001" {
-				t.Fatalf("release savepoint %s after the advice: %v, want 3B001: the advice left its savepoint open", tx.outer, err)
+			if !store.ReadSQLState(err).Is(pgerrcode.InvalidSavepointSpecification) {
+				t.Fatalf("release savepoint %s after the advice: %v, want %s: the advice left its savepoint open", tx.outer, err, pgerrcode.InvalidSavepointSpecification)
 			}
 		})
 	}

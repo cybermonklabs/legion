@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,8 +16,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/sqlstate"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -85,6 +89,77 @@ func TestARemovalBlockedByTheReadTableEndsAtItsTransactionBound(t *testing.T) {
 	}
 }
 
+func TestARemovalInLineBehindAnotherProcessEndsAtItsTransactionBound(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
+	apitest.CreateTestProject(t, handler, "TEST")
+	issue := apitest.TitleIssue(t, handler, "A document removed while another process holds its issue")
+	document := apitest.EmptyDocument(t, handler, issue.Key, "Removal notes")
+	hold := apitest.HoldIssueElsewhere(t, storetest.SecondProcess(t, database), issue.Key)
+	answered := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		answered <- apitest.DispatchRequest(t, handler, http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil, "alice")
+	}()
+	storetest.WaitForLockWaiters(t, hold.Tx, 1)
+	refused := testwait.Receive(t, "the removal to answer at its transaction bound while another process holds its issue", answered)
+	if code, _ := testserver.RefusalOf(t, refused); refused.Code != http.StatusServiceUnavailable || code != "TRANSACTION_TIMEOUT" {
+		t.Errorf("the removal answered %d while another process held its issue, want 503 TRANSACTION_TIMEOUT: %s", refused.Code, refused.Body)
+	}
+	hold.Release()
+	if !documentRowStands(t, context.Background(), database, document.ID) {
+		t.Errorf("the removal refused with %d left the document's row gone, want it standing", refused.Code)
+	}
+	apitest.RemovedDocument(t, handler, document.ID)
+}
+
+type parkedRoomClose struct {
+	docs.API
+	reached, let chan struct{}
+}
+
+func (p *parkedRoomClose) Evict(ctx context.Context, artifactID string) error {
+	close(p.reached)
+	<-p.let
+	return p.API.Evict(ctx, artifactID)
+}
+
+func TestTheNextWriterWaitsUntilARemovedDocumentsRoomIsClosed(t *testing.T) {
+	t.Parallel()
+	rooms := &parkedRoomClose{reached: make(chan struct{}), let: make(chan struct{})}
+	letClose := sync.OnceFunc(func() { close(rooms.let) })
+	handler, database := testserver.NewInteractionHandler(t, func(database *store.Store) docs.API {
+		service := docs.New(docs.Deps{Store: database, Identity: apitest.HeaderIdentity(database), Settle: time.Hour})
+		apitest.ShutDownAtEnd(t, service)
+		rooms.API = service
+		return rooms
+	})
+	testcleanup.Add(t, letClose)
+	apitest.CreateTestProject(t, handler, "TEST")
+	issue := apitest.TitleIssue(t, handler, "A document removed while its room is open")
+	document := apitest.EmptyDocument(t, handler, issue.Key, "Removal notes")
+	send := func(method, path string, body any) <-chan *httptest.ResponseRecorder {
+		answered := make(chan *httptest.ResponseRecorder, 1)
+		go func() { answered <- apitest.DispatchRequest(t, handler, method, path, body, "alice") }()
+		return answered
+	}
+	removed := send(http.MethodDelete, "/api/v1/artifacts/"+document.ID, nil)
+	testwait.Receive(t, "the removal to commit and to close the document's room", rooms.reached)
+	commented := send(http.MethodPost, "/api/v1/issues/"+issue.Key+"/comments", map[string]any{"body": "after the removal"})
+	if response, early := storetest.AwaitWriterInMemory(t, database, "the comment behind the removal", commented); early {
+		t.Fatalf("the comment answered %d before the removed document's room was closed: %s", response.Code, response.Body)
+	}
+	if used := database.Pool.Stat().AcquiredConns(); used != 0 {
+		t.Errorf("%d connections are in use while the room closes, want none", used)
+	}
+	letClose()
+	if response := testwait.Receive(t, "the removal to answer", removed); response.Code != http.StatusNoContent {
+		t.Errorf("the removal answered %d: %s", response.Code, response.Body)
+	}
+	if response := testwait.Receive(t, "the comment to answer", commented); response.Code != http.StatusCreated {
+		t.Errorf("the comment answered %d: %s", response.Code, response.Body)
+	}
+}
+
 func documentRowStands(t *testing.T, ctx context.Context, database *store.Store, artifactID string) bool {
 	t.Helper()
 	var stands bool
@@ -111,7 +186,7 @@ func requireRemovalLockTimeoutRefusal(t *testing.T, events []apitest.StatementTr
 		case event.Sql == deleteArtifact:
 			state := store.ReadSQLState(event.Err)
 			if !bounded || !(errors.Is(event.Err, context.DeadlineExceeded) ||
-				state.Is("25P04") || state.Is(pgerrcode.QueryCanceled) || state.Is(pgerrcode.LockNotAvailable)) {
+				state.Is(sqlstate.TransactionTimeout) || state.Is(pgerrcode.QueryCanceled) || state.Is(pgerrcode.LockNotAvailable)) {
 				t.Fatalf("the removal's DELETE did not stop at the transaction bound (bound set: %t): %v", bounded, event.Err)
 			}
 			refusals++

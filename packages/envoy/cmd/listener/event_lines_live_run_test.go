@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 const (
@@ -34,6 +35,7 @@ const (
 	linesKeepWindow   = 10 * time.Second
 	linesProject      = "LINES"
 	linesDispatch     = "system:serviceaccount:lines:dispatch"
+	linesService      = "system:serviceaccount:lines:worker"
 	linesGitHubSecret = "lines-github-secret"
 	linesSlackSecret  = "lines-slack-secret"
 	linesHook         = "424242"
@@ -144,6 +146,7 @@ type linesRun struct {
 	broker    *ciphertokentest.StubBroker
 	caller    *ciphertokentest.Caller
 	dispatch  string
+	service   string
 	ledger    *linesLedger
 	started   time.Time
 	apiErrors *apiErrorAnswers
@@ -178,7 +181,8 @@ func newLinesRun(t *testing.T) *linesRun {
 	issuer := oidctest.New(t)
 	key := issuer.PublishKey(t, "lines-key")
 	r.dispatch = issuer.Mint(t, key, issuer.Claims(linesDispatch, listenerTestAudience))
-	r.ledger.secrets = []string{listenerTestToken, edgeAccountToken, r.dispatch, linesGitHubSecret, linesSlackSecret}
+	r.service = issuer.Mint(t, key, issuer.Claims(linesService, listenerTestAudience))
+	r.ledger.secrets = []string{listenerTestToken, edgeAccountToken, r.dispatch, r.service, linesGitHubSecret, linesSlackSecret}
 	r.listener = listenertest.Start(t, listenertest.Options{Binary: eventLinesBinary(t), NATSURL: r.uri, MachineID: linesMachine,
 		Token: listenerTestToken, Observe: true, Env: []string{
 			"ENVOY_INSTANCE_ID=" + linesReplica,
@@ -206,9 +210,14 @@ func newLinesRun(t *testing.T) *linesRun {
 }
 
 type apiErrorKind struct {
-	family string
-	code   int
+	family       string
+	code         int
+	presenceInfo bool
 }
+
+const presenceInfoSubject = "$JS.API.STREAM.INFO.KV_" + native.PresenceBucket
+
+var presenceInfoCallers = []string{"leaderPage", "StopIf"}
 
 type apiErrorAnswer struct {
 	apiErrorKind
@@ -261,7 +270,7 @@ func watchAPIErrors(t *testing.T, uri string) *apiErrorAnswers {
 			} `json:"error"`
 		}
 		if json.Unmarshal([]byte(audit.Response), &answer) == nil && answer.Error != nil {
-			w.answers = append(w.answers, apiErrorAnswer{apiErrorKind: apiErrorKind{family: apiFamily(audit.Subject), code: answer.Error.Code},
+			w.answers = append(w.answers, apiErrorAnswer{apiErrorKind: apiErrorKind{family: apiFamily(audit.Subject), code: answer.Error.Code, presenceInfo: audit.Subject == presenceInfoSubject},
 				subject: audit.Subject, client: audit.Client.Name, at: audit.Time})
 		}
 	}); err != nil {
@@ -365,7 +374,7 @@ func (w *apiErrorAnswers) match(t *testing.T, lines []map[string]any) apiErrorMa
 		if !isListenerClient(answer.client) {
 			continue
 		}
-		if stream, kv := strings.CutPrefix(answer.subject, "$JS.API.STREAM.INFO."); kv && strings.HasPrefix(stream, "KV_") {
+		if stream, kv := strings.CutPrefix(answer.subject, "$JS.API.STREAM.INFO."); kv && strings.HasPrefix(stream, "KV_") && !answer.presenceInfo {
 			kvOut[answer.apiErrorKind] = append(kvOut[answer.apiErrorKind], kvAnswer{at: answer.at, stream: stream})
 			continue
 		}
@@ -380,12 +389,13 @@ func (w *apiErrorAnswers) match(t *testing.T, lines []map[string]any) apiErrorMa
 	byKind := map[apiErrorKind][]written{}
 	for _, line := range lines {
 		family, _ := line["family"].(string)
+		caller, _ := line["caller"].(string)
 		stamp, _ := line["time"].(string)
 		at, err := time.Parse(time.RFC3339Nano, stamp)
 		if err != nil {
 			t.Fatalf("the API-error line %v has no time: %v", line, err)
 		}
-		kind := apiErrorKind{family: family, code: int(number(line, "code"))}
+		kind := apiErrorKind{family: family, code: int(number(line, "code")), presenceInfo: family == "STREAM.INFO" && slices.Contains(presenceInfoCallers, caller)}
 		byKind[kind] = append(byKind[kind], written{at: at, line: line})
 	}
 	for kind, ws := range byKind {

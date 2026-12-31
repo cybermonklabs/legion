@@ -11,10 +11,11 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
@@ -203,6 +204,10 @@ func issuesTourSteps() []TourStep {
 			Setup: onIssue(nil, nil), Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/tree", Status: http.StatusOK,
+			Setup: onIssue(nil, nil), Missing: issueMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/pull-requests", Status: http.StatusOK,
 			Setup: onIssue(url.Values{"limit": {"2"}, "offset": {"0"}}, nil), Missing: issueMissing,
 		},
@@ -217,7 +222,7 @@ func issuesTourSteps() []TourStep {
 				tour.Ask(t, issue)
 				return TourRequest{
 					Path:  map[string]string{"key": issue.Key},
-					Query: url.Values{"include": {"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion"}}, As: alice,
+					Query: url.Values{"include": {"blocks,comment_count,open_asks,children,progress,design_gates,reach,referenced_by_count,legion,pull_request,approval_gate,conversation_nodes"}}, As: alice,
 				}
 			},
 			Missing: issueMissing,
@@ -309,6 +314,15 @@ func issuesTourSteps() []TourStep {
 			Setup: onIssue(url.Values{"include": {"open_questions"}}, nil), Missing: issueMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/decisions", Name: "with the entries that shaped the spec", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				tour.Decision(t, issue)
+				return TourRequest{Path: map[string]string{"key": issue.Key}, Query: url.Values{"include": {"entries"}, "view": {"spec-marks"}}, As: alice}
+			},
+			Missing: issueMissing,
+		},
+		{
 			Method: http.MethodPut, Pattern: "/issues/{key}/decisions/{block_id}/state", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				issue := tour.Issue(t)
@@ -319,6 +333,18 @@ func issuesTourSteps() []TourStep {
 				}
 			},
 			Missing: append([]TourMissing{{Param: "block_id", Value: "b-nope-404", Code: apicode.BlockNotFound}}, issueMissing...),
+		},
+		{
+			Method: http.MethodPost, Pattern: "/issues/{key}/notice-comments", Status: http.StatusCreated,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				issue := tour.Issue(t)
+				project := tour.ProjectOf(t, issue)
+				request := OutageByItsDaemon(t, tour, project, map[string]any{
+					"body": "A toured notice.\n\n<!-- legion-outbox:7 -->", "actor": apitest.DaemonSessionOf(project),
+				})
+				request.Path = map[string]string{"key": issue.Key}
+				return request
+			},
 		},
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/references", Status: http.StatusOK,
@@ -337,6 +363,10 @@ func issuesTourSteps() []TourStep {
 		{
 			Method: http.MethodGet, Pattern: "/issues/{key}/checks", Name: "compared with the commit at names", Status: http.StatusOK,
 			Setup: withChecks(url.Values{"at": {apitest.HeadCommit}}), Missing: issueMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/issues/{key}/checks", Name: "with the standing results alone", Status: http.StatusOK,
+			Setup: withChecks(url.Values{"results": {"standing"}, "comparisons": {"none"}}), Missing: issueMissing,
 		},
 		{
 			Method: http.MethodPost, Pattern: "/issues/{key}/result-carries", Status: http.StatusCreated,
@@ -487,7 +517,7 @@ func (tour *RouteTour) Decision(t *testing.T, issue apitest.TourIssue) (block, s
 	if read.Code != http.StatusOK {
 		t.Fatalf("read the decisions of %s: %d %s", issue.Key, read.Code, read.Body.String())
 	}
-	decisions := apitest.DecodeBody[api.IssueDecisionsForTest](t, read).Decisions
+	decisions := apitest.DecodeBody[issues.IssueDecisionsForTest](t, read).Decisions
 	if len(decisions) != 1 {
 		t.Fatalf("the decisions of %s are %+v, want the one the tour wrote", issue.Key, decisions)
 	}
@@ -508,7 +538,7 @@ func (tour *RouteTour) SubscribeToIssue(t *testing.T, key string) string {
 	t.Helper()
 	session := "session-tour-subscriber-" + uuid.NewString()[:8]
 	tour.Listener.Mu.Lock()
-	tour.Listener.Interests[session] = []string{api.IssueSubscriberBaseForTest(key) + ".>"}
+	tour.Listener.Interests[session] = []string{contracts.LegacyDispatchIssueSubject(key, ">")}
 	tour.Listener.Mu.Unlock()
 	return session
 }

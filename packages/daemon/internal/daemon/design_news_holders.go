@@ -23,6 +23,9 @@ func newsOnlyRefusal(machine *supervise.Machine, found bool, role claim.Role, en
 	if !found {
 		return "no claim holds the role"
 	}
+	if machine.TakesTasksByCommand() {
+		return "this role takes its tasks by command"
+	}
 	held := machine.Claim()
 	given := held.GivenEntryOf(role)
 	if record.NewsClaimTakes(given, entry, held.State) {

@@ -3,6 +3,8 @@
 package apitest
 
 import (
+	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -63,4 +65,21 @@ func SearchWordsListed(t *testing.T, database *store.Store, project string) bool
 		t.Fatalf("read whether %s is on the word counts' list: %v", project, err)
 	}
 	return listed
+}
+
+func SearchCoverageResponse(t *testing.T, handler http.Handler) model.SearchCoverage {
+	t.Helper()
+	response := DispatchRequest(t, handler, http.MethodGet, "/api/v1/search/coverage", nil, "alice")
+	if response.Code != http.StatusOK {
+		t.Fatalf("search coverage: status=%d body=%s", response.Code, response.Body.String())
+	}
+	report := DecodeBody[model.SearchCoverage](t, response)
+	encoded, err := json.Marshal(report)
+	if err != nil {
+		t.Fatalf("encode search coverage: %v", err)
+	}
+	if body := bytes.TrimSuffix(response.Body.Bytes(), []byte("\n")); !bytes.Equal(body, encoded) {
+		t.Fatalf("search coverage body is not model.SearchCoverage's encoding:\nbody  %s\nmodel %s", body, encoded)
+	}
+	return report
 }

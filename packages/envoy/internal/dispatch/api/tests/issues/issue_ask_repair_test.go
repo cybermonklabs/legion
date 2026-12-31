@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -138,10 +139,10 @@ func TestTheIssueAskRepairRunsItsFirstLeasedPassWhenItsLoopStarts(t *testing.T) 
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
-		api.RunIssueAskRepair(ctx, f.Deps, leases, time.Minute, 0)
+		usecases.RunIssueAskRepair(ctx, f.Deps, leases, time.Minute, 0)
 	}()
 	testwait.Eventually(t, "the first pass to take the issue ask repair lease", func() bool {
-		held, err := duty.LeaseHeld(ctx, f.Database.Pool, api.IssueAskRepairLease)
+		held, err := duty.LeaseHeld(ctx, f.Database.Pool, usecases.IssueAskRepairLease)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -344,7 +345,7 @@ func TestARepairThatChangesNothingAppendsNoUpdateAndMarksNoDocument(t *testing.T
 		apitest.AwaitOwedSettlement(t, f.Database, document)
 	}
 
-	bound := time.Now().Add(-api.IssueAskRepairInterval)
+	bound := time.Now().Add(-usecases.IssueAskRepairInterval)
 	for _, pass := range []struct {
 		name        string
 		markedSince *time.Time
@@ -403,7 +404,7 @@ func (h *expireRepairOnFailure) Handle(ctx context.Context, record slog.Record) 
 	if record.Message == "dispatch: repair the asks of an issue" {
 		record.Attrs(func(attribute slog.Attr) bool {
 			if attribute.Key == "issue" && attribute.Value.String() == h.issue {
-				h.clock.Advance(api.IssueAskRepairTimeoutForTest)
+				h.clock.Advance(usecases.IssueAskRepairTimeoutForTest)
 			}
 			return true
 		})
@@ -492,7 +493,7 @@ func TestTheBlockIndexAfterTheBootRepairIndexesAClosedIssuesDocument(t *testing.
 	}
 	latest := apitest.LatestVersion(t, f.Database, issue.PrimaryArtifactID).Number
 
-	markedSince := time.Now().Add(-api.IssueAskRepairInterval)
+	markedSince := time.Now().Add(-usecases.IssueAskRepairInterval)
 	repair, err := testserver.RepairIssueAsks(ctx, f.Deps, &markedSince)
 	if err != nil {
 		t.Fatalf("boot repair: %v", err)
@@ -641,5 +642,45 @@ func TestRepairRestoresTheWithdrawnAsksOfAnIssueReopenedWithoutRestoring(t *test
 	}
 	if got := apitest.EventCount(t, f.Database, issue.Key); got != events {
 		t.Fatalf("the second repair appended %d events", got-events)
+	}
+}
+
+// An issue that an older build reopened without its asks can get a newer request for a document
+// before the repair runs. The repair opens the older request again as it was. The newer one is the
+// document's request, so the older one follows no version of it and tells nobody of one.
+func TestRepairRestoresAnOlderRequestBesideANewerOneAsItWas(t *testing.T) {
+	t.Parallel()
+	f := newRepairFixture(t)
+	issue := apitest.CreateInteractionIssue(t, f.Handler, "TEST", "Two requests", "A spec")
+	testserver.AwaitSettled(t, f.Database, issue.PrimaryArtifactID)
+	older := apitest.RequestApproval(t, f.Handler, issue.PrimaryArtifactID).ID
+	if closed := apitest.DispatchRequest(t, f.Handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]string{"status": "done"}, "alice"); closed.Code != http.StatusOK {
+		t.Fatalf("close: status=%d body=%s", closed.Code, closed.Body.String())
+	}
+	if err := f.Documents.SettleIssueDocuments(context.Background(), issue.Key); err != nil {
+		t.Fatalf("settle the closed issue's documents: %v", err)
+	}
+	testserver.ReopenWithoutRestoring(t, f, issue.Key, "in_progress", apitest.RepairActor("session-reopener"))
+	apitest.UploadDocument(t, f.Handler, "/api/v1/issues/"+issue.Key, "spec.md", "# Revised\n\nTwo.\n")
+	testserver.AwaitSettled(t, f.Database, issue.PrimaryArtifactID)
+	newer := apitest.RequestApproval(t, f.Handler, issue.PrimaryArtifactID).ID
+	if newer == older {
+		t.Fatalf("the second request handed %s back, want a request of its own beside the closed one", older)
+	}
+
+	if repair := testserver.RepairNow(t, f); repair.Restored != 1 || repair.LeftResolved != 0 {
+		t.Fatalf("repair = %+v, want one request restored", repair)
+	}
+
+	for ask, version := range map[string]int{older: 1, newer: 2} {
+		if state := testserver.ReadBlockAsk(t, f.Handler, ask).State; state != "open" {
+			t.Errorf("the request for version %d is %s after the repair, want open", version, state)
+		}
+		if got := apitest.ReadCarriedAsk(t, f.Handler, ask).Approval; got.Version != version || got.RequestedVersion != version {
+			t.Errorf("the request for version %d is at version %d and asks about %d after the repair", version, got.Version, got.RequestedVersion)
+		}
+		if edits := apitest.AskEventCount(t, f.Database, ask, "ask.edited"); edits != 0 {
+			t.Errorf("the request for version %d has %d ask.edited events after the repair, want none", version, edits)
+		}
 	}
 }

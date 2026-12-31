@@ -9,7 +9,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -103,7 +102,7 @@ func (d *destinations) addRoutineRole(role, address string) {
 }
 
 func answeredCommentSession(event model.Event, look lookup) (string, error) {
-	id := payloadString(event.Payload, "answers")
+	id := model.StoredPayloadString(event.Payload, "answers")
 	if _, err := uuid.Parse(id); err != nil {
 		return "", nil
 	}
@@ -114,12 +113,13 @@ func commentReplySessions(event model.Event, look lookup) (root, answered string
 	if event.Type != "comment.created" {
 		return "", "", nil
 	}
-	if askID := payloadString(event.Payload, "ask_id"); askID != "" {
+	created, _ := commentOf(event)
+	if askID := textOf(created.AskID); askID != "" {
 		if _, err := look.followers(askID); err != nil {
 			return "", "", err
 		}
 		root = look.askAuthor(askID)
-	} else if replyTo := payloadString(event.Payload, "reply_to"); replyTo != "" {
+	} else if replyTo := textOf(created.ReplyTo); replyTo != "" {
 		if _, parseErr := uuid.Parse(replyTo); parseErr == nil {
 			comment, err := look.rootComment(replyTo)
 			if err != nil {
@@ -150,7 +150,8 @@ func addControllerReply(event model.Event, look lookup, d *destinations) error {
 	var leave threadLeave
 	switch event.Type {
 	case "comment.created":
-		if payloadString(event.Payload, "ask_id") != "" || payloadString(event.Payload, "reply_to") == "" {
+		created, _ := commentOf(event)
+		if textOf(created.AskID) != "" || textOf(created.ReplyTo) == "" {
 			return nil
 		}
 		var err error
@@ -171,13 +172,14 @@ func addControllerReply(event model.Event, look lookup, d *destinations) error {
 			return err
 		}
 	case "message.created", "message.answered":
-		parent := payloadString(event.Payload, "in_reply_to")
+		message, _ := messageOf(event)
+		parent := textOf(message.InReplyTo)
 		if parent == "" {
 			return nil
 		}
-		target := payloadString(event.Payload, "target")
-		if target != "" && !payloadBool(event.Payload, "inherited_target") &&
-			target != payloadString(event.Payload, "thread_target") {
+		target := textOf(message.Target)
+		if target != "" && !message.InheritedTarget &&
+			target != message.ThreadTarget {
 			return nil
 		}
 		author, found, err := look.messageAuthor(parent)
@@ -193,7 +195,7 @@ func addControllerReply(event model.Event, look lookup, d *destinations) error {
 				return err
 			}
 		} else if addressed != "" && (target == "session:"+addressed || strings.HasPrefix(target, "role:")) {
-			if id := payloadString(event.Payload, "id"); uuid.Validate(id) == nil {
+			if id := message.ID; uuid.Validate(id) == nil {
 				d.messageReplyRecipient = addressed
 				d.messageReplyID = id
 			}
@@ -236,13 +238,18 @@ func (d *destinations) addLateControllerReplies() {
 		if !native.ValidSubjectToken(reply.session) {
 			continue
 		}
-		if _, selected := d.seen[contracts.LegacyAgentSubject(reply.session)]; selected {
+		if _, selected := d.seen[d.sessionSubject(reply.session)]; selected {
 			continue
 		}
 		dest := d.addDirectSession(reply.session, "publish addressed reply to", reply.session, false)
 		dest.controllerReplySession = reply.session
 		dest.followsThread = reply.followsThread
 	}
+}
+
+func (d *destinations) sessionSubject(sessionID string) string {
+	placed, _ := d.copyForm.Place(d.project, sessionID)
+	return placed.Subject
 }
 
 func (d *destinations) dedupeControllerAnswer(item *batchEvent) {
@@ -258,14 +265,14 @@ func (d *destinations) dedupeControllerAnswer(item *batchEvent) {
 		if item.delivered.has(dest.subject) {
 			continue
 		}
-		forward := eventRoleForward(Deps{}, item.event, dest.role, item.item, d.roles[dest.role])
+		forward := eventRoleForward(Deps{}, item, dest.role, d.roles[dest.role])
 		if forward.holder == "" || forward.err != nil || forward.skip != "" || !d.controllerSession(forward.holder) {
 			continue
 		}
 		if !native.ValidSubjectToken(forward.holder) {
 			continue
 		}
-		direct := contracts.LegacyAgentSubject(forward.holder)
+		direct := d.sessionSubject(forward.holder)
 		if _, refused := item.refused[direct]; refused {
 			continue
 		}

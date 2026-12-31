@@ -1,12 +1,13 @@
 import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { AGENT_STREAM_LIMITS } from "@legion/contracts";
+import { setTimeout as sleep } from "node:timers/promises";
+import { AGENT_STREAM_LIMITS, DELIVERY_ACCEPT_WINDOW_MS } from "@legion/contracts";
+import type { DeliveryMode } from "./delivery-mode";
 import type {
   ConversationPage,
   HeldAnswer,
   Row,
   SendBinding,
-  SendMode,
   SendWatch,
   StoredSend,
 } from "./live-conversation-browser";
@@ -256,15 +257,30 @@ export function paneHolds(log: string, peerEvent: string, attempt: Fields): Pane
   };
 }
 
-async function attemptTo(rig: Rig, stored: StoredSend, session: string): Promise<Fields> {
+async function storedMessage(rig: Rig, stored: StoredSend): Promise<Fields> {
   const url = new URL(`/api/v1/messages/${encodeURIComponent(stored.id)}`, rig.url);
   const answer = await fetch(url, {
     headers: { "X-Dispatch-User": rig.person },
     signal: AbortSignal.timeout(15000),
   });
   if (!answer.ok) throw new Error(`GET message ${stored.id}: HTTP ${answer.status}`);
-  const message = fields(fields(await answer.json()).message);
+  return fields(fields(await answer.json()).message);
+}
+
+async function attemptTo(rig: Rig, stored: StoredSend, session: string): Promise<Fields> {
+  const message = await storedMessage(rig, stored);
   return blocks(message.deliveries).find((attempt) => attempt.session_id === session) ?? {};
+}
+
+function acceptWindowEnd(message: Fields): number {
+  const opened = [
+    message.created_at,
+    ...blocks(message.deliveries).map((tried) => tried.created_at),
+  ]
+    .map((at) => Date.parse(text(at)))
+    .filter(Number.isFinite);
+  if (opened.length === 0) throw new Error("Dispatch's message names no time an attempt opened");
+  return Math.max(...opened) + DELIVERY_ACCEPT_WINDOW_MS;
 }
 
 type Pressed = {
@@ -278,7 +294,7 @@ async function press(
   view: ConversationPage,
   runner: Runner,
   body: string,
-  mode: SendMode,
+  mode: DeliveryMode,
   baseline: boolean,
   held?: HeldAnswer
 ): Promise<Pressed> {
@@ -972,16 +988,20 @@ async function cardTake(view: ConversationPage, rig: Rig, runner: Runner): Promi
           steeringQueue(state).includes(send.stored.body)
         )
       );
-      const handled = await seenAfter(
+      const accepted = await seenAfter(
         runner,
         view,
         heldLine,
-        "the Send's attempt recorded handled in the journal",
+        "the waiting Send's acceptance recorded in the journal",
         (row) =>
-          custom("envoy-dispatch-handled-attempt")(row) &&
-          fields(row.data).message_id === send.stored.id
+          custom("envoy-host-record")(row) &&
+          blocks(fields(row.data).records).some(
+            (record) =>
+              record.kind === "acceptance-attempt" &&
+              fields(fields(fields(record.payload).identity).person).id === send.stored.id
+          )
       );
-      evidence.handledLine = handled.line;
+      evidence.acceptanceLine = accepted.line;
     } else {
       evidence.accepted = await waitFor(
         "Dispatch's record that the session accepted the Send",
@@ -1348,6 +1368,8 @@ async function evictedTake(
   );
 }
 
+const ACCEPT_WINDOW_SLACK_MS = 5000;
+
 async function neverTaken(view: ConversationPage, rig: Rig, runner: Runner): Promise<Report> {
   const { signal } = view;
   const kind = "case 4: a Send the session never takes";
@@ -1418,22 +1440,36 @@ async function neverTaken(view: ConversationPage, rig: Rig, runner: Runner): Pro
       rowsOfTheSend: turns.length,
       laterReply: replied.line,
     };
+    const windowEnd = acceptWindowEnd(await storedMessage(rig, send.stored));
     const live = await drawnOrder(view, "live", [
       ["the later reply", replyRow(after)],
       ["the Send", sendRow(send.stored)],
     ]);
-    if (live.rows.length > 0 && live.at["the Send"] !== live.rows.length - 1) {
-      failures.push("live: the never-taken Send is not the last row");
+    const liveInsideWindow = Date.now() < windowEnd;
+    if (liveInsideWindow && live.rows.length > 0 && live.at["the Send"] !== live.rows.length - 1) {
+      failures.push("live, inside the accept window: the never-taken Send is not the last row");
     }
     failures.push(...live.failures);
-    await view.reload();
-    const reloaded = await drawnOrder(view, "after a reload", [
+    const storedPlace: Named[] = [
       ["the held turn's prompt", holding(`read -r _ < ./local-order-case4`)],
       ["the Send", sendRow(send.stored)],
       ["the later prompt", holding(`Reply ${after}.`)],
       ["the later reply", replyRow(after)],
-    ]);
-    evidence.order = { live: live.at, reload: reloaded.at };
+    ];
+    await sleep(Math.max(0, windowEnd + ACCEPT_WINDOW_SLACK_MS - Date.now()), undefined, {
+      signal,
+    });
+    const passed = await drawnOrder(view, "live, once the accept window has passed", storedPlace);
+    failures.push(...passed.failures);
+    await view.reload();
+    const reloaded = await drawnOrder(view, "after a reload", storedPlace);
+    evidence.order = {
+      windowEnd: new Date(windowEnd).toISOString(),
+      liveInsideWindow,
+      live: live.at,
+      passed: passed.at,
+      reload: reloaded.at,
+    };
     failures.push(...reloaded.failures);
   } catch (error) {
     signal.throwIfAborted();

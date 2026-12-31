@@ -5,6 +5,8 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
+	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 )
 
 var routePostV1ArtifactsIdAsks = core.DeclareRoute(core.RouteDecl{
@@ -16,13 +18,12 @@ var routePostV1ArtifactsIdAsks = core.DeclareRoute(core.RouteDecl{
 		" The document must not belong to an issue or to an agent conversation. An asked_of email nobody has signed in with is " +
 		"400 ASSIGNEE_NOT_ALLOWED and creates nothing. " + core.LimitedAssigneeDescription + core.LimitedLinkMentionDescription,
 	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&server{Server: apiMoveServer}).createArtifactAsk(arg0, arg1)
+		(&server{Server: apiMoveServer}).openDocumentAsk(arg0, arg1)
 	},
 	Successor:  core.SuccessorIs(http.MethodPost, "/artifacts/{id}/asks"),
 	WriteClass: core.ScopeProjectForAPI,
 	ID:         &core.IdRoute{Kind: "artifact", NotFound: apicode.ArtifactNotFound},
 	Shape: core.RouteShape{
-		Status: http.StatusCreated, Response: core.AskMentionResponse{}, Request: core.CreateAskInput{}, Advice: core.WriteAdvice{},
+		Status: http.StatusCreated, Response: displaymodel.AskMentionResponse{}, Request: askroutes.CreateAskInput{}, Advice: displaymodel.WriteAdvice{},
 	},
-	DecisionBlockExempt: core.AskExemption,
 })

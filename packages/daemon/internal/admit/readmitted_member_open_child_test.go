@@ -282,7 +282,7 @@ func TestACarriedOrphansEarlierWorkerIsStoppedWhenItLeavesItsTree(t *testing.T) 
 	}
 
 	apply(t, pool, admission, "handover", intake.DispatchIssue{Key: coOrphan, ResolvedRepo: "acme/widgets", Seq: 2, Type: "issue.updated",
-		Status: "todo", Title: coOrphan, Parent: coRoot, Rank: "B", HandedOver: true, DaemonActor: true}, admission.engine)
+		Status: "todo", Title: coOrphan, Parent: coRoot, Rank: "B", HandedOver: true, DaemonActor: true, StatusChanged: true}, admission.engine)
 	spPass(t, pool, admission)
 
 	orphan := issue(t, pool, coOrphan)

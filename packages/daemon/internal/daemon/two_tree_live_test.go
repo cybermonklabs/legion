@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/hosttool"
+	"github.com/sjawhar/envoy/procchildren"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -48,6 +49,7 @@ type twoTreeBuild struct {
 	Entries        string              `json:"entries"`
 	SourceEvidence string              `json:"sourceEvidence"`
 	SeedSources    *twoTreeSeedSources `json:"seedSources,omitempty"`
+	Plugins        string              `json:"plugins,omitempty"`
 	Digests        map[string]string   `json:"digests"`
 }
 
@@ -625,23 +627,16 @@ func (h *twoTreeHarness) descendants(pid int) []int {
 	found := []int{pid}
 	seen := map[int]bool{pid: true}
 	for i := 0; i < len(found); i++ {
-		lists, err := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/children", found[i]))
+		children, err := procchildren.Of(found[i])
 		if err != nil {
-			h.t.Fatal(err)
+			continue
 		}
-		for _, list := range lists {
-			body, err := os.ReadFile(list)
-			if err != nil {
+		for _, child := range children {
+			if seen[child] || !threadGroupLeader(child) {
 				continue
 			}
-			for _, word := range strings.Fields(string(body)) {
-				child, err := strconv.Atoi(word)
-				if err != nil || seen[child] || !threadGroupLeader(child) {
-					continue
-				}
-				seen[child] = true
-				found = append(found, child)
-			}
+			seen[child] = true
+			found = append(found, child)
 		}
 	}
 	return found

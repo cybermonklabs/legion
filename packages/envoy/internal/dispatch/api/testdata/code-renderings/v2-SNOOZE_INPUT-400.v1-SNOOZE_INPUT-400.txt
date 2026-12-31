@@ -1,0 +1,3 @@
+v1 v2 SNOOZE_INPUT 400, v1 SNOOZE_INPUT 400	400	application/json	{}	{"code":"SNOOZE_INPUT","error":"m"}
+v2 problem v2 SNOOZE_INPUT 400, v1 SNOOZE_INPUT 400	400	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#snooze_input","title":"Bad Request","status":400,"detail":"m","code":"SNOOZE_INPUT","error":"m"}
+v2 v2 SNOOZE_INPUT 400, v1 SNOOZE_INPUT 400	400	application/json	{}	{"code":"SNOOZE_INPUT","error":"m"}

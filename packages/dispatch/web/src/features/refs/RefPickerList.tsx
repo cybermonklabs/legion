@@ -1,3 +1,4 @@
+import { Icon, Listbox, ListboxRow } from "@legion/design/ui";
 import { type ReactNode, useId, useLayoutEffect, useRef } from "react";
 import { Timestamp, useRelativeTimeTick } from "../../components/list/age";
 import { relativeTimeLabel } from "../../components/list/relative-time";
@@ -118,17 +119,28 @@ export function RefPartsControl({
   row: RefPickerRow;
   words?: RefPickerWords;
 }): ReactNode {
+  const tooltips = useTooltips();
   if (row.parts === undefined) return null;
+  const { control } = words.parts[row.parts.kind];
   return (
     <button
-      className={`shrink-0 rounded px-2 py-1 text-xs font-medium ${textOptionDescription}`}
+      className={`relative flex max-w-[calc(50%-1.25rem)] shrink-0 items-center justify-center rounded-md text-xs font-medium any-pointer-coarse:before:absolute any-pointer-coarse:before:inset-x-0 any-pointer-coarse:before:top-1/2 any-pointer-coarse:before:h-11 any-pointer-coarse:before:-translate-y-1/2 ${textOptionDescription}`}
       onClick={(event) => {
         event.stopPropagation();
         picker.openParts(row.id);
       }}
       type="button"
     >
-      {words.parts[row.parts.kind].control}
+      <span className="relative flex h-6 min-w-0 flex-wrap overflow-hidden">
+        <span
+          aria-hidden="true"
+          className="flex h-6 w-0 grow items-center justify-center overflow-hidden"
+          title={tooltips ? control : undefined}
+        >
+          <Icon name="chevron-right" />
+        </span>
+        <span className="whitespace-nowrap px-2 py-1">{control}</span>
+      </span>
     </button>
   );
 }
@@ -280,16 +292,28 @@ function sameRowsThrough(
   return true;
 }
 
+function showInList(option: HTMLElement): void {
+  const list = option.closest<HTMLElement>('[role="listbox"]');
+  if (list === null) return;
+  const at = option.getBoundingClientRect();
+  const top = list.getBoundingClientRect().top + list.clientTop;
+  const bottom = top + list.clientHeight;
+  if (at.top < top) list.scrollTop -= top - at.top;
+  else if (at.bottom > bottom) list.scrollTop += at.bottom - bottom;
+}
+
 export function RefPickerList({
   id,
   layoutAbove,
   onTake,
+  pageStill = false,
   picker,
   words = REF_PICKER_DEFAULT_WORDS,
 }: {
   id?: string;
   layoutAbove?: string;
   onTake: (insertion: RefPickerInsertion) => void;
+  pageStill?: boolean;
   picker: RefPicker;
   words?: RefPickerWords;
 }): ReactNode {
@@ -329,10 +353,10 @@ export function RefPickerList({
       rows: picker.rows,
       words,
     };
-    if (activeOption.current !== null) {
-      placeInView(activeOption.current, { block: "nearest" });
-    }
-  }, [picker.open, activeIndex, picker.rows, layoutAbove, words]);
+    if (activeOption.current === null) return;
+    if (pageStill) showInList(activeOption.current);
+    else placeInView(activeOption.current, { block: "nearest" });
+  }, [picker.open, activeIndex, picker.rows, layoutAbove, pageStill, words]);
   if (!picker.open) return null;
   const take = (id: string) => {
     const insertion = picker.take(id);
@@ -351,11 +375,11 @@ export function RefPickerList({
     );
   };
   const row = (one: RefPickerRow) => (
-    <div
+    <ListboxRow
+      active={one.id === picker.activeId}
       aria-describedby={sessionLineId(one)}
       aria-disabled={one.held || undefined}
-      aria-selected={one.id === picker.activeId}
-      className={`flex min-h-11 w-full items-center gap-2 rounded-lg px-3 py-2 text-left text-sm ${surfaceMutedHoverBg} ${
+      className={`flex w-full items-center gap-2 rounded-lg px-3 py-1 text-left text-sm ${surfaceMutedHoverBg} ${
         one.id === picker.activeId ? selectedCardBg : ""
       }`}
       id={one.id}
@@ -370,8 +394,6 @@ export function RefPickerList({
       onMouseEnter={() => picker.highlight(one.id)}
       ref={one.id === picker.activeId ? activeOption : undefined}
       data-ref-kind={one.kind}
-      role="option"
-      tabIndex={-1}
       title={tooltips ? sessionOf(one) : undefined}
     >
       <RefKindIcon kind={one.kind} />
@@ -381,19 +403,18 @@ export function RefPickerList({
         {sessionLine(one)}
       </span>
       {one.held ? null : <RefPartsControl picker={picker} row={one} words={words} />}
-      <span className="sr-only"> {words.kinds[one.kind]}</span>
-    </div>
+      {one.kind === "date" ? null : <span className="sr-only"> {words.kinds[one.kind]}</span>}
+    </ListboxRow>
   );
   return (
-    <div
+    <Listbox
       aria-label={words.label}
-      className={`max-h-52 overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
+      className={`max-h-[var(--picker-limit,13rem)] overflow-y-auto rounded-lg border p-1 ${surfaceRecessedBg}`}
       data-testid="ref-picker"
       id={id}
-      role="listbox"
     >
       {picker.rows.map(row)}
       <RefPickerNotes picker={picker} words={words} />
-    </div>
+    </Listbox>
   );
 }

@@ -6,6 +6,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
@@ -57,7 +58,7 @@ func IndependentSupersessionActor(reviewer model.Actor, later displaymodel.Check
 	if !recorder.Proven && (!later.RecordedAt.IsZero() || reviewer.Kind != "user") {
 		return false
 	}
-	if ActorIdentity(reviewer) == ActorIdentity(recorder) ||
+	if apiform.IdentityOf(reviewer) == apiform.IdentityOf(recorder) ||
 		sameSupersessionSession(reviewer, recorder) || sameSupersessionSession(recorder, reviewer) {
 		return false
 	}

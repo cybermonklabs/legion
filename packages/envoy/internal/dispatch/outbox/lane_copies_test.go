@@ -3,21 +3,26 @@ package outbox
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/dispatchwire/report"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/roleresolution"
+	"github.com/sjawhar/envoy/testnatsstream"
 )
 
 const (
@@ -74,34 +79,52 @@ func (s *laneScene) giveParent(t *testing.T) {
 
 func (s *laneScene) routeToReader(t *testing.T) {
 	t.Helper()
-	if _, err := s.database.Pool.Exec(t.Context(), `update issues set route = $1 where key = 'T-1'`, "session:"+laneReader); err != nil {
+	s.routeTo(t, laneReader)
+}
+
+func (s *laneScene) routeTo(t *testing.T, reader string) {
+	t.Helper()
+	if _, err := s.database.Pool.Exec(t.Context(), `update issues set route = $1 where key = 'T-1'`, "session:"+reader); err != nil {
 		t.Fatalf("route the lane to a session: %v", err)
 	}
 }
 
-func (s *laneScene) appendOf(t *testing.T, typ string, actor model.Actor, count int) []model.Event {
+func (s *laneScene) appendEach(t *testing.T, count int, event func(number int) model.Event) []model.Event {
 	t.Helper()
 	written := make([]model.Event, count)
 	for index := range written {
-		written[index] = model.Event{IssueKey: new("T-1"), Type: typ, Actor: actor, Payload: map[string]any{"number": index + 1}}
+		written[index] = event(index + 1)
 	}
 	return appendEvents(t, s.database, s.broker, written...)
+}
+
+func laneBothEvent(number int) model.Event {
+	return model.IssueClosed.New(model.Event{IssueKey: new("T-1")}, model.Actor{Kind: "user", ID: "alice"},
+		model.IssueEventPayload{Issue: model.Issue{Number: number}})
 }
 
 func (s *laneScene) appendWaking(t *testing.T, count int) []model.Event {
 	t.Helper()
 	s.giveParent(t)
-	return s.appendOf(t, laneWakingType, model.Actor{Kind: "system", ID: "attribution"}, count)
+	return s.appendEach(t, count, func(number int) model.Event {
+		return model.IssuePullRequestAttributionChanged.New(model.Event{IssueKey: new("T-1")}, model.Actor{Kind: "system", ID: "attribution"},
+			model.IssuePullRequestAttributionEventPayload{Number: number})
+	})
 }
 
 func (s *laneScene) appendCopied(t *testing.T, count int) []model.Event {
 	t.Helper()
-	s.routeToReader(t)
+	return s.appendCopiedTo(t, laneReader, count)
+}
+
+func (s *laneScene) appendCopiedTo(t *testing.T, reader string, count int) []model.Event {
+	t.Helper()
+	s.routeTo(t, reader)
 	written := make([]model.Event, count)
 	for index := range written {
 		written[index] = model.Event{
 			IssueKey: new("T-1"), Type: "message.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: model.Message{ID: fmt.Sprintf("lane-message-%03d", index+1), IssueKey: new("T-1"), Body: "copied"},
+			Payload: model.MessageEventPayload{Message: model.Message{ID: fmt.Sprintf("lane-message-%03d", index+1), IssueKey: new("T-1"), Body: "copied"}},
 		}
 	}
 	return appendEvents(t, s.database, s.broker, written...)
@@ -163,7 +186,7 @@ func TestALanesCopiesStayBehindATopicPublishThatWasLost(t *testing.T) {
 	scene.giveParent(t)
 	scene.routeToReader(t)
 	scene.publisher.firstGate = make(chan struct{})
-	written := scene.appendOf(t, laneBothType, model.Actor{Kind: "user", ID: "alice"}, 20)
+	written := scene.appendEach(t, 20, laneBothEvent)
 	topics := laneSubjectsOf(laneBothType)
 	copies := []string{laneWakeSubject(), laneReaderSubject()}
 	lost := scene.proxy.Withhold(topics[0], laneEventKey(written[4]))
@@ -171,7 +194,7 @@ func TestALanesCopiesStayBehindATopicPublishThatWasLost(t *testing.T) {
 	run := scene.scan(t)
 	testwait.Receive(t, "the 5th event's topic publish withheld", lost.Held())
 	call := scene.firstBatch(t, run)
-	if !errors.Is(call.outcome.Err, bus.ErrBatchStopped) || call.outcome.Stored > 8 {
+	if !errors.Is(call.outcome.Err, envoybustest.ErrBatchStopped) || call.outcome.Stored > 8 {
 		t.Fatalf("the topic batch that lost the 5th event = %+v, want it stopped with at most 8 covered", call.outcome)
 	}
 	bySubject, _ := streamOrder(t, scene.conn)
@@ -204,16 +227,78 @@ func TestALanesCopiesStayBehindATopicPublishThatWasLost(t *testing.T) {
 	}
 }
 
+// Not parallel: it swaps the default logger (logtest.SetDefault).
+func TestACopyThatTheSessionFormPlacesGoesAloneBetweenItsLanesBatches(t *testing.T) {
+	unnameable := strings.Repeat("s", native.NativeSessionIDMaxBytes+1)
+	for _, tc := range []struct {
+		name, session, subject string
+		onForm                 bool
+	}{
+		{"on the form", laneReader, "notifications.dispatch.agent.TT." + laneReader, true},
+		{"for a session that the form cannot name", unnameable, contracts.LegacyAgentSubject(unnameable), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var logged logtest.Recorder
+			logtest.SetDefault(t, &logged)
+			scene := newLaneScene(t)
+			scene.outbox.deps.SessionCopyForm = true
+			written := scene.appendCopiedTo(t, tc.session, 8)
+			copies := laneCopies{subject: tc.subject, topics: laneSubjects(), key: laneEventKey}
+
+			scene.scanToTheCopies(t, copies, written, func() {}).await(t)
+
+			scene.assertStoredOn(t, written, append(laneSubjects(), tc.subject)...)
+			scene.assertPublishedWithoutAttempts(t, written)
+			batched := map[string][]string{}
+			calls, _ := scene.publisher.snapshot()
+			for _, call := range calls {
+				for _, item := range call.items {
+					batched[item.Topic] = append(batched[item.Topic], item.SourceEventID)
+				}
+			}
+			ids := laneEventIDs(written)
+			want, wantAlone := map[string][]string{laneSubjects()[0]: ids, laneSubjects()[1]: ids}, ids
+			if !tc.onForm {
+				want[tc.subject], wantAlone = ids[1:], ids[:1]
+			}
+			if !reflect.DeepEqual(batched, want) {
+				t.Errorf("the fast batches hold %v, want %v", batched, want)
+			}
+			if alone := scene.singlesOn(laneMark{}, tc.subject); !slices.Equal(alone, wantAlone) {
+				t.Errorf("the copies of events %v went alone on %s, want %v", alone, tc.subject, wantAlone)
+			}
+			var warned []string
+			for _, record := range logged.Records() {
+				record.Attrs(func(attr slog.Attr) bool {
+					if record.Level == slog.LevelWarn && attr.Key == "event_id" {
+						warned = append(warned, attr.Value.String())
+					}
+					return true
+				})
+			}
+			var wantWarned []string
+			if !tc.onForm {
+				for _, event := range written {
+					wantWarned = append(wantWarned, events.EnvelopeEventID(event.ID))
+				}
+			}
+			if !slices.Equal(warned, wantWarned) {
+				t.Errorf("warnings name the events %v, want %v", warned, wantWarned)
+			}
+		})
+	}
+}
+
 func TestAStoppedRunOfCopiesReplaysItsRestInOrder(t *testing.T) {
 	t.Parallel()
 	scene := newLaneScene(t)
 	scene.giveParent(t)
-	wakes := scene.appendOf(t, laneBothType, model.Actor{Kind: "user", ID: "alice"}, 20)
+	wakes := scene.appendEach(t, 20, laneBothEvent)
 	addressed := make([]model.Event, 20)
 	for i := range addressed {
 		addressed[i] = model.Event{
 			IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "session", ID: "lane-writer"},
-			Payload: map[string]any{"named_targets": []string{"session:" + laneReader}, "number": i + 1},
+			Payload: answeredPayload(model.Ask{}, "session:"+laneReader),
 		}
 	}
 	addressed = appendEvents(t, scene.database, scene.broker, addressed...)
@@ -221,7 +306,7 @@ func TestAStoppedRunOfCopiesReplaysItsRestInOrder(t *testing.T) {
 	addressedFirst := fmt.Sprint(addressed[0].ID)
 	scene.publisher.batchRefusal = func(item contracts.Envelope) error {
 		if item.Topic == laneReaderSubject() && item.SourceEventID == addressedFirst {
-			return bus.ErrBatchSubjectTooLong
+			return envoybustest.ErrBatchSubjectTooLong
 		}
 		return nil
 	}
@@ -274,7 +359,7 @@ func TestAStoppedRunOfCopiesReplaysItsRestInOrder(t *testing.T) {
 	stored := map[string]int{}
 	for index := range kinds {
 		call := scene.batchAt(t, run, 1+index)
-		if len(call.items) != 19 || !errors.Is(call.outcome.Err, bus.ErrBatchStopped) || call.outcome.Sent != 19 || call.outcome.Stored > 3 {
+		if len(call.items) != 19 || !errors.Is(call.outcome.Err, envoybustest.ErrBatchStopped) || call.outcome.Sent != 19 || call.outcome.Stored > 3 {
 			t.Fatalf("the run of %d sends that lost the 5th event's = %+v, want 19 handed off, a stop, and at most 3 covered", len(call.items), call.outcome)
 		}
 		stored[call.items[0].Topic] = call.outcome.Stored
@@ -317,16 +402,16 @@ func TestAStoppedRunOfCopiesReplaysItsRestInOrder(t *testing.T) {
 func TestAWakeWhoseAnswerWasLostGoesAgainAlone(t *testing.T) {
 	t.Parallel()
 	acknowledgements := clocktest.New(time.Now())
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
+	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
 	wakes := laneWakes()
 	written := wakes.append(scene, t, 20)
-	held := scene.proxy.WithholdPublishAck(bus.Stream, 60)
+	held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 60)
 	defer held.Release()
 	run := scene.scanToTheCopies(t, wakes, written, func() {})
 	testwait.Receive(t, "the answer to the wakes' commit withheld after the stream stored all 20", held.Held())
 	expireAcknowledgement(t, acknowledgements, "the commit's acknowledgement wait")
 	call := scene.batchAt(t, run, 1)
-	if !errors.Is(call.outcome.Err, bus.ErrNotAcknowledged) || len(call.items) != 19 || call.outcome.Sent != 19 || call.outcome.Stored == 19 {
+	if !errors.Is(call.outcome.Err, envoybustest.ErrNotAcknowledged) || len(call.items) != 19 || call.outcome.Sent != 19 || call.outcome.Stored == 19 {
 		t.Fatalf("the run of wakes whose commit answer was lost = %+v, want 19 sent and not acknowledged", call.outcome)
 	}
 	run.await(t)
@@ -366,7 +451,7 @@ func TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides(t *testing.T) {
 	scene := newLaneScene(t)
 	scene.routeToReader(t)
 	rig := newRoleRigOn(t, scene.url, scene.client, scene.conn)
-	rig.claim(t, role, laneReader, session.SessionEntry{SelfSubscribed: true})
+	rig.claim(t, role, laneReader, roleresolution.SessionEntry{SelfSubscribed: true})
 	roleDeps := rig.deps()
 	scene.outbox.deps.RoleClaims, scene.outbox.deps.Sessions = roleDeps.RoleClaims, roleDeps.Sessions
 
@@ -374,16 +459,15 @@ func TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides(t *testing.T) {
 	lane := make([]model.Event, 10)
 	for index := range lane {
 		lane[index] = model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: alice,
-			Payload: map[string]any{"named_targets": []string{"session:" + laneReader}, "number": index + 1}}
+			Payload: answeredPayload(model.Ask{}, "session:"+laneReader)}
 	}
 	const forwarded, mentioned = 4, 5
 	lane[forwarded] = model.Event{IssueKey: new("T-1"), Type: "ask.answered", Actor: model.Actor{Kind: "session", ID: "lane-writer"},
-		Payload: map[string]any{"id": "00000000-0000-0000-000a-000000000005", "named_targets": []any{"role:" + role}}}
+		Payload: answeredPayload(model.Ask{ID: "00000000-0000-0000-000a-000000000005"}, "role:"+role)}
 	parent := seedComment(t, scene.database, "T-1", model.Actor{Kind: "session", ID: laneReader}, "Please answer here.", nil)
-	lane[mentioned] = model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: map[string]any{
-		"id": comment, "reply_to": parent, "answers": parent,
-		"mentions": []any{map[string]any{"target": "session:" + laneReader, "delivery": "steer", "session_id": nil}},
-	}}
+	lane[mentioned] = model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: alice, Payload: model.CommentEventPayload{Comment: model.Comment{
+		ID: comment, ReplyTo: &parent, Answers: &parent, Mentions: []model.Mention{{Target: "session:" + laneReader, Delivery: "steer"}},
+	}}}
 	written := appendEvents(t, scene.database, scene.broker, lane...)
 	seedDelivery(t, scene.database, comment, "session:"+laneReader, laneReader, "sent")
 	seedIntents(t, scene.database, written[mentioned], comment)
@@ -423,7 +507,7 @@ func TestASessionsRunHoldsNoForwardAndNoCopyAMentionDecides(t *testing.T) {
 func TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass(t *testing.T) {
 	t.Parallel()
 	acknowledgements := clocktest.New(time.Now())
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(acknowledgements))
+	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(acknowledgements))
 	if end := scene.outbox.readPriorSends(t.Context()); end != "" {
 		t.Fatalf("the read of the events before the take ended %q", end)
 	}
@@ -431,7 +515,7 @@ func TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass(t *testing.T) {
 	written := wakes.append(scene, t, 6)
 	const stuck = 2
 	// The stream holds two topics of each event before the stuck one, then a wake of each up to it.
-	held := scene.proxy.WithholdPublishAck(bus.Stream, 2*stuck+stuck+1)
+	held := scene.proxy.WithholdPublishAck(testnatsstream.NotificationsStream, 2*stuck+stuck+1)
 	defer held.Release()
 	id := fmt.Sprint(written[stuck].ID)
 	scene.publisher.neverWritten = func(item contracts.Envelope) bool {
@@ -476,14 +560,14 @@ func TestAnEventWhoseWakeAloneWentGoesAloneAtTheNextPass(t *testing.T) {
 // sent alone is a delivery whoever holds it.
 func TestACopyABatchCoveredIsADeliveryOnlyWhileItsTakeHoldsTheHold(t *testing.T) {
 	t.Parallel()
-	scene := newLaneScene(t, bus.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
+	scene := newLaneScene(t, envoybustest.WithPublishAcknowledgementClock(clocktest.New(time.Now())))
 	scene.routeToReader(t)
 	events := make([]model.Event, 5)
 	comments := make([]string, len(events))
 	for index := range events {
 		comments[index] = fmt.Sprintf("00000000-0000-0000-0009-%012d", index+1)
 		events[index] = model.Event{IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
-			Payload: map[string]any{"id": comments[index], "body": "copied"}}
+			Payload: model.CommentEventPayload{Comment: model.Comment{ID: comments[index], Body: "copied"}}}
 	}
 	written := appendEvents(t, scene.database, scene.broker, events...)
 	deliveries := func() []int {

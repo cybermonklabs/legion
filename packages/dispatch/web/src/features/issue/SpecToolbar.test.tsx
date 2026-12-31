@@ -8,7 +8,7 @@ import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 
 import { fakeDocumentRuntime } from "../../__tests__/document-runtime";
-import { focusedName } from "../../__tests__/held-press";
+import { focusedName, tabComesBackTo } from "../../__tests__/held-press";
 import { answerRequests } from "../../__tests__/network";
 import {
   artifact,
@@ -108,7 +108,11 @@ test("Name on a closed issue is held and says why, keeps the focus and opens not
     await user.click(name);
     expect(name).toHaveFocus();
     expect(asked).toEqual([]);
+    expect(await tabComesBackTo(user, name)).toBe(false);
 
+    view.rerender(toolbarView({ ...toolbar, isNamingVersion: true }));
+    expect(name).toHaveAttribute("aria-disabled", "true");
+    expect(await tabComesBackTo(user, name)).toBe(true);
     view.rerender(toolbarView(toolbar));
     expect(name).not.toHaveAttribute("aria-disabled");
     await user.click(name);
@@ -218,7 +222,7 @@ function renderNamingSpec() {
           onVersionChange={() => {}}
           owner={{ key: "CORE-1", kind: "issue" }}
           showDiff={false}
-          user={{ event_head: "0", kind: "user", login: "alice" }}
+          user={{ kind: "user", login: "alice" }}
         />
       </>
     );

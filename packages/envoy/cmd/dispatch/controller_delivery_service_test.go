@@ -8,8 +8,8 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -54,7 +54,7 @@ func TestControllerDeliveryService(t *testing.T) {
 	_, err = gate.State(ctx, oldHolder)
 	require.ErrorIs(t, err, store.ErrControllerDeliveryUninitialized)
 
-	conn := bustest.Connect(t, url)
+	conn := envoybustest.ConnectFixture(t, url)
 	t.Cleanup(conn.Close)
 	streams, err := jetstream.New(conn)
 	require.NoError(t, err)

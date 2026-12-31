@@ -437,9 +437,11 @@ func (r *lacksRoleRig) wantCheckerStarted(why string) supervise.Claim {
 		if len(r.startRows(r.issue, checkerRole)) > 0 {
 			r.makeDue(record.OutboxKindSupervise, r.issue)
 		}
-		for _, wake := range r.state().WakesWaiting {
-			if wake.Claim == token {
-				r.clock.advanceTo(wake.DueAt)
+		if state, answered := r.d.readState(); answered {
+			for _, wake := range state.WakesWaiting {
+				if wake.Claim == token {
+					r.clock.advanceTo(wake.DueAt)
+				}
 			}
 		}
 		r.clock.advance(time.Minute)

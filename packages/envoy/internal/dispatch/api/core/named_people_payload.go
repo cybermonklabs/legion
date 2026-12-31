@@ -23,7 +23,9 @@ func (f *namedPeopleFilter) names(project string) ([]string, error) {
 	if names, ok := f.byScope[project]; ok {
 		return names, nil
 	}
+	stop := AuthTimeOf(f.ctx).Span()
 	names, err := ProjectNamedPeople(f.ctx, f.q, f.viewer, project, nil)
+	stop()
 	if err != nil {
 		return nil, err
 	}

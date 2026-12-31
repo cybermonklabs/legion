@@ -36,18 +36,25 @@ func newFailedDeliveries(kept int, age time.Duration) *failedDeliveries {
 }
 
 func (f *failedDeliveries) deliveryFailed(w http.ResponseWriter, action string, err error, on failedOn) {
-	status, answer := f.logFailure(action, err, on)
-	http.Error(w, answer, status)
+	f.logFailure(action, err, on).write(w)
 }
 
-func (f *failedDeliveries) logFailure(action string, err error, on failedOn) (status int, answer string) {
+type refusal struct {
+	status int
+	answer string
+	err    error
+}
+
+func (r *refusal) write(w http.ResponseWriter) { answerFailure(w, r.err, r.status, r.answer) }
+
+func (f *failedDeliveries) logFailure(action string, err error, on failedOn) *refusal {
 	result, status, answer := failureOutcome(err)
 	line := failureLine(action, result, err, on)
 	if !f.first(failedDelivery{on.delivery, action + " " + result}) {
 		line = "redelivery " + on.delivery + ": " + line
 	}
 	log.Print(line)
-	return status, answer
+	return &refusal{status, answer, err}
 }
 
 func (f *failedDeliveries) first(failure failedDelivery) bool {

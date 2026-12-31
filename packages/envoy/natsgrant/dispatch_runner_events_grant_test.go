@@ -9,7 +9,7 @@ import (
 )
 
 func TestDispatchGrantForRunnerEventsNamesOnlyItsDurable(t *testing.T) {
-	grant := natsgrant.Dispatch("example-dispatch")
+	grant := natsgrant.Dispatch("example-dispatch", storeWords)
 	for _, subject := range []string{
 		"$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
 		"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.merge-bot-runner-events",
